@@ -10,7 +10,7 @@ import type { GitHub } from "./github.ts";
 import type { Account } from "./account/account.ts";
 import type { Connectivity } from "./connectivity.ts";
 import type { IdentityContexts } from "./identityContexts.ts";
-import type { LocalChanges } from "./providers/localChanges.ts";
+import type { LocalProviders } from "./providers/dispatch.ts";
 import { createDeepener } from "./deepen.ts";
 import { HighlightService } from "./highlightService.ts";
 import { startServer } from "./server.ts";
@@ -36,8 +36,8 @@ export interface LaunchWebOptions {
   connectivity: Connectivity;
   account?: Account;
   identities?: IdentityContexts;
-  /** The changes a local provider serves, registered with the server (`StartServerOptions`). */
-  localChanges?: LocalChanges;
+  /** The local providers, registered with the server (`StartServerOptions.providers`). */
+  providers?: LocalProviders;
 }
 
 export interface LaunchedWeb {
@@ -103,7 +103,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     connectivity,
     account: options.account,
     identities: options.identities,
-    localChanges: options.localChanges,
+    providers: options.providers,
   });
   server.on("close", () => {
     serverScope.dispose();

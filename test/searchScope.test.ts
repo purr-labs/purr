@@ -12,7 +12,7 @@ import {
 } from "../src/server.ts";
 import { resolvedScope, createScopeDeps } from "../src/scopeResolver.ts";
 import { runSearch, searchSourcesFor } from "../src/diffSearch.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { flakyGit } from "./helpers/flakyGit.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { buildShapes } from "./helpers/prRelativeScenarios.ts";
@@ -53,7 +53,7 @@ const p2Session = (t: import("node:test").TestContext) => {
     },
   };
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  const sess = session as any as Session;
+  const sess = session as any as GitHubSession;
   return { p2, repo, session: sess };
 };
 
@@ -169,7 +169,7 @@ void test("with whitespace hidden, a whitespace-only file is still in the diff",
     pr: { commits: [{ oid: head }] },
     owner: { scope, account },
     account,
-  } as any as Session;
+  } as any as GitHubSession;
   const resolved = await resolvedScope(session, "head");
   const shown = await runSearch(
     searchSourcesFor(session, resolved, false),

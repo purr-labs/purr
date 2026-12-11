@@ -32,10 +32,11 @@ import { isOnOrigin } from "@purr/github-refs";
 import * as git from "./git.ts";
 import type { GhRollupItem, PullRequest } from "./github.ts";
 import type { CommitCheck } from "./providers/operations.ts";
-import type { Session } from "./review.ts";
+import type { GitHubSession } from "./review.ts";
 import type { SessionOwner } from "./cache.ts";
 import { AccountChangedError, SignedOutError, type Account } from "./account/account.ts";
-import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
+import { cacheDir, type PrRef } from "./sessions.ts";
+import { isManagedCloneDir, repoGitDir } from "./hostStorage.ts";
 import type { Ledger } from "./ledger.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
 import { githubSavedPullRequest, githubSessionChange } from "./providers/github/operations.ts";
@@ -124,13 +125,13 @@ interface CachedV2File {
 }
 
 export interface RestoredSessionEntry {
-  session: Session;
+  session: GitHubSession;
   reviewPayload?: ReviewPayload;
 }
 
 export type RestoredOutcome = {
   outcome: "restored";
-  session: Session;
+  session: GitHubSession;
   reviewPayload?: ReviewPayload;
   viewerStale: boolean;
 };
@@ -791,9 +792,12 @@ export const loadSession = async (
   if (!deps.existsSync(dir)) {
     return { outcome: "unrestorable", reason: "clone" };
   }
+  // Git runs where the stored directory really leads, from the first probe on; ownership
+  // keeps the stored spelling.
+  const gitDir = repoGitDir(dir);
 
   try {
-    const remote = await deps.remoteRepoOf(dir);
+    const remote = await deps.remoteRepoOf(gitDir);
     if (!sameRepo(remote, repo)) {
       return { outcome: "unrestorable", reason: "origin" };
     }
@@ -804,7 +808,7 @@ export const loadSession = async (
 
   // Validate that local git clone actually has the base and head commits
   try {
-    if (!(await deps.hasCommit(base, dir))) {
+    if (!(await deps.hasCommit(base, gitDir))) {
       return { outcome: "unrestorable", reason: "base" };
     }
   } catch (err) {
@@ -813,7 +817,7 @@ export const loadSession = async (
   }
 
   try {
-    if (!(await deps.hasCommit(head, dir))) {
+    if (!(await deps.hasCommit(head, gitDir))) {
       return { outcome: "unrestorable", reason: "head" };
     }
   } catch (err) {
@@ -844,7 +848,7 @@ export const loadSession = async (
 
   const owner: SessionOwner = { scope: deps.owner.scope, account };
 
-  const session: Session = {
+  const session: GitHubSession = {
     snapshotId,
     repo: data.repo,
     // Mapped with no capabilities here: the owner maps it again with its provider's column.
@@ -854,7 +858,7 @@ export const loadSession = async (
     ...(data.pr.commitsEndCursor ? { commitsPaging: "failed" } : {}),
     state,
     ledger,
-    dir,
+    dir: gitDir,
     clone,
     owner,
     account: owner.account,
@@ -888,7 +892,7 @@ export const loadSession = async (
  */
 export const saveSession = (
   ref: PrRef,
-  session: Session,
+  session: GitHubSession,
   reviewPayload: ReviewPayload | undefined,
   host: string,
   deps: SessionWriterDeps,

@@ -12,7 +12,7 @@ import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { SessionPayload } from "@purr/api-types";
 import { testOwners, testLedger, emptyReviewState } from "./helpers/ledger.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import type { PrRef } from "../src/sessions.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -27,7 +27,7 @@ const fakeSession = (
   ref: PrRef,
   ledger = testLedger(emptyReviewState()),
   scope = createDisposerScope(),
-): Session => {
+): GitHubSession => {
   const account = fakeAccount();
   return {
     snapshotId: "snapshot-test",
@@ -377,7 +377,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
   // 5. Merge commits cannot be warmed
   {
     const ref = { owner: "octo", repo: "smoke", number: 1 };
-    const dummySession: Session = fakeSession(ref);
+    const dummySession: GitHubSession = fakeSession(ref);
     let openCount = 0;
     const manager = createSessionManager(
       async (_r, ledger) => {

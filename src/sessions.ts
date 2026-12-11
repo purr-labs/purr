@@ -2,20 +2,12 @@
 // review from (cwd → saved session path → bare auto-clone cache), and caching
 // one open Session per `owner/repo#number`.
 
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  realpathSync,
-  rmdirSync,
-  rmSync,
-  statSync,
-} from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { existsSync, lstatSync, readdirSync, rmdirSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { currentProcessReview, processEpoch, refKey } from "./processStamps.ts";
 export { refKey } from "./processStamps.ts";
 import { publishCheckAnnotationsUpdated } from "./events.ts";
+import { githubChangeRef } from "./providers/dispatch.ts";
 
 import * as git from "./git.ts";
 import type { GitHub } from "./github.ts";
@@ -23,6 +15,8 @@ import type { Connectivity } from "./connectivity.ts";
 import type { ViewedSync } from "./viewedSync.ts";
 import type { BaseChangeDeps } from "./baseChange.ts";
 import { createScopeDeps, type ScopeDeps } from "./scopeResolver.ts";
+import { canonicalPath } from "./canonicalPath.ts";
+import { isInsideLocalNamespace } from "./providers/local/namespace.ts";
 import {
   createPartitionedCache,
   createWeakOwnerMemo,
@@ -32,7 +26,7 @@ import {
   type PartitionedCache,
 } from "./cache.ts";
 import * as review from "./review.ts";
-import type { Session } from "./review.ts";
+import type { GitHubSession } from "./review.ts";
 import * as store from "./state.ts";
 import type { SessionSummary } from "./state.ts";
 import { publishOn, type Ledger } from "./ledger.ts";
@@ -131,7 +125,7 @@ const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
     ? { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number }
     : null;
 
-import { storageRoot, cacheDir } from "./hostStorage.ts";
+import { storageRoot, isManagedCloneDir, isPurrBareClone, repoGitDir } from "./hostStorage.ts";
 import { refuseDuringCooldown } from "./githubBudget.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
 import { githubRestoredChange } from "./providers/github/operations.ts";
@@ -174,46 +168,6 @@ export const isEmptyDir = (dir: string): boolean => {
 };
 
 /**
- * Whether `dir` is a real directory (lstat, not a symlink) with the bare-repo
- * shape purr creates: NO `.git` entry of any kind, AND a `HEAD` file and
- * an `objects` directory.
- */
-export const isPurrBareClone = (dir: string): boolean => {
-  try {
-    const dirStat = lstatSync(dir);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
-
-    // NO `.git` entry of any kind (neither file, directory, nor symlink).
-    try {
-      lstatSync(join(dir, ".git"));
-      return false;
-    } catch {
-      // Expected: `.git` does not exist.
-    }
-
-    // Must have a `HEAD` regular file.
-    try {
-      const headStat = statSync(join(dir, "HEAD"));
-      if (!headStat.isFile()) return false;
-    } catch {
-      return false;
-    }
-
-    // Must have an `objects` directory.
-    try {
-      const objectsStat = statSync(join(dir, "objects"));
-      if (!objectsStat.isDirectory()) return false;
-    } catch {
-      return false;
-    }
-
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-/**
  * Thrown when a cache slot exists but is not a bare clone purr owns, or its
  * remote origin is unknown. Mapped to HTTP 409 clone_unmanaged.
  */
@@ -224,26 +178,6 @@ export class UnmanagedCloneError extends Error {
     this.name = "UnmanagedCloneError";
   }
 }
-
-/**
- * Whether `dir` is a clone purr itself created — i.e. it resolves to
- * something under `cacheDir()/repos` and matches purr's bare clone shape.
- * A cwd clone, a saved `repoPath`, and a cache slot the user symlinked to their
- * own clone all answer false.
- */
-export const isManagedCloneDir = (dir: string): boolean => {
-  try {
-    if (lstatSync(dir).isSymbolicLink()) return false;
-    const real = realpathSync(dir);
-    const root = realpathSync(join(cacheDir(), "repos"));
-    const rel = relative(root, real);
-    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
-    return isPurrBareClone(real);
-  } catch {
-    // Either doesn't exist yet — in which case nothing purr owns is there.
-    return false;
-  }
-};
 
 /** Everything `resolveRepoDir` touches, injectable so tests need no git or gh. */
 export interface ResolveDeps {
@@ -304,10 +238,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export const resolveRepoDir = async (ref: PrRef, deps: ResolveDeps): Promise<string> => {
   const repo = `${ref.owner}/${ref.repo}`;
   const cwd = deps.cwd();
-  if (sameRepo(await deps.remoteRepoOf(cwd), repo)) return cwd;
+  if (sameRepo(await deps.remoteRepoOf(repoGitDir(cwd)), repo)) return cwd;
   for (const saved of deps.savedSessions()) {
     if (!sameRepo(saved.repo, repo) || !saved.repoPath) continue;
-    if (deps.exists(saved.repoPath) && sameRepo(await deps.remoteRepoOf(saved.repoPath), repo)) {
+    if (
+      deps.exists(saved.repoPath) &&
+      sameRepo(await deps.remoteRepoOf(repoGitDir(saved.repoPath)), repo)
+    ) {
       return saved.repoPath;
     }
   }
@@ -342,6 +279,18 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
     // wait for it to finish (ignoring its outcome), then re-check/clone exclusively under our own account/generation.
     return running.promise.catch(() => {}).then(() => cacheCloneAt(dir, repo, deps));
   }
+  // Where the slot really leads: refused before anything is removed or made there when a
+  // link takes it into a local provider's storage. The clone is made at this canonical path.
+  const destination = (): string => {
+    const target = canonicalPath(dir);
+    if (isInsideLocalNamespace(target)) {
+      throw new UnmanagedCloneError(
+        dir,
+        `${dir} leads into a local provider's storage — refusing to remove or clone there`,
+      );
+    }
+    return target;
+  };
   const work = (async () => {
     if (deps.exists(dir)) {
       const checkEmpty = deps.isEmptyDir ?? isEmptyDir;
@@ -351,6 +300,7 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
           // Non-recursive: if another process started cloning into the slot
           // in between, rmdir fails with ENOTEMPTY instead of deleting its files.
           const doRmdir = deps.rmdir ?? rmdirSync;
+          destination();
           doRmdir(dir);
         } catch (error) {
           if (isRecord(error) && error.code === "ENOENT") {
@@ -371,7 +321,7 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
             `${dir} is not a bare clone purr created — refusing to overwrite`,
           );
         }
-        const remote = await deps.remoteRepoOf(dir);
+        const remote = await deps.remoteRepoOf(repoGitDir(dir));
         if (sameRepo(remote, repo)) return;
         if (remote === null) {
           throw new UnmanagedCloneError(
@@ -380,12 +330,13 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
           );
         }
         // A purr bare clone whose origin is definitely a different GitHub repo; replace it.
+        destination();
         deps.remove(dir);
       }
     }
     const clone = deps.clone;
     if (!clone) throw new Error("resolveRepoDir requires a clone function");
-    await clone(repo, dir);
+    await clone(repo, destination());
     try {
       await deps.onCloneComplete?.(dir);
     } catch (error) {
@@ -409,7 +360,7 @@ export type ViewerRefreshOutcome = "published" | "stale" | "failed";
 
 /** One open PR: the session plus its memoized (git-spawn-heavy) commit views. */
 export interface SessionEntry {
-  session: Session;
+  session: GitHubSession;
   commitViews: (mode: WhitespaceMode) => Promise<CommitView[]>;
   reviewPayload?: ReviewPayload;
   reviewPayloadStale?: boolean;
@@ -467,7 +418,7 @@ export interface SessionManager {
   /** Real filesystem directories of all currently open sessions. */
   openDirs?: () => string[];
   /** Peek the currently open session for `ref`, if already loaded. */
-  peek: (ref: PrRef) => Session | undefined;
+  peek: (ref: PrRef) => GitHubSession | undefined;
   /** Peek the currently open session entry for `ref`, if already loaded. */
   peekEntry: (ref: PrRef) => SessionEntry | undefined;
   /** Mark that the local copy of this PR is gone */
@@ -600,11 +551,11 @@ export const createOpenFn =
   async (
     ref: PrRef,
     ledger: Ledger,
-    previous?: Session,
+    previous?: GitHubSession,
     options?: RebuildOptions,
     /** The identity the caller resolved for `ref`: overrides the fixed deps above. */
     bound?: BoundDeps,
-  ): Promise<Session> => {
+  ): Promise<GitHubSession> => {
     const github = bound?.github ?? explicitGithub;
     const viewedSync = bound?.viewedSync ?? explicitViewedSync;
     const baseChangeDeps = bound?.baseChangeDeps ?? explicitBaseChangeDeps;
@@ -666,25 +617,22 @@ export const createOpenFn =
       const runner = git.defaultGitRunner;
       const configPath = await purrGitConfig({ git: runner, scope: ownerScope });
       const auth = gitAuth(lease, canonicalUrl, configPath);
-      const root = cacheDir();
-      if (!existsSync(root)) {
-        try {
-          mkdirSync(root, { recursive: true });
-        } catch {
-          // ignore
-        }
-      }
+      // The URL check and the clone both start in GitHub's own directory, and the clone's
+      // destination is absolute: the launch's git policy follows the cache, never the
+      // process's working directory.
+      const root = git.githubGitDir();
       const unchanged = await verifyUrlUnchanged(canonicalUrl, {
         cwd: root,
         env: auth.env,
         args: auth.args,
       });
       const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl, configPath);
-      const cloneArgs = [...finalAuth.args, "clone", "--bare", canonicalUrl, cloneDir];
+      const cloneArgs = [...finalAuth.args, "clone", "--bare", canonicalUrl, resolve(cloneDir)];
       const authRunner = git.createAuthGitRunner({
         account: gh.account,
         lease: unchanged ? lease : null,
         env: finalAuth.env,
+        cwd: root,
       });
       await authRunner.run(cloneArgs);
     };
@@ -708,14 +656,16 @@ export const createOpenFn =
       // a config file and nothing else.
       ...(eager && onCloneComplete ? { onCloneComplete } : {}),
     });
-    if (isManagedCloneDir(dir)) {
+    // Ownership is decided on the path as selected; git runs at `repoGitDir`'s.
+    const managed = isManagedCloneDir(dir);
+    if (managed) {
       await normalizeCacheClone(dir, host, repo);
     }
     const session = await review.openSessionFor({
       repo,
       number: at.number,
-      dir,
-      managed: isManagedCloneDir(dir),
+      dir: repoGitDir(dir),
+      managed,
       ledger,
       deps: reviewDeps,
       capabilities,
@@ -829,13 +779,13 @@ interface OpenRecord {
 }
 
 export type CommitViewsCache = PartitionedCache<
-  Session,
+  GitHubSession,
   string,
   { views: CommitView[]; complete: boolean }
 >;
 
 const build = (
-  session: Session,
+  session: GitHubSession,
   commitViewsCache: CommitViewsCache,
   reviewPayload?: ReviewPayload,
   reviewPayloadStale?: boolean,
@@ -879,12 +829,12 @@ export interface SessionCacheOps {
     ledger: Ledger,
     account?: Account,
   ) => SessionLoadResult | Promise<SessionLoadResult>;
-  save?: (ref: PrRef, session: Session, context: SessionWriteContext) => unknown;
+  save?: (ref: PrRef, session: GitHubSession, context: SessionWriteContext) => unknown;
   delete?: (ref: PrRef) => void | Promise<void>;
 }
 
 /** A session must serve its ledger's state: anything else was loaded before the lock. */
-const owned = (session: Session, ledger: Ledger): Session => {
+const owned = (session: GitHubSession, ledger: Ledger): GitHubSession => {
   if (session.ledger !== ledger || session.state !== ledger.state) {
     throw new Error(`a session for ${ledger.key} was built on another ledger`);
   }
@@ -916,7 +866,7 @@ export interface SessionManagerOptions {
    * builds: the server drops what that account kept for the PR (its viewer slice and the
    * PR's per-PR controllers), as an explicit rebind does.
    */
-  onSuperseded?: (ref: PrRef, session: Session) => void;
+  onSuperseded?: (ref: PrRef, session: GitHubSession) => void;
 }
 
 export const createSessionManager = (
@@ -929,10 +879,10 @@ export const createSessionManager = (
   openFn: (
     ref: PrRef,
     ledger: Ledger,
-    previous?: Session,
+    previous?: GitHubSession,
     options?: RebuildOptions,
     bound?: BoundDeps,
-  ) => Session | Promise<Session>,
+  ) => GitHubSession | Promise<GitHubSession>,
   cache?: SessionCacheOps,
   /** Who owns which PR in this process: every open acquires its PR first (spec §2.5). */
   owners: PrOwners = createPrOwners(),
@@ -940,7 +890,7 @@ export const createSessionManager = (
   reviewDeps?: review.ReviewDeps | ((ref: PrRef) => review.ReviewDeps),
   onBackgroundRebuild?: (
     ref: PrRef,
-    session: Session,
+    session: GitHubSession,
     stillCurrent: () => boolean,
     refillChecks?: boolean,
   ) => void,
@@ -985,7 +935,7 @@ export const createSessionManager = (
   };
   // One commit-views cache per owner scope; fixed deps have one, checked here.
   const commitViewsFor = createWeakOwnerMemo((scope: DisposerScope): CommitViewsCache =>
-    createPartitionedCache<Session, string, { views: CommitView[]; complete: boolean }>(
+    createPartitionedCache<GitHubSession, string, { views: CommitView[]; complete: boolean }>(
       {
         name: "session-commit-views",
         invalidation: {
@@ -1029,16 +979,17 @@ export const createSessionManager = (
         if (updated) {
           managed.resetViews();
         }
-        publishCheckAnnotationsUpdated({
-          owner: ref.owner,
-          repo: ref.repo,
-          number: ref.number,
+        publishCheckAnnotationsUpdated(githubChangeRef(ref), {
           commit: session.head,
         });
       },
     });
   };
-  const runCommitsDrain = async (ref: PrRef, key: string, session: Session): Promise<void> => {
+  const runCommitsDrain = async (
+    ref: PrRef,
+    key: string,
+    session: GitHubSession,
+  ): Promise<void> => {
     if (session.commitsPaging !== "loading" || !session.pr.commitsCursor) return;
     const stillCurrent = (): boolean =>
       entries.get(key)?.managed?.entry.session === session &&
@@ -1093,7 +1044,7 @@ export const createSessionManager = (
   const buildEntry = (
     ref: PrRef,
     deps: review.ReviewDeps | undefined,
-    session: Session,
+    session: GitHubSession,
     reviewPayload?: ReviewPayload,
     reviewPayloadStale?: boolean,
     viewerStale?: boolean,
@@ -1280,7 +1231,7 @@ export const createSessionManager = (
       initialAccountState?.kind === "signed-in" ? initialAccountState.principal : null;
 
     /** The session serving now, when it is this build's account's: another's is never carried over. */
-    const servingOfThisAccount = (): Session | undefined => {
+    const servingOfThisAccount = (): GitHubSession | undefined => {
       const record = entries.get(key);
       return record?.bound?.account === bound?.account ? record?.managed?.entry.session : undefined;
     };

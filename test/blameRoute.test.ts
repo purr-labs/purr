@@ -33,7 +33,7 @@ import type {
   HistoryPayload,
 } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import type { SessionEntry } from "../src/sessions.ts";
 import { withLedger } from "./helpers/ledger.ts";
 
@@ -61,7 +61,7 @@ void test("requireLineRange: rejects exponential-notation garbage before it reac
 void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects", async () => {
   const scope = createDisposerScope();
   const account = fakeAccount();
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     ...sessionChangeOf({ commits: [{ oid: "commit-oid" }] } as unknown as Parameters<
@@ -87,7 +87,7 @@ void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects
 void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blame's parent rev)", async () => {
   const scope = createDisposerScope();
   const account = fakeAccount();
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     ...sessionChangeOf({
@@ -149,7 +149,7 @@ void test("requireKnownPath: rejects a path this PR never touched", async () => 
   const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const scope = createDisposerScope();
   const account = fakeAccount();
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     ...sessionChangeOf({

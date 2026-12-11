@@ -19,7 +19,8 @@ import { initShallowClone, makeScratchRemote } from "./helpers/scratchRemote.ts"
 import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { cloneCachePath, isManagedCloneDir } from "../src/sessions.ts";
+import { cloneCachePath } from "../src/sessions.ts";
+import { isManagedCloneDir } from "../src/hostStorage.ts";
 import type { SessionManager } from "../src/sessions.ts";
 import { createDeepener } from "../src/deepen.ts";
 import type { Deepener, DeepenerOptions } from "../src/deepen.ts";

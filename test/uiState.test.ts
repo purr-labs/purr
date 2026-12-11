@@ -740,6 +740,24 @@ void test("eviction never drops a PR bucket belonging to an OPEN tab", (t) => {
   assert.deepEqual(state.prs[openKey], { path: "kept.ts" });
 });
 
+void test("eviction never drops the bucket of a local change's OPEN tab", (t) => {
+  useTempStateDir(t);
+  const state = uiState.load("/work/repo");
+  // Shown as GitHub's `o/r#1`, keyed by its own locator.
+  const openKey = "testlocal:local:sandbox#1";
+  uiState.patchPr(state, openKey, { path: "kept.ts" });
+  state.touched[openKey] = 1;
+  uiState.patchSession(state, "/work/repo", {
+    tabs: [{ owner: "o", repo: "r", number: 1, locator: openKey }],
+  });
+  for (let index = 0; index < uiState.MAX_PR_ENTRIES + 5; index++) {
+    uiState.patchPr(state, `o/r#${1000 + index}`, { scope: "head" });
+    state.touched[`o/r#${1000 + index}`] = 2000 + index;
+  }
+  uiState.patchPr(state, "o/r#9999", { scope: "head" });
+  assert.deepEqual(state.prs[openKey], { path: "kept.ts" });
+});
+
 void test("session buckets are themselves capped", (t) => {
   useTempStateDir(t);
   const state = uiState.load("/work/repo");
@@ -1089,4 +1107,24 @@ void test("GET .../merge reports an unresolvable PR as a boxError, keeping opera
   assert.equal(payload.box, null);
   assert.match(payload.boxError?.error ?? "", /could not resolve to a PullRequest: octo\/smoke#1/);
   assert.ok(Array.isArray(payload.operations));
+});
+
+void test("the PR ui-state route bounds the number for GitHub's PRs and local changes alike", async (t) => {
+  useTempStateDir(t);
+  const base = await startTestServer(t);
+  const route = (locator: string): string => `/api/ui-state/pr/${encodeURIComponent(locator)}`;
+  for (const locator of ["github:github.com:octo/purr#7", "testlocal:local:purr#8"]) {
+    assert.equal((await putJson(base, route(locator), { path: "a.ts" })).status, 200, locator);
+  }
+  for (const locator of [
+    "github:github.com:octo/purr#1234567890",
+    "testlocal:local:purr#1234567890",
+  ]) {
+    assert.notEqual((await putJson(base, route(locator), { path: "a.ts" })).status, 200, locator);
+  }
+  const { prs } = await getState(base);
+  assert.deepEqual(Object.keys(prs).toSorted(), [
+    "github:github.com:octo/purr#7",
+    "testlocal:local:purr#8",
+  ]);
 });

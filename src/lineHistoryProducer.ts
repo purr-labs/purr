@@ -19,7 +19,7 @@ import type { LineHistoryEnding, LineHistoryEntry, LineHistoryStart } from "@pur
 import type { CorrespondenceService } from "./correspondenceService.ts";
 import { responseErrorText } from "./responseErrors.ts";
 import { historyState, readIgnoreList, RepoMissingError, shallowRoots } from "./git.ts";
-import { type DisposerScope, type SessionOwner } from "./cache.ts";
+import { type DisposerScope, type CacheOwner } from "./cache.ts";
 import {
   step as defaultStep,
   type StepContext,
@@ -87,7 +87,7 @@ export interface Producer {
 export interface ProducerSession {
   dir: string;
   pr: { commits: readonly { oid: string }[] };
-  owner: SessionOwner;
+  owner: CacheOwner;
 }
 
 export interface ProducerDeps {

@@ -1349,6 +1349,8 @@ export const UNSUPPORTED_CODE = "unsupported";
 export interface SessionPayload {
   /** The PR this session is: a tab opened by its locator alone takes its details from here. */
   ref: PrRefPayload;
+  /** What a local change's provider adds to its session, under the provider's name. */
+  provider?: Readonly<Record<string, unknown>>;
   /** The poller's current checks answer, included on a successful refresh when available. */
   refreshedChecks?: PrChecksPayload;
   snapshotId?: string;
@@ -1934,6 +1936,11 @@ export interface PrRefPayload {
    * client holds a PR only by a ref the server gave it.
    */
   locator: string;
+  /**
+   * Whether opening the change needs a GitHub account: true for a GitHub PR, false for a change
+   * a local provider serves. Set on every ref the server sends.
+   */
+  needsAccount?: boolean;
 }
 
 /**
@@ -2425,6 +2432,8 @@ export interface PrIdentity<Stack = PrStack> {
   asOf: string;
   /** ISO 8601 — when this identity record was observed by the poller. */
   observedAt?: string;
+  /** The change this identity is of, as the server names it (`PrRefPayload`). */
+  ref?: PrRefPayload;
 }
 
 /** The GET /api/prs/identity response. */
@@ -3271,6 +3280,8 @@ export interface PrActivityPayload<Summary = PrStackSummary, Stack = PrStack> {
    * across both status and identity poller tiers.
    */
   readyToMerge?: boolean;
+  /** The change this activity is of, as the server names it (`PrRefPayload`). */
+  ref?: PrRefPayload;
 }
 
 /** The result of the most recent completed outbox replay, for the "Synced N" snackbar. */

@@ -77,7 +77,7 @@ export interface Stamp {
 export class PublishInsideReadError extends Error {}
 
 export interface Ledger {
-  /** `owner/repo#n`, lowercased: the same key as `reviewKey`. */
+  /** The change's `changeKey` (`owner/repo#n`, lowercased, for GitHub): the same key as `reviewKey`. */
   readonly key: string;
   readonly repo: string;
   readonly number: number;
@@ -147,6 +147,11 @@ export interface LedgerInit {
   save?: (repo: string, pr: number, state: ReviewState) => void;
   /** Called on each admission (the owner registry's recency). */
   onAdmit?: () => void;
+  /**
+   * The key the ledger is held and its Undo published under: the change's `changeKey`. Defaults
+   * to `ledgerKey(repo, number)`, GitHub's.
+   */
+  key?: string;
 }
 
 export const ledgerKey = (repo: string, number: number): string => legacyKeyOfSlug(repo, number);
@@ -158,8 +163,8 @@ export const createLedger = ({
   state,
   save = store.save,
   onAdmit,
+  key = ledgerKey(repo, number),
 }: LedgerInit): Ledger => {
-  const key = ledgerKey(repo, number);
   let closing = false;
   let admitted = 0;
   let drained: (() => void) | null = null;

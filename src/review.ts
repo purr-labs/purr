@@ -3,8 +3,17 @@ import { isDeepStrictEqual } from "node:util";
 import { SESSION_VIEWER_FIELDS } from "@purr/api-types";
 import { mapBounded } from "./mapBounded.ts";
 import { UnservedOperationError, type CapabilitySource } from "./providers/capabilities.ts";
-import { localChangeAt, type LocalChange, type LocalChanges } from "./providers/localChanges.ts";
-import { parsePrRef } from "@purr/github-refs";
+import {
+  createChangeDispatch,
+  githubChangeRef,
+  type ChangeDispatch,
+  type ChangeRef,
+  type LocalChangeId,
+  type LocalProviders,
+} from "./providers/dispatch.ts";
+import { GITHUB_PROVIDER, legacyKey } from "./providers/github/prKeys.ts";
+import { locatorProvider } from "./providers/localLocator.ts";
+import type { LocalSessions } from "./providers/localSessions.ts";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
 import { githubSessionChange, type GitHubSource } from "./providers/github/operations.ts";
 import {
@@ -61,7 +70,7 @@ import { changedSinceReview } from "./changedSinceReview.ts";
 import { coverageCounts, scopeCoverage, scopeTally, type FileCoverage } from "./coverage.ts";
 import { scopeDiffFailed, scopeDiffLoad, unplacedReviewCount } from "./marks.ts";
 import { diffPosition } from "./commitAnchor.ts";
-import { baseChangedSince, type BaseChangeDeps } from "./baseChange.ts";
+import { baseChangedSince, baseChangesAfter, type BaseChangeDeps } from "./baseChange.ts";
 
 import * as viewedSync from "./viewedSync.ts";
 import type { ViewedSync as ViewedSyncType } from "./viewedSync.ts";
@@ -85,7 +94,7 @@ import {
 export { DisposedError, ownerOf, type SessionOwner };
 
 export const sessionScopeOf = (session: Session): DisposerScope => {
-  return ownerOf(session).scope;
+  return session.owner.scope;
 };
 
 export interface ReviewCaches {
@@ -337,14 +346,12 @@ const githubOperationsOn = (
     capabilities,
   );
 
-/** An open review, bundling the PR, its diff range, and persisted progress. */
-export interface Session {
+/** What every open review holds, whichever provider serves its change. */
+interface SessionCommon {
   snapshotId: string;
   repo: string;
   /** The change under review, in purr's own shape: what every consumer reads. */
   pr: Change;
-  /** Which provider serves the change, and what it keeps of it (`ChangeSource`). */
-  source: ChangeSource;
   head: string;
   base: string;
   state: ReviewState;
@@ -411,10 +418,52 @@ export interface Session {
    * action and annotates nothing.
    */
   clone?: SessionClonePayload;
+}
+
+/** An open review of a GitHub pull request, served as the account in `owner`. */
+export interface GitHubSession extends SessionCommon {
+  /** GitHub, with its own answer the change was opened from. */
+  source: GitHubSource;
   deps?: ReviewDeps;
   owner: SessionOwner;
   account: Account;
 }
+
+/**
+ * An open review of a change a local provider serves. It holds no account, lease or GitHub
+ * dependency: only its ledger, its clone and the scope its caches live in.
+ */
+export interface LocalSession extends SessionCommon {
+  source: LocalSource;
+  /** The change, as the dispatcher resolved it. */
+  change: LocalChangeId;
+  deps?: undefined;
+  owner: { scope: DisposerScope; account?: undefined };
+  account?: undefined;
+}
+
+/** An open review, bundling the change, its diff range, and persisted progress. */
+export type Session = GitHubSession | LocalSession;
+
+/** Whether `session` is GitHub's: the narrowing every read of its account goes through. */
+export const isGitHubSession = (session: Session): session is GitHubSession =>
+  session.source.provider === "github";
+
+/** The change `session` is of, as an event names it: a local change by its id, never by triple. */
+export const eventChangeOf = (session: Session): ChangeRef => {
+  if (!isGitHubSession(session)) return session.change;
+  const [owner = "", repo = ""] = session.repo.split("/");
+  return githubChangeRef({ owner, repo, number: session.pr.number });
+};
+
+/**
+ * `session` as GitHub's, where only a GitHub session can be: a ledger or callback of GitHub's own
+ * registries, which a local change never enters. Throws for a local change's session.
+ */
+export const asGitHubSession = (session: Session): GitHubSession => {
+  if (!isGitHubSession(session)) throw new Error("a local change's session reached GitHub's path");
+  return session;
+};
 
 /** Options for producing a diff scoped to the session. */
 export interface DiffForOptions {
@@ -446,10 +495,10 @@ const LANE_WAIT_MS = 5_000;
  */
 export type ChangeSource = GitHubSource | LocalSource;
 
-/** A session's change, and the provider serving it. */
+/** A GitHub session's change, and GitHub's own answer it was opened from. */
 export interface SessionChange {
   pr: Change;
-  source: ChangeSource;
+  source: GitHubSource;
 }
 
 /** A change where it is now (`owner/repo`), and what it is there. */
@@ -563,9 +612,9 @@ const buildSession = async (
   ledger: Ledger,
   laneBusyWhen?: () => boolean,
   deps?: ReviewDeps,
-  previous?: Session,
+  previous?: GitHubSession,
   keepSnapshotId = false,
-): Promise<Session> => {
+): Promise<GitHubSession> => {
   // When a previous session for the same head already holds more of the PR's
   // commits than this first page (drained from GitHub, or listed by the
   // clone), carry that list forward so a rebuild for the same head does not
@@ -584,27 +633,27 @@ const buildSession = async (
   const acct = deps?.account ?? deps?.github?.account;
   if (!ownerScope) throw new Error("buildSession requires an owner scope");
   if (!acct) throw new Error("buildSession requires an account");
-  // The provider brings the change's commits into the clone: a change its own provider serves
-  // fetches with that provider, holding no identity; GitHub's fetches as the serving account.
-  const { head, base, history, baseIsMergeBase, commits } =
-    source.provider === "local"
-      ? await source.fetch(dir, effectivePr)
-      : await fetchFromGitHub(repo, effectivePr, {
-          dir,
-          managed,
-          previous,
-          laneBusyWhen,
-          deps,
-          account: acct,
-          scope: ownerScope,
-        });
+  // GitHub brings the change's commits into the clone, fetched as the serving account.
+  const { head, base, history, baseIsMergeBase, commits } = await fetchFromGitHub(
+    repo,
+    effectivePr,
+    {
+      dir,
+      managed,
+      previous,
+      laneBusyWhen,
+      deps,
+      account: acct,
+      scope: ownerScope,
+    },
+  );
   // More commits remain while the provider names a next page, whatever its count says; only a
   // clone that already listed past the provider's page leaves nothing to read.
   const commitsCursor =
     commits.length > effectivePr.commits.length ? undefined : effectivePr.commitsCursor;
   const state = ledger.state;
   const owner: SessionOwner = { scope: ownerScope, account: acct };
-  const session: Session = {
+  const session: GitHubSession = {
     snapshotId: keepSnapshotId && previous ? previous.snapshotId : randomUUID(),
     repo,
     pr: {
@@ -681,33 +730,120 @@ export const ledgerForCli = async (
   }
 };
 
-/** The local change `target` names, when it names one registered in `localChanges`. */
-const localChangeNamed = (
+/**
+ * Builds the session of a change a local provider serves, from local dependencies only: the
+ * change's bound `source` (its operations and its fetch), its ledger, its clone and the scope its
+ * caches live in. No account, lease or GitHub client is reachable from it.
+ */
+export const buildLocalSession = async (
+  change: LocalChangeId,
+  source: LocalSource,
+  { ledger, dir, scope }: { ledger: Ledger; dir: string; scope: DisposerScope },
+): Promise<LocalSession> => {
+  const pr = await source.operations.open();
+  const { head, base, history, baseIsMergeBase, commits } = await source.fetch(dir, pr);
+  // More commits remain while the provider names a next page, unless the clone listed past it.
+  const commitsCursor = commits.length > pr.commits.length ? undefined : pr.commitsCursor;
+  return {
+    snapshotId: randomUUID(),
+    repo: `${change.display.owner}/${change.display.repo}`,
+    pr: { ...withoutCursor({ ...pr, commits }), ...(commitsCursor ? { commitsCursor } : {}) },
+    source,
+    change,
+    head,
+    base,
+    baseIsMergeBase,
+    ...(commitsCursor ? { commitsPaging: "loading" } : {}),
+    state: ledger.state,
+    ledger,
+    dir,
+    clone: { managed: false, history },
+    owner: { scope },
+  };
+};
+
+/** What a terminal command opens a local provider's change with. */
+export interface LocalOpen {
+  dispatch: ChangeDispatch;
+  sessions: LocalSessions;
+}
+
+/**
+ * What a terminal command's `target` names: a local provider's change (opened through that
+ * provider), or the text GitHub resolves. A locator is always resolved by a dispatcher (`local`'s,
+ * or one with no local provider registered, on `github`'s host), its refusal thrown as its error;
+ * a GitHub locator becomes its `owner/repo#number`.
+ */
+const cliTarget = async (
   target: string | undefined,
-  localChanges: LocalChanges,
-  origin: string,
-): LocalChange | undefined => {
-  const named = target === undefined ? null : parsePrRef(target.trim(), { origin });
-  return named ? localChangeAt(localChanges, named) : undefined;
+  github: GitHub | undefined,
+  local: LocalOpen | undefined,
+): Promise<{ local: LocalChangeId; open: () => Promise<LocalSession> } | { text?: string }> => {
+  const text = target?.trim();
+  if (text === undefined || locatorProvider(text) === null) {
+    return target === undefined ? {} : { text: target };
+  }
+  const dispatch =
+    local?.dispatch ??
+    createChangeDispatch({
+      providers: new Map(),
+      host: () => requireGitHub(github).account.host().host,
+      origin: () => requireGitHub(github).account.host().web,
+    });
+  const resolution = await dispatch.resolveLocator(text);
+  if ("refused" in resolution) throw new Error(resolution.refused.error);
+  const { id } = resolution;
+  if (id.kind === "github") return { text: legacyKey(id.ref) };
+  if (!local) throw new Error(`no local provider serves ${text}`);
+  return { local: id, open: () => local.sessions.open(id) };
+};
+
+/**
+ * Why a terminal command cannot act on `target`, decided before any account exists: text naming
+ * a local provider's change that none of `providers` (none, on the command line today) serves.
+ * Null for anything else, which the command resolves as before.
+ */
+export const terminalLocatorRefusal = (
+  target: string | undefined,
+  providers: LocalProviders = new Map(),
+): string | null => {
+  const text = target?.trim();
+  const provider = text === undefined ? null : locatorProvider(text);
+  if (text === undefined || provider === null || provider === GITHUB_PROVIDER) return null;
+  // A local provider's locator names no GitHub host: the host is never read.
+  const classified = createChangeDispatch({
+    providers,
+    host: () => {
+      throw new Error("a local locator read the GitHub host");
+    },
+    origin: () => {
+      throw new Error("a local locator read the GitHub origin");
+    },
+  }).classifyLocator(text);
+  return "refused" in classified ? classified.refused.error : null;
+};
+
+const requireGitHub = (github: GitHub | undefined): GitHub => {
+  if (!github) throw new Error("openSession requires github in deps");
+  return github;
 };
 
 /**
  * Opens a PR resolved from the cwd's repo (the classic `purr [pr]` path). A target naming a
- * registered local change opens through its provider, before any GitHub read or lease.
+ * local provider's change opens through that provider, before any GitHub read or lease.
  */
 export const openSession = async (
   target: string | undefined,
   owners: PrOwners,
   cliDeps: Omit<ReviewDeps, "capabilities">,
   source: CapabilitySource,
-  localChanges: LocalChanges = new Map(),
+  local?: LocalOpen,
 ): Promise<Session> => {
-  const gh = cliDeps.github;
-  if (!gh) throw new Error("openSession requires github in deps");
-  const local = localChangeNamed(target, localChanges, gh.account.host().web);
-  if (local) return local.open();
+  const named = await cliTarget(target, cliDeps.github, local);
+  if ("local" in named) return named.open();
+  const gh = requireGitHub(cliDeps.github);
   const capabilities = source(gh.account.host().host);
-  const { repo, pr } = await gh.pullRequest(target, { capabilities });
+  const { repo, pr } = await gh.pullRequest(named.text, { capabilities });
   // The session is the PR's own repo throughout: its ledger, its reads and its writes. The cwd
   // clone is what the commits are fetched into, so a PR of another repo has nothing to build on.
   const cloneRepo = await gh.currentRepo();
@@ -744,14 +880,12 @@ export const syncCommand = async (
   owners: PrOwners,
   cliDeps: Omit<ReviewDeps, "capabilities">,
   source: CapabilitySource,
-  localChanges: LocalChanges = new Map(),
+  local?: LocalOpen,
 ): Promise<SyncViewedResult> => {
   // Sync pushes Viewed marks to GitHub: a local change's provider has none to push to.
-  const origin = cliDeps.github?.account.host().web;
-  if (origin !== undefined && localChangeNamed(target, localChanges, origin)) {
-    throw new UnservedOperationError("sync");
-  }
-  return syncViewed(await openSession(target, owners, cliDeps, source, localChanges));
+  const named = await cliTarget(target, cliDeps.github, local);
+  if ("local" in named) throw new UnservedOperationError("sync");
+  return syncViewed(await openSession(named.text, owners, cliDeps, source));
 };
 
 /** Options for opening a PR against an explicit repo and clone directory. */
@@ -784,7 +918,7 @@ export interface OpenSessionForOptions {
   viewedSync?: ViewedSyncType;
   baseChangeDeps?: BaseChangeDeps;
   expectedPrId?: string;
-  previous?: Session;
+  previous?: GitHubSession;
   /**
    * The change already located (`locateChange`), and `repo` its location: built from as it
    * is, never read again. Without it, the change is located here.
@@ -811,7 +945,7 @@ export const openSessionFor = async ({
   located: explicitLocated,
   keepSnapshotId,
   capabilities,
-}: OpenSessionForOptions): Promise<Session> => {
+}: OpenSessionForOptions): Promise<GitHubSession> => {
   const effectiveDeps: ReviewDeps = {
     ...deps,
     capabilities,
@@ -1001,7 +1135,7 @@ export const commitChecksPayload = async (
   session: Session,
   currentGeneration?: number,
 ): Promise<CommitChecksPayload> => {
-  const gen = currentGeneration !== undefined ? currentGeneration : session.account.generation();
+  const gen = currentGeneration !== undefined ? currentGeneration : session.account?.generation();
   const checksMap = gen !== undefined ? validCommitChecks(session, gen) : session.commitChecks;
   const loading = Boolean(checksMap && session.commitChecksPaging === "loading");
   const shapes = await commitShapes(session);
@@ -1659,9 +1793,38 @@ export const getRereadController = (account: Account, scope: DisposerScope): Rer
  * Answers whether the last review moved (another review, or none).
  */
 export const rereadLastReview = (session: Session): Promise<boolean> => {
+  // Re-reads run per account; a local change's are its provider's own.
+  if (!isGitHubSession(session)) return rereadLocalLastReview(session);
   const scope = sessionScopeOf(session);
   const controller = getRereadController(session.account, scope);
   return controller.reread(session);
+};
+
+/**
+ * A local change's last own review, read from its provider, installed as the session's "since my
+ * review" anchor (with its viewer and review commits). Answers whether the anchor moved. The
+ * provider names no other logins of the user's. Its base changes are not replayed (there is no
+ * GitHub to ask which head a retarget merged): any after the review counts as a changed base.
+ */
+const rereadLocalLastReview = async (session: LocalSession): Promise<boolean> => {
+  const before = reviewAnchor(session.lastReview);
+  const history = await session.source.operations.lastReview([]);
+  const next = history.review
+    ? await lastReviewPayloadFor(
+        session,
+        history.review,
+        baseChangesAfter(history.baseChanges, history.review.submittedAt).length > 0,
+        undefined,
+        history.reviewCommits,
+      )
+    : null;
+  await publishOn(session, () => {
+    session.viewerLogin = history.login;
+    session.reviewCommits = history.reviewCommits;
+    session.reviewCommitsBefore = history.reviewCommitsBefore;
+    session.lastReview = next;
+  });
+  return reviewAnchor(session.lastReview) !== before;
 };
 
 /** Whether last review `a` was submitted after `b` (none counts as oldest). */
@@ -2126,8 +2289,9 @@ export const attachLastReview = async (
     session,
     () => {
       session.viewerLogin = nextViewerLogin;
-      const curState = session.account.state();
-      session.principal = curState.kind === "signed-in" ? curState.principal : undefined;
+      // A local change has no account, so no principal.
+      const curState = session.account?.state();
+      session.principal = curState?.kind === "signed-in" ? curState.principal : undefined;
       session.reviewCommits = nextReviewCommits;
       session.reviewCommitsBefore = nextReviewCommitsBefore;
       session.lastReview = nextLastReview;

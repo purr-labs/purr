@@ -12,20 +12,37 @@ import { resolvePrText, type PrResolveDeps } from "../src/prResolve.ts";
 import { prApiPath } from "@purr/api-types";
 
 import { parsePrPath, startServer } from "../src/server.ts";
+import { createChangeDispatch, githubChangeId } from "../src/providers/dispatch.ts";
 import { isRecord } from "../src/moveService.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { LOCAL_TEST_COLUMN, TEST_PROVIDER } from "./helpers/localProvider.ts";
 import { initRepo } from "./helpers/prServer.ts";
 
 const GHE = "ghe.example:8443";
 const ORIGIN = `https://${GHE}`;
 
+/** The server's dispatcher on the GHE host, with no local provider. */
+const dispatch = createChangeDispatch({
+  providers: new Map(),
+  host: () => GHE,
+  origin: () => ORIGIN,
+});
+
 /** Resolve with fakes: every current-repo read and argument lookup is recorded, in order. */
-const resolver = (currentRepo: string | null = "octo/smoke") => {
+const resolver = (currentRepo: string | null = "octo/smoke", changes = dispatch) => {
   const calls: string[] = [];
+  /** Every read of the served host or origin. */
+  const hostReads: string[] = [];
   const deps: PrResolveDeps = {
-    host: GHE,
-    origin: ORIGIN,
+    host: () => {
+      hostReads.push("host");
+      return GHE;
+    },
+    origin: () => {
+      hostReads.push("origin");
+      return ORIGIN;
+    },
     currentRepo: () => {
       calls.push("current repo");
       return Promise.resolve(currentRepo);
@@ -37,8 +54,9 @@ const resolver = (currentRepo: string | null = "octo/smoke") => {
         return Promise.resolve({ owner: "octo", repo: "smoke", number: 0 });
       return Promise.reject(new Error(`no pull requests found for branch "${text}"`));
     },
+    resolveLocator: (locator) => changes.resolveLocator(locator),
   };
-  return { calls, resolve: (text: string) => resolvePrText(text, deps) };
+  return { calls, hostReads, resolve: (text: string) => resolvePrText(text, deps) };
 };
 
 const located = (owner: string, repo: string, number: number) => ({
@@ -48,6 +66,7 @@ const located = (owner: string, repo: string, number: number) => ({
     repoName: repo,
     repoOwner: owner,
     number,
+    needsAccount: true,
   },
 });
 
@@ -65,6 +84,11 @@ void test("resolve accepts every input form and mints the locator", async () => 
     // A legacy location hash.
     ["#pr=octo/smoke/7", located("octo", "smoke", 7)],
     ["#pr=Octo/Smoke/7&file=a.ts&view=split", located("octo", "smoke", 7)],
+    // A location hash naming the PR by its locator.
+    [
+      `#pr=${encodeURIComponent(`github:${GHE}:octo/smoke#7`)}&file=a.ts`,
+      located("octo", "smoke", 7),
+    ],
     // A command-line argument: a branch of the server's repo.
     ["feature/x", located("octo", "smoke", 9)],
   ];
@@ -142,11 +166,11 @@ void test("every locator resolve answers routes to the same PR", async () => {
     const answer = await resolve(text);
     if (answer.ref === null) continue;
     found += 1;
-    const routed = parsePrPath(`${prApiPath(answer.ref)}/session`, GHE);
-    const [owner, repo] = answer.ref.repoPath.split("/");
+    const routed = parsePrPath(`${prApiPath(answer.ref)}/session`, dispatch);
+    const { repoOwner: owner, repoName: repo, number } = answer.ref;
     assert.deepEqual(
       routed,
-      { ref: { owner, repo, number: answer.ref.number }, tail: "session" },
+      { id: githubChangeId(GHE, { owner, repo, number }), tail: "session" },
       text,
     );
   }
@@ -263,4 +287,48 @@ void test("inside a clone, a foreign URL or a qualified ref is refused or found 
   // The clone is real: a bare number does read the server's repo from GitHub.
   await post({ text: "7" });
   assert.ok(gh.requests().length > before, "a bare number reads the server's repo");
+});
+
+void test("resolve classifies a local locator before anything reads the served host", async () => {
+  const withLocal = createChangeDispatch({
+    providers: new Map([
+      [
+        TEST_PROVIDER,
+        {
+          needsAccount: false,
+          capabilities: LOCAL_TEST_COLUMN,
+          lookup: async (name: string, number: number) =>
+            name === "sandbox" && number === 1
+              ? {
+                  display: { owner: "local", repo: "sandbox" },
+                  open: () => assert.fail("a resolve opened the change"),
+                }
+              : null,
+        },
+      ],
+    ]),
+    host: () => assert.fail("the dispatcher read the served host"),
+    origin: () => assert.fail("the dispatcher read the served origin"),
+  });
+  const { calls, hostReads, resolve } = resolver("octo/smoke", withLocal);
+  assert.deepEqual(await resolve("testlocal:local:sandbox#1"), {
+    ref: {
+      locator: "testlocal:local:sandbox#1",
+      repoPath: "local/sandbox",
+      repoName: "sandbox",
+      repoOwner: "local",
+      number: 1,
+      needsAccount: false,
+    },
+  });
+  // A location hash naming it by its locator is the dispatcher's too.
+  assert.deepEqual(
+    await resolve(`#pr=${encodeURIComponent("testlocal:local:sandbox#1")}&file=a.ts`),
+    await resolve("testlocal:local:sandbox#1"),
+  );
+  const missing = await resolve("testlocal:local:sandbox#2");
+  assert.equal(missing.ref, null);
+  assert.equal("refusal" in missing ? missing.refusal : null, "unresolved");
+  assert.deepEqual(calls, [], "no repository read and no argument lookup");
+  assert.deepEqual(hostReads, [], "the served host was never read");
 });

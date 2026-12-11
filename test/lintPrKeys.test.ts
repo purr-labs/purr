@@ -135,6 +135,12 @@ const EXEMPT: readonly { file: string; expr: string; count: number; why: string 
     why: "an annotation key (commit and fingerprint), not a PR key",
   },
   {
+    file: "src/providers/localLocator.ts",
+    expr: "`${provider}:${LOCAL_FIELD}:${name}#${number}`",
+    count: 1,
+    why: "a local provider's change locator, whose one owner is localLocator.ts, not a PR key",
+  },
+  {
     file: "src/rabbitHole.ts",
     expr: "`${scopeKey}#${app.line}:${app.col}`",
     count: 1,

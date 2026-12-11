@@ -11,7 +11,7 @@ import {
   createWeakOwnerMemo,
   type DisposerScope,
   type PartitionedCache,
-  type SessionOwner,
+  type CacheOwner,
 } from "./cache.ts";
 
 export interface ParentEntry {
@@ -22,7 +22,7 @@ export interface ParentEntry {
 export interface ParentMapSession {
   dir: string;
   pr: { commits: readonly { oid: string }[] };
-  owner: SessionOwner;
+  owner: CacheOwner;
 }
 
 export const parentMapScopeOf = (session: ParentMapSession): DisposerScope => session.owner.scope;

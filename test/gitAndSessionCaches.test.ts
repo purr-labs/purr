@@ -21,7 +21,7 @@ import { cacheCloneAt, createSessionManager, type ResolveDeps } from "../src/ses
 import { parentMapOf } from "../src/parentMap.ts";
 import { advanceHistoryGeneration } from "../src/historyGeneration.ts";
 import { prCommitRefsOf } from "../src/server.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 
 const recordLaunches = (t: TestContext): string[] => {
   const launches: string[] = [];
@@ -318,7 +318,7 @@ void test("commitViews memo: caches views per whitespace mode; invalidates on le
   t.after(() => scope.dispose());
 
   const ledgerObj = withLedger({ collapsed: [], notes: [], marks: [], acks: [] });
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "owner/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     ...sessionChangeOf({
@@ -390,7 +390,7 @@ void test("session commit-view cache does not retain dropped session in owner sc
           source: { provider: "github" },
           ledger,
           state: ledger.state,
-        }) as unknown as Session,
+        }) as unknown as GitHubSession,
       undefined,
       testOwners(),
       { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
@@ -461,7 +461,7 @@ void test("prCommitRefs: caches PrCommitRef[] per parent map reference", async (
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
 
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "owner/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     ...sessionChangeOf({

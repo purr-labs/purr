@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpDir } from "./tmp.ts";
 import { buildShapes } from "./prRelativeScenarios.ts";
 import { sessionFor } from "./sinceScenarios.ts";
-import type { Session } from "../../src/review.ts";
+import type { GitHubSession } from "../../src/review.ts";
 
 const sh = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();
@@ -20,7 +20,7 @@ export const shallowP2 = (
   origin: string;
   clone: string;
   p2: ReturnType<typeof buildShapes>["p2"];
-  session: Session;
+  session: GitHubSession;
 } => {
   const origin = tmpDir(t, "purr-shallow-refresh-ranges-origin-");
   const shapes = buildShapes(origin);

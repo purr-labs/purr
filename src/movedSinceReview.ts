@@ -213,10 +213,13 @@ export const movedSinceReview = async (
     selectedAnchors = sortedAnchors.slice(0, 4);
   }
 
+  // The change whose moves are read: a local change's are cached apart from any GitHub PR's.
+  const prRef = review.eventChangeOf(session);
+
   // Check cache hit for the derived payload
   const currentAnchorIdentities: unknown[] = [];
   for (const R of selectedAnchors) {
-    const pair = { repoDir: session.dir, baseRev: R, headRev: session.head };
+    const pair = { repoDir: session.dir, baseRev: R, headRev: session.head, prRef };
     const peeked = await moveService.peek(pair);
     currentAnchorIdentities.push(peeked ?? (await moveService.historicalStatus(pair, gen)));
   }
@@ -235,12 +238,6 @@ export const movedSinceReview = async (
     return hit.payload;
   }
 
-  const [owner, repoName] = session.repo.split("/");
-  const prRef =
-    owner && repoName && typeof session.pr?.number === "number"
-      ? { owner, repo: repoName, number: session.pr.number }
-      : undefined;
-
   let pending = false;
   const witnesses: MovedSinceReview[] = [];
 
@@ -249,7 +246,7 @@ export const movedSinceReview = async (
   const { files: headDiffFiles } = await scopeDiffLoad(session, headRevs, "shown");
 
   for (const R of selectedAnchors) {
-    const pair = { repoDir: session.dir, baseRev: R, headRev: session.head };
+    const pair = { repoDir: session.dir, baseRev: R, headRev: session.head, prRef };
     const cached = await moveService.peek(pair);
 
     if (!cached) {
@@ -259,7 +256,6 @@ export const movedSinceReview = async (
       } else {
         await moveService.enqueueHistorical({
           ...pair,
-          prRef,
           generation: gen,
         });
         pending = true;

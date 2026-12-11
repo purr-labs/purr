@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { Session } from "../../src/review.ts";
+import type { GitHubSession } from "../../src/review.ts";
 import { withLedger } from "./ledger.ts";
 import { fakeAccount } from "./fakeGitHubEngine.ts";
 
@@ -166,7 +166,7 @@ export const patchLines = (root: string, from: string, to: string): string[] =>
     .filter((line) => /^[+-]/.test(line) && !/^(\+\+\+|---) /.test(line));
 
 /**
- * A test double Session for a since-scenario repo: base and head with optional
+ * A test double GitHubSession for a since-scenario repo: base and head with optional
  * review commits to populate reviewCommits.
  */
 export const sessionFor = (
@@ -174,7 +174,7 @@ export const sessionFor = (
   s: { base: string; head: string },
   reviewCommits: string[],
   scope = createDisposerScope(),
-): Session => {
+): GitHubSession => {
   const account = fakeAccount();
   return {
     repo: "o/r",

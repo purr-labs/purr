@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import type {
   ConversationCommentPayload,
@@ -52,15 +52,19 @@ import {
   createLocalProvider,
   LOCAL_TEST_COLUMN,
   localGit,
-  localGitEnv,
+  testChangeId,
+  TEST_PROVIDER,
 } from "./helpers/localProvider.ts";
+import { localGitEnv } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { withEnv } from "./helpers/env.ts";
+import { localChangeDir, localOriginDir } from "../src/providers/local/namespace.ts";
 import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import {
   attachCommitChecks,
   importViewedStates,
+  buildLocalSession,
   migrateLocalDrafts,
-  openSessionFor,
   prepareRemoteLastReview,
   syncViewed,
 } from "../src/review.ts";
@@ -83,8 +87,7 @@ interface Repo {
   commits: [string, string];
 }
 
-const repo = (t: TestContext): Repo => {
-  const dir = tmpDir(t, "purr-provider-ops-");
+const repo = (t: TestContext, dir = tmpDir(t, "purr-provider-ops-")): Repo => {
   const git = (...args: string[]) => builderGit("-C", dir, ...args);
   git("init", "-q", "-b", "main");
   const commit = (path: string, text: string, message: string): string => {
@@ -1570,8 +1573,10 @@ void test("local: git runs with the allowlisted environment, never the parent's 
   assert.deepEqual(Object.keys(localGitEnv()).toSorted(), [
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_NOSYSTEM",
+    "GIT_PROTOCOL_FROM_USER",
     "GIT_TERMINAL_PROMPT",
     "LANG",
+    "LC_ALL",
     "PATH",
   ]);
   // What a git child actually receives, printed by a shell alias git runs.
@@ -1641,6 +1646,21 @@ void test("a pending review is no reviewer's state where the provider has no pen
   }
 });
 
+/**
+ * A local provider's storage for one test: its origin (the `repo` fixture) and change 1's
+ * repository, both in the local provider namespace under the test's own state and cache dirs,
+ * where a local provider's git runs.
+ */
+const localChangeStorage = (t: TestContext): { fixture: Repo; clone: string } => {
+  withEnv(t, {
+    PURR_STATE_DIR: tmpDir(t, "purr-local-state-"),
+    PURR_CACHE_DIR: tmpDir(t, "purr-local-cache-"),
+  });
+  const origin = localOriginDir(TEST_PROVIDER, "sandbox");
+  mkdirSync(origin, { recursive: true });
+  return { fixture: repo(t, origin), clone: localChangeDir("repos", TEST_PROVIDER, "sandbox", 1) };
+};
+
 /** A change of the local provider over `fixture`, as a session's source, and the change opened. */
 const localSessionSource = async (fixture: Repo, column: ProviderCapabilities) => {
   const source = createLocalProvider({
@@ -1660,12 +1680,9 @@ const localSessionSource = async (fixture: Repo, column: ProviderCapabilities) =
 };
 
 void test("a local change builds with its provider's fetch, and its session never uses a GitHub client or lease", async (t) => {
-  const fixture = repo(t);
+  const { fixture, clone } = localChangeStorage(t);
   // Every capability on, so what keeps GitHub out is the dispatch on the provider, not a column.
-  const { source, opened } = await localSessionSource(fixture, ALL_ON);
-  // The clone the provider fetches into: its own repository is the only origin.
-  const clone = tmpDir(t, "purr-local-clone-");
-  builderGit("init", "--bare", "-q", clone);
+  const { source } = await localSessionSource(fixture, ALL_ON);
   // A GitHub client, account and owner scope in the session's deps, as the server gives them:
   // recorded, never used.
   const gh = fakeGitHub(t, { login: VIEWER });
@@ -1677,20 +1694,10 @@ void test("a local change builds with its provider's fetch, and its session neve
     return lease(...args);
   };
 
-  const session = await openSessionFor({
-    repo: "local/sandbox",
-    number: 1,
-    dir: clone,
+  const session = await buildLocalSession(testChangeId(), source, {
     ledger: testLedger(emptyReviewState()),
-    deps: {
-      github: gh.github,
-      connectivity: gh.connectivity,
-      account: gh.account,
-      scope: gh.github.scope,
-      youLogins: () => undefined,
-    },
-    capabilities: source.operations.capabilities,
-    located: { repo: "local/sandbox", opened: { pr: opened, source } },
+    dir: clone,
+    scope: gh.github.scope,
   });
   // Every GitHub read and write a session makes after its build.
   await prepareRemoteLastReview(session);
@@ -1731,10 +1738,8 @@ void test("where a change opens outside purr is its provider's answer: GitHub's 
  * with the scope deps a server gives every session (they fetch as the serving GitHub account),
  * GitHub unreachable, and a clock the test moves.
  */
-const localSessionBesideGitHub = async (t: TestContext, fixture: Repo) => {
-  const { source, opened } = await localSessionSource(fixture, ALL_ON);
-  const clone = tmpDir(t, "purr-local-clone-");
-  builderGit("init", "--bare", "-q", clone);
+const localSessionBesideGitHub = async (t: TestContext, fixture: Repo, clone: string) => {
+  const { source } = await localSessionSource(fixture, ALL_ON);
   const gh = fakeGitHub(t, { login: VIEWER });
   await gh.account.ready;
   const counted = { leases: 0, now: Date.now() };
@@ -1743,20 +1748,10 @@ const localSessionBesideGitHub = async (t: TestContext, fixture: Repo) => {
     counted.leases += 1;
     return lease(...args);
   };
-  const session = await openSessionFor({
-    repo: "local/sandbox",
-    number: 1,
-    dir: clone,
+  const session = await buildLocalSession(testChangeId(), source, {
     ledger: testLedger(emptyReviewState()),
-    deps: {
-      github: gh.github,
-      connectivity: gh.connectivity,
-      account: gh.account,
-      scope: gh.github.scope,
-      youLogins: () => undefined,
-    },
-    capabilities: source.operations.capabilities,
-    located: { repo: "local/sandbox", opened: { pr: opened, source } },
+    dir: clone,
+    scope: gh.github.scope,
   });
   const deps = {
     ...createScopeDeps({
@@ -1773,8 +1768,8 @@ const localSessionBesideGitHub = async (t: TestContext, fixture: Repo) => {
 };
 
 void test("a local change fetches a commit its clone misses from its provider, holding no account", async (t) => {
-  const fixture = repo(t);
-  const { gh, counted, session, deps, present } = await localSessionBesideGitHub(t, fixture);
+  const { fixture, clone } = localChangeStorage(t);
+  const { gh, counted, session, deps, present } = await localSessionBesideGitHub(t, fixture, clone);
 
   // A commit that lands in the provider's repository after the clone was filled.
   const reviewed = pushOnto(fixture);
@@ -1800,8 +1795,8 @@ void test("a local change fetches a commit its clone misses from its provider, h
 });
 
 void test("a local change retries a commit its provider lacked, with GitHub unreachable", async (t) => {
-  const fixture = repo(t);
-  const { gh, counted, session, deps, present } = await localSessionBesideGitHub(t, fixture);
+  const { fixture, clone } = localChangeStorage(t);
+  const { gh, counted, session, deps, present } = await localSessionBesideGitHub(t, fixture, clone);
   // A commit the provider's repository holds on no branch yet: no fetch can bring it.
   const git = (...args: string[]) => builderGit("-C", fixture.dir, ...args);
   git("checkout", "-qb", "later");

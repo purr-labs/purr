@@ -33,7 +33,7 @@ import {
   type ScratchRemote,
 } from "./helpers/scratchRemote.ts";
 import { startServer } from "../src/server.ts";
-import { EventBroker, type PrEventOf } from "../src/events.ts";
+import { changeDisplay, EventBroker, type PrEventOf } from "../src/events.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import {
   defaultConnectivity,
@@ -158,8 +158,8 @@ const restoredServer = async (
   };
   const published: PrEventOf<ScopeBaselineChangedEvent>[] = [];
   const eventBroker = new EventBroker({ host: "github.com" });
-  eventBroker.publishScopeBaselineChanged = (event) => {
-    published.push(event);
+  eventBroker.publishScopeBaselineChanged = (change, event) => {
+    published.push({ ...event, ...changeDisplay(change) });
   };
   const server: Server = await startServer({
     initial: null,

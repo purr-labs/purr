@@ -6,11 +6,20 @@ import {
   type ExecFileOptionsWithStringEncoding,
   type SpawnOptions,
 } from "node:child_process";
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { readFile, utimes } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { endInput } from "./childInput.ts";
@@ -37,6 +46,9 @@ import {
   canonicalHttpsUrl,
 } from "./gitAuth.ts";
 import { createCache, createDisposerScope, type Cache, type DisposerScope } from "./cache.ts";
+import { cacheDir } from "./hostStorage.ts";
+import { canonicalPath } from "./canonicalPath.ts";
+import { isInsideLocalNamespace } from "./providers/local/namespace.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -47,6 +59,10 @@ const execFileAsync = promisify(execFile);
  * what a caller gets back (a `ChildProcess`, or the rejection `execFile`
  * produces with its `code`, `stderr`, `stdout`, `cmd`, `killed`) is exactly
  * what the builtins give. The server never uses the sync variants.
+ *
+ * `spawnGit` and `execGit` decide each launch's git policy before the
+ * launcher sees it (`gitLaunch`), so a test wrapping the launcher sees the
+ * argv, environment and cwd the child really gets.
  */
 export interface GitLauncher {
   spawn: (args: string[], options: SpawnOptions) => ChildProcess;
@@ -63,12 +79,157 @@ const defaultGitLauncher: GitLauncher = {
 
 let gitLauncher: GitLauncher = defaultGitLauncher;
 
-/** Starts `git args` with the current launcher. */
-export const spawnGit: GitLauncher["spawn"] = (args, options) => gitLauncher.spawn(args, options);
+/** What a launch adds to the launcher's own options. */
+export interface GitLaunchOptions {
+  /**
+   * The variables this operation needs in a local provider's repository, on
+   * top of `localGitEnv`. A GitHub launch ignores them: its `env` already
+   * carries them.
+   */
+  localExtraEnv?: Readonly<Record<string, string>>;
+}
 
-/** Runs `git args` to its end with the current launcher. */
-export const execGit: GitLauncher["execFile"] = (args, options) =>
-  gitLauncher.execFile(args, options);
+/**
+ * The only variables a git child in a local provider's repository gets: none
+ * of the parent's credentials, git settings or repository overrides.
+ */
+export const localGitEnv = (): Record<string, string> => ({
+  PATH: process.env.PATH ?? "",
+  LANG: "C",
+  LC_ALL: "C",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: devNull,
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_PROTOCOL_FROM_USER: "0",
+});
+
+/** Local git reaches other repositories through the filesystem alone: no transport. */
+const LOCAL_PROTOCOL_ARGS = ["-c", "protocol.allow=never", "-c", "protocol.file.allow=always"];
+
+/** `gitAuth`'s token variables: never in a local provider's git. */
+const TOKEN_VARIABLES = ["PURR_GIT_TOKEN", "PURR_GIT_HOST"] as const;
+
+/** Variables that pick a repository other than the launch's directory. */
+const REPOSITORY_VARIABLES = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+] as const;
+
+/** A git launch the policy refuses before any child starts. */
+export class GitLaunchRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GitLaunchRefusedError";
+  }
+}
+
+/** Whether `path` is absolute with no `.` or `..` component: nothing for the OS to resolve. */
+const isPlainAbsolute = (path: string): boolean =>
+  isAbsolute(path) && !/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(path);
+
+/**
+ * `path` from `base`, as git's `chdir` would reach it. A plain absolute path
+ * is taken as written: the directories purr launches git in are carried
+ * canonical from where they were selected or created, so the hot path looks
+ * nothing up. Anything else (relative, or holding `.` or `..`) is resolved
+ * the way the OS does, through the filesystem (`canonicalPath`), so
+ * `link/..` is the parent of `link`'s target.
+ */
+const chdirFrom = (base: string, path: string): string =>
+  isPlainAbsolute(path) ? resolve(path) : canonicalPath(path, base);
+
+/**
+ * The directory a launch runs in: its `-C <dir>` options (read past any
+ * leading `-c <setting>`, each `-C` relative to the one before, as git
+ * reads them), else `cwd`, else the process's working directory, which the
+ * kernel answers already canonical.
+ */
+export const effectiveGitDir = (args: readonly string[], cwd: SpawnOptions["cwd"]): string => {
+  let dir = process.cwd();
+  if (cwd !== undefined) dir = chdirFrom(dir, typeof cwd === "string" ? cwd : fileURLToPath(cwd));
+  for (let i = 0; i + 1 < args.length; i += 2) {
+    const option = args[i];
+    const value = args[i + 1] ?? "";
+    if (option === "-C") {
+      if (value !== "") dir = chdirFrom(dir, value);
+    } else if (option !== "-c") {
+      break;
+    }
+  }
+  return dir;
+};
+
+/**
+ * Whether a repository-selection value read at `dir` points into a namespace: resolved
+ * through the filesystem on every launch that carries one, so a target created since is seen.
+ */
+const pointsIntoNamespace = (dir: string, value: string): boolean =>
+  isInsideLocalNamespace(canonicalPath(value, dir));
+
+/**
+ * The git policy, decided by the launch's directory alone: inside a local
+ * provider namespace (`providers/local/namespace.ts`), the caller's
+ * environment is replaced with `localGitEnv` plus the operation's
+ * `localExtraEnv`, and git may reach no transport; anywhere else the launch
+ * passes through exactly as the caller built it (`gitEnv()`, or `gitAuth`'s
+ * completed environment). Directories are compared canonical: a repository
+ * directory is canonicalized where it is selected or created.
+ *
+ * Refused before any child starts, reading the environment the caller
+ * supplied or, when it supplied none, the inherited one: a local launch
+ * carrying `gitAuth`'s token variables, and any launch whose environment
+ * points git's repository variables into a namespace. A local launch never
+ * silently drops either: the caller learns its environment was wrong.
+ */
+export const gitLaunch = <O extends SpawnOptions>(
+  args: string[],
+  { localExtraEnv, ...options }: O & GitLaunchOptions,
+): { args: string[]; options: Omit<O, "localExtraEnv"> } => {
+  const dir = effectiveGitDir(args, options.cwd);
+  const local = isInsideLocalNamespace(dir);
+  const env = options.env ?? process.env;
+  for (const name of REPOSITORY_VARIABLES) {
+    const value = env[name];
+    if (value && pointsIntoNamespace(dir, value)) {
+      throw new GitLaunchRefusedError(
+        `git ${args.join(" ")}: ${name} points into a local provider's storage`,
+      );
+    }
+  }
+  if (!local) return { args, options };
+  for (const name of TOKEN_VARIABLES) {
+    if (env[name] !== undefined) {
+      throw new GitLaunchRefusedError(
+        `git ${args.join(" ")}: a local provider's git never carries ${name}`,
+      );
+    }
+  }
+  return {
+    args: [...LOCAL_PROTOCOL_ARGS, ...args],
+    options: { ...options, env: { ...localGitEnv(), ...localExtraEnv } },
+  };
+};
+
+/** Starts `git args` with the current launcher, under the launch's git policy. */
+export const spawnGit = (
+  args: string[],
+  options: SpawnOptions & GitLaunchOptions,
+): ChildProcess => {
+  const launch = gitLaunch(args, options);
+  return gitLauncher.spawn(launch.args, launch.options);
+};
+
+/** Runs `git args` to its end with the current launcher, under the launch's git policy. */
+export const execGit = async (
+  args: string[],
+  options: ExecFileOptionsWithStringEncoding & GitLaunchOptions,
+): Promise<{ stdout: string; stderr: string }> => {
+  const launch = gitLaunch(args, options);
+  return gitLauncher.execFile(launch.args, launch.options);
+};
 
 /**
  * Test seam: replaces the launcher with `wrap(current)` (to count launches or
@@ -256,15 +417,28 @@ export const gitRaw = (
   {
     input = "",
     env = gitEnv(),
+    localExtraEnv,
     signal,
-  }: { input?: string | Uint8Array; env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
+    cwd,
+  }: {
+    input?: string | Uint8Array;
+    env?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+    /** Where git starts, for a command with no `-C` (the process's working directory by default). */
+    cwd?: string;
+  } & GitLaunchOptions = {},
 ): Promise<{ status: number | null; stdout: Buffer; stderr: string }> =>
-  new Promise((resolve, reject) => {
+  new Promise((done, reject) => {
     if (signal?.aborted) {
       reject(signal.reason);
       return;
     }
-    const child = spawnGit(args, { env, stdio: "pipe" });
+    const child = spawnGit(args, {
+      env,
+      stdio: "pipe",
+      ...(localExtraEnv ? { localExtraEnv } : {}),
+      ...(cwd === undefined ? {} : { cwd }),
+    });
     const { stdout, stderr } = child;
     // `stdio: "pipe"` always gives both; a launcher that does not would lose
     // the run's output without a word, so it fails the run instead.
@@ -310,7 +484,7 @@ export const gitRaw = (
         reject(stopped.reason);
         return;
       }
-      resolve({
+      done({
         status,
         stdout: Buffer.concat(out),
         stderr: Buffer.concat(err).toString("utf8"),
@@ -324,8 +498,13 @@ const runGit = async (
   args: string[],
   input?: string,
   env: NodeJS.ProcessEnv = gitEnv(),
+  cwd?: string,
 ): Promise<{ status: number | null; stdout: string; stderr: string }> => {
-  const result = await gitRaw(args, { input: input ?? "", env });
+  const result = await gitRaw(args, {
+    input: input ?? "",
+    env,
+    ...(cwd === undefined ? {} : { cwd }),
+  });
   return { ...result, stdout: result.stdout.toString("utf8") };
 };
 
@@ -730,6 +909,15 @@ export const treeWithEntriesOf = async (
 };
 
 /**
+ * `commitTree`'s fixed dates, which a local provider's git needs too (its
+ * identity is the `-c user.*` in the argv).
+ */
+const COMMIT_TREE_DATES = {
+  GIT_AUTHOR_DATE: "@0 +0000",
+  GIT_COMMITTER_DATE: "@0 +0000",
+} as const;
+
+/**
  * `git commit-tree tree -p …` with a fixed identity, dates and message, so
  * the same inputs always give the same commit and a clone with no
  * configured identity still works. Writes one loose object, never a ref.
@@ -759,9 +947,9 @@ export const commitTree = async (
           GIT_AUTHOR_EMAIL: "purr@localhost",
           GIT_COMMITTER_NAME: "purr",
           GIT_COMMITTER_EMAIL: "purr@localhost",
-          GIT_AUTHOR_DATE: "@0 +0000",
-          GIT_COMMITTER_DATE: "@0 +0000",
+          ...COMMIT_TREE_DATES,
         },
+        localExtraEnv: COMMIT_TREE_DATES,
       },
     );
     if (result.status !== 0) return null;
@@ -1010,6 +1198,30 @@ export const depthLimited = async (dir?: string): Promise<boolean> => {
   return ((await gitOrNull(...inDir(dir, ["rev-list", "-n1", "--all"]))) ?? "").trim() === "";
 };
 
+/**
+ * Where a GitHub git command with no repository of its own starts (a clone
+ * being made, reading the user's global config): purr's cache root,
+ * canonical, created when missing, or else its nearest existing ancestor.
+ * Never the process's working directory, which may lie inside a local
+ * provider namespace and would give the command the local policy. The
+ * commands that mean the user's working directory (the CLI's repository
+ * detection) keep running there.
+ */
+export const githubGitDir = (): string => {
+  let dir = cacheDir();
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    // The nearest existing ancestor serves: it is no more inside a namespace.
+  }
+  for (;;) {
+    if (existsSync(dir)) return canonicalPath(dir);
+    const parent = dirname(dir);
+    if (parent === dir) return dir;
+    dir = parent;
+  }
+};
+
 /** The https URL purr writes into a cache clone's `remote.origin.url`. */
 export const remoteUrlFor = (repo: string): string => `https://${githubHost()}/${repo}.git`;
 
@@ -1026,7 +1238,12 @@ export const initCacheClone = async (
   dir: string,
   url = remoteUrlFor(repo),
 ): Promise<void> => {
-  await git("init", "-q", "--bare", dir);
+  // From GitHub's own directory with an absolute destination, so the launch's
+  // git policy follows the clone being made, never the process's working
+  // directory. The argv, and any failure's message, are as before.
+  const args = ["init", "-q", "--bare", resolve(dir)];
+  const { status, stderr } = await runGit(args, undefined, gitEnv(), githubGitDir());
+  if (status !== 0) throw new GitError(args, status, stderr);
   await git("-C", dir, "config", "remote.origin.url", url);
 };
 
@@ -1080,8 +1297,10 @@ export const createAuthGitRunner = (options: {
   env: NodeJS.ProcessEnv;
   prefixArgs?: string[];
   baseRunner?: GitRunner;
+  /** Where its git starts, for commands with no `-C` (`githubGitDir`, say). */
+  cwd?: string;
 }): GitRunner => {
-  const { account, lease, env, prefixArgs = [], baseRunner } = options;
+  const { account, lease, env, prefixArgs = [], baseRunner, cwd } = options;
   const checkCurrency = () => {
     if (lease && !account.isCurrent(lease)) {
       throw new AccountChangedError("account changed before spawn");
@@ -1094,7 +1313,7 @@ export const createAuthGitRunner = (options: {
       if (baseRunner && baseRunner !== defaultGitRunner) {
         return baseRunner.run(fullArgs);
       }
-      const { status, stdout, stderr } = await runGit(fullArgs, undefined, env);
+      const { status, stdout, stderr } = await runGit(fullArgs, undefined, env, cwd);
       if (status === 0) return stdout.trim();
       if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
       throw new GitError(fullArgs, status, stderr);
@@ -1105,7 +1324,7 @@ export const createAuthGitRunner = (options: {
       if (baseRunner && baseRunner !== defaultGitRunner) {
         return baseRunner.tryRun(fullArgs);
       }
-      const { status, stdout } = await runGit(fullArgs, undefined, env);
+      const { status, stdout } = await runGit(fullArgs, undefined, env, cwd);
       return status === 0 ? stdout.trim() : null;
     },
     runWithInput: async (args, input, extraEnv) => {
@@ -1114,7 +1333,7 @@ export const createAuthGitRunner = (options: {
       if (baseRunner && baseRunner !== defaultGitRunner) {
         return baseRunner.runWithInput(fullArgs, input, extraEnv);
       }
-      const { stdout } = await runGit(fullArgs, input, { ...env, ...extraEnv });
+      const { stdout } = await runGit(fullArgs, input, { ...env, ...extraEnv }, cwd);
       return stdout;
     },
   };
@@ -2903,7 +3122,7 @@ export const grepAtRev = (
     signal?: AbortSignal;
   } = {},
 ): Promise<void> =>
-  new Promise((resolve, reject) => {
+  new Promise((done, reject) => {
     if (signal?.aborted) {
       reject(signal.reason);
       return;
@@ -3001,7 +3220,7 @@ export const grepAtRev = (
         reject((failed as { reason: unknown }).reason);
         return;
       }
-      if (status === 0 || status === 1) resolve();
+      if (status === 0 || status === 1) done();
       else reject(new GrepError(errText.trim() || `git grep exited with ${String(status)}`));
     });
   });
@@ -3029,7 +3248,7 @@ export const grepFilesAtRev = (
     signal?: AbortSignal;
   } = {},
 ): Promise<string[]> =>
-  new Promise((resolve, reject) => {
+  new Promise((done, reject) => {
     if (signal?.aborted) {
       reject(signal.reason);
       return;
@@ -3102,7 +3321,7 @@ export const grepFilesAtRev = (
         return;
       }
       if (parts.length > 0) emitRecord();
-      if (status === 0 || status === 1) resolve(files);
+      if (status === 0 || status === 1) done(files);
       else reject(new GrepError(errText.trim() || `git grep exited with ${String(status)}`));
     });
   });
@@ -3268,6 +3487,12 @@ export const parseBlamePorcelain = (
 };
 
 /**
+ * What a walk needs beyond a local provider's allowlist (`localGitEnv`
+ * already keeps system and global config out).
+ */
+const NO_LAZY_FETCH = { GIT_NO_LAZY_FETCH: "1" } as const;
+
+/**
  * The environment every blame and line-history git call runs with: the
  * user's system and global config can't change an answer (a global
  * `blame.ignoreRevsFile`, a diff algorithm), and a partial clone never
@@ -3281,8 +3506,11 @@ export const walkEnv = (): NodeJS.ProcessEnv => ({
   ...gitEnv(),
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_NO_LAZY_FETCH: "1",
+  ...NO_LAZY_FETCH,
 });
+
+/** A walk's launch options: `walkEnv`, or in a local provider's repository `NO_LAZY_FETCH`. */
+const walkLaunch = () => ({ env: walkEnv(), localExtraEnv: NO_LAZY_FETCH });
 
 /** Where and under what signal a walk's git call runs. */
 export interface WalkOptions {
@@ -3292,7 +3520,7 @@ export interface WalkOptions {
 
 /** `git args` in the walk's environment (`walkEnv`): nothing is fetched. */
 export const walkGit = (args: string[], { dir, signal }: WalkOptions = {}) =>
-  gitRaw(inDir(dir, args), { env: walkEnv(), ...(signal ? { signal } : {}) });
+  gitRaw(inDir(dir, args), { ...walkLaunch(), ...(signal ? { signal } : {}) });
 
 /**
  * Whether the clone holds `oid`, without fetching it: a partial clone's
@@ -3472,13 +3700,13 @@ const IGNORE_FILE = ".git-blame-ignore-revs";
 export const readIgnoreList = async (rev: string, dir?: string): Promise<IgnoreList> => {
   // Through the walk's environment: on a partial clone, reading the file or
   // checking its ids must never fetch an object behind purr's back.
-  const env = walkEnv();
+  const walk = walkLaunch();
   const spec = `${rev}:${IGNORE_FILE}`;
-  const parsed = await gitRaw(inDir(dir, ["rev-parse", "--verify", "--quiet", spec]), { env });
+  const parsed = await gitRaw(inDir(dir, ["rev-parse", "--verify", "--quiet", spec]), walk);
   if (REPO_MISSING_PATTERN.test(parsed.stderr)) throw new RepoMissingError(parsed.stderr.trim());
   const blob = parsed.status === 0 ? parsed.stdout.toString("utf8").trim() : "";
   if (!blob) return { revs: [], unavailable: 0, invalid: 0, blob: null };
-  const read = await gitRaw(inDir(dir, ["cat-file", "blob", blob]), { env });
+  const read = await gitRaw(inDir(dir, ["cat-file", "blob", blob]), walk);
   // A file the clone doesn't hold (a partial clone) can't be applied.
   if (read.status !== 0) return { revs: [], unavailable: 0, invalid: 0, blob };
   const content = read.stdout.toString("utf8");
@@ -3494,7 +3722,7 @@ export const readIgnoreList = async (rev: string, dir?: string): Promise<IgnoreL
   if (unique.length === 0) return { revs: [], unavailable: 0, invalid, blob };
   const run = await gitRaw(inDir(dir, ["cat-file", "--batch-check=%(objectname) %(objecttype)"]), {
     input: `${unique.join("\n")}\n`,
-    env,
+    ...walk,
   });
   if (run.status !== 0) {
     if (REPO_MISSING_PATTERN.test(run.stderr)) throw new RepoMissingError(run.stderr.trim());
@@ -3561,7 +3789,7 @@ export const standardBlame = async (
   try {
     const result = await gitRaw(
       inDir(dir, blameArgs([...ignoreArgs, "-L", `${from},${to}`, rev, "--", path])),
-      { env: walkEnv(), ...(signal ? { signal } : {}) },
+      { ...walkLaunch(), ...(signal ? { signal } : {}) },
     );
     const stderr = result.stderr.trim();
     if (result.status !== 0) {

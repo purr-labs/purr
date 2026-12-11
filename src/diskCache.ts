@@ -85,17 +85,16 @@ export interface CacheSweepResult {
 }
 
 /**
- * Keeps the `.json` entries under `root` (recursively) within `maxBytes`,
- * evicting the oldest by mtime first; removes stale `.tmp` leftovers and empty
- * directories. Never throws.
+ * Keeps the `.json` entries under `root` (recursively; several roots share one
+ * budget) within `maxBytes`, evicting the oldest by mtime first; removes stale
+ * `.tmp` leftovers and empty directories below each root. Never throws.
  */
 export const sweepCacheDir = (
-  root: string,
+  root: string | readonly string[],
   maxBytes: number,
   deps: DiskCacheDeps = defaultDiskCacheDeps,
 ): CacheSweepResult => {
   const result: CacheSweepResult = { totalBytes: 0, freedBytes: 0, evictedFiles: [] };
-  if (!deps.existsSync(root)) return result;
 
   const files: { path: string; bytes: number; mtimeMs: number }[] = [];
   const walk = (currentDir: string): void => {
@@ -139,7 +138,9 @@ export const sweepCacheDir = (
       }
     }
   };
-  walk(root);
+  for (const each of typeof root === "string" ? [root] : root) {
+    if (deps.existsSync(each)) walk(each);
+  }
 
   if (result.totalBytes > maxBytes) {
     files.sort((a, b) => a.mtimeMs - b.mtimeMs);

@@ -15,7 +15,7 @@ import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import type { DisposerScope } from "../src/cache.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import type { Ledger } from "../src/ledger.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { createScopeDeps } from "../src/scopeResolver.ts";
 import { identitiesOf, sessionIdentitiesOf, sessionsOf } from "../src/server.ts";
 import { createSessionManager, type BoundDeps, type PrRef } from "../src/sessions.ts";
@@ -409,7 +409,7 @@ const fakeSession = (
   ledger: Ledger,
   account: Account,
   scope: DisposerScope,
-): Session => ({
+): GitHubSession => ({
   snapshotId: "snapshot-test",
   repo: `${ref.owner}/${ref.repo}`,
   // Only identity matters to the manager; the PR body is never read here.
@@ -439,7 +439,7 @@ const fencedManager = (
     build,
   }: {
     save?: () => Promise<void>;
-    build?: (previous: Session | undefined) => void | Promise<void>;
+    build?: (previous: GitHubSession | undefined) => void | Promise<void>;
   } = {},
 ) => {
   const gh = fakeGitHub(t);
@@ -558,7 +558,7 @@ void test("an open that outlives a rebind and back installs nothing into the new
 });
 
 void test("a rebuild does not carry over another account's serving session", async (t) => {
-  const previous: Array<Session | undefined> = [];
+  const previous: Array<GitHubSession | undefined> = [];
   const { manager, bound, other, binding } = fencedManager(t, {
     build: (handed) => {
       previous.push(handed);

@@ -26,3 +26,30 @@ export const recordGitSpawns = (t: TestContext): string[] => {
   t.after(restore);
   return spawned;
 };
+
+/** One launch as its child gets it: argv, environment and working directory. */
+export interface GitLaunchRecord {
+  args: string[];
+  env: NodeJS.ProcessEnv | undefined;
+  cwd: string | URL | undefined;
+}
+
+/**
+ * Starts recording every launch's argv, environment and cwd, as the launcher
+ * receives them after the git policy has been applied. Stops when `t` ends.
+ */
+export const recordGitLaunches = (t: TestContext): GitLaunchRecord[] => {
+  const launches: GitLaunchRecord[] = [];
+  const restore = setGitLauncherForTests((base) => ({
+    spawn: (args, options) => {
+      launches.push({ args: [...args], env: options.env, cwd: options.cwd });
+      return base.spawn(args, options);
+    },
+    execFile: (args, options) => {
+      launches.push({ args: [...args], env: options.env, cwd: options.cwd });
+      return base.execFile(args, options);
+    },
+  }));
+  t.after(restore);
+  return launches;
+};
