@@ -31,6 +31,7 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import { openEvents, type SseClient } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { keyed, located } from "./helpers/wireKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
@@ -95,7 +96,7 @@ const prUrl = (pr: string, { owner, repo, number }: PrRef): string =>
 /** The `pr-acting` events that name `ref`. */
 const actingEventsFor = (events: SseClient, ref: PrRef) =>
   events.events.filter(
-    (e) => e.name === "pr-acting" && JSON.stringify(e.data) === JSON.stringify(ref),
+    (e) => e.name === "pr-acting" && JSON.stringify(e.data) === JSON.stringify(located(ref)),
   );
 
 /** Window `window` shows a tab for each of `refs` (`PUT /api/presence`). */
@@ -152,7 +153,10 @@ void test("Keep with remember repo writes the choice and the next new PR of that
   );
   assert.equal(kept.userId, octocat.userId);
   assert.equal(kept.notice, null);
-  assert.deepEqual(kept.remembered, { scope: "repo", userId: octocat.userId, login: "octocat" });
+  assert.deepEqual(
+    kept.remembered,
+    keyed({ scope: "repo", userId: octocat.userId, login: "octocat" }),
+  );
   assert.equal(kept.rememberRefused, undefined);
   assert.deepEqual(choicesOnDisk().lookup("octo", "smoke"), {
     scope: "repo",
@@ -167,7 +171,10 @@ void test("Keep with remember repo writes the choice and the next new PR of that
   );
   assert.equal(next.userId, octocat.userId);
   assert.equal(next.notice, null, "a remembered choice is no guess");
-  assert.deepEqual(next.remembered, { scope: "repo", userId: octocat.userId, login: "octocat" });
+  assert.deepEqual(
+    next.remembered,
+    keyed({ scope: "repo", userId: octocat.userId, login: "octocat" }),
+  );
   assert.equal(routingReads(s.gh).length, readsBefore, "decided with no routing read");
 });
 
@@ -179,7 +186,10 @@ void test("remember owner applies to another repo of the owner", async (t) => {
   );
   assert.equal(switched.userId, hubot.userId);
   assert.equal(switched.notice, null);
-  assert.deepEqual(switched.remembered, { scope: "owner", userId: hubot.userId, login: "hubot" });
+  assert.deepEqual(
+    switched.remembered,
+    keyed({ scope: "owner", userId: hubot.userId, login: "hubot" }),
+  );
 
   const readsBefore = routingReads(s.gh).length;
   const other = await bodyOf<PrActingPayload>(
@@ -187,7 +197,10 @@ void test("remember owner applies to another repo of the owner", async (t) => {
   );
   assert.equal(other.userId, hubot.userId);
   assert.equal(other.notice, null);
-  assert.deepEqual(other.remembered, { scope: "owner", userId: hubot.userId, login: "hubot" });
+  assert.deepEqual(
+    other.remembered,
+    keyed({ scope: "owner", userId: hubot.userId, login: "hubot" }),
+  );
   assert.equal(routingReads(s.gh).length, readsBefore);
 
   // Another owner's repo is not in scope: routing runs as before.
@@ -210,11 +223,14 @@ void test("a repo choice outranks an owner choice", async (t) => {
     await putActing(pr3, { userId: octocat.userId, remember: "repo" }),
   );
   assert.equal(answered.userId, octocat.userId);
-  assert.deepEqual(answered.remembered, {
-    scope: "repo",
-    userId: octocat.userId,
-    login: "octocat",
-  });
+  assert.deepEqual(
+    answered.remembered,
+    keyed({
+      scope: "repo",
+      userId: octocat.userId,
+      login: "octocat",
+    }),
+  );
 
   const pr4 = await bodyOf<PrActingPayload>(
     await getActing(prUrl(s.pr, refOf("octo", "smoke", 4))),
@@ -505,12 +521,15 @@ void test("a choice remembered for a removed identity is not shown", async (t) =
   assert.equal(choicesOnDisk().remember("octo", "smoke", "owner", hubot.userId), true);
   const before = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.equal(before.userId, octocat.userId, "a restored tab keeps its identity");
-  assert.deepEqual(before.remembered, { scope: "owner", userId: hubot.userId, login: "hubot" });
+  assert.deepEqual(
+    before.remembered,
+    keyed({ scope: "owner", userId: hubot.userId, login: "hubot" }),
+  );
 
   await s.gh.account.removeIdentity(hubot.userId);
   const after = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.deepEqual(after.choices, [
-    { userId: carol.userId, login: carol.login, color: "pink", label: null },
+    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
   assert.equal(after.remembered, null, "the entry is kept on disk and ignored");
   assert.deepEqual(choicesOnDisk().lookup("octo", "smoke"), {
@@ -569,11 +588,14 @@ void test("forgetting a repo choice answers the guesses its owner choice now cov
   const forgotten = await bodyOf<PrActingPayload>(
     await forgetActing(s.pr, { scope: "repo", userId: hubot.userId }),
   );
-  assert.deepEqual(forgotten.remembered, {
-    scope: "owner",
-    userId: octocat.userId,
-    login: octocat.login,
-  });
+  assert.deepEqual(
+    forgotten.remembered,
+    keyed({
+      scope: "owner",
+      userId: octocat.userId,
+      login: octocat.login,
+    }),
+  );
   // PR 3 is bound to the identity the owner's choice names now: its guess is answered.
   await eventually(() => s.hook.notice(ref3) === null, "PR 3's guess answered");
   assert.deepEqual(s.hook.identityOf(ref3), { userId: octocat.userId });
@@ -628,11 +650,14 @@ void test("a choices write that fails keeps the answer's remembered choice and s
   assert.equal(res.status, 200, await res.clone().text());
   const switched = await bodyOf<PrActingPayload>(res);
   assert.equal(switched.userId, hubot.userId, "the switch landed");
-  assert.deepEqual(switched.remembered, {
-    scope: "owner",
-    userId: octocat.userId,
-    login: octocat.login,
-  });
+  assert.deepEqual(
+    switched.remembered,
+    keyed({
+      scope: "owner",
+      userId: octocat.userId,
+      login: octocat.login,
+    }),
+  );
   assert.equal(switched.rememberRefused, true);
 });
 

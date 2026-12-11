@@ -15,7 +15,7 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 
-import type { PrIdentitiesPayload } from "@purr/api-types";
+import type { PrActivityPayload, PrIdentitiesPayload } from "@purr/api-types";
 
 import { createPoller } from "../src/poller.ts";
 import { createPrIdentityProvider } from "../src/prIdentity.ts";
@@ -598,6 +598,17 @@ void test("stack round-trips through the identity route; the offline floor never
   const online = await json<PrIdentitiesPayload>(await fetch(url(onlineBase, ["octo/purr#7"])));
   assert.equal(online.identities["octo/purr#7"]?.stack?.number, 131);
   assert.equal(online.identities["octo/purr#7"]?.stack?.layers[0]?.number, 7);
+  // Each layer carries its locator, in the identity answer and in the activity answer.
+  assert.equal(
+    online.identities["octo/purr#7"]?.stack?.layers[0]?.locator,
+    "github:github.com:octo/purr#7",
+  );
+  const activity = await json<Record<string, PrActivityPayload>>(
+    await fetch(`${onlineBase}/api/activity?prs=${encodeURIComponent("octo/purr#7")}`),
+  );
+  const activityStack = activity["octo/purr#7"]?.stack;
+  assert.ok(activityStack && "layers" in activityStack, JSON.stringify(activity));
+  assert.equal(activityStack.layers[0]?.locator, "github:github.com:octo/purr#7");
 
   // The offline floor (a saved review-state file) knows only title/asOf —
   // §9's rule that a source that doesn't know reports absent, not null. A

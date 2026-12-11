@@ -131,6 +131,7 @@ const authKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): Pro
     assert.deepEqual(Object.keys(asRecord(identity)).toSorted(), [
       "color",
       "confirmed",
+      "identityKey",
       "label",
       "login",
       "source",
@@ -313,6 +314,7 @@ const routingCase = async (s: SingleIdentity, addSecond: AddSecond | null): Prom
   assert.deepEqual(Object.keys(acting.body).toSorted(), [
     "choices",
     "color",
+    "identityKey",
     "label",
     "login",
     "notice",

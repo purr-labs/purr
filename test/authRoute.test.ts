@@ -8,6 +8,7 @@ import { createGitHub } from "../src/github.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { startPrServer, initRepo, commitFile } from "./helpers/prServer.ts";
+import { keyed } from "./helpers/wireKeys.ts";
 
 const startTestServer = async (fake: FakeGitHub) => {
   const server = await startServer({
@@ -426,7 +427,7 @@ void test("identities: list, activate and remove round trip", async (t) => {
 
   const listed = await json<AuthPayload>(await fetch(`${base}/api/auth`));
   assert.deepEqual(listed.identities, [
-    {
+    keyed({
       userId: "U_octocat",
       login: "octocat",
       source: "gh",
@@ -434,8 +435,8 @@ void test("identities: list, activate and remove round trip", async (t) => {
       confirmed: true,
       color: "purple",
       label: null,
-    },
-    {
+    }),
+    keyed({
       userId: "U_B",
       login: "B",
       source: "gh",
@@ -443,7 +444,7 @@ void test("identities: list, activate and remove round trip", async (t) => {
       confirmed: true,
       color: "purple",
       label: null,
-    },
+    }),
   ]);
   assert.equal(listed.confirmed, true);
 

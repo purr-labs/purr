@@ -27,6 +27,8 @@ import type {
   WhitespaceModeChangedEvent,
 } from "@purr/api-types";
 
+import { locatedRef } from "./providers/github/wireKeys.ts";
+
 /** This server process's id, sent as each event stream opens (`hello`). */
 export const BOOT_ID = randomUUID();
 
@@ -57,6 +59,11 @@ export interface EventConnection {
 
 export interface EventBrokerOptions {
   /**
+   * The served host, as `HostProfile.host`: every event that names a PR (owner, repo, number)
+   * goes out with that PR's `locator` on it too.
+   */
+  host: string;
+  /**
    * Heartbeat interval in milliseconds.
    * Sends SSE comment line `: heartbeat\n\n` to keep connection alive and detect dead peers.
    * Default: 15_000 (15s).
@@ -73,10 +80,12 @@ export class EventBroker {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: active SSE connections
   private connections = new Set<EventConnection>();
   private heartbeatIntervalMs: number;
+  private host: string;
   private closed = false;
 
-  constructor(options?: EventBrokerOptions) {
-    this.heartbeatIntervalMs = options?.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+  constructor(options: EventBrokerOptions) {
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+    this.host = options.host;
     activeBrokers.add(this);
   }
 
@@ -170,7 +179,7 @@ export class EventBroker {
 
   broadcast<K extends PurrEventName>(eventName: K, data: PurrEventPayloadMap[K]): void {
     if (this.closed || this.connections.size === 0) return;
-    const chunk = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+    const chunk = `event: ${eventName}\ndata: ${JSON.stringify(this.located(data))}\n\n`;
     for (const conn of Array.from(this.connections)) {
       if (conn.res.writableEnded || conn.res.destroyed) {
         conn.cleanup();
@@ -184,6 +193,23 @@ export class EventBroker {
         conn.cleanup();
       }
     }
+  }
+
+  /** `data` with its PR's locator added, when it names a PR (owner, repo and number). */
+  private located(data: object): object {
+    if (
+      !("owner" in data && typeof data.owner === "string") ||
+      !("repo" in data && typeof data.repo === "string") ||
+      !("number" in data && typeof data.number === "number")
+    ) {
+      return data;
+    }
+    return locatedRef(this.host, {
+      ...data,
+      owner: data.owner,
+      repo: data.repo,
+      number: data.number,
+    });
   }
 
   publishMoveIndexUpdated(event: MoveIndexUpdatedEvent): void {

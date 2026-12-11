@@ -22,6 +22,7 @@ const make = (root: string, over: Partial<Parameters<typeof createMergeOpReconci
   const account = over.account ?? fakeAccount();
   const scope = over.scope ?? createDisposerScope();
   const recon = createMergeOpReconciler({
+    host: "github.com",
     store: createMergeOpStore(root),
     watched,
     getResult: async () => ({ httpStatus: 200, status: "pending" }),
@@ -50,6 +51,18 @@ void test("discovers another process's op and emits it without any file event", 
   await writer.writeClaim("o/r#1", opId, claim());
   await recon.runOnce();
   assert.deepEqual([published.at(-1)?.opId, published.at(-1)?.state], [opId, "submitting"]);
+});
+
+void test("every view carries its PR's locator next to prKey, read and published alike", async (t) => {
+  const root = tmpDir(t, "purr-merge-ops-");
+  const writer = createMergeOpStore(root);
+  const { recon, published } = make(root, { host: "GHE.example:8443" });
+  await writer.writeClaim("O/R#1", writer.newOpId(), claim());
+  await recon.publishChanged("O/R#1");
+  const [read] = await recon.viewsFor("O/R#1");
+  for (const view of [published.at(-1), read]) {
+    assert.deepEqual([view?.prKey, view?.locator], ["O/R#1", "github:ghe.example:8443:o/r#1"]);
+  }
 });
 
 void test("a creator that dies before submitted.json becomes outcome_unknown after the deadline", async (t) => {
@@ -323,6 +336,7 @@ void test("merge reconciler re-arms periodic scheduling across account reset", a
 
   let tickCount = 0;
   const recon = createMergeOpReconciler({
+    host: "github.com",
     store: createMergeOpStore(root),
     watched: () => [{ owner: "o", repo: "r", number: 1 }],
     getResult: async () => {
