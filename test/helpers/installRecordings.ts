@@ -467,7 +467,7 @@ const reviewPr1Light = async (server: InstallServer, repo: InstallRepo): Promise
 /** A draft key with no identity after it: a review body saved while no identity was known. */
 export const OWNERLESS_REVIEW_BODY = "Saved before anyone signed in.";
 
-/** An acting answer from G2a on: the identity's key beside its id. */
+/** An acting answer from F2's build on: the identity's key beside its id. */
 interface KeyedActing extends Acting {
   identityKey: string;
 }
@@ -482,7 +482,7 @@ const keyedHeaders = (acting: KeyedActing): Record<string, string> => ({
 });
 
 /**
- * F2: G2a's tip, where every answer carries locators and identity keys beside the old names and
+ * F2: the first build where all answers carry locators and identity keys beside the old names and
  * PR routes also answer by locator. A client that held the server's refs: it reaches each PR by
  * the locator an answer gave it and names its identity by key. The web client of that build still
  * saved ui-state in the shapes before (owner and repo, identity ids).
@@ -632,7 +632,7 @@ export const FIXTURES: readonly InstallFixture[] = [
     name: "F2",
     commit: "b77f05a",
     contents:
-      "G2a's tip, where answers carry locators and identity keys beside the old names: " +
+      "The first build whose answers carry locators and identity keys beside the old names: " +
       "two identities (octocat through gh, hubot with a token in the file keychain), " +
       "PR 1 marked and PR 2's tab switched to hubot, both reached by the locator an answer gave " +
       "and with the identity named by its key, and ui-state saved in the shapes before: " +

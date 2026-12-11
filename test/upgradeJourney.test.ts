@@ -940,7 +940,7 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   assertStayedOffline(j);
 });
 
-void test("an install from G2a's tip, reached by locators and identity keys, upgrades (F2)", async (t) => {
+void test("an install with locators and identity keys upgrades (F2)", async (t) => {
   const j = setUp(t, "F2", true);
   const recordedCache = json(join(j.cache, "sessions", "octo__smoke__1.json"));
 

@@ -2,5 +2,5 @@
   "commit": "b77f05a",
   "recordedAt": "2026-12-06T07:12:42.248Z",
   "by": "bun scripts/recordInstallFixture.ts F2",
-  "contents": "G2a's tip, where answers carry locators and identity keys beside the old names: two identities (octocat through gh, hubot with a token in the file keychain), PR 1 marked and PR 2's tab switched to hubot, both reached by the locator an answer gave and with the identity named by its key, and ui-state saved in the shapes before: a two-tab strip with each tab's identity by id, a review body saved with no identity beside hubot's and a reply draft, and the browse identity filter."
+  "contents": "The first build whose answers carry locators and identity keys beside the old names: two identities (octocat through gh, hubot with a token in the file keychain), PR 1 marked and PR 2's tab switched to hubot, both reached by the locator an answer gave and with the identity named by its key, and ui-state saved in the shapes before: a two-tab strip with each tab's identity by id, a review body saved with no identity beside hubot's and a reply draft, and the browse identity filter."
 }
