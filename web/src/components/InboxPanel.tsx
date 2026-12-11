@@ -49,6 +49,7 @@ import {
 import type { SessionWithRanges } from "../lib/scope.ts";
 import {
   excerptAround,
+  inboxFilterInForce,
   inboxItems,
   inboxProgress,
   inboxShowsDrafts,
@@ -62,6 +63,7 @@ import { isTypingTarget } from "../lib/keyTarget.ts";
 import { matchesShortcut, withShortcut } from "../lib/shortcuts.ts";
 import { commentSnippet, isLocalThread, threadLocationLabel } from "../lib/threads.ts";
 import { type Placement } from "../lib/threadPlacement.ts";
+import { useCapability } from "../queries/session.ts";
 import { useExcerptDiff, useReview, useSession } from "../queries.ts";
 import {
   editDraftKey,
@@ -1028,7 +1030,11 @@ export const InboxPanel = ({
 } = {}): ReactNode => {
   const storeOpen = useUi((state) => state.inboxOpen);
   const open = openProp ?? storeOpen;
-  const filter = useUi((state) => state.inboxFilter);
+  const pendingOffered = useCapability("batchedReview");
+  const filter = inboxFilterInForce(
+    useUi((state) => state.inboxFilter),
+    pendingOffered,
+  );
   const cursor = useUi((state) => state.inboxCursor);
   const drafts = useUi((state) => state.drafts);
   const draftMeta = useUi((state) => state.draftMeta);
@@ -1237,17 +1243,19 @@ export const InboxPanel = ({
             : `${progress.resolved} of ${progress.total} resolved · ${progress.unresolved} to go`}
       </div>
       <div className={panelClasses.filters} role="radiogroup" aria-label="Thread filter">
-        {INBOX_FILTERS.filter((value) => value !== "drafts" || resolvedDrafts.length > 0).map(
-          (value) => (
-            <Toggle
-              key={value}
-              pressed={filter === value}
-              onPressedChange={() => setInboxFilter(value)}
-            >
-              {value === "drafts" ? `Drafts (${resolvedDrafts.length})` : FILTER_LABELS[value]}
-            </Toggle>
-          ),
-        )}
+        {INBOX_FILTERS.filter(
+          (value) =>
+            (value !== "drafts" || resolvedDrafts.length > 0) &&
+            (value !== "pending" || pendingOffered),
+        ).map((value) => (
+          <Toggle
+            key={value}
+            pressed={filter === value}
+            onPressedChange={() => setInboxFilter(value)}
+          >
+            {value === "drafts" ? `Drafts (${resolvedDrafts.length})` : FILTER_LABELS[value]}
+          </Toggle>
+        ))}
       </div>
       <div className={panelClasses.list}>
         {visibleDrafts.length > 0 && (

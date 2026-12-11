@@ -699,6 +699,7 @@ export interface ToolbarProps {}
 export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const sessionQuery = useSession();
   const session = sessionQuery.data;
+  const reviewOffered = session?.capabilities.batchedReview === true;
   const checkAnnotations = useCheckAnnotations("head").data;
   const review = useReview().data;
   const status = useStatus().data;
@@ -1368,43 +1369,46 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           </button>
         </Tooltip>
 
-        {/* Review primary + pending pill (⌘↵) */}
-        <Tooltip
-          content={withShortcut(
-            actingLogin === null ? "Submit review" : `Submit review as @${actingLogin}`,
-            "pr.openReviewBar",
-          )}
-        >
-          <button
-            type="button"
-            className={toolbarBtnRecipe({ primary: true })}
-            onClick={() => {
-              flushActiveDrafts();
-              useUi.setState({ drawerOpen: true });
-            }}
+        {/* Review primary + pending pill (⌘↵): it submits a pending review, so it is absent
+            where the provider has none. */}
+        {reviewOffered && (
+          <Tooltip
+            content={withShortcut(
+              actingLogin === null ? "Submit review" : `Submit review as @${actingLogin}`,
+              "pr.openReviewBar",
+            )}
           >
-            Review
-            {actingLogin !== null && (
-              <>
-                {" "}
-                <span className={reviewAsClass}>as @{actingLogin}</span>
-              </>
-            )}
-            {pendingCount > 0 && (
-              <Tooltip content="Unsubmitted pending comments">
-                <Pill count={pendingCount} />
-              </Tooltip>
-            )}
-            {draftCount > 0 && (
-              <Tooltip content={`${draftCount} unsent ${draftCount === 1 ? "draft" : "drafts"}`}>
-                <span className={draftPillClass} data-draft-pill="">
-                  <PenLine size={10} aria-hidden="true" />
-                  {draftCount}
-                </span>
-              </Tooltip>
-            )}
-          </button>
-        </Tooltip>
+            <button
+              type="button"
+              className={toolbarBtnRecipe({ primary: true })}
+              onClick={() => {
+                flushActiveDrafts();
+                useUi.setState({ drawerOpen: true });
+              }}
+            >
+              Review
+              {actingLogin !== null && (
+                <>
+                  {" "}
+                  <span className={reviewAsClass}>as @{actingLogin}</span>
+                </>
+              )}
+              {pendingCount > 0 && (
+                <Tooltip content="Unsubmitted pending comments">
+                  <Pill count={pendingCount} />
+                </Tooltip>
+              )}
+              {draftCount > 0 && (
+                <Tooltip content={`${draftCount} unsent ${draftCount === 1 ? "draft" : "drafts"}`}>
+                  <span className={draftPillClass} data-draft-pill="">
+                    <PenLine size={10} aria-hidden="true" />
+                    {draftCount}
+                  </span>
+                </Tooltip>
+              )}
+            </button>
+          </Tooltip>
+        )}
 
         {/* Settings gear (⌘,) */}
         <HeaderSettingsSlot />

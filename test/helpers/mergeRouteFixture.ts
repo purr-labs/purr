@@ -26,6 +26,7 @@ import { startServer, type PurrServer } from "../../src/server.ts";
 import { resetForTests as resetConnectivity, defaultConnectivity } from "../../src/connectivity.ts";
 import { deriveMergeBox, stackRebasePin } from "../../src/mergeBox.ts";
 import type { MergeBoxWire } from "../../src/github.ts";
+import type { CapabilitySource } from "../../src/providers/capabilities.ts";
 import type { MergeStartAction, PrChecksPayload } from "@purr/api-types";
 import type { Account } from "../../src/account/account.ts";
 import { prApiPath } from "@purr/api-types";
@@ -286,10 +287,12 @@ export const openFixture = async (
     sleep,
     now,
     ackTimeoutMs,
+    capabilities,
   }: {
     sleep?: (ms: number) => Promise<void>;
     now?: () => number;
     ackTimeoutMs?: number;
+    capabilities?: CapabilitySource;
   } = {},
 ): Promise<Fixture> => {
   const root = tmpDir(t, "purr-merge-route-");
@@ -331,6 +334,7 @@ export const openFixture = async (
     sleep: sleep ?? (async () => {}),
     ...(now !== undefined && { now }),
     ...(ackTimeoutMs !== undefined && { mergeAckTimeoutMs: ackTimeoutMs }),
+    ...(capabilities !== undefined && { capabilities }),
   });
   t.after(() => server.close());
   const address = server.address();

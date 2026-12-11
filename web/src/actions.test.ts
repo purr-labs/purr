@@ -169,6 +169,7 @@ import {
   seedRangeView,
   seedSession,
   testRef,
+  capabilitiesWith,
 } from "./test/fixtures.tsx";
 import { scopeRevs, type SessionWithRanges } from "./lib/scope.ts";
 import { acknowledge, addPending, pendingFor } from "./lib/pendingReview.ts";
@@ -6439,6 +6440,18 @@ describe("review inbox actions", () => {
     });
     await resolveThreadFromInbox(threadB);
     expect(useUi.getState().inboxCursor).toBe("T_c");
+  });
+
+  it("a saved Pending filter advances as Unresolved where the provider has no pending reviews", async () => {
+    seedSession(queryClient, fixtureRef, makeSession({ capabilities: capabilitiesWith() }));
+    useUi.setState({ inboxFilter: "pending" });
+    const resolvedB = { ...threadB, isResolved: true };
+    stubFetch({
+      "/review/resolve": makeReview({ threads: [threadA, resolvedB, threadC] }),
+    });
+    await resolveThreadFromInbox(threadB);
+    expect(useUi.getState().inboxCursor).toBe("T_c");
+    expect(useUi.getState().inboxFilter).toBe("pending");
   });
 
   it("auto-advance wraps to the first unresolved thread", async () => {

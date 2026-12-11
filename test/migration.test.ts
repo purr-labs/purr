@@ -2,6 +2,7 @@
 // runs on session open, succeeds by clearing the legacy keys, and keeps them
 // (without failing the open) when GitHub is unreachable.
 
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -67,6 +68,7 @@ const sessionFor = (state: ReviewState, fake?: FakeGitHub): Session => {
             github: fake.github,
             connectivity: fake.connectivity,
             youLogins: () => undefined,
+            capabilities: PROVIDER_COLUMNS.github,
           },
         }
       : {}),
@@ -213,6 +215,7 @@ void test("a superseded queued migration on an unconfirmed account does not hold
     account: healthy.account,
     owner: { scope: healthy.scope, account: healthy.account },
     deps: {
+      capabilities: PROVIDER_COLUMNS.github,
       github: healthy.github,
       connectivity: healthy.connectivity,
       youLogins: () => undefined,

@@ -6,12 +6,13 @@ import type { AuthPayload } from "@purr/api-types";
 import { RELEASES } from "../lib/discovery.ts";
 import { authKey } from "../queries.ts";
 import { useUi } from "../store.ts";
-import { renderWithData, resetUi } from "../test/fixtures.tsx";
+import { renderWithData, resetUi, GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
 import { Help } from "./Help.tsx";
 
 const signedOutAuth: AuthPayload = {
   revision: "rev-1",
+  capabilities: GITHUB_CAPABILITIES,
   state: "signed-out",
   reason: "user",
   source: null,

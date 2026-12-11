@@ -10,6 +10,7 @@ import type {
 } from "@purr/api-types";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { composeReviewPayload, splitReviewPayload } from "../src/prLayers.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 function comment(id: string, extra: Partial<ReviewCommentPayload> = {}): ReviewCommentPayload {
   return {
@@ -349,9 +350,13 @@ void test("round-trips real producer output byte for byte", async (t) => {
       wireReview("PRR_3", { viewerCanUpdate: false, author: bot }),
     ]),
   );
-  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
-  const comments = await gh.github.listConversationComments("octo/widgets", 7);
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7, PROVIDER_COLUMNS.github);
+  const comments = await gh.github.listConversationComments(
+    "octo/widgets",
+    7,
+    PROVIDER_COLUMNS.github,
+  );
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.equal(events.length, 4, "producer mapped every timeline node");
   assert.ok(
     events.some((event) => "viewerCanUpdate" in event),

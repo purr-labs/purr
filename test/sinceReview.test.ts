@@ -4,6 +4,7 @@
 // range assembly — the file list must equal `git diff <reviewedOid>..<head>`,
 // with blobs (and so reviewed state) resolved at head.
 
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -66,7 +67,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners, revie
     owners ?? testOwners(),
     typeof reviewDeps === "function"
       ? (ref) => ({ scope, ...reviewDeps(ref) })
-      : { scope, youLogins: () => undefined, ...reviewDeps },
+      : { scope, youLogins: () => undefined, capabilities: PROVIDER_COLUMNS.github, ...reviewDeps },
   );
 };
 
@@ -150,11 +151,12 @@ const fakeSession = (
     dir: root,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 };
 
 const sessionDeps = (gh: FakeGitHub) => ({
+  capabilities: PROVIDER_COLUMNS.github,
   github: gh.github,
   connectivity: gh.connectivity,
   baseChangeDeps: createBaseChangeDeps({

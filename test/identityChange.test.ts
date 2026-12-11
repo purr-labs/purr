@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -554,6 +555,7 @@ void test("the file is rewritten under the new principal only after refreshViewe
   t.after(() => testScope.dispose());
 
   const outcome = await refreshViewerState(ref, entry, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     account: accountUser2,
     connectivity: defaultConnectivity,
@@ -672,6 +674,7 @@ void test("a viewer refresh whose read began before an own write's re-read does 
   };
 
   const outcome = await refreshViewerState(ref, entry, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     account: accountUser2,
     connectivity: defaultConnectivity,
@@ -733,6 +736,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
     });
 
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
@@ -781,6 +785,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       timeline: [],
     };
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
@@ -829,6 +834,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       timeline: [],
     };
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
@@ -901,6 +907,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       };
     };
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => you,
       account,
       connectivity: defaultConnectivity,
@@ -922,6 +929,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
     // The last-review read itself answers failed: every path that reads it shares the fence.
     you = ["bob", "carol", "dave"];
     const read = await review.readLastReview(entry.session, {
+      capabilities: PROVIDER_COLUMNS.github,
       github: gh.github,
       connectivity: defaultConnectivity,
       youLogins: () => you,
@@ -944,6 +952,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       baseTip: null,
     });
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => you,
       account,
       connectivity: defaultConnectivity,
@@ -979,6 +988,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       baseTip: null,
     });
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => you,
       account,
       connectivity: defaultConnectivity,
@@ -1061,6 +1071,7 @@ void test("found last review + failing payload read -> outcome 'failed', viewerS
 
   let payloadRead = false;
   const outcome = await refreshViewerState(ref, entry, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     account,
     connectivity: defaultConnectivity,
@@ -1158,6 +1169,7 @@ void test("refreshViewerState: a generation change between the reads and the pub
   };
 
   const refreshPromise = refreshViewerState(ref, entry, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     account,
     connectivity: defaultConnectivity,
@@ -1241,6 +1253,7 @@ void test("switch during the viewer read -> 'stale', no unhandled rejection", as
   // Start refresh through triggerViewerRefresh (background flight)
   triggerViewerRefresh(ref, entry, account, (r, e) =>
     refreshViewerState(r, e, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
@@ -1294,6 +1307,7 @@ void test("Viewed import: positive control imports eligible file; generation swi
     ghControl.github.viewedStates = async () => ({ "file.txt": "VIEWED" });
 
     await review.importViewedStates(sessionControl, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: ghControl.github,
       connectivity: defaultConnectivity,
@@ -1327,6 +1341,7 @@ void test("Viewed import: positive control imports eligible file; generation swi
     };
 
     const importPromise = review.importViewedStates(sessionGuarded, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: ghGuarded.github,
       connectivity: defaultConnectivity,
@@ -1994,7 +2009,12 @@ void test("attachLastReview in flight across a different-user switch publishes n
     undefined,
     {
       lookup: true,
-      reviewDeps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+      reviewDeps: {
+        capabilities: PROVIDER_COLUMNS.github,
+        youLogins: () => undefined,
+        github: gh.github,
+        connectivity: gh.connectivity,
+      },
     },
   );
 
@@ -2066,6 +2086,7 @@ void test("M1: an open blocked in warmMergeCommits drops viewer state and sets v
     },
     undefined,
     {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: gh.connectivity,
@@ -2875,6 +2896,7 @@ void test("review caches: generation fence discards payload if account generatio
   gh.github.listTimeline = async () => [];
 
   await reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: gh.identities.signedIn,
@@ -2916,6 +2938,7 @@ void test("review caches: two successive successful reads then offline fallback 
 
   // First read: empty comments
   const first = await reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: gh.identities.signedIn,
@@ -2928,6 +2951,7 @@ void test("review caches: two successive successful reads then offline fallback 
   // Second read: contains a new comment (must overwrite!)
   comments = [conversationComment("IC_123", "new comment")];
   const second = await reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: gh.identities.signedIn,
@@ -2941,7 +2965,12 @@ void test("review caches: two successive successful reads then offline fallback 
   );
 
   // Now offline fallback returns the second read's payload
-  const offline = offlineReviewPayload(session, gh.identities.signedIn, reviews);
+  const offline = offlineReviewPayload(
+    session,
+    gh.identities.signedIn,
+    PROVIDER_COLUMNS.github,
+    reviews,
+  );
   assert.equal(offline.offline, true);
   assert.deepEqual(
     offline.conversation,
@@ -2970,6 +2999,7 @@ void test("review caches: a generation change keeps the shared part, clears the 
   gh.github.listTimeline = async () => [];
 
   const adopted = await reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: gh.identities.signedIn,
@@ -2977,7 +3007,8 @@ void test("review caches: a generation change keeps the shared part, clears the 
   });
   putReview(reviews, "octo/smoke#1", adopted);
   assert.equal(
-    offlineReviewPayload(session, gh.identities.signedIn, reviews).conversation.length,
+    offlineReviewPayload(session, gh.identities.signedIn, PROVIDER_COLUMNS.github, reviews)
+      .conversation.length,
     1,
   );
 
@@ -2993,7 +3024,8 @@ void test("review caches: a generation change keeps the shared part, clears the 
     "generation reset must clear the viewer part",
   );
   assert.deepEqual(
-    offlineReviewPayload(session, gh.identities.signedIn, reviews).conversation,
+    offlineReviewPayload(session, gh.identities.signedIn, PROVIDER_COLUMNS.github, reviews)
+      .conversation,
     [],
     "with one part missing nothing stored is served",
   );
@@ -3022,6 +3054,7 @@ void test("review caches: close during an outstanding read does not store or thr
   gh.github.listTimeline = async () => [];
 
   await reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: gh.identities.signedIn,
@@ -3095,7 +3128,12 @@ void test("pageOlderReviews: generation fence discards older commits if account 
 
   const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
   session.account = gh.account;
-  session.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
+  session.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  };
 
   gh.respondWhen(
     "reviews(last:100,before:",
@@ -3334,7 +3372,12 @@ void test("review: last-review publisher rechecks account after ledger gate", as
     undefined,
     {
       lookup: true,
-      reviewDeps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+      reviewDeps: {
+        capabilities: PROVIDER_COLUMNS.github,
+        youLogins: () => undefined,
+        github: gh.github,
+        connectivity: gh.connectivity,
+      },
     },
   );
   await waiting.promise;
@@ -3376,7 +3419,12 @@ void test("Refresh provenance: switch while merge warming is pending drops viewe
       },
     },
     testOwners(),
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
   );
   await manager.open(ref);
   building = true;
@@ -3421,7 +3469,12 @@ void test("Refresh provenance: switch while swap waits at ledger gate drops view
       },
     },
     testOwners(),
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
   );
 
   const initialEntry = await manager.open(ref);
@@ -3541,7 +3594,12 @@ const crossingHarness = async (t: TestContext) => {
         ),
     },
     testOwners(),
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
   );
   const hold = () => {
     held = { entered: Promise.withResolvers<void>(), released: Promise.withResolvers<void>() };

@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useContext, useId, type ReactNode } from "react";
 import type { RabbitHolePlacement } from "@purr/api-types";
 import { Check, X } from "lucide-react";
 import { css, sva } from "styled-system/css";
@@ -30,6 +30,7 @@ import {
   setShowKeybar,
   useUi,
 } from "../store.ts";
+import { CachedAuthContext } from "../queries/auth.ts";
 import { SettingsAbout } from "./SettingsAbout.tsx";
 import { SettingsIdentities } from "./SettingsIdentities.tsx";
 import { SettingsPrivacy } from "./SettingsPrivacy.tsx";
@@ -212,6 +213,41 @@ const RABBIT_HOLE_PLACEMENT_OPTIONS: ReadonlyArray<SegmentedOption<RabbitHolePla
 ];
 
 /**
+ * The "Show CI annotations" toggle, offered only where the host's provider has CI annotations.
+ * It reads the cached auth answer itself, so only the open sheet does.
+ */
+const CiAnnotationsSetting = (): ReactNode => {
+  const offered = useContext(CachedAuthContext)?.capabilities.ciAnnotations === true;
+  const showCiAnnotations = useUi((state) => state.showCiAnnotations);
+  const checkClasses = checkToggleRecipe();
+  if (!offered) return null;
+  return (
+    <>
+      <Flex>
+        <button
+          type="button"
+          className={checkClasses.toggle}
+          aria-pressed={showCiAnnotations}
+          onClick={() => setShowCiAnnotations(!showCiAnnotations)}
+        >
+          <span
+            className={checkClasses.box}
+            data-checked={showCiAnnotations ? "" : undefined}
+            aria-hidden="true"
+          >
+            {showCiAnnotations && <Check size={11} strokeWidth={2.5} aria-hidden="true" />}
+          </span>
+          Show CI annotations in the diff
+        </button>
+      </Flex>
+      <Text as="div" size="caption" tone="muted">
+        Show line annotations from completed CI check runs directly in the diff.
+      </Text>
+    </>
+  );
+};
+
+/**
  * The Settings sheet (⌘,): app-wide preferences for appearance (mode + family)
  * and color vision, plus local cache storage management.
  * Rendered as a Base UI Dialog dropping from the toolbar.
@@ -222,7 +258,6 @@ export const SettingsModal = (): ReactNode => {
   const intralineStylePref = useIntralineStyle((state) => state.pref);
   const autoGroupByBranch = useUi((state) => state.autoGroupByBranch);
   const autoGroupByTitle = useUi((state) => state.autoGroupByTitle);
-  const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
   const rabbitHolePlacement = useUi((state) => state.rabbitHolePlacement);
   const showKeybar = useUi((state) => state.showKeybar);
@@ -368,26 +403,7 @@ export const SettingsModal = (): ReactNode => {
           <div role="heading" aria-level={3} className={sectionTitleClass}>
             Diff display
           </div>
-          <Flex>
-            <button
-              type="button"
-              className={checkClasses.toggle}
-              aria-pressed={showCiAnnotations}
-              onClick={() => setShowCiAnnotations(!showCiAnnotations)}
-            >
-              <span
-                className={checkClasses.box}
-                data-checked={showCiAnnotations ? "" : undefined}
-                aria-hidden="true"
-              >
-                {showCiAnnotations && <Check size={11} strokeWidth={2.5} aria-hidden="true" />}
-              </span>
-              Show CI annotations in the diff
-            </button>
-          </Flex>
-          <Text as="div" size="caption" tone="muted">
-            Show line annotations from completed CI check runs directly in the diff.
-          </Text>
+          <CiAnnotationsSetting />
           <Flex>
             <button
               type="button"

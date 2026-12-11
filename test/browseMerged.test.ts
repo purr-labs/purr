@@ -36,6 +36,7 @@ import { actingCandidates, type IdentityContext } from "../src/identityContexts.
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeAnswer, FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { asHubot, hubot, startWith } from "./helpers/multiAccountServer.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
@@ -170,7 +171,7 @@ const setup = async (
       github: ctx.github,
       account: ctx.account,
       scope: ctx.scope,
-      remote: (request) => ctx.github.searchPrs(request),
+      remote: (request) => ctx.github.searchPrs(request, PROVIDER_COLUMNS.github),
       budget: ctx.github.budget,
       now,
     }),

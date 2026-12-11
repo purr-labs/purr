@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { LineOutsideDiffError, type PrTarget } from "../src/github.ts";
 import { computeChecksRollup, normalizeCheck } from "../src/checks.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 void test("getPendingReview queries the viewer's PENDING review by repo and number", async (t) => {
   const gh = fakeGitHub(t);
@@ -1117,7 +1118,7 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
       },
     }),
   );
-  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(threads, [
     {
       id: "PRRT_9",
@@ -1194,7 +1195,7 @@ void test("listReviewThreads drains a 100+-comment thread with node(id:) follow-
     commentsPage([wireComment("c3")], { hasNextPage: true, endCursor: "CUR_page2" }),
     commentsPage([wireComment("c4"), wireComment("c5")], { hasNextPage: false, endCursor: null }),
   );
-  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.equal(threads.length, 1);
   assert.deepEqual(
     threads[0]!.comments.map((comment) => comment.id),
@@ -1218,6 +1219,29 @@ void test("listReviewThreads drains a 100+-comment thread with node(id:) follow-
   assert.deepEqual(d2.variables, { threadId: "PRRT_9", endCursor: "CUR_page2" });
 });
 
+void test("listReviewThreads narrows a drained thread's later pages as its first: no reactions where the provider has none", async (t) => {
+  const gh = fakeGitHub(t);
+  const reacted = (id: string) => ({
+    ...wireComment(id),
+    reactionGroups: [{ content: "HEART", viewerHasReacted: true, reactors: { totalCount: 3 } }],
+  });
+  gh.respond(
+    threadsPage({ nodes: [reacted("c1")], pageInfo: { hasNextPage: true, endCursor: "CUR" } }),
+    commentsPage([reacted("c2")], { hasNextPage: false, endCursor: null }),
+  );
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7, {
+    ...PROVIDER_COLUMNS.github,
+    reactions: false,
+  });
+  assert.deepEqual(
+    threads[0]!.comments.map((comment) => [comment.id, comment.reactions]),
+    [
+      ["c1", []],
+      ["c2", []],
+    ],
+  );
+});
+
 void test("listReviewThreads stops draining at the safety cap and logs", async (t) => {
   const gh = fakeGitHub(t);
   const logged = t.mock.method(console, "error", () => {});
@@ -1229,7 +1253,7 @@ void test("listReviewThreads stops draining at the safety cap and logs", async (
       commentsPage(hundred, { hasNextPage: true, endCursor: "CUR" }),
     ),
   );
-  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.equal(threads[0]!.comments.length, 2000, "capped exactly, not looping forever");
   assert.equal(threads[0]!.commentsTruncated, true, "the payload says the thread is incomplete");
   assert.equal(gh.requests().length, 20, "no request past the cap");
@@ -1247,7 +1271,7 @@ void test("an over-full final page never leaks comments past the cap", async (t)
     threadsPage({ nodes: bulk, pageInfo: { hasNextPage: true, endCursor: "CUR" } }),
     commentsPage(hundred, { hasNextPage: true, endCursor: "CUR" }),
   );
-  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.equal(threads[0]!.comments.length, 2000, "sliced to the cap, not 2050");
   assert.equal(threads[0]!.commentsTruncated, true);
 });
@@ -1262,7 +1286,7 @@ void test("a failed drain page keeps the comments already fetched and logs", asy
     }),
     "!error",
   );
-  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(
     threads[0]!.comments.map((comment) => comment.id),
     ["c1"],
@@ -1283,7 +1307,7 @@ void test("a thread vanishing mid-drain keeps page 1, marks truncation, and logs
     }),
     JSON.stringify({ data: { node: null } }),
   );
-  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(
     threads[0]!.comments.map((comment) => comment.id),
     ["c1"],
@@ -1327,7 +1351,11 @@ void test("listConversationComments paginates the PR conversation with reactions
       },
     }),
   );
-  const comments = await gh.github.listConversationComments("octo/widgets", 7);
+  const comments = await gh.github.listConversationComments(
+    "octo/widgets",
+    7,
+    PROVIDER_COLUMNS.github,
+  );
   assert.deepEqual(comments, [
     {
       id: "IC_1",
@@ -1385,7 +1413,11 @@ void test("listConversationComments drops a comment url that isn't a github.com 
       },
     }),
   );
-  const comments = await gh.github.listConversationComments("octo/widgets", 7);
+  const comments = await gh.github.listConversationComments(
+    "octo/widgets",
+    7,
+    PROVIDER_COLUMNS.github,
+  );
   assert.equal(comments[0]!.url, null);
 });
 
@@ -1396,7 +1428,7 @@ void test("listReviewThreads drops a comment url that isn't a github.com link", 
       nodes: [{ ...wireComment("c1"), url: "https://evil.example/discussion_r1" }],
     }),
   );
-  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.equal(threads[0]!.comments[0]!.url, null);
 });
 
@@ -1436,12 +1468,20 @@ void test("on an Enterprise host, comment permalinks on its web origin are kept 
   ] as const) {
     const gh = fakeGitHub(t, { host: "ghe.example:8443" });
     gh.respond(conversationPage(url));
-    const comments = await gh.github.listConversationComments("octo/widgets", 7);
+    const comments = await gh.github.listConversationComments(
+      "octo/widgets",
+      7,
+      PROVIDER_COLUMNS.github,
+    );
     assert.equal(comments[0]!.url, kept ? url : null, url);
 
     const threads = fakeGitHub(t, { host: "ghe.example:8443" });
     threads.respond(threadsPage({ nodes: [{ ...wireComment("c1"), url }] }));
-    const listed = await threads.github.listReviewThreads("octo/widgets", 7);
+    const listed = await threads.github.listReviewThreads(
+      "octo/widgets",
+      7,
+      PROVIDER_COLUMNS.github,
+    );
     assert.equal(listed[0]!.comments[0]!.url, kept ? url : null, url);
   }
 });
@@ -1762,7 +1802,7 @@ void test("listReviewThreads handles 2 outer pages and drains overflowing commen
     },
   });
 
-  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.equal(threads.length, 2);
   assert.deepEqual(
     threads.map((th) => th.id),

@@ -8,7 +8,13 @@ import {
   type NotifyOnChangeProps,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { PrLocated, RangeViewPayload, SessionPayload, WhitespaceMode } from "@purr/api-types";
+import type {
+  PrLocated,
+  ProviderCapability,
+  RangeViewPayload,
+  SessionPayload,
+  WhitespaceMode,
+} from "@purr/api-types";
 import type { PendingReview } from "../lib/pendingReview.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { isFetchedScope, type SessionWithRanges } from "../lib/scope.ts";
@@ -432,6 +438,43 @@ export const useCachedSession = (ref: PrLocated | null): SessionWithRanges | und
     [session, views, pending],
   );
   return useSessionProjection(ref ?? emptyProjectionRef, composed);
+};
+
+/**
+ * Whether the routed PR's provider offers `capability`: its session's answer. False until the
+ * session has loaded, so a surface for an absent feature never shows, not even briefly. Reads
+ * the session query through `select` (as `useSnapshotId` does), never fetching it itself, so a
+ * surface asking re-renders only when this one answer changes.
+ */
+export const useCapability = (capability: ProviderCapability): boolean => {
+  const client = useQueryClient();
+  const pr = useRoutedPr();
+  const account = useActivePrRevision(pr);
+  const contextValue = useContext(SessionContext);
+  const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
+  const isMatch = Boolean(pr && ctxPrKey && ctxPrKey === prKey(pr) && ctxSession);
+  const select = useCallback(
+    (session: SessionPayload): boolean => session.capabilities[capability],
+    [capability],
+  );
+  const query = useMemo(
+    () => (pr && !isMatch ? sessionQuery(pr, account) : undefined),
+    [pr?.locator, isMatch, account],
+  );
+  const queryOptions = useMemo(
+    () =>
+      query
+        ? {
+            ...query,
+            enabled: false,
+            select,
+            placeholderData: () => previousGithubData<SessionPayload>(client, query.queryKey),
+          }
+        : DISABLED_SESSION_QUERY_OPTIONS,
+    [query, select],
+  );
+  const { data } = useQuery(queryOptions);
+  return isMatch ? ctxSession?.capabilities[capability] === true : data === true;
 };
 
 export const useRoutedPr = (): PrTab | null => {

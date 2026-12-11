@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -142,10 +143,13 @@ void test("pullRequestIdentitiesDetailed carries a parsed stack for a stacked al
       },
     }),
   );
-  const result = await gh.github.pullRequestIdentitiesDetailed([
-    { owner: "octo", repo: "purr", number: 128 },
-    { owner: "octo", repo: "purr", number: 200 },
-  ]);
+  const result = await gh.github.pullRequestIdentitiesDetailed(
+    [
+      { owner: "octo", repo: "purr", number: 128 },
+      { owner: "octo", repo: "purr", number: 200 },
+    ],
+    PROVIDER_COLUMNS.github,
+  );
   const p128 = result.byKey["octo/purr#128"];
   assert.equal(p128?.kind, "ok");
   if (p128?.kind === "ok") {
@@ -289,7 +293,7 @@ const PULL_REQUEST_ARRAY_FIELDS = [
 for (const field of PULL_REQUEST_ARRAY_FIELDS) {
   void test(`pullRequestFor tolerates a gh response missing "${field}", defaulting it to []`, async (t) => {
     const gh = fakeGhPrView(t, fullPrJson(), field);
-    const pr = await gh.github.pullRequestFor("o/r", 1);
+    const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
     assert.ok(isRecord(pr));
     assert.deepEqual(pr[field as keyof typeof pr], []);
   });
@@ -297,7 +301,7 @@ for (const field of PULL_REQUEST_ARRAY_FIELDS) {
 
 void test("pullRequestFor leaves every array field alone when gh's response is fully populated", async (t) => {
   const gh = fakeGhPrView(t, fullPrJson());
-  const pr = await gh.github.pullRequestFor("o/r", 1);
+  const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
   assert.equal(pr.commits[0]?.oid, "aaa");
   assert.equal(pr.assignees[0]?.login, "carol");
 });
@@ -328,7 +332,7 @@ void test("pullRequestFor strips the app/ prefix from a bot author's login and k
     url: "https://ghe.example:8443/apps/acme-ci",
   });
   const gh = fakeGhPrView(t, json);
-  const pr = await gh.github.pullRequestFor("o/r", 1);
+  const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
   assert.deepEqual(pr.author, {
     is_bot: true,
     login: "ci",
@@ -336,7 +340,7 @@ void test("pullRequestFor strips the app/ prefix from a bot author's login and k
   });
   // Again after a refresh: the same answer, the same URL.
   gh.respondWhen("PurrPullRequest", rawPrResponse(json));
-  const again = await gh.github.pullRequestFor("o/r", 1);
+  const again = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
   assert.equal(again.author?.url, "https://ghe.example:8443/apps/acme-ci");
 });
 
@@ -345,7 +349,7 @@ void test("pullRequestFor leaves a human author untouched (no prefix, no synthes
     t,
     fullPrJsonWithAuthor({ is_bot: false, login: "BagToad", name: "Kynan Ware" }),
   );
-  const pr = await gh.github.pullRequestFor("o/r", 1);
+  const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
   assert.deepEqual(pr.author, {
     id: "U_BagToad",
     is_bot: false,
@@ -356,7 +360,7 @@ void test("pullRequestFor leaves a human author untouched (no prefix, no synthes
 
 void test("pullRequestFor treats a missing is_bot the same as false", async (t) => {
   const gh = fakeGhPrView(t, fullPrJsonWithAuthor({ login: "octocat" }));
-  const pr = await gh.github.pullRequestFor("o/r", 1);
+  const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
   assert.equal(pr.author?.is_bot, false);
   assert.equal(pr.author?.login, "octocat");
 });
@@ -367,7 +371,7 @@ void test("pullRequestFor tolerates a deleted/ghost account (gh's own author: nu
   // to dereference `.is_bot` unconditionally — a real TypeError, not a
   // theoretical one — which meant opening any such PR failed outright.
   const gh = fakeGhPrView(t, fullPrJsonWithAuthor(null));
-  const pr = await gh.github.pullRequestFor("o/r", 1);
+  const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
   assert.equal(pr.author, null);
 });
 
@@ -403,7 +407,7 @@ for (const field of PULL_REQUEST_NULLABLE_FIELDS) {
     raw[field] = null;
     const gh = fakeGitHub(t);
     gh.respondWhen("PurrPullRequest", rawPrResponse(raw));
-    const pr = await gh.github.pullRequestFor("o/r", 1);
+    const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
     assert.ok(isRecord(pr));
     assert.equal(pr[field as keyof typeof pr], EXPECTED_PR_NULL_EQUIVALENT[field]);
   });
@@ -411,7 +415,7 @@ for (const field of PULL_REQUEST_NULLABLE_FIELDS) {
 
 void test("pullRequestFor leaves every nullable field alone when gh's response is fully populated", async (t) => {
   const gh = fakeGhPrView(t, fullPrJson());
-  const pr = await gh.github.pullRequestFor("o/r", 1);
+  const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
   assert.equal(pr.reviewDecision, "APPROVED");
   assert.equal(pr.mergedAt, "2026-01-02T00:00:00Z");
   assert.equal(pr.mergedBy?.login, "dana");
@@ -432,7 +436,7 @@ void test("pullRequestFor leaves every nullable field alone when gh's response i
 void test("a merged PR's gh response flows through to a real PrLifecyclePayload.merged", async (t) => {
   const merged = { ...JSON.parse(fullPrJson()), state: "MERGED" };
   const gh = fakeGhPrView(t, JSON.stringify(merged));
-  const pr = await gh.github.pullRequestFor("o/r", 1);
+  const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
   const lifecycle = deriveLifecycle({
     state: pr.state,
     mergedAt: pr.mergedAt,
@@ -487,7 +491,9 @@ const PULL_REQUEST_STATUS_ARRAY_FIELDS = [
 for (const field of PULL_REQUEST_STATUS_ARRAY_FIELDS) {
   void test(`pullRequestStatusFor tolerates a gh response missing "${field}", defaulting it to []`, async (t) => {
     const gh = fakeGhPrView(t, fullStatusJson(field));
-    const status = await gh.github.pullRequestStatusFor("o/r", 1);
+    const status = await gh.github.pullRequestStatusFor("o/r", 1, {
+      capabilities: PROVIDER_COLUMNS.github,
+    });
     assert.ok(isRecord(status));
     assert.deepEqual(status[field as keyof typeof status], []);
   });
@@ -495,7 +501,9 @@ for (const field of PULL_REQUEST_STATUS_ARRAY_FIELDS) {
 
 void test("pullRequestStatusFor leaves every array field alone when gh's response is fully populated", async (t) => {
   const gh = fakeGhPrView(t, fullStatusJson());
-  const status = await gh.github.pullRequestStatusFor("o/r", 1);
+  const status = await gh.github.pullRequestStatusFor("o/r", 1, {
+    capabilities: PROVIDER_COLUMNS.github,
+  });
   assert.deepEqual(status.reviewRequests, [{ __typename: "User", login: "alice" }]);
   assert.equal(status.assignees[0]?.login, "carol");
 });
@@ -532,7 +540,9 @@ for (const field of PULL_REQUEST_STATUS_NULLABLE_FIELDS) {
     raw[field] = null;
     const gh = fakeGitHub(t);
     gh.respondWhen("PurrPullRequestStatus", rawPrResponse(raw));
-    const status = await gh.github.pullRequestStatusFor("o/r", 1);
+    const status = await gh.github.pullRequestStatusFor("o/r", 1, {
+      capabilities: PROVIDER_COLUMNS.github,
+    });
     assert.ok(isRecord(status));
     assert.equal(status[field as keyof typeof status], EXPECTED_STATUS_NULL_EQUIVALENT[field]);
   });
@@ -540,7 +550,9 @@ for (const field of PULL_REQUEST_STATUS_NULLABLE_FIELDS) {
 
 void test("pullRequestStatusFor leaves every nullable field alone when gh's response is fully populated", async (t) => {
   const gh = fakeGhPrView(t, fullStatusJson());
-  const status = await gh.github.pullRequestStatusFor("o/r", 1);
+  const status = await gh.github.pullRequestStatusFor("o/r", 1, {
+    capabilities: PROVIDER_COLUMNS.github,
+  });
   assert.equal(status.reviewDecision, "APPROVED");
   assert.equal(status.mergedAt, "2026-01-02T00:00:00Z");
   assert.equal(status.mergedBy?.login, "dana");
@@ -740,7 +752,7 @@ const fakeGhPrViewWithReviews = (t: TestContext, base: string): FakeGitHub => {
 
 void test("pullRequestFor fills each latest review's commit from gh's reviews, so an old review reads stale", async (t) => {
   const gh = fakeGhPrViewWithReviews(t, fullPrJson());
-  const pr = await gh.github.pullRequestFor("o/r", 1);
+  const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
   assert.deepEqual(pr.latestReviews[0]?.commit, { oid: "c1" });
   // No `reviews` twin: honestly unknown, not an empty oid posing as a commit.
   assert.equal(pr.latestReviews[1]?.commit, null);
@@ -764,9 +776,13 @@ void test("a latest review's own commit, when gh supplies one, is kept even with
   raw.reviews = [];
   const gh = fakeGitHub(t);
   gh.respondWhen("PurrPullRequest", rawPrResponse(raw));
-  assert.deepEqual((await gh.github.pullRequestFor("o/r", 1)).latestReviews[0]?.commit, {
-    oid: "c7",
-  });
+  assert.deepEqual(
+    (await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github }))
+      .latestReviews[0]?.commit,
+    {
+      oid: "c7",
+    },
+  );
 });
 
 void test("two reviews by one author in the same second join on state too", async (t) => {
@@ -792,9 +808,13 @@ void test("two reviews by one author in the same second join on state too", asyn
   ];
   const gh = fakeGitHub(t);
   gh.respondWhen("PurrPullRequest", rawPrResponse(raw));
-  assert.deepEqual((await gh.github.pullRequestFor("o/r", 1)).latestReviews[0]?.commit, {
-    oid: "c1",
-  });
+  assert.deepEqual(
+    (await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github }))
+      .latestReviews[0]?.commit,
+    {
+      oid: "c1",
+    },
+  );
 });
 
 void test("pullRequestFor drains extra review pages over HTTP GraphQL when hasNextPage is true (exactly 2 requests, merged nodes)", async (t) => {
@@ -868,7 +888,7 @@ void test("pullRequestFor drains extra review pages over HTTP GraphQL when hasNe
   gh.respondWhen("PurrPullRequest", JSON.stringify(firstPage));
   gh.respondWhen("PurrPullRequestReviews", JSON.stringify(secondPage));
 
-  const pr = await gh.github.pullRequestFor("o/r", 1);
+  const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
   const gqlRequests = gh.requests().filter((r) => r.endpoint === "graphql");
   assert.equal(gqlRequests.length, 2, "exactly 2 GraphQL requests for 2 pages of reviews");
   assert.equal(pr.latestReviews.length, 2, "both reviews drained and merged");
@@ -885,7 +905,7 @@ void test("pullRequestFor reads the first page of commits and totalCount in one 
   };
   gh.respondWhen("query PurrPullRequest(", JSON.stringify(firstPage));
 
-  const pr = await gh.github.pullRequestFor("o/r", 1);
+  const pr = await gh.github.pullRequestFor("o/r", 1, { capabilities: PROVIDER_COLUMNS.github });
   assert.deepEqual(pr.commits, [{ oid: "c1" }, { oid: "c2" }]);
   assert.equal(pr.totalCommits, 300);
   const gqlRequests = gh.requests().filter((r) => r.endpoint === "graphql");
@@ -961,7 +981,9 @@ void test("pullRequestStatusFor drains extra statusCheckRollup context pages ove
   gh.respondWhen("PurrPullRequestStatus", JSON.stringify(firstPage));
   gh.respondWhen("PurrPullRequestStatusChecks", JSON.stringify(secondPage));
 
-  const status = await gh.github.pullRequestStatusFor("o/r", 1);
+  const status = await gh.github.pullRequestStatusFor("o/r", 1, {
+    capabilities: PROVIDER_COLUMNS.github,
+  });
   const gqlRequests = gh.requests().filter((r) => r.endpoint === "graphql");
   assert.equal(gqlRequests.length, 2, "exactly 2 GraphQL requests for 2 pages of status checks");
   assert.equal(status.statusCheckRollup.length, 2, "both status check contexts drained and merged");
@@ -971,7 +993,9 @@ void test("pullRequestStatusFor drains extra statusCheckRollup context pages ove
 
 void test("pullRequestStatusFor fills each latest review's commit from gh's reviews, so the poll sees staleness", async (t) => {
   const gh = fakeGhPrViewWithReviews(t, fullStatusJson());
-  const status = await gh.github.pullRequestStatusFor("o/r", 1);
+  const status = await gh.github.pullRequestStatusFor("o/r", 1, {
+    capabilities: PROVIDER_COLUMNS.github,
+  });
   assert.deepEqual(status.latestReviews[0]?.commit, { oid: "c1" });
   assert.equal(computeReviewers([], status.latestReviews, "aaa")[0]?.stale, true);
   assert.equal("reviews" in status, false);
@@ -1041,11 +1065,14 @@ void test("mergeQueueStatusFor reads every ref in one aliased call and keys by r
       },
     }),
   );
-  const statuses = await gh.github.mergeQueueStatusFor([
-    { owner: "Octo", repo: "purr", number: 1 },
-    { owner: "octo", repo: "purr", number: 2 },
-    { owner: "octo", repo: "gone", number: 3 },
-  ]);
+  const statuses = await gh.github.mergeQueueStatusFor(
+    [
+      { owner: "Octo", repo: "purr", number: 1 },
+      { owner: "octo", repo: "purr", number: 2 },
+      { owner: "octo", repo: "gone", number: 3 },
+    ],
+    { capabilities: PROVIDER_COLUMNS.github },
+  );
   assert.equal(gh.requests().length, 1);
   assert.deepEqual(statuses.get("octo/purr#1"), {
     baseRefName: "layer-1",
@@ -1071,6 +1098,59 @@ void test("mergeQueueStatusFor reads every ref in one aliased call and keys by r
   );
 });
 
+void test("mergeQueueStatusFor reads no stack, queue or auto-merge where the provider has none", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const entry = {
+    id: "MQE_1",
+    position: 2,
+    state: "QUEUED",
+    enqueuedAt: "2026-10-05T12:00:00Z",
+    estimatedTimeToMerge: 600,
+  };
+  const autoMerge = {
+    enabledAt: "2026-10-05T11:00:00Z",
+    mergeMethod: "SQUASH",
+    enabledBy: { login: "alice" },
+  };
+  const alias = {
+    pullRequest: {
+      baseRefName: "layer-1",
+      stack: { baseRefName: "main" },
+      isInMergeQueue: true,
+      mergeQueueEntry: entry,
+      autoMergeRequest: autoMerge,
+    },
+  };
+  gh.respondWhen("isInMergeQueue", JSON.stringify({ data: { q0: alias, q1: alias } }));
+  const refs = [
+    { owner: "octo", repo: "plain", number: 1 },
+    { owner: "octo", repo: "purr", number: 2 },
+  ];
+  const without = await gh.github.mergeQueueStatusFor(refs, {
+    capabilities: {
+      ...PROVIDER_COLUMNS.github,
+      nativeStacks: false,
+      mergeQueue: false,
+      autoMerge: false,
+    },
+  });
+  for (const key of ["octo/plain#1", "octo/purr#2"]) {
+    assert.deepEqual(without.get(key), {
+      baseRefName: "layer-1",
+      stackBaseRefName: null,
+      queue: null,
+      autoMerge: null,
+    });
+  }
+  gh.respondWhen("isInMergeQueue", JSON.stringify({ data: { q0: alias, q1: alias } }));
+  const github = await gh.github.mergeQueueStatusFor(refs, {
+    capabilities: PROVIDER_COLUMNS.github,
+  });
+  assert.equal(github.get("octo/purr#2")?.stackBaseRefName, "main");
+  assert.equal(github.get("octo/purr#2")?.queue?.entryId, "MQE_1");
+  assert.equal(github.get("octo/purr#2")?.autoMerge?.login, "alice");
+});
+
 void test("mergeQueueStatusFor keeps the answers it got when one alias is inaccessible", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
@@ -1091,10 +1171,13 @@ void test("mergeQueueStatusFor keeps the answers it got when one alias is inacce
       errors: [{ type: "NOT_FOUND", message: "Could not resolve to a Repository", path: ["q1"] }],
     })}`,
   );
-  const statuses = await gh.github.mergeQueueStatusFor([
-    { owner: "o", repo: "r", number: 1 },
-    { owner: "o", repo: "gone", number: 2 },
-  ]);
+  const statuses = await gh.github.mergeQueueStatusFor(
+    [
+      { owner: "o", repo: "r", number: 1 },
+      { owner: "o", repo: "gone", number: 2 },
+    ],
+    { capabilities: PROVIDER_COLUMNS.github },
+  );
   assert.equal(statuses.get("o/r#1")?.baseRefName, "main");
   assert.equal(statuses.has("o/gone#2"), false);
 });
@@ -1109,6 +1192,7 @@ void test(
     const abort = new AbortController();
     const read = gh.github.mergeQueueStatusFor([{ owner: "o", repo: "r", number: 1 }], {
       signal: abort.signal,
+      capabilities: PROVIDER_COLUMNS.github,
     });
     await gate.reached();
     abort.abort();
@@ -1119,6 +1203,44 @@ void test(
     assert.equal(gh.connectivity.isOnline(), true, "must not mark connectivity offline");
   },
 );
+
+/** A column without draft state. */
+const noDraftState = { ...PROVIDER_COLUMNS.github, draftState: false };
+
+/** A PR that answered at `o/r#1` with another id, and lives on as a draft at `o/moved#2`. */
+const answerMovedDraft = (gh: ReturnType<typeof fakeGitHub>): void => {
+  gh.respondWhen('"number":1', rawPrResponse({ id: "PR_1", number: 1, headRefOid: "head1" }));
+  gh.respondWhen(
+    '"number":2',
+    rawPrResponse({ id: "PR_TARGET", number: 2, headRefOid: "head2", isDraft: true }),
+  );
+  gh.respondWhen(
+    "nameWithOwner",
+    JSON.stringify({ data: { node: { number: 2, repository: { nameWithOwner: "o/moved" } } } }),
+  );
+};
+
+void test("pullRequestFor narrows a moved PR's answer as it narrows the first", async (t) => {
+  const gh = fakeGitHub(t);
+  answerMovedDraft(gh);
+  const pr = await gh.github.pullRequestFor("o/r", 1, {
+    expectedPrId: "PR_TARGET",
+    capabilities: noDraftState,
+  });
+  assert.equal(pr.headRefOid, "head2");
+  assert.equal(pr.isDraft, false);
+});
+
+void test("pullRequestStatusFor narrows a moved PR's answer as it narrows the first", async (t) => {
+  const gh = fakeGitHub(t);
+  answerMovedDraft(gh);
+  const status = await gh.github.pullRequestStatusFor("o/r", 1, {
+    expectedPrId: "PR_TARGET",
+    capabilities: noDraftState,
+  });
+  assert.equal(status.headRefOid, "head2");
+  assert.equal(status.isDraft, false);
+});
 
 void test("pullRequestStatusFor retries via resolvePrLocation when expectedPrId differs from initial answer", async (t) => {
   const gh = fakeGitHub(t);
@@ -1137,7 +1259,10 @@ void test("pullRequestStatusFor retries via resolvePrLocation when expectedPrId 
     }),
   );
 
-  const status = await gh.github.pullRequestStatusFor("o/r", 1, { expectedPrId: "PR_TARGET" });
+  const status = await gh.github.pullRequestStatusFor("o/r", 1, {
+    expectedPrId: "PR_TARGET",
+    capabilities: PROVIDER_COLUMNS.github,
+  });
   assert.equal(status.headRefOid, "head2");
 });
 
@@ -1178,7 +1303,10 @@ void test("mergeBoxFor retries via resolvePrLocation when expectedPrId differs f
     }),
   );
 
-  const wire = await gh.github.mergeBoxFor("o/r", 1, "main", { expectedPrId: "PR_TARGET" });
+  const wire = await gh.github.mergeBoxFor("o/r", 1, "main", {
+    expectedPrId: "PR_TARGET",
+    capabilities: PROVIDER_COLUMNS.github,
+  });
   assert.equal(wire.repository?.pullRequest?.id, "PR_TARGET");
   assert.equal(wire.repository?.pullRequest?.number, 2);
 });

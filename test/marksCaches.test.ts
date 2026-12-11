@@ -1,4 +1,5 @@
 /* oxlint-disable typescript/no-unsafe-type-assertion */
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -89,7 +90,7 @@ void test("getBlobLineMap & peekBlobLineMap: product path caches mapping and pee
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const launches = recordLaunches(t);
@@ -128,7 +129,7 @@ void test("checkAttrForcesText: product path caches check-attr per path", async 
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const launches = recordLaunches(t);
@@ -160,7 +161,7 @@ void test("scopeDiffCache: prefetchScopeDiff warms cache, cachedScopeDiff peeks,
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const launches = recordLaunches(t);
@@ -215,7 +216,7 @@ void test("projectMarks: product path memoizes on immutable marks array referenc
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const launches = recordLaunches(t);
@@ -309,7 +310,7 @@ void test("unplacedReviewCount: product path caches known blobs per session", as
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const launches = recordLaunches(t);

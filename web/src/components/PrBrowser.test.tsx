@@ -11,9 +11,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
-import type { BrowsePayload, BrowsePrRow, BrowseSource, PrRefPayload } from "@purr/api-types";
+import type {
+  BrowsePayload,
+  BrowsePrRow,
+  BrowseSource,
+  PrRefPayload,
+  ProviderCapabilities,
+} from "@purr/api-types";
 
 import {
+  GITHUB_CAPABILITIES,
+  capabilitiesWithout,
   makeComment,
   makeReview,
   makeReviewer,
@@ -132,6 +140,7 @@ const searchTextCalls = (calls: string[]): string[] => calls.filter((url) => url
 
 const renderBrowser = (
   viewer: string | null = "octo",
+  capabilities: ProviderCapabilities = GITHUB_CAPABILITIES,
 ): { client: QueryClient; container: HTMLElement } => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -139,7 +148,7 @@ const renderBrowser = (
   client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer });
   client.setQueryData(recentPrsKey(), { prs: [] });
   // The signed-in account's host, which author avatars load from.
-  if (viewer !== null) client.setQueryData(authKey(), makeAuth({ login: viewer }));
+  if (viewer !== null) client.setQueryData(authKey(), makeAuth({ login: viewer, capabilities }));
   const { container } = render(
     <QueryClientProvider client={client}>
       <OpenTabRevisionsProvider>
@@ -342,6 +351,28 @@ describe("PrBrowser", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
     const unresolvedButton = screen.getByRole("button", { name: "Unresolved" });
     expect(unresolvedButton).toHaveProperty("disabled", true);
+  });
+
+  it("a host without draft PRs offers no Draft refinement, and a persisted one hides nothing", async () => {
+    persistGlobal({ browseRefinements: ["draft"] });
+    stubBrowseFetch(() => okPayload([row({ isDraft: false })]));
+    renderBrowser("octo", capabilitiesWithout("draftState"));
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    expect(screen.queryByRole("button", { name: "Draft" })).toBeNull();
+  });
+
+  it("before the auth answer, no Draft refinement is offered and a persisted one hides nothing", async () => {
+    persistGlobal({ browseRefinements: ["draft"] });
+    stubBrowseFetch(() => okPayload([row({ isDraft: false })]));
+    // No auth answer yet: what the host's provider supports is unknown.
+    const { client } = renderBrowser(null);
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    expect(screen.queryByRole("button", { name: "Draft" })).toBeNull();
+    // The answer arrives: the saved refinement applies, and the non-draft row is hidden.
+    act(() => void client.setQueryData(authKey(), makeAuth({ login: "octo" })));
+    const draft = await screen.findByRole("button", { name: "Draft" });
+    expect(draft.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText("Fix the bug")).toBeNull();
   });
 
   it("⌘-click opens in the background and keeps the landing", async () => {

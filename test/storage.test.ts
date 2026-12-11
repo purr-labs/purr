@@ -4,6 +4,7 @@
 // filesystem so `utimesSync` can backdate a fake clone's `FETCH_HEAD`
 // exactly like `test/core.test.ts` backdates a state file.
 
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -77,7 +78,11 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
     },
     cache,
     owners ?? testOwners(),
-    { youLogins: () => undefined, scope: createDisposerScope() },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      scope: createDisposerScope(),
+    },
   );
 
 /** Not root: `chmod 555` actually restricts, so the permission-failure tests are meaningful. */
@@ -995,7 +1000,14 @@ const fakeSession = (dir: string, gh?: FakeGitHub): Session => {
     owner: { scope, account },
     account,
     ...(gh
-      ? { deps: { github: gh.github, connectivity: gh.connectivity, youLogins: () => undefined } }
+      ? {
+          deps: {
+            github: gh.github,
+            connectivity: gh.connectivity,
+            youLogins: () => undefined,
+            capabilities: PROVIDER_COLUMNS.github,
+          },
+        }
       : {}),
   };
 };

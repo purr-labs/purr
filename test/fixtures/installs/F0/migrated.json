@@ -305,6 +305,18 @@
       "stamp": {
         "epoch": 2,
         "revision": 2
+      },
+      "capabilities": {
+        "reviewedFiles": true,
+        "batchedReview": true,
+        "mergeQueue": true,
+        "autoMerge": true,
+        "nativeStacks": true,
+        "ciAnnotations": true,
+        "reactions": true,
+        "updateFromBase": true,
+        "draftState": true,
+        "attachments": true
       }
     }
   }

@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -47,7 +48,7 @@ const fakeSession = (
     dir: "/tmp/fake",
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 };
 
@@ -83,7 +84,11 @@ void test("isGone is checked before any cache hit", async () => {
       },
     },
     testOwners(),
-    { youLogins: () => undefined, scope: createDisposerScope() },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      scope: createDisposerScope(),
+    },
   );
 
   // 1. Open succeeds and caches in memory
@@ -389,6 +394,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
       },
       testOwners(),
       {
+        capabilities: PROVIDER_COLUMNS.github,
         youLogins: () => undefined,
         scope: createDisposerScope(),
         warmMergeCommits: () => {
@@ -426,6 +432,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
       },
       testOwners(),
       {
+        capabilities: PROVIDER_COLUMNS.github,
         youLogins: () => undefined,
         scope,
         warmMergeCommits: async () => {
@@ -566,7 +573,7 @@ void test("mismatch with missing clone marks gone and preserves old file", async
       },
     },
     testOwners(),
-    { youLogins: () => undefined, github: gh.github, scope },
+    { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, github: gh.github, scope },
   );
   await assert.rejects(manager.open(ref), LocalCopyGoneError);
   assert.equal(builds, 0);

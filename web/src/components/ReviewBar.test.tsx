@@ -415,6 +415,8 @@ describe("ReviewBar", () => {
     // review — the bar must refuse, not degrade to an empty payload.
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("gh exploded")));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // The PR's session is loaded (its provider offers the bar); only the review read fails.
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
     render(
       <QueryClientProvider client={client}>
         <ReviewBar />
@@ -897,6 +899,9 @@ describe("ReviewBar", () => {
       tabs: [{ locator: fixtureRef.locator }],
     });
     queryClient.setQueryData(reviewKey(fixtureRef), pendingReview());
+    // The provider's column is known (the bar exists only where it offers pending reviews)
+    // while the tab's own details are still to come.
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
     render(
       <QueryClientProvider client={queryClient}>
         <ReviewBar />
@@ -931,6 +936,9 @@ describe("ReviewBar", () => {
       drafts: { [convoKey]: "Unposted conversation comment", [lineKey]: "Unposted line comment" },
     });
     queryClient.setQueryData(reviewKey(fixtureRef), pendingReview());
+    // The provider's column is known (the bar exists only where it offers pending reviews)
+    // while the tab's own details are still to come.
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
     render(
       <QueryClientProvider client={queryClient}>
         <ReviewBar />
@@ -972,6 +980,7 @@ describe("ReviewBar", () => {
     });
     // Offline, so the draft is listed though the review cannot vouch for its comment.
     queryClient.setQueryData(reviewKey(fixtureRef), { ...pendingReview(), offline: true });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
     render(
       <QueryClientProvider client={queryClient}>
         <ReviewBar />

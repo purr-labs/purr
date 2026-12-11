@@ -38,6 +38,7 @@ import { withEnv } from "./helpers/env.ts";
 import { createScopeDeps, ensureScope } from "../src/scopeResolver.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { createDisposerScope } from "../src/cache.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -1170,6 +1171,7 @@ void test("C1 product path: createOpenFn eager clone over loopback HTTPS stub se
   const openScope = createDisposerScope();
   t.after(() => openScope.dispose());
   const openFn = createOpenFn({
+    capabilities: PROVIDER_COLUMNS.github,
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     github: {
       account,

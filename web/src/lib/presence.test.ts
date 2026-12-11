@@ -5,6 +5,7 @@ import { actingKey, type ActingAnswer } from "../queries/acting.ts";
 import { authKey } from "../queries/keys.ts";
 import { setTabActing, useUi } from "../store.ts";
 import { presenceActingOf, resendPresence, startPresence, windowId } from "./presence.ts";
+import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 
 // A tab is named by the locator the server gave it; the client never spells a key itself.
 const ref = (number: number): PrRefPayload => ({
@@ -39,6 +40,7 @@ const auth = (
   identities: Pick<IdentityPayload, "identityKey" | "login" | "status">[],
 ): AuthPayload => ({
   revision: "r1",
+  capabilities: GITHUB_CAPABILITIES,
   state: "signed-in",
   reason: null,
   source: "gh",

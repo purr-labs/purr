@@ -3,6 +3,7 @@ import {
   moveCommit,
   moveFile,
   refresh,
+  sessionOffers,
   toggleCurrentHunkReviewed,
   toggleFocusedHunkSymbol,
   toggleFolderView,
@@ -244,6 +245,8 @@ interface CommandHandlerEntry {
   readonly keywords?: readonly string[];
   /** True when the command opens or switches `activeModal` itself instead of closing the selector first. */
   readonly modalAction?: boolean;
+  /** Whether the palette lists the command at all (default: always); see `StandaloneCommandBase`. */
+  readonly listed?: () => boolean;
   readonly run: () => void | Promise<void>;
 }
 
@@ -327,7 +330,12 @@ export const COMMAND_HANDLERS = {
   "pr.openReviewBar": {
     title: "Open review bar",
     keywords: ["review", "submit", "approve", "request changes", "bar"],
-    run: () => useUi.setState({ drawerOpen: true }),
+    // The review bar submits a pending review: absent where the provider has none, and its
+    // shortcut opens nothing there.
+    listed: () => sessionOffers("batchedReview"),
+    run: () => {
+      if (sessionOffers("batchedReview")) useUi.setState({ drawerOpen: true });
+    },
   },
   "pr.nextFile": {
     title: "Next file",
@@ -675,6 +683,7 @@ const buildCommandEntries = (): readonly BuiltPaletteEntry[] => {
         chordsText: (platform?: string) => def.chords.map((chord) => formatChord(chord, platform)),
         available,
         ...(unavailableHint ? { unavailableHint } : {}),
+        ...(spec.listed ? { listed: spec.listed } : {}),
         run: wrapCommandRun(spec.modalAction, spec.run),
       },
       hint: (gate: ShortcutGateSnapshot) =>

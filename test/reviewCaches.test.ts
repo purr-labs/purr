@@ -1,4 +1,5 @@
 /* oxlint-disable typescript/no-unsafe-type-assertion */
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -103,7 +104,13 @@ void test("commitShapes: product path caches by session, joins in flight, and in
     dir,
     owner: { scope, account: gh.account },
     account: gh.account,
-    deps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity, scope },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+      scope,
+    },
   };
 
   const launches = recordLaunches(t);
@@ -150,7 +157,13 @@ void test("headShape: product path caches view shape between base and head", asy
     dir,
     owner: { scope, account: gh.account },
     account: gh.account,
-    deps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity, scope },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+      scope,
+    },
   };
 
   const launches = recordLaunches(t);
@@ -191,6 +204,7 @@ void test("rereads: account switch abandons parked reread and starts fresh gener
     viewerLogin: "octocat",
     lastReview: null,
     deps: {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: gh.connectivity,
@@ -264,6 +278,7 @@ void test("rereads: reset settles parked reread before preceding remote complete
     viewerLogin: "octocat",
     lastReview: null,
     deps: {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: gh.connectivity,
@@ -346,6 +361,7 @@ void test("rereads: dispose settles parked reread before preceding remote comple
     viewerLogin: "octocat",
     lastReview: null,
     deps: {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: gh.connectivity,
@@ -426,6 +442,7 @@ void test("rereads: disposing owner fences active reread publication", async (t)
     viewerLogin: "octocat",
     lastReview: null,
     deps: {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: gh.connectivity,
@@ -478,6 +495,7 @@ void test("rereads: reuse after scope A disposed under scope B still serializes"
     owner: { scope: scope2, account: gh.account },
     account: gh.account,
     deps: {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: gh.connectivity,
@@ -545,6 +563,7 @@ void test("rereads: new generation starts without waiting for hung old generatio
     viewerLogin: "octocat",
     lastReview: null,
     deps: {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: gh.connectivity,
@@ -613,6 +632,7 @@ void test("rereads: releasing old generation drain does not disturb new queue or
     viewerLogin: "octocat",
     lastReview: null,
     deps: {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: gh.connectivity,
@@ -728,6 +748,7 @@ void test("rereads: disposing owner while reread publication waits at ledger gat
     viewerLogin: "octocat",
     lastReview: null,
     deps: {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: gh.connectivity,
@@ -798,7 +819,13 @@ void test("blameFor: product path caches by (history, path, rev, range)", async 
     dir,
     owner: { scope, account: gh.account },
     account: gh.account,
-    deps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity, scope },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+      scope,
+    },
   };
 
   const launches = recordLaunches(t);
@@ -841,7 +868,13 @@ void test("lineMapFor: product path caches mapping, missing object is uncached",
     dir,
     owner: { scope, account: gh.account },
     account: gh.account,
-    deps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity, scope },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+      scope,
+    },
   };
 
   const launches = recordLaunches(t);
@@ -933,7 +966,13 @@ void test("historyFor: product path caches file commit history", async (t) => {
     dir,
     owner: { scope, account: gh.account },
     account: gh.account,
-    deps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity, scope },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+      scope,
+    },
   };
 
   const launches = recordLaunches(t);
@@ -970,7 +1009,13 @@ void test("unlistedGenerated: product path caches attributes generated flag", as
     dir,
     owner: { scope, account: gh.account },
     account: gh.account,
-    deps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity, scope },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+      scope,
+    },
   };
 
   const launches = recordLaunches(t);
@@ -1006,7 +1051,13 @@ void test("resolveDiffPaths: product path caches rename lookup", async (t) => {
     dir,
     owner: { scope, account: gh.account },
     account: gh.account,
-    deps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity, scope },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+      scope,
+    },
   };
 
   const launches = recordLaunches(t);
@@ -1041,7 +1092,13 @@ void test("the hidden scope load caches its files and does not cache failure", a
     dir,
     owner: { scope, account: gh.account },
     account: gh.account,
-    deps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity, scope },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+      scope,
+    },
   };
 
   const launches = recordLaunches(t);
@@ -1082,7 +1139,13 @@ void test("shapeFor: product path caches diff change regions and joins in flight
     dir,
     owner: { scope, account: gh.account },
     account: gh.account,
-    deps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity, scope },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+      scope,
+    },
   };
 
   const launches = recordLaunches(t);
@@ -1192,9 +1255,16 @@ void test("principal change keeps the shared review and drops the viewer review"
     dir: "/nonexistent",
     owner: { scope, account: gh.account },
     account: gh.account,
-    deps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity, scope },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+      scope,
+    },
   };
   const payload = await reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     mergeOutbox: false,

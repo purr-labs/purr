@@ -213,7 +213,7 @@ describe("shortcut registry & collision infrastructure", () => {
     expect(formatChord({ alt: true, shift: true, key: "ArrowUp" }, "MacIntel")).toBe("⌥⇧↑");
     expect(formatChord({ alt: true, shift: true, key: "ArrowUp" }, "Win32")).toBe("Alt+Shift+↑");
 
-    const pcHelp = buildHelpSections("Linux x86_64");
+    const pcHelp = buildHelpSections(undefined, "Linux x86_64");
     const globalKeys = pcHelp.find((s) => s.title === "Global")?.keys.map(([k]) => k) ?? [];
     expect(globalKeys).toContain("Ctrl+K");
     expect(globalKeys).toContain("Ctrl+\\");
