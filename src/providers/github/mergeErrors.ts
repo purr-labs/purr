@@ -1,5 +1,6 @@
-// Pure classification of a failed merge into one of purr's own `MergeErrorCode`s
-// — a regex table over GitHub's messages, unit-tested without a fake `gh`.
+// Pure classification of a failed GitHub merge into one of purr's own `MergeErrorCode`s
+// — a regex table over GitHub's messages, unit-tested without a fake `gh`. Only GitHub's
+// adapter reads it: the merge workflow gets its refusals already named.
 //
 // THE TABLE ADDS A CODE; IT NEVER SWALLOWS TEXT. `classifyMergeError` always
 // returns GitHub's own message alongside the code, and an unrecognized message
@@ -10,12 +11,12 @@
 
 import type { MergeErrorCode } from "@purr/api-types";
 
-import type { AsyncMergeResponse } from "./github.ts";
+import type { AsyncMergeResponse } from "../../github.ts";
 
-import { classifyGitHubError } from "./connectivity.ts";
-import { RateLimitedError, RepositoryMovedError } from "./github.ts";
-import { GitHubApiError } from "./githubErrors.ts";
-import { responseErrorText, stringifyStderr } from "./responseErrors.ts";
+import { classifyGitHubError } from "../../connectivity.ts";
+import { RateLimitedError, RepositoryMovedError } from "../../github.ts";
+import { GitHubApiError } from "../../githubErrors.ts";
+import { responseErrorText, stringifyStderr } from "../../responseErrors.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
@@ -59,8 +60,17 @@ const MESSAGE_CODES: readonly [pattern: string, code: MergeErrorCode][] = [
   // before this is ever reached; kept as a defensive classification.
   ["must be merged using the asynchronous merge rest api", "stack_requires_async"],
   ["auto-merge is not supported for stacked pull requests", "not_mergeable"],
-  // merge-async's own refusal of a draft (async-merge spec §1.1).
+];
+
+/**
+ * GitHub's refusals that are a whole sentence, matched only as the whole text (any case, an
+ * optional final period): their words also turn up quoted inside other refusals, such as a
+ * repository rule named after them, which say something else.
+ */
+const SENTENCE_CODES: readonly [sentence: string, code: MergeErrorCode][] = [
+  // merge-async's own refusal of a draft.
   ["pull request is in draft", "not_mergeable"],
+  ["pull request is in draft state", "not_mergeable"],
 ];
 
 export interface ClassifiedMergeError {
@@ -71,7 +81,11 @@ export interface ClassifiedMergeError {
 
 const codeFor = (text: string): MergeErrorCode | undefined => {
   const lowered = text.toLowerCase();
-  return MESSAGE_CODES.find(([pattern]) => lowered.includes(pattern))?.[1];
+  const sentence = lowered.trim().replace(/\.$/, "");
+  return (
+    SENTENCE_CODES.find(([whole]) => sentence === whole)?.[1] ??
+    MESSAGE_CODES.find(([pattern]) => lowered.includes(pattern))?.[1]
+  );
 };
 
 /**

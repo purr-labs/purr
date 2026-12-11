@@ -4,7 +4,14 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, symlinkSync, unlinkSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -24,6 +31,8 @@ import {
   resetReplayForTests,
   toLocalId,
   updateEntryBody,
+  adoptEntries,
+  outboxOf,
   type ReplayDeps,
 } from "../src/outbox.ts";
 import { onlySignedIn } from "./helpers/accountFakes.ts";
@@ -125,7 +134,7 @@ void test("addEntry persists to the state dir and survives a reload", (t) => {
   // A fresh load (what a restarted server does) sees the same entry.
   const loaded = loadOutbox(REPO, PR);
   assert.ok(loaded);
-  assert.equal(loaded.pullRequestId, PR_ID);
+  assert.equal(loaded.entries[0]!.changeId, PR_ID);
   assert.equal(loaded.entries.length, 1);
   assert.equal(loaded.entries[0]!.id, entry.id);
   assert.equal(outboxCount(dir, onlySignedIn(TEST_OWNER)), 1);
@@ -142,19 +151,22 @@ void test("listOutboxes survives repo names containing '__' (contents, not filen
   assert.equal(listed.length, 1);
   assert.equal(listed[0]!.repo, repo);
   assert.equal(listed[0]!.number, 12);
-  assert.equal(listed[0]!.pullRequestId, "PR_dunder");
+  assert.equal(listed[0]!.entries[0]!.changeId, "PR_dunder");
   // The identity round-trips into the direct loader and removal too.
   const loaded = loadOutbox(repo, 12);
   assert.ok(loaded);
-  assert.equal(removeEntry(repo, 12, loaded.entries[0]!.id), true);
+  assert.equal(
+    removeEntry({ repo, number: 12, changeId: "PR_dunder" }, loaded.entries[0]!.id),
+    true,
+  );
   assert.equal(listOutboxes().length, 0);
 });
 
 void test("removeEntry deletes the file once the outbox empties", (t) => {
   const dir = useTempStateDir(t);
   const entry = queueComment();
-  assert.equal(removeEntry(REPO, PR, entry.id), true);
-  assert.equal(removeEntry(REPO, PR, entry.id), false);
+  assert.equal(removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, entry.id), true);
+  assert.equal(removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, entry.id), false);
   assert.equal(existsSync(join(dir, "octo__repo__7.outbox.json")), false);
   assert.equal(outboxCount(dir, onlySignedIn(TEST_OWNER)), 0);
 });
@@ -170,9 +182,15 @@ void test("updateEntryBody edits a queued entry in place and clears its syncErro
     TEST_OWNER,
   );
 
-  assert.equal(updateEntryBody(REPO, PR, comment.id, "edited"), true);
-  assert.equal(updateEntryBody(REPO, PR, reply.id, "re, edited"), true);
-  assert.equal(updateEntryBody(REPO, PR, "nope", "x"), false);
+  assert.equal(
+    updateEntryBody({ repo: REPO, number: PR, changeId: PR_ID }, comment.id, "edited"),
+    true,
+  );
+  assert.equal(
+    updateEntryBody({ repo: REPO, number: PR, changeId: PR_ID }, reply.id, "re, edited"),
+    true,
+  );
+  assert.equal(updateEntryBody({ repo: REPO, number: PR, changeId: PR_ID }, "nope", "x"), false);
 
   const loaded = loadOutbox(REPO, PR)!;
   const storedComment = loaded.entries.find((entry) => entry.id === comment.id)!;
@@ -370,13 +388,13 @@ const recordingDeps = (
         `single ${target.repo}#${target.number}@${commitId} ${input.path}:${anchor} ${input.body}`,
       );
     },
-    replyToThread: async (threadId, body) => {
+    replyToThread: async (target, threadId, body) => {
       await overrides.reply?.(body);
-      log.push(`reply ${threadId} ${body}`);
+      log.push(`reply ${target.repo}#${target.number} ${threadId} ${body}`);
     },
-    addConversationComment: async (subjectId, body) => {
+    addConversationComment: async (target, body) => {
       await overrides.conversation?.(body);
-      log.push(`conv ${subjectId} ${body}`);
+      log.push(`conv ${target.repo}#${target.number} ${target.pullRequestId} ${body}`);
     },
   };
 };
@@ -422,6 +440,133 @@ void test("a synced single comment or reply reports a published review; pending 
   assert.deepEqual(published, [`${REPO}#${PR}`, `${REPO}#${PR}`]);
 });
 
+void test("a change sees, edits, adopts and discards only its own entries at a shared address", (t) => {
+  const store = useTempStateDir(t);
+  const original = { repo: REPO, number: PR, changeId: "PR_original" };
+  const replacement = { repo: REPO, number: PR, changeId: "PR_replacement" };
+  const mine = addEntry(
+    REPO,
+    PR,
+    "PR_original",
+    { kind: "conversation", body: "mine" },
+    TEST_OWNER,
+  );
+  // An ownerless entry: held, and adoptable, but only by its own change.
+  const heldThere = addEntry(
+    REPO,
+    PR,
+    "PR_original",
+    { kind: "conversation", body: "held" },
+    undefined,
+  );
+  const theirs = addEntry(
+    REPO,
+    PR,
+    "PR_replacement",
+    { kind: "conversation", body: "theirs" },
+    TEST_OWNER,
+  );
+
+  const view = outboxOf(replacement);
+  assert.deepEqual(
+    view?.entries.map((entry) => entry.id),
+    [theirs.id],
+  );
+  const merged = mergeOutbox(EMPTY, view, TEST_OWNER, onlySignedIn(TEST_OWNER));
+  assert.deepEqual(
+    merged.conversation.map((comment) => comment.body),
+    ["theirs"],
+  );
+  assert.deepEqual(merged.heldOutbox, [], "the other change's held entry is not offered");
+
+  assert.equal(updateEntryBody(replacement, mine.id, "rewritten"), false);
+  assert.equal(removeEntry(replacement, mine.id), false);
+  assert.equal(adoptEntries(replacement, [heldThere.id], TEST_OWNER, store), "adopted");
+  assert.deepEqual(
+    outboxOf(original)?.entries.map((entry) => [entry.id, entry.owner?.login ?? null]),
+    [
+      [mine.id, TEST_OWNER.login],
+      [heldThere.id, null],
+    ],
+  );
+  assert.equal(adoptEntries(original, [heldThere.id], TEST_OWNER, store), "adopted");
+  assert.equal(outboxOf(original)?.entries[1]?.owner?.login, TEST_OWNER.login);
+  assert.equal(removeEntry(original, mine.id), true);
+});
+
+void test("the server reads and writes the outbox for a change, never by its address alone", () => {
+  const server = readFileSync(join(import.meta.dirname, "../src/server.ts"), "utf8");
+  // The file at an address is read whole only to replay it (who owns it), never for a change.
+  for (const call of ["outbox.loadOutbox(", "outbox.saveOutbox(", "outbox.listOutboxes("]) {
+    assert.equal(server.includes(call), false, call);
+  }
+  for (const call of server.matchAll(
+    /outbox\.(removeEntry|updateEntryBody|adoptEntries)\(\s*([^,]+),/g,
+  )) {
+    assert.match(call[2]!, /^outboxChangeOf\(/, call[0]);
+  }
+});
+
+void test("each entry replays to the pull request it was written on, not a later one at the same number", async (t) => {
+  useTempStateDir(t);
+  addEntry(REPO, PR, "PR_original", { kind: "conversation", body: "first" }, TEST_OWNER);
+  addEntry(REPO, PR, "PR_original", { kind: "reply", threadId: "T1", body: "second" }, TEST_OWNER);
+  // The number now names another pull request there.
+  addEntry(REPO, PR, "PR_replacement", { kind: "conversation", body: "third" }, TEST_OWNER);
+
+  const posted: string[] = [];
+  const deps: ReplayDeps = {
+    ...recordingDeps(),
+    replyToThread: async (target, threadId, body) => {
+      posted.push(`${target.pullRequestId} reply ${threadId} ${body}`);
+    },
+    addConversationComment: async (target, body) => {
+      posted.push(`${target.pullRequestId} conv ${body}`);
+    },
+  };
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
+  assert.deepEqual(outcome, { synced: 3, failed: 0, aborted: false });
+  assert.deepEqual(posted, [
+    "PR_original conv first",
+    "PR_original reply T1 second",
+    "PR_replacement conv third",
+  ]);
+});
+
+void test("an outbox written with one pull request id for the whole file gives it to every entry", (t) => {
+  const dir = useTempStateDir(t);
+  const file = join(dir, "octo__repo__7.outbox.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      repo: REPO,
+      number: PR,
+      pullRequestId: "PR_written_before",
+      entries: [
+        { kind: "conversation", body: "older", id: "e1", createdAt: "2026-01-01T00:00:00.000Z" },
+      ],
+      host: "github.com",
+    }),
+  );
+  const loaded = loadOutbox(REPO, PR);
+  assert.deepEqual(
+    loaded?.entries.map((entry) => entry.changeId),
+    ["PR_written_before"],
+  );
+  assert.deepEqual(
+    listOutboxes().map((outbox) => outbox.entries[0]?.changeId),
+    ["PR_written_before"],
+  );
+  // A new entry keeps its own id beside it, and the file is written in the current shape.
+  addEntry(REPO, PR, "PR_new", { kind: "conversation", body: "newer" }, TEST_OWNER);
+  const rewritten: unknown = JSON.parse(readFileSync(file, "utf8"));
+  assert.ok(rewritten && typeof rewritten === "object" && !("pullRequestId" in rewritten));
+  assert.deepEqual(
+    loadOutbox(REPO, PR)?.entries.map((entry) => entry.changeId),
+    ["PR_written_before", "PR_new"],
+  );
+});
+
 void test("replayOutbox dispatches in order through the normal mutations and drops successes", async (t) => {
   useTempStateDir(t);
   queueComment("one");
@@ -433,8 +578,9 @@ void test("replayOutbox dispatches in order through the normal mutations and dro
   assert.deepEqual(outcome, { synced: 3, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [
     `comment ${REPO}#${PR} ${PR_ID} src/a.ts:5 one`,
-    "reply T1 two",
-    `conv ${PR_ID} three`,
+    // Each callback is handed the PR it posts to.
+    `reply ${REPO}#${PR} T1 two`,
+    `conv ${REPO}#${PR} ${PR_ID} three`,
   ]);
   assert.equal(loadOutbox(REPO, PR), null);
 });
@@ -524,7 +670,13 @@ void test("a real API failure keeps the entry with a syncError and continues", a
   const merged = mergeOutbox(EMPTY, kept, TEST_OWNER, onlySignedIn(TEST_OWNER));
   assert.match(merged.threads[0]!.comments[0]!.syncError ?? "", /path diff too large/);
   // …and the user can delete the stuck local comment by its local id.
-  assert.equal(removeEntry(REPO, PR, fromLocalId(merged.threads[0]!.comments[0]!.id)), true);
+  assert.equal(
+    removeEntry(
+      { repo: REPO, number: PR, changeId: PR_ID },
+      fromLocalId(merged.threads[0]!.comments[0]!.id),
+    ),
+    true,
+  );
   assert.equal(loadOutbox(REPO, PR), null);
 });
 

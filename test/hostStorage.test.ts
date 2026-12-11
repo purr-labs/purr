@@ -133,17 +133,18 @@ void test("import copies, keeps existing destination files and reports them", as
   const legacyOutbox = {
     repo: "owner/repo",
     number: 1,
-    pullRequestId: "pr1",
     entries: [
       {
         id: "e1",
         createdAt: new Date().toISOString(),
+        changeId: "pr1",
         kind: "conversation" as const,
         body: "queued note",
       },
       {
         id: "e2",
         createdAt: new Date().toISOString(),
+        changeId: "pr1",
         owner: { host: "github.com", userId: "u1", login: "octo" },
         kind: "conversation" as const,
         body: "owned note",
@@ -156,11 +157,11 @@ void test("import copies, keeps existing destination files and reports them", as
   const noQualifyOutbox = {
     repo: "owner/repo",
     number: 99,
-    pullRequestId: "pr99",
     entries: [
       {
         id: "e99",
         createdAt: new Date().toISOString(),
+        changeId: "pr99",
         owner: { host: "github.com", userId: "u1", login: "octo" },
         kind: "conversation" as const,
         body: "skip me",
@@ -268,11 +269,11 @@ void test("imported legacy outbox entries get importedTo and github.com's heldOu
   const legacyOutbox = {
     repo: "owner/repo",
     number: 1,
-    pullRequestId: "pr1",
     entries: [
       {
         id: legacyEntryId,
         createdAt: new Date().toISOString(),
+        changeId: "pr1",
         kind: "conversation" as const,
         body: "legacy entry",
       },

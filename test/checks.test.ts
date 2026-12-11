@@ -8,10 +8,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { checkKeyOf, computeChecksRollup, normalizeCheck } from "../src/checks.ts";
-import type { StatusCheckRollupItem } from "../src/github.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
 
-const checkRun = (overrides: Partial<StatusCheckRollupItem> = {}): StatusCheckRollupItem => ({
-  __typename: "CheckRun",
+const checkRun = (overrides: Partial<CommitCheck> = {}): CommitCheck => ({
+  kind: "run",
   name: "build",
   status: "COMPLETED",
   conclusion: "SUCCESS",
@@ -52,8 +52,8 @@ void test("normalizeCheck uppercases a lowercase conclusion", () => {
   assert.equal(normalizeCheck(checkRun({ conclusion: "failure" })).conclusion, "FAILURE");
 });
 
-const statusContext = (overrides: Partial<StatusCheckRollupItem> = {}): StatusCheckRollupItem => ({
-  __typename: "StatusContext",
+const statusContext = (overrides: Partial<CommitCheck> = {}): CommitCheck => ({
+  kind: "status",
   context: "ci/legacy",
   state: "SUCCESS",
   targetUrl: "https://ci.example/build/1",

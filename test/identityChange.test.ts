@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { editSessionPr, sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import {
@@ -163,7 +164,7 @@ const makeFakeSession = (
   const owner = extra?.owner ?? { scope, account };
   return {
     repo,
-    pr: fakePullRequest(repo, number),
+    ...sessionChangeOf(fakePullRequest(repo, number)),
     head: "1111111111111111111111111111111111111111",
     base: "0000000000000000000000000000000000000000",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -1304,7 +1305,10 @@ void test("Viewed import: positive control imports eligible file; generation swi
     sessionControl.ledger.attach(sessionControl);
     const ghControl = fakeGitHub(t);
     ghControl.account = account;
-    ghControl.github.viewedStates = async () => ({ "file.txt": "VIEWED" });
+    ghControl.github.viewedStates = async () => ({
+      pullRequestIds: [sessionControl.pr.id],
+      states: { "file.txt": "VIEWED" },
+    });
 
     await review.importViewedStates(sessionControl, {
       capabilities: PROVIDER_COLUMNS.github,
@@ -1337,7 +1341,7 @@ void test("Viewed import: positive control imports eligible file; generation swi
     ghGuarded.github.viewedStates = async () => {
       readBlocked.resolve();
       await allowRead.promise;
-      return { "file.txt": "VIEWED" };
+      return { pullRequestIds: [sessionGuarded.pr.id], states: { "file.txt": "VIEWED" } };
     };
 
     const importPromise = review.importViewedStates(sessionGuarded, {
@@ -1469,7 +1473,7 @@ void test("the existing GET session viewer-refresh path no longer clears viewerS
     viewerLogin: "alice",
     principal: { host: "github.com", userId: "U_alice", login: "alice" },
   });
-  aliceSession.pr.commits = [{ oid: headOid }];
+  editSessionPr(aliceSession, { commits: [{ oid: headOid }] });
 
   const fileDeps: sessionCache.SessionFileOps = {
     cacheDir: () => cacheDir,
@@ -1590,8 +1594,7 @@ void test("a description save (and every other writer) right after a mismatched 
     viewerLogin: "alice",
     principal: { host: "github.com", userId: "U_alice", login: "alice" },
   });
-  aliceSession.pr.body = "Original PR description";
-  aliceSession.pr.commits = [{ oid: headOid }];
+  editSessionPr(aliceSession, { body: "Original PR description", commits: [{ oid: headOid }] });
 
   const fileDeps: sessionCache.SessionFileOps = {
     cacheDir: () => cacheDir,
@@ -2219,7 +2222,7 @@ void test("M3: different-user switch through real server subscriber drops browse
     JSON.stringify({
       data: {
         viewer: { login: "octocat" },
-        repository: { pullRequest: { reviews: { nodes: [] } } },
+        repository: { pullRequest: { id: "PR_smoke1", reviews: { nodes: [] } } },
       },
     }),
   );
@@ -2245,6 +2248,7 @@ void test("M3: different-user switch through real server subscriber drops browse
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: { nodes: [] },
           },
         },
@@ -2574,6 +2578,7 @@ void test("after a different-user change the next payload's review commits come 
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: { nodes: [] },
           },
         },
@@ -2802,7 +2807,11 @@ void test("after a principal change the review route serves no previous viewer f
   gh.respondAlways(
     "reviews(states:[PENDING]",
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "PRR_1", body: "" }] } },
+        },
+      },
     }),
   );
   gh.respondAlways("comments(first:100,after:$endCursor)", reviewPage("comments", []));
@@ -3236,6 +3245,7 @@ void test("openOn build path: principal change drops viewer state, and GET sessi
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: { nodes: [] },
           },
         },
@@ -3273,13 +3283,13 @@ void test("openOn build path: principal change drops viewer state, and GET sessi
     }),
   );
 
-  // Hook pullRequestFor (which runs during openFn in the build path) to switch account to bob
-  const origPullRequestFor = gh.github.pullRequestFor.bind(gh.github);
-  gh.github.pullRequestFor = async (repo, number, opts) => {
+  // Hook pullRequestLocated (which runs during openFn in the build path) to switch account to bob
+  const origPullRequestLocated = gh.github.pullRequestLocated.bind(gh.github);
+  gh.github.pullRequestLocated = async (repo, number, opts) => {
     await gh.account.replaceUser("token_bob", { id: "U_bob", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
-    return origPullRequestFor(repo, number, opts);
+    return origPullRequestLocated(repo, number, opts);
   };
 
   const { server, answerOpen, pr, ref } = await startPrServer(t, {

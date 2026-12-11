@@ -2,6 +2,7 @@
 // its caller resolved, once, and installs only while that identity still serves the PR. A
 // caller resolved before a binding moved is refused before it touches any entry.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -413,7 +414,9 @@ const fakeSession = (
   repo: `${ref.owner}/${ref.repo}`,
   // Only identity matters to the manager; the PR body is never read here.
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: { number: ref.number, commits: [] } as unknown as Session["pr"],
+  ...sessionChangeOf({ number: ref.number, commits: [] } as unknown as Parameters<
+    typeof sessionChangeOf
+  >[0]),
   head: "head",
   base: "base",
   state: ledger.state,

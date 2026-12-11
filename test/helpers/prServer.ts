@@ -4,6 +4,7 @@
 // pointing at the clone. Extracted from `marks.test.ts`'s batch-route test,
 // which several other `*Route.test.ts` files duplicate the shape of.
 
+import { sessionChangeOf } from "./sessionChange.ts";
 import { PROVIDER_COLUMNS, type CapabilitySource } from "../../src/providers/capabilities.ts";
 import type { TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
@@ -136,11 +137,11 @@ export const sessionFor = (root: string, oids: string[], state: ReviewState): Se
     snapshotId: randomUUID(),
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: oids.slice(1).map((oid) => ({ oid, messageHeadline: oid.slice(0, 7) })),
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: oids[0]!,
     head: oids.at(-1)!,
     state,

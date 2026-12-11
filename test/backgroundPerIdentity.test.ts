@@ -813,6 +813,11 @@ void test("an acknowledgement read whose identity changed is not stored", async 
   const poller = pollerOf(s.server);
   assert.ok(poller);
   s.gh.respondAlways(
+    "ReviewThreadPullRequest(",
+    JSON.stringify({ data: { node: { pullRequest: { id: "PR_smoke2" } } } }),
+    { as: hubot.login },
+  );
+  s.gh.respondAlways(
     "addPullRequestReviewThreadReply",
     JSON.stringify({ data: { addPullRequestReviewThreadReply: { comment: { id: "C1" } } } }),
     { as: hubot.login },

@@ -9,7 +9,7 @@ import {
   isSinglePrReadyToMerge,
   type ReadyToMergeFacts,
 } from "../src/readyToMerge.ts";
-import { pollObservationFrom } from "../src/server.ts";
+import { pollObservationFrom } from "../src/providers/github/status.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
@@ -626,7 +626,7 @@ void test("wire mappers (pullRequestIdentitiesDetailed, pullRequestStatusFor, an
   const rawStatus = await gh.github.pullRequestStatusFor("octo/purr", 20, {
     capabilities: PROVIDER_COLUMNS.github,
   });
-  const mappedObs = pollObservationFrom(rawStatus);
+  const mappedObs = pollObservationFrom(rawStatus, PROVIDER_COLUMNS.github);
   assert.equal(
     areLowerStackLayersReady({
       stack: mappedObs.stack,

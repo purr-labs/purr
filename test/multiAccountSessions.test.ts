@@ -20,7 +20,8 @@ import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { refKey } from "../src/processStamps.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
-import type { GitHub, StatusCheckRollupItem } from "../src/github.ts";
+import type { GitHub } from "../src/github.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { identitiesOf, pollerOf, sessionIdentitiesOf, sessionsOf } from "../src/server.ts";
@@ -33,6 +34,7 @@ import { boxJson, STACK_ONE_BEHIND, stackBox, stackPin } from "./helpers/mergeRo
 import { createScopeResolver, resolverOf } from "../src/scopeResolver.ts";
 import { answerReviews, pullRequest } from "./helpers/multiAccountServer.ts";
 import { located } from "./helpers/wireKeys.ts";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 const hubot = { login: "hubot", userId: "U_hubot" };
 
@@ -465,7 +467,7 @@ void test("a refresh of a bound session reads as its identity and reconciles its
   // A push hubot dropped as stale: the next refresh owes hubot a Viewed reconcile.
   await viewed.queueViewedChanges(
     refKey(ref),
-    "PR_smoke1",
+    viewedTarget("PR_smoke1"),
     [{ path: "file.txt", reviewed: true }],
     {
       admit: () => () => {},
@@ -586,8 +588,8 @@ void test("sync-status of a bound session reports its identity's Viewed queue", 
 const isRollupRead = (request: FakeRecordedRequest): boolean =>
   /commit\{\s*id\s*oid\s*statusCheckRollup/.test(queryOf(request).replaceAll("\\n", " "));
 
-const checkRun = (status: string, conclusion?: string): StatusCheckRollupItem => ({
-  __typename: "CheckRun",
+const checkRun = (status: string, conclusion?: string): CommitCheck => ({
+  kind: "run",
   name: "ci",
   status,
   ...(conclusion === undefined ? {} : { conclusion }),

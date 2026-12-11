@@ -24,6 +24,14 @@ import {
 } from "./account/secrets.ts";
 import { accountSettingsPath, fileSettingsStore, type SettingsStore } from "./account/settings.ts";
 import { storageRoot, userStateDir } from "./hostStorage.ts";
+import type {
+  BaseChange,
+  CommitChecksCursor,
+  LastOwnReview,
+  OlderReviewCommitsPage,
+  ReviewHistory,
+  ViewedFileStates,
+} from "./providers/operations.ts";
 import { createIdentityContexts, type IdentityContexts } from "./identityContexts.ts";
 import {
   fetchGitHubTransport,
@@ -81,8 +89,11 @@ import {
   type StackLayerMergeFacts,
 } from "./readyToMerge.ts";
 import { defaultGitRunner } from "./git.ts";
-import { legacyKey, legacyKeyAsGiven } from "./providers/github/prKeys.ts";
+import { legacyKey, legacyKeyAsGiven, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
 import { narrowProviderData } from "./providers/narrow.ts";
+import { LineOutsideDiffError } from "./providers/operations.ts";
+import { pollObservationFrom } from "./providers/github/status.ts";
+import type { PrStatus } from "./poller/types.ts";
 import {
   resolveBaseRepo,
   findPullRequest,
@@ -174,31 +185,6 @@ export interface PullRequestCommit {
   oid: string;
 }
 
-export interface StatusCheckRollupItem {
-  __typename?: string;
-  name?: string;
-  /** A check run's Actions workflow, flat — as `gh pr view` reports it (see `flattenRollupItem`). */
-  workflowName?: string | null;
-  /** The same, nested, as a raw GraphQL rollup context reports it before `flattenRollupItem`. */
-  checkSuite?: { workflowRun?: { workflow?: { name?: string | null } | null } | null } | null;
-  context?: string;
-  state?: string;
-  conclusion?: string;
-  status?: string;
-  [key: string]: unknown;
-}
-
-export interface CommitChecksCursor {
-  commitsEndCursor: string | null;
-  pendingContexts: { oid: string; commitId: string; endCursor: string }[];
-}
-
-export interface CommitChecksFirstPage {
-  checks: Map<string, StatusCheckRollupItem[] | null>;
-  /** Present when either `commits` or any commit's `contexts` has another page. */
-  cursor: CommitChecksCursor | null;
-}
-
 /** One entry of `gh pr view --json reviewRequests` — a user or a team asked to review. */
 export interface GhReviewRequest {
   __typename?: "User" | "Team";
@@ -259,7 +245,7 @@ export interface PullRequest {
   totalCommits?: number;
   commitsEndCursor?: string;
   reviewDecision: string | null;
-  statusCheckRollup: StatusCheckRollupItem[];
+  statusCheckRollup: GhRollupItem[];
   reviewRequests: GhReviewRequest[];
   latestReviews: GhLatestReview[];
   /** Who's assigned (GitHub's Assignees, distinct from reviewers). */
@@ -285,7 +271,7 @@ export interface PullRequest {
 export interface PullRequestStatus {
   headRefOid: string;
   updatedAt: string;
-  statusCheckRollup: StatusCheckRollupItem[];
+  statusCheckRollup: GhRollupItem[];
   reviewRequests: GhReviewRequest[];
   latestReviews: GhLatestReview[];
   /** OPEN/MERGED/CLOSED — polled so the header's status chip can notice a
@@ -341,12 +327,21 @@ export interface PullRequestListItem {
   changedFiles: number;
 }
 
-export type ViewedStatesMap = Record<string, string>;
+/**
+ * The viewer's Viewed flags on a PR's files, and the ids of the PRs the address named, one per
+ * distinct answer across the read's pages: more than one, or another than expected, means the
+ * address named another PR partway.
+ */
+export interface ViewedStatesRead {
+  pullRequestIds: readonly string[];
+  states: ViewedFileStates;
+}
 
 interface ViewedStatesPage {
   data: {
     repository: {
       pullRequest: {
+        id?: string;
         files: {
           nodes: { path: string; viewerViewedState: string }[];
           pageInfo: { hasNextPage: boolean; endCursor: string | null };
@@ -456,7 +451,7 @@ export type WithRawReviews<T> = Omit<
   T,
   "statusCheckRollup" | "reviewDecision" | "mergeStateStatus" | "mergeable"
 > & {
-  statusCheckRollup?: StatusCheckRollupItem[] | null;
+  statusCheckRollup?: GhRollupItem[] | null;
   reviewDecision?: string | null;
   mergeStateStatus?: MergeStateStatus | "" | null;
   mergeable?: MergeableState | "" | null;
@@ -943,9 +938,20 @@ const permissionInBody = (body: unknown): RepoPermission =>
 const visibilityInBody = (body: unknown): RepoVisibility =>
   repoVisibilityOf(repositoryInBody(body)?.visibility);
 
+/** The distinct ids of the PRs the Viewed read's pages answered for, in page order. */
+const viewedStatesPullRequestIds = (
+  result: ViewedStatesPage | ViewedStatesPage[] | undefined | null,
+): string[] => {
+  const pages = Array.isArray(result) ? result : [result];
+  const ids = pages
+    .map((page) => page?.data?.repository?.pullRequest?.id)
+    .filter((id): id is string => typeof id === "string");
+  return [...new Set(ids)];
+};
+
 const flattenViewedStates = (
   result: ViewedStatesPage | ViewedStatesPage[] | undefined | null,
-): ViewedStatesMap => {
+): ViewedFileStates => {
   if (!result || typeof result !== "object") return {};
   const pages = Array.isArray(result) ? result : [result];
   return Object.fromEntries(
@@ -1378,50 +1384,6 @@ const clampPushDates = (events: TimelineEventPayload[]): TimelineEventPayload[] 
     return at === event.at ? event : { ...event, at };
   });
 
-export interface OlderReviewCommitsPage {
-  /** Every node's commit oid on this page (deduplicated), same filter as `reviewCommits`. */
-  commits: string[];
-  /** The next `before` cursor to page further back, or `null` when this page reached the start. */
-  before: string | null;
-}
-
-export interface ViewerReview {
-  /** The commit the review was submitted against. */
-  oid: string;
-  submittedAt: string;
-  state: string;
-  /** The author's login, only when another of the user's logins wrote it (not the viewer). */
-  by?: string;
-}
-
-/** `viewerLastReview`'s full answer: the authenticated login (the query's
- * `viewer{login}`, which rides along anyway) plus the review, so the one
- * call that already resolves who the viewer IS can also feed the header's
- * reviewer pill — no second gh call, and nothing memoized (see the query's
- * doc above for why caching the login across `gh auth switch` was wrong). */
-export type BaseChange =
-  | { kind: "force-push"; at: string; before: string | null }
-  | { kind: "retarget"; at: string; previousRefName: string };
-
-export interface ViewerReviewLookup {
-  login: string;
-  review: ViewerReview | null;
-  /** Every submitted review's commit, any author — the since links' candidates (design §7). */
-  reviewCommits: string[];
-  /**
-   * The cursor to page older reviews with (`olderReviewCommits`), or `null`
-   * when this page already reached the start — a `since:` oid that still
-   * misses is unresolvable (design §7). `pageInfo` absent (older fixtures,
-   * or a gh version that omits it) reads as `null` too: there's nothing to
-   * page with, so paging is skipped rather than attempted with a bad cursor.
-   */
-  reviewCommitsBefore: string | null;
-  /** The PR's base-change events, oldest first (design 2026-09-28 §8). */
-  baseChanges: BaseChange[];
-  /** The base branch's current tip, or null when GitHub didn't say. */
-  baseTip: string | null;
-}
-
 export interface DraftReviewThreadInput {
   path: string;
   line: number;
@@ -1431,15 +1393,46 @@ export interface DraftReviewThreadInput {
   body: string;
 }
 
-export class LineOutsideDiffError extends Error {
-  constructor(input: { side: Side; line: number }) {
-    const line = `${input.side === "LEFT" ? "L" : "R"}${input.line}`;
+/**
+ * A pending review at a pull request's address belongs to another pull request now there: the
+ * one written on has moved or was replaced. Nothing is joined to it.
+ */
+export class PendingReviewElsewhereError extends Error {
+  constructor(repo: string, number: number) {
     super(
-      `GitHub's public API doesn't support comments on ${line}: it only allows them on changed lines and up to 3 lines above or below a change. To comment on it, use github.com — or pick another line here.`,
+      `${legacyKeyAsGivenOfSlug(repo, number)} is now another pull request, so nothing was added to its pending review.`,
     );
-    this.name = "LineOutsideDiffError";
+    this.name = "PendingReviewElsewhereError";
   }
 }
+
+const lineName = (input: { side: Side; line: number }): string =>
+  `${input.side === "LEFT" ? "L" : "R"}${input.line}`;
+
+const OUTSIDE_DIFF_RULE =
+  "it only allows them on changed lines and up to 3 lines above or below a change. To comment on it, use github.com — or pick another line here.";
+
+/** GitHub's refusal of a comment on `input`'s line, which its diff does not show. */
+const lineOutsideDiff = (input: { side: Side; line: number }): LineOutsideDiffError =>
+  new LineOutsideDiffError(
+    input,
+    `GitHub's public API doesn't support comments on ${lineName(input)}: ${OUTSIDE_DIFF_RULE}`,
+  );
+
+/**
+ * GitHub's refusal of a batch of line comments, one of which is on a line its diff does not
+ * show. GitHub does not say which: the error names every line of the batch and is anchored
+ * at the first.
+ */
+export const lineOutsideDiffAmong = (
+  lines: readonly [{ side: Side; line: number }, ...{ side: Side; line: number }[]],
+): LineOutsideDiffError =>
+  lines.length === 1
+    ? lineOutsideDiff(lines[0])
+    : new LineOutsideDiffError(
+        lines[0],
+        `GitHub's public API doesn't support comments on one of ${lines.map(lineName).join(", ")}: ${OUTSIDE_DIFF_RULE}`,
+      );
 
 export type AddReviewThreadInput =
   | { path: string; subjectType: "FILE"; body: string }
@@ -1475,7 +1468,33 @@ const restLineComment = (input: CreateSingleCommentInput & { subjectType: "LINE"
     : { start_line: input.startLine, start_side: input.startSide ?? input.side }),
 });
 
-export const flattenRollupItem = (item: StatusCheckRollupItem): StatusCheckRollupItem => {
+/**
+ * One context of GitHub's `statusCheckRollup`, as `gh pr view` reports it: a `CheckRun` or a
+ * `StatusContext`, told apart by `__typename`. GitHub's own shape: the adapter maps it to a
+ * `CommitCheck`.
+ */
+export interface GhRollupItem {
+  __typename?: string;
+  name?: string;
+  /** A check run's Actions workflow, flat, as `gh pr view` reports it (see `flattenRollupItem`). */
+  workflowName?: string | null;
+  /** The same, nested, as a raw GraphQL rollup context reports it before `flattenRollupItem`. */
+  checkSuite?: { workflowRun?: { workflow?: { name?: string | null } | null } | null } | null;
+  context?: string;
+  state?: string;
+  conclusion?: string;
+  status?: string;
+  [key: string]: unknown;
+}
+
+/** A PR's per-commit rollups, first page, in GitHub's shape. */
+export interface GhCommitChecksFirstPage {
+  checks: Map<string, GhRollupItem[] | null>;
+  /** Present when either `commits` or any commit's `contexts` has another page. */
+  cursor: CommitChecksCursor | null;
+}
+
+export const flattenRollupItem = (item: GhRollupItem): GhRollupItem => {
   if (item.checkSuite === undefined) return item;
   const { checkSuite, ...rest } = item;
   return { ...rest, workflowName: checkSuite?.workflowRun?.workflow?.name ?? null };
@@ -2857,12 +2876,15 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
     /** `value` if it's already an array, else `[]` — the one guard every array-shaped field below applies. */
 
-    /** A PR by explicit repo and number — over HTTP GraphQL with gh parity. */
-    const pullRequestFor = async (
+    /**
+     * A PR by explicit repo and number — over HTTP GraphQL with gh parity — with the repo it was
+     * found in: with `expectedPrId`, a PR whose repository moved is found at its new location.
+     */
+    const pullRequestLocated = async (
       repo: string,
       number: number,
       opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
-    ): Promise<PullRequest> => {
+    ): Promise<{ repo: string; pr: PullRequest }> => {
       const parsed = splitRepoName(repo);
       const owner = parsed?.owner ?? repo.split("/")[0]!;
       const repoName = parsed?.repo ?? repo.split("/")[1]!;
@@ -2896,7 +2918,10 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           typeof retryRes.data?.repository?.isPrivate === "boolean"
             ? { isPrivate: retryRes.data.repository.isPrivate }
             : {};
-        return { ...normalizePullRequest(mapGhPullRequestFromNode(retryPr)), ...retryPrivacy };
+        return {
+          repo: loc.repo,
+          pr: { ...normalizePullRequest(mapGhPullRequestFromNode(retryPr)), ...retryPrivacy },
+        };
       }
 
       await drainFollowUpPages((query, variables) => graphql(lease, query, variables), pr);
@@ -2904,7 +2929,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         typeof res.data?.repository?.isPrivate === "boolean"
           ? { isPrivate: res.data.repository.isPrivate }
           : {};
-      return { ...normalizePullRequest(mapGhPullRequestFromNode(pr)), ...privacy };
+      return { repo, pr: { ...normalizePullRequest(mapGhPullRequestFromNode(pr)), ...privacy } };
     };
 
     /**
@@ -2939,12 +2964,14 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     /**
      * The refresh-indicator poller's call: over HTTP GraphQL with gh parity.
      * Async so a slow/offline gh never blocks the request path that schedules it.
+     * `answer` turns the status into what the caller takes, inside this one async body.
      */
-    const pullRequestStatusFor = async (
+    const readPullRequestStatus = async <T>(
       repo: string,
       number: number,
       opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
-    ): Promise<PullRequestStatus> => {
+      answer: (status: PullRequestStatus) => T,
+    ): Promise<T> => {
       const parsed = splitRepoName(repo);
       const owner = parsed?.owner ?? repo.split("/")[0]!;
       const repoName = parsed?.repo ?? repo.split("/")[1]!;
@@ -2976,29 +3003,48 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         await drainFollowUpPages((query, variables) => graphql(lease, query, variables), retryPr);
         const retryStatus = normalizePullRequestStatus(mapGhPullRequestStatusFromNode(retryPr));
         enrichStatusWithStack(retryStatus, retryPr);
-        return retryStatus;
+        return answer(retryStatus);
       }
 
       await drainFollowUpPages((query, variables) => graphql(lease, query, variables), pr);
       const status = normalizePullRequestStatus(mapGhPullRequestStatusFromNode(pr));
       enrichStatusWithStack(status, pr);
-      return status;
+      return answer(status);
     };
+
+    /** A PR's status as GitHub answers it. */
+    const pullRequestStatusFor = (
+      repo: string,
+      number: number,
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
+    ): Promise<PullRequestStatus> => readPullRequestStatus(repo, number, opts, (status) => status);
+
+    /**
+     * A PR's status in the poller's shape. Mapped inside the read itself, not in a step after
+     * it: the answer settles exactly when the bare status read does, so the reads a write
+     * starts after its status read (its own review reread) keep their place ahead of the
+     * background reads already waiting, as they do on the rate limit.
+     */
+    const pullRequestObservationFor = (
+      repo: string,
+      number: number,
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
+    ): Promise<PrStatus> =>
+      readPullRequestStatus(repo, number, opts, (status) =>
+        pollObservationFrom(status, opts.capabilities),
+      );
 
     /**
      * Pull request resolution for bare numbers, URLs, branches, owner:branch, or no-target (current branch).
      * URLs and numbers are parsed locally; branches, owner:branch, and current branch use findPullRequest.
-     * All PR fetching goes over HTTP GraphQL via pullRequestFor. Answers the PR with the
+     * All PR fetching goes over HTTP GraphQL via pullRequestLocated. Answers the PR with the
      * repo (`owner/repo`) it was read from.
      */
     const pullRequest = async (
       target: string | undefined,
       opts: { capabilities: ProviderCapabilities },
     ): Promise<{ repo: string; pr: PullRequest }> => {
-      const read = async (repo: string, number: number) => ({
-        repo,
-        pr: await pullRequestFor(repo, number, opts),
-      });
+      const read = (repo: string, number: number) => pullRequestLocated(repo, number, opts);
       const trimmed = target?.trim();
       if (!trimmed) {
         const repo = await currentRepo();
@@ -3507,11 +3553,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           pageInfo{hasNextPage endCursor}
           nodes{path viewerViewedState}
         }
+        id
       }
     }
   }`;
 
-    const viewedStates = async (repo: string, number: number): Promise<ViewedStatesMap> => {
+    const viewedStates = async (repo: string, number: number): Promise<ViewedStatesRead> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const pages = await graphqlPages<ViewedStatesPage["data"]>(lease, VIEWED_STATES_QUERY, {
@@ -3519,7 +3566,10 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         name,
         number,
       });
-      return flattenViewedStates(pages);
+      return {
+        pullRequestIds: viewedStatesPullRequestIds(pages),
+        states: flattenViewedStates(pages),
+      };
     };
 
     /* --------------------------------------------------- native review support
@@ -4455,6 +4505,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
       reviews(states:[PENDING],first:1){nodes{id body}}
+      id
     }
   }
 }`;
@@ -4462,7 +4513,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     interface PendingPage {
       data: {
         repository: {
-          pullRequest: { reviews: { nodes: { id: string; body: string }[] } };
+          pullRequest: { id?: string; reviews: { nodes: { id: string; body: string }[] } };
         };
       };
     }
@@ -4563,8 +4614,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const newestViewerReview = (
       nodes: readonly ViewerReviewNode[],
       others: readonly string[],
-    ): ViewerReview | null => {
-      let review: ViewerReview | null = null;
+    ): LastOwnReview | null => {
+      let review: LastOwnReview | null = null;
       for (const node of nodes) {
         const author = node.author?.login;
         const by = node.viewerDidAuthor
@@ -4677,7 +4728,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repo: string,
       number: number,
       requested: readonly string[] = [],
-    ): Promise<ViewerReviewLookup> => {
+    ): Promise<ReviewHistory> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const page = await graphql<ViewerReviewsPage["data"]>(lease, VIEWER_REVIEWS_QUERY, {
@@ -4762,9 +4813,16 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * The viewer's PENDING review, or null. Pending reviews are only visible to
      * their author, so `reviews(states:[PENDING])` can only ever return ours.
      */
+    /**
+     * The viewer's pending review on pull request `changeId`, read at its address
+     * `repo`/`number`. A pending review there is answered only when the pull request at that
+     * address is `changeId`: one on another pull request now at the address is never joined
+     * (`PendingReviewElsewhereError`).
+     */
     const getPendingReview = async (
       repo: string,
       number: number,
+      changeId: string,
     ): Promise<PendingReviewPayload | null> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
@@ -4773,7 +4831,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         name,
         number,
       });
-      return page.data.repository.pullRequest.reviews.nodes[0] ?? null;
+      const atAddress = page.data.repository.pullRequest;
+      const pending = atAddress.reviews.nodes[0] ?? null;
+      if (pending && atAddress.id !== changeId) {
+        throw new PendingReviewElsewhereError(repo, number);
+      }
+      return pending;
     };
 
     /**
@@ -4931,29 +4994,30 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const refusingOutsideDiff =
       (input: { side: Side; line: number }) =>
       (error: unknown): never => {
-        throw isLineUnresolvedError(error) ? new LineOutsideDiffError(input) : error;
+        throw isLineUnresolvedError(error) ? lineOutsideDiff(input) : error;
       };
 
     /**
-     * Starts the viewer's pending review WITH its first LINE thread, in one
-     * mutation: a line GitHub refuses then leaves no empty pending review behind
-     * (which would also withhold "Add single comment" until discarded). Returns
-     * the review's id.
+     * Starts the viewer's pending review WITH its first LINE thread (and its
+     * overall `body`, when given), in one mutation: a line GitHub refuses then
+     * leaves no empty pending review behind (which would also withhold "Add
+     * single comment" until discarded). Returns the review's id.
      */
     const createPendingReviewWithThread = async (
       pullRequestId: string,
       input: AddReviewThreadInput & { subjectType: "LINE" },
+      body = "",
     ): Promise<string> => {
-      const { path, line, side, startLine, startSide, body } = input;
+      const { path, line, side, startLine, startSide } = input;
       const thread: DraftReviewThreadInput = {
         path,
         line,
         side,
         ...(startLine !== undefined ? { startLine } : {}),
         ...(startSide !== undefined ? { startSide } : {}),
-        body,
+        body: input.body,
       };
-      const review = await createPendingReviewWithThreads(pullRequestId, "", [thread]).catch(
+      const review = await createPendingReviewWithThreads(pullRequestId, body, [thread]).catch(
         refusingOutsideDiff(input),
       );
       return review.id;
@@ -5035,7 +5099,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       }
       const thread = result.data.addPullRequestReviewThread.thread;
       if (thread === null) {
-        if (input.subjectType === "LINE") throw new LineOutsideDiffError(input);
+        if (input.subjectType === "LINE") throw lineOutsideDiff(input);
         throw new Error(
           `GitHub didn't accept a comment on ${path}: it isn't one of this pull request's files.`,
         );
@@ -5357,6 +5421,29 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     /**
      * Reads the pull request's current body description.
      */
+    /** The node id of the pull request review thread `threadId` is on; null when it names none. */
+    const reviewThreadPullRequest = async (threadId: string): Promise<string | null> => {
+      const lease = await getLease();
+      const response = await graphql<{
+        node?: { pullRequest?: { id?: string } | null } | null;
+      }>(
+        lease,
+        `
+          query ReviewThreadPullRequest($id: ID!) {
+            node(id: $id) {
+              ... on PullRequestReviewThread {
+                pullRequest {
+                  id
+                }
+              }
+            }
+          }
+        `,
+        { id: threadId },
+      );
+      return response.data?.node?.pullRequest?.id ?? null;
+    };
+
     const getPullRequestBody = async (pullRequestId: string): Promise<string> => {
       const lease = await getLease();
       const response = await graphql<{
@@ -5497,7 +5584,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
     /**
      * One PR commit's raw check-rollup contexts, exactly the same wire shape
-     * `statusCheckRollup` already uses (see `StatusCheckRollupItem`) — so
+     * `statusCheckRollup` already uses (see `GhRollupItem`) — so
      * `checks.computeChecksRollup` normalizes a commit's own checks with the
      * IDENTICAL logic already tested for the header's chip, no second
      * "what counts as failing" decision to keep in sync.
@@ -5507,7 +5594,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
                   ... on StatusContext{ context state targetUrl createdAt }`;
 
     interface CommitChecksContextConnection {
-      nodes: StatusCheckRollupItem[];
+      nodes: GhRollupItem[];
       pageInfo?: WirePageInfo;
     }
 
@@ -5547,7 +5634,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * the commit's node `id` — see `github.commitChecksRollups`'s doc. GitHub's
      * `... on CheckRun`/`... on StatusContext` fragments land on the exact same
      * field names `statusCheckRollup`'s flattened `gh pr view --json` shape
-     * already uses, so `StatusCheckRollupItem`/`normalizeCheck` need no
+     * already uses, so `GhRollupItem`/`normalizeCheck` need no
      * per-commit variant.
      */
     const COMMIT_CHECKS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
@@ -5602,11 +5689,11 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const drainCommitChecksRollups = async (
       repo: string,
       number: number,
-      firstPage: ReadonlyMap<string, StatusCheckRollupItem[] | null>,
+      firstPage: ReadonlyMap<string, readonly GhRollupItem[] | null>,
       cursor: CommitChecksCursor,
-    ): Promise<Map<string, StatusCheckRollupItem[] | null>> => {
+    ): Promise<Map<string, GhRollupItem[] | null>> => {
       const { owner, name } = splitRepo(repo);
-      const merged = new Map<string, StatusCheckRollupItem[] | null>();
+      const merged = new Map<string, GhRollupItem[] | null>();
       for (const [oid, items] of firstPage) {
         merged.set(oid, items ? [...items] : null);
       }
@@ -5664,17 +5751,17 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repo: string,
       number: number,
       options: { firstPageOnly: true },
-    ): Promise<CommitChecksFirstPage>;
+    ): Promise<GhCommitChecksFirstPage>;
     function commitChecksRollups(
       repo: string,
       number: number,
       options?: { firstPageOnly?: false },
-    ): Promise<Map<string, StatusCheckRollupItem[] | null>>;
+    ): Promise<Map<string, GhRollupItem[] | null>>;
     async function commitChecksRollups(
       repo: string,
       number: number,
       options?: { firstPageOnly?: boolean },
-    ): Promise<CommitChecksFirstPage | Map<string, StatusCheckRollupItem[] | null>> {
+    ): Promise<GhCommitChecksFirstPage | Map<string, GhRollupItem[] | null>> {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const firstPage = await graphql<CommitChecksPage["data"]>(lease, COMMIT_CHECKS_QUERY, {
@@ -5684,7 +5771,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       });
       const commitsConn = firstPage.data?.repository?.pullRequest?.commits;
       const firstNodes = commitsConn?.nodes ?? [];
-      const map = new Map<string, StatusCheckRollupItem[] | null>();
+      const map = new Map<string, GhRollupItem[] | null>();
       const pendingContexts: { oid: string; commitId: string; endCursor: string }[] = [];
       for (const node of firstNodes) {
         const rollup = node.commit.statusCheckRollup;
@@ -6757,9 +6844,10 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       reachRead,
       repoInvolvement,
       pullRequest,
-      pullRequestFor,
+      pullRequestLocated,
       drainPullRequestCommits,
       pullRequestStatusFor,
+      pullRequestObservationFor,
       searchPrs,
       listPullRequests,
       setViewed,
@@ -6787,6 +6875,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       updateReviewComment,
       deleteReviewComment,
       replyToThread,
+      reviewThreadPullRequest,
       resolveReviewThread,
       unresolveReviewThread,
       getPullRequestBody,

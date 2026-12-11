@@ -487,6 +487,19 @@ describe("BlamePanel", () => {
     }
   });
 
+  it("with a provider that has no page for the PR, links no commit, not even on the web origin", async () => {
+    const noPage = makeSession({ ...session, pr: { ...session.pr, url: null } });
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal("fetch", routedFetch([]));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(authKey(), makeAuth({ webOrigin: "https://ghe.example:8443" }));
+    renderWithData(<BlamePanel />, { session: noPage, client });
+    await waitFor(() => expect(screen.getByText("original scaffold")).toBeTruthy());
+    expect(screen.queryByRole("link", { name: "Open before1 on GitHub" })).toBeNull();
+  });
+
   it("a commit outside the PR opens a commit session in purr and offers an external GitHub link", async () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
     vi.stubGlobal("fetch", routedFetch([]));

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { computeChecksRollup } from "../src/checks.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -1616,7 +1617,7 @@ void test("AnnotationsCache: a request made after a check completed never joins 
 void test("annotationRollupFor: after a push, the new head's running checks never fingerprint the session head", () => {
   const settled = [
     {
-      __typename: "CheckRun",
+      kind: "run" as const,
       name: "lint",
       status: "COMPLETED",
       conclusion: "FAILURE",
@@ -1634,7 +1635,7 @@ void test("annotationRollupFor: after a push, the new head's running checks neve
     polled: newHeadRunning,
     isHead: true,
     ownRollup: undefined,
-    sessionHeadRollup: settled,
+    sessionHeadChecks: computeChecksRollup(settled).checks,
   });
   assert.deepEqual(
     forA.map((check) => [check.name, check.status]),
@@ -1645,7 +1646,7 @@ void test("annotationRollupFor: after a push, the new head's running checks neve
     polled: { ...newHeadRunning, headOid: "A" },
     isHead: true,
     ownRollup: undefined,
-    sessionHeadRollup: settled,
+    sessionHeadChecks: computeChecksRollup(settled).checks,
   });
   assert.equal(polledOnA[0]!.status, "IN_PROGRESS");
 });
@@ -1682,7 +1683,7 @@ void test("mapCheckSuites: two workflows' same-named jobs keep distinct identiti
 });
 
 const pendingRun = (status: string) => ({
-  __typename: "CheckRun",
+  kind: "run" as const,
   name: "build",
   status,
   completedAt: null,
@@ -1691,7 +1692,7 @@ const pendingRun = (status: string) => ({
 void test("hasPendingCheckRun: only an unfinished check RUN counts; a never-reporting legacy status does not", () => {
   // A required status that never reports ("Expected — waiting for status"):
   // counting it would re-read every commit's rollup on every poll, forever.
-  const expected = { __typename: "StatusContext", context: "ci/required", state: "EXPECTED" };
+  const expected = { kind: "status" as const, context: "ci/required", state: "EXPECTED" };
   assert.equal(hasPendingCheckRun(new Map([["c1", [expected]]])), false);
   assert.equal(
     hasPendingCheckRun(

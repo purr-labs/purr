@@ -14,6 +14,7 @@ import { addEntry, loadOutbox, resetReplayForTests } from "../src/outbox.ts";
 import { createConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 const useTempStateDir = (t: TestContext): string => {
   const dir = tmpDir(t, "purr-account-gating-");
@@ -114,7 +115,7 @@ void test("unverified â†’ reads run, writes wait", async (t) => {
 
   const pushPromise = vs.pushViewedChanges(
     "octo/smoke#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "a.ts", reviewed: true }],
     async () => {
       pushed = true;
@@ -185,7 +186,7 @@ void test("a 401 never triggers replay", async (t) => {
   addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "queued offline comment" },
     owner,
     store,
@@ -294,7 +295,7 @@ void test("viewedSync.drive drops intent when switched to a different principal 
   // Queue intent while unverified (captures lastKnownPrincipal = user_a)
   void vs.pushViewedChanges(
     "octo/smoke#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "a.ts", reviewed: true }],
     async () => {
       pushed = true;
@@ -398,7 +399,7 @@ void test("viewedSync.stop() drops queued waiters whose promises never settle â€
   let batchError: unknown = null;
   const batchPromise = vs.queueViewedChanges(
     "octo/smoke#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "a.ts", reviewed: true }],
     {
       admit: () => () => {},
@@ -421,25 +422,25 @@ void test("viewedSync.stop() drops queued waiters whose promises never settle â€
 
   void vs.pushViewedChanges(
     "octo/smoke#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "f1.ts", reviewed: true }],
     async () => slowPush,
   );
   void vs.pushViewedChanges(
     "octo/smoke#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "f2.ts", reviewed: true }],
     async () => slowPush,
   );
   void vs.pushViewedChanges(
     "octo/smoke#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "f3.ts", reviewed: true }],
     async () => slowPush,
   );
   const p4 = vs.pushViewedChanges(
     "octo/smoke#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "f4.ts", reviewed: true }],
     async () => slowPush,
   );

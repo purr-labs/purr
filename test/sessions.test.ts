@@ -1,6 +1,8 @@
 // oxlint-disable typescript/no-unsafe-type-assertion
 // oxlint-disable typescript/no-unnecessary-type-assertion
-import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { editSessionPr, sessionChangeOf } from "./helpers/sessionChange.ts";
+import { NO_CAPABILITIES, PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { githubSessionChange } from "../src/providers/github/operations.ts";
 import { test, beforeEach } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -32,6 +34,7 @@ import { createScopeDeps, ensureScope } from "../src/scopeResolver.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import * as review from "../src/review.ts";
 import type { Session } from "../src/review.ts";
+import type { PullRequest } from "../src/github.ts";
 import type { ReviewPayload, ReviewThreadPayload } from "@purr/api-types";
 import type { Ledger } from "../src/ledger.ts";
 import { createPrOwners, OwnedElsewhereError } from "../src/prOwners.ts";
@@ -621,7 +624,9 @@ const fakeSession = (
     repo: `${ref.owner}/${ref.repo}`,
     // Only identity matters to the manager; the PR body is never read here.
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { number: ref.number, commits: [] } as unknown as Session["pr"],
+    ...sessionChangeOf({ number: ref.number, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head: "head",
     base: "base",
     state: ledger.state,
@@ -1092,12 +1097,9 @@ const p2CachedSession = async (t: import("node:test").TestContext) => {
   const s = buildShapes(root);
 
   const session = sessionFor(root, { base: s.p2.base, head: s.p2.change3 }, []);
-  session.pr.commits = [
-    { oid: s.p2.change1 },
-    { oid: s.p2.change2 },
-    { oid: s.p2.merge },
-    { oid: s.p2.change3 },
-  ];
+  editSessionPr(session, {
+    commits: [s.p2.change1, s.p2.change2, s.p2.merge, s.p2.change3].map((oid) => ({ oid })),
+  });
   return { session, p2: s.p2, root };
 };
 
@@ -1364,20 +1366,23 @@ void test("injected-offline session's revision-only read never calls the default
   session.dir = root;
   session.base = p2.base;
   session.head = p2.change3;
-  session.pr = {
-    id: "PR_1",
-    number: ref.number,
-    commits: [{ oid: p2.change1 }, { oid: p2.change2 }, { oid: p2.change3 }],
-    statusCheckRollup: [],
-    reviewRequests: [],
-    latestReviews: [],
-    assignees: [],
-    state: "OPEN",
-    isDraft: false,
-    title: "smoke PR",
-    baseRefName: "main",
-    headRefOid: p2.change3,
-  } as unknown as Session["pr"];
+  Object.assign(
+    session,
+    sessionChangeOf({
+      id: "PR_1",
+      number: ref.number,
+      commits: [{ oid: p2.change1 }, { oid: p2.change2 }, { oid: p2.change3 }],
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      assignees: [],
+      state: "OPEN",
+      isDraft: false,
+      title: "smoke PR",
+      baseRefName: "main",
+      headRefOid: p2.change3,
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
+  );
   session.reviewCommits = [missingOid];
 
   const offlineConnectivity: Connectivity = {
@@ -1683,6 +1688,32 @@ void test("a saved review answer is narrowed on restore: no pending review where
       ["T_published", ["C_published", "C_reply"]],
     ],
   });
+});
+
+void test("a saved pull request is mapped again on restore, under the provider's column", async () => {
+  const restore = async (capabilities: review.ReviewDeps["capabilities"]) => {
+    const manager = createManager(
+      () => {
+        throw new Error("a restore never builds");
+      },
+      {
+        load: (ref, ledger) => {
+          const saved = fakeSession(ref, ledger);
+          assert.ok(saved.source.provider === "github");
+          const pr = { ...saved.source.pr, isDraft: true };
+          // As the cache loads it: GitHub's answer kept, the change mapped with no capabilities.
+          // oxlint-disable-next-line no-unsafe-type-assertion -- test double, partial pull request
+          Object.assign(saved, githubSessionChange(pr as PullRequest, NO_CAPABILITIES));
+          return rehomed(saved, ledger);
+        },
+      },
+      testOwners(),
+      { capabilities, youLogins: () => undefined, scope: createDisposerScope() },
+    );
+    return (await manager.open(REF)).session.pr.draft;
+  };
+  assert.equal(await restore({ ...NO_CAPABILITIES, draftState: true }), true);
+  assert.equal(await restore({ ...NO_CAPABILITIES, draftState: false }), undefined);
 });
 
 void test("the offline review answer is narrowed too: a kept pending review is not served where the provider has none", (t) => {

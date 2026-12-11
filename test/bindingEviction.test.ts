@@ -32,6 +32,7 @@ import {
   queryOf,
   startWith,
 } from "./helpers/multiAccountServer.ts";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 type Started = Awaited<ReturnType<typeof startWith>>;
 
@@ -171,8 +172,11 @@ void test("an owed Viewed record survives eviction and reopen", async (t) => {
   await show(s, 1, [s.ref]);
   await bodyOf<PrActingPayload>(await getActing(s, s.ref));
   await owners.acquire("octo/smoke", 1);
-  await viewedSync.pushViewedChanges(key, "PR_1", [{ path: "a.ts", reviewed: false }], () =>
-    Promise.reject(new Error("offline")),
+  await viewedSync.pushViewedChanges(
+    key,
+    viewedTarget("PR_1"),
+    [{ path: "a.ts", reviewed: false }],
+    () => Promise.reject(new Error("offline")),
   );
   viewedSync.markOwed(key, principal);
   const owed = { version: 2, owner: octocat.userId, paths: ["a.ts"] };

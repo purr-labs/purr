@@ -15,6 +15,7 @@ import { createPrOwners } from "../src/prOwners.ts";
 import { createViewedSync } from "../src/viewedSync.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { startWith } from "./helpers/multiAccountServer.ts";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 const RECORD = "octo__smoke__1.viewed.json";
 
@@ -133,8 +134,11 @@ void test("a server that owns a PR again reads the owed record another owner wro
   await other.acquire("octo/smoke", 1);
   const elsewhere = createViewedSync({ github, owns: (k) => other.holds(k) });
   t.after(() => elsewhere.stop());
-  await elsewhere.pushViewedChanges(key, "PR_1", [{ path: "other.ts", reviewed: false }], () =>
-    Promise.reject(new Error("offline")),
+  await elsewhere.pushViewedChanges(
+    key,
+    viewedTarget("PR_1"),
+    [{ path: "other.ts", reviewed: false }],
+    () => Promise.reject(new Error("offline")),
   );
   await other.release(key);
   assert.deepEqual(record(), { version: 2, owner: "U_octocat", paths: ["other.ts"] });
@@ -173,8 +177,11 @@ void test("a failed Viewed push owes its record under the key as the controller 
   const { s, stateDir } = await open(t, "purr-viewed-srv-verbatim-", true);
   const sync = createViewedSync({ github: s.identities.default.github, owns: () => true });
   t.after(() => sync.stop());
-  await sync.pushViewedChanges("Octo/Smoke#0007", "PR_1", [{ path: "a.ts", reviewed: false }], () =>
-    Promise.reject(new Error("offline")),
+  await sync.pushViewedChanges(
+    "Octo/Smoke#0007",
+    viewedTarget("PR_1"),
+    [{ path: "a.ts", reviewed: false }],
+    () => Promise.reject(new Error("offline")),
   );
   assert.deepEqual(
     JSON.parse(readFileSync(join(stateDir, "Octo__Smoke__0007.viewed.json"), "utf8")),

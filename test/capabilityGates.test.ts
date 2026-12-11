@@ -593,7 +593,10 @@ const ROWS: Row[] = [
         JSON.stringify({
           data: {
             repository: {
-              pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "so far" }] } },
+              pullRequest: {
+                id: "PR_smoke1",
+                reviews: { nodes: [{ id: "PRR_1", body: "so far" }] },
+              },
             },
           },
         }),
@@ -1207,7 +1210,11 @@ void test("batchedReview off: a review-mode outbox entry stays queued with its r
     s.gh.respondAlways(
       "reviews(states:[PENDING]",
       JSON.stringify({
-        data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+        data: {
+          repository: {
+            pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "PRR_1", body: "" }] } },
+          },
+        },
       }),
     );
     for (const needle of PENDING_WRITES) {

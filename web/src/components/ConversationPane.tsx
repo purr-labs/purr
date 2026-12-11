@@ -807,7 +807,7 @@ const TimelineCommitRow = ({
 }): ReactNode => {
   const session = useSession().data;
   const inPr = session?.commits.some((entry) => entry.oid === commit.oid) ?? false;
-  const repoUrl = session?.pr.url.replace(/\/pull\/\d+.*$/, "") ?? null;
+  const repoUrl = session?.pr.url?.replace(/\/pull\/\d+.*$/, "") ?? null;
   // A commit the PR still has is a scope to select; one it doesn't is a link out
   // to GitHub — unless the repo URL is unknown, when all that is left is an inert
   // row saying why.

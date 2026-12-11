@@ -4,6 +4,7 @@
 // commit, the range's combined churn, and the server routes' param
 // validation.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -92,7 +93,9 @@ const fakeSession = (
     repo: "o/r",
     // Only `.commits` (range resolution) and `.id` are read off the PR here.
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
+    ...sessionChangeOf({ id: "PR_kwDO_fake", number: 1, commits } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head,
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),

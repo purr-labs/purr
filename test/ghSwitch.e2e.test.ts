@@ -57,6 +57,7 @@ void test("an identity switch mid-session, seen by a normal web GET: switches to
         viewer: { login: "user1" },
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: {
               nodes: [
                 {
@@ -125,6 +126,7 @@ void test("an identity switch mid-session, seen by a normal web GET: switches to
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: {
               nodes: [{ id: "PRR_user1", body: "draft user 1", state: "PENDING" }],
             },
@@ -190,6 +192,7 @@ void test("an identity switch mid-session, seen by a normal web GET: switches to
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: {
               nodes: [],
             },
@@ -410,6 +413,7 @@ void test("an identity switch mid-session, seen by a poller tick: switches token
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: {
               nodes: [{ id: "PRR_user1", body: "draft user 1", state: "PENDING" }],
             },
@@ -483,6 +487,7 @@ void test("an identity switch mid-session, seen by a poller tick: switches token
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: {
               nodes: [],
             },

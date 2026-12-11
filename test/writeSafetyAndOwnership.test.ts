@@ -347,6 +347,7 @@ void test("1d: acknowledgeAndReadReview does not return another identity's pendi
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: {
               nodes: [
                 {
@@ -371,6 +372,7 @@ void test("1d: acknowledgeAndReadReview does not return another identity's pendi
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: {
               nodes: [
                 {
@@ -498,7 +500,7 @@ void test("1f: outbox prevents cross-identity edits/deletes, writes 0600, aborts
   const entry = addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "octo offline comment" },
     octo,
     storeDir,
@@ -526,10 +528,19 @@ void test("1f: outbox prevents cross-identity edits/deletes, writes 0600, aborts
 
   // updateEntryBody & removeEntry refuse when currentPrincipal != owner.
   assert.equal(
-    updateEntryBody("octo/smoke", 1, entry.id, "hijacked by hubot", storeDir, bot),
+    updateEntryBody(
+      { repo: "octo/smoke", number: 1, changeId: "PR_smoke1" },
+      entry.id,
+      "hijacked by hubot",
+      storeDir,
+      bot,
+    ),
     false,
   );
-  assert.equal(removeEntry("octo/smoke", 1, entry.id, storeDir, bot), false);
+  assert.equal(
+    removeEntry({ repo: "octo/smoke", number: 1, changeId: "PR_smoke1" }, entry.id, storeDir, bot),
+    false,
+  );
   const firstEntry = loadOutbox("octo/smoke", 1, storeDir)?.entries[0];
   assert.equal(firstEntry?.kind === "conversation" ? firstEntry.body : "", "octo offline comment");
 
@@ -565,7 +576,14 @@ void test("1f: outbox prevents cross-identity edits/deletes, writes 0600, aborts
     replyToThread: async () => {},
     addConversationComment: async () => {
       assert.throws(
-        () => updateEntryBody("octo/smoke", 1, entry.id, "fixed body", storeDir, octo),
+        () =>
+          updateEntryBody(
+            { repo: "octo/smoke", number: 1, changeId: "PR_smoke1" },
+            entry.id,
+            "fixed body",
+            storeDir,
+            octo,
+          ),
         OutboxSendingError,
       );
       throw new Error("old body rejected by GitHub");
@@ -578,7 +596,16 @@ void test("1f: outbox prevents cross-identity edits/deletes, writes 0600, aborts
     "octo offline comment",
   );
   assert.match(afterFailure?.syncError ?? "", /old body rejected/);
-  assert.equal(updateEntryBody("octo/smoke", 1, entry.id, "fixed body", storeDir, octo), true);
+  assert.equal(
+    updateEntryBody(
+      { repo: "octo/smoke", number: 1, changeId: "PR_smoke1" },
+      entry.id,
+      "fixed body",
+      storeDir,
+      octo,
+    ),
+    true,
+  );
   const afterEdit = loadOutbox("octo/smoke", 1, storeDir)?.entries[0];
   assert.equal(afterEdit?.kind === "conversation" ? afterEdit.body : "", "fixed body");
   assert.equal(afterEdit?.syncError, undefined);
@@ -612,7 +639,7 @@ void test("1f: server rejects cross-identity outbox edit/delete and invalidates 
   const octoEntry = addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "octo's queued text" },
     { host: "github.com", userId: "U_octocat", login: "octocat" },
     storeDir,
@@ -648,7 +675,7 @@ void test("1f: server rejects cross-identity outbox edit/delete and invalidates 
   const legacyEntry = addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "legacy comment" },
     undefined,
     storeDir,

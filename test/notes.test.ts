@@ -2,6 +2,7 @@
 // resolution (head vs an older known commit vs genuinely stale), and the
 // legacy `labels` → `notes` on-disk migration.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -224,11 +225,11 @@ const fakeSession = (
     snapshotId: "snapshot-test",
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "PR_kwDO_fake",
       number: 1,
       commits: [{ oid: first }, { oid: head }],
-    } as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     head,
     base,
     state,

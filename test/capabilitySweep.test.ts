@@ -417,6 +417,7 @@ const providerData = (headOid: string, fills: Fills): [string, string][] => {
     [
       "reviews(states:[PENDING]",
       pullRequest({
+        id: "PR_smoke1",
         reviews: {
           nodes: fills.has("batchedReview") ? [{ id: PENDING_REVIEW_ID, body: PENDING_BODY }] : [],
         },
@@ -496,7 +497,7 @@ const providerData = (headOid: string, fills: Fills): [string, string][] => {
       JSON.stringify({
         data: {
           viewer: { login: "smoke" },
-          repository: { pullRequest: { reviews: { nodes: [] } } },
+          repository: { pullRequest: { id: "PR_smoke1", reviews: { nodes: [] } } },
         },
       }),
     ],

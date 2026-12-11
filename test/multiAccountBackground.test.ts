@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { computeChecksRollup } from "../src/checks.ts";
 import { join } from "node:path";
 import {
   eventually,
@@ -24,7 +25,7 @@ import { addEntry, loadOutbox } from "../src/outbox.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { AccountChangedError, type Account, type Principal } from "../src/account/account.ts";
-import type { StatusCheckRollupItem } from "../src/github.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
 import type { PrRef } from "../src/sessions.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
@@ -349,8 +350,8 @@ void test("a pinned identity signing in again replays the entries it owns", asyn
   );
 });
 
-const failedRun: StatusCheckRollupItem = {
-  __typename: "CheckRun",
+const failedRun: CommitCheck = {
+  kind: "run",
   name: "ci",
   status: "COMPLETED",
   conclusion: "FAILURE",
@@ -404,7 +405,7 @@ void test("a poll's annotation retry stores nothing once its identity's generati
   assert.ok(poller && session2);
   // A completed run on the head, as hubot read it: the same after hubot's reset drops its
   // own rollup, because the PR read carries it too.
-  session2.pr.statusCheckRollup = [failedRun];
+  session2.pr.checks = computeChecksRollup([failedRun]);
   session2.commitChecks = new Map([[head.oid, [failedRun]]]);
   session2.commitChecksGeneration = hubotCtx.account.generation();
   // The first page arrives; the rest fails, so the poller retries it.
@@ -438,7 +439,7 @@ void test("the retried annotations are stored while the identity stays", async (
   const poller = pollerOf(server);
   const session2 = sessions.peek(ref2);
   assert.ok(poller && session2);
-  session2.pr.statusCheckRollup = [failedRun];
+  session2.pr.checks = computeChecksRollup([failedRun]);
   session2.commitChecks = new Map([[head.oid, [failedRun]]]);
   session2.commitChecksGeneration = hubotCtx.account.generation();
   gh.respondWhen("checkSuites(first:20", suitesPage("cursor-1"), { as: hubot.login });

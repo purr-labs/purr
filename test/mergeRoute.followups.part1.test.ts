@@ -34,6 +34,7 @@ import {
   respondAsyncMerged,
   fixtureStore,
   MERGE_PUT,
+  MERGE_UUID,
 } from "./helpers/mergeRouteFixture.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
@@ -178,7 +179,9 @@ void test("CANCELS rows at module scope are pure objects reading only parameters
     branchDeletion: { offered: false, fork: false, defaultBranch: false },
   } as unknown as MergeBoxPayload;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const dummyWire = {} as unknown as import("../src/github.ts").MergeBoxWire;
+  const dummyRead = {
+    headBranch: null,
+  } as unknown as import("../src/providers/operations.ts").MergeGateRead;
   const gate: import("@purr/api-types").MergeErrorPayload["gate"] = {
     status: "CLEAN",
     isDraft: false,
@@ -188,7 +191,7 @@ void test("CANCELS rows at module scope are pure objects reading only parameters
     session: dummySession,
     ref: dummyRef,
     box: dummyBox,
-    wire: dummyWire,
+    read: dummyRead,
     gate,
   };
 
@@ -226,6 +229,36 @@ for (const [message, code] of [
     assert.equal(body.operation?.state, "failed");
   });
 }
+
+void test("a merge that fails after GitHub accepts it answers 409 with the operation's own result, no code inside", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  gh.respondWhen(
+    MERGE_PUT,
+    http("202 Accepted", { status: "pending", details: { uuid: MERGE_UUID } }),
+  );
+  for (let i = 0; i < 3; i++) {
+    gh.respondWhen(
+      `merge-async/${MERGE_UUID}`,
+      httpError("400 Bad Request", {
+        status: "failed",
+        details: { message: "Pull Request is not mergeable" },
+      }),
+    );
+  }
+  respondStatusRefetches(gh, headOid);
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 409);
+  const body = await json<{
+    code: string;
+    error: string;
+    operation?: { state: string; result?: Record<string, unknown> };
+  }>(res);
+  assert.equal(body.code, "not_mergeable");
+  assert.equal(body.error, "Pull Request is not mergeable");
+  assert.equal(body.operation?.state, "failed");
+  assert.deepEqual(body.operation?.result, { message: "Pull Request is not mergeable" });
+});
 
 void test("a PUT that gets no answer is an unknown outcome, never re-sent", async (t) => {
   // GitHub may have accepted it before the answer was lost (async-merge spec §3.6).

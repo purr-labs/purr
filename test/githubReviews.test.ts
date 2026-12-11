@@ -4,8 +4,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { LineOutsideDiffError, type PrTarget } from "../src/github.ts";
+import { PendingReviewElsewhereError, type PrTarget } from "../src/github.ts";
+import { LineOutsideDiffError } from "../src/providers/operations.ts";
 import { computeChecksRollup, normalizeCheck } from "../src/checks.ts";
+import { commitCheckOf } from "../src/providers/github/status.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
@@ -15,26 +17,43 @@ void test("getPendingReview queries the viewer's PENDING review by repo and numb
     JSON.stringify({
       data: {
         repository: {
-          pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "wip" }] } },
+          pullRequest: { id: "PR_7", reviews: { nodes: [{ id: "PRR_1", body: "wip" }] } },
         },
       },
     }),
   );
-  const pending = await gh.github.getPendingReview("octo/widgets", 7);
+  const pending = await gh.github.getPendingReview("octo/widgets", 7, "PR_7");
   assert.deepEqual(pending, { id: "PRR_1", body: "wip" });
   const reqs = gh.requests();
   assert.equal(reqs.length, 1);
   assert.equal(reqs[0]?.endpoint, "graphql");
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const body = reqs[0]?.body as { query: string; variables: Record<string, unknown> };
-  assert.match(body.query, /reviews\(states:\[PENDING\],first:1\)\{nodes\{id body\}\}/);
+  assert.match(body.query, /reviews\(states:\[PENDING\],first:1\)\{nodes\{id body\}\}\s+id/);
   assert.deepEqual(body.variables, { owner: "octo", name: "widgets", number: 7 });
 });
 
 void test("getPendingReview is null when no pending review exists", async (t) => {
   const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }));
-  assert.equal(await gh.github.getPendingReview("octo/widgets", 7), null);
+  assert.equal(await gh.github.getPendingReview("octo/widgets", 7, "PR_7"), null);
+});
+
+void test("getPendingReview never answers a pending review of another pull request at the address", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond(
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: { id: "PR_replacement", reviews: { nodes: [{ id: "PRR_9", body: "" }] } },
+        },
+      },
+    }),
+  );
+  await assert.rejects(
+    gh.github.getPendingReview("octo/widgets", 7, "PR_original"),
+    PendingReviewElsewhereError,
+  );
 });
 
 void test("createPendingReview adds an event-less review on the PR node", async (t) => {
@@ -686,15 +705,17 @@ void test("commitChecksRollups gives a check run the same identity as the head's
     }),
   );
   const map = await gh.github.commitChecksRollups("octo/widgets", 7);
-  const fromCommitQuery = normalizeCheck(map.get("h1")![0]!);
-  const fromHeadRollup = normalizeCheck({
-    __typename: "CheckRun",
-    name: "lint",
-    workflowName: "CI",
-    status: "COMPLETED",
-    conclusion: "SUCCESS",
-    completedAt: "2026-09-24T00:00:00Z",
-  });
+  const fromCommitQuery = normalizeCheck(commitCheckOf(map.get("h1")![0]!));
+  const fromHeadRollup = normalizeCheck(
+    commitCheckOf({
+      __typename: "CheckRun",
+      name: "lint",
+      workflowName: "CI",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      completedAt: "2026-09-24T00:00:00Z",
+    }),
+  );
   assert.equal(fromCommitQuery.checkKey, fromHeadRollup.checkKey);
   assert.equal(fromCommitQuery.workflowName, "CI");
   const reqs = gh.requests();
@@ -926,7 +947,7 @@ void test("commitChecksRollups' query asks for the duration-bearing fields, and 
   // forever, even for a check that finished days ago.
   assert.match(queryArg, /CheckRun\{[^}]*startedAt[^}]*completedAt/);
   assert.match(queryArg, /StatusContext\{[^}]*createdAt/);
-  const rollup = computeChecksRollup(map.get("c1")!);
+  const rollup = computeChecksRollup(map.get("c1")!.map(commitCheckOf));
   const lint = rollup.checks.find((c) => c.name === "lint")!;
   assert.equal(lint.startedAt, "2026-09-01T00:00:00Z");
   assert.equal(lint.completedAt, "2026-09-01T00:00:45Z");

@@ -193,7 +193,11 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   gh.respondWhen(
     "reviews(states:[PENDING]",
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "REV_1", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "REV_1", body: "" }] } },
+        },
+      },
     }),
   );
   gh.respondWhen(
@@ -346,7 +350,11 @@ void test("offline review payload is unchanged by the split", async (t) => {
   gh.respondAlways(
     "reviews(states:[PENDING]",
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "wip" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "PRR_1", body: "wip" }] } },
+        },
+      },
     }),
   );
   gh.respondAlways(

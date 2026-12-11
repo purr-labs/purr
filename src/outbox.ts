@@ -86,6 +86,12 @@ interface OutboxEntryBase {
   /** Outbox-local id; surfaced to the client as `local:<id>` comment/thread ids. */
   id: string;
   createdAt: string;
+  /**
+   * The node id of the pull request this entry was written on, fixed at enqueue time. A replay
+   * posts to it, so a later entry at the same repo and number (a different pull request there)
+   * never redirects this one.
+   */
+  changeId: string;
   /** Set when a replay attempt failed with a real API error (not offline). */
   syncError?: string;
   /** Owner principal at enqueue time; missing on legacy entries written before Task 26. */
@@ -109,17 +115,70 @@ export type OutboxEntryInput =
 export type OutboxEntry = OutboxEntryBase & OutboxEntryInput;
 
 /**
- * One PR's persisted outbox. `pullRequestId` (the PR's GraphQL node id) is
- * captured at enqueue time so a replay after a server restart never needs a
- * rebuilt session — everything a replay dispatches with lives in this file.
+ * One PR's persisted outbox. Each entry carries the pull request it was written on, so a
+ * replay after a server restart never needs a rebuilt session: everything a replay dispatches
+ * with lives in this file.
  */
 export interface Outbox {
   repo: string;
   number: number;
-  pullRequestId: string;
   entries: OutboxEntry[];
   host?: string;
 }
+
+/**
+ * An outbox as written before entries carried their pull request: one node id for the whole
+ * file, `pullRequestId`, which every entry then belonged to.
+ */
+type StoredOutbox = Omit<Outbox, "entries"> & {
+  pullRequestId?: string;
+  entries: (OutboxEntryInput & Omit<OutboxEntryBase, "changeId"> & { changeId?: string })[];
+};
+
+const isRecord = (val: unknown): val is Record<string, unknown> =>
+  typeof val === "object" && val !== null;
+
+/**
+ * An outbox file's contents in the current shape, or null when they are not an outbox. The
+ * only reader of outbox files: an older file's entries each take the file's pull request id.
+ */
+export const outboxFromDisk = (raw: unknown): Outbox | null => {
+  if (
+    !isRecord(raw) ||
+    typeof raw.repo !== "string" ||
+    typeof raw.number !== "number" ||
+    !Array.isArray(raw.entries)
+  ) {
+    return null;
+  }
+  // oxlint-disable-next-line no-unsafe-type-assertion -- purr itself wrote this file via saveOutbox
+  const { pullRequestId, entries, ...rest } = raw as unknown as StoredOutbox;
+  return {
+    ...rest,
+    entries: entries.map((entry) => ({
+      ...entry,
+      changeId: entry.changeId ?? pullRequestId ?? "",
+    })),
+  };
+};
+
+/**
+ * One change's place in the outbox: `repo`/`number` only address its file, and `changeId` (the
+ * pull request's node id, fixed when an entry is queued) selects its entries. Every read and
+ * write for a change goes through it, so a later pull request at the same address never sees,
+ * edits, adopts or discards another's entries.
+ */
+export interface OutboxChange {
+  repo: string;
+  number: number;
+  changeId: string;
+}
+
+/** `outbox` with only `changeId`'s entries. */
+const entriesOf = (outbox: Outbox, changeId: string): Outbox => ({
+  ...outbox,
+  entries: outbox.entries.filter((entry) => entry.changeId === changeId),
+});
 
 /** An edit or delete of the entry a replay is posting right now: answered 409 `outbox-sending`. */
 export class OutboxSendingError extends Error {
@@ -162,13 +221,23 @@ export const loadOutbox = (
   const path = fileFor(repo, number, store);
   if (!existsSync(path)) return null;
   try {
-    // oxlint-disable-next-line no-unsafe-type-assertion -- purr itself wrote this file via saveOutbox
-    return JSON.parse(readFileSync(path, "utf8")) as Outbox;
+    return outboxFromDisk(JSON.parse(readFileSync(path, "utf8")));
   } catch {
     // An unreadable outbox must not sink the review payload; it stays on
     // disk for manual inspection but is treated as empty.
     return null;
   }
+};
+
+/**
+ * One change's outbox: its entries alone, from the file at its address. Null when it has none.
+ * What a session overlays, holds and counts.
+ */
+export const outboxOf = (change: OutboxChange, store: string = stateDir()): Outbox | null => {
+  const file = loadOutbox(change.repo, change.number, store);
+  if (!file) return null;
+  const own = entriesOf(file, change.changeId);
+  return own.entries.length === 0 ? null : own;
 };
 
 export const saveOutbox = (outbox: Outbox, store: string = stateDir()): void => {
@@ -196,8 +265,7 @@ export const listOutboxes = (store: string = stateDir()): Outbox[] => {
     .filter((name) => name.endsWith(OUTBOX_SUFFIX))
     .map((name): Outbox | null => {
       try {
-        // oxlint-disable-next-line no-unsafe-type-assertion -- purr itself wrote this file via saveOutbox
-        return JSON.parse(readFileSync(join(store, name), "utf8")) as Outbox;
+        return outboxFromDisk(JSON.parse(readFileSync(join(store, name), "utf8")));
       } catch {
         // Same policy as loadOutbox: an unreadable file must not sink the
         // sweep; it stays on disk for inspection.
@@ -266,21 +334,8 @@ export const addEntry = (
   owner: Principal | undefined,
   store: string = stateDir(),
 ): OutboxEntry => {
-  const outbox = loadOutbox(repo, number, store) ?? { repo, number, pullRequestId, entries: [] };
-  // The container's pullRequestId is not overwritten by an entry from another principal's host (§4.6/§4.7).
-  // Consider legacy-only containers by using the container's recorded host,
-  // the first entry with an owner, or the first entry of any kind (legacy unqualified namespace belongs to github.com).
-  const containerHost =
-    outbox.host ??
-    outbox.entries.find((e) => e.owner?.host)?.owner?.host ??
-    (outbox.pullRequestId && outbox.entries.length > 0 ? "github.com" : undefined);
-  const isDifferentHost = Boolean(containerHost && owner?.host && containerHost !== owner.host);
-  if (!outbox.pullRequestId || !isDifferentHost) {
-    outbox.pullRequestId = pullRequestId;
-    if (owner?.host && !outbox.host) {
-      outbox.host = owner.host;
-    }
-  }
+  const outbox = loadOutbox(repo, number, store) ?? { repo, number, entries: [] };
+  if (owner?.host && !outbox.host) outbox.host = owner.host;
 
   // Strip any owner smuggled via ...entry
   const { owner: _smuggled, ...cleanEntry } = entry as OutboxEntryInput & { owner?: unknown };
@@ -288,6 +343,7 @@ export const addEntry = (
     ...cleanEntry,
     id: randomUUID(),
     createdAt: new Date().toISOString(),
+    changeId: pullRequestId,
     ...(owner ? { owner } : {}),
   };
   outbox.entries.push(stored);
@@ -300,15 +356,16 @@ export const addEntry = (
  * entry. Throws `OutboxSendingError` while a replay is posting it.
  */
 export const removeEntry = (
-  repo: string,
-  number: number,
+  change: OutboxChange,
   entryId: string,
   store: string = stateDir(),
   currentPrincipal?: Principal | null,
 ): boolean => {
-  const outbox = loadOutbox(repo, number, store);
+  const outbox = loadOutbox(change.repo, change.number, store);
   if (!outbox) return false;
-  const index = outbox.entries.findIndex((entry) => entry.id === entryId);
+  const index = outbox.entries.findIndex(
+    (entry) => entry.id === entryId && entry.changeId === change.changeId,
+  );
   if (index === -1) return false;
   const entry = outbox.entries[index]!;
   if (
@@ -334,15 +391,16 @@ export const removeEntry = (
  * a replay is posting it.
  */
 export const updateEntryBody = (
-  repo: string,
-  number: number,
+  change: OutboxChange,
   entryId: string,
   body: string,
   store: string = stateDir(),
   currentPrincipal?: Principal | null,
 ): boolean => {
-  const outbox = loadOutbox(repo, number, store);
-  const entry = outbox?.entries.find((candidate) => candidate.id === entryId);
+  const outbox = loadOutbox(change.repo, change.number, store);
+  const entry = outbox?.entries.find(
+    (candidate) => candidate.id === entryId && candidate.changeId === change.changeId,
+  );
   if (!outbox || !entry) return false;
   if (
     currentPrincipal !== undefined &&
@@ -357,6 +415,45 @@ export const updateEntryBody = (
   delete entry.syncError;
   saveOutbox(outbox, store);
   return true;
+};
+
+/** What `adoptEntries` did: adopted every named entry of the change, or none (`foreign`). */
+export type AdoptOutcome = "adopted" | "foreign";
+
+/**
+ * Gives `owner` the change's ownerless entries among `entryIds`. Refuses all of them when any
+ * named entry already has an owner. Entries of another change at the same address are never
+ * matched.
+ */
+export const adoptEntries = (
+  change: OutboxChange,
+  entryIds: readonly string[],
+  owner: Principal,
+  store: string = stateDir(),
+): AdoptOutcome => {
+  const outbox = loadOutbox(change.repo, change.number, store);
+  if (!outbox) return "adopted";
+  const named = new Set(entryIds);
+  const matched = outbox.entries.filter(
+    (entry) => named.has(entry.id) && entry.changeId === change.changeId,
+  );
+  if (matched.some((entry) => entry.owner !== undefined)) return "foreign";
+  for (const entry of matched) {
+    entry.owner = { host: owner.host, userId: owner.userId, login: owner.login };
+  }
+  saveOutbox(outbox, store);
+  return "adopted";
+};
+
+/** The signed-in owners with queued entries in the file at `repo`/`number`: who replays it. */
+export const queuedOwnersAt = (
+  repo: string,
+  number: number,
+  store: string,
+  signedIn: SignedInSet,
+): Principal[] => {
+  const outbox = loadOutbox(repo, number, store);
+  return outbox ? queuedOwnersOf(outbox, signedIn) : [];
 };
 
 /**
@@ -626,6 +723,13 @@ export const mergeOutbox = (
  * are the SAME calls the online routes make (src/server.ts), so a replayed
  * comment is indistinguishable from one posted online.
  */
+/** The pull request one entry posts to: the one it was written on. */
+const targetOf = (outbox: Outbox, entry: OutboxEntry): PrTarget => ({
+  repo: outbox.repo,
+  number: outbox.number,
+  pullRequestId: entry.changeId,
+});
+
 export interface ReplayDeps {
   /** Adds one comment to the viewer's pending review, starting it if there is none. */
   addReviewComment: (
@@ -640,8 +744,10 @@ export interface ReplayDeps {
     commitId: string,
     input: OutboxCommentInput,
   ) => Promise<unknown>;
-  replyToThread: (threadId: string, body: string) => Promise<void>;
-  addConversationComment: (subjectId: string, body: string) => Promise<void>;
+  /** Replies on thread `threadId` of `target`. */
+  replyToThread: (target: PrTarget, threadId: string, body: string) => Promise<void>;
+  /** Adds a comment to `target`'s conversation. */
+  addConversationComment: (target: PrTarget, body: string) => Promise<void>;
   /**
    * After a replayed post GitHub records as a submitted review of its own (a
    * single comment, or a reply): the viewer's last review may have moved.
@@ -709,7 +815,7 @@ const dispatchEntry = async (
         throw new Error("outbox: a single-comment entry is missing its commitId");
       }
       await deps.addSingleComment(
-        { repo: outbox.repo, number: outbox.number, pullRequestId: outbox.pullRequestId },
+        targetOf(outbox, entry),
         comment.commitId,
         threadInputOf(comment),
       );
@@ -718,15 +824,15 @@ const dispatchEntry = async (
       await deps.addReviewComment(
         outbox.repo,
         outbox.number,
-        outbox.pullRequestId,
+        entry.changeId,
         threadInputOf(comment),
       );
     }
   } else if (entry.kind === "reply") {
-    await deps.replyToThread(entry.threadId, entry.body);
+    await deps.replyToThread(targetOf(outbox, entry), entry.threadId, entry.body);
     await reviewPublished(outbox, deps);
   } else {
-    await deps.addConversationComment(outbox.pullRequestId, entry.body);
+    await deps.addConversationComment(targetOf(outbox, entry), entry.body);
   }
 };
 

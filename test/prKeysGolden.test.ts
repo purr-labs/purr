@@ -156,11 +156,11 @@ for (const golden of GOLDEN) {
     const outbox: Outbox = {
       repo: slugOf(ref),
       number: ref.number,
-      pullRequestId: "PR_golden",
       entries: [
         {
           id: "entry",
           createdAt: "2026-01-01T00:00:00.000Z",
+          changeId: "PR_golden",
           kind: "conversation",
           body: "golden",
         },

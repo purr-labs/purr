@@ -93,6 +93,7 @@ void test("mutation admission: account switch discovered between read and write 
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: { nodes: [{ id: "PRR_1", body: "" }] },
           },
         },

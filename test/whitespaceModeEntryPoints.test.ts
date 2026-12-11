@@ -63,6 +63,8 @@ const ALLOWED_CURRENT_WHITESPACE_MODE: Record<string, Set<string>> = {
   ]),
   "src/server.ts": new Set([
     "route:GET session",
+    // A local change's session open: the same route, served at the request entry.
+    "fn:serveLocalChange",
     "route:GET range",
     "route:POST refresh",
     "route:GET marks",

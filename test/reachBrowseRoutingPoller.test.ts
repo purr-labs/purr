@@ -1,5 +1,6 @@
 // Regression tests for Group 2d-2f: Reach/SAML, Merged Browse/Routing, Poller/Reconcile/Deepen/CLI launch.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fingerprint } from "../src/account/fingerprints.ts";
@@ -252,7 +253,7 @@ void test("2f: per-context resetReconciles does not abort another identity's in-
     const s: Session = {
       snapshotId: "s-1",
       repo: "octo/smoke",
-      pr,
+      ...sessionChangeOf(pr),
       head: "a".repeat(40),
       base: "b".repeat(40),
       dir,
@@ -291,9 +292,21 @@ void test("2f: per-context resetReconciles does not abort another identity's in-
 void test("2f: startServer with initial PR in multi-identity mode does not crash when default cannot see it", async (t) => {
   const gh = fakeGitHub(t, { others: [hubot] });
   await gh.account.ready;
-  gh.respondAlways("query PurrPullRequest(", JSON.stringify({ data: { repository: null } }), {
-    as: "octocat",
-  });
+  // GitHub's answer for a repository the identity cannot see.
+  gh.respondAlways(
+    "query PurrPullRequest(",
+    JSON.stringify({
+      data: { repository: null },
+      errors: [
+        {
+          type: "NOT_FOUND",
+          path: ["repository"],
+          message: "Could not resolve to a Repository with the name 'acme/private'.",
+        },
+      ],
+    }),
+    { as: "octocat" },
+  );
 
   const server = await startServer({
     initial: { owner: "acme", repo: "private", number: 42 },

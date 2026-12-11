@@ -16,6 +16,7 @@ import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 const worker = new URL("./helpers/ownerWorker.ts", import.meta.url).pathname;
 const KEY = "o/r#1";
@@ -73,7 +74,7 @@ const controller = async (t: TestContext, owners: ReturnType<typeof createPrOwne
 
 /** A push that fails: the path's local decision is owed to GitHub, so a record is written. */
 const failPush = (sync: ReturnType<typeof createViewedSync>, path: string) =>
-  sync.pushViewedChanges(KEY, "PR_1", [{ path, reviewed: false }], async () => {
+  sync.pushViewedChanges(KEY, viewedTarget("PR_1"), [{ path, reviewed: false }], async () => {
     throw new Error("offline");
   });
 
@@ -183,7 +184,7 @@ void test("a pending Viewed push keeps the PR owned until its failure is owed on
 
   const started = Promise.withResolvers<void>();
   const answer = Promise.withResolvers<void>();
-  void sync.queueViewedChanges(KEY, "PR_1", [{ path: "a.ts", reviewed: false }], {
+  void sync.queueViewedChanges(KEY, viewedTarget("PR_1"), [{ path: "a.ts", reviewed: false }], {
     sessionHeadOid: "head",
     fetchHeadOid: async () => "head",
     debounceMs: 0,
@@ -293,7 +294,12 @@ void test("owning the PR again resends only what the reloaded record owes, not a
   await b.acquire("o/r", 1);
   const syncB = await controller(t, b);
   syncB.loadOwed(KEY);
-  await syncB.pushViewedChanges(KEY, "PR_1", [{ path: "a.ts", reviewed: true }], async () => {});
+  await syncB.pushViewedChanges(
+    KEY,
+    viewedTarget("PR_1"),
+    [{ path: "a.ts", reviewed: true }],
+    async () => {},
+  );
   await b.release(KEY);
 
   // A owns the PR again and unmarks c.ts: only c.ts goes out.
@@ -302,7 +308,7 @@ void test("owning the PR again resends only what the reloaded record owes, not a
   const sent: [string, boolean][] = [];
   await syncA.pushViewedChanges(
     KEY,
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "c.ts", reviewed: false }],
     async (_id, p, v) => {
       sent.push([p, v]);
@@ -321,7 +327,7 @@ for (const cancel of ["stop", "forget"] as const) {
     const sync = await controller(t, owners);
     const started = Promise.withResolvers<void>();
     const answer = Promise.withResolvers<void>();
-    void sync.queueViewedChanges(KEY, "PR_1", [{ path: "a.ts", reviewed: false }], {
+    void sync.queueViewedChanges(KEY, viewedTarget("PR_1"), [{ path: "a.ts", reviewed: false }], {
       sessionHeadOid: "head",
       fetchHeadOid: async () => "head",
       debounceMs: 0,

@@ -19,6 +19,7 @@ import {
 import { addEntry, replayAllOutboxes, lastSyncResult, resetReplayForTests } from "../src/outbox.ts";
 import type { ConnectivityPayload, OutboxSyncResult, ReviewPayload } from "@purr/api-types";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 void test("isolation: repository-id cache and eviction are scoped to each client", async (t) => {
   const fakeA = fakeGitHub(t);
@@ -252,7 +253,7 @@ void test("isolation: viewed dispatch queues and stop() are isolated between two
   // Queue changes on same PR key in both contexts
   void dispatchA.viewedSync.queueViewedChanges(
     "octo/repo#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "a.ts", reviewed: true }],
     {
       admit: () => () => {},
@@ -264,7 +265,7 @@ void test("isolation: viewed dispatch queues and stop() are isolated between two
 
   void dispatchB.viewedSync.queueViewedChanges(
     "octo/repo#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "b.ts", reviewed: true }],
     {
       admit: () => () => {},

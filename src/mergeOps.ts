@@ -71,7 +71,7 @@ export type MergeOpObservation =
   | {
       kind: "status";
       status: "pending" | "merged" | "enqueued" | "failed";
-      details: { message?: string; sha?: string };
+      details: { message?: string; sha?: string; code?: MergeErrorCode };
       observedAt: string;
     }
   | { kind: "error"; error: "transport" | "not_found"; observedAt: string };
@@ -387,12 +387,28 @@ const at = (o: { observedAt: string }) => Date.parse(o.observedAt);
  */
 export type MergeOperationRead = Omit<MergeOperationView, "locator" | "number"> & { prKey: string };
 
+/** The first terminal status observed for an op, if any. */
+const terminalOf = (files: MergeOpFiles): StatusObservation | undefined =>
+  files.observations
+    .filter((o): o is StatusObservation => o.kind === "status" && TERMINAL.has(o.status))
+    .toSorted((a, b) => at(a) - at(b))[0];
+
+/**
+ * The named code of an op's failure, as its observer or submitter kept it; undefined when none
+ * was named (a record from before codes were kept, say). The terminal status's code stays off
+ * the wire: only the merge service reads it, to refuse by code.
+ */
+export const failureCodeOf = (files: MergeOpFiles): MergeErrorCode | undefined => {
+  const terminal = terminalOf(files);
+  if (terminal !== undefined)
+    return terminal.status === "failed" ? terminal.details.code : undefined;
+  return files.submitted?.outcome === "rejected" ? files.submitted.details?.code : undefined;
+};
+
 export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationRead => {
   const { claim, submitted } = files;
   const startedAt = Date.parse(claim.startedAt);
-  const terminal = files.observations
-    .filter((o): o is StatusObservation => o.kind === "status" && TERMINAL.has(o.status))
-    .toSorted((a, b) => at(a) - at(b))[0];
+  const terminal = terminalOf(files);
   const latestNonTerminal = files.observations
     .filter((o) => !(o.kind === "status" && TERMINAL.has(o.status)))
     .toSorted((a, b) => at(a) - at(b))
