@@ -3685,6 +3685,215 @@ function editedIslands(
   return [source, target];
 }
 
+void test("detectMoves reports a block git shows on both sides of an unchanged row as moved", () => {
+  // The rules query stays where it was, re-indented, but git anchors the hunk on a bare `);` that
+  // closes a different call: the query's tail is shown removed above that row and added below it,
+  // with nothing pairing the two. It is a move, so the added copy does not read as new code.
+  const diff = [
+    "diff --git a/src/access.ts b/src/access.ts",
+    "index 540d458..ac44a4b 100644",
+    "--- a/src/access.ts",
+    "+++ b/src/access.ts",
+    "@@ -1,26 +1,32 @@",
+    "-export async function loadAccess({ tenant, permission, includeRules }) {",
+    "+export async function loadAccess({ tenant, permission, includeRules }, options = {}) {",
+    "   const roles = await Role.find(scope(tenant)).lean().exec();",
+    "   const roleIds = roles.filter((role) => role.permissions.includes(permission)).map((role) => role._id);",
+    "-  const [grants, rules] = await Promise.all(",
+    "-    [",
+    "-      roleIds.length",
+    "-        ? Grant.find({ ...scope(tenant), role: { $in: roleIds } })",
+    "-            .select(grantFields)",
+    "-            .lean<GrantRow[]>()",
+    "-            .exec()",
+    "-        : Promise.resolve<GrantRow[]>([]),",
+    "-      includeRules",
+    "-        ? Rule.find({ ...scope(tenant), deletedAt: null })",
+    "-            .select(ruleFields)",
+    "-            .lean<",
+    "-              Pick<",
+    "-                IRule,",
+    "-                '_id' | (typeof ruleFields)[number]",
+    "-              >[]",
+    "-            >()",
+    "-            .exec()",
+    "-        : [],",
+    "-    ]",
+    "+  const grants = roleIds.length",
+    "+    ? await Grant.find({ ...scope(tenant), role: { $in: roleIds } })",
+    "+        .select(grantFields)",
+    "+        .session(options.session ?? null)",
+    "+        .lean<GrantRow[]>()",
+    "+        .exec()",
+    "+    : [];",
+    "+  const everyoneHolds = grants.some(",
+    "+    ({ subject }) => 'allUsers' in subject",
+    "   );",
+    "+  const rules =",
+    "+    includeRules && roleIds.length",
+    "+      ? await Rule.find({",
+    "+          ...scope(tenant),",
+    "+          deletedAt: null,",
+    "+          ...(!everyoneHolds && { role: { $in: roleIds } }),",
+    "+        })",
+    "+          .select(ruleFields)",
+    "+          .session(options.session ?? null)",
+    "+          .lean<",
+    "+            Pick<",
+    "+              IRule,",
+    "+              '_id' | (typeof ruleFields)[number]",
+    "+            >[]",
+    "+          >()",
+    "+          .exec()",
+    "+      : [];",
+    "   return { roles, grants, rules };",
+    " }",
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.kind,
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [["edited", 14, 21, 21, 29]],
+  );
+});
+
+// One hunk of src/a.ts, as git shows it: `-`, `+` and ` ` rows.
+function singleHunk(rows: string[]): string {
+  const oldCount = rows.filter((r) => !r.startsWith("+")).length;
+  const newCount = rows.filter((r) => !r.startsWith("-")).length;
+  return [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldCount} +1,${newCount} @@`,
+    ...rows,
+    "",
+  ].join("\n");
+}
+
+const placedMoves = (diff: string) =>
+  detectMoves(parseDiff(diff), PHASE_B_OPTIONS).moves.map((m) => [
+    m.kind,
+    m.source.startLine,
+    m.source.endLine,
+    m.target.startLine,
+    m.target.endLine,
+  ]);
+
+void test("detectMoves reports a lightly edited block shown on both sides of an unchanged row as moved", () => {
+  // Only the middle line is identical; it seeds the match even though the hunk keeps the block
+  // in place, since the unchanged `);` shows the two copies apart.
+  const diff = singleHunk([
+    "-  report(order, legacy);",
+    "-  stableLine();",
+    "-  finish(order, legacy);",
+    " );",
+    "+    report(order, modern);",
+    "+    stableLine();",
+    "+    finish(order, modern);",
+  ]);
+
+  assert.deepEqual(placedMoves(diff), [["edited", 1, 3, 2, 4]]);
+});
+
+void test("detectMoves prefers a verbatim copy across unchanged rows to a similar block in place", () => {
+  // The hunk pairs the removed `order` calls with the `backup` calls beside them, but the block
+  // shown below the anchors is the removed one, re-indented.
+  const diff = singleHunk([
+    "-  reserveSlot(order);",
+    "-  recordAudit(order);",
+    "-  publishEvent(order);",
+    "+  reserveSlot(backup);",
+    "+  recordAudit(backup);",
+    "+  publishEvent(backup);",
+    " firstAnchor();",
+    " secondAnchor();",
+    " thirdAnchor();",
+    " fourthAnchor();",
+    "+    reserveSlot(order);",
+    "+    recordAudit(order);",
+    "+    publishEvent(order);",
+  ]);
+
+  assert.deepEqual(placedMoves(diff), [["edited", 1, 3, 8, 10]]);
+});
+
+void test("detectMoves does not let lines scattered over other change blocks hide a copy", () => {
+  // The removed block's own change block holds only its deletions. Its lines reappear split under
+  // two comments, but only the intact copy below the anchors shows the block whole.
+  const diff = singleHunk([
+    "-  reserveSlot(order);",
+    "-  recordAudit(order);",
+    "-  publishEvent(order);",
+    " // stage 0",
+    "+    reserveSlot(order);",
+    "+    recordAudit(order);",
+    " // stage 2",
+    "+    publishEvent(order);",
+    " firstAnchor();",
+    " secondAnchor();",
+    " thirdAnchor();",
+    " fourthAnchor();",
+    "+    reserveSlot(order);",
+    "+    recordAudit(order);",
+    "+    publishEvent(order);",
+  ]);
+
+  assert.deepEqual(placedMoves(diff), [["edited", 1, 3, 10, 12]]);
+});
+
+void test("detectMoves moves a block whose copy in place keeps less of it than the one shown below", () => {
+  // Only the block's first and last lines survive where it stood; all four reappear below the
+  // anchors, so the middle calls are not new there.
+  const diff = singleHunk([
+    "-  beginBatch();",
+    "-  debitAccount(order);",
+    "-  shipOrder(order);",
+    "-  endBatch();",
+    "+    beginBatch();",
+    "+    refreshCatalog();",
+    "+    updateInventory();",
+    "+    endBatch();",
+    " firstAnchor();",
+    " secondAnchor();",
+    " thirdAnchor();",
+    " fourthAnchor();",
+    "+    beginBatch();",
+    "+    debitAccount(order);",
+    "+    shipOrder(order);",
+    "+    endBatch();",
+  ]);
+
+  assert.deepEqual(placedMoves(diff), [["edited", 1, 4, 9, 12]]);
+});
+
+void test("detectMoves does not move a block re-indented in place to a copy across unchanged rows", () => {
+  // The first block is only re-indented where it stands. Below the anchors, a similar `item`
+  // block is replaced by a copy of it: that copy is an edit of the `item` block, and the first
+  // block, kept verbatim in place, did not move there.
+  const block = ["reserveSlot(order);", "recordAudit(order);", "publishEvent(order);"];
+  const diff = singleHunk([
+    ...block.map((l) => `-  ${l}`),
+    ...block.map((l) => `+    ${l}`),
+    " firstAnchor();",
+    " secondAnchor();",
+    " thirdAnchor();",
+    " fourthAnchor();",
+    ...block.map((l) => `-  ${l.replace("order", "item")}`),
+    ...block.map((l) => `+    ${l}`),
+  ]);
+
+  assert.deepEqual(placedMoves(diff), []);
+});
+
 void test("detectMoves bridges a moved block whose edit reuses a line far away as one move", () => {
   // `crossAnchor();` replaces island 1's edit in a.ts and island 6's in b.ts. The bridge scores a
   // chain by its parts, so the far-apart pair of that one line does not misalign the block.

@@ -2121,18 +2121,13 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
     { kind: "edited", source: [17, 25], target: [22, 30] },
   ]);
 
+  // Indentation is syntax in Python, so hiding whitespace keeps both re-indented `if` blocks as
+  // edited moves: each is shown removed above the unchanged `tail_*` rows and added below them.
   const hiddenPyMoves = hiddenRes.moves.filter((m) => m.source.path === "script.py");
-  assert.equal(
-    hiddenPyMoves.length,
-    1,
-    "Indentation-significant Python file must use --ignore-space-at-eol rather than -w",
-  );
-  assert.equal(hiddenPyMoves[0]!.kind, "edited");
-  assert.deepEqual([hiddenPyMoves[0]!.source.startLine, hiddenPyMoves[0]!.source.endLine], [2, 5]);
-  assert.deepEqual(
-    [hiddenPyMoves[0]!.target.startLine, hiddenPyMoves[0]!.target.endLine],
-    [10, 13],
-  );
+  assert.deepEqual(placed(hiddenPyMoves), [
+    { kind: "edited", source: [2, 5], target: [10, 13] },
+    { kind: "edited", source: [10, 13], target: [14, 17] },
+  ]);
 
   // Events for hidden mode carry mode: "hidden"; shown mode omits mode
   assert.ok(publishedEvents.some((ev) => ev.mode === undefined));
@@ -2153,7 +2148,7 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
     diskCache.read("octo/movesmoke", baseOid, headOid, DETECTOR_VERSION, "hidden")?.moves,
     diskHidden.moves,
   );
-  assert.equal(diskHidden.moves.length, 3);
+  assert.equal(diskHidden.moves.length, 4);
   diskCache.write("octo/movesmoke", baseOid, headOid, DETECTOR_VERSION, diskShown);
 
   // HTTP route wiring (?ws=hide on /moves and /moves/compare)
