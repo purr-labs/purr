@@ -1345,6 +1345,35 @@ export type ProviderCapabilities = Readonly<Record<ProviderCapability, boolean>>
 /** The `code` a route answers (404) for a feature its PR's provider does not offer. */
 export const UNSUPPORTED_CODE = "unsupported";
 
+/**
+ * The headers a scoped read's answer carries: the identity key of the user its PR's binding
+ * serves, and that binding's incarnation. An answer whose incarnation is not the tab's current
+ * one is from a binding that has ended, and is discarded.
+ */
+export const SERVED_IDENTITY_HEADER = "X-Purr-Served-Identity";
+export const BINDING_INCARNATION_HEADER = "X-Purr-Incarnation";
+
+/** The most asset URLs one `POST /api/pr/<change>/asset-urls` mints. */
+export const MAX_ASSET_URLS = 100;
+
+/**
+ * `POST /api/pr/<change>/asset-urls`: the asset URLs in content read under the PR's binding
+ * incarnation `incarnation` (its answer's `BINDING_INCARNATION_HEADER`).
+ */
+export interface AssetUrlsBody {
+  /** Opaque: compared whole, never parsed. */
+  incarnation: string;
+  urls: string[];
+}
+
+/**
+ * Its answer: for each asked URL, in order, the PR's URL its asset is read through, or null for
+ * a URL purr does not read assets from.
+ */
+export interface AssetUrlsPayload {
+  urls: (string | null)[];
+}
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   /** The PR this session is: a tab opened by its locator alone takes its details from here. */
@@ -1941,6 +1970,11 @@ export interface PrRefPayload {
    * a local provider serves. Set on every ref the server sends.
    */
   needsAccount?: boolean;
+  /**
+   * The `AuthPayload.subjects` entry that says who counts as "you" on this change (a reviewer
+   * requested, an assignee): its provider's. Set on every ref the server sends.
+   */
+  subjectsKey?: string;
 }
 
 /**
@@ -2851,6 +2885,14 @@ export interface AuthPayload {
    * single-identity payload is unchanged.
    */
   you?: string[];
+  /**
+   * Who counts as "you", per provider (`PrRefPayload.subjectsKey`), so a row is classified before
+   * its change's session opens. GitHub's: `you` as it stands, or with one identity stored, its
+   * login. A local provider's: the viewer it declares, or none. Who a tab acts as is a separate
+   * answer (`acting`). Absent with one identity stored and no local provider: then `login` is
+   * GitHub's, and nothing else is served.
+   */
+  subjects?: Record<string, string[]>;
   /**
    * Whether some stored identity can act now (the server's acting candidates, the answer routing
    * and browse use). Present only while two or more identities are stored; absent otherwise, so
