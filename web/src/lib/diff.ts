@@ -159,6 +159,18 @@ export const isMarkdownFilename = (path: string | null | undefined): boolean => 
   return ext === ".md" || ext === ".markdown";
 };
 
+/**
+ * Returns true if the file path has a standalone Mermaid extension (.mmd or .mermaid, case-insensitive).
+ */
+export const isMermaidFilename = (path: string | null | undefined): boolean => {
+  if (!path) return false;
+  const clean = path.split("?")[0]?.split("#")[0] ?? "";
+  const dot = clean.lastIndexOf(".");
+  if (dot === -1) return false;
+  const ext = clean.slice(dot).toLowerCase();
+  return ext === ".mmd" || ext === ".mermaid";
+};
+
 export type OneSided = "added" | "removed";
 
 export interface OneSidedTarget {

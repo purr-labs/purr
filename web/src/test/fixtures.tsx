@@ -804,6 +804,7 @@ const initialUi = (): Partial<UiState> => ({
   showDependencyInsights: true,
   markdownDiffMode: "rendered",
   svgDiffMode: "rendered",
+  mermaidDiffMode: "rendered",
   imageDiffMode: "2-up",
   imageZoom: "fit",
   showKeybar: true,

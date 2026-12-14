@@ -12,8 +12,10 @@ import {
 import type { BlameLine } from "@purr/api-types";
 import { ArrowLeft, ArrowRight, FileCode, GitCommit, History, Pin, Undo2, X } from "lucide-react";
 import { css, cva, sva } from "styled-system/css";
-import { Badge, Button, EmptyState, HStack, Notice, Popover, Text, Tooltip } from "@/ui";
+import { Badge, Button, EmptyState, HStack, Notice, Popover, Segmented, Text, Tooltip } from "@/ui";
 
+import { isMermaidFilename } from "../lib/diff.ts";
+import { findController } from "../lib/findController.ts";
 import { LINE_BEFORE_NONE_TEXT, retryText } from "../lib/lineHistory.ts";
 import { cellMarksKey, renderMarkedCellHtml, hasOccurrenceMark } from "../lib/findMarks.ts";
 import { useRegisteredFindSurface } from "../lib/findSources.ts";
@@ -44,11 +46,14 @@ import {
   setHoveredBlameOid,
   stepBlobVisit,
   useUi,
+  type RenderedDiffViewMode,
 } from "../store.ts";
 import { registerPane } from "../navRegistry.ts";
 import { activateBlamedCommit, openOrFocusCommit } from "../actions.ts";
 import { blamePopoverClass, HistoryPopoverContent } from "./BlamePanel.tsx";
 import { useDefinitionPeek } from "./DefinitionPeek.tsx";
+import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
+import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import { HistoryIcon } from "./icons.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 
@@ -586,6 +591,10 @@ const BlobRow = memo(function BlobRow({
   );
 });
 
+const mermaidBlobWrapClass = css({
+  padding: "5",
+});
+
 export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   const panel = useUi((state) =>
     state.activeCommit !== null
@@ -857,11 +866,31 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     return set;
   }, [diffQuery.data, path]);
 
+  const isMermaidFile = isMermaidFilename(path);
+  const [mermaidMode, setMermaidMode] = useState<RenderedDiffViewMode>(() =>
+    targetLine !== null ? "raw" : "rendered",
+  );
+  const mermaidText = useMemo(
+    () => (isMermaidFile && query.data && !query.data.binary ? query.data.lines.join("\n") : null),
+    [isMermaidFile, query.data],
+  );
+  // Reveal Raw automatically when source-line interactions (blame, Find) are active.
+  const showRenderedMermaid =
+    isMermaidFile && mermaidMode === "rendered" && mermaidText !== null && !blameOn && !findOpen;
+
+  // When a jump explicitly targets a line on a Mermaid blob, switch to Raw so
+  // the target row mounts and scrolls into view.
   useEffect(() => {
-    if (targetLineRef.current) {
+    if (isMermaidFile && targetLine !== null) {
+      setMermaidMode("raw");
+    }
+  }, [isMermaidFile, targetLine, panel?.jumpSeq]);
+
+  useEffect(() => {
+    if (!showRenderedMermaid && targetLineRef.current) {
       targetLineRef.current.scrollIntoView({ block: "center", behavior: "smooth" });
     }
-  }, [query.data, targetLine, panel?.jumpSeq]);
+  }, [query.data, targetLine, panel?.jumpSeq, showRenderedMermaid]);
 
   if (!panel || !path || !rev || !place) {
     return (
@@ -962,6 +991,23 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
           )}
         </HStack>
         <HStack gap="2" className={headerActionsClass}>
+          {isMermaidFile && query.data && !query.data.binary && (
+            <Segmented<RenderedDiffViewMode>
+              value={showRenderedMermaid ? "rendered" : "raw"}
+              onValueChange={(next) => {
+                setMermaidMode(next);
+                if (next === "rendered" && blameOn) {
+                  setBlameOn(false);
+                }
+                if (next === "rendered" && findOpen) {
+                  findController(panelId).close();
+                }
+              }}
+              options={RENDERED_VIEW_OPTIONS}
+              size="mini"
+              aria-label="Mermaid blob view"
+            />
+          )}
           {blobHistory.stack.length > 1 && (
             <span
               className={blobClasses.visitStepper}
@@ -1170,7 +1216,17 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
           )}
           {(!query.isError || isSnapshotChangedError(query.error)) &&
             query.data &&
-            !query.data.binary && (
+            !query.data.binary &&
+            (showRenderedMermaid ? (
+              <div className={mermaidBlobWrapClass} data-blob-mermaid="">
+                <MermaidDiagram
+                  source={mermaidText}
+                  title={path}
+                  spacing="flush"
+                  showSourceToggle={false}
+                />
+              </div>
+            ) : (
               <table
                 className={blobClasses.table}
                 data-owner={owner}
@@ -1210,7 +1266,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                   })}
                 </tbody>
               </table>
-            )}
+            ))}
         </div>
       </div>
       {definitionPeek}
