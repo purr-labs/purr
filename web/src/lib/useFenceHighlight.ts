@@ -1,13 +1,16 @@
 import {
   createElement,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import { escapeHtml } from "@purr/highlight";
 import { useQuery } from "@tanstack/react-query";
+import { MermaidDiagram } from "../components/MermaidDiagram.tsx";
 import type { MarkdownFence } from "../markdown.ts";
 import {
   highlightSnippetQuery,
@@ -106,6 +109,58 @@ const FenceHighlighter = ({
   return null;
 };
 
+interface MermaidFenceHostProps {
+  element: HTMLElement;
+  text: string;
+  enabled: boolean;
+}
+
+/**
+ * Mounts a `MermaidDiagram` portal directly before a fenced `<pre>` block and
+ * hides the original `<pre>` while in Diagram mode, leaving `pre > code.hl-fence`
+ * intact in the DOM so `verifyFenceDom` stays stable across re-renders and
+ * toggling Source reveals the original `<pre>` with zero re-parsing.
+ */
+const MermaidFenceHost = ({ element, text, enabled }: MermaidFenceHostProps): ReactNode => {
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  const [showSource, setShowSource] = useState(false);
+
+  useLayoutEffect(() => {
+    const pre = element.parentElement;
+    if (!pre || pre.tagName.toLowerCase() !== "pre" || !pre.parentNode) return undefined;
+    const container = document.createElement("div");
+    container.dataset.mermaidFenceHost = "";
+    pre.parentNode.insertBefore(container, pre);
+    setHost(container);
+    return () => {
+      pre.hidden = false;
+      container.remove();
+      setHost(null);
+    };
+  }, [element]);
+
+  useLayoutEffect(() => {
+    const pre = element.parentElement;
+    if (!pre || pre.tagName.toLowerCase() !== "pre") return;
+    pre.hidden = !showSource;
+  }, [element, showSource]);
+
+  const handleSourceVisibilityChange = useCallback((visible: boolean) => {
+    setShowSource(visible);
+  }, []);
+
+  if (!host) return null;
+  return createPortal(
+    createElement(MermaidDiagram, {
+      source: text,
+      enabled,
+      externalSource: true,
+      onSourceVisibilityChange: handleSourceVisibilityChange,
+    }),
+    host,
+  );
+};
+
 export const useFenceHighlight = (
   containerRef: RefObject<HTMLElement | null>,
   fences: readonly MarkdownFence[],
@@ -130,7 +185,7 @@ export const useFenceHighlight = (
     setElements((prev) => (sameElements(prev, nodes) ? prev : nodes));
   }, [containerRef, fences, html]);
 
-  if (!target || elements.length === 0 || elements.length !== fences.length) {
+  if (elements.length === 0 || elements.length !== fences.length) {
     return null;
   }
 
@@ -138,7 +193,18 @@ export const useFenceHighlight = (
   for (let i = 0; i < fences.length; i++) {
     const fence = fences[i]!;
     const element = elements[i]!;
-    if (!isHighlightableSnippet(fence.language, fence.text)) {
+    if (fence.mermaid) {
+      items.push(
+        createElement(MermaidFenceHost, {
+          key: `mermaid:${i}:${fence.text}`,
+          element,
+          text: fence.text,
+          enabled,
+        }),
+      );
+      continue;
+    }
+    if (!target || !isHighlightableSnippet(fence.language, fence.text)) {
       continue;
     }
     items.push(
@@ -152,5 +218,5 @@ export const useFenceHighlight = (
       }),
     );
   }
-  return items;
+  return items.length > 0 ? items : null;
 };

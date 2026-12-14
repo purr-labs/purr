@@ -503,7 +503,9 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
 export type ModalKind = "selector" | "settings" | "help";
 
 export interface LightboxImage {
-  url: string;
+  url?: string;
+  /** Pre-sanitized SVG markup for inline vector previews (e.g. Mermaid diagrams). */
+  svgHtml?: string;
   alt?: string;
   title?: string;
 }

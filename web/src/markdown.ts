@@ -1,4 +1,3 @@
-import DOMPurify from "dompurify";
 import MarkdownIt, {
   type MarkdownIt as MarkdownItInstance,
   type RendererRule,
@@ -6,47 +5,49 @@ import MarkdownIt, {
   type StateCore,
   type Token,
 } from "markdown-it";
+import { addProseSanitizeHook, sanitizeHtml } from "./lib/sanitizeHtml.ts";
 
 const pendingOlStart = new WeakMap<Node, string>();
 const trustedParserImages = new WeakSet<Element>();
 let activeParserImgNonce: string | null = null;
 let parserImgNonceSeq = 0;
 
-// Hook into DOMPurify to preserve `start` on <ol> elements, which GFM uses for ordered lists starting at numbers > 1,
-// and to record parser-emitted <img> elements carrying the current render's nonce before DOMPurify strips data-* attributes.
-if (typeof DOMPurify.addHook === "function") {
-  DOMPurify.addHook("beforeSanitizeAttributes", (node) => {
-    if (!(node instanceof Element)) return;
-    const tag = node.tagName.toLowerCase();
-    if (tag === "ol" && node.hasAttribute("start")) {
-      pendingOlStart.set(node, node.getAttribute("start") ?? "");
-    } else if (
-      tag === "img" &&
-      activeParserImgNonce !== null &&
-      node.getAttribute("data-purr-img") === activeParserImgNonce
-    ) {
-      trustedParserImages.add(node);
-    }
-  });
+// Hook into Purr's dedicated prose DOMPurify instance to preserve `start` on <ol> elements,
+// which GFM uses for ordered lists starting at numbers > 1, and to record parser-emitted <img>
+// elements carrying the current render's nonce before DOMPurify strips data-* attributes.
+addProseSanitizeHook("beforeSanitizeAttributes", (node) => {
+  if (!(node instanceof Element)) return;
+  const tag = node.tagName.toLowerCase();
+  if (tag === "ol" && node.hasAttribute("start")) {
+    pendingOlStart.set(node, node.getAttribute("start") ?? "");
+  } else if (
+    tag === "img" &&
+    activeParserImgNonce !== null &&
+    node.getAttribute("data-purr-img") === activeParserImgNonce
+  ) {
+    trustedParserImages.add(node);
+  }
+});
 
-  DOMPurify.addHook("afterSanitizeAttributes", (node) => {
-    const start = pendingOlStart.get(node);
-    if (start !== undefined && node instanceof Element && node.tagName.toLowerCase() === "ol") {
-      node.setAttribute("start", start);
-      pendingOlStart.delete(node);
-    }
-  });
-}
+addProseSanitizeHook("afterSanitizeAttributes", (node) => {
+  const start = pendingOlStart.get(node);
+  if (start !== undefined && node instanceof Element && node.tagName.toLowerCase() === "ol") {
+    node.setAttribute("start", start);
+    pendingOlStart.delete(node);
+  }
+});
 
 import { isValidUsername, type WebUrlBuilder } from "@purr/github-refs";
 import { escapeHtml, escapeHtmlWithSwatches, languageForFence } from "@purr/highlight";
 import { githubPipeline, isLinkedTextToken } from "./lib/githubPipeline.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
-import { sanitizeHtml } from "./lib/sanitizeHtml.ts";
+import { isMermaidFenceInfo } from "./lib/mermaid.ts";
 
 export interface MarkdownFence {
   language: string | null;
   text: string;
+  /** True when the fence info string declares a Mermaid diagram (` ```mermaid `). */
+  mermaid?: boolean;
 }
 
 export interface MarkdownRendered {
@@ -240,16 +241,21 @@ const imageRule: RendererRule = (tokens, idx, options, env, self) => {
 const fenceRule: RendererRule = (tokens, idx, _options, env) => {
   const token = tokens[idx]!;
   const language = languageForFence(token.info ?? "");
+  const mermaid = isMermaidFenceInfo(token.info ?? "");
   let isHostedFence = false;
   if (isRenderEnv(env) && env.fences) {
-    env.fences.push({ language, text: token.content });
+    env.fences.push(
+      mermaid
+        ? { language, text: token.content, mermaid: true }
+        : { language, text: token.content },
+    );
     isHostedFence = true;
   }
   // When `useFenceHighlight` will highlight a supported language via the server
-  // AST, keep the placeholder plain so AST-excluded `#` tokens never flash a
-  // swatch; plain fences and standalone `markdown()` callers render plain-text swatches.
+  // AST (or replace a Mermaid fence with a rendered diagram), keep the
+  // placeholder plain so AST-excluded `#` tokens never flash a swatch.
   const body =
-    isHostedFence && language !== null
+    isHostedFence && (language !== null || mermaid)
       ? escapeHtml(token.content)
       : escapeHtmlWithSwatches(token.content);
   return `<pre><code class="hl-fence">${body}</code></pre>\n`;

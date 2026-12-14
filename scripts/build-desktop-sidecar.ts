@@ -74,15 +74,36 @@ interface GrammarSourceEntry {
 }
 
 // Exact license strings of components purr bundles today. Policy: permissive
-// licenses can be accepted, MPL/LGPL only for unmodified third-party components,
-// GPL/AGPL never. A new string fails the build until someone decides and adds it
-// here.
-const PERMISSIVE_LICENSES = ["BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT"] as const;
+// licenses can be accepted, weak-copyleft (MPL/EPL/LGPL) only for unmodified
+// third-party components, GPL/AGPL never. For dual-licensed packages we elect
+// the permissive or weak-copyleft option (e.g. Apache-2.0 for dompurify,
+// EPL-2.0 for elkjs). A new string fails the build until someone decides and
+// adds it here.
+const PERMISSIVE_LICENSES = ["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT"] as const;
 
-const ACCEPTED_JS_LICENSES = new Set<string>([...PERMISSIVE_LICENSES, "(MPL-2.0 OR Apache-2.0)"]);
+const ACCEPTED_JS_LICENSES = new Set<string>([
+  ...PERMISSIVE_LICENSES,
+  "(MPL-2.0 OR Apache-2.0)",
+  "EPL-2.0 OR GPL-3.0-or-later",
+]);
 
 // Grammar sources are permissive-only (MIT, Apache-2.0, BSD, ISC).
-const ACCEPTED_GRAMMAR_LICENSES = new Set<string>([...PERMISSIVE_LICENSES, "Apache-2.0"]);
+const ACCEPTED_GRAMMAR_LICENSES = new Set<string>(PERMISSIVE_LICENSES);
+
+// Upstream packages whose package.json omits the `license` field despite
+// shipping a verbatim LICENSE file. Pinned to exact name@version so any
+// version bump forces re-verification.
+const MISSING_LICENSE_OVERRIDES: Readonly<Record<string, string>> = {
+  "khroma@2.1.0": "MIT",
+};
+
+export const applyMissingLicenseOverrides = (entries: LicenseEntry[]): LicenseEntry[] =>
+  entries.map((entry) => {
+    if (entry.identifier) return entry;
+    const override = MISSING_LICENSE_OVERRIDES[`${entry.name}@${entry.version}`];
+    if (!override) return entry;
+    return { ...entry, identifier: override };
+  });
 
 export function checkJsLicenses(entries: LicenseEntry[]): void {
   for (const entry of entries) {
@@ -651,8 +672,10 @@ const assembleNotices = async (serverLicenses: LicenseEntry[]): Promise<void> =>
   const webLicenses = await loadWebLicenses("web/dist/.vite/license.json");
   const cssLicenses = readCssImportedLicenses();
 
-  const jsLicenses = enrichDualLicenses(
-    dedupeAndSortJsLicenses([...webLicenses, ...serverLicenses, ...cssLicenses]),
+  const jsLicenses = applyMissingLicenseOverrides(
+    enrichDualLicenses(
+      dedupeAndSortJsLicenses([...webLicenses, ...serverLicenses, ...cssLicenses]),
+    ),
   );
 
   checkJsLicenses(jsLicenses);

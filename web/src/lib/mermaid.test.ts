@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sanitizeHtml } from "./sanitizeHtml.ts";
+import {
+  clearMermaidCache,
+  formatMermaidError,
+  getCachedMermaidSvg,
+  isMermaidFenceInfo,
+  renderMermaidDiagram,
+  sanitizeMermaidSvg,
+  scopeSvgIds,
+} from "./mermaid.ts";
+
+const initializeMock = vi.fn();
+const renderMock = vi.fn();
+
+vi.mock("mermaid", () => ({
+  default: {
+    initialize: (...args: unknown[]) => initializeMock(...args),
+    render: (...args: unknown[]) => renderMock(...args),
+  },
+}));
+
+describe("isMermaidFenceInfo", () => {
+  it("recognizes mermaid fence info strings case-insensitively", () => {
+    expect(isMermaidFenceInfo("mermaid")).toBe(true);
+    expect(isMermaidFenceInfo("MERMAID")).toBe(true);
+    expect(isMermaidFenceInfo("  Mermaid  ")).toBe(true);
+    expect(isMermaidFenceInfo("mermaid theme=dark")).toBe(true);
+  });
+
+  it("rejects other languages and empty strings", () => {
+    expect(isMermaidFenceInfo("mmd")).toBe(false);
+    expect(isMermaidFenceInfo("ts")).toBe(false);
+    expect(isMermaidFenceInfo("mermaidjs")).toBe(false);
+    expect(isMermaidFenceInfo("")).toBe(false);
+    expect(isMermaidFenceInfo(null)).toBe(false);
+    expect(isMermaidFenceInfo(undefined)).toBe(false);
+  });
+});
+
+describe("sanitizeMermaidSvg", () => {
+  it("preserves safe Mermaid SVG structure, foreignObject labels, and internal fragment refs", () => {
+    const svg = `<svg viewBox="0 0 100 50" style="max-width: 100px"><defs><marker id="arrow"><path d="M0,0 L10,5 L0,10 Z" /></marker></defs><g><path d="M0,0 L50,50" style="stroke: #333; marker-end: url(#arrow)" /><foreignObject width="60" height="20"><div><span>Hello</span></div></foreignObject></g></svg>`;
+    const clean = sanitizeMermaidSvg(svg);
+    expect(clean).toContain("<svg");
+    expect(clean).toContain("<foreignObject");
+    expect(clean).toContain("Hello");
+    expect(clean).toContain("max-width: 100px");
+    expect(clean).toContain("url(#arrow)");
+  });
+
+  it("strips scripts, active embeds, event handlers, and dangerous URIs", () => {
+    const hostile = [
+      `<svg onload="alert(1)">`,
+      `<script>alert('xss')</script>`,
+      `<iframe src="https://evil.example"></iframe>`,
+      `<g onclick="alert(2)"><rect onerror="alert(3)" width="10" height="10" /></g>`,
+      `<a href="javascript:alert(4)">bad</a>`,
+      `<a xlink:href="data:text/html,<script>alert(5)</script>">bad2</a>`,
+      `<image href="data:image/svg+xml,<svg onload=alert(6)>" />`,
+      `<rect style="background: url(https://evil.example/leak.png)" />`,
+      `<a href="https://example.com/docs" target="_self" rel="opener">ok</a>`,
+      `</svg>`,
+    ].join("");
+    const clean = sanitizeMermaidSvg(hostile);
+    expect(clean).not.toContain("<script");
+    expect(clean).not.toContain("<iframe");
+    expect(clean).not.toContain("onload");
+    expect(clean).not.toContain("onclick");
+    expect(clean).not.toContain("onerror");
+    expect(clean).not.toContain("javascript:");
+    expect(clean).not.toContain("data:");
+    expect(clean).not.toContain("evil.example");
+    expect(clean).toContain('target="_blank"');
+    expect(clean).toContain('rel="nofollow noreferrer"');
+  });
+
+  it("does not interfere with sanitizeHtml's strict prose style stripping", () => {
+    sanitizeMermaidSvg('<svg style="max-width: 120px"><rect width="10" height="10" /></svg>');
+    expect(sanitizeHtml('<div style="color: red">hello</div>')).toBe("<div>hello</div>");
+  });
+});
+
+describe("renderMermaidDiagram", () => {
+  beforeEach(() => {
+    clearMermaidCache();
+    initializeMock.mockReset();
+    renderMock.mockReset();
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("initializes with securityLevel strict, renders, sanitizes, and caches by theme + source", async () => {
+    renderMock.mockResolvedValue({
+      svg: '<svg><g onclick="alert(1)"><text>A -> B</text></g></svg>',
+    });
+
+    const light = { effective: "light" as const, family: "github-light" };
+    const first = await renderMermaidDiagram("graph TD\n  A --> B", light);
+    expect(first).toContain("<svg>");
+    expect(first).toContain("A -&gt; B");
+    expect(first).not.toContain("onclick");
+    expect(initializeMock).toHaveBeenCalledTimes(1);
+    expect(initializeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        startOnLoad: false,
+        securityLevel: "strict",
+        suppressErrorRendering: true,
+        theme: "base",
+      }),
+    );
+
+    // Cache hit avoids re-rendering.
+    expect(getCachedMermaidSvg("graph TD\n  A --> B", light)).toBe(first);
+    const second = await renderMermaidDiagram("graph TD\n  A --> B", light);
+    expect(second).toBe(first);
+    expect(renderMock).toHaveBeenCalledTimes(1);
+
+    // Theme change re-initializes and re-renders.
+    const dark = { effective: "dark" as const, family: "github-dark" };
+    await renderMermaidDiagram("graph TD\n  A --> B", dark);
+    expect(initializeMock).toHaveBeenCalledTimes(2);
+    expect(renderMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("cleans up orphaned DOM nodes left by mermaid on render failure", async () => {
+    renderMock.mockImplementationOnce(async (id: string) => {
+      const orphan = document.createElement("div");
+      orphan.id = `d${id}`;
+      document.body.append(orphan);
+      throw new Error("Syntax error in text\n  at parser.js:12");
+    });
+
+    await expect(
+      renderMermaidDiagram("graph BROKEN", { effective: "light", family: "github-light" }),
+    ).rejects.toThrow("Syntax error in text");
+
+    expect(document.querySelector('[id^="dpurr-mermaid-"]')).toBeNull();
+  });
+
+  it("captures theme CSS variables synchronously at schedule time so rapid theme switches do not poison the cache", async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const observedTextColors: string[] = [];
+
+    initializeMock.mockImplementation((cfg: { themeVariables?: { textColor?: string } }) => {
+      observedTextColors.push(cfg.themeVariables?.textColor ?? "");
+    });
+    renderMock
+      .mockImplementationOnce(async () => {
+        await firstGate;
+        return { svg: "<svg><text>First</text></svg>" };
+      })
+      .mockImplementationOnce(async () => ({ svg: "<svg><text>Second</text></svg>" }));
+
+    document.documentElement.style.setProperty("--text", "#111111");
+    const light = { effective: "light" as const, family: "github-light" };
+    const p1 = renderMermaidDiagram("graph TD\n  A --> B", light);
+
+    // Flip live CSS variable before the first queued render finishes.
+    document.documentElement.style.setProperty("--text", "#eeeeee");
+    const dark = { effective: "dark" as const, family: "github-dark" };
+    const p2 = renderMermaidDiagram("graph TD\n  A --> B", dark);
+
+    releaseFirst();
+    await Promise.all([p1, p2]);
+
+    expect(observedTextColors).toEqual(["#111111", "#eeeeee"]);
+    document.documentElement.style.removeProperty("--text");
+  });
+});
+
+describe("scopeSvgIds", () => {
+  it("scopes SVG ids, style selectors, url() refs, hrefs, and aria references while preserving text verbatim", () => {
+    const raw =
+      '<svg id="m1" aria-labelledby="t1"><style>#m1 .edge { stroke: red; }</style><defs><marker id="arr"><path d="M0,0"/></marker></defs><path style="marker-end:url(#arr)" /><use href="#arr" /><title id="t1">Example id="m1" #m1</title><text>Literal #arr id="arr"</text></svg>';
+    const scoped = scopeSvgIds(raw, "inst-a");
+    expect(scoped).toContain('id="inst-a-m1"');
+    expect(scoped).toContain("#inst-a-m1 .edge");
+    expect(scoped).toContain('id="inst-a-arr"');
+    expect(scoped).toContain("url(#inst-a-arr)");
+    expect(scoped).toContain('href="#inst-a-arr"');
+    expect(scoped).toContain('aria-labelledby="inst-a-t1"');
+    expect(scoped).toContain('id="inst-a-t1"');
+    // Text nodes and accessibility titles must never be rewritten.
+    const host = document.createElement("div");
+    host.innerHTML = scoped;
+    expect(host.querySelector("title")?.textContent).toBe('Example id="m1" #m1');
+    expect(host.querySelector("text")?.textContent).toBe('Literal #arr id="arr"');
+  });
+});
+
+describe("formatMermaidError", () => {
+  it("extracts the first non-empty line and truncates overly long messages", () => {
+    expect(formatMermaidError(new Error("\n  Parse error on line 2\n  at stack"))).toBe(
+      "Parse error on line 2",
+    );
+    const long = "x".repeat(250);
+    expect(formatMermaidError(long).length).toBe(198);
+    expect(formatMermaidError(long).endsWith("…")).toBe(true);
+  });
+});
