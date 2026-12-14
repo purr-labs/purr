@@ -46,6 +46,7 @@ import {
   type SplitMarkdownRow,
 } from "../lib/markdownDiff.ts";
 import { markRanges } from "../lib/markRanges.ts";
+import { jumpToMermaidSourceLine, useMermaidSemanticDiff } from "../lib/useMermaidSemanticDiff.ts";
 import { createPanZoomSyncGroup } from "../lib/usePanZoom.ts";
 import { queryLineElement } from "../lib/panels.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
@@ -75,6 +76,7 @@ import { useTheme } from "../theme.ts";
 import { css, cva } from "styled-system/css";
 import { Badge, Button, Notice, Segmented, Toggle } from "@/ui";
 import { MermaidDiagram } from "./MermaidDiagram.tsx";
+import { MermaidHighlightDiffToggle } from "./MermaidDiffView.tsx";
 import {
   AnnotationRows,
   AnnotationsContext,
@@ -184,6 +186,10 @@ interface MermaidFenceGroup {
   leftRange: readonly [number, number] | null;
   /** Combined head source range across all lines in this fence. */
   rightRange: readonly [number, number] | null;
+  /** Exact 1-based first body line of the base fence (unwidened by list markers). */
+  leftBodyStartLine: number | null;
+  /** Exact 1-based first body line of the head fence (unwidened by list markers). */
+  rightBodyStartLine: number | null;
 }
 
 const mergeRange = (
@@ -231,6 +237,8 @@ interface MermaidDraftGroup {
   isMixedLanguage: boolean;
   leftRange: readonly [number, number] | null;
   rightRange: readonly [number, number] | null;
+  leftBodyStartLine: number | null;
+  rightBodyStartLine: number | null;
 }
 
 const finalizeMermaidDrafts = (
@@ -262,6 +270,8 @@ const finalizeMermaidDrafts = (
         isMixedLanguage: d.isMixedLanguage,
         leftRange: d.leftRange,
         rightRange: d.rightRange,
+        leftBodyStartLine: d.leftBodyStartLine,
+        rightBodyStartLine: d.rightBodyStartLine,
       };
     });
 };
@@ -298,6 +308,8 @@ const collectUnifiedMermaidGroups = (
         isMixedLanguage: false,
         leftRange: null,
         rightRange: null,
+        leftBodyStartLine: null,
+        rightBodyStartLine: null,
       };
       drafts.push(draft);
       byIdent.set(ident, draft);
@@ -316,12 +328,18 @@ const collectUnifiedMermaidGroups = (
     if (draft.before === null) {
       if (fm.leftIsMermaid && fm.leftFullFenceText !== undefined) {
         draft.before = fm.leftFullFenceText;
+        draft.leftBodyStartLine = fm.leftBodyStartLine ?? null;
       } else if (fm.isMermaid && (line.status === "removed" || line.status === "unchanged")) {
         draft.before = fm.fullFenceText;
+        draft.leftBodyStartLine =
+          line.status === "removed"
+            ? (fm.bodyStartLine ?? null)
+            : (fm.leftBodyStartLine ?? fm.bodyStartLine ?? null);
       }
     }
     if (draft.after === null && fm.isMermaid && line.status !== "removed") {
       draft.after = fm.fullFenceText;
+      draft.rightBodyStartLine = fm.bodyStartLine ?? null;
     }
   }
 
@@ -355,6 +373,8 @@ const collectSplitMermaidGroups = (
         isMixedLanguage: false,
         leftRange: null,
         rightRange: null,
+        leftBodyStartLine: null,
+        rightBodyStartLine: null,
       };
       drafts.push(draft);
       byIdent.set(ident, draft);
@@ -371,9 +391,11 @@ const collectSplitMermaidGroups = (
     }
     if (draft.before === null && lfm?.isMermaid) {
       draft.before = lfm.fullFenceText;
+      draft.leftBodyStartLine = lfm.bodyStartLine ?? null;
     }
     if (draft.after === null && rfm?.isMermaid) {
       draft.after = rfm.fullFenceText;
+      draft.rightBodyStartLine = rfm.bodyStartLine ?? null;
     }
   }
 
@@ -707,20 +729,43 @@ const MermaidDiagramStatusBadge = ({
   return null;
 };
 
+const resolveGroupSourceLine = (
+  group: MermaidFenceGroup,
+  side: Side,
+  diagramLine: number,
+): number | null => {
+  const bodyStart = side === "LEFT" ? group.leftBodyStartLine : group.rightBodyStartLine;
+  const range = side === "LEFT" ? group.leftRange : group.rightRange;
+  if (bodyStart !== null) {
+    const exact = bodyStart + diagramLine - 1;
+    return range ? Math.min(range[1], Math.max(range[0], exact)) : exact;
+  }
+  if (!range) return null;
+  const [start, end] = range;
+  const candidate = start + diagramLine;
+  return Math.min(end, Math.max(start, candidate));
+};
+
 const MermaidUnifiedPreviewRow = memo(function MermaidUnifiedPreviewRow({
   group,
   showSource,
   canToggleSource,
   onToggleSource,
+  onSelectSourceLine,
 }: {
   group: MermaidFenceGroup;
   showSource: boolean;
   canToggleSource: boolean;
   onToggleSource: () => void;
+  onSelectSourceLine?: (side: Side, line: number) => void;
 }): ReactNode {
   const [syncZoom, setSyncZoom] = useState(true);
   const syncGroup = useMemo(() => createPanZoomSyncGroup(), []);
   const isEdited2Up = group.status === "edited" && group.before !== null && group.after !== null;
+  const semanticDiff = useMermaidSemanticDiff(
+    isEdited2Up ? group.before : null,
+    isEdited2Up ? group.after : null,
+  );
 
   const rowTone =
     group.status === "added"
@@ -737,6 +782,7 @@ const MermaidUnifiedPreviewRow = memo(function MermaidUnifiedPreviewRow({
         <div className={mermaidPreviewHeaderClass}>
           <div className={mermaidPreviewMetaClass}>
             <MermaidDiagramStatusBadge status={group.status} />
+            <MermaidHighlightDiffToggle diff={semanticDiff} />
             {isEdited2Up && (
               <Toggle
                 size="sm"
@@ -761,22 +807,48 @@ const MermaidUnifiedPreviewRow = memo(function MermaidUnifiedPreviewRow({
               <span className={mermaid2UpLabelRecipe({ tone: "removed" })}>Before</span>
               <MermaidDiagram
                 source={group.before!}
+                renderSource={
+                  semanticDiff.showSemanticDiff
+                    ? semanticDiff.annotation?.beforeAnnotated
+                    : undefined
+                }
                 title="Before"
                 compact
                 spacing="flush"
                 showSourceToggle={false}
                 syncGroup={syncZoom ? syncGroup : null}
+                onSelectSourceLine={
+                  onSelectSourceLine
+                    ? (line) => {
+                        const abs = resolveGroupSourceLine(group, "LEFT", line);
+                        if (abs !== null) onSelectSourceLine("LEFT", abs);
+                      }
+                    : undefined
+                }
               />
             </div>
             <div className={mermaid2UpPaneClass} data-md-mermaid-side="after">
               <span className={mermaid2UpLabelRecipe({ tone: "added" })}>After</span>
               <MermaidDiagram
                 source={group.after!}
+                renderSource={
+                  semanticDiff.showSemanticDiff
+                    ? semanticDiff.annotation?.afterAnnotated
+                    : undefined
+                }
                 title="After"
                 compact
                 spacing="flush"
                 showSourceToggle={false}
                 syncGroup={syncZoom ? syncGroup : null}
+                onSelectSourceLine={
+                  onSelectSourceLine
+                    ? (line) => {
+                        const abs = resolveGroupSourceLine(group, "RIGHT", line);
+                        if (abs !== null) onSelectSourceLine("RIGHT", abs);
+                      }
+                    : undefined
+                }
               />
             </div>
           </div>
@@ -786,6 +858,15 @@ const MermaidUnifiedPreviewRow = memo(function MermaidUnifiedPreviewRow({
             compact
             spacing="flush"
             showSourceToggle={false}
+            onSelectSourceLine={
+              onSelectSourceLine
+                ? (line) => {
+                    const side: Side = group.after !== null ? "RIGHT" : "LEFT";
+                    const abs = resolveGroupSourceLine(group, side, line);
+                    if (abs !== null) onSelectSourceLine(side, abs);
+                  }
+                : undefined
+            }
           />
         )}
       </td>
@@ -798,15 +879,21 @@ const MermaidSplitPreviewRow = memo(function MermaidSplitPreviewRow({
   showSource,
   canToggleSource,
   onToggleSource,
+  onSelectSourceLine,
 }: {
   group: MermaidFenceGroup;
   showSource: boolean;
   canToggleSource: boolean;
   onToggleSource: () => void;
+  onSelectSourceLine?: (side: Side, line: number) => void;
 }): ReactNode {
   const [syncZoom, setSyncZoom] = useState(true);
   const syncGroup = useMemo(() => createPanZoomSyncGroup(), []);
   const isEdited2Up = group.status === "edited" && group.before !== null && group.after !== null;
+  const semanticDiff = useMermaidSemanticDiff(
+    isEdited2Up ? group.before : null,
+    isEdited2Up ? group.after : null,
+  );
 
   return (
     <tr className="md-row md-kind-fence" data-md-mermaid-preview={group.status}>
@@ -815,11 +902,22 @@ const MermaidSplitPreviewRow = memo(function MermaidSplitPreviewRow({
           <div data-md-mermaid-side="before">
             <MermaidDiagram
               source={group.before}
+              renderSource={
+                semanticDiff.showSemanticDiff ? semanticDiff.annotation?.beforeAnnotated : undefined
+              }
               title="Before"
               compact
               spacing="flush"
               showSourceToggle={false}
               syncGroup={isEdited2Up && syncZoom ? syncGroup : null}
+              onSelectSourceLine={
+                onSelectSourceLine
+                  ? (line) => {
+                      const abs = resolveGroupSourceLine(group, "LEFT", line);
+                      if (abs !== null) onSelectSourceLine("LEFT", abs);
+                    }
+                  : undefined
+              }
             />
           </div>
         )}
@@ -828,6 +926,7 @@ const MermaidSplitPreviewRow = memo(function MermaidSplitPreviewRow({
         <div className={mermaidPreviewHeaderClass}>
           <div className={mermaidPreviewMetaClass}>
             <MermaidDiagramStatusBadge status={group.status} />
+            <MermaidHighlightDiffToggle diff={semanticDiff} />
             {isEdited2Up && (
               <Toggle
                 size="sm"
@@ -850,11 +949,22 @@ const MermaidSplitPreviewRow = memo(function MermaidSplitPreviewRow({
           <div data-md-mermaid-side="after">
             <MermaidDiagram
               source={group.after}
+              renderSource={
+                semanticDiff.showSemanticDiff ? semanticDiff.annotation?.afterAnnotated : undefined
+              }
               title="After"
               compact
               spacing="flush"
               showSourceToggle={false}
               syncGroup={isEdited2Up && syncZoom ? syncGroup : null}
+              onSelectSourceLine={
+                onSelectSourceLine
+                  ? (line) => {
+                      const abs = resolveGroupSourceLine(group, "RIGHT", line);
+                      if (abs !== null) onSelectSourceLine("RIGHT", abs);
+                    }
+                  : undefined
+              }
             />
           </div>
         )}
@@ -1945,6 +2055,10 @@ const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
                       showSource={item.showSource}
                       canToggleSource={!forcedGroupKeys.has(item.group.stableKey)}
                       onToggleSource={() => onToggleMermaidSource(item.group.stableKey)}
+                      onSelectSourceLine={(side, line) => {
+                        onRetainMermaidSource(item.group.stableKey);
+                        void jumpToMermaidSourceLine(file, path, side, line);
+                      }}
                     />
                   </Fragment>
                 ) : (
@@ -2632,6 +2746,7 @@ type ChunkedSplitMarkdownItem =
     };
 
 const RenderedSplitRows = memo(function RenderedSplitRows({
+  file,
   path,
   docScope,
   model,
@@ -2645,6 +2760,7 @@ const RenderedSplitRows = memo(function RenderedSplitRows({
   onToggleMermaidSource,
   onRetainMermaidSource,
 }: {
+  file: DiffFile;
   path: string;
   docScope: string;
   model: MarkdownDiffModel;
@@ -2788,6 +2904,10 @@ const RenderedSplitRows = memo(function RenderedSplitRows({
                       showSource={item.showSource}
                       canToggleSource={!forcedGroupKeys.has(item.group.stableKey)}
                       onToggleSource={() => onToggleMermaidSource(item.group.stableKey)}
+                      onSelectSourceLine={(side, line) => {
+                        onRetainMermaidSource(item.group.stableKey);
+                        void jumpToMermaidSourceLine(file, path, side, line);
+                      }}
                     />
                   </Fragment>
                 ) : (
@@ -3421,6 +3541,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                         </tr>
                       </thead>
                       <RenderedSplitRows
+                        file={file}
                         path={path}
                         docScope={mermaidDocScope}
                         model={model}

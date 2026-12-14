@@ -173,4 +173,42 @@ describe("MermaidDiagram & prose fence integration", () => {
     expect(ids.length).toBe(6);
     expect(new Set(ids).size).toBe(6);
   });
+
+  it("maps clicks on rendered SVG nodes to their 1-based defining source line while keeping Copy source canonical", async () => {
+    renderMock.mockResolvedValue({
+      svg: '<svg id="g1"><g id="flowchart-Auth-2" class="node"><text>Valid Lease?</text></g><a href="https://example.com"><text>Docs</text></a></svg>',
+    });
+
+    const onSelectSourceLine = vi.fn();
+    const canonicalSource = "flowchart LR\n  Client --> API\n  API --> Auth{Valid Lease?}";
+    const annotatedSource = `${canonicalSource}\nclassDef purrDiffAdded fill:#dafbe1\nclass Auth purrDiffAdded`;
+
+    const { container } = render(
+      <MermaidDiagram
+        source={canonicalSource}
+        renderSource={annotatedSource}
+        onSelectSourceLine={onSelectSourceLine}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-mermaid-svg] svg")).not.toBeNull();
+    });
+
+    // Clicking the node resolves to line 3 in canonicalSource.
+    const nodeText = screen.getByText("Valid Lease?");
+    fireEvent.click(nodeText);
+    expect(onSelectSourceLine).toHaveBeenCalledWith(3);
+
+    // Clicking an anchor link does not hijack navigation.
+    onSelectSourceLine.mockClear();
+    fireEvent.click(screen.getByText("Docs"));
+    expect(onSelectSourceLine).not.toHaveBeenCalled();
+
+    // Switching to Source shows canonicalSource (without injected classDef lines).
+    fireEvent.click(screen.getByRole("radio", { name: "Source" }));
+    const sourceEl = container.querySelector("[data-mermaid-source]");
+    expect(sourceEl?.textContent).toBe(canonicalSource);
+    expect(sourceEl?.textContent).not.toContain("purrDiffAdded");
+  });
 });
