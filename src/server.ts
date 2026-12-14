@@ -245,7 +245,7 @@ import {
 import { createMergedBrowser, extractBrowseTarget, pickAllBrowseIdentity } from "./browseMerged.ts";
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
-import { resolvePrText } from "./prResolve.ts";
+import { parsePrText, resolvePrText } from "./prResolve.ts";
 import {
   actingWithKeys,
   authWithKeys,
@@ -10320,22 +10320,19 @@ export const startServer = async ({
      */
     "POST /api/pr/open": async (url, body): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
-      // Bare numbers scope to gh's resolved base repo (upstream in a fork).
-      // A URL opens only when it is on the configured host's web origin.
-      const ref = parsePrRef(text, {
+      // Bare numbers scope to gh's resolved base repo (upstream in a fork). A URL opens only when
+      // it is on the configured host's web origin. Of the refusals, only a bare number's is
+      // named: "cannot parse: 42" sent users chasing the wrong problem.
+      const read = await parsePrText(text, {
         origin: account.host().web,
-        currentRepo: await unadmittedRootGithub.currentRepoOrNull(),
+        currentRepo: () => unadmittedRootGithub.currentRepoOrNull(),
       });
-      if (!ref) {
-        // A bare number parses fine — it just has nothing to scope to here.
-        // "cannot parse: 42" sent users chasing the wrong problem.
-        throw new BadRequest(
-          /^#?\d+$/.test(text.trim())
-            ? `a bare number needs a repo — run purr inside a clone of it, or paste owner/repo#${text.replace(/\D/g, "")} or the PR URL`
-            : `cannot parse PR reference: ${text}`,
-        );
+      if (read !== undefined && "ref" in read) {
+        return { ref: locatedRef(account.host().host, read.ref) };
       }
-      return { ref: locatedRef(account.host().host, ref) };
+      throw new BadRequest(
+        read?.refusal === "needs-repo" ? read.reason : `cannot parse PR reference: ${text}`,
+      );
     },
 
     /**

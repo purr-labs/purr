@@ -33,6 +33,36 @@ const refused = (refusal: PrResolveRefusal, reason: string): PrResolveResult => 
   reason,
 });
 
+/** A bare PR number (`42`, `#42`): the one form scoped to the server's repo. */
+const BARE_NUMBER = /^#?\d+$/;
+
+/** What the forms every PR text input takes read `text` as (`parsePrText`). */
+export type PrTextRead =
+  | { ref: PrRef }
+  | { refusal: Extract<PrResolveRefusal, "not-on-host" | "needs-repo">; reason: string };
+
+/**
+ * The PR `text` names in the forms every PR text input takes: `owner/repo#N`, a PR URL on the
+ * served host's origin, or a bare number scoped to the server's repo. A link on another origin
+ * and a bare number outside a clone are refused with why; undefined for text of no such form,
+ * which each input answers in its own way. Only a bare number reads the server's repo.
+ */
+export const parsePrText = async (
+  text: string,
+  deps: Pick<PrResolveDeps, "origin" | "currentRepo">,
+): Promise<PrTextRead | undefined> => {
+  const parsed = parsePrRef(text, { origin: deps.origin });
+  if (parsed) return { ref: parsed };
+  if (isUrlShaped(text)) return { refusal: "not-on-host", reason: notAPullRequestOn(deps.origin) };
+  if (!BARE_NUMBER.test(text.trim())) return undefined;
+  const scoped = parsePrRef(text, { currentRepo: await deps.currentRepo() });
+  if (scoped) return { ref: scoped };
+  return {
+    refusal: "needs-repo",
+    reason: `a bare number needs a repo — run purr inside a clone of it, or paste owner/repo#${text.replace(/\D/g, "")} or the PR URL`,
+  };
+};
+
 /** The `pr` param of a pasted location hash (`#pr=owner/repo/N&…`); undefined for other text. */
 const hashPr = (text: string): PrRef | null | undefined => {
   if (!text.startsWith("#")) return undefined;
@@ -63,18 +93,9 @@ export const resolvePrText = async (
   if (fromHash) return found(fromHash);
   if (fromHash === null) return refused("unresolved", "the location names no pull request");
 
-  const parsed = parsePrRef(text, { origin: deps.origin });
-  if (parsed) return found(parsed);
-  if (isUrlShaped(text)) return refused("not-on-host", notAPullRequestOn(deps.origin));
-  if (/^#?\d+$/.test(text)) {
-    // Only a bare number needs the server's repo, so only it reads it.
-    const scoped = parsePrRef(text, { currentRepo: await deps.currentRepo() });
-    if (scoped) return found(scoped);
-    return refused(
-      "needs-repo",
-      `a bare number needs a repo — run purr inside a clone of it, or paste owner/repo#${text.replace(/\D/g, "")} or the PR URL`,
-    );
-  }
+  const read = await parsePrText(text, deps);
+  if (read !== undefined)
+    return "ref" in read ? found(read.ref) : refused(read.refusal, read.reason);
   try {
     return found(await deps.resolveArgument(text));
   } catch (error) {
