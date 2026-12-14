@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
-import { resolveLaunchTarget } from "../src/launchTarget.ts";
+import { launchIntent, resolveLaunchTarget } from "../src/launchTarget.ts";
 import { SubjectNotFoundError } from "../src/githubErrors.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
@@ -262,4 +262,28 @@ void test("resolveLaunchTarget: inside a clone, owner:branch still resolves thro
   gh.respondAlways("PurrPullRequest", rawPrResponse({ number: 77 }));
   const res = await resolveLaunchTarget(gh.github, "fork-owner:feature", GITHUB);
   assert.deepEqual(res, { owner: "octo", repo: "smoke", number: 77 });
+});
+
+void test("launchIntent: a locator is left to the server's dispatcher, with no account read or lookup", async (t) => {
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+  const reads: string[] = [];
+  const account = new Proxy(gh.account, {
+    get: (target, property) => {
+      reads.push(String(property));
+      return Reflect.get(target, property, target);
+    },
+  });
+  for (const locator of ["testlocal:local:sandbox#1", "github:github.com:octo/smoke#1"]) {
+    assert.deepEqual(
+      await launchIntent(locator, {
+        account,
+        github: gh.github,
+        capabilities: () => assert.fail("a capability column was read"),
+      }),
+      { initial: null, launchTarget: locator },
+    );
+  }
+  assert.deepEqual(reads, []);
+  assert.deepEqual(gh.requests(), []);
 });

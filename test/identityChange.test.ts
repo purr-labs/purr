@@ -22,7 +22,7 @@ import type {
 import { createPoller } from "../src/poller.ts";
 import type { PullRequest } from "../src/github.ts";
 import * as review from "../src/review.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import * as sessionCache from "../src/sessionCache.ts";
 import type {
   SessionCacheDeps,
@@ -158,8 +158,8 @@ const makeFakeSession = (
   number: number,
   dir: string,
   account: ReturnType<typeof fakeAccount>,
-  extra?: Partial<Session>,
-): Session => {
+  extra?: Partial<GitHubSession>,
+): GitHubSession => {
   const scope = extra?.owner?.scope ?? createDisposerScope();
   const owner = extra?.owner ?? { scope, account };
   return {
@@ -201,7 +201,7 @@ const assertNoViewerData = (sharedFile: string): void => {
   }
 };
 
-/* ------------------------------------------------------------- Session Cache Tests */
+/* ------------------------------------------------------------- GitHubSession Cache Tests */
 
 void test("restore under another principal keeps the commit list and files, drops every viewer field (session principal, viewer login, last review, review commits, review payload, pending review), and marks viewerStale", async (t) => {
   const cache = tmpDir(t, "purr-id-cache-");
@@ -1384,7 +1384,7 @@ void test("openTracked retry: a viewerStale entry starts one refresh per generat
 
   const entry: SessionEntry = {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    session: {} as Session,
+    session: {} as GitHubSession,
     commitViews: async () => [],
     viewerStale: true,
     reviewStaleGen: 0,
@@ -2047,7 +2047,7 @@ void test("attachLastReview in flight across a different-user switch publishes n
 
 /* ------------------------------------------------------------- M1 & M2 Tests */
 
-function adopt(session: Session, ledger: import("../src/ledger.ts").Ledger): Session {
+function adopt(session: GitHubSession, ledger: import("../src/ledger.ts").Ledger): GitHubSession {
   if (session.ledger !== ledger) {
     Object.assign(ledger.state, session.state);
     session.state = ledger.state;
@@ -2457,7 +2457,7 @@ void test("rotation keeps caches and session viewer state", async (t) => {
     "a rotation keeps browse and search yours caches (spec §6)",
   );
 
-  // Session viewer state is preserved across rotation
+  // GitHubSession viewer state is preserved across rotation
   const entryAfter = sessions.peekEntry(ref);
   assert.ok(entryAfter);
   assert.equal(entryAfter.session.viewerLogin, "octocat");

@@ -38,7 +38,7 @@ import {
   rangeView,
 } from "../src/review.ts";
 import { applyReviewWrite } from "../src/reviewWrites.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { requireCommit, requireSince } from "../src/scope.ts";
 import {
   createScopeDeps,
@@ -138,7 +138,7 @@ const fakeSession = (
   base: string,
   head: string,
   commits: { oid: string }[],
-): Session => {
+): GitHubSession => {
   const scope = createDisposerScope();
   const account = fakeAccount();
   return {

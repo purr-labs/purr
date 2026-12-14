@@ -21,7 +21,7 @@ import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import { answerRoutingAs, asHubot, hubot, startWith } from "./helpers/multiAccountServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { builtIdentityKey } from "./helpers/builtKeys.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import type { PullRequest } from "../src/github.ts";
 
 /* -------------------------------------------------------------------- 2d */
@@ -220,7 +220,7 @@ void test("2f: per-context resetReconciles does not abort another identity's in-
   const acctB = fakeAccount({ login: "bob", userId: "U_bob" });
   await Promise.all([acctA.ready, acctB.ready]);
 
-  const makeSession = (acct: typeof acctA): Session => {
+  const makeSession = (acct: typeof acctA): GitHubSession => {
     const pr: PullRequest = {
       id: "PR_1",
       number: 1,
@@ -250,7 +250,7 @@ void test("2f: per-context resetReconciles does not abort another identity's in-
     };
     const state = emptyReviewState();
     const ledger = testLedger(state);
-    const s: Session = {
+    const s: GitHubSession = {
       snapshotId: "s-1",
       repo: "octo/smoke",
       ...sessionChangeOf(pr),

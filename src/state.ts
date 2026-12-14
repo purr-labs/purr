@@ -301,8 +301,11 @@ export const currentInteractionStamp = (
   }
 };
 
-export const load = (repo: RepoTarget, pr: number, host = "github.com"): ReviewState => {
-  const path = fileFor(repo, pr, host);
+export const load = (repo: RepoTarget, pr: number, host = "github.com"): ReviewState =>
+  loadFile(fileFor(repo, pr, host));
+
+/** The review state in the state file at `path`: empty when there is none. */
+export const loadFile = (path: string): ReviewState => {
   if (!existsSync(path))
     return { ...EMPTY, collapsed: [], notes: [], marks: [], acks: [], names: [] };
   // Unknown keys (e.g. a pre-native-reviews `drafts` array) ride along in the
@@ -372,10 +375,13 @@ export const save = (
   const repoSlug = normalizeRepo(repo);
   state.repo = repoSlug;
   state.pr = pr;
+  mkdirSync(storageRoot("state", host), { recursive: true });
+  saveFile(fileFor(repo, pr, host), state);
+};
+
+/** Writes `state` whole to the state file at `file`, in a directory that exists, as `save` does. */
+export const saveFile = (file: string, state: ReviewState): void => {
   const text = JSON.stringify(state, null, 2);
-  const dir = storageRoot("state", host);
-  mkdirSync(dir, { recursive: true });
-  const file = fileFor(repo, pr, host);
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temp, text);

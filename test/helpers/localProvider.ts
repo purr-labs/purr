@@ -12,11 +12,18 @@
 // - it writes refs in a working repository, so updating a checked-out branch leaves that
 //   checkout's index and files behind the ref.
 
-import { execFile, spawn } from "node:child_process";
 import { requireCapability } from "../../src/providers/capabilities.ts";
-import { devNull } from "node:os";
+import type { LocalChangeId, LocalProviderRegistration } from "../../src/providers/dispatch.ts";
 import { resolve } from "node:path";
-import { promisify } from "node:util";
+import { execGit, localGitEnv, spawnGit } from "../../src/git.ts";
+import { fetchLocalRepository } from "../../src/providers/local/git.ts";
+import { canonicalPath } from "../../src/canonicalPath.ts";
+import { localChangeRefPrefix, localOriginDir } from "../../src/providers/local/namespace.ts";
+import {
+  committedInLocalState,
+  openLocalChangeState,
+  type LocalStateHooks,
+} from "../../src/providers/local/state.ts";
 import type {
   ConversationCommentPayload,
   MergeLayerOutcome,
@@ -42,10 +49,12 @@ import {
   ReviewAlreadyPendingError,
   ThreadNotOnChangeError,
   noReviews,
+  type BaseChange,
   type Change,
   type ChangeOperations,
   type CommitCheck,
   type ChangeReview,
+  type LocalReviewWrites,
   type LocalSource,
   type MergeGateRead,
   type MergeSubmission,
@@ -54,7 +63,21 @@ import {
 import { canMergeGate, checkCountsFor, mergeGateFor, offeredActions } from "../../src/mergeBox.ts";
 import { mapCheckSuites } from "../../src/annotations.ts";
 
-const run = promisify(execFile);
+/** The name the double registers as: its locators are `testlocal:local:<name>#<number>`. */
+export const TEST_PROVIDER = "testlocal";
+
+/**
+ * Change `number` of `name` as the dispatcher resolves it from the double's registration, shown as
+ * `local/<name>`: for tests that build a local session without a server.
+ */
+export const testChangeId = (name = "sandbox", number = 1): LocalChangeId => ({
+  kind: "local",
+  provider: TEST_PROVIDER,
+  locator: `${TEST_PROVIDER}:local:${name}#${number}`,
+  name,
+  number,
+  display: { owner: "local", repo: name },
+});
 
 /**
  * The test local provider's default column: every capability named, all off. A test that
@@ -74,26 +97,26 @@ export const LOCAL_TEST_COLUMN: ProviderCapabilities = {
   attachments: false,
 };
 
-/** The only variables a local git child gets: none of the parent's credentials or git settings. */
-export const localGitEnv = (): NodeJS.ProcessEnv => ({
-  PATH: process.env.PATH ?? "",
-  LANG: "C",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: devNull,
-  GIT_TERMINAL_PROMPT: "0",
-});
-
-/** Runs git in `dir` with the allowlisted environment. */
+/**
+ * Runs git in `dir` through purr's launcher. Inside the local provider namespace the launcher
+ * gives it the local policy; a repository a test keeps elsewhere still gets the allowlisted
+ * environment, handed over as its own.
+ */
 export type LocalGit = (args: readonly string[]) => Promise<string>;
 
 /** Runs `git update-ref --stdin` in `dir` with `commands`: every update, or none. */
 const refTransaction = (dir: string, commands: readonly string[]): Promise<void> =>
   new Promise((done, reject) => {
-    const child = spawn("git", ["-C", dir, "update-ref", "--stdin"], {
+    const child = spawnGit(["-C", dir, "update-ref", "--stdin"], {
       env: localGitEnv(),
       stdio: ["pipe", "ignore", "pipe"],
     });
     let stderr = "";
+    if (!child.stdin || !child.stderr) {
+      child.kill();
+      reject(new Error("git update-ref: launched without its pipes"));
+      return;
+    }
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
     });
@@ -108,9 +131,7 @@ const refTransaction = (dir: string, commands: readonly string[]): Promise<void>
 export const localGit =
   (dir: string): LocalGit =>
   async (args) =>
-    (
-      await run("git", ["-C", dir, ...args], { env: localGitEnv(), encoding: "utf8" })
-    ).stdout.trim();
+    (await execGit(["-C", dir, ...args], { env: localGitEnv(), encoding: "utf8" })).stdout.trim();
 
 /** The change as the local provider stores it. */
 export interface LocalChangeSeed {
@@ -128,6 +149,8 @@ export interface LocalChangeSeed {
   reviewsByOthers?: { login: string; at: string; state: ReviewEventState }[];
   /** Review commits on the page before the first: what paging back finds. */
   olderReviewCommits?: string[];
+  /** How the change's base moved, oldest first: its review history's base changes. */
+  baseChanges?: BaseChange[];
   /**
    * A thread already here, written at commit `at`: a published root with the viewer's reaction
    * (answered only where the column has `reactions`), and the viewer's pending reply (answered
@@ -139,8 +162,15 @@ export interface LocalChangeSeed {
 }
 
 export interface LocalProviderOptions {
-  /** The provider's own repository: where its changes live, and the only origin it fetches. */
+  /**
+   * The provider's own repository: where its changes live, and the only origin it fetches. A
+   * provider that fetches keeps it at `localOriginDir(provider, name)`.
+   */
   repo: string;
+  /** The provider's name in the local namespace; `TEST_PROVIDER` when not given. */
+  provider?: string;
+  /** The name its changes are stored under; `sandbox` when not given. */
+  name?: string;
   /** Who acts: the local viewer's name, with no account behind it. */
   viewer: string;
   now: () => string;
@@ -148,6 +178,43 @@ export interface LocalProviderOptions {
   capabilities?: ProviderCapabilities;
   /** Test hook: runs once a merge's commit is made, before any ref moves. */
   beforeMergeWrite?: () => Promise<void>;
+  /**
+   * Keeps each change's review state in its durable provider state (`local/state.ts`), with these
+   * hooks. The change's head then lives under its number's own ref prefix in the origin
+   * (`localChangeRefPrefix`), starting where its head branch stood when first stored, and the
+   * double declares `reset` (the review emptied, the head back there) and `push` (one new
+   * commit on the head). In memory only when not given.
+   */
+  durable?: LocalStateHooks;
+}
+
+/** The operations the double declares on a change it keeps durably. */
+export const DURABLE_OPERATIONS = ["reset", "push"] as const;
+
+/** What the double keeps of a change's review in its durable state. */
+interface StoredReview {
+  ids: number;
+  /** The head branch's tip when the change was first stored: where `reset` puts its head back. */
+  seedHead: string | null;
+  /** How many times the change was reset: the double's one session field. */
+  resets: number;
+  description: string;
+  threads: ReviewThreadPayload[];
+  conversation: ConversationCommentPayload[];
+  timeline: TimelineEventPayload[];
+  pending: PendingReviewPayload | null;
+  submitted: { login: string; oid: string; submittedAt: string; state: ReviewEventState }[];
+  requested: string[];
+  assigned: string[];
+}
+
+/** One change as the double opens it: its operations, and what its source adds to them. */
+interface OpenedChange {
+  operations: ChangeOperations;
+  reviewWrites: LocalReviewWrites;
+  declared: Record<string, (input: unknown) => Promise<void>>;
+  sessionFields?: () => Promise<unknown>;
+  recover?: () => Promise<void>;
 }
 
 const VERDICTS: Readonly<Record<SubmitEvent, ReviewEventState>> = {
@@ -159,10 +226,12 @@ const VERDICTS: Readonly<Record<SubmitEvent, ReviewEventState>> = {
 /** A local provider holding changes in one repository. */
 export interface LocalProvider {
   readonly capabilities: ProviderCapabilities;
-  /** Opens (creates) change `seed.number` and answers its operations. */
-  change: (seed: LocalChangeSeed) => ChangeOperations;
-  /** Opens (creates) change `seed.number` as a session's source: its operations and its fetch. */
-  source: (seed: LocalChangeSeed) => LocalSource;
+  /** The operations it declares on its changes: `DURABLE_OPERATIONS` when durable, else none. */
+  readonly declares: readonly string[];
+  /** Opens (creates) change `seed.number` of `changeName` (the provider's `name` by default). */
+  change: (seed: LocalChangeSeed, changeName?: string) => ChangeOperations;
+  /** Change `seed.number` of `changeName` as a session's source: its operations and its fetch. */
+  source: (seed: LocalChangeSeed, changeName?: string) => LocalSource;
 }
 
 /** Whether `patch` (a unified diff, context included) shows `anchor`'s line on its side. */
@@ -175,12 +244,17 @@ const shownIn = (patch: string, anchor: { side: Side; line: number }): boolean =
 
 export const createLocalProvider = ({
   repo,
+  provider = TEST_PROVIDER,
+  name = "sandbox",
   viewer,
   now,
   capabilities = LOCAL_TEST_COLUMN,
   beforeMergeWrite,
+  durable,
 }: LocalProviderOptions): LocalProvider => {
-  const git = localGit(repo);
+  /** The repository change name `changeName` lives in: `repo` for `name`, its own origin otherwise. */
+  const repoOf = (changeName: string): string =>
+    changeName === name ? repo : localOriginDir(provider, changeName);
   let ids = 0;
   // Every change opened, by id: where a merge set's layers stand.
   const layers = new Map<string, () => MergeLayerOutcome>();
@@ -231,7 +305,9 @@ export const createLocalProvider = ({
     };
   };
 
-  const change = (seed: LocalChangeSeed): ChangeOperations => {
+  const openChange = (seed: LocalChangeSeed, changeName: string = name): OpenedChange => {
+    const changeRepo = repoOf(changeName);
+    const git = localGit(changeRepo);
     const checksByCommit = async (): Promise<Map<string, CommitCheck[] | null>> =>
       new Map(
         (await commits(await head())).map((oid) => {
@@ -314,7 +390,89 @@ export const createLocalProvider = ({
       thread.viewerCanResolve = !resolved;
       thread.viewerCanUnresolve = resolved;
     };
-    const seeded = seed.seededThread;
+    const kept =
+      durable === undefined
+        ? undefined
+        : openLocalChangeState<StoredReview | null>(
+            provider,
+            changeName,
+            seed.number,
+            () => ({ data: null, refs: {} }),
+            durable,
+          );
+    let seedHead: string | null = null;
+    let resets = 0;
+    /** The change's own head ref when it is kept durably, under its number's prefix. */
+    const headRef = kept ? `${localChangeRefPrefix(seed.number)}head` : null;
+    /** Takes the change's review from `stored`, replacing what is in memory. */
+    const load = (stored: StoredReview): void => {
+      ids = Math.max(ids, stored.ids);
+      seedHead = stored.seedHead;
+      resets = stored.resets;
+      description = stored.description;
+      threads.splice(0, threads.length, ...stored.threads);
+      conversation.splice(0, conversation.length, ...stored.conversation);
+      timeline.splice(0, timeline.length, ...stored.timeline);
+      pending = stored.pending;
+      submitted.splice(0, submitted.length, ...stored.submitted);
+      requested = stored.requested;
+      assigned = stored.assigned;
+    };
+    const stored = kept?.read().data ?? null;
+    if (stored) load(stored);
+    /** The change's review in memory, as it is stored. */
+    const snapshot = (): StoredReview =>
+      structuredClone({
+        ids,
+        seedHead,
+        resets,
+        description,
+        threads,
+        conversation,
+        timeline,
+        pending,
+        submitted,
+        requested,
+        assigned,
+      });
+    /**
+     * The one way the change's review is stored: `work` runs its steps on the review in memory
+     * and answers its answer and the refs it moves (none given: where they stand), then the
+     * review is stored with those refs as one transaction of the change's state. A write that
+     * fails before its store committed (its steps, or the store itself) undoes what it changed in
+     * memory: a refused write leaves nothing behind, stored or shown. One the store reports
+     * committed (its refs moved) keeps it.
+     */
+    const store = async <R>(
+      work: () => Promise<{ answer: R; refs?: Readonly<Record<string, string>> }>,
+    ): Promise<R> => {
+      const before = snapshot();
+      try {
+        const { answer, refs } = await work();
+        if (kept) {
+          seedHead ??= await branchTip(seed.headBranch);
+          const startedAt = seedHead;
+          const data = snapshot();
+          await kept.transact((current) => ({
+            data,
+            // The change's head is claimed with its first store, where its branch stood.
+            refs:
+              refs ??
+              (headRef === null || headRef in current.refs || startedAt === null
+                ? current.refs
+                : { ...current.refs, [headRef]: startedAt }),
+          }));
+        }
+        return answer;
+      } catch (error) {
+        if (!committedInLocalState(error)) load(before);
+        throw error;
+      }
+    };
+    /** `work`'s answer, once the change's review is stored (`store`), its refs where they stand. */
+    const persisted = <R>(work: () => Promise<R>): Promise<R> =>
+      store(async () => ({ answer: await work() }));
+    const seeded = stored ? undefined : seed.seededThread;
     if (seeded) {
       threads.push({
         ...threadAt(seeded.at, {
@@ -338,7 +496,16 @@ export const createLocalProvider = ({
     const head = async (): Promise<string> =>
       merged?.head ??
       deletedHead ??
+      (headRef === null ? null : await refTip(headRef)) ??
       (await git(["rev-parse", "--verify", `${seed.headBranch}^{commit}`]));
+    /** Where `ref` points, or null when it does not exist. */
+    const refTip = async (ref: string): Promise<string | null> => {
+      try {
+        return await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+      } catch {
+        return null;
+      }
+    };
     /** The base the change's commits and diff are read against: where it merged, once merged. */
     const baseOf = (): string => merged?.base ?? seed.baseBranch;
     const commits = async (tip: string): Promise<string[]> => {
@@ -559,7 +726,7 @@ export const createLocalProvider = ({
       origin: "ours",
     });
 
-    return {
+    const operations: ChangeOperations = {
       capabilities,
       open,
       diffBase: async ({ baseBranch, head: tip }) => {
@@ -729,7 +896,7 @@ export const createLocalProvider = ({
                 },
           reviewCommits: [...new Set(submitted.map((review) => review.oid))],
           reviewCommitsBefore: (seed.olderReviewCommits ?? []).length > 0 ? OLDER : null,
-          baseChanges: [],
+          baseChanges: [...(seed.baseChanges ?? [])],
           baseTip: await git(["rev-parse", "--verify", `${seed.baseBranch}^{commit}`]),
         };
       },
@@ -856,7 +1023,7 @@ export const createLocalProvider = ({
         };
       },
       // A local change never moves.
-      relocate: async () => ({ repo, number: seed.number }),
+      relocate: async () => ({ repo: changeRepo, number: seed.number }),
       merge: async (request) => {
         if (request.action === "merge_queue") {
           requireCapability(capabilities, "mergeQueue");
@@ -900,7 +1067,7 @@ export const createLocalProvider = ({
         try {
           // One transaction: the base moves only from the base this merge read, and only while
           // the head is still the one merged. Either moving meanwhile moves nothing.
-          await refTransaction(repo, [
+          await refTransaction(changeRepo, [
             "start",
             `verify refs/heads/${seed.headBranch} ${tip}`,
             `update refs/heads/${seed.baseBranch} ${commitOid} ${onto}`,
@@ -1021,37 +1188,215 @@ export const createLocalProvider = ({
         return false;
       },
     };
+    /**
+     * Each pending-review request as one operation: its steps run on the review in memory, then
+     * it is stored once (one transaction of the change's state, when kept).
+     */
+    const reviewWrites: LocalReviewWrites = {
+      addComment: (input, at) =>
+        persisted(async () => {
+          const existing = await operations.pendingReview();
+          if (at !== null && input.subjectType === "LINE") {
+            if (existing) await operations.addToReviewAt(existing.id, at, input);
+            else await operations.startReviewAt(at, input);
+          } else if (existing) {
+            await operations.addToReview(existing.id, input);
+          } else if (input.subjectType === "LINE") {
+            await operations.startReview({ comments: [input] });
+          } else {
+            await operations.addToReview(await operations.startReview({}), input);
+          }
+        }),
+      setPendingBody: (body) =>
+        persisted(async () => {
+          const existing = await operations.pendingReview();
+          if (existing === null) {
+            if (body) await operations.startReview({ body });
+          } else if (existing.body !== body) {
+            await operations.setReviewBody(existing.id, body);
+          }
+        }),
+      submitPending: (event, body) =>
+        persisted(async () => {
+          const existing = await operations.pendingReview();
+          const reviewId = existing?.id ?? (await operations.startReview({}));
+          return operations.submitReview(reviewId, event, body);
+        }),
+      discardPending: () =>
+        persisted(async () => {
+          const existing = await operations.pendingReview();
+          if (existing) await operations.discardReview(existing.id);
+        }),
+    };
+    if (!kept) return { operations, reviewWrites, declared: {} };
+    const durableState = kept;
+    return {
+      reviewWrites,
+      // Each write that changes the review is stored before it answers.
+      operations: {
+        ...operations,
+        postComment: (...a) => persisted(() => operations.postComment(...a)),
+        reply: (...a) => persisted(() => operations.reply(...a)),
+        postConversationComment: (...a) =>
+          persisted(() => operations.postConversationComment(...a)),
+        editComment: (...a) => persisted(() => operations.editComment(...a)),
+        deleteComment: (...a) => persisted(() => operations.deleteComment(...a)),
+        resolveThread: (...a) => persisted(() => operations.resolveThread(...a)),
+        unresolveThread: (...a) => persisted(() => operations.unresolveThread(...a)),
+        react: (...a) => persisted(() => operations.react(...a)),
+        editConversationComment: (...a) =>
+          persisted(() => operations.editConversationComment(...a)),
+        deleteConversationComment: (...a) =>
+          persisted(() => operations.deleteConversationComment(...a)),
+        setDescription: (...a) => persisted(() => operations.setDescription(...a)),
+        startReview: (...a) => persisted(() => operations.startReview(...a)),
+        startReviewAt: (...a) => persisted(() => operations.startReviewAt(...a)),
+        addToReview: (...a) => persisted(() => operations.addToReview(...a)),
+        addToReviewAt: (...a) => persisted(() => operations.addToReviewAt(...a)),
+        setReviewBody: (...a) => persisted(() => operations.setReviewBody(...a)),
+        submitReview: (...a) => persisted(() => operations.submitReview(...a)),
+        discardReview: (...a) => persisted(() => operations.discardReview(...a)),
+        requestReview: (...a) => persisted(() => operations.requestReview(...a)),
+        withdrawReviewRequest: (...a) => persisted(() => operations.withdrawReviewRequest(...a)),
+        assign: (...a) => persisted(() => operations.assign(...a)),
+        unassign: (...a) => persisted(() => operations.unassign(...a)),
+      },
+      declared: {
+        reset: () =>
+          store(async () => {
+            seedHead ??= await branchTip(seed.headBranch);
+            threads.length = 0;
+            conversation.length = 0;
+            timeline.length = 0;
+            pending = null;
+            submitted.length = 0;
+            requested = [];
+            resets += 1;
+            touch();
+            return {
+              answer: undefined,
+              refs: seedHead === null || headRef === null ? {} : { [headRef]: seedHead },
+            };
+          }),
+        push: () =>
+          store(async () => {
+            const tip = await head();
+            const tree = await git(["rev-parse", `${tip}^{tree}`]);
+            const pushed = await git([
+              "-c",
+              "user.name=purr test",
+              "-c",
+              "user.email=test@purr.invalid",
+              "commit-tree",
+              tree,
+              "-p",
+              tip,
+              "-m",
+              "pushed",
+            ]);
+            touch();
+            return { answer: undefined, refs: headRef === null ? {} : { [headRef]: pushed } };
+          }),
+      },
+      sessionFields: async () => ({ resets }),
+      recover: async () => {
+        await durableState.recover();
+        const recovered = durableState.read().data;
+        if (recovered) load(recovered);
+      },
+    };
   };
 
-  // Every branch of the provider's own repository into the clone, with the allowlisted env.
-  const fetchBranches = async (dir: string): Promise<void> => {
-    if (resolve(dir) === resolve(repo)) return;
-    await localGit(dir)(["fetch", "--no-tags", repo, "+refs/heads/*:refs/local-provider/*"]);
+  const change = (seed: LocalChangeSeed, changeName: string = name): ChangeOperations =>
+    openChange(seed, changeName).operations;
+
+  // Every branch of change name `changeName`'s repository into change `number`'s repository,
+  // both where the local provider namespace puts them: the repository is created on first use.
+  const fetchBranches = async (dir: string, changeName: string, number: number): Promise<void> => {
+    const origin = repoOf(changeName);
+    if (resolve(dir) === resolve(origin)) return;
+    if (canonicalPath(origin) !== localOriginDir(provider, changeName)) {
+      throw new Error(`the provider's repository ${origin} is not its origin in the namespace`);
+    }
+    const fetched = await fetchLocalRepository(provider, changeName, number, [
+      "+refs/heads/*:refs/local-provider/*",
+      // A durable change's own head, under its number's prefix.
+      `+${localChangeRefPrefix(number)}*:refs/local-change/*`,
+    ]);
+    if (canonicalPath(dir) !== fetched) {
+      throw new Error(`${dir} is not change ${String(number)}'s repository (${fetched})`);
+    }
   };
 
-  const source = (seed: LocalChangeSeed): LocalSource => ({
-    provider: "local",
-    operations: change(seed),
-    fetch: async (dir, opened) => {
-      await fetchBranches(dir);
-      const base = await git(["merge-base", opened.baseBranch, opened.head]);
-      const listed = await git(["rev-list", "--reverse", opened.head, "--not", base]);
-      return {
-        head: opened.head,
-        base,
-        baseIsMergeBase: true,
-        history: "full",
-        commits: listed === "" ? [] : listed.split("\n").map((oid) => ({ oid })),
-      };
-    },
-    fetchCommit: async (dir, oid) => {
-      await fetchBranches(dir);
-      return localGit(dir)(["cat-file", "-e", `${oid}^{commit}`]).then(
-        () => true,
-        () => false,
-      );
-    },
-  });
+  const source = (seed: LocalChangeSeed, changeName: string = name): LocalSource => {
+    const bound = openChange(seed, changeName);
+    return {
+      provider: "local",
+      operations: bound.operations,
+      reviewWrites: bound.reviewWrites,
+      declared: bound.declared,
+      ...(bound.sessionFields ? { sessionFields: bound.sessionFields } : {}),
+      ...(bound.recover ? { recover: bound.recover } : {}),
+      fetch: async (dir, opened) => {
+        await fetchBranches(dir, changeName, seed.number);
+        const git = localGit(repoOf(changeName));
+        const base = await git(["merge-base", opened.baseBranch, opened.head]);
+        const listed = await git(["rev-list", "--reverse", opened.head, "--not", base]);
+        return {
+          head: opened.head,
+          base,
+          baseIsMergeBase: true,
+          history: "full",
+          commits: listed === "" ? [] : listed.split("\n").map((oid) => ({ oid })),
+        };
+      },
+      fetchCommit: async (dir, oid) => {
+        await fetchBranches(dir, changeName, seed.number);
+        return localGit(dir)(["cat-file", "-e", `${oid}^{commit}`]).then(
+          () => true,
+          () => false,
+        );
+      },
+    };
+  };
 
-  return { capabilities, change, source };
+  return {
+    capabilities,
+    declares: durable === undefined ? [] : DURABLE_OPERATIONS,
+    change,
+    source,
+  };
 };
+
+/**
+ * `provider` registered as the server takes it: change `seed.number` of each name in `changes`,
+ * shown as `display` (`local/<name>` when not given). `opened` is called each time the server
+ * opens one, `looked` each time it looks one up.
+ */
+export const localRegistration = (
+  provider: LocalProvider,
+  changes: Readonly<Record<string, readonly LocalChangeSeed[]>>,
+  hooks: {
+    display?: { owner: string; repo: string };
+    opened?: (name: string, number: number) => void;
+    looked?: () => void;
+  } = {},
+): LocalProviderRegistration => ({
+  needsAccount: false,
+  capabilities: provider.capabilities,
+  declares: provider.declares,
+  lookup: async (name, number) => {
+    hooks.looked?.();
+    const seed = Object.hasOwn(changes, name)
+      ? changes[name]?.find((each) => each.number === number)
+      : undefined;
+    if (!seed) return null;
+    return {
+      display: hooks.display ?? { owner: "local", repo: name },
+      open: async () => {
+        hooks.opened?.(name, number);
+        return provider.source(seed, name);
+      },
+    };
+  },
+});

@@ -60,7 +60,7 @@ const createStorageJanitorScoped = (options: Partial<StorageJanitorOptions> = {}
 import { save } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { createSessionManager as createManager } from "../src/sessions.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { withLedger, testOwners } from "./helpers/ledger.ts";
 
 /** The manager under test, on its own owner registry (a temp state directory, no file locks). */
@@ -986,7 +986,7 @@ void test("N3: onCloneComplete logs one stderr line per failed eviction — its 
   );
 });
 
-const fakeSession = (dir: string, gh?: FakeGitHub): Session => {
+const fakeSession = (dir: string, gh?: FakeGitHub): GitHubSession => {
   const scope = createDisposerScope();
   const account = gh?.account ?? fakeAccount();
   return {
@@ -1054,8 +1054,8 @@ void test("createStorageJanitor protects GHES mid-clone sessions via account hos
 
   const ref = { owner: "o", repo: "ghes-repo", number: 1 };
 
-  let resolveOpen!: (s: Session) => void;
-  const openPromise = new Promise<Session>((resolve) => {
+  let resolveOpen!: (s: GitHubSession) => void;
+  const openPromise = new Promise<GitHubSession>((resolve) => {
     resolveOpen = resolve;
   });
 

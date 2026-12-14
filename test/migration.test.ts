@@ -11,7 +11,7 @@ import { writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { migrateLocalDrafts } from "../src/review.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { load, legacyLocalDrafts, clearLegacyLocalDrafts, stateDir } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -48,7 +48,7 @@ const writeLegacyState = (): void => {
   writeFileSync(join(stateDir(), "octo__widgets__7.json"), JSON.stringify(LEGACY_STATE));
 };
 
-const sessionFor = (state: ReviewState, fake?: FakeGitHub): Session => {
+const sessionFor = (state: ReviewState, fake?: FakeGitHub): GitHubSession => {
   const scope = createDisposerScope();
   const account = fake?.account ?? fakeAccount();
   return {
@@ -165,7 +165,7 @@ void test("two sessions of one PR migrate its drafts once", async (t) => {
   const state = load("octo/widgets", 7);
   const first = sessionFor(state, gh);
   // Another session of the same PR: same ledger and state, another session object.
-  const second: Session = { ...first, snapshotId: "snapshot-other" };
+  const second: GitHubSession = { ...first, snapshotId: "snapshot-other" };
 
   const firstMigration = migrateLocalDrafts(first);
   await held.reached();
@@ -213,8 +213,8 @@ void test("a superseded queued migration on an unconfirmed account does not hold
   let bound = true;
   first.deps = { ...first.deps!, stillBound: () => bound };
   // A second open as the same identity queues behind the first.
-  const queued: Session = { ...first, snapshotId: "snapshot-queued" };
-  const later: Session = {
+  const queued: GitHubSession = { ...first, snapshotId: "snapshot-queued" };
+  const later: GitHubSession = {
     ...first,
     snapshotId: "snapshot-later",
     account: healthy.account,

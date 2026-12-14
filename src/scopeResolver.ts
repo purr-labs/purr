@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { publishOn, type Ledger } from "./ledger.ts";
 import type { Account, Lease } from "./account/account.ts";
 import type { LocalSource } from "./providers/operations.ts";
-import { captureCurrency, maybeOwnerOf, type DisposerScope, type SessionOwner } from "./cache.ts";
+import { captureCurrency, maybeOwnerOf, type CacheOwner, type DisposerScope } from "./cache.ts";
 
 import * as git from "./git.ts";
 import {
@@ -40,8 +40,9 @@ export interface ScopeSession extends PrRelativeSession {
   pr: { commits: readonly { oid: string }[] };
   reviewCommits?: readonly string[];
   ledger?: Ledger;
-  owner: SessionOwner;
-  account: Account;
+  owner: CacheOwner;
+  /** The account a GitHub change is served as; none for a change a local provider serves. */
+  account?: Account;
   /** The provider serving the change. One that serves it with no identity fetches on its own. */
   source?: { readonly provider: "github" } | Pick<LocalSource, "provider" | "fetchCommit">;
 }
@@ -138,14 +139,16 @@ export interface ScopeDeps {
   /** The clock for `FETCH_RETRY_MS`; `Date.now` when absent. */
   now?: () => number;
   reviewCommits?: readonly string[];
-  account: Account;
+  /** The account a GitHub change is resolved as; none for a change a local provider serves. */
+  account?: Account;
   scope: DisposerScope;
   resolver?: ScopeResolver;
 }
 
 export const createScopeDeps = (options: {
   connectivity?: connectivity.Connectivity;
-  account: Account;
+  /** None for a change a local provider serves: it fetches through its provider, never here. */
+  account?: Account;
   scope: DisposerScope;
   resolver?: ScopeResolver;
 }): ScopeDeps => {
@@ -158,14 +161,16 @@ export const createScopeDeps = (options: {
   return {
     mergeTree: defaultPrRelativeDeps.mergeTree,
     fetchOid: async (oid: string, dir: string) => {
+      const account = options.account;
+      if (!account) return false;
       let lease: Lease | null = null;
       try {
-        lease = await options.account.lease();
+        lease = await account.lease();
       } catch {
         lease = null;
       }
       return git.fetchOid(oid, dir, {
-        account: options.account,
+        account,
         lease,
         scope: options.scope,
       });
@@ -366,10 +371,11 @@ export interface ScopeResolver {
 }
 
 // oxlint-disable-next-line purr/no-adhoc-state -- index: scope resolvers by scope
-const resolversByScope = new WeakMap<DisposerScope, Map<Account, ScopeResolver>>();
+const resolversByScope = new WeakMap<DisposerScope, Map<Account | undefined, ScopeResolver>>();
 
 export const createScopeResolver = (options: {
-  account: Account;
+  /** The account it resolves for; none for a change a local provider serves. */
+  account?: Account;
   scope: DisposerScope;
 }): ScopeResolver => {
   let byAccount = resolversByScope.get(options.scope);
