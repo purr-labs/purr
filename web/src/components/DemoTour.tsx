@@ -14,7 +14,17 @@ import {
   type FileView,
   type SessionPayload,
 } from "@purr/api-types";
-import { BookOpen, Check, ChevronDown, ChevronUp, Columns2, RotateCcw, Route } from "lucide-react";
+import {
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Columns2,
+  History,
+  RotateCcw,
+  Route,
+  UnfoldVertical,
+} from "lucide-react";
 import { css, cva } from "styled-system/css";
 import { visuallyHidden } from "styled-system/patterns";
 
@@ -35,6 +45,7 @@ import {
   openInSplit,
   runProviderOperation,
   sendProviderOperation,
+  setReviewed,
   switchScope,
 } from "../actions.ts";
 import { COMMAND_HANDLERS, runLineComment } from "../lib/commandPalette.ts";
@@ -50,6 +61,7 @@ import {
   tourStepsOf,
   type TourStepId,
 } from "../lib/demoTour.ts";
+import { CONTEXT_STEPS } from "../lib/diff.ts";
 import { usePendingReview } from "../lib/pendingReview.ts";
 import type { PrTab } from "../lib/prRef.ts";
 import { sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
@@ -67,6 +79,8 @@ import {
   recordTourStep,
   setInspectorTab,
   toast,
+  effectiveContext,
+  toggleBlameGutter,
   useUi,
 } from "../store.ts";
 import { currentTourChange, replaceTourChange, reviewShown } from "../tourChange.ts";
@@ -82,6 +96,17 @@ interface StepContext {
   readonly focusLine: string | null;
   /** The "Since my review" range to open, or null when there is none. */
   readonly sinceScope: string | null;
+  /**
+   * Whether the user reads the fix as a hunk inside its function, where ⇧X has the function to
+   * show: in the Since my review range after the push, on the fix's file, at the narrowest context.
+   * A wider context may show the whole function already.
+   */
+  readonly fixAsHunk: boolean;
+  /**
+   * Whether the since step's button marks the fix's file: on it where the step shows it, as a
+   * hunk in Since my review, or at head when there is no such range.
+   */
+  readonly fixMarkable: boolean;
   /** The first generated file not yet reviewed. */
   readonly generatedTodo: FileView | undefined;
   /** The first of the dependency and docs files not yet reviewed. */
@@ -98,6 +123,14 @@ const STEP_GROUPS: readonly { id: StepGroupId; label: string }[] = [
   { id: "first", label: "First pass" },
   { id: "version", label: "A new version" },
 ];
+
+/**
+ * Whether the fix can be shown where ⇧X has a function to expand around it: in the range since
+ * the viewer's review, after the push. At head the fix's file is added whole, so there is nothing
+ * around it to expand.
+ */
+const foldOffered = ({ tour, sinceScope }: Pick<StepContext, "tour" | "sinceScope">): boolean =>
+  tour.pushed && sinceScope !== null;
 
 interface TourStep {
   readonly id: TourStepId;
@@ -140,8 +173,8 @@ const TOUR_STEPS: Readonly<Record<TourStepId, TourStep>> = {
     group: "first",
     title: "Review one commit in full",
     hint: () =>
-      "Open a commit, jump to the next unreviewed hunk and mark it. Repeat until the commit is done.",
-    shortcuts: ["pr.nextScope", "pr.nextUnreviewed", "pr.toggleHunkReviewed"],
+      `${shortcutText("pr.nextUnreviewed")} goes to the next unreviewed hunk, ${shortcutText("pr.toggleHunkReviewed")} marks it, ${shortcutText("pr.undoReview")} undoes a mark. Hide reviewed files to see what's left.`,
+    shortcuts: ["pr.nextUnreviewed", "pr.toggleHunkReviewed", "pr.undoReview"],
     action: ({ scope, session }) =>
       session.commits.some((commit) => commit.oid === scope)
         ? "Next unreviewed hunk"
@@ -152,7 +185,7 @@ const TOUR_STEPS: Readonly<Record<TourStepId, TourStep>> = {
     group: "first",
     title: "Find the change in moved code",
     hint: ({ names, tour }) =>
-      `${names.moved} moved to ${fileName(tour.targets.movedTarget.path)}. Compare it with where it came from and comment on what behaves differently.`,
+      `${names.moved} moved to ${fileName(tour.targets.movedTarget.path)}. Compare it with where it came from. ${shortcutText("pr.commentLine")} comments for the author, and ${shortcutText("pr.noteLine")} keeps a private note only you see.`,
     shortcuts: ["pr.commentLine", "pr.noteLine"],
     action: () => "Show the moved function",
   },
@@ -169,7 +202,7 @@ const TOUR_STEPS: Readonly<Record<TourStepId, TourStep>> = {
     group: "first",
     title: "Check the dependency and the docs",
     hint: ({ tour }) =>
-      `${fileName(tour.targets.dependency.path)} adds a dependency with a fictional advisory. Open its chip to check the advisory and the fixed version, then read ${fileName(tour.targets.docs.path)} and mark both files reviewed.`,
+      `${fileName(tour.targets.dependency.path)} adds a dependency with a fictional advisory. Open its chip to check the advisory and the fixed version, then read ${fileName(tour.targets.docs.path)} rendered and mark both files reviewed.`,
     shortcuts: ["pr.toggleReviewed"],
     action: ({ contextTodo }) =>
       contextTodo === undefined ? "Open the dependency" : `Open ${fileName(contextTodo.path)}`,
@@ -178,11 +211,9 @@ const TOUR_STEPS: Readonly<Record<TourStepId, TourStep>> = {
     id: "submit",
     group: "first",
     title: "Send your comments as one review",
-    hint: ({ drafts }) =>
+    hint: ({ drafts, tour }) =>
       drafts > 0
-        ? drafts === 1
-          ? "1 comment waits as a draft. Send it as one review with a verdict."
-          : `${drafts} comments wait as drafts. Send them together as one review with a verdict.`
+        ? `${drafts === 1 ? "1 comment waits as a draft" : `${drafts} comments wait as drafts`}. Send ${drafts === 1 ? "it" : "them together"} as one review with a verdict${tour.pushed ? "" : ", now or after the author pushes"}.`
         : "Nothing is drafted yet. Comment on a line first, then send it with the review.",
     shortcuts: ["pr.commentLine", "pr.openReviewBar"],
     action: ({ drafts }) => (drafts > 0 ? "Open the review bar" : "Write a comment"),
@@ -202,14 +233,19 @@ const TOUR_STEPS: Readonly<Record<TourStepId, TourStep>> = {
   since: {
     id: "since",
     group: "version",
-    title: "Review only what changed since your review",
+    title: "Check the fix in context",
     hint: ({ tour, sinceScope }) =>
       sinceScope === null
         ? `Show the fix in ${fileName(tour.targets.fix.path)} and review it.`
-        : `Open Since my review to skip the code you already read, and review the fix in ${fileName(tour.targets.fix.path)}.`,
-    shortcuts: ["pr.nextUnreviewed", "pr.toggleReviewed"],
-    action: ({ sinceScope, scope }) =>
-      sinceScope !== null && scope !== sinceScope ? "Open Since my review" : "Show the fix",
+        : "Since my review shows only what changed after you reviewed.",
+    // None: before the user is on the fix, `r` would mark another file. On it, ⇧X shows instead.
+    shortcuts: [],
+    action: ({ sinceScope, fixMarkable }) =>
+      fixMarkable
+        ? "Mark file reviewed"
+        : sinceScope === null
+          ? "Show the fix"
+          : "Show the fix since your review",
     unavailable: ({ tour }) => {
       if (tour.pushed) return null;
       return tour.pushRefusal === "merged" ? MERGED_FIRST : "This comes after the author's push.";
@@ -230,7 +266,7 @@ const TOUR_STEPS: Readonly<Record<TourStepId, TourStep>> = {
 };
 
 /** The deeper ways in, offered and never counted: opening one shows nothing learned. */
-type DeeperId = "flow" | "definition" | "split";
+type DeeperId = "fold" | "blame" | "flow" | "definition" | "split";
 
 interface DeeperStep {
   readonly id: DeeperId;
@@ -244,10 +280,27 @@ interface DeeperStep {
 
 const DEEPER_STEPS: readonly DeeperStep[] = [
   {
+    // The since step's lesson, to come back to once it is done.
+    id: "fold",
+    icon: <UnfoldVertical size={13} aria-hidden="true" />,
+    title: ({ tour }) => `Expand the function around the fix in ${fileName(tour.targets.fix.path)}`,
+    shortcuts: ["pr.toggleHunkSymbol"],
+    action: "Show the fix since your review",
+    offered: foldOffered,
+  },
+  {
+    id: "blame",
+    icon: <History size={13} aria-hidden="true" />,
+    title: ({ names }) => `See which commit last changed each line of ${names.moved}`,
+    shortcuts: ["pr.toggleBlameGutter"],
+    action: "Show blame",
+    offered: () => true,
+  },
+  {
     id: "flow",
     icon: <Route size={13} aria-hidden="true" />,
-    title: ({ names }) => `Follow ${names.flow} across files`,
-    shortcuts: ["pr.rabbitHole"],
+    title: ({ names }) => `Follow ${names.flow} across files, and mark what you read there`,
+    shortcuts: ["pr.rabbitHole", "rabbit.markReviewed"],
     action: "Follow it",
     offered: () => true,
   },
@@ -321,10 +374,14 @@ const promptClass = css({
   overflow: "hidden",
 });
 
+// As the strip narrows, the hint gives way first, then the title; the keys never do.
 const promptTitleClass = css({
   fontWeight: "semibold",
   whiteSpace: "nowrap",
-  flex: "none",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  minWidth: "[4em]",
+  flexShrink: "1",
 });
 
 const promptHintClass = css({
@@ -332,6 +389,16 @@ const promptHintClass = css({
   whiteSpace: "nowrap",
   overflow: "hidden",
   textOverflow: "ellipsis",
+  minWidth: "[0]",
+  flexShrink: "[1000]",
+});
+
+const keyClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1.5",
+  flex: "none",
+  whiteSpace: "nowrap",
 });
 
 const kbdsClass = css({
@@ -520,6 +587,10 @@ const DemoTourBar = ({
   const scenario = tour.scenario.id;
   const scope = useUi((state) => state.scope);
   const focusLine = useUi((state) => state.focusLine);
+  const path = useUi((state) => state.path);
+  const fixPath = tour.targets.fix.path;
+  const fixExpanded = useUi((state) => (state.symbolView[fixPath]?.expanded.length ?? 0) > 0);
+  const narrowest = useUi((state) => effectiveContext(state) === CONTEXT_STEPS[0]);
   const doneSteps = useUi((state) => tourStepsOf(state, scenario, pr.locator));
   const recorded = useUi((state) => tourRecordOf(state, scenario, pr.locator));
   const reviewedBeforePush = useUi((state) => tourBaselineOf(state, scenario, pr.locator));
@@ -561,6 +632,8 @@ const DemoTourBar = ({
   }, [confirmed, evidence, scenario, pr.locator]);
 
   const sinceScope = sinceScopeOf(session);
+  const fixAsHunk =
+    foldOffered({ tour, sinceScope }) && scope === sinceScope && path === fixPath && narrowest;
   const context: StepContext = {
     pr,
     tour,
@@ -572,6 +645,8 @@ const DemoTourBar = ({
     scope,
     focusLine,
     sinceScope,
+    fixAsHunk,
+    fixMarkable: sinceScope === null ? scope === "head" && path === fixPath : fixAsHunk,
     generatedTodo: session.headFiles.find((file) => file.generated && !file.reviewed),
     contextTodo: [tour.targets.dependency, tour.targets.docs].find(
       (place) => session.headFiles.find((file) => file.path === place.path)?.reviewed !== true,
@@ -761,15 +836,25 @@ const DemoTourBar = ({
           {next === null ? (
             <span className={promptClass} data-demo-done="">
               <span className={promptTitleClass}>Tour complete</span>
+              {context.fixAsHunk && <FoldKey expanded={fixExpanded} />}
               <span className={promptHintClass}>{reviewState} Read the recap or start over.</span>
             </span>
           ) : (
             <span className={promptClass} data-demo-next={next.id}>
               <span className={promptTitleClass}>Next: {next.title}</span>
-              <Tooltip content={next.hint(context)}>
-                <span className={promptHintClass}>{nextUnavailable ?? next.hint(context)}</span>
-              </Tooltip>
-              <Shortcuts ids={next.shortcuts} />
+              {/* On the fix as a hunk, ⇧X is the key that matters, whichever step is next. */}
+              {context.fixAsHunk ? (
+                <FoldKey expanded={fixExpanded} />
+              ) : (
+                <Shortcuts ids={next.shortcuts} />
+              )}
+              {/* On the fix with its own key, the since step's hint says nothing more: the
+                  checklist keeps it, and the title, key and button get the room. */}
+              {!(next.id === "since" && context.fixAsHunk) && (
+                <Tooltip content={next.hint(context)}>
+                  <span className={promptHintClass}>{nextUnavailable ?? next.hint(context)}</span>
+                </Tooltip>
+              )}
             </span>
           )}
         </div>
@@ -889,6 +974,39 @@ const Shortcuts = ({ ids }: { ids: readonly ShortcutId[] }): ReactNode =>
     </span>
   );
 
+/** ⇧X and what it does to the fix's function now, said in full: the strip shrinks around it. */
+const FoldKey = ({ expanded }: { expanded: boolean }): ReactNode => (
+  <span
+    className={keyClass}
+    data-demo-key="pr.toggleHunkSymbol"
+    data-demo-key-state={expanded ? "collapse" : "expand"}
+  >
+    <Kbd variant="subtle">{shortcutText("pr.toggleHunkSymbol")}</Kbd>
+    <span>{expanded ? "folds the function" : "expands the function"}</span>
+  </span>
+);
+
+/**
+ * Lands on the fix, focused, where ⇧X has a function to expand around it: in Since my review, at
+ * the narrowest context. A wider one, saved by the user or left by an earlier jump's widening,
+ * could show the whole function already and leave ⇧X nothing to show. Narrowed for this landing
+ * only (`contextOverride`, as a jump widens it). The saved context stays, and `x` cycles on from
+ * there. With no such range, at head, at the user's context: the fix's file is added whole there.
+ */
+const showFix = ({ tour, sinceScope }: StepContext): void => {
+  const { fix } = tour.targets;
+  void jump(() => {
+    // After the jump captured where it left from, so Back returns to that view as it was.
+    if (sinceScope !== null) useUi.setState({ contextOverride: CONTEXT_STEPS[0] ?? null });
+    return {
+      kind: "diff",
+      scope: sinceScope ?? "head",
+      path: fix.path,
+      target: { kind: "line", side: "RIGHT", line: fix.line },
+    };
+  });
+};
+
 /** Lands on line `line` of `path` in the change's review, in `scope`. */
 const landOn = (path: string, line: number, scope: string): void => {
   void jump(() => ({
@@ -974,13 +1092,15 @@ const runStep = (
       void operate("push");
       return;
     case "since":
-      if (context.sinceScope !== null && context.scope !== context.sinceScope) {
-        switchScope(context.sinceScope);
+      // On the fix, the fix's own file marked reviewed: never a toggle, so a second click before
+      // the first is confirmed keeps the mark, and never whichever file has focus.
+      if (context.fixMarkable) {
+        void setReviewed(targets.fix.path, true);
         return;
       }
       // In the range since the viewer's review, else at head: the fix is in neither a commit
       // the user happens to be reading nor one from before the push.
-      landOn(targets.fix.path, targets.fix.line, context.sinceScope ?? "head");
+      showFix(context);
       return;
     case "merge":
       if (tour.merged) setInspectorTab("convo");
@@ -993,6 +1113,22 @@ const runStep = (
 const runDeeper = (id: DeeperId, pr: PrTab, context: StepContext): void => {
   const { targets } = context.tour;
   switch (id) {
+    case "fold":
+      showFix(context);
+      return;
+    case "blame": {
+      const { behaviorChange } = targets;
+      void jump(() => ({
+        kind: "diff",
+        scope: "head",
+        path: behaviorChange.path,
+        target: { kind: "line", side: "RIGHT", line: behaviorChange.line },
+        afterSelect: () => {
+          if (reviewShown(pr.locator) && !useUi.getState().blameGutterOpen) toggleBlameGutter();
+        },
+      }));
+      return;
+    }
     case "flow": {
       const { valueFlow } = targets;
       void jump(() => ({

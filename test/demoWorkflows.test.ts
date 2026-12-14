@@ -1,7 +1,8 @@
 // The review workflows each demo scenario exists to show, run end to end against the demo provider
 // as the launcher registers it: the move its change makes, found and compared; a value followed
 // into the moved function; a definition peeked where the scenario offers one; and lines marked on
-// the first version kept through the author's push, with "Since my review" showing only the fix.
+// the first version kept through the author's push, with "Since my review" showing only the fix;
+// the seeded suggestion being that fix, and Shift+X on it revealing the rest of its function.
 // Every place comes from the session's own targets, so one test holds every language to the same
 // bar. `PURR_DEMO_SCENARIO` (ids, comma or space separated) narrows the run: `demo:validate`.
 
@@ -20,6 +21,7 @@ import {
   type DefinitionPayload,
   type DemoTourPayload,
   type DiffResponse,
+  type FileSymbolsPayload,
   type MarksPayload,
   type MoveComparisonResponse,
   type MovesResponse,
@@ -27,6 +29,8 @@ import {
   type RabbitHolePayload,
   type RangeViewPayload,
 } from "@purr/api-types";
+import { findOutlineSymbol, hunkLabel } from "@purr/symbols";
+import { parseComment } from "../web/src/lib/suggestions.ts";
 import { demoRegistration } from "../src/providers/demo/provider.ts";
 import { discoverDemoScenarios } from "../src/providers/demo/scenarios.ts";
 import { startServer } from "../src/server.ts";
@@ -37,7 +41,8 @@ import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 /** The scenarios this run covers: every one, or those `PURR_DEMO_SCENARIO` names. */
-const SCENARIOS = (await discoverDemoScenarios()).scenarios.map(({ id }) => id);
+const SCENARIO_DATA = (await discoverDemoScenarios()).scenarios;
+const SCENARIOS = SCENARIO_DATA.map(({ id }) => id);
 const WANTED = (process.env.PURR_DEMO_SCENARIO ?? "").split(/[\s,]+/).filter((id) => id !== "");
 const scenarios = WANTED.length === 0 ? SCENARIOS : SCENARIOS.filter((id) => WANTED.includes(id));
 
@@ -442,6 +447,82 @@ for (const scenario of scenarios) {
     assert.ok(
       !(after.coverage[fix.path]?.newLines ?? []).includes(fix.line),
       "the fix reads marked",
+    );
+  });
+}
+
+/** A line of code: neither blank, nor only a comment, nor only closing brackets. */
+const isCode = (line: string): boolean => {
+  const text = line.trim();
+  return text !== "" && !/^(\/\/|#|\/\*|\*)/.test(text) && !/^[)\]};,]+$/.test(text);
+};
+
+for (const scenario of scenarios) {
+  void test(`${scenario}: the seeded suggestion is the author's fix, and Shift+X on the fix in Since my review reveals the rest of its function`, async (t) => {
+    const seeded = SCENARIO_DATA.find(({ id }) => id === scenario);
+    assert.ok(seeded);
+    const change = await open(t, scenario);
+    const first = await change.get<Session>("/session");
+    const reviewed = first.lastReview?.reviewedOid;
+    assert.ok(reviewed !== undefined);
+    await change.post(`/${DEMO_PROVIDER}/push`, {});
+    const pushed = await change.get<Session>("/session");
+    const { fix } = pushed.provider.demo.targets;
+
+    // Accepting the reviewer's suggestion, on its anchored line, writes exactly what the author
+    // pushed.
+    const suggested = seeded.threads.flatMap((thread) =>
+      parseComment(thread.comment.body).flatMap((segment) =>
+        segment.kind === "suggestion" ? [{ thread, lines: segment.lines }] : [],
+      ),
+    );
+    assert.ok(
+      suggested.some(({ thread }) => thread.path === fix.path),
+      "no seeded suggestion on the fix's file",
+    );
+    for (const { thread, lines } of suggested) {
+      const then = (await blobAt(change, first.head, thread.path)).lines;
+      const now = (await blobAt(change, pushed.head, thread.path)).lines;
+      assert.deepEqual(
+        then.toSpliced(thread.line - 1, 1, ...lines),
+        now,
+        `${thread.id}: the suggestion is not the pushed fix`,
+      );
+    }
+
+    // Since my review at default context, as the diff opens it: the fix's hunk, and the symbol
+    // Shift+X expands from the fix's line: the hunk label's leaf that holds it.
+    const since = `since:${reviewed}`;
+    const diff = await change.get<DiffResponse>(`/diff${query({ commit: since, path: fix.path })}`);
+    const hunks = diff.files.flatMap((f) => f.hunks);
+    const hunk = hunks.find((h) => h.lines.some((l) => l.newNumber === fix.line));
+    assert.ok(hunk, `no hunk of Since my review holds ${fix.path}:${fix.line}`);
+    const symbols = await change.get<FileSymbolsPayload>(
+      `/symbols${query({ commit: since, path: fix.path })}`,
+    );
+    const { oldOutline, newOutline } = symbols;
+    assert.ok(newOutline, `${fix.path} has no outline`);
+    const symbol = hunkLabel(oldOutline, newOutline, hunk.lines)
+      .flatMap((path) => {
+        const leaf = path.at(-1);
+        return leaf?.side === "RIGHT" ? (findOutlineSymbol(newOutline, leaf) ?? []) : [];
+      })
+      .find((leaf) => contains(leaf, fix.line));
+    assert.ok(symbol, `Shift+X expands nothing from ${fix.path}:${fix.line}`);
+    assert.ok(["function", "method"].includes(symbol.kind), JSON.stringify(symbol));
+    // What it reveals: where the function starts, and its own logic on both sides of the fix,
+    // all of which the default hunk leaves out.
+    const shown = new Set(hunks.flatMap((h) => h.lines.flatMap((l) => l.newNumber ?? [])));
+    assert.ok(!shown.has(symbol.startLine), `${symbol.name} starts inside the fix's hunk`);
+    const head = await blobAt(change, pushed.head, fix.path);
+    const hiddenCode = (from: number, to: number): string[] =>
+      head.lines.slice(from - 1, to).filter((line, i) => !shown.has(from + i) && isCode(line));
+    const hunkRows = hunk.lines.flatMap((l) => l.newNumber ?? []);
+    const above = hiddenCode(symbol.headerEndLine + 1, Math.min(...hunkRows) - 1);
+    const below = hiddenCode(Math.max(...hunkRows) + 1, symbol.endLine);
+    assert.ok(
+      above.length >= 1 && below.length >= 1,
+      `Shift+X on ${symbol.name} reveals too little of it: ${JSON.stringify({ above, below })}`,
     );
   });
 }

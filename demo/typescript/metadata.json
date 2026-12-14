@@ -37,14 +37,14 @@
       "id": "demo-thread-ttl-clamp",
       "anchor": {
         "path": "src/cache/ttlStore.ts",
-        "text": "return Math.min(candidate, MAX_TTL_MS);"
+        "text": "const cappedMs = Math.min(candidate, MAX_TTL_MS);"
       },
       "resolved": false,
       "comment": {
         "id": "demo-comment-ttl-clamp",
         "author": "maya-lin",
         "at": "2026-11-18T11:05:00Z",
-        "body": "If a token already expired due to clock skew (`verified.expiresAtMs - nowMs < 0`), `Math.min` passes a negative TTL through. Should we clamp non-positive values to `0` here?\n\n```suggestion\n  if (!Number.isFinite(candidate) || candidate <= 0) return 0;\n  return Math.min(candidate, MAX_TTL_MS);\n```",
+        "body": "If a token already expired due to clock skew (`verified.expiresAtMs - nowMs < 0`), `Math.min` passes a negative TTL through. Should we clamp non-positive values to `0` here?\n\n```suggestion\n  if (!Number.isFinite(candidate) || candidate <= 0) {\n    return 0;\n  }\n  const cappedMs = Math.min(candidate, MAX_TTL_MS);\n```",
         "reactions": [
           {
             "content": "THUMBS_UP",

@@ -121,6 +121,7 @@ const DEMO_STATE = `JSON.stringify({
   menu: [...document.querySelectorAll('[role="menu"] [data-demo-language]')].map((item) => item.textContent?.trim()),
   hash: decodeURIComponent(location.hash),
   toasts: [...document.querySelectorAll('body > [role="status"], [data-sonner-toast]')].map((t) => t.textContent?.trim()).filter(Boolean),
+  fix: sessionStorage.getItem("smoke-fix-function") ?? undefined,
 })`;
 // A functional check: polls `predicate` (an expression in the page) until it holds, and fails
 // with `what` and what the demo shows after `timeoutMs`. (The page's Date is frozen.)
@@ -294,6 +295,92 @@ const demoInSince = (place) =>
       ${place ? `return params.get("file") === provider.demo.targets.${place}.path;` : "return true;"}
     })`,
   );
+// The tour's fix, as the diff shows it now: its row centred, and the first line of the function
+// around it, read from the fix hunk's own label (its innermost new-side symbol at or above the
+// fix), whose segment is tagged `data-smoke-symbol` for a click. Resolves to
+// `{ start, fix, hunkStart, shown, startShown, expanded }` (`shown`: how many of the lines
+// start..fix the diff renders), or `{ problem }`; the last reading is kept for a failing check.
+const DEMO_FIX_FUNCTION = `(async () => {
+  const note = (reading) => (sessionStorage.setItem("smoke-fix-function", JSON.stringify(reading)), reading);
+  const { provider } = await ${DEMO_SESSION};
+  const fix = provider.demo.targets.fix.line;
+  const row = (line) => document.querySelector('tr[data-right-key="RIGHT:' + line + '"]');
+  row(fix)?.scrollIntoView({ block: "center" });
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (!row(fix)) return note({ problem: "no row for the fix's line " + fix });
+  const segment = [...document.querySelectorAll('[data-symbol-clickable="true"][data-symbol-side="RIGHT"]')]
+    .filter((seg) => Number(seg.getAttribute("data-symbol-line")) <= fix)
+    .toSorted((a, b) => Number(b.getAttribute("data-symbol-line")) - Number(a.getAttribute("data-symbol-line")))[0];
+  if (!segment) return note({ problem: "the fix's hunk names no function around line " + fix });
+  for (const old of document.querySelectorAll("[data-smoke-symbol]")) old.removeAttribute("data-smoke-symbol");
+  segment.setAttribute("data-smoke-symbol", "");
+  const start = Number(segment.getAttribute("data-symbol-line"));
+  const shown = Array.from({ length: fix - start + 1 }, (_, at) => start + at).filter((line) => row(line));
+  // The first line of the unbroken run of lines the diff shows down to the fix: after a leftover
+  // full context (an earlier widened jump), it reaches the function's first line or above.
+  let hunkStart = fix;
+  while (row(hunkStart - 1)) hunkStart -= 1;
+  return note({ start, fix, hunkStart, shown: shown.length, startShown: Boolean(row(start)), expanded: segment.getAttribute("data-expanded") === "true" });
+})()`;
+// The fix's function folded to the diff's default context (its first line hidden) or expanded
+// (every line from its first to the fix shown, its label saying so), and the strip's key
+// instruction offering the other, whole and inside the viewport, its key shown with its Shift
+// (`⇧X` or `Shift+X`; a bare `X` reads as x).
+const demoFixFunction = (expanded) =>
+  demoCheck(
+    expanded
+      ? "the fix's whole function shows, from its first line to the fix, and the strip offers ⇧X to fold it"
+      : "the fix shows at the default context, its function's first line folded away, and the strip offers ⇧X to expand it",
+    `${DEMO_FIX_FUNCTION}.then(({ problem, start, fix, hunkStart, shown, startShown, expanded }) => {
+      const key = document.querySelector('[data-demo-tour] [data-demo-key="pr.toggleHunkSymbol"]');
+      const box = key?.getBoundingClientRect();
+      return problem === undefined &&
+        key?.getAttribute("data-demo-key-state") === ${JSON.stringify(expanded ? "collapse" : "expand")} &&
+        ["⇧X", "Shift+X"].includes(key.querySelector("kbd")?.innerText.replaceAll(/\\s/g, "")) &&
+        key.scrollWidth <= key.clientWidth + 1 &&
+        box.left >= 0 && box.right <= innerWidth &&
+        (${expanded} ? expanded && shown === fix - start + 1 : !expanded && start < hunkStart && hunkStart <= fix && !startShown);
+    })`,
+  );
+// The fix in Since my review, as the tour lands on it: at the default context, Shift+X shows the
+// function around it and folds it again, and so does a click on the function's name in the label.
+const DEMO_FIX_CONTEXT = [
+  demoFixFunction(false),
+  demoFits("[data-demo-tour]"),
+  ["park"],
+  ["shot", "since-fix"],
+  ["key", "Shift+X"],
+  demoFixFunction(true),
+  demoFits("[data-demo-tour]"),
+  ["park"],
+  ["shot", "since-fix-function"],
+  ["key", "Shift+X"],
+  demoFixFunction(false),
+  ["click", "[data-smoke-symbol]"],
+  demoFixFunction(true),
+  ["click", "[data-smoke-symbol]"],
+  demoFixFunction(false),
+];
+// On the moved code's change, as the tour lands there: the cursor on a line of the changed
+// behaviour, its comment shortcut, and the comment drafted as the start of a review.
+const DEMO_COMMENT_BEHAVIOR = [
+  demoTagRow("behaviorChange"),
+  // The cursor on that line, then its comment shortcut.
+  ["click", "[data-smoke-target] td[data-code-cell]"],
+  ["key", "c"],
+  demoCheck(
+    "the composer opens on a line of the changed behaviour",
+    `${DEMO_SESSION}.then(({ provider }) => {
+      const { line, endLine } = provider.demo.targets.behaviorChange;
+      const at = Number(/New comment on line R(\\d+)/.exec(document.body.textContent)?.[1]);
+      return at >= line && at <= endLine && document.activeElement?.tagName === "TEXTAREA";
+    })`,
+  ),
+  ["type", "This now returns a field the old function did not."],
+  ["eval", `document.activeElement.scrollIntoView({ block: "center" })`],
+  ["click", "button:text(Start a review)"],
+  ["settle"],
+];
 // A host the server answers direct; the scenario routes each of its images (`routes`).
 const IMAGES = "https://images.example.test";
 // An image that names itself, in its own colours.
@@ -3089,22 +3176,7 @@ export const scenarios = [
       demoUntil("generated", [...demoNext("generated"), ...DEMO_MARK], 6),
       demoUntil("commit", [...demoNext("commit"), ...DEMO_MARK], 8),
       ...demoNext("moved"),
-      demoTagRow("behaviorChange"),
-      // The cursor on that line, then its comment shortcut.
-      ["click", "[data-smoke-target] td[data-code-cell]"],
-      ["key", "c"],
-      demoCheck(
-        "the composer opens on a line of the changed behaviour",
-        `${DEMO_SESSION}.then(({ provider }) => {
-            const { line, endLine } = provider.demo.targets.behaviorChange;
-            const at = Number(/New comment on line R(\\d+)/.exec(document.body.textContent)?.[1]);
-            return at >= line && at <= endLine && document.activeElement?.tagName === "TEXTAREA";
-          })`,
-      ),
-      ["type", "This now returns a field the old function did not."],
-      ["eval", `document.activeElement.scrollIntoView({ block: "center" })`],
-      ["click", "button:text(Start a review)"],
-      ["settle"],
+      ...DEMO_COMMENT_BEHAVIOR,
       demoCheck("a comment in the changed lines ticks the moved step", demoPast("moved")),
       ["park"],
       ["shot", "moved-commented"],
@@ -3123,11 +3195,32 @@ export const scenarios = [
       demoCheck("the author's push ticks the push step", demoPast("push")),
       demoFollowsOffer(language),
       demoKeptReviewed("before-push"),
-      ...demoNext("since"),
-      demoInSince(),
+      // A wider saved context (x until the diff's context control says 12 in the second
+      // language, Full in the fourth) still lands on the fix at 3 lines, where ⇧X has a function.
+      ...(at % 2 === 1
+        ? [
+            [
+              "until",
+              `document.querySelector('[aria-label="Diff context"] [aria-pressed="true"]')?.textContent.trim() === ${JSON.stringify(at === 1 ? "12" : "Full")}`,
+              [["key", "x"]],
+              3,
+              DEMO_STATE,
+            ],
+          ]
+        : []),
       ...demoNext("since"),
       demoInSince("fix"),
-      ...DEMO_MARK,
+      ...DEMO_FIX_CONTEXT,
+      // On the fix, the strip's own button marks it in every other language; `r` in the rest.
+      ...(at % 2 === 1
+        ? [
+            demoCheck(
+              "the strip offers Mark file reviewed on the fix",
+              `document.querySelector('[data-demo-next-run="since"]')?.textContent.trim() === "Mark file reviewed"`,
+            ),
+            ...demoNext("since"),
+          ]
+        : DEMO_MARK),
       demoCheck("the fix reviewed in Since my review ticks the since step", demoPast("since")),
       ...demoNext("merge"),
       demoCheck(
@@ -3143,8 +3236,22 @@ export const scenarios = [
       DEMO_RECAP,
       ["park"],
       ["shot", "recap"],
-      ["key", "Escape"],
-      ["assertClosed", "[data-demo-checklist]"],
+      // Go deeper replays the fix in Since my review, where ⇧X works as before, even right after
+      // a deeper jump that widened the diff to the whole file.
+      demoReveal("[data-demo-deeper-run=definition]"),
+      ["click", "[data-demo-deeper-run=definition]"],
+      ["settle"],
+      ["click", "[data-demo-checklist-toggle]"],
+      ["assertOpen", "[data-demo-checklist]"],
+      demoReveal("[data-demo-deeper-run=fold]"),
+      ["click", "[data-demo-deeper-run=fold]"],
+      ["settle"],
+      demoInSince("fix"),
+      demoFixFunction(false),
+      ["key", "Shift+X"],
+      demoFixFunction(true),
+      ["key", "Shift+X"],
+      demoFixFunction(false),
       ["click", "[data-demo-reset]"],
       demoTourShows(language, 0),
       demoFollowsOffer(language),
@@ -3154,6 +3261,80 @@ export const scenarios = [
       ),
     ],
   })),
+  // The draft path, in TypeScript: a comment still drafted when the author pushes stays pending,
+  // the tour asks for the review first, and then shows the fix.
+  {
+    name: "demo-draft-push",
+    themes: ["github-light", "github-dark"],
+    variants: DEMO_VARIANTS,
+    fixture: {},
+    steps: [
+      ["click", 'button[aria-label="Browse"]'],
+      ["assertOpen", "[data-demo-offer]", 5000],
+      ["click", "[data-open-demo=landing]"],
+      ["assertOpen", "[data-demo-tour]", 20000],
+      demoTourShows("TypeScript", 0),
+      ["click", "[data-demo-checklist-toggle]"],
+      demoReveal("[data-demo-step-run=moved]"),
+      ["click", "[data-demo-step-run=moved]"],
+      ["assertClosed", "[data-demo-checklist]"],
+      ["settle"],
+      ...DEMO_COMMENT_BEHAVIOR,
+      ["click", "[data-demo-checklist-toggle]"],
+      demoReveal("[data-demo-step-run=push]"),
+      ["click", "[data-demo-step-run=push]"],
+      ["assertClosed", "[data-demo-checklist]"],
+      demoTourShows("TypeScript", 2),
+      ["click", "[data-demo-checklist-toggle]"],
+      ["assertOpen", "[data-demo-checklist]"],
+      demoCheck(
+        "the push is done and the draft still waits to be sent",
+        `document.querySelector('[data-demo-step="push"][data-demo-step-done="true"]') !== null &&
+         document.querySelector('[data-demo-step="submit"]')?.textContent.includes("1 comment waits as a draft")`,
+      ),
+      demoReveal("[data-demo-step-run=submit]"),
+      ["park"],
+      ["shot", "pushed-with-draft"],
+      ["click", "[data-demo-step-run=submit]"],
+      ["assertOpen", '[role="dialog"][aria-label="Review"]'],
+      ["click", '[role="dialog"][aria-label="Review"] button:text(Comment)'],
+      ["settle"],
+      demoTourShows("TypeScript", 3),
+      ["click", "[data-demo-checklist-toggle]"],
+      demoReveal("[data-demo-step-run=since]"),
+      ["click", "[data-demo-step-run=since]"],
+      ["settle"],
+      // Sent after the push, the review leaves no range since it: the fix shows at head, its file
+      // added whole, with nothing for ⇧X to expand and no replay offered.
+      demoCheck(
+        "the fix shows at head, with no ⇧X instruction",
+        `${DEMO_SESSION}.then(({ provider }) => {
+          const params = new URLSearchParams(location.hash.slice(1));
+          return params.get("file") === provider.demo.targets.fix.path && !params.has("commit") &&
+            document.querySelector('[data-demo-key="pr.toggleHunkSymbol"]') === null;
+        })`,
+      ),
+      demoFits("[data-demo-tour]"),
+      ["park"],
+      ["shot", "draft-fix-at-head"],
+      ["click", "[data-demo-checklist-toggle]"],
+      ["assertOpen", "[data-demo-checklist]"],
+      demoCheck(
+        "Go deeper lists its ways in, with no replay in Since my review",
+        `document.querySelector("[data-demo-checklist] [data-demo-deeper]") !== null &&
+         document.querySelector("[data-demo-checklist] [data-demo-deeper=fold]") === null`,
+      ),
+      ["key", "Escape"],
+      ["assertClosed", "[data-demo-checklist]"],
+      ...DEMO_MARK,
+      ["click", "[data-demo-checklist-toggle]"],
+      ["assertOpen", "[data-demo-checklist]"],
+      demoCheck(
+        "the fix reviewed at head ticks the since step",
+        `document.querySelector('[data-demo-checklist] [data-demo-step="since"][data-demo-step-done="true"]') !== null`,
+      ),
+    ],
+  },
   // The sign-in screen offers the demo, which needs no account: one click opens TypeScript's.
   {
     name: "demo-signin",

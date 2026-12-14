@@ -550,6 +550,17 @@ class TargetSession {
         windowsVirtualKeyCode: 75,
         modifiers: 2,
       });
+    } else if (/^Shift\+[A-Z]$/.test(keyString)) {
+      // A capital letter as a person types it: with Shift held.
+      const letter = keyString.slice(-1);
+      const event = {
+        key: letter,
+        code: `Key${letter}`,
+        windowsVirtualKeyCode: letter.charCodeAt(0),
+        modifiers: 8,
+      };
+      await this.send("Input.dispatchKeyEvent", { type: "keyDown", ...event, text: letter });
+      await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
     } else if (Object.hasOwn(NAMED_KEYS, keyString)) {
       const { code, windowsVirtualKeyCode } = NAMED_KEYS[keyString];
       const event = { key: keyString, code, windowsVirtualKeyCode };

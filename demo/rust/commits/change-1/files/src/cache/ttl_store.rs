@@ -6,10 +6,20 @@ use crate::cache::types::{CacheEntry, TtlStoreOptions};
 pub const MAX_TTL_MS: i64 = 15 * 60 * 1000;
 
 /// How long to cache a session: `raw_ttl_ms`, or `fallback_ms` when unset,
-/// never longer than [`MAX_TTL_MS`].
+/// never longer than [`MAX_TTL_MS`], and ending a little before the token does.
 pub fn parse_ttl_ms(raw_ttl_ms: Option<i64>, fallback_ms: i64) -> i64 {
-    let candidate = raw_ttl_ms.unwrap_or(fallback_ms);
-    candidate.min(MAX_TTL_MS)
+    let candidate = match raw_ttl_ms {
+        Some(ttl_ms) => ttl_ms,
+        None => fallback_ms,
+    };
+    let capped = candidate.min(MAX_TTL_MS);
+    // Expire the entry a little before its token, so a cache hit never serves a
+    // token that lapses mid-request. A TTL shorter than the margin stays whole.
+    let margin_ms = 5 * 1000;
+    if capped <= margin_ms {
+        return capped;
+    }
+    capped - margin_ms
 }
 
 /// Maps keys to values until each value expires, holding at most

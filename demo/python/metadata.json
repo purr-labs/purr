@@ -37,14 +37,14 @@
       "id": "demo-thread-ttl-clamp",
       "anchor": {
         "path": "src/auth_gateway/cache/ttl_store.py",
-        "text": "return min(candidate, MAX_TTL_SECONDS)"
+        "text": "capped = min(candidate, MAX_TTL_SECONDS)"
       },
       "resolved": false,
       "comment": {
         "id": "demo-comment-ttl-clamp",
         "author": "maya-lin",
         "at": "2026-11-18T11:05:00Z",
-        "body": "If a token already expired due to clock skew (`verified.expires_at - now < 0`), `min` passes a negative TTL through. Should we clamp non-positive values to `0` here?\n\n```suggestion\n    if not math.isfinite(candidate) or candidate <= 0:\n        return 0\n    return min(candidate, MAX_TTL_SECONDS)\n```",
+        "body": "If a token already expired due to clock skew (`verified.expires_at - now < 0`), `min` passes a negative TTL through. Should we clamp non-positive values to `0` here?\n\n```suggestion\n    if not math.isfinite(candidate) or candidate <= 0:\n        return 0\n    capped = min(candidate, MAX_TTL_SECONDS)\n```",
         "reactions": [
           {
             "content": "THUMBS_UP",

@@ -13,8 +13,17 @@ MAX_TTL_SECONDS = 15 * 60
 
 
 def parse_ttl_seconds(raw_ttl: float | None, fallback: float) -> float:
-    candidate = fallback if raw_ttl is None else raw_ttl
-    return min(candidate, MAX_TTL_SECONDS)
+    if raw_ttl is None:
+        candidate = fallback
+    else:
+        candidate = raw_ttl
+    capped = min(candidate, MAX_TTL_SECONDS)
+    # Expire the entry a little before its token, so a cache hit never serves a
+    # token that lapses mid-request. A TTL shorter than the margin stays whole.
+    margin = 5
+    if capped <= margin:
+        return capped
+    return capped - margin
 
 
 class TtlStore(Generic[T]):

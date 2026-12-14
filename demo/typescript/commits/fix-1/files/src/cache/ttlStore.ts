@@ -3,11 +3,21 @@ import type { CacheEntry, TtlStore, TtlStoreOptions } from "./types.ts";
 export const MAX_TTL_MS = 15 * 60 * 1000;
 
 export function parseTtlMs(rawTtlMs: number | undefined, fallbackMs: number): number {
-  const candidate = rawTtlMs ?? fallbackMs;
+  let candidate = rawTtlMs;
+  if (candidate === undefined) {
+    candidate = fallbackMs;
+  }
   if (!Number.isFinite(candidate) || candidate <= 0) {
     return 0;
   }
-  return Math.min(candidate, MAX_TTL_MS);
+  const cappedMs = Math.min(candidate, MAX_TTL_MS);
+  // Expire the entry a little before its token, so a cache hit never serves a
+  // token that lapses mid-request. A TTL shorter than the margin stays whole.
+  const marginMs = 5 * 1000;
+  if (cappedMs <= marginMs) {
+    return cappedMs;
+  }
+  return cappedMs - marginMs;
 }
 
 export function createTtlStore<T>(options: TtlStoreOptions): TtlStore<T> {

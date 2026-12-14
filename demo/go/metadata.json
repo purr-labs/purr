@@ -37,14 +37,14 @@
       "id": "demo-thread-ttl-clamp",
       "anchor": {
         "path": "internal/cache/ttlstore.go",
-        "text": "return min(candidate, MaxTTL)"
+        "text": "capped := min(candidate, MaxTTL)"
       },
       "resolved": false,
       "comment": {
         "id": "demo-comment-ttl-clamp",
         "author": "maya-lin",
         "at": "2026-11-18T11:05:00Z",
-        "body": "If a token already expired due to clock skew (`verified.ExpiresAt.Sub(now) < 0`), `min` passes a negative TTL through. Should we clamp non-positive values to `0` here?\n\n```suggestion\n\tif candidate <= 0 {\n\t\treturn 0\n\t}\n\treturn min(candidate, MaxTTL)\n```",
+        "body": "If a token already expired due to clock skew (`verified.ExpiresAt.Sub(now) < 0`), `min` passes a negative TTL through. Should we clamp non-positive values to `0` here?\n\n```suggestion\n\tif candidate <= 0 {\n\t\treturn 0\n\t}\n\tcapped := min(candidate, MaxTTL)\n```",
         "reactions": [
           {
             "content": "THUMBS_UP",

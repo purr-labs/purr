@@ -116,7 +116,7 @@ void test("TypeScript's scenario keeps the first demo's change name, places and 
   assert.deepEqual(
     scenario.threads.map(({ id, path, line }) => ({ id, path, line })),
     [
-      { id: "demo-thread-ttl-clamp", path: "src/cache/ttlStore.ts", line: 7 },
+      { id: "demo-thread-ttl-clamp", path: "src/cache/ttlStore.ts", line: 10 },
       { id: "demo-thread-cache-hit", path: "src/auth/middleware.ts", line: 21 },
       { id: "demo-thread-skew", path: "src/auth/validator.ts", line: 21 },
     ],
@@ -503,7 +503,7 @@ void test("the change's name follows the review's seeds too: a renamed or moved 
   const moved = fixture(root, "moved", (meta) => {
     const first = threadsOf(meta)[0];
     assert.ok(first);
-    first.anchor.text = "const candidate = rawTtlMs ?? fallbackMs;";
+    first.anchor.text = "let candidate = rawTtlMs;";
   });
   const recommented = fixture(root, "recommented", (meta) => {
     const first = threadsOf(meta)[0];

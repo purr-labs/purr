@@ -9,13 +9,15 @@ import type {
 } from "@purr/api-types";
 
 import { TOUR_STEP_IDS, type TourProgress, type TourStepId } from "../lib/demoTour.ts";
+import { CONTEXT_STEPS, FULL_CONTEXT } from "../lib/diff.ts";
+import { shortcutText } from "../lib/shortcuts.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { notesKey, reviewKey } from "../queries.ts";
 import { sessionQuery, useSession } from "../queries/session.ts";
 import { queryClient } from "../queryClient.ts";
 import { addPending, pendingFor, removePending, resetPendingReview } from "../lib/pendingReview.ts";
 import { runPrWrite } from "../queries/acting.ts";
-import { showMoveComparison, useUi } from "../store.ts";
+import { effectiveContext, showMoveComparison, useUi } from "../store.ts";
 import {
   emptyNotes,
   emptyReview,
@@ -30,7 +32,14 @@ import {
 } from "../test/fixtures.tsx";
 import { PYTHON_TOUR, TOUR, tourSession, VIEWER } from "../test/demoTourFixtures.ts";
 import { useTourFollow } from "../tourChange.ts";
+import { setReviewed } from "../actions.ts";
 import { DemoTour } from "./DemoTour.tsx";
+
+// The fix's reviewed write, observed rather than sent: the tour's own button makes it.
+vi.mock("../actions.ts", async (actual) => ({
+  ...(await actual<typeof import("../actions.ts")>()),
+  setReviewed: vi.fn(async () => {}),
+}));
 
 /**
  * The app shell's active session read and its follow of tour changes (`useTourFollow`), mounted
@@ -118,6 +127,33 @@ const sinceReviewSession = (session: SessionPayload): SessionPayload => ({
   },
 });
 
+const SINCE = `since:${"a".repeat(40)}`;
+
+/** A pushed change with a range since the viewer's review, its view loaded with the fix. */
+const seedSinceRange = (
+  tour: DemoTourPayload = { ...TOUR, pushed: true, pushRefusal: "pushed" },
+) => {
+  const pushed = sinceReviewSession(tourSession(tour));
+  seed({
+    ...pushed,
+    ranges: {
+      [SINCE]: {
+        from: "a".repeat(40),
+        to: pushed.head,
+        left: "a".repeat(40),
+        files: [makeFile(TOUR.targets.fix.path, { additions: 3 })],
+        churn: pushed.churn,
+        baseline: "exact",
+        resolution: "r",
+        stamp: pushed.stamp,
+        identity: "i",
+        complete: true,
+        mode: "shown",
+      },
+    },
+  });
+};
+
 const nextShown = (): string | null =>
   document.querySelector("[data-demo-next]")?.getAttribute("data-demo-next") ?? null;
 const nextButton = (): HTMLButtonElement | null =>
@@ -135,6 +171,7 @@ describe("DemoTour", () => {
   });
 
   afterEach(() => {
+    vi.mocked(setReviewed).mockClear();
     vi.unstubAllGlobals();
     queryClient.clear();
   });
@@ -400,13 +437,198 @@ describe("DemoTour", () => {
       await waitFor(() => expect(useUi.getState().path).toBe(TOUR.targets.fix.path));
     });
 
-    it("with a range since the viewer's review, the since step opens it first", () => {
+    it.each([
+      ["the default context", 3, null],
+      ["a saved 12-line context", 12, null],
+      ["a saved full context", FULL_CONTEXT, null],
+      ["an earlier jump's widening", 3, FULL_CONTEXT],
+    ])(
+      "with a range since the viewer's review, lands focused on the fix there, narrowed for the landing from %s",
+      async (_, context, contextOverride) => {
+        progress(allBut("since"));
+        seedSinceRange();
+        useUi.setState({ context, contextOverride });
+        renderTour();
+        expect(nextButton()?.textContent).toBe("Show the fix since your review");
+        fireEvent.click(nextButton()!);
+        await waitFor(() =>
+          expect(useUi.getState().focusLine).toBe(`RIGHT:${TOUR.targets.fix.line}`),
+        );
+        expect(useUi.getState().scope).toBe(SINCE);
+        expect(useUi.getState().path).toBe(TOUR.targets.fix.path);
+        // A hunk at the narrowest context, so ⇧X has the function around it to show.
+        expect(effectiveContext(useUi.getState())).toBe(CONTEXT_STEPS[0]);
+        // The user's own context is kept.
+        expect(useUi.getState().context).toBe(context);
+      },
+    );
+  });
+
+  describe("⇧X on the fix in Since my review", () => {
+    const keyShown = () => document.querySelector("[data-demo-key]");
+
+    const onFix = () => useUi.setState({ scope: SINCE, path: TOUR.targets.fix.path });
+
+    it("says nothing of it before the user is on the fix, where it would act on another file", () => {
       progress(allBut("since"));
-      seed(sinceReviewSession(tourSession({ ...TOUR, pushed: true, pushRefusal: "pushed" })));
+      seedSinceRange();
+      useUi.setState({ scope: SINCE, path: TOUR.targets.movedTarget.path });
       renderTour();
-      expect(nextButton()?.textContent).toBe("Open Since my review");
+      expect(keyShown()).toBeNull();
+      // Nor r, which would mark the file in view, not the fix.
+      expect(document.querySelector("[data-demo-next='since'] kbd")).toBeNull();
+      expect(document.querySelector("[data-demo-next='since']")?.textContent).toContain(
+        "Since my review shows only what changed after you reviewed.",
+      );
+    });
+
+    it("on the fix, says the title and the key alone, the hint left to the checklist", () => {
+      progress(allBut("since"));
+      seedSinceRange();
+      onFix();
+      renderTour();
+      const key = keyShown();
+      expect(key?.getAttribute("data-demo-key")).toBe("pr.toggleHunkSymbol");
+      expect(key?.getAttribute("data-demo-key-state")).toBe("expand");
+      expect(key?.querySelector("kbd")?.textContent).toBe(shortcutText("pr.toggleHunkSymbol"));
+      expect(key?.textContent).toContain("expands the function");
+      const prompt = document.querySelector("[data-demo-next='since']")!;
+      expect(prompt.firstElementChild?.textContent).toBe("Next: Check the fix in context");
+      expect(key?.parentElement).toBe(prompt);
+      expect(prompt.textContent).toBe(
+        `Next: Check the fix in context${shortcutText("pr.toggleHunkSymbol")}expands the function`,
+      );
+      openChecklist();
+      expect(document.querySelector("[data-demo-step='since']")?.textContent).toContain(
+        "Since my review shows only what changed after you reviewed.",
+      );
+    });
+
+    it.each([
+      ["MacIntel", "⇧X"],
+      ["Win32", "Shift+X"],
+    ])("names Shift in the key on %s, never a bare X beside x for context", (platform, said) => {
+      const shown = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      try {
+        progress(allBut("since"));
+        seedSinceRange();
+        onFix();
+        renderTour();
+        expect(keyShown()?.textContent).toBe(`${said}expands the function`);
+      } finally {
+        shown.mockRestore();
+      }
+    });
+
+    it("on the fix, its button marks the fix's file reviewed, and a second click before the answer keeps it marked", () => {
+      progress(allBut("since"));
+      seedSinceRange();
+      onFix();
+      renderTour();
+      expect(nextButton()?.textContent).toBe("Mark file reviewed");
       fireEvent.click(nextButton()!);
-      expect(useUi.getState().scope).toMatch(/^since:/);
+      fireEvent.click(nextButton()!);
+      expect(vi.mocked(setReviewed).mock.calls).toEqual([
+        [TOUR.targets.fix.path, true],
+        [TOUR.targets.fix.path, true],
+      ]);
+    });
+
+    it("in the folder view, marks nothing once another file is the one in view", () => {
+      progress(allBut("since"));
+      seedSinceRange();
+      onFix();
+      useUi.setState({ dir: "src" });
+      renderTour();
+      expect(nextButton()?.textContent).toBe("Mark file reviewed");
+      // Reading on into another file of the folder.
+      act(() => useUi.setState({ path: TOUR.targets.movedTarget.path }));
+      expect(keyShown()).toBeNull();
+      expect(nextButton()?.textContent).toBe("Show the fix since your review");
+      fireEvent.click(nextButton()!);
+      expect(setReviewed).not.toHaveBeenCalled();
+    });
+
+    it("on the fix at a wider context, promises no ⇧X and offers to show it as a hunk again", async () => {
+      progress(allBut("since"));
+      seedSinceRange();
+      useUi.setState({ scope: SINCE, path: TOUR.targets.fix.path, context: 12 });
+      renderTour();
+      expect(keyShown()).toBeNull();
+      expect(nextButton()?.textContent).toBe("Show the fix since your review");
+      fireEvent.click(nextButton()!);
+      await waitFor(() => expect(keyShown()?.getAttribute("data-demo-key-state")).toBe("expand"));
+      expect(nextButton()?.textContent).toBe("Mark file reviewed");
+      expect(useUi.getState().context).toBe(12);
+    });
+
+    it("says the key folds the function once it is expanded there", () => {
+      progress(allBut("since"));
+      seedSinceRange();
+      useUi.setState({
+        scope: SINCE,
+        path: TOUR.targets.fix.path,
+        symbolView: { [TOUR.targets.fix.path]: { expanded: ["3:function:evict"], unfolded: [] } },
+      });
+      renderTour();
+      expect(keyShown()?.getAttribute("data-demo-key-state")).toBe("collapse");
+      expect(keyShown()?.textContent).toContain("folds the function");
+      // At head the fix's file is added whole: nothing to promise there.
+      act(() => useUi.setState({ scope: "head" }));
+      expect(keyShown()).toBeNull();
+    });
+
+    it("promises nothing without a range since the viewer's review: at head the fix's file is added whole", async () => {
+      progress(allBut("since"));
+      seed(tourSession({ ...TOUR, pushed: true, pushRefusal: "pushed" }));
+      useUi.setState({ context: 12 });
+      renderTour();
+      expect(keyShown()).toBeNull();
+      openChecklist();
+      expect(document.querySelector("[data-demo-deeper='fold']")).toBeNull();
+      // Shown at head at the user's own context, never narrowed.
+      fireEvent.click(document.querySelector("[data-demo-step-run='since']")!);
+      await waitFor(() => expect(useUi.getState().path).toBe(TOUR.targets.fix.path));
+      expect(useUi.getState().scope).toBe("head");
+      expect(effectiveContext(useUi.getState())).toBe(12);
+      expect(keyShown()).toBeNull();
+      // There, the button marks the fix's file reviewed.
+      expect(nextButton()?.textContent).toBe("Mark file reviewed");
+      fireEvent.click(nextButton()!);
+      expect(vi.mocked(setReviewed).mock.calls).toEqual([[TOUR.targets.fix.path, true]]);
+    });
+
+    it("promises nothing before the push, whatever range a review left", () => {
+      seed(sinceReviewSession(tourSession()));
+      renderTour();
+      openChecklist();
+      expect(document.querySelector("[data-demo-deeper='fold']")).toBeNull();
+    });
+
+    it("once the tour is done, offers it again under Go deeper, lands the same way, and shows the key on the fix", async () => {
+      useUi.setState({
+        tourSteps: {
+          typescript: { change: fixtureRef.locator, steps: [...TOUR_STEP_IDS], evidence: {} },
+        },
+      });
+      seedSinceRange({ ...TOUR, pushed: true, merged: true, pushRefusal: "merged" });
+      renderTour();
+      expect(document.querySelector("[data-demo-done]")).not.toBeNull();
+      expect(keyShown()).toBeNull();
+      openChecklist();
+      const row = document.querySelector("[data-demo-deeper='fold']");
+      expect(row?.textContent).toContain("Expand the function around the fix in ttlStore.ts");
+      expect(row?.querySelector("kbd")?.textContent).toBe(shortcutText("pr.toggleHunkSymbol"));
+      fireEvent.click(document.querySelector("[data-demo-deeper-run='fold']")!);
+      await waitFor(() =>
+        expect(useUi.getState().focusLine).toBe(`RIGHT:${TOUR.targets.fix.line}`),
+      );
+      expect(useUi.getState().scope).toBe(SINCE);
+      expect(useUi.getState().path).toBe(TOUR.targets.fix.path);
+      expect(effectiveContext(useUi.getState())).toBe(CONTEXT_STEPS[0]);
+      expect(
+        document.querySelector("[data-demo-done] [data-demo-key]")?.getAttribute("data-demo-key"),
+      ).toBe("pr.toggleHunkSymbol");
     });
   });
 
@@ -478,12 +700,87 @@ describe("DemoTour", () => {
       );
     });
 
+    it("shows blame on the moved code's changed lines, and never counts it", async () => {
+      seed();
+      renderTour();
+      openChecklist();
+      expect(document.querySelector("[data-demo-deeper='blame'] kbd")?.textContent).toBe(
+        shortcutText("pr.toggleBlameGutter"),
+      );
+      fireEvent.click(document.querySelector("[data-demo-deeper-run='blame']")!);
+      await waitFor(() => expect(useUi.getState().blameGutterOpen).toBe(true));
+      expect(useUi.getState().path).toBe(TOUR.targets.behaviorChange.path);
+      expect(useUi.getState().focusLine).toBe(`RIGHT:${TOUR.targets.behaviorChange.line}`);
+      expect(recordedSteps()).toEqual({});
+    });
+
+    it("leaves the blame gutter open when it already is", async () => {
+      useUi.setState({ blameGutterOpen: true });
+      seed();
+      renderTour();
+      openChecklist();
+      fireEvent.click(document.querySelector("[data-demo-deeper-run='blame']")!);
+      await waitFor(() => expect(useUi.getState().path).toBe(TOUR.targets.behaviorChange.path));
+      expect(useUi.getState().blameGutterOpen).toBe(true);
+    });
+
     it("offers no definition peek where the scenario names none", () => {
       seed(tourSession({ ...TOUR, targets: { ...TOUR.targets, definition: null } }));
       renderTour();
       openChecklist();
       expect(document.querySelector("[data-demo-deeper='definition']")).toBeNull();
       expect(document.querySelector("[data-demo-deeper='flow']")).not.toBeNull();
+    });
+  });
+
+  describe("says the keys that do each step", () => {
+    it("marks and undoes by keyboard, and hides what is reviewed", () => {
+      progress(["generated"]);
+      seed();
+      renderTour();
+      const prompt = document.querySelector("[data-demo-next='commit']")?.textContent ?? "";
+      expect(prompt).toContain(
+        `${shortcutText("pr.nextUnreviewed")} goes to the next unreviewed hunk, ${shortcutText("pr.toggleHunkReviewed")} marks it, ${shortcutText("pr.undoReview")} undoes a mark. Hide reviewed files`,
+      );
+    });
+
+    it("tells a comment for the author from a private note", () => {
+      progress(["generated", "commit"]);
+      seed();
+      renderTour();
+      expect(document.querySelector("[data-demo-next='moved']")?.textContent).toContain(
+        `${shortcutText("pr.commentLine")} comments for the author, and ${shortcutText("pr.noteLine")} keeps a private note only you see.`,
+      );
+    });
+
+    it("lets the author push before the drafts are sent, which wait through it for the review", () => {
+      const drafted = {
+        ...emptyReview,
+        threads: [makeThread({ comments: [makeComment({ author: VIEWER, pending: true })] })],
+      };
+      progress(allBut("submit", "push", "since", "merge"));
+      seed(tourSession(), drafted);
+      const { unmount } = renderTour();
+      // The review is next, and says the author may push first.
+      expect(nextShown()).toBe("submit");
+      expect(document.querySelector("[data-demo-next='submit']")?.textContent).toContain(
+        "Send it as one review with a verdict, now or after the author pushes.",
+      );
+      openChecklist();
+      expect(
+        document.querySelector<HTMLButtonElement>("[data-demo-step-run='push']")?.disabled,
+      ).toBe(false);
+      unmount();
+      // Pushed with the draft unsent: the review is next, and still sends it.
+      progress(allBut("submit", "since", "merge"));
+      seed(tourSession({ ...TOUR, pushed: true, pushRefusal: "pushed" }), drafted);
+      renderTour();
+      expect(nextShown()).toBe("submit");
+      expect(document.querySelector("[data-demo-next='submit']")?.textContent).toContain(
+        "1 comment waits as a draft. Send it as one review with a verdict.",
+      );
+      expect(nextButton()?.textContent).toBe("Open the review bar");
+      expect(nextButton()?.disabled).toBe(false);
     });
   });
 
