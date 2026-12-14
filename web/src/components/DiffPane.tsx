@@ -847,6 +847,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { ImageDiffView, RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 import { MermaidDiffView } from "./MermaidDiffView.tsx";
+import { jumpToMermaidSourceLine } from "../lib/useMermaidSemanticDiff.ts";
 import { Segmented } from "../ui/Segmented/Segmented.tsx";
 import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
@@ -8175,6 +8176,14 @@ const MermaidRenderedWithFeedback = ({
   const showSourceBelow =
     hasLineFeedback || Boolean(targetAnchor) || needsSourceUi || retainedRestoreDoc === docKey;
 
+  const handleSelectSourceLine = useCallback(
+    (side: Side, line: number) => {
+      setRetainedRestoreDoc(docKey);
+      void jumpToMermaidSourceLine(file, path, side, line);
+    },
+    [docKey, file, path],
+  );
+
   return (
     <>
       <MermaidDiffView
@@ -8182,6 +8191,7 @@ const MermaidRenderedWithFeedback = ({
         revs={revs}
         mermaidMode="rendered"
         onMermaidModeChange={canToggleRaw ? setMermaidMode : undefined}
+        onSelectSourceLine={handleSelectSourceLine}
       />
       {showSourceBelow && children}
     </>

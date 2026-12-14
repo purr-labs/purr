@@ -28,6 +28,7 @@ import {
   type MermaidThemeKey,
 } from "../lib/mermaid.ts";
 import { familyFor } from "../lib/themeFamilies.ts";
+import { resolveMermaidClickLine } from "../lib/mermaidSourceMap.ts";
 import { downloadSvgFile, usePanZoom, type PanZoomSyncGroup } from "../lib/usePanZoom.ts";
 import { openLightbox } from "../store.ts";
 import { useTheme } from "../theme.ts";
@@ -146,18 +147,33 @@ const canvasRecipe = cva({
   },
 });
 
-const svgStageClass = css({
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  width: "full",
-  maxWidth: "full",
-  transformOrigin: "center",
-  willChange: "transform",
-  "& svg": {
-    display: "block",
+const svgStageRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    width: "full",
     maxWidth: "full",
-    height: "auto",
+    transformOrigin: "center",
+    willChange: "transform",
+    "& svg": {
+      display: "block",
+      maxWidth: "full",
+      height: "auto",
+    },
+  },
+  variants: {
+    interactive: {
+      true: {
+        "& svg .node, & svg .statediagram-state, & svg .actor": {
+          cursor: "pointer",
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    interactive: false,
   },
 });
 
@@ -224,8 +240,10 @@ const inlineSourceClass = css({
 });
 
 export interface MermaidDiagramProps {
-  /** Raw Mermaid diagram source. */
+  /** Raw Mermaid diagram source (canonical text for Copy, Source view, and line mapping). */
   source: string;
+  /** Optional annotated source used only for SVG rendering (e.g. semantic diff highlights). */
+  renderSource?: string;
   /** Optional title/label shown in the header and lightbox. */
   title?: string;
   /** Debounce gate (e.g. `MarkdownEditor` live preview). Defaults to `true`. */
@@ -247,6 +265,8 @@ export interface MermaidDiagramProps {
   onSourceVisibilityChange?: (showSource: boolean) => void;
   /** Optional sync group to keep 2-up Before/After diagrams panning & zooming in lockstep. */
   syncGroup?: PanZoomSyncGroup | null;
+  /** Called with a 1-based source line when the user clicks a rendered node. */
+  onSelectSourceLine?: (line: number) => void;
 }
 
 interface RenderState {
@@ -258,6 +278,7 @@ interface RenderState {
 
 export const MermaidDiagram = memo(function MermaidDiagram({
   source,
+  renderSource,
   title,
   enabled = true,
   compact = false,
@@ -267,6 +288,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
   externalSource = false,
   onSourceVisibilityChange,
   syncGroup = null,
+  onSelectSourceLine,
 }: MermaidDiagramProps): ReactNode {
   const effective = useTheme((s) => s.effective);
   const lightFamily = useTheme((s) => s.lightFamily);
@@ -275,7 +297,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
   const instanceId = useId();
 
   const themeKey = useMemo<MermaidThemeKey>(() => ({ effective, family }), [effective, family]);
-  const trimmed = source.trim();
+  const trimmed = (renderSource ?? source).trim();
   const renderKey = `${effective}:${family}\0${trimmed}`;
 
   const [mode, setMode] = useState<MermaidViewMode>("diagram");
@@ -408,8 +430,22 @@ export const MermaidDiagram = memo(function MermaidDiagram({
     wheelMode: "ctrl-only",
     panWhenUnzoomed: false,
     syncGroup,
-    resetKey: trimmed,
+    resetKey: source.trim(),
   });
+
+  const handleSvgClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!onSelectSourceLine) return;
+      if (panZoom.consumeDrag()) return;
+      // Don't hijack link clicks inside diagrams.
+      if (e.target instanceof Element && e.target.closest("a[href]")) return;
+      const hit = resolveMermaidClickLine(e.target, source);
+      if (hit) {
+        onSelectSourceLine(hit.line);
+      }
+    },
+    [onSelectSourceLine, panZoom, source],
+  );
 
   const svgMarkup = useMemo(
     () => (activeSvg ? { __html: scopeSvgIds(activeSvg, `mmd-${instanceId}`) } : null),
@@ -538,7 +574,8 @@ export const MermaidDiagram = memo(function MermaidDiagram({
           <div
             ref={panZoom.contentRef}
             data-mermaid-stage=""
-            className={svgStageClass}
+            className={svgStageRecipe({ interactive: Boolean(onSelectSourceLine) })}
+            onClick={onSelectSourceLine ? handleSvgClick : undefined}
             dangerouslySetInnerHTML={svgMarkup}
           />
         </div>

@@ -1,10 +1,14 @@
 import { memo, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DiffFile, DiffResponse } from "@purr/api-types";
-import { Link2 } from "lucide-react";
+import { GitCompareArrows, Link2 } from "lucide-react";
 import { css, cva } from "styled-system/css";
 import { Badge, Button, Notice, Segmented, Toggle } from "@/ui";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { PLACEHOLDER_ATTRIBUTE, usePlaceBlock } from "../lib/placeKeeper.ts";
+import {
+  useMermaidSemanticDiff,
+  type MermaidSemanticDiffState,
+} from "../lib/useMermaidSemanticDiff.ts";
 import { createPanZoomSyncGroup } from "../lib/usePanZoom.ts";
 import { useBlob } from "../queries/blob.ts";
 import { useUi, type RenderedDiffViewMode } from "../store.ts";
@@ -86,11 +90,39 @@ const loadingBoxClass = css({
   color: "text.muted",
 });
 
+const toolbarActionsClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+});
+
+/** Shared semantic diff highlight toggle used in standalone and Markdown 2-up diffs. */
+export const MermaidHighlightDiffToggle = ({
+  diff,
+}: {
+  diff: MermaidSemanticDiffState;
+}): ReactNode => {
+  if (!diff.annotation?.hasChanges) return null;
+  return (
+    <Toggle
+      size="sm"
+      pressed={diff.highlightDiff}
+      onPressedChange={diff.setHighlightDiff}
+      aria-label="Highlight added, removed, and modified diagram nodes"
+    >
+      <GitCompareArrows size={12} aria-hidden="true" />
+      <span>Highlight diff{diff.summaryText}</span>
+    </Toggle>
+  );
+};
+
 export interface MermaidDiffViewProps {
   file: DiffFile;
   revs: DiffResponse["revs"];
   mermaidMode?: RenderedDiffViewMode;
   onMermaidModeChange?: (mode: RenderedDiffViewMode) => void;
+  /** Called when the user clicks a rendered node to jump to its defining source line. */
+  onSelectSourceLine?: (side: "LEFT" | "RIGHT", line: number) => void;
 }
 
 export const MermaidDiffView = memo(function MermaidDiffView({
@@ -98,6 +130,7 @@ export const MermaidDiffView = memo(function MermaidDiffView({
   revs,
   mermaidMode = "rendered",
   onMermaidModeChange,
+  onSelectSourceLine,
 }: MermaidDiffViewProps): ReactNode {
   const surface = useContext(DiffSurfaceContext);
   const pr = useUi((state) => state.pr);
@@ -138,6 +171,7 @@ export const MermaidDiffView = memo(function MermaidDiffView({
   const is2Up = !isLoading && !fetchError && beforeText !== null && afterText !== null;
   const [syncZoom, setSyncZoom] = useState(true);
   const syncGroup = useMemo(() => createPanZoomSyncGroup(), []);
+  const semanticDiff = useMermaidSemanticDiff(beforeText, afterText);
 
   return (
     <div ref={rootRef} data-mermaid-diff="" className={mermaidDiffClass}>
@@ -170,15 +204,18 @@ export const MermaidDiffView = memo(function MermaidDiffView({
           )}
         </div>
         {is2Up && (
-          <Toggle
-            size="sm"
-            pressed={syncZoom}
-            onPressedChange={setSyncZoom}
-            aria-label="Sync zoom and pan between Before and After"
-          >
-            <Link2 size={12} aria-hidden="true" />
-            <span>Sync view</span>
-          </Toggle>
+          <div className={toolbarActionsClass}>
+            <MermaidHighlightDiffToggle diff={semanticDiff} />
+            <Toggle
+              size="sm"
+              pressed={syncZoom}
+              onPressedChange={setSyncZoom}
+              aria-label="Sync zoom and pan between Before and After"
+            >
+              <Link2 size={12} aria-hidden="true" />
+              <span>Sync view</span>
+            </Toggle>
+          </div>
         )}
       </div>
 
@@ -214,10 +251,16 @@ export const MermaidDiffView = memo(function MermaidDiffView({
             </div>
             <MermaidDiagram
               source={beforeText}
+              renderSource={
+                semanticDiff.showSemanticDiff ? semanticDiff.annotation?.beforeAnnotated : undefined
+              }
               title={`${file.oldPath ?? displayPath} (Before)`}
               spacing="flush"
               showSourceToggle={false}
               syncGroup={syncZoom ? syncGroup : null}
+              onSelectSourceLine={
+                onSelectSourceLine ? (line) => onSelectSourceLine("LEFT", line) : undefined
+              }
             />
           </div>
           <div className={paneClass} data-mermaid-diff-side="after">
@@ -227,10 +270,16 @@ export const MermaidDiffView = memo(function MermaidDiffView({
             </div>
             <MermaidDiagram
               source={afterText}
+              renderSource={
+                semanticDiff.showSemanticDiff ? semanticDiff.annotation?.afterAnnotated : undefined
+              }
               title={`${file.path ?? displayPath} (After)`}
               spacing="flush"
               showSourceToggle={false}
               syncGroup={syncZoom ? syncGroup : null}
+              onSelectSourceLine={
+                onSelectSourceLine ? (line) => onSelectSourceLine("RIGHT", line) : undefined
+              }
             />
           </div>
         </div>
@@ -243,6 +292,9 @@ export const MermaidDiffView = memo(function MermaidDiffView({
             title={displayPath}
             spacing="flush"
             showSourceToggle={false}
+            onSelectSourceLine={
+              onSelectSourceLine ? (line) => onSelectSourceLine("RIGHT", line) : undefined
+            }
           />
         </div>
       )}
@@ -254,6 +306,9 @@ export const MermaidDiffView = memo(function MermaidDiffView({
             title={displayPath}
             spacing="flush"
             showSourceToggle={false}
+            onSelectSourceLine={
+              onSelectSourceLine ? (line) => onSelectSourceLine("LEFT", line) : undefined
+            }
           />
         </div>
       )}
