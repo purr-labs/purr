@@ -150,7 +150,7 @@ const bodyServer = (actingNow: () => ReturnType<typeof answer>) => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/review/body") && init?.method === "POST") {
+      if (url.split("?")[0]!.endsWith("/review/body") && init?.method === "POST") {
         writes.push({
           body: typeof init.body === "string" ? JSON.parse(init.body).body : "",
           revision: new Headers(init.headers).get("x-purr-account"),
@@ -683,7 +683,7 @@ describe("ReviewBar", () => {
         method === "PATCH"
           ? {
               ...review,
-              outboxWrite: true,
+              receipt: { committed: 1, queued: true },
               threads: review.threads.map((thread) => ({
                 ...thread,
                 comments: thread.comments.map((comment) => ({
@@ -693,7 +693,7 @@ describe("ReviewBar", () => {
               })),
             }
           : method === "DELETE"
-            ? { ...makeReview(), outboxWrite: true }
+            ? { ...makeReview(), receipt: { committed: 1, queued: true } }
             : (queryClient.getQueryData(reviewKey(fixtureRef)) ?? review);
       return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
     });
@@ -1010,7 +1010,7 @@ describe("ReviewBar", () => {
     fireEvent.blur(bodyComposer());
     await waitFor(() =>
       expect(writesOf(fetchSpy).map(([url]) => url)).toEqual([
-        expect.stringMatching(/\/review\/body$/),
+        expect.stringMatching(/\/review\/body\?op=/),
       ]),
     );
     expect(JSON.parse(String(writesOf(fetchSpy)[0]?.[1]?.body))).toEqual({ body: "" });
@@ -1027,7 +1027,7 @@ describe("ReviewBar", () => {
     it("saves the swapped body even if the drawer closes mid-upload", async () => {
       const pending = deferredUpload();
       vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
       renderWithData(<ReviewBar />, { review: pendingReview() });
 
       bodyComposer().value = "look at this ";
@@ -1047,14 +1047,15 @@ describe("ReviewBar", () => {
         expect(setBody).toHaveBeenCalledWith(
           "look at this ![s.png](https://x.test/a.png)",
           expect.anything(),
-          null,
+          // The binding the paste began.
+          expect.objectContaining({ pr: fixtureRef.locator }),
         );
       });
     });
 
     it("pins the save to the PR the body was written for", async () => {
       vi.spyOn(actions, "uploadAttachment").mockResolvedValue("https://x.test/a.png");
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
       renderWithData(<ReviewBar />, { review: pendingReview() });
       pastePngIntoBody();
       await waitFor(() => expect(setBody).toHaveBeenCalled());
@@ -1067,7 +1068,7 @@ describe("ReviewBar", () => {
     it("does not persist an in-flight placeholder", async () => {
       const pending = deferredUpload();
       vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
       renderWithData(<ReviewBar />, { review: pendingReview() });
       pastePngIntoBody();
       // Cleared here so a still-settling upload from an earlier test (uploads
@@ -1236,7 +1237,7 @@ describe("ReviewBar", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string, init?: RequestInit) => {
-          if (url.endsWith("/review/body") && init?.method === "POST") {
+          if (url.split("?")[0]!.endsWith("/review/body") && init?.method === "POST") {
             writes.push({
               ...(typeof init.body === "string" ? JSON.parse(init.body) : {}),
               revision: new Headers(init.headers).get("x-purr-account"),
@@ -1268,7 +1269,7 @@ describe("ReviewBar", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string, init?: RequestInit) => {
-          if (url.endsWith("/review/body") && init?.method === "POST") {
+          if (url.split("?")[0]!.endsWith("/review/body") && init?.method === "POST") {
             writes.push(typeof init.body === "string" ? JSON.parse(init.body) : init.body);
           }
           const payload = url.includes("/acting")
@@ -1302,7 +1303,7 @@ describe("ReviewBar", () => {
       expect(writes).toEqual([]);
     });
 
-    it("saves the body under the new revision when the same user reauthenticates mid-upload", async () => {
+    it("keeps the body as its user's unsaved body when that user reauthenticates mid-upload", async () => {
       resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
       uninstall = installPrScope();
       let current = answer("A");
@@ -1310,10 +1311,8 @@ describe("ReviewBar", () => {
       const pending = Promise.withResolvers<string>();
       vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
       const writes = bodyServer(() => current);
-      renderWithData(<ReviewBar />, {
-        client: queryClient,
-        review: makeReview({ pending: { id: "review-A", body: "previously saved" } }),
-      });
+      const review = makeReview({ pending: { id: "review-A", body: "previously saved" } });
+      const view = renderWithData(withReview(review), { client: queryClient });
       await typePasteAndClose("newly typed analysis");
       current = { ...answer("A"), revision: "rev-A-reauthenticated" };
       await act(async () => {
@@ -1327,7 +1326,11 @@ describe("ReviewBar", () => {
       await act(async () => {
         await settled.mock.results[0]?.value;
       });
-      expect(writes).toEqual([{ body: "newly typed analysis", revision: "rev-A-reauthenticated" }]);
+      // Re-authenticating ends the binding the paste began: nothing is sent under it.
+      expect(writes).toEqual([]);
+      await act(async () => view.rerender(withReview(review)));
+      act(() => useUi.setState({ drawerOpen: true }));
+      expect(bodyComposer().value).toBe("newly typed analysis");
     });
 
     it("keeps the body for its own user when another user acts as the upload settles", async () => {

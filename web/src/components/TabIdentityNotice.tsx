@@ -58,7 +58,9 @@ const Notice = ({ pr, openAsShown }: { pr: PrTab; openAsShown: boolean }): React
  */
 export const TabIdentityNotice = ({ openAsShown }: { openAsShown: boolean }): ReactNode => {
   const pr = useUi((state) => state.pr);
-  return pr ? <Notice key={prKey(pr)} pr={pr} openAsShown={openAsShown} /> : null;
+  return pr && pr.needsAccount !== false ? (
+    <Notice key={prKey(pr)} pr={pr} openAsShown={openAsShown} />
+  ) : null;
 };
 
 /**

@@ -8,7 +8,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { PrChecksPayload, PrLocated } from "@purr/api-types";
-import { api } from "../api.ts";
+import { apiContent, incarnationOf, type ContentIncarnation } from "../api.ts";
 import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
 import { checksDisabledKey, checksKey } from "./keys.ts";
 import { useRoutedPr } from "./session.ts";
@@ -29,7 +29,7 @@ const emptyRef: PrTab = {
 // This answer uses opaque process stamps for mutation retirement.
 export const checksQuery = (
   ref: PrLocated,
-): QueryDef<PrChecksPayload, DefaultError, ReturnType<typeof checksKey>> =>
+): QueryDef<PrChecksPayload & ContentIncarnation, DefaultError, ReturnType<typeof checksKey>> =>
   defineQuery({
     class: "live",
     account: "github",
@@ -49,8 +49,27 @@ export const checksQuery = (
       }
       return STATUS_POLL_INTERVAL_MS;
     },
-    queryFn: ({ signal }) => api<PrChecksPayload>(`${prApiPath(ref)}/checks`, { signal }),
+    queryFn: ({ signal }) => apiContent<PrChecksPayload>(`${prApiPath(ref)}/checks`, { signal }),
   });
+
+const selectIncarnation = (checks: PrChecksPayload): string | null | undefined =>
+  incarnationOf(checks);
+
+/** The binding incarnation the routed PR's checks were read under; undefined until known. */
+export const useChecksIncarnation = (): string | null | undefined => {
+  const pr = useRoutedPr();
+  const account = useActivePrRevision(pr);
+  const options = useMemo(
+    () =>
+      pr && account !== undefined
+        ? { ...checksQuery(pr), enabled: false, select: selectIncarnation }
+        : checksDisabledQueryOptions,
+    [pr, account],
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return useQuery(options as UseQueryOptions<PrChecksPayload, Error, string | null | undefined>)
+    .data;
+};
 
 const checksDisabledQueryOptions = {
   queryKey: checksDisabledKey(),

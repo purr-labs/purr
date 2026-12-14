@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, QueryObserver, hashKey } from "@tanst
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import type { PrActingPayload, PrRefPayload } from "@purr/api-types";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyMarks,
@@ -494,7 +495,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "ignore",
     ]);
     expect(fileBlamePrefix(pr)).toEqual(["pr", "L42", "blame"]);
-    expect(repoFileBlameKey("owner/repo", "p1", "r1", false)).toEqual([
+    expect(repoFileBlameKey(GLOBAL_READ_SCOPE, "owner/repo", "p1", "r1", false)).toEqual([
       "repo",
       "owner/repo",
       "blame",
@@ -502,9 +503,14 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "r1",
       "plain",
     ]);
-    expect(repoFileBlamePrefix("owner/repo")).toEqual(["repo", "owner/repo", "blame"]);
+    expect(repoFileBlamePrefix(GLOBAL_READ_SCOPE, "owner/repo")).toEqual([
+      "repo",
+      "owner/repo",
+      "blame",
+    ]);
     expect(
       lineBeforeKey({
+        scope: GLOBAL_READ_SCOPE,
         repoPath: "owner/repo",
         rev: "r1",
         path: "p1",
@@ -514,7 +520,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ).toEqual(["repo", "owner/repo", "lineBefore", "r1", "p1", 10, "h1"]);
     expect(blobKey(pr, "snap-1", "p1", "r1")).toEqual(["pr", "L42", "blob", "snap-1", "p1", "r1"]);
     expect(blobPrefix(pr)).toEqual(["pr", "L42", "blob"]);
-    expect(repoBlobKey("owner/repo", "p1", "r1")).toEqual([
+    expect(repoBlobKey(GLOBAL_READ_SCOPE, "owner/repo", "p1", "r1")).toEqual([
       "repo",
       "owner/repo",
       "blob",
@@ -528,7 +534,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "snap-1",
       "oid1",
     ]);
-    expect(repoNextCommitKey("owner/repo", "oid1")).toEqual([
+    expect(repoNextCommitKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1")).toEqual([
       "repo",
       "owner/repo",
       "nextCommit",
@@ -542,7 +548,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "oid1",
       "first",
     ]);
-    expect(repoCommitDetailKey("owner/repo", "oid1")).toEqual([
+    expect(repoCommitDetailKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1")).toEqual([
       "repo",
       "owner/repo",
       "commit",
@@ -559,7 +565,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       false,
       "first",
     ]);
-    expect(repoCommitDiffKey("owner/repo", "oid1", "p1", false)).toEqual([
+    expect(repoCommitDiffKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1", "p1", false)).toEqual([
       "repo",
       "owner/repo",
       "commitDiff",
@@ -579,7 +585,12 @@ describe("Contract 1 hierarchical query key shapes", () => {
     expect(historyPrefix(pr)).toEqual(["pr", "L42", "history"]);
     expect(mentionableKey(pr, "q1")).toEqual(["pr", "L42", "mentionable", "q1", "account"]);
     expect(mentionablePrefix(pr)).toEqual(["pr", "L42", "mentionable"]);
-    expect(userProfileKey("User1")).toEqual(["global", "user-profile", "user1", "account"]);
+    expect(userProfileKey(GLOBAL_READ_SCOPE, "User1")).toEqual([
+      "global",
+      "user-profile",
+      "user1",
+      "account",
+    ]);
     expect(bootKey()).toEqual(["global", "boot", "account"]);
     expect(authKey()).toEqual(["global", "auth", "account"]);
     expect(recentPrsKey()).toEqual(["global", "recent-prs", "account"]);
@@ -615,7 +626,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     expect(definitionPrefix(pr, "snap-1")).toEqual(["pr", "L42", "definition", "snap-1"]);
     expect(definitionDisabledKey()).toEqual(["pr", "none", "definition"]);
     expect(
-      repoSearchKey("owner/repo", "oid1", "first", {
+      repoSearchKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1", "first", {
         q: "foo",
         mode: "context",
         ctx: 2,
@@ -627,7 +638,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     // The first parent reads the same whether it is named "first" or left out;
     // the scope is not part of a commit search (the commit is the scope).
     expect(
-      repoSearchKey("owner/repo", "oid1", "", {
+      repoSearchKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1", "", {
         q: "foo",
         mode: "repo",
         ctx: 2,
@@ -637,7 +648,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       }),
     ).toEqual(["repo", "owner/repo", "search", "oid1", "", "foo", "repo", null, null, null]);
     expect(
-      repoSearchKey("owner/repo", "oid1", "p2", {
+      repoSearchKey(GLOBAL_READ_SCOPE, "owner/repo", "oid1", "p2", {
         q: "foo",
         mode: "diff",
         ctx: 3,
@@ -647,7 +658,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       })[4],
     ).toBe("p2");
     expect(
-      repoDefinitionKey("owner/repo", {
+      repoDefinitionKey(GLOBAL_READ_SCOPE, "owner/repo", {
         commit: "c1",
         scope: "head",
         path: "src/a.ts",
@@ -656,7 +667,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       }),
     ).toEqual(["repo", "owner/repo", "definition", "c1", "RIGHT", "src/a.ts", 5, 2, "", ""]);
     expect(
-      repoDefinitionKey("owner/repo", {
+      repoDefinitionKey(GLOBAL_READ_SCOPE, "owner/repo", {
         commit: "p2",
         scope: "head",
         side: "LEFT",
@@ -709,7 +720,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       ["r1:p1"],
       "account",
     ]);
-    expect(repoHighlightKey("owner/repo", "b1", "r1", "p1")).toEqual([
+    expect(repoHighlightKey(GLOBAL_READ_SCOPE, "owner/repo", "b1", "r1", "p1")).toEqual([
       "repo",
       "owner/repo",
       "highlight",
@@ -717,15 +728,14 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "r1",
       "p1",
     ]);
-    expect(repoHighlightPrefix("owner/repo")).toEqual(["repo", "owner/repo", "highlight"]);
-    expect(repoHighlightBulkKey("owner/repo", [{ rev: "r1", path: "p1" }])).toEqual([
+    expect(repoHighlightPrefix(GLOBAL_READ_SCOPE, "owner/repo")).toEqual([
       "repo",
       "owner/repo",
       "highlight",
-      "bulk",
-      ["r1:p1"],
-      "account",
     ]);
+    expect(
+      repoHighlightBulkKey(GLOBAL_READ_SCOPE, "owner/repo", [{ rev: "r1", path: "p1" }]),
+    ).toEqual(["repo", "owner/repo", "highlight", "bulk", ["r1:p1"], "account"]);
     expect(
       highlightSnippetKey(
         "/api/pr/owner/repo/42/highlight/snippets",
@@ -827,9 +837,9 @@ describe("key matchers", () => {
     expect(keyPr(rangeViewKey(pr, "snap-1", "head", "shown"))).toBe("L42");
     expect(keyPr(diffKey(pr, "snap-1", "head", "p.ts", 3, false))).toBe("L42");
     expect(keyPr(blobKey(pr, "snap-1", "p.ts", "r1"))).toBe("L42");
-    expect(keyPr(repoBlobKey("owner/repo", "p.ts", "r1"))).toBeNull();
+    expect(keyPr(repoBlobKey(GLOBAL_READ_SCOPE, "owner/repo", "p.ts", "r1"))).toBeNull();
     expect(keyPr(commitDetailKey(pr, "snap-1", "o1"))).toBe("L42");
-    expect(keyPr(repoCommitDetailKey("owner/repo", "o1"))).toBeNull();
+    expect(keyPr(repoCommitDetailKey(GLOBAL_READ_SCOPE, "owner/repo", "o1"))).toBeNull();
     expect(keyPr(bootKey())).toBeNull();
     expect(keyPr(connectivityKey)).toBeNull();
     expect(keyPr(cloneKey("owner/repo"))).toBeNull();
@@ -1301,7 +1311,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoFileBlameKey",
-      key: repoFileBlameKey("o/r", "a", "1", true),
+      key: repoFileBlameKey(GLOBAL_READ_SCOPE, "o/r", "a", "1", true),
       expectedArea: "fileBlame",
       expectedPr: null,
       expectedScope: null,
@@ -1315,7 +1325,14 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "lineBeforeKey",
-      key: lineBeforeKey({ repoPath: "o/r", rev: "1", path: "a", line: 1, history: "h" }),
+      key: lineBeforeKey({
+        scope: GLOBAL_READ_SCOPE,
+        repoPath: "o/r",
+        rev: "1",
+        path: "a",
+        line: 1,
+        history: "h",
+      }),
       expectedArea: "lineBefore",
       expectedPr: null,
       expectedScope: null,
@@ -1329,7 +1346,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoBlobKey",
-      key: repoBlobKey("o/r", "a", "1"),
+      key: repoBlobKey(GLOBAL_READ_SCOPE, "o/r", "a", "1"),
       expectedArea: "blob",
       expectedPr: null,
       expectedScope: null,
@@ -1343,7 +1360,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoNextCommitKey",
-      key: repoNextCommitKey("o/r", "o1"),
+      key: repoNextCommitKey(GLOBAL_READ_SCOPE, "o/r", "o1"),
       expectedArea: "nextCommit",
       expectedPr: null,
       expectedScope: null,
@@ -1357,7 +1374,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoCommitDetailKey",
-      key: repoCommitDetailKey("o/r", "o1"),
+      key: repoCommitDetailKey(GLOBAL_READ_SCOPE, "o/r", "o1"),
       expectedArea: "commitDetail",
       expectedPr: null,
       expectedScope: null,
@@ -1371,7 +1388,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoCommitDiffKey",
-      key: repoCommitDiffKey("o/r", "o1", "a", false),
+      key: repoCommitDiffKey(GLOBAL_READ_SCOPE, "o/r", "o1", "a", false),
       expectedArea: "commitDiff",
       expectedPr: null,
       expectedScope: null,
@@ -1440,7 +1457,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoDefinitionKey",
-      key: repoDefinitionKey("o/r", {
+      key: repoDefinitionKey(GLOBAL_READ_SCOPE, "o/r", {
         commit: "c1",
         scope: "head",
         path: "src/a.ts",
@@ -1454,7 +1471,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoSearchKey",
-      key: repoSearchKey("o/r", "c1", "first", {
+      key: repoSearchKey(GLOBAL_READ_SCOPE, "o/r", "c1", "first", {
         q: "foo",
         mode: "diff",
         ctx: 3,
@@ -1475,7 +1492,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "userProfileKey",
-      key: userProfileKey("u"),
+      key: userProfileKey(GLOBAL_READ_SCOPE, "u"),
       expectedArea: "user-profile",
       expectedPr: null,
       expectedScope: null,
@@ -1552,7 +1569,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoHighlightKey",
-      key: repoHighlightKey("o/r", "b", "rev", "p"),
+      key: repoHighlightKey(GLOBAL_READ_SCOPE, "o/r", "b", "rev", "p"),
       expectedArea: "highlight",
       expectedPr: null,
       expectedScope: null,
@@ -1570,7 +1587,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoHighlightPrefix",
-      key: repoHighlightPrefix("o/r"),
+      key: repoHighlightPrefix(GLOBAL_READ_SCOPE, "o/r"),
       expectedArea: "highlight",
       expectedPr: null,
       expectedScope: null,
@@ -2127,18 +2144,31 @@ describe("every accessor output starts with its hierarchy root", () => {
   );
 
   const repoScopedKeys: readonly (readonly unknown[])[] = [
-    repoFileBlameKey("o/r", "a", "1", true),
-    repoFileBlamePrefix("o/r"),
-    lineBeforeKey({ repoPath: "o/r", rev: "1", path: "a", line: 1, history: "h" }),
-    repoBlobKey("o/r", "a", "1"),
-    repoHighlightKey("o/r", "b", "1", "a"),
-    repoHighlightPrefix("o/r"),
-    repoHighlightBulkKey("o/r", [{ rev: "1", path: "a" }]),
-    repoNextCommitKey("o/r", "o1"),
-    repoCommitDetailKey("o/r", "o1"),
-    repoCommitDiffKey("o/r", "o1", "a", false),
-    repoDefinitionKey("o/r", { commit: "c1", scope: "head", path: "a", line: 1, column: 0 }),
-    repoSearchKey("o/r", "c1", "first", {
+    repoFileBlameKey(GLOBAL_READ_SCOPE, "o/r", "a", "1", true),
+    repoFileBlamePrefix(GLOBAL_READ_SCOPE, "o/r"),
+    lineBeforeKey({
+      scope: GLOBAL_READ_SCOPE,
+      repoPath: "o/r",
+      rev: "1",
+      path: "a",
+      line: 1,
+      history: "h",
+    }),
+    repoBlobKey(GLOBAL_READ_SCOPE, "o/r", "a", "1"),
+    repoHighlightKey(GLOBAL_READ_SCOPE, "o/r", "b", "1", "a"),
+    repoHighlightPrefix(GLOBAL_READ_SCOPE, "o/r"),
+    repoHighlightBulkKey(GLOBAL_READ_SCOPE, "o/r", [{ rev: "1", path: "a" }]),
+    repoNextCommitKey(GLOBAL_READ_SCOPE, "o/r", "o1"),
+    repoCommitDetailKey(GLOBAL_READ_SCOPE, "o/r", "o1"),
+    repoCommitDiffKey(GLOBAL_READ_SCOPE, "o/r", "o1", "a", false),
+    repoDefinitionKey(GLOBAL_READ_SCOPE, "o/r", {
+      commit: "c1",
+      scope: "head",
+      path: "a",
+      line: 1,
+      column: 0,
+    }),
+    repoSearchKey(GLOBAL_READ_SCOPE, "o/r", "c1", "first", {
       q: "q",
       mode: "repo",
       ctx: 3,
@@ -2165,7 +2195,7 @@ describe("every accessor output starts with its hierarchy root", () => {
     connectivityPrefix,
     cloneKey("o/r"),
     clonePrefix,
-    userProfileKey("user"),
+    userProfileKey(GLOBAL_READ_SCOPE, "user"),
     userProfilePrefix,
     bootKey(),
     authKey(),
@@ -2608,32 +2638,39 @@ describe("every decoder round-trips every accessor output", () => {
     // Live Repo-scoped
     {
       name: "repoFileBlameKey",
-      key: repoFileBlameKey("o/r", "a", "1", true),
+      key: repoFileBlameKey(GLOBAL_READ_SCOPE, "o/r", "a", "1", true),
       expected: { family: "fileBlame", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "lineBeforeKey",
-      key: lineBeforeKey({ repoPath: "o/r", rev: "1", path: "a", line: 1, history: "h" }),
+      key: lineBeforeKey({
+        scope: GLOBAL_READ_SCOPE,
+        repoPath: "o/r",
+        rev: "1",
+        path: "a",
+        line: 1,
+        history: "h",
+      }),
       expected: { family: "lineBefore", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoBlobKey",
-      key: repoBlobKey("o/r", "a", "1"),
+      key: repoBlobKey(GLOBAL_READ_SCOPE, "o/r", "a", "1"),
       expected: { family: "blob", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoNextCommitKey",
-      key: repoNextCommitKey("o/r", "o1"),
+      key: repoNextCommitKey(GLOBAL_READ_SCOPE, "o/r", "o1"),
       expected: { family: "nextCommit", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoCommitDetailKey",
-      key: repoCommitDetailKey("o/r", "o1"),
+      key: repoCommitDetailKey(GLOBAL_READ_SCOPE, "o/r", "o1"),
       expected: { family: "commitDetail", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoDefinitionKey",
-      key: repoDefinitionKey("o/r", {
+      key: repoDefinitionKey(GLOBAL_READ_SCOPE, "o/r", {
         commit: "c1",
         scope: "head",
         path: "a",
@@ -2644,7 +2681,7 @@ describe("every decoder round-trips every accessor output", () => {
     },
     {
       name: "repoSearchKey",
-      key: repoSearchKey("o/r", "c1", "first", {
+      key: repoSearchKey(GLOBAL_READ_SCOPE, "o/r", "c1", "first", {
         q: "q",
         mode: "repo",
         ctx: 3,
@@ -2656,12 +2693,12 @@ describe("every decoder round-trips every accessor output", () => {
     },
     {
       name: "repoCommitDiffKey",
-      key: repoCommitDiffKey("o/r", "o1", "a", false),
+      key: repoCommitDiffKey(GLOBAL_READ_SCOPE, "o/r", "o1", "a", false),
       expected: { family: "commitDiff", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoHighlightKey",
-      key: repoHighlightKey("o/r", "b", "rev", "a"),
+      key: repoHighlightKey(GLOBAL_READ_SCOPE, "o/r", "b", "rev", "a"),
       expected: { family: "highlight", prKey: null, scope: null, snapshotId: null },
     },
 
@@ -2688,7 +2725,7 @@ describe("every decoder round-trips every accessor output", () => {
     },
     {
       name: "userProfileKey",
-      key: userProfileKey("user"),
+      key: userProfileKey(GLOBAL_READ_SCOPE, "user"),
       expected: { family: "user-profile", prKey: null, scope: null, snapshotId: null },
     },
     {
@@ -3076,7 +3113,7 @@ describe("pr-prefix invalidation reaches all areas of the target PR and nothing 
         recentlyClosed: false,
         unresolvedThreads: false,
       }),
-      userProfileKey("octocat"),
+      userProfileKey(GLOBAL_READ_SCOPE, "octocat"),
     ];
 
     for (const key of globalKeys) {
@@ -3086,13 +3123,14 @@ describe("pr-prefix invalidation reaches all areas of the target PR and nothing 
     // Seed repo queries
     const repoKeys = [
       lineBeforeKey({
+        scope: GLOBAL_READ_SCOPE,
         repoPath: "owner/repo",
         rev: "r",
         path: "a.ts",
         line: 1,
         history: "full",
       }),
-      repoBlobKey("owner/repo", "a.ts", "r"),
+      repoBlobKey(GLOBAL_READ_SCOPE, "owner/repo", "a.ts", "r"),
     ];
 
     for (const key of repoKeys) {

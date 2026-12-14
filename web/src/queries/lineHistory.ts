@@ -34,7 +34,9 @@ import {
 } from "./keys.ts";
 import { useSnapshotId } from "./session.ts";
 import { buildSnapshotUrl, onSnapshotConflict } from "./snapshot.ts";
-import { isPrRepo, repoApiPath } from "../lib/prRef.ts";
+import { scopedRepoApiNdjson } from "./repoRead.ts";
+import { isPrRepo, readScopeKey, type ReadScope } from "../lib/prRef.ts";
+import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 
 async function* snapshotApiNdjson<T extends { kind: string }>(
   ref: PrLocated,
@@ -210,6 +212,7 @@ export const lineHistoryStepQuery = (
   });
 
 export const repoLineHistoryStepQuery = (
+  scope: ReadScope,
   repoPath: string,
   walkId: string,
   deep: boolean,
@@ -223,12 +226,17 @@ export const repoLineHistoryStepQuery = (
     class: "snapshot",
     account: "local",
     historyDependent: true,
-    queryKey: repoLineHistoryStepKey(repoPath, walkId, deep, index, oid),
+    queryKey: repoLineHistoryStepKey(scope, repoPath, walkId, deep, index, oid),
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: ({ signal }) =>
       runLineHistoryStep({
         readUrl: (params) =>
-          apiNdjson<LineHistoryRecord>(`${repoApiPath(repoPath)}/line-history?${params}`, signal),
+          scopedRepoApiNdjson<LineHistoryRecord>(
+            scope,
+            repoPath,
+            `/line-history?${params}`,
+            signal,
+          ),
         walkId,
         deep,
         index,
@@ -245,11 +253,20 @@ const lineHistoryDisabledQueryOptions = {
   queryFn: (): Promise<any> => Promise.reject(new Error("no lineHistory")),
 };
 
-export const useLineHistoryStep = (commit: CommitRefPayload): UseQueryResult<LineHistoryStep> => {
+export const useLineHistoryStep = (
+  commit: CommitRefPayload & { scope?: ReadScope },
+): UseQueryResult<LineHistoryStep> => {
+  const ctxScope = useReadScope();
   const pr = useUi((state) => state.pr);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const scope = commit.scope ?? (activeCommit !== null ? commitTabScope(activeCommit) : ctxScope);
   const nav = commit.nav;
   const snapshotId = useSnapshotId(pr, { enabled: false });
-  const isPrBound = isPrRepo(pr, commit.repoPath) && snapshotId !== undefined;
+  const isPrBound =
+    activeCommit === null &&
+    commit.scope === undefined &&
+    isPrRepo(pr, commit.repoPath) &&
+    snapshotId !== undefined;
   const hasRepo = commit.repoPath !== "";
   const options = useMemo(() => {
     if (!nav) return lineHistoryDisabledQueryOptions;
@@ -267,6 +284,7 @@ export const useLineHistoryStep = (commit: CommitRefPayload): UseQueryResult<Lin
     }
     if (hasRepo) {
       return repoLineHistoryStepQuery(
+        scope,
         commit.repoPath,
         nav.walk.id,
         nav.walk.deep,
@@ -277,7 +295,7 @@ export const useLineHistoryStep = (commit: CommitRefPayload): UseQueryResult<Lin
       );
     }
     return lineHistoryDisabledQueryOptions;
-  }, [isPrBound, hasRepo, pr, snapshotId, nav, commit.repoPath, commit.oid]);
+  }, [isPrBound, hasRepo, pr, snapshotId, scope, nav, commit.repoPath, commit.oid]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<LineHistoryStep>);
 };
@@ -335,6 +353,7 @@ export const lineHistoryQuery = (
   });
 
 export const repoLineHistoryQuery = (
+  scope: ReadScope,
   repoPath: string,
   start: LineHistoryStart,
   options: LineHistoryKeyOptions,
@@ -346,13 +365,15 @@ export const repoLineHistoryQuery = (
     account: "local",
     stream: true,
     historyDependent: true,
-    queryKey: repoLineHistoryPageKey(repoPath, start, options, from, walk),
+    queryKey: repoLineHistoryPageKey(scope, repoPath, start, options, from, walk),
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: experimental_streamedQuery<LineHistoryRecord, PageState>({
       streamFn: ({ signal }) => {
         const params = lineHistoryParams(start, options, from, walk);
-        return apiNdjson<LineHistoryRecord>(
-          `${repoApiPath(repoPath)}/line-history?${params}`,
+        return scopedRepoApiNdjson<LineHistoryRecord>(
+          scope,
+          repoPath,
+          `/line-history?${params}`,
           signal,
         );
       },
@@ -369,6 +390,7 @@ export const useLineHistory = (
   const surface = useContext(DiffSurfaceContext);
   const activeCommit = useUi((state) => state.activeCommit);
   const commitTarget = surface.kind === "commit" ? surface : activeCommit;
+  const commitScope = commitTabScope(commitTarget);
   const pr = useUi((state) => state.pr);
   const snapshotId = useSnapshotId(pr, { enabled: false });
   const effectiveSnapshotId = snapshotId ?? "unbound";
@@ -376,7 +398,7 @@ export const useLineHistory = (
   const hasPrIdentity =
     commitTarget === null && pr !== null && start !== null && snapshotId !== undefined;
   const identity = hasCommitIdentity
-    ? JSON.stringify(["repo", commitTarget.repoPath, start, options])
+    ? JSON.stringify(["repo", readScopeKey(commitScope), commitTarget.repoPath, start, options])
     : hasPrIdentity && pr
       ? JSON.stringify([prKey(pr), effectiveSnapshotId, start, options])
       : null;
@@ -390,7 +412,14 @@ export const useLineHistory = (
   const results = useQueries({
     queries: pages.map((page) => {
       if (hasCommitIdentity && start) {
-        return repoLineHistoryQuery(commitTarget.repoPath, start, options, page.from, page.walk);
+        return repoLineHistoryQuery(
+          commitScope,
+          commitTarget.repoPath,
+          start,
+          options,
+          page.from,
+          page.walk,
+        );
       }
       if (hasPrIdentity && pr && snapshotId !== undefined && start) {
         return lineHistoryQuery(pr, snapshotId, start, options, page.from, page.walk);
@@ -411,7 +440,7 @@ export const useLineHistory = (
     if (!stale || !start) return;
     if (hasCommitIdentity) {
       client.removeQueries({
-        queryKey: repoLineHistoryBase(commitTarget.repoPath, start, options),
+        queryKey: repoLineHistoryBase(commitScope, commitTarget.repoPath, start, options),
       });
     } else if (pr) {
       client.removeQueries({ queryKey: lineHistoryBase(pr, effectiveSnapshotId, start, options) });

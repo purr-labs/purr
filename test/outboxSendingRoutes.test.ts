@@ -20,10 +20,10 @@ const empty = (field: string): string =>
     },
   });
 
-/** Marks the PR's first outbox entry `sending` on disk, as a process killed mid-post leaves it. */
+/** Marks the PR's first outbox entry `maybe-sent` on disk, as a process killed mid-post leaves it. */
 const mark = (stateDirectory: string): void => {
   const outbox = loadOutbox("octo/smoke", 1, stateDirectory)!;
-  outbox.entries[0]!.sending = true;
+  outbox.entries[0]!.dispatch = "maybe-sent";
   saveOutbox(outbox, stateDirectory);
 };
 
@@ -81,7 +81,10 @@ void test("editing or deleting the entry being posted answers 409 outbox-sending
   assert.equal((await send("POST", "outbox/adopt", { entryIds: [entryId] })).status, 200);
   await posting.reached();
   try {
-    assert.equal(loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries[0]?.sending, true);
+    assert.equal(
+      loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries[0]?.dispatch,
+      "maybe-sent",
+    );
 
     const edit = await send("PATCH", "review/conversation", {
       id: `local:${entryId}`,
@@ -105,7 +108,7 @@ void test("editing or deleting the entry being posted answers 409 outbox-sending
   assert.equal(loadOutbox("octo/smoke", 1, server.stateDirectory), null, "posted and removed");
 });
 
-void test("a leftover sending mark is cleared on a fresh acquisition, not on a held ledger", async (t) => {
+void test("a leftover maybe-sent mark turns into indeterminate on a fresh acquisition, not on a held ledger", async (t) => {
   // user2 isn't signed in: the entry is held, so no replay re-marks or posts it.
   let entryId = "";
   const { server, send } = await start(t, (stateDirectory) => {
@@ -119,15 +122,19 @@ void test("a leftover sending mark is cleared on a fresh acquisition, not on a h
     ).id;
     mark(stateDirectory);
   });
-  const sendingOf = () => loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries[0]?.sending;
+  const dispatchOf = () => loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries[0]?.dispatch;
 
   assert.equal((await fetch(`${server.pr}/session`)).status, 200);
-  assert.equal(sendingOf(), undefined, "the fresh acquisition cleared the crash's mark");
+  assert.equal(
+    dispatchOf(),
+    "indeterminate",
+    "the fresh acquisition settles the crash's mark to indeterminate",
+  );
 
   // A mark met while this process holds the PR is not a crash's: the held ledger keeps it.
   mark(server.stateDirectory);
   assert.equal((await fetch(`${server.pr}/session`)).status, 200);
-  assert.equal(sendingOf(), true);
+  assert.equal(dispatchOf(), "maybe-sent");
   const discard = await send("POST", "outbox/discard", { entryIds: [entryId] });
   assert.equal(discard.status, 409);
   assert.equal(await codeOf(discard), "outbox-sending");

@@ -50,6 +50,7 @@ import {
   notesKey,
   mergeBoxKey,
   recentPrsKey,
+  resolvePrKey,
   reviewKey,
   sessionKey,
   statusKey,
@@ -1425,6 +1426,49 @@ describe("a signed-out default account", () => {
       "purr's default account @octocat is signed out. This tab keeps working as @hubot.",
     );
     expect(screen.getByRole("button", { name: "PR details" })).toBeTruthy();
+  });
+
+  it("asks no sign-in of a restored tab while it opens, nor of the local change it turns out to be", async () => {
+    const answered = Promise.withResolvers<PrRefPayload>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) =>
+        input === "/api/prs/resolve"
+          ? answered.promise.then(
+              (ref) =>
+                new Response(JSON.stringify({ ref }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+            )
+          : Promise.resolve(offlineResponse()),
+      ),
+    );
+    uninstall = installPrScope();
+    await setAccountRevision("rev-default");
+    const local: PrRefPayload = {
+      ...testRef(11, { repoPath: "octo/purr" }),
+      locator: "testlocal:octo/purr#11",
+      needsAccount: false,
+    };
+    // Restored with its locator alone: nothing says yet whether it needs an account.
+    const bare = { locator: local.locator };
+    resetUi({ pr: bare, tabs: [bare], booted: true });
+    queryClient.setQueryData(
+      authKey(),
+      makeAuth({ state: "signed-out", login: null, anyCanAct: true }),
+    );
+    launchOnSharedClient();
+    await waitFor(() => expect(document.querySelector("main[data-pr-loading]")).not.toBeNull());
+    expect(document.querySelector("[data-default-sign-in]")).toBeNull();
+    expect(document.querySelector("main[data-signin]")).toBeNull();
+
+    answered.resolve(local);
+    await waitFor(() =>
+      expect(queryClient.getQueryState(resolvePrKey(local.locator))?.status).toBe("success"),
+    );
+    expect(document.querySelector("[data-default-sign-in]")).toBeNull();
+    expect(document.querySelector("main[data-signin]")).toBeNull();
   });
 
   it("shows the Sign in screen when no identity can act, with a PR or without", async () => {

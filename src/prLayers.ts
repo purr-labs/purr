@@ -57,10 +57,7 @@ export interface ViewerReview {
   /** Viewer-only conversation comments (outbox `local`) with their index. */
   conversation: { index: number; comment: ConversationCommentPayload }[];
   /** View metadata carried through unchanged. */
-  meta: Pick<
-    ReviewPayload,
-    "stamp" | "ackStamp" | "outboxWrite" | "writeUnconfirmed" | "offline" | "heldOutbox"
-  >;
+  meta: Pick<ReviewPayload, "stamp" | "receipt" | "writeUnconfirmed" | "offline" | "heldOutbox">;
   /** The split payload's top-level key order, which differs between producers. */
   keys: string[];
 }
@@ -120,8 +117,8 @@ const CONVERSATION_KEYS = [
 ];
 const META_KEYS = [
   "stamp",
-  "ackStamp",
-  "outboxWrite",
+  "receipt",
+  "outboxStamp",
   "writeUnconfirmed",
   "offline",
   "heldOutbox",

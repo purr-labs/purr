@@ -12,11 +12,13 @@ import type { AuthPayload, GhAccountsPayload, PrActingPayload } from "@purr/api-
 import { api, ApiError, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { youOf } from "../lib/you.ts";
+import { useUi } from "../store.ts";
 import { ActivePrActingContext, actingOf, rereadActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
+import { useResolvedPr } from "./resolve.ts";
 import { authKey, ghAccountsKey, prKey, usageKey } from "./keys.ts";
 
-import type { PrTab } from "../lib/prRef.ts";
+import { scopePr, type PrTab } from "../lib/prRef.ts";
 export const authQuery = (): QueryDef<AuthPayload, DefaultError, ReturnType<typeof authKey>> =>
   defineQuery({
     class: "live",
@@ -83,9 +85,13 @@ export const WebOriginContext = createContext<string | undefined | null>(null);
  */
 export const useWebUrl = (): WebUrlBuilder | undefined => {
   const origin = useContext(WebOriginContext) ?? undefined;
+  const webLinks = useUi((state) => state.pr?.webLinks);
   return useMemo(
-    () => (origin === undefined ? undefined : (path: string) => webUrl(origin, path)),
-    [origin],
+    () =>
+      origin === undefined || webLinks === false
+        ? undefined
+        : (path: string) => webUrl(origin, path),
+    [origin, webLinks],
   );
 };
 
@@ -116,6 +122,7 @@ export const useActingLogin = (pr?: PrTab | null): string | null => {
   const auth = useContext(CachedAuthContext) ?? undefined;
   const active = useContext(ActivePrActingContext);
   if (auth === undefined) return null;
+  if (pr?.needsAccount === false) return null;
   const acting =
     pr === undefined || pr === null
       ? undefined
@@ -130,8 +137,44 @@ export const useActingLogin = (pr?: PrTab | null): string | null => {
 };
 
 /**
+ * What the change on screen asks of an account while the default account is signed out: an
+ * account (`needs-account`; with no change on screen too), none (`no-account`: a change a local
+ * provider serves), or nothing yet (`opening`: a tab restored with its locator alone, while the
+ * server reads what it names; a ref it does not resolve, or a read that failed, needs one as any
+ * other change). Null while the default account is not signed out: nothing is read then. The Sign
+ * in screen and the sign-in notice both stand on this one value.
+ */
+export type AccountRequirement = "needs-account" | "no-account" | "opening";
+
+export const useSignedOutRequirement = (
+  auth: AuthPayload | undefined,
+): AccountRequirement | null => {
+  // The change on screen: the PR, or the one a commit view was opened from.
+  const needsAccount = useUi((state) =>
+    state.activeCommit === null
+      ? state.pr?.needsAccount
+      : scopePr(state.activeCommit.scope)?.needsAccount,
+  );
+  const locator = useUi(
+    (state) =>
+      (state.activeCommit === null ? state.pr : scopePr(state.activeCommit.scope))?.locator ?? null,
+  );
+  const signedOut = auth?.state === "signed-out";
+  const opening = signedOut && needsAccount === undefined ? locator : null;
+  const resolved = useResolvedPr(opening);
+  if (!signedOut) return null;
+  if (needsAccount === false) return "no-account";
+  if (opening !== null) {
+    if (resolved.isPending) return "opening";
+    if (resolved.data?.ref?.needsAccount === false) return "no-account";
+  }
+  return "needs-account";
+};
+
+/**
  * Whether the Sign in screen stands in for what is on screen: the default
- * account is signed out, and no other identity serves it. A PR the server
+ * account is signed out, what is on screen needs an account
+ * (`useSignedOutRequirement`), and no other identity serves it. A PR the server
  * serves as another identity (its acting answer, `servedByAnotherIdentity`)
  * stays open, with its toolbar and shortcuts, and the default's sign-in is a
  * notice instead; unless that identity is signed out too (its session refused
@@ -145,8 +188,9 @@ export const useActingLogin = (pr?: PrTab | null): string | null => {
  */
 export const useSignInScreen = (auth: AuthPayload | undefined, sessionError: unknown): boolean => {
   const active = useContext(ActivePrActingContext);
+  const requirement = useSignedOutRequirement(auth);
   const globalRevision = useAccountRevision();
-  if (auth?.state !== "signed-out") return false;
+  if (auth?.state !== "signed-out" || requirement !== "needs-account") return false;
   if (auth.anyCanAct !== undefined) return !auth.anyCanAct;
   if (active?.pr == null || !servedByAnotherIdentity(active.acting, globalRevision)) return true;
   return sessionError instanceof ApiError && sessionError.code === "identity-signed-out";

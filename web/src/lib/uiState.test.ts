@@ -423,6 +423,56 @@ describe("validated reads", () => {
     });
   });
 
+  it("round-trips needsAccount, subjectsKey and webLinks on saved tabs and ignores invalid values", async () => {
+    const validLocal = {
+      locator: "testlocal:local:sandbox#1",
+      repoPath: "local/sandbox",
+      repoName: "sandbox",
+      repoOwner: "local",
+      number: 1,
+      needsAccount: false,
+      subjectsKey: "testlocal",
+      webLinks: false,
+    };
+    const validGithub = {
+      locator: "github:github.com:octo/purr#7",
+      repoPath: "octo/purr",
+      repoName: "purr",
+      repoOwner: "octo",
+      number: 7,
+      needsAccount: true,
+      subjectsKey: "github",
+      webLinks: true,
+    };
+    const malformed = {
+      locator: "github:github.com:octo/purr#8",
+      repoPath: "octo/purr",
+      repoName: "purr",
+      repoOwner: "octo",
+      number: 8,
+      needsAccount: "yes",
+      subjectsKey: "",
+      webLinks: 1,
+    };
+    served = {
+      global: {},
+      prs: {},
+      session: { tabs: [validLocal, validGithub, malformed], activeTab: validLocal.locator },
+    };
+    await loadUiState();
+    expect(readSession().tabs).toEqual([
+      validLocal,
+      validGithub,
+      {
+        locator: "github:github.com:octo/purr#8",
+        repoPath: "octo/purr",
+        repoName: "purr",
+        repoOwner: "octo",
+        number: 8,
+      },
+    ]);
+  });
+
   /* ------------------------------------------------ tabActing (PR 4a) */
 
   it("tabActing is restored for open tabs only", async () => {

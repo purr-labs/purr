@@ -8,7 +8,7 @@ import { excerptQuery } from "./diff.ts";
 
 it("Refresh for PR A does not wait for a different PR's in-flight excerpt", async () => {
   const h = createProductionHarness();
-  resetUi({ pr: fixtureRef, tabs: [fixtureRef] });
+  resetUi({ pr: fixtureRef, tabs: [fixtureRef, testRef(99)] });
   h.client.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession());
   h.network.respond("/refresh", () => makeSession());
   h.network.respond("/review", () => emptyReview);

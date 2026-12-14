@@ -12,7 +12,14 @@ import {
 } from "@purr/api-types";
 import { setActive, withoutIdentity } from "../src/account/settings.ts";
 import { builtIdentityKey } from "./helpers/builtKeys.ts";
-import { asHubot, eventually, hubot, ref2, startWith } from "./helpers/multiAccountServer.ts";
+import {
+  answerBuildAs,
+  asHubot,
+  eventually,
+  hubot,
+  ref2,
+  startWith,
+} from "./helpers/multiAccountServer.ts";
 
 type Started = Awaited<ReturnType<typeof startWith>>;
 
@@ -199,9 +206,9 @@ const minted = async (s: Started, incarnation: string): Promise<string> => {
   const res = await mint(s, incarnation, [ATTACHMENT]);
   assert.equal(res.status, 200, await res.clone().text());
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-  const [url] = ((await res.json()) as AssetUrlsPayload).urls;
-  assert.ok(url);
-  return `${new URL(s.pr).origin}${url}`;
+  const [entry] = ((await res.json()) as AssetUrlsPayload).urls;
+  assert.equal(entry?.kind, "minted");
+  return `${new URL(s.pr).origin}${entry.url}`;
 };
 
 void test("a PR's asset is read through a URL minted for its binding, and asked for again on reuse", async (t) => {
@@ -210,22 +217,36 @@ void test("a PR's asset is read through a URL minted for its binding, and asked 
   const session = await fetch(`${s.pr}/session`);
   assert.equal(session.status, 200);
   const incarnation = incarnationOf(session);
-  // Only what the asset policy reads is minted.
+  const ownOrigin = new URL(s.pr).origin;
+  // Each URL gets one disposition: minted for an asset, direct for another origin's http(s) URL,
+  // blocked for purr's own origin (legacy proxy included), non-http(s) schemes and bad URLs.
   const res = await mint(s, incarnation, [
     ATTACHMENT,
     "https://evil.example/x.png",
     "http://github.com/user-attachments/assets/x",
     "https://api.github.com/user",
     "not a url",
+    `${ownOrigin}/api/asset-proxy?url=${encodeURIComponent(ATTACHMENT)}`,
+    `${ownOrigin}/api/session`,
+    "javascript:alert(1)",
   ]);
   assert.equal(res.status, 200, await res.clone().text());
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
   const { urls } = (await res.json()) as AssetUrlsPayload;
-  assert.equal(urls.length, 5);
-  assert.ok(urls[0]?.startsWith(`${new URL(s.pr).pathname}/asset/`), urls[0] ?? "");
-  assert.deepEqual(urls.slice(1), [null, null, null, null]);
+  assert.equal(urls.length, 8);
+  assert.equal(urls[0]?.kind, "minted");
+  assert.ok(urls[0].url.startsWith(`${new URL(s.pr).pathname}/asset/`), urls[0].url);
+  assert.deepEqual(urls.slice(1), [
+    { kind: "direct" },
+    { kind: "direct" },
+    { kind: "direct" },
+    { kind: "blocked" },
+    { kind: "blocked" },
+    { kind: "blocked" },
+    { kind: "blocked" },
+  ]);
 
-  const url = `${new URL(s.pr).origin}${urls[0]}`;
+  const url = `${ownOrigin}${urls[0].url}`;
   const read = await fetch(url);
   assert.equal(read.status, 200, await read.clone().text());
   assert.deepEqual(Buffer.from(await read.arrayBuffer()), PNG);
@@ -590,4 +611,35 @@ void test("a hovercard read whose default user is replaced elsewhere is refused,
   read.release();
   await refusedWithNoBytes(await reading);
   assert.equal(s.hook.incarnationOf(s.ref), null);
+});
+
+void test("raw image URLs built under one binding and first requested after rebind are refused with no bytes on both raw routes", async (t) => {
+  const s = await startWith(t, "purr-scoped-raw-incarnation-", { others: [hubot] });
+  const session = await fetch(`${s.pr}/session`);
+  assert.equal(session.status, 200);
+  const asOctocat = incarnationOf(session);
+  const prRaw = `${s.pr}/raw?path=file.txt&rev=${s.head.oid}&incarnation=${encodeURIComponent(asOctocat)}`;
+  const repoRaw = `${s.pr}/repo/octo/smoke/raw?path=file.txt&rev=${s.head.oid}&incarnation=${encodeURIComponent(asOctocat)}`;
+  // Rebind to hubot before the raw URLs are ever requested.
+  await s.hook.rebind(s.ref, asHubot);
+  answerBuildAs(s.gh, 1, s.head.oid, hubot.login);
+  const asHubotInc = s.hook.incarnationOf(s.ref)?.incarnation;
+  assert.ok(asHubotInc && asHubotInc !== asOctocat);
+  for (const url of [prRaw, repoRaw]) {
+    const stale = await fetch(url);
+    const body = await stale.text();
+    assert.equal(stale.status, 409, `${url}: ${body}`);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+    assert.equal((JSON.parse(body) as { code?: unknown }).code, "binding-gone", url);
+    assert.ok(!body.includes("line1"), `${url}: leaked raw bytes after rebind`);
+  }
+  // Current incarnation is served on both raw routes.
+  for (const url of [
+    `${s.pr}/raw?path=file.txt&rev=${s.head.oid}&incarnation=${encodeURIComponent(asHubotInc)}`,
+    `${s.pr}/repo/octo/smoke/raw?path=file.txt&rev=${s.head.oid}&incarnation=${encodeURIComponent(asHubotInc)}`,
+  ]) {
+    const fresh = await fetch(url);
+    assert.equal(fresh.status, 200, `${url}: ${await fresh.clone().text()}`);
+    assert.equal(await fresh.text(), "line1\nline2\n");
+  }
 });

@@ -9,7 +9,7 @@
 // The policy is strictly deny-by-default:
 //   - A fixed, conservative allowlist of elements and attributes.
 //   - URL schemes restricted to http, https, mailto, plus purr-internal relative
-//     paths starting with `/` (preserving `/api/asset-proxy` attachment routing).
+//     paths starting with `/` (purr's own scoped asset and raw image routes).
 //   - data: URIs are explicitly refused even on <img>, overriding DOMPurify's
 //     permissive default for images to avoid script smuggling or payload injection.
 //   - Class names are filtered by value: only classes emitted by purr or role classes

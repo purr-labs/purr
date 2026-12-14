@@ -1,4 +1,6 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
+import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
+import { ReadScopeProvider } from "../lib/readScope.tsx";
 import {
   ActivePrActingContext,
   ActivePrRevisionContext,
@@ -26,18 +28,24 @@ export const PrRevisionProvider = ({ children }: { children: ReactNode }): React
   const { revision, acting } = useActivePrValues(pr);
   const auth = useCachedAuth();
   const participants = useMentionParticipantsValue(pr, revision.revision);
+  const readScope = useMemo(
+    () => (pr !== null ? prReadScope({ locator: pr.locator }) : GLOBAL_READ_SCOPE),
+    [pr?.locator],
+  );
   return (
-    <ActivePrRevisionContext.Provider value={revision}>
-      <ActivePrActingContext.Provider value={acting}>
-        <CachedAuthContext.Provider value={auth}>
-          <WebOriginContext.Provider value={auth?.webOrigin ?? undefined}>
-            <MentionParticipantsContext.Provider value={participants}>
-              {children}
-            </MentionParticipantsContext.Provider>
-          </WebOriginContext.Provider>
-        </CachedAuthContext.Provider>
-      </ActivePrActingContext.Provider>
-    </ActivePrRevisionContext.Provider>
+    <ReadScopeProvider scope={readScope}>
+      <ActivePrRevisionContext.Provider value={revision}>
+        <ActivePrActingContext.Provider value={acting}>
+          <CachedAuthContext.Provider value={auth}>
+            <WebOriginContext.Provider value={auth?.webOrigin ?? undefined}>
+              <MentionParticipantsContext.Provider value={participants}>
+                {children}
+              </MentionParticipantsContext.Provider>
+            </WebOriginContext.Provider>
+          </CachedAuthContext.Provider>
+        </ActivePrActingContext.Provider>
+      </ActivePrRevisionContext.Provider>
+    </ReadScopeProvider>
   );
 };
 

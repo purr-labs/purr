@@ -1,11 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
+import { fireEvent, render as renderInto, screen } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "../queryClient.ts";
 import type { DiffFile } from "@purr/api-types";
 import { isImageFilename, isSvgFilename } from "../lib/diff.ts";
 import { ImageDiffView } from "./ImageDiffView.tsx";
 import { emptyChurn, fixtureRef, makeRangeView, makeSession, resetUi } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { NO_PLACE_KEEPING, PlaceKeeperContext, type PlaceKeeper } from "../lib/placeKeeper.ts";
+import { installPrScope } from "../queries/acting.ts";
+
+// The view reads the PR's binding incarnation, which its image URLs carry.
+const withQueries = ({ children }: { children: ReactNode }): ReactNode => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+);
+const render = (ui: ReactElement) => renderInto(ui, { wrapper: withQueries });
 
 const makeImageFile = (overrides?: Partial<DiffFile>): DiffFile => ({
   oldPath: "assets/logo.png",
@@ -86,6 +96,32 @@ describe("ImageDiffView", () => {
     expect(afterImg.getAttribute("src")).toContain(
       "/api/pr/L1/raw?path=assets%2Flogo.png&rev=head",
     );
+  });
+
+  it("a local change's images read its own repository's files at once, with no account and no binding", () => {
+    const local = {
+      locator: "testlocal:octo/purr#9",
+      repoPath: "octo/purr",
+      repoName: "purr",
+      repoOwner: "octo",
+      number: 9,
+      needsAccount: false,
+    };
+    const uninstall = installPrScope();
+    try {
+      resetUi({ booted: true, pr: local, tabs: [local] });
+      render(<ImageDiffView file={makeImageFile()} scope="head" session={session} />);
+      const prefix =
+        "/api/pr/testlocal%3Aocto%2Fpurr%239/repo/octo/purr/raw?path=assets%2Flogo.png";
+      expect(screen.getByAltText("Before: assets/logo.png").getAttribute("src")).toBe(
+        `${prefix}&rev=base-sha`,
+      );
+      expect(screen.getByAltText("After: assets/logo.png").getAttribute("src")).toBe(
+        `${prefix}&rev=head-sha`,
+      );
+    } finally {
+      uninstall();
+    }
   });
 
   it("a since scope's before image waits for its baseline, then reads it (never another rev)", () => {

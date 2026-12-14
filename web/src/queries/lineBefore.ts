@@ -1,11 +1,11 @@
 import { useMemo } from "react";
 import { useQuery, type DefaultError, type UseQueryOptions } from "@tanstack/react-query";
 import type { LineBeforePayload } from "@purr/api-types";
-import { api } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { lineBeforeDisabledKey, lineBeforeKey, type LineBeforeAsk } from "./keys.ts";
-import { repoApiPath } from "../lib/prRef.ts";
+import { scopedRepoApi } from "./repoRead.ts";
+import { readScopeKey } from "../lib/prRef.ts";
 
 export type { LineBeforeAsk };
 
@@ -23,7 +23,7 @@ export const lineBeforeQuery = (
         path: ask.path,
         line: String(ask.line),
       });
-      return api<LineBeforePayload>(`${repoApiPath(ask.repoPath)}/line-before?${params}`);
+      return scopedRepoApi<LineBeforePayload>(ask.scope, ask.repoPath, `/line-before?${params}`);
     },
   });
 
@@ -44,9 +44,10 @@ export const fetchLineBefore = async (ask: LineBeforeAsk): Promise<LineBeforePay
 };
 
 export const useCachedLineBefore = (ask: LineBeforeAsk | null): LineBeforePayload | undefined => {
+  const scopeKey = ask ? readScopeKey(ask.scope) : "";
   const options = useMemo(
     () => (ask ? { ...lineBeforeQuery(ask), enabled: false } : lineBeforeDisabledQueryOptions),
-    [ask?.repoPath, ask?.rev, ask?.path, ask?.line, ask?.history],
+    [scopeKey, ask?.repoPath, ask?.rev, ask?.path, ask?.line, ask?.history],
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const result = useQuery(options as UseQueryOptions<LineBeforePayload>);

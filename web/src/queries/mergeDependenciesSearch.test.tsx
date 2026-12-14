@@ -63,6 +63,7 @@ import {
 import { checkAnnotationsQuery, useCheckAnnotations } from "./checkAnnotations.ts";
 import { searchQuery, useSearch } from "./search.ts";
 import { mentionableQuery } from "./mentions.ts";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { userProfileQuery } from "./userProfile.ts";
 import { bootQuery } from "./boot.ts";
 import { recentPrsQuery } from "./recentPrs.ts";
@@ -100,7 +101,6 @@ import {
   jumpToAnnotation,
   refreshPr,
 } from "../actions.ts";
-import { useImageUrlResolver } from "../queries.ts";
 import { useUi } from "../store.ts";
 
 const pr: PrRefPayload = fixtureRef;
@@ -706,7 +706,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       await waitFor(() => expect(urls.some((u) => u.startsWith("/api/pr/L1/search"))).toBe(true));
     });
 
-    it("definition lookups take the PR route in the PR's repository and the repository route elsewhere", async () => {
+    it("definition lookups take the PR route in the PR's repository, the PR's repo read for another, and the repository route in a global commit tab", async () => {
       queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
       const urls: string[] = [];
       vi.stubGlobal(
@@ -729,9 +729,12 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       await waitFor(() => expect(r.result.current.isSuccess).toBe(true));
       expect(urls.at(-1)).toMatch(/^\/api\/pr\/L1\/definition\?/);
 
-      // A file of another repository, opened beside the PR.
+      // A file of another repository, opened beside the PR: still read as the PR (the server
+      // answers repo-mismatch), never globally.
       r.rerender({ p: { ...base, repoPath: "octo/lib" } as typeof base });
-      await waitFor(() => expect(urls.at(-1)).toMatch(/^\/api\/repos\/octo\/lib\/definition\?/));
+      await waitFor(() =>
+        expect(urls.at(-1)).toMatch(/^\/api\/pr\/L1\/repo\/octo\/lib\/definition\?/),
+      );
 
       // A commit tab: its repository, with the diff's commit and parent.
       await act(async () => {
@@ -909,44 +912,6 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       });
 
       await waitFor(() => expect(r.result.current.data?.head).toBe("B"));
-    });
-
-    it("relative PR image URLs carry the pinned snapshot on the raw route", () => {
-      queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
-      const r = renderHook(() => useImageUrlResolver(), { wrapper: createWrapper(queryClient) });
-      const url = new URL(r.result.current("./image.png"), "http://localhost");
-      expect(url.searchParams.get("snapshot")).toBe("A");
-    });
-
-    it("boot-host image resolver observes updates without bootstrapping", async () => {
-      const fetchMock = vi.fn(() => new Promise(() => {}));
-      vi.stubGlobal("fetch", fetchMock);
-
-      queryClient.setQueryData(bootQuery().queryKey, {
-        host: "github.com",
-        initialPr: null,
-        currentRepo: null,
-        viewer: "octocat",
-        historyPolicy: "eager",
-      });
-      const r = renderHook(() => useImageUrlResolver(), { wrapper: createWrapper(queryClient) });
-
-      const asset = "https://acme.ghe.com/user-attachments/assets/id";
-      expect(r.result.current(asset)).toBe(asset);
-
-      await act(async () => {
-        queryClient.setQueryData(bootQuery().queryKey, {
-          host: "acme.ghe.com",
-          initialPr: null,
-          currentRepo: null,
-          viewer: "octocat",
-          historyPolicy: "eager",
-        });
-        await new Promise((res) => setTimeout(res, 0));
-      });
-
-      expect(r.result.current(asset)).toContain("/api/asset-proxy?");
-      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 
@@ -1170,8 +1135,10 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       expect(browsePrsQuery(bParams).queryKey).toEqual(browseKey(bParams));
       expect(browsePrsQuery(bParams).meta.class).toBe("on-demand");
 
-      expect(userProfileQuery("Octocat").queryKey).toEqual(userProfileKey("Octocat"));
-      expect(userProfileQuery("Octocat").meta.class).toBe("on-demand");
+      expect(userProfileQuery(GLOBAL_READ_SCOPE, "Octocat").queryKey).toEqual(
+        userProfileKey(GLOBAL_READ_SCOPE, "Octocat"),
+      );
+      expect(userProfileQuery(GLOBAL_READ_SCOPE, "Octocat").meta.class).toBe("on-demand");
 
       expect(mentionableQuery(pr, "dev").queryKey).toEqual(mentionableKey(pr, "dev"));
       expect(mentionableQuery(pr, "dev").meta.class).toBe("on-demand");

@@ -51,6 +51,9 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     repoName: "purr",
     repoOwner: "octo",
     number: 7,
+    needsAccount: true,
+    subjectsKey: "github",
+    webLinks: true,
   };
   const prB: PrRefPayload = {
     locator: "L12",
@@ -58,6 +61,9 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     repoName: "widgets",
     repoOwner: "octo",
     number: 12,
+    needsAccount: true,
+    subjectsKey: "github",
+    webLinks: true,
   };
 
   beforeEach(async () => {
@@ -165,9 +171,10 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     expect(useUi.getState().identities[prA.locator]?.title).toBe("PR A Title");
     expect(useUi.getState().identities[prB.locator]?.title).toBe("PR B Title");
 
-    // B. An old-account result is inert after revision.
+    // B. An old-account write answered after the revision settles by its own answer.
     response.resolve({ body: "draft" });
-    await expect(write).rejects.toThrow();
+    // The write's own answer is its outcome; only its content, the old binding's, is dropped.
+    await expect(write).resolves.toEqual({ body: "draft" });
 
     // D. Viewer queries are removed/reset immediately
     expect(client.getQueryData(reviewDef.queryKey)).toBeUndefined();
@@ -474,7 +481,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     });
   });
 
-  it("an old description mutation is inert after a revision", async () => {
+  it("an old description write answered after a revision succeeds, and adopts nothing", async () => {
     const client = harness.client;
     const def = sessionQuery(prA);
     const old = makeSession();
@@ -486,7 +493,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     await setAccountRevision("rev-B");
     await handleAccountRevisionChange();
     response.resolve({ body: "draft" });
-    await expect(write).rejects.toThrow();
+    // The write's own answer is its outcome; only its content, the old binding's, is dropped.
+    await expect(write).resolves.toEqual({ body: "draft" });
     expect(client.getQueryData(def.queryKey)).toEqual(old);
   });
 

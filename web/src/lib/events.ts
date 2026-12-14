@@ -58,6 +58,7 @@ import { onSnapshotChanged } from "../queries/snapshot.ts";
 import { installViewReaction } from "./viewReaction.ts";
 import { settleMergeOperation } from "./mergeOperations.ts";
 import { parseScope, type SessionWithRanges } from "./scope.ts";
+import { commitTabScope } from "./readScope.tsx";
 import { useUi } from "../store.ts";
 import { resendPresence, startPresence, windowId } from "./presence.ts";
 import { isPrRepo } from "./prRef.ts";
@@ -190,15 +191,19 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
         activeCommit.oid.startsWith(payload.head));
     if (!commitMatches) return false;
     const { repoPath, oid } = activeCommit;
+    const commitScope = commitTabScope(activeCommit);
     const s = getCoalescingState();
     s.pendingMoveActions.set(`repo:${repoPath}@${oid}`, () => {
-      void queryClient.invalidateQueries({ queryKey: repoMovesPrefix(repoPath, oid) });
+      void queryClient.invalidateQueries({ queryKey: repoMovesPrefix(commitScope, repoPath, oid) });
       if (
         queryClient
           .getQueryCache()
-          .find({ queryKey: repoSymbolsPrefix(repoPath, oid), exact: false }) !== undefined
+          .find({ queryKey: repoSymbolsPrefix(commitScope, repoPath, oid), exact: false }) !==
+        undefined
       ) {
-        void queryClient.invalidateQueries({ queryKey: repoSymbolsPrefix(repoPath, oid) });
+        void queryClient.invalidateQueries({
+          queryKey: repoSymbolsPrefix(commitScope, repoPath, oid),
+        });
       }
     });
     scheduleMoveCoalesceFlush(s);
@@ -278,7 +283,12 @@ export const handleFormattingUpdated = (data: string): boolean => {
     ) {
       return false;
     }
-    const queryKey = repoSymbolsPrefix(activeCommit.repoPath, activeCommit.oid, payload.path);
+    const queryKey = repoSymbolsPrefix(
+      commitTabScope(activeCommit),
+      activeCommit.repoPath,
+      activeCommit.oid,
+      payload.path,
+    );
     void queryClient
       .cancelQueries({ queryKey })
       .then(() => queryClient.invalidateQueries({ queryKey }));
@@ -749,7 +759,11 @@ export const handleEventsOpen = (reconnect = true): void => {
   const { activeCommit, hideWhitespace, pr, scope, tabs } = useUi.getState();
   if (activeCommit) {
     void queryClient.invalidateQueries({
-      queryKey: repoMovesPrefix(activeCommit.repoPath, activeCommit.oid),
+      queryKey: repoMovesPrefix(
+        commitTabScope(activeCommit),
+        activeCommit.repoPath,
+        activeCommit.oid,
+      ),
     });
   }
   const cachedPrs = cachedSessionPrs();

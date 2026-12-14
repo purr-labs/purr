@@ -27,9 +27,14 @@ const declaredGlobalRoutes = (): string[] => {
   return [...new Set([...keys, ...patterns])].toSorted();
 };
 
+/**
+ * A PR's images: read only through its scoped tails. The global asset proxy that read them is
+ * retired, and answers every form 410 `retired`.
+ */
+const PR_IMAGES = ["GET asset/<token>", "POST asset-urls"] as const;
+
 /** A global read derived from a PR, and the scoped tails (under `/api/pr/<change>/`) serving it. */
 const PR_DERIVED: Record<string, readonly string[]> = {
-  "GET /api/asset-proxy": ["GET asset/<token>", "POST asset-urls"],
   USER_PATH: ["GET user/<login>"],
   REPOS_PATH: ["GET repo/<owner>/<repo>/<tail>", "POST repo/<owner>/<repo>/<tail>"],
 };
@@ -72,6 +77,7 @@ const NOT_PR_DERIVED: Record<string, string> = {
   UI_STATE_PR_PATH: "app state: a PR's UI bucket, written with nothing of the PR read",
   RETIRED_PR_API_PATH: "refused: an outdated page's route shape",
   RETIRED_UI_STATE_PR_PATH: "refused: an outdated page's route shape",
+  GLOBAL_ASSET_URLS_PATH: "images on a surface that reads for no change, judged with no account",
   "GET /api/usage": "usage reporting",
   "PUT /api/usage": "usage reporting",
   "POST /api/usage/notice": "usage reporting",
@@ -111,7 +117,7 @@ void test("each PR-derived read's scoped route refuses a PR with no binding, and
   };
   assert.deepEqual(
     Object.keys(requests).toSorted(),
-    [...Object.values(PR_DERIVED).flat(), "GET raw", "GET line-history"].toSorted(),
+    [...Object.values(PR_DERIVED).flat(), ...PR_IMAGES, "GET raw", "GET line-history"].toSorted(),
   );
   const before = s.gh.requests().length;
   for (const [route, [url, init]] of Object.entries(requests)) {
@@ -166,7 +172,7 @@ void test("an account switch while any scoped route reads never delivers what it
     };
   assert.deepEqual(
     Object.keys(routes).toSorted(),
-    [...Object.values(PR_DERIVED).flat(), "GET raw", "GET line-history"].toSorted(),
+    [...Object.values(PR_DERIVED).flat(), ...PR_IMAGES, "GET raw", "GET line-history"].toSorted(),
   );
   fakeAttachmentHost(t);
   for (const [route, request] of Object.entries(routes)) {
@@ -184,7 +190,8 @@ void test("an account switch while any scoped route reads never delivers what it
     assert.equal(minting.status, 200, await minting.clone().text());
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
     const [minted] = ((await minting.json()) as AssetUrlsPayload).urls;
-    const asset = `${new URL(s.pr).origin}${minted}`;
+    assert.equal(minted?.kind, "minted");
+    const asset = `${new URL(s.pr).origin}${minted.url}`;
     // The default's next lease is issued after it switched to hubot.
     const account = s.identities.default.account;
     const lease = account.lease.bind(account);
@@ -215,4 +222,45 @@ void test("an account switch while any scoped route reads never delivers what it
       assert.equal((JSON.parse(text) as { code?: unknown }).code, "binding-gone", route);
     }
   }
+});
+
+void test("images on a surface that reads for no change are judged with no account and never minted", async (t) => {
+  const s = await startWith(t, "purr-scope-census-global-images-", {});
+  const origin = new URL(s.pr).origin;
+  const before = s.gh.requests().length;
+  const res = await fetch(`${origin}/api/asset-urls`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      urls: [
+        "https://images.example.test/purr.png",
+        ATTACHMENT,
+        "https://raw.githubusercontent.com/octo/smoke/main/logo.png",
+        `${origin}/api/asset-proxy?url=${encodeURIComponent(ATTACHMENT)}`,
+        "javascript:alert(1)",
+      ],
+    }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal(res.headers.get("x-purr-account"), null, "no account is stamped");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  assert.deepEqual(((await res.json()) as AssetUrlsPayload).urls, [
+    { kind: "direct" },
+    // An attachment is read with an account's token: with no change, none is chosen.
+    { kind: "blocked" },
+    // GitHub's public user content is read with no token: loaded as written, as before.
+    { kind: "direct" },
+    { kind: "blocked" },
+    { kind: "blocked" },
+  ]);
+  assert.equal(s.gh.requests().length, before, "GitHub is asked nothing");
+
+  // Refused for its origin before anything is read, it names no account either.
+  const foreign = await fetch(`${origin}/api/asset-urls`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: "https://evil.example" },
+    body: JSON.stringify({ urls: [] }),
+  });
+  assert.equal(foreign.status, 403);
+  assert.equal(foreign.headers.get("x-purr-account"), null, "a refusal stamps no account");
 });

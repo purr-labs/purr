@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
 import type { DefinitionPayload, DiffResponse, HighlightPayload } from "@purr/api-types";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 
 import {
   definitionKey,
@@ -1989,14 +1990,17 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
           return Promise.resolve(new Response("not found", { status: 404 }));
         }),
       );
-      queryClient.setQueryData(repoHighlightKey("octo/lib", "", "c0ffee", "src/b.ts"), {
-        blob: "b-blob",
-        language: "typescript",
-        lines: [
-          "// b",
-          '<span class="hl-keyword">export function</span> <span class="hl-fn">backoffDelay</span>() {}',
-        ],
-      } satisfies HighlightPayload);
+      queryClient.setQueryData(
+        repoHighlightKey(GLOBAL_READ_SCOPE, "octo/lib", "", "c0ffee", "src/b.ts"),
+        {
+          blob: "b-blob",
+          language: "typescript",
+          lines: [
+            "// b",
+            '<span class="hl-keyword">export function</span> <span class="hl-fn">backoffDelay</span>() {}',
+          ],
+        } satisfies HighlightPayload,
+      );
       renderSurface({ table: commitTable, rows: COMMIT_ROWS, panelId: "main" });
 
       fireEvent.click(screen.getByText("backoffDelay"), { metaKey: true });

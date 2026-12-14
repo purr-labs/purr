@@ -6,6 +6,7 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, type RenderResult } from "@testing-library/react";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import type {
   BlamePayload,
   ClonePayload,
@@ -361,7 +362,7 @@ describe("HistoryIndicator", () => {
       truncated: false,
     });
     client.setQueryData(lineHistoryDef.queryKey, emptyPage());
-    const repoBlame = repoFileBlameQuery(ref.repoPath, "h.txt", "head-sha");
+    const repoBlame = repoFileBlameQuery(GLOBAL_READ_SCOPE, ref.repoPath, "h.txt", "head-sha");
     client.getQueryCache().build(client, { queryKey: repoBlame.queryKey, meta: repoBlame.meta });
     client.setQueryData(repoBlame.queryKey, client.getQueryData<BlamePayload>(blameDef.queryKey));
     const lookalike = historyQuery(ref, "unbound", "unflagged.txt", "head-sha");

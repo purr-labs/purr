@@ -143,7 +143,7 @@ const stubFetch = (posted: Posted[]): void => {
         const payload = from === C1 ? C1_TO_HEAD : HEAD_TO_C1;
         return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
       }
-      if (url.endsWith("/review/comments") && init?.method === "POST") {
+      if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
         const body = parseBody(init);
         posted.push({ url, body });
         const review: ReviewPayload = makeReview({
@@ -367,7 +367,7 @@ const stubDeleteFetch = (posted: Posted[], pending: ReviewPayload["pending"]): v
         const payload = from === `${C0}^` ? { status: "same", hunks: [] } : NOTHING_SURVIVES;
         return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
       }
-      if (url.endsWith("/review/comments") && init?.method === "POST") {
+      if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
         posted.push({ url, body: parseBody(init) });
       }
       if (url.includes("/marks")) {
@@ -602,7 +602,7 @@ const stubPostCapture = (posted: Posted[]): void => {
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string, init?: RequestInit) => {
-      if (url.endsWith("/review/comments") && init?.method === "POST") {
+      if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
         posted.push({ url, body: parseBody(init) });
       }
       if (url.includes("/marks")) {
@@ -696,7 +696,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
         if (url.includes("/linemap?")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(NOTHING_SURVIVES) });
         }
-        if (url.endsWith("/review/comments") && init?.method === "POST") {
+        if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
           return Promise.resolve({
             ok: false,
             status: 500,
@@ -771,7 +771,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
         if (url.includes("/linemap?")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(NOTHING_SURVIVES) });
         }
-        if (url.endsWith("/review/comments") && init?.method === "POST") {
+        if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
           return new Promise((resolve) => {
             failPost = () =>
               resolve({
@@ -818,7 +818,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
             json: () => Promise.resolve({ error: "linemap exploded" }),
           });
         }
-        if (url.endsWith("/review/comments") && init?.method === "POST") {
+        if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
           posted.push({ url, body: parseBody(init) });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
@@ -868,7 +868,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
             json: () => Promise.resolve({ error: "linemap unprocessable" }),
           });
         }
-        if (url.endsWith("/review/comments") && init?.method === "POST") {
+        if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
           posted.push({ url, body: parseBody(init) });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
@@ -896,7 +896,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
         if (url.includes("/linemap?")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(NOTHING_SURVIVES) });
         }
-        if (url.endsWith("/review/comments") && init?.method === "POST") {
+        if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
           return new Promise((resolve) => {
             failPost = () =>
               resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: "boom" }) });
@@ -950,7 +950,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
         if (url.includes("/linemap?")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(NOTHING_SURVIVES) });
         }
-        if (url.endsWith("/review/comments") && init?.method === "POST") {
+        if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
           return new Promise((resolve) => {
             succeed = () =>
               resolve({ ok: true, json: () => Promise.resolve(makeReview({ pending: PENDING })) });

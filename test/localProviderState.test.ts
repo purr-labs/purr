@@ -16,11 +16,13 @@ import { dirname, join } from "node:path";
 import { localChangeFiles, localOriginDir } from "../src/providers/local/namespace.ts";
 import {
   committedInLocalState,
+  localStateReceipt,
   LocalStateCommittedError,
   LocalStateUnresolvedError,
   openLocalChangeState,
   unresolvedInLocalState,
 } from "../src/providers/local/state.ts";
+import { runAsOperation } from "../src/operations.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { recordGitLaunches } from "./helpers/gitSpawnLog.ts";
 import { withEnv } from "./helpers/env.ts";
@@ -141,6 +143,67 @@ void test("an operation failing before its refs moved is rolled back, intent and
   await next.recover();
   assert.deepEqual(next.read(), { data: { n: 0 }, refs: { [HEAD]: second } });
   assert.equal(tip(), second);
+});
+
+void test("an operation's receipt is written with its effect: committed, refused, or finished by recovery", async (t) => {
+  const { first, second } = origin(t);
+  const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
+  const receipt = (op: string) => localStateReceipt(PROVIDER, "sandbox", 1, op);
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, initial);
+
+  await runAsOperation("op-done", () =>
+    state.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } })),
+  );
+  assert.equal(receipt("op-done"), "committed");
+
+  const refusing = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
+    afterIntent: () => Promise.reject(new Error("refused")),
+  });
+  await assert.rejects(
+    runAsOperation("op-refused", () =>
+      refusing.transact(() => ({ data: { n: 2 }, refs: { [HEAD]: second } })),
+    ),
+    /refused/,
+  );
+  assert.equal(receipt("op-refused"), "refused");
+  assert.equal(receipt("op-done"), "committed", "an earlier receipt is kept");
+
+  // The process stops once the intent is recorded: recovery finishes it, and its receipt says so.
+  let stopped!: () => void;
+  const reached = new Promise<void>((done) => {
+    stopped = done;
+  });
+  const stopping = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
+    afterIntent: () => {
+      stopped();
+      return new Promise<void>(() => {});
+    },
+  });
+  void runAsOperation("op-stopped", () =>
+    stopping.transact(() => ({ data: { n: 3 }, refs: { [HEAD]: second } })),
+  );
+  await reached;
+  assert.equal(receipt("op-stopped"), undefined, "not settled while its intent stands");
+  await openLocalChangeState(PROVIDER, "sandbox", 1, initial).recover();
+  assert.equal(receipt("op-stopped"), "committed");
+  // An operation the state store never saw has no receipt: unknown, never refused.
+  assert.equal(receipt("op-never"), undefined);
+});
+
+void test("a metadata file written before receipts were kept is read, and keeps its next receipt", async (t) => {
+  const { first, second } = origin(t);
+  mkdirSync(dirname(metaFile()), { recursive: true });
+  // As an earlier purr wrote it: a state, no receipts.
+  writeFileSync(metaFile(), JSON.stringify({ data: { n: 0 }, refs: { [HEAD]: second } }));
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, () => ({
+    data: { n: 0 },
+    refs: { [HEAD]: second },
+  }));
+  assert.deepEqual(state.read(), { data: { n: 0 }, refs: { [HEAD]: second } });
+  await runAsOperation("op-after", () =>
+    state.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } })),
+  );
+  assert.equal(localStateReceipt(PROVIDER, "sandbox", 1, "op-after"), "committed");
 });
 
 void test("recovery puts a ref moved behind the metadata's back where the metadata says", async (t) => {
@@ -529,4 +592,28 @@ void test("a failure after an operation's refs moved reports it committed, and r
   const next = openLocalChangeState(PROVIDER, "sandbox", 1, initial);
   await next.recover();
   assert.deepEqual(next.read(), { data: { n: 1 }, refs: { [HEAD]: first } });
+});
+
+void test("the metadata keeps its last 256 receipts", async (t) => {
+  const { first, second } = origin(t);
+  mkdirSync(dirname(metaFile()), { recursive: true });
+  const full = Array.from({ length: 256 }, (_, i) => ({
+    op: `op-${String(i)}`,
+    outcome: "committed",
+  }));
+  writeFileSync(
+    metaFile(),
+    JSON.stringify({ data: { n: 0 }, refs: { [HEAD]: second }, receipts: full }),
+  );
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, () => ({
+    data: { n: 0 },
+    refs: { [HEAD]: second },
+  }));
+  await runAsOperation("op-new", () =>
+    state.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } })),
+  );
+  const receipt = (op: string) => localStateReceipt(PROVIDER, "sandbox", 1, op);
+  assert.equal(receipt("op-new"), "committed");
+  assert.equal(receipt("op-1"), "committed");
+  assert.equal(receipt("op-0"), undefined, "the oldest is evicted: unknown, never refused");
 });

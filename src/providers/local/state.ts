@@ -16,6 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { gitOrNull, gitText } from "../../git.ts";
+import { runningOperation } from "../../operations.ts";
 import {
   ensureLocalChangeDir,
   localChangeDir,
@@ -34,10 +35,45 @@ export interface LocalStateSnapshot<T> {
   readonly refs: Readonly<Record<string, string>>;
 }
 
-/** The metadata file: the state, and the one it is moving to while an operation runs. */
-interface Meta<T> extends LocalStateSnapshot<T> {
-  readonly intent?: LocalStateSnapshot<T>;
+/** How an operation of the change settled, written with its effect: what a lookup reads. */
+export type LocalReceiptOutcome = "committed" | "refused";
+
+interface Receipt {
+  readonly op: string;
+  readonly outcome: LocalReceiptOutcome;
 }
+
+/** How many operations' receipts the metadata keeps. */
+const RECEIPTS_LIMIT = 256;
+
+/**
+ * The metadata file: the state, the one it is moving to while an operation runs (with the
+ * operation's id, when it has one), and the receipts of the operations it settled.
+ */
+interface Meta<T> extends LocalStateSnapshot<T> {
+  readonly intent?: LocalStateSnapshot<T> & { readonly op?: string };
+  readonly receipts?: readonly Receipt[];
+}
+
+/** `receipts` with `op` settled as `outcome` last, bounded; unchanged with no `op`. */
+const withReceipt = (
+  receipts: readonly Receipt[] | undefined,
+  op: string | undefined,
+  outcome: LocalReceiptOutcome,
+): readonly Receipt[] | undefined =>
+  op === undefined
+    ? receipts
+    : [...(receipts ?? []).filter((r) => r.op !== op), { op, outcome }].slice(-RECEIPTS_LIMIT);
+
+/** A settled metadata file: `state`, no intent, and `receipts`. */
+const settledMeta = <T>(
+  state: LocalStateSnapshot<T>,
+  receipts: readonly Receipt[] | undefined,
+): Meta<T> => ({
+  data: state.data,
+  refs: state.refs,
+  ...(receipts === undefined ? {} : { receipts }),
+});
 
 /** Whether `value` is a state's shape: its data and refs naming oids. */
 const isSnapshot = (value: unknown): value is LocalStateSnapshot<unknown> =>
@@ -49,10 +85,25 @@ const isSnapshot = (value: unknown): value is LocalStateSnapshot<unknown> =>
   value.refs !== null &&
   Object.values(value.refs).every((oid) => typeof oid === "string");
 
-/** Whether `value` is the metadata file's shape: a state, and maybe the intent it moves to. */
+/** Whether `value` is an operation's receipt. */
+const isReceipt = (value: unknown): value is Receipt =>
+  typeof value === "object" &&
+  value !== null &&
+  "op" in value &&
+  typeof value.op === "string" &&
+  "outcome" in value &&
+  (value.outcome === "committed" || value.outcome === "refused");
+
+/**
+ * Whether `value` is the metadata file's shape: a state, maybe the intent it moves to, and maybe
+ * receipts (a file written before receipts were kept has none).
+ */
 const isMeta = (value: unknown): value is Meta<unknown> =>
   isSnapshot(value) &&
-  (!("intent" in value) || value.intent === undefined || isSnapshot(value.intent));
+  (!("intent" in value) || value.intent === undefined || isSnapshot(value.intent)) &&
+  (!("receipts" in value) ||
+    value.receipts === undefined ||
+    (Array.isArray(value.receipts) && value.receipts.every(isReceipt)));
 
 /** Whether two refs maps name the same refs at the same oids. */
 const sameRefs = (
@@ -295,7 +346,7 @@ export const openLocalChangeState = <T>(
    * from where it stands now. With an intent, a ref must stand where the metadata or the intent
    * says; anywhere else, something else moved it, and nothing is touched.
    */
-  const finish = async (meta: Meta<T>): Promise<LocalStateSnapshot<T>> => {
+  const finish = async (meta: Meta<T>): Promise<Meta<T>> => {
     const target = meta.intent ?? { data: meta.data, refs: meta.refs };
     await requireOwnRefs(meta.refs);
     await requireOwnRefs(target.refs);
@@ -309,7 +360,8 @@ export const openLocalChangeState = <T>(
       }
     }
     await moveRefs(now, target.refs);
-    const done = { data: target.data, refs: target.refs };
+    // A finished intent is its operation committed.
+    const done = settledMeta(target, withReceipt(meta.receipts, meta.intent?.op, "committed"));
     writeMeta(done);
     return done;
   };
@@ -324,9 +376,10 @@ export const openLocalChangeState = <T>(
    */
   const resolve = async (
     error: unknown,
-    current: LocalStateSnapshot<T>,
+    current: Meta<T>,
     target: LocalStateSnapshot<T> | undefined,
     moved: boolean,
+    op: string | undefined,
   ): Promise<never> => {
     const failures: unknown[] = [];
     try {
@@ -338,7 +391,8 @@ export const openLocalChangeState = <T>(
         let rolledBack = false;
         try {
           await hooks.beforeRollback?.();
-          writeMeta({ data: current.data, refs: current.refs });
+          // Rolled back is refused: its receipt is written with the rollback.
+          writeMeta(settledMeta(current, withReceipt(current.receipts, op, "refused")));
           rolledBack = true;
         } catch (rollbackFailure) {
           failures.push(rollbackFailure);
@@ -372,6 +426,8 @@ export const openLocalChangeState = <T>(
       return { data, refs };
     },
     transact: async (next) => {
+      // The operation this transaction applies, recorded in its intent and its receipt.
+      const op = runningOperation();
       const meta = readMeta();
       const current = meta.intent ? await finish(meta) : meta;
       let target: LocalStateSnapshot<T> | undefined;
@@ -379,17 +435,19 @@ export const openLocalChangeState = <T>(
       try {
         target = next({ data: current.data, refs: current.refs });
         await requireOwnRefs(target.refs);
-        writeMeta({ data: current.data, refs: current.refs, intent: target });
+        writeMeta({
+          ...settledMeta(current, current.receipts),
+          intent: { data: target.data, refs: target.refs, ...(op === undefined ? {} : { op }) },
+        });
         await hooks.afterIntent?.();
         // From where the metadata says each ref stands: one moved meanwhile fails the move.
         await moveRefs(current.refs, target.refs);
         moved = true;
         await hooks.afterRefs?.();
-        const done = { data: target.data, refs: target.refs };
-        writeMeta(done);
-        return done;
+        writeMeta(settledMeta(target, withReceipt(current.receipts, op, "committed")));
+        return { data: target.data, refs: target.refs };
       } catch (error) {
-        return resolve(error, current, target, moved);
+        return resolve(error, current, target, moved, op);
       }
     },
     recover: async () => {
@@ -397,4 +455,28 @@ export const openLocalChangeState = <T>(
       await finish(readMeta());
     },
   };
+};
+
+/**
+ * How operation `op` of change `number` of `provider`'s `name` settled, from the receipts its
+ * state's metadata keeps (`openLocalChangeState`); undefined when none is kept for it: it never
+ * reached the state store, or its receipt is gone, and either is unknown.
+ */
+export const localStateReceipt = (
+  provider: string,
+  name: string,
+  number: number,
+  op: string,
+): LocalReceiptOutcome | undefined => {
+  const file = localChangeFiles(provider, name, number).provider;
+  requireCanonical(file);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    // No state stored, or none readable: no receipt to answer from.
+    return undefined;
+  }
+  if (!isMeta(parsed)) return undefined;
+  return parsed.receipts?.find((receipt) => receipt.op === op)?.outcome;
 };

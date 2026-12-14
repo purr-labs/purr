@@ -37,6 +37,7 @@ const testPr = {
   repoName: "purr",
   repoOwner: "octo",
   number: 7,
+  needsAccount: true,
 };
 const PR = prApiPath(testPr);
 

@@ -312,7 +312,7 @@ const slowWrite = (
   return { send: () => req.end(body), abort: () => req.destroy(), response };
 };
 
-void test("an eviction racing a write's admission does not admit it under a dropped binding", async (t) => {
+void test("a write to a PR whose notice is unanswered is refused before its body arrives, so no eviction races its admission", async (t) => {
   const s = await startWith(t, "purr-evict-admission-", { others: [hubot] });
   // Routing guesses octocat (only octocat may write): a content write asks first.
   answerRoutingAs(s.gh, octocat.login, { requestedReviewers: [], permission: "WRITE" });
@@ -327,26 +327,18 @@ void test("an eviction racing a write's admission does not admit it under a drop
     JSON.stringify({ body: "hello" }),
   );
   write.response.catch(() => {});
-  // The write routed the PR: a guess, its notice unanswered. The body has not arrived yet.
-  await eventually(() => s.hook.notice(s.ref) !== null, "the write's routing guess");
-  // The tab closes meanwhile: a presence update with nothing shown, no session yet.
-  await show(s, 2, []);
-  const noticeAfterSweep = s.hook.notice(s.ref);
-  write.send();
-  // Admitted, the write would open the session and post: a refusal comes well within this.
+  // The write routed the PR: a guess, its notice unanswered. Its body is never sent: the
+  // refusal comes before it, so nothing is admitted while the tab closes.
   const { status, text } = await Promise.race([
     write.response,
     new Promise<{ status: number; text: string }>((resolve) =>
-      setTimeout(() => resolve({ status: 0, text: "no answer: the write was admitted" }), 3_000),
+      setTimeout(() => resolve({ status: 0, text: "no answer before the body" }), 3_000),
     ),
   ]);
+  // The tab closes meanwhile: a presence update with nothing shown, no session yet.
+  await show(s, 2, []);
   // Never left pending: the server closes at teardown.
   write.abort();
-  assert.deepEqual(
-    noticeAfterSweep,
-    { reason: "write-access", from: null },
-    "the request holds its binding and notice",
-  );
   assert.equal(status, 409, text);
   assert.match(text, /identity-unanswered/);
   await s.gh.idle();

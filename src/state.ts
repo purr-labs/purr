@@ -51,6 +51,23 @@ export interface Note {
  * Per-PR persisted review progress. Reviewed state is the ONLY review data
  * purr stores itself — comments and reviews live natively on GitHub.
  */
+/** A write operation's receipt in the review state (`ReviewState.recentOps`). */
+export interface RecentOp {
+  id: string;
+  committed: number;
+}
+
+/** How many receipts `ReviewState.recentOps` keeps. */
+export const RECENT_OPS_LIMIT = 256;
+
+/** `recentOps` with `id`'s receipt at `committed` last, bounded to `RECENT_OPS_LIMIT`. */
+export const withRecentOp = (
+  recentOps: readonly RecentOp[],
+  id: string,
+  committed: number,
+): RecentOp[] =>
+  [...recentOps.filter((op) => op.id !== id), { id, committed }].slice(-RECENT_OPS_LIMIT);
+
 export interface ReviewState {
   collapsed: string[];
   /** Purr-local named notes on diff lines (feature 7 of the v2 design). */
@@ -108,6 +125,12 @@ export interface ReviewState {
    * §2.5): answers carry it, so a client can tell one owner from the next.
    */
   epoch?: number;
+  /**
+   * The last `RECENT_OPS_LIMIT` write operations this state recorded, oldest first: each id with
+   * the revision its write committed at, written in the same file write as its effect. A lookup
+   * whose answer was lost reads its receipt here, at any epoch; an id no longer here is unknown.
+   */
+  recentOps?: RecentOp[];
   /** Canonical "owner/repo" slug identifying the repository this review belongs to. */
   repo?: string;
   /** Pull request number this review belongs to. */
@@ -250,6 +273,10 @@ export interface CarryOverLogEntry extends CarryOverEntry {
 const isStringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((v) => typeof v === "string");
 
+/** Structurally validates one operation receipt read from disk. */
+const isRecentOpLike = (value: unknown): value is RecentOp =>
+  isRecord(value) && typeof value.id === "string" && typeof value.committed === "number";
+
 /** Structurally validates one carry-over log entry read from disk. */
 export const isCarryOverLogEntryLike = (value: unknown): value is CarryOverLogEntry =>
   isRecord(value) &&
@@ -354,6 +381,10 @@ export const loadFile = (path: string): ReviewState => {
   } else {
     state.names = state.names.filter(isNameObservationLike);
   }
+  // A file written before receipts were kept has none (an absent list is an empty one): no
+  // operation it saved is known by id.
+  if (Array.isArray(state.recentOps)) state.recentOps = state.recentOps.filter(isRecentOpLike);
+  else delete state.recentOps;
   delete state.labels;
   // Whole-file blob approvals are retired (spec §3.5): a legacy `approved`
   // key is ignored, and stripped so `save()` never writes it back.

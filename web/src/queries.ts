@@ -1,12 +1,13 @@
 import {
   type ActingAnswer,
+  needsAccountOf,
   removeResetMutations,
   rereadActingWhere,
   resetScopedViewerQueries,
   usePrRevisions,
 } from "./queries/acting.ts";
 import { projectSession } from "./queries/sessionMutations.ts";
-import { useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
+import { useQueries, type QueryClient } from "@tanstack/react-query";
 import type {
   CommitChecksPayload,
   DiffFile,
@@ -18,8 +19,6 @@ import type {
 import { prApiPath } from "@purr/api-types";
 
 import { useCallback, useContext, useEffect, useMemo } from "react";
-
-import { assetProxyEntry } from "@purr/github-refs";
 
 import { api } from "./api.ts";
 import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
@@ -177,13 +176,7 @@ import {
   CLONE_POLL_INTERVAL_MS,
 } from "./queries/clone.ts";
 import { storageQuery, useStorage } from "./queries/storage.ts";
-import {
-  authQuery,
-  CachedAuthContext,
-  useAuth,
-  useWebUrl,
-  WebOriginContext,
-} from "./queries/auth.ts";
+import { authQuery, useAuth, useWebUrl, WebOriginContext } from "./queries/auth.ts";
 import { bootQuery } from "./queries/boot.ts";
 
 export {
@@ -577,7 +570,7 @@ const servedByDefault = (previousRevision: string | null): ((pr: string) => bool
     )
       elsewhere.add(pr);
   }
-  return (pr) => !elsewhere.has(pr);
+  return (pr) => needsAccountOf(pr) !== false && !elsewhere.has(pr);
 };
 
 export const closeTab = (pr: string): void => {
@@ -635,52 +628,6 @@ export const handleAccountRevisionChange = async (): Promise<void> => {
   if (hadBoot) {
     void queryClient.fetchQuery({ ...bootQuery(), staleTime: 0 }).catch(() => {});
   }
-};
-
-/**
- * Resolves an image URL: absolute URLs pass through; relative URLs are resolved
- * to the PR-scoped raw blob endpoint.
- */
-/** A transparent pixel: an image whose snapshot is not known yet requests nothing. */
-const PENDING_IMAGE_URL =
-  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-
-export const useImageUrlResolver = (): ((url: string) => string) => {
-  const pr = useRoutedPr();
-  const boot = useQuery({ ...bootQuery(), enabled: false });
-  // The app root's auth answer (no observer of its own here).
-  const auth = useContext(CachedAuthContext);
-  // The configured host as spelled (`AuthPayload.host`), never the navigation origin: the
-  // proxy's eligibility is decided by host. From the auth answer, else boot (which extends
-  // it); with neither nothing is guessed: github.com and user-content attachments stay
-  // eligible, a tenant's waits for its host.
-  const accountHost = auth?.host ?? boot.data?.host ?? "";
-  const snapshotId = useSnapshotId(pr, { enabled: false });
-  return useCallback(
-    (url: string) => {
-      const proxied = (() => {
-        try {
-          return assetProxyEntry(new URL(url), accountHost) !== null;
-        } catch {
-          return false;
-        }
-      })();
-      if (proxied) {
-        const prParam = pr ? `&pr=${encodeURIComponent(prKey(pr))}` : "";
-        return `/api/asset-proxy?url=${encodeURIComponent(url)}${prParam}`;
-      }
-      if (/^https?:\/\//i.test(url)) return url;
-      if (!pr) return url;
-      // The raw route is snapshot-bound: before the session pin is known there
-      // is no snapshot to ask for, so the image waits rather than fetching head.
-      if (snapshotId === undefined) return PENDING_IMAGE_URL;
-      const cleanPath = url.replace(/^\.?\//, "");
-      const snapshotParam =
-        snapshotId && snapshotId !== "unbound" ? `&snapshot=${encodeURIComponent(snapshotId)}` : "";
-      return `${prApiPath(pr)}/raw?path=${encodeURIComponent(cleanPath)}&rev=head${snapshotParam}`;
-    },
-    [pr, accountHost, snapshotId],
-  );
 };
 
 /**

@@ -10,7 +10,6 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { PrLocated, RabbitHolePayload } from "@purr/api-types";
-import { api } from "../api.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
@@ -22,7 +21,9 @@ import {
 } from "./keys.ts";
 import { useRoutedPr, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
-import { isPrRepo, repoApiPath } from "../lib/prRef.ts";
+import { scopedRepoApi } from "./repoRead.ts";
+import { isPrRepo, type ReadScope } from "../lib/prRef.ts";
+import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 
 export type { RabbitHoleQueryParams } from "./keys.ts";
 
@@ -100,13 +101,14 @@ export const rabbitHoleQuery = (
   });
 
 export const repoRabbitHoleQuery = (
+  scope: ReadScope,
   repoPath: string,
   p: RabbitHoleQueryParams,
 ): QueryDef<RabbitHolePayload, DefaultError, RabbitHoleQueryKey> =>
   defineQuery<RabbitHolePayload, RabbitHoleQueryKey>({
     class: "snapshot",
     account: "local",
-    queryKey: repoRabbitHoleKey(repoPath, p),
+    queryKey: repoRabbitHoleKey(scope, repoPath, p),
     retry: false,
     staleTime: (query) => (query.state.data?.transient ? 0 : Infinity),
     refetchOnMount: (query) => Boolean(query.state.data?.transient),
@@ -115,9 +117,14 @@ export const repoRabbitHoleQuery = (
       if (p.diffOid) params.set("diffOid", p.diffOid);
       const parent = repoParentParam(p.parent);
       if (parent) params.set("parent", parent);
-      return api<RabbitHolePayload>(`${repoApiPath(repoPath)}/rabbit-hole?${params.toString()}`, {
-        signal,
-      });
+      return scopedRepoApi<RabbitHolePayload>(
+        scope,
+        repoPath,
+        `/rabbit-hole?${params.toString()}`,
+        {
+          signal,
+        },
+      );
     },
   });
 
@@ -171,8 +178,10 @@ const isValidRabbitHoleParams = (p: RabbitHoleQueryParams): boolean =>
   p.path.length > 0 && p.line >= 1 && p.column >= 0;
 
 const useRabbitHoleRouteContext = (overrideSnapshotId?: string) => {
+  const ctxScope = useReadScope();
   const pr = useRoutedPr();
   const activeCommit = useUi((state) => state.activeCommit);
+  const scope = activeCommit !== null ? commitTabScope(activeCommit) : ctxScope;
   const snapshotIdFromHook = useSnapshotId(overrideSnapshotId !== undefined ? null : pr, {
     enabled: false,
   });
@@ -189,10 +198,10 @@ const useRabbitHoleRouteContext = (overrideSnapshotId?: string) => {
         (!p.repoPath || isPrRepo(pr, p.repoPath));
       if (prRoute) return rabbitHoleQuery(pr, snapshotId, p);
       const repoPath = p.repoPath || activeCommit?.repoPath || "";
-      if (repoPath) return repoRabbitHoleQuery(repoPath, p);
+      if (repoPath) return repoRabbitHoleQuery(scope, repoPath, p);
       return null;
     },
-    [activeCommit, pr, snapshotId],
+    [activeCommit, pr, snapshotId, scope],
   );
 
   return { resolveQueryDef };

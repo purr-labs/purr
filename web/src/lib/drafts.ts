@@ -801,7 +801,8 @@ export interface DraftInstanceHandlers {
   readonly isFocused: () => boolean;
   readonly shouldFlush: () => boolean;
   readonly flush: () => void;
-  readonly clearDom: () => void;
+  /** Clears the textarea; given `sent`, only while it holds that text (or nothing). */
+  readonly clearDom: (sent?: string) => void;
   readonly restoreDom: (text: string) => void;
 }
 
@@ -847,20 +848,21 @@ export const flushActiveDrafts = (): void => {
 /**
  * Marks `done` and wipes `textarea.value` across EVERY mounted surface for
  * `(prTab, key)` so saving/cancelling/discarding in one surface never gets
- * resurrected when a sibling surface unmounts.
+ * resurrected when a sibling surface unmounts. Given `sent`, a write gesture's cleanup, a
+ * surface whose text was written over since is left as it is.
  */
-export const clearMountedDraftDom = (key: string, prTab?: string | null): void => {
+export const clearMountedDraftDom = (key: string, prTab?: string | null, sent?: string): void => {
   if (prTab !== undefined) {
     const set = activeInstances.get(instanceSlotKey(prTab, key));
     if (set) {
-      for (const instance of set) instance.clearDom();
+      for (const instance of set) instance.clearDom(sent);
     }
     return;
   }
   const suffix = `\0${key}`;
   for (const [slot, set] of activeInstances) {
     if (slot.endsWith(suffix)) {
-      for (const instance of set) instance.clearDom();
+      for (const instance of set) instance.clearDom(sent);
     }
   }
 };

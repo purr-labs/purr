@@ -22,7 +22,7 @@ import type {
   WhitespaceMode,
 } from "@purr/api-types";
 
-import { commentKey, fileCommentKey } from "../lib/inflight.ts";
+import { commentKey, fileCommentKey, isInflight, replyKey } from "../lib/inflight.ts";
 import { COLLAPSE_LINES } from "../lib/largeDiff.ts";
 import {
   highlightKey,
@@ -78,10 +78,12 @@ import {
   closePanelById,
   openFileComposer,
   openNoteForm,
+  saveDraft,
   setHideWhitespace,
   setWrap,
   useUi,
 } from "../store.ts";
+import { fileDraftKey, lineDraftKey, replyDraftKey } from "../lib/drafts.ts";
 const testMarksKey = (scope: string, ws?: WhitespaceMode) => {
   const mode = ws ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
   return marksKey(fixtureRef, "unbound", scope, mode);
@@ -778,6 +780,55 @@ describe("DiffPane file-level threads", () => {
     release();
     await waitFor(() => expect(useUi.getState().fileComposerPath).toBeNull());
     expect(commentPosts(spy)).toBe(1);
+  });
+
+  it("a file comment that lands keeps the composer open once it holds other text, another account's", async () => {
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openFileComposer("src/widget.ts"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment on the whole file…"), {
+      target: { value: "A's note" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(commentPosts(spy)).toBe(1));
+    // Another account now acts and writes its own note on the same file.
+    act(() => saveDraft(fileDraftKey("src/widget.ts"), "B's note"));
+    const textarea = screen.getByPlaceholderText<HTMLTextAreaElement>(
+      "Leave a comment on the whole file…",
+    );
+    fireEvent.change(textarea, { target: { value: "B's note" } });
+    release();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Posting…" })).toBeNull());
+
+    expect(useUi.getState().fileComposerPath).toBe("src/widget.ts");
+    expect(
+      screen.getByPlaceholderText<HTMLTextAreaElement>("Leave a comment on the whole file…").value,
+    ).toBe("B's note");
+  });
+
+  it("a file comment that lands after a switch leaves the same file's composer on the other PR open", async () => {
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openFileComposer("src/widget.ts"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment on the whole file…"), {
+      target: { value: "A's note" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(commentPosts(spy)).toBe(1));
+    // The reader switches to another PR and opens the same file's composer there.
+    const other = testRef(8);
+    act(() => useUi.setState({ pr: other, tabs: [fixtureRef, other] }));
+    act(() => openFileComposer("src/widget.ts"));
+    release();
+    await waitFor(() =>
+      expect(isInflight(fileCommentKey(fixtureRef, "src/widget.ts"))).toBe(false),
+    );
+    await frame();
+
+    expect(useUi.getState().pr).toBe(other);
+    expect(useUi.getState().fileComposerPath).toBe("src/widget.ts");
   });
 
   it("spans both submit modes with one key, and shows the clicked one as posting", async () => {
@@ -1907,6 +1958,27 @@ describe("DiffPane thread reply composer", () => {
       ),
     );
     expect(useUi.getState().drawerOpen).toBe(false);
+  });
+
+  it("a reply that lands keeps the reply box open once it holds other text, another account's", async () => {
+    const { spy, release } = heldPost("/review/replies");
+    vi.stubGlobal("fetch", spy);
+    const thread = makeThread({ line: 8, originalLine: 8 });
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [thread] }));
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const textarea = screen.getByPlaceholderText<HTMLTextAreaElement>("Reply…");
+    fireEvent.change(textarea, { target: { value: "A's reply" } });
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(isInflight(replyKey(thread.id))).toBe(true));
+    // Another account now acts and writes its own reply to the same thread.
+    act(() => saveDraft(replyDraftKey(thread.id), "B's reply"));
+    fireEvent.change(textarea, { target: { value: "B's reply" } });
+    release();
+    await waitFor(() => expect(isInflight(replyKey(thread.id))).toBe(false));
+    await frame();
+
+    expect(useUi.getState().replyTo).toBe(thread.id);
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>("Reply…").value).toBe("B's reply");
   });
 
   it("Escape closes the reply box and does not also open the review bar", () => {
@@ -3851,15 +3923,15 @@ describe("multi-line gutter range gesture in unified view with deletions", () =>
 
 type FetchSpy = ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>>;
 
-/** Holds the comment POST open so a second click lands mid-request. */
-const heldPost = (): { spy: FetchSpy; release: () => void } => {
+/** Holds the comment (or `route`'s) POST open so a second click lands mid-request. */
+const heldPost = (route = "/review/comments"): { spy: FetchSpy; release: () => void } => {
   // Assigned synchronously by the Promise executor below, hence the assertion.
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
   const spy: FetchSpy = vi.fn((url: string, init?: RequestInit) => {
-    if (url.includes("/review/comments")) {
+    if (url.includes(route)) {
       return held.then(() => ({ ok: true, json: () => Promise.resolve(emptyReview) }));
     }
     const isGet = (init?.method ?? "GET") === "GET";
@@ -3939,6 +4011,27 @@ describe("DiffPane composer in-flight guard", () => {
     expect(startReview().hasAttribute("disabled")).toBe(true);
     release();
     await waitFor(() => expect(useUi.getState().composer).toBeNull());
+  });
+
+  it("a line comment that lands keeps the composer open once it holds other text, another account's", async () => {
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    openWithBody("A's note");
+    fireEvent.click(startReview());
+    await waitFor(() => expect(commentPosts(spy)).toBe(1));
+    // Another account now acts and writes its own note on the same line.
+    const key = lineDraftKey("src/widget.ts", "RIGHT", 7);
+    act(() => saveDraft(key, "B's note"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "B's note" },
+    });
+    release();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Posting…" })).toBeNull());
+
+    expect(useUi.getState().composer).not.toBeNull();
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>("Leave a comment…").value).toBe(
+      "B's note",
+    );
   });
 
   it("⌘↵ rides the same guard as the button — no second comment", async () => {
@@ -4527,6 +4620,10 @@ describe("DiffPane composer drafts survive a scope switch", () => {
         if (url.includes("/review/comments")) {
           return postPromise;
         }
+        // The lost post's operation, looked up: the server never ran it.
+        if (url.includes("/review/ops/")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: "refused" }) });
+        }
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
       }),
     );
@@ -4567,7 +4664,7 @@ describe("CommentBody mention resolution", () => {
   // and wrongly produce `apps/claude` here.
   it("resolves a mention using THIS PR's own participant data, not just the well-known-bots list", () => {
     resetUi();
-    renderWithData(<CommentBody text="cc @claude" />, {
+    renderWithData(<CommentBody incarnation={null} text="cc @claude" />, {
       review: makeReview({
         threads: [
           makeThread({ comments: [makeComment({ author: "claude", authorIsBot: false })] }),
@@ -4589,7 +4686,7 @@ describe("CommentBody mention resolution", () => {
     ] as const) {
       resetUi();
       const { container, unmount } = renderWithData(
-        <CommentBody text="cc @octocat, see cli/cli#9" />,
+        <CommentBody incarnation={null} text="cc @octocat, see cli/cli#9" />,
         { client: clientOnOrigin(origin) },
       );
       expect([...container.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(
@@ -4617,10 +4714,13 @@ describe("CommentBody mention resolution", () => {
       [{ ...base.pr, author: "copilot", authorIsBot: false }, "https://ghe.example:8443/copilot"],
     ] as const) {
       resetUi();
-      const { container, unmount } = renderWithData(<CommentBody text="cc @copilot" />, {
-        client: clientOnOrigin("https://ghe.example:8443"),
-        session: makeSession({ pr }),
-      });
+      const { container, unmount } = renderWithData(
+        <CommentBody incarnation={null} text="cc @copilot" />,
+        {
+          client: clientOnOrigin("https://ghe.example:8443"),
+          session: makeSession({ pr }),
+        },
+      );
       expect(container.textContent).toContain("cc @copilot");
       const anchor = container.querySelector("a");
       expect(anchor?.getAttribute("href") ?? null).toBe(href);
@@ -4638,7 +4738,7 @@ describe("CommentBody mention resolution", () => {
     try {
       resetUi();
       const client = clientOnOrigin("https://github.com");
-      const { container } = renderWithData(<CommentBody text="cc @ci-bot" />, {
+      const { container } = renderWithData(<CommentBody incarnation={null} text="cc @ci-bot" />, {
         client,
         review: emptyReview,
       });
@@ -4672,7 +4772,7 @@ describe("CommentBody mention resolution", () => {
 
   it("links a bot participant discovered on THIS pr to its own real GraphQL url, not the plain profile default", () => {
     resetUi();
-    renderWithData(<CommentBody text="cc @custom-ci-bot" />, {
+    renderWithData(<CommentBody incarnation={null} text="cc @custom-ci-bot" />, {
       review: makeReview({
         conversation: [
           makeConversationComment({
@@ -5230,7 +5330,7 @@ const blobPermalink = (path: string, repo = "octo/purr"): string =>
 describe("CommentBody in-purr link navigation", () => {
   it("sends a blob permalink in this PR to the file and line, in-app", () => {
     resetUi();
-    renderWithData(<CommentBody text={blobPermalink("src/widget.ts")} />);
+    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/widget.ts")} />);
     expect(clickCommentLink()).toBe(false);
     // `focusLine` is a line KEY on the RIGHT (new) side — a permalink cites the
     // file's contents at a revision, not the pre-change text.
@@ -5241,7 +5341,7 @@ describe("CommentBody in-purr link navigation", () => {
     resetUi();
     // Same shape, but a file absent from this PR's diff: there is no section to
     // land on, so nothing may be intercepted.
-    renderWithData(<CommentBody text={blobPermalink("src/absent.ts")} />);
+    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/absent.ts")} />);
     expect(clickCommentLink()).toBe(true);
     expect(useUi.getState().focusLine).toBeNull();
   });
@@ -5253,19 +5353,21 @@ describe("CommentBody in-purr link navigation", () => {
     // making `markdown()` depend on that would re-render every comment body
     // whenever commits or files refetch.
     resetUi();
-    renderWithData(<CommentBody text={blobPermalink("src/widget.ts")} />);
+    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/widget.ts")} />);
     expect(document.querySelector("a")?.classList.contains("in-purr-link")).toBe(true);
   });
 
   it("does not mark a link it will not handle", () => {
     resetUi();
-    renderWithData(<CommentBody text={blobPermalink("src/absent.ts")} />);
+    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/absent.ts")} />);
     expect(document.querySelector("a")?.classList.contains("in-purr-link")).toBe(false);
   });
 
   it("leaves a link to another repository alone", () => {
     resetUi();
-    renderWithData(<CommentBody text={blobPermalink("src/widget.ts", "other/repo")} />);
+    renderWithData(
+      <CommentBody incarnation={null} text={blobPermalink("src/widget.ts", "other/repo")} />,
+    );
     expect(clickCommentLink()).toBe(true);
     expect(useUi.getState().focusLine).toBeNull();
   });
@@ -5281,7 +5383,7 @@ describe("CommentBody renders long bodies in full", () => {
 
   it("renders markdown immediately, with no collapse to click through", () => {
     resetUi();
-    renderWithData(<CommentBody text={longBody} />);
+    renderWithData(<CommentBody incarnation={null} text={longBody} />);
     expect(document.querySelector("details")).toBeNull();
     expect(document.querySelector(".comment-body h1")?.textContent).toBe("Heading");
     expect(document.querySelector(".comment-body code")?.textContent).toBe("inline");
@@ -5289,7 +5391,7 @@ describe("CommentBody renders long bodies in full", () => {
 
   it("does not show raw markdown source alongside the rendered body", () => {
     resetUi();
-    renderWithData(<CommentBody text={longBody} />);
+    renderWithData(<CommentBody incarnation={null} text={longBody} />);
     expect(document.body.textContent).not.toContain("# Heading");
     expect(document.body.textContent).not.toContain("show all");
   });

@@ -12,7 +12,7 @@ import { identityQuery } from "./identity.ts";
 import { sessionQuery } from "./session.ts";
 import { rangeViewQuery } from "./range.ts";
 import { marksQuery } from "./marks.ts";
-import { fixtureRef, makeSession } from "../test/fixtures.tsx";
+import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 import { ApiError, send } from "../api.ts";
 
 describe("Native query retry & recovery policy", () => {
@@ -150,6 +150,7 @@ describe("Native query retry & recovery policy", () => {
   });
 
   it("owner_changed recovers through the session query domain retry", async () => {
+    resetUi({ tabs: [fixtureRef] });
     let sessionAttempts = 0;
     harness.network.respond(`${prApiPath(fixtureRef)}/acting`, singleIdentityActing);
     harness.network.respond(`${prApiPath(fixtureRef)}/session`, () => {

@@ -31,6 +31,7 @@ const prRef = {
   repoName: "sec",
   repoOwner: "octo",
   number: 1,
+  needsAccount: true,
 };
 
 /** The remember scopes the server names for octo/sec. */

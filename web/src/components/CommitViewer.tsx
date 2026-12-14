@@ -57,6 +57,9 @@ const LazyRabbitHoleDock = lazy(() =>
   import("./RabbitHole.tsx").then((m) => ({ default: m.RabbitHoleDock })),
 );
 import { fetchNextCommit, useCommitDetail, useLineHistoryStep } from "../queries.ts";
+import { isRepoMismatchError, REPO_MISMATCH_MESSAGE } from "../queries/repoRead.ts";
+import type { ReadScope } from "../lib/prRef.ts";
+import { commitTabScope, ReadScopeProvider } from "../lib/readScope.tsx";
 import {
   effectiveContext,
   setCommitActiveSurface,
@@ -464,7 +467,7 @@ const popoverLayerClass = css({
 });
 
 export interface CommitViewerProps {
-  commit: CommitRefPayload;
+  commit: CommitRefPayload & { scope?: ReadScope };
   panelId?: string;
 }
 
@@ -544,6 +547,19 @@ const LineSteps = ({ commit }: { commit: CommitRefPayload }): ReactNode => {
 };
 
 export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode => {
+  const commitScope = commitTabScope(commit);
+  return (
+    <ReadScopeProvider scope={commitScope}>
+      <CommitViewerInner commit={commit} panelId={panelId} commitScope={commitScope} />
+    </ReadScopeProvider>
+  );
+};
+
+const CommitViewerInner = ({
+  commit,
+  panelId,
+  commitScope,
+}: CommitViewerProps & { commitScope: ReadScope }): ReactNode => {
   const pane = panelId ?? COMMIT_MAIN_PANEL_ID;
   const findOpen = useUi((s) => !!s.find[pane]?.open);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
@@ -554,7 +570,13 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
   const baseContext = useUi(effectiveContext);
   const historyButtonRef = useRef<HTMLButtonElement | null>(null);
-  const detailQuery = useCommitDetail(commit.repoPath, commit.oid, true, commit.parent);
+  const detailQuery = useCommitDetail(
+    commit.repoPath,
+    commit.oid,
+    true,
+    commit.parent,
+    commitScope,
+  );
   const [selectedPath, setSelectedPath] = useState<string | null>(
     commit.focus?.path ?? commit.path ?? null,
   );
@@ -683,10 +705,11 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
       kind: "commit",
       repoPath: commit.repoPath,
       oid: commit.oid,
+      scope: commitScope,
       ...(commit.parent ? { parent: commit.parent } : {}),
       generated: currentFileGenerated,
     }),
-    [commit.repoPath, commit.oid, commit.parent, currentFileGenerated],
+    [commit.repoPath, commit.oid, commitScope, commit.parent, currentFileGenerated],
   );
 
   const openBlobId = useUi((s) =>
@@ -748,7 +771,7 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   const goToNext = async (): Promise<void> => {
     const from = commit.oid;
     try {
-      const next = await fetchNextCommit(commit.repoPath, from);
+      const next = await fetchNextCommit(commitScope, commit.repoPath, from);
       if (!next) {
         setNextAsked({ oid: from, why: "This is the latest commit in this branch" });
         return;
@@ -785,7 +808,9 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
       <EmptyState>
         {isSnapshotChangedError(detailQuery.error)
           ? SNAPSHOT_CHANGED_NOTICE
-          : `Failed to load commit ${commit.oid.slice(0, 7)}: ${detailQuery.error.message}`}
+          : isRepoMismatchError(detailQuery.error)
+            ? REPO_MISMATCH_MESSAGE
+            : `Failed to load commit ${commit.oid.slice(0, 7)}: ${detailQuery.error.message}`}
       </EmptyState>
     );
   }

@@ -56,9 +56,10 @@ describe("escapeHtml", () => {
   });
 });
 
-const proxyResolver = (url: string): string => {
+/** Stands in for a minted asset URL: the attachment's own, read through its change. */
+const mintedResolver = (url: string): string => {
   if (url.startsWith("https://github.com/user-attachments/assets/")) {
-    return `/api/asset-proxy?url=${encodeURIComponent(url)}`;
+    return `/api/pr/L1/asset/${encodeURIComponent(url.slice(url.lastIndexOf("/") + 1))}`;
   }
   return url;
 };
@@ -354,15 +355,13 @@ describe("markdown", () => {
       expect(rendered).toContain('src="https://custom.test/docs/icon.png"');
     });
 
-    it("rewrites user-attachments URLs to /api/asset-proxy when resolveImageUrl proxies them", () => {
+    it("rewrites user-attachments URLs to their minted URL when resolveImageUrl mints them", () => {
       const rendered = markdown(
         '<img src="https://github.com/user-attachments/assets/df3559e8-27fe-4c6d-b65a-34050d30b873" alt="image" />',
         undefined,
-        proxyResolver,
+        mintedResolver,
       ).html;
-      expect(rendered).toContain(
-        'src="/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fdf3559e8-27fe-4c6d-b65a-34050d30b873"',
-      );
+      expect(rendered).toContain('src="/api/pr/L1/asset/df3559e8-27fe-4c6d-b65a-34050d30b873"');
     });
 
     it("renders HTML <a> links wrapping <img> tags without escaping to &lt;a", () => {

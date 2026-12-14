@@ -1,8 +1,7 @@
 import { projectChecks } from "./checksMutations.ts";
-import { runSessionRefresh } from "./sessionMutations.ts";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { createElement } from "react";
-import { renderHook, render, act, cleanup } from "@testing-library/react";
+import { render, act, cleanup } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
 import {
@@ -27,7 +26,6 @@ import { reviewQuery } from "./review.ts";
 import { sessionQuery } from "./session.ts";
 import { dependencyChangesQuery } from "./dependencies.ts";
 import { checkAnnotationsQuery } from "./checkAnnotations.ts";
-import { useImageUrlResolver } from "../queries.ts";
 import { resetMergeOperationsForTests } from "../lib/mergeOperations.ts";
 import { FileAnnotationsProvider } from "../components/FileAnnotations.tsx";
 const wrapper = ({ children }: any) =>
@@ -134,21 +132,6 @@ it("standalone merge commands retain their active-client default", async () => {
   );
   await disableAutoMerge();
   expect(queryClient.getQueryState(mergeBoxQuery(pr).queryKey)?.isInvalidated).toBe(true);
-});
-it("image resolver tracks Refresh A to B", async () => {
-  queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
-  const r = renderHook(() => useImageUrlResolver(), { wrapper });
-  expect(r.result.current("./i.png")).toContain("snapshot=A");
-  await act(async () => {
-    await runSessionRefresh(queryClient, pr, async () => makeSession({ snapshotId: "B" }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  expect(r.result.current("./i.png")).toContain("snapshot=B");
-});
-it("cold image resolver does not expose an unpinned raw request", () => {
-  const r = renderHook(() => useImageUrlResolver(), { wrapper });
-  const url = r.result.current("./i.png");
-  expect(url).not.toContain("/raw?");
 });
 it("null manifest lookup is not dispatched", async () => {
   const session = makeSession({ snapshotId: "A" }),
