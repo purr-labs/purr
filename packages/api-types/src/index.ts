@@ -2106,9 +2106,9 @@ const mergeBrowseRow = <R, S>(
 
 /**
  * The one browse-row merge (server per answer, client across Load-more pages).
- * - Rows are keyed by `keyOf`: `owner/repo#number` exactly as spelled, the rule the browse table
- *   has always used. Each side passes its own owner of that key (the server's `legacyKeyAsGiven`,
- *   the client's `prRefKey`). GitHub returns one spelling, so one identity is unchanged.
+ * - Rows are keyed by `keyOf`, which each side passes: the server merges one answer's pages by
+ *   `owner/repo#number` exactly as spelled (`legacyKeyAsGiven`; GitHub returns one spelling, so
+ *   one PR keeps one key), the client merges Load-more pages by each row's locator.
  * - A row's fields come from its freshest copy: one an identity answered "ok" with on its page
  *   beats a degraded identity's last good copy; between equals, the source read later
  *   (`sources[].readAt`); then the later `updatedAt`; a tie keeps the first. Its position stays where its first copy was.

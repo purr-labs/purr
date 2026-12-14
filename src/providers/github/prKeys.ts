@@ -3,7 +3,8 @@
 // so a format has one owner and every copy of it agrees.
 //
 // Three formats exist, each with a case rule that differs per use:
-// - the legacy key, `owner/repo#number`, for maps, locks, wire keys and ui-state buckets;
+// - the legacy key, `owner/repo#number`, for the server's maps and locks, and for reading what
+//   was stored by it before locators (the v1 ui-state buckets);
 // - the storage stem, `owner__repo__number`, the name every per-PR file and directory is
 //   built from (`src/prFiles.ts`);
 // - the locator, `github:<host>:<owner>/<repo>#<number>`, the opaque name a client holds a PR
@@ -47,9 +48,9 @@ export const legacyKeyOfSlug = (slug: string, number: number): string =>
   legacyKeyAsGivenOfSlug(slug, number).toLowerCase();
 
 /**
- * `owner/repo#number` with only the owner and repo lowercased: the ui-state bucket key and the
- * browse stack key. It differs from `legacyKey` only for a number whose text has capitals
- * (`NaN`, `Infinity`), which those two always spelled as written.
+ * `owner/repo#number` with only the owner and repo lowercased: the browse stack key, and the key
+ * the v1 ui-state buckets were stored by. It differs from `legacyKey` only for a number whose
+ * text has capitals (`NaN`, `Infinity`), which those two always spelled as written.
  */
 export const legacyKeyNamesFolded = ({ owner, repo, number }: PrKeyRef): string =>
   `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`;
