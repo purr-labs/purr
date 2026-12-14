@@ -24,15 +24,7 @@ import type {
 } from "@purr/api-types";
 
 import { identityKey } from "./identityKeys.ts";
-import { normalizeHost } from "../../account/hostProfile.ts";
-import {
-  legacyKey,
-  locator,
-  refFromLegacyKey,
-  refFromLocator,
-  stackKey,
-  type PrKeyRef,
-} from "./prKeys.ts";
+import { legacyKey, locator, refFromLegacyKey, stackKey, type PrKeyRef } from "./prKeys.ts";
 
 /** A server value carrying a ref, as the wire carries it: `PrRefPayload` in place of the ref. */
 export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & PrRefPayload;
@@ -309,13 +301,4 @@ export const wireMergeOp = <T extends { prKey: string }>(
   return ref === null || located === undefined
     ? undefined
     : { locator: located, number: ref.number, ...rest };
-};
-
-/**
- * What a request names by a locator, on the server serving `host`: the PR, or null for a locator
- * that is invalid or names another host. The one way a locator from the client becomes a ref.
- */
-export const refOfLocator = (host: string, value: string): PrKeyRef | null => {
-  const located = refFromLocator(value);
-  return located !== null && located.host === normalizeHost(host) ? located.ref : null;
 };
