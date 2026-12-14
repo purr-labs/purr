@@ -1,9 +1,11 @@
-import { memo, useContext, useMemo, useRef, type ReactNode } from "react";
+import { memo, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DiffFile, DiffResponse } from "@purr/api-types";
+import { Link2 } from "lucide-react";
 import { css, cva } from "styled-system/css";
-import { Badge, Button, Notice, Segmented } from "@/ui";
+import { Badge, Button, Notice, Segmented, Toggle } from "@/ui";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { PLACEHOLDER_ATTRIBUTE, usePlaceBlock } from "../lib/placeKeeper.ts";
+import { createPanZoomSyncGroup } from "../lib/usePanZoom.ts";
 import { useBlob } from "../queries/blob.ts";
 import { useUi, type RenderedDiffViewMode } from "../store.ts";
 import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
@@ -79,6 +81,7 @@ const loadingBoxClass = css({
   justifyContent: "center",
   gap: "2",
   padding: "6",
+  minHeight: "[220px]",
   fontSize: "caption",
   color: "text.muted",
 });
@@ -132,6 +135,10 @@ export const MermaidDiffView = memo(function MermaidDiffView({
     (hasBefore && beforeBlob.isError ? beforeBlob.error : null) ??
     (hasAfter && afterBlob.isError ? afterBlob.error : null);
 
+  const is2Up = !isLoading && !fetchError && beforeText !== null && afterText !== null;
+  const [syncZoom, setSyncZoom] = useState(true);
+  const syncGroup = useMemo(() => createPanZoomSyncGroup(), []);
+
   return (
     <div ref={rootRef} data-mermaid-diff="" className={mermaidDiffClass}>
       {isLoading && <span hidden {...{ [PLACEHOLDER_ATTRIBUTE]: "" }} />}
@@ -162,6 +169,17 @@ export const MermaidDiffView = memo(function MermaidDiffView({
             </Badge>
           )}
         </div>
+        {is2Up && (
+          <Toggle
+            size="sm"
+            pressed={syncZoom}
+            onPressedChange={setSyncZoom}
+            aria-label="Sync zoom and pan between Before and After"
+          >
+            <Link2 size={12} aria-hidden="true" />
+            <span>Sync view</span>
+          </Toggle>
+        )}
       </div>
 
       {isLoading && (
@@ -187,7 +205,7 @@ export const MermaidDiffView = memo(function MermaidDiffView({
         </Notice>
       )}
 
-      {!isLoading && !fetchError && beforeText !== null && afterText !== null && (
+      {is2Up && (
         <div className={canvas2UpClass} data-mermaid-diff-2up="">
           <div className={paneClass} data-mermaid-diff-side="before">
             <div className={paneHeaderClass}>
@@ -199,6 +217,7 @@ export const MermaidDiffView = memo(function MermaidDiffView({
               title={`${file.oldPath ?? displayPath} (Before)`}
               spacing="flush"
               showSourceToggle={false}
+              syncGroup={syncZoom ? syncGroup : null}
             />
           </div>
           <div className={paneClass} data-mermaid-diff-side="after">
@@ -211,6 +230,7 @@ export const MermaidDiffView = memo(function MermaidDiffView({
               title={`${file.path ?? displayPath} (After)`}
               spacing="flush"
               showSourceToggle={false}
+              syncGroup={syncZoom ? syncGroup : null}
             />
           </div>
         </div>

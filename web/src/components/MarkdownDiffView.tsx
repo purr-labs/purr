@@ -12,7 +12,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { Circle, Square } from "lucide-react";
+import { Circle, Link2, Square } from "lucide-react";
 import { useQueries } from "@tanstack/react-query";
 import { useShallow } from "zustand/react/shallow";
 import { escapeHtml, escapeHtmlWithSwatches } from "@purr/highlight";
@@ -46,6 +46,7 @@ import {
   type SplitMarkdownRow,
 } from "../lib/markdownDiff.ts";
 import { markRanges } from "../lib/markRanges.ts";
+import { createPanZoomSyncGroup } from "../lib/usePanZoom.ts";
 import { queryLineElement } from "../lib/panels.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
 import { resolveCommentLink } from "../lib/commentLinkTarget.ts";
@@ -72,7 +73,7 @@ import { inSelection } from "../lib/lineSelection.ts";
 import { focusOn, lineDraftKey, useUi, type RenderedDiffViewMode } from "../store.ts";
 import { useTheme } from "../theme.ts";
 import { css, cva } from "styled-system/css";
-import { Badge, Button, Notice, Segmented } from "@/ui";
+import { Badge, Button, Notice, Segmented, Toggle } from "@/ui";
 import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import {
   AnnotationRows,
@@ -717,6 +718,10 @@ const MermaidUnifiedPreviewRow = memo(function MermaidUnifiedPreviewRow({
   canToggleSource: boolean;
   onToggleSource: () => void;
 }): ReactNode {
+  const [syncZoom, setSyncZoom] = useState(true);
+  const syncGroup = useMemo(() => createPanZoomSyncGroup(), []);
+  const isEdited2Up = group.status === "edited" && group.before !== null && group.after !== null;
+
   const rowTone =
     group.status === "added"
       ? "add"
@@ -732,6 +737,17 @@ const MermaidUnifiedPreviewRow = memo(function MermaidUnifiedPreviewRow({
         <div className={mermaidPreviewHeaderClass}>
           <div className={mermaidPreviewMetaClass}>
             <MermaidDiagramStatusBadge status={group.status} />
+            {isEdited2Up && (
+              <Toggle
+                size="sm"
+                pressed={syncZoom}
+                onPressedChange={setSyncZoom}
+                aria-label="Sync zoom and pan between Before and After"
+              >
+                <Link2 size={12} aria-hidden="true" />
+                <span>Sync view</span>
+              </Toggle>
+            )}
           </div>
           {canToggleSource && (
             <Button variant="ghost" size="sm" onClick={onToggleSource}>
@@ -739,26 +755,28 @@ const MermaidUnifiedPreviewRow = memo(function MermaidUnifiedPreviewRow({
             </Button>
           )}
         </div>
-        {group.status === "edited" && group.before !== null && group.after !== null ? (
+        {isEdited2Up ? (
           <div className={mermaid2UpClass} data-md-mermaid-2up="">
             <div className={mermaid2UpPaneClass} data-md-mermaid-side="before">
               <span className={mermaid2UpLabelRecipe({ tone: "removed" })}>Before</span>
               <MermaidDiagram
-                source={group.before}
+                source={group.before!}
                 title="Before"
                 compact
                 spacing="flush"
                 showSourceToggle={false}
+                syncGroup={syncZoom ? syncGroup : null}
               />
             </div>
             <div className={mermaid2UpPaneClass} data-md-mermaid-side="after">
               <span className={mermaid2UpLabelRecipe({ tone: "added" })}>After</span>
               <MermaidDiagram
-                source={group.after}
+                source={group.after!}
                 title="After"
                 compact
                 spacing="flush"
                 showSourceToggle={false}
+                syncGroup={syncZoom ? syncGroup : null}
               />
             </div>
           </div>
@@ -786,6 +804,10 @@ const MermaidSplitPreviewRow = memo(function MermaidSplitPreviewRow({
   canToggleSource: boolean;
   onToggleSource: () => void;
 }): ReactNode {
+  const [syncZoom, setSyncZoom] = useState(true);
+  const syncGroup = useMemo(() => createPanZoomSyncGroup(), []);
+  const isEdited2Up = group.status === "edited" && group.before !== null && group.after !== null;
+
   return (
     <tr className="md-row md-kind-fence" data-md-mermaid-preview={group.status}>
       <td colSpan={2} className={mermaidPreviewCellClass} data-side="LEFT">
@@ -797,6 +819,7 @@ const MermaidSplitPreviewRow = memo(function MermaidSplitPreviewRow({
               compact
               spacing="flush"
               showSourceToggle={false}
+              syncGroup={isEdited2Up && syncZoom ? syncGroup : null}
             />
           </div>
         )}
@@ -805,6 +828,17 @@ const MermaidSplitPreviewRow = memo(function MermaidSplitPreviewRow({
         <div className={mermaidPreviewHeaderClass}>
           <div className={mermaidPreviewMetaClass}>
             <MermaidDiagramStatusBadge status={group.status} />
+            {isEdited2Up && (
+              <Toggle
+                size="sm"
+                pressed={syncZoom}
+                onPressedChange={setSyncZoom}
+                aria-label="Sync zoom and pan between Before and After"
+              >
+                <Link2 size={12} aria-hidden="true" />
+                <span>Sync view</span>
+              </Toggle>
+            )}
           </div>
           {canToggleSource && (
             <Button variant="ghost" size="sm" onClick={onToggleSource}>
@@ -820,6 +854,7 @@ const MermaidSplitPreviewRow = memo(function MermaidSplitPreviewRow({
               compact
               spacing="flush"
               showSourceToggle={false}
+              syncGroup={isEdited2Up && syncZoom ? syncGroup : null}
             />
           </div>
         )}

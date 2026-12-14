@@ -8,7 +8,16 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Check, Copy, Maximize2, TriangleAlert } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Download,
+  Maximize2,
+  RotateCcw,
+  TriangleAlert,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import { css, cva } from "styled-system/css";
 import { IconButton, Segmented, Tooltip, type SegmentedOption } from "@/ui";
 import {
@@ -19,6 +28,7 @@ import {
   type MermaidThemeKey,
 } from "../lib/mermaid.ts";
 import { familyFor } from "../lib/themeFamilies.ts";
+import { downloadSvgFile, usePanZoom, type PanZoomSyncGroup } from "../lib/usePanZoom.ts";
 import { openLightbox } from "../store.ts";
 import { useTheme } from "../theme.ts";
 import { Spinner } from "./Spinner.tsx";
@@ -106,12 +116,19 @@ const canvasRecipe = cva({
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    overflowX: "auto",
+    overflow: "hidden",
     background: "bg",
-    "& svg": {
-      display: "block",
-      maxWidth: "full",
-      height: "auto",
+    touchAction: "none",
+    userSelect: "none",
+    '&[data-pan-state="idle"]': {
+      touchAction: "auto",
+      userSelect: "text",
+    },
+    '&[data-pan-state="grab"]': {
+      cursor: "grab",
+    },
+    '&[data-pan-state="grabbing"]': {
+      cursor: "grabbing",
     },
   },
   variants: {
@@ -129,15 +146,54 @@ const canvasRecipe = cva({
   },
 });
 
-const loadingClass = css({
+const svgStageClass = css({
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  gap: "2",
-  padding: "6",
-  fontSize: "caption",
+  width: "full",
+  maxWidth: "full",
+  transformOrigin: "center",
+  willChange: "transform",
+  "& svg": {
+    display: "block",
+    maxWidth: "full",
+    height: "auto",
+  },
+});
+
+const zoomReadoutClass = css({
+  fontFamily: "mono",
+  fontSize: "small",
   color: "text.muted",
-  background: "bg",
+  minWidth: "[34px]",
+  textAlign: "center",
+  userSelect: "none",
+});
+
+const loadingRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "2",
+    padding: "6",
+    fontSize: "caption",
+    color: "text.muted",
+    background: "bg",
+  },
+  variants: {
+    compact: {
+      true: {
+        minHeight: "[140px]",
+      },
+      false: {
+        minHeight: "[180px]",
+      },
+    },
+  },
+  defaultVariants: {
+    compact: false,
+  },
 });
 
 const errorBannerClass = css({
@@ -189,10 +245,13 @@ export interface MermaidDiagramProps {
   externalSource?: boolean;
   /** Notified when effective visibility of raw source changes (`"diagram"` vs `"source"`). */
   onSourceVisibilityChange?: (showSource: boolean) => void;
+  /** Optional sync group to keep 2-up Before/After diagrams panning & zooming in lockstep. */
+  syncGroup?: PanZoomSyncGroup | null;
 }
 
 interface RenderState {
   key: string;
+  canonicalSource: string;
   svg: string | null;
   error: string | null;
 }
@@ -207,6 +266,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
   showSourceToggle = true,
   externalSource = false,
   onSourceVisibilityChange,
+  syncGroup = null,
 }: MermaidDiagramProps): ReactNode {
   const effective = useTheme((s) => s.effective);
   const lightFamily = useTheme((s) => s.lightFamily);
@@ -230,6 +290,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 
   const [renderState, setRenderState] = useState<RenderState>(() => ({
     key: renderKey,
+    canonicalSource: source,
     svg: cachedSvg,
     error: null,
   }));
@@ -258,14 +319,19 @@ export const MermaidDiagram = memo(function MermaidDiagram({
   // Render via lazy-loaded mermaid when visible, enabled, and not already cached.
   useEffect(() => {
     if (!trimmed) {
-      setRenderState({ key: renderKey, svg: null, error: "Empty Mermaid diagram" });
+      setRenderState({
+        key: renderKey,
+        canonicalSource: source,
+        svg: null,
+        error: "Empty Mermaid diagram",
+      });
       return undefined;
     }
     if (cachedSvg !== null) {
       setRenderState((prev) =>
         prev.key === renderKey && prev.svg === cachedSvg && prev.error === null
           ? prev
-          : { key: renderKey, svg: cachedSvg, error: null },
+          : { key: renderKey, canonicalSource: source, svg: cachedSvg, error: null },
       );
       return undefined;
     }
@@ -275,21 +341,32 @@ export const MermaidDiagram = memo(function MermaidDiagram({
     void renderMermaidDiagram(trimmed, themeKey)
       .then((svg) => {
         if (!cancelled) {
-          setRenderState({ key: renderKey, svg, error: null });
+          setRenderState({ key: renderKey, canonicalSource: source, svg, error: null });
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setRenderState({ key: renderKey, svg: null, error: formatMermaidError(err) });
+          setRenderState({
+            key: renderKey,
+            canonicalSource: source,
+            svg: null,
+            error: formatMermaidError(err),
+          });
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [trimmed, themeKey, renderKey, cachedSvg, enabled, inView]);
+  }, [trimmed, source, themeKey, renderKey, cachedSvg, enabled, inView]);
 
-  const activeSvg = cachedSvg ?? (renderState.key === renderKey ? renderState.svg : null);
+  // Keep displaying the previous SVG for the same canonical source while a
+  // theme switch or semantic-diff toggle re-renders (prevents height collapse).
+  const activeSvg =
+    cachedSvg ??
+    (renderState.key === renderKey || renderState.canonicalSource === source
+      ? renderState.svg
+      : null);
   const activeError =
     cachedSvg !== null ? null : renderState.key === renderKey ? renderState.error : null;
 
@@ -321,6 +398,19 @@ export const MermaidDiagram = memo(function MermaidDiagram({
     });
   }, [activeSvg, title]);
 
+  const handleDownloadSvg = useCallback(() => {
+    if (!activeSvg) return;
+    downloadSvgFile(activeSvg, title || "mermaid-diagram");
+  }, [activeSvg, title]);
+
+  const panZoom = usePanZoom({
+    enabled: Boolean(activeSvg) && !showingSource,
+    wheelMode: "ctrl-only",
+    panWhenUnzoomed: false,
+    syncGroup,
+    resetKey: trimmed,
+  });
+
   const svgMarkup = useMemo(
     () => (activeSvg ? { __html: scopeSvgIds(activeSvg, `mmd-${instanceId}`) } : null),
     [activeSvg, instanceId],
@@ -351,6 +441,53 @@ export const MermaidDiagram = memo(function MermaidDiagram({
                 aria-label="Mermaid view mode"
               />
             )}
+            {!showingSource && (
+              <>
+                <Tooltip content="Zoom out">
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    disabled={!activeSvg}
+                    onClick={panZoom.zoomOut}
+                    aria-label="Zoom out diagram"
+                    icon={<ZoomOut size={12} aria-hidden="true" />}
+                  />
+                </Tooltip>
+                <span data-mermaid-zoom="" className={zoomReadoutClass}>
+                  {panZoom.zoomPercent}%
+                </span>
+                <Tooltip content="Zoom in">
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    disabled={!activeSvg}
+                    onClick={panZoom.zoomIn}
+                    aria-label="Zoom in diagram"
+                    icon={<ZoomIn size={12} aria-hidden="true" />}
+                  />
+                </Tooltip>
+                <Tooltip content="Reset zoom">
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    disabled={!activeSvg || !panZoom.isTransformed}
+                    onClick={panZoom.reset}
+                    aria-label="Reset diagram zoom"
+                    icon={<RotateCcw size={12} aria-hidden="true" />}
+                  />
+                </Tooltip>
+                <Tooltip content="Download SVG">
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    disabled={!activeSvg}
+                    onClick={handleDownloadSvg}
+                    aria-label="Download Mermaid SVG"
+                    icon={<Download size={12} aria-hidden="true" />}
+                  />
+                </Tooltip>
+              </>
+            )}
             <Tooltip content={copied ? "Copied" : "Copy Mermaid source"}>
               <IconButton
                 variant="ghost"
@@ -366,11 +503,12 @@ export const MermaidDiagram = memo(function MermaidDiagram({
                 }
               />
             </Tooltip>
-            {activeSvg && !showingSource && (
+            {!showingSource && (
               <Tooltip content="Expand diagram">
                 <IconButton
                   variant="ghost"
                   size="xs"
+                  disabled={!activeSvg}
                   onClick={handleExpand}
                   aria-label="Expand Mermaid diagram"
                   icon={<Maximize2 size={12} aria-hidden="true" />}
@@ -390,14 +528,24 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 
       {!showingSource && svgMarkup && (
         <div
+          ref={panZoom.viewportRef}
           data-mermaid-svg=""
+          data-pan-state="idle"
           className={canvasRecipe({ compact })}
-          dangerouslySetInnerHTML={svgMarkup}
-        />
+          onPointerDown={panZoom.onPointerDown}
+          onDoubleClick={panZoom.onDoubleClick}
+        >
+          <div
+            ref={panZoom.contentRef}
+            data-mermaid-stage=""
+            className={svgStageClass}
+            dangerouslySetInnerHTML={svgMarkup}
+          />
+        </div>
       )}
 
       {!showingSource && !svgMarkup && (
-        <div data-mermaid-loading="" className={loadingClass}>
+        <div data-mermaid-loading="" className={loadingRecipe({ compact })}>
           <Spinner size="sm" />
           <span>Rendering diagram…</span>
         </div>
