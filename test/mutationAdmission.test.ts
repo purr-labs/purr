@@ -266,9 +266,11 @@ void test("source-scan discipline: mutation handlers in server.ts do not referen
     "server.ts must name root client unadmittedRootGithub",
   );
 
-  // Extract the prRoutes block
-  const prRoutesStart = serverTs.indexOf("const prRoutes: Record<string, PrRouteHandler> = {");
-  assert.ok(prRoutesStart !== -1, "prRoutes table must exist");
+  // Extract the change route table
+  const prRoutesStart = serverTs.indexOf(
+    "const changeRoutes: Readonly<Record<string, ChangeRouteEntry>> = {",
+  );
+  assert.ok(prRoutesStart !== -1, "the change route table must exist");
   const prRoutesEnd = serverTs.indexOf(
     "const routes: Record<string, RouteHandler> = {",
     prRoutesStart,
@@ -310,7 +312,7 @@ void test("source-scan discipline: mutation handlers in server.ts do not referen
 
   for (const key of mutationRouteKeys) {
     const keyIdx = prRoutesCode.indexOf(`"${key}":`);
-    assert.ok(keyIdx !== -1, `mutation route ${key} must exist in prRoutes`);
+    assert.ok(keyIdx !== -1, `mutation route ${key} must exist in the change route table`);
     const nextKeyIdx = prRoutesCode.indexOf('":', keyIdx + key.length + 3);
     const handlerBody = prRoutesCode.slice(keyIdx, nextKeyIdx !== -1 ? nextKeyIdx : undefined);
     assert.ok(

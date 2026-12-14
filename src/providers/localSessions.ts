@@ -8,20 +8,35 @@ import { NotOwnerError, type Ledger, type Stamp } from "../ledger.ts";
 import type { PrOwners } from "../prOwners.ts";
 import { buildLocalSession, rereadLastReview, type LocalSession } from "../review.ts";
 import { serialized } from "../reviewWrites.ts";
-import { changeKey, fromProvider, type ChangeDispatch, type LocalChangeId } from "./dispatch.ts";
+import {
+  ChangeRefusedError,
+  changeKey,
+  fromProvider,
+  unservedChange,
+  type ChangeDispatch,
+  type LocalChangeId,
+} from "./dispatch.ts";
 import { initLocalRepository } from "./local/git.ts";
 import { unresolvedInLocalState } from "./local/state.ts";
 
 export interface LocalSessions {
   /**
-   * `id`'s session: acquired through `owners` (its state, lock and owner files in its namespace)
-   * and built once per ownership through its provider: the change's bound source opened by its
-   * registration's handle and recovered, its commits fetched into the change's own clone. A failed
-   * build is forgotten, so the next request builds again; a release drops the session. A stale
-   * session is rebuilt first, in the change's lane; one that cannot be is refused
-   * (`LocalSessionStaleError`), never served as current. Never called from inside the lane.
+   * `id`'s session as last built: acquired through `owners` (its state, lock and owner files in
+   * its namespace) and built once per ownership through its provider: the change's bound source
+   * opened by its registration's handle and recovered, its commits fetched into the change's own
+   * clone. A failed build is forgotten, so the next request builds again; a release drops the
+   * session. Never rebuilt here, and never admitted: for a pre-open, which serves nothing.
    */
   open(id: LocalChangeId): Promise<LocalSession>;
+  /**
+   * `id`'s session, admitted for one request: acquired and built as `open` does, admitted on its
+   * ledger (a release waits for `end`; once one has begun it is refused, `NotOwnerError`), and
+   * only then, under that admission and in the change's lane, rebuilt when stale, so a release
+   * waits for the provider work a rebuild does. One that cannot be rebuilt is refused
+   * (`LocalSessionStaleError`), never served as current, and its admission ended. Never called
+   * from inside the lane.
+   */
+  enter(id: LocalChangeId): Promise<AdmittedLocalSession>;
   /**
    * Inside the change's lane: rebuilds `id`'s session from its provider (its head and commits as
    * they are now) and makes it the one its ledger serves, for after an operation that moved the
@@ -30,25 +45,39 @@ export interface LocalSessions {
    */
   refresh(id: LocalChangeId): Promise<void>;
   /**
-   * Inside the change's lane, before a write that depends on its head (a mark's turn, which
-   * enters the lane through `applyReviewWrite`, among them): `id`'s session, rebuilt first when
-   * stale. A rebuild that fails refuses the write (`LocalSessionStaleError`) and leaves the change
-   * stale; a change a write left unresolved refuses it as `write` does.
+   * For a write that entered the change's lane some other way (a mark's turn, which enters it
+   * through `applyReviewWrite`): admitted at its turn as `write` admits one, then `id`'s session,
+   * rebuilt first when stale. A rebuild that fails refuses the write (`LocalSessionStaleError`)
+   * and leaves the change stale.
    */
   fresh(id: LocalChangeId): Promise<LocalSession>;
   /**
    * Runs `run`, a provider write of `session`'s change, in the change's lane (`serialized`): the
-   * one way a local change's writes enter it. Once a write of this ownership leaves the change's
-   * state unresolved (`unresolvedInLocalState`), the provider's live state no longer matches what
-   * is on disk, so every later write is refused (`LocalChangeNeedsRecoveryError`) until the
-   * change is acquired again, which recovers it and reads the provider's state afresh.
+   * one way a local change's writes enter it, each admitted once at its turn. Once a write of
+   * this ownership leaves the change's state unresolved (`unresolvedInLocalState`), the
+   * provider's live state no longer matches what is on disk, so every later write is refused
+   * (`LocalChangeNeedsRecoveryError`) until the change is acquired again, which recovers it and
+   * reads the provider's state afresh. A write whose turn comes once its provider no longer
+   * serves the change is refused as a request naming it is (`unserved-change`). With `fresh`,
+   * `run` is given the change's session as it stands at that turn, rebuilt first when stale (an
+   * operation queued ahead of it included); otherwise `session`.
    */
-  write<T>(session: LocalSession, run: () => Promise<T>): Promise<T>;
+  write<T>(
+    session: LocalSession,
+    run: (live: LocalSession) => Promise<T>,
+    options?: { readonly fresh?: boolean },
+  ): Promise<T>;
   /**
    * Whether a write of `ledger`'s ownership left its change's state unresolved: its writes are
    * refused, and its unresolved write settles only once the change is acquired again.
    */
   needsRecovery(ledger: Ledger): boolean;
+}
+
+/** A local change's session admitted for one request, until `end` is called. */
+export interface AdmittedLocalSession {
+  readonly session: LocalSession;
+  readonly end: () => void;
 }
 
 /** A change moved and its session could not be rebuilt yet: the request may be retried. */
@@ -181,11 +210,19 @@ export const createLocalSessions = ({
     return served.lastGood;
   };
 
-  /** Throws unless no write of `session`'s ownership left the change's state unresolved. */
-  const requireSettled = (session: LocalSession): void => {
+  /**
+   * Admits a write of `session`'s change at its turn in the change's lane: refused when a write
+   * of its ownership left the change's state unresolved, or when its provider no longer serves
+   * the change (one admitted before then is refused as a request naming it now is).
+   */
+  const admitTurn = async (session: LocalSession): Promise<void> => {
     if (unresolved.has(session.ledger)) {
       throw new LocalChangeNeedsRecoveryError(session.change.locator);
     }
+    const id = session.change;
+    const registration = dispatch.registrationOf(id);
+    const handle = await fromProvider(id.provider, () => registration.lookup(id.name, id.number));
+    if (handle === null) throw new ChangeRefusedError(unservedChange(id.provider, id.locator));
   };
 
   /** `id`'s served session; throws when it has none (the caller holds its ownership). */
@@ -195,22 +232,35 @@ export const createLocalSessions = ({
     return served;
   };
 
+  /** `id`'s served session, acquired and built once per ownership. */
+  const builtOf = (id: LocalChangeId): Promise<Served> => {
+    const key = changeKey(id);
+    const building = built.get(key);
+    if (building) return building;
+    const made = acquireAndBuild(id).then((lastGood): Served => ({ lastGood, stale: false }));
+    made.catch(() => {
+      if (built.get(key) === made) built.delete(key);
+    });
+    built.set(key, made);
+    return made;
+  };
+
   return {
-    open: async (id) => {
-      const key = changeKey(id);
-      let building = built.get(key);
-      if (!building) {
-        const made = acquireAndBuild(id).then((lastGood): Served => ({ lastGood, stale: false }));
-        made.catch(() => {
-          if (built.get(key) === made) built.delete(key);
-        });
-        built.set(key, made);
-        building = made;
+    open: async (id) => (await builtOf(id)).lastGood,
+    enter: async (id) => {
+      const served = await builtOf(id);
+      const end = served.lastGood.ledger.admit();
+      try {
+        // Made current under the admission, in the change's lane, behind its writes, never
+        // beside another rebuild.
+        const session = served.stale
+          ? await serialized(served.lastGood, () => freshIn(id, served))
+          : served.lastGood;
+        return { session, end };
+      } catch (error) {
+        end();
+        throw error;
       }
-      const served = await building;
-      if (!served.stale) return served.lastGood;
-      // Made current in the change's lane, behind its writes, never beside another rebuild.
-      return serialized(served.lastGood, () => freshIn(id, served));
     },
     refresh: async (id) => {
       try {
@@ -222,15 +272,17 @@ export const createLocalSessions = ({
     },
     fresh: async (id) => {
       const served = await servedOf(id);
-      requireSettled(served.lastGood);
+      await admitTurn(served.lastGood);
       return freshIn(id, served);
     },
     needsRecovery: (ledger) => unresolved.has(ledger),
-    write: (session, run) =>
+    write: (session, run, options) =>
       serialized(session, async () => {
-        requireSettled(session);
+        await admitTurn(session);
+        const id = session.change;
+        const live = options?.fresh ? await freshIn(id, await servedOf(id)) : session;
         try {
-          return await run();
+          return await run(live);
         } catch (error) {
           if (unresolvedInLocalState(error)) unresolved.add(session.ledger);
           throw error;

@@ -85,7 +85,6 @@ export const testChangeId = async (
   display: { owner: string; repo: string } = { owner: "local", repo: name },
 ): Promise<LocalChangeId> => {
   const registration: LocalProviderRegistration = {
-    needsAccount: false,
     capabilities: LOCAL_TEST_COLUMN,
     lookup: async () => ({
       display,
@@ -112,6 +111,7 @@ export const testChangeId = async (
  */
 export const LOCAL_TEST_COLUMN: ProviderCapabilities = {
   reviewedFiles: false,
+  merge: false,
   batchedReview: false,
   mergeQueue: false,
   autoMerge: false,
@@ -121,6 +121,11 @@ export const LOCAL_TEST_COLUMN: ProviderCapabilities = {
   updateFromBase: false,
   draftState: false,
   attachments: false,
+  reviewRequests: false,
+  assignees: false,
+  reviewEdits: false,
+  commitChecks: false,
+  people: false,
 };
 
 /**
@@ -1408,7 +1413,6 @@ export const localRegistration = (
     looked?: () => void;
   } = {},
 ): LocalProviderRegistration => ({
-  needsAccount: false,
   capabilities: provider.capabilities,
   declares: provider.declares,
   lookup: async (name, number) => {

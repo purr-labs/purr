@@ -4,7 +4,7 @@
 // and the api layer names the PR's identity and revision on its requests
 // through the resolver installed here.
 
-import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
   matchQuery,
   useMutation,
@@ -25,6 +25,7 @@ import {
   type PrForgetRememberedBody,
   type PrIdentitiesPayload,
   type PrLocated,
+  type PrResolveResult,
   type RememberedPayload,
   type RememberScope,
 } from "@purr/api-types";
@@ -39,8 +40,8 @@ import {
   setPrScopeResolver,
   type WriteBinding,
 } from "../api.ts";
-import { directNeedsAccount, scopePr } from "../lib/prRef.ts";
-import { resolvePr } from "./resolve.ts";
+import { directNeedsAccount, hasDetails, scopePr, type PrTab } from "../lib/prRef.ts";
+import { resolvePr, resolvePrQuery } from "./resolve.ts";
 import { advanceReviewDemandOnAccountChange } from "../lib/reviewDemand.ts";
 import { dropQueuedIntents } from "../lib/reviewQueue.ts";
 import { queryClient } from "../queryClient.ts";
@@ -55,7 +56,9 @@ import {
   keyArea,
   keyPr,
   prKey,
+  prPrefix,
   prOfKey,
+  resolvePrKey,
 } from "./keys.ts";
 import { nextEpochSnapshot } from "./snapshot.ts";
 
@@ -619,7 +622,9 @@ export const pendingWritesFilter = (ref: PrLocated | string): MutationFilters =>
  * it sees every other PR write: no switch starts while it posts, so its
  * landed answer is never discarded under a new identity. `networkMode:
  * "always"`: the post goes to purr's own server, which owns the offline
- * answer (503 at once), so an offline browser never pauses it.
+ * answer (503 at once), so an offline browser never pauses it. The one
+ * exception to a change's network policy (`adoptNetworkPolicy`): a GitHub
+ * PR's plain writes do not wait for the browser either.
  */
 export const runPrWrite = <T>(ref: PrLocated | string, write: () => Promise<T>): Promise<T> =>
   queryClient
@@ -699,47 +704,173 @@ export const tabActingIdentityKey = (
 ): string | null => identityOf(ref) ?? tabActing[prKey(ref)] ?? null;
 
 /**
- * Resolves once the PR's acting answer is current: fetched when absent,
- * awaited while it is being re-read, the cached one otherwise. Never
- * rejects: an answer that could not be read resolves null, and a refused one
- * stays the PR's answer until something re-reads it, so the PR's own routes
- * answer for themselves (a signed-out default answers 401 there, as before).
- * Null too while PR scoping is not installed.
+ * Every ref the UI state holds: the active PR, the open tabs, the last reviewed PR, and the PRs
+ * commit views were opened from.
  */
-/**
- * `needsAccount` for `locator` as the UI state already holds it: on the active PR, an open tab, the
- * last reviewed PR, or the PR a commit tab was opened from. Undefined while no ref of it says.
- */
-const needsAccountInState = (state: UiState, locator: string): boolean | undefined => {
-  const refs = [
-    state.pr,
-    ...state.tabs,
-    state.lastReviewRef,
-    scopePr(state.activeCommit?.scope),
-    ...state.commitTabs.map((commit) => scopePr(commit.scope)),
-  ];
-  for (const ref of refs) {
-    if (ref?.locator === locator && ref.needsAccount !== undefined) return ref.needsAccount;
-  }
-  return undefined;
-};
+const allStateRefs = (state: UiState): (PrTab | null | undefined)[] => [
+  state.pr,
+  ...state.tabs,
+  state.lastReviewRef,
+  scopePr(state.activeCommit?.scope),
+  ...state.commitTabs.map((commit) => scopePr(commit.scope)),
+];
 
-/** `needsAccount` for `locator` from a ref a cached activity or identity batch returned. */
-const needsAccountInBatches = (locator: string): boolean | undefined => {
+/** The refs the UI state holds for `locator`'s change (`allStateRefs`). */
+const stateRefs = (state: UiState, locator: string): PrTab[] =>
+  allStateRefs(state).filter((ref): ref is PrTab => ref?.locator === locator);
+
+/** `needsAccount` for `locator` as the UI state already holds it; undefined while no ref of it says. */
+const needsAccountInState = (state: UiState, locator: string): boolean | undefined =>
+  stateRefs(state, locator).find((ref) => ref.needsAccount !== undefined)?.needsAccount;
+
+/**
+ * The refs the query cache holds for `locator`'s change: a ref a cached activity or identity batch
+ * returned, and the ref its locator resolved to (`describeRef`).
+ */
+const cachedRefs = (locator: string): PrTab[] => {
   const activity = queryClient.getQueriesData<Record<string, PrActivityPayload>>({
     queryKey: activityPrefix,
   });
   const identity = queryClient.getQueriesData<PrIdentitiesPayload>({ queryKey: identityPrefix });
-  const refs = [
+  const refs: (PrTab | null | undefined)[] = [
     ...activity.map(([, data]) => data?.[locator]?.ref),
     ...identity.map(([, data]) => data?.identities?.[locator]?.ref),
+    queryClient.getQueryData<PrResolveResult>(resolvePrKey("locator", locator))?.ref,
   ];
-  return refs.find((ref) => ref?.needsAccount !== undefined)?.needsAccount;
+  return refs.filter((ref): ref is PrTab => ref?.locator === locator);
 };
 
-/** `needsAccount` for `locator`, or undefined while no ref the client holds says. */
+/** Every ref the client holds for `locator`'s change: `stateRefs`, then `cachedRefs`. */
+const heldRefs = (locator: string): PrTab[] => [
+  ...stateRefs(useUi.getState(), locator),
+  ...cachedRefs(locator),
+];
+
+/**
+ * `needsAccount` for `locator`, or undefined while no ref the client holds says. The UI state is
+ * read first: it holds every open tab's ref, so the query cache, whose batches each scan the whole
+ * cache, is read only for a change no tab names (an account change asks this of every PR query).
+ */
 export const needsAccountOf = (locator: string): boolean | undefined =>
-  needsAccountInState(useUi.getState(), locator) ?? needsAccountInBatches(locator);
+  needsAccountInState(useUi.getState(), locator) ??
+  cachedRefs(locator).find((ref) => ref.needsAccount !== undefined)?.needsAccount;
+
+/**
+ * The server's description of `ref`'s change as the client holds it: the first ref naming it that
+ * carries one (`ref` itself first, then `heldRefs`). A ref the server sends for one change carries
+ * all of it; a list row's ref, and a tab saved before refs carried part of it, do not. Undefined
+ * while none does: `describeRef` asks.
+ */
+export const describedRefOf = (ref: PrLocated): PrTab | undefined =>
+  (isDescribed(ref) ? ref : undefined) ?? heldRefs(ref.locator).find(isDescribed);
+
+/**
+ * Whether `ref` says all of how its change is served (whether it needs an account, what its
+ * provider offers, and the provider's name): a ref the server sent for that change.
+ */
+const isDescribed = (ref: PrLocated): ref is PrTab =>
+  directNeedsAccount(ref) !== undefined &&
+  "capabilities" in ref &&
+  ref.capabilities !== undefined &&
+  "providerName" in ref &&
+  ref.providerName !== undefined;
+
+/**
+ * TanStack's network policy for `ref`'s change, registered once its description says it: a change
+ * no account serves (a local change) is read and written through purr's own server only, which
+ * owns the offline answer, so the browser's internet status never pauses its queries or mutations
+ * (`networkMode: "always"`); a GitHub PR keeps TanStack's default (`"online"`). Every PR query and
+ * mutation key starts with `prPrefix`, and TanStack applies the defaults whenever one is built or
+ * fetched, so registering them as the client learns the description (a restored or adopted ref
+ * in the UI state, a resolve answer) puts them in place before anything of the change is asked;
+ * a change whose defaults TanStack already holds is left as it is. TanStack has no way to remove
+ * registered defaults; each is one small entry per local change seen.
+ *
+ * One class of writes is the exception, on GitHub PRs too: a PR's plain writes (`runPrWrite`)
+ * always post at once, offline or not, since purr's own server answers them offline itself.
+ */
+const adoptNetworkPolicy = (ref: PrTab | null | undefined): void => {
+  if (ref == null || directNeedsAccount(ref) !== false) return;
+  if (queryClient.getQueryDefaults(prPrefix(ref)).networkMode === "always") return;
+  queryClient.setQueryDefaults(prPrefix(ref), { networkMode: "always" });
+  queryClient.setMutationDefaults(prPrefix(ref), { networkMode: "always" });
+};
+
+/**
+ * `adoptNetworkPolicy` for each ref the UI state takes on: every ref it holds at launch, then, as
+ * its refs change, each one it did not hold before (`previous`), so a change of one tab adopts
+ * that tab's ref alone, never again every ref it already held.
+ */
+const adoptStateNetworkPolicies = (state: UiState, previous?: UiState): void => {
+  if (
+    previous !== undefined &&
+    state.pr === previous.pr &&
+    state.tabs === previous.tabs &&
+    state.lastReviewRef === previous.lastReviewRef &&
+    state.activeCommit === previous.activeCommit &&
+    state.commitTabs === previous.commitTabs
+  )
+    return;
+  const held = new Set(previous === undefined ? [] : allStateRefs(previous));
+  for (const ref of allStateRefs(state)) if (!held.has(ref)) adoptNetworkPolicy(ref);
+};
+
+// The refs restored at launch, then every ref the UI state takes on (an open, an adopted
+// description): the store calls its listeners as it changes, before anything renders from it.
+adoptStateNetworkPolicies(useUi.getState());
+useUi.subscribe(adoptStateNetworkPolicies);
+
+/** Adopts `described`, a change's description: its network policy, and the UI state's refs of it. */
+const adoptDescription = (described: PrTab): void => {
+  adoptNetworkPolicy(described);
+  if (hasDetails(described)) adoptPrDetails(described);
+};
+
+/**
+ * The ref a locator's resolution names: refused as `change-unavailable` when it names none, which
+ * closes the tab as a refused PR does.
+ */
+const resolvedRef = (resolved: PrResolveResult): PrTab => {
+  if (resolved.ref === null) throw new ApiError(resolved.reason, 404, "change-unavailable");
+  return resolved.ref;
+};
+
+/**
+ * `describedRefOf`, asking the server what the locator names when no held ref describes it: the
+ * server reads the locator, which takes no account and no GitHub read, and TanStack caches the
+ * answer (`resolvePrQuery("locator")`). Either way the description is adopted
+ * (`adoptDescription`), so a description held only in a cached batch reaches the tabs too. A read
+ * that fails rejects as any request would; a locator the server does not resolve is refused
+ * (`resolvedRef`).
+ */
+export const describeRef = async (ref: PrLocated): Promise<PrTab> => {
+  const described = describedRefOf(ref) ?? resolvedRef(await resolvePr(ref.locator));
+  adoptDescription(described);
+  return described;
+};
+
+/**
+ * The active tab's observer of its change's description, while nothing the UI state holds says
+ * whether the change needs an account (a tab opened by its locator alone): the locator's own
+ * resolution (`resolvePrQuery("locator")`, which purr's own server reads without the network, so
+ * the browser's internet status never pauses it), selected as the ref it names (`resolvedRef`).
+ * A local change opened while the browser is offline learns that it needs no account and its
+ * reads run, while a GitHub PR's acting read, asked once the description lands, waits for the
+ * browser under TanStack's default. A resolution lost to a transient failure is asked again on an
+ * interval, as the acting read is. Not asking: an observer that never fetches.
+ */
+const descriptionObserver = (locator: string | undefined, asking: boolean) => ({
+  ...resolvePrQuery("locator", locator ?? ""),
+  enabled: asking,
+  subscribed: asking,
+  refetchInterval: (
+    query: Query<PrResolveResult, Error, PrResolveResult, ReturnType<typeof resolvePrKey>>,
+  ) =>
+    query.state.status === "error" && isTransientError(query.state.error)
+      ? ACTING_RECOVERY_MS
+      : false,
+  select: resolvedRef,
+});
 
 /** `needsAccountOf` for a ref, which may carry the answer itself. */
 export const needsAccountOfRef = (ref: PrLocated): boolean | undefined =>
@@ -747,21 +878,10 @@ export const needsAccountOfRef = (ref: PrLocated): boolean | undefined =>
 
 /**
  * Learns `needsAccount` for a target no ref the client holds names (an inbox target, a detached
- * commit, a tab restored without it) before anything is asked of its account: the server reads the
- * locator, which takes no account and no GitHub read, and TanStack caches the answer. A read that
- * fails rejects as any request would (a transient failure stays one); a locator the server does
- * not resolve is refused as `change-unavailable`, which closes the tab as a refused PR does.
+ * commit, a tab restored without it) before anything is asked of its account, by `describeRef`.
  */
-export const ensureRef = async (ref: PrLocated): Promise<boolean> => {
-  const known = needsAccountOfRef(ref);
-  if (known !== undefined) return known;
-  const resolved = await resolvePr(ref.locator);
-  if (resolved.ref === null) {
-    throw new ApiError(resolved.reason, 404, "change-unavailable");
-  }
-  adoptPrDetails(resolved.ref);
-  return resolved.ref.needsAccount ?? true;
-};
+export const ensureRef = async (ref: PrLocated): Promise<boolean> =>
+  needsAccountOfRef(ref) ?? (await describeRef(ref)).needsAccount ?? true;
 
 /**
  * Ensures the PR's acting answer is read and current before a request that
@@ -865,12 +985,17 @@ const NO_ACTING_ANSWER = {
   queryFn: (): Promise<ActingAnswer> => Promise.reject(new Error("no PR")),
 };
 
-/** Whether `ref` is known not to need an account; reactive on the UI state's refs. */
-/** Reactive: whether `ref` is a change no account serves (a local change), as its ref says. */
-export const useNoAccount = (ref: PrLocated | null): boolean => {
+/**
+ * Reactive: whether `ref`'s change needs an account, as `ref` or the UI state's refs of it say;
+ * undefined while none does, or for no ref.
+ */
+const useNeedsAccount = (ref: PrLocated | null): boolean | undefined => {
   const stored = useUi((state) => (ref ? needsAccountInState(state, ref.locator) : undefined));
-  return ref !== null && (directNeedsAccount(ref) ?? stored) === false;
+  return ref === null ? undefined : (directNeedsAccount(ref) ?? stored);
 };
+
+/** Reactive: whether `ref` is a change no account serves (a local change), as its ref says. */
+export const useNoAccount = (ref: PrLocated | null): boolean => useNeedsAccount(ref) === false;
 
 /**
  * Reactive: the PR's acting answer once known (fetched when absent, like
@@ -1011,14 +1136,36 @@ export const useActivePrValues = (
 ): { revision: ActivePrRevision; acting: ActivePrActing } => {
   const global = useAccountRevision();
   const scoped = isPrScoped();
-  const noAccount = useNoAccount(ref);
+  const needsAccount = useNeedsAccount(ref);
+  const noAccount = needsAccount === false;
+  // A change nothing yet describes is described first: by a ref the client already holds
+  // (`describedRefOf`), else by its locator's resolution (`descriptionObserver`); either is
+  // adopted (`adoptDescription`). Its acting answer is asked only once the description says the
+  // change needs an account.
+  const describing = scoped && ref !== null && needsAccount === undefined;
+  const held = describing ? describedRefOf(ref) : undefined;
+  const asking = describing && held === undefined;
+  const description = useQuery(
+    useMemo(
+      () => descriptionObserver(ref?.locator, asking),
+      // oxlint-disable-next-line react-hooks/exhaustive-deps -- the ref's identity is its locator
+      [asking, ref?.locator],
+    ),
+  );
+  const described = held ?? (asking ? description.data : undefined);
+  useEffect(() => {
+    if (described !== undefined) adoptDescription(described);
+  }, [described]);
   const options = useMemo(
-    () => (scoped && ref && !noAccount ? actingQuery(ref) : NO_ACTING_ANSWER),
-    [scoped, ref?.locator, noAccount],
+    () => (scoped && ref && needsAccount === true ? actingQuery(ref) : NO_ACTING_ANSWER),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the ref's identity is its locator
+    [scoped, ref?.locator, needsAccount],
   );
   const { data, error, failureReason } = useQuery(options);
   const revisionValue = noAccount ? null : scoped ? data?.revision : global;
-  const reason = error ?? failureReason;
+  // A failed description is the change's own failure, as the acting read's is.
+  const reason =
+    error ?? failureReason ?? (asking ? (description.error ?? description.failureReason) : null);
   const unreachable = waitingFailure(revisionValue, reason);
   const revision = useMemo(
     () => ({

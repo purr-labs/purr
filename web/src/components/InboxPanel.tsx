@@ -63,7 +63,7 @@ import { isTypingTarget } from "../lib/keyTarget.ts";
 import { matchesShortcut, withShortcut } from "../lib/shortcuts.ts";
 import { commentSnippet, isLocalThread, threadLocationLabel } from "../lib/threads.ts";
 import { type Placement } from "../lib/threadPlacement.ts";
-import { useCapability } from "../queries/session.ts";
+import { useCapability, useProviderName } from "../queries/session.ts";
 import { useExcerptDiff, useReview, useSession } from "../queries.ts";
 import {
   editDraftKey,
@@ -1042,6 +1042,7 @@ export const InboxPanel = ({
   const draftMeta = useUi((state) => state.draftMeta);
   const scope = useUi((state) => state.scope);
   const query = useReview();
+  const providerName = useProviderName();
   const session = useSession().data;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const handleClose = onClose ?? close;
@@ -1095,7 +1096,7 @@ export const InboxPanel = ({
         {query.isError ? (
           <EmptyState compact>
             <span>
-              Couldn't load review data from GitHub
+              Couldn't load review data{providerName === null ? "" : ` from ${providerName}`}
               {query.error instanceof Error ? ` — ${query.error.message}` : ""}.
             </span>
             <Button onClick={() => void query.refetch()}>Retry</Button>

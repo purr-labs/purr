@@ -16,7 +16,6 @@ const LOCAL_LOCATOR = `${TEST_PROVIDER}:local:sandbox#1`;
 
 /** A local provider holding `sandbox#1`, never opened, declaring `viewer` when given. */
 const registration = (viewer?: string): LocalProviderRegistration => ({
-  needsAccount: false,
   capabilities: LOCAL_TEST_COLUMN,
   ...(viewer === undefined ? {} : { viewer }),
   lookup: async (name, number) =>

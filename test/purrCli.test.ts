@@ -848,6 +848,8 @@ void test("an Enterprise PR URL on :8443 opens through the deferred launch, outs
     needsAccount: true,
     subjectsKey: "github",
     webLinks: true,
+    capabilities: PROVIDER_COLUMNS.github,
+    providerName: "GitHub",
   });
   assert.equal(boot.launchError ?? null, null);
 });
@@ -872,6 +874,8 @@ void test("POST /api/pr/open opens an Enterprise PR URL on :8443 and refuses ano
       needsAccount: true,
       subjectsKey: "github",
       webLinks: true,
+      capabilities: PROVIDER_COLUMNS.github,
+      providerName: "GitHub",
     },
   });
   for (const foreign of ["https://github.com/o/r/pull/1", "https://ghe.example/o/r/pull/1"]) {
@@ -998,7 +1002,6 @@ void test("terminalLocatorRefusal decides a local locator with no GitHub host", 
         [
           "testlocal",
           {
-            needsAccount: false,
             capabilities: PROVIDER_COLUMNS.github,
             lookup: () => assert.fail("classifying looked the change up"),
           },

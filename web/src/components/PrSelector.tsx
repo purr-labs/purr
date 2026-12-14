@@ -749,7 +749,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // server's own Enter path uses. A link on another host renders "Open in browser" instead.
   const pasted = classified?.kind === "pr" ? classified.text : null;
   // The pasted PR as the server reads it: its locator dedupes the row below against the list.
-  const pastedResolution = useResolvedPr(pasted);
+  const pastedResolution = useResolvedPr("pasted", pasted);
   const pastedLocator = pastedResolution.data?.ref?.locator ?? null;
   const externalUrl = classified?.kind === "external" ? classified.url : null;
   const pastedRow = useMemo((): ActionRow | null => {

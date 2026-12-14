@@ -570,7 +570,16 @@ const servedByDefault = (previousRevision: string | null): ((pr: string) => bool
     )
       elsewhere.add(pr);
   }
-  return (pr) => needsAccountOf(pr) !== false && !elsewhere.has(pr);
+  // Asked once per query by every pass of the reset: each PR is decided once, as it is taken.
+  const owned = new Map<string, boolean>();
+  return (pr) => {
+    let owns = owned.get(pr);
+    if (owns === undefined) {
+      owns = needsAccountOf(pr) !== false && !elsewhere.has(pr);
+      owned.set(pr, owns);
+    }
+    return owns;
+  };
 };
 
 export const closeTab = (pr: string): void => {

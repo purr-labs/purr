@@ -33,12 +33,15 @@ const renderIndicator = (
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   }),
+  servedWithoutConnection = false,
 ): { setConnectivity: (payload: ConnectivityPayload) => Promise<void> } => {
   client.setQueryData(connectivityKey, initial);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  render(<OfflineIndicator variant={variant} />, { wrapper });
+  render(<OfflineIndicator variant={variant} servedWithoutConnection={servedWithoutConnection} />, {
+    wrapper,
+  });
   return {
     // Async: React Query batches observer notifications through a setTimeout
     // tick, so the re-render (and its transition effects) land only after a
@@ -65,6 +68,21 @@ describe("OfflineIndicator", () => {
     const chip = screen.getByRole("status");
     expect(chip.textContent).toContain("Offline");
     expect(chip.querySelector("svg[data-cloud-off-icon]")).toBeTruthy();
+  });
+
+  it("on a tab no connection reaches, GitHub's outage shows no chip and its toasts name GitHub", async () => {
+    resetUi({ pr: fixtureRef, routeSettled: true });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const { setConnectivity } = renderIndicator(makeConnectivity(), "pr", client, true);
+    await setConnectivity(makeConnectivity({ online: false }));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(useUi.getState().toast?.message).toBe(
+      "GitHub is unreachable — comments on its PRs will be saved locally and synced later",
+    );
+    await setConnectivity(makeConnectivity());
+    expect(useUi.getState().toast?.message).toBe("GitHub is reachable again");
   });
 
   it("counts queued outbox comments on the chip", () => {

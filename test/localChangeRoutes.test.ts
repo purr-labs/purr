@@ -6,9 +6,14 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER, UNSUPPORTED_CODE } from "@purr/api-types";
+import {
+  CLIENT_PROTOCOL,
+  CLIENT_PROTOCOL_HEADER,
+  PROVIDER_UNREACHABLE_CODE,
+  UNSUPPORTED_CODE,
+} from "@purr/api-types";
 import type { Server } from "node:http";
 import type { Account } from "../src/account/account.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -24,8 +29,9 @@ import {
   type LocalProviders,
 } from "../src/providers/dispatch.ts";
 import { createLocalSessions } from "../src/providers/localSessions.ts";
-import { localOriginDir } from "../src/providers/local/namespace.ts";
+import { localChangeDir, localOriginDir } from "../src/providers/local/namespace.ts";
 import { startServer, type StartServerOptions } from "../src/server.ts";
+import * as reviewModule from "../src/review.ts";
 import { openSession, syncCommand } from "../src/review.ts";
 import { reviewKey } from "../src/reviewWrites.ts";
 import { cloneCachePath } from "../src/sessions.ts";
@@ -58,6 +64,9 @@ const LOCAL_REF = {
   needsAccount: false,
   subjectsKey: TEST_PROVIDER,
   webLinks: false,
+  // The provider's column, as its session reports it: the ref and the session give one answer.
+  capabilities: LOCAL_TEST_COLUMN,
+  providerName: TEST_PROVIDER,
 };
 
 /** A repository with `main` and a `feature` branch one commit ahead, setting `a` to `value`. */
@@ -136,7 +145,6 @@ const REQUESTS: {
   },
   { path: `${PATH}/sync-status`, status: 404, unsupported: true },
   { path: `${PATH}/annotations?scope=head`, status: 404, unsupported: true },
-  { path: `${PATH}/merge`, status: 404, unsupported: true },
   { path: `${PATH}/merge/rebase-stack`, init: post, status: 404, unsupported: true },
   { path: `${PATH}/review/viewed`, init: post, status: 404, unsupported: true },
   // A tab naming another identity: no identity is resolved for a local change at all.
@@ -335,6 +343,8 @@ const world = async (
   signedOut = false,
   via: "startServer" | "launchWeb" = "startServer",
   durable = false,
+  /** What the server is given in place of the registered providers, made from them. */
+  providersOf: (providers: LocalProviders) => LocalProviders = (providers) => providers,
 ): Promise<World> => {
   const r = await registered(t, signedOut, durable);
   const shared = {
@@ -343,7 +353,7 @@ const world = async (
     github: r.gh.github,
     connectivity: r.gh.connectivity,
     account: r.account,
-    providers: r.providers,
+    providers: providersOf(r.providers),
   };
   let server: Server;
   if (via === "launchWeb") {
@@ -373,7 +383,8 @@ const assertSession = async ({ base, head, capabilities }: World): Promise<void>
   );
   // The session reports its own provider's column, never its GitHub host's.
   assert.deepEqual(payload.capabilities, capabilities);
-  assert.deepEqual(payload.ref, LOCAL_REF);
+  // Its ref carries the very column its session reports.
+  assert.deepEqual(payload.ref, { ...LOCAL_REF, capabilities });
   // A local answer carries no account revision: it never read one.
   assert.equal(res.headers.get("x-purr-account"), null);
 };
@@ -844,7 +855,6 @@ void test("a provider whose lookup fails answers the request with a 500", async 
       [
         TEST_PROVIDER,
         {
-          needsAccount: false,
           capabilities: LOCAL_TEST_COLUMN,
           lookup: () => Promise.reject(new Error("the provider's store is unreadable")),
         },
@@ -1044,7 +1054,7 @@ void test("a presence naming only local changes reads no account", async (t) => 
   await w.assertUntouched();
 });
 
-void test("a local provider's network failure, in its lookup or its open, leaves GitHub online", async (t) => {
+void test("a local provider's network failure, in its lookup or its open, names that provider and leaves GitHub online", async (t) => {
   const w = await world(t);
   for (const name of ["unreachable", "cutoff"]) {
     await w.mark();
@@ -1053,7 +1063,10 @@ void test("a local provider's network failure, in its lookup or its open, leaves
     );
     const answer = parsed(await res.text());
     assert.equal(res.status, 503, name);
-    assert.equal(answer.offline, true, name);
+    // Named as the provider that failed, and never GitHub's offline answer.
+    assert.equal(answer.code, PROVIDER_UNREACHABLE_CODE, name);
+    assert.equal(answer.error, "testlocal is unreachable", name);
+    assert.equal(answer.offline, undefined, name);
     assert.equal(res.headers.get("x-purr-account"), null, name);
     await w.assertUntouched();
     assert.equal(w.gh.connectivity.isOnline(), true, `${name}: GitHub marked offline`);
@@ -1077,14 +1090,15 @@ void test("a presence naming no identity for a local tab reads no account", asyn
 });
 
 for (const name of ["unreachable", "veiled"]) {
-  void test(`a local provider's network failure in a batch beside GitHub's PR leaves GitHub online (${name})`, async (t) => {
+  void test(`a local provider's network failure in a batch beside GitHub's PR names that provider and leaves GitHub online (${name})`, async (t) => {
     const w = await world(t);
     const local = encodeURIComponent(`testlocal:local:${name}#1`);
     const github = encodeURIComponent(GITHUB_KEY);
     const res = await fetch(`${w.base}/api/activity?prs=${github},${local}`);
     const answer = parsed(await res.text());
     assert.equal(res.status, 503);
-    assert.equal(answer.offline, true);
+    assert.equal(answer.code, PROVIDER_UNREACHABLE_CODE);
+    assert.equal(answer.offline, undefined);
     assert.notEqual(res.headers.get("x-purr-account"), null);
     assert.equal(w.gh.connectivity.isOnline(), true, "a local failure marked GitHub offline");
   });
@@ -1111,4 +1125,296 @@ void test("GitHub's own network failure from git still marks GitHub offline", as
   assert.equal(res.status, 503, JSON.stringify(answer));
   assert.equal(answer.offline, true);
   assert.equal(s.gh.connectivity.isOnline(), false);
+});
+
+/** What the change routes' answers carry, read field by field. */
+interface RouteAnswer {
+  code?: string;
+  head?: string;
+  content?: string;
+  owner?: string;
+  repo?: string;
+  next?: unknown;
+  diffs?: unknown[];
+  sides?: unknown[];
+  snippets?: unknown[];
+  moves?: unknown;
+  items?: unknown;
+  screens?: unknown;
+  notes?: { id: string }[];
+  prState?: string;
+  operations?: { opId: string; state: string; revision: string; acked: boolean }[];
+  stamp?: { epoch: number; revision: number };
+  commits?: { oid: string }[];
+  box?: {
+    headRefOid: string;
+    gate: string;
+    canMerge: boolean;
+    prState: string;
+    startActions: { action: string; pin: string }[];
+  } | null;
+  boxError?: { code: string; error: string } | null;
+  operation?: { state: string; locator: string; origin: string; opId?: string };
+  checks?: { prState?: string };
+}
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
+const routeAnswer = (text: string): RouteAnswer => JSON.parse(text) as RouteAnswer;
+
+/** A request with a body, sent as the current client sends its writes. */
+const sent = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json", [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL },
+  body: JSON.stringify(body),
+});
+
+/**
+ * One request to each route GitHub's PRs and local changes share (the `changeRoute` entries), for
+ * the change whose head is `head` on `base`: each must answer from the change's own session, never
+ * as unserved. `check` reads what only that route answers.
+ */
+const changeRouteRequests = (
+  head: string,
+  base: string,
+  blob: string,
+): {
+  route: string;
+  tail: string;
+  init?: RequestInit;
+  status?: number;
+  check?: (body: RouteAnswer) => void;
+}[] => [
+  {
+    route: "GET diff",
+    tail: "/diff?path=a.ts",
+    check: (body) => assert.match(JSON.stringify(body), /export const a = 2;/),
+  },
+  {
+    route: "GET patch",
+    tail: "/patch?path=a.ts",
+    check: (body) => assert.match(JSON.stringify(body), /\+export const a = 2;/),
+  },
+  {
+    route: "GET shape",
+    tail: "/shape",
+    check: (body) => assert.match(JSON.stringify(body), /a\.ts/),
+  },
+  {
+    route: "POST diff/bulk",
+    tail: "/diff/bulk",
+    init: sent("POST", { paths: ["a.ts"], context: 3 }),
+    check: (body) => assert.equal(body.diffs?.length, 1),
+  },
+  {
+    route: "GET moves",
+    tail: "/moves",
+    check: (body) => assert.ok(Array.isArray(body.moves)),
+  },
+  // No move has this id: the route's own answer, never an unserved one.
+  {
+    route: "GET moves/compare",
+    tail: `/moves/compare?id=none&base=${base}&head=${head}`,
+    status: 404,
+  },
+  {
+    route: "GET moves/since-review",
+    tail: "/moves/since-review",
+    check: (body) => assert.ok(Array.isArray(body.moves)),
+  },
+  {
+    route: "GET moves/since-review/compare",
+    tail: "/moves/since-review/compare?id=none",
+    status: 404,
+  },
+  {
+    route: "GET range",
+    tail: `/range?from=${head}&to=${head}`,
+    check: (body) => assert.match(JSON.stringify(body), /a\.ts/),
+  },
+  {
+    route: "GET blame",
+    tail: "/blame?path=a.ts&rev=head&all=true",
+    check: (body) => assert.match(JSON.stringify(body), new RegExp(head)),
+  },
+  {
+    route: "GET linemap",
+    tail: "/linemap?from=base&fromPath=a.ts&to=head&toPath=a.ts",
+    check: (body) => assert.ok(body),
+  },
+  {
+    route: "GET lines",
+    tail: "/lines?path=a.ts&rev=head&from=1&to=1",
+    check: (body) => assert.match(JSON.stringify(body), /export const a = 2;/),
+  },
+  {
+    route: "GET highlight",
+    tail: `/highlight?path=a.ts&rev=${head}`,
+    check: (body) => assert.ok(body),
+  },
+  {
+    route: "POST highlight/bulk",
+    tail: "/highlight/bulk",
+    init: sent("POST", { sides: [{ rev: head, path: "a.ts" }] }),
+    check: (body) => assert.equal(body.sides?.length, 1),
+  },
+  {
+    route: "POST highlight/snippets",
+    tail: "/highlight/snippets",
+    init: sent("POST", { snippets: [{ language: "typescript", text: "const a = 1;" }] }),
+    check: (body) => assert.equal(body.snippets?.length, 1),
+  },
+  { route: "GET symbols", tail: "/symbols?path=a.ts", check: (body) => assert.ok(body) },
+  {
+    route: "GET definition",
+    tail: "/definition?path=a.ts&line=1&column=14",
+    check: (body) => assert.ok(body),
+  },
+  {
+    route: "GET rabbit-hole",
+    tail: "/rabbit-hole?path=a.ts&line=1&column=14",
+    check: (body) => assert.ok(body),
+  },
+  {
+    route: "GET history",
+    tail: "/history?path=a.ts&rev=head",
+    check: (body) => assert.match(JSON.stringify(body), new RegExp(head)),
+  },
+  {
+    route: "GET blob",
+    tail: `/blob?path=a.ts&rev=${head}`,
+    check: (body) => {
+      assert.equal(body.content, "export const a = 2;\n");
+      // Shown as the change's own rows show it, never as a GitHub repository.
+      assert.deepEqual([body.owner, body.repo], ["local", "sandbox"]);
+    },
+  },
+  {
+    route: "GET commit",
+    tail: `/commit?oid=${head}`,
+    check: (body) => assert.match(JSON.stringify(body), /change a/),
+  },
+  {
+    route: "GET commit/next",
+    tail: `/commit/next?oid=${head}`,
+    check: (body) => assert.equal(body.next, null),
+  },
+  {
+    route: "GET commit/diff",
+    tail: `/commit/diff?oid=${head}`,
+    check: (body) => assert.match(JSON.stringify(body), /export const a = 2;/),
+  },
+  {
+    route: "GET search",
+    tail: "/search?q=export&mode=diff",
+    check: (body) => assert.match(JSON.stringify(body), /a\.ts/),
+  },
+  {
+    route: "GET dependencies",
+    tail: "/dependencies",
+    check: (body) => assert.deepEqual(body.items, []),
+  },
+  // An invalid query is refused by the route itself, before any registry is asked.
+  {
+    route: "GET dependency-insight",
+    tail: "/dependency-insight?ecosystem=none&name=",
+    status: 400,
+  },
+  {
+    route: "POST dependency-screen",
+    tail: "/dependency-screen",
+    init: sent("POST", { items: [] }),
+    check: (body) => assert.deepEqual(body.screens, []),
+  },
+  {
+    route: "GET notes",
+    tail: "/notes",
+    check: (body) => assert.deepEqual(body.notes, []),
+  },
+  {
+    route: "POST notes",
+    tail: "/notes",
+    init: sent("POST", { blobSha: blob, line: 1, side: "RIGHT", name: "a note" }),
+    check: (body) => assert.match(JSON.stringify(body), /a note/),
+  },
+  {
+    route: "GET marks",
+    tail: "/marks?scope=head",
+    check: (body) => assert.equal(body.head, head),
+  },
+  {
+    route: "GET checks",
+    tail: "/checks",
+    check: (body) => assert.equal(body.prState, "OPEN"),
+  },
+];
+
+void test("every change route answers a local change from its own session, with no GitHub path, lease or account read", async (t) => {
+  const w = await world(t);
+  const origin = localOriginDir(TEST_PROVIDER, "sandbox");
+  const base = builderGit("-C", origin, "rev-parse", "main");
+  const blob = builderGit("-C", origin, "rev-parse", `${w.head}:a.ts`);
+  await w.mark();
+  for (const { route, tail, init, status = 200, check } of changeRouteRequests(
+    w.head,
+    base,
+    blob,
+  )) {
+    const res = await fetch(`${w.base}${PATH}${tail}`, init);
+    const text = await res.text();
+    assert.equal(res.status, status, `${route}: ${text}`);
+    assert.equal(res.headers.get("x-purr-account"), null, route);
+    const body = routeAnswer(text);
+    assert.notEqual(body.code, UNSUPPORTED_CODE, route);
+    check?.(body);
+  }
+  // A note is edited and removed by its id, as GitHub's notes are.
+  const notes = routeAnswer(await (await fetch(`${w.base}${PATH}/notes`)).text()).notes ?? [];
+  const id = notes[0]?.id ?? "";
+  const renamed = await fetch(`${w.base}${PATH}/notes/${id}`, sent("PATCH", { name: "renamed" }));
+  assert.equal(renamed.status, 200, await renamed.clone().text());
+  assert.match(await renamed.text(), /renamed/);
+  const removed = await fetch(`${w.base}${PATH}/notes/${id}`, sent("DELETE", {}));
+  assert.equal(removed.status, 200, await removed.clone().text());
+  assert.deepEqual(routeAnswer(await removed.text()).notes, []);
+  await w.assertUntouched();
+});
+
+void test("a local change's move comparison is cached in its own namespace, never purr's shared moves cache", async (t) => {
+  const w = await world(t);
+  const origin = localOriginDir(TEST_PROVIDER, "sandbox");
+  const base = builderGit("-C", origin, "rev-parse", "main");
+  const res = await fetch(`${w.base}${PATH}/moves/compare?id=none&base=${base}&head=${w.head}`);
+  // No move has this id: the comparison's own answer, once the change's moves are read.
+  assert.equal(res.status, 404, await res.text());
+  const own = join(localChangeDir("cache", TEST_PROVIDER, "sandbox", 1), "moves");
+  const shared = join(process.env.PURR_CACHE_DIR ?? "", "moves");
+  const deadline = Date.now() + 5000;
+  while (!existsSync(own) && Date.now() < deadline) {
+    // oxlint-disable-next-line no-await-in-loop -- waiting for the cache write to land
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(existsSync(own), "the change's own moves cache");
+  assert.equal(existsSync(shared), false, "nothing in the shared moves cache");
+});
+
+void test("a local change's bulk diff builds its commit views once, however many files it asks for", async (t) => {
+  const w = await world(t);
+  const origin = localOriginDir(TEST_PROVIDER, "sandbox");
+  const paths = Array.from({ length: 15 }, (_, i) => `f${String(i)}.ts`);
+  for (const path of paths)
+    writeFileSync(join(origin, path), `export const f${path.length} = 1;\n`);
+  builderGit("-C", origin, "add", ...paths);
+  builderGit("-C", origin, "commit", "-q", "-m", "fifteen files");
+  const session = await fetch(`${w.base}${PATH}/session`);
+  assert.equal(session.status, 200, await session.clone().text());
+  const runner = "bun:test";
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Bun's test module, untyped here
+  const { spyOn } = (await import(runner)) as {
+    spyOn: (on: object, name: string) => { mock: { calls: unknown[] }; mockRestore: () => void };
+  };
+  const built = spyOn(reviewModule, "commitViews");
+  t.after(() => built.mockRestore());
+  const res = await fetch(`${w.base}${PATH}/diff/bulk`, sent("POST", { paths, context: 3 }));
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal(routeAnswer(await res.text()).diffs?.length, paths.length);
+  assert.equal(built.mock.calls.length, 1);
 });

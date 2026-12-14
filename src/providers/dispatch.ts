@@ -15,7 +15,7 @@ import { parsePrRef, type PrRef } from "@purr/github-refs";
 
 import { normalizeHost } from "../account/hostProfile.ts";
 import { GITHUB_PROVIDER, legacyKey, refFromLocator } from "./github/prKeys.ts";
-import { githubWireRef } from "./github/wireKeys.ts";
+import { githubWireName } from "./github/wireKeys.ts";
 import { isLocalProviderName, locatorProvider, parseLocalLocator } from "./localLocator.ts";
 import type { LocalSource } from "./operations.ts";
 
@@ -28,8 +28,11 @@ export interface GitHubChangeId {
   readonly ref: PrRef;
 }
 
-/** A change a registered local provider serves, found by its `lookup`. */
-export interface LocalChangeId {
+/**
+ * A registered local provider's change as its locator names it, validated, whether or not the
+ * provider serves it now: what all its records (its state, receipts and ownership) are keyed by.
+ */
+export interface LocalChangeAddress {
   readonly kind: "local";
   /** The registered provider's name. */
   readonly provider: string;
@@ -37,6 +40,10 @@ export interface LocalChangeId {
   readonly locator: string;
   readonly name: string;
   readonly number: number;
+}
+
+/** A local change its provider serves: its address, and what its provider shows it as. */
+export interface LocalChangeId extends LocalChangeAddress {
   /** What the change's rows show as its owner and repository: display only, never a key. */
   readonly display: { readonly owner: string; readonly repo: string };
 }
@@ -51,6 +58,9 @@ export type ChangeId = GitHubChangeId | LocalChangeId;
  */
 export type ChangeRef = LocalChangeId | { readonly kind: "github"; readonly ref: PrRef };
 
+/** A change as its records are keyed (`changeKey`): a `ChangeRef`, or a local change's address. */
+export type ChangeKeyRef = ChangeRef | LocalChangeAddress;
+
 /** GitHub's PR `ref` as a `ChangeRef`: for GitHub's own registries, which hold only GitHub PRs. */
 export const githubChangeRef = ({ owner, repo, number }: PrRef): ChangeRef => ({
   kind: "github",
@@ -62,22 +72,52 @@ export const githubChangeRef = ({ owner, repo, number }: PrRef): ChangeRef => ({
  * files are as they were), a local change's locator. The two never collide: a locator holds `:`,
  * a legacy key never does.
  */
-export const changeKey = (id: ChangeRef): string =>
+export const changeKey = (id: ChangeKeyRef): string =>
   id.kind === "github" ? legacyKey(id.ref) : id.locator;
 
-/** A ref as the server sends it: its locator, and whether opening it needs a GitHub account. */
+/**
+ * A ref as the server sends it for one change: its locator, whether opening it needs a GitHub
+ * account, and what its provider offers on it.
+ */
 export type WireRef = PrRefPayload & {
   needsAccount: boolean;
   subjectsKey: string;
   webLinks: boolean;
+  capabilities: ProviderCapabilities;
+  providerName: string;
 };
 
+/** GitHub as the user reads it, where a ref names its change's provider. */
+export const GITHUB_PROVIDER_NAME = "GitHub";
+
 /**
- * `id` as a ref payload. Every ref the server sends for a change goes out through here, so a
- * local change is always named by its own locator, never re-located as GitHub's.
+ * Whether serving a change of `kind` needs a GitHub account: GitHub's PRs do, a registered local
+ * provider's changes never do. The one owner of that answer: a change's description carries it
+ * (`ChangeDescription`), and a request is classified by it before any local lookup finishes
+ * (`classifiedNeedsAccount`).
  */
-export const wireRef = (id: ChangeId): WireRef => {
-  const wired = wireRefOrNull(id);
+export const kindNeedsAccount = (kind: ChangeId["kind"]): boolean => kind === "github";
+
+/**
+ * How the server serves one change: whether it needs an account (`kindNeedsAccount`), what its
+ * provider offers on it, and the provider's name. The one description every ref, session payload
+ * and route gate of the change reads.
+ */
+export interface ChangeDescription {
+  readonly needsAccount: boolean;
+  readonly capabilities: ProviderCapabilities;
+  /** The change's provider as the user reads it ("GitHub", "Demo"). */
+  readonly providerName: string;
+}
+
+/**
+ * `id` as a ref payload, carrying how it is `served`: the server's one answer for what the change
+ * offers, the one its session carries too, and its provider's name. Every ref the server sends for one change goes out
+ * through here, so a local change is always named by its own locator, never re-located as
+ * GitHub's.
+ */
+export const wireRef = (id: ChangeId, served: ChangeDescription): WireRef => {
+  const wired = wireRefOrNull(id, served);
   // A change dispatch decided came from a locator, and the served host names its own PRs.
   if (wired === null) throw new Error("no locator names this PR on the served host");
   return wired;
@@ -88,7 +128,7 @@ export const wireRef = (id: ChangeId): WireRef => {
  * locator carries): for a ref the server read from text rather than from a locator, such as the
  * launch target's.
  */
-export const wireRefOrNull = (id: ChangeId): WireRef | null => {
+export const wireRefOrNull = (id: ChangeId, served: ChangeDescription): WireRef | null => {
   if (id.kind === "local") {
     const { owner, repo } = id.display;
     return {
@@ -97,12 +137,22 @@ export const wireRefOrNull = (id: ChangeId): WireRef | null => {
       repoName: repo,
       repoOwner: owner,
       number: id.number,
-      needsAccount: false,
+      needsAccount: served.needsAccount,
       subjectsKey: id.provider,
       webLinks: false,
+      capabilities: served.capabilities,
+      providerName: served.providerName,
     };
   }
-  return githubWireRef(id.host, id.ref) ?? null;
+  const wired = githubWireName(id.host, id.ref);
+  return wired === undefined
+    ? null
+    : {
+        ...wired,
+        needsAccount: served.needsAccount,
+        capabilities: served.capabilities,
+        providerName: served.providerName,
+      };
 };
 
 /**
@@ -135,8 +185,8 @@ export interface LocalChangeHandle {
  * an outdated client (`parsePrPath`).
  */
 export interface LocalProviderRegistration {
-  /** A local provider serves its changes with no GitHub account. */
-  readonly needsAccount: false;
+  /** The provider's name as the user reads it ("Demo"), in what it says; its registered name when none. */
+  readonly label?: string;
   /** The provider's one column: every change's operations answer this same object. */
   readonly capabilities: ProviderCapabilities;
   /** Change `number` of `name`, or null when there is none. Reads only; changes nothing. */
@@ -191,6 +241,13 @@ export interface ChangeRefusal {
   error: string;
 }
 
+/** The refusal of change `locator`, which its registered `provider` does not serve. */
+export const unservedChange = (provider: string, locator: string): ChangeRefusal => ({
+  status: 404,
+  code: "unserved-change",
+  error: `${provider} serves no change ${locator}`,
+});
+
 /** A request naming a change this server does not serve: answered as its refusal. */
 export class ChangeRefusedError extends Error {
   readonly refusal: ChangeRefusal;
@@ -201,8 +258,14 @@ export class ChangeRefusedError extends Error {
   }
 }
 
-/** A dispatched change: its id, or why none is served. */
-export type Resolution = { id: ChangeId } | { refused: ChangeRefusal };
+/**
+ * A change named by text, decided: served (`id`), or refused. A registered local provider's
+ * change it does not serve is refused with its validated address (`unserved`), which a route
+ * reading only the change's records may still serve (`ChangeRouteEntry.unserved`).
+ */
+export type Resolution =
+  | { id: ChangeId }
+  | { refused: ChangeRefusal; unserved?: LocalChangeAddress };
 
 /**
  * A change named by text, decided without awaiting: GitHub's PR or a refusal at once, or a
@@ -210,6 +273,25 @@ export type Resolution = { id: ChangeId } | { refused: ChangeRefusal };
  * provider's `lookup` makes asynchronous).
  */
 export type Classified = Resolution | { lookup: () => Promise<Resolution> };
+
+/**
+ * A change named and decided without awaiting, as far as whether it needs an account depends on
+ * it: a locator's classification (`Classified`) and a PR path's (`parsePrPath`) alike.
+ */
+export type AccountClassified =
+  | { readonly lookup: unknown }
+  | { readonly id: { readonly kind: ChangeId["kind"] } }
+  | { readonly refused: unknown };
+
+/**
+ * Whether serving `classified`'s change needs a GitHub account (`kindNeedsAccount`): a registered
+ * local provider's change still to be looked up never does, so even its lookup's failure is
+ * answered without the account; GitHub's PR does, and so does a refusal of anything else named.
+ */
+export const classifiedNeedsAccount = (classified: AccountClassified): boolean => {
+  if ("lookup" in classified) return false;
+  return "id" in classified ? kindNeedsAccount(classified.id.kind) : true;
+};
 
 /** `classified` resolved: its lookup awaited when it has one. */
 export const resolveClassified = (classified: Classified): Resolution | Promise<Resolution> =>
@@ -287,19 +369,15 @@ export const createChangeDispatch = ({
           const handle = await registration.lookup(parts.name, parts.number);
           return handle ? { owner: handle.display.owner, repo: handle.display.repo } : null;
         });
-        if (!found) {
-          return refusal(404, "unserved-change", `${parts.provider} serves no change ${locator}`);
-        }
-        return {
-          id: {
-            kind: "local",
-            provider: parts.provider,
-            locator,
-            name: parts.name,
-            number: parts.number,
-            display: found,
-          },
+        const address: LocalChangeAddress = {
+          kind: "local",
+          provider: parts.provider,
+          locator,
+          name: parts.name,
+          number: parts.number,
         };
+        if (!found) return { refused: unservedChange(parts.provider, locator), unserved: address };
+        return { id: { ...address, display: found } };
       },
     };
   };

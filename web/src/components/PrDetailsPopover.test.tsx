@@ -40,7 +40,8 @@ const defaultProps = (): PrDetailsPopoverProps => {
     checks: undefined,
     viewerLogin: "octouser",
     you: ["octouser"],
-    reviewManagementLocked: false,
+    reviewersLocked: false,
+    assigneesLocked: false,
     reviewRequiredApplies: true,
     stateChip: { kind: "open", label: "Open" },
     progressLabel: "1 / 2",
@@ -217,7 +218,8 @@ describe("PrDetailsPopover", () => {
       session,
       pr: session.pr,
       viewerLogin: null,
-      reviewManagementLocked: true,
+      reviewersLocked: true,
+      assigneesLocked: true,
     });
 
     const reviewerPill = document.querySelector<HTMLElement>("[data-reviewer-pill]")!;
@@ -257,7 +259,8 @@ describe("PrDetailsPopover", () => {
       session,
       pr: session.pr,
       stateChip: { kind: "merged", label: "Merged" },
-      reviewManagementLocked: true,
+      reviewersLocked: true,
+      assigneesLocked: true,
       checks: makeChecksPayload({ lifecycle, prState: "MERGED" }),
     });
 
@@ -291,7 +294,8 @@ describe("PrDetailsPopover", () => {
       session,
       pr: session.pr,
       stateChip: { kind: "merged", label: "Merged" },
-      reviewManagementLocked: true,
+      reviewersLocked: true,
+      assigneesLocked: true,
       checks: makeChecksPayload({ lifecycle, prState: "MERGED" }),
       stack: { number: 9, size: 3, position: 2, baseRefName: "main", key: "S1", layers: [] },
     });
@@ -317,7 +321,8 @@ describe("PrDetailsPopover", () => {
       session,
       pr: session.pr,
       stateChip: { kind: "closed", label: "Closed" },
-      reviewManagementLocked: true,
+      reviewersLocked: true,
+      assigneesLocked: true,
       checks: makeChecksPayload({ lifecycle, prState: "CLOSED" }),
     });
 
@@ -342,7 +347,8 @@ describe("PrDetailsPopover", () => {
       session,
       pr: session.pr,
       viewerLogin: "octouser",
-      reviewManagementLocked: false,
+      reviewersLocked: false,
+      assigneesLocked: false,
     });
 
     const reviewerPill = document.querySelector<HTMLElement>("[data-reviewer-pill]")!;
@@ -716,7 +722,8 @@ describe("PrDetailsPopover", () => {
         session,
         pr: session.pr,
         viewerLogin: "octouser",
-        reviewManagementLocked: false,
+        reviewersLocked: false,
+        assigneesLocked: false,
       });
 
       const reviewerPill = document.querySelector<HTMLElement>(

@@ -87,7 +87,14 @@ const saved = (localPrs: Record<string, unknown> = {}): Partial<UiStatePayload> 
  * Reloads the module graph with `served` as the ui-state store, as a relaunched window boots,
  * against a server that answers what the window asks of these two PRs, signed out.
  */
-const boot = async (served: Partial<UiStatePayload>) => {
+/** A test's own answer to a request, before the strip's; undefined leaves it to the strip's. */
+type Respond = (
+  path: string,
+  method: string,
+  fixtures: () => typeof import("./test/fixtures.tsx"),
+) => Response | undefined;
+
+const boot = async (served: Partial<UiStatePayload>, respond: Respond = () => undefined) => {
   sent.length = 0;
   location.hash = "";
   vi.resetModules();
@@ -109,6 +116,8 @@ const boot = async (served: Partial<UiStatePayload>) => {
         account: headers.get("X-Purr-Account"),
         body: typeof init?.body === "string" ? init.body : null,
       });
+      const answer = respond(path, method, fixtures);
+      if (answer !== undefined) return Promise.resolve(answer);
       if (path === "/api/ui-state") return Promise.resolve(json(served));
       if (path.startsWith("/api/ui-state")) return Promise.resolve(json({}));
       if (path === "/api/auth") {
@@ -148,7 +157,8 @@ const boot = async (served: Partial<UiStatePayload>) => {
   const { queryClient } = await import("./queryClient.ts");
   const api = await import("./api.ts");
   const queries = await import("./queries.ts");
-  const { QueryClientProvider } = await import("@tanstack/react-query");
+  const { QueryClientProvider, onlineManager } = await import("@tanstack/react-query");
+  online = onlineManager;
   /** What the app wraps every hook in: the window's one query client. */
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client: queryClient }, children);
@@ -172,11 +182,16 @@ const boot = async (served: Partial<UiStatePayload>) => {
   };
 };
 
+/** The booted window's online manager, put back online after each test. */
+let online: typeof import("@tanstack/react-query").onlineManager | undefined;
+
 /** Every request that named the local change. */
 const toLocal = (): Sent[] => sent.filter((r) => r.path.startsWith(`${LOCAL}/`));
 
 let uninstall: (() => void) | undefined;
 afterEach(() => {
+  online?.setOnline(true);
+  online = undefined;
   uninstall?.();
   uninstall = undefined;
   vi.unstubAllGlobals();
@@ -270,5 +285,124 @@ describe("a strip with a GitHub PR and a local change, relaunched", () => {
     expect(state.pr?.locator).toBe(localRef.locator);
     expect(state.drafts).toEqual({ [DRAFT_KEY]: PENDING });
     expect(sent.filter((r) => r.path === `${LOCAL}/acting`)).toEqual([]);
+  });
+});
+
+/** Whether `work` settled within a moment, or was still waiting (paused for the browser). */
+const settles = (work: Promise<unknown>): Promise<boolean> =>
+  Promise.race([
+    work.then(
+      () => true,
+      () => true,
+    ),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 300)),
+  ]);
+
+/** The local change's server: its refresh, its activity, and its conversation posts (`post`). */
+const localServer =
+  (post?: (review: Response) => Response): Respond =>
+  (path, method, fixtures) => {
+    if (method === "POST" && path === `${LOCAL}/refresh`) {
+      return json(fixtures().makeSession({ ref: localRef, repo: localRef.repoPath }));
+    }
+    if (method === "POST" && path.startsWith(`${LOCAL}/review/conversation`) && post) {
+      return post(json(fixtures().emptyReview));
+    }
+    if (path.startsWith("/api/activity")) return json({});
+    return undefined;
+  };
+
+describe("a relaunched local change, while the browser is offline", () => {
+  it("reads its review: purr's own server answers it, whatever the browser's internet says", async () => {
+    const w = await boot(saved());
+    uninstall = w.uninstall;
+    online?.setOnline(false);
+
+    expect(await settles(w.queryClient.fetchQuery(w.reviewQuery(localRef)))).toBe(true);
+    expect(toLocal().map((r) => `${r.method} ${r.path.split("?")[0]}`)).toEqual([
+      `GET ${LOCAL}/review`,
+    ]);
+  });
+
+  it("refreshes, and reads the review the refresh waits on", async () => {
+    const w = await boot(saved(), localServer());
+    uninstall = w.uninstall;
+    await w.queryClient.fetchQuery(w.sessionQuery(localRef));
+    const { refreshPr } = await import("./actions.ts");
+    online?.setOnline(false);
+
+    expect(await settles(refreshPr(localRef, false, { quiet: true }))).toBe(true);
+    expect(toLocal().map((r) => `${r.method} ${r.path.split("?")[0]}`)).toEqual([
+      `GET ${LOCAL}/session`,
+      `POST ${LOCAL}/refresh`,
+      `GET ${LOCAL}/review`,
+    ]);
+  });
+
+  it("sends a conversation post again after another owner took the change, reading its session first", async () => {
+    let posts = 0;
+    const w = await boot(
+      saved(),
+      localServer((review) => {
+        posts++;
+        return posts === 2
+          ? json({ error: "another owner", code: "stale_epoch", epoch: null }, 409)
+          : review;
+      }),
+    );
+    uninstall = w.uninstall;
+    const { addConversationComment } = await import("./actions.ts");
+    expect(await addConversationComment("first, online")).toBe(true);
+    online?.setOnline(false);
+    sent.length = 0;
+
+    const second = addConversationComment("second, offline");
+    expect(await settles(second)).toBe(true);
+    expect(await second).toBe(true);
+    // What the post waited on, in order (a review read reconciles after it).
+    expect(
+      toLocal()
+        .map((r) => `${r.method} ${r.path.split("?")[0]}`)
+        .slice(0, 3),
+    ).toEqual([
+      `POST ${LOCAL}/review/conversation`,
+      `GET ${LOCAL}/session`,
+      `POST ${LOCAL}/review/conversation`,
+    ]);
+  });
+
+  it("runs every write its actions wait on under the change's key, so none waits for the browser", async () => {
+    const w = await boot(
+      saved(),
+      localServer((review) => review),
+    );
+    uninstall = w.uninstall;
+    await w.queryClient.fetchQuery(w.sessionQuery(localRef));
+    const actions = await import("./actions.ts");
+    const built: { key: readonly unknown[] | undefined; networkMode: unknown }[] = [];
+    const off = w.queryClient.getMutationCache().subscribe((event) => {
+      if (event.type === "added") {
+        built.push({
+          key: event.mutation.options.mutationKey,
+          networkMode: event.mutation.options.networkMode,
+        });
+      }
+    });
+    online?.setOnline(false);
+    const ran = await settles(
+      (async () => {
+        await actions.refreshPr(localRef, false, { quiet: true });
+        await actions.addConversationComment("offline");
+      })(),
+    );
+    off();
+
+    expect(ran).toBe(true);
+
+    expect(built.length).toBeGreaterThanOrEqual(2);
+    for (const mutation of built) {
+      expect(mutation.key?.slice(0, 2)).toEqual(["pr", localRef.locator]);
+      expect(mutation.networkMode).toBe("always");
+    }
   });
 });

@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ChecksRollupPayload, CommitChecksPayload, RangeViewPayload } from "@purr/api-types";
 
 import {
+  capabilitiesWithout,
   emptyChurn,
   fixtureRef,
   makeCheckStatus,
@@ -807,6 +808,31 @@ describe("CommitRail per-commit checks glyph", () => {
     const { container } = renderWithData(<CommitRail />, { session });
     const chips = [...container.querySelectorAll("[data-checks-chip]")];
     expect(chips.map((chip) => iconText(chip))).toEqual(["[circle-x]1", "[circle-check]1"]);
+  });
+
+  it("asks for no checks per commit where the provider reports none, and asks where it does", async () => {
+    const calls = { count: 0 };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/commit-checks")) calls.count++;
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ checks: {}, loading: false }),
+        });
+      }),
+    );
+    const without = makeSession({ capabilities: capabilitiesWithout("commitChecks") });
+    seedSession(queryClient, fixtureRef, without);
+    const first = renderWithData(<CommitRail />, { session: without, client: queryClient });
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(calls.count).toBe(0);
+    first.unmount();
+    queryClient.clear();
+    const offered = makeSession();
+    seedSession(queryClient, fixtureRef, offered);
+    renderWithData(<CommitRail />, { session: offered, client: queryClient });
+    await waitFor(() => expect(calls.count).toBe(1));
   });
 
   it("a poller refresh of a commit's checks shows without a session read", async () => {

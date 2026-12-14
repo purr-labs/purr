@@ -13,7 +13,7 @@ import type { PrLocated, PrStatusPayload } from "@purr/api-types";
 import { api, ApiError } from "../api.ts";
 import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
 import { statusDisabledKey, statusKey } from "./keys.ts";
-import { useRoutedPr } from "./session.ts";
+import { useRoutedPr, useStatusPolled } from "./session.ts";
 
 export const STATUS_POLL_INTERVAL_MS = 30_000;
 
@@ -48,15 +48,17 @@ export const useStatus = (): UseQueryResult<PrStatusPayload> => {
   const pr = useRoutedPr();
   const client = useQueryClient();
   const account = useActivePrRevision(pr);
+  // A change the server does not poll has no status to ask for.
+  const polled = useStatusPolled();
   const options = useMemo(() => {
-    if (!pr) return statusDisabledQueryOptions;
+    if (!pr || !polled) return statusDisabledQueryOptions;
     const query = statusQuery(pr);
     return {
       ...query,
       placeholderData: () => previousGithubData<PrStatusPayload>(client, query.queryKey),
       enabled: account !== undefined,
     };
-  }, [pr, client, account]);
+  }, [pr, polled, client, account]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<PrStatusPayload>);
 };

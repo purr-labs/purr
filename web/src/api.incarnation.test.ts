@@ -98,7 +98,7 @@ let uninstall: () => void = () => {};
 beforeEach(() => {
   uninstall = installPrScope();
   // The server has read the locator: a GitHub PR, which needs an account.
-  queryClient.setQueryData(resolvePrKey(ref.locator), {
+  queryClient.setQueryData(resolvePrKey("locator", ref.locator), {
     ref: { ...ref, repoOwner: "octo", needsAccount: true },
   });
 });

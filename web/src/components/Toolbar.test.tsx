@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { PrGithubState, PrRefPayload } from "@purr/api-types";
 
 import {
+  capabilitiesWithout,
   clientOnOrigin,
   emptyReview,
   fixtureRef,
@@ -563,6 +564,36 @@ describe("Toolbar — checks chip and review pill", () => {
     expect(reviewerPopover.querySelector('[data-reviewer-action="rerequest"]')).toBeNull();
     expect(reviewerPopover.querySelector("[data-person-picker-input]")).toBeNull();
   });
+
+  for (const [off, lockedPopover, openPopover] of [
+    ["reviewRequests", "reviewer", "assignee"],
+    ["assignees", "assignee", "reviewer"],
+  ] as const) {
+    it(`locks ${lockedPopover} management where the provider does not serve ${off}, and only it`, () => {
+      const session = makeSession({
+        viewerLogin: "octouser",
+        capabilities: capabilitiesWithout(off),
+        pr: {
+          ...makeSession().pr,
+          state: "OPEN",
+          review: makeReviewState({
+            decision: "approved",
+            approvedBy: ["alice"],
+            reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+          }),
+          assignees: [{ login: "bob" }],
+        },
+      });
+      renderWithData(<Toolbar />, { session });
+      openDetails();
+      const pickerIn = (kind: string): Element | null => {
+        fireEvent.focus(document.querySelector<HTMLElement>(`[data-${kind}-pill]`)!);
+        return document.querySelector(`[data-${kind}-popover] [data-person-picker-input]`);
+      };
+      expect(pickerIn(lockedPopover)).toBeNull();
+      expect(pickerIn(openPopover)).not.toBeNull();
+    });
+  }
 
   it("does NOT lock a normal OPEN PR with a known viewer", () => {
     const session = makeSession({
@@ -1261,6 +1292,21 @@ describe("Toolbar — activity capsule summary and stable PR details", () => {
     expect(useUi.getState().toast?.message).toBe(
       "Couldn't sync 3 comments — kept locally (1 synced)",
     );
+  });
+
+  it("shows no offline chip on a tab whose session says no connection reaches its change", () => {
+    const offlinePayload = {
+      online: false,
+      since: "2026-09-01T00:00:00Z",
+      outboxCount: 0,
+      lastSync: null,
+    };
+    renderWithData(<Toolbar />, {
+      session: makeSession({ connection: null }),
+      connectivity: offlinePayload,
+    });
+    expect(screen.getByRole("button", { name: "PR details" })).toBeTruthy();
+    expect(document.querySelector("[data-offline-chip]")).toBeNull();
   });
 
   it("open details → open picker → details still open; Escape closes picker first", async () => {

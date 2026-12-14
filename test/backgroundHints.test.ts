@@ -347,7 +347,7 @@ void test("a presence without acting clears that window's hints; a lapsed window
 
 /** A registered local provider whose changes are never found: its locators classify as local. */
 const providers: LocalProviders = new Map([
-  [TEST_PROVIDER, { needsAccount: false, capabilities: NO_CAPABILITIES, lookup: async () => null }],
+  [TEST_PROVIDER, { capabilities: NO_CAPABILITIES, lookup: async () => null }],
 ]);
 const withLocal = { local: { providers } };
 const LOCAL_TAB = `${TEST_PROVIDER}:local:sandbox#1`;

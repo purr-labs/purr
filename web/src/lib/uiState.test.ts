@@ -25,6 +25,7 @@ import {
   setUiStateErrorReporter,
   setUiStateTransport,
 } from "./uiState.ts";
+import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 
 interface Recorded {
   path: string;
@@ -423,7 +424,7 @@ describe("validated reads", () => {
     });
   });
 
-  it("round-trips needsAccount, subjectsKey and webLinks on saved tabs and ignores invalid values", async () => {
+  it("round-trips needsAccount, subjectsKey, webLinks and capabilities on saved tabs and ignores invalid values", async () => {
     const validLocal = {
       locator: "testlocal:local:sandbox#1",
       repoPath: "local/sandbox",
@@ -433,6 +434,8 @@ describe("validated reads", () => {
       needsAccount: false,
       subjectsKey: "testlocal",
       webLinks: false,
+      // A restored local tab still knows what its provider offers before its session answers.
+      capabilities: { ...GITHUB_CAPABILITIES, merge: false },
     };
     const validGithub = {
       locator: "github:github.com:octo/purr#7",
@@ -453,6 +456,8 @@ describe("validated reads", () => {
       needsAccount: "yes",
       subjectsKey: "",
       webLinks: 1,
+      // A column saved before a capability existed names too few: dropped.
+      capabilities: { merge: true },
     };
     served = {
       global: {},

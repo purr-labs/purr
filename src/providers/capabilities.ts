@@ -10,6 +10,7 @@ import {
 /** GitHub's column. */
 const GITHUB: ProviderCapabilities = {
   reviewedFiles: true,
+  merge: true,
   batchedReview: true,
   mergeQueue: true,
   autoMerge: true,
@@ -19,6 +20,11 @@ const GITHUB: ProviderCapabilities = {
   updateFromBase: true,
   draftState: true,
   attachments: true,
+  reviewRequests: true,
+  assignees: true,
+  reviewEdits: true,
+  commitChecks: true,
+  people: true,
 };
 
 /**
@@ -33,6 +39,7 @@ export const PROVIDER_COLUMNS = { github: GITHUB } as const satisfies Record<
 /** Every capability false: what a session built without a provider can act on. */
 export const NO_CAPABILITIES: ProviderCapabilities = {
   reviewedFiles: false,
+  merge: false,
   batchedReview: false,
   mergeQueue: false,
   autoMerge: false,
@@ -42,6 +49,11 @@ export const NO_CAPABILITIES: ProviderCapabilities = {
   updateFromBase: false,
   draftState: false,
   attachments: false,
+  reviewRequests: false,
+  assignees: false,
+  reviewEdits: false,
+  commitChecks: false,
+  people: false,
 };
 
 /** Where a server looks capabilities up: by host, which names its provider and so its column. */

@@ -863,7 +863,7 @@ describe("hash navigation", () => {
     await waitFor(() => expect(onLanding()).toBeDefined());
 
     // A link to no open tab: the server reads it as the PR it names.
-    queryClient.setQueryData(resolvePrKey(hashPrText("L1")), { ref: fixtureRef });
+    queryClient.setQueryData(resolvePrKey("locator", hashPrText("L1")), { ref: fixtureRef });
     changeHash("#pr=L1");
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     expect(prTitle()).toBeDefined();

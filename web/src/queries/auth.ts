@@ -12,7 +12,7 @@ import type { AuthPayload, GhAccountsPayload, PrActingPayload } from "@purr/api-
 import { api, ApiError, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { youOf } from "../lib/you.ts";
-import { useUi } from "../store.ts";
+import { useUi, type UiState } from "../store.ts";
 import { ActivePrActingContext, actingOf, rereadActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { useResolvedPr } from "./resolve.ts";
@@ -137,38 +137,57 @@ export const useActingLogin = (pr?: PrTab | null): string | null => {
 };
 
 /**
- * What the change on screen asks of an account while the default account is signed out: an
- * account (`needs-account`; with no change on screen too), none (`no-account`: a change a local
- * provider serves), or nothing yet (`opening`: a tab restored with its locator alone, while the
- * server reads what it names; a ref it does not resolve, or a read that failed, needs one as any
- * other change). Null while the default account is not signed out: nothing is read then. The Sign
- * in screen and the sign-in notice both stand on this one value.
+ * What the change on screen asks of an account: an account (`needs-account`; with no change on
+ * screen too), none (`no-account`: a change a local provider serves), or nothing yet (`opening`:
+ * a tab restored with its locator alone, while the server reads what it names; a ref it does not
+ * resolve, or a read that failed, needs one as any other change). The change's own `needsAccount`
+ * decides, as the server sent it. Every notice about the default account stands on this value:
+ * none is shown over a change that needs no account.
  */
 export type AccountRequirement = "needs-account" | "no-account" | "opening";
 
+/** The change on screen: the PR, or the one a commit view was opened from. */
+const screenChange = (state: UiState): PrTab | null =>
+  (state.activeCommit === null ? state.pr : scopePr(state.activeCommit.scope)) ?? null;
+
+/**
+ * Whether the change on screen needs no account, as its held ref says, with no read. False while
+ * a tab known by its locator alone opens: its own load brings the ref that says.
+ */
+export const useScreenNeedsNoAccount = (): boolean =>
+  useUi((state) => screenChange(state)?.needsAccount === false);
+
+/**
+ * `AccountRequirement` for the change on screen, as its held ref says, with no read: a tab known
+ * by its locator alone is `opening` until its own load brings the ref.
+ */
+const useHeldAccountRequirement = (): AccountRequirement => {
+  const noAccount = useScreenNeedsNoAccount();
+  const opening = useUi((state) => {
+    const change = screenChange(state);
+    return change !== null && change.needsAccount === undefined;
+  });
+  if (noAccount) return "no-account";
+  return opening ? "opening" : "needs-account";
+};
+
+/**
+ * `AccountRequirement` while the default account is signed out; null while it is not: nothing is
+ * read then. A tab known by its locator alone is resolved meanwhile, since the Sign in screen
+ * cannot wait for a load it stands in front of. The Sign in screen and the sign-in notice both
+ * stand on this one value.
+ */
 export const useSignedOutRequirement = (
   auth: AuthPayload | undefined,
 ): AccountRequirement | null => {
-  // The change on screen: the PR, or the one a commit view was opened from.
-  const needsAccount = useUi((state) =>
-    state.activeCommit === null
-      ? state.pr?.needsAccount
-      : scopePr(state.activeCommit.scope)?.needsAccount,
-  );
-  const locator = useUi(
-    (state) =>
-      (state.activeCommit === null ? state.pr : scopePr(state.activeCommit.scope))?.locator ?? null,
-  );
   const signedOut = auth?.state === "signed-out";
-  const opening = signedOut && needsAccount === undefined ? locator : null;
-  const resolved = useResolvedPr(opening);
+  const held = useHeldAccountRequirement();
+  const locator = useUi((state) => screenChange(state)?.locator ?? null);
+  const resolved = useResolvedPr("locator", signedOut && held === "opening" ? locator : null);
   if (!signedOut) return null;
-  if (needsAccount === false) return "no-account";
-  if (opening !== null) {
-    if (resolved.isPending) return "opening";
-    if (resolved.data?.ref?.needsAccount === false) return "no-account";
-  }
-  return "needs-account";
+  if (held !== "opening") return held;
+  if (resolved.isPending) return "opening";
+  return resolved.data?.ref?.needsAccount === false ? "no-account" : "needs-account";
 };
 
 /**

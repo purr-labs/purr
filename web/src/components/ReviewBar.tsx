@@ -48,7 +48,7 @@ import {
 import { commentSnippet, pendingComments, type PendingComment } from "../lib/threads.ts";
 import { eventBlockedReason } from "../lib/selfReview.ts";
 import { useReview, useSession } from "../queries.ts";
-import { useCapability } from "../queries/session.ts";
+import { useCapability, useProviderName } from "../queries/session.ts";
 import { ActivePrActingContext } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
 import { useActingLogin } from "../queries/auth.ts";
@@ -616,6 +616,7 @@ const ReviewSheet = (): ReactNode => {
   const draftMeta = useUi((state) => state.draftMeta);
   const scope = useUi((state) => state.scope);
   const query = useReview();
+  const providerName = useProviderName();
   const review = query.data;
   const session = useSession().data;
   const actingLogin = useActingLogin(pr);
@@ -709,7 +710,7 @@ const ReviewSheet = (): ReactNode => {
         </div>
         {query.isError ? (
           <div className={reviewBarClasses.reviewError}>
-            Couldn't load review data from GitHub
+            Couldn't load review data{providerName === null ? "" : ` from ${providerName}`}
             {query.error instanceof Error ? ` — ${query.error.message}` : ""}. Submitting is
             disabled until it loads.
             <Button onClick={() => void query.refetch()}>Retry</Button>

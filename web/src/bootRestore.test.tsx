@@ -167,7 +167,9 @@ const bootApp = async (
     const { queryClient } = await import("./queryClient.ts");
     const linked = new URLSearchParams(options.hash.slice(1)).get("pr") ?? "";
     // The app's own client: the link is read through it (`resolvePr`).
-    queryClient.setQueryData(resolvePrKey(hashPrText(linked)), { ref: options.linkedRef });
+    queryClient.setQueryData(resolvePrKey("locator", hashPrText(linked)), {
+      ref: options.linkedRef,
+    });
   }
   if (options.onFetch) {
     const { onFetch } = options;

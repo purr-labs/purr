@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createDisposerScope } from "../src/cache.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import {
   createChangeDispatch,
@@ -42,6 +43,8 @@ const LOCAL_REF = {
   needsAccount: false,
   subjectsKey: "testlocal",
   webLinks: false,
+  capabilities: LOCAL_TEST_COLUMN,
+  providerName: TEST_PROVIDER,
 };
 const GITHUB_REF = {
   locator: GITHUB_KEY,
@@ -52,6 +55,8 @@ const GITHUB_REF = {
   needsAccount: true,
   subjectsKey: "github",
   webLinks: true,
+  capabilities: PROVIDER_COLUMNS.github,
+  providerName: "GitHub",
 };
 
 /**
@@ -140,7 +145,6 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
     [
       TEST_PROVIDER,
       {
-        needsAccount: false,
         capabilities: LOCAL_TEST_COLUMN,
         lookup: (name: string, number: number) => {
           const registration = local?.providers.get(TEST_PROVIDER);

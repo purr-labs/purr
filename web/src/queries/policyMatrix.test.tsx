@@ -340,7 +340,7 @@ const entries: PolicyEntry[] = [
   { name: "checksQuery", def: checksQuery(fixtureRef) },
   { name: "activityQuery", def: activityQuery(["L1"]) },
   { name: "identityQuery", def: identityQuery("prs", "L1") },
-  { name: "resolvePrQuery", def: resolvePrQuery("octo/purr#7") },
+  { name: "resolvePrQuery", def: resolvePrQuery("locator", "octo/purr#7") },
   { name: "connectivityQuery", def: connectivityQuery() },
   { name: "storageQuery", def: storageQuery() },
   { name: "usageQuery", def: usageQuery() },

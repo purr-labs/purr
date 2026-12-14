@@ -51,7 +51,7 @@ import { previousGithubData } from "./account.ts";
 import { useActivePrRevision, useActivePrRevisionState } from "./acting.ts";
 import { useSessionProjection } from "./sessionMutations.ts";
 
-import type { PrTab } from "../lib/prRef.ts";
+import type { PrTab, ReadScope } from "../lib/prRef.ts";
 const emptyProjectionRef: PrTab = {
   locator: "none",
   repoPath: "",
@@ -515,24 +515,110 @@ export const useCachedSession = (ref: PrLocated | null): SessionWithRanges | und
 };
 
 /**
- * Whether the routed PR's provider offers `capability`: its session's answer. False until the
- * session has loaded, so a surface for an absent feature never shows, not even briefly. Reads
- * the session query through `select` (as `useSnapshotId` does), never fetching it itself, so a
- * surface asking re-renders only when this one answer changes.
+ * One yes-or-no answer of the routed PR's session, `flag` read from it; undefined until the
+ * session has loaded. Reads the session query through `select` (as `useSnapshotId` does), never
+ * fetching it itself, so a surface asking re-renders only when this one answer changes. `flag`
+ * must be stable.
  */
-export const useCapability = (capability: ProviderCapability): boolean => {
-  const select = useCallback(
-    (session: SessionPayload): boolean => session.capabilities[capability],
-    [capability],
-  );
-  return useSessionSelect(useRoutedPr(), select, false) === true;
+const useSessionAnswer = (flag: (session: SessionPayload) => boolean): boolean | undefined => {
+  const answer = useSessionSelect(useRoutedPr(), flag, false);
+  return typeof answer === "boolean" ? answer : undefined;
 };
+
+/**
+ * `useSessionAnswer`, false until the session has loaded: a surface the answer gates never
+ * shows, not even briefly.
+ */
+const useSessionFlag = (flag: (session: SessionPayload) => boolean): boolean =>
+  useSessionAnswer(flag) === true;
+
+/** Whether the routed PR's provider offers `capability`: its session's answer. */
+export const useCapability = (capability: ProviderCapability): boolean =>
+  useSessionFlag(
+    useCallback(
+      (session: SessionPayload): boolean => session.capabilities[capability],
+      [capability],
+    ),
+  );
+
+/**
+ * Whether the routed PR's session says its provider does not offer `capability`. False while
+ * the session is unknown: a read the capability gates is skipped only once the provider is known
+ * not to serve it, and is otherwise asked (and answered `unsupported` where it is not served).
+ */
+export const useCapabilityRefused = (capability: ProviderCapability): boolean =>
+  useSessionAnswer(
+    useCallback(
+      (session: SessionPayload): boolean => session.capabilities[capability],
+      [capability],
+    ),
+  ) === false;
+
+/**
+ * Whether the routed change is served `capability` with no session to ask (a tab whose session is
+ * still loading, or failed): its ref's answer, which is its session's own. The server builds both
+ * from one source, sends it on every ref it builds for one change, and a loaded session's ref is
+ * adopted into the tab. Undefined while the tab's ref says nothing of it: a tab whose ref the
+ * server has not described yet (a link opened by its locator alone), or one taken from a list
+ * row, which carries no capabilities.
+ */
+export const useRefCapability = (capability: ProviderCapability): boolean | undefined =>
+  useRoutedPr()?.capabilities?.[capability];
+
+/**
+ * The routed change's provider as the user reads it ("GitHub", "Demo"), as its ref says (the
+ * server names it on every ref it sends for one change); null while its ref does not say.
+ */
+export const useProviderName = (): string | null => useRoutedPr()?.providerName ?? null;
+
+const readNoConnection = (session: SessionPayload): boolean => session.connection === null;
+
+/**
+ * Whether the routed PR is reached through no connection of its own (a change a local provider
+ * serves): GitHub being unreachable does not take it offline. False until its session loads.
+ */
+export const useServedWithoutConnection = (): boolean => useSessionFlag(readNoConnection);
+
+const readStatusPolled = (session: SessionPayload): boolean => session.statusPolled;
+
+/** Whether the server polls the routed PR for what moved outside purr: its session's answer. */
+export const useStatusPolled = (): boolean => useSessionFlag(readStatusPolled);
 
 export const useRoutedPr = (): PrTab | null => {
   const surface = useContext(DiffSurfaceContext);
   const pr = useUi((state) => (state.routeSettled ? state.pr : null));
   return surface.kind === "commit" ? null : pr;
 };
+
+/**
+ * The routed change whose session says its provider has no people: its locator, or null when the
+ * routed change has people or its session is unknown. The one decision behind every people read
+ * (`peopleRefusedIn`).
+ */
+export const usePeopleRefusedLocator = (): string | null => {
+  const routedPr = useRoutedPr();
+  const refused = useCapabilityRefused("people");
+  return refused && routedPr !== null ? routedPr.locator : null;
+};
+
+/**
+ * `usePeopleRefusedLocator`, observed once at the app's root by `PrRevisionProvider` for rows
+ * that repeat (an avatar adds no observer); `undefined` outside the provider.
+ */
+export const PeopleRefusedContext = createContext<string | null | undefined>(undefined);
+
+/**
+ * Whether a people read (a profile, a picture) under `scope` is known to have no answer: its
+ * change is the routed one, whose session says its provider has no people (`refusedLocator`, as
+ * `usePeopleRefusedLocator` answers). Any other change's read is asked, and answered
+ * `unsupported` where its provider has none.
+ */
+export const peopleRefusedIn = (scope: ReadScope, refusedLocator: string | null): boolean =>
+  scope.kind === "pr" && scope.pr.locator === refusedLocator;
+
+/** `peopleRefusedIn` for one read, observing the routed session itself. */
+export const usePeopleRefusedIn = (scope: ReadScope): boolean =>
+  peopleRefusedIn(scope, usePeopleRefusedLocator());
 
 /* oxlint-disable typescript/no-unsafe-type-assertion */
 const contextSuccessQuery = (session: SessionWithRanges): UseQueryResult<SessionWithRanges> =>

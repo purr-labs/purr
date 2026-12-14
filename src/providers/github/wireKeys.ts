@@ -38,13 +38,14 @@ export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & 
 
 /**
  * `ref` as the wire names it: `{ locator, repoPath, repoName, repoOwner, number }` in place of its owner and repo,
- * every other field kept. Undefined when no locator names it (`locator`): an answer leaves such
- * a ref out rather than send a PR the client could not address or compare.
+ * every other field kept, with what any GitHub PR carries but how it is served. Undefined when no
+ * locator names it (`locator`): an answer leaves such a ref out rather than send a PR the client
+ * could not address or compare.
  */
-export const githubWireRef = <T extends PrKeyRef>(
+export const githubWireName = <T extends PrKeyRef>(
   host: string,
   ref: T,
-): (WireOf<T> & { needsAccount: true; subjectsKey: string; webLinks: true }) | undefined => {
+): (WireOf<T> & { subjectsKey: string; webLinks: true }) | undefined => {
   const located = locator(host, ref);
   if (located === undefined) return undefined;
   const { owner, repo, number, ...rest } = ref;
@@ -56,12 +57,24 @@ export const githubWireRef = <T extends PrKeyRef>(
     repoOwner: owner,
     number,
     ...rest,
-    // A GitHub PR is opened as a GitHub account, GitHub's subjects say who "you" are on it, and
-    // it has web pages on the configured GitHub host.
-    needsAccount: true,
+    // GitHub's subjects say who "you" are on a GitHub PR, and it has web pages on the configured
+    // GitHub host.
     subjectsKey: GITHUB_PROVIDER,
     webLinks: true,
   };
+};
+
+/**
+ * `ref` as the wire names it (`githubWireName`), opened as a GitHub account: for an answer that
+ * names GitHub's PRs only. A ref the dispatcher describes takes how it is served from its
+ * description instead (`wireRefOrNull`).
+ */
+export const githubWireRef = <T extends PrKeyRef>(
+  host: string,
+  ref: T,
+): (WireOf<T> & { needsAccount: true; subjectsKey: string; webLinks: true }) | undefined => {
+  const named = githubWireName(host, ref);
+  return named === undefined ? undefined : { ...named, needsAccount: true };
 };
 
 /** Each of `refs` on the wire (`githubWireRef`), in order, leaving out any no locator names. */

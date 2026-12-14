@@ -1028,6 +1028,44 @@ describe("composer submit keyboard flow", () => {
 });
 
 describe("a persisted merge outcome without a usable session (async-merge §3.6)", () => {
+  it.each([
+    ["loading", () => new Promise<Response>(() => {})],
+    ["failed", () => Promise.resolve(offlineResponse())],
+  ] as const)(
+    "a %s tab asks no merge operations when its ref says its provider does not merge",
+    async (_state, sessionAnswer) => {
+      const asked = async (merge: boolean): Promise<boolean> => {
+        cleanup();
+        const fetchMock = vi.fn((path: string, options?: RequestInit) => {
+          if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
+          if (path.includes("/merge/operations")) {
+            return Promise.resolve(new Response(JSON.stringify({ operations: [] })));
+          }
+          return sessionAnswer();
+        });
+        vi.stubGlobal("fetch", fetchMock);
+        // A local change as the server names it: no account, and its provider's column.
+        const local = {
+          ...fixtureRef,
+          needsAccount: false,
+          capabilities: { ...GITHUB_CAPABILITIES, merge },
+        };
+        resetUi({ pr: local, tabs: [local], booted: false });
+        renderAppNoSessions();
+        await waitFor(() =>
+          expect(fetchMock.mock.calls.some(([p]) => p.endsWith("/session"))).toBe(true),
+        );
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 50));
+        });
+        return fetchMock.mock.calls.some(([p]) => p.includes("/merge/operations"));
+      };
+      expect(await asked(false)).toBe(false);
+      // The same tab, its provider merging: the outcome it may have kept is read.
+      expect(await asked(true)).toBe(true);
+    },
+  );
+
   it("still shows the unknown outcome, its link and Dismiss while the PR can't open", async () => {
     const fetchMock = vi.fn((path: string, options?: RequestInit) => {
       if (options?.method === undefined && path.endsWith("/api/pr/L1/merge/operations")) {
@@ -1465,7 +1503,9 @@ describe("a signed-out default account", () => {
 
     answered.resolve(local);
     await waitFor(() =>
-      expect(queryClient.getQueryState(resolvePrKey(local.locator))?.status).toBe("success"),
+      expect(queryClient.getQueryState(resolvePrKey("locator", local.locator))?.status).toBe(
+        "success",
+      ),
     );
     expect(document.querySelector("[data-default-sign-in]")).toBeNull();
     expect(document.querySelector("main[data-signin]")).toBeNull();

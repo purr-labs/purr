@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { AuthPayload } from "@purr/api-types";
 
@@ -157,6 +157,30 @@ describe("IdentityConfirmBanner", () => {
     expect(screen.getByRole("status").textContent).toContain(
       "purr is using @octocat for github.com, signed in via personal access token.",
     );
+  });
+
+  it("is absent over a change that needs no account, and stays while a tab opens", async () => {
+    const local = { ...testRef(1), locator: "testlocal:local:sandbox#1", needsAccount: false };
+    stubFetch(() => json(404, {}));
+    useUi.setState({ pr: { ...testRef(1), needsAccount: true }, activeCommit: null });
+    mount();
+    expect(screen.getByRole("status").textContent).toContain(COPY);
+    act(() => useUi.setState({ pr: local }));
+    await waitFor(() => expect(screen.queryByText(COPY)).toBeNull());
+    // A tab known by its locator alone keeps the banner, with no read of its own: its load
+    // brings the ref that says.
+    act(() => useUi.setState({ pr: { ...testRef(2), needsAccount: true } }));
+    const banner = screen.getByRole("status");
+    act(() => useUi.setState({ pr: { locator: "testlocal:local:sandbox#2" } }));
+    expect(screen.getByRole("status")).toBe(banner);
+    expect(calls.some((call) => call.url.endsWith("/api/prs/resolve"))).toBe(false);
+    act(() => useUi.setState({ pr: { ...local, locator: "testlocal:local:sandbox#2" } }));
+    await waitFor(() => expect(screen.queryByText(COPY)).toBeNull());
+    act(() => useUi.setState({ pr: local }));
+    await waitFor(() => expect(screen.queryByText(COPY)).toBeNull());
+    // Back on Browse: no change on screen, and the account's source is asked about again.
+    act(() => useUi.setState({ pr: null }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain(COPY));
   });
 
   it("is absent when the payload has no confirmed field", () => {

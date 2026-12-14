@@ -4,7 +4,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 
 import {
   ensureLocalChangeDir,
@@ -35,14 +35,25 @@ void test("a local change's directories sit under @providers in the state and ca
     localChangeDir("state", "demo", "sandbox", 1),
     join(state, "@providers", "demo", "sandbox", "1"),
   );
-  assert.equal(
-    localChangeDir("cache", "demo", "sandbox", 1),
-    join(cache, "@providers", "demo", "sandbox", "1", "cache"),
-  );
+  // Caches and repositories under the key of the state directory that owns them.
+  const owned = relative(join(cache, "@providers"), localChangeDir("cache", "demo", "sandbox", 1));
+  assert.match(owned, /^[0-9a-f]{16}\/demo\/sandbox\/1\/cache$/);
   assert.equal(
     localChangeDir("repos", "demo", "sandbox", 1),
-    join(cache, "@providers", "demo", "sandbox", "1", "repos"),
+    join(dirname(localChangeDir("cache", "demo", "sandbox", 1)), "repos"),
   );
+});
+
+void test("two state directories sharing one cache directory keep their changes' caches apart", (t) => {
+  const { cache } = storage(t);
+  const first = localChangeDir("repos", "demo", "sandbox", 1);
+  withEnv(t, {
+    PURR_STATE_DIR: realpathSync(tmpDir(t, "purr-ns-other-state-")),
+    PURR_CACHE_DIR: cache,
+  });
+  const second = localChangeDir("repos", "demo", "sandbox", 1);
+  assert.notEqual(first, second);
+  assert.equal(isInsideLocalNamespace(second), true);
 });
 
 void test("a provider, name or number outside its grammar is refused", (t) => {

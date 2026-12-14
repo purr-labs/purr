@@ -270,9 +270,13 @@ const EditSurfaceDraftEditor = ({
   // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
   const writable = useUi(selectDescribedPr) !== null;
 
+  // A comment the viewer can no longer edit (its provider edits none of its kind, or the right
+  // was lost) keeps its draft to copy or discard, and saves nothing.
+  const locked = target !== null && !target.viewerCanUpdate;
+
   const save = async (): Promise<void> => {
     // First: a tab still opening sends nothing and leaves the draft exactly as it is.
-    if (!writable) return;
+    if (!writable || locked) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!target || !body) {
       draft.discard();
@@ -332,13 +336,18 @@ const EditSurfaceDraftEditor = ({
         }}
       />
       <Wrap gap="4" justify="end" align="center">
+        {locked && (
+          <Text size="small" tone="muted" data-draft-locked="">
+            This can't be edited here: copy the text or discard the draft.
+          </Text>
+        )}
         <Button onClick={cancel} disabled={busy}>
           Cancel
         </Button>
         <Tooltip content={shortcutText("editor.submit")}>
           <Button
             variant="primary"
-            disabled={busy || !target || !writable}
+            disabled={busy || !target || !writable || locked}
             aria-busy={busy || undefined}
             onClick={() => void save()}
           >

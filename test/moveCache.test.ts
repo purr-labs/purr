@@ -382,6 +382,16 @@ void test("the size sweep counts local changes' moves beside GitHub's, and only 
   mkdirSync(dirname(linked), { recursive: true });
   symlinkSync(elsewhere, linked);
   const outside = entry(join(elsewhere, "moves", "a-b-v1.json"), 3000);
+  // Another state directory's change, sharing the cache directory, is that purr's to sweep.
+  const others = join(
+    dirname(dirname(dirname(dirname(dirname(change))))),
+    "0123456789abcdef",
+    "testlocal",
+    "sandbox",
+    "1",
+    "cache",
+  );
+  const another = entry(join(others, "moves", "a-b-v1.json"), 4000);
 
   const cache = new MoveCache({ skipStartupSweep: true });
   const swept = cache.sweep(size + 10);
@@ -390,4 +400,5 @@ void test("the size sweep counts local changes' moves beside GitHub's, and only 
   assert.equal(existsSync(github), true);
   assert.equal(existsSync(session), true);
   assert.equal(existsSync(outside), true);
+  assert.equal(existsSync(another), true);
 });

@@ -742,7 +742,10 @@ const sweep = async (
   // The restored session, then its review read (served from the saved copy, then refreshed).
   await read("session (restored)", `${pr}/session`);
   await read("review", `${pr}/review`);
-  await read("merge", `${pr}/merge`);
+  // The merge box: served only where the provider merges, so its answer is kept only there.
+  const merge = await fetch(`${pr}/merge`);
+  if (merge.status === 200) answers.merge = await merge.json();
+  else assert.equal(merge.status, 404);
   await read("status", `${pr}/status`);
   const poller = pollerOf(server);
   assert.ok(poller);
@@ -814,8 +817,13 @@ void test(
     const on = await sweep(t, declaring(EVERY_FIELD), EVERY_FIELD);
     const capabilityOf = (trace: string): string => trace.slice(0, trace.indexOf(":"));
     const traced = new Set(tracesIn(on.answers).map(capabilityOf));
-    // Update branch is offered only to a PR neither queued nor stacked: its own run.
-    const updatable = await sweep(t, declaring(["updateFromBase"]), new Set(["updateFromBase"]));
+    // Update branch is offered only to a PR neither queued nor stacked: its own run, in the
+    // merge box it refines.
+    const updatable = await sweep(
+      t,
+      declaring(["merge", "updateFromBase"]),
+      new Set(["updateFromBase"]),
+    );
     for (const trace of tracesIn(updatable.answers)) traced.add(capabilityOf(trace));
     assert.deepEqual(
       [...traced].toSorted((a, b) => a.localeCompare(b)),

@@ -339,7 +339,9 @@ describe("a change on screen that its ref does not name yet, while signed out", 
     seen.push(view.result.current);
     answer({ ref: localRef });
     await waitFor(() =>
-      expect(queryClient.getQueryState(resolvePrKey(localRef.locator))?.status).toBe("success"),
+      expect(queryClient.getQueryState(resolvePrKey("locator", localRef.locator))?.status).toBe(
+        "success",
+      ),
     );
     view.rerender();
     seen.push(view.result.current);

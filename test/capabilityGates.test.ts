@@ -16,7 +16,7 @@ import type {
 } from "@purr/api-types";
 import { NO_CAPABILITIES, type CapabilitySource } from "../src/providers/capabilities.ts";
 import * as review from "../src/review.ts";
-import { pollerOf } from "../src/server.ts";
+import { pollerOf, sessionsOf } from "../src/server.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { openEvents } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
@@ -85,6 +85,8 @@ interface Observed {
 
 interface Row {
   capability: ProviderCapability;
+  /** The capabilities the scenario stands on, on in both runs (the merge box, for a merge refinement). */
+  requires?: readonly ProviderCapability[];
   /** What the scenario observes with the capability off. */
   off: Observed;
   /** What the same scenario observes with it on (GitHub's column). */
@@ -651,7 +653,34 @@ const ROWS: Row[] = [
     },
   },
   {
+    capability: "merge",
+    off: {
+      requests: [],
+      answers: ["404 unsupported", "404 unsupported", "404 unsupported"],
+      facts: { box: false },
+    },
+    on: { requests: [MERGE_BOX], answers: ["200", "200", "400"], facts: { box: true } },
+    run: async (t, capabilities) => {
+      const { pr, headOid, gh } = await openFixture(t, { capabilities });
+      gh.respondAlways(MERGE_BOX, boxJson(headOid));
+      const read = await fetch(`${pr}/merge`);
+      const answers = [await answerOf(read.clone())];
+      const box = read.ok ? await mergeBoxOf(read) : null;
+      answers.push(await answerOf(await fetch(`${pr}/merge/operations`)));
+      // A merge box action, its body left out: refused before it is read, where there is no box.
+      answers.push(await answerOf(await postJson(`${pr}/merge`, {})));
+      await settle();
+      await gh.idle();
+      return {
+        requests: [...new Set(matching(gh.requests(), [MERGE_BOX]))],
+        answers,
+        facts: { box: box !== null },
+      };
+    },
+  },
+  {
     capability: "updateFromBase",
+    requires: ["merge"],
     off: { requests: [], answers: ["200", "404 unsupported"], facts: { offered: false } },
     on: {
       requests: ["updatePullRequestBranch"],
@@ -690,6 +719,7 @@ const ROWS: Row[] = [
   },
   {
     capability: "autoMerge",
+    requires: ["merge"],
     off: {
       requests: [],
       answers: ["200", "404 unsupported", "200", "404 unsupported"],
@@ -747,6 +777,7 @@ const ROWS: Row[] = [
   },
   {
     capability: "mergeQueue",
+    requires: ["merge"],
     off: {
       requests: [],
       answers: ["200", "404 unsupported", "200", "404 unsupported", "200"],
@@ -805,6 +836,7 @@ const ROWS: Row[] = [
   },
   {
     capability: "nativeStacks",
+    requires: ["merge"],
     off: {
       requests: [],
       answers: ["200", "404 unsupported", "200", "200"],
@@ -906,6 +938,7 @@ const ROWS: Row[] = [
   },
   {
     capability: "draftState",
+    requires: ["merge"],
     off: {
       requests: [],
       answers: ["200", "200", "200", "200"],
@@ -1003,11 +1036,11 @@ const ROWS: Row[] = [
 
 for (const row of ROWS) {
   void test(`${row.capability} off: no surface on the server, no provider request, no background work`, async (t) => {
-    assert.deepEqual(await row.run(t, only()), row.off);
+    assert.deepEqual(await row.run(t, only(...(row.requires ?? []))), row.off);
   });
 
   void test(`${row.capability} on: the same scenario reaches the capability`, async (t) => {
-    assert.deepEqual(await row.run(t, only(row.capability)), row.on);
+    assert.deepEqual(await row.run(t, only(...(row.requires ?? []), row.capability)), row.on);
   });
 }
 
@@ -1161,11 +1194,11 @@ void test("nativeStacks off: a stacked layer's merge targets its own base, not t
     return { queueReads: queueReadBranches(gh.requests()), queueTarget: box?.queueTarget };
   };
   // The session's base is `main`: only a target other than it takes a targeted read.
-  assert.deepEqual(await target(only("mergeQueue")), {
+  assert.deepEqual(await target(only("merge", "mergeQueue")), {
     queueReads: ["release"],
     queueTarget: false,
   });
-  assert.deepEqual(await target(only("nativeStacks", "mergeQueue")), {
+  assert.deepEqual(await target(only("merge", "nativeStacks", "mergeQueue")), {
     queueReads: [],
     queueTarget: true,
   });
@@ -1203,8 +1236,8 @@ void test("nativeStacks off: the status adopted after purr's own mutation brings
     await settle();
     return typeof polled === "object" && polled !== null && "stack" in polled ? polled.stack : null;
   };
-  assert.equal(await stackAfterMutation(only("autoMerge")), null);
-  assert.deepEqual(await stackAfterMutation(only("autoMerge", "nativeStacks")), {
+  assert.equal(await stackAfterMutation(only("merge", "autoMerge")), null);
+  assert.deepEqual(await stackAfterMutation(only("merge", "autoMerge", "nativeStacks")), {
     key: STACK_99,
     number: 99,
     size: 3,
@@ -1297,13 +1330,14 @@ void test("a refusal comes before the PR is opened or routed", async (t) => {
     answer: "404 unsupported",
     requests: 0,
   });
-  const writes: [ProviderCapability, string, unknown][] = [
-    ["batchedReview", "review/comments", comment],
-    ["mergeQueue", "merge", enqueue],
-    ["batchedReview", "review/submit", { event: "COMMENT" }],
-    ["updateFromBase", "merge/update-branch", { expectedHeadOid: "0".repeat(40) }],
+  // Each write with the capabilities it needs: a merge box action needs the box too.
+  const writes: [ProviderCapability[], string, unknown][] = [
+    [["batchedReview"], "review/comments", comment],
+    [["merge", "mergeQueue"], "merge", enqueue],
+    [["batchedReview"], "review/submit", { event: "COMMENT" }],
+    [["merge", "updateFromBase"], "merge/update-branch", { expectedHeadOid: "0".repeat(40) }],
   ];
-  for (const [capability, tail, body] of writes) {
+  for (const [capabilities, tail, body] of writes) {
     assert.deepEqual(
       await refused(only(), tail, body, [hubot]),
       { answer: "404 unsupported", requests: 0 },
@@ -1314,7 +1348,7 @@ void test("a refusal comes before the PR is opened or routed", async (t) => {
       t,
       "purr-cap-routed-",
       { others: [hubot] },
-      { capabilities: only(capability) },
+      { capabilities: only(...capabilities) },
     );
     await write(routed, "POST", tail, body);
     assert.ok(
@@ -1324,5 +1358,15 @@ void test("a refusal comes before the PR is opened or routed", async (t) => {
   }
   // And with one identity, the body-dependent writes open the PR and ask GitHub.
   assert.notEqual((await refused(only("batchedReview"), "review/comments", comment)).requests, 0);
-  assert.notEqual((await refused(only("mergeQueue"), "merge", enqueue)).requests, 0);
+  assert.notEqual((await refused(only("merge", "mergeQueue"), "merge", enqueue)).requests, 0);
+});
+
+void test("a read a GitHub PR is not served asks GitHub nothing and opens no session", async (t) => {
+  const s = await startWith(t, "purr-cap-unserved-read-", {}, { capabilities: only() });
+  const before = s.gh.requests().length;
+  for (const tail of ["merge", "merge/operations", "user/octocat", "mentionable", "annotations"]) {
+    assert.equal(await answerOf(await fetch(`${s.pr}/${tail}`)), "404 unsupported", tail);
+  }
+  assert.equal(s.gh.requests().length - before, 0);
+  assert.deepEqual(sessionsOf(s.server)?.openRefs(), []);
 });

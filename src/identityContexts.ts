@@ -576,7 +576,7 @@ export interface SessionBindings {
    * `exact`: a PR left bound to another user than `prefer` throws IdentityChangedError
    * (what every PR request naming an identity gets; `GET …/acting` learns the binding).
    * `route`: on `GET …/acting` with no preference, routes an unbound or `"fallback"` PR.
-   * `write`: `"content"` (`GITHUB_MUTATION_ROUTES`) or `"other"`. A GitHub-mutating write — named or not — or
+   * `write`: `"content"` (a route whose `mutation` is `"github"`) or `"other"`. A GitHub-mutating write — named or not — or
    * any named write on an unbound or `"fallback"` PR routes it first when routing has a choice,
    * ignoring `prefer` (once per PR: it becomes `"routed"`). A tab binds through its acting read
    * before it writes, so such a write comes from a tab whose binding is gone (a restart, a

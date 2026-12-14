@@ -80,6 +80,7 @@ import {
   applyReviewWrite,
   prefetchWriteDiffs,
   reviewKey,
+  serialized,
   undoReviewWrite,
   pushViewedForModeFlip,
   BusyError,
@@ -470,13 +471,20 @@ import {
   resolveClassified,
   wireRef,
   wireRefOrNull,
+  type WireRef,
+  type ChangeDescription,
+  classifiedNeedsAccount,
+  kindNeedsAccount,
+  GITHUB_PROVIDER_NAME,
   type ChangeId,
   type GitHubChangeId,
+  type LocalChangeAddress,
   type LocalChangeId,
   type LocalProviders,
 } from "./providers/dispatch.ts";
 import {
   createLocalSessions,
+  type AdmittedLocalSession,
   LocalChangeNeedsRecoveryError,
   LocalSessionStaleError,
 } from "./providers/localSessions.ts";
@@ -540,6 +548,7 @@ import {
   type GlobalAssetUrlsBody,
   SERVED_IDENTITY_HEADER,
   SINGLE_WHILE_PENDING_REFUSAL,
+  SNAPSHOT_BINDING_ROUTES,
   SNAPSHOT_BOUND_ROUTES,
   SNAPSHOT_SPECIAL_ROUTES,
   commentModes,
@@ -547,6 +556,7 @@ import {
   isIdentityTone,
   isThemePref,
   parsePrApiPath,
+  PROVIDER_UNREACHABLE_CODE,
   CLIENT_OUTDATED,
   CLIENT_PROTOCOL,
   CLIENT_PROTOCOL_HEADER,
@@ -1200,7 +1210,7 @@ const requestSignal = (res: ServerResponse): AbortSignal => {
   return controller.signal;
 };
 
-export const prCommitRefsOf = async (session: GitHubSession): Promise<PrCommitRef[]> => {
+export const prCommitRefsOf = async (session: Session): Promise<PrCommitRef[]> => {
   const map = await parentMapOf(session);
   const scope = review.sessionScopeOf(session);
   const cache = prCommitRefsCacheOf(scope);
@@ -1214,10 +1224,7 @@ export const prCommitRefsOf = async (session: GitHubSession): Promise<PrCommitRe
   return refs;
 };
 
-export const requireKnownRev = async (
-  session: GitHubSession,
-  raw: string | null,
-): Promise<string> => {
+export const requireKnownRev = async (session: Session, raw: string | null): Promise<string> => {
   if (raw === null || raw === "head") return session.head;
   if (raw === "base") return session.base;
   // The same rule the client's placement asks of the session (@purr/scope).
@@ -1252,7 +1259,7 @@ export const resolveAnchorCommit = async (
 /** The `path` query param on GET .../blame and GET .../history: must name a
  * file this PR actually touched (see `review.isKnownPath`). */
 export const requireKnownPath = async (
-  entry: SessionEntry,
+  entry: Pick<SessionEntry, "commitViews"> & { readonly session: Session },
   raw: string | null,
 ): Promise<string> => {
   const path = requireRepoPath(raw);
@@ -2135,11 +2142,27 @@ export const prInfo = (session: Session): PrInfo => ({
   assignees: session.pr.assignees,
 });
 
+/**
+ * A change's checks, review, lifecycle and state as its session last read them: what a change
+ * no poller tracks (a local one) answers where GitHub's answers its poller's observation.
+ */
+const sessionChecks = (session: Session): PrChecksPayload => ({
+  checks: session.pr.checks,
+  headOid: session.head,
+  review: wireReview(session.pr.review),
+  lifecycle: session.pr.lifecycle,
+  prState: WIRE_STATES[session.pr.state],
+  isDraft: session.pr.draft ?? false,
+  assignees: session.pr.assignees,
+});
+
 const sessionPayloadOf = async (
   session: Session,
   commitViewsFn: (mode: WhitespaceMode) => Promise<CommitView[]>,
   mode: WhitespaceMode,
-): Promise<Omit<SessionPayload, "stamp" | "ref" | "capabilities">> => {
+): Promise<
+  Omit<SessionPayload, "stamp" | "ref" | "capabilities" | "connection" | "statusPolled">
+> => {
   const collector = createReadCollector();
   return withReadCollector(collector, async () => {
     const commits = await commitViewsFn(mode);
@@ -2612,6 +2635,12 @@ const scopedRepoRead = (
   return { owner, repo, tail };
 };
 
+/** `GET …/review/ops/<id>`: a write operation's recorded outcome. */
+const OP_ID_TAIL = /^review\/ops\/([^/]+)$/;
+/** `PATCH`/`DELETE …/notes/<id>`: one note edited or removed. */
+const NOTE_ID_TAIL = /^notes\/([^/]+)$/;
+/** `POST …/<provider>/<name>`: a local provider's declared operation. */
+const DECLARED_TAIL = /^([^/]+)\/([^/]+)$/;
 /** `GET /api/pr/<change>/user/:login`: the hovercard read as the PR's identity. */
 const USER_TAIL = /^user\/([^/]+)$/;
 
@@ -2764,6 +2793,8 @@ const speaksCurrentProtocol = (req: IncomingMessage): boolean => {
  */
 export interface PrPathRefusal {
   refused: ChangeRefusal | typeof clientOutdatedRefusal;
+  /** A registered local provider's change it does not serve: its address and the route's tail. */
+  unserved?: { readonly address: LocalChangeAddress; readonly tail: string };
 }
 
 // The route shape pages before locators used; recognised only to refuse it.
@@ -2785,8 +2816,13 @@ export const parsePrPath = (
   if (RETIRED_PR_API_PATH.test(pathname)) return { refused: clientOutdatedRefusal };
   const named = parsePrApiPath(pathname);
   if (!named) return null;
-  const answer = (resolution: Resolution): PrPathMatch | PrPathRefusal =>
-    "refused" in resolution ? resolution : { id: resolution.id, tail: named.tail };
+  const answer = (resolution: Resolution): PrPathMatch | PrPathRefusal => {
+    if ("id" in resolution) return { id: resolution.id, tail: named.tail };
+    const { refused, unserved } = resolution;
+    return unserved === undefined
+      ? { refused }
+      : { refused, unserved: { address: unserved, tail: named.tail } };
+  };
   const classified = changes.classifyLocator(named.locator);
   return "lookup" in classified
     ? { lookup: async () => answer(await classified.lookup()) }
@@ -2998,50 +3034,63 @@ type PrRouteHandler = (
   },
 ) => unknown;
 
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: mutation routes set
-const MUTATION_ROUTES = new Set([
-  "POST review/comments",
-  "PATCH review/comments",
-  "DELETE review/comments",
-  "POST review/replies",
-  "POST review/resolve",
-  "POST review/unresolve",
-  "POST review/reactions",
-  "POST review/body",
-  "POST review/submit",
-  "DELETE review",
-  "POST review/conversation",
-  "PATCH review/conversation",
-  "DELETE review/conversation",
-  "PATCH review/reviews",
-  "POST outbox/adopt",
-  "POST outbox/discard",
-  "POST outbox/requeue",
-  "PATCH review/description",
-  "POST merge",
-  "POST merge/delete-branch",
-  "POST merge/enable-auto",
-  "POST merge/disable-auto",
-  "POST merge/dequeue",
-  "POST merge/update-branch",
-  "POST merge/rebase-stack",
-  "POST review/reviewers/request",
-  "POST review/reviewers",
-  "DELETE review/reviewers",
-  "POST review/assignees",
-  "DELETE review/assignees",
-]);
-
-/** What a route's body can ask for that only some providers offer, read from the body alone. */
-interface BodyNeed {
-  readonly capability: ProviderCapability;
-  readonly asked: (body: unknown) => boolean;
+/** The change a change route serves, as either provider's path opened it. */
+interface RouteChange {
+  /** The change, as events and caches name it. */
+  readonly id: ChangeRef;
+  /** What its rows show as its owner and repository: display only, never a key. */
+  readonly display: { readonly owner: string; readonly repo: string };
+  readonly session: Session;
+  /** The commit views its session serves (GitHub's entry keeps them; a local change computes them). */
+  commitViews(mode: WhitespaceMode): Promise<CommitView[]>;
+  /**
+   * Runs `run`, a write of purr's own state of the change (a note), as the change's writes run:
+   * a local change's in its write lane, behind its recovery barrier (`localSessions.write`); a
+   * GitHub PR's in its review write lane (`serialized`), which every session of the PR shares.
+   */
+  write<T>(run: () => T | Promise<T>): Promise<T>;
 }
 
-/** A local write's response, and the receipt its operation id records. */
-type LocalWritten = { answer: unknown; receipt: WriteReceipt };
+/**
+ * A route any change is served through, whichever provider serves it: it reads or writes only
+ * purr's own work on the change's session and clone, never its provider.
+ */
+type ChangeHandle = (
+  change: RouteChange,
+  url: URL,
+  body: unknown,
+  scopes: RequestScopes,
+  opts: { signal?: AbortSignal },
+) => unknown;
 
-/** A request on a local change's route, as its read is served it. */
+/** What a GitHub route served on its request is given, once the PR's identity is resolved. */
+interface GitHubRequest {
+  readonly req: IncomingMessage;
+  readonly res: ServerResponse;
+  readonly url: URL;
+  readonly ref: PrRef;
+  /** The route's match on its tail: the tail, then what its pattern captured. */
+  readonly params: readonly string[];
+  readonly body: unknown;
+  /** The identity the request resolved; refused when it resolved none. */
+  readonly served: () => IdentityContext;
+  /** A scoped read's binding incarnation, as it stood when the read was admitted. */
+  readonly scopedRead: BindingIncarnation | null;
+  /** Refuses a raw read whose `?incarnation=` is not its binding's live one. */
+  readonly checkRawIncarnation: () => void;
+  /** The PR's session, opened, tracked and admitted until the response ends. */
+  readonly openSession: () => Promise<SessionEntry>;
+  /** The lease a leased route (`ChangeRouteEntry.lease`) was admitted under. */
+  readonly admission: { lease: Lease; github: GitHub } | undefined;
+  /** Answers the asset at `target` read as `as`. */
+  readonly answerAsset: (target: URL, as: Account, cacheControl: string) => Promise<void>;
+  /** Stamps the answer with `account`'s revision. */
+  readonly stamp: (account: Account) => void;
+  /** The snapshot the request was made against (`RouteSnapshot.asked`). */
+  readonly snapshot: string | null;
+}
+
+/** What a local change's route is given: its request, its change, and how it is read. */
 interface LocalRequest {
   readonly req: IncomingMessage;
   readonly res: ServerResponse;
@@ -3049,47 +3098,132 @@ interface LocalRequest {
   readonly id: LocalChangeId;
   /** The route's match on its tail: the tail, then what its pattern captured. */
   readonly params: readonly string[];
-  /** The whitespace mode a session read answers in: the request's, as it came. */
+  readonly body: unknown;
+  /** The whitespace mode a session read or a refresh answers in: the request's, as it came. */
   readonly mode: WhitespaceMode;
+  /** The snapshot the request was made against (`RouteSnapshot.asked`). */
+  readonly snapshot: string | null;
 }
 
-/** How a local change's path serves a route. */
+/**
+ * The snapshot a request on a snapshot-binding route was made against (`?snapshot=`), as the
+ * entry reads it: `asked` on every such route, null when the request named none; `bound` the
+ * same where its provider's path checks it around the route (`SNAPSHOT_BOUND_ROUTES`), null
+ * where the route binds its own way (a stream, bytes) and checks `asked` itself.
+ */
+interface RouteSnapshot {
+  readonly asked: string | null;
+  readonly bound: string | null;
+}
+
+/**
+ * Refuses a request made against snapshot `asked` once the change is served from another
+ * (`current`; none once its session is gone): the one check of a snapshot-bound request, on every
+ * provider's path. A request that named none is never refused, and `current` never read.
+ */
+const requireSnapshot = (asked: string | null, current: () => string | undefined): void => {
+  if (asked === null) return;
+  const served = current();
+  if (served !== asked) throw new SnapshotChangedError(served ?? "");
+};
+
+/** A local write's response, and the receipt its operation id records. */
+type LocalWritten = { answer: unknown; receipt: WriteReceipt };
+
+/** How GitHub's path serves a route, once the PR's identity is resolved. */
+type GitHubServe =
+  /** On the PR's session, opened and admitted for the request. */
+  | { readonly session: PrRouteHandler }
+  /** The route any change is served through, on the PR's session. */
+  | { readonly change: ChangeHandle }
+  /** On the request itself: the route opens nothing unless it asks (`GitHubRequest.openSession`). */
+  | { readonly direct: (request: GitHubRequest) => Promise<void> };
+
+/** How a local change's path serves a route. Every one but `unadmitted` runs admitted. */
 type LocalServe =
+  /** The route any change is served through, on the change's session. */
+  | { readonly change: ChangeHandle }
   /**
-   * A read, answered without an operation id or an admission: its answer, or undefined when it
-   * answered itself (bytes, a stream).
+   * On the admitted session: a read, a refresh, or a write of purr's own state of the change
+   * through its lane (`laneRouteChange`); `before` runs before it is admitted.
    */
-  | { readonly read: (request: LocalRequest) => Promise<unknown> }
+  | {
+      readonly read: (request: LocalRequest & { session: LocalSession }) => Promise<unknown>;
+      readonly before?: (id: LocalChangeId) => Promise<void>;
+    }
   /** A write, under its operation id, in the change's lane. */
   | { readonly write: (session: LocalSession, body: unknown) => Promise<LocalWritten> }
   /** The operation the tail names, when the change's provider declares it. */
-  | { readonly declared: true };
+  | { readonly declared: true }
+  /** Answered from the change's ownership records alone: nothing is acquired or admitted. */
+  | { readonly unadmitted: (request: LocalRequest) => Promise<unknown> };
 
-/** One route on a change: what it needs that only some providers offer, and how it is served. */
+/** What a route's body can ask for that only some providers offer, read from the body alone. */
+interface BodyNeed {
+  readonly capability: ProviderCapability;
+  readonly asked: (body: unknown) => boolean;
+}
+
+/**
+ * What a change's session or ref says that keeps the client from offering a route no capability
+ * gates: its status is polled (`statusPolled`), it has a connection an outbox entry waits on
+ * (`connection`), or it needs an account (`needsAccount`).
+ */
+export type OfferedWhen = "polled" | "connected" | "account";
+
+/**
+ * One route on a change: what it needs, how each provider's path serves it, and what kind of
+ * request it is. The one table both dispatch and the route census read (`changeRoutesOf`).
+ */
 interface ChangeRouteEntry {
   /**
    * The capabilities it exists only with: for a change whose provider lacks one, it answers 404
-   * `unsupported` before it resolves the PR's identity, reads its body, opens a session or makes
-   * any provider request.
+   * `unsupported` before anything is resolved, read, opened or asked of any provider. A change is
+   * advertised a capability only where every route needing it is served (`describeChange`).
    */
   readonly needs?: readonly ProviderCapability[];
-  /**
-   * What its body can ask for beyond `needs` (a review-mode comment, an enqueue): refused from
-   * the body alone, before a session is opened or any provider request is made. Neither is a
-   * write the operation ledger registers before its body (`WRITE_TAILS`).
-   */
+  /** What its body can ask for beyond `needs` (a review-mode comment, an enqueue). */
   readonly bodyNeeds?: BodyNeed;
   /**
-   * A scoped read: a profile, a repo read and an asset, read with the PR's identity, the URLs its
-   * assets are read through, and the detached reads of its clone (line history, a raw file). For
-   * a GitHub PR each is served by its **existing** binding (`incarnationOf`), never by resolving
-   * one: one with none is refused (`BindingGoneError`) and none is created.
+   * Checks the request against the change it names, from the change's id and the route's match
+   * alone: a request it refuses is answered before anything is acquired, opened or admitted.
+   */
+  readonly validate?: (id: ChangeId, params: readonly string[]) => void;
+  /**
+   * A PR mutation, admitted only as the PR's bound identity: `"github"` posts to GitHub (a
+   * re-routed or guessed tab asks once first), `"purr"` changes only purr's own state.
+   */
+  readonly mutation?: "github" | "purr";
+  /** A review write: registered under its operation id (`?op=&epoch=`) and admitted on its ledger. */
+  readonly write?: true;
+  /**
+   * A scoped read: served on a GitHub PR by its binding as it stands (`incarnationOf`), never by
+   * resolving one; one with none is refused (`BindingGoneError`).
    */
   readonly scopedRead?: true;
+  /** Admitted under a lease of the PR's identity once its body is read, though no PR write. */
+  readonly lease?: true;
+  /** Answered whatever identity the request resolves, from ownership records alone. */
+  readonly identityFree?: true;
+  /** For a route a local change is not served that no capability gates: what hides it. */
+  readonly offeredWhen?: OfferedWhen;
   /** A pattern route's match on a tail: the tail, then its captures; null when it does not match. */
   readonly match?: (tail: string) => readonly string[] | null;
-  /** How a local change's path serves it: a route without it is not served on a local change. */
+  readonly github?: GitHubServe;
   readonly local?: LocalServe;
+  /**
+   * Served on a registered local provider's change it does not serve now, from the change's
+   * records alone (its address, never a handle, session or display): a route without it answers
+   * such a change's refusal.
+   */
+  readonly unserved?: (request: UnservedRequest) => Promise<unknown>;
+}
+
+/** A request on a registered local provider's change it does not serve (`ChangeRouteEntry.unserved`). */
+interface UnservedRequest {
+  readonly url: URL;
+  readonly address: LocalChangeAddress;
+  readonly params: readonly string[];
 }
 
 /** A change route as `routeOf` finds it: its key, its entry, and its match on the tail. */
@@ -3099,7 +3233,81 @@ interface ChangeRouted {
   readonly params: readonly string[];
 }
 
-/** The first of `needs` that `column` declares false. */
+/** A request body read before its route is admitted, or why it could not be read. */
+type EarlyBody = { body: unknown } | { error: unknown };
+
+/** Whether a request of `method` carries a body its route reads. */
+const carriesBody = (method: string | undefined): boolean =>
+  ["POST", "PATCH", "PUT", "DELETE"].includes(method ?? "");
+
+/**
+ * What one change request's admission leaves for the rest of the request: the GitHub PR it
+ * named, the identity it resolved, its scoped read's guard and its write's operation and ledger
+ * admission, which its error answer and its end read.
+ */
+interface ChangeRequestState {
+  ref: PrRef | null;
+  servedCtx: IdentityContext | undefined;
+  /** The served account's generation when it was resolved: reach is recorded only in it. */
+  servedGeneration: number;
+  /** A scoped read's answer, held to its binding incarnation (`guardScopedRead`). */
+  scopedGuard: ScopedReadGuard | null;
+  writeOpContext: { ledger: Ledger; ops: OperationRegistry; id: string } | null;
+  endWriteAdmit: (() => void) | undefined;
+  readonly stamp: (account: Account) => void;
+  readonly answerAsset: (target: URL, as: Account, cacheControl: string) => Promise<void>;
+}
+
+/** `handle` as the route every change is served through, on either provider's path. */
+const changeRoute = (handle: ChangeHandle): { github: GitHubServe; local: LocalServe } => ({
+  github: { change: handle },
+  local: { change: handle },
+});
+
+/** `pattern`'s match on a tail, as a pattern route's `match`. */
+const matching =
+  (pattern: RegExp) =>
+  (tail: string): readonly string[] | null =>
+    pattern.exec(tail);
+
+/**
+ * Local change `id`, served from `session`, as one request's change route reads it: its commit
+ * views are built once for the request, however many paths it checks against them. Its writes
+ * run through `write`, the change's lane.
+ */
+const localRouteChange = (
+  id: LocalChangeId,
+  session: LocalSession,
+  write: RouteChange["write"],
+): RouteChange => {
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: one request's commit views by whitespace mode, dropped with the request
+  const views = new Map<WhitespaceMode, Promise<CommitView[]>>();
+  return {
+    id,
+    display: id.display,
+    session,
+    write,
+    commitViews: (mode) => {
+      let built = views.get(mode);
+      if (built === undefined) {
+        built = review.commitViews(session, mode);
+        views.set(mode, built);
+      }
+      return built;
+    },
+  };
+};
+
+/** GitHub's PR `ref`, served from `entry`, as a change route reads it. */
+const githubRouteChange = (entry: SessionEntry, ref: PrRef): RouteChange => ({
+  id: githubChangeRef(ref),
+  display: { owner: ref.owner, repo: ref.repo },
+  session: entry.session,
+  commitViews: (mode) => entry.commitViews(mode),
+  write: async (run) => await serialized(entry.session, async () => await run()),
+});
+
+/** The first of `needs` that `column` does not offer, if any. */
 const missingCapability = (
   column: ProviderCapabilities,
   needs: readonly ProviderCapability[],
@@ -3116,39 +3324,6 @@ const MERGE_BODY_NEEDS: BodyNeed = {
   capability: "mergeQueue",
   asked: (body) => isRecord(body) && body.action === "enqueue",
 };
-
-/** `GET …/review/ops/<id>`: a write operation's recorded outcome. */
-const OP_ID_TAIL = /^review\/ops\/([^/]+)$/;
-/** `POST …/<provider>/<name>`: a local provider's declared operation. */
-const DECLARED_TAIL = /^([^/]+)\/([^/]+)$/;
-
-/** A tail starting with `prefix`, as a pattern route's `match`. */
-const startingWith =
-  (prefix: string) =>
-  (tail: string): readonly string[] | null =>
-    tail.startsWith(prefix) ? [tail] : null;
-
-/** `pattern`'s match on a tail, as a pattern route's `match`. */
-const matching =
-  (pattern: RegExp) =>
-  (tail: string): readonly string[] | null =>
-    pattern.exec(tail);
-
-// Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: local-only mutation routes
-const LOCAL_MUTATION_ROUTES = new Set(["POST outbox/discard"]);
-
-/**
- * Every GitHub-mutating PR write (spec §8.2): comments, edits, deletes, replies,
- * resolve/unresolve, reactions, reviews, conversation, description, outbox adopt,
- * merge/branch operations, reviewers, and assignees. A re-routed or guessed tab
- * asks once before any of these; purely local Purr operations (marks, notes,
- * `POST outbox/discard`, `POST merge/ack`, and Viewed sync pushes) are not held.
- */
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: GitHub-mutating write routes
-const GITHUB_MUTATION_ROUTES = new Set(
-  [...MUTATION_ROUTES].filter((route) => !LOCAL_MUTATION_ROUTES.has(route)),
-);
 
 /**
  * PR-scoped routes bound to a specific session snapshot (matrix §2).
@@ -3717,7 +3892,7 @@ export interface RequestScopes {
  * doesn't name a scope of this PR is a 400 here, with the resolver's message.
  */
 export const requestScopes = async (
-  session: GitHubSession,
+  session: Session,
   url: URL,
   body: unknown,
   params: readonly ScopeParam[],
@@ -3738,7 +3913,7 @@ export const requestScopes = async (
  * server bug.
  */
 export const scopeFor = (
-  session: GitHubSession,
+  session: Session,
   scopes: RequestScopes,
   param: ScopeParam,
 ): ResolvedScope => {
@@ -3765,7 +3940,7 @@ const MAX_OLDER_REVIEW_PAGES = 20;
  * starts a fresh run rather than reusing a finished one.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight older reviews paging
-let olderReviewsInFlight = new WeakMap<GitHubSession, Promise<boolean>>();
+let olderReviewsInFlight = new WeakMap<Session, Promise<boolean>>();
 
 /**
  * Every page fetched so far, this session — shared across every request,
@@ -3774,7 +3949,7 @@ let olderReviewsInFlight = new WeakMap<GitHubSession, Promise<boolean>>();
  * pages are refused with no network at all.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: older review page count index
-let olderReviewPagesFetched = new WeakMap<GitHubSession, number>();
+let olderReviewPagesFetched = new WeakMap<Session, number>();
 
 type DependenciesResult = {
   items: DependencyChangeItem[];
@@ -3784,15 +3959,15 @@ type DependenciesResult = {
 // oxlint-disable-next-line purr/no-adhoc-state -- index: dependencies caches by scope
 const dependenciesCachesByScope = new WeakMap<
   DisposerScope,
-  PartitionedCache<GitHubSession, string, DependenciesResult>
+  PartitionedCache<Session, string, DependenciesResult>
 >();
 
 const dependenciesCacheOf = (
   scope: DisposerScope,
-): PartitionedCache<GitHubSession, string, DependenciesResult> => {
+): PartitionedCache<Session, string, DependenciesResult> => {
   let cache = dependenciesCachesByScope.get(scope);
   if (!cache) {
-    cache = createPartitionedCache<GitHubSession, string, DependenciesResult>(
+    cache = createPartitionedCache<Session, string, DependenciesResult>(
       {
         name: "dependencies-changes",
         invalidation: {
@@ -3830,25 +4005,28 @@ const dependenciesCacheOf = (
  * fetch, and a caller whose own oid needs a LATER page simply calls again
  * once the shared one lands — see `ensureSinceForRequest`'s loop.
  */
-const pageOlderReviews = (session: GitHubSession, before: string, gh: GitHub): Promise<boolean> => {
+const pageOlderReviews = (session: Session, before: string, gh?: GitHub): Promise<boolean> => {
   const existing = olderReviewsInFlight.get(session);
   if (existing) return existing;
   const fetched = olderReviewPagesFetched.get(session) ?? 0;
   if (fetched >= MAX_OLDER_REVIEW_PAGES) return Promise.resolve(false);
+  // A GitHub change pages through the client it is served with; a local change through its own
+  // provider's operations, which hold no account.
+  const github = review.isGitHubSession(session) ? session : null;
+  // Paging asks for no capability: any column reads it the same.
+  const operations = review.isGitHubSession(session)
+    ? gh && changeOperationsOf(session, gh, session.deps?.capabilities ?? NO_CAPABILITIES)
+    : session.source.operations;
+  if (!operations) return Promise.resolve(false);
   const run = (async (): Promise<boolean> => {
-    const genAtStart = session.account.generation();
+    const genAtStart = github?.account.generation();
     let older: { commits: string[]; before: string | null };
     try {
-      // Paging asks for no capability: any column reads it the same.
-      older = await changeOperationsOf(
-        session,
-        gh,
-        session.deps?.capabilities ?? NO_CAPABILITIES,
-      ).olderReviewCommits(before);
+      older = await operations.olderReviewCommits(before);
     } catch {
       return false;
     }
-    if (session.account.generation() !== genAtStart) {
+    if (github && github.account.generation() !== genAtStart) {
       return false;
     }
     if (session.reviewCommitsBefore !== before) return false;
@@ -3906,7 +4084,7 @@ const pageOlderReviews = (session: GitHubSession, before: string, gh: GitHub): P
  * that cap is shared and finite.
  */
 export const ensureScopesForRequest = async (
-  session: GitHubSession,
+  session: Session,
   url: URL,
   body: unknown,
   params: readonly ScopeParam[],
@@ -3917,10 +4095,15 @@ export const ensureScopesForRequest = async (
     deps ??
     session.deps?.scopeDeps ??
     createScopeDeps({
-      account: session.account,
+      ...(session.account === undefined ? {} : { account: session.account }),
       scope: review.sessionScopeOf(session),
       connectivity: session.deps?.connectivity,
     });
+  // A GitHub change pages older reviews online, through its client; a local change through its
+  // own provider, which needs neither.
+  const canPage = (): boolean =>
+    !review.isGitHubSession(session) ||
+    (effectiveScopeDeps.isOnline() && (gh ?? session.deps?.github) !== undefined);
   const scopes: Scope[] = [];
   for (const scope of scopesOfRequest(url, body, params)) {
     if (scope.kind === "since") {
@@ -3934,10 +4117,8 @@ export const ensureScopesForRequest = async (
         );
       while (!known()) {
         const before = session.reviewCommitsBefore;
-        const sDeps = session.deps;
-        const client = gh ?? sDeps?.github;
-        if (typeof before !== "string" || !effectiveScopeDeps.isOnline() || !client) break;
-        if (!(await pageOlderReviews(session, before, client))) break;
+        if (typeof before !== "string" || !canPage()) break;
+        if (!(await pageOlderReviews(session, before, gh ?? session.deps?.github))) break;
       }
       if (!known()) continue;
     } else {
@@ -4002,11 +4183,8 @@ const deleteKeys = (
 };
 
 /** A new per-session store holding `from`'s entries for the `kept` sessions alone. */
-const keptFor = <V>(
-  from: WeakMap<GitHubSession, V>,
-  kept: GitHubSession[],
-): WeakMap<GitHubSession, V> => {
-  const next = new WeakMap<GitHubSession, V>();
+const keptFor = <K extends object, V>(from: WeakMap<K, V>, kept: K[]): WeakMap<K, V> => {
+  const next = new WeakMap<K, V>();
   for (const session of kept) {
     if (from.has(session)) next.set(session, from.get(session)!);
   }
@@ -4189,6 +4367,8 @@ const serverSessions = new WeakMap<Server, import("./sessions.ts").SessionManage
 const serverPollers = new WeakMap<Server, import("./poller.ts").Poller>();
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: server identity contexts test inspection registry
 const serverIdentities = new WeakMap<Server, IdentityContexts>();
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: server change routes test inspection registry
+const serverChangeRoutes = new WeakMap<Server, readonly ChangeRouteCensus[]>();
 
 /** Returns the SessionManager instance for a running server (for test use only). */
 export const sessionsOf = (server: Server): import("./sessions.ts").SessionManager | undefined =>
@@ -4204,6 +4384,25 @@ export type PurrServer = Server & {
 /** Returns the Poller instance for a running server (for test use only). */
 export const pollerOf = (server: Server): import("./poller.ts").Poller | undefined =>
   serverPollers.get(server);
+
+/** One change route as the route census reads it: what it needs, and which paths serve it. */
+export interface ChangeRouteCensus {
+  /** `METHOD tail`; a pattern route's tail names its captures. */
+  readonly key: string;
+  readonly needs: readonly ProviderCapability[];
+  /** What its body can ask for beyond `needs`. */
+  readonly bodyNeeds: ProviderCapability | undefined;
+  readonly github: boolean;
+  readonly local: boolean;
+  readonly offeredWhen: OfferedWhen | undefined;
+}
+
+/**
+ * Every route a running server names a change on: the entries of the one table its dispatch
+ * reads (for test use only).
+ */
+export const changeRoutesOf = (server: Server): readonly ChangeRouteCensus[] | undefined =>
+  serverChangeRoutes.get(server);
 
 /** Returns the identity contexts a running server serves (for test use only). */
 export const identitiesOf = (server: Server): IdentityContexts | undefined =>
@@ -5525,6 +5724,12 @@ export const startServer = async ({
     });
   /** The scope deps a session's since/commit scopes resolve with: its identity's. */
   const scopeDepsOf = (session: GitHubSession): ScopeDeps => servedAs(session).scopeDeps;
+  /**
+   * The scope deps a read of `session` resolves with: a GitHub change's identity's, or none for a
+   * local change, whose resolver needs no identity (`resolverOf`'s default).
+   */
+  const changeScopeDeps = (session: Session): ScopeDeps | undefined =>
+    review.isGitHubSession(session) ? scopeDepsOf(session) : undefined;
   /** What a context supplies to a session bound to it. */
   const boundDepsOf = (ctx: IdentityContext): BoundDeps => {
     const { dispatch: ctxDispatch, scopeDeps: ctxScopeDeps } = perIdentity(ctx);
@@ -5638,7 +5843,7 @@ export const startServer = async ({
     });
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: shape results already seeded into highlightSides
   const seededHighlightShapes = new WeakSet<object>();
-  const rememberSessionShapes = (session: GitHubSession): void => {
+  const rememberSessionShapes = (session: Session): void => {
     const head = review.peekHeadShape(session);
     if (head && !seededHighlightShapes.has(head)) {
       seededHighlightShapes.add(head);
@@ -5655,14 +5860,12 @@ export const startServer = async ({
   const rememberDiffResponses = (
     dir: string,
     diffs: readonly DiffResponse[],
-    session?: GitHubSession,
+    session?: Session,
   ): void => {
     if (session) rememberSessionShapes(session);
     highlightSides.rememberDiffs(dir, diffs);
   };
-  const knownHighlightRevs = (
-    session: GitHubSession | undefined,
-  ): HighlightKnownRevs | undefined => {
+  const knownHighlightRevs = (session: Session | undefined): HighlightKnownRevs | undefined => {
     if (!session) return undefined;
     let scopeRevs: Set<string> | undefined;
     let resolvedScopes: ResolvedScope[] | undefined;
@@ -5671,9 +5874,9 @@ export const startServer = async ({
       base: session.base,
       has: (oid: string): boolean => {
         if (session.pr.commits.some((commit) => commit.oid === oid)) return true;
-        scopeRevs ??= knownScopeRevs(session, scopeDepsOf(session));
+        scopeRevs ??= knownScopeRevs(session, changeScopeDeps(session));
         if (scopeRevs.has(oid)) return true;
-        resolvedScopes ??= resolvedScopesOf(session, scopeDepsOf(session));
+        resolvedScopes ??= resolvedScopesOf(session, changeScopeDeps(session));
         return resolvedScopes.some((r) => r.left === oid || r.right === oid);
       },
     };
@@ -5681,14 +5884,14 @@ export const startServer = async ({
   const highlightOneSide = async (
     dir: string,
     url: URL,
-    session?: GitHubSession,
+    session?: Session,
   ): Promise<HighlightPayload> => {
     const path = requireRepoPath(url.searchParams.get("path"));
     const rev = requireString(url.searchParams.get("rev"), "rev");
     const priority: HighlightPriority =
       url.searchParams.get("priority") === "background" ? "background" : "foreground";
     if (session) {
-      await ensureScopeRevs(session, [rev], scopeDepsOf(session));
+      await ensureScopeRevs(session, [rev], changeScopeDeps(session));
       rememberSessionShapes(session);
     }
     let side: HighlightPayload | null | undefined;
@@ -5709,14 +5912,14 @@ export const startServer = async ({
   const highlightBulkSides = async (
     dir: string,
     body: unknown,
-    session?: GitHubSession,
+    session?: Session,
   ): Promise<HighlightBulkPayload> => {
     const rawSides = asHighlightBulkSides(body);
     if (session) {
       await ensureScopeRevs(
         session,
         rawSides.map((s) => s.rev),
-        scopeDepsOf(session),
+        changeScopeDeps(session),
       );
       rememberSessionShapes(session);
     }
@@ -5749,7 +5952,7 @@ export const startServer = async ({
   // `session` (when a PR's) names the revs it already knows; without one, the
   // repo resolves any rev.
   const outlineForIn =
-    (dir: string, session: GitHubSession | undefined): DefinitionLookupDeps["outlineFor"] =>
+    (dir: string, session: Session | undefined): DefinitionLookupDeps["outlineFor"] =>
     async (commit, path, priority = "background") => {
       const [outline] = await highlightSides.outline(
         dir,
@@ -5968,7 +6171,7 @@ export const startServer = async ({
   };
   const runRabbitHoleLookup = (
     dir: string,
-    session: GitHubSession | undefined,
+    session: Session | undefined,
     request: RabbitHoleRequest,
     scopeDiffFiles?: RabbitHoleDeps["scopeDiffFiles"],
   ): Promise<RabbitHolePayload> =>
@@ -6009,7 +6212,7 @@ export const startServer = async ({
       ...(scopeDiffFiles ? { scopeDiffFiles } : {}),
     });
   const rabbitHoleRoute = async (
-    session: GitHubSession,
+    session: Session,
     url: URL,
     scopes: RequestScopes,
     signal?: AbortSignal,
@@ -6030,7 +6233,7 @@ export const startServer = async ({
       resolvedRev =
         (await git.resolveRev(resolvedScopeValue.left, session.dir)) ?? resolvedScopeValue.left;
     } else {
-      await ensureScopeRevs(session, [rawRev], scopeDepsOf(session));
+      await ensureScopeRevs(session, [rawRev], changeScopeDeps(session));
       const prCommits = await prCommitRefsOf(session);
       if (
         isPrRev(
@@ -6077,7 +6280,7 @@ export const startServer = async ({
    */
   const runDefinitionLookup = (
     dir: string,
-    session: GitHubSession | undefined,
+    session: Session | undefined,
     request: DefinitionRequest,
     scopeDiffFiles?: DefinitionLookupDeps["scopeDiffFiles"],
   ): Promise<DefinitionPayload> =>
@@ -6106,7 +6309,7 @@ export const startServer = async ({
       ...(scopeDiffFiles ? { scopeDiffFiles } : {}),
     });
   const definitionRoute = async (
-    session: GitHubSession,
+    session: Session,
     url: URL,
     scopes: RequestScopes,
     signal?: AbortSignal,
@@ -6127,7 +6330,7 @@ export const startServer = async ({
       resolvedRev =
         (await git.resolveRev(resolvedScopeValue.left, session.dir)) ?? resolvedScopeValue.left;
     } else {
-      await ensureScopeRevs(session, [rawRev], scopeDepsOf(session));
+      await ensureScopeRevs(session, [rawRev], changeScopeDeps(session));
       const prCommits = await prCommitRefsOf(session);
       if (
         isPrRev(
@@ -6519,15 +6722,61 @@ export const startServer = async ({
     id: ChangeId,
     onGitHub: (ref: PrRef) => Promise<Session | null>,
   ): Promise<Session | null> => (id.kind === "local" ? localSessions.open(id) : onGitHub(id.ref));
+  /** Local provider `provider` as the user reads it: its label, else its registered name. */
+  const providerLabel = (provider: string): string => providers.get(provider)?.label ?? provider;
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: each local provider's description by name, fixed by its registration and the route table
+  const localDescriptions = new Map<string, ChangeDescription>();
   /**
-   * A local change's session payload: its provider's column, its ledger's stamp, its ref, and
-   * what its provider adds under its own name.
+   * How `id` is served: whether it needs an account, the capabilities it is served (the one
+   * answer every ref, session payload, route gate and narrowing reads), and its provider's name.
+   * A local change is served its provider's column less any capability some route needing it has
+   * no local handler for (`changeRoutes`), so the client never offers a surface that would only
+   * fail; a GitHub PR, the host's column. The only reader of a local provider's own column.
+   */
+  const describeChange = (id: ChangeId): ChangeDescription => {
+    if (id.kind === "github") {
+      return {
+        needsAccount: kindNeedsAccount(id.kind),
+        capabilities: hostCapabilities(),
+        providerName: GITHUB_PROVIDER_NAME,
+      };
+    }
+    const known = localDescriptions.get(id.provider);
+    if (known !== undefined) return known;
+    const column = changeDispatch.registrationOf(id).capabilities;
+    const capabilities: Record<ProviderCapability, boolean> = { ...column };
+    for (const entry of Object.values(changeRoutes)) {
+      if (entry.local !== undefined) continue;
+      for (const name of entry.needs ?? []) capabilities[name] = false;
+      if (entry.bodyNeeds !== undefined) capabilities[entry.bodyNeeds.capability] = false;
+    }
+    const described = {
+      needsAccount: kindNeedsAccount(id.kind),
+      capabilities,
+      providerName: providerLabel(id.provider),
+    };
+    localDescriptions.set(id.provider, described);
+    return described;
+  };
+  /** `id`'s ref as the server sends it, carrying how it is served (`describeChange`). */
+  const wire = (id: ChangeId): WireRef => wireRef(id, describeChange(id));
+  /** `wire`, or null for a GitHub PR no locator names (`wireRefOrNull`). */
+  const wireOrNull = (id: ChangeId): WireRef | null => wireRefOrNull(id, describeChange(id));
+  /**
+   * `session`'s payload: its provider's column, its ledger's stamp, its ref, and what its provider
+   * adds under its own name. Read from `session`'s own ledger, never by opening the change again,
+   * under the admission it was entered with: once a release of that ownership begins, before or
+   * while it is read, it is refused (`NotOwnerError`), never answered with the retiring epoch.
    */
   const localSessionPayload = async (
-    id: LocalChangeId,
+    session: LocalSession,
     mode: WhitespaceMode,
   ): Promise<SessionPayload> => {
-    const session = await localSessions.open(id);
+    const id = session.change;
+    const requireServing = (): void => {
+      if (session.ledger.closing) throw new NotOwnerError(changeKey(id));
+    };
+    requireServing();
     const { value, stamp } = await session.ledger.read((s) =>
       sessionPayloadOf(s, (m) => review.commitViews(s, m), mode),
     );
@@ -6535,17 +6784,22 @@ export const startServer = async ({
     const fields = source.sessionFields
       ? await fromProvider(id.provider, async () => source.sessionFields?.())
       : undefined;
+    requireServing();
+    const ref = wire(id);
     return {
       ...value,
       stamp,
-      capabilities: changeDispatch.registrationOf(id).capabilities,
-      ref: wireRef(id),
+      capabilities: ref.capabilities,
+      // No poller tracks a local change: what moves it reaches the client as events.
+      connection: null,
+      statusPolled: false,
+      ref,
       ...(fields === undefined ? {} : { provider: { [id.provider]: fields } }),
     };
   };
   /**
    * A local change's review: its provider's pending review, threads, conversation and timeline,
-   * narrowed to its column, stamped as GitHub's read is (the revision taken before reading), so
+   * narrowed to the capabilities it is served (`describeChange`), stamped as GitHub's read is (the revision taken before reading), so
    * it confirms every write acknowledged before it began.
    */
   const localReviewPayload = async (session: LocalSession): Promise<ReviewPayload> => {
@@ -6558,7 +6812,10 @@ export const startServer = async ({
       ops.timeline(),
     ]);
     return {
-      ...narrowReviewPayload({ pending, threads, conversation, timeline }, ops.capabilities),
+      ...narrowReviewPayload(
+        { pending, threads, conversation, timeline },
+        describeChange(session.change).capabilities,
+      ),
       stamp,
     };
   };
@@ -6598,6 +6855,16 @@ export const startServer = async ({
       throw new CommittedError(session.ledger.revision, error);
     }
   };
+  /**
+   * A local change read again after a write of its session's own facts, so the write's answer
+   * serves them. A read-back that fails leaves the change stale, rebuilt on its next request:
+   * the write itself stands.
+   */
+  const readBack = (change: LocalChangeId): Promise<void> =>
+    localSessions.refresh(change).then(
+      () => undefined,
+      () => undefined,
+    );
   /** A local change's review after a write that committed: re-read, acknowledged (`localAck`). */
   const acknowledgeLocalWrite = (session: LocalSession): Promise<LocalWritten> => {
     const ack = localAck(session);
@@ -6611,371 +6878,6 @@ export const startServer = async ({
       const answer: ReviewWriteAnswer = { ...(await localReviewPayload(session)), receipt };
       return { answer, receipt };
     });
-  };
-  /**
-   * Every route on a change that needs a capability or that a local change is served, by
-   * `METHOD tail` (a pattern route's key names its captures): what each needs, and how a local
-   * change's path serves it. A local write runs through its change's own operations, in the
-   * change's write lane (`localSessions.write`, entered once; a mark write through
-   * `applyReviewWrite`), and answers its response and the revision its operation id records
-   * (`settleOperation`). GitHub's handlers are its own, in `prRoutes`. The one table the request entry
-   * reads (`routeOf`).
-   */
-  /** A repo read of a change's own repository: on a local change, from its session's clone. */
-  const localRepoRoute: ChangeRouteEntry = {
-    match: matching(REPO_TAIL),
-    scopedRead: true,
-    local: {
-      read: async ({ req, res, url, id, params }) => {
-        const read = scopedRepoRead(params, id.display);
-        const session = await localSessions.open(id);
-        const body = req.method === "POST" ? await readBody(req) : null;
-        await serveRepoRead(res, url, req.method, body, {
-          ...read,
-          select: async () => session.dir,
-          change: id,
-          producer: () => session,
-          deepenWith: null,
-          rawCache: IMMUTABLE_BYTES_CACHE,
-        });
-        return undefined;
-      },
-    },
-  };
-  const changeRoutes: Readonly<Record<string, ChangeRouteEntry>> = {
-    // A write operation's recorded outcome, on the ledger this process holds for the change.
-    "GET review/ops/:id": {
-      match: matching(OP_ID_TAIL),
-      local: {
-        read: async ({ url, id, params }) => {
-          const opId = decodeURIComponent(params[1] ?? "");
-          return operationStatus(
-            owners.getChange(id),
-            changeKey(id),
-            opId,
-            url.searchParams.get("epoch"),
-            () => localStateReceipt(id.provider, id.name, id.number, opId),
-          );
-        },
-      },
-    },
-    "GET session": {
-      local: { read: async ({ id, mode }) => await localSessionPayload(id, mode) },
-    },
-    // "Recover now": an ownership a write left unresolved is released and the change acquired
-    // again, which recovers it. Outside the change's lane and its ledger's admission: the write
-    // that left it unresolved has answered, so nothing admitted is left for the release to wait on.
-    "POST recover": {
-      local: {
-        read: async ({ id }) => {
-          const held = owners.getChange(id);
-          if (held && localSessions.needsRecovery(held)) await owners.release(held.key);
-          const { ledger } = await localSessions.open(id);
-          return { stamp: { epoch: ledger.epoch, revision: ledger.revision } };
-        },
-      },
-    },
-    "GET review": {
-      local: {
-        read: async ({ id }) => {
-          const session = await localSessions.open(id);
-          return await fromProvider(id.provider, () => localReviewPayload(session));
-        },
-      },
-    },
-    // A repo read of the change's own repository: a local change's in its session's clone, read
-    // by its local session's own producers, with no account.
-    "GET repo/:owner/:repo/*": localRepoRoute,
-    "POST repo/:owner/:repo/*": localRepoRoute,
-    // A repo path no repo read names is still a scoped read: it never resolves a binding.
-    "GET repo/*": { match: startingWith("repo/"), scopedRead: true },
-    "POST repo/*": { match: startingWith("repo/"), scopedRead: true },
-    "GET user/*": { match: startingWith("user/"), scopedRead: true },
-    "GET asset/*": { match: startingWith("asset/"), scopedRead: true },
-    "POST asset-urls": {
-      scopedRead: true,
-      // A local change's asset URLs are classified only: nothing of it is read as anyone.
-      local: {
-        read: async ({ req }): Promise<AssetUrlsPayload> => {
-          const asked = asAssetUrlsBody(await readBody(req));
-          return { urls: asked.urls.map((text) => classifyAssetUrl(text, req.headers.host)) };
-        },
-      },
-    },
-    "GET line-history": { scopedRead: true },
-    "GET raw": { scopedRead: true },
-    // An operation the change's provider declares (`<provider>/<name>`), run in the change's lane.
-    "POST :provider/:operation": {
-      match: (tail) => {
-        const named = DECLARED_TAIL.exec(tail);
-        return named !== null && providers.has(named[1] ?? "") ? named : null;
-      },
-      local: { declared: true },
-    },
-    "GET sync-status": { needs: ["reviewedFiles"] },
-    "POST review/reactions": { needs: ["reactions"] },
-    "POST attachments": { needs: ["attachments"] },
-    "GET annotations": { needs: ["ciAnnotations"] },
-    "POST merge": { bodyNeeds: MERGE_BODY_NEEDS },
-    "POST merge/update-branch": { needs: ["updateFromBase"] },
-    "POST merge/enable-auto": { needs: ["autoMerge"] },
-    "POST merge/disable-auto": { needs: ["autoMerge"] },
-    "POST merge/dequeue": { needs: ["mergeQueue"] },
-    "POST merge/rebase-stack": { needs: ["nativeStacks"] },
-    "POST review/comments": {
-      bodyNeeds: COMMENT_BODY_NEEDS,
-      local: {
-        write: async (session, body) => {
-          const comment = asReviewCommentBody(body);
-          const ops = session.source.operations;
-          // The change's lane serializes its writes: its pending review needs no lock of its own.
-          await localSessions.write(session, async () => {
-            // The head the comment lands on is the change's as it stands once the comment's turn
-            // comes, an operation queued ahead of it included (`fresh`: rebuilt first when stale).
-            const live = await localSessions.fresh(session.change);
-            const { mode, anchorCommit, input } = await preparedComment(live, comment);
-            if (mode === "single") {
-              await postSingleComment(() => ops.postComment(anchorCommit ?? live.pr.head, input));
-            } else {
-              const at =
-                anchorCommit !== null && input.subjectType === "LINE" ? anchorCommit : null;
-              // Joining an existing review at an earlier commit takes single lines only; starting
-              // one there takes ranges too.
-              if (at !== null && (await ops.pendingReview()) !== null) {
-                requireJoinableAtCommit(input);
-              }
-              // Starting the review when there is none and adding the comment: one provider write.
-              await session.source.reviewWrites.addComment(input, at);
-            }
-          });
-          return acknowledgeLocalWrite(session);
-        },
-      },
-    },
-    "PATCH review/comments": {
-      local: {
-        write: async (session, body) => {
-          const { id, body: text } = asCommentEditBody(body);
-          await localSessions.write(session, () => session.source.operations.editComment(id, text));
-          return acknowledgeLocalWrite(session);
-        },
-      },
-    },
-    "DELETE review/comments": {
-      local: {
-        write: async (session, body) => {
-          const { id } = asCommentDeleteBody(body);
-          await localSessions.write(session, () => session.source.operations.deleteComment(id));
-          return acknowledgeLocalWrite(session);
-        },
-      },
-    },
-    "POST review/replies": {
-      local: {
-        write: async (session, body) => {
-          const { threadId, body: text } = asThreadReplyBody(body);
-          await localSessions.write(session, () => session.source.operations.reply(threadId, text));
-          return acknowledgeLocalWrite(session);
-        },
-      },
-    },
-    "POST review/resolve": {
-      local: {
-        write: async (session, body) => {
-          const { threadId } = asThreadBody(body);
-          await localSessions.write(session, () =>
-            session.source.operations.resolveThread(threadId),
-          );
-          return acknowledgeLocalWrite(session);
-        },
-      },
-    },
-    "POST review/unresolve": {
-      local: {
-        write: async (session, body) => {
-          const { threadId } = asThreadBody(body);
-          await localSessions.write(session, () =>
-            session.source.operations.unresolveThread(threadId),
-          );
-          return acknowledgeLocalWrite(session);
-        },
-      },
-    },
-    "POST review/body": {
-      needs: ["batchedReview"],
-      local: {
-        write: async (session, body) => {
-          const text = asReviewBodyBody(body).body ?? "";
-          await localSessions.write(session, async () => {
-            try {
-              await session.source.reviewWrites.setPendingBody(text);
-            } catch (error) {
-              // Persistence here is best-effort: the submit route passes the body along anyway.
-              if (!(error instanceof ReviewBodyRefusedError)) throw error;
-            }
-          });
-          return acknowledgeLocalWrite(session);
-        },
-      },
-    },
-    "POST review/submit": {
-      needs: ["batchedReview"],
-      local: {
-        write: async (session, body) => {
-          const { event, body: text } = asSubmitBody(body);
-          const ops = session.source.operations;
-          const { result, ack } = await localSessions.write(session, async () => {
-            // The change made current first: a session that cannot be refuses the submit before
-            // anything is posted, and the anchor below moves on the session served now.
-            const live = await localSessions.fresh(session.change);
-            const blocked = eventBlockedReason(
-              await ops.viewer(),
-              live.pr.author?.login,
-              event,
-              live.pr.author?.isBot,
-            );
-            if (blocked !== null) throw new BadRequest(blocked);
-            // Submitting with no pending review (a plain Approve) still goes through one: one
-            // provider write either way.
-            const submitted = await session.source.reviewWrites
-              .submitPending(event, text)
-              .catch((error: unknown) => {
-                if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
-                throw error;
-              });
-            const at = localAck(session);
-            // The review just submitted is the viewer's last one now: the anchor moves with it.
-            await afterLocalCommit(session, async () => {
-              if (await review.rereadLastReview(live)) {
-                eventBroker.publishLastReviewChanged(live.change, {
-                  anchor: live.lastReview?.anchor ?? null,
-                });
-              }
-            });
-            return { result: submitted, ack: at };
-          });
-          // Other tabs of the change read it again.
-          eventBroker.publishReviewChanged(session.change);
-          const receipt = {
-            committed: session.ledger.revision,
-            ack: { epoch: processEpoch, revision: ack },
-          };
-          const answer: SubmitResult = {
-            state: result.state,
-            ...(result.url === undefined ? {} : { url: result.url }),
-            receipt,
-          };
-          return { answer, receipt };
-        },
-      },
-    },
-    "DELETE review": {
-      needs: ["batchedReview"],
-      local: {
-        write: async (session) => {
-          await localSessions.write(session, () => session.source.reviewWrites.discardPending());
-          return acknowledgeLocalWrite(session);
-        },
-      },
-    },
-    // A mark checks the head it was made at: its turn in the lane starts by making the change's
-    // session current (`fresh`).
-    "POST marks/batch": {
-      local: {
-        write: async (session, body) =>
-          markWritten(
-            await prefetchedReviewWrite(session, reviewWriteOfBatch(asMarkBatchBody(body)), () =>
-              localSessions.fresh(session.change),
-            ),
-          ),
-      },
-    },
-    "POST marks": {
-      local: {
-        write: async (session, body) =>
-          markWritten(
-            await prefetchedReviewWrite(
-              session,
-              reviewWriteOfBatch(batchOfMark(asMarkBody(body))),
-              () => localSessions.fresh(session.change),
-            ),
-          ),
-      },
-    },
-    "POST reviewed": {
-      local: {
-        write: async (session, body) => {
-          const { path, commit, reviewed, expectedHead, mode } = asReviewedBody(body);
-          const { response, committed } = await prefetchedReviewWrite(
-            session,
-            {
-              scope: commit ?? HEAD_SCOPE,
-              expectedHead,
-              changes: [],
-              files: [{ path, reviewed }],
-              mode,
-            },
-            () => localSessions.fresh(session.change),
-          );
-          return { answer: reviewedAnswer(response, path, false), receipt: { committed } };
-        },
-      },
-    },
-    "POST reviewed/bulk": {
-      local: {
-        write: async (session, body) => {
-          const { paths, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
-          const { response, committed } = await prefetchedReviewWrite(
-            session,
-            {
-              scope: commit ?? HEAD_SCOPE,
-              expectedHead,
-              changes: [],
-              files: paths.map((path) => ({ path, reviewed })),
-              mode,
-            },
-            () => localSessions.fresh(session.change),
-          );
-          return { answer: reviewedBulkAnswer(response, false), receipt: { committed } };
-        },
-      },
-    },
-    "POST review/undo": {
-      local: {
-        write: async (session, body) => {
-          const { transactionId, mode } = asUndoBody(body);
-          const { headChanges: _headChanges, ...outcome } = await undoReviewWrite(
-            session,
-            transactionId,
-            mode,
-            () => localSessions.fresh(session.change),
-          );
-          const answer: UndoResult = outcome;
-          return { answer, receipt: { committed: outcome.committed } };
-        },
-      },
-    },
-  };
-  /** The pattern routes of `changeRoutes`, tried in order once no route's key is the tail. */
-  const patternRoutes = Object.entries(changeRoutes).filter(
-    ([, entry]) => entry.match !== undefined,
-  );
-  /**
-   * The route `method` and `tail` name on a change, its key in `changeRoutes`, and its match on
-   * the tail (the tail, then a pattern's captures); null when no route is named so.
-   */
-  const routeOf = (method: string | undefined, tail: string): ChangeRouted | null => {
-    const key = `${method} ${tail}`;
-    const exact = Object.hasOwn(changeRoutes, key) ? changeRoutes[key] : undefined;
-    if (exact !== undefined && exact.match === undefined) {
-      return { key, entry: exact, params: [tail] };
-    }
-    for (const [pattern, entry] of patternRoutes) {
-      if (!pattern.startsWith(`${method} `)) continue;
-      const params = entry.match?.(tail) ?? null;
-      if (params !== null) return { key: pattern, entry, params };
-    }
-    return null;
   };
   // Each change's last released ownership, so a lookup under its epoch is answered from what it
   // recorded: its outcomes and receipts only, bounded by count and age.
@@ -7096,95 +6998,51 @@ export const startServer = async ({
     admitted(ledger);
     return { ledger, ops: ledger.ops, id };
   };
+  /** Local change `id` as a change route reads it, its writes run in the change's lane. */
+  const laneRouteChange = (id: LocalChangeId, session: LocalSession): RouteChange =>
+    localRouteChange(id, session, (run) => localSessions.write(session, async () => await run()));
   /**
-   * Serves a request on a local change's path: only the routes its provider serves, from its
-   * own session. Nothing here chooses an identity or takes a lease.
-   *
-   * A write is admitted in order: the change is resolved and the client's protocol checked by the
-   * caller (`CLIENT_PROTOCOL_HEADER`) before anything is opened, acquired or recovered, its
-   * operation id (`?op=&epoch=`) is registered on the ledger this process holds
-   * (`registerOperation`, as a GitHub write's is), the change's ownership is acquired here
-   * (another process's answers 409 `owned_elsewhere`, as a GitHub PR's does), and the write runs
-   * in the change's lane. The ownership admits the request until its handler settles, a client
-   * that went away included, so a release waits for it.
+   * A line's history (blame through its commits), streamed: the same for every change, read in
+   * its session's clone against the snapshot the request was made on.
    */
-  const serveLocalChange = async (
-    req: IncomingMessage,
+  const lineHistoryRoute = async (
     res: ServerResponse,
     url: URL,
-    id: LocalChangeId,
-    tail: string,
+    body: unknown,
+    id: ChangeRef,
+    change: RouteChange,
+    snapshot: string | null,
   ): Promise<void> => {
-    // The whitespace mode a session read answers in: the request's, as it came.
-    const mode = currentWhitespaceMode();
-    const routed = routeOf(req.method, tail);
-    const serve = routed?.entry.local;
-    const unserved = (): void => {
-      const refusal = new UnservedOperationError(`${req.method} ${tail}`);
-      sendJson(res, 404, { error: refusal.message, code: refusal.code });
-    };
-    if (!routed || serve === undefined) return unserved();
-    if ("read" in serve) {
-      const answer = await serve.read({ req, res, url, id, params: routed.params, mode });
-      if (answer !== undefined) sendJson(res, 200, answer);
-      return;
-    }
-    // A declared operation is served only on its own provider's change, and only as declared.
-    const [, provider, name = ""] = routed.params;
-    const declared = "declared" in serve ? name : null;
-    if (
-      declared !== null &&
-      (provider !== id.provider ||
-        !(changeDispatch.registrationOf(id).declares ?? []).includes(declared))
-    ) {
-      return unserved();
-    }
-    const column = changeDispatch.registrationOf(id).capabilities;
-    const body = await readBody(req);
-    const { needs = [], bodyNeeds } = routed.entry;
-    const missing =
-      missingCapability(column, needs) ??
-      (bodyNeeds?.asked(body) && !column[bodyNeeds.capability] ? bodyNeeds.capability : undefined);
-    if ("write" in serve && missing !== undefined) throw new UnsupportedCapabilityError(missing);
-    // An operation id is registered on the ledger this process holds for the change, as a
-    // GitHub write's is: a retry after a lost answer is answered from the registry, not run again.
-    const opId = url.searchParams.get("op");
-    const epochParam = url.searchParams.get("epoch");
-    const op =
-      opId !== null && epochParam !== null
-        ? registerOperation(res, owners.getChange(id), opId, epochParam)
-        : undefined;
-    if (op === null) return;
-    // Refused explicitly, never by a sweep of ids left pending: a write left unresolved on disk
-    // keeps its id pending on purpose (`settleOperation`).
-    let session: LocalSession;
+    const { session } = change;
+    // Checked once, before it streams.
+    requireSnapshot(snapshot, () => session.snapshotId);
     try {
-      session = await localSessions.open(id);
+      await prepareScopes(id, session, url, body, "GET line-history");
+      const known = await requireKnownRev(session, url.searchParams.get("rev"));
+      // The walk id hashes the start: one commit, one spelling (`B^` and B's parent's oid).
+      const rev = await resolveRev(session.dir, known);
+      if (!rev) throw new BadRequest(`unknown revision: ${known}`);
+      const path = await requireKnownPath(change, url.searchParams.get("path"));
+      let params: LineHistoryParams;
+      try {
+        params = parseLineHistoryParams(url, rev, path);
+      } catch (error) {
+        if (error instanceof LineHistoryParamError) throw new BadRequest(error.message);
+        throw error;
+      }
+      ensureHistoryOnDemand(session);
+      return await serveLineHistory(res, session, params, {
+        correspond: correspondenceService(),
+      });
     } catch (error) {
-      op?.ops.refuse(op.id);
+      // Blame can't run in this repository at all: the request's 400.
+      if (error instanceof git.BlameConfigError && !res.headersSent) {
+        throw new BadRequest(error.message);
+      }
       throw error;
     }
-    if (op !== undefined && session.ledger !== op.ledger) {
-      // The ownership the id was registered under ended before the write was admitted.
-      op.ops.refuse(op.id);
-      return sendStaleEpoch(res, session.ledger.epoch);
-    }
-    const end = session.ledger.admit();
-    try {
-      // The operation id settles on the write's own outcome (a `CommittedError` included),
-      // before a provider's failure is attributed to it.
-      const { answer } = await fromProvider(id.provider, () =>
-        settleOperation(op, { session }, carriedReceipt, () =>
-          storeCommitted(session, () =>
-            "write" in serve ? serve.write(session, body) : runDeclared(session, name, body),
-          ),
-        ),
-      );
-      return sendJson(res, 200, answer);
-    } finally {
-      end();
-    }
   };
+
   /**
    * Runs declared operation `name` in the change's lane. What it moved (the change's head, its
    * commits) is served before it answers, so the next read and a mark's head check see it.
@@ -7248,19 +7106,18 @@ export const startServer = async ({
     dispatched.flatMap(({ key, id }) =>
       id.kind === "github" ? [{ locator: key, ref: id.ref }] : [],
     );
-  /** Whether `text` names a registered local provider's change (its lookup still to come). */
-  const isRegisteredLocal = (text: string): boolean => {
-    const trimmed = text.trim();
-    const provider = locatorProvider(trimmed);
-    return (
-      provider !== null &&
-      provider !== GITHUB_PROVIDER &&
-      "lookup" in changeDispatch.classifyLocator(trimmed)
-    );
+  /** Whether `text` names a change served without an account (`classifiedNeedsAccount`). */
+  const servedWithoutAccount = (text: string): boolean =>
+    !classifiedNeedsAccount(changeDispatch.classifyLocator(text.trim()));
+  /** `id`'s current session, entered (`localSessions.enter`) only for as long as it is read. */
+  const enteredSession = async (id: LocalChangeId): Promise<LocalSession> => {
+    const { session, end } = await localSessions.enter(id);
+    end();
+    return session;
   };
   /** A local change's tab activity, from its session: no checks and no events of GitHub's. */
   const localActivity = async (id: LocalChangeId): Promise<PrActivityPayload> => {
-    const { pr, head } = await localSessions.open(id);
+    const { pr, head } = await enteredSession(id);
     return {
       headOid: head,
       updatedAt: pr.updatedAt,
@@ -7268,12 +7125,12 @@ export const startServer = async ({
       prState: WIRE_STATES[pr.state],
       checksOverall: "none",
       events: [],
-      ref: wireRef(id),
+      ref: wire(id),
     };
   };
   /** A local change's tab identity, from its session. */
   const localIdentity = async (id: LocalChangeId): Promise<PrIdentity> => {
-    const { pr, head } = await localSessions.open(id);
+    const { pr, head } = await enteredSession(id);
     return {
       title: pr.title,
       state: WIRE_STATES[pr.state],
@@ -7284,7 +7141,7 @@ export const startServer = async ({
       baseRefName: pr.baseBranch,
       updatedAt: pr.updatedAt,
       asOf: new Date(now()).toISOString(),
-      ref: wireRef(id),
+      ref: wire(id),
     };
   };
   const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) => {
@@ -7369,24 +7226,30 @@ export const startServer = async ({
    * directly present again (regenerated or re-fetched after a gc).
    */
   const prepareScopes = async (
-    ref: PrRef,
-    session: GitHubSession,
+    change: ChangeRef,
+    session: Session,
     url: URL,
     body: unknown,
     route: string,
   ): Promise<RequestScopes> => {
-    const { ctx, scopeDeps } = servedAs(session);
-    try {
-      if (await reconcileScopes(session, historyComplete, publishScopeChanged, scopeDeps))
-        sessions.invalidateViews(ref);
-    } catch (error) {
-      if (error instanceof git.RepoMissingError) throw error;
-      console.error(
-        `purr: since baseline reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+    // A GitHub change is read as the identity serving it, and its shallow clone's baselines are
+    // reconciled first. A local change's clone holds its whole history, and it reads as no one.
+    const served =
+      change.kind === "github" && review.isGitHubSession(session) ? servedAs(session) : null;
+    const scopeDeps = served?.scopeDeps;
+    if (served && change.kind === "github" && review.isGitHubSession(session)) {
+      try {
+        if (await reconcileScopes(session, historyComplete, publishScopeChanged, scopeDeps))
+          sessions.invalidateViews(change.ref);
+      } catch (error) {
+        if (error instanceof git.RepoMissingError) throw error;
+        console.error(
+          `purr: since baseline reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
     const params = routeScopeParams(route);
-    await ensureScopesForRequest(session, url, body, params, scopeDeps, ctx.github);
+    await ensureScopesForRequest(session, url, body, params, scopeDeps, served?.ctx.github);
     await ensureScopeRevs(session, revParamsOf(url), scopeDeps);
     // The changed-since signal maps each group into its since view, which
     // must be resolved before a handler reads the signal.
@@ -8911,7 +8774,9 @@ export const startServer = async ({
    * from whatever depth the clone has right now, annotated, rather than made to
    * wait minutes for a download.
    */
-  const ensureHistoryOnDemand = (session: GitHubSession): void => {
+  const ensureHistoryOnDemand = (session: Session): void => {
+    // Only GitHub's clones are downloaded shallow; a local change's clone holds its history.
+    if (!review.isGitHubSession(session)) return;
     if (!deepen || !session.clone?.managed || session.clone.history !== "shallow") return;
     if (effectiveHistoryPolicy() !== "on-demand") return;
     // Fetched as the session's identity (spec §8.3).
@@ -9915,36 +9780,586 @@ export const startServer = async ({
     }
   };
 
-  const prRoutes: Record<string, PrRouteHandler> = {
-    "GET session": async (entry, ref): Promise<SessionPayload> => {
-      const mode = currentWhitespaceMode();
-      if (store.legacyLocalDrafts(entry.session.state) && bindings.confirmedForWrites(ref)) {
-        await review.migrateLocalDrafts(entry.session);
-      }
-      const shapes = await review.commitShapes(entry.session);
-      await marks.prepareUntilStable(entry.session, () =>
-        marks.prefetchLineMaps(
-          entry.session,
-          [undefined, ...shapes.map((s) => ({ kind: "commit" as const, oid: s.oid }))],
-          [],
-          mode,
-        ),
-      );
-      const { value, stamp } = await entry.session.ledger.read(async (s) =>
-        sessionPayloadOf(
-          s,
-          (m) => (s === entry.session ? entry.commitViews(m) : review.commitViews(s, m)),
-          mode,
-        ),
-      );
-      rememberSessionShapes(entry.session);
-      return { ...value, ref: wireRef(githubId(ref)), stamp, capabilities: hostCapabilities() };
+  /**
+   * Applies `edit` to a copy of the change's notes and saves it: the notes are the edited ones
+   * only once the save succeeded. One that fails leaves them as they were, so nothing it refused
+   * is served, or saved by a later write.
+   */
+  const saveNotes = (session: Session, edit: (state: store.ReviewState) => void): void => {
+    const { state } = session;
+    const { notes, lastInteractionAt } = state;
+    const staged = structuredClone(notes);
+    edit({ ...state, notes: staged });
+    state.notes = staged;
+    try {
+      review.persist(session);
+    } catch (error) {
+      state.notes = notes;
+      state.lastInteractionAt = lastInteractionAt;
+      throw error;
+    }
+  };
+
+  /** The change's notes, each where it lives now. */
+  const notesOf = async (
+    entry: Pick<RouteChange, "session" | "commitViews">,
+  ): Promise<NotesPayload> => {
+    // Pure path lookup reads no coverage
+    const locate = await review.noteLocator(entry.session, await entry.commitViews("shown"));
+    return { snapshotId: entry.session.snapshotId, notes: locate(entry.session.state.notes) };
+  };
+
+  /**
+   * A note write (`saveNotes`'s `edit`), as the change's writes run, answered with the change's
+   * notes. Where they live is looked up first, inside the write, so writes apply in the order
+   * they entered it: a lookup that fails saves nothing, and once the save succeeds nothing is
+   * left to fail, so a saved note is never answered as a failure that a retry would save again.
+   */
+  const writeNotes = async (
+    entry: Pick<RouteChange, "session" | "commitViews" | "write">,
+    edit: (state: store.ReviewState) => void,
+  ): Promise<NotesPayload> => {
+    const locate = await entry.write(async () => {
+      // Pure path lookup reads no coverage
+      const found = await review.noteLocator(entry.session, await entry.commitViews("shown"));
+      saveNotes(entry.session, edit);
+      return found;
+    });
+    return { snapshotId: entry.session.snapshotId, notes: locate(entry.session.state.notes) };
+  };
+
+  /**
+   * The note `params` name (`NOTE_ID_TAIL`) edited (`PATCH`) or removed (any other method), as
+   * the change's writes run (`entry.write`, which each provider's path gives).
+   */
+  const noteIdRoute = async (
+    method: string | undefined,
+    entry: Pick<RouteChange, "session" | "commitViews" | "write">,
+    params: readonly string[],
+    body: unknown,
+  ): Promise<NotesPayload> => {
+    const id = decodeURIComponent(params[1] ?? "");
+    const patch = method === "PATCH" ? asNotePatchBody(body) : null;
+    return await writeNotes(entry, (state) => {
+      const found =
+        patch !== null ? store.updateNote(state, id, patch) !== null : store.removeNote(state, id);
+      if (!found) throw new BadRequest(`no note with id ${id}`);
+    });
+  };
+
+  /** A repo read of the change's own repository, in its session's clone (both methods). */
+  const repoRoute: ChangeRouteEntry = {
+    match: matching(REPO_TAIL),
+    scopedRead: true,
+    // A local change's repository is the one its id names. A GitHub PR's is where its session
+    // opened, which a renamed or transferred repository moved it to: checked once it is open.
+    validate: (id, params) => {
+      if (id.kind === "local") scopedRepoRead(params, id.display);
+    },
+    // Read as the PR's identity. The repository is the one its session opened at: where the PR
+    // is now, which a renamed or transferred repository moved it to, never the slug the locator
+    // still names.
+    github: {
+      direct: async ({ req, res, url, body, params, served, checkRawIncarnation, openSession }) => {
+        if (req.method === "GET" && params[3] === "raw") checkRawIncarnation();
+        const { session } = await openSession();
+        const [owner = "", name = ""] = session.repo.split("/");
+        const read = scopedRepoRead(params, { owner, repo: name });
+        const identity = served();
+        return await serveRepoRead(res, url, req.method, body, {
+          ...read,
+          select: async () => session.dir,
+          change: githubChangeRef({ owner: read.owner, repo: read.repo, number: 0 }),
+          // Its line history is read for the PR's own session, as the PR route's is.
+          producer: () => session,
+          // Its history is downloaded as the PR's binding, never another PR's identity.
+          deepenWith: () => identity.github,
+          rawCache: SCOPED_BYTES_CACHE,
+          checkRawIncarnation,
+        });
+      },
+    },
+    // Read by the local session's own producers, with no account.
+    local: {
+      read: async ({ req, res, url, id, body, params, session }) =>
+        await serveRepoRead(res, url, req.method, body, {
+          ...scopedRepoRead(params, id.display),
+          select: async () => session.dir,
+          change: id,
+          producer: () => session,
+          deepenWith: null,
+          rawCache: IMMUTABLE_BYTES_CACHE,
+        }),
+    },
+  };
+  /** One note edited (`PATCH`) or removed (`DELETE`), as the change's writes run. */
+  const noteRoute: ChangeRouteEntry = {
+    match: matching(NOTE_ID_TAIL),
+    github: {
+      direct: async ({ req, res, ref, body, params, openSession }) => {
+        const entry = await openSession();
+        return sendJson(
+          res,
+          200,
+          await noteIdRoute(req.method, githubRouteChange(entry, ref), params, body),
+        );
+      },
+    },
+    // Written in the change's lane (`laneRouteChange`), on the admitted session.
+    local: {
+      read: async ({ req, id, body, params, session }) =>
+        await noteIdRoute(req.method, laneRouteChange(id, session), params, body),
+    },
+  };
+  /** The tab's identity for a PR: read (`GET`), answered (`PUT`), or its remembered choice forgotten. */
+  const actingRoute: ChangeRouteEntry = {
+    offeredWhen: "account",
+    github: {
+      direct: async ({ req, res, ref, body, stamp }) => {
+        let remembered: RememberOutcome = "skipped";
+        if (req.method === "PUT") {
+          const { userId, remember } = asActingBody(body, account.host().host);
+          const key = legacyKey(ref);
+          const prevActing = bindings.acting(ref);
+          const prevUnconfirmedCtx =
+            prevActing !== null &&
+            prevActing.identity.userId !== userId &&
+            !prevActing.ctx.account.confirmed()
+              ? prevActing.ctx
+              : null;
+          // Capture deferred Viewed pushes before `rebind` -> `leavePr` drops `prevUnconfirmedCtx`'s slice.
+          const targetLivePrincipal = (() => {
+            if (!prevUnconfirmedCtx) return null;
+            const liveTarget = identities.liveFor({ userId });
+            const st = liveTarget?.account.state();
+            return st?.kind === "signed-in" ? st.principal : null;
+          })();
+          const prevSync = prevUnconfirmedCtx
+            ? perIdentity(prevUnconfirmedCtx).dispatch.viewedSync
+            : null;
+          const prevHadDeferredPushes =
+            prevSync !== null &&
+            (targetLivePrincipal !== null
+              ? prevSync.willOweOnSwitch(key, targetLivePrincipal)
+              : prevSync.syncStatus(key).pending.length > 0);
+          const answer = await bindings.rebind(
+            ref,
+            { userId },
+            namedIdentityOf(req, account.host().host),
+            remember,
+          );
+          remembered = answer.remember;
+          if (prevHadDeferredPushes) {
+            const nextActing = bindings.acting(ref);
+            const nextState = nextActing?.ctx.account.state();
+            if (
+              nextActing !== null &&
+              prevActing !== null &&
+              nextActing.identity.userId !== prevActing.identity.userId &&
+              nextState?.kind === "signed-in"
+            ) {
+              perIdentity(nextActing.ctx).dispatch.viewedSync.markOwed(key, nextState.principal);
+            }
+          }
+        } else if (req.method === "DELETE") {
+          // A stale tab naming another identity was refused at the entry (identity-changed).
+          await bindings.forget(ref, asForgetRememberedBody(body, account.host().host));
+        }
+        const acting = bindings.acting(ref);
+        if (acting === null) {
+          // Unbound: no identity is known yet. Signed out, the default answers signed-out as
+          // every PR route does; otherwise (a legacy install offline, a sign-in not yet
+          // recorded) the default serves the PR unbound and the tab names no identity.
+          const { account: defaultAccount } = identities.default;
+          if (defaultAccount.state().kind === "signed-out") throw new SignedOutError("signed out");
+          stamp(defaultAccount);
+          const unbound: PrActingRead = {
+            userId: null,
+            login: null,
+            label: null,
+            color: null,
+            revision: defaultAccount.revision(),
+            notice: null,
+            choices: [],
+          };
+          return sendJson(res, 200, actingWithKeys(account.host().host, ref, unbound));
+        }
+        stamp(acting.ctx.account);
+        const actingState = acting.ctx.account.state();
+        const payload: PrActingRead = {
+          userId: acting.identity.userId,
+          login: acting.login,
+          label: acting.label,
+          color: acting.color,
+          revision: acting.ctx.account.revision(),
+          notice: acting.notice,
+          choices: acting.choices,
+          // With nothing to choose between, the answer is as it was before choices existed.
+          // A refused write (a newer or unreadable file) reads as no choice.
+          ...(acting.choices.length > 0
+            ? { remembered: remembered === "refused" ? null : acting.remembered }
+            : {}),
+          ...(remembered === "refused" || remembered === "failed"
+            ? { rememberRefused: true as const }
+            : {}),
+          ...(acting.needsAuthorising.length > 0
+            ? { needsAuthorising: acting.needsAuthorising }
+            : {}),
+          // The tab's own copy, never the account's `error` (the sign-in screen's, which names
+          // no identity and points at options only that screen has).
+          ...(keychainRefused(acting.ctx)
+            ? {
+                keychainRefused: keychainRefusalWarning([acting.login], {
+                  again: actingState.kind === "signed-out" && actingState.refusedAgain === true,
+                }),
+              }
+            : {}),
+        };
+        return sendJson(res, 200, actingWithKeys(account.host().host, ref, payload));
+      },
+    },
+  };
+
+  /**
+   * A local change's write operation outcome (`GET …/review/ops/<id>?epoch=<n>`, the id and epoch
+   * from `url` and the route's `params`): from the ledger this process holds for the change, if
+   * any, and the receipts its provider state records. The same whether or not its provider still
+   * serves it.
+   */
+  const localOperationStatus = (
+    change: LocalChangeAddress,
+    url: URL,
+    params: readonly string[],
+  ): OperationStatus => {
+    const opId = decodeURIComponent(params[1] ?? "");
+    return operationStatus(
+      owners.getChange(change),
+      changeKey(change),
+      opId,
+      url.searchParams.get("epoch"),
+      () => localStateReceipt(change.provider, change.name, change.number, opId),
+    );
+  };
+
+  /**
+   * Every route on a change, by `METHOD tail` (a pattern route's key names its captures): what
+   * each needs, and how each provider's path serves it. The one table dispatch (`routeOf`) and
+   * the route census (`changeRoutesOf`) read.
+   */
+  const changeRoutes: Readonly<Record<string, ChangeRouteEntry>> = {
+    // A write operation's recorded outcome, from the change's ownership records.
+    "GET review/ops/:id": {
+      match: matching(OP_ID_TAIL),
+      identityFree: true,
+      github: {
+        direct: async ({ res, url, ref, params }) => {
+          const slug = `${ref.owner}/${ref.repo}`;
+          return sendJson(
+            res,
+            200,
+            operationStatus(
+              owners.get(slug, ref.number),
+              legacyKeyOfSlug(slug, ref.number),
+              decodeURIComponent(params[1] ?? ""),
+              url.searchParams.get("epoch"),
+            ),
+          );
+        },
+      },
+      local: {
+        unadmitted: async ({ url, id, params }) => localOperationStatus(id, url, params),
+      },
+      // A write whose answer was lost settles even once its change is no longer served.
+      unserved: async ({ url, address, params }) => localOperationStatus(address, url, params),
     },
 
-    "GET commit-checks": async (entry): Promise<CommitChecksPayload> =>
-      review.commitChecksPayload(entry.session, ctxOf(entry.session).account.generation()),
+    // "Recover now": an ownership a write left unresolved is released and the change acquired
+    // again, which recovers it. Released before the request is admitted: the write that left it
+    // unresolved has answered, so nothing admitted is left for the release to wait on.
+    "POST recover": {
+      local: {
+        before: async (id) => {
+          const held = owners.getChange(id);
+          if (held && localSessions.needsRecovery(held)) await owners.release(held.key);
+        },
+        read: async ({ session: { ledger } }) => ({
+          stamp: { epoch: ledger.epoch, revision: ledger.revision },
+        }),
+      },
+    },
 
-    "GET diff": async ({ session }, ref, url, body, scopes) => {
+    // An operation the change's provider declares (`<provider>/<name>`), run in the change's lane.
+    "POST :provider/:operation": {
+      match: (tail) => {
+        const named = DECLARED_TAIL.exec(tail);
+        return named !== null && providers.has(named[1] ?? "") ? named : null;
+      },
+      local: { declared: true },
+    },
+
+    // The URLs a PR's assets are read through, minted for the binding the content was read
+    // under: refused once that binding has ended, so content read as one identity is never read
+    // as another's. A local change's are classified only: nothing of it is read as anyone.
+    "POST asset-urls": {
+      scopedRead: true,
+      github: {
+        direct: async ({ req, res, url, ref, body, served, scopedRead }) => {
+          const asked = asAssetUrlsBody(body);
+          const live = served();
+          if (scopedRead?.incarnation !== asked.incarnation) throw new BindingGoneError();
+          const prefix = url.pathname.slice(0, -"asset-urls".length);
+          const host = live.account.host().host;
+          const urls = asked.urls.map((text) =>
+            classifyAssetUrl(text, req.headers.host, (target) => {
+              if (!assetEntry(target, host)) return null;
+              const token = assetTokens.mint({
+                url: target.toString(),
+                change: legacyKey(ref),
+                incarnation: asked.incarnation,
+              });
+              return `${prefix}asset/${token}`;
+            }),
+          );
+          return sendJson<AssetUrlsPayload>(res, 200, { urls });
+        },
+      },
+      local: {
+        unadmitted: async ({ req, body }): Promise<AssetUrlsPayload> => {
+          const asked = asAssetUrlsBody(body);
+          return { urls: asked.urls.map((text) => classifyAssetUrl(text, req.headers.host)) };
+        },
+      },
+    },
+
+    // An asset read through a minted URL: only for the PR and binding incarnation it names,
+    // checked at entry and again right before its bytes; never stored (`no-store`), so every
+    // reuse asks again.
+    "GET asset/:token": {
+      match: matching(ASSET_TAIL),
+      scopedRead: true,
+      offeredWhen: "account",
+      github: {
+        direct: async ({ res, ref, params, served, scopedRead, answerAsset }) => {
+          const named = assetTokens.redeem(params[1] ?? "");
+          if (named === null || named.change !== legacyKey(ref)) {
+            return sendJson(res, 404, { error: "no such asset" });
+          }
+          if (scopedRead?.incarnation !== named.incarnation) throw new BindingGoneError();
+          return await answerAsset(new URL(named.url), served().account, SCOPED_BYTES_CACHE);
+        },
+      },
+    },
+
+    // A repo read of the change's own repository, in its session's clone.
+    "GET repo/:owner/:repo/*": repoRoute,
+    "POST repo/:owner/:repo/*": repoRoute,
+
+    // A hovercard read as the PR's identity: never another's, and never once its binding ended.
+    "GET user/:login": {
+      match: matching(USER_TAIL),
+      needs: ["people"],
+      scopedRead: true,
+      github: {
+        direct: async ({ res, params, served }) => {
+          const login = loginOfSegment(params[1] ?? "");
+          const profile = await profileReadAs(served())(login);
+          const { status, body: answer } = profileAnswer(login, profile);
+          return sendJson(res, status, answer);
+        },
+      },
+    },
+
+    "PATCH notes/:id": noteRoute,
+    "DELETE notes/:id": noteRoute,
+
+    "GET line-history": {
+      scopedRead: true,
+      github: {
+        direct: async ({ res, url, ref, body, openSession, snapshot }) =>
+          await lineHistoryRoute(
+            res,
+            url,
+            body,
+            githubChangeRef(ref),
+            githubRouteChange(await openSession(), ref),
+            snapshot,
+          ),
+      },
+      local: {
+        read: async ({ res, url, id, session, snapshot }) =>
+          await lineHistoryRoute(res, url, null, id, laneRouteChange(id, session), snapshot),
+      },
+    },
+
+    // A file's bytes at a commit, read as the PR's binding. A change that needs no account reads
+    // them through its repo route.
+    "GET raw": {
+      scopedRead: true,
+      offeredWhen: "account",
+      github: {
+        direct: async ({ res, url, ref, body, checkRawIncarnation, openSession, snapshot }) => {
+          checkRawIncarnation();
+          const entry = await openSession();
+          // The session serving the PR once its bytes are read, or as its read failed.
+          const serving = (): string | undefined => sessions.peekEntry(ref)?.session?.snapshotId;
+          requireSnapshot(snapshot, () => entry.session.snapshotId);
+          try {
+            const path = requireRepoPath(url.searchParams.get("path"));
+            await prepareScopes(githubChangeRef(ref), entry.session, url, body, "GET raw");
+            const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
+            const buf = await git.rawBlob(rev, path, entry.session.dir);
+            checkRawIncarnation();
+            requireSnapshot(snapshot, serving);
+            if (buf === null) {
+              return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
+            }
+            const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
+            sendUntrustedBytes(res, buf, contentType, SCOPED_BYTES_CACHE, posix.basename(path));
+            return;
+          } catch (error) {
+            requireSnapshot(snapshot, serving);
+            throw error;
+          }
+        },
+      },
+    },
+
+    // The tab's identity: no session, no clone, no GitHub request beyond loading a newly pinned
+    // account's credential (spec §8.2). `PUT` answers (and may remember the answer for the repo
+    // or owner, spec §7); `DELETE …/acting/remembered` forgets the remembered choice. Neither is
+    // a PR write: nothing posts to GitHub.
+    "GET acting": actingRoute,
+    "PUT acting": actingRoute,
+    "DELETE acting/remembered": actingRoute,
+
+    // An attachment is a PR write (spec §8.3): admitted as the PR's identity, at its revision,
+    // and uploaded through its client. It needs no session, only the PR's repo. Not held by a
+    // re-route notice: the asset shows only once a comment embedding it posts (and that write
+    // asks), the identities are one person, and an upload needs only access to the repo.
+    "POST attachments": {
+      needs: ["attachments"],
+      lease: true,
+      github: {
+        direct: async ({ res, ref, body, served, admission }) => {
+          const ctx = served();
+          if (admission === undefined) throw new AccountChangedError("account changed");
+          const file = asAttachmentFileBody(body);
+          const repo = `${ref.owner}/${ref.repo}`;
+          if (
+            !isKnownAttachmentRepo(
+              repo,
+              sessions.openRefs(),
+              store.listSessions(ctx.account.host().host),
+            )
+          ) {
+            throw new BadRequest(`repo is not one of the reviewed pull requests: ${repo}`);
+          }
+          // ALL validation before the offline guard: a 10MB-over-cap or wrong-type file is a 400
+          // whether or not the network is up, and reporting "you're offline" for it sends the
+          // user chasing the wrong problem.
+          const validated = attachments.validateAttachment(file);
+          requireOnline();
+          const uploaded: AttachmentPayload = {
+            url: await admission.github.uploadUserAttachmentAsync({ repo, ...validated }),
+          };
+          return sendJson(res, 200, uploaded);
+        },
+      },
+    },
+
+    // The merge read and its acknowledgement need no session or clone: a persisted merge must
+    // reach the box even when GitHub (and so a session open) is unavailable (async-merge spec
+    // §3.6).
+    "GET merge": {
+      needs: ["merge"],
+      github: {
+        direct: async ({ res, ref, served }) => {
+          // Read as the identity this request resolved, for the whole read: the box carries
+          // that viewer's permissions, so a binding that moves meanwhile refuses it.
+          const ctx = served();
+          return sendJson(
+            res,
+            200,
+            await mergeService.read(ref, {
+              reads: ctx.github,
+              stillServes: () => bindings.servedBy(ref) === ctx && identities.isLive(ctx),
+            }),
+          );
+        },
+      },
+    },
+
+    "GET merge/operations": {
+      needs: ["merge"],
+      github: {
+        direct: async ({ res, ref }) => sendJson(res, 200, await mergeService.operations(ref)),
+      },
+    },
+
+    "POST merge/ack": {
+      needs: ["merge"],
+      github: {
+        direct: async ({ req, res, ref, body, served }) => {
+          const ctx = served();
+          const revision = revisionOf(req);
+          if (!revision) {
+            throw new BadRequest("missing X-Purr-Account header", "account-revision-required");
+          }
+          checkRevision(ctx.account, revision);
+          await mergeService.ack(ref, body);
+          res.writeHead(204);
+          return void res.end();
+        },
+      },
+    },
+
+    "GET session": {
+      local: { read: async ({ session, mode }) => localSessionPayload(session, mode) },
+      github: {
+        session: async (entry, ref): Promise<SessionPayload> => {
+          const mode = currentWhitespaceMode();
+          if (store.legacyLocalDrafts(entry.session.state) && bindings.confirmedForWrites(ref)) {
+            await review.migrateLocalDrafts(entry.session);
+          }
+          const shapes = await review.commitShapes(entry.session);
+          await marks.prepareUntilStable(entry.session, () =>
+            marks.prefetchLineMaps(
+              entry.session,
+              [undefined, ...shapes.map((s) => ({ kind: "commit" as const, oid: s.oid }))],
+              [],
+              mode,
+            ),
+          );
+          const { value, stamp } = await entry.session.ledger.read(async (s) =>
+            sessionPayloadOf(
+              s,
+              (m) => (s === entry.session ? entry.commitViews(m) : review.commitViews(s, m)),
+              mode,
+            ),
+          );
+          rememberSessionShapes(entry.session);
+          const wired = wire(githubId(ref));
+          return {
+            ...value,
+            ref: wired,
+            stamp,
+            capabilities: wired.capabilities,
+            connection: "github",
+            statusPolled: true,
+          };
+        },
+      },
+    },
+
+    "GET commit-checks": {
+      needs: ["commitChecks"],
+      github: {
+        session: async (entry): Promise<CommitChecksPayload> =>
+          review.commitChecksPayload(entry.session, ctxOf(entry.session).account.generation()),
+      },
+    },
+
+    "GET diff": changeRoute(async ({ session }, url, body, scopes) => {
       const diff = await review.diffFor(session, {
         scope: scopeFor(session, scopes, "query.commit"),
         path: url.searchParams.get("path")
@@ -9955,27 +10370,28 @@ export const startServer = async ({
       });
       rememberDiffResponses(session.dir, [diff], session);
       return diff;
-    },
+    }),
 
-    "GET patch": async ({ session }, ref, url, body, scopes): Promise<PatchPayload> => {
+    "GET patch": changeRoute(async ({ session }, url, body, scopes): Promise<PatchPayload> => {
       const path = requireRepoPath(url.searchParams.get("path"));
       return await review.patchFor(session, {
         scope: scopeFor(session, scopes, "query.commit"),
         path,
       });
-    },
+    }),
 
     // Every file's change regions and line lengths for a scope: the folder
     // view's estimate of how tall never-rendered sections render.
-    "GET shape": ({ session }, ref, url, body, scopes): Promise<DiffShapePayload> =>
+    "GET shape": changeRoute(({ session }, url, body, scopes): Promise<DiffShapePayload> =>
       review.shapeFor(session, {
         scope: scopeFor(session, scopes, "query.commit"),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
       }),
+    ),
 
     // Many files' diffs in one request (the idle prefetch's batch): for each
     // path exactly what GET diff?path= answers, from one git diff.
-    "POST diff/bulk": async (entry, ref, url, body, scopes): Promise<DiffBulkPayload> => {
+    "POST diff/bulk": changeRoute(async (entry, url, body, scopes): Promise<DiffBulkPayload> => {
       if (!isRecord(body)) throw new BadRequest("expected { paths, context }");
       const paths = requireStringArray(body.paths, "paths").map((p) => requireRepoPath(p, "paths"));
       if (paths.length > MAX_DIFF_BULK_PATHS) {
@@ -9994,9 +10410,9 @@ export const startServer = async ({
       });
       rememberDiffResponses(entry.session.dir, diffs, entry.session);
       return { diffs };
-    },
+    }),
 
-    "GET moves": async ({ session }, ref, url, body, scopes): Promise<MovesResponse> => {
+    "GET moves": changeRoute(async ({ session, id }, url, body, scopes): Promise<MovesResponse> => {
       const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
       const { left: base, right: head } = scopeFor(session, scopes, "query.commit");
       return await moveService.getMoves({
@@ -10006,95 +10422,93 @@ export const startServer = async ({
         whitespaceMode,
         // The service cannot infer this: it sees a directory, not a pull request. Without
         // it the published event carries number 0, which no client will ever match.
-        prRef: githubChangeRef(ref),
+        prRef: id,
         // The client's own spelling: it matches abbreviated since events by it.
         scopeParam: scopes.raw["query.commit"] ?? "head",
       });
-    },
+    }),
 
-    "GET moves/compare": async (
-      { session },
-      ref,
-      url,
-      body,
-      scopes,
-    ): Promise<MoveComparisonResponse> => {
-      const id = url.searchParams.get("id");
-      const base = url.searchParams.get("base");
-      const head = url.searchParams.get("head");
-      if (!id || !base || !head) {
-        throw new BadRequest("id, base, and head query parameters are required");
-      }
-      const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
-      const { left: baseRev, right: headRev } = scopeFor(session, scopes, "query.commit");
-      return await moveService.getMoveComparison({
-        repoDir: session.dir,
-        baseRev,
-        headRev,
-        id,
-        expectedBase: base,
-        expectedHead: head,
-        whitespaceMode,
-      });
-    },
+    "GET moves/compare": changeRoute(
+      async ({ session, id: change }, url, body, scopes): Promise<MoveComparisonResponse> => {
+        const id = url.searchParams.get("id");
+        const base = url.searchParams.get("base");
+        const head = url.searchParams.get("head");
+        if (!id || !base || !head) {
+          throw new BadRequest("id, base, and head query parameters are required");
+        }
+        const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
+        const { left: baseRev, right: headRev } = scopeFor(session, scopes, "query.commit");
+        return await moveService.getMoveComparison({
+          repoDir: session.dir,
+          baseRev,
+          headRev,
+          id,
+          expectedBase: base,
+          expectedHead: head,
+          whitespaceMode,
+          // The change's own moves, in its cache namespace, published under its own id.
+          prRef: change,
+          scopeParam: scopes.raw["query.commit"] ?? "head",
+        });
+      },
+    ),
 
-    "GET moves/since-review": ({ session }): Promise<MovedSinceReviewPayload> =>
+    "GET moves/since-review": changeRoute(({ session }): Promise<MovedSinceReviewPayload> =>
       movedSinceReview(session, moveService),
+    ),
 
-    "GET moves/since-review/compare": async (
-      { session },
-      ref,
-      url,
-    ): Promise<MoveComparisonResponse> => {
-      const id = url.searchParams.get("id");
-      if (!id) {
-        throw new BadRequest("id query parameter is required");
-      }
-      const payload = await movedSinceReview(session, moveService);
-      const witness = payload.moves.find((m) => m.id === id);
-      if (!witness) {
-        throw new NotFound(`witness not found: ${id}`);
-      }
-      const cached = await moveService.peek({
-        repoDir: session.dir,
-        baseRev: witness.reviewedAt,
-        headRev: witness.comparison.head,
-        prRef: review.eventChangeOf(session),
-      });
-      if (!cached) {
-        throw new MoveComparisonPendingError();
-      }
-      const move = cached.moves.find(
-        (m) =>
-          createHash("sha256")
-            .update(`${witness.reviewedAt}\0${witness.comparison.head}\0${m.id}`)
-            .digest("hex") === id,
-      );
-      if (!move) {
-        throw new NotFound(`move not found for witness: ${id}`);
-      }
-      if (
-        move.kind !== "exact" ||
-        move.groupId !== undefined ||
-        move.source.startColumn !== undefined ||
-        move.source.endColumn !== undefined ||
-        move.target.startColumn !== undefined ||
-        move.target.endColumn !== undefined
-      ) {
-        throw new NotFound(`move is no longer eligible: ${id}`);
-      }
-      return await moveService.buildMoveComparison({
-        repoDir: session.dir,
-        baseRev: witness.reviewedAt,
-        headRev: witness.comparison.head,
-        move,
-      });
-    },
+    "GET moves/since-review/compare": changeRoute(
+      async ({ session }, url): Promise<MoveComparisonResponse> => {
+        const id = url.searchParams.get("id");
+        if (!id) {
+          throw new BadRequest("id query parameter is required");
+        }
+        const payload = await movedSinceReview(session, moveService);
+        const witness = payload.moves.find((m) => m.id === id);
+        if (!witness) {
+          throw new NotFound(`witness not found: ${id}`);
+        }
+        const cached = await moveService.peek({
+          repoDir: session.dir,
+          baseRev: witness.reviewedAt,
+          headRev: witness.comparison.head,
+          prRef: review.eventChangeOf(session),
+        });
+        if (!cached) {
+          throw new MoveComparisonPendingError();
+        }
+        const move = cached.moves.find(
+          (m) =>
+            createHash("sha256")
+              .update(`${witness.reviewedAt}\0${witness.comparison.head}\0${m.id}`)
+              .digest("hex") === id,
+        );
+        if (!move) {
+          throw new NotFound(`move not found for witness: ${id}`);
+        }
+        if (
+          move.kind !== "exact" ||
+          move.groupId !== undefined ||
+          move.source.startColumn !== undefined ||
+          move.source.endColumn !== undefined ||
+          move.target.startColumn !== undefined ||
+          move.target.endColumn !== undefined
+        ) {
+          throw new NotFound(`move is no longer eligible: ${id}`);
+        }
+        return await moveService.buildMoveComparison({
+          repoDir: session.dir,
+          baseRev: witness.reviewedAt,
+          headRev: witness.comparison.head,
+          move,
+        });
+      },
+    ),
 
     // One route for both multi-commit scopes: `?from=&to=` is the rail's
     // commit span (`from^..to`), `?since=` the last-review anchor
     // (`since..head`, exclusive) — same payload, same client-side cache.
-    "GET range": async (entry, ref, url, body, scopes): Promise<RangeViewPayload> => {
+    "GET range": changeRoute(async (entry, url, body, scopes): Promise<RangeViewPayload> => {
       const mode = currentWhitespaceMode();
       let currentScopes = scopes;
       let preparedSession = entry.session;
@@ -10126,17 +10540,17 @@ export const startServer = async ({
             error instanceof ScopeNotResolvedError &&
             entry.session.ledger.session !== preparedSession
           ) {
-            preparedSession = review.asGitHubSession(entry.session.ledger.session);
-            currentScopes = await prepareScopes(ref, preparedSession, url, body, "GET range");
+            preparedSession = entry.session.ledger.session;
+            currentScopes = await prepareScopes(entry.id, preparedSession, url, body, "GET range");
             continue;
           }
           throw error;
         }
       }
       throw new Error("retry limit reached");
-    },
+    }),
 
-    "GET blame": async (entry, ref, url): Promise<BlamePayload> => {
+    "GET blame": changeRoute(async (entry, url): Promise<BlamePayload> => {
       const path = await requireKnownPath(entry, url.searchParams.get("path"));
       ensureHistoryOnDemand(entry.session);
       const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
@@ -10159,7 +10573,7 @@ export const startServer = async ({
         if (error instanceof git.BlameError) throw new BadRequest(error.message);
         throw error;
       }
-    },
+    }),
 
     // How one blob's line numbers map onto another's — what the client uses
     // to place a review thread (anchored to a line of a specific blob) onto a
@@ -10168,19 +10582,20 @@ export const startServer = async ({
     // blame's: a thread's `originalCommit` that a force-push removed from the
     // PR is rejected here, and the client treats that thread as unplaceable
     // rather than guessing.
-    "GET linemap": async (entry, ref, url): Promise<LineMapPayload> =>
+    "GET linemap": changeRoute(async (entry, url): Promise<LineMapPayload> =>
       review.lineMapFor(entry.session, {
         fromRev: await requireKnownRev(entry.session, url.searchParams.get("from")),
         fromPath: await requireKnownPath(entry, url.searchParams.get("fromPath")),
         toRev: await requireKnownRev(entry.session, url.searchParams.get("to")),
         toPath: await requireKnownPath(entry, url.searchParams.get("toPath")),
       }),
+    ),
 
     // A slice of one blob's lines — the synthetic context rows the diff pane
     // splices in around a review thread whose placed line the context setting
     // (or `-w`) left out of the rendered hunks. Same validation as blame's:
     // a PR rev (or `<oid>^`), a PR path, a bounded 1-based range.
-    "GET lines": async (entry, ref, url): Promise<BlobLinesPayload> => {
+    "GET lines": changeRoute(async (entry, url): Promise<BlobLinesPayload> => {
       const path = await requireKnownPath(entry, url.searchParams.get("path"));
       const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
       const { from, to } = requireLineRange(
@@ -10188,35 +10603,39 @@ export const startServer = async ({
         url.searchParams.get("to"),
       );
       return review.blobLinesFor(entry.session, { rev, path, from, to });
-    },
+    }),
 
     // One blob's syntax highlighting, whole-file and per line (see
     // src/highlightService.ts). Accepts any revision the repository resolves
     // and any repo-relative path, like `GET blob`. Generated, binary,
     // unsupported and oversized files answer `lines: null`.
-    "GET highlight": (entry, _ref, url): Promise<HighlightPayload> =>
+    "GET highlight": changeRoute((entry, url): Promise<HighlightPayload> =>
       highlightOneSide(entry.session.dir, url, entry.session),
+    ),
 
     // Many sides in one request (the idle prefetch's batch), validated as the
     // GET validates one.
-    "POST highlight/bulk": (entry, _ref, _url, body): Promise<HighlightBulkPayload> =>
+    "POST highlight/bulk": changeRoute((entry, _url, body): Promise<HighlightBulkPayload> =>
       highlightBulkSides(entry.session.dir, body, entry.session),
+    ),
 
     // Markdown code fences highlighted through the worker pool.
-    "POST highlight/snippets": (
-      _entry,
-      _ref,
-      _url,
-      body,
-      _scopes,
-      _op,
-      _req,
-      _gh,
-      _lease,
-      opts,
-    ): Promise<HighlightSnippetsPayload> => highlightSnippetsRoute(body, opts?.signal),
+    "POST highlight/snippets": {
+      // Served on GitHub's path with no session: nothing of the PR is read.
+      github: {
+        direct: async ({ res, body }) => {
+          const payload = await highlightSnippetsRoute(body, requestSignal(res));
+          if (res.headersSent || res.writableEnded) return;
+          return sendJson(res, 200, payload);
+        },
+      },
+      local: {
+        change: (_entry, _url, body, _scopes, opts): Promise<HighlightSnippetsPayload> =>
+          highlightSnippetsRoute(body, opts?.signal),
+      },
+    },
 
-    "GET symbols": async (entry, ref, url, _body, scopes): Promise<FileSymbolsPayload> => {
+    "GET symbols": changeRoute(async (entry, url, _body, scopes): Promise<FileSymbolsPayload> => {
       const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
       const path = requireRepoPath(url.searchParams.get("path"));
       const resolved = scopeFor(entry.session, scopes, "query.commit");
@@ -10252,43 +10671,25 @@ export const startServer = async ({
         knownRevs: knownHighlightRevs(entry.session),
         onFormattingComplete: (formattingRuns) => {
           if (formattingRuns.length === 0) return;
-          publishFormattingUpdated(githubChangeRef(ref), {
+          publishFormattingUpdated(entry.id, {
             scope: scopeParam,
             path,
           });
         },
       });
-    },
+    }),
 
     // Definition candidates for the identifier at (commit, path, line, column) (§4).
-    "GET definition": (
-      entry,
-      _ref,
-      url,
-      _body,
-      scopes,
-      _op,
-      _req,
-      _gh,
-      _lease,
-      opts,
-    ): Promise<DefinitionPayload> => definitionRoute(entry.session, url, scopes, opts?.signal),
+    "GET definition": changeRoute((entry, url, _body, scopes, opts): Promise<DefinitionPayload> =>
+      definitionRoute(entry.session, url, scopes, opts?.signal),
+    ),
 
     // Down the Rabbit Hole value-flow trace at (commit, path, line, column).
-    "GET rabbit-hole": (
-      entry,
-      _ref,
-      url,
-      _body,
-      scopes,
-      _op,
-      _req,
-      _gh,
-      _lease,
-      opts,
-    ): Promise<RabbitHolePayload> => rabbitHoleRoute(entry.session, url, scopes, opts?.signal),
+    "GET rabbit-hole": changeRoute((entry, url, _body, scopes, opts): Promise<RabbitHolePayload> =>
+      rabbitHoleRoute(entry.session, url, scopes, opts?.signal),
+    ),
 
-    "GET history": async (entry, ref, url): Promise<HistoryPayload> => {
+    "GET history": changeRoute(async (entry, url): Promise<HistoryPayload> => {
       const path = await requireKnownPath(entry, url.searchParams.get("path"));
       ensureHistoryOnDemand(entry.session);
       const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
@@ -10298,9 +10699,9 @@ export const startServer = async ({
         if (error instanceof git.HistoryError) throw new BadRequest(error.message);
         throw error;
       }
-    },
+    }),
 
-    "GET blob": async (entry, ref, url): Promise<BlobPayload> => {
+    "GET blob": changeRoute(async (entry, url): Promise<BlobPayload> => {
       const path = requireRepoPath(url.searchParams.get("path"));
       const rev = requireString(url.searchParams.get("rev"), "rev");
       const resolved = await resolveRev(entry.session.dir, rev);
@@ -10308,8 +10709,8 @@ export const startServer = async ({
       const blob = await git.fileBlobAt(resolved, path, entry.session.dir);
       if (!blob) throw new NotFound(`file not found: ${path} at ${rev}`);
       return {
-        owner: ref.owner,
-        repo: ref.repo,
+        owner: entry.display.owner,
+        repo: entry.display.repo,
         rev,
         oid: resolved,
         path,
@@ -10319,9 +10720,9 @@ export const startServer = async ({
         binary: blob.binary,
         size: blob.size,
       };
-    },
+    }),
 
-    "GET commit": async (entry, ref, url): Promise<CommitDetailPayload> => {
+    "GET commit": changeRoute(async (entry, url): Promise<CommitDetailPayload> => {
       const oid = requireString(url.searchParams.get("oid"), "oid");
       const resolved = (
         await git.gitOrNull(
@@ -10332,15 +10733,15 @@ export const startServer = async ({
       const detail = await review.commitDetailFor(
         entry.session.dir,
         resolved,
-        ref.owner,
-        ref.repo,
+        entry.display.owner,
+        entry.display.repo,
         url.searchParams.get("parent"),
       );
       highlightSides.rememberSpan(entry.session.dir, detail.parent ?? "", detail.oid, detail.files);
       return detail;
-    },
+    }),
 
-    "GET commit/next": async (entry, _ref, url): Promise<NextCommitPayload> => {
+    "GET commit/next": changeRoute(async (entry, url): Promise<NextCommitPayload> => {
       const oid = requireString(url.searchParams.get("oid"), "oid");
       const resolved = (
         await git.gitOrNull(
@@ -10350,9 +10751,9 @@ export const startServer = async ({
       if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
       // Toward the PR's head.
       return { next: await review.commitAfter(entry.session.dir, resolved, entry.session.head) };
-    },
+    }),
 
-    "GET commit/diff": async (entry, _ref, url): Promise<DiffResponse> => {
+    "GET commit/diff": changeRoute(async (entry, url): Promise<DiffResponse> => {
       const oid = requireString(url.searchParams.get("oid"), "oid");
       const resolved = (
         await git.gitOrNull(
@@ -10373,587 +10774,961 @@ export const startServer = async ({
       });
       rememberDiffResponses(entry.session.dir, [diff], entry.session);
       return diff;
-    },
+    }),
 
-    "GET search": async (
-      { session },
-      ref,
-      url,
-      body,
-      scopes,
-      _op,
-      _req,
-      _gh,
-      _lease,
-      opts,
-    ): Promise<SearchResponse> => {
-      const response = await diffSearch.runSearch(
-        diffSearch.searchSourcesFor(
-          session,
-          scopeFor(session, scopes, "query.scope"),
-          isWhitespaceHidden(url.searchParams.get("ws")),
-        ),
-        {
-          q: url.searchParams.get("q"),
-          mode: url.searchParams.get("mode"),
-          ctx: url.searchParams.get("ctx"),
-          path: url.searchParams.get("path"),
+    "GET search": changeRoute(
+      async ({ session }, url, body, scopes, opts): Promise<SearchResponse> => {
+        const response = await diffSearch.runSearch(
+          diffSearch.searchSourcesFor(
+            session,
+            scopeFor(session, scopes, "query.scope"),
+            isWhitespaceHidden(url.searchParams.get("ws")),
+          ),
+          {
+            q: url.searchParams.get("q"),
+            mode: url.searchParams.get("mode"),
+            ctx: url.searchParams.get("ctx"),
+            path: url.searchParams.get("path"),
+          },
+          opts?.signal,
+        );
+        rememberSearchBlobs(session.dir, response);
+        return response;
+      },
+    ),
+
+    "POST reviewed": {
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, scopes, op): Promise<ReviewedResult> => {
+          return settleOperation(op, entry, ledgerReceipt, async () => {
+            const { path, commit, reviewed, expectedHead, mode } = asReviewedBody(body);
+            const response = await runReviewWrite(entry, ref, {
+              scope: commit ?? HEAD_SCOPE,
+              expectedHead,
+              changes: [],
+              files: [{ path, reviewed }],
+              mode,
+            });
+            return reviewedAnswer(response, path, hostCapabilities().reviewedFiles);
+          });
         },
-        opts?.signal,
-      );
-      rememberSearchBlobs(session.dir, response);
-      return response;
+      },
+      local: {
+        write: async (session, body) => {
+          const { path, commit, reviewed, expectedHead, mode } = asReviewedBody(body);
+          const { response, committed } = await prefetchedReviewWrite(
+            session,
+            {
+              scope: commit ?? HEAD_SCOPE,
+              expectedHead,
+              changes: [],
+              files: [{ path, reviewed }],
+              mode,
+            },
+            () => localSessions.fresh(session.change),
+          );
+          return { answer: reviewedAnswer(response, path, false), receipt: { committed } };
+        },
+      },
     },
 
-    "POST reviewed": async (entry, ref, url, body, scopes, op): Promise<ReviewedResult> => {
-      return settleOperation(op, entry, ledgerReceipt, async () => {
-        const { path, commit, reviewed, expectedHead, mode } = asReviewedBody(body);
-        const response = await runReviewWrite(entry, ref, {
-          scope: commit ?? HEAD_SCOPE,
-          expectedHead,
-          changes: [],
-          files: [{ path, reviewed }],
-          mode,
-        });
-        return reviewedAnswer(response, path, hostCapabilities().reviewedFiles);
-      });
+    "POST reviewed/bulk": {
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, scopes, op): Promise<ReviewedBulkResult> => {
+          return settleOperation(op, entry, ledgerReceipt, async () => {
+            const { paths, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
+            const response = await runReviewWrite(entry, ref, {
+              scope: commit ?? HEAD_SCOPE,
+              expectedHead,
+              changes: [],
+              files: paths.map((path) => ({ path, reviewed })),
+              mode,
+            });
+            return reviewedBulkAnswer(response, hostCapabilities().reviewedFiles);
+          });
+        },
+      },
+      local: {
+        write: async (session, body) => {
+          const { paths, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
+          const { response, committed } = await prefetchedReviewWrite(
+            session,
+            {
+              scope: commit ?? HEAD_SCOPE,
+              expectedHead,
+              changes: [],
+              files: paths.map((path) => ({ path, reviewed })),
+              mode,
+            },
+            () => localSessions.fresh(session.change),
+          );
+          return { answer: reviewedBulkAnswer(response, false), receipt: { committed } };
+        },
+      },
     },
 
-    "POST reviewed/bulk": async (
-      entry,
-      ref,
-      url,
-      body,
-      scopes,
-      op,
-    ): Promise<ReviewedBulkResult> => {
-      return settleOperation(op, entry, ledgerReceipt, async () => {
-        const { paths, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
-        const response = await runReviewWrite(entry, ref, {
-          scope: commit ?? HEAD_SCOPE,
-          expectedHead,
-          changes: [],
-          files: paths.map((path) => ({ path, reviewed })),
-          mode,
-        });
-        return reviewedBulkAnswer(response, hostCapabilities().reviewedFiles);
-      });
+    "POST review/undo": {
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, scopes, op): Promise<UndoResult> => {
+          return settleOperation(op, entry, ledgerReceipt, async () => {
+            const { transactionId, mode } = asUndoBody(body);
+            const { headChanges, ...outcome } = await undoReviewWrite(
+              entry.session,
+              transactionId,
+              mode,
+            );
+            if (outcome.undone) {
+              pushImplicitViewed(entry.session, ref, headChanges);
+            }
+            return outcome;
+          });
+        },
+      },
+      local: {
+        write: async (session, body) => {
+          const { transactionId, mode } = asUndoBody(body);
+          const { headChanges: _headChanges, ...outcome } = await undoReviewWrite(
+            session,
+            transactionId,
+            mode,
+            () => localSessions.fresh(session.change),
+          );
+          const answer: UndoResult = outcome;
+          return { answer, receipt: { committed: outcome.committed } };
+        },
+      },
     },
 
-    "POST review/undo": async (entry, ref, url, body, scopes, op): Promise<UndoResult> => {
-      return settleOperation(op, entry, ledgerReceipt, async () => {
-        const { transactionId, mode } = asUndoBody(body);
-        const { headChanges, ...outcome } = await undoReviewWrite(
-          entry.session,
-          transactionId,
-          mode,
-        );
-        if (outcome.undone) {
-          pushImplicitViewed(entry.session, ref, headChanges);
-        }
-        return outcome;
-      });
+    "GET sync-status": {
+      needs: ["reviewedFiles"],
+      github: {
+        session: (entry, ref): SyncStatusPayload =>
+          servedAs(entry.session).dispatch.viewedSync.syncStatus(legacyKey(ref)),
+      },
     },
 
-    "GET sync-status": (entry, ref): SyncStatusPayload =>
-      servedAs(entry.session).dispatch.viewedSync.syncStatus(legacyKey(ref)),
-
-    "GET review": async (entry, ref, url) => {
-      const force = url.searchParams.get("refresh") === "1";
-      if (entry.reviewPayload && !force) {
-        if (entry.reviewPayloadStale) {
-          triggerBackgroundReviewRefresh(entry, ref);
-        }
-        const key = prKey(entry.session);
-        const reconciled = reconcilePendingComments(
-          entry.reviewPayload,
-          key,
-          undefined,
-          servedAs(entry.session).dispatch.pendingDiscards,
-        );
-        return {
-          ...mergeReviewOutbox(entry, reconciled),
-          ...(connectivity.isOnline() ? {} : { offline: true }),
-        };
-      }
-      return updateReviewPayload(entry, ref, true);
+    "GET review": {
+      local: {
+        read: ({ id, session }) => fromProvider(id.provider, () => localReviewPayload(session)),
+      },
+      github: {
+        session: async (entry, ref, url) => {
+          const force = url.searchParams.get("refresh") === "1";
+          if (entry.reviewPayload && !force) {
+            if (entry.reviewPayloadStale) {
+              triggerBackgroundReviewRefresh(entry, ref);
+            }
+            const key = prKey(entry.session);
+            const reconciled = reconcilePendingComments(
+              entry.reviewPayload,
+              key,
+              undefined,
+              servedAs(entry.session).dispatch.pendingDiscards,
+            );
+            return {
+              ...mergeReviewOutbox(entry, reconciled),
+              ...(connectivity.isOnline() ? {} : { offline: true }),
+            };
+          }
+          return updateReviewPayload(entry, ref, true);
+        },
+      },
     },
 
-    "POST review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async (attempt) => {
-        const session = entry.session;
-        // A review-mode comment was refused before the open where the provider has no pending
-        // reviews (`COMMENT_BODY_NEEDS`). Normalized once, shared verbatim by the online mutation
-        // and the outbox entry — a replayed comment must be the same thread the online path
-        // would have opened. A single comment's REST replay needs a commit sha GraphQL's
-        // line-anchored addReviewThread never did — captured now, at the same head the diff was
-        // shown against when the comment was drafted (or at the anchor commit).
-        const { mode, anchorCommit, input } = await preparedComment(
-          session,
-          asReviewCommentBody(body),
-        );
-        if (anchorCommit !== null && mode === "review" && input.subjectType === "LINE") {
-          // No outbox for this one: joining a pending review at an earlier
-          // commit depends on the viewer's pending review at post time.
-          requireOnline();
-          await addReviewCommentAtCommit(session, anchorCommit, input, gh!);
-          return acknowledgeAndReadReview(entry, ref, lease!);
-        }
-        if (!connectivity.isOnline()) {
-          requireCurrent(entry, lease!);
-          return acceptIntoOutbox(entry, ref, { kind: "comment", comment: input });
-        }
-        try {
-          if (mode === "single") {
-            // Wrapped, unlike the `review` branch below, because THIS one publishes:
-            // a single comment is a real, immediately-visible REST comment that bumps
-            // the PR's `updatedAt`, so without the window a poll tick logs the user's
-            // own comment as upstream activity. The pending-review branch is
-            // deliberately left unwrapped — a pending review is private to its author
-            // and does not bump `updatedAt`, so wrapping it would only swallow
-            // genuine upstream events that happened to land during the post.
-            await withOwnMutation(ref, async () => {
-              await postSingleComment(() =>
-                changeOperationsOf(session, gh!, hostCapabilities()).postComment(
-                  anchorCommit ?? session.pr.head,
+    "POST review/comments": {
+      bodyNeeds: COMMENT_BODY_NEEDS,
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async (attempt) => {
+            const session = entry.session;
+            // A review-mode comment was refused before the open where the provider has no pending
+            // reviews (`COMMENT_BODY_NEEDS`). Normalized once, shared verbatim by the online mutation
+            // and the outbox entry — a replayed comment must be the same thread the online path
+            // would have opened. A single comment's REST replay needs a commit sha GraphQL's
+            // line-anchored addReviewThread never did — captured now, at the same head the diff was
+            // shown against when the comment was drafted (or at the anchor commit).
+            const { mode, anchorCommit, input } = await preparedComment(
+              session,
+              asReviewCommentBody(body),
+            );
+            if (anchorCommit !== null && mode === "review" && input.subjectType === "LINE") {
+              // No outbox for this one: joining a pending review at an earlier
+              // commit depends on the viewer's pending review at post time.
+              requireOnline();
+              await addReviewCommentAtCommit(session, anchorCommit, input, gh!);
+              return acknowledgeAndReadReview(entry, ref, lease!);
+            }
+            if (!connectivity.isOnline()) {
+              requireCurrent(entry, lease!);
+              return acceptIntoOutbox(entry, ref, { kind: "comment", comment: input });
+            }
+            try {
+              if (mode === "single") {
+                // Wrapped, unlike the `review` branch below, because THIS one publishes:
+                // a single comment is a real, immediately-visible REST comment that bumps
+                // the PR's `updatedAt`, so without the window a poll tick logs the user's
+                // own comment as upstream activity. The pending-review branch is
+                // deliberately left unwrapped — a pending review is private to its author
+                // and does not bump `updatedAt`, so wrapping it would only swallow
+                // genuine upstream events that happened to land during the post.
+                await withOwnMutation(ref, async () => {
+                  await postSingleComment(() =>
+                    changeOperationsOf(session, gh!, hostCapabilities()).postComment(
+                      anchorCommit ?? session.pr.head,
+                      input,
+                    ),
+                  );
+                  await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+                });
+                // GitHub records a single comment as a submitted review of its own,
+                // so it may now be the viewer's last review.
+                await reviewPublished(ref, session);
+              } else {
+                await addPendingReviewComment(
+                  session.repo,
+                  session.pr.number,
+                  changeOperationsOf(session, gh!, hostCapabilities()),
                   input,
-                ),
-              );
+                  gh!.account,
+                );
+              }
+            } catch (error) {
+              // Only a write proven unsent before dispatch goes into the outbox.
+              if (
+                (attempt.phase === "not-started" || attempt.phase === "not-sent") &&
+                isNetworkError(error)
+              ) {
+                requireCurrent(entry, lease!);
+                return acceptIntoOutbox(entry, ref, { kind: "comment", comment: input });
+              }
+              throw error;
+            }
+            return acknowledgeAndReadReview(entry, ref, lease!);
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const comment = asReviewCommentBody(body);
+          const ops = session.source.operations;
+          // The change's lane serializes its writes: its pending review needs no lock of its own.
+          // The head the comment lands on is the change's as it stands once the comment's turn
+          // comes, an operation queued ahead of it included (`fresh`).
+          await localSessions.write(
+            session,
+            async (live) => {
+              const { mode, anchorCommit, input } = await preparedComment(live, comment);
+              if (mode === "single") {
+                await postSingleComment(() => ops.postComment(anchorCommit ?? live.pr.head, input));
+              } else {
+                const at =
+                  anchorCommit !== null && input.subjectType === "LINE" ? anchorCommit : null;
+                // Joining an existing review at an earlier commit takes single lines only; starting
+                // one there takes ranges too.
+                if (at !== null && (await ops.pendingReview()) !== null) {
+                  requireJoinableAtCommit(input);
+                }
+                // Starting the review when there is none and adding the comment: one provider write.
+                await session.source.reviewWrites.addComment(input, at);
+              }
+            },
+            { fresh: true },
+          );
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
+
+    "PATCH review/comments": {
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            const session = entry.session;
+            const { id, body: text } = asCommentEditBody(body);
+            // A local (unsynced) comment's edit is an outbox write — no GitHub
+            // round-trip, so it works offline AND online (a kept syncError entry).
+            if (outbox.isLocalId(id)) {
+              return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text });
+            }
+            requireOnline();
+            // Works on pending AND published comments (verified live) — GitHub
+            // itself rejects edits the viewer isn't allowed, and that rejection is
+            // surfaced as the error response; purr can't know the viewer better
+            // than gh's own auth does. Editing a published comment bumps the PR's
+            // `updatedAt` (a pending one doesn't), so acknowledge best-effort.
+            await withOwnMutation(ref, async () => {
+              await changeOperationsOf(session, gh!, hostCapabilities()).editComment(id, text);
               await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
             });
-            // GitHub records a single comment as a submitted review of its own,
-            // so it may now be the viewer's last review.
-            await reviewPublished(ref, session);
-          } else {
-            await addPendingReviewComment(
-              session.repo,
-              session.pr.number,
-              changeOperationsOf(session, gh!, hostCapabilities()),
-              input,
-              gh!.account,
-            );
-          }
-        } catch (error) {
-          // Only a write proven unsent before dispatch goes into the outbox.
-          if (
-            (attempt.phase === "not-started" || attempt.phase === "not-sent") &&
-            isNetworkError(error)
-          ) {
-            requireCurrent(entry, lease!);
-            return acceptIntoOutbox(entry, ref, { kind: "comment", comment: input });
-          }
-          throw error;
-        }
-        return acknowledgeAndReadReview(entry, ref, lease!);
-      }),
+            return acknowledgeAndReadReview(entry, ref, lease!);
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const { id, body: text } = asCommentEditBody(body);
+          await localSessions.write(session, () => session.source.operations.editComment(id, text));
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
 
-    "PATCH review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        const session = entry.session;
-        const { id, body: text } = asCommentEditBody(body);
-        // A local (unsynced) comment's edit is an outbox write — no GitHub
-        // round-trip, so it works offline AND online (a kept syncError entry).
-        if (outbox.isLocalId(id)) {
-          return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text });
-        }
-        requireOnline();
-        // Works on pending AND published comments (verified live) — GitHub
-        // itself rejects edits the viewer isn't allowed, and that rejection is
-        // surfaced as the error response; purr can't know the viewer better
-        // than gh's own auth does. Editing a published comment bumps the PR's
-        // `updatedAt` (a pending one doesn't), so acknowledge best-effort.
-        await withOwnMutation(ref, async () => {
-          await changeOperationsOf(session, gh!, hostCapabilities()).editComment(id, text);
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-        });
-        return acknowledgeAndReadReview(entry, ref, lease!);
-      }),
+    "DELETE review/comments": {
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            const session = entry.session;
+            const { id } = asCommentDeleteBody(body);
+            // Deleting a local comment (a stuck syncError entry included) just
+            // removes it from the outbox — it never existed on GitHub.
+            if (outbox.isLocalId(id)) {
+              return editLocalComment(entry, ref, lease!, id, { kind: "delete" });
+            }
+            requireOnline();
+            await withOwnMutation(ref, async () => {
+              await changeOperationsOf(session, gh!, hostCapabilities()).deleteComment(id);
+              await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+            });
+            return acknowledgeAndReadReview(entry, ref, lease!);
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const { id } = asCommentDeleteBody(body);
+          await localSessions.write(session, () => session.source.operations.deleteComment(id));
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
 
-    "DELETE review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        const session = entry.session;
-        const { id } = asCommentDeleteBody(body);
-        // Deleting a local comment (a stuck syncError entry included) just
-        // removes it from the outbox — it never existed on GitHub.
-        if (outbox.isLocalId(id)) {
-          return editLocalComment(entry, ref, lease!, id, { kind: "delete" });
-        }
-        requireOnline();
-        await withOwnMutation(ref, async () => {
-          await changeOperationsOf(session, gh!, hostCapabilities()).deleteComment(id);
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-        });
-        return acknowledgeAndReadReview(entry, ref, lease!);
-      }),
-
-    "POST review/replies": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async (attempt) => {
-        const { threadId, body: text } = asThreadReplyBody(body);
-        // A local thread has no GitHub node id to anchor a reply to until its
-        // own replay lands — replaying a reply before/without its thread would
-        // be undispatchable, so this is refused rather than queued.
-        if (outbox.isLocalId(threadId)) {
-          throw new BadRequest("this comment hasn't synced to GitHub yet — reply once it has");
-        }
-        if (!connectivity.isOnline()) {
-          requireCurrent(entry, lease!);
-          return acceptIntoOutbox(entry, ref, { kind: "reply", threadId, body: text });
-        }
-        return withOwnMutation(ref, async () => {
-          try {
-            // GitHub's semantics: joins the pending review when one exists,
-            // posts immediately otherwise. Either way, acknowledging afterward
-            // is safe — joining a pending review never bumps `updatedAt`, so
-            // the refetch below just observes the same value it already
-            // tracked.
-            await changeOperationsOf(entry.session, gh!, hostCapabilities()).reply(threadId, text);
-          } catch (error) {
-            if (
-              (attempt.phase === "not-started" || attempt.phase === "not-sent") &&
-              isNetworkError(error)
-            ) {
+    "POST review/replies": {
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async (attempt) => {
+            const { threadId, body: text } = asThreadReplyBody(body);
+            // A local thread has no GitHub node id to anchor a reply to until its
+            // own replay lands — replaying a reply before/without its thread would
+            // be undispatchable, so this is refused rather than queued.
+            if (outbox.isLocalId(threadId)) {
+              throw new BadRequest("this comment hasn't synced to GitHub yet — reply once it has");
+            }
+            if (!connectivity.isOnline()) {
               requireCurrent(entry, lease!);
               return acceptIntoOutbox(entry, ref, { kind: "reply", threadId, body: text });
             }
-            throw error;
-          }
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
-          const payload = await acknowledgeAndReadReview(entry, ref, lease!);
-          // Posted immediately (no pending review to join), a reply is a
-          // submitted review of its own on GitHub: it may now be the viewer's last.
-          if (!payload.pending) await reviewPublished(ref, entry.session);
-          return payload;
-        });
-      }),
-
-    "POST review/resolve": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        requireOnline();
-        await withOwnMutation(ref, async () => {
-          await changeOperationsOf(entry.session, gh!, hostCapabilities()).resolveThread(
-            asThreadBody(body).threadId,
-          );
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
-        });
-        return acknowledgeAndReadReview(entry, ref, lease!);
-      }),
-
-    "POST review/unresolve": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        requireOnline();
-        await withOwnMutation(ref, async () => {
-          await changeOperationsOf(entry.session, gh!, hostCapabilities()).unresolveThread(
-            asThreadBody(body).threadId,
-          );
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
-        });
-        return acknowledgeAndReadReview(entry, ref, lease!);
-      }),
-
-    "POST review/reactions": async (entry, ref, url, body, _scopes, op, req, gh) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        requireOnline();
-        const { subjectId, content, remove } = asReactionBody(body);
-        // The own-mutation window is needed because a reaction bumps the
-        // PR's `updatedAt`, so a poll tick landing while this call is in flight diffs
-        // it as upstream drift and logs an `activity` event: a tab dot, a feed line and
-        // a TabCard row for the user's own thumbs-up.
-        await withOwnMutation(ref, async () => {
-          await changeOperationsOf(entry.session, gh!, hostCapabilities()).react(
-            subjectId,
-            content,
-            !remove,
-          );
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
-        });
-        const receipt = {
-          committed: entry.session.ledger.revision,
-          ack: acknowledgeReviewWrite(entry, ref),
-        };
-        return { ok: true, receipt };
-      }),
-
-    "POST review/body": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        const session = entry.session;
-        requireOnline();
-        const text = asReviewBodyBody(body).body ?? "";
-        const change = changeOperationsOf(session, gh!, hostCapabilities());
-        const setBody = async (pending: { id: string; body: string }): Promise<void> => {
-          if (pending.body === text) return;
-          try {
-            await change.setReviewBody(pending.id, text);
-          } catch (error) {
-            // Persistence here is best-effort: the submit route passes the body along anyway.
-            if (!(error instanceof ReviewBodyRefusedError)) throw error;
-          }
-        };
-        // Creating WITH the body is the only way it stays editable (GitHub
-        // refuses body edits on reviews created without one); an empty body
-        // creates nothing.
-        const pending = await getOrCreatePendingReview(
-          session.repo,
-          session.pr.number,
-          change,
-          text ? () => change.startReview({ body: text }) : null,
-          gh!.account,
-        );
-        if (!pending.created && pending.id !== null) {
-          await setBody({ id: pending.id, body: pending.body });
-        }
-        return acknowledgeAndReadReview(entry, ref, lease!);
-      }),
-
-    "POST review/submit": async (
-      entry,
-      ref,
-      url,
-      body,
-      _scopes,
-      op,
-      req,
-      gh,
-      _lease,
-      opts,
-    ): Promise<SubmitResult> =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        const { session } = entry;
-        requireOnline();
-        const { event, body: text } = asSubmitBody(body);
-        const change = changeOperationsOf(session, gh!, hostCapabilities());
-        let viewer = session.viewerLogin;
-        let blocked = eventBlockedReason(
-          viewer,
-          session.pr.author?.login,
-          event,
-          session.pr.author?.isBot,
-        );
-        if (blocked !== null) {
-          // If session.viewerLogin was carried from an earlier lookup, re-check
-          // live viewer login in case of `gh auth switch` before refusing with 400.
-          // As the session's own identity: the default's cached login for the default's
-          // session, a pinned identity's own (who acts on the change through `gh`) for a session
-          // bound to it, so the default's login is never written into another identity's session.
-          try {
-            const liveViewer =
-              opts?.served === undefined || opts.served.kind === "default"
-                ? await viewerLogin()
-                : await change.viewer();
-            if (liveViewer !== null && liveViewer !== viewer) {
-              await publishOn(session, () => {
-                session.viewerLogin = liveViewer;
-              });
-              viewer = liveViewer;
-              blocked = eventBlockedReason(
-                viewer,
-                session.pr.author?.login,
-                event,
-                session.pr.author?.isBot,
-              );
-            }
-          } catch {
-            // ignore lookup error, stick with original blocked verdict
-          }
-        }
-        if (blocked !== null) throw new BadRequest(blocked);
-        // Submitting with no pending review (e.g. a plain Approve) still goes
-        // through a pending review — created and submitted in one request.
-        // Starting it is not submitting it: its mutation is settled apart, so
-        // this write's outcome is the submit's alone.
-        const reviewId = await runWithMutationAttempt(createMutationAttempt(), () =>
-          ensurePendingReview(session.repo, session.pr.number, change, gh!.account),
-        );
-        const result = await withOwnMutation(ref, async () => {
-          const submitted = await change
-            .submitReview(reviewId, event, text)
-            .catch((error: unknown) => {
-              if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
-              throw error;
+            return withOwnMutation(ref, async () => {
+              try {
+                // GitHub's semantics: joins the pending review when one exists,
+                // posts immediately otherwise. Either way, acknowledging afterward
+                // is safe — joining a pending review never bumps `updatedAt`, so
+                // the refetch below just observes the same value it already
+                // tracked.
+                await changeOperationsOf(entry.session, gh!, hostCapabilities()).reply(
+                  threadId,
+                  text,
+                );
+              } catch (error) {
+                if (
+                  (attempt.phase === "not-started" || attempt.phase === "not-sent") &&
+                  isNetworkError(error)
+                ) {
+                  requireCurrent(entry, lease!);
+                  return acceptIntoOutbox(entry, ref, { kind: "reply", threadId, body: text });
+                }
+                throw error;
+              }
+              await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
+              const payload = await acknowledgeAndReadReview(entry, ref, lease!);
+              // Posted immediately (no pending review to join), a reply is a
+              // submitted review of its own on GitHub: it may now be the viewer's last.
+              if (!payload.pending) await reviewPublished(ref, entry.session);
+              return payload;
             });
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-          return submitted;
-        });
-        // The review just submitted IS now the viewer's last one, so the
-        // "since my review" anchor is stale the moment this returns. Re-resolve
-        // it here (best-effort inside `attachLastReview`) rather than leaving
-        // the rail entry pointing at the previous review until the next refresh.
-        await reviewPublished(ref, session);
-        return {
-          state: result.state,
-          ...(result.url === undefined ? {} : { url: result.url }),
-          receipt: {
-            committed: entry.session.ledger.revision,
-            ack: acknowledgeReviewWrite(entry, ref),
-          },
-        };
-      }),
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const { threadId, body: text } = asThreadReplyBody(body);
+          await localSessions.write(session, () => session.source.operations.reply(threadId, text));
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
 
-    "DELETE review": async (entry, ref, _url, _body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        const session = entry.session;
-        requireOnline();
-        const change = changeOperationsOf(session, gh!, hostCapabilities());
-        const pending = await change.pendingReview();
-        if (pending) await change.discardReview(pending.id);
-        // Record OUR OWN discard so the immediate reconcile below (and only
-        // it, within PENDING_DISCARD_WINDOW_MS) strips the discarded review's
-        // comments if they linger in reviewThreads for a beat (read-after-
-        // write lag, observed live) — without this evidence, a later plain GET
-        // racing another client's pending review must not strip anything.
-        recordPendingDiscard(prKey(session), undefined, servedAs(session).dispatch.pendingDiscards);
-        return acknowledgeAndReadReview(entry, ref, lease!, true);
-      }),
+    "POST review/resolve": {
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            requireOnline();
+            await withOwnMutation(ref, async () => {
+              await changeOperationsOf(entry.session, gh!, hostCapabilities()).resolveThread(
+                asThreadBody(body).threadId,
+              );
+              await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
+            });
+            return acknowledgeAndReadReview(entry, ref, lease!);
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const { threadId } = asThreadBody(body);
+          await localSessions.write(session, () =>
+            session.source.operations.resolveThread(threadId),
+          );
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
 
-    "POST review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async (attempt) => {
-        const session = entry.session;
-        const { body: text } = asConversationBody(body);
-        if (!connectivity.isOnline()) {
-          requireCurrent(entry, lease!);
-          return acceptIntoOutbox(entry, ref, { kind: "conversation", body: text });
-        }
-        return withOwnMutation(ref, async () => {
-          try {
-            await changeOperationsOf(session, gh!, hostCapabilities()).postConversationComment(
-              text,
+    "POST review/unresolve": {
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            requireOnline();
+            await withOwnMutation(ref, async () => {
+              await changeOperationsOf(entry.session, gh!, hostCapabilities()).unresolveThread(
+                asThreadBody(body).threadId,
+              );
+              await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
+            });
+            return acknowledgeAndReadReview(entry, ref, lease!);
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const { threadId } = asThreadBody(body);
+          await localSessions.write(session, () =>
+            session.source.operations.unresolveThread(threadId),
+          );
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
+
+    "POST review/reactions": {
+      needs: ["reactions"],
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, _scopes, op, req, gh) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            requireOnline();
+            const { subjectId, content, remove } = asReactionBody(body);
+            // The own-mutation window is needed because a reaction bumps the
+            // PR's `updatedAt`, so a poll tick landing while this call is in flight diffs
+            // it as upstream drift and logs an `activity` event: a tab dot, a feed line and
+            // a TabCard row for the user's own thumbs-up.
+            await withOwnMutation(ref, async () => {
+              await changeOperationsOf(entry.session, gh!, hostCapabilities()).react(
+                subjectId,
+                content,
+                !remove,
+              );
+              await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
+            });
+            const receipt = {
+              committed: entry.session.ledger.revision,
+              ack: acknowledgeReviewWrite(entry, ref),
+            };
+            return { ok: true, receipt };
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const { subjectId, content, remove } = asReactionBody(body);
+          await localSessions.write(session, () =>
+            session.source.operations.react(subjectId, content, !remove),
+          );
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
+
+    "POST review/body": {
+      needs: ["batchedReview"],
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            const session = entry.session;
+            requireOnline();
+            const text = asReviewBodyBody(body).body ?? "";
+            const change = changeOperationsOf(session, gh!, hostCapabilities());
+            const setBody = async (pending: { id: string; body: string }): Promise<void> => {
+              if (pending.body === text) return;
+              try {
+                await change.setReviewBody(pending.id, text);
+              } catch (error) {
+                // Persistence here is best-effort: the submit route passes the body along anyway.
+                if (!(error instanceof ReviewBodyRefusedError)) throw error;
+              }
+            };
+            // Creating WITH the body is the only way it stays editable (GitHub
+            // refuses body edits on reviews created without one); an empty body
+            // creates nothing.
+            const pending = await getOrCreatePendingReview(
+              session.repo,
+              session.pr.number,
+              change,
+              text ? () => change.startReview({ body: text }) : null,
+              gh!.account,
             );
-          } catch (error) {
-            if (
-              (attempt.phase === "not-started" || attempt.phase === "not-sent") &&
-              isNetworkError(error)
-            ) {
+            if (!pending.created && pending.id !== null) {
+              await setBody({ id: pending.id, body: pending.body });
+            }
+            return acknowledgeAndReadReview(entry, ref, lease!);
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const text = asReviewBodyBody(body).body ?? "";
+          await localSessions.write(session, async () => {
+            try {
+              await session.source.reviewWrites.setPendingBody(text);
+            } catch (error) {
+              // Persistence here is best-effort: the submit route passes the body along anyway.
+              if (!(error instanceof ReviewBodyRefusedError)) throw error;
+            }
+          });
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
+
+    "POST review/submit": {
+      needs: ["batchedReview"],
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (
+          entry,
+          ref,
+          url,
+          body,
+          _scopes,
+          op,
+          req,
+          gh,
+          _lease,
+          opts,
+        ): Promise<SubmitResult> =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            const { session } = entry;
+            requireOnline();
+            const { event, body: text } = asSubmitBody(body);
+            const change = changeOperationsOf(session, gh!, hostCapabilities());
+            let viewer = session.viewerLogin;
+            let blocked = eventBlockedReason(
+              viewer,
+              session.pr.author?.login,
+              event,
+              session.pr.author?.isBot,
+            );
+            if (blocked !== null) {
+              // If session.viewerLogin was carried from an earlier lookup, re-check
+              // live viewer login in case of `gh auth switch` before refusing with 400.
+              // As the session's own identity: the default's cached login for the default's
+              // session, a pinned identity's own (who acts on the change through `gh`) for a session
+              // bound to it, so the default's login is never written into another identity's session.
+              try {
+                const liveViewer =
+                  opts?.served === undefined || opts.served.kind === "default"
+                    ? await viewerLogin()
+                    : await change.viewer();
+                if (liveViewer !== null && liveViewer !== viewer) {
+                  await publishOn(session, () => {
+                    session.viewerLogin = liveViewer;
+                  });
+                  viewer = liveViewer;
+                  blocked = eventBlockedReason(
+                    viewer,
+                    session.pr.author?.login,
+                    event,
+                    session.pr.author?.isBot,
+                  );
+                }
+              } catch {
+                // ignore lookup error, stick with original blocked verdict
+              }
+            }
+            if (blocked !== null) throw new BadRequest(blocked);
+            // Submitting with no pending review (e.g. a plain Approve) still goes
+            // through a pending review — created and submitted in one request.
+            // Starting it is not submitting it: its mutation is settled apart, so
+            // this write's outcome is the submit's alone.
+            const reviewId = await runWithMutationAttempt(createMutationAttempt(), () =>
+              ensurePendingReview(session.repo, session.pr.number, change, gh!.account),
+            );
+            const result = await withOwnMutation(ref, async () => {
+              const submitted = await change
+                .submitReview(reviewId, event, text)
+                .catch((error: unknown) => {
+                  if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
+                  throw error;
+                });
+              await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+              return submitted;
+            });
+            // The review just submitted IS now the viewer's last one, so the
+            // "since my review" anchor is stale the moment this returns. Re-resolve
+            // it here (best-effort inside `attachLastReview`) rather than leaving
+            // the rail entry pointing at the previous review until the next refresh.
+            await reviewPublished(ref, session);
+            return {
+              state: result.state,
+              ...(result.url === undefined ? {} : { url: result.url }),
+              receipt: {
+                committed: entry.session.ledger.revision,
+                ack: acknowledgeReviewWrite(entry, ref),
+              },
+            };
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const { event, body: text } = asSubmitBody(body);
+          const ops = session.source.operations;
+          // The change made current first (`fresh`): a session that cannot be refuses the submit
+          // before anything is posted, and the anchor below moves on the session served now.
+          const { result, ack } = await localSessions.write(
+            session,
+            async (live) => {
+              const blocked = eventBlockedReason(
+                await ops.viewer(),
+                live.pr.author?.login,
+                event,
+                live.pr.author?.isBot,
+              );
+              if (blocked !== null) throw new BadRequest(blocked);
+              // Submitting with no pending review (a plain Approve) still goes through one: one
+              // provider write either way.
+              const submitted = await session.source.reviewWrites
+                .submitPending(event, text)
+                .catch((error: unknown) => {
+                  if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
+                  throw error;
+                });
+              const at = localAck(session);
+              // The review just submitted is the viewer's last one now: the anchor moves with it.
+              await afterLocalCommit(session, async () => {
+                if (await review.rereadLastReview(live)) {
+                  eventBroker.publishLastReviewChanged(live.change, {
+                    anchor: live.lastReview?.anchor ?? null,
+                  });
+                }
+              });
+              return { result: submitted, ack: at };
+            },
+            { fresh: true },
+          );
+          // Other tabs of the change read it again.
+          eventBroker.publishReviewChanged(session.change);
+          const receipt = {
+            committed: session.ledger.revision,
+            ack: { epoch: processEpoch, revision: ack },
+          };
+          const answer: SubmitResult = {
+            state: result.state,
+            ...(result.url === undefined ? {} : { url: result.url }),
+            receipt,
+          };
+          return { answer, receipt };
+        },
+      },
+    },
+
+    "DELETE review": {
+      needs: ["batchedReview"],
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, _url, _body, _scopes, op, req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            const session = entry.session;
+            requireOnline();
+            const change = changeOperationsOf(session, gh!, hostCapabilities());
+            const pending = await change.pendingReview();
+            if (pending) await change.discardReview(pending.id);
+            // Record OUR OWN discard so the immediate reconcile below (and only
+            // it, within PENDING_DISCARD_WINDOW_MS) strips the discarded review's
+            // comments if they linger in reviewThreads for a beat (read-after-
+            // write lag, observed live) — without this evidence, a later plain GET
+            // racing another client's pending review must not strip anything.
+            recordPendingDiscard(
+              prKey(session),
+              undefined,
+              servedAs(session).dispatch.pendingDiscards,
+            );
+            return acknowledgeAndReadReview(entry, ref, lease!, true);
+          }),
+      },
+      local: {
+        write: async (session) => {
+          await localSessions.write(session, () => session.source.reviewWrites.discardPending());
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
+
+    "POST review/conversation": {
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async (attempt) => {
+            const session = entry.session;
+            const { body: text } = asConversationBody(body);
+            if (!connectivity.isOnline()) {
               requireCurrent(entry, lease!);
               return acceptIntoOutbox(entry, ref, { kind: "conversation", body: text });
             }
-            throw error;
-          }
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-          return acknowledgeAndReadReview(entry, ref, lease!);
-        });
-      }),
-
-    "PATCH review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        const session = entry.session;
-        const { id, body: text } = asCommentEditBody(body);
-        // Local (unsynced) conversation comments edit in the outbox, same as
-        // local review comments do in PATCH review/comments above.
-        if (outbox.isLocalId(id)) {
-          return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text });
-        }
-        requireOnline();
-        // Same trust model as PATCH review/comments: GitHub enforces who may
-        // edit (mirrored client-side by `viewerCanUpdate`); its rejection is
-        // the error surface.
-        await withOwnMutation(ref, async () => {
-          await changeOperationsOf(session, gh!, hostCapabilities()).editConversationComment(
-            id,
-            text,
+            return withOwnMutation(ref, async () => {
+              try {
+                await changeOperationsOf(session, gh!, hostCapabilities()).postConversationComment(
+                  text,
+                );
+              } catch (error) {
+                if (
+                  (attempt.phase === "not-started" || attempt.phase === "not-sent") &&
+                  isNetworkError(error)
+                ) {
+                  requireCurrent(entry, lease!);
+                  return acceptIntoOutbox(entry, ref, { kind: "conversation", body: text });
+                }
+                throw error;
+              }
+              await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+              return acknowledgeAndReadReview(entry, ref, lease!);
+            });
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const { body: text } = asConversationBody(body);
+          await localSessions.write(session, () =>
+            session.source.operations.postConversationComment(text),
           );
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-        });
-        return acknowledgeAndReadReview(entry, ref, lease!);
-      }),
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
 
-    "DELETE review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        const session = entry.session;
-        const { id } = asCommentDeleteBody(body);
-        if (outbox.isLocalId(id)) {
-          return editLocalComment(entry, ref, lease!, id, { kind: "delete" });
-        }
-        requireOnline();
-        await withOwnMutation(ref, async () => {
-          await changeOperationsOf(session, gh!, hostCapabilities()).deleteConversationComment(id);
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-        });
-        return acknowledgeAndReadReview(entry, ref, lease!);
-      }),
+    "PATCH review/conversation": {
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            const session = entry.session;
+            const { id, body: text } = asCommentEditBody(body);
+            // Local (unsynced) conversation comments edit in the outbox, same as
+            // local review comments do in PATCH review/comments above.
+            if (outbox.isLocalId(id)) {
+              return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text });
+            }
+            requireOnline();
+            // Same trust model as PATCH review/comments: GitHub enforces who may
+            // edit (mirrored client-side by `viewerCanUpdate`); its rejection is
+            // the error surface.
+            await withOwnMutation(ref, async () => {
+              await changeOperationsOf(session, gh!, hostCapabilities()).editConversationComment(
+                id,
+                text,
+              );
+              await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+            });
+            return acknowledgeAndReadReview(entry, ref, lease!);
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const { id, body: text } = asCommentEditBody(body);
+          await localSessions.write(session, () =>
+            session.source.operations.editConversationComment(id, text),
+          );
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
 
-    "PATCH review/reviews": async (entry, ref, _url, body, _scopes, op, _req, gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        const { id, body: text } = asCommentEditBody(body);
-        requireOnline();
-        await withOwnMutation(ref, async () => {
-          await changeOperationsOf(entry.session, gh!, hostCapabilities()).setReviewBody(id, text);
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
-        });
-        return acknowledgeAndReadReview(entry, ref, lease!);
-      }),
+    "DELETE review/conversation": {
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            const session = entry.session;
+            const { id } = asCommentDeleteBody(body);
+            if (outbox.isLocalId(id)) {
+              return editLocalComment(entry, ref, lease!, id, { kind: "delete" });
+            }
+            requireOnline();
+            await withOwnMutation(ref, async () => {
+              await changeOperationsOf(session, gh!, hostCapabilities()).deleteConversationComment(
+                id,
+              );
+              await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+            });
+            return acknowledgeAndReadReview(entry, ref, lease!);
+          }),
+      },
+      local: {
+        write: async (session, body) => {
+          const { id } = asCommentDeleteBody(body);
+          await localSessions.write(session, () =>
+            session.source.operations.deleteConversationComment(id),
+          );
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
 
-    "POST outbox/adopt": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        requireCurrent(entry, lease!);
-        // Adopted entries become the session identity's: the one this write was admitted as.
-        const { account: ownerAccount } = ctxOf(entry.session);
-        const curState = ownerAccount.state();
-        if (curState.kind !== "signed-in") {
-          throw new AccountNotWritableError("account is not writable");
-        }
-        const currentPrincipal = curState.principal;
-        const { entryIds } = asEntryIdsBody(body);
-        const adopted = outbox.adoptEntries(
-          outboxChangeOf(entry.session),
-          entryIds,
-          { ...currentPrincipal, host: ownerAccount.host().host },
-          hostStateDir(entry.session),
-        );
-        if (adopted === "foreign") {
-          throw new OutboxConflictError("cannot adopt entries that already have an owner");
-        }
-        void runReplayFor(ctxOf(entry.session));
-        return answerOutboxWrite(entry, ref, acknowledgeOutboxChange(entry, ref, true));
-      }),
+    "PATCH review/reviews": {
+      needs: ["reviewEdits"],
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (entry, ref, _url, body, _scopes, op, _req, gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            const { id, body: text } = asCommentEditBody(body);
+            requireOnline();
+            await withOwnMutation(ref, async () => {
+              await changeOperationsOf(entry.session, gh!, hostCapabilities()).setReviewBody(
+                id,
+                text,
+              );
+              await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
+            });
+            return acknowledgeAndReadReview(entry, ref, lease!);
+          }),
+      },
+    },
+
+    "POST outbox/adopt": {
+      mutation: "github",
+      write: true,
+      offeredWhen: "connected",
+      github: {
+        session: async (entry, ref, _url, body, _scopes, op, req, _gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            requireCurrent(entry, lease!);
+            // Adopted entries become the session identity's: the one this write was admitted as.
+            const { account: ownerAccount } = ctxOf(entry.session);
+            const curState = ownerAccount.state();
+            if (curState.kind !== "signed-in") {
+              throw new AccountNotWritableError("account is not writable");
+            }
+            const currentPrincipal = curState.principal;
+            const { entryIds } = asEntryIdsBody(body);
+            const adopted = outbox.adoptEntries(
+              outboxChangeOf(entry.session),
+              entryIds,
+              { ...currentPrincipal, host: ownerAccount.host().host },
+              hostStateDir(entry.session),
+            );
+            if (adopted === "foreign") {
+              throw new OutboxConflictError("cannot adopt entries that already have an owner");
+            }
+            void runReplayFor(ctxOf(entry.session));
+            return answerOutboxWrite(entry, ref, acknowledgeOutboxChange(entry, ref, true));
+          }),
+      },
+    },
 
     // Settled at the durable removal, by its own disposition: committed, never queued, whatever
     // the review read after it answers. The read is best-effort, the outbox merged offline.
     // The batch is one removal: checked whole first, so a refusal removes nothing, and persisted
     // once, so its answer, a repeat send and its lookup carry the one receipt it recorded.
-    "POST outbox/discard": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) => {
-      const receipt = await settleOperation(
-        op,
-        entry,
-        (recorded: WriteReceipt) => recorded,
-        async () => {
-          requireCurrent(entry, lease!);
-          const { entryIds } = asEntryIdsBody(body);
-          outbox.removeEntries(
-            outboxChangeOf(entry.session),
-            entryIds,
-            hostStateDir(entry.session),
+    "POST outbox/discard": {
+      mutation: "purr",
+      write: true,
+      offeredWhen: "connected",
+      github: {
+        session: async (entry, ref, _url, body, _scopes, op, req, _gh, lease) => {
+          const receipt = await settleOperation(
+            op,
+            entry,
+            (recorded: WriteReceipt) => recorded,
+            async () => {
+              requireCurrent(entry, lease!);
+              const { entryIds } = asEntryIdsBody(body);
+              outbox.removeEntries(
+                outboxChangeOf(entry.session),
+                entryIds,
+                hostStateDir(entry.session),
+              );
+              return acknowledgeOutboxChange(entry, ref, false);
+            },
           );
-          return acknowledgeOutboxChange(entry, ref, false);
+          return answerOutboxWrite(entry, ref, receipt);
         },
-      );
-      return answerOutboxWrite(entry, ref, receipt);
+      },
     },
 
-    "POST outbox/requeue": async (entry, ref, _url, body, _scopes, op, _req, _gh, lease) =>
-      settleOperation(op, entry, carriedReceipt, async () => {
-        requireCurrent(entry, lease!);
-        const { entryIds } = asEntryIdsBody(body);
-        const requeued = outbox.requeueEntries(
-          outboxChangeOf(entry.session),
-          entryIds,
-          hostStateDir(entry.session),
-          lease!.principal,
-        );
-        if (!requeued) throw new BadRequest("no matching outbox entries to requeue");
-        void runReplayFor(ctxOf(entry.session), {
-          repo: entry.session.repo,
-          number: entry.session.pr.number,
-        });
-        return answerOutboxWrite(entry, ref, acknowledgeOutboxChange(entry, ref, true));
-      }),
+    "POST outbox/requeue": {
+      mutation: "github",
+      write: true,
+      offeredWhen: "connected",
+      github: {
+        session: async (entry, ref, _url, body, _scopes, op, _req, _gh, lease) =>
+          settleOperation(op, entry, carriedReceipt, async () => {
+            requireCurrent(entry, lease!);
+            const { entryIds } = asEntryIdsBody(body);
+            const requeued = outbox.requeueEntries(
+              outboxChangeOf(entry.session),
+              entryIds,
+              hostStateDir(entry.session),
+              lease!.principal,
+            );
+            if (!requeued) throw new BadRequest("no matching outbox entries to requeue");
+            void runReplayFor(ctxOf(entry.session), {
+              repo: entry.session.repo,
+              number: entry.session.pr.number,
+            });
+            return answerOutboxWrite(entry, ref, acknowledgeOutboxChange(entry, ref, true));
+          }),
+      },
+    },
 
-    "GET review/description": async ({ session }, ref): Promise<DescriptionPayload> => {
-      requireOnline();
-      const ctx = ctxOf(session);
-      const generation = ctx.account.generation();
-      const revision = session.ledger.revision;
-      const body = await changeOperationsOf(session, ctx.github, hostCapabilities()).description();
-      const stamp = await adoptDescription(session, ref, body, generation, revision);
-      return { body, stamp };
+    "GET review/description": {
+      local: {
+        read: async ({ id, session }): Promise<DescriptionPayload> => {
+          const { epoch, revision } = session.ledger;
+          const text = await fromProvider(id.provider, () =>
+            session.source.operations.description(),
+          );
+          return { body: text, stamp: { epoch, revision } };
+        },
+      },
+      github: {
+        session: async ({ session }, ref): Promise<DescriptionPayload> => {
+          requireOnline();
+          const ctx = ctxOf(session);
+          const generation = ctx.account.generation();
+          const revision = session.ledger.revision;
+          const body = await changeOperationsOf(
+            session,
+            ctx.github,
+            hostCapabilities(),
+          ).description();
+          const stamp = await adoptDescription(session, ref, body, generation, revision);
+          return { body, stamp };
+        },
+      },
     },
 
     // The conflict check is best-effort: reading the current body and writing
@@ -10961,120 +11736,183 @@ export const startServer = async ({
     // them (or two purr windows saving concurrently from the same base) can
     // still be overwritten. The check protects against an editor that started
     // from a stale body.
-    "PATCH review/description": async (
-      entry,
-      ref,
-      url,
-      body,
-      _scopes,
-      op,
-      req,
-      gh,
-    ): Promise<DescriptionPatchResult> =>
-      settleOperation(
-        op,
-        entry,
-        () => ({ committed: entry.session.ledger.revision }),
-        async () => {
-          const { session } = entry;
-          const { body: text, base } = asDescriptionBody(body);
-          // The generation adoptDescription compares against: the session identity's.
-          const generation = ctxOf(session).account.generation();
-          requireOnline();
-          const change = changeOperationsOf(session, gh!, hostCapabilities());
-          const current = await change.description();
-          if (base !== undefined && normalizeLineEndings(current) !== normalizeLineEndings(base)) {
-            const stamp = await adoptDescription(session, ref, current, generation);
-            throw new DescriptionConflictError(current, stamp);
-          }
-          const stamp = await withOwnMutation(ref, async () => {
-            await change.setDescription(text);
-            const adoptedStamp = await adoptDescription(session, ref, text, generation);
-            await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-            return adoptedStamp;
-          });
-          return { ok: true, body: text, stamp };
-        },
-      ),
-
-    "POST refresh": async (entry, ref, _url, _body, _scopes, _op, _req, _gh, _lease, opts) => {
-      const mode = currentWhitespaceMode();
-      if (!opts?.served) throw new AccountChangedError("account changed");
-      const refreshed = opts.rebuilt ? entry : await rebuildForRefresh(ref, opts.served);
-      eventBroker.publishSnapshotChanged(githubChangeRef(ref), {
-        snapshotId: refreshed.session.snapshotId,
-      });
-      seedFingerprints(ref, refreshed.session);
-      startCarryOver(ref, refreshed.session);
-      if (useSessionCache) {
-        const { account: ctxAccount } = ctxOf(refreshed.session);
-        sessionCache.invalidateReviewPayload(
+    "PATCH review/description": {
+      mutation: "github",
+      write: true,
+      github: {
+        session: async (
+          entry,
           ref,
-          ctxAccount.host().host,
-          { ...sessionCache.defaultSessionCacheDeps, account: ctxAccount },
-          cacheWriteContext(ctxAccount, Boolean(refreshed.viewerStale), youLogins()),
-        );
-      }
-      moveService.clearCache(refreshed.session.dir);
-      // Rebuilding the session is the explicit "I've seen the changes" signal
-      // — reset the poller's baseline to it so the badge clears immediately,
-      // not on whatever the next 30s status poll happens to see. Also mark the
-      // identity record stale so the follow-up `GET /api/prs/identity` fetches
-      // fresh stack membership (e.g. a PR newly added to a Stack).
-      poller.track(ref, statusBaseline(refreshed.session));
-      poller.identityTier.invalidate(ref);
-      // If a Viewed batch was stale-dropped (the PR moved past the old
-      // session's head before its verdicts could be pushed), the rebuild is
-      // the moment GitHub can converge: one full reconciliation against the
-      // NEW head, fired off unawaited and failure-tolerant (a failure keeps
-      // the flag, so the next refresh owes it again). Refreshes with no
-      // stale-skip owed skip this entirely — it is not a per-refresh sync.
-      const { ctx: servedCtx, dispatch: served } = servedAs(refreshed.session);
-      void served.viewedSync.reconcileAfterRefresh(legacyKey(ref), () =>
-        review.syncViewed(
-          refreshed.session,
-          {
-            github: servedCtx.github,
-            connectivity,
-            viewedSync: served.viewedSync,
-            baseChangeDeps: served.baseChangeDeps,
-            youLogins,
-            capabilities: hostCapabilities(),
-          },
-          { waitForConfirmation: true },
-        ),
-      );
-      const refreshedShapes = await review.commitShapes(refreshed.session);
-      await marks.prepareUntilStable(refreshed.session, () =>
-        marks.prefetchLineMaps(
-          refreshed.session,
-          [undefined, ...refreshedShapes.map((s) => ({ kind: "commit" as const, oid: s.oid }))],
-          [],
-          mode,
-        ),
-      );
-      const { value, stamp } = await refreshed.session.ledger.read(async (s) =>
-        sessionPayloadOf(
-          s,
-          (m) => (s === refreshed.session ? refreshed.commitViews(m) : review.commitViews(s, m)),
-          mode,
-        ),
-      );
-      const checks = poller.checks(ref);
-      return {
-        ...value,
-        ref: wireRef(githubId(ref)),
-        stamp,
-        capabilities: hostCapabilities(),
-        ...(checks.stamp ? { refreshedChecks: checks } : {}),
-      };
+          url,
+          body,
+          _scopes,
+          op,
+          req,
+          gh,
+        ): Promise<DescriptionPatchResult> =>
+          settleOperation(
+            op,
+            entry,
+            () => ({ committed: entry.session.ledger.revision }),
+            async () => {
+              const { session } = entry;
+              const { body: text, base } = asDescriptionBody(body);
+              // The generation adoptDescription compares against: the session identity's.
+              const generation = ctxOf(session).account.generation();
+              requireOnline();
+              const change = changeOperationsOf(session, gh!, hostCapabilities());
+              const current = await change.description();
+              if (
+                base !== undefined &&
+                normalizeLineEndings(current) !== normalizeLineEndings(base)
+              ) {
+                const stamp = await adoptDescription(session, ref, current, generation);
+                throw new DescriptionConflictError(current, stamp);
+              }
+              const stamp = await withOwnMutation(ref, async () => {
+                await change.setDescription(text);
+                const adoptedStamp = await adoptDescription(session, ref, text, generation);
+                await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+                return adoptedStamp;
+              });
+              return { ok: true, body: text, stamp };
+            },
+          ),
+      },
+      // An edit made from a description that has changed since is refused with the current one,
+      // as GitHub's is: checked in the change's lane, so no write of its own lands in between.
+      local: {
+        write: async (session, body) => {
+          const { body: text, base } = asDescriptionBody(body);
+          const ops = session.source.operations;
+          await localSessions.write(session, async () => {
+            const current = await ops.description();
+            if (
+              base !== undefined &&
+              normalizeLineEndings(current) !== normalizeLineEndings(base)
+            ) {
+              const { epoch, revision } = session.ledger;
+              throw new DescriptionConflictError(current, { epoch, revision });
+            }
+            await ops.setDescription(text);
+            await readBack(session.change);
+          });
+          eventBroker.publishReviewChanged(session.change);
+          const stamp = { epoch: session.ledger.epoch, revision: session.ledger.revision };
+          const answer: DescriptionPatchResult = { ok: true, body: text, stamp };
+          return { answer, receipt: { committed: stamp.revision } };
+        },
+      },
     },
 
-    "GET status": async (entry, ref): Promise<PrStatusPayload> => {
-      // The first answer after an open waits on the poller's first check: the
-      // session (and so the baseline) may be a snapshot restored from disk.
-      await poller.settled(ref);
-      return poller.status(ref);
+    "POST refresh": {
+      // A refresh reads the change again through its provider, in its lane behind its writes,
+      // and answers the session it rebuilt, as GitHub's refresh does. Once a release of the
+      // ownership it was admitted on begins, its answer is refused (`NotOwnerError`), never served
+      // by acquiring the change again.
+      local: {
+        read: async ({ id, session, mode }) => {
+          await fromProvider(id.provider, () =>
+            localSessions.write(session, () => localSessions.refresh(id)),
+          );
+          // Released while it read: the rebuilt session was never installed, and there is no other.
+          if (session.ledger.closing) throw new NotOwnerError(changeKey(id));
+          // Every window of the change learns it is served from another snapshot now.
+          eventBroker.publishSnapshotChanged(id, { snapshotId: session.ledger.session.snapshotId });
+          eventBroker.publishReviewChanged(id);
+          return localSessionPayload(session, mode);
+        },
+      },
+      github: {
+        session: async (entry, ref, _url, _body, _scopes, _op, _req, _gh, _lease, opts) => {
+          const mode = currentWhitespaceMode();
+          if (!opts?.served) throw new AccountChangedError("account changed");
+          const refreshed = opts.rebuilt ? entry : await rebuildForRefresh(ref, opts.served);
+          eventBroker.publishSnapshotChanged(githubChangeRef(ref), {
+            snapshotId: refreshed.session.snapshotId,
+          });
+          seedFingerprints(ref, refreshed.session);
+          startCarryOver(ref, refreshed.session);
+          if (useSessionCache) {
+            const { account: ctxAccount } = ctxOf(refreshed.session);
+            sessionCache.invalidateReviewPayload(
+              ref,
+              ctxAccount.host().host,
+              { ...sessionCache.defaultSessionCacheDeps, account: ctxAccount },
+              cacheWriteContext(ctxAccount, Boolean(refreshed.viewerStale), youLogins()),
+            );
+          }
+          moveService.clearCache(refreshed.session.dir);
+          // Rebuilding the session is the explicit "I've seen the changes" signal
+          // — reset the poller's baseline to it so the badge clears immediately,
+          // not on whatever the next 30s status poll happens to see. Also mark the
+          // identity record stale so the follow-up `GET /api/prs/identity` fetches
+          // fresh stack membership (e.g. a PR newly added to a Stack).
+          poller.track(ref, statusBaseline(refreshed.session));
+          poller.identityTier.invalidate(ref);
+          // If a Viewed batch was stale-dropped (the PR moved past the old
+          // session's head before its verdicts could be pushed), the rebuild is
+          // the moment GitHub can converge: one full reconciliation against the
+          // NEW head, fired off unawaited and failure-tolerant (a failure keeps
+          // the flag, so the next refresh owes it again). Refreshes with no
+          // stale-skip owed skip this entirely — it is not a per-refresh sync.
+          const { ctx: servedCtx, dispatch: served } = servedAs(refreshed.session);
+          void served.viewedSync.reconcileAfterRefresh(legacyKey(ref), () =>
+            review.syncViewed(
+              refreshed.session,
+              {
+                github: servedCtx.github,
+                connectivity,
+                viewedSync: served.viewedSync,
+                baseChangeDeps: served.baseChangeDeps,
+                youLogins,
+                capabilities: hostCapabilities(),
+              },
+              { waitForConfirmation: true },
+            ),
+          );
+          const refreshedShapes = await review.commitShapes(refreshed.session);
+          await marks.prepareUntilStable(refreshed.session, () =>
+            marks.prefetchLineMaps(
+              refreshed.session,
+              [undefined, ...refreshedShapes.map((s) => ({ kind: "commit" as const, oid: s.oid }))],
+              [],
+              mode,
+            ),
+          );
+          const { value, stamp } = await refreshed.session.ledger.read(async (s) =>
+            sessionPayloadOf(
+              s,
+              (m) =>
+                s === refreshed.session ? refreshed.commitViews(m) : review.commitViews(s, m),
+              mode,
+            ),
+          );
+          const checks = poller.checks(ref);
+          const wired = wire(githubId(ref));
+          return {
+            ...value,
+            ref: wired,
+            stamp,
+            capabilities: wired.capabilities,
+            connection: "github",
+            statusPolled: true,
+            ...(checks.stamp ? { refreshedChecks: checks } : {}),
+          };
+        },
+      },
+    },
+
+    "GET status": {
+      offeredWhen: "polled",
+      github: {
+        session: async (entry, ref): Promise<PrStatusPayload> => {
+          // The first answer after an open waits on the poller's first check: the
+          // session (and so the baseline) may be a snapshot restored from disk.
+          await poller.settled(ref);
+          return poller.status(ref);
+        },
+      },
     },
 
     /**
@@ -11083,259 +11921,258 @@ export const startServer = async ({
      * from the poller's last observation (empty rollup/no reviewers for an
      * untracked ref), so this never itself makes a `gh` call.
      */
-    "GET checks": (entry, ref): PrChecksPayload => poller.checks(ref),
+    "GET checks": {
+      local: { read: async ({ session }) => sessionChecks(session.ledger.session) },
+      github: { session: (entry, ref): PrChecksPayload => poller.checks(ref) },
+    },
 
     /**
      * CI check annotations as evidence for a view (scope).
      * Served from memory while the completed-checks fingerprint is unchanged;
      * fetches from GitHub via GraphQL when completed runs change.
      */
-    "GET annotations": async (
-      { session },
-      ref,
-      url,
-      body,
-      scopes,
-    ): Promise<CheckAnnotationsPayload> => {
-      const scope = scopes.raw["query.scope"] ?? "head";
-      const R = scopeFor(session, scopes, "query.scope").right;
+    "GET annotations": {
+      needs: ["ciAnnotations"],
+      github: {
+        session: async ({ session }, ref, url, body, scopes): Promise<CheckAnnotationsPayload> => {
+          const scope = scopes.raw["query.scope"] ?? "head";
+          const R = scopeFor(session, scopes, "query.scope").right;
 
-      // One commit's own check runs and annotations, cached against the rollup
-      // that describes that very commit (see `annotationRollupFor`).
-      const { account: ctxAccount } = ctxOf(session);
-      const commitAnnotations = (commit: string) => {
-        const gen = ctxAccount.generation();
-        const sessionKey = legacyKey(ref);
-        const checks = checksForCommit(ref, session, commit);
-        const fingerprint = computeCompletedRunsFingerprint(checks);
-        return annotationsCache.getAnnotations({
-          sessionKey,
-          commit,
-          checks,
-          stillCurrent: () => {
-            if (ctxAccount.generation() !== gen) return false;
-            const current = sessions.peek ? sessions.peek(ref) : session;
-            if (!current) return false;
-            return (
-              computeCompletedRunsFingerprint(checksForCommit(ref, current, commit)) === fingerprint
-            );
-          },
-          onSettled: () =>
-            eventBroker.publishCheckAnnotationsUpdated(githubChangeRef(ref), {
+          // One commit's own check runs and annotations, cached against the rollup
+          // that describes that very commit (see `annotationRollupFor`).
+          const { account: ctxAccount } = ctxOf(session);
+          const commitAnnotations = (commit: string) => {
+            const gen = ctxAccount.generation();
+            const sessionKey = legacyKey(ref);
+            const checks = checksForCommit(ref, session, commit);
+            const fingerprint = computeCompletedRunsFingerprint(checks);
+            return annotationsCache.getAnnotations({
+              sessionKey,
               commit,
-            }),
-          fetcher: () => {
-            requireOnline();
-            return fetchCommitAnnotations(session, commit);
-          },
-          account: ctxAccount,
-        });
-      };
+              checks,
+              stillCurrent: () => {
+                if (ctxAccount.generation() !== gen) return false;
+                const current = sessions.peek ? sessions.peek(ref) : session;
+                if (!current) return false;
+                return (
+                  computeCompletedRunsFingerprint(checksForCommit(ref, current, commit)) ===
+                  fingerprint
+                );
+              },
+              onSettled: () =>
+                eventBroker.publishCheckAnnotationsUpdated(githubChangeRef(ref), {
+                  commit,
+                }),
+              fetcher: () => {
+                requireOnline();
+                return fetchCommitAnnotations(session, commit);
+              },
+              account: ctxAccount,
+            });
+          };
 
-      // Independent cache entries: a cold commit view fetches both at once.
-      const [headPayload, rPayload] =
-        R === session.head
-          ? await commitAnnotations(session.head).then((payload) => [payload, payload] as const)
-          : await Promise.all([commitAnnotations(session.head), commitAnnotations(R)]);
+          // Independent cache entries: a cold commit view fetches both at once.
+          const [headPayload, rPayload] =
+            R === session.head
+              ? await commitAnnotations(session.head).then((payload) => [payload, payload] as const)
+              : await Promise.all([commitAnnotations(session.head), commitAnnotations(R)]);
 
-      const items = selectAnnotationEvidence(headPayload, rPayload, R, session.head);
+          const items = selectAnnotationEvidence(headPayload, rPayload, R, session.head);
 
-      return {
-        scope,
-        view: R,
-        head: session.head,
-        items,
-        runs: rPayload.runs,
-        truncated: rPayload.truncated,
-        loading: Boolean(headPayload.loading || rPayload.loading),
-      };
+          return {
+            scope,
+            view: R,
+            head: session.head,
+            items,
+            runs: rPayload.runs,
+            truncated: rPayload.truncated,
+            loading: Boolean(headPayload.loading || rPayload.loading),
+          };
+        },
+      },
     },
 
     /**
      * Package manifest and lockfile changes for a scope.
      */
-    "GET dependencies": async (
-      { session },
-      _ref,
-      _url,
-      _body,
-      scopes,
-    ): Promise<DependencyChangesPayload> => {
-      const scope = scopes.raw["query.scope"] ?? "head";
-      const r = scopeFor(session, scopes, "query.scope");
-      const pairKey = `${r.left}..${r.right}`;
+    "GET dependencies": changeRoute(
+      async ({ session }, _url, _body, scopes): Promise<DependencyChangesPayload> => {
+        const scope = scopes.raw["query.scope"] ?? "head";
+        const r = scopeFor(session, scopes, "query.scope");
+        const pairKey = `${r.left}..${r.right}`;
 
-      const ownerScope = review.sessionScopeOf(session);
-      const cache = dependenciesCacheOf(ownerScope);
-      const answer = await cache.get(session, pairKey, async () => {
-        const payload = await dependencyChanges({
-          dir: session.dir,
-          left: r.left,
-          right: r.right,
-          conflicted: r.conflicted,
+        const ownerScope = review.sessionScopeOf(session);
+        const cache = dependenciesCacheOf(ownerScope);
+        const answer = await cache.get(session, pairKey, async () => {
+          const payload = await dependencyChanges({
+            dir: session.dir,
+            left: r.left,
+            right: r.right,
+            conflicted: r.conflicted,
+            scope,
+            view: resolutionOf(r),
+            owner: splitOwnerRepo(session.repo).owner,
+            ownerScope,
+          });
+          return { kind: "ok", value: { items: payload.items, notes: payload.notes } };
+        });
+        const { items, notes } = answer.value;
+        return {
           scope,
           view: resolutionOf(r),
-          owner: splitOwnerRepo(session.repo).owner,
-          ownerScope,
-        });
-        return { kind: "ok", value: { items: payload.items, notes: payload.notes } };
-      });
-      const { items, notes } = answer.value;
-      return {
-        scope,
-        view: resolutionOf(r),
-        items,
-        notes,
-      };
-    },
+          items,
+          notes,
+        };
+      },
+    ),
 
     /**
      * Package insight data for an added or changed dependency.
      */
-    "GET dependency-insight": async (_entry, _ref, url): Promise<DependencyInsightPayload> => {
-      const params = url.searchParams;
-      const ecosystem = params.get("ecosystem") ?? "";
-      const name = params.get("name") ?? "";
-      const versionParam = params.get("version");
-      const version = versionParam === "" || versionParam === null ? null : versionParam;
-      const range = params.get("range") ?? "";
-      const freshParam = params.get("fresh");
-      const prevVersionParam = params.get("previousVersion");
-      const previousVersion =
-        prevVersionParam === "" || prevVersionParam === null ? undefined : prevVersionParam;
-      const prevRangeParam = params.get("previousRange");
-      const previousRange =
-        prevRangeParam === "" || prevRangeParam === null ? undefined : prevRangeParam;
-      const pinParam = params.get("pin");
-      const pin = pinParam === "" || pinParam === null ? undefined : pinParam;
+    "GET dependency-insight": changeRoute(
+      async (_entry, url): Promise<DependencyInsightPayload> => {
+        const params = url.searchParams;
+        const ecosystem = params.get("ecosystem") ?? "";
+        const name = params.get("name") ?? "";
+        const versionParam = params.get("version");
+        const version = versionParam === "" || versionParam === null ? null : versionParam;
+        const range = params.get("range") ?? "";
+        const freshParam = params.get("fresh");
+        const prevVersionParam = params.get("previousVersion");
+        const previousVersion =
+          prevVersionParam === "" || prevVersionParam === null ? undefined : prevVersionParam;
+        const prevRangeParam = params.get("previousRange");
+        const previousRange =
+          prevRangeParam === "" || prevRangeParam === null ? undefined : prevRangeParam;
+        const pinParam = params.get("pin");
+        const pin = pinParam === "" || pinParam === null ? undefined : pinParam;
 
-      const query: InsightQuery = {
-        ecosystem,
-        name,
-        version,
-        range,
-        ...(freshParam === "1" ? { fresh: true } : {}),
-        ...(previousVersion !== undefined ? { previousVersion } : {}),
-        ...(previousRange !== undefined ? { previousRange } : {}),
-        ...(pin !== undefined ? { pin } : {}),
-      };
+        const query: InsightQuery = {
+          ecosystem,
+          name,
+          version,
+          range,
+          ...(freshParam === "1" ? { fresh: true } : {}),
+          ...(previousVersion !== undefined ? { previousVersion } : {}),
+          ...(previousRange !== undefined ? { previousRange } : {}),
+          ...(pin !== undefined ? { pin } : {}),
+        };
 
-      validateInsightQuery(query);
-      return await dependencyInsight.insight(query);
-    },
+        validateInsightQuery(query);
+        return await dependencyInsight.insight(query);
+      },
+    ),
 
     /**
      * Batch screen lockfile findings.
      */
-    "POST dependency-screen": async (
-      _entry,
-      _ref,
-      _url,
-      body,
-    ): Promise<DependencyScreenPayload> => {
-      if (!isRecord(body)) {
-        throw new BadRequest("expected JSON body");
-      }
-      const rawList = Array.isArray(body.items)
-        ? body.items
-        : Array.isArray(body.lookups)
-          ? body.lookups
-          : null;
-      if (!rawList) {
-        throw new BadRequest("expected { items: [{ lookup, previousLookup }] }");
-      }
-      if (rawList.length > 100) {
-        throw new BadRequest("at most 100 items per request");
-      }
-
-      const screens: DependencyScreen[] = Array.from({ length: rawList.length });
-      const validItems: DependencyScreenRequestItem[] = [];
-      const validIndices: number[] = [];
-
-      for (let i = 0; i < rawList.length; i++) {
-        const rawItem = rawList[i];
-        if (!isRecord(rawItem)) {
-          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
-          continue;
+    "POST dependency-screen": changeRoute(
+      async (_entry, _url, body): Promise<DependencyScreenPayload> => {
+        if (!isRecord(body)) {
+          throw new BadRequest("expected JSON body");
         }
-        let lookupObj: unknown;
-        let prevLookupObj: unknown;
-
-        if (isRecord(rawItem.lookup)) {
-          lookupObj = rawItem.lookup;
-          prevLookupObj = rawItem.previousLookup;
-        } else if (typeof rawItem.name === "string" && typeof rawItem.ecosystem === "string") {
-          lookupObj = rawItem;
-          prevLookupObj = undefined;
-        } else {
-          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
-          continue;
+        const rawList = Array.isArray(body.items)
+          ? body.items
+          : Array.isArray(body.lookups)
+            ? body.lookups
+            : null;
+        if (!rawList) {
+          throw new BadRequest("expected { items: [{ lookup, previousLookup }] }");
+        }
+        if (rawList.length > 100) {
+          throw new BadRequest("at most 100 items per request");
         }
 
-        if (!isRecord(lookupObj)) {
-          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
-          continue;
-        }
+        const screens: DependencyScreen[] = Array.from({ length: rawList.length });
+        const validItems: DependencyScreenRequestItem[] = [];
+        const validIndices: number[] = [];
 
-        const query: InsightQuery = {
-          ecosystem: typeof lookupObj.ecosystem === "string" ? lookupObj.ecosystem : "",
-          name: typeof lookupObj.name === "string" ? lookupObj.name : "",
-          version: typeof lookupObj.version === "string" ? lookupObj.version : null,
-          range: typeof lookupObj.range === "string" ? lookupObj.range : "",
-          ...(typeof lookupObj.pin === "string" ? { pin: lookupObj.pin } : {}),
-        };
+        for (let i = 0; i < rawList.length; i++) {
+          const rawItem = rawList[i];
+          if (!isRecord(rawItem)) {
+            screens[i] = { signals: [], unavailable: ["invalid lookup"] };
+            continue;
+          }
+          let lookupObj: unknown;
+          let prevLookupObj: unknown;
 
-        let isValid = true;
-        try {
-          validateInsightQuery(query);
-        } catch {
-          isValid = false;
-        }
-
-        let previousLookup: DependencyChangeItem["previousLookup"] = null;
-        if (isValid && prevLookupObj !== undefined && prevLookupObj !== null) {
-          if (!isRecord(prevLookupObj)) {
-            isValid = false;
+          if (isRecord(rawItem.lookup)) {
+            lookupObj = rawItem.lookup;
+            prevLookupObj = rawItem.previousLookup;
+          } else if (typeof rawItem.name === "string" && typeof rawItem.ecosystem === "string") {
+            lookupObj = rawItem;
+            prevLookupObj = undefined;
           } else {
-            const prevQuery: InsightQuery = {
-              ecosystem: typeof prevLookupObj.ecosystem === "string" ? prevLookupObj.ecosystem : "",
-              name: typeof prevLookupObj.name === "string" ? prevLookupObj.name : "",
-              version: typeof prevLookupObj.version === "string" ? prevLookupObj.version : null,
-              range: typeof prevLookupObj.range === "string" ? prevLookupObj.range : "",
-              ...(typeof prevLookupObj.pin === "string" ? { pin: prevLookupObj.pin } : {}),
-            };
-            try {
-              validateInsightQuery(prevQuery);
-              // oxlint-disable-next-line no-unsafe-type-assertion
-              previousLookup = prevLookupObj as DependencyChangeItem["previousLookup"];
-            } catch {
+            screens[i] = { signals: [], unavailable: ["invalid lookup"] };
+            continue;
+          }
+
+          if (!isRecord(lookupObj)) {
+            screens[i] = { signals: [], unavailable: ["invalid lookup"] };
+            continue;
+          }
+
+          const query: InsightQuery = {
+            ecosystem: typeof lookupObj.ecosystem === "string" ? lookupObj.ecosystem : "",
+            name: typeof lookupObj.name === "string" ? lookupObj.name : "",
+            version: typeof lookupObj.version === "string" ? lookupObj.version : null,
+            range: typeof lookupObj.range === "string" ? lookupObj.range : "",
+            ...(typeof lookupObj.pin === "string" ? { pin: lookupObj.pin } : {}),
+          };
+
+          let isValid = true;
+          try {
+            validateInsightQuery(query);
+          } catch {
+            isValid = false;
+          }
+
+          let previousLookup: DependencyChangeItem["previousLookup"] = null;
+          if (isValid && prevLookupObj !== undefined && prevLookupObj !== null) {
+            if (!isRecord(prevLookupObj)) {
               isValid = false;
+            } else {
+              const prevQuery: InsightQuery = {
+                ecosystem:
+                  typeof prevLookupObj.ecosystem === "string" ? prevLookupObj.ecosystem : "",
+                name: typeof prevLookupObj.name === "string" ? prevLookupObj.name : "",
+                version: typeof prevLookupObj.version === "string" ? prevLookupObj.version : null,
+                range: typeof prevLookupObj.range === "string" ? prevLookupObj.range : "",
+                ...(typeof prevLookupObj.pin === "string" ? { pin: prevLookupObj.pin } : {}),
+              };
+              try {
+                validateInsightQuery(prevQuery);
+                // oxlint-disable-next-line no-unsafe-type-assertion
+                previousLookup = prevLookupObj as DependencyChangeItem["previousLookup"];
+              } catch {
+                isValid = false;
+              }
             }
+          }
+
+          if (!isValid) {
+            screens[i] = { signals: [], unavailable: ["invalid lookup"] };
+            continue;
+          }
+
+          validItems.push({
+            // oxlint-disable-next-line no-unsafe-type-assertion
+            lookup: lookupObj as NonNullable<DependencyChangeItem["lookup"]>,
+            previousLookup,
+          });
+          validIndices.push(i);
+        }
+
+        if (validItems.length > 0) {
+          const validScreens = await dependencyInsight.screen(validItems);
+          for (let j = 0; j < validIndices.length; j++) {
+            screens[validIndices[j]!] = validScreens[j] ?? { signals: [], unavailable: [] };
           }
         }
 
-        if (!isValid) {
-          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
-          continue;
-        }
-
-        validItems.push({
-          // oxlint-disable-next-line no-unsafe-type-assertion
-          lookup: lookupObj as NonNullable<DependencyChangeItem["lookup"]>,
-          previousLookup,
-        });
-        validIndices.push(i);
-      }
-
-      if (validItems.length > 0) {
-        const validScreens = await dependencyInsight.screen(validItems);
-        for (let j = 0; j < validIndices.length; j++) {
-          screens[validIndices[j]!] = validScreens[j] ?? { signals: [], unavailable: [] };
-        }
-      }
-
-      return { screens };
-    },
+        return { screens };
+      },
+    ),
 
     /**
      * Merges the PR — the gate chain of §4.2, in exactly this order, each step
@@ -11368,18 +12205,25 @@ export const startServer = async ({
      * publicly visible action replayed at reconnect — against a head the user
      * has not seen since — is precisely what §1.6 rejected auto-merge for.
      */
-    "POST merge": async (
-      { session },
-      ref,
-      _url,
-      body,
-      _scopes,
-      _op,
-      req,
-      gh,
-    ): Promise<MergeResultPayload> => {
-      // An enqueue was refused before the open where the provider has no merge queues.
-      return mergeService.startMerge(session, ref, body, { gh: gh! });
+    "POST merge": {
+      needs: ["merge"],
+      bodyNeeds: MERGE_BODY_NEEDS,
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          _url,
+          body,
+          _scopes,
+          _op,
+          req,
+          gh,
+        ): Promise<MergeResultPayload> => {
+          // An enqueue was refused before the open where the provider has no merge queues.
+          return mergeService.startMerge(session, ref, body, { gh: gh! });
+        },
+      },
     },
 
     /**
@@ -11389,50 +12233,68 @@ export const startServer = async ({
      * GitHub's own button, or by a colleague — and re-issuing `deleteRef` for a
      * ref that no longer exists is an error the user would read as a purr bug.
      */
-    "POST merge/delete-branch": async (
-      { session },
-      ref,
-      _url,
-      _body,
-      _scopes,
-      _op,
-      req,
-      gh,
-    ): Promise<DeleteBranchResultPayload> => {
-      return mergeService.cancel(session, ref, "delete-branch", { gh: gh! });
+    "POST merge/delete-branch": {
+      needs: ["merge"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          _url,
+          _body,
+          _scopes,
+          _op,
+          req,
+          gh,
+        ): Promise<DeleteBranchResultPayload> => {
+          return mergeService.cancel(session, ref, "delete-branch", { gh: gh! });
+        },
+      },
     },
 
     /**
      * Enables auto-merge for the PR — merges automatically once all requirements
      * (status checks, reviews) pass.
      */
-    "POST merge/enable-auto": async (
-      { session },
-      ref,
-      _url,
-      body,
-      _scopes,
-      _op,
-      req,
-      gh,
-    ): Promise<EnableAutoMergeResultPayload> => {
-      return mergeService.startAutoMerge(session, ref, body, { gh: gh! });
+    "POST merge/enable-auto": {
+      needs: ["merge", "autoMerge"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          _url,
+          body,
+          _scopes,
+          _op,
+          req,
+          gh,
+        ): Promise<EnableAutoMergeResultPayload> => {
+          return mergeService.startAutoMerge(session, ref, body, { gh: gh! });
+        },
+      },
     },
 
     /**
      * Disables auto-merge for the PR.
      */
-    "POST merge/disable-auto": async (
-      { session },
-      ref,
-      _url,
-      _body,
-      _scopes,
-      _op,
-      req,
-      gh,
-    ): Promise<DisableAutoMergeResultPayload> => {
-      return mergeService.cancel(session, ref, "disable-auto", { gh: gh! });
+    "POST merge/disable-auto": {
+      needs: ["merge", "autoMerge"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          _url,
+          _body,
+          _scopes,
+          _op,
+          req,
+          gh,
+        ): Promise<DisableAutoMergeResultPayload> => {
+          return mergeService.cancel(session, ref, "disable-auto", { gh: gh! });
+        },
+      },
     },
 
     /**
@@ -11440,50 +12302,68 @@ export const startServer = async ({
      * authorisation only, never blocked by a merge in flight or by the PR's
      * start eligibility, and already-out is success (async-merge spec §3.2).
      */
-    "POST merge/dequeue": async (
-      { session },
-      ref,
-      _url,
-      _body,
-      _scopes,
-      _op,
-      req,
-      gh,
-    ): Promise<DequeueResultPayload> => {
-      return mergeService.cancel(session, ref, "dequeue", { gh: gh! });
+    "POST merge/dequeue": {
+      needs: ["merge", "mergeQueue"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          _url,
+          _body,
+          _scopes,
+          _op,
+          req,
+          gh,
+        ): Promise<DequeueResultPayload> => {
+          return mergeService.cancel(session, ref, "dequeue", { gh: gh! });
+        },
+      },
     },
 
     /**
      * Updates the PR's head branch from its base branch (update-branch design §3).
      * Bounded wait for the new head inside the own-mutation window.
      */
-    "POST merge/update-branch": async (
-      { session },
-      ref,
-      _url,
-      body,
-      _scopes,
-      _op,
-      req,
-      gh,
-    ): Promise<UpdateBranchResultPayload> => {
-      return mergeService.updateBranch(session, ref, body, { gh: gh! });
+    "POST merge/update-branch": {
+      needs: ["merge", "updateFromBase"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          _url,
+          body,
+          _scopes,
+          _op,
+          req,
+          gh,
+        ): Promise<UpdateBranchResultPayload> => {
+          return mergeService.updateBranch(session, ref, body, { gh: gh! });
+        },
+      },
     },
 
     /**
      * Rebases the unmerged stack layers onto their bases (rebase-stack design §4).
      */
-    "POST merge/rebase-stack": async (
-      { session },
-      ref,
-      _url,
-      body,
-      _scopes,
-      _op,
-      req,
-      gh,
-    ): Promise<RebaseStackResultPayload> => {
-      return mergeService.rebaseStack(session, ref, body, { gh: gh! });
+    "POST merge/rebase-stack": {
+      needs: ["merge", "nativeStacks"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          _url,
+          body,
+          _scopes,
+          _op,
+          req,
+          gh,
+        ): Promise<RebaseStackResultPayload> => {
+          return mergeService.rebaseStack(session, ref, body, { gh: gh! });
+        },
+      },
     },
 
     /**
@@ -11494,26 +12374,32 @@ export const startServer = async ({
      * now-current view, so the strip updates immediately rather than
      * waiting on the next tick.
      */
-    "POST review/reviewers/request": async (
-      { session },
-      ref,
-      url,
-      body,
-      _scopes,
-      _op,
-      req,
-      gh,
-      lease,
-    ): Promise<PrChecksPayload> => {
-      const { login } = asReviewerRequestBody(body);
-      requireOnline();
-      let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(session, gh!, hostCapabilities()).requestReview(login);
-        ackStamp = checksWriteStamp(ref, session, lease!);
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-      });
-      return { ...poller.checks(ref), ackStamp };
+    "POST review/reviewers/request": {
+      needs: ["reviewRequests"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          url,
+          body,
+          _scopes,
+          _op,
+          req,
+          gh,
+          lease,
+        ): Promise<PrChecksPayload> => {
+          const { login } = asReviewerRequestBody(body);
+          requireOnline();
+          let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
+          await withOwnMutation(ref, async () => {
+            await changeOperationsOf(session, gh!, hostCapabilities()).requestReview(login);
+            ackStamp = checksWriteStamp(ref, session, lease!);
+            await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+          });
+          return { ...poller.checks(ref), ackStamp };
+        },
+      },
     },
 
     /**
@@ -11526,26 +12412,32 @@ export const startServer = async ({
      * doc's v2.6 addendum) — purr still never merges, relabels, or edits the
      * PR's own description/title.
      */
-    "POST review/reviewers": async (
-      { session },
-      ref,
-      url,
-      body,
-      _scopes,
-      _op,
-      req,
-      gh,
-      lease,
-    ): Promise<PrChecksPayload> => {
-      const { login } = asLoginBody(body);
-      requireOnline();
-      let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(session, gh!, hostCapabilities()).requestReview(login);
-        ackStamp = checksWriteStamp(ref, session, lease!);
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-      });
-      return { ...poller.checks(ref), ackStamp };
+    "POST review/reviewers": {
+      needs: ["reviewRequests"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          url,
+          body,
+          _scopes,
+          _op,
+          req,
+          gh,
+          lease,
+        ): Promise<PrChecksPayload> => {
+          const { login } = asLoginBody(body);
+          requireOnline();
+          let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
+          await withOwnMutation(ref, async () => {
+            await changeOperationsOf(session, gh!, hostCapabilities()).requestReview(login);
+            ackStamp = checksWriteStamp(ref, session, lease!);
+            await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+          });
+          return { ...poller.checks(ref), ackStamp };
+        },
+      },
     },
 
     /**
@@ -11554,94 +12446,108 @@ export const startServer = async ({
      * doc for the REST-vs-GraphQL choice, and `ReviewStatusPill.tsx` for why the
      * UI only ever offers this on a still-pending row).
      */
-    "DELETE review/reviewers": async (
-      { session },
-      ref,
-      url,
-      body,
-      _scopes,
-      _op,
-      req,
-      gh,
-      lease,
-    ): Promise<PrChecksPayload> => {
-      const { login } = asLoginBody(body);
-      requireOnline();
-      let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(session, gh!, hostCapabilities()).withdrawReviewRequest(login);
-        ackStamp = checksWriteStamp(ref, session, lease!);
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-      });
-      return { ...poller.checks(ref), ackStamp };
+    "DELETE review/reviewers": {
+      needs: ["reviewRequests"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          url,
+          body,
+          _scopes,
+          _op,
+          req,
+          gh,
+          lease,
+        ): Promise<PrChecksPayload> => {
+          const { login } = asLoginBody(body);
+          requireOnline();
+          let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
+          await withOwnMutation(ref, async () => {
+            await changeOperationsOf(session, gh!, hostCapabilities()).withdrawReviewRequest(login);
+            ackStamp = checksWriteStamp(ref, session, lease!);
+            await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+          });
+          return { ...poller.checks(ref), ackStamp };
+        },
+      },
     },
 
     /** Assigns `login` to the PR — independent of reviewers (see `github.addAssignee`). */
-    "POST review/assignees": async (
-      { session },
-      ref,
-      url,
-      body,
-      _scopes,
-      _op,
-      req,
-      gh,
-      lease,
-    ): Promise<PrChecksPayload> => {
-      const { login } = asLoginBody(body);
-      requireOnline();
-      let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(session, gh!, hostCapabilities()).assign(login);
-        ackStamp = checksWriteStamp(ref, session, lease!);
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-      });
-      return { ...poller.checks(ref), ackStamp };
+    "POST review/assignees": {
+      needs: ["assignees"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          url,
+          body,
+          _scopes,
+          _op,
+          req,
+          gh,
+          lease,
+        ): Promise<PrChecksPayload> => {
+          const { login } = asLoginBody(body);
+          requireOnline();
+          let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
+          await withOwnMutation(ref, async () => {
+            await changeOperationsOf(session, gh!, hostCapabilities()).assign(login);
+            ackStamp = checksWriteStamp(ref, session, lease!);
+            await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+          });
+          return { ...poller.checks(ref), ackStamp };
+        },
+      },
     },
 
     /** Unassigns `login` from the PR. */
-    "DELETE review/assignees": async (
-      { session },
-      ref,
-      url,
-      body,
-      _scopes,
-      _op,
-      req,
-      gh,
-      lease,
-    ): Promise<PrChecksPayload> => {
-      const { login } = asLoginBody(body);
-      requireOnline();
-      let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(session, gh!, hostCapabilities()).unassign(login);
-        ackStamp = checksWriteStamp(ref, session, lease!);
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-      });
-      return { ...poller.checks(ref), ackStamp };
+    "DELETE review/assignees": {
+      needs: ["assignees"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          url,
+          body,
+          _scopes,
+          _op,
+          req,
+          gh,
+          lease,
+        ): Promise<PrChecksPayload> => {
+          const { login } = asLoginBody(body);
+          requireOnline();
+          let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
+          await withOwnMutation(ref, async () => {
+            await changeOperationsOf(session, gh!, hostCapabilities()).unassign(login);
+            ackStamp = checksWriteStamp(ref, session, lease!);
+            await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+          });
+          return { ...poller.checks(ref), ackStamp };
+        },
+      },
     },
 
-    "GET mentionable": ({ session }, ref, url): Promise<MentionablePayload> =>
-      mentionable(session, url.searchParams.get("q") ?? ""),
+    "GET mentionable": {
+      needs: ["people"],
+      github: {
+        session: ({ session }, ref, url): Promise<MentionablePayload> =>
+          mentionable(session, url.searchParams.get("q") ?? ""),
+      },
+    },
 
-    "GET notes": async (entry): Promise<NotesPayload> => ({
-      // Pure path lookup reads no coverage
-      snapshotId: entry.session.snapshotId,
-      notes: await review.resolveNotes(entry.session, await entry.commitViews("shown")),
+    "GET notes": changeRoute(async (entry): Promise<NotesPayload> => await notesOf(entry)),
+
+    "POST notes": changeRoute(async (entry, url, body): Promise<NotesPayload> => {
+      const note = asNoteCreateBody(body);
+      return await writeNotes(entry, (state) => store.addNote(state, note));
     }),
 
-    "POST notes": async (entry, ref, url, body): Promise<NotesPayload> => {
-      store.addNote(entry.session.state, asNoteCreateBody(body));
-      review.persist(entry.session);
-      // Pure path lookup reads no coverage
-      return {
-        snapshotId: entry.session.snapshotId,
-        notes: await review.resolveNotes(entry.session, await entry.commitViews("shown")),
-      };
-    },
-
-    "GET marks": async (entry, ref, url, body, scopes): Promise<MarksPayload> => {
+    "GET marks": changeRoute(async (entry, url, body, scopes): Promise<MarksPayload> => {
       const mode = currentWhitespaceMode();
       let currentScopes = scopes;
       let preparedSession = entry.session;
@@ -11675,40 +12581,66 @@ export const startServer = async ({
             error instanceof ScopeNotResolvedError &&
             entry.session.ledger.session !== preparedSession
           ) {
-            preparedSession = review.asGitHubSession(entry.session.ledger.session);
-            currentScopes = await prepareScopes(ref, preparedSession, url, body, "GET marks");
+            preparedSession = entry.session.ledger.session;
+            currentScopes = await prepareScopes(entry.id, preparedSession, url, body, "GET marks");
             continue;
           }
           throw error;
         }
       }
       throw new Error("retry limit reached");
+    }),
+
+    "POST marks/batch": {
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, scopes, op): Promise<MarkBatchResponse> => {
+          return settleOperation(op, entry, ledgerReceipt, async () => {
+            const batch = asMarkBatchBody(body);
+            return await handleMarksBatch(entry, ref, batch);
+          });
+        },
+      },
+      // A mark checks the head it was made at: its turn in the lane starts by making the change's
+      // session current (`fresh`).
+      local: {
+        write: async (session, body) =>
+          markWritten(
+            await prefetchedReviewWrite(session, reviewWriteOfBatch(asMarkBatchBody(body)), () =>
+              localSessions.fresh(session.change),
+            ),
+          ),
+      },
     },
 
-    "POST marks/batch": async (entry, ref, url, body, scopes, op): Promise<MarkBatchResponse> => {
-      return settleOperation(op, entry, ledgerReceipt, async () => {
-        const batch = asMarkBatchBody(body);
-        return await handleMarksBatch(entry, ref, batch);
-      });
-    },
-
-    "POST marks": async (entry, ref, url, body, scopes, op): Promise<MarkBatchResponse> => {
-      return settleOperation(op, entry, ledgerReceipt, async () => {
-        return await handleMarksBatch(entry, ref, batchOfMark(asMarkBody(body)));
-      });
+    "POST marks": {
+      write: true,
+      github: {
+        session: async (entry, ref, url, body, scopes, op): Promise<MarkBatchResponse> => {
+          return settleOperation(op, entry, ledgerReceipt, async () => {
+            return await handleMarksBatch(entry, ref, batchOfMark(asMarkBody(body)));
+          });
+        },
+      },
+      local: {
+        write: async (session, body) =>
+          markWritten(
+            await prefetchedReviewWrite(
+              session,
+              reviewWriteOfBatch(batchOfMark(asMarkBody(body))),
+              () => localSessions.fresh(session.change),
+            ),
+          ),
+      },
     },
   };
 
-  // A declared operation's route (`…/<provider>/<name>`) is told apart from every PR route by its
-  // first segment, so no provider may be named as a PR route's tail begins: refused at startup,
-  // before the server listens. Read from the route tables themselves (and the UI-state write,
-  // served before them).
+  // A declared operation's route (`…/<provider>/<name>`) is told apart from every other change
+  // route by its first segment, so no provider may be named as a change route's tail begins:
+  // refused at startup, before the server listens. Read from the route table itself (and the
+  // UI-state write, served before it).
   const routeHeads = new Set(
-    [
-      ...Object.keys(prRoutes),
-      ...Object.entries(changeRoutes).flatMap(([key, { local }]) => (local ? [key] : [])),
-      "PUT ui-state",
-    ]
+    [...Object.keys(changeRoutes), "PUT ui-state"]
       .map((key) => key.slice(key.indexOf(" ") + 1).split("/")[0])
       .filter((head) => head !== undefined && !head.startsWith(":")),
   );
@@ -11717,6 +12649,515 @@ export const startServer = async ({
       throw new Error(`a local provider cannot be named ${name}: PR routes begin with it`);
     }
   }
+
+  /** The pattern routes of `changeRoutes`, tried in order once no route's key is the tail. */
+  const patternRoutes = Object.entries(changeRoutes).filter(
+    ([, entry]) => entry.match !== undefined,
+  );
+  /**
+   * The route `method` and `tail` name on a change, its key in `changeRoutes`, and its match on
+   * the tail (the tail, then a pattern's captures); null when no route is named so.
+   */
+  const routeOf = (method: string | undefined, tail: string): ChangeRouted | null => {
+    const key = `${method} ${tail}`;
+    const exact = Object.hasOwn(changeRoutes, key) ? changeRoutes[key] : undefined;
+    if (exact !== undefined && exact.match === undefined) {
+      return { key, entry: exact, params: [tail] };
+    }
+    for (const [pattern, entry] of patternRoutes) {
+      if (!pattern.startsWith(`${method} `)) continue;
+      const params = entry.match?.(tail) ?? null;
+      if (params !== null) return { key: pattern, entry, params };
+    }
+    return null;
+  };
+
+  /**
+   * Serves a request on a change's path, the one entry for every change route of every provider,
+   * once the change is classified and, for a local provider's, looked up (`parsePrPath`; one it
+   * does not serve is answered by `serveRefused`). The route is found (`routeOf`) and refused
+   * when the change is not served what it needs (`describeChange`), before any identity is
+   * chosen and before anything is opened or acquired; then the request is admitted (a local
+   * change's session entered, a GitHub PR's identity resolved and its session opened as its
+   * route asks) and dispatched to its provider's handler. A route a provider's path does not
+   * serve is answered as one that does not exist.
+   */
+  const serveChange = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    id: ChangeId,
+    tail: string,
+    state: ChangeRequestState,
+  ): Promise<void> => {
+    // The whitespace mode a local session read or refresh answers in: the request's, as it came.
+    const mode = currentWhitespaceMode();
+    const described = describeChange(id);
+    if (id.kind === "github") state.ref = id.ref;
+    const routed = routeOf(req.method, tail);
+    const missing = routed && missingCapability(described.capabilities, routed.entry.needs ?? []);
+    if (missing) throw new UnsupportedCapabilityError(missing);
+    routed?.entry.validate?.(id, routed.params);
+    const asked =
+      routed && SNAPSHOT_BINDING_ROUTES.has(routed.key) ? url.searchParams.get("snapshot") : null;
+    const snapshot: RouteSnapshot = {
+      asked,
+      bound: routed && SNAPSHOT_BOUND_ROUTES.has(routed.key) ? asked : null,
+    };
+    // What the body asks for is refused from the body alone, read first only where the change
+    // lacks what it may ask for.
+    let early: EarlyBody | null = null;
+    const bodyNeeds = routed?.entry.bodyNeeds;
+    if (bodyNeeds !== undefined && !described.capabilities[bodyNeeds.capability]) {
+      try {
+        early = { body: await readBody(req) };
+      } catch (error) {
+        early = { error };
+      }
+      if ("body" in early && bodyNeeds.asked(early.body)) {
+        throw new UnsupportedCapabilityError(bodyNeeds.capability);
+      }
+    }
+    if (id.kind === "local") {
+      const serve = routed?.entry.local;
+      // Not served on a local change: its session tells the client not to offer it.
+      if (!routed || serve === undefined) throw new UnservedOperationError(`${req.method} ${tail}`);
+      return await serveLocal(req, res, url, id, routed, serve, early, mode, snapshot);
+    }
+    const serve = routed?.entry.github;
+    if (!routed || serve === undefined) {
+      return await serveStatic(res, url.pathname, shell, shellPlatform);
+    }
+    return await serveGitHub(req, res, url, id.ref, routed, serve, early, state, snapshot);
+  };
+
+  /**
+   * A request on a change no provider serves as named: answered as its refusal, unless it names a
+   * registered local provider's change that provider no longer serves and its route reads only
+   * the change's records (`ChangeRouteEntry.unserved`), which serves it.
+   */
+  const serveRefused = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    refusal: PrPathRefusal,
+  ): Promise<void> => {
+    const { unserved } = refusal;
+    const routed = unserved === undefined ? null : routeOf(req.method, unserved.tail);
+    const serve = routed?.entry.unserved;
+    if (unserved !== undefined && routed && serve !== undefined) {
+      return answerRoute(
+        res,
+        await serve({ url, address: unserved.address, params: routed.params }),
+      );
+    }
+    const { status, code, error } = refusal.refused;
+    return sendJson(res, status, { error, code });
+  };
+
+  /** A route's answer, unless it answered itself (a stream, bytes). */
+  const answerRoute = (res: ServerResponse, answer: unknown): void => {
+    if (res.headersSent || res.writableEnded) return;
+    sendJson(res, 200, answer ?? { ok: true });
+  };
+
+  /**
+   * Serves a local change's route from its own session: nothing here chooses an identity or takes
+   * a lease. Every route but an unadmitted one runs on the session `localSessions.enter` admits,
+   * which a release waits for, made current under that admission. A write registers its
+   * operation id (`?op=&epoch=`) on the ledger this process holds before the change is entered
+   * (`registerOperation`, as a GitHub write's is), and runs in the change's lane.
+   */
+  const serveLocal = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    id: LocalChangeId,
+    { key, params }: ChangeRouted,
+    serve: LocalServe,
+    early: EarlyBody | null,
+    mode: WhitespaceMode,
+    snapshot: RouteSnapshot,
+  ): Promise<void> => {
+    if (early !== null && "error" in early) throw early.error;
+    const body = early !== null ? early.body : carriesBody(req.method) ? await readBody(req) : null;
+    const request: LocalRequest = {
+      req,
+      res,
+      url,
+      id,
+      params,
+      body,
+      mode,
+      snapshot: snapshot.asked,
+    };
+    if ("unadmitted" in serve) return answerRoute(res, await serve.unadmitted(request));
+    if ("declared" in serve) {
+      const [tail = "", provider, name = ""] = params;
+      const declares = changeDispatch.registrationOf(id).declares ?? [];
+      if (provider !== id.provider || !declares.includes(name)) {
+        throw new UnservedOperationError(`${req.method} ${tail}`);
+      }
+      return await writeLocal(res, url, id, (session) => runDeclared(session, name, body));
+    }
+    if ("write" in serve)
+      return await writeLocal(res, url, id, (session) => serve.write(session, body));
+    if ("before" in serve && serve.before !== undefined) await serve.before(id);
+    const { session, end } = await localSessions.enter(id);
+    // The snapshot serving the change once the route ran: none to serve once a release began.
+    const serving = (): string => {
+      if (session.ledger.closing) throw new NotOwnerError(changeKey(id));
+      return session.ledger.session.snapshotId;
+    };
+    try {
+      requireSnapshot(snapshot.bound, () => session.snapshotId);
+      let answer: unknown;
+      try {
+        answer =
+          "read" in serve
+            ? await serve.read({ ...request, session })
+            : await serve.change(
+                laneRouteChange(id, session),
+                url,
+                body,
+                await prepareScopes(id, session, url, body, key),
+                { signal: requestSignal(res) },
+              );
+      } catch (error) {
+        requireSnapshot(snapshot.bound, serving);
+        throw error;
+      }
+      requireSnapshot(snapshot.bound, serving);
+      return answerRoute(res, answer);
+    } finally {
+      end();
+    }
+  };
+
+  /**
+   * Runs `run`, a local change's write, under its operation id: registered on the ledger this
+   * process holds for the change (a retry after a lost answer is answered from the registry,
+   * not run again), then on the session the change is entered with, until it settles.
+   */
+  const writeLocal = async (
+    res: ServerResponse,
+    url: URL,
+    id: LocalChangeId,
+    run: (session: LocalSession) => Promise<LocalWritten>,
+  ): Promise<void> => {
+    const opId = url.searchParams.get("op");
+    const epochParam = url.searchParams.get("epoch");
+    const op =
+      opId !== null && epochParam !== null
+        ? registerOperation(res, owners.getChange(id), opId, epochParam)
+        : undefined;
+    if (op === null) return;
+    // Refused explicitly, never by a sweep of ids left pending: a write left unresolved on disk
+    // keeps its id pending on purpose (`settleOperation`).
+    let admitted: AdmittedLocalSession;
+    try {
+      admitted = await localSessions.enter(id);
+    } catch (error) {
+      op?.ops.refuse(op.id);
+      throw error;
+    }
+    const { session, end } = admitted;
+    try {
+      if (op !== undefined && session.ledger !== op.ledger) {
+        // The ownership the id was registered under ended before the write was admitted.
+        op.ops.refuse(op.id);
+        return sendStaleEpoch(res, session.ledger.epoch);
+      }
+      // The operation id settles on the write's own outcome (a `CommittedError` included),
+      // before a provider's failure is attributed to it.
+      const { answer } = await fromProvider(id.provider, () =>
+        settleOperation(op, { session }, carriedReceipt, () =>
+          storeCommitted(session, () => run(session)),
+        ),
+      );
+      return sendJson(res, 200, answer);
+    } finally {
+      end();
+    }
+  };
+
+  /**
+   * Serves a GitHub PR's route as the identity the PR is bound to. The request holds the PR's
+   * binding until its response ends, and is served as that binding's identity: a scoped read by
+   * the binding as it stands, every other route by resolving it (a request naming another
+   * identity is refused). A PR write is admitted only as that identity, its operation id
+   * registered and its ledger admitted, before its body is read; a session route then runs on
+   * the PR's session, opened and admitted until the response ends.
+   */
+  const serveGitHub = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    ref: PrRef,
+    { key: routeKey, entry: route, params }: ChangeRouted,
+    serve: GitHubServe,
+    early: EarlyBody | null,
+    state: ChangeRequestState,
+    snapshot: RouteSnapshot,
+  ): Promise<void> => {
+    // The request uses the PR's binding until its response ends: no eviction drops it (or the
+    // notice a write must ask about) between the resolve and the route (S4-05).
+    const release = bindings.hold(ref);
+    if (res.closed || res.destroyed) release();
+    else res.on("close", release);
+    let unservedError: unknown = null;
+    /** A scoped read's binding incarnation, as it stood when the read was admitted. */
+    let scopedRead: BindingIncarnation | null = null;
+    try {
+      // A request naming another identity than its PR's binding is refused here, before
+      // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
+      // when it names no identity it routes an unbound or fallback PR once (spec §8.1).
+      const named = namedIdentityOf(req, account.host().host);
+      if (route.scopedRead) {
+        // A scoped read is served by the PR's binding as it stands: none is resolved for it.
+        const live = bindings.incarnationOf(ref);
+        if (live === null) throw new BindingGoneError();
+        // As for every PR request: one naming another identity than its binding's is refused.
+        if (named && named.userId !== live.identity.userId) {
+          throw new IdentityChangedError(live.ctx);
+        }
+        scopedRead = live;
+        state.servedCtx = live.ctx;
+        stampBinding(res, account.host().host, live);
+        const stands = (): boolean => bindings.incarnationOf(ref)?.incarnation === live.incarnation;
+        // Checked again as its answer goes out, whichever route answers it: no answer, nor
+        // any part of a stream, outlives the binding it was read under. Only delivery is
+        // held: the requests it makes to GitHub are not pinned to this admission, so one that
+        // races an account switch may be sent as the account serving now, as a global
+        // route's is; its reply is refused here and never reaches the tab.
+        state.scopedGuard = guardScopedRead(res, stands);
+      } else {
+        const isGetActing = req.method === "GET" && params[0] === "acting";
+        const isWrite = req.method !== "GET" && req.method !== "HEAD";
+        const via = isGetActing && !named ? routeViaOf(url, account.host().host) : undefined;
+        state.servedCtx = await bindings.resolve(ref, named, {
+          exact: !isGetActing,
+          // A GitHub-mutating write (named or not) or any named write on a PR not routed yet
+          // routes it first; see `resolve`.
+          write: !isWrite ? undefined : route.mutation === "github" ? "content" : "other",
+          ...(isGetActing && !named ? { route: via === undefined ? {} : { via } } : {}),
+        });
+        // Its answer is stamped as a scoped read's is: the binding the content was read under,
+        // which minting its asset URLs names.
+        const live = bindings.incarnationOf(ref);
+        if (live !== null) stampBinding(res, account.host().host, live);
+      }
+      state.stamp(state.servedCtx.account);
+      state.servedGeneration = state.servedCtx.account.generation();
+    } catch (error) {
+      unservedError = error;
+      if (error instanceof IdentityChangedError) state.stamp(error.served.account);
+    }
+    /** The identity this PR request resolved; a route with none never runs (`unservedError`). */
+    const servedOrRefused = (): IdentityContext => {
+      if (!state.servedCtx) throw new AccountChangedError("account changed");
+      return state.servedCtx;
+    };
+    // Every PR-scoped request opens (or reuses) its session, then reports
+    // that access to the poller via `touch` — marking the PR hot and
+    // seeding its tracked baseline on a genuinely fresh (never-before-
+    // tracked) open, but NEVER resetting an already-tracked PR just
+    // because this recomputed-from-the-session baseline happens to differ
+    // (see `Poller.touch`'s doc for why `track` itself would be wrong
+    // here). `POST refresh`'s own re-track (below) uses `track` directly —
+    // that IS one of the two moments an unconditional reset is correct.
+    // Deliberate exception to the 400-before-503 ordering the error mapping
+    // below establishes: this runs BEFORE any per-route param validation, so
+    // on a never-opened PR an invalid `?from=`/`?since=` reports the open's
+    // 503 (offline) rather than the param's 400. It cannot be otherwise — a
+    // scope param is only meaningful against the session's commit list, so
+    // there is nothing to validate it against until the session exists. Every
+    // route whose params DON'T depend on the session still validates first,
+    // inside the route.
+    const openTracked = async (): Promise<SessionEntry> => {
+      const entry = await sessions.open(ref, boundDepsOf(servedOrRefused()));
+      // The request is admitted for the PR until its response is done
+      // (streams included): a release waits for it, and one that already
+      // began answers owner_changed here (spec §2.5).
+      const end = entry.session.ledger.admit();
+      // A client that went away while the PR was opening has already
+      // closed its response: nothing will end the request later.
+      if (res.closed || res.destroyed) end();
+      else res.on("close", end);
+      seedFingerprints(ref, entry.session);
+      startCarryOver(ref, entry.session);
+      poller.touch(ref, statusBaseline(entry.session));
+      triggerViewerRefresh(ref, entry, ctxOf(entry.session).account, (r, e) =>
+        refreshViewerStateForEntry(r, e),
+      );
+      return entry;
+    };
+    const checkRawIncarnation = (): void => {
+      const asked = url.searchParams.get("incarnation");
+      if (asked === null) return;
+      if (
+        scopedRead === null ||
+        scopedRead.incarnation !== asked ||
+        bindings.incarnationOf(ref)?.incarnation !== asked
+      ) {
+        throw new BindingGoneError();
+      }
+    };
+    const directRequest = (
+      body: unknown,
+      admission: GitHubRequest["admission"],
+    ): GitHubRequest => ({
+      req,
+      res,
+      url,
+      ref,
+      params,
+      body,
+      served: servedOrRefused,
+      scopedRead,
+      checkRawIncarnation,
+      openSession: openTracked,
+      admission,
+      answerAsset: state.answerAsset,
+      stamp: state.stamp,
+      snapshot: snapshot.asked,
+    });
+    if (route.identityFree && "direct" in serve) {
+      return await serve.direct(directRequest(null, undefined));
+    }
+    if (unservedError !== null) throw unservedError;
+
+    const op = url.searchParams.get("op");
+    const epochParam = url.searchParams.get("epoch");
+    let preAdmitted: {
+      writeCtx: IdentityContext | undefined;
+      admission: { lease: Lease; github: GitHub } | undefined;
+    } | null = null;
+    if (!("direct" in serve)) {
+      // A write is admitted only as the PR's bound identity: its account, revision and
+      // client. Checked before its operation id is registered, so a refusal the client retries
+      // under the same id once answered (`account-unconfirmed`, `identity-unanswered`, "Post
+      // as") records nothing under it.
+      let writeCtx: IdentityContext | undefined;
+      if (route.mutation !== undefined) {
+        if (!state.servedCtx) throw new AccountChangedError("account changed");
+        if (route.mutation === "github" && bindings.notice(ref) !== null) {
+          throw new IdentityUnansweredError();
+        }
+        writeCtx = state.servedCtx;
+      }
+      const admission = writeCtx
+        ? await admitMutation(writeCtx.account, writeCtx.github, req, bindings.incarnationOf(ref))
+        : undefined;
+      // A local review write (a mark, a check, an Undo) needs no writable account, but runs
+      // only under the binding its gesture started under, as every PR write does.
+      if (route.write && !writeCtx) admitIncarnation(req, bindings.incarnationOf(ref));
+      preAdmitted = { writeCtx, admission };
+      if (route.write && op !== null && epochParam !== null) {
+        const held = owners.get(`${ref.owner}/${ref.repo}`, ref.number);
+        state.writeOpContext = registerOperation(res, held, op, epochParam, (ledger) => {
+          state.endWriteAdmit = ledger.admit();
+        });
+        if (state.writeOpContext === null) return;
+      }
+    }
+    let body: unknown = null;
+    if (early !== null && "error" in early) throw early.error;
+    if (early !== null) body = early.body;
+    else if (carriesBody(req.method)) body = await readBody(req);
+    // What the body asks for is refused here, before a session is opened or GitHub is asked
+    // anything.
+    if (route.bodyNeeds?.asked(body)) {
+      requireCapability(hostCapabilities(), route.bodyNeeds.capability);
+    }
+    if ("direct" in serve) {
+      let leased: GitHubRequest["admission"];
+      if (route.lease) {
+        const ctx = servedOrRefused();
+        leased = await admitMutation(ctx.account, ctx.github, req, bindings.incarnationOf(ref));
+      }
+      return await serve.direct(directRequest(body, leased));
+    }
+    const writeCtx = preAdmitted?.writeCtx;
+    const admission = preAdmitted?.admission;
+    let entry: SessionEntry;
+    let rebuiltEntry = false;
+    try {
+      entry = await openTracked();
+    } catch (error) {
+      if (routeKey === "POST refresh" && error instanceof LocalCopyGoneError) {
+        entry = await rebuildForRefresh(ref, servedOrRefused());
+        const end = entry.session.ledger.admit();
+        if (res.closed || res.destroyed) end();
+        else res.on("close", end);
+        rebuiltEntry = true;
+      } else {
+        throw error;
+      }
+    }
+    if (route.write && !state.endWriteAdmit) {
+      state.endWriteAdmit = entry.session.ledger.admit();
+    }
+    // The binding moved between admission and the open: the session that would serve
+    // the write is another identity's. Refused, never re-routed.
+    if (writeCtx && entry.session.account !== writeCtx.account) {
+      throw new AccountChangedError("session identity changed");
+    }
+    requireSnapshot(snapshot.bound, () => entry.session.snapshotId);
+    if (state.writeOpContext && entry.session.ledger !== state.writeOpContext.ledger) {
+      return sendStaleEpoch(res, entry.session.ledger.epoch);
+    }
+    try {
+      let scopes: RequestScopes;
+      try {
+        scopes = await prepareScopes(githubChangeRef(ref), entry.session, url, body, routeKey);
+      } catch (error) {
+        if (routeKey === "POST refresh" && !rebuiltEntry && error instanceof LocalCopyGoneError) {
+          entry = await rebuildForRefresh(ref, servedOrRefused());
+          const end = entry.session.ledger.admit();
+          if (res.closed || res.destroyed) end();
+          else res.on("close", end);
+          rebuiltEntry = true;
+          scopes = await prepareScopes(githubChangeRef(ref), entry.session, url, body, routeKey);
+        } else {
+          throw error;
+        }
+      }
+      const signal = requestSignal(res);
+      const result = ("change" in serve
+        ? await serve.change(githubRouteChange(entry, ref), url, body, scopes, { signal })
+        : await serve.session(
+            entry,
+            ref,
+            url,
+            body,
+            scopes,
+            state.writeOpContext ?? undefined,
+            req,
+            admission?.github,
+            admission?.lease,
+            {
+              ...(rebuiltEntry ? { rebuilt: true } : {}),
+              signal,
+              served: servedOrRefused(),
+            },
+          )) ?? {
+        ok: true,
+      };
+      // The identity it was served as was removed while it ran: its answer is void. A write
+      // its operation id committed is answered committed all the same, with nothing it read.
+      if (state.servedCtx && !identities.isLive(state.servedCtx)) {
+        const settled = state.writeOpContext?.ops.peek(state.writeOpContext.id);
+        if (settled?.status === "committed") return sendCommittedOperation(res, settled);
+        throw new AccountChangedError("account changed");
+      }
+      requireSnapshot(snapshot.bound, () => sessions.peekEntry(ref)?.session?.snapshotId);
+      return sendJson(res, 200, result);
+    } catch (error) {
+      requireSnapshot(snapshot.bound, () => sessions.peekEntry(ref)?.session?.snapshotId);
+      throw error;
+    }
+  };
 
   // A launch target naming a locator is the dispatcher's, with no account: a local change opens
   // through its provider before listening, as a launch PR does; a GitHub locator is resolved as
@@ -11755,57 +13196,6 @@ export const startServer = async ({
   if (pendingLaunchTarget !== null) {
     void startPendingResolution();
   }
-
-  /**
-   * `PATCH`/`DELETE .../notes/:id` — the one route shape needing a path
-   * param, so it is matched separately from the static `prRoutes` table
-   * rather than growing that table a param syntax for one endpoint.
-   */
-  const NOTE_ID_TAIL = /^notes\/([^/]+)$/;
-  const WRITE_ROUTES = new Set([
-    "POST reviewed",
-    "POST reviewed/bulk",
-    "POST marks",
-    "POST marks/batch",
-    "POST review/undo",
-    "POST review/comments",
-    "PATCH review/comments",
-    "DELETE review/comments",
-    "POST review/replies",
-    "POST review/resolve",
-    "POST review/unresolve",
-    "POST review/reactions",
-    "POST review/body",
-    "POST review/submit",
-    "DELETE review",
-    "POST review/conversation",
-    "PATCH review/conversation",
-    "DELETE review/conversation",
-    "PATCH review/reviews",
-    "POST outbox/adopt",
-    "POST outbox/discard",
-    "POST outbox/requeue",
-    "PATCH review/description",
-  ]);
-
-  const noteIdRoute = async (
-    method: string,
-    entry: SessionEntry,
-    id: string,
-    body: unknown,
-  ): Promise<NotesPayload> => {
-    const found =
-      method === "PATCH"
-        ? store.updateNote(entry.session.state, id, asNotePatchBody(body)) !== null
-        : store.removeNote(entry.session.state, id);
-    if (!found) throw new BadRequest(`no note with id ${id}`);
-    review.persist(entry.session);
-    // Pure path lookup reads no coverage
-    return {
-      snapshotId: entry.session.snapshotId,
-      notes: await review.resolveNotes(entry.session, await entry.commitViews("shown")),
-    };
-  };
 
   /**
    * The auth payload: each stored identity's status from what is known of it (a live
@@ -11943,7 +13333,7 @@ export const startServer = async ({
       const deliveredError = launchError;
       launchError = null;
       return {
-        initialPr: currentInitialPr ? wireRefOrNull(currentInitialPr) : null,
+        initialPr: currentInitialPr ? wireOrNull(currentInitialPr) : null,
         launchError: deliveredError,
         currentRepo,
         viewer,
@@ -12300,7 +13690,7 @@ export const startServer = async ({
       // hints stand.
       const actingKeys = Object.keys(presence.acting ?? {});
       if (accepted && actingKeys.length === 0) bindings.noteRemembered(window, new Map());
-      else if (accepted && !actingKeys.every(isRegisteredLocal)) {
+      else if (accepted && !actingKeys.every(servedWithoutAccount)) {
         const host = account.host().host;
         const hinted = new Map(
           githubHints.flatMap(([id, key]) => {
@@ -12540,7 +13930,7 @@ export const startServer = async ({
             id.kind === "github"
               ? {
                   ...wireActivity(account.host().host, id.ref, poller.activity(id.ref)),
-                  ref: wireRef(id),
+                  ref: wire(id),
                 }
               : await localActivity(id);
           return [key, activity] as const;
@@ -12592,7 +13982,7 @@ export const startServer = async ({
       for (const { key, id } of prs) {
         if (id.kind === "local") continue;
         const identity = answered.identities[key];
-        if (identity) byKey[key] = { ...identity, ref: wireRef(id) };
+        if (identity) byKey[key] = { ...identity, ref: wire(id) };
       }
       return { ...answered, identities: byKey };
     },
@@ -12613,7 +14003,7 @@ export const startServer = async ({
       if (located !== undefined && "refused" in located) {
         throw new ChangeRefusedError(located.refused);
       }
-      if (located !== undefined) return located;
+      if (located !== undefined) return { ref: wire(located.id) };
       // Bare numbers scope to gh's resolved base repo (upstream in a fork). A URL opens only when
       // it is on the configured host's web origin, and an `/issues/N` link opens as PR N: GitHub
       // serves a PR at its issue URL too, and a comment link the reader clicks is one the server
@@ -12633,7 +14023,7 @@ export const startServer = async ({
           read?.refusal === "needs-repo" ? read.reason : `cannot parse PR reference: ${text}`,
         );
       }
-      const wired = wiredPrText(account.host().host, read.ref);
+      const wired = wiredPrText(wireOrNull, account.host().host, read.ref);
       if (!("ref" in wired)) throw new BadRequest(wired.reason);
       return { ref: wired.ref };
     },
@@ -12655,6 +14045,7 @@ export const startServer = async ({
             capabilities: hostCapabilities(),
           }),
         resolveLocator: (locator) => changeDispatch.resolveLocator(locator),
+        wire: wireOrNull,
       });
     },
 
@@ -12783,9 +14174,8 @@ export const startServer = async ({
       if (!result.ok) return sendJson(res, result.status, { error: result.error });
       sendUntrustedBytes(res, result.bytes, result.contentType, cacheControl, result.filename);
     };
-    // The body, read first for a route whose body names changes (so they are classified with
-    // the rest), or for a route whose body can ask for a capability the host's column declares
-    // false (so that refusal comes before routing).
+    // The body, read first for a route whose body names changes, so they are classified with
+    // the rest.
     let earlyBody: { body: unknown } | { error: unknown } | null = null;
     const inputs = CHANGE_INPUTS[`${req.method} ${url.pathname}`];
     if (inputs?.body) {
@@ -12801,10 +14191,10 @@ export const startServer = async ({
     // the account: no revision stamp, no account read.
     const pathNamed = parsePrPath(url.pathname, changeDispatch);
     let localOnly: boolean[] = [];
-    if (pathNamed !== null) localOnly = ["lookup" in pathNamed];
+    if (pathNamed !== null) localOnly = [!classifiedNeedsAccount(pathNamed)];
     else if (inputs && !(earlyBody && "error" in earlyBody)) {
       try {
-        localOnly = inputs.texts(url, earlyBody?.body).map(isRegisteredLocal);
+        localOnly = inputs.texts(url, earlyBody?.body).map(servedWithoutAccount);
       } catch {
         localOnly = [];
       }
@@ -12812,7 +14202,7 @@ export const startServer = async ({
       // A UI-state bucket write names its change in the path, though no session serves it.
       try {
         const named = uiStatePrLocator(req.method, url.pathname);
-        if (named !== null) localOnly = [isRegisteredLocal(named)];
+        if (named !== null) localOnly = [servedWithoutAccount(named)];
       } catch {
         localOnly = [];
       }
@@ -12831,11 +14221,7 @@ export const startServer = async ({
     } else {
       prPath = pathNamed;
     }
-    const local = prPath && "id" in prPath && prPath.id.kind === "local" ? prPath.id : null;
-    if (prPath && "refused" in prPath) {
-      const { status, code, error } = prPath.refused;
-      return sendJson(res, status, { error, code });
-    }
+    if (prPath && "refused" in prPath) return await serveRefused(req, res, url, prPath);
     if (isGatedWrite(req.method, url.pathname, pathNamed !== null) && !speaksCurrentProtocol(req)) {
       const { status, code, error } = clientOutdatedRefusal;
       return sendJson(res, status, { error, code });
@@ -12855,105 +14241,6 @@ export const startServer = async ({
       }
       const urls = asked.urls.map((text) => accountFreeAssetUrl(text, req.headers.host));
       return sendJson<AssetUrlsPayload>(res, 200, { urls });
-    }
-    // The PR's provider is decided first: a local change is served by its own provider, before
-    // anything below chooses an identity, takes a lease or registers an operation.
-    if (prPath && local) {
-      try {
-        return await serveLocalChange(req, res, url, local, prPath.tail);
-      } catch (error) {
-        earlyError = { error };
-      }
-    }
-    const scoped =
-      prPath && prPath.id.kind === "github" ? { ref: prPath.id.ref, tail: prPath.tail } : null;
-    const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
-    const routed = scoped ? routeOf(req.method, scoped.tail) : null;
-    // A route's own capability is refused from the host's column alone: before the PR's
-    // identity is resolved (and so routed), a session is opened or GitHub is asked anything.
-    const missing = routed && missingCapability(hostCapabilities(), routed.entry.needs ?? []);
-    let refusal: UnsupportedCapabilityError | null = missing
-      ? new UnsupportedCapabilityError(missing)
-      : null;
-    // The identity a PR route is served as, resolved once, and recorded as serving the PR.
-    // A resolution that fails leaves none: the route answers its error, stamped as the default.
-    let servedCtx: IdentityContext | undefined;
-    // The served account's generation when it was resolved: reach is recorded only in it.
-    let servedGeneration = 0;
-    let unservedError: unknown = null;
-    /** A scoped read's binding incarnation, as it stood when the read was admitted. */
-    let scopedRead: BindingIncarnation | null = null;
-    /** A scoped read's answer, held to that incarnation (`guardScopedRead`). */
-    let scopedGuard: ScopedReadGuard | null = null;
-    if (scoped && refusal === null) {
-      // The request uses the PR's binding until its response ends: no eviction drops it (or
-      // the notice a write must ask about) between the resolve and the route (S4-05).
-      const release = bindings.hold(scoped.ref);
-      if (res.closed || res.destroyed) release();
-      else res.on("close", release);
-      const bodyNeeds = routed?.entry.bodyNeeds;
-      if (bodyNeeds && !hostCapabilities()[bodyNeeds.capability]) {
-        try {
-          const body = await readBody(req);
-          earlyBody = { body };
-          if (bodyNeeds.asked(body)) refusal = new UnsupportedCapabilityError(bodyNeeds.capability);
-        } catch (error) {
-          earlyBody = { error };
-        }
-      }
-    }
-    if (scoped && refusal === null) {
-      try {
-        // A request naming another identity than its PR's binding is refused here, before
-        // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
-        // when it names no identity it routes an unbound or fallback PR once (spec §8.1).
-        const named = namedIdentityOf(req, account.host().host);
-        if (routed?.entry.scopedRead) {
-          // A scoped read is served by the PR's binding as it stands: none is resolved for it.
-          const live = bindings.incarnationOf(scoped.ref);
-          if (live === null) throw new BindingGoneError();
-          // As for every PR request: one naming another identity than its binding's is refused.
-          if (named && named.userId !== live.identity.userId) {
-            throw new IdentityChangedError(live.ctx);
-          }
-          scopedRead = live;
-          servedCtx = live.ctx;
-          stampBinding(res, account.host().host, live);
-          const ref = scoped.ref;
-          const stands = (): boolean =>
-            bindings.incarnationOf(ref)?.incarnation === live.incarnation;
-          // Checked again as its answer goes out, whichever route answers it: no answer, nor
-          // any part of a stream, outlives the binding it was read under. Only delivery is
-          // held: the requests it makes to GitHub are not pinned to this admission, so one that
-          // races an account switch may be sent as the account serving now, as a global
-          // route's is; its reply is refused here and never reaches the tab.
-          scopedGuard = guardScopedRead(res, stands);
-        } else {
-          const isGetActing = req.method === "GET" && scoped.tail === "acting";
-          const isWrite = req.method !== "GET" && req.method !== "HEAD";
-          const via = isGetActing && !named ? routeViaOf(url, account.host().host) : undefined;
-          servedCtx = await bindings.resolve(scoped.ref, named, {
-            exact: !isGetActing,
-            // A GitHub-mutating write (named or not) or any named write on a PR not routed yet
-            // routes it first; see `resolve`.
-            write: !isWrite
-              ? undefined
-              : GITHUB_MUTATION_ROUTES.has(routeKey)
-                ? "content"
-                : "other",
-            ...(isGetActing && !named ? { route: via === undefined ? {} : { via } } : {}),
-          });
-          // Its answer is stamped as a scoped read's is: the binding the content was read under,
-          // which minting its asset URLs names.
-          const live = bindings.incarnationOf(scoped.ref);
-          if (live !== null) stampBinding(res, account.host().host, live);
-        }
-        stampAccount = servedCtx.account;
-        servedGeneration = servedCtx.account.generation();
-      } catch (error) {
-        unservedError = error;
-        if (error instanceof IdentityChangedError) stampAccount = error.served.account;
-      }
     }
     /**
      * The clone a LIVE session's `dir` points at can vanish out from under
@@ -12995,77 +14282,32 @@ export const startServer = async ({
       });
     };
 
-    const opIdMatch = scoped && req.method === "GET" ? OP_ID_TAIL.exec(scoped.tail) : null;
-    if (scoped && opIdMatch?.[1]) {
-      const slug = `${scoped.ref.owner}/${scoped.ref.repo}`;
-      return sendJson(
-        res,
-        200,
-        operationStatus(
-          owners.get(slug, scoped.ref.number),
-          legacyKeyOfSlug(slug, scoped.ref.number),
-          decodeURIComponent(opIdMatch[1]),
-          url.searchParams.get("epoch"),
-        ),
-      );
-    }
-
-    const op = url.searchParams.get("op");
-    const epochParam = url.searchParams.get("epoch");
-    let writeOpContext: { ledger: Ledger; ops: OperationRegistry; id: string } | null = null;
-    let endWriteAdmit: (() => void) | undefined;
-    let preAdmitted: {
-      writeCtx: IdentityContext | undefined;
-      admission: { lease: Lease; github: GitHub } | undefined;
-    } | null = null;
+    // What a change route's admission leaves for its error answer and its end (`serveChange`).
+    const change: ChangeRequestState = {
+      ref: null,
+      servedCtx: undefined,
+      servedGeneration: 0,
+      scopedGuard: null,
+      writeOpContext: null,
+      endWriteAdmit: undefined,
+      stamp: (served) => {
+        stampAccount = served;
+      },
+      answerAsset,
+    };
     try {
       if (earlyError !== null) throw earlyError.error;
-      if (refusal !== null) throw refusal;
-      if (unservedError !== null) throw unservedError;
-      const matchedPrRoute = scoped && prRoutes[routeKey];
-      const isWritePrRoute = Boolean(matchedPrRoute && WRITE_ROUTES.has(routeKey));
-      if (matchedPrRoute && scoped) {
-        // A write is admitted only as the PR's bound identity: its account, revision and
-        // client. Checked before its operation id is registered, so a refusal the client retries
-        // under the same id once answered (`account-unconfirmed`, `identity-unanswered`, "Post
-        // as") records nothing under it.
-        let writeCtx: IdentityContext | undefined;
-        if (MUTATION_ROUTES.has(routeKey)) {
-          if (!servedCtx) throw new AccountChangedError("account changed");
-          if (GITHUB_MUTATION_ROUTES.has(routeKey) && bindings.notice(scoped.ref) !== null) {
-            throw new IdentityUnansweredError();
-          }
-          writeCtx = servedCtx;
-        }
-        const admission = writeCtx
-          ? await admitMutation(
-              writeCtx.account,
-              writeCtx.github,
-              req,
-              bindings.incarnationOf(scoped.ref),
-            )
-          : undefined;
-        // A local review write (a mark, a check, an Undo) needs no writable account, but runs
-        // only under the binding its gesture started under, as every PR write does.
-        if (isWritePrRoute && !writeCtx) admitIncarnation(req, bindings.incarnationOf(scoped.ref));
-        preAdmitted = { writeCtx, admission };
-        if (isWritePrRoute && op !== null && epochParam !== null) {
-          const held = owners.get(`${scoped.ref.owner}/${scoped.ref.repo}`, scoped.ref.number);
-          writeOpContext = registerOperation(res, held, op, epochParam, (ledger) => {
-            endWriteAdmit = ledger.admit();
-          });
-          if (writeOpContext === null) return;
-        }
+      // Every change route, whichever provider serves the change, enters here: the change was
+      // classified (and a local one looked up) first, before anything chooses an identity, takes
+      // a lease or registers an operation.
+      if (prPath && "id" in prPath) {
+        return await serveChange(req, res, url, prPath.id, prPath.tail, change);
       }
       const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
       let body: unknown = null;
       if (earlyBody && "error" in earlyBody) throw earlyBody.error;
       if (earlyBody) body = earlyBody.body;
       else if (hasBody) body = await readBody(req);
-      // What the body asks for is refused here, before a session is opened or GitHub is asked
-      // anything.
-      const bodyNeeds = routed?.entry.bodyNeeds;
-      if (bodyNeeds?.asked(body)) requireCapability(hostCapabilities(), bodyNeeds.capability);
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) {
         const isAuthRoute = url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/");
@@ -13266,479 +14508,10 @@ export const startServer = async ({
           rawCache: IMMUTABLE_BYTES_CACHE,
         });
       }
-      /** The identity this PR request resolved; a route with none never gets here (`unservedError`). */
-      const servedOrRefused = (): IdentityContext => {
-        if (!servedCtx) throw new AccountChangedError("account changed");
-        return servedCtx;
-      };
-      // Every PR-scoped request opens (or reuses) its session, then reports
-      // that access to the poller via `touch` — marking the PR hot and
-      // seeding its tracked baseline on a genuinely fresh (never-before-
-      // tracked) open, but NEVER resetting an already-tracked PR just
-      // because this recomputed-from-the-session baseline happens to differ
-      // (see `Poller.touch`'s doc for why `track` itself would be wrong
-      // here). `POST refresh`'s own re-track (below) uses `track` directly —
-      // that IS one of the two moments an unconditional reset is correct.
-      // Deliberate exception to the 400-before-503 ordering the error mapping
-      // below establishes: this runs BEFORE any per-route param validation, so
-      // on a never-opened PR an invalid `?from=`/`?since=` reports the open's
-      // 503 (offline) rather than the param's 400. It cannot be otherwise — a
-      // scope param is only meaningful against the session's commit list, so
-      // there is nothing to validate it against until the session exists. Every
-      // route whose params DON'T depend on the session still validates first,
-      // inside the route.
-      const openTracked = async (ref: PrRef): Promise<SessionEntry> => {
-        const entry = await sessions.open(ref, boundDepsOf(servedOrRefused()));
-        // The request is admitted for the PR until its response is done
-        // (streams included): a release waits for it, and one that already
-        // began answers owner_changed here (spec §2.5).
-        const end = entry.session.ledger.admit();
-        // A client that went away while the PR was opening has already
-        // closed its response: nothing will end the request later.
-        if (res.closed || res.destroyed) end();
-        else res.on("close", end);
-        seedFingerprints(ref, entry.session);
-        startCarryOver(ref, entry.session);
-        poller.touch(ref, statusBaseline(entry.session));
-        triggerViewerRefresh(ref, entry, ctxOf(entry.session).account, (r, e) =>
-          refreshViewerStateForEntry(r, e),
-        );
-        return entry;
-      };
-      const checkRawIncarnation = (): void => {
-        const asked = url.searchParams.get("incarnation");
-        if (asked === null) return;
-        if (
-          scoped === null ||
-          scopedRead === null ||
-          scopedRead.incarnation !== asked ||
-          bindings.incarnationOf(scoped.ref)?.incarnation !== asked
-        ) {
-          throw new BindingGoneError();
-        }
-      };
-      // The URLs a PR's assets are read through, minted for the binding the content was read
-      // under: refused once that binding has ended, so content read as one identity is never
-      // read as another's.
-      if (scoped && req.method === "POST" && scoped.tail === "asset-urls") {
-        const asked = asAssetUrlsBody(body);
-        const live = servedOrRefused();
-        if (scopedRead?.incarnation !== asked.incarnation) throw new BindingGoneError();
-        const prefix = url.pathname.slice(0, -"asset-urls".length);
-        const host = live.account.host().host;
-        const urls = asked.urls.map((text) =>
-          classifyAssetUrl(text, req.headers.host, (target) => {
-            if (!assetEntry(target, host)) return null;
-            const token = assetTokens.mint({
-              url: target.toString(),
-              change: legacyKey(scoped.ref),
-              incarnation: asked.incarnation,
-            });
-            return `${prefix}asset/${token}`;
-          }),
-        );
-        return sendJson<AssetUrlsPayload>(res, 200, { urls });
-      }
-      // An asset read through a minted URL: only for the PR and binding incarnation it names,
-      // checked at entry and again right before its bytes; never stored (`no-store`), so every
-      // reuse asks again.
-      const assetTail = scoped && req.method === "GET" ? ASSET_TAIL.exec(scoped.tail) : null;
-      if (scoped && assetTail?.[1]) {
-        const named = assetTokens.redeem(assetTail[1]);
-        if (named === null || named.change !== legacyKey(scoped.ref)) {
-          return sendJson(res, 404, { error: "no such asset" });
-        }
-        if (scopedRead?.incarnation !== named.incarnation) throw new BindingGoneError();
-        return await answerAsset(new URL(named.url), servedOrRefused().account, SCOPED_BYTES_CACHE);
-      }
-      // A repo read of the PR's own repository, in its session's clone, as its identity.
-      const repoTail =
-        scoped && (req.method === "GET" || req.method === "POST")
-          ? REPO_TAIL.exec(scoped.tail)
-          : null;
-      if (scoped && repoTail) {
-        if (req.method === "GET" && repoTail[3] === "raw") checkRawIncarnation();
-        // The repository is the one its session opened at: where the PR is now, which a
-        // renamed or transferred repository moved it to, never the slug the locator still names.
-        const { session } = await openTracked(scoped.ref);
-        const [owner = "", name = ""] = session.repo.split("/");
-        const read = scopedRepoRead(repoTail, { owner, repo: name });
-        const served = servedOrRefused();
-        return await serveRepoRead(res, url, req.method, body, {
-          ...read,
-          select: async () => session.dir,
-          change: githubChangeRef({ owner: read.owner, repo: read.repo, number: 0 }),
-          // Its line history is read for the PR's own session, as the PR route's is.
-          producer: () => session,
-          // Its history is downloaded as the PR's binding, never another PR's identity.
-          deepenWith: () => served.github,
-          rawCache: SCOPED_BYTES_CACHE,
-          checkRawIncarnation,
-        });
-      }
-      // A hovercard read as the PR's identity: never another's, and never once its binding ended.
-      const userTail = scoped && req.method === "GET" ? USER_TAIL.exec(scoped.tail) : null;
-      if (scoped && userTail?.[1]) {
-        const login = loginOfSegment(userTail[1]);
-        const profile = await profileReadAs(servedOrRefused())(login);
-        const { status, body: answer } = profileAnswer(login, profile);
-        return sendJson(res, status, answer);
-      }
-      const noteIdMatch = scoped && NOTE_ID_TAIL.exec(scoped.tail);
-      if (scoped && noteIdMatch?.[1] && (req.method === "PATCH" || req.method === "DELETE")) {
-        const entry = await openTracked(scoped.ref);
-        const id = decodeURIComponent(noteIdMatch[1]);
-        return sendJson(res, 200, await noteIdRoute(req.method, entry, id, body));
-      }
-      if (scoped && scoped.tail === "line-history" && req.method === "GET") {
-        const entry = await openTracked(scoped.ref);
-        const reqSnapshotId = url.searchParams.get("snapshot");
-        if (reqSnapshotId !== null && entry.session.snapshotId !== reqSnapshotId) {
-          throw new SnapshotChangedError(entry.session.snapshotId);
-        }
-        try {
-          await prepareScopes(scoped.ref, entry.session, url, body, "GET line-history");
-          const known = await requireKnownRev(entry.session, url.searchParams.get("rev"));
-          // The walk id hashes the start: one commit, one spelling (`B^` and B's parent's oid).
-          const rev = await resolveRev(entry.session.dir, known);
-          if (!rev) throw new BadRequest(`unknown revision: ${known}`);
-          const path = await requireKnownPath(entry, url.searchParams.get("path"));
-          let params: LineHistoryParams;
-          try {
-            params = parseLineHistoryParams(url, rev, path);
-          } catch (error) {
-            if (error instanceof LineHistoryParamError) throw new BadRequest(error.message);
-            throw error;
-          }
-          ensureHistoryOnDemand(entry.session);
-          return await serveLineHistory(res, entry.session, params, {
-            correspond: correspondenceService(),
-          });
-        } catch (error) {
-          // Blame can't run in this repository at all: the request's 400.
-          if (error instanceof git.BlameConfigError && !res.headersSent) {
-            throw new BadRequest(error.message);
-          }
-          throw error;
-        }
-      }
-      if (scoped && scoped.tail === "raw" && req.method === "GET") {
-        checkRawIncarnation();
-        const entry = await openTracked(scoped.ref);
-        const reqSnapshotId = url.searchParams.get("snapshot");
-        if (reqSnapshotId !== null && entry.session.snapshotId !== reqSnapshotId) {
-          throw new SnapshotChangedError(entry.session.snapshotId);
-        }
-        try {
-          const path = requireRepoPath(url.searchParams.get("path"));
-          await prepareScopes(scoped.ref, entry.session, url, body, "GET raw");
-          const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
-          const buf = await git.rawBlob(rev, path, entry.session.dir);
-          checkRawIncarnation();
-          if (reqSnapshotId !== null) {
-            const currentSnapshotId = sessions.peekEntry(scoped.ref)?.session?.snapshotId;
-            if (currentSnapshotId !== reqSnapshotId) {
-              throw new SnapshotChangedError(currentSnapshotId ?? "");
-            }
-          }
-          if (buf === null) {
-            return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
-          }
-          const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
-          sendUntrustedBytes(res, buf, contentType, SCOPED_BYTES_CACHE, posix.basename(path));
-          return;
-        } catch (error) {
-          if (reqSnapshotId !== null) {
-            const currentSnapshotId = sessions.peekEntry(scoped.ref)?.session?.snapshotId;
-            if (currentSnapshotId !== reqSnapshotId) {
-              throw new SnapshotChangedError(currentSnapshotId ?? "");
-            }
-          }
-          throw error;
-        }
-      }
-      // The tab's identity: no session, no clone, no GitHub request beyond loading a newly
-      // pinned account's credential (spec §8.2). `PUT` answers (and may remember the answer
-      // for the repo or owner, spec §7); `DELETE …/acting/remembered` forgets the remembered
-      // choice. Neither is a PR write: nothing posts to GitHub.
-      const isActing =
-        scoped &&
-        ((scoped.tail === "acting" && (req.method === "GET" || req.method === "PUT")) ||
-          (scoped.tail === "acting/remembered" && req.method === "DELETE"));
-      if (scoped && isActing) {
-        let remembered: RememberOutcome = "skipped";
-        if (req.method === "PUT") {
-          const { userId, remember } = asActingBody(body, account.host().host);
-          const key = legacyKey(scoped.ref);
-          const prevActing = bindings.acting(scoped.ref);
-          const prevUnconfirmedCtx =
-            prevActing !== null &&
-            prevActing.identity.userId !== userId &&
-            !prevActing.ctx.account.confirmed()
-              ? prevActing.ctx
-              : null;
-          // Capture deferred Viewed pushes before `rebind` -> `leavePr` drops `prevUnconfirmedCtx`'s slice.
-          const targetLivePrincipal = (() => {
-            if (!prevUnconfirmedCtx) return null;
-            const liveTarget = identities.liveFor({ userId });
-            const st = liveTarget?.account.state();
-            return st?.kind === "signed-in" ? st.principal : null;
-          })();
-          const prevSync = prevUnconfirmedCtx
-            ? perIdentity(prevUnconfirmedCtx).dispatch.viewedSync
-            : null;
-          const prevHadDeferredPushes =
-            prevSync !== null &&
-            (targetLivePrincipal !== null
-              ? prevSync.willOweOnSwitch(key, targetLivePrincipal)
-              : prevSync.syncStatus(key).pending.length > 0);
-          const answer = await bindings.rebind(
-            scoped.ref,
-            { userId },
-            namedIdentityOf(req, account.host().host),
-            remember,
-          );
-          remembered = answer.remember;
-          if (prevHadDeferredPushes) {
-            const nextActing = bindings.acting(scoped.ref);
-            const nextState = nextActing?.ctx.account.state();
-            if (
-              nextActing !== null &&
-              prevActing !== null &&
-              nextActing.identity.userId !== prevActing.identity.userId &&
-              nextState?.kind === "signed-in"
-            ) {
-              perIdentity(nextActing.ctx).dispatch.viewedSync.markOwed(key, nextState.principal);
-            }
-          }
-        } else if (req.method === "DELETE") {
-          // A stale tab naming another identity was refused at the entry (identity-changed).
-          await bindings.forget(scoped.ref, asForgetRememberedBody(body, account.host().host));
-        }
-        const acting = bindings.acting(scoped.ref);
-        if (acting === null) {
-          // Unbound: no identity is known yet. Signed out, the default answers signed-out as
-          // every PR route does; otherwise (a legacy install offline, a sign-in not yet
-          // recorded) the default serves the PR unbound and the tab names no identity.
-          const { account: defaultAccount } = identities.default;
-          if (defaultAccount.state().kind === "signed-out") throw new SignedOutError("signed out");
-          stampAccount = defaultAccount;
-          const unbound: PrActingRead = {
-            userId: null,
-            login: null,
-            label: null,
-            color: null,
-            revision: defaultAccount.revision(),
-            notice: null,
-            choices: [],
-          };
-          return sendJson(res, 200, actingWithKeys(account.host().host, scoped.ref, unbound));
-        }
-        stampAccount = acting.ctx.account;
-        const actingState = acting.ctx.account.state();
-        const payload: PrActingRead = {
-          userId: acting.identity.userId,
-          login: acting.login,
-          label: acting.label,
-          color: acting.color,
-          revision: acting.ctx.account.revision(),
-          notice: acting.notice,
-          choices: acting.choices,
-          // With nothing to choose between, the answer is as it was before choices existed.
-          // A refused write (a newer or unreadable file) reads as no choice.
-          ...(acting.choices.length > 0
-            ? { remembered: remembered === "refused" ? null : acting.remembered }
-            : {}),
-          ...(remembered === "refused" || remembered === "failed"
-            ? { rememberRefused: true as const }
-            : {}),
-          ...(acting.needsAuthorising.length > 0
-            ? { needsAuthorising: acting.needsAuthorising }
-            : {}),
-          // The tab's own copy, never the account's `error` (the sign-in screen's, which names
-          // no identity and points at options only that screen has).
-          ...(keychainRefused(acting.ctx)
-            ? {
-                keychainRefused: keychainRefusalWarning([acting.login], {
-                  again: actingState.kind === "signed-out" && actingState.refusedAgain === true,
-                }),
-              }
-            : {}),
-        };
-        return sendJson(res, 200, actingWithKeys(account.host().host, scoped.ref, payload));
-      }
-      // An attachment is a PR write (spec §8.3): admitted as the PR's identity, at its
-      // revision, and uploaded through its client. It needs no session, only the PR's repo.
-      // Not held by a re-route notice: the asset shows only once a comment embedding it posts
-      // (and that write asks), the identities are one person, and an upload needs only access
-      // to the repo.
-      if (scoped && req.method === "POST" && scoped.tail === "attachments") {
-        const ctx = servedOrRefused();
-        const { github: gh } = await admitMutation(
-          ctx.account,
-          ctx.github,
-          req,
-          bindings.incarnationOf(scoped.ref),
-        );
-        const file = asAttachmentFileBody(body);
-        const repo = `${scoped.ref.owner}/${scoped.ref.repo}`;
-        if (
-          !isKnownAttachmentRepo(
-            repo,
-            sessions.openRefs(),
-            store.listSessions(ctx.account.host().host),
-          )
-        ) {
-          throw new BadRequest(`repo is not one of the reviewed pull requests: ${repo}`);
-        }
-        // ALL validation before the offline guard: a 10MB-over-cap or wrong-type file is a 400
-        // whether or not the network is up, and reporting "you're offline" for it sends the
-        // user chasing the wrong problem.
-        const validated = attachments.validateAttachment(file);
-        requireOnline();
-        const uploaded: AttachmentPayload = {
-          url: await gh.uploadUserAttachmentAsync({ repo, ...validated }),
-        };
-        return sendJson(res, 200, uploaded);
-      }
-      // The merge read and its acknowledgement need no session or clone: a
-      // persisted merge must reach the box even when GitHub (and so a session
-      // open) is unavailable (async-merge spec §3.6).
-      if (scoped && req.method === "GET" && scoped.tail === "merge") {
-        // Read as the identity this request resolved, for the whole read: the box carries that
-        // viewer's permissions, so a binding that moves meanwhile refuses it.
-        const ctx = servedOrRefused();
-        const { ref } = scoped;
-        return sendJson(
-          res,
-          200,
-          await mergeService.read(ref, {
-            reads: ctx.github,
-            stillServes: () => bindings.servedBy(ref) === ctx && identities.isLive(ctx),
-          }),
-        );
-      }
-      if (scoped && req.method === "GET" && scoped.tail === "merge/operations") {
-        return sendJson(res, 200, await mergeService.operations(scoped.ref));
-      }
-      if (scoped && req.method === "POST" && scoped.tail === "merge/ack") {
-        const ctx = servedOrRefused();
-        const revision = revisionOf(req);
-        if (!revision) {
-          throw new BadRequest("missing X-Purr-Account header", "account-revision-required");
-        }
-        checkRevision(ctx.account, revision);
-        await mergeService.ack(scoped.ref, body);
-        res.writeHead(204);
-        return res.end();
-      }
-      if (scoped && req.method === "POST" && scoped.tail === "highlight/snippets") {
-        const payload = await highlightSnippetsRoute(body, requestSignal(res));
-        if (res.headersSent || res.writableEnded) return;
-        return sendJson(res, 200, payload);
-      }
-      const prRoute = scoped && prRoutes[routeKey];
-      if (scoped && prRoute) {
-        const writeCtx = preAdmitted?.writeCtx;
-        const admission = preAdmitted?.admission;
-        const isWriteRoute = WRITE_ROUTES.has(routeKey);
-        let entry: SessionEntry;
-        let rebuiltEntry = false;
-        try {
-          entry = await openTracked(scoped.ref);
-        } catch (error) {
-          if (routeKey === "POST refresh" && error instanceof LocalCopyGoneError) {
-            entry = await rebuildForRefresh(scoped.ref, servedOrRefused());
-            const end = entry.session.ledger.admit();
-            if (res.closed || res.destroyed) end();
-            else res.on("close", end);
-            rebuiltEntry = true;
-          } else {
-            throw error;
-          }
-        }
-        if (isWriteRoute && !endWriteAdmit) {
-          endWriteAdmit = entry.session.ledger.admit();
-        }
-        // The binding moved between admission and the open: the session that would serve
-        // the write is another identity's. Refused, never re-routed.
-        if (writeCtx && entry.session.account !== writeCtx.account) {
-          throw new AccountChangedError("session identity changed");
-        }
-        const reqSnapshotId = SNAPSHOT_BOUND_ROUTES.has(routeKey)
-          ? url.searchParams.get("snapshot")
-          : null;
-        if (reqSnapshotId !== null && entry.session.snapshotId !== reqSnapshotId) {
-          throw new SnapshotChangedError(entry.session.snapshotId);
-        }
-        if (writeOpContext && entry.session.ledger !== writeOpContext.ledger) {
-          return sendStaleEpoch(res, entry.session.ledger.epoch);
-        }
-        try {
-          let scopes: RequestScopes;
-          try {
-            scopes = await prepareScopes(scoped.ref, entry.session, url, body, routeKey);
-          } catch (error) {
-            if (
-              routeKey === "POST refresh" &&
-              !rebuiltEntry &&
-              error instanceof LocalCopyGoneError
-            ) {
-              entry = await rebuildForRefresh(scoped.ref, servedOrRefused());
-              const end = entry.session.ledger.admit();
-              if (res.closed || res.destroyed) end();
-              else res.on("close", end);
-              rebuiltEntry = true;
-              scopes = await prepareScopes(scoped.ref, entry.session, url, body, routeKey);
-            } else {
-              throw error;
-            }
-          }
-          const result = (await prRoute(
-            entry,
-            scoped.ref,
-            url,
-            body,
-            scopes,
-            writeOpContext ?? undefined,
-            req,
-            admission?.github,
-            admission?.lease,
-            {
-              ...(rebuiltEntry ? { rebuilt: true } : {}),
-              signal: requestSignal(res),
-              served: servedOrRefused(),
-            },
-          )) ?? {
-            ok: true,
-          };
-          // The identity it was served as was removed while it ran: its answer is void. A write
-          // its operation id committed is answered committed all the same, with nothing it read.
-          if (servedCtx && !identities.isLive(servedCtx)) {
-            const settled = writeOpContext?.ops.peek(writeOpContext.id);
-            if (settled?.status === "committed") return sendCommittedOperation(res, settled);
-            throw new AccountChangedError("account changed");
-          }
-          if (reqSnapshotId !== null) {
-            const currentSnapshotId = sessions.peekEntry(scoped.ref)?.session?.snapshotId;
-            if (currentSnapshotId !== reqSnapshotId) {
-              throw new SnapshotChangedError(currentSnapshotId ?? "");
-            }
-          }
-          return sendJson(res, 200, result);
-        } catch (error) {
-          if (reqSnapshotId !== null) {
-            const currentSnapshotId = sessions.peekEntry(scoped.ref)?.session?.snapshotId;
-            if (currentSnapshotId !== reqSnapshotId) {
-              throw new SnapshotChangedError(currentSnapshotId ?? "");
-            }
-          }
-          throw error;
-        }
-      }
       return await serveStatic(res, url.pathname, shell, shellPlatform);
     } catch (failed) {
       // A scoped read whose binding ended meanwhile answers that, whatever its route failed with.
+      const { scopedGuard, servedCtx } = change;
       const thrown = scopedGuard === null ? failed : scopedGuard.settle(failed);
       // A local provider's failure is answered as the error it raised, and is never GitHub's.
       const providerFailed = thrown instanceof LocalProviderError;
@@ -13753,14 +14526,14 @@ export const startServer = async ({
         servedCtx.account.state().kind === "signed-out"
           ? new IdentitySignedOutError(storedLoginOf(servedCtx.kind.pinned))
           : answeredError(caught);
-      if (writeOpContext && error instanceof NotOwnerError) {
+      if (change.writeOpContext && error instanceof NotOwnerError) {
         const current = owners.get(
-          `${scoped?.ref.owner}/${scoped?.ref.repo}`,
-          scoped?.ref.number ?? 0,
+          `${change.ref?.owner}/${change.ref?.repo}`,
+          change.ref?.number ?? 0,
         );
         return sendStaleEpoch(res, current?.epoch ?? null);
       }
-      const isPrRoute = Boolean(scoped);
+      const isPrRoute = change.ref !== null;
       const scope = routeScopeOf(req, url);
       // A PR route's error names its bound identity, the one its response is stamped with. A
       // request naming only local changes is answered the same way, with nothing of the account.
@@ -13773,8 +14546,8 @@ export const startServer = async ({
       const accountHost = errorAccount?.host().host;
       const accountSource = curState?.kind === "signed-in" ? curState.source : undefined;
       const samlOwner =
-        scoped && servedCtx
-          ? samlOwnerOf(error, scoped.ref, servedCtx, servedGeneration)
+        change.ref && servedCtx
+          ? samlOwnerOf(error, change.ref, servedCtx, change.servedGeneration)
           : undefined;
 
       const resp = responseError(error, {
@@ -13848,11 +14621,11 @@ export const startServer = async ({
             reposMatch?.[1] && reposMatch[2]
               ? { owner: reposMatch[1].toLowerCase(), repo: reposMatch[2].toLowerCase() }
               : undefined;
-          return repoMissingResponse(scoped?.ref, ownerRepo);
+          return repoMissingResponse(change.ref ?? undefined, ownerRepo);
         }
         return;
       }
-      if (error instanceof UnsupportedCapabilityError) {
+      if (error instanceof UnsupportedCapabilityError || error instanceof UnservedOperationError) {
         return sendJson(res, 404, { error: error.message, code: error.code });
       }
       if (error instanceof ChangeRefusedError) {
@@ -13933,7 +14706,16 @@ export const startServer = async ({
         isNetworkError(error) ||
         (error instanceof git.GitError && git.isGitNetworkErrorText(error.stderr))
       ) {
-        if (error instanceof git.GitError && !providerFailed) {
+        // A local provider's own failure names that provider, and takes nothing offline:
+        // GitHub's connection, the outbox and its wording are not that provider's.
+        if (thrown instanceof LocalProviderError) {
+          const label = providerLabel(thrown.provider);
+          return sendJson(res, 503, {
+            error: `${label} is unreachable`,
+            code: PROVIDER_UNREACHABLE_CODE,
+          });
+        }
+        if (error instanceof git.GitError) {
           connectivity.reportGitHubFailure(new GitHubNetworkError(error.message, { cause: error }));
         }
         return sendJson(res, 503, { error: OFFLINE_MESSAGE, offline: true });
@@ -13973,8 +14755,8 @@ export const startServer = async ({
       if (error instanceof LaneBusyError) {
         // The PR's repo, for a client that knows the PR by its locator alone: it watches that
         // repo's clone to retry once the download lets go.
-        const busyRepo = scoped?.ref
-          ? githubWireRef(account.host().host, scoped.ref)?.repoPath
+        const busyRepo = change.ref
+          ? githubWireRef(account.host().host, change.ref)?.repoPath
           : undefined;
         return sendJson(res, 503, {
           error:
@@ -14008,10 +14790,11 @@ export const startServer = async ({
       // An ended handler has settled its id: one still pending was refused before its route ran
       // (its body, session, scopes or identity, or an ownership that ended), so nothing of it
       // reached GitHub. The one place such a refusal is recorded.
+      const { writeOpContext } = change;
       if (writeOpContext?.ops.peek(writeOpContext.id)?.status === "pending") {
         writeOpContext.ops.refuse(writeOpContext.id);
       }
-      endWriteAdmit?.();
+      change.endWriteAdmit?.();
     }
   };
   const server = createServer((req, res) => {
@@ -14250,6 +15033,17 @@ export const startServer = async ({
   serverSessions.set(server, sessions);
   serverPollers.set(server, poller);
   serverIdentities.set(server, identities);
+  serverChangeRoutes.set(
+    server,
+    Object.entries(changeRoutes).map(([key, entry]) => ({
+      key,
+      needs: entry.needs ?? [],
+      bodyNeeds: entry.bodyNeeds?.capability,
+      github: entry.github !== undefined,
+      local: entry.local !== undefined,
+      offeredWhen: entry.offeredWhen,
+    })),
+  );
   serverControllerHooks.set(server, {
     boundedAckTokens,
     lastCompletedFingerprints,

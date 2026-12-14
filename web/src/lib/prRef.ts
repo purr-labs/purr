@@ -32,6 +32,8 @@ export const refOf = ({
   needsAccount,
   subjectsKey,
   webLinks,
+  capabilities,
+  providerName,
 }: PrRefPayload): PrRefPayload => ({
   locator,
   repoPath,
@@ -41,6 +43,8 @@ export const refOf = ({
   ...(needsAccount === undefined ? {} : { needsAccount }),
   ...(subjectsKey === undefined ? {} : { subjectsKey }),
   ...(webLinks === undefined ? {} : { webLinks }),
+  ...(capabilities === undefined ? {} : { capabilities }),
+  ...(providerName === undefined ? {} : { providerName }),
 });
 
 /** A PR's page path on its host, for `useWebUrl`'s builder: `/<owner>/<repo>/pull/<n>`. */

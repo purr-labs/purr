@@ -17,7 +17,7 @@ import { GLOBAL_READ_SCOPE, prReadScope, repoReadPath } from "../lib/prRef.ts";
 import { commitTabScope, ReadScopeProvider, useReadScope } from "../lib/readScope.tsx";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
-import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { capabilitiesWithout, fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 import { repoFileBlameQuery } from "./blame.ts";
 import { repoBlobQuery } from "./blob.ts";
 import { repoCommitDetailQuery, repoCommitDiffQuery, repoNextCommitQuery } from "./commits.ts";
@@ -34,6 +34,7 @@ import { repoRabbitHoleQuery } from "./rabbitHole.ts";
 import { REPO_MISMATCH_MESSAGE } from "./repoRead.ts";
 import { repoSearchQuery } from "./search.ts";
 import { cachedActiveFileSymbols, repoSymbolsQuery } from "./symbols.ts";
+import { useMentionable } from "./mentions.ts";
 import { userProfileQuery, useUserProfile } from "./userProfile.ts";
 
 const prA: PrRefPayload = {
@@ -497,5 +498,39 @@ describe("PR-scoped reads, commit tab scope, repo-mismatch and profiles", () => 
     expect(
       await queryClient.fetchQuery(userProfileQuery(prReadScope(localSameDisplay), "alice")),
     ).toBeNull();
+  });
+
+  it("asks the routed PR for no mention suggestions or hovercards once its session says its provider has no people", async () => {
+    const asked = (): string[] =>
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([input]) => urlOf(input))
+        .filter((url) => url.includes("/mentionable") || url.includes("/user/"));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonRes({ users: [], login: "alice", name: null })),
+    );
+    resetUi({ pr: prA, routeSettled: true });
+    const scoped = ({ children }: { children: ReactNode }): ReactNode => (
+      <QueryClientProvider client={queryClient}>
+        <ReadScopeProvider scope={prReadScope(prA)}>{children}</ReadScopeProvider>
+      </QueryClientProvider>
+    );
+    const reads = (): void => {
+      useMentionable("", true);
+      useUserProfile("alice");
+    };
+    queryClient.setQueryData(
+      sessionKey(prA),
+      makeSession({ ref: prA, capabilities: capabilitiesWithout("people") }),
+    );
+    const refused = renderHook(reads, { wrapper: scoped });
+    await new Promise((done) => setTimeout(done, 50));
+    expect(asked()).toEqual([]);
+    refused.unmount();
+    queryClient.clear();
+    queryClient.setQueryData(sessionKey(prA), makeSession({ ref: prA }));
+    renderHook(reads, { wrapper: scoped });
+    await waitFor(() => expect(asked()).toHaveLength(2));
   });
 });
