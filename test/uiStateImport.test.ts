@@ -483,13 +483,17 @@ void test("a single-host install puts everything on github.com, even with no PR 
 void test("an identity counts as a host's only as the account reads it", (t) => {
   const dir = useTempStateDir(t);
   const root = join(dir, "ghe.example");
-  writeHostSettings(root, ["U_kept"]);
-  const stored = JSON.parse(readFileSync(join(root, "settings.json"), "utf8")) as {
-    identities: unknown[];
+  mkdirSync(root, { recursive: true });
+  const kept = {
+    userId: "U_kept",
+    login: "kept",
+    source: "gh",
+    confirmed: true,
+    addedAt: "2026-01-01T00:00:00.000Z",
   };
   // An entry the account's decoder refuses (no confirmation, no source) stores no identity.
-  stored.identities.push({ userId: "U_partial", login: "partial" });
-  writeFileSync(join(root, "settings.json"), JSON.stringify(stored));
+  const partial = { userId: "U_partial", login: "partial" };
+  writeFileSync(join(root, "settings.json"), JSON.stringify({ identities: [kept, partial] }));
   assert.deepEqual([...fsImportEvidence().storedUserIds("ghe.example")], ["U_kept"]);
 });
 
