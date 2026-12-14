@@ -44,6 +44,7 @@ import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
+import { isBareNumber } from "@purr/github-refs";
 
 let currentGh: FakeGitHub;
 beforeEach((t) => {
@@ -116,6 +117,13 @@ void test("parsePrRef reads owner/repo#N, URLs on the origin, and bare numbers",
     repo: "r",
     number: 42,
   });
+});
+
+void test("a bare PR number is digits, optionally after one #, and nothing else", () => {
+  for (const text of [" 42 ", "#42", "007"]) assert.equal(isBareNumber(text), true, text);
+  for (const text of ["42x", "##42", "o/r#42", "-1", "4 2", "#", "", "４２"]) {
+    assert.equal(isBareNumber(text), false, JSON.stringify(text));
+  }
 });
 
 void test("parsePrRef reads a URL only on the configured web origin", () => {

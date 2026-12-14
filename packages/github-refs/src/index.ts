@@ -317,6 +317,12 @@ export const parsePrParam = (value: string | null): PrRef | null => {
 };
 
 /**
+ * Whether `text` (trimmed) is a bare PR number, `42` or `#42`: the one form `parsePrRef` reads
+ * against `currentRepo`, so the one a caller looks the current repo up for.
+ */
+export const isBareNumber = (text: string): boolean => /^#?\d+$/.test(text.trim());
+
+/**
  * Parses a PR reference: a bare number or `#N` (resolved against
  * `currentRepo`, when known), `owner/repo#N`, or a PR URL on `origin` (the
  * configured host's web origin). A URL on any other host, or with no origin
@@ -327,7 +333,7 @@ export const parsePrRef = (
   options: { origin?: string | null; currentRepo?: string | null } = {},
 ): PrRef | null => {
   const text = input.trim();
-  if (/^#?\d+$/.test(text)) {
+  if (isBareNumber(text)) {
     const currentRepo = options.currentRepo;
     if (!currentRepo) return null;
     const [owner, repo] = currentRepo.split("/");

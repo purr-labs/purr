@@ -7,7 +7,13 @@
 // on the served host, the same one `purr <branch>` makes.
 
 import type { PrResolveRefusal, PrResolveResult } from "@purr/api-types";
-import { canonicalPrRef, isUrlShaped, parsePrParam, parsePrRef } from "@purr/github-refs";
+import {
+  canonicalPrRef,
+  isBareNumber,
+  isUrlShaped,
+  parsePrParam,
+  parsePrRef,
+} from "@purr/github-refs";
 
 import { notAPullRequestOn } from "./github.ts";
 import { locator } from "./providers/github/prKeys.ts";
@@ -33,9 +39,6 @@ const refused = (refusal: PrResolveRefusal, reason: string): PrResolveResult => 
   reason,
 });
 
-/** A bare PR number (`42`, `#42`): the one form scoped to the server's repo. */
-const BARE_NUMBER = /^#?\d+$/;
-
 /** What the forms every PR text input takes read `text` as (`parsePrText`). */
 export type PrTextRead =
   | { ref: PrRef }
@@ -54,7 +57,7 @@ export const parsePrText = async (
   const parsed = parsePrRef(text, { origin: deps.origin });
   if (parsed) return { ref: parsed };
   if (isUrlShaped(text)) return { refusal: "not-on-host", reason: notAPullRequestOn(deps.origin) };
-  if (!BARE_NUMBER.test(text.trim())) return undefined;
+  if (!isBareNumber(text)) return undefined;
   const scoped = parsePrRef(text, { currentRepo: await deps.currentRepo() });
   if (scoped) return { ref: scoped };
   return {
