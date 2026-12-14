@@ -743,6 +743,17 @@ interface Binding {
 }
 
 /**
+ * The context a PR's last resolution recorded, and its binding's incarnation while one stands
+ * (`renew`): none while the PR is unbound or its context does not serve its user. Leaving the
+ * record ends the incarnation with it.
+ */
+interface ServingRecord {
+  readonly ref: PrRef;
+  readonly ctx: IdentityContext;
+  readonly live?: BindingIncarnation;
+}
+
+/**
  * The next binding incarnation, in principal epoch `generation`: one counter for the whole
  * process that only goes up, so no incarnation is ever given again, whichever bindings,
  * eviction or rebind came between; behind this process's own nonce, so none from an earlier
@@ -770,12 +781,10 @@ export const createSessionBindings = (
 ): SessionBindings => {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each PR's bound user, by ref key
   const bound = new Map<string, Binding>();
-  // oxlint-disable-next-line purr/no-adhoc-state -- registry: the context each PR's last resolution recorded, by ref key
-  const records = new Map<string, { ref: PrRef; ctx: IdentityContext }>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: the context each PR's last resolution recorded, and its binding's incarnation, by ref key
+  const records = new Map<string, ServingRecord>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: unanswered tab identity notices, by ref key
   const notices = new Map<string, TabNotice>();
-  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each bound and recorded PR's binding incarnation, by ref key
-  const incarnations = new Map<string, BindingIncarnation>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: each PR's resolution chain (single-flight)
   const flights = new Map<string, Promise<unknown>>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: each PR's uses held outside its flights (`hold`), counted
@@ -805,23 +814,23 @@ export const createSessionBindings = (
    * none.
    */
   const renew = (key: string): void => {
+    const recorded = records.get(key);
+    if (recorded === undefined) return;
+    const { ref, ctx, live: was } = recorded;
     const userId = bound.get(key)?.userId;
-    const ctx = records.get(key)?.ctx;
-    if (userId === undefined || ctx === undefined || contexts.servedNow(ctx) !== userId) {
-      incarnations.delete(key);
+    if (userId === undefined || contexts.servedNow(ctx) !== userId) {
+      if (was !== undefined) records.set(key, { ref, ctx });
       return;
     }
     const generation = ctx.account.generation();
-    const was = incarnations.get(key);
-    if (was?.identity.userId === userId && was.ctx === ctx && was.generation === generation) {
-      return;
-    }
-    incarnations.set(key, {
+    if (was?.identity.userId === userId && was.generation === generation) return;
+    const live = {
       incarnation: nextIncarnation(generation),
       identity: { userId },
       ctx,
       generation,
-    });
+    };
+    records.set(key, { ref, ctx, live });
   };
 
   /**
@@ -830,8 +839,8 @@ export const createSessionBindings = (
    * resolution starts new ones.
    */
   const endIncarnationsOn = (ctx: IdentityContext): void => {
-    for (const [key, live] of incarnations) {
-      if (live.ctx === ctx) incarnations.delete(key);
+    for (const [key, { ref, live }] of records) {
+      if (live?.ctx === ctx) records.set(key, { ref, ctx });
     }
   };
   /** Ends `ctx`'s incarnations at each of its account's transitions, from now on. */
@@ -992,7 +1001,6 @@ export const createSessionBindings = (
     const key = legacyKey(ref);
     hooks.leave(ref, records.get(key)?.ctx ?? null);
     records.delete(key);
-    renew(key);
     hooks.changed?.(ref);
   };
 
@@ -1000,9 +1008,12 @@ export const createSessionBindings = (
     if (notices.delete(legacyKey(ref))) hooks.changed?.(ref);
   };
 
+  /** Records `ctx` as serving the PR: its binding's incarnation stands while its context does. */
   const record = (ref: PrRef, ctx: IdentityContext): IdentityContext => {
-    records.set(legacyKey(ref), { ref, ctx });
-    renew(legacyKey(ref));
+    const key = legacyKey(ref);
+    const was = records.get(key);
+    records.set(key, was?.ctx === ctx && was.live ? { ref, ctx, live: was.live } : { ref, ctx });
+    renew(key);
     return ctx;
   };
 
@@ -1337,7 +1348,6 @@ export const createSessionBindings = (
       hooks.leave(ref, recorded.ctx);
       records.delete(key);
     }
-    renew(key);
     hooks.changed?.(ref);
   };
 
@@ -1432,7 +1442,6 @@ export const createSessionBindings = (
     bound.delete(key);
     records.delete(key);
     notices.delete(key);
-    renew(key);
     if (tracking) reportMoves([ref], [before]);
     // As after a drop: a client still holding its answer re-reads it.
     hooks.changed?.(ref);
@@ -1522,14 +1531,14 @@ export const createSessionBindings = (
     contextOf,
     incarnationOf(ref) {
       const key = legacyKey(ref);
-      const live = incarnations.get(key);
+      const live = records.get(key)?.live;
       if (live === undefined) return null;
       // Valid only while its context serves the user it recorded, by the settings as stored
       // now: a change no transition here reported yet (another process's edit, a pinned user
       // removed before the sweep that retires it) ends it at once. Ended for good: a restore
       // never brings it back, and the binding's next resolution starts a new one.
       if (contexts.servedNow(live.ctx) === live.identity.userId) return live;
-      incarnations.delete(key);
+      records.set(key, { ref, ctx: live.ctx });
       return null;
     },
     heldBy(ref) {
