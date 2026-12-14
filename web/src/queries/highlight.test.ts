@@ -30,12 +30,10 @@ describe("syntax highlight query definitions and caching", () => {
   });
 
   it("repoHighlightQuery defines a repo-scoped snapshot query with local account", async () => {
-    const def = repoHighlightQuery("octo", "purr", "blob-1", "rev-1", "src/file.ts");
+    const def = repoHighlightQuery("octo/purr", "blob-1", "rev-1", "src/file.ts");
     expect(def.meta.class).toBe("snapshot");
     expect(def.meta.account).toBe("local");
-    expect(def.queryKey).toEqual(
-      repoHighlightKey("octo", "purr", "blob-1", "rev-1", "src/file.ts"),
-    );
+    expect(def.queryKey).toEqual(repoHighlightKey("octo/purr", "blob-1", "rev-1", "src/file.ts"));
 
     const urls: string[] = [];
     vi.stubGlobal(
@@ -69,7 +67,7 @@ describe("syntax highlight query definitions and caching", () => {
   it("lacksHighlight and lacksRepoHighlight return true when not cached and not fetching, false when cached", () => {
     const side = { blob: "blob-1", rev: "rev-1", path: "src/file.ts" };
     expect(lacksHighlight(fixtureRef, side)).toBe(true);
-    expect(lacksRepoHighlight("octo", "purr", side)).toBe(true);
+    expect(lacksRepoHighlight("octo/purr", side)).toBe(true);
 
     const def = highlightQuery(fixtureRef, side.blob, side.rev, side.path);
     queryClient.setQueryData(def.queryKey, {
@@ -78,15 +76,15 @@ describe("syntax highlight query definitions and caching", () => {
       lines: ["const a = 1;"],
     });
     expect(lacksHighlight(fixtureRef, side)).toBe(false);
-    expect(lacksRepoHighlight("octo", "purr", side)).toBe(true);
+    expect(lacksRepoHighlight("octo/purr", side)).toBe(true);
 
-    const repoDef = repoHighlightQuery("octo", "purr", side.blob, side.rev, side.path);
+    const repoDef = repoHighlightQuery("octo/purr", side.blob, side.rev, side.path);
     queryClient.setQueryData(repoDef.queryKey, {
       blob: side.blob,
       language: "typescript",
       lines: ["const a = 1;"],
     });
-    expect(lacksRepoHighlight("octo", "purr", side)).toBe(false);
+    expect(lacksRepoHighlight("octo/purr", side)).toBe(false);
   });
 
   it("highlight bulk prefetch keeps the default gc time", async () => {
@@ -119,7 +117,7 @@ describe("syntax highlight query definitions and caching", () => {
         const url =
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         urls.push(url);
-        if (url === "/api/pr/octo/purr/7/highlight/bulk") return bulkGate.promise;
+        if (url === "/api/pr/L1/highlight/bulk") return bulkGate.promise;
         if (url === "/api/repos/octo/purr/highlight/bulk") return repoBulkGate.promise;
         return Promise.resolve(
           new Response(
@@ -147,18 +145,18 @@ describe("syntax highlight query definitions and caching", () => {
 
     // 2. Repo-scoped: start bulk prefetch for [a.ts, b.ts], then request b.ts via repoHighlightQuery
     let repoBulkDone = false;
-    const repoPrefetch = prefetchRepoHighlights("octo", "purr", [sideA, sideB]).then(() => {
+    const repoPrefetch = prefetchRepoHighlights("octo/purr", [sideA, sideB]).then(() => {
       repoBulkDone = true;
     });
     const repoSingle = await queryClient.fetchQuery(
-      repoHighlightQuery("octo", "purr", sideB.blob, sideB.rev, sideB.path),
+      repoHighlightQuery("octo/purr", sideB.blob, sideB.rev, sideB.path),
     );
     expect(repoSingle.lines).toEqual(["promoted-b"]);
     expect(repoBulkDone).toBe(false);
 
     expect(urls).toEqual([
-      "/api/pr/octo/purr/7/highlight/bulk",
-      "/api/pr/octo/purr/7/highlight?rev=rev-1&path=src%2Fb.ts",
+      "/api/pr/L1/highlight/bulk",
+      "/api/pr/L1/highlight?rev=rev-1&path=src%2Fb.ts",
       "/api/repos/octo/purr/highlight/bulk",
       "/api/repos/octo/purr/highlight?rev=rev-1&path=src%2Fb.ts",
     ]);
@@ -191,14 +189,14 @@ describe("syntax highlight query definitions and caching", () => {
     expect(cachedLines(highlightKey(fixtureRef, sideB.blob, sideB.rev, sideB.path))).toEqual([
       "promoted-b",
     ]);
-    expect(
-      cachedLines(repoHighlightKey("octo", "purr", sideB.blob, sideB.rev, sideB.path)),
-    ).toEqual(["promoted-b"]);
+    expect(cachedLines(repoHighlightKey("octo/purr", sideB.blob, sideB.rev, sideB.path))).toEqual([
+      "promoted-b",
+    ]);
     expect(cachedLines(highlightKey(fixtureRef, sideA.blob, sideA.rev, sideA.path))).toEqual([
       "bulk-a",
     ]);
-    expect(
-      cachedLines(repoHighlightKey("octo", "purr", sideA.blob, sideA.rev, sideA.path)),
-    ).toEqual(["bulk-a"]);
+    expect(cachedLines(repoHighlightKey("octo/purr", sideA.blob, sideA.rev, sideA.path))).toEqual([
+      "bulk-a",
+    ]);
   });
 });

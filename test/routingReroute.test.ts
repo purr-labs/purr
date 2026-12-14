@@ -23,14 +23,28 @@ import {
   startTwoIdentities,
   startWith,
 } from "./helpers/multiAccountServer.ts";
-import { keyed } from "./helpers/wireKeys.ts";
+
+/** `userId`'s identity key on github.com, spelled out as the wire names it. */
+const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
+
+/** `value` as the wire names its identity: the identity key in place of the user id. */
+const wireIdentity = <T extends { userId: string }>({
+  userId,
+  ...rest
+}: T): Omit<T, "userId"> & { identityKey: string } => ({ ...rest, identityKey: keyOf(userId) });
+
+/** The remember scopes `…/acting` names for a PR of octo/smoke. */
+const SMOKE_SCOPES = {
+  repo: { key: "octo/smoke", label: "octo/smoke" },
+  owner: { key: "octo", label: "octo" },
+};
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const monalisa = { login: "monalisa", userId: "U_monalisa" };
 
 const named = (userId: string, init: RequestInit = {}): RequestInit => {
   const headers = new Headers(init.headers);
-  headers.set("x-purr-identity", userId);
+  headers.set("x-purr-identity", keyOf(userId));
   return { ...init, headers };
 };
 
@@ -68,7 +82,7 @@ const postComment = (pr: string, userId: string, revision: string): Promise<Resp
     headers: {
       "content-type": "application/json",
       "x-purr-account": revision,
-      "x-purr-identity": userId,
+      "x-purr-identity": keyOf(userId),
     },
     body: JSON.stringify({ body: "hello" }),
   });
@@ -98,15 +112,15 @@ void test("a removed identity's tab is re-routed through routing with from set",
   const monalisaCtx = s.identities.liveFor({ userId: monalisa.userId });
   assert.ok(monalisaCtx, "binding to monalisa built her context");
   assert.deepEqual(acting, {
-    userId: monalisa.userId,
-    identityKey: `github:github.com:${monalisa.userId}`,
+    identityKey: keyOf(monalisa.userId),
+    scopes: SMOKE_SCOPES,
     login: monalisa.login,
     label: null,
     color: "pink",
     revision: monalisaCtx.account.revision(),
-    notice: { reason: "involved", from: keyed(fromHubot) },
+    notice: { reason: "involved", from: wireIdentity(fromHubot) },
     choices: [
-      keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
+      wireIdentity({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
     ],
     remembered: null,
   });
@@ -145,7 +159,7 @@ void test("with one remaining identity a removal re-routes as in 4a", async (t) 
   assert.deepEqual(s.choicesCalls, [], "no remembered-choices read");
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, octocat.userId));
-  assert.equal(acting.userId, octocat.userId);
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
   assert.equal(acting.notice, null);
   assert.deepEqual(acting.choices, []);
 });
@@ -164,11 +178,11 @@ void test("a restored tab naming an unusable identity is re-routed through routi
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr, hubot.userId));
   const monalisaCtx = s.identities.liveFor({ userId: monalisa.userId });
   assert.ok(monalisaCtx, "binding to monalisa built her context");
-  assert.equal(acting.userId, monalisa.userId);
-  assert.deepEqual(acting.notice, { reason: "involved", from: keyed(fromHubot) });
+  assert.equal(acting.identityKey, keyOf(monalisa.userId));
+  assert.deepEqual(acting.notice, { reason: "involved", from: wireIdentity(fromHubot) });
   assert.deepEqual(
     acting.choices,
-    [keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null })],
+    [wireIdentity({ userId: octocat.userId, login: octocat.login, color: "purple", label: null })],
     "hubot is known not to be usable now",
   );
   assert.deepEqual(s.hook.identityOf(s.ref), { userId: monalisa.userId });
@@ -180,7 +194,7 @@ void test("a restored tab naming an unusable identity is re-routed through routi
 
   // The re-route made the binding the tab's: another preference no longer moves it.
   const again = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
-  assert.equal(again.userId, monalisa.userId);
+  assert.equal(again.identityKey, keyOf(monalisa.userId));
   assert.equal(routingReads(s.gh).length, 1);
 });
 
@@ -214,8 +228,8 @@ void test("a re-route whose routing cannot read guesses with its reason and keep
   await s.gh.account.removeIdentity(hubot.userId);
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(acting.userId, octocat.userId);
-  assert.deepEqual(acting.notice, { reason: "unchecked", from: keyed(fromHubot) });
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
+  assert.deepEqual(acting.notice, { reason: "unchecked", from: wireIdentity(fromHubot) });
   assert.equal(routingReads(s.gh).length, 1);
 });
 
@@ -228,8 +242,8 @@ void test("a re-route that routing settles by a remembered choice says so", asyn
   assert.equal(choicesOnDisk.remember("octo", "smoke", "owner", octocat.userId), true);
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(acting.userId, octocat.userId);
-  assert.deepEqual(acting.notice, { reason: "remembered", from: keyed(fromHubot) });
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
+  assert.deepEqual(acting.notice, { reason: "remembered", from: wireIdentity(fromHubot) });
   assert.deepEqual(routingReads(s.gh), [], "a remembered choice decides with no read");
 });
 
@@ -248,7 +262,11 @@ void test("a binding that moves while a re-route's routing runs is left where it
   gate.release();
 
   const acting = await bodyOf<PrActingPayload>(await asking);
-  assert.equal(acting.userId, monalisa.userId, "routing's answer does not overwrite the move");
+  assert.equal(
+    acting.identityKey,
+    keyOf(monalisa.userId),
+    "routing's answer does not overwrite the move",
+  );
   assert.equal(acting.notice, null);
 });
 
@@ -280,8 +298,8 @@ void test("a re-route that only one identity can see says reach", async (t) => {
   answerRoutingAs(s.gh, octocat.login, "not-visible");
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(acting.userId, monalisa.userId);
-  assert.deepEqual(acting.notice, { reason: "reach", from: keyed(fromHubot) });
+  assert.equal(acting.identityKey, keyOf(monalisa.userId));
+  assert.deepEqual(acting.notice, { reason: "reach", from: wireIdentity(fromHubot) });
 });
 
 void test("a re-route off an involved identity says tied when remaining identities tie on involvement", async (t) => {
@@ -293,8 +311,8 @@ void test("a re-route off an involved identity says tied when remaining identiti
   });
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(acting.userId, octocat.userId);
-  assert.deepEqual(acting.notice, { reason: "tied", from: keyed(fromHubot) });
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
+  assert.deepEqual(acting.notice, { reason: "tied", from: wireIdentity(fromHubot) });
 });
 
 void test("a routed PR meeting an unusable preference is not routed again", async (t) => {
@@ -308,20 +326,20 @@ void test("a routed PR meeting an unusable preference is not routed again", asyn
 
   // A new tab routes the PR to monalisa (involved, no guess).
   const routed = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(routed.userId, monalisa.userId);
+  assert.equal(routed.identityKey, keyOf(monalisa.userId));
   assert.equal(routed.notice, null);
   assert.equal(routingReads(s.gh).length, 1);
 
   // Another window restores a tab naming hubot, whose credential is gone: the routed binding
   // stays, concrete, and its notice gives routing's reason. No second routing read.
   const restored = await bodyOf<PrActingPayload>(await getActing(s.pr, hubot.userId));
-  assert.equal(restored.userId, monalisa.userId);
-  assert.deepEqual(restored.notice, { reason: "involved", from: keyed(fromHubot) });
+  assert.equal(restored.identityKey, keyOf(monalisa.userId));
+  assert.deepEqual(restored.notice, { reason: "involved", from: wireIdentity(fromHubot) });
   assert.equal(routingReads(s.gh).length, 1, "a routed PR is not routed again");
 
   // Concrete: a usable preference no longer moves it.
   const again = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
-  assert.equal(again.userId, monalisa.userId);
+  assert.equal(again.identityKey, keyOf(monalisa.userId));
 });
 
 void test("with one usable identity left a provisional binding meeting an unusable preference stays, with no notice", async (t) => {
@@ -336,7 +354,7 @@ void test("with one usable identity left a provisional binding meeting an unusab
   await s.gh.idle();
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr, hubot.userId));
-  assert.equal(acting.userId, octocat.userId);
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
   assert.equal(acting.notice, null, "no other identity to offer");
   assert.deepEqual(acting.choices, []);
   assert.deepEqual(routingReads(s.gh), [], "nothing to choose: no routing read");

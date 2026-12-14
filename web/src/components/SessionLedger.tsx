@@ -37,7 +37,6 @@ import type {
   PrActivityPayload,
   PrChecksPayload,
   PrIdentity,
-  PrRefPayload,
 } from "@purr/api-types";
 import { useQuery } from "@tanstack/react-query";
 import { css, cva, cx } from "styled-system/css";
@@ -60,13 +59,12 @@ import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 import {
   commitSessionDisplayMove,
   sessionAriaLabel,
-  sessionLabel,
   sessionRowState,
   sessionSince,
-  sessionTitle,
   type SessionRowState,
   type SessionSince,
 } from "../lib/sessionRow.ts";
+import { prLabel, prShortLabel } from "../lib/prRef.ts";
 import { isTrackedActivity } from "../lib/tabCard.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import {
@@ -79,7 +77,7 @@ import {
 import { relativeTime } from "../lib/time.ts";
 import { useListDrag } from "../lib/useListDrag.ts";
 import { useStripViewerLogin } from "../queries.ts";
-import { tabActingUserId } from "../queries/acting.ts";
+import { tabActingIdentityKey } from "../queries/acting.ts";
 import { useCachedAuth } from "../queries/auth.ts";
 import { youOf } from "../lib/you.ts";
 import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
@@ -89,7 +87,6 @@ import {
   closeTab,
   createTabGroup,
   moveGroup,
-  prTabKey,
   removeTabFromGroup,
   renameTabGroup,
   setStackGroupCollapsed,
@@ -108,6 +105,7 @@ import { StatusLineView } from "./statusIcons.tsx";
 import { TabCard } from "./TabCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
+import type { PrTab } from "../lib/prRef.ts";
 const DEFAULT_HOVER_DELAY_MS = 400;
 const WARM_WINDOW_MS = 300;
 
@@ -1112,7 +1110,7 @@ export const GroupStatusPills = ({ counts }: { counts: GroupStatusCounts }): Rea
             <div className={groupStatusTitleClass}>Ready to Merge</div>
             <div role="list" className={groupStatusListClass}>
               {counts.readyItems.map((item) => (
-                <div role="listitem" key={prTabKey(item.tab)}>
+                <div role="listitem" key={item.tab.locator}>
                   <strong>{item.repo}</strong>
                   {item.branch ? ` (${item.branch})` : ""}
                 </div>
@@ -1135,7 +1133,7 @@ export const GroupStatusPills = ({ counts }: { counts: GroupStatusCounts }): Rea
             <div className={groupStatusTitleClass}>Approved PRs</div>
             <div role="list" className={groupStatusListClass}>
               {counts.approvedItems.map((item) => (
-                <div role="listitem" key={prTabKey(item.tab)}>
+                <div role="listitem" key={item.tab.locator}>
                   <strong>{item.repo}</strong>
                   {item.branch ? ` (${item.branch})` : ""}
                 </div>
@@ -1158,7 +1156,7 @@ export const GroupStatusPills = ({ counts }: { counts: GroupStatusCounts }): Rea
             <div className={groupStatusTitleClass}>Failing Checks & Reviews</div>
             <div role="list" className={groupStatusListClass}>
               {counts.failingItems.map((item) => (
-                <div role="listitem" key={prTabKey(item.tab)}>
+                <div role="listitem" key={item.tab.locator}>
                   <div>
                     <strong>{item.repo}</strong>
                     {item.branch ? ` (${item.branch})` : ""}
@@ -1196,7 +1194,7 @@ export const GroupStatusPills = ({ counts }: { counts: GroupStatusCounts }): Rea
             <div className={groupStatusTitleClass}>Merged PRs</div>
             <div role="list" className={groupStatusListClass}>
               {counts.mergedItems.map((item) => (
-                <div role="listitem" key={prTabKey(item.tab)}>
+                <div role="listitem" key={item.tab.locator}>
                   <strong>{item.repo}</strong>
                   {item.branch ? ` (${item.branch})` : ""}
                 </div>
@@ -1521,7 +1519,7 @@ export const GroupEditor = ({
 
 interface SessionLedgerRowProps {
   variant: "band" | "popover";
-  tab: PrRefPayload;
+  tab: PrTab;
   index: number;
   active: boolean;
   selected: boolean;
@@ -1537,7 +1535,7 @@ interface SessionLedgerRowProps {
    * The identity the tab acts as; passed only while the auth answer carries `you` (two or more
    * identities can act): null is an empty slot, absent is no slot.
    */
-  actingUserId?: string | null;
+  actingIdentityKey?: string | null;
   /** That identity's login: named in the row tip, the tab card and the accessible name. */
   actingLogin?: string | null;
   /** That identity's optional user-configured label. */
@@ -1560,8 +1558,8 @@ interface SessionLedgerRowProps {
     event: ReactPointerEvent<HTMLElement>,
     options: { draggedKey: string; isGroup: boolean; group: TabGroup },
   ) => void;
-  onActivate: (tab: PrRefPayload) => void;
-  onClose: (tab: PrRefPayload, keyboard: boolean, index: number) => void;
+  onActivate: (tab: PrTab) => void;
+  onClose: (tab: PrTab, keyboard: boolean, index: number) => void;
 }
 
 /**
@@ -1584,18 +1582,23 @@ const rowIdentitySlotClass = cva({
 });
 
 const RowIdentity = ({
-  userId,
+  identityKey,
   variant,
 }: {
-  userId: string | null;
+  identityKey: string | null;
   variant: "band" | "popover";
 }): ReactNode => {
   const lazyUi = getMultiIdentityLazy();
   return (
     <span className={rowIdentitySlotClass({ variant })} data-session-identity="">
-      {userId !== null && (
+      {identityKey !== null && (
         <IdentityUiBoundary lazyId={lazyUi.id}>
-          <lazyUi.IdentityTags userIds={[userId]} max={1} plain markOnly={variant === "popover"} />
+          <lazyUi.IdentityTags
+            identityKeys={[identityKey]}
+            max={1}
+            plain
+            markOnly={variant === "popover"}
+          />
         </IdentityUiBoundary>
       )}
     </span>
@@ -1615,7 +1618,7 @@ const SessionLedgerRow = memo(
     mark,
     viewerLogin,
     you,
-    actingUserId,
+    actingIdentityKey,
     actingLogin,
     actingLabel,
     identity,
@@ -1636,14 +1639,14 @@ const SessionLedgerRow = memo(
     onActivate,
     onClose,
   }: SessionLedgerRowProps): ReactNode => {
-    const key = prTabKey(tab);
+    const key = tab.locator;
     const act = tabActivity(payload, mark, you);
     const { kind } = act;
     const since = sessionSince(payload, mark, you);
     const checks = isTrackedActivity(payload) ? payload?.checksOverall : undefined;
     const tabTitle = (isTrackedActivity(payload) ? payload?.title : undefined) ?? identity?.title;
     const state = sessionRowState(identity, payload, tabChecks);
-    const fullRef = sessionTitle(tab);
+    const fullRef = prLabel(tab);
     const ariaLabel = sessionAriaLabel(tab, tabTitle, act, state, actingLogin, identity);
 
     const mainButton = (
@@ -1667,12 +1670,14 @@ const SessionLedgerRow = memo(
             <span className={rowActiveDotClass} />
           ) : null}
         </span>
-        {actingUserId !== undefined && <RowIdentity userId={actingUserId} variant={variant} />}
+        {actingIdentityKey !== undefined && (
+          <RowIdentity identityKey={actingIdentityKey} variant={variant} />
+        )}
         <span
           className={rowRefRecipe({ active })}
           data-session-row-ref={variant === "band" ? "band" : "popover"}
         >
-          {sessionLabel(tab)}
+          {prShortLabel(tab)}
         </span>
         <span className={rowTitleWrapClass}>
           {position !== undefined && (
@@ -1851,7 +1856,7 @@ export interface SessionLedgerActions {
 
 export interface SessionLedgerProps {
   variant: "band" | "popover";
-  activePr: PrRefPayload | null;
+  activePr: PrTab | null;
   commitTabs?: readonly CommitTab[];
   activeCommit?: CommitTab | null;
   selection?: SessionLedgerSelection;
@@ -1861,9 +1866,9 @@ export interface SessionLedgerProps {
   actionsRef?: RefObject<SessionLedgerActions | null>;
   emptyMessage?: ReactNode;
   listClassName?: string;
-  onActivatePr: (tab: PrRefPayload, identity: PrIdentity | undefined) => void;
+  onActivatePr: (tab: PrTab, identity: PrIdentity | undefined) => void;
   onActivateCommit?: (commit: CommitTab) => void;
-  onAnnounceMove?: (tab: PrRefPayload, toDisplayIndex: number, total: number) => void;
+  onAnnounceMove?: (tab: PrTab, toDisplayIndex: number, total: number) => void;
   onAllRowsClosedFocusFallback?: () => void;
 }
 
@@ -1896,7 +1901,7 @@ export const SessionLedger = ({
   const tabGroups = useUi((state) => state.tabGroups);
   const collapsedStackKeys = useUi((state) => state.collapsedStackKeys);
   const lastSeen = useUi((state) => state.lastSeen);
-  const viewerLogin = useStripViewerLogin(tabs, pr ? prTabKey(pr) : null);
+  const viewerLogin = useStripViewerLogin(tabs, pr ? pr.locator : null);
   const auth = useCachedAuth();
   const you = youOf(auth, viewerLogin);
   const tabActing = useUi((state) => state.tabActing);
@@ -1975,7 +1980,7 @@ export const SessionLedger = ({
     draggingClass: "dragging",
     onAnnounceMove: (draggedKey, toDisplayIndex, total) => {
       if (!onAnnounceMove) return;
-      const moved = tabs.find((t) => prTabKey(t) === draggedKey);
+      const moved = tabs.find((t) => t.locator === draggedKey);
       if (moved) onAnnounceMove(moved, toDisplayIndex, total);
     },
     onRestoreFocus: (key, isGroup) => {
@@ -1985,15 +1990,15 @@ export const SessionLedger = ({
   });
 
   const handleActivate = useCallback(
-    (tab: PrRefPayload): void => {
-      const key = prTabKey(tab);
+    (tab: PrTab): void => {
+      const key = tab.locator;
       if (isClickSuppressed(key)) return;
       onActivatePr(tab, useUi.getState().identities[key]);
     },
     [isClickSuppressed, onActivatePr],
   );
 
-  const handleClose = useCallback((tab: PrRefPayload, keyboard: boolean, index: number): void => {
+  const handleClose = useCallback((tab: PrTab, keyboard: boolean, index: number): void => {
     if (keyboard) {
       focusIndexAfterCloseRef.current = index;
     }
@@ -2038,7 +2043,7 @@ export const SessionLedger = ({
           const firstTab = group?.tabs[0];
           if (firstTab && listRef.current) {
             const row = listRef.current.querySelector<HTMLElement>(
-              `[data-session-key="${prTabKey(firstTab)}"]`,
+              `[data-session-key="${firstTab.locator}"]`,
             );
             row?.querySelector<HTMLElement>('[data-sessions-part="row-main"]')?.focus();
           }
@@ -2085,14 +2090,14 @@ export const SessionLedger = ({
         refocusKeyRef.current = key;
         return true;
       }
-      const groupIdx = groups.findIndex((g) => g.tabs.some((t) => prTabKey(t) === key));
+      const groupIdx = groups.findIndex((g) => g.tabs.some((t) => t.locator === key));
       if (groupIdx > 0) {
         const aboveGroup = groups[groupIdx - 1];
         if (aboveGroup?.kind === "custom" && aboveGroup.id) {
           addTabsToGroup(aboveGroup.id, [key]);
           refocusKeyRef.current = key;
         } else if (aboveGroup) {
-          createTabGroup([...aboveGroup.tabs.map(prTabKey), key], "New group");
+          createTabGroup([...aboveGroup.tabs.map((ref) => ref.locator), key], "New group");
           refocusKeyRef.current = key;
         }
       }
@@ -2109,7 +2114,7 @@ export const SessionLedger = ({
       const rowEl = activeEl?.closest<HTMLElement>("[data-session-key]");
       const key = rowEl?.dataset.sessionKey;
       if (key) {
-        const group = groups.find((g) => g.tabs.some((t) => prTabKey(t) === key));
+        const group = groups.find((g) => g.tabs.some((t) => t.locator === key));
         if (group && (group.kind === "custom" || group.stack !== undefined)) {
           event.preventDefault();
           event.stopPropagation();
@@ -2145,21 +2150,21 @@ export const SessionLedger = ({
       const rowEl = activeEl?.closest<HTMLElement>("[data-session-key]");
       const key = rowEl?.dataset.sessionKey;
       if (!key) return true;
-      const index = displayTabs.findIndex((t) => prTabKey(t) === key);
+      const index = displayTabs.findIndex((t) => t.locator === key);
       if (index === -1) return true;
       const movedTab = displayTabs[index];
 
-      const group = groups.find((g) => g.tabs.some((t) => prTabKey(t) === key));
+      const group = groups.find((g) => g.tabs.some((t) => t.locator === key));
       if ((group?.kind === "custom" || group?.stack !== undefined) && group.tabs.length > 1) {
         const neighbour = groups[groups.indexOf(group) + delta];
         if (!neighbour) return true;
-        const keys = group.tabs.map(prTabKey);
+        const keys = group.tabs.map((ref) => ref.locator);
         const keySet = new Set(keys);
         const anchor = delta === 1 ? neighbour.tabs[neighbour.tabs.length - 1] : neighbour.tabs[0];
         if (!anchor) return true;
         const anchorAt = displayTabs
-          .filter((t) => !keySet.has(prTabKey(t)))
-          .findIndex((t) => prTabKey(t) === prTabKey(anchor));
+          .filter((t) => !keySet.has(t.locator))
+          .findIndex((t) => t.locator === anchor.locator);
         if (anchorAt === -1) return true;
         refocusKeyRef.current = key;
         const landed = commitSessionDisplayMove({
@@ -2177,10 +2182,10 @@ export const SessionLedger = ({
 
       const target = index + delta;
       if (target < 0 || target >= displayTabs.length) return true;
-      const targetKey = prTabKey(displayTabs[target]!);
+      const targetKey = displayTabs[target]!.locator;
       const targetAt = displayTabs
-        .filter((t) => prTabKey(t) !== key)
-        .findIndex((t) => prTabKey(t) === targetKey);
+        .filter((t) => t.locator !== key)
+        .findIndex((t) => t.locator === targetKey);
       if (targetAt === -1) return true;
       refocusKeyRef.current = key;
       const landed = commitSessionDisplayMove({
@@ -2253,8 +2258,7 @@ export const SessionLedger = ({
         const groupUnseen = inGroup
           ? group.tabs.reduce(
               (acc, tab) =>
-                acc +
-                tabActivity(activity?.[prTabKey(tab)], lastSeen[prTabKey(tab)], you).unseenCount,
+                acc + tabActivity(activity?.[tab.locator], lastSeen[tab.locator], you).unseenCount,
               0,
             )
           : 0;
@@ -2401,8 +2405,8 @@ export const SessionLedger = ({
                   </span>
                   <span className={groupTitleClass}>Stack #{group.stack.number}</span>
                   <span className={groupMetaClass}>
-                    {group.collapsed && group.tabs[0]
-                      ? `${group.tabs[0].owner}/${group.tabs[0].repo} · `
+                    {group.collapsed && group.tabs[0]?.repoPath
+                      ? `${group.tabs[0].repoPath} · `
                       : ""}
                     {group.tabs.length} of {group.stack.size} open · lands on{" "}
                     {group.stack.baseRefName}
@@ -2411,7 +2415,7 @@ export const SessionLedger = ({
                   <GroupStatusPills counts={counts} />
                   {(() => {
                     const stackSize = sumDiffSizes(
-                      group.tabs.map((tab) => identities[prTabKey(tab)] ?? {}),
+                      group.tabs.map((tab) => identities[tab.locator] ?? {}),
                     );
                     return stackSize ? (
                       <DiffSizeStat {...stackSize} showFiles={variant === "band"} />
@@ -2431,14 +2435,16 @@ export const SessionLedger = ({
 
             {!group.collapsed &&
               group.tabs.map((tab) => {
-                const key = prTabKey(tab);
+                const key = tab.locator;
                 const index = displayTabs.indexOf(tab);
                 const position = inGroup ? identities[key]?.stack?.position : undefined;
-                const actingUserId = multiIdentity ? tabActingUserId(tab, tabActing) : undefined;
+                const actingIdentityKey = multiIdentity
+                  ? tabActingIdentityKey(tab, tabActing)
+                  : undefined;
                 const actingStored =
-                  actingUserId == null
+                  actingIdentityKey == null
                     ? undefined
-                    : storedIdentities?.find((i) => i.userId === actingUserId);
+                    : storedIdentities?.find((i) => i.identityKey === actingIdentityKey);
                 const actingLogin = actingStored?.login ?? null;
                 const actingLabel = actingStored?.label ?? null;
                 return (
@@ -2455,7 +2461,7 @@ export const SessionLedger = ({
                     mark={lastSeen[key]}
                     viewerLogin={viewerLogin}
                     you={you}
-                    actingUserId={actingUserId}
+                    actingIdentityKey={actingIdentityKey}
                     actingLogin={actingLogin}
                     actingLabel={actingLabel}
                     identity={identities[key]}
@@ -2484,7 +2490,7 @@ export const SessionLedger = ({
       {commitTabs.map((c, commitIdx) => {
         const isActive = activeCommit?.tab === c.tab;
         const shortOid = c.oid.slice(0, 7);
-        const commitLabel = `${c.owner}/${c.repo} @ ${shortOid}`;
+        const commitLabel = `${c.repoPath} @ ${shortOid}`;
         return (
           <div
             role="listitem"

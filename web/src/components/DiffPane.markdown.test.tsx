@@ -114,8 +114,8 @@ const HEAD_MD = [
 const makeBlobPayload = (text: string, path = MD_PATH, rev = "head-sha"): BlobPayload => {
   const lines = text.replace(/\n$/, "").split("\n");
   return {
-    owner: fixtureRef.owner,
-    repo: fixtureRef.repo,
+    owner: "octo",
+    repo: "purr",
     rev,
     oid: `blob-${rev}`,
     path,

@@ -6,7 +6,7 @@ import {
   type NotifyOnChangeProps,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { BlobLinesPayload, PrRefPayload } from "@purr/api-types";
+import type { BlobLinesPayload, PrLocated } from "@purr/api-types";
 import { api } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { useUi } from "../store.ts";
@@ -14,6 +14,7 @@ import { defineQuery, type QueryDef } from "./define.ts";
 import { blobLinesDisabledKey, blobLinesKey, repoBlobLinesKey } from "./keys.ts";
 import { useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
+import { repoApiPath } from "../lib/prRef.ts";
 
 export interface BlobLinesRequest {
   rev: string;
@@ -30,7 +31,7 @@ export type BlobLinesState =
 const LINES_LOADING: BlobLinesState = { status: "loading" };
 
 export const blobLinesQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   rev: string,
   path: string,
@@ -52,8 +53,7 @@ export const blobLinesQuery = (
   });
 
 export const repoBlobLinesQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   rev: string,
   path: string,
   from: number,
@@ -63,13 +63,11 @@ export const repoBlobLinesQuery = (
     class: "snapshot",
     account: "local",
     placement: true,
-    queryKey: repoBlobLinesKey(owner, repo, rev, path, from, to),
+    queryKey: repoBlobLinesKey(repoPath, rev, path, from, to),
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: () => {
       const params = new URLSearchParams({ rev, path, from: String(from), to: String(to) });
-      return api<BlobLinesPayload>(
-        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/lines?${params}`,
-      );
+      return api<BlobLinesPayload>(`${repoApiPath(repoPath)}/lines?${params}`);
     },
   });
 
@@ -94,19 +92,17 @@ export const useBlobLines = (
   const commitTarget = surface.kind === "commit" ? surface : activeCommit;
   const pr = useUi((state) => state.pr);
   const snapshotId = useSnapshotId(pr, SNAPSHOT_DISABLED_OPTIONS);
-  const hasCommitIdentity =
-    commitTarget !== null && commitTarget.owner !== "" && commitTarget.repo !== "";
+  const hasCommitIdentity = commitTarget !== null && commitTarget.repoPath !== "";
   const hasPrIdentity = commitTarget === null && pr !== null && snapshotId !== undefined;
   const hasIdentity = hasCommitIdentity || hasPrIdentity;
 
-  const commitOwner = commitTarget?.owner ?? "";
-  const commitRepo = commitTarget?.repo ?? "";
+  const commitRepoPath = commitTarget?.repoPath ?? "";
 
   const queries = useMemo(
     () =>
       requests.map(({ rev, path, from, to }) => {
         if (hasCommitIdentity) {
-          const query = repoBlobLinesQuery(commitOwner, commitRepo, rev, path, from, to);
+          const query = repoBlobLinesQuery(commitRepoPath, rev, path, from, to);
           return {
             ...query,
             enabled: enabled && hasCommitIdentity,
@@ -123,18 +119,7 @@ export const useBlobLines = (
         }
         return blobLinesDisabledQueryOptions;
       }),
-    [
-      requests,
-      hasCommitIdentity,
-      commitOwner,
-      commitRepo,
-      hasPrIdentity,
-      pr?.owner,
-      pr?.repo,
-      pr?.number,
-      snapshotId,
-      enabled,
-    ],
+    [requests, hasCommitIdentity, commitRepoPath, hasPrIdentity, pr?.locator, snapshotId, enabled],
   );
 
   const combine = useCallback(

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BrowsePrRow } from "@purr/api-types";
+import { testRef } from "../test/fixtures.tsx";
 
 import {
   applyRefinements,
@@ -14,9 +15,7 @@ import {
 } from "./prFilters.ts";
 
 const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
-  owner: "octo",
-  repo: "purr",
-  number: 1,
+  ...testRef(1),
   source: "search",
   createdAt: "2026-08-01T00:00:00Z",
   updatedAt: "2026-08-30T00:00:00Z",
@@ -175,9 +174,9 @@ describe("applyRefinements", () => {
 describe("groupByRepo", () => {
   it("partitions in first-appearance order, preserving each group's row order", () => {
     const rows = [
-      row({ owner: "a", repo: "one", number: 1 }),
-      row({ owner: "b", repo: "two", number: 2 }),
-      row({ owner: "a", repo: "one", number: 3 }),
+      row(testRef(1, { repoPath: "a/one" })),
+      row(testRef(2, { repoPath: "b/two" })),
+      row(testRef(3, { repoPath: "a/one" })),
     ];
     const groups = groupByRepo(rows);
     expect(groups.map(([key]) => key)).toEqual(["a/one", "b/two"]);

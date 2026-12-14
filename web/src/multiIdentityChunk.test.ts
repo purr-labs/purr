@@ -7,7 +7,7 @@ import { act, cleanup, configure, render, screen, waitFor } from "@testing-libra
 import type { Rollup } from "vite";
 import { build } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AuthPayload, PrActingPayload } from "@purr/api-types";
+import { prApiPath, type AuthPayload, type PrActingPayload } from "@purr/api-types";
 
 import { ApiError, DiscardedResponseError, post, resetAccountRevisionForTests } from "./api.ts";
 import { IdentityChip } from "./components/IdentityChip.tsx";
@@ -27,7 +27,24 @@ import { authKey, prKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { setIdentityMenuOpenFor, settleIdentityAnswer, useUi } from "./store.ts";
 import { bootKey, recentPrsKey } from "./queries.ts";
-import { fixtureRef, makeAuth, resetUi, stubResizeObserver } from "./test/fixtures.tsx";
+import { makeAuth, resetUi, stubResizeObserver } from "./test/fixtures.tsx";
+
+// A PR route is scoped only when its segment names a provider (holds a `:`), so this
+// locator carries one; the client never reads what it names.
+const testPr = {
+  locator: "test:L7",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+};
+const PR = prApiPath(testPr);
+
+/** The remember scopes the server names for `octo/purr`. */
+const scopes: PrActingPayload["scopes"] = {
+  repo: { key: "octo/purr", label: "octo/purr" },
+  owner: { key: "octo", label: "octo" },
+};
 
 const webSrcDir = dirname(fileURLToPath(import.meta.url));
 
@@ -44,7 +61,7 @@ const walkNonTestSources = (dir: string): string[] => {
 configure({ asyncUtilTimeout: 5000 });
 
 const seedActing = (payload: PrActingPayload): void => {
-  queryClient.setQueryData(actingKey(fixtureRef), {
+  queryClient.setQueryData(actingKey(testPr), {
     ...payload,
     previousRevision: null,
   });
@@ -66,11 +83,11 @@ const buildIdentitySurface = (withShell = false) =>
       ...(withShell
         ? [createElement("div", { key: "shell", "data-testid": "app-shell" }, "App shell")]
         : []),
-      createElement(IdentityChip, { key: "chip", pr: fixtureRef }),
+      createElement(IdentityChip, { key: "chip", pr: testPr }),
       createElement(TabIdentityNotice, { key: "notice", openAsShown: false }),
       createElement(OpenAsChoices, {
         key: "open-as",
-        pr: fixtureRef,
+        pr: testPr,
         offer: true,
         children: createElement("button", { type: "button" }, "Try again"),
       }),
@@ -82,7 +99,7 @@ let uninstall: (() => void) | undefined;
 
 beforeEach(() => {
   setMultiIdentityImporterForTests();
-  resetUi({ pr: fixtureRef, tabs: [fixtureRef], identityMenuOpenFor: null, toast: null });
+  resetUi({ pr: testPr, tabs: [testPr], identityMenuOpenFor: null, toast: null });
   resetDismissStackForTests();
   queryClient.clear();
   uninstall = installPrScope();
@@ -199,14 +216,15 @@ describe("multi-identity UI lazy chunk isolation", () => {
     setMultiIdentityImporterForTests(importer);
 
     const singleIdentity: PrActingPayload = {
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-octo",
       notice: null,
       choices: [],
+      scopes,
     };
 
-    queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, singleIdentity));
+    queryClient.setQueryData(actingKey(testPr), adoptActing(testPr, singleIdentity));
     expect(importer).toHaveBeenCalledTimes(0);
 
     const { container, rerender } = render(buildIdentitySurface());
@@ -227,15 +245,15 @@ describe("multi-identity UI lazy chunk isolation", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     queryClient.setQueryData(
-      actingKey(fixtureRef),
-      adoptActing(fixtureRef, {
+      actingKey(testPr),
+      adoptActing(testPr, {
         ...singleIdentity,
         notice: { reason: "default", from: null },
-        remembered: { scope: "repo", userId: "u-octo", login: "octocat" },
+        remembered: { scope: "repo", identityKey: "u-octo", login: "octocat" },
       }),
     );
     rerender(buildIdentitySurface());
-    act(() => setIdentityMenuOpenFor(prKey(fixtureRef)));
+    act(() => setIdentityMenuOpenFor(prKey(testPr)));
     await act(async () => {
       await Promise.resolve();
     });
@@ -253,13 +271,14 @@ describe("multi-identity UI lazy chunk isolation", () => {
 
     // One identity: the server omits `needsAuthorising` from both answers.
     queryClient.setQueryData(
-      actingKey(fixtureRef),
-      adoptActing(fixtureRef, {
-        userId: "u-octo",
+      actingKey(testPr),
+      adoptActing(testPr, {
+        identityKey: "u-octo",
         login: "octocat",
         revision: "rev-octo",
         notice: null,
         choices: [],
+        scopes,
       }),
     );
     queryClient.setQueryData(authKey(), {
@@ -274,7 +293,13 @@ describe("multi-identity UI lazy chunk isolation", () => {
       device: null,
       appAvailable: true,
       identities: [
-        { userId: "u-octo", login: "octocat", source: "gh", status: "active", confirmed: true },
+        {
+          identityKey: "u-octo",
+          login: "octocat",
+          source: "gh",
+          status: "active",
+          confirmed: true,
+        },
       ],
       confirmed: true,
     } satisfies AuthPayload);
@@ -287,7 +312,7 @@ describe("multi-identity UI lazy chunk isolation", () => {
           // The SAML error view (sso-required) under the same answer.
           createElement(OpenAsChoices, {
             key: "open-as",
-            pr: fixtureRef,
+            pr: testPr,
             offer: true,
             ssoRequired: true,
             children: createElement("button", { type: "button" }, "Try again"),
@@ -324,8 +349,10 @@ describe("multi-identity UI lazy chunk isolation", () => {
     setMultiIdentityImporterForTests(importer);
     stubResizeObserver();
     const browseRow = {
-      owner: "octo",
-      repo: "purr",
+      locator: "test:L1",
+      repoPath: "octo/purr",
+      repoName: "purr",
+      repoOwner: "octo",
       number: 1,
       source: "search",
       title: "Solo row",
@@ -385,8 +412,8 @@ describe("multi-identity UI lazy chunk isolation", () => {
 
     // A merged answer mounts them from the chunk.
     sources = [
-      { userId: "u-octo", status: "ok" },
-      { userId: "u-hubot", status: "ok" },
+      { identityKey: "u-octo", status: "ok" },
+      { identityKey: "u-hubot", status: "ok" },
     ];
     queryClient.clear();
     queryClient.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
@@ -409,13 +436,14 @@ describe("multi-identity UI lazy chunk isolation", () => {
 
     // One identity: no choices and never `keychainRefused` (no pinned context exists).
     queryClient.setQueryData(
-      actingKey(fixtureRef),
-      adoptActing(fixtureRef, {
-        userId: "u-octo",
+      actingKey(testPr),
+      adoptActing(testPr, {
+        identityKey: "u-octo",
         login: "octocat",
         revision: "rev-octo",
         notice: null,
         choices: [],
+        scopes,
       }),
     );
 
@@ -433,7 +461,7 @@ describe("multi-identity UI lazy chunk isolation", () => {
             createElement(TabIdentityNotice, { key: "notice", openAsShown: offersOpenAs(error) }),
             createElement(OpenAsChoices, {
               key: "open-as",
-              pr: fixtureRef,
+              pr: testPr,
               offer: offersOpenAs(error),
               children: createElement("button", { type: "button" }, "Try again"),
             }),
@@ -460,19 +488,20 @@ describe("multi-identity UI lazy chunk isolation", () => {
     setMultiIdentityImporterForTests(importer);
 
     const twoIdentities: PrActingPayload = {
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-octo",
       notice: null,
-      choices: [{ userId: "u-hubot", login: "hubot" }],
+      choices: [{ identityKey: "u-hubot", login: "hubot" }],
+      scopes,
     };
 
     // Before any component renders, adopting an answer with choices starts the import once.
-    queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, twoIdentities));
+    queryClient.setQueryData(actingKey(testPr), adoptActing(testPr, twoIdentities));
     expect(importer).toHaveBeenCalledTimes(1);
 
     // Subsequent acting answers and component mounts reuse that single import.
-    const otherRef = { ...fixtureRef, number: 99 };
+    const otherRef = { ...testPr, locator: "test:L99", number: 99 };
     queryClient.setQueryData(actingKey(otherRef), adoptActing(otherRef, twoIdentities));
     expect(importer).toHaveBeenCalledTimes(1);
 
@@ -491,18 +520,19 @@ describe("multi-identity UI lazy chunk isolation", () => {
     setMultiIdentityImporterForTests(importer);
 
     seedActing({
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-octo",
       notice: null,
-      choices: [{ userId: "u-hubot", login: "hubot" }],
+      choices: [{ identityKey: "u-hubot", login: "hubot" }],
+      scopes,
     });
 
     render(
       createElement(QueryClientProvider, {
         client: queryClient,
         children: createElement(OpenAsChoices, {
-          pr: fixtureRef,
+          pr: testPr,
           offer: true,
           children: createElement("button", { type: "button" }, "Try again"),
         }),
@@ -533,11 +563,12 @@ describe("multi-identity UI lazy chunk isolation", () => {
     setMultiIdentityImporterForTests(importer);
 
     const unanswered: PrActingPayload = {
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-octo",
       notice: { reason: "default", from: null },
-      choices: [{ userId: "u-hubot", login: "hubot" }],
+      choices: [{ identityKey: "u-hubot", login: "hubot" }],
+      scopes,
     };
     const writeCalls: string[] = [];
     vi.stubGlobal(
@@ -553,7 +584,7 @@ describe("multi-identity UI lazy chunk isolation", () => {
     seedActing(unanswered);
     const { unmount } = render(buildIdentitySurface(true));
 
-    const write = post("/api/pr/octo/purr/7/review/comments", { body: "hi" });
+    const write = post(`${PR}/review/comments`, { body: "hi" });
     await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
 
     // App stays mounted, OpenAsChoices renders fallback child, toast notifies, write never retried.
@@ -564,7 +595,7 @@ describe("multi-identity UI lazy chunk isolation", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(useUi.getState().pendingIdentityQuestion).toBeNull();
     expect(useUi.getState().toast?.message).toBe("Couldn't load identity controls");
-    expect(writeCalls).toEqual(["/api/pr/octo/purr/7/review/comments"]);
+    expect(writeCalls).toEqual([`${PR}/review/comments`]);
 
     // Later mount retries the import instead of re-throwing a cached React.lazy rejection.
     const callsAfterFailure = importer.mock.calls.length;
@@ -576,7 +607,7 @@ describe("multi-identity UI lazy chunk isolation", () => {
     expect(await screen.findByRole("button", { name: "Open as @hubot" })).toBeTruthy();
     expect(importer.mock.calls.length).toBeGreaterThan(callsAfterFailure);
 
-    const retriedWrite = post("/api/pr/octo/purr/7/review/comments", { body: "retry" });
+    const retriedWrite = post(`${PR}/review/comments`, { body: "retry" });
     retriedWrite.catch(() => {});
     const sheet = await screen.findByRole("dialog");
     expect(sheet.textContent).toContain("Post as @octocat?");

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import type { PrResolveResult } from "@purr/api-types";
 
 import { resolvePrText, type PrResolveDeps } from "../src/prResolve.ts";
-import { locatorApiPath } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
 
 import { parsePrPath, startServer } from "../src/server.ts";
 import { isRecord } from "../src/moveService.ts";
@@ -42,7 +42,13 @@ const resolver = (currentRepo: string | null = "octo/smoke") => {
 };
 
 const located = (owner: string, repo: string, number: number) => ({
-  ref: { owner, repo, number, locator: `github:${GHE}:${owner}/${repo}#${number}` },
+  ref: {
+    locator: `github:${GHE}:${owner}/${repo}#${number}`,
+    repoPath: `${owner}/${repo}`,
+    repoName: repo,
+    repoOwner: owner,
+    number,
+  },
 });
 
 void test("resolve accepts every input form and mints the locator", async () => {
@@ -136,9 +142,13 @@ void test("every locator resolve answers routes to the same PR", async () => {
     const answer = await resolve(text);
     if (answer.ref === null) continue;
     found += 1;
-    const routed = parsePrPath(`${locatorApiPath(answer.ref.locator)}/session`, GHE);
-    const { locator: _locator, ...ref } = answer.ref;
-    assert.deepEqual(routed, { ref, tail: "session" }, text);
+    const routed = parsePrPath(`${prApiPath(answer.ref)}/session`, GHE);
+    const [owner, repo] = answer.ref.repoPath.split("/");
+    assert.deepEqual(
+      routed,
+      { ref: { owner, repo, number: answer.ref.number }, tail: "session" },
+      text,
+    );
   }
   assert.equal(found, 6, "the locatable inputs were found");
 });
@@ -210,6 +220,23 @@ void test("POST /api/pr/open answers its ref with the locator", async (t) => {
     body: JSON.stringify({ ref: `${ORIGIN}/O/R/pull/1` }),
   });
   assert.deepEqual(await res.json(), located("o", "r", 1));
+});
+
+void test("POST /api/pr/open opens a confirmed comment link to /issues/N as PR N, on its host only", async (t) => {
+  const { base, gh } = await startEnterprise(t);
+  const open = async (ref: string) => {
+    const res = await fetch(`${base}/api/pr/open`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({ ref }),
+    });
+    return { status: res.status, json: (await res.json()) as unknown };
+  };
+  assert.deepEqual(await open(`${ORIGIN}/o/r/issues/3`), {
+    status: 200,
+    json: located("o", "r", 3),
+  });
+  assert.equal((await open("https://github.com/o/r/issues/3")).status, 400, "another host's");
 });
 
 void test("inside a clone, a foreign URL or a qualified ref is refused or found with no GitHub call", async (t) => {

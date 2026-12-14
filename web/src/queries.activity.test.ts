@@ -11,8 +11,20 @@ import { statusQuery } from "./queries/status.ts";
 import { resetUi } from "./test/fixtures.tsx";
 import { useUi } from "./store.ts";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 105 };
-const prB: PrRefPayload = { owner: "octo", repo: "purr", number: 106 };
+const prA: PrRefPayload = {
+  locator: "L105",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 105,
+};
+const prB: PrRefPayload = {
+  locator: "L106",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 106,
+};
 
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only the answer's arrival matters here
 const status = (updatedAt: string): PrStatusPayload => ({ updatedAt }) as PrStatusPayload;
@@ -58,7 +70,7 @@ describe("useActivity follows the active tab and window visibility", () => {
     resetUi({ pr: prA, tabs: [prA] });
     const first = renderHook(() => useActivity([prA]), { wrapper });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(callUrl(fetchMock.mock.calls[0])).toContain("active=octo%2Fpurr%23105");
+    expect(callUrl(fetchMock.mock.calls[0])).toContain("active=L105");
     first.unmount();
     client.clear();
     fetchMock.mockClear();
@@ -68,7 +80,7 @@ describe("useActivity follows the active tab and window visibility", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     const url = callUrl(fetchMock.mock.calls[0]);
     expect(url).toContain("active=");
-    expect(url).not.toContain("active=octo");
+    expect(url).not.toContain("active=L");
     second.unmount();
     client.clear();
     fetchMock.mockClear();
@@ -84,11 +96,11 @@ describe("useActivity follows the active tab and window visibility", () => {
     resetUi({ pr: prA, tabs: [prA, prB] });
     renderHook(() => useActivity([prA, prB]), { wrapper });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(callUrl(fetchMock.mock.calls[0])).toContain("active=octo%2Fpurr%23105");
+    expect(callUrl(fetchMock.mock.calls[0])).toContain("active=L105");
 
     act(() => useUi.setState({ pr: prB }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(callUrl(fetchMock.mock.calls[1])).toContain("active=octo%2Fpurr%23106");
+    expect(callUrl(fetchMock.mock.calls[1])).toContain("active=L106");
   });
 
   it("becoming visible asks again at once", async () => {
@@ -100,7 +112,7 @@ describe("useActivity follows the active tab and window visibility", () => {
 
     act(() => setVisibility("visible"));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(callUrl(fetchMock.mock.calls[1])).toContain("active=octo%2Fpurr%23105");
+    expect(callUrl(fetchMock.mock.calls[1])).toContain("active=L105");
   });
 
   it("an active change during the first pending request sends the new active immediately", async () => {
@@ -115,7 +127,7 @@ describe("useActivity follows the active tab and window visibility", () => {
     act(() => useUi.setState({ pr: prB }));
     try {
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-      expect(callUrl(fetchMock.mock.calls[1])).toContain("active=octo%2Fpurr%23106");
+      expect(callUrl(fetchMock.mock.calls[1])).toContain("active=L106");
     } finally {
       pending.resolve(new Response("{}", { status: 200 }));
     }
@@ -136,14 +148,14 @@ describe("useActivity follows the active tab and window visibility", () => {
     act(() => setVisibility("visible"));
     try {
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-      expect(callUrl(fetchMock.mock.calls[1])).toContain("active=octo%2Fpurr%23105");
+      expect(callUrl(fetchMock.mock.calls[1])).toContain("active=L105");
     } finally {
       pending.resolve(new Response("{}", { status: 200 }));
     }
   });
   it("the active PR's status landing asks again while its activity is untracked, and only then", async () => {
     const tracked = {
-      "octo/purr#105": {
+      L105: {
         updatedAt: "2026-09-01T00:00:00Z",
         headOid: "abc",
         checksOverall: "success",
@@ -194,7 +206,7 @@ describe("useActivity follows the active tab and window visibility", () => {
       expect(client.getQueryState(activityQuery([prA, prB]).queryKey)?.fetchStatus).toBe("idle");
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(callUrl(fetchMock.mock.calls[1])).toContain("active=octo%2Fpurr%23106");
+    expect(callUrl(fetchMock.mock.calls[1])).toContain("active=L106");
     expect(fetchMock.mock.calls.some((call) => call[1]?.signal?.aborted === true)).toBe(false);
   });
 });

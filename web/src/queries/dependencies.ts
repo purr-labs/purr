@@ -17,7 +17,7 @@ import type {
   DependencyInsightPayload,
   DependencyScreenPayload,
   DependencyScreenRequestItem,
-  PrRefPayload,
+  PrLocated,
 } from "@purr/api-types";
 import { api } from "../api.ts";
 import type { ScreenState } from "../lib/fileAnnotations.ts";
@@ -35,7 +35,7 @@ import { useRoutedPr, useSession, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 
 export const fetchDependencyChanges = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   scope?: string,
 ): Promise<DependencyChangesPayload> =>
   api<DependencyChangesPayload>(
@@ -43,7 +43,7 @@ export const fetchDependencyChanges = (
   );
 
 export const dependencyChangesQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   scope?: string,
   base?: string,
@@ -108,7 +108,7 @@ export const useDependencyChanges = (
 };
 
 export const fetchDependencyInsight = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   lookup: NonNullable<DependencyChangeItem["lookup"]>,
   previousLookup?: DependencyChangeItem["previousLookup"],
   fresh?: boolean,
@@ -135,7 +135,7 @@ export const fetchDependencyInsight = (
 export const dependencyInsightQuery = (
   lookup: NonNullable<DependencyChangeItem["lookup"]>,
   previousLookup?: DependencyChangeItem["previousLookup"],
-  options?: { ref?: PrRefPayload | null; fresh?: boolean },
+  options?: { ref?: PrLocated | null; fresh?: boolean },
 ): QueryDef<DependencyInsightPayload, DefaultError, ReturnType<typeof dependencyInsightKey>> =>
   // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- insight is per dependency lookup, independent of the PR
   defineQuery({
@@ -186,7 +186,7 @@ export const useDependencyInsight = (
 };
 
 export const retryDependencyInsight = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   lookup: NonNullable<DependencyChangeItem["lookup"]>,
   previousLookup?: DependencyChangeItem["previousLookup"],
 ): Promise<DependencyInsightPayload> =>
@@ -216,7 +216,7 @@ const DEPENDENCY_SCREEN_STALE_TIME_MS = 10 * 60 * 1000;
 const UNSCREENED_ITEM: ScreenState = { screen: null, pending: false, failed: false };
 
 export const fetchDependencyScreenBatch = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   items: readonly DependencyScreenRequestItem[],
 ): Promise<DependencyScreenPayload> =>
   api<DependencyScreenPayload>(`${prApiPath(ref)}/dependency-screen`, {
@@ -226,7 +226,7 @@ export const fetchDependencyScreenBatch = (
   });
 
 export const dependencyScreenBatchQuery = (
-  pr: PrRefPayload | null,
+  pr: PrLocated | null,
   batch: readonly DependencyChangeItem[],
 ): QueryDef<DependencyScreenPayload, DefaultError, ReturnType<typeof dependencyScreenBatchKey>> =>
   defineQuery({

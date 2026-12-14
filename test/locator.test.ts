@@ -8,11 +8,7 @@ import assert from "node:assert/strict";
 import { isHeaderSafeId } from "@purr/api-types";
 
 import { locator, refFromLocator } from "../src/providers/github/prKeys.ts";
-import {
-  identityFromKey,
-  identityKey,
-  userIdOfNamed,
-} from "../src/providers/github/identityKeys.ts";
+import { identityFromKey, identityKey, userIdOfKey } from "../src/providers/github/identityKeys.ts";
 import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
 
 void test("a locator names the provider, the normalized host and the lowercased PR", () => {
@@ -130,43 +126,29 @@ void test("identity keys never collide: a colon in the user id is encoded, a por
   }
 });
 
-const nothingStored = () => false;
-
-void test("a named identity may be a bare user id or this host's identity key", () => {
-  assert.deepEqual(userIdOfNamed("U_1", "github.com", nothingStored), { userId: "U_1" });
-  assert.deepEqual(userIdOfNamed("github:github.com:U_1", "github.com", nothingStored), {
+void test("a named identity is this host's identity key; a bare user id is refused", () => {
+  assert.ok("refused" in userIdOfKey("U_1", "github.com"), "a bare user id is not a key");
+  assert.deepEqual(userIdOfKey("github:github.com:U_1", "github.com"), { userId: "U_1" });
+  assert.deepEqual(userIdOfKey("github:ghe.example:8443:U_1", "GHE.example:8443"), {
     userId: "U_1",
   });
-  assert.deepEqual(
-    userIdOfNamed("github:ghe.example:8443:U_1", "GHE.example:8443", nothingStored),
-    {
-      userId: "U_1",
-    },
-  );
-  assert.deepEqual(userIdOfNamed("github:ghe.example:8443%3AU_1", "ghe.example", nothingStored), {
+  assert.deepEqual(userIdOfKey("github:ghe.example:8443%3AU_1", "ghe.example"), {
     userId: "8443:U_1",
   });
-  const other = userIdOfNamed("github:ghe.example:U_1", "github.com", nothingStored);
+  const other = userIdOfKey("github:ghe.example:U_1", "github.com");
   assert.ok("refused" in other && other.refused.includes("ghe.example"), JSON.stringify(other));
   // Another port is another host.
-  assert.ok(
-    "refused" in userIdOfNamed("github:ghe.example:8443:U_1", "ghe.example", nothingStored),
-  );
-  assert.ok("refused" in userIdOfNamed("github:github.com", "github.com", nothingStored));
+  assert.ok("refused" in userIdOfKey("github:ghe.example:8443:U_1", "ghe.example"));
+  assert.ok("refused" in userIdOfKey("github:github.com", "github.com"));
 });
 
-void test("a stored user id that starts like an identity key is read as that user id", () => {
-  const legacy = "github:ghe.example:U_1";
-  const isStored = (id: string) => id === legacy;
-  // Parsed as a key it would name `U_1`, or be refused on another host; it is the stored id.
-  assert.deepEqual(userIdOfNamed(legacy, "ghe.example", isStored), { userId: legacy });
-  assert.deepEqual(userIdOfNamed(legacy, "github.com", isStored), { userId: legacy });
-  // Its own key round-trips to it.
-  const key = builtIdentityKey("ghe.example", legacy);
-  assert.deepEqual(userIdOfNamed(key, "ghe.example", isStored), { userId: legacy });
-  // Unstored, the same text is a key: this host's names its user, another host's is refused.
-  assert.deepEqual(userIdOfNamed(legacy, "ghe.example", nothingStored), { userId: "U_1" });
-  assert.ok("refused" in userIdOfNamed(legacy, "github.com", nothingStored));
+void test("a user id that starts like an identity key round-trips through its own key", () => {
+  const userId = "github:ghe.example:U_1";
+  const key = builtIdentityKey("ghe.example", userId);
+  assert.deepEqual(userIdOfKey(key, "ghe.example"), { userId });
+  // The unencoded text is read as a key: it names `U_1` on its host, and is refused elsewhere.
+  assert.deepEqual(userIdOfKey(userId, "ghe.example"), { userId: "U_1" });
+  assert.ok("refused" in userIdOfKey(userId, "github.com"));
 });
 
 /** A GHE host of `length` characters, with a port: labels of up to 63 characters. */
@@ -189,7 +171,7 @@ void test("an identity key at the 256-character header limit travels whole", () 
   assert.equal(key.length, 256);
   assert.equal(isHeaderSafeId(key), true, "fits X-Purr-Identity");
   assert.deepEqual(identityFromKey(key), { host, userId });
-  assert.deepEqual(userIdOfNamed(key, host, nothingStored), { userId }, "read back whole, not cut");
+  assert.deepEqual(userIdOfKey(key, host), { userId }, "read back whole, not cut");
 
   // One character more no longer fits the header: no key is built, none is read, nothing is cut.
   const overHost = longHost(host.length + 1);
@@ -231,16 +213,4 @@ void test("a key builder answers undefined, never a throw, for what no key can n
   ] as const) {
     assert.equal(identityKey(host, userId), undefined, `${host} ${JSON.stringify(userId)}`);
   }
-});
-
-void test("a bare named identity never asks for the stored ids", () => {
-  let asked = 0;
-  const isStored = () => {
-    asked += 1;
-    return false;
-  };
-  assert.deepEqual(userIdOfNamed("U_1", "github.com", isStored), { userId: "U_1" });
-  assert.equal(asked, 0, "a bare id needs no telling apart from a key");
-  userIdOfNamed("github:github.com:U_1", "github.com", isStored);
-  assert.equal(asked, 1, "a value that starts like a key is checked against the stored ids");
 });

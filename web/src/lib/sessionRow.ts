@@ -4,10 +4,9 @@ import type {
   PrActivityPayload,
   PrChecksPayload,
   PrIdentity,
-  PrRefPayload,
 } from "@purr/api-types";
 
-import { moveTabs, prTabKey } from "../store.ts";
+import { moveTabs } from "../store.ts";
 import {
   dotKind,
   tabActivity,
@@ -18,11 +17,7 @@ import {
 } from "./activity.ts";
 import { summarizeDiffSize, type DiffSizeStats } from "./diffSize.ts";
 import { isTrackedActivity } from "./tabCard.ts";
-
-export const sessionLabel = ({ repo, number }: PrRefPayload): string => `${repo}#${number}`;
-
-export const sessionTitle = ({ owner, repo, number }: PrRefPayload): string =>
-  `${owner}/${repo}#${number}`;
+import { prLabel, type PrTab } from "./prRef.ts";
 
 const STATE_ARIA_SUFFIX: Partial<Record<SessionRowState, string>> = {
   ready: "ready to merge",
@@ -32,7 +27,7 @@ const STATE_ARIA_SUFFIX: Partial<Record<SessionRowState, string>> = {
 };
 
 export const sessionAriaLabel = (
-  ref: PrRefPayload,
+  ref: PrTab,
   title: string | undefined,
   activity: Pick<TabActivity, "showDot" | "unseenCount">,
   state?: SessionRowState | null,
@@ -40,7 +35,7 @@ export const sessionAriaLabel = (
   actingLogin?: string | null,
   size?: DiffSizeStats,
 ): string => {
-  const named = title ? `${sessionTitle(ref)} — ${title}` : sessionTitle(ref);
+  const named = title ? `${prLabel(ref)} — ${title}` : prLabel(ref);
   const stateLabel = state ? STATE_ARIA_SUFFIX[state] : undefined;
   const withState = stateLabel ? `${named} · ${stateLabel}` : named;
   const withLogin = actingLogin ? `${withState} · as @${actingLogin}` : withState;
@@ -54,13 +49,13 @@ export const sessionAriaLabel = (
 
 /** How many tabs show a dot. Takes no "you": whether a dot is lit does not depend on who you are, only its colour does. */
 export const unseenSessionCount = (
-  tabs: readonly PrRefPayload[],
+  tabs: readonly PrTab[],
   activity: Record<string, PrActivityPayload> | undefined | null,
   lastSeen: Record<string, LastSeenMark | undefined> | undefined | null,
 ): number => {
   let count = 0;
   for (const tab of tabs) {
-    const key = prTabKey(tab);
+    const key = tab.locator;
     const payload = activity?.[key];
     const mark = lastSeen?.[key];
     const act = tabActivity(payload, mark);
@@ -214,21 +209,21 @@ export const commitSessionDisplayMove = ({
 }: {
   keys: readonly string[];
   at: number;
-  moved?: PrRefPayload;
-  displayTabs: readonly PrRefPayload[];
-  tabs: readonly PrRefPayload[];
+  moved?: PrTab;
+  displayTabs: readonly PrTab[];
+  tabs: readonly PrTab[];
 }): number | null => {
   const keySet = new Set(keys);
-  const blockAt = displayTabs.findIndex((tab) => keySet.has(prTabKey(tab)));
+  const blockAt = displayTabs.findIndex((tab) => keySet.has(tab.locator));
   if (blockAt === -1) return null;
-  const remainingDisplay = displayTabs.filter((tab) => !keySet.has(prTabKey(tab)));
+  const remainingDisplay = displayTabs.filter((tab) => !keySet.has(tab.locator));
   const clamped = Math.max(0, Math.min(at, remainingDisplay.length));
   if (clamped === blockAt) return null;
-  const trailing = new Set(remainingDisplay.slice(clamped).map(prTabKey));
-  const remainingStore = tabs.filter((tab) => !keySet.has(prTabKey(tab)));
-  const firstTrailing = remainingStore.findIndex((tab) => trailing.has(prTabKey(tab)));
+  const trailing = new Set(remainingDisplay.slice(clamped).map((ref) => ref.locator));
+  const remainingStore = tabs.filter((tab) => !keySet.has(tab.locator));
+  const firstTrailing = remainingStore.findIndex((tab) => trailing.has(tab.locator));
   moveTabs(keys, firstTrailing === -1 ? remainingStore.length : firstTrailing);
   if (!moved) return clamped;
-  const offset = Math.max(0, keys.indexOf(prTabKey(moved)));
+  const offset = Math.max(0, keys.indexOf(moved.locator));
   return clamped + offset;
 };

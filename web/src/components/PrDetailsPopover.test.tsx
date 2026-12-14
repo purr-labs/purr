@@ -16,6 +16,7 @@ import {
   makeStatus,
   onlineConnectivity,
   resetUi,
+  testRef,
 } from "../test/fixtures.tsx";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { connectivityKey, mentionableKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
@@ -125,9 +126,11 @@ describe("PrDetailsPopover", () => {
       size: 3,
       position: 2,
       baseRefName: "main",
+      key: "S1",
       layers: [
         {
           number: 100,
+          locator: "L100",
           position: 1,
           title: "layer one",
           state: "MERGED" as const,
@@ -136,6 +139,7 @@ describe("PrDetailsPopover", () => {
         },
         {
           number: 128,
+          locator: "L128",
           position: 2,
           title: "layer two",
           state: "OPEN" as const,
@@ -144,6 +148,7 @@ describe("PrDetailsPopover", () => {
         },
         {
           number: 129,
+          locator: "L129",
           position: 3,
           title: "layer three",
           state: "OPEN" as const,
@@ -153,10 +158,10 @@ describe("PrDetailsPopover", () => {
       ],
     };
     renderDetails({
-      activeRef: { owner: "octo", repo: "purr", number: 128 },
+      activeRef: testRef(128),
       stack,
       stackAsOf: "2026-09-15T00:00:00Z",
-      openKeys: new Set(["octo/purr#128"]),
+      openKeys: new Set(["L128"]),
       onOpenLayer: vi.fn(),
     });
     // No head → base branch row (its arrow is an icon): the stack map replaces it.
@@ -288,7 +293,7 @@ describe("PrDetailsPopover", () => {
       stateChip: { kind: "merged", label: "Merged" },
       reviewManagementLocked: true,
       checks: makeChecksPayload({ lifecycle, prState: "MERGED" }),
-      stack: { number: 9, size: 3, position: 2, baseRefName: "main", layers: [] },
+      stack: { number: 9, size: 3, position: 2, baseRefName: "main", key: "S1", layers: [] },
     });
 
     const dialog = screen.getByRole("dialog", { name: "PR details" });

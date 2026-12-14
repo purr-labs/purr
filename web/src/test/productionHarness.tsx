@@ -60,8 +60,8 @@ const makeResponse = (body: unknown, status = 200, customHeaders: Record<string,
   };
 };
 
-/** `GET` or `PUT /api/pr/:owner/:repo/:number/acting`. */
-export const ACTING_PATH = /^\/api\/pr\/[^/]+\/[^/]+\/\d+\/acting(?:\?|$)/;
+/** `GET` or `PUT /api/pr/:locator/acting`. */
+export const ACTING_PATH = /^\/api\/pr\/[^/]+\/acting(?:\?|$)/;
 
 /**
  * The acting answer one identity gets: the PR is served by the default
@@ -73,11 +73,15 @@ export const singleIdentityActing = (): Response => {
   const revision = getAccountRevision();
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a test that never set a revision has none to name
   const body = {
-    userId: null,
+    identityKey: null,
     login: null,
     revision,
     notice: null,
     choices: [],
+    scopes: {
+      repo: { key: "octo/purr", label: "octo/purr" },
+      owner: { key: "octo", label: "octo" },
+    },
   } as unknown as PrActingPayload;
   return new Response(JSON.stringify(body), {
     status: 200,

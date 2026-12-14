@@ -10,7 +10,7 @@ import type {
   CommitDetailPayload,
   DiffResponse,
   NextCommitPayload,
-  PrRefPayload,
+  PrLocated,
 } from "@purr/api-types";
 import { api } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
@@ -28,9 +28,10 @@ import {
 } from "./keys.ts";
 import { sessionQuery, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
+import { repoApiPath, isPrRepo } from "../lib/prRef.ts";
 
 export const nextCommitQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   oid: string,
 ): QueryDef<string | null, DefaultError, ReturnType<typeof nextCommitKey>> =>
@@ -52,39 +53,34 @@ export const nextCommitQuery = (
   });
 
 export const repoNextCommitQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string,
 ): QueryDef<string | null, DefaultError, ReturnType<typeof repoNextCommitKey>> =>
   defineQuery({
     class: "snapshot",
     account: "local",
-    queryKey: repoNextCommitKey(owner, repo, oid),
+    queryKey: repoNextCommitKey(repoPath, oid),
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: async () => {
       const res = await api<NextCommitPayload>(
-        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(oid)}/next`,
+        `${repoApiPath(repoPath)}/commits/${encodeURIComponent(oid)}/next`,
       );
       return res.next;
     },
   });
 
-export const fetchNextCommit = async (
-  owner: string,
-  repo: string,
-  oid: string,
-): Promise<string | null> => {
+export const fetchNextCommit = async (repoPath: string, oid: string): Promise<string | null> => {
   const pr = useUi.getState().pr;
-  if (pr && pr.owner === owner && pr.repo === repo) {
+  if (isPrRepo(pr, repoPath)) {
     const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
     const snapshotId = session?.snapshotId ?? "unbound";
     return queryClient.fetchQuery({ ...nextCommitQuery(pr, snapshotId, oid), staleTime: 0 });
   }
-  return queryClient.fetchQuery({ ...repoNextCommitQuery(owner, repo, oid), staleTime: 0 });
+  return queryClient.fetchQuery({ ...repoNextCommitQuery(repoPath, oid), staleTime: 0 });
 };
 
 export const commitDetailQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   oid: string,
   parent: string = "first",
@@ -104,22 +100,21 @@ export const commitDetailQuery = (
   });
 
 export const repoCommitDetailQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string,
   parent: string = "first",
 ): QueryDef<CommitDetailPayload, DefaultError, ReturnType<typeof repoCommitDetailKey>> =>
   defineQuery({
     class: "snapshot",
     account: "local",
-    queryKey: repoCommitDetailKey(owner, repo, oid, parent),
+    queryKey: repoCommitDetailKey(repoPath, oid, parent),
     staleTime: 5 * 60_000,
     queryFn: () => {
       const params = new URLSearchParams();
       if (parent && parent !== "first") params.set("parent", parent);
       const qs = params.toString() ? `?${params.toString()}` : "";
       return api<CommitDetailPayload>(
-        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(oid)}${qs}`,
+        `${repoApiPath(repoPath)}/commits/${encodeURIComponent(oid)}${qs}`,
       );
     },
   });
@@ -132,35 +127,34 @@ const commitDetailDisabledQueryOptions = {
 };
 
 export const useCommitDetail = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string | null,
   enabled: boolean = true,
   parent: string = "first",
 ): UseQueryResult<CommitDetailPayload> => {
   const pr = useUi((state) => state.pr);
-  const isPrBound = Boolean(pr && pr.owner === owner && pr.repo === repo);
+  const isPrBound = isPrRepo(pr, repoPath);
   const snapshotId = useSnapshotId(pr, { enabled: false });
-  const hasInputs = oid !== null && owner !== "" && repo !== "";
+  const hasInputs = oid !== null && repoPath !== "";
   const hasIdentity = hasInputs && (!isPrBound || snapshotId !== undefined);
 
   const options = useMemo(() => {
     if (!hasIdentity) return commitDetailDisabledQueryOptions;
     const query = isPrBound
-      ? commitDetailQuery(pr!, snapshotId!, oid, parent)
-      : repoCommitDetailQuery(owner, repo, oid, parent);
+      ? commitDetailQuery(pr, snapshotId!, oid, parent)
+      : repoCommitDetailQuery(repoPath, oid, parent);
     return {
       ...query,
       enabled: enabled && hasIdentity,
     };
-  }, [hasIdentity, isPrBound, pr, snapshotId, owner, repo, oid, parent, enabled]);
+  }, [hasIdentity, isPrBound, pr, snapshotId, repoPath, oid, parent, enabled]);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<CommitDetailPayload>);
 };
 
 export const commitDiffQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   oid: string,
   path: string | undefined,
@@ -186,8 +180,7 @@ export const commitDiffQuery = (
   });
 
 export const repoCommitDiffQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string,
   path: string | undefined,
   hideWhitespace: boolean | undefined,
@@ -197,7 +190,7 @@ export const repoCommitDiffQuery = (
   defineQuery({
     class: "snapshot",
     account: "local",
-    queryKey: repoCommitDiffKey(owner, repo, oid, path, hideWhitespace, parent, context),
+    queryKey: repoCommitDiffKey(repoPath, oid, path, hideWhitespace, parent, context),
     staleTime: 5 * 60_000,
     queryFn: () => {
       const params = new URLSearchParams();
@@ -207,7 +200,7 @@ export const repoCommitDiffQuery = (
       if (parent && parent !== "first") params.set("parent", parent);
       const qs = params.toString() ? `?${params.toString()}` : "";
       return api<DiffResponse>(
-        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(oid)}/diff${qs}`,
+        `${repoApiPath(repoPath)}/commits/${encodeURIComponent(oid)}/diff${qs}`,
       );
     },
   });
@@ -220,8 +213,7 @@ const commitDiffDisabledQueryOptions = {
 };
 
 export const useCommitDiff = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string | null,
   options: {
     path?: string;
@@ -232,17 +224,17 @@ export const useCommitDiff = (
   } = {},
 ): UseQueryResult<DiffResponse> => {
   const pr = useUi((state) => state.pr);
-  const isPrBound = Boolean(pr && pr.owner === owner && pr.repo === repo);
+  const isPrBound = isPrRepo(pr, repoPath);
   const enabled = options.enabled ?? true;
   const snapshotId = useSnapshotId(pr, { enabled: false });
-  const hasInputs = oid !== null && owner !== "" && repo !== "";
+  const hasInputs = oid !== null && repoPath !== "";
   const hasIdentity = hasInputs && (!isPrBound || snapshotId !== undefined);
 
   const queryOpts = useMemo(() => {
     if (!hasIdentity) return commitDiffDisabledQueryOptions;
     const query = isPrBound
       ? commitDiffQuery(
-          pr!,
+          pr,
           snapshotId!,
           oid,
           options.path,
@@ -251,8 +243,7 @@ export const useCommitDiff = (
           options.context,
         )
       : repoCommitDiffQuery(
-          owner,
-          repo,
+          repoPath,
           oid,
           options.path,
           options.ws,
@@ -268,8 +259,7 @@ export const useCommitDiff = (
     isPrBound,
     pr,
     snapshotId,
-    owner,
-    repo,
+    repoPath,
     oid,
     options.path,
     options.context,

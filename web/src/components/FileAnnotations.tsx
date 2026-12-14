@@ -88,7 +88,7 @@ export const FileAnnotationsProvider = ({
         ...dependencyInsightQuery(item.lookup!, item.previousLookup, { ref: pr }),
         enabled: showDependencyInsights && pr !== null,
       })),
-    [manifestItems, showDependencyInsights, pr?.owner, pr?.repo, pr?.number],
+    [manifestItems, showDependencyInsights, pr?.locator],
   );
   const combineManifestInsights = useCallback(
     (results: readonly { data: DependencyInsightPayload | undefined }[]) => {

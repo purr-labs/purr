@@ -14,7 +14,7 @@ import { fingerprint } from "../src/account/fingerprints.ts";
 import { SecretStoreError } from "../src/account/secrets.ts";
 import { createInMemorySecretStore } from "./helpers/accountFakes.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
-import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { commitFile, initRepo, startPrServer, siblingPrUrl } from "./helpers/prServer.ts";
 import {
   APP_TOKEN_TTL_MS,
   answerReviews,
@@ -26,7 +26,15 @@ import {
   startWith,
 } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
-import { keyed } from "./helpers/wireKeys.ts";
+
+/** `userId`'s identity key on github.com, spelled out as the wire names it. */
+const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
+
+/** `value` as the wire names its identity: the identity key in place of the user id. */
+const wireIdentity = <T extends { userId: string }>({
+  userId,
+  ...rest
+}: T): Omit<T, "userId"> & { identityKey: string } => ({ ...rest, identityKey: keyOf(userId) });
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
@@ -47,7 +55,7 @@ const bodyOf = async <T>(response: Response): Promise<T> => {
 const getActing = (prUrl: string, userId?: string): Promise<Response> =>
   fetch(
     `${prUrl}/acting`,
-    userId === undefined ? undefined : { headers: { "x-purr-identity": userId } },
+    userId === undefined ? undefined : { headers: { "x-purr-identity": keyOf(userId) } },
   );
 
 const putActing = (prUrl: string, userId: string, fromUserId?: string): Promise<Response> =>
@@ -55,13 +63,16 @@ const putActing = (prUrl: string, userId: string, fromUserId?: string): Promise<
     method: "PUT",
     headers: {
       "content-type": "application/json",
-      ...(fromUserId !== undefined ? { "x-purr-identity": fromUserId } : {}),
+      ...(fromUserId !== undefined ? { "x-purr-identity": keyOf(fromUserId) } : {}),
     },
-    body: JSON.stringify({ userId }),
+    body: JSON.stringify({ identityKey: keyOf(userId) }),
   });
 
+/** The PR number an event's locator names (`…#<number>`). */
 const numberOf = (data: unknown): unknown =>
-  typeof data === "object" && data !== null && "number" in data ? data.number : undefined;
+  typeof data === "object" && data !== null && "locator" in data && typeof data.locator === "string"
+    ? Number(data.locator.slice(data.locator.lastIndexOf("#") + 1))
+    : undefined;
 
 const prActingNumbers = (events: { name: string; data: unknown }[]): number[] =>
   events
@@ -99,15 +110,15 @@ void test("adding a third identity tells open tabs to re-read their choices", as
 
   // Open PR 1 as octocat (default) and PR 2 as hubot (pinned).
   const pr1Before = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(pr1Before.userId, octocat.userId);
+  assert.equal(pr1Before.identityKey, keyOf(octocat.userId));
   assert.deepEqual(pr1Before.choices, [
-    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
+    wireIdentity({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
   ]);
 
   const pr2Before = await bodyOf<PrActingPayload>(await putActing(s.pr2, hubot.userId));
-  assert.equal(pr2Before.userId, hubot.userId);
+  assert.equal(pr2Before.identityKey, keyOf(hubot.userId));
   assert.deepEqual(pr2Before.choices, [
-    keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
+    wireIdentity({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
   ]);
 
   const events = await openEvents(origin);
@@ -135,17 +146,17 @@ void test("adding a third identity tells open tabs to re-read their choices", as
 
   // Both tabs re-read their acting answers and see carol among their choices.
   const pr1After = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
-  assert.equal(pr1After.userId, octocat.userId);
+  assert.equal(pr1After.identityKey, keyOf(octocat.userId));
   assert.deepEqual(pr1After.choices, [
-    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
-    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
+    wireIdentity({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
+    wireIdentity({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 
   const pr2After = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(pr2After.userId, hubot.userId);
+  assert.equal(pr2After.identityKey, keyOf(hubot.userId));
   assert.deepEqual(pr2After.choices, [
-    keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
-    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
+    wireIdentity({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
+    wireIdentity({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 
   // Steady reads, a token rotation, and switching the host's active identity leave every
@@ -170,7 +181,7 @@ void test("adding a third identity tells open tabs to re-read their choices", as
       "content-type": "application/json",
       "x-purr-account": s.gh.account.revision(),
     },
-    body: JSON.stringify({ userId: hubot.userId }),
+    body: JSON.stringify({ identityKey: keyOf(hubot.userId) }),
   });
   assert.equal(activated.status, 200, await activated.clone().text());
 
@@ -229,7 +240,7 @@ void test("device-flow completion tells open tabs to re-read their choices", asy
   answerReviews(gh);
   answerRoutingByDefault(gh);
   hooksOf(started.server);
-  const pr2 = started.pr.replace(/\/1$/, "/2");
+  const pr2 = siblingPrUrl(started.pr, 2);
   readyPr2(root, head.oid);
   const origin = new URL(started.pr).origin;
 
@@ -257,8 +268,8 @@ void test("device-flow completion tells open tabs to re-read their choices", asy
 
   const pr2After = await bodyOf<PrActingPayload>(await getActing(pr2, hubot.userId));
   assert.deepEqual(pr2After.choices, [
-    keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
-    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
+    wireIdentity({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
+    wireIdentity({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 });
 
@@ -298,7 +309,7 @@ void test("adding a second identity and removing it tells open tabs to re-read t
 
   const withSecond = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.deepEqual(withSecond.choices, [
-    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
+    wireIdentity({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
   ]);
 
   // Another process replacing the second identity with another able to act still publishes once per tab.
@@ -329,7 +340,7 @@ void test("adding a second identity and removing it tells open tabs to re-read t
   assert.deepEqual(prActingNumbers(events.events), [1, 2]);
   const withCarol = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.deepEqual(withCarol.choices, [
-    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
+    wireIdentity({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 
   // Removing the non-active second identity (2 -> 1) fires no account `onChange`; the route
@@ -342,7 +353,7 @@ void test("adding a second identity and removing it tells open tabs to re-read t
       "content-type": "application/json",
       "x-purr-account": s.gh.account.revision(),
     },
-    body: JSON.stringify({ userId: carol.userId }),
+    body: JSON.stringify({ identityKey: keyOf(carol.userId) }),
   });
   assert.equal(removed.status, 200, await removed.clone().text());
 
@@ -370,10 +381,10 @@ void test("a pinned identity whose first load settles signed out tells open tabs
 
   // Before hubot's context is built, stored status lists hubot among PR 1's choices.
   const before = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(before.userId, octocat.userId);
+  assert.equal(before.identityKey, keyOf(octocat.userId));
   assert.deepEqual(before.choices, [
-    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
-    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
+    wireIdentity({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
+    wireIdentity({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 
   const events = await openEvents(origin);
@@ -390,7 +401,7 @@ void test("a pinned identity whose first load settles signed out tells open tabs
 
   const after = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.deepEqual(after.choices, [
-    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
+    wireIdentity({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 });
 
@@ -404,10 +415,10 @@ void test("a pinned identity signing out tells other open tabs to re-read their 
   readyPr2(s.root, s.head.oid);
 
   const before = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(before.userId, octocat.userId);
+  assert.equal(before.identityKey, keyOf(octocat.userId));
   assert.deepEqual(before.choices, [
-    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
-    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
+    wireIdentity({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
+    wireIdentity({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
   await bodyOf<PrActingPayload>(await putActing(s.pr2, carol.userId));
 
@@ -430,7 +441,7 @@ void test("a pinned identity signing out tells other open tabs to re-read their 
 
   const after = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.deepEqual(after.choices, [
-    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
+    wireIdentity({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
   ]);
 });
 
@@ -439,7 +450,7 @@ void test("with one identity nothing is published on a rotation", async (t) => {
   const origin = new URL(s.pr).origin;
 
   const before = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(before.userId, octocat.userId);
+  assert.equal(before.identityKey, keyOf(octocat.userId));
   assert.deepEqual(before.choices, []);
 
   const events = await openEvents(origin);
@@ -475,7 +486,7 @@ void test("with at most one identity nothing is published across sign-out and si
   const origin = new URL(s.pr).origin;
 
   const before = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(before.userId, octocat.userId);
+  assert.equal(before.identityKey, keyOf(octocat.userId));
   assert.deepEqual(before.choices, []);
 
   const lease = await s.gh.account.lease();

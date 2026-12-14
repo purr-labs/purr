@@ -20,6 +20,7 @@ import type {
   SessionPayload,
   ScopeBaselineChangedEvent,
 } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
 
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -32,7 +33,8 @@ import {
   type ScratchRemote,
 } from "./helpers/scratchRemote.ts";
 import { startServer } from "../src/server.ts";
-import { EventBroker } from "../src/events.ts";
+import { EventBroker, type PrEventOf } from "../src/events.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 import {
   defaultConnectivity,
   isOnline,
@@ -57,7 +59,7 @@ interface Fixture {
   /** Another reviewer's review commit, force-pushed away: in the clone, on no ref, not a PR commit. */
   otherReview: string;
   api: string;
-  published: ScopeBaselineChangedEvent[];
+  published: PrEventOf<ScopeBaselineChangedEvent>[];
   complete: (dir: string) => void;
 }
 
@@ -154,7 +156,7 @@ const restoredServer = async (
       };
     },
   };
-  const published: ScopeBaselineChangedEvent[] = [];
+  const published: PrEventOf<ScopeBaselineChangedEvent>[] = [];
   const eventBroker = new EventBroker({ host: "github.com" });
   eventBroker.publishScopeBaselineChanged = (event) => {
     published.push(event);
@@ -177,7 +179,7 @@ const restoredServer = async (
     clone,
     reviewed,
     otherReview,
-    api: `http://127.0.0.1:${address.port}/api/pr/${fixture.owner}/${fixture.repo}/${fixture.number}`,
+    api: `http://127.0.0.1:${address.port}${prApiPath({ locator: builtLocator("github.com", fixture) })}`,
     published,
     complete: (dir) => hook.onComplete?.(dir),
   };

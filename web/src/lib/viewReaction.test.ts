@@ -325,7 +325,7 @@ describe("the view-moved reaction", () => {
     const testScope = "since:abcdef01";
     resetUi({
       pr: fixtureRef,
-      tabs: [fixtureRef, { ...fixtureRef, number: 99 }],
+      tabs: [fixtureRef, { ...fixtureRef, locator: "L99", number: 99 }],
       scope: testScope,
     });
     c.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "A" }));

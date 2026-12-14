@@ -1,15 +1,15 @@
 import { previousGithubData, useAccountRevision } from "./account.ts";
 import { useEffect, useMemo, useRef } from "react";
 import { useQueries, useQuery, useQueryClient, type DefaultError } from "@tanstack/react-query";
-import type { PrIdentitiesPayload, PrRefPayload } from "@purr/api-types";
+import type { PrIdentitiesPayload } from "@purr/api-types";
 import { api } from "../api.ts";
-import { parsePrRefKey } from "../lib/prRef.ts";
 import { upsertTabIdentity } from "../store.ts";
 import { defaultRefetchInterval, defineQuery, type QueryDef } from "./define.ts";
 import { identityQueryKey, prKey } from "./keys.ts";
 import { useSession } from "./session.ts";
 import { useReview } from "./review.ts";
 
+import type { PrTab } from "../lib/prRef.ts";
 export const MAX_IDENTITY_KEYS_PER_REQUEST = 64;
 
 export const identityRequestParam = (keys: readonly string[]): string => keys.toSorted().join(",");
@@ -53,52 +53,59 @@ export const computeIdentityInterval = (
   return false;
 };
 
+/**
+ * The identities of the PRs `requested` names: locators (`prs`), or text references read from PR
+ * bodies (`refs`), which only the server reads. The answer is keyed as they were sent.
+ */
 export const identityQuery = (
-  requestedPrs: string,
+  by: "prs" | "refs",
+  requested: string,
 ): QueryDef<PrIdentitiesPayload, DefaultError, ReturnType<typeof identityQueryKey>> =>
   defineQuery({
     class: "live",
     account: "github",
-    queryKey: identityQueryKey(requestedPrs),
+    queryKey: identityQueryKey(by, requested),
     refetchInterval: (q) =>
       q.state.status === "success"
         ? computeIdentityInterval(q.state.data, q)
         : defaultRefetchInterval(q),
     queryFn: () =>
-      api<PrIdentitiesPayload>(`/api/prs/identity?prs=${encodeURIComponent(requestedPrs)}`),
+      api<PrIdentitiesPayload>(`/api/prs/identity?${by}=${encodeURIComponent(requested)}`),
   });
 
 const CROSS_REPO_REFERENCE = /(?:^|[^\w/])([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)#(\d+)(?!\w)/g;
 const OWN_REPO_REFERENCE = /(?:^|[^\w/])(?:#|GH-|gh-)(\d+)(?!\w)/g;
 
+/**
+ * The PR references (`owner/repo#n`, lowercase) written in `bodies`: text for the server to read
+ * (`?refs=`), never a key the client builds a PR from.
+ */
 export const collectReferenceKeys = (
   bodies: readonly (string | null | undefined)[],
-  repo: { owner: string; repo: string } | undefined,
+  repo: string | undefined,
 ): string[] => {
   const keys = new Set<string>();
-  const add = (owner: string, name: string, raw: string): void => {
+  const add = (repoPath: string, raw: string): void => {
     const value = Number(raw);
     if (Number.isSafeInteger(value) && value > 0) {
-      keys.add(`${owner.toLowerCase()}/${name.toLowerCase()}#${String(value)}`);
+      keys.add(`${repoPath.toLowerCase()}#${String(value)}`);
     }
   };
   for (const body of bodies) {
     if (!body) continue;
     for (const match of body.matchAll(CROSS_REPO_REFERENCE)) {
-      add(match[1]!, match[2]!, match[3]!);
+      add(`${match[1]!}/${match[2]!}`, match[3]!);
     }
     if (repo) {
       for (const match of body.matchAll(OWN_REPO_REFERENCE)) {
-        add(repo.owner, repo.repo, match[1]!);
+        add(repo, match[1]!);
       }
     }
   }
   return [...keys].toSorted();
 };
 
-export const useConfirmedPulls = (
-  repo: { owner: string; repo: string } | undefined,
-): ReadonlySet<string> => {
+export const useConfirmedPulls = (repo: string | undefined): ReadonlySet<string> => {
   const client = useQueryClient();
   useAccountRevision();
   const { data: sessionData } = useSession();
@@ -113,10 +120,10 @@ export const useConfirmedPulls = (
         ],
         repo,
       ).slice(0, MAX_IDENTITY_KEYS_PER_REQUEST),
-    [sessionData?.pr.body, reviewData?.threads, reviewData?.conversation, repo?.owner, repo?.repo],
+    [sessionData?.pr.body, reviewData?.threads, reviewData?.conversation, repo],
   );
   const requested = identityRequestParam(keys);
-  const def = identityQuery(requested);
+  const def = identityQuery("refs", requested);
   const query = useQuery({
     ...def,
     enabled: keys.length > 0,
@@ -130,7 +137,7 @@ export const useConfirmedPulls = (
 };
 
 /* oxlint-disable @tanstack/query/no-unstable-deps */
-export const useTabIdentities = (tabs: readonly PrRefPayload[]): void => {
+export const useTabIdentities = (tabs: readonly PrTab[]): void => {
   const client = useQueryClient();
   const account = useAccountRevision();
   const allKeys = useMemo(() => tabs.map(prKey), [tabs]);
@@ -146,7 +153,7 @@ export const useTabIdentities = (tabs: readonly PrRefPayload[]): void => {
   const queries = useMemo(
     () =>
       chunks.map((chunk) => {
-        const def = identityQuery(chunk);
+        const def = identityQuery("prs", chunk);
         return {
           ...def,
           enabled: chunk !== "",
@@ -172,9 +179,8 @@ export const useTabIdentities = (tabs: readonly PrRefPayload[]): void => {
       if (!res?.data?.identities) continue;
       if (lastAccepted.current.get(chunk) !== res.data) {
         lastAccepted.current.set(chunk, res.data);
-        for (const [key, identity] of Object.entries(res.data.identities)) {
-          const ref = parsePrRefKey(key);
-          if (ref) upsertTabIdentity(ref, identity);
+        for (const [locator, identity] of Object.entries(res.data.identities)) {
+          upsertTabIdentity({ locator }, identity);
         }
       }
     }

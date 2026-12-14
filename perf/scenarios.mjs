@@ -10,7 +10,9 @@ import { getFreePort } from "../.smoke/cdp.mjs";
 import { APP_DIR, BIG_FILE, BIG_MD, LOCKFILE, bootFixture } from "./fixture.mjs";
 import { fullPrefetchMatchesObservedView } from "./prefetchAuthority.mjs";
 
-const PR = "octo%2Fsmoke%2F42";
+/** The fixture PR's locator (the server's name for it), as a hash `pr=` value. */
+const locatorOf = (number) => `github:github.com:octo/smoke#${number}`;
+const PR = encodeURIComponent(locatorOf(42));
 const hashFor = ({ file, dir }) =>
   `#pr=${PR}&file=${encodeURIComponent(file)}&view=split${dir === undefined ? "" : `&dir=${encodeURIComponent(dir)}`}`;
 
@@ -468,7 +470,7 @@ export const SCENARIOS = [
         for (let i = 0; i < 2; i++) {
           location.hash = "";
           await wait(300);
-          location.hash = "#pr=octo%2Fsmoke%2F42";
+          location.hash = "#pr=${PR}";
           await until(() => document.querySelector("[data-pr-number], .pr-number"), 15000);
           await wait(300);
         }
@@ -605,7 +607,7 @@ export const SCENARIOS = [
         await evaluate(`(async () => {
           ${HELPERS}
           // View #101 and wait for full-context idle prefetch
-          location.hash = "#pr=octo%2Fsmoke%2F101";
+          location.hash = "#pr=${encodeURIComponent(locatorOf(101))}";
           await until(() => {
             const el = document.querySelector("[data-pr-number], .pr-number");
             return el && el.textContent.includes("#101") && pane() && rows() > 0;
@@ -616,7 +618,7 @@ export const SCENARIOS = [
           await until(
             () =>
               fullPrefetchMatchesObservedView(window.__purrPerf.entries(), {
-                pr: "octo/smoke#101",
+                pr: "${locatorOf(101)}",
                 path: "src/app/mod-00.ts",
               }),
             10000,
@@ -624,7 +626,7 @@ export const SCENARIOS = [
 
           // View remaining PRs #102 through #106
           for (let p = 102; p <= 106; p++) {
-            location.hash = "#pr=octo%2Fsmoke%2F" + p;
+            location.hash = "#pr=" + encodeURIComponent("${locatorOf(0).slice(0, -1)}" + p);
             await until(() => {
               const el = document.querySelector("[data-pr-number], .pr-number");
               return el && el.textContent.includes("#" + p) && pane() && rows() > 0;
@@ -669,7 +671,7 @@ export const SCENARIOS = [
           // Assert background tabs never received a session or diff request across the full cycle
           const bgRequests = window.__purrPerf.requests(${cpCycle}).filter((r) =>
             (r.route === "session" || r.route === "diff") &&
-            (r.pr === "octo/smoke#107" || r.pr === "octo/smoke#108"),
+            (r.pr === "${locatorOf(107)}" || r.pr === "${locatorOf(108)}"),
           );
           if (bgRequests.length > 0) {
             throw new Error("Background tabs received requests: " + JSON.stringify(bgRequests));
@@ -732,8 +734,16 @@ export const SCENARIOS = [
           await until(() => document.querySelectorAll(".diff").length === 2, 25000);
         }
 
-        // Activate first panel so panel-1 is active and panel-2 is inactive
-        const firstPanel = document.querySelector('[data-panel-id="panel-1"]');
+        // The two panels' ids, in layout order: the ids a page mints depend on what it built
+        // before (a deep link the server resolves first opens a fresh tab, for one).
+        const panelIds = [
+          ...new Set([...document.querySelectorAll("[data-panel-id]")].map((el) => el.dataset.panelId)),
+        ];
+        window.__P1 = panelIds[0];
+        window.__P2 = panelIds[1];
+
+        // Activate the first panel so it is active and the second is inactive
+        const firstPanel = document.querySelector('[data-panel-id="' + window.__P1 + '"]');
         if (firstPanel) firstPanel.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
 
         // Wait for complete observation window (2s idle, 0 fetching)
@@ -746,20 +756,20 @@ export const SCENARIOS = [
         window.__renders0 = renders0;
         const rows = [
           ...new Set(
-            [...document.querySelectorAll('[data-panel-id="panel-1"] tr[data-right-key], [data-panel-id="panel-1"] tr[data-left-key]')]
+            [...document.querySelectorAll('[data-panel-id="' + window.__P1 + '"] tr[data-right-key], [data-panel-id="' + window.__P1 + '"] tr[data-left-key]')]
               .map((tr) => {
                 const key = tr.dataset.rightKey ?? tr.dataset.leftKey;
-                return "row:panel-1:src/engine/engine.ts:" + key;
+                return "row:" + window.__P1 + ":src/engine/engine.ts:" + key;
               })
               .filter(Boolean),
           ),
         ];
-        if (rows.length === 0) throw new Error("No mounted rows found in panel-1");
-        if (!rows.every((id) => id.startsWith("row:panel-1:"))) throw new Error("Row ID outside panel-1");
+        if (rows.length === 0) throw new Error("No mounted rows found in the first panel");
+        if (!rows.every((id) => id.startsWith("row:" + window.__P1 + ":"))) throw new Error("Row ID outside the first panel");
         return {
           cp: window.__purrPerf.requests().at(-1)?.seq ?? 0,
           measuredRowIds: rows,
-          inactivePanelId: "panel:panel-2",
+          inactivePanelId: "panel:" + window.__P2,
         };
       })()`);
 
@@ -883,10 +893,10 @@ export const SCENARIOS = [
         window.__rendersBeforeRemount = window.__purrPerf.renders();
         const rows = [
           ...new Set(
-            [...document.querySelectorAll('[data-panel-id="panel-1"] tr[data-right-key], [data-panel-id="panel-1"] tr[data-left-key]')]
+            [...document.querySelectorAll('[data-panel-id="' + window.__P1 + '"] tr[data-right-key], [data-panel-id="' + window.__P1 + '"] tr[data-left-key]')]
               .map((tr) => {
                 const key = tr.dataset.rightKey ?? tr.dataset.leftKey;
-                return "row:panel-1:src/engine/engine.ts:" + key;
+                return "row:" + window.__P1 + ":src/engine/engine.ts:" + key;
               })
               .filter(Boolean),
           ),
@@ -935,8 +945,8 @@ export const SCENARIOS = [
           }
         }
         // Check panel-1 body outside remounted group
-        const p1Count0 = window.__rendersBeforeRemount["panel:panel-1"] ?? 0;
-        const p1CountNow = rendersAfter["panel:panel-1"] ?? 0;
+        const p1Count0 = window.__rendersBeforeRemount["panel:" + window.__P1] ?? 0;
+        const p1CountNow = rendersAfter["panel:" + window.__P1] ?? 0;
         if (p1CountNow > p1Count0) rendersOutside += (p1CountNow - p1Count0);
 
         delete window.__rendersBeforeRemount;

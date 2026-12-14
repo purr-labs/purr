@@ -271,7 +271,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
     queryClient.setQueryData(sDef.queryKey, makeSession({ snapshotId: "snap-A" }));
 
     const { unmount, rerender } = renderHook(
-      () => useBlob(fixtureRef.owner, fixtureRef.repo, "src/file.ts", "head-rev", true),
+      () => useBlob(fixtureRef.repoPath, "src/file.ts", "head-rev", true),
       { wrapper },
     );
 
@@ -367,8 +367,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
     queryClient.setQueryData(sDef.queryKey, makeSession({ snapshotId: "snap-A" }));
 
     const commit = {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
+      repoPath: fixtureRef.repoPath,
       oid: "oid123",
       nav: {
         walk: {
@@ -410,7 +409,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
     queryClient.setQueryData(sDef.queryKey, makeSession({ snapshotId: "snap-A" }));
 
     const { unmount, rerender } = renderHook(
-      () => useCommitDetail(fixtureRef.owner, fixtureRef.repo, "c1oid", true),
+      () => useCommitDetail(fixtureRef.repoPath, "c1oid", true),
       { wrapper },
     );
 
@@ -441,7 +440,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
 
     const { unmount, rerender } = renderHook(
       () =>
-        useCommitDiff(fixtureRef.owner, fixtureRef.repo, "c1oid", {
+        useCommitDiff(fixtureRef.repoPath, "c1oid", {
           path: "file.ts",
           ws: false,
           enabled: true,
@@ -519,39 +518,36 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
     unmount();
   });
 
-  it("repository-only variants keep ['repo', owner, repo, ...] identity space without snapshotId", () => {
-    const repoBlameDef = repoFileBlameQuery("ownerX", "repoY", "f.ts", "rev1", true);
-    expect(repoBlameDef.queryKey).toEqual(
-      repoFileBlameKey("ownerX", "repoY", "f.ts", "rev1", true),
-    );
+  it("repository-only variants keep ['repo', repoPath, ...] identity space without snapshotId", () => {
+    const repoBlameDef = repoFileBlameQuery("ownerX/repoY", "f.ts", "rev1", true);
+    expect(repoBlameDef.queryKey).toEqual(repoFileBlameKey("ownerX/repoY", "f.ts", "rev1", true));
     expect(repoBlameDef.queryKey[0]).toBe("repo");
     expect(repoBlameDef.meta.snapshotId).toBeUndefined();
 
-    const repoBlobDef = repoBlobQuery("ownerX", "repoY", "f.ts", "rev1");
-    expect(repoBlobDef.queryKey).toEqual(repoBlobKey("ownerX", "repoY", "f.ts", "rev1"));
+    const repoBlobDef = repoBlobQuery("ownerX/repoY", "f.ts", "rev1");
+    expect(repoBlobDef.queryKey).toEqual(repoBlobKey("ownerX/repoY", "f.ts", "rev1"));
     expect(repoBlobDef.queryKey[0]).toBe("repo");
     expect(repoBlobDef.meta.snapshotId).toBeUndefined();
 
-    const repoCommitDef = repoCommitDetailQuery("ownerX", "repoY", "oid1", "first");
-    expect(repoCommitDef.queryKey).toEqual(repoCommitDetailKey("ownerX", "repoY", "oid1", "first"));
+    const repoCommitDef = repoCommitDetailQuery("ownerX/repoY", "oid1", "first");
+    expect(repoCommitDef.queryKey).toEqual(repoCommitDetailKey("ownerX/repoY", "oid1", "first"));
     expect(repoCommitDef.queryKey[0]).toBe("repo");
     expect(repoCommitDef.meta.snapshotId).toBeUndefined();
 
-    const repoDiffDef = repoCommitDiffQuery("ownerX", "repoY", "oid1", "f.ts", false, "first");
+    const repoDiffDef = repoCommitDiffQuery("ownerX/repoY", "oid1", "f.ts", false, "first");
     expect(repoDiffDef.queryKey).toEqual(
-      repoCommitDiffKey("ownerX", "repoY", "oid1", "f.ts", false, "first"),
+      repoCommitDiffKey("ownerX/repoY", "oid1", "f.ts", false, "first"),
     );
     expect(repoDiffDef.queryKey[0]).toBe("repo");
     expect(repoDiffDef.meta.snapshotId).toBeUndefined();
 
-    const repoNextDef = repoNextCommitQuery("ownerX", "repoY", "oid1");
-    expect(repoNextDef.queryKey).toEqual(repoNextCommitKey("ownerX", "repoY", "oid1"));
+    const repoNextDef = repoNextCommitQuery("ownerX/repoY", "oid1");
+    expect(repoNextDef.queryKey).toEqual(repoNextCommitKey("ownerX/repoY", "oid1"));
     expect(repoNextDef.queryKey[0]).toBe("repo");
     expect(repoNextDef.meta.snapshotId).toBeUndefined();
 
     const lineBeforeDef = lineBeforeQuery({
-      owner: "ownerX",
-      repo: "repoY",
+      repoPath: "ownerX/repoY",
       rev: "rev1",
       path: "f.ts",
       line: 5,
@@ -559,8 +555,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
     });
     expect(lineBeforeDef.queryKey).toEqual(
       lineBeforeKey({
-        owner: "ownerX",
-        repo: "repoY",
+        repoPath: "ownerX/repoY",
         rev: "rev1",
         path: "f.ts",
         line: 5,
@@ -573,8 +568,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
 
   it("lineBefore: fetchLineBefore evicts a retry answer", async () => {
     const ask = {
-      owner: "ownerX",
-      repo: "repoY",
+      repoPath: "ownerX/repoY",
       rev: "rev1",
       path: "f.ts",
       line: 5,
@@ -597,8 +591,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
 
   it("lineBefore: useCachedLineBefore observer receives updates when cache entry arrives", async () => {
     const ask = {
-      owner: "ownerX",
-      repo: "repoY",
+      repoPath: "ownerX/repoY",
       rev: "rev1",
       path: "f.ts",
       line: 5,
@@ -657,7 +650,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
   it("shallow history arms clone polling in its provider client", async () => {
     const h = createProductionHarness();
     try {
-      const repo = `${fixtureRef.owner}/${fixtureRef.repo}`;
+      const repo = fixtureRef.repoPath;
       const def = cloneQuery(repo);
       const cloneData = {
         repo,
@@ -730,14 +723,14 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
   const cold = [
     ["history", () => useHistory("f", "rev", true)],
     ["blame", () => useFileBlame("f", "rev", true)],
-    ["blob", () => useBlob(fixtureRef.owner, fixtureRef.repo, "f", "rev")],
+    ["blob", () => useBlob(fixtureRef.repoPath, "f", "rev")],
     ["lines", () => useBlobLines(requests)],
     [
       "linemap",
       () => useLineMaps([{ from: { rev: "a", path: "f" }, to: { rev: "b", path: "f" } }]),
     ],
-    ["commit detail", () => useCommitDetail(fixtureRef.owner, fixtureRef.repo, "rev")],
-    ["commit diff", () => useCommitDiff(fixtureRef.owner, fixtureRef.repo, "rev")],
+    ["commit detail", () => useCommitDetail(fixtureRef.repoPath, "rev")],
+    ["commit diff", () => useCommitDiff(fixtureRef.repoPath, "rev")],
     ["line history", () => useLineHistory(start, lineOptions)],
   ] as const;
 
@@ -1110,12 +1103,12 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
     ],
     [
       "commit detail",
-      () => useCommitDetail(fixtureRef.owner, fixtureRef.repo, "rev"),
+      () => useCommitDetail(fixtureRef.repoPath, "rev"),
       (sid: string) => commitDetailQuery(fixtureRef, sid, "rev").queryKey,
     ],
     [
       "commit diff",
-      () => useCommitDiff(fixtureRef.owner, fixtureRef.repo, "rev"),
+      () => useCommitDiff(fixtureRef.repoPath, "rev"),
       (sid: string) => commitDiffQuery(fixtureRef, sid, "rev", undefined, undefined).queryKey,
     ],
   ] as const;

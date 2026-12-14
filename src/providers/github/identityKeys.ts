@@ -69,22 +69,14 @@ export const identityFromKey = (value: string): KeyedIdentity | null => {
 };
 
 /**
- * The user id a request names, for the server serving `host`, given as a bare user id or as an
- * identity key: `{ userId }`, or `{ refused }` with why. The value is used whole: nothing is cut
- * to fit.
- *
- * A value that is a stored user id (`isStored`) is that user id, even when it looks like a key:
- * a bare id is what every client sent before keys, so no stored id is ever read another way.
- * Otherwise a value that starts like a key must be this host's key; any other value is a bare
- * id, which the caller refuses if it is not stored.
+ * The user id an identity key from a request names, for the server serving `host`: `{ userId }`,
+ * or `{ refused }` with why (a value that is no identity key, or a key for another host). The
+ * one way an identity named on the wire becomes a user id; the value is used whole.
  */
-export const userIdOfNamed = (
+export const userIdOfKey = (
   value: string,
   host: string,
-  isStored: (userId: string) => boolean,
 ): { userId: string } | { refused: string } => {
-  // Only a value that starts like a key needs telling apart from a stored id, so only it asks.
-  if (!value.startsWith(`${GITHUB_PROVIDER}:`) || isStored(value)) return { userId: value };
   const named = identityFromKey(value);
   if (!named) return { refused: "invalid identity key" };
   if (named.host !== normalizeHost(host)) {

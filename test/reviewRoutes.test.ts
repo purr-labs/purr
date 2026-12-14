@@ -31,6 +31,12 @@ import {
   requireRepoPath,
   startServer,
 } from "../src/server.ts";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's route prefix on github.com, named by its locator as the client names it. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 void test("asReviewedBody carries the head the client saw, and rejects a malformed one", () => {
   assert.deepEqual(
@@ -608,7 +614,7 @@ const openOwnPrSession = async (
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prRoute("octo", "smoke", 1)}`;
 
   // Respond to session boot: author = "smoke", viewer = "smoke"
   gh.respondWhen(

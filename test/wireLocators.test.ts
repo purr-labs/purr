@@ -1,19 +1,26 @@
-// Every PR ref the server sends carries its locator next to the fields it had (browse, search
-// and recent rows, each full stack's layers in the activity and identity answers), and every
-// identity id its identity key.
+// Every PR ref the server sends is named by its locator and repo path (browse, search and recent
+// rows, each full stack's layers in the activity and identity answers), every stack by its key,
+// and every identity id by its identity key.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import type { AuthPayload, PrActivityPayload, PrStack } from "@purr/api-types";
+import type {
+  AuthPayload,
+  BrowsePrRow,
+  PrActivityPayload,
+  PrStackRead,
+  PrStackSummaryRead,
+} from "@purr/api-types";
 
 import {
   actingWithKeys,
   authWithKeys,
   browseWithKeys,
-  locatedActivity,
-  locatedIdentities,
+  wireActivity,
+  wireIdentities,
 } from "../src/providers/github/wireKeys.ts";
+import type { PrKeyRef } from "../src/providers/github/prKeys.ts";
 import { startSingleIdentity } from "./helpers/multiAccountServer.ts";
 import { isRecord } from "../src/moveService.ts";
 
@@ -65,14 +72,12 @@ void test("browse, search and recent rows carry their locator", async (t) => {
   const recent = await rowsOf(`${origin}/api/prs/recent`, "prs");
   assert.ok(recent.length > 0, "the open PR is a recent");
   for (const row of recent) {
-    assert.equal(
-      row.locator,
-      `github:github.com:${String(row.owner)}/${String(row.repo)}#${String(row.number)}`,
-    );
+    assert.ok(!("owner" in row) && !("repo" in row), JSON.stringify(row));
+    assert.equal(row.locator, `github:github.com:${String(row.repoPath)}#${String(row.number)}`);
   }
 });
 
-void test("a list row no locator can name goes out without one", async (t) => {
+void test("a list row no locator can name is left out", async (t) => {
   const s = await startSingleIdentity(t, "purr-wire-locators-unnamed-");
   const origin = new URL(s.pr).origin;
   const answer: unknown = JSON.parse(searchAnswer);
@@ -85,15 +90,12 @@ void test("a list row no locator can name goes out without one", async (t) => {
   const browse = await rowsOf(`${origin}/api/prs/browse?filter=involves`, "rows");
   const search = await rowsOf(`${origin}/api/prs/search?q=widget&scope=all`, "prs");
   for (const rows of [browse, search]) {
-    const far = rows.find((r) => r.number === 1234567890);
-    assert.ok(far, JSON.stringify(rows));
-    assert.ok(!("locator" in far), JSON.stringify(far));
-    assert.equal(far.title, "far");
+    assert.ok(!rows.some((r) => r.number === 1234567890), JSON.stringify(rows));
     assert.equal(rows.find((r) => r.number === 4)?.locator, "github:github.com:octo/smoke#4");
   }
 });
 
-const STACK: PrStack = {
+const STACK: PrStackRead = {
   number: 9,
   size: 2,
   position: 2,
@@ -104,23 +106,32 @@ const STACK: PrStack = {
   ],
 };
 
-void test("each full stack's layers carry their locator, in the PR's repo", () => {
-  const located = locatedIdentities("ghe.example:8443", {
+void test("each full stack is keyed and its layers carry their locator, in the PR's repo", () => {
+  const host = "ghe.example:8443";
+  const asked = [
+    { locator: "L-top", ref: { owner: "octo", repo: "smoke", number: 4 } },
+    { locator: "L-alone", ref: { owner: "octo", repo: "other", number: 1 } },
+    { locator: "L-plain", ref: { owner: "octo", repo: "plain", number: 2 } },
+  ];
+  const located = wireIdentities(host, asked, {
     identities: {
       "octo/smoke#4": { title: "top", asOf: "2026-01-01T00:00:00Z", stack: STACK },
       "octo/other#1": { title: "alone", asOf: "2026-01-01T00:00:00Z", stack: null },
       "octo/plain#2": { title: "unknown", asOf: "2026-01-01T00:00:00Z" },
+      "octo/unasked#5": { title: "unasked", asOf: "2026-01-01T00:00:00Z" },
     },
     remote: { status: "ok", remaining: null },
   });
+  assert.deepEqual(Object.keys(located.identities).toSorted(), ["L-alone", "L-plain", "L-top"]);
+  assert.equal(located.identities["L-top"]?.stack?.key, `github:${host}:octo/smoke/stack:9`);
   assert.deepEqual(
-    located.identities["octo/smoke#4"]?.stack?.layers.map((layer) => layer.locator),
+    located.identities["L-top"]?.stack?.layers.map((layer) => layer.locator),
     ["github:ghe.example:8443:octo/smoke#3", "github:ghe.example:8443:octo/smoke#4"],
   );
-  assert.equal(located.identities["octo/other#1"]?.stack, null);
-  assert.ok(!("stack" in (located.identities["octo/plain#2"] ?? {})), "no stack is added");
+  assert.equal(located.identities["L-alone"]?.stack, null);
+  assert.ok(!("stack" in (located.identities["L-plain"] ?? {})), "no stack is added");
 
-  const activity: PrActivityPayload = {
+  const activity: PrActivityPayload<PrStackSummaryRead, PrStackRead> = {
     updatedAt: "",
     headOid: "",
     checksOverall: "none",
@@ -128,24 +139,26 @@ void test("each full stack's layers carry their locator, in the PR's repo", () =
     stack: STACK,
   };
   const ref = { owner: "octo", repo: "smoke", number: 4 };
-  assert.deepEqual(locatedActivity("github.com", ref, activity).stack, {
+  assert.deepEqual(wireActivity("github.com", ref, activity).stack, {
     ...STACK,
+    key: "github:github.com:octo/smoke/stack:9",
     layers: STACK.layers.map((layer) => ({
       ...layer,
       locator: `github:github.com:octo/smoke#${layer.number}`,
     })),
   });
   const summary = { number: 9, size: 2, position: 2, baseRefName: "main" };
-  assert.deepEqual(
-    locatedActivity("github.com", ref, { ...activity, stack: summary }).stack,
-    summary,
-  );
+  assert.deepEqual(wireActivity("github.com", ref, { ...activity, stack: summary }).stack, {
+    ...summary,
+    key: "github:github.com:octo/smoke/stack:9",
+  });
 });
 
 void test("every identity id on the acting, auth and browse answers has its identity key", () => {
   const host = "ghe.example:8443";
   const key = (userId: string) => `github:${host}:${userId}`;
-  const acting = actingWithKeys(host, {
+  const ref = { owner: "Octo", repo: "Smoke", number: 4 };
+  const acting = actingWithKeys(host, ref, {
     userId: "U_a",
     login: "a",
     revision: "r",
@@ -155,13 +168,17 @@ void test("every identity id on the acting, auth and browse answers has its iden
     needsAuthorising: [{ userId: "U_c", login: "c", org: "o", url: null }],
   });
   assert.equal(acting.identityKey, key("U_a"));
+  assert.deepEqual(acting.scopes, {
+    repo: { key: "octo/smoke", label: "Octo/Smoke" },
+    owner: { key: "octo", label: "Octo" },
+  });
   assert.equal(acting.notice?.from?.identityKey, key("U_b"));
   assert.deepEqual(
     [acting.choices[0]?.identityKey, acting.remembered?.identityKey],
     [key("U_c"), key("U_c")],
   );
   assert.equal(acting.needsAuthorising?.[0]?.identityKey, key("U_c"));
-  const unbound = actingWithKeys(host, {
+  const unbound = actingWithKeys(host, ref, {
     userId: null,
     login: null,
     revision: "r",
@@ -189,15 +206,56 @@ void test("every identity id on the acting, auth and browse answers has its iden
   });
   assert.equal(auth.identities[0]?.identityKey, key("U_a"));
   assert.deepEqual(auth.you, ["a", "team:o/t"], "`you` holds logins and teams, untouched");
+});
 
+/** A browse row as the server reads it, before it goes out. */
+const browseRow = (
+  fields: Pick<BrowsePrRow<PrKeyRef, PrStackSummaryRead>, "owner" | "repo" | "number" | "stack">,
+): BrowsePrRow<PrKeyRef, PrStackSummaryRead> => ({
+  source: "search",
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: "2026-01-01T00:00:00Z",
+  isDraft: false,
+  headRefName: "x",
+  reviewDecision: null,
+  checks: null,
+  mergeable: "UNKNOWN",
+  state: "OPEN",
+  closedAt: null,
+  mergedAt: null,
+  baseRefName: "main",
+  commentsCount: 0,
+  labels: [],
+  reviewRequests: [],
+  latestReviews: [],
+  lastCommitAt: null,
+  ...fields,
+});
+
+void test("the browse answer locates each row and keys its stack, its sources already keyed", () => {
+  const host = "ghe.example:8443";
+  const sources = [{ identityKey: `github:${host}:U_a`, status: "ok" as const }];
   const browse = browseWithKeys(host, {
-    rows: [],
-    total: 0,
+    rows: [
+      browseRow({
+        owner: "Octo",
+        repo: "Smoke",
+        number: 4,
+        stack: { number: 9, size: 2, position: 2, baseRefName: "main" },
+      }),
+      browseRow({ owner: "octo", repo: "smoke", number: 1234567890 }),
+    ],
+    total: 2,
     viewer: null,
     remote: { status: "ok", remaining: null },
-    sources: [{ userId: "U_a", status: "ok" }],
+    sources,
   });
-  assert.equal(browse.sources?.[0]?.identityKey, key("U_a"));
-  const { sources: _sources, ...single } = browse;
-  assert.ok(!("sources" in browseWithKeys(host, single)), "one identity's answer gains no sources");
+  assert.equal(browse.rows.length, 1, "a row no locator names is left out");
+  const [row] = browse.rows;
+  assert.equal(row?.locator, `github:${host}:octo/smoke#4`);
+  assert.equal(row?.repoPath, "Octo/Smoke", "the repo as the provider spells it, for display");
+  assert.equal(row?.repoName, "Smoke");
+  assert.ok(row && !("owner" in row) && !("repo" in row), JSON.stringify(row));
+  assert.equal(row?.stack?.key, `github:${host}:octo/smoke/stack:9`);
+  assert.deepEqual(browse.sources, sources, "sources go out as given");
 });

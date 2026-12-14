@@ -29,6 +29,7 @@ import { applyReviewWrite } from "../src/reviewWrites.ts";
 import { fileReviewedAt } from "../src/coverage.ts";
 import * as store from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtIdentityKey } from "./helpers/builtKeys.ts";
 import { withLedger } from "./helpers/ledger.ts";
 
 /** Records every call; a set of `path`s configured to reject simulates gh failures. */
@@ -1205,11 +1206,13 @@ void test("Choose another that leaves the tab on its identity pushes nothing int
   const switched = await fetch(`${s.pr}/acting`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ userId: "U_B" }),
+    body: JSON.stringify({ identityKey: builtIdentityKey("github.com", "U_B") }),
   });
   assert.equal(switched.status, 200, await switched.text());
   s.answerOpen();
-  const asB = await fetch(`${s.pr}/session`, { headers: { "x-purr-identity": "U_B" } });
+  const asB = await fetch(`${s.pr}/session`, {
+    headers: { "x-purr-identity": builtIdentityKey("github.com", "U_B") },
+  });
   assert.equal(asB.status, 200, await asB.text());
   await s.refresh(head.oid, commits);
   await new Promise((r) => setTimeout(r, 200));

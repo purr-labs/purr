@@ -6,8 +6,20 @@ import { ApiError } from "../api.ts";
 import { closeTab as closeTabCache, handleAccountRevisionChange } from "../queries.ts";
 import { getReviewDemand, markPrefetchedRangeScope, need, needAll } from "../lib/reviewDemand.ts";
 import { seeEpoch } from "../lib/reviewOwners.ts";
-import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
-import { fixtureRef, makeMarks, makeRangeView, makeSession, resetUi } from "../test/fixtures.tsx";
+import { prApiPath } from "@purr/api-types";
+import {
+  createProductionHarness,
+  singleIdentityActing,
+  type ProductionHarness,
+} from "../test/productionHarness.tsx";
+import {
+  fixtureRef,
+  makeMarks,
+  makeRangeView,
+  makeSession,
+  resetUi,
+  testRef,
+} from "../test/fixtures.tsx";
 import { sessionQuery, useRangeViews, useSession } from "./session.ts";
 import { rangeViewQuery } from "./range.ts";
 import { marksQuery, useMarks } from "./marks.ts";
@@ -17,6 +29,8 @@ import { closeTab, openTab, useUi } from "../store.ts";
 let h: ProductionHarness;
 beforeEach(async () => {
   h = createProductionHarness();
+  // The PR's acting route by its locator path: one identity at the global revision.
+  h.network.respond(`${prApiPath(fixtureRef)}/acting`, singleIdentityActing);
   resetUi({ pr: fixtureRef, tabs: [fixtureRef], scope: "head", routeSettled: true });
   // The tab's identity is known before its views mount, as when a tab opens.
   await h.readActing(fixtureRef);
@@ -45,7 +59,7 @@ it("an unversioned event during a read requires exactly one later read", async (
   await h.advance(1);
   expect(calls).toBe(1);
   need(fixtureRef, { kind: "session" }, "fresh");
-  closeTabCache(prKey({ ...fixtureRef, number: 99 }));
+  closeTabCache(prKey(testRef(99)));
   first.resolve(makeSession({ snapshotId: "A", stamp: { epoch: 1, revision: 1 } }));
   await h.advance(1_001);
   expect(calls).toBe(2);
@@ -278,7 +292,7 @@ it("switching a prefetch leaves the old range idle", async () => {
 });
 
 it("a revision demand invalidates only this PR's review reads", () => {
-  const other = { ...fixtureRef, number: fixtureRef.number + 1 };
+  const other = testRef(fixtureRef.number + 1);
   const own = [
     sessionQuery(fixtureRef),
     rangeViewQuery(fixtureRef, "A", "since:aaa"),
@@ -424,7 +438,7 @@ it("a hidden PR remains idle until its session has an enabled observer", async (
     calls++;
     return makeSession({ snapshotId: "A", stamp: { epoch: 1, revision: 2 } });
   });
-  useUi.setState({ pr: { ...fixtureRef, number: 99 } });
+  useUi.setState({ pr: testRef(99) });
   need(fixtureRef, { kind: "session" }, "fresh");
   await h.advance(2_000);
   expect(calls).toBe(0);

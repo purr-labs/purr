@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER } from "@purr/api-types";
 import { createPrOwners } from "../src/prOwners.ts";
 import { commitFile, initRepo, postJson, startPrServer } from "./helpers/prServer.ts";
 import { scenario } from "./helpers/reviewScenario.ts";
@@ -38,6 +39,7 @@ void test("a write with op registered before its body: GET review/ops/<id> -> pe
     headers: {
       "content-type": "application/json",
       host: url.host,
+      [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL,
     },
   });
 
@@ -157,6 +159,7 @@ void test("an aborted body (req.destroy() mid-body) -> lookup refused", async (t
     headers: {
       "content-type": "application/json",
       host: url.host,
+      [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL,
     },
   });
 
@@ -233,7 +236,7 @@ void test("epoch must remain pinned while request body is arriving", async (t) =
   const url = new URL(`${srv.pr}/reviewed?op=slow-body&epoch=${before.stamp.epoch}`);
   const req = http.request(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL },
   });
   const response = new Promise<{ status: number; body: { code?: string; epoch?: number } }>(
     (resolve, reject) => {

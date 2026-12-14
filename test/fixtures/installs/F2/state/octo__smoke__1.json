@@ -1,0 +1,36 @@
+{
+  "collapsed": [],
+  "notes": [],
+  "marks": [
+    {
+      "id": "e4477d0d-a0d9-4453-bde7-1ac843fa85c5",
+      "oldBlob": "d4ac3acb4718d5d28bc33121422da6139b252f2d",
+      "newBlob": "3c2fe713e1cdc906d7692dbe747a3ffe0910f886",
+      "oldRange": null,
+      "newRange": [5, 6],
+      "markedAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+      "path": "src/widget.ts",
+      "context": "all",
+      "identityAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+      "nameId": "766d7d46-a5e7-4d52-9192-d572b708f7a6"
+    }
+  ],
+  "acks": [],
+  "names": [
+    {
+      "id": "766d7d46-a5e7-4d52-9192-d572b708f7a6",
+      "seen": "src/widget.ts",
+      "path": "src/widget.ts",
+      "identityAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+      "markedAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+      "seenMode": "100644"
+    }
+  ],
+  "lastInteractionAt": "2026-12-06T07:12:43.511Z",
+  "epoch": 1,
+  "repo": "octo/smoke",
+  "pr": 1,
+  "repoPath": "@@INSTALL_ROOT@@/clone",
+  "title": "Widen the widget",
+  "heads": ["7b10eef94fb2fd4b7cbabbb05395c59650f00f92"]
+}

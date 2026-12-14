@@ -381,7 +381,7 @@ describe("SuggestionDiff syntax highlighting", () => {
 
     expect(calls).toEqual([
       {
-        url: "/api/pr/octo/purr/7/highlight/snippets",
+        url: "/api/pr/L1/highlight/snippets",
         body: {
           snippets: [
             {
@@ -522,7 +522,7 @@ describe("SuggestionDiff syntax highlighting", () => {
       ],
     });
     queryClient.setQueryData(
-      highlightSnippetKey("/api/pr/octo/purr/7/highlight/snippets", "typescript", hostileText),
+      highlightSnippetKey("/api/pr/L1/highlight/snippets", "typescript", hostileText),
       {
         status: "ok",
         lines: [

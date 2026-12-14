@@ -25,10 +25,10 @@ import {
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
-import { makeSession, resetUi } from "../test/fixtures.tsx";
+import { makeSession, resetUi, testRef } from "../test/fixtures.tsx";
 import { HistoryIndicator } from "./HistoryIndicator.tsx";
 
-const ref = { owner: "octo", repo: "purr", number: 7 };
+const ref = testRef(7);
 
 const progress = (overrides: Partial<DeepenProgress> = {}): DeepenProgress => ({
   phase: "receiving",
@@ -361,7 +361,7 @@ describe("HistoryIndicator", () => {
       truncated: false,
     });
     client.setQueryData(lineHistoryDef.queryKey, emptyPage());
-    const repoBlame = repoFileBlameQuery(ref.owner, ref.repo, "h.txt", "head-sha");
+    const repoBlame = repoFileBlameQuery(ref.repoPath, "h.txt", "head-sha");
     client.getQueryCache().build(client, { queryKey: repoBlame.queryKey, meta: repoBlame.meta });
     client.setQueryData(repoBlame.queryKey, client.getQueryData<BlamePayload>(blameDef.queryKey));
     const lookalike = historyQuery(ref, "unbound", "unflagged.txt", "head-sha");

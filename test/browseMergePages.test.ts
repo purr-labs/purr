@@ -3,11 +3,20 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mergeBrowsePages, type BrowsePrRow, type BrowseSource } from "@purr/api-types";
+import {
+  mergeBrowsePages,
+  type BrowsePrRow,
+  type BrowseSource,
+  type PrStackSummaryRead,
+} from "@purr/api-types";
+import type { PrRef } from "@purr/github-refs";
 
 import { legacyKeyAsGiven } from "../src/providers/github/prKeys.ts";
 
-const row = (number: number, overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
+/** A browse row as the server merges it, before the wire names it by locator. */
+type RowRead = BrowsePrRow<PrRef, PrStackSummaryRead>;
+
+const row = (number: number, overrides: Partial<RowRead> = {}): RowRead => ({
   owner: "octo",
   repo: "smoke",
   number,
@@ -32,13 +41,13 @@ const row = (number: number, overrides: Partial<BrowsePrRow> = {}): BrowsePrRow 
 });
 
 const timed = (readAt: string): readonly BrowseSource[] => [
-  { userId: "U_octocat", status: "ok", readAt: "2026-11-30T12:00:00Z" },
-  { userId: "U_hubot", status: "ok", readAt },
+  { identityKey: "U_octocat", status: "ok", readAt: "2026-11-30T12:00:00Z" },
+  { identityKey: "U_hubot", status: "ok", readAt },
 ];
 
 const SOURCES: readonly BrowseSource[] = [
-  { userId: "U_octocat", status: "ok" },
-  { userId: "U_hubot", status: "ok" },
+  { identityKey: "U_octocat", status: "ok" },
+  { identityKey: "U_hubot", status: "ok" },
 ];
 
 void test("pages without sources dedupe as dedupeByKey: the first copy wins, keyed as spelled", () => {
@@ -134,8 +143,8 @@ void test("a merged copy keeps the smallest searchRank", () => {
 
 void test("a row's fields come from its freshest copy; as, rank and via keep their rules", () => {
   const degraded: readonly BrowseSource[] = [
-    { userId: "U_octocat", status: "offline", lastGoodAt: "2026-11-19T00:00:00Z" },
-    { userId: "U_hubot", status: "ok" },
+    { identityKey: "U_octocat", status: "offline", lastGoodAt: "2026-11-19T00:00:00Z" },
+    { identityKey: "U_hubot", status: "ok" },
   ];
   // A copy read now beats a degraded identity's last good copy, even one updated later.
   const stale = mergeBrowsePages(
@@ -204,9 +213,9 @@ void test("a row's fields come from its freshest copy; as, rank and via keep the
 
 void test("a degraded copy never erases a known read time, wherever it comes", () => {
   const sources: readonly BrowseSource[] = [
-    { userId: "U_a", status: "ok", readAt: "2026-11-30T12:00:00Z" },
-    { userId: "U_b", status: "offline", lastGoodAt: "2026-11-30T11:59:00Z" },
-    { userId: "U_c", status: "ok", readAt: "2026-11-30T12:00:50Z" },
+    { identityKey: "U_a", status: "ok", readAt: "2026-11-30T12:00:00Z" },
+    { identityKey: "U_b", status: "offline", lastGoodAt: "2026-11-30T11:59:00Z" },
+    { identityKey: "U_c", status: "ok", readAt: "2026-11-30T12:00:50Z" },
   ];
   const copies = {
     a: row(5, { as: ["U_a"], checks: "PENDING", searchRank: 3, via: ["U_a"] }),

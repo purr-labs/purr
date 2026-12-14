@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "global": {
+    "theme": "dark",
+    "browseIdentities": ["U_octocat"]
+  },
+  "prs": {
+    "octo/smoke#2": {
+      "scope": "head",
+      "path": "README.md",
+      "dir": null,
+      "drafts": {
+        "review-body|": "Saved before anyone signed in.",
+        "review-body|U_hubot": "Looks fine, but say why in the README too.",
+        "reply|PRRT_readme": "Agreed, I will say why."
+      },
+      "draftMeta": {
+        "reply|PRRT_readme": {
+          "owner": "U_hubot"
+        },
+        "review-body|": {
+          "owner": null
+        }
+      }
+    }
+  },
+  "sessions": {
+    "desktop": {
+      "tabs": [
+        {
+          "owner": "octo",
+          "repo": "smoke",
+          "number": 1
+        },
+        {
+          "owner": "octo",
+          "repo": "smoke",
+          "number": 2
+        }
+      ],
+      "activeTab": "octo/smoke#2",
+      "tabActing": {
+        "octo/smoke#1": "U_octocat",
+        "octo/smoke#2": "U_hubot"
+      }
+    }
+  },
+  "touched": {
+    "octo/smoke#2": 1796541163555
+  },
+  "sessionTouched": {
+    "desktop": 1796541163553
+  }
+}

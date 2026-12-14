@@ -30,6 +30,15 @@ import type { Principal } from "../src/account/account.ts";
 import { createMergeOpStore } from "../src/mergeOps.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { MergeReadPayload, PrActivityPayload } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's route prefix on github.com, named by its locator as the client names it. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
+
+/** The smoke PR's locator, as `/api/activity` is asked by and keys its answer by. */
+const SMOKE_LOCATOR = builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 });
 
 const createTestGitHubContext = (opts: {
   markerPath: string;
@@ -314,7 +323,7 @@ void test("a poll tick firing WHILE the mutation's own gh call is still in fligh
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prRoute("octo", "smoke", 1)}`;
 
   // Session open: the marker doesn't exist yet, so this sees the baseline
   // (no reviewRequests) and tracks the PR — starting the poller's own ticks.
@@ -339,9 +348,9 @@ void test("a poll tick firing WHILE the mutation's own gh call is still in fligh
     `mutation returned too fast (${mutationElapsed}ms)`,
   );
 
-  const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`);
+  const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(SMOKE_LOCATOR)}`);
   const body = await json<Record<string, PrActivityPayload>>(activity);
-  const events = body["octo/smoke#1"]?.events ?? [];
+  const events = body[SMOKE_LOCATOR]?.events ?? [];
   // Under Task 5, typed events (such as review requests) are never withheld or purged;
   // only generic activity is withheld during a mutation window.
   assert.equal(events.length, 1);
@@ -406,7 +415,7 @@ void test("a poll tick during a MERGE never logs a spurious OPEN→MERGED state 
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prRoute("octo", "smoke", 1)}`;
 
   // Session open on the still-OPEN PR: this tracks it and starts the ticks.
   assert.equal((await fetch(`${pr}/session`)).status, 200);
@@ -443,9 +452,9 @@ void test("a poll tick during a MERGE never logs a spurious OPEN→MERGED state 
   // ticks had a genuine window to race into rather than this passing vacuously.
   assert.ok(elapsed >= MUTATION_MS - 20, `merge returned too fast (${elapsed}ms)`);
 
-  const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`);
+  const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(SMOKE_LOCATOR)}`);
   const body = await json<Record<string, PrActivityPayload>>(activity);
-  const events = body["octo/smoke#1"]?.events ?? [];
+  const events = body[SMOKE_LOCATOR]?.events ?? [];
   assert.deepEqual(
     events.filter((event) => event.type === "state"),
     [],
@@ -453,7 +462,7 @@ void test("a poll tick during a MERGE never logs a spurious OPEN→MERGED state 
   );
   // And the observation DID land — so the empty ring above means the diff was
   // suppressed, not that nothing was seen.
-  assert.equal(body["octo/smoke#1"]?.prState, "MERGED");
+  assert.equal(body[SMOKE_LOCATOR]?.prState, "MERGED");
 });
 
 /** Starts a server on the scratch PR with the merge fake installed; opens its session. */
@@ -504,14 +513,14 @@ const mergeRaceFixture = async (
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prRoute("octo", "smoke", 1)}`;
   assert.equal((await fetch(`${pr}/session`)).status, 200);
   const stateEvents = async () => {
-    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`);
+    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(SMOKE_LOCATOR)}`);
     const body = await json<Record<string, PrActivityPayload>>(activity);
     return {
-      events: (body["octo/smoke#1"]?.events ?? []).filter((event) => event.type === "state"),
-      prState: body["octo/smoke#1"]?.prState,
+      events: (body[SMOKE_LOCATOR]?.events ?? []).filter((event) => event.type === "state"),
+      prState: body[SMOKE_LOCATOR]?.prState,
     };
   };
   const merge = async (): Promise<Response> => {

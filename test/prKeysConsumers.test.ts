@@ -1,11 +1,13 @@
 // Per-PR keys at their consumers, through the real server: a PR opened in another spelling
 // shares its mention cache entry and its pending-review lock with the canonical spelling.
-// Routes canonicalize the ref before any key is built, so these hold whichever case rule the
-// key's formatter keeps; the formatters' own outputs are pinned by prKeys.test.ts and
+// Another spelling enters only as text (`POST /api/pr/open`), which answers the PR's locator;
+// routes are named by that locator, so these hold whichever case rule the key's formatter keeps; the formatters' own outputs are pinned by prKeys.test.ts and
 // prKeysGolden.test.ts.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+
+import { prApiPath, type PrRefPayload } from "@purr/api-types";
 
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
@@ -28,8 +30,17 @@ const start = async (t: Parameters<typeof initRepo>[0], prefix: string) => {
   t.after(() => s.close());
   const opened = await fetch(`${s.pr}/session`);
   assert.equal(opened.status, 200, await opened.text());
-  const mixed = s.pr.replace("/octo/smoke/", "/Octo/Smoke/");
-  assert.notEqual(mixed, s.pr);
+  const origin = new URL(s.pr).origin;
+  const resolved = await fetch(`${origin}/api/pr/open`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ref: "Octo/Smoke#1" }),
+  });
+  assert.equal(resolved.status, 200, await resolved.clone().text());
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const { ref } = (await resolved.json()) as { ref: PrRefPayload };
+  const mixed = `${origin}${prApiPath(ref)}`;
+  assert.equal(mixed, s.pr, "the other spelling names the PR by the same locator");
   return { gh, pr: s.pr, mixed };
 };
 

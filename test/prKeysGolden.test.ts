@@ -194,6 +194,7 @@ for (const golden of GOLDEN) {
 
   void test(`PR keys stay byte-identical: ${name}`, () => {
     assert.equal(legacyKeyOfSlug(slugOf(ref), ref.number), golden.ledgerKey);
+    // The v1 ui-state bucket key (read back by the v2 import) and the browse stack key.
     assert.equal(legacyKeyNamesFolded(ref), golden.uiKey);
     assert.deepEqual(refOfPrKey(golden.mergeOpKey), ref);
   });

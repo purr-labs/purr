@@ -4,7 +4,10 @@ import { parsePrParam } from "@purr/github-refs";
 
 import { buildHash, parseHash, samePrRef } from "./hash.ts";
 
-const PR = { owner: "faux-org", repo: "demo", number: 7 };
+const PR = { locator: "L7", repoPath: "faux-org/demo", repoName: "demo", number: 7 };
+/** A legacy `owner/repo/number` link value: kept as written for the server to read. */
+const LEGACY = "faux-org/demo/7";
+const GH_PR = { owner: "faux-org", repo: "demo", number: 7 };
 
 describe("buildHash", () => {
   it("omits defaults entirely", () => {
@@ -13,12 +16,12 @@ describe("buildHash", () => {
 
   it("encodes pr, file, commit, and view", () => {
     expect(buildHash(PR, "src/a b.ts", "abc123", "split")).toBe(
-      "pr=faux-org%2Fdemo%2F7&file=src%2Fa+b.ts&commit=abc123&view=split",
+      "pr=L7&file=src%2Fa+b.ts&commit=abc123&view=split",
     );
   });
 
   it("omits the commit param for the head scope", () => {
-    expect(buildHash(PR, "x.ts", "head", "unified")).toBe("pr=faux-org%2Fdemo%2F7&file=x.ts");
+    expect(buildHash(PR, "x.ts", "head", "unified")).toBe("pr=L7&file=x.ts");
   });
 
   it("omits the pr param on the landing", () => {
@@ -30,7 +33,7 @@ describe("parseHash", () => {
   it("round-trips what buildHash produces", () => {
     const hash = buildHash(PR, "src/a b.ts", "abc123", "split");
     expect(parseHash(`#${hash}`)).toEqual({
-      pr: PR,
+      pr: PR.locator,
       file: "src/a b.ts",
       commit: "abc123",
       view: "split",
@@ -85,7 +88,7 @@ describe("folder-view dir param", () => {
     const hash = buildHash(PR, "src/lib/a.ts", "head", "unified", "src/lib");
     expect(hash).toContain("dir=src%2Flib");
     expect(parseHash(`#${hash}`)).toEqual({
-      pr: PR,
+      pr: PR.locator,
       file: "src/lib/a.ts",
       commit: null,
       view: null,
@@ -101,8 +104,8 @@ describe("folder-view dir param", () => {
   });
 
   it("omits dir entirely in single-file view, keeping old links stable", () => {
-    expect(buildHash(PR, "x.ts", "head", "unified", null)).toBe("pr=faux-org%2Fdemo%2F7&file=x.ts");
-    expect(parseHash("#pr=faux-org%2Fdemo%2F7&file=x.ts").dir).toBeNull();
+    expect(buildHash(PR, "x.ts", "head", "unified", null)).toBe("pr=L7&file=x.ts");
+    expect(parseHash("#pr=L7&file=x.ts").dir).toBeNull();
   });
 
   it("tolerates a hand-typed trailing slash on the dir value", () => {
@@ -116,11 +119,11 @@ describe("folder-view dir param", () => {
 
 describe("parsePrParam", () => {
   it("reads owner/repo/number", () => {
-    expect(parsePrParam("faux-org/demo/7")).toEqual(PR);
+    expect(parsePrParam("faux-org/demo/7")).toEqual(GH_PR);
   });
 
   it("canonicalizes case, like GitHub", () => {
-    expect(parsePrParam("Faux-Org/Demo/7")).toEqual(PR);
+    expect(parsePrParam("Faux-Org/Demo/7")).toEqual(GH_PR);
   });
 
   it("rejects malformed values", () => {
@@ -133,13 +136,13 @@ describe("parsePrParam", () => {
 });
 
 describe("samePrRef", () => {
-  it("compares route keys, treating both-null as the same landing route", () => {
+  it("compares locators, treating both-null as the same landing route", () => {
     expect(samePrRef(null, null)).toBe(true);
     expect(samePrRef(PR, { ...PR })).toBe(true);
+    expect(samePrRef(PR, { locator: PR.locator })).toBe(true);
     expect(samePrRef(PR, null)).toBe(false);
     expect(samePrRef(null, PR)).toBe(false);
-    expect(samePrRef(PR, { ...PR, number: 8 })).toBe(false);
-    expect(samePrRef(PR, { ...PR, repo: "other" })).toBe(false);
+    expect(samePrRef(PR, { ...PR, locator: "L8" })).toBe(false);
   });
 });
 
@@ -162,7 +165,7 @@ describe("commit-range scope in the hash", () => {
 
   it("keeps old single-commit links working unchanged", () => {
     expect(parseHash(`#pr=faux-org%2Fdemo%2F7&commit=${FROM}`)).toEqual({
-      pr: PR,
+      pr: LEGACY,
       file: null,
       commit: FROM,
       view: null,
@@ -179,7 +182,7 @@ describe("commit-range scope in the hash", () => {
 describe("legacy conversation-scope links", () => {
   it("reads the old scope value as the head scope plus an open pane", () => {
     const parsed = parseHash("#pr=faux-org%2Fdemo%2F7&commit=overview");
-    expect(parsed.pr).toEqual(PR);
+    expect(parsed.pr).toBe(LEGACY);
     expect(parsed.commit).toBeNull();
     expect(parsed.conversation).toBe(true);
   });

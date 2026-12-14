@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { PrRefPayload } from "@purr/api-types";
+
 import * as actions from "./actions.ts";
 import { inflightKeys, resetInflight } from "./lib/inflight.ts";
 import { busy } from "./lib/reviewQueue.ts";
@@ -224,4 +226,82 @@ describe("every exported server write registers an in-flight key", () => {
     // second guard for one mutation, which is how the UI and the truth diverge.
     expect(/const \w*[Ii]nFlight\w* = new (Set|Map)</.exec(source)?.[0] ?? null).toBeNull();
   });
+});
+
+/** The gestures a tab still opening may run: they read or rebuild, they write nothing to the PR. */
+const NOT_PR_WRITES = new Set(["refresh", "retryThreadPlacement", "openPrFromText"]);
+
+/** Runs a write until it is refused, at its call site or later, or has had time to send. */
+const runBriefly = async (call: () => unknown): Promise<void> => {
+  try {
+    await Promise.race([
+      Promise.resolve(call()).catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 20)),
+    ]);
+  } catch {
+    // refused at the call site
+  }
+};
+
+/** Every request sent that is not a read. */
+const writesSent = (): string[] =>
+  vi
+    .mocked(fetch)
+    .mock.calls.filter(([, init]) => (init?.method ?? "GET") !== "GET")
+    .map(([path]) => (typeof path === "string" ? path : "a request object"));
+
+describe("no write reaches a tab a link opened by its locator alone", () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetInflight();
+  });
+
+  const writes = [
+    ...MUTATIONS.filter(({ name }) => !NOT_PR_WRITES.has(name)),
+    {
+      name: "uploadAttachment",
+      call: () => actions.uploadAttachment(new File(["x"], "x.png", { type: "image/png" })),
+    },
+  ];
+  for (const { name, call } of writes) {
+    it(`${name} sends nothing while the active tab is still opening`, async () => {
+      resetUi({ pr: { locator: fixtureRef.locator }, tabs: [{ locator: fixtureRef.locator }] });
+      await runBriefly(call);
+      expect(writesSent(), `${name} wrote to a PR still opening`).toEqual([]);
+    });
+  }
+
+  // A caller that holds a tab may hand it over itself: the types ask for a described PR, and
+  // this stands in for a caller that got past them. The active tab is described, so only the
+  // check on the PR handed over can refuse.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a tab still opening, as a caller past the types would hand it
+  const opening = { locator: "L-opening" } as PrRefPayload;
+  const explicit: Array<{ name: string; call: () => unknown }> = [
+    {
+      name: "uploadAttachment",
+      call: () => actions.uploadAttachment(new File(["x"], "x.png"), opening),
+    },
+    { name: "adoptOutbox", call: () => actions.adoptOutbox(["e1"], opening) },
+    { name: "discardOutbox", call: () => actions.discardOutbox(["e1"], opening) },
+    { name: "setReviewBody", call: () => actions.setReviewBody("x", opening) },
+    { name: "undoLastReview", call: () => actions.undoLastReview("tx-1", opening) },
+  ];
+  for (const { name, call } of explicit) {
+    it(`${name} sends nothing to a tab still opening that it is handed`, async () => {
+      resetUi({ pr: fixtureRef, tabs: [fixtureRef, { locator: opening.locator }] });
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+      // Its session is in the cache too, so a write that skipped the check would reach its
+      // request rather than stop early for want of one (Undo reads it first).
+      queryClient.setQueryData(sessionKey(opening), makeSession());
+      await runBriefly(call);
+      expect(writesSent(), `${name} wrote to a PR still opening`).toEqual([]);
+    });
+  }
 });

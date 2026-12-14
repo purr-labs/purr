@@ -8,6 +8,7 @@ import {
   autoMergeBody,
   postJson,
   fixtureStore,
+  json,
   MERGE_UUID,
   respondAsyncMerged,
   respondStatusRefetches,
@@ -105,6 +106,24 @@ void test("transport failure (network/timeout) during the PUT is dispatched, out
   assert.ok(submitted);
   assert.equal(submitted.outcome, "indeterminate");
   assert.equal(submitted.httpStatus, undefined);
+});
+
+void test("a merge records the PR's page from its session, so its operation links there with no session", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  gh.respondWhen("merge-async", "!error:dial tcp: lookup api.github.com: no such host");
+  respondStatusRefetches(gh, headOid);
+  const session = await json<{ pr: { url: string } }>(await fetch(`${pr}/session`));
+  assert.ok(session.pr.url.length > 0);
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 200);
+  const ops = await fixtureStore().list("octo/smoke#1");
+  assert.equal(ops[0]?.claim.prUrl, session.pr.url);
+  const read = await json<{ operations: { url?: string }[] }>(
+    await fetch(`${pr}/merge/operations`),
+  );
+  assert.equal(read.operations[0]?.url, session.pr.url);
 });
 
 void test("AccountChangedError before the PUT settles the claim as refused with code account-changed", async (t) => {

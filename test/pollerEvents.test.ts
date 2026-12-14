@@ -8,7 +8,7 @@ import { createPoller, diffStatus, type PrStatus, type QueueObservation } from "
 import { pollObservationFrom } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { PrRef } from "../src/sessions.ts";
-import type { PrIdentity, PrStackSummary } from "@purr/api-types";
+import type { PrIdentity, PrStackSummaryRead } from "@purr/api-types";
 
 const refA: PrRef = { owner: "octo", repo: "purr", number: 1 };
 
@@ -170,7 +170,7 @@ void test("joining, leaving and moving within a stack emit stack events", async 
   assert.equal(poller.activity(refA).events.length, 0);
 
   // 1. Joining a stack: null -> { number: 42, size: 3, position: 1, baseRefName: "main" }
-  const stack1: PrStackSummary = { number: 42, size: 3, position: 1, baseRefName: "main" };
+  const stack1: PrStackSummaryRead = { number: 42, size: 3, position: 1, baseRefName: "main" };
   statusToReturn = {
     ...statusToReturn,
     stack: stack1,
@@ -187,7 +187,7 @@ void test("joining, leaving and moving within a stack emit stack events", async 
   }
 
   // 2. Moving within a stack: position 1 -> position 2
-  const stack2: PrStackSummary = { number: 42, size: 3, position: 2, baseRefName: "main" };
+  const stack2: PrStackSummaryRead = { number: 42, size: 3, position: 2, baseRefName: "main" };
   statusToReturn = {
     ...statusToReturn,
     stack: stack2,
@@ -250,7 +250,7 @@ void test("absent stack keys emit nothing", async (t) => {
   assert.equal(poller.activity(refA).events.filter((e) => e.type === "stack").length, 0);
 
   // 3. Poll joining a stack
-  const stackInfo: PrStackSummary = { number: 42, size: 2, position: 1, baseRefName: "main" };
+  const stackInfo: PrStackSummaryRead = { number: 42, size: 2, position: 1, baseRefName: "main" };
   statusToReturn = {
     ...statusToReturn,
     stack: stackInfo,

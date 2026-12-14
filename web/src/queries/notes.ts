@@ -6,7 +6,7 @@ import {
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { NotesPayload, PrRefPayload } from "@purr/api-types";
+import type { NotesPayload, PrLocated } from "@purr/api-types";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { notesDisabledKey, notesKey, prKey } from "./keys.ts";
 import { captureAccountFence } from "./clientEpoch.ts";
@@ -21,7 +21,7 @@ import {
 import { DiscardedResponseError } from "../api.ts";
 
 export const notesQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
 ): QueryDef<NotesPayload, DefaultError, ReturnType<typeof notesKey>> =>
   defineQuery({
@@ -47,7 +47,7 @@ export const useNotes = (options?: { snapshotId?: string }): UseQueryResult<Note
             queryKey: notesDisabledKey(),
             queryFn: (): Promise<NotesPayload> => Promise.reject(new Error("no PR open")),
           },
-    [pr?.owner, pr?.repo, pr?.number, snapshotId],
+    [pr?.locator, snapshotId],
   );
   const isEnabled = pr !== null && snapshotId !== undefined;
   const queryOptions = useMemo(
@@ -64,7 +64,7 @@ export const useNotes = (options?: { snapshotId?: string }): UseQueryResult<Note
 /** Serialize writes to a notes snapshot, then reconcile it with the server. */
 export function mutateNotesQuery(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   pin: string,
   fn: (suffix: string) => Promise<NotesPayload>,
 ): Promise<NotesPayload | null> {

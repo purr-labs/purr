@@ -26,6 +26,9 @@ import {
   type SingleIdentity,
 } from "./helpers/multiAccountServer.ts";
 
+/** The open tab's PR as the wire names it: by its locator. */
+const SMOKE_1 = "github:github.com:octo/smoke#1";
+
 const REACH_OR_SEARCH_PATHS = [
   "/user/orgs",
   "/user/teams",
@@ -171,8 +174,8 @@ const recorder = (s: Started) => {
       const rows = Array.isArray(body.rows) ? body.rows : [];
       const keys = Object.keys(body).toSorted().join(",");
       const shown = rows.map((row: unknown) => {
-        const { owner, repo, number } = asRecord(JSON.stringify(row));
-        return `${String(owner)}/${String(repo)}#${String(number)}`;
+        const { repoPath, number } = asRecord(JSON.stringify(row));
+        return `${String(repoPath)}#${String(number)}`;
       });
       answers.push(
         `${label} → ${res.status} keys=${keys} rows=${shown.join(",")} viewer=${String(body.viewer)} rev=${rev}`,
@@ -184,21 +187,21 @@ const recorder = (s: Started) => {
   };
 
   /**
-   * Sends `PUT /api/presence` for open tab `octo/smoke#1` after `GET acting`, asserting exact
+   * Sends `PUT /api/presence` for open tab `octo/smoke#1` (by its locator) after `GET acting`, asserting exact
    * `{ window, seq, prs }` on the client payload, wire request body, and `asPresenceBody`.
    */
   const putPresence = async (): Promise<void> => {
     const choices = Array.isArray(lastActing?.choices) ? lastActing.choices : [];
-    const hasChoices = choices.length > 0 && typeof lastActing?.userId === "string";
+    const hasChoices = choices.length > 0 && typeof lastActing?.identityKey === "string";
     const presenceBody: Record<string, unknown> = hasChoices
       ? {
           window: "w1",
           seq: 1,
-          prs: ["octo/smoke#1"],
-          acting: { "octo/smoke#1": lastActing?.userId },
+          prs: [SMOKE_1],
+          acting: { [SMOKE_1]: lastActing?.identityKey },
         }
-      : ({ window: "w1", seq: 1, prs: ["octo/smoke#1"] } satisfies PresenceBody);
-    const expectedPresence: PresenceBody = { window: "w1", seq: 1, prs: ["octo/smoke#1"] };
+      : ({ window: "w1", seq: 1, prs: [SMOKE_1] } satisfies PresenceBody);
+    const expectedPresence: PresenceBody = { window: "w1", seq: 1, prs: [SMOKE_1] };
     assert.deepEqual(presenceBody, expectedPresence);
     assert.deepEqual(asPresenceBody(presenceBody), expectedPresence);
 
@@ -267,7 +270,10 @@ const runRoutes = async (
 ): Promise<void> => {
   await rec.get("GET auth", "/api/auth");
   await rec.step("auth");
-  await rec.get("GET acting", via === undefined ? "/acting" : `/acting?via=${via}`);
+  await rec.get(
+    "GET acting",
+    via === undefined ? "/acting" : `/acting?via=${encodeURIComponent(via)}`,
+  );
   await rec.step("acting");
   await rec.get("GET session", "/session");
   await rec.step("session");
@@ -291,7 +297,7 @@ const EXPECTED_TAIL: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET acting → 200 {"userId":"U_octocat","login":"octocat","label":null,"color":"purple","notice":null,"choices":[],"identityKey":"github:github.com:U_octocat"} revision=current rev=current',
+      'GET acting → 200 {"login":"octocat","label":null,"color":"purple","scopes":{"repo":{"key":"octo/smoke","label":"octo/smoke"},"owner":{"key":"octo","label":"octo"}},"identityKey":"github:github.com:U_octocat","notice":null,"choices":[]} revision=current rev=current',
     ],
   },
   {
@@ -335,7 +341,7 @@ const EXPECTED_SINGLE: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"identities":[{"userId":"U_octocat","login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"}],"confirmed":true} revision=current rev=current',
+      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"confirmed":true,"identities":[{"login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"}]} revision=current rev=current',
     ],
   },
   ...EXPECTED_TAIL,
@@ -389,7 +395,7 @@ const EXPECTED_SECOND_NEEDS_SIGN_IN: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"identities":[{"userId":"U_octocat","login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"},{"userId":"U_hubot","login":"hubot","source":"app","status":"needs-sign-in","confirmed":true,"color":"teal","label":null,"identityKey":"github:github.com:U_hubot"}],"confirmed":true,"anyCanAct":true,"you":["octocat","hubot"]} revision=current rev=current',
+      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"confirmed":true,"anyCanAct":true,"you":["octocat","hubot"],"identities":[{"login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"},{"login":"hubot","source":"app","status":"needs-sign-in","confirmed":true,"color":"teal","label":null,"identityKey":"github:github.com:U_hubot"}]} revision=current rev=current',
     ],
   },
   // The same requests; the browse answer lists both stored identities in `sources`.
@@ -423,7 +429,7 @@ void test("one identity never creates identity-reach.json", async (t) => {
   await addHubotNeedingSignIn(s);
   await rec.step("hubot needs sign-in");
   await runRoutes(s, rec);
-  await runRoutes(s, rec, { via: "U_octocat" });
+  await runRoutes(s, rec, { via: "github:github.com:U_octocat" });
   assertNoReachWork(s);
   assert.deepEqual(findNamed(s.stateDirectory, IDENTITY_REACH_FILE), []);
   assert.deepEqual(findNamed(s.cacheDirectory, IDENTITY_REACH_FILE), []);
@@ -458,7 +464,7 @@ const EXPECTED_LEGACY: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET auth → 200 {"state":"unverified","reason":null,"source":"gh","host":"github.com","webOrigin":"https://github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"identities":[{"userId":"U_hubot","login":"hubot","source":"gh","status":"available","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_hubot"}],"confirmed":false} revision=current rev=current',
+      'GET auth → 200 {"state":"unverified","reason":null,"source":"gh","host":"github.com","webOrigin":"https://github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"confirmed":false,"identities":[{"login":"hubot","source":"gh","status":"available","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_hubot"}]} revision=current rev=current',
     ],
   },
   {
@@ -466,7 +472,7 @@ const EXPECTED_LEGACY: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET acting → 200 {"userId":null,"login":null,"label":null,"color":null,"notice":null,"choices":[],"identityKey":null} revision=current rev=current',
+      'GET acting → 200 {"login":null,"label":null,"color":null,"scopes":{"repo":{"key":"octo/smoke","label":"octo/smoke"},"owner":{"key":"octo","label":"octo"}},"identityKey":null,"notice":null,"choices":[]} revision=current rev=current',
     ],
   },
   {

@@ -8,12 +8,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { webUrl, type WebUrlBuilder } from "@purr/github-refs";
-import type {
-  AuthPayload,
-  GhAccountsPayload,
-  PrActingPayload,
-  PrRefPayload,
-} from "@purr/api-types";
+import type { AuthPayload, GhAccountsPayload, PrActingPayload } from "@purr/api-types";
 import { api, ApiError, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { youOf } from "../lib/you.ts";
@@ -21,6 +16,7 @@ import { ActivePrActingContext, actingOf, rereadActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { authKey, ghAccountsKey, prKey, usageKey } from "./keys.ts";
 
+import type { PrTab } from "../lib/prRef.ts";
 export const authQuery = (): QueryDef<AuthPayload, DefaultError, ReturnType<typeof authKey>> =>
   defineQuery({
     class: "live",
@@ -101,7 +97,8 @@ export const useWebUrl = (): WebUrlBuilder | undefined => {
 export const servedByAnotherIdentity = (
   acting: PrActingPayload | undefined,
   globalRevision: string | null,
-): boolean => acting !== undefined && acting.userId !== null && acting.revision !== globalRevision;
+): boolean =>
+  acting !== undefined && acting.identityKey !== null && acting.revision !== globalRevision;
 
 /**
  * What write rows name as "as @login" when two or more identities are
@@ -115,7 +112,7 @@ export const servedByAnotherIdentity = (
  * per thread adds no observer. A PR other than the active one reads its
  * cached answer.
  */
-export const useActingLogin = (pr?: PrRefPayload | null): string | null => {
+export const useActingLogin = (pr?: PrTab | null): string | null => {
   const auth = useContext(CachedAuthContext) ?? undefined;
   const active = useContext(ActivePrActingContext);
   if (auth === undefined) return null;
@@ -219,8 +216,8 @@ export function useAuthMutation<T>(
  * multi-identity chunk: with one identity nothing needs authorizing.
  */
 export const useRefreshIdentityReach = (): {
-  refresh: (userId: string) => Promise<boolean>;
-  busyUserId: string | null;
+  refresh: (identityKey: string) => Promise<boolean>;
+  busyIdentityKey: string | null;
   error: string | null;
   clearResult: () => void;
 } => {
@@ -228,15 +225,15 @@ export const useRefreshIdentityReach = (): {
   const [error, setError] = useState<string | null>(null);
   const mutation = useMutation({
     mutationKey: ["identity-reach", "refresh"],
-    mutationFn: (userId: string) =>
-      post<AuthPayload>("/api/auth/identities/reach-refresh", { userId }),
+    mutationFn: (identityKey: string) =>
+      post<AuthPayload>("/api/auth/identities/reach-refresh", { identityKey }),
     onSuccess: () =>
       Promise.all([client.invalidateQueries({ queryKey: authKey() }), rereadActing()]),
   });
-  const refresh = async (userId: string): Promise<boolean> => {
+  const refresh = async (identityKey: string): Promise<boolean> => {
     setError(null);
     try {
-      await mutation.mutateAsync(userId);
+      await mutation.mutateAsync(identityKey);
       return true;
     } catch (err) {
       // An answer for an account that has since changed: nothing to show.
@@ -250,7 +247,7 @@ export const useRefreshIdentityReach = (): {
   const clearResult = useCallback(() => setError(null), []);
   return {
     refresh,
-    busyUserId: mutation.isPending ? (mutation.variables ?? null) : null,
+    busyIdentityKey: mutation.isPending ? (mutation.variables ?? null) : null,
     error,
     clearResult,
   };

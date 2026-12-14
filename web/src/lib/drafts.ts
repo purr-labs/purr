@@ -995,7 +995,7 @@ const NO_UPKEEP: DraftUpkeep = Object.freeze({ orphaned: [], unowned: [] });
 
 /**
  * Checks `reply|<threadId>` and `edit|<commentId>` drafts against a settled
- * `ReviewPayload` read as `actingUserId`, so a comment, review or thread deleted
+ * `ReviewPayload` read as `actingIdentityKey`, so a comment, review or thread deleted
  * on GitHub never leaves a permanent ghost draft blocking review submission.
  *
  * Which comments are editable and which threads exist differ per identity
@@ -1010,9 +1010,9 @@ export const draftUpkeep = (
   drafts: Readonly<Record<string, string>>,
   draftMeta: Readonly<Record<string, DraftMeta>>,
   review: ReviewPayload | undefined,
-  actingUserId: string | null,
+  actingIdentityKey: string | null,
 ): DraftUpkeep => {
-  if (actingUserId === null || !review || review.offline || review.writeUnconfirmed) {
+  if (actingIdentityKey === null || !review || review.offline || review.writeUnconfirmed) {
     return NO_UPKEEP;
   }
   const idx = draftIndex(drafts);
@@ -1024,7 +1024,7 @@ export const draftUpkeep = (
     const owner = draftMeta[key]?.owner;
     if (owner === undefined) {
       if (reachable) unowned.push(key);
-    } else if (owner === actingUserId && !reachable) {
+    } else if (owner === actingIdentityKey && !reachable) {
       orphaned.push(key);
     }
   };

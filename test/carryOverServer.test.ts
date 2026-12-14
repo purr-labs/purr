@@ -101,10 +101,9 @@ void test(
     await held.captured();
     held.release();
 
-    assert.deepEqual(
-      await events.next("review-records-updated"),
-      located({ owner: "octo", repo: "smoke", number: 1 }),
-    );
+    assert.deepEqual(await events.next("review-records-updated"), {
+      locator: located({ owner: "octo", repo: "smoke", number: 1 }).locator,
+    });
     const after = await s.session();
     const entry = after.summary.carryOver;
     assert.ok(entry, "the summary names the carry-over");

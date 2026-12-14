@@ -6,16 +6,18 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { BlobPayload, PrRefPayload } from "@purr/api-types";
+import type { BlobPayload, PrLocated } from "@purr/api-types";
 import { api } from "../api.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { blobDisabledKey, blobKey, repoBlobKey } from "./keys.ts";
 import { useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
+import { repoApiPath, isPrRepo } from "../lib/prRef.ts";
 
+import type { PrTab } from "../lib/prRef.ts";
 export const prBlobQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   path: string,
   rev: string,
@@ -36,34 +38,32 @@ export const prBlobQuery = (
   });
 
 export const repoBlobQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   path: string,
   rev: string,
 ): QueryDef<BlobPayload, DefaultError, ReturnType<typeof repoBlobKey>> =>
   defineQuery({
     class: "snapshot",
     account: "local",
-    queryKey: repoBlobKey(owner, repo, path, rev),
+    queryKey: repoBlobKey(repoPath, path, rev),
     staleTime: 5 * 60_000,
     queryFn: () =>
       api<BlobPayload>(
-        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/blob?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}`,
+        `${repoApiPath(repoPath)}/blob?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}`,
       ),
   });
 
 export const blobQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   path: string,
   rev: string,
-  pr?: PrRefPayload | null,
+  pr?: PrTab | null,
   snapshotId?: string,
 ) => {
-  if (pr && pr.owner === owner && pr.repo === repo && snapshotId) {
+  if (isPrRepo(pr, repoPath) && snapshotId) {
     return prBlobQuery(pr, snapshotId, path, rev);
   }
-  return repoBlobQuery(owner, repo, path, rev);
+  return repoBlobQuery(repoPath, path, rev);
 };
 
 const blobDisabledQueryOptions = {
@@ -74,28 +74,27 @@ const blobDisabledQueryOptions = {
 };
 
 export const useBlob = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   path: string | null,
   rev: string | null,
   enabled: boolean = true,
 ): UseQueryResult<BlobPayload> => {
   const pr = useUi((state) => state.pr);
-  const isPrBound = Boolean(pr && pr.owner === owner && pr.repo === repo);
+  const isPrBound = isPrRepo(pr, repoPath);
   const snapshotId = useSnapshotId(pr, { enabled: false });
-  const hasInputs = path !== null && rev !== null && owner !== "" && repo !== "";
+  const hasInputs = path !== null && rev !== null && repoPath !== "";
   const hasIdentity = hasInputs && (!isPrBound || snapshotId !== undefined);
 
   const options = useMemo(() => {
     if (!hasIdentity) return blobDisabledQueryOptions;
     const query = isPrBound
-      ? prBlobQuery(pr!, snapshotId!, path, rev)
-      : repoBlobQuery(owner, repo, path, rev);
+      ? prBlobQuery(pr, snapshotId!, path, rev)
+      : repoBlobQuery(repoPath, path, rev);
     return {
       ...query,
       enabled: enabled && hasIdentity,
     };
-  }, [hasIdentity, isPrBound, pr, snapshotId, owner, repo, path, rev, enabled]);
+  }, [hasIdentity, isPrBound, pr, snapshotId, repoPath, path, rev, enabled]);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<BlobPayload>);

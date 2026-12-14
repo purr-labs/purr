@@ -65,7 +65,7 @@ describe("App find keyboard bindings", () => {
     // 3. In a commit tab
     act(() => {
       useUi.setState({
-        activeCommit: { owner: "octo", repo: "purr", oid: "c1oid0000000000", tab: "tab-1" },
+        activeCommit: { repoPath: "octo/purr", oid: "c1oid0000000000", tab: "tab-1" },
       });
     });
     const evCommit = new KeyboardEvent("keydown", { key: "f", metaKey: true, cancelable: true });
@@ -159,7 +159,7 @@ describe("App find keyboard bindings", () => {
       if (kind === "commit") {
         act(() =>
           useUi.setState({
-            activeCommit: { owner: "octo", repo: "purr", oid: "abc", tab: "commit" },
+            activeCommit: { repoPath: "octo/purr", oid: "abc", tab: "commit" },
           }),
         );
       } else {
@@ -378,8 +378,7 @@ describe("App changed-symbols shortcut (⇧⌘O)", () => {
     act(() => {
       useUi.setState({
         activeCommit: {
-          owner: "octo",
-          repo: "purr",
+          repoPath: "octo/purr",
           oid: "abcdef1234567890abcdef1234567890abcdef12",
           tab: "commit-1",
         },
@@ -466,8 +465,7 @@ describe("Keyboard gating, Escape peeling, and Inbox Undo", () => {
         sessionsMenuOpen: false,
         lightboxImage: null,
         activeCommit: {
-          owner: "octo",
-          repo: "purr",
+          repoPath: "octo/purr",
           oid: "deadbeef1234567890",
           tab: "commit-1",
         },

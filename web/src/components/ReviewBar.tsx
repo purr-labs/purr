@@ -52,7 +52,14 @@ import { useReview, useSession } from "../queries.ts";
 import { ActivePrActingContext } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
 import { useActingLogin } from "../queries/auth.ts";
-import { clearDraft, clearDrafts, recordDraftOwner, toast, useUi } from "../store.ts";
+import {
+  clearDraft,
+  clearDrafts,
+  recordDraftOwner,
+  selectDescribedPr,
+  toast,
+  useUi,
+} from "../store.ts";
 import { Button, IconButton } from "../ui/Button/Button.tsx";
 import { Chip, Pill } from "../ui/Chip/Chip.tsx";
 import { Sheet } from "../ui/Sheet/Sheet.tsx";
@@ -61,6 +68,7 @@ import { CommentControls, copyCommentMarkdown } from "./CommentControls.tsx";
 import { CommentEditor, useEditing } from "./DiffPane.tsx";
 import { DraftSurfaceEditor } from "./DraftSurfaceEditor.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { PR_LOADING_LABEL } from "../lib/prRef.ts";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
@@ -497,13 +505,16 @@ const UnsentDraftRow = ({
  */
 const PendingCommentRow = ({
   comment,
+  writable,
   onEditingChange,
 }: {
   comment: PendingComment;
+  /** False while the tab is still opening: nothing here edits or deletes until it is described. */
+  writable: boolean;
   onEditingChange: (id: string, editing: boolean) => void;
 }): ReactNode => {
   const [editing, setEditing] = useEditing(comment.id);
-  const showEditor = editing && comment.viewerCanUpdate;
+  const showEditor = editing && comment.viewerCanUpdate && writable;
   const saving = useInflight(editCommentKey(comment.id));
   const { line } = comment;
   useEffect(() => {
@@ -566,9 +577,9 @@ const PendingCommentRow = ({
                 body={comment.body}
                 url={comment.url}
                 editing={showEditor}
-                viewerCanUpdate={comment.viewerCanUpdate}
+                viewerCanUpdate={comment.viewerCanUpdate && writable}
                 onEdit={() => setEditing(true)}
-                viewerCanDelete={comment.viewerCanDelete}
+                viewerCanDelete={comment.viewerCanDelete && writable}
                 onDelete={() => deleteComment(comment.id)}
               />
             </span>
@@ -595,6 +606,9 @@ const PendingCommentRow = ({
 export const ReviewBar = (): ReactNode => {
   const open = useUi((state) => state.drawerOpen);
   const pr = useUi((state) => state.pr);
+  // What this drawer writes to. While the tab is still opening every field and action that
+  // writes to the PR is read-only or disabled, so no edit made meanwhile can be lost.
+  const describedPr = useUi(selectDescribedPr);
   const drafts = useUi((state) => state.drafts);
   const draftMeta = useUi((state) => state.draftMeta);
   const scope = useUi((state) => state.scope);
@@ -610,11 +624,13 @@ export const ReviewBar = (): ReactNode => {
   // The review shown is read under the acting answer's revision, so it is the
   // acting identity's view: drafts are judged against it as that identity only.
   const activeActing = useContext(ActivePrActingContext);
-  const actingUserId =
-    pr !== null && activeActing?.pr === prKey(pr) ? (activeActing.acting?.userId ?? null) : null;
+  const actingIdentityKey =
+    pr !== null && activeActing?.pr === prKey(pr)
+      ? (activeActing.acting?.identityKey ?? null)
+      : null;
   useEffect(() => {
-    const { orphaned, unowned } = draftUpkeep(drafts, draftMeta, review, actingUserId);
-    if (actingUserId !== null) recordDraftOwner(unowned, actingUserId);
+    const { orphaned, unowned } = draftUpkeep(drafts, draftMeta, review, actingIdentityKey);
+    if (actingIdentityKey !== null) recordDraftOwner(unowned, actingIdentityKey);
     const orphans = orphaned.filter((key) => {
       const parsed = parseDraftKey(key);
       if (parsed?.kind === "reply") return !isInflight(replyKey(parsed.threadId));
@@ -622,7 +638,7 @@ export const ReviewBar = (): ReactNode => {
       return false;
     });
     if (orphans.length > 0) clearDrafts(orphans);
-  }, [drafts, draftMeta, review, actingUserId]);
+  }, [drafts, draftMeta, review, actingIdentityKey]);
   /** WHICH event's submission is in flight — local state, since the registry's
    * per-PR submit key can't say which of the three buttons started it. Whether
    * one is in flight at all comes from the registry (below), which is what also
@@ -659,7 +675,7 @@ export const ReviewBar = (): ReactNode => {
     onSettled: (value, origin) => {
       if (!origin.pr || savedBody.current === value) return;
       savedBody.current = value;
-      void setReviewBody(value, origin.pr, origin.userId).then((attempted) => {
+      void setReviewBody(value, origin.pr, origin.identityKey).then((attempted) => {
         if (!attempted && savedBody.current === value) savedBody.current = null;
       });
     },
@@ -715,7 +731,7 @@ export const ReviewBar = (): ReactNode => {
   // The acting user's body that could not be saved earlier is what they last
   // wrote, so it is shown in place of the saved one until it lands.
   const savedPendingBody = review.pending?.body ?? "";
-  const bodyDraftKey = reviewBodyDraftKey(actingUserId);
+  const bodyDraftKey = reviewBodyDraftKey(actingIdentityKey);
   const bodyDraft = drafts[bodyDraftKey];
   const pending = pendingComments(review.threads);
   const pendingCount = pending.length;
@@ -798,7 +814,10 @@ export const ReviewBar = (): ReactNode => {
                     <Button
                       variant="primary"
                       size="sm"
-                      onClick={() => void adoptOutbox(group.entryIds, pr ?? undefined)}
+                      disabled={describedPr === null}
+                      onClick={() => {
+                        if (describedPr !== null) void adoptOutbox(group.entryIds, describedPr);
+                      }}
                     >
                       Post as @{adoptLogin}
                     </Button>
@@ -806,7 +825,10 @@ export const ReviewBar = (): ReactNode => {
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => void discardOutbox(group.entryIds, pr ?? undefined)}
+                    disabled={describedPr === null}
+                    onClick={() => {
+                      if (describedPr !== null) void discardOutbox(group.entryIds, describedPr);
+                    }}
                   >
                     Discard
                   </Button>
@@ -837,6 +859,7 @@ export const ReviewBar = (): ReactNode => {
             <PendingCommentRow
               key={comment.id}
               comment={comment}
+              writable={describedPr !== null}
               onEditingChange={handleEditingChange}
             />
           ))}
@@ -844,6 +867,8 @@ export const ReviewBar = (): ReactNode => {
       )}
       <MarkdownEditor
         placeholder="Overall comment…"
+        readOnly={describedPr === null}
+        {...(describedPr === null ? { "aria-label": `Overall comment (${PR_LOADING_LABEL})` } : {})}
         defaultValue={bodyDraft ?? savedPendingBody}
         mentionRef={mention.ref}
         after={mention.popup}
@@ -862,8 +887,9 @@ export const ReviewBar = (): ReactNode => {
           // `change`-event semantics: only post when the value differs from
           // the saved body. Back to the saved body, an unsaved one is moot.
           if (value !== savedPendingBody) {
+            if (describedPr === null) return;
             savedBody.current = value;
-            void setReviewBody(value, pr ?? undefined);
+            void setReviewBody(value, describedPr);
           } else if (bodyDraft !== undefined) {
             clearDraft(bodyDraftKey);
           }
@@ -900,7 +926,13 @@ export const ReviewBar = (): ReactNode => {
               <Button
                 key={entry.value}
                 variant="default"
-                disabled={busy || editingComment || hasUnsentDrafts || blocked !== null}
+                disabled={
+                  busy ||
+                  editingComment ||
+                  hasUnsentDrafts ||
+                  blocked !== null ||
+                  describedPr === null
+                }
                 aria-busy={eventBusy || undefined}
                 onClick={() => void submit(entry.value)}
               >
@@ -920,7 +952,7 @@ export const ReviewBar = (): ReactNode => {
           <Button
             variant="ghost"
             size="sm"
-            disabled={busy || !hasPending}
+            disabled={busy || !hasPending || describedPr === null}
             aria-busy={discarding || undefined}
             onClick={() => void discard()}
           >

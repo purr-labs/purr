@@ -76,7 +76,7 @@ import {
 } from "../lib/inflight.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { useReview, useSession } from "../queries.ts";
-import { conversationDraftKey, prTabKey, toggleConversation, useUi } from "../store.ts";
+import { conversationDraftKey, toggleConversation, useUi } from "../store.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
 
 const conversationRecipe = sva({
@@ -1215,7 +1215,7 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
 
   if (!session) return null;
 
-  const descId = `pr-description:${pr ? prTabKey(pr) : session.pr.number}`;
+  const descId = `pr-description:${pr ? pr.locator : session.pr.number}`;
 
   const startEditing = (): Promise<void> =>
     runExclusive(editCommentKey(descId), async () => {
@@ -1424,7 +1424,7 @@ export const ConversationPane = ({
   inInspector?: boolean;
 } = {}): ReactNode => {
   const pr = useUi((state) => state.pr);
-  const key = pr ? prTabKey(pr) : "none";
+  const key = pr ? pr.locator : "none";
   const own = useRef<HTMLElement | null>(null);
   const paneClasses = conversationRecipe({ inInspector });
   // One element, two consumers: this component restores its scroll, and App's

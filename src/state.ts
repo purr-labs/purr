@@ -22,6 +22,7 @@ import type {
   Mark,
   NameObservation,
   PrIdentity,
+  PrStackRead,
   Side,
 } from "@purr/api-types";
 import { storageRoot, stateDir } from "./hostStorage.ts";
@@ -534,7 +535,7 @@ export const listAllSessions = (): SessionSummary[] => {
  * reports: the card's footer then says `as of 3d ago` instead of implying the
  * title was confirmed now. An accepted imprecision (design §11).
  */
-export const savedIdentity = (repo: RepoTarget, pr: number): PrIdentity | null => {
+export const savedIdentity = (repo: RepoTarget, pr: number): PrIdentity<PrStackRead> | null => {
   const path = fileFor(repo, pr);
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));

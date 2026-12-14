@@ -16,7 +16,7 @@ import {
 } from "@purr/github-refs";
 
 import { notAPullRequestOn } from "./github.ts";
-import { locator } from "./providers/github/prKeys.ts";
+import { refOfLocator, wireRef, type WireOf } from "./providers/github/wireKeys.ts";
 import type { PrRef } from "./sessions.ts";
 
 export interface PrResolveDeps {
@@ -66,12 +66,32 @@ export const parsePrText = async (
   };
 };
 
-/** The `pr` param of a pasted location hash (`#pr=owner/repo/N&…`); undefined for other text. */
-const hashPr = (text: string): PrRef | null | undefined => {
+/**
+ * `ref` as a PR text input answers it, with its locator, or why it cannot be: only a PR a
+ * locator can name is answered, so every answered locator routes (`refFromLocator`).
+ */
+export const wiredPrText = (
+  host: string,
+  ref: PrRef,
+): { ref: WireOf<PrRef> } | { reason: string } => {
+  const wired = wireRef(host, ref);
+  return wired === undefined
+    ? { reason: `no pull request has the number ${ref.number}` }
+    : { ref: wired };
+};
+
+/**
+ * The `pr` param of a location hash: a locator on the served host (`#pr=<locator>&…`), or the
+ * legacy `owner/repo/N`; null when it names neither, undefined for text that is no such hash.
+ */
+const hashPr = (text: string, host: string): PrRef | null | undefined => {
   if (!text.startsWith("#")) return undefined;
   const params = new URLSearchParams(text.slice(1));
-  if (!params.has("pr")) return undefined;
-  const pr = parsePrParam(params.get("pr"));
+  const value = params.get("pr");
+  if (value === null) return undefined;
+  const located = refOfLocator(host, value);
+  if (located !== null) return located;
+  const pr = parsePrParam(value);
   return pr && canonicalPrRef(pr);
 };
 
@@ -84,15 +104,12 @@ export const resolvePrText = async (
 ): Promise<PrResolveResult> => {
   const text = input.trim();
   if (!text) return refused("empty", "nothing to resolve");
-  // Only a PR a locator can name is found: every answered locator routes (`refFromLocator`).
   const found = (ref: PrRef): PrResolveResult => {
-    const located = locator(deps.host, ref);
-    return located === undefined
-      ? refused("unresolved", `no pull request has the number ${ref.number}`)
-      : { ref: { ...ref, locator: located } };
+    const wired = wiredPrText(deps.host, ref);
+    return "ref" in wired ? wired : refused("unresolved", wired.reason);
   };
 
-  const fromHash = hashPr(text);
+  const fromHash = hashPr(text, deps.host);
   if (fromHash) return found(fromHash);
   if (fromHash === null) return refused("unresolved", "the location names no pull request");
 

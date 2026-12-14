@@ -166,3 +166,19 @@ export const refFromLocator = (value: string): LocatedRef | null => {
   if (!isLocatablePrNumber(number)) return null;
   return { host, ref: { owner, repo, number } };
 };
+
+/**
+ * `github:<host>:<owner>/<repo>/stack:<number>`: the opaque name of a GitHub stack, what a client
+ * groups a stack's tabs by and remembers a collapsed stack under. Spelled like a locator (host
+ * normalized, owner and repo lowercased) with the stack's number in place of the PR's; undefined
+ * when the repo has no locator (`locator`) or the number is not a plain positive integer.
+ */
+export const stackKey = (
+  host: string,
+  repo: { owner: string; repo: string },
+  stackNumber: number,
+): string | undefined => {
+  const located = locator(host, { ...repo, number: 1 });
+  if (located === undefined || !isLocatablePrNumber(stackNumber)) return undefined;
+  return `${located.slice(0, -"#1".length)}/stack:${stackNumber}`;
+};

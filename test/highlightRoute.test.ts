@@ -18,6 +18,7 @@ import {
   MAX_HIGHLIGHT_SNIPPETS,
   MAX_HIGHLIGHT_SNIPPETS_CHARS,
   MAX_HIGHLIGHT_SNIPPET_CHARS,
+  prApiPath,
   type DiffBulkPayload,
   type HighlightBulkPayload,
   type HighlightPayload,
@@ -25,6 +26,7 @@ import {
 } from "@purr/api-types";
 import { escapeHtml } from "@purr/highlight";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -159,7 +161,7 @@ void test("GET .../highlight and POST .../highlight/bulk: any-rev validation, re
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/mapsmoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "mapsmoke", number: 1 }) })}`;
   const repoUrl = `${base}/api/repos/octo/mapsmoke`;
 
   gh.respond(prJson(headOid));
@@ -499,7 +501,7 @@ void test("GET .../highlight jumps ahead of queued POST .../highlight/bulk jobs 
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/mapsmoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "mapsmoke", number: 1 }) })}`;
 
   gh.respond(prJson(headOid));
   assert.equal((await fetch(`${pr}/session`)).status, 200);
@@ -641,7 +643,7 @@ void test("GET .../highlight?priority=background queues in backgroundQueue behin
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/mapsmoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "mapsmoke", number: 1 }) })}`;
 
   gh.respond(prJson(headOid));
   assert.equal((await fetch(`${pr}/session`)).status, 200);

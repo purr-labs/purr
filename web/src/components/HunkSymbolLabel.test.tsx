@@ -711,8 +711,8 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
     act(() => {
       handleMoveIndexUpdated(
         JSON.stringify({
-          owner: fixtureRef.owner,
-          repo: fixtureRef.repo,
+          locator: fixtureRef.locator,
+          repoPath: fixtureRef.repoPath,
           number: fixtureRef.number,
           scope: "head",
           base: session.base,
@@ -1379,8 +1379,8 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
     act(() => {
       handleFormattingUpdated(
         JSON.stringify({
-          owner: fixtureRef.owner,
-          repo: fixtureRef.repo,
+          locator: fixtureRef.locator,
+          repoPath: fixtureRef.repoPath,
           number: fixtureRef.number,
           scope: "head",
           path: "src/review/scheduler.ts",

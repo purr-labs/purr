@@ -1,25 +1,25 @@
 import { getAccountRevision, revisionOfPr } from "../api.ts";
 // Key accessors and matchers for TanStack Query keys.
-// Hierarchical shapes: ["pr", prKey, area, ...], ["repo", owner, repo, area, ...], ["global", area, ...]
+// Hierarchical shapes: ["pr", prKey, area, ...], ["repo", repoKeyOf(repoPath), area, ...], ["global", area, ...]
 
 import type {
   DependencyChangeItem,
   LineHistoryStart,
   PrInvolvement,
-  PrRefPayload,
+  PrLocated,
   RabbitHoleDirection,
   RabbitHoleReturnContext,
   SearchMode,
   Side,
   WhitespaceMode,
 } from "@purr/api-types";
-import { parsePrRefKey, prRefKey } from "../lib/prRef.ts";
+
 import { formatScope, HEAD_SCOPE, parseScope } from "../lib/scope.ts";
 import type { BlobRef } from "../lib/threadPlacement.ts";
 
 export interface LineBeforeAsk {
-  owner: string;
-  repo: string;
+  /** The repo as `owner/name` (`PrRefPayload.repoPath` for a PR's). */
+  repoPath: string;
   rev: string;
   path: string;
   line: number;
@@ -42,9 +42,8 @@ export interface DefinitionParams {
   path: string;
   line: number;
   column: number;
-  /** The repository the token was read in, when the surface names one (blob, commit). */
-  owner?: string;
-  repo?: string;
+  /** The repository the token was read in (`owner/name`), when the surface names one (blob, commit). */
+  repoPath?: string;
   /** The commit whose diff is shown (commit surface): candidates' `prStatus` answers for it. */
   diffOid?: string;
   /** That diff's parent when it is not the first parent. */
@@ -67,8 +66,8 @@ export interface RabbitHoleQueryParams {
   transferLabel?: string;
   returnTo?: RabbitHoleReturnContext;
   returnStack?: RabbitHoleReturnContext[];
-  owner?: string;
-  repo?: string;
+  /** The repository the token was read in (`owner/name`), when the surface names one. */
+  repoPath?: string;
   surface?: "diff" | "blob" | "commit";
   maxCallsiteFiles?: number;
   maxCandidates?: number;
@@ -244,8 +243,8 @@ export const keyArea = (queryKey: readonly unknown[]): KeyArea | null => {
   }
 
   if (first === "repo") {
-    if (queryKey.length < 4) return null;
-    const subArea = queryKey[3];
+    if (queryKey.length < 3) return null;
+    const subArea = queryKey[2];
     if (typeof subArea === "string") return TAG_TO_AREA[subArea] ?? null;
     return null;
   }
@@ -269,7 +268,7 @@ export const keyArea = (queryKey: readonly unknown[]): KeyArea | null => {
 export const isArea = (queryKey: readonly unknown[], area: KeyArea): boolean =>
   keyArea(queryKey) === area;
 
-/** Extracts the PR key string (e.g. `owner/repo#number`) from a query key, or null. */
+/** The PR locator a query key names, or null. */
 export const keyPr = (queryKey: readonly unknown[]): string | null => {
   if (!queryKey || queryKey.length < 2) return null;
   const first = queryKey[0];
@@ -277,7 +276,9 @@ export const keyPr = (queryKey: readonly unknown[]): string | null => {
   if (first === "pr") {
     candidate = queryKey[1];
   } else if (first === "global") {
-    if (keyArea(queryKey) === "highlight") {
+    // `["global", "highlight", <locator>, …]`; `"snippet"` and `"none"` are the two fixed
+    // segments that stand where a locator would.
+    if (keyArea(queryKey) === "highlight" && queryKey[2] !== "snippet") {
       candidate = queryKey[2];
     } else {
       return null;
@@ -286,12 +287,9 @@ export const keyPr = (queryKey: readonly unknown[]): string | null => {
     return null;
   }
 
-  if (typeof candidate === "string" && candidate !== "none") {
-    if (parsePrRefKey(candidate) !== null) {
-      return candidate;
-    }
-  }
-  return null;
+  return typeof candidate === "string" && candidate !== "" && candidate !== "none"
+    ? candidate
+    : null;
 };
 
 /** Extracts the review scope string from a query key, or null. */
@@ -505,9 +503,9 @@ export const decodeKeyIdentity = (queryKey: readonly unknown[]): DecodedKeyIdent
   return result;
 };
 
-/** Canonical PR ref string formatting. */
-export const prKey = (ref: PrRefPayload | string): string =>
-  typeof ref === "string" ? ref : prRefKey(ref);
+/** The PR segment of a query key: the ref's locator (or a locator given as is). */
+export const prKey = (ref: PrLocated | string): string =>
+  typeof ref === "string" ? ref : ref.locator;
 
 export const canonicalScope = (raw: string | null | undefined): string => {
   const parsed = parseScope(raw);
@@ -551,31 +549,38 @@ export const accountOfKey = (key: readonly unknown[]): string | null | undefined
 
 // Hierarchical key accessors returning Contract 1 shapes:
 // PR-scoped: ["pr", prKey, area, ...]
-// Repo-scoped: ["repo", owner, repo, area, ...]
+// Repo-scoped: ["repo", repoKeyOf(repoPath), area, ...]
+
+/**
+ * A repo path as repo-scoped keys hold it: case-folded, because hosts compare repo names without
+ * case and one repo's entries must not split by how a ref happened to spell it. Matching only;
+ * what is shown is the server's `repoPath`.
+ */
+export const repoKeyOf = (repoPath: string): string => repoPath.toLowerCase();
 // Global: ["global", area, ...]
 
-export const prPrefix = (ref: PrRefPayload | string) =>
+export const prPrefix = (ref: PrLocated | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref)] as const;
 
-export const sessionKey = (ref: PrRefPayload | string, revision?: KnownRevision) =>
+export const sessionKey = (ref: PrLocated | string, revision?: KnownRevision) =>
   accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "session"] as const, revision);
-export const sessionPrefix = (ref: PrRefPayload | string) =>
+export const sessionPrefix = (ref: PrLocated | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "session"] as const;
 
-export const reviewKey = (ref: PrRefPayload | string, revision?: KnownRevision) =>
+export const reviewKey = (ref: PrLocated | string, revision?: KnownRevision) =>
   accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "review"] as const, revision);
-export const reviewPrefix = (ref: PrRefPayload | string) =>
+export const reviewPrefix = (ref: PrLocated | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "review"] as const;
 
-export const notesKey = (ref: PrRefPayload | string, snapshotId: string) =>
+export const notesKey = (ref: PrLocated | string, snapshotId: string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "notes", snapshotId] as const;
-export const notesPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const notesPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "notes", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "notes"] as const);
 
 export const marksKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   scope: string,
   ws: WhitespaceMode = "shown",
@@ -589,7 +594,7 @@ export const marksKey = (
     ws ?? "shown",
   ] as const;
 
-export const marksPrefix = (ref: PrRefPayload | string, snapshotId?: string, scope?: string) =>
+export const marksPrefix = (ref: PrLocated | string, snapshotId?: string, scope?: string) =>
   snapshotId !== undefined
     ? scope !== undefined
       ? ([
@@ -602,24 +607,24 @@ export const marksPrefix = (ref: PrRefPayload | string, snapshotId?: string, sco
       : (["pr", typeof ref === "string" ? ref : prKey(ref), "marks", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "marks"] as const);
 
-export const statusKey = (ref: PrRefPayload | string) =>
+export const statusKey = (ref: PrLocated | string) =>
   accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "status"] as const);
-export const statusPrefix = (ref: PrRefPayload | string) =>
+export const statusPrefix = (ref: PrLocated | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "status"] as const;
 
-export const checksKey = (ref: PrRefPayload | string) =>
+export const checksKey = (ref: PrLocated | string) =>
   accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "checks"] as const);
-export const checksPrefix = (ref: PrRefPayload | string) =>
+export const checksPrefix = (ref: PrLocated | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "checks"] as const;
 
-export const commitChecksKey = (ref: PrRefPayload | string, snapshotId: string) =>
+export const commitChecksKey = (ref: PrLocated | string, snapshotId: string) =>
   accountKey([
     "pr",
     typeof ref === "string" ? ref : prKey(ref),
     "commit-checks",
     snapshotId,
   ] as const);
-export const commitChecksPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const commitChecksPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "commit-checks", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "commit-checks"] as const);
@@ -632,18 +637,18 @@ export const keyActivityPrs = (queryKey: readonly unknown[]): string | null => {
   return null;
 };
 
-export const mergeBoxKey = (ref: PrRefPayload | string) =>
+export const mergeBoxKey = (ref: PrLocated | string) =>
   accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "merge", "box"] as const);
-export const mergeBoxPrefix = (ref: PrRefPayload | string) =>
+export const mergeBoxPrefix = (ref: PrLocated | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "merge", "box"] as const;
 
-export const mergeOperationsKey = (pr: PrRefPayload | string) =>
+export const mergeOperationsKey = (pr: PrLocated | string) =>
   ["pr", typeof pr === "string" ? pr : prKey(pr), "merge", "operations"] as const;
-export const mergeOperationsPrefix = (pr: PrRefPayload | string) =>
+export const mergeOperationsPrefix = (pr: PrLocated | string) =>
   ["pr", typeof pr === "string" ? pr : prKey(pr), "merge", "operations"] as const;
 
 export const checkAnnotationsKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   scope: string = "head",
 ) =>
@@ -654,12 +659,12 @@ export const checkAnnotationsKey = (
     snapshotId,
     scope || "head",
   ] as const);
-export const checkAnnotationsPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const checkAnnotationsPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "annotations", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "annotations"] as const);
 
-export const dependencyChangesPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const dependencyChangesPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? ([
         "pr",
@@ -671,7 +676,7 @@ export const dependencyChangesPrefix = (ref: PrRefPayload | string, snapshotId?:
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "dependencies", "changes"] as const);
 
 export const dependencyChangesKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   scope?: string,
   base?: string,
@@ -734,7 +739,7 @@ export const serializeDependencyScreenLookup = (
 };
 
 export const dependencyScreenBatchKey = (
-  pr: PrRefPayload | null | undefined,
+  pr: PrLocated | null | undefined,
   items: readonly DependencyChangeItem[],
 ) =>
   accountKey([
@@ -744,11 +749,11 @@ export const dependencyScreenBatchKey = (
     "screens",
     items.map((item) => serializeDependencyScreenLookup(item.lookup, item.previousLookup)),
   ] as const);
-export const dependencyScreensPrefix = (pr: PrRefPayload | string) =>
+export const dependencyScreensPrefix = (pr: PrLocated | string) =>
   ["pr", typeof pr === "string" ? pr : prKey(pr), "dependencies", "screens"] as const;
 
 export const rangeViewKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   scope: string,
   ws: WhitespaceMode = "shown",
@@ -766,13 +771,13 @@ export const rangeViewKey = (
     revision,
   );
 
-export const rangeViewsKey = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const rangeViewsKey = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "range", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "range"] as const);
 export const rangePrefix = rangeViewsKey;
 
-export const activityKey = (tabs: readonly (PrRefPayload | string)[]) =>
+export const activityKey = (tabs: readonly (PrLocated | string)[]) =>
   accountKey([
     "global",
     "activity",
@@ -783,15 +788,15 @@ export const activityKey = (tabs: readonly (PrRefPayload | string)[]) =>
   ] as const);
 export const activityPrefix = ["global", "activity"] as const;
 
-export const identityQueryKey = (requested: string) =>
-  accountKey(["global", "identity", requested] as const);
+export const identityQueryKey = (by: "prs" | "refs", requested: string) =>
+  accountKey(["global", "identity", by, requested] as const);
 export const identityPrefix = ["global", "identity"] as const;
 
 export const connectivityKey = ["global", "connectivity"] as const;
 export const connectivityPrefix = ["global", "connectivity"] as const;
 
 export const movesKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   scope: string,
   ws: WhitespaceMode = "shown",
@@ -806,24 +811,23 @@ export const movesKey = (
   ] as const;
 
 export const repoMovesKey = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string,
   parent = "first",
   ws: WhitespaceMode = "shown",
-) => ["repo", owner, repo, "moves", oid, parent, ws ?? "shown"] as const;
-export const repoMovesPrefix = (owner: string, repo: string, oid?: string) =>
+) => ["repo", repoKeyOf(repoPath), "moves", oid, parent, ws ?? "shown"] as const;
+export const repoMovesPrefix = (repoPath: string, oid?: string) =>
   oid !== undefined
-    ? (["repo", owner, repo, "moves", oid] as const)
-    : (["repo", owner, repo, "moves"] as const);
+    ? (["repo", repoKeyOf(repoPath), "moves", oid] as const)
+    : (["repo", repoKeyOf(repoPath), "moves"] as const);
 
-export const movesPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const movesPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "moves", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "moves"] as const);
 
 export const moveComparisonKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   id: string,
   scope: string,
@@ -854,23 +858,33 @@ export const moveComparisonKey = (
   ] as const;
 
 export const repoMoveComparisonKey = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string,
   id: string,
   base: string,
   head: string,
   parent = "first",
   ws: WhitespaceMode = "shown",
-) => ["repo", owner, repo, "move-compare", oid, id, base, head, parent, ws ?? "shown"] as const;
-export const moveComparisonPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+) =>
+  [
+    "repo",
+    repoKeyOf(repoPath),
+    "move-compare",
+    oid,
+    id,
+    base,
+    head,
+    parent,
+    ws ?? "shown",
+  ] as const;
+export const moveComparisonPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "move-compare", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "move-compare"] as const);
 
-export const movedSinceReviewKey = (ref: PrRefPayload | string, snapshotId: string) =>
+export const movedSinceReviewKey = (ref: PrLocated | string, snapshotId: string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "moves-since-review", snapshotId] as const;
-export const movedSinceReviewPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const movedSinceReviewPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? ([
         "pr",
@@ -881,7 +895,7 @@ export const movedSinceReviewPrefix = (ref: PrRefPayload | string, snapshotId?: 
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "moves-since-review"] as const);
 
 export const movedSinceReviewComparisonKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   id: string,
 ) =>
@@ -894,7 +908,7 @@ export const movedSinceReviewComparisonKey = (
   ] as const;
 
 export const diffKey = (
-  pr: PrRefPayload | string,
+  pr: PrLocated | string,
   snapshotId: string,
   scope: string,
   path: string,
@@ -912,14 +926,14 @@ export const diffKey = (
     hideWhitespace,
   ] as const;
 export const diffKeyPath = (key: ReturnType<typeof diffKey>): string => key[5];
-export const diffPrefix = (pr: PrRefPayload | string, snapshotId?: string) =>
+export const diffPrefix = (pr: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof pr === "string" ? pr : prKey(pr), "diff", snapshotId] as const)
     : (["pr", typeof pr === "string" ? pr : prKey(pr), "diff"] as const);
-export const diffBulkPrefix = (pr: PrRefPayload | string, snapshotId: string) =>
+export const diffBulkPrefix = (pr: PrLocated | string, snapshotId: string) =>
   ["pr", typeof pr === "string" ? pr : prKey(pr), "diff", snapshotId, "bulk"] as const;
 export const diffBulkKey = (
-  pr: PrRefPayload | string,
+  pr: PrLocated | string,
   snapshotId: string,
   scope: string,
   paths: readonly string[],
@@ -957,7 +971,7 @@ export const diffBulkKeyPaths = (
 };
 
 export const shapeKey = (
-  pr: PrRefPayload | string,
+  pr: PrLocated | string,
   snapshotId: string,
   scope: string,
   head: string,
@@ -972,13 +986,13 @@ export const shapeKey = (
     head,
     hideWhitespace,
   ] as const;
-export const shapePrefix = (pr: PrRefPayload | string, snapshotId?: string) =>
+export const shapePrefix = (pr: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof pr === "string" ? pr : prKey(pr), "shape", snapshotId] as const)
     : (["pr", typeof pr === "string" ? pr : prKey(pr), "shape"] as const);
 
 export const bulkDiffKey = (
-  pr: PrRefPayload | string,
+  pr: PrLocated | string,
   snapshotId: string,
   scope: string,
   context: number,
@@ -993,20 +1007,20 @@ export const bulkDiffKey = (
     context,
     hideWhitespace,
   ] as const;
-export const bulkDiffPrefix = (pr: PrRefPayload | string, snapshotId?: string) =>
+export const bulkDiffPrefix = (pr: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof pr === "string" ? pr : prKey(pr), "diff-bulk", snapshotId] as const)
     : (["pr", typeof pr === "string" ? pr : prKey(pr), "diff-bulk"] as const);
 
-export const excerptKey = (ref: PrRefPayload | string, snapshotId: string, path: string) =>
+export const excerptKey = (ref: PrLocated | string, snapshotId: string, path: string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "excerpt", snapshotId, path] as const;
-export const excerptPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const excerptPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "excerpt", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "excerpt"] as const);
 
 export const lineMapKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   from: BlobRef,
   to: BlobRef,
@@ -1022,13 +1036,13 @@ export const lineMapKey = (
     to.path,
   ] as const;
 
-export const lineMapPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const lineMapPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "linemap", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "linemap"] as const);
 
 export const blobLinesKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   rev: string,
   path: string,
@@ -1047,15 +1061,14 @@ export const blobLinesKey = (
   ] as const;
 
 export const repoBlobLinesKey = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   rev: string,
   path: string,
   from: number,
   to: number,
-) => ["repo", owner, repo, "lines", rev, path, from, to] as const;
+) => ["repo", repoKeyOf(repoPath), "lines", rev, path, from, to] as const;
 
-export const blobLinesPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const blobLinesPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "lines", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "lines"] as const);
@@ -1064,7 +1077,7 @@ export const cloneKey = (repo: string) => ["global", "clone", repo] as const;
 export const clonePrefix = ["global", "clone"] as const;
 
 export const lineHistoryStepKey = (
-  pr: PrRefPayload | string,
+  pr: PrLocated | string,
   snapshotId: string,
   walkId: string,
   deep: boolean,
@@ -1084,13 +1097,12 @@ export const lineHistoryStepKey = (
   ] as const;
 
 export const repoLineHistoryStepKey = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   walkId: string,
   deep: boolean,
   index: number,
   oid: string,
-) => ["repo", owner, repo, "lineHistory", "step", walkId, deep, index, oid] as const;
+) => ["repo", repoKeyOf(repoPath), "lineHistory", "step", walkId, deep, index, oid] as const;
 
 export interface LineHistoryKeyOptions {
   deep: boolean;
@@ -1099,7 +1111,7 @@ export interface LineHistoryKeyOptions {
 }
 
 export const lineHistoryBase = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   start: LineHistoryStart,
   options: LineHistoryKeyOptions,
@@ -1119,15 +1131,13 @@ export const lineHistoryBase = (
   ] as const;
 
 export const repoLineHistoryBase = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   start: LineHistoryStart,
   options: LineHistoryKeyOptions,
 ) =>
   [
     "repo",
-    owner,
-    repo,
+    repoPath,
     "lineHistory",
     start.rev,
     start.path,
@@ -1139,7 +1149,7 @@ export const repoLineHistoryBase = (
   ] as const;
 
 export const lineHistoryPageKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   start: LineHistoryStart,
   options: LineHistoryKeyOptions,
@@ -1148,21 +1158,20 @@ export const lineHistoryPageKey = (
 ) => [...lineHistoryBase(ref, snapshotId, start, options), from, walk ?? "new"] as const;
 
 export const repoLineHistoryPageKey = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   start: LineHistoryStart,
   options: LineHistoryKeyOptions,
   from: number,
   walk: string | null | undefined,
-) => [...repoLineHistoryBase(owner, repo, start, options), from, walk ?? "new"] as const;
+) => [...repoLineHistoryBase(repoPath, start, options), from, walk ?? "new"] as const;
 
-export const lineHistoryPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const lineHistoryPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "lineHistory", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "lineHistory"] as const);
 
 export const fileBlameKey = (
-  pr: PrRefPayload | string,
+  pr: PrLocated | string,
   snapshotId: string,
   path: string,
   rev: string,
@@ -1178,44 +1187,43 @@ export const fileBlameKey = (
     ignoreRevs ? "ignore" : "plain",
   ] as const;
 
-export const repoFileBlameKey = (
-  owner: string,
-  repo: string,
-  path: string,
-  rev: string,
-  ignoreRevs = true,
-) => ["repo", owner, repo, "blame", path, rev, ignoreRevs ? "ignore" : "plain"] as const;
+export const repoFileBlameKey = (repoPath: string, path: string, rev: string, ignoreRevs = true) =>
+  ["repo", repoKeyOf(repoPath), "blame", path, rev, ignoreRevs ? "ignore" : "plain"] as const;
 
-export const repoFileBlamePrefix = (owner: string, repo: string) =>
-  ["repo", owner, repo, "blame"] as const;
+export const repoFileBlamePrefix = (repoPath: string) =>
+  ["repo", repoKeyOf(repoPath), "blame"] as const;
 
-export const fileBlamePrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const fileBlamePrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "blame", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "blame"] as const);
 
 export const lineBeforeKey = (ask: LineBeforeAsk) =>
-  ["repo", ask.owner, ask.repo, "lineBefore", ask.rev, ask.path, ask.line, ask.history] as const;
+  [
+    "repo",
+    repoKeyOf(ask.repoPath),
+    "lineBefore",
+    ask.rev,
+    ask.path,
+    ask.line,
+    ask.history,
+  ] as const;
 
-export const blobKey = (
-  ref: PrRefPayload | string,
-  snapshotId: string,
-  path: string,
-  rev: string,
-) => ["pr", typeof ref === "string" ? ref : prKey(ref), "blob", snapshotId, path, rev] as const;
+export const blobKey = (ref: PrLocated | string, snapshotId: string, path: string, rev: string) =>
+  ["pr", typeof ref === "string" ? ref : prKey(ref), "blob", snapshotId, path, rev] as const;
 
-export const rawKey = (ref: PrRefPayload | string, snapshotId: string, path: string, rev: string) =>
+export const rawKey = (ref: PrLocated | string, snapshotId: string, path: string, rev: string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "raw", snapshotId, path, rev] as const;
 
 export const patchKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   scope: string,
   path: string,
 ) => ["pr", typeof ref === "string" ? ref : prKey(ref), "patch", snapshotId, scope, path] as const;
 
 export const symbolsKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   scope: string,
   path: string,
@@ -1232,22 +1240,21 @@ export const symbolsKey = (
   ] as const;
 
 export const repoSymbolsKey = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string,
   path: string,
   ws: WhitespaceMode = "shown",
   parent = "first",
-) => ["repo", owner, repo, "symbols", oid, path, ws ?? "shown", parent] as const;
-export const repoSymbolsPrefix = (owner: string, repo: string, oid?: string, path?: string) =>
+) => ["repo", repoKeyOf(repoPath), "symbols", oid, path, ws ?? "shown", parent] as const;
+export const repoSymbolsPrefix = (repoPath: string, oid?: string, path?: string) =>
   oid !== undefined
     ? path !== undefined
-      ? (["repo", owner, repo, "symbols", oid, path] as const)
-      : (["repo", owner, repo, "symbols", oid] as const)
-    : (["repo", owner, repo, "symbols"] as const);
+      ? (["repo", repoKeyOf(repoPath), "symbols", oid, path] as const)
+      : (["repo", repoKeyOf(repoPath), "symbols", oid] as const)
+    : (["repo", repoKeyOf(repoPath), "symbols"] as const);
 
 export const symbolsPrefix = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId?: string,
   scope?: string,
   path?: string,
@@ -1273,32 +1280,32 @@ export const symbolsPrefix = (
       : (["pr", typeof ref === "string" ? ref : prKey(ref), "symbols", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "symbols"] as const);
 
-export const repoBlobKey = (owner: string, repo: string, path: string, rev: string) =>
-  ["repo", owner, repo, "blob", path, rev] as const;
+export const repoBlobKey = (repoPath: string, path: string, rev: string) =>
+  ["repo", repoKeyOf(repoPath), "blob", path, rev] as const;
 
-export const blobPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const blobPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "blob", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "blob"] as const);
 
-export const nextCommitKey = (pr: PrRefPayload | string, snapshotId: string, oid: string) =>
+export const nextCommitKey = (pr: PrLocated | string, snapshotId: string, oid: string) =>
   ["pr", typeof pr === "string" ? pr : prKey(pr), "nextCommit", snapshotId, oid] as const;
 
-export const repoNextCommitKey = (owner: string, repo: string, oid: string) =>
-  ["repo", owner, repo, "nextCommit", oid] as const;
+export const repoNextCommitKey = (repoPath: string, oid: string) =>
+  ["repo", repoKeyOf(repoPath), "nextCommit", oid] as const;
 
 export const commitDetailKey = (
-  pr: PrRefPayload | string,
+  pr: PrLocated | string,
   snapshotId: string,
   oid: string,
   parent = "first",
 ) => ["pr", typeof pr === "string" ? pr : prKey(pr), "commit", snapshotId, oid, parent] as const;
 
-export const repoCommitDetailKey = (owner: string, repo: string, oid: string, parent = "first") =>
-  ["repo", owner, repo, "commit", oid, parent] as const;
+export const repoCommitDetailKey = (repoPath: string, oid: string, parent = "first") =>
+  ["repo", repoKeyOf(repoPath), "commit", oid, parent] as const;
 
 export const commitDiffKey = (
-  pr: PrRefPayload | string,
+  pr: PrLocated | string,
   snapshotId: string,
   oid: string,
   path?: string,
@@ -1330,8 +1337,7 @@ export const commitDiffKey = (
       ] as const);
 
 export const repoCommitDiffKey = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string,
   path: string | undefined,
   hideWhitespace: boolean | undefined,
@@ -1341,8 +1347,7 @@ export const repoCommitDiffKey = (
   context !== undefined && context !== 3
     ? ([
         "repo",
-        owner,
-        repo,
+        repoPath,
         "commitDiff",
         oid,
         path ?? "",
@@ -1350,33 +1355,24 @@ export const repoCommitDiffKey = (
         parent,
         context,
       ] as const)
-    : ([
-        "repo",
-        owner,
-        repo,
-        "commitDiff",
-        oid,
-        path ?? "",
-        hideWhitespace ?? false,
-        parent,
-      ] as const);
+    : (["repo", repoPath, "commitDiff", oid, path ?? "", hideWhitespace ?? false, parent] as const);
 
 export const historyKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   path: string,
   rev: string,
 ) => ["pr", typeof ref === "string" ? ref : prKey(ref), "history", snapshotId, path, rev] as const;
 
-export const repoHistoryKey = (owner: string, repo: string, path: string, rev: string) =>
-  ["repo", owner, repo, "history", path, rev] as const;
+export const repoHistoryKey = (repoPath: string, path: string, rev: string) =>
+  ["repo", repoKeyOf(repoPath), "history", path, rev] as const;
 
-export const historyPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const historyPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "history", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "history"] as const);
 
-export const searchKey = (ref: PrRefPayload | string, snapshotId: string, p: SearchParams) =>
+export const searchKey = (ref: PrLocated | string, snapshotId: string, p: SearchParams) =>
   [
     "pr",
     typeof ref === "string" ? ref : prKey(ref),
@@ -1390,16 +1386,12 @@ export const searchKey = (ref: PrRefPayload | string, snapshotId: string, p: Sea
     p.mode === "repo" ? null : p.hideWhitespace,
   ] as const;
 
-export const searchPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const searchPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "search", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "search"] as const);
 
-export const definitionKey = (
-  ref: PrRefPayload | string,
-  snapshotId: string,
-  p: DefinitionParams,
-) =>
+export const definitionKey = (ref: PrLocated | string, snapshotId: string, p: DefinitionParams) =>
   [
     "pr",
     typeof ref === "string" ? ref : prKey(ref),
@@ -1417,17 +1409,10 @@ export const definitionKey = (
 export const repoParentParam = (parent: string | undefined): string =>
   parent && parent !== "first" ? parent : "";
 
-export const repoSearchKey = (
-  owner: string,
-  repo: string,
-  rev: string,
-  parent: string,
-  p: SearchParams,
-) =>
+export const repoSearchKey = (repoPath: string, rev: string, parent: string, p: SearchParams) =>
   [
     "repo",
-    owner,
-    repo,
+    repoPath,
     "search",
     rev,
     repoParentParam(parent),
@@ -1438,11 +1423,10 @@ export const repoSearchKey = (
     p.mode === "repo" ? null : p.hideWhitespace,
   ] as const;
 
-export const repoDefinitionKey = (owner: string, repo: string, p: DefinitionParams) =>
+export const repoDefinitionKey = (repoPath: string, p: DefinitionParams) =>
   [
     "repo",
-    owner,
-    repo,
+    repoPath,
     "definition",
     p.commit,
     p.side ?? "RIGHT",
@@ -1453,7 +1437,7 @@ export const repoDefinitionKey = (owner: string, repo: string, p: DefinitionPara
     repoParentParam(p.parent),
   ] as const;
 
-export const definitionPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const definitionPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "definition", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "definition"] as const);
@@ -1468,7 +1452,7 @@ const serializeReturnStack = (
     : null;
 
 export const rabbitHoleKey = (
-  ref: PrRefPayload | string,
+  ref: PrLocated | string,
   snapshotId: string,
   p: RabbitHoleQueryParams,
 ) =>
@@ -1499,11 +1483,10 @@ export const rabbitHoleKey = (
     p.includeBelow ?? true,
   ] as const;
 
-export const repoRabbitHoleKey = (owner: string, repo: string, p: RabbitHoleQueryParams) =>
+export const repoRabbitHoleKey = (repoPath: string, p: RabbitHoleQueryParams) =>
   [
     "repo",
-    owner,
-    repo,
+    repoPath,
     "rabbit-hole",
     p.commit,
     p.side ?? "RIGHT",
@@ -1528,27 +1511,25 @@ export const repoRabbitHoleKey = (owner: string, repo: string, p: RabbitHoleQuer
     p.includeBelow ?? true,
   ] as const;
 
-export const rabbitHolePrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+export const rabbitHolePrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "rabbit-hole", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "rabbit-hole"] as const);
 
-export const mentionableKey = (
-  ref: PrRefPayload | string,
-  query: string,
-  revision?: KnownRevision,
-) =>
+export const mentionableKey = (ref: PrLocated | string, query: string, revision?: KnownRevision) =>
   accountKey(
     ["pr", typeof ref === "string" ? ref : prKey(ref), "mentionable", query] as const,
     revision,
   );
-export const mentionablePrefix = (ref: PrRefPayload | string) =>
+export const mentionablePrefix = (ref: PrLocated | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "mentionable"] as const;
 
 export const userProfileKey = (login: string) =>
   accountKey(["global", "user-profile", login.toLowerCase()] as const);
 export const userProfilePrefix = ["global", "user-profile"] as const;
 
+/** The PR text names (`POST /api/prs/resolve`), keyed by the text as given. */
+export const resolvePrKey = (text: string) => ["global", "resolve-pr", text] as const;
 export const bootKey = () => accountKey(["global", "boot"] as const);
 
 export const authKey = () => accountKey(["global", "auth"] as const);
@@ -1582,11 +1563,11 @@ export const storageKey = ["global", "storage"] as const;
 export const usageKey = () => accountKey(["global", "usage"] as const);
 export const storagePrefix = ["global", "storage"] as const;
 
-export const highlightKey = (pr: PrRefPayload | string, blob: string, rev: string, path: string) =>
+export const highlightKey = (pr: PrLocated | string, blob: string, rev: string, path: string) =>
   ["global", "highlight", typeof pr === "string" ? pr : prKey(pr), blob, rev, path] as const;
 export const highlightPrefix = ["global", "highlight"] as const;
 export const highlightBulkKey = (
-  pr: PrRefPayload | string,
+  pr: PrLocated | string,
   sides: readonly { rev: string; path: string }[],
 ) =>
   accountKey([
@@ -1596,24 +1577,17 @@ export const highlightBulkKey = (
     "bulk",
     sides.map((side) => `${side.rev}:${side.path}`),
   ] as const);
-export const repoHighlightKey = (
-  owner: string,
-  repo: string,
-  blob: string,
-  rev: string,
-  path: string,
-) => ["repo", owner, repo, "highlight", blob, rev, path] as const;
-export const repoHighlightPrefix = (owner: string, repo: string) =>
-  ["repo", owner, repo, "highlight"] as const;
+export const repoHighlightKey = (repoPath: string, blob: string, rev: string, path: string) =>
+  ["repo", repoKeyOf(repoPath), "highlight", blob, rev, path] as const;
+export const repoHighlightPrefix = (repoPath: string) =>
+  ["repo", repoKeyOf(repoPath), "highlight"] as const;
 export const repoHighlightBulkKey = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   sides: readonly { rev: string; path: string }[],
 ) =>
   accountKey([
     "repo",
-    owner,
-    repo,
+    repoPath,
     "highlight",
     "bulk",
     sides.map((side) => `${side.rev}:${side.path}`),
@@ -1635,7 +1609,7 @@ export interface CommentAnchorTarget {
 }
 
 export const commentAnchorKey = (
-  pr: PrRefPayload | string,
+  pr: PrLocated | string,
   snapshotId: string,
   scope: string,
   head: string | null,
@@ -1655,7 +1629,7 @@ export const commentAnchorKey = (
     anchorTarget,
   ] as const;
 
-export const commentAnchorPrefix = (pr: PrRefPayload | string, snapshotId?: string) =>
+export const commentAnchorPrefix = (pr: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof pr === "string" ? pr : prKey(pr), "comment-anchor", snapshotId] as const)
     : (["pr", typeof pr === "string" ? pr : prKey(pr), "comment-anchor"] as const);
@@ -1731,7 +1705,7 @@ export const mentionableDisabledKey = (query?: string) =>
   query !== undefined
     ? (["pr", "none", "mentionable", query] as const)
     : (["pr", "none", "mentionable"] as const);
-export const lineBeforeDisabledKey = () => ["repo", "none", "none", "lineBefore"] as const;
+export const lineBeforeDisabledKey = () => ["repo", "none", "lineBefore"] as const;
 export const nextCommitDisabledKey = () => ["pr", "none", "nextCommit"] as const;
 export const commentAnchorDisabledKey = () => ["pr", "none", "comment-anchor"] as const;
 export const highlightDisabledKey = () => ["global", "highlight", "none"] as const;

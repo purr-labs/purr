@@ -25,7 +25,7 @@ import {
   snapshotChangedEventSchema,
   prActingEventSchema,
   type MoveIndexUpdatedEvent,
-  type PrRefPayload,
+  type PrLocated,
   type RangeViewPayload,
   type SessionPayload,
   type WhitespaceMode,
@@ -49,9 +49,8 @@ import {
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
 import { hasActingAnswer, rereadUnansweredGuesses, staleActing } from "../queries/acting.ts";
-import { canonicalPrRef } from "@purr/github-refs";
 import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
-import { canonicalRefKey, parsePrRefKey } from "./prRef.ts";
+
 import { installOwnerListener, seeEpoch } from "./reviewOwners.ts";
 import { need, needAll } from "./reviewDemand.ts";
 import { queryClient } from "../queryClient.ts";
@@ -59,28 +58,26 @@ import { onSnapshotChanged } from "../queries/snapshot.ts";
 import { installViewReaction } from "./viewReaction.ts";
 import { settleMergeOperation } from "./mergeOperations.ts";
 import { parseScope, type SessionWithRanges } from "./scope.ts";
-import { prTabKey, useUi } from "../store.ts";
+import { useUi } from "../store.ts";
 import { resendPresence, startPresence, windowId } from "./presence.ts";
+import { isPrRepo } from "./prRef.ts";
 
-const cachedSessionPrs = (): PrRefPayload[] =>
+import type { PrTab } from "./prRef.ts";
+const cachedSessionPrs = (): PrLocated[] =>
   queryClient
     .getQueryCache()
     .findAll({ predicate: (query) => isArea(query.queryKey, "session") })
     .flatMap((query) => {
-      const key = keyPr(query.queryKey);
-      const ref = key === null ? null : parsePrRefKey(key);
-      return ref ? [ref] : [];
+      const locator = keyPr(query.queryKey);
+      return locator === null ? [] : [{ locator }];
     });
 
-const isSamePr = (a: PrRefPayload, b: PrRefPayload): boolean =>
-  a.owner.toLowerCase() === b.owner.toLowerCase() &&
-  a.repo.toLowerCase() === b.repo.toLowerCase() &&
-  a.number === b.number;
+const isSamePr = (a: PrLocated, b: PrLocated): boolean => a.locator === b.locator;
 
-const getSessionData = (ref: PrRefPayload): SessionPayload | undefined =>
+const getSessionData = (ref: PrLocated): SessionPayload | undefined =>
   queryClient.getQueryData(sessionQuery(ref).queryKey);
 
-const refetchSession = (ref: PrRefPayload, { views = true }: { views?: boolean } = {}): void => {
+const refetchSession = (ref: PrLocated, { views = true }: { views?: boolean } = {}): void => {
   if (views) needAll(ref, "fresh");
   else need(ref, { kind: "session" }, "fresh");
 };
@@ -93,14 +90,12 @@ const refetchSession = (ref: PrRefPayload, { views = true }: { views?: boolean }
  */
 export const isCurrentScopeMatch = (
   payload: MoveIndexUpdatedEvent,
-  pr: { owner: string; repo: string; number: number } | null,
+  pr: PrLocated | null,
   scope: string,
   session: SessionPayload | undefined,
 ): boolean => {
   if (!pr || !session) return false;
-  if (payload.owner !== pr.owner || payload.repo !== pr.repo || payload.number !== pr.number) {
-    return false;
-  }
+  if (payload.locator !== pr.locator) return false;
   return sameScope(payload.scope, scope);
 };
 
@@ -116,9 +111,9 @@ interface CoalescingState {
   coalesceTimer: ReturnType<typeof setTimeout> | null;
   pendingMoveActions: Map<string, () => void>;
   annotationsCoalesceTimer: ReturnType<typeof setTimeout> | null;
-  pendingAnnotationPrs: Map<string, PrRefPayload>;
+  pendingAnnotationPrs: Map<string, PrLocated>;
   recordsCoalesceTimer: ReturnType<typeof setTimeout> | null;
-  pendingRecordsPrs: Map<string, PrRefPayload>;
+  pendingRecordsPrs: Map<string, PrLocated>;
   sinceCoalesceTimers: Map<string, ReturnType<typeof setTimeout>>;
 }
 
@@ -187,24 +182,23 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
   if (!payload) return false;
 
   const { activeCommit, pr, scope } = useUi.getState();
-  if (payload.number === 0 && activeCommit) {
+  if (payload.locator === null && activeCommit) {
     const commitMatches =
-      payload.owner === activeCommit.owner &&
-      payload.repo === activeCommit.repo &&
+      isPrRepo(payload, activeCommit.repoPath) &&
       (payload.head === activeCommit.oid ||
         payload.head.startsWith(activeCommit.oid) ||
         activeCommit.oid.startsWith(payload.head));
     if (!commitMatches) return false;
-    const { owner, repo, oid } = activeCommit;
+    const { repoPath, oid } = activeCommit;
     const s = getCoalescingState();
-    s.pendingMoveActions.set(`repo:${owner}/${repo}@${oid}`, () => {
-      void queryClient.invalidateQueries({ queryKey: repoMovesPrefix(owner, repo, oid) });
+    s.pendingMoveActions.set(`repo:${repoPath}@${oid}`, () => {
+      void queryClient.invalidateQueries({ queryKey: repoMovesPrefix(repoPath, oid) });
       if (
         queryClient
           .getQueryCache()
-          .find({ queryKey: repoSymbolsPrefix(owner, repo, oid), exact: false }) !== undefined
+          .find({ queryKey: repoSymbolsPrefix(repoPath, oid), exact: false }) !== undefined
       ) {
-        void queryClient.invalidateQueries({ queryKey: repoSymbolsPrefix(owner, repo, oid) });
+        void queryClient.invalidateQueries({ queryKey: repoSymbolsPrefix(repoPath, oid) });
       }
     });
     scheduleMoveCoalesceFlush(s);
@@ -214,11 +208,7 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
 
   const session = getSessionData(pr);
   const scopeMatches = isCurrentScopeMatch(payload, pr, scope, session);
-  const isHeadScope =
-    payload.owner === pr.owner &&
-    payload.repo === pr.repo &&
-    payload.number === pr.number &&
-    sameScope(payload.scope, "head");
+  const isHeadScope = payload.locator === pr.locator && sameScope(payload.scope, "head");
 
   if (!scopeMatches && !isHeadScope) {
     return false;
@@ -226,7 +216,7 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
 
   const snapshotId = session?.snapshotId ?? "unbound";
   const eventWs: WhitespaceMode = payload.mode ?? "shown";
-  const prId = `${pr.owner}/${pr.repo}#${pr.number}`;
+  const prId = pr.locator;
   const s = getCoalescingState();
 
   if (scopeMatches) {
@@ -278,8 +268,8 @@ export const handleFormattingUpdated = (data: string): boolean => {
   if (!payload) return false;
 
   const { activeCommit, pr, scope } = useUi.getState();
-  if (payload.number === 0 && activeCommit) {
-    if (payload.owner !== activeCommit.owner || payload.repo !== activeCommit.repo) return false;
+  if (payload.locator === null && activeCommit) {
+    if (!isPrRepo(payload, activeCommit.repoPath)) return false;
     const scopeOid = payload.scope.startsWith("commit:") ? payload.scope.slice(7) : payload.scope;
     if (
       scopeOid !== activeCommit.oid &&
@@ -288,21 +278,13 @@ export const handleFormattingUpdated = (data: string): boolean => {
     ) {
       return false;
     }
-    const queryKey = repoSymbolsPrefix(
-      activeCommit.owner,
-      activeCommit.repo,
-      activeCommit.oid,
-      payload.path,
-    );
+    const queryKey = repoSymbolsPrefix(activeCommit.repoPath, activeCommit.oid, payload.path);
     void queryClient
       .cancelQueries({ queryKey })
       .then(() => queryClient.invalidateQueries({ queryKey }));
     return true;
   }
-  if (!pr) return false;
-  if (payload.owner !== pr.owner || payload.repo !== pr.repo || payload.number !== pr.number) {
-    return false;
-  }
+  if (!pr || payload.locator !== pr.locator) return false;
   if (!sameScope(payload.scope, scope)) {
     return false;
   }
@@ -326,10 +308,10 @@ export const handleFormattingUpdated = (data: string): boolean => {
 export const handleCheckAnnotationsUpdated = (data: string): boolean => {
   const event = parseEvent(checkAnnotationsUpdatedEventSchema, data);
   if (!event) return false;
-  const { owner, repo, number } = event;
-  const ref: PrRefPayload = { owner, repo, number };
+  const { locator } = event;
+  const ref: PrLocated = { locator };
   const s = getCoalescingState();
-  s.pendingAnnotationPrs.set(`${owner}/${repo}#${String(number)}`, ref);
+  s.pendingAnnotationPrs.set(locator, ref);
 
   if (s.annotationsCoalesceTimer !== null) clearTimeout(s.annotationsCoalesceTimer);
   s.annotationsCoalesceTimer = setTimeout(() => {
@@ -351,12 +333,11 @@ export const handleCheckAnnotationsUpdated = (data: string): boolean => {
 };
 
 /** The coalescing map's key for one (PR, since scope) pair. */
-const sinceCoalesceKey = (ref: PrRefPayload, scope: string): string =>
-  `${prKey(ref)}\u0000${scope}`;
+const sinceCoalesceKey = (ref: PrLocated, scope: string): string => `${prKey(ref)}\u0000${scope}`;
 
 /** Every view query of `ref`, with its data (undefined while its first fetch is in flight). */
 const viewQueriesOf = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   targetScope?: string,
 ): { scope: string; view: RangeViewPayload | undefined }[] => {
   const session = getSessionData(ref);
@@ -400,8 +381,8 @@ const viewQueriesOf = (
 export const handleLastReviewChanged = (data: string): boolean => {
   const event = parseEvent(lastReviewChangedEventSchema, data);
   if (!event) return false;
-  const { owner, repo, number, anchor } = event;
-  const ref: PrRefPayload = { owner, repo, number };
+  const { locator, anchor } = event;
+  const ref: PrLocated = { locator };
   // A PR this client never asked for has nothing to update.
   const state = queryClient.getQueryState(sessionQuery(ref).queryKey);
   if (state === undefined) return true;
@@ -412,12 +393,10 @@ export const handleLastReviewChanged = (data: string): boolean => {
 };
 
 /** Whether `ref` is the active PR or one of the open tabs. */
-const hasOpenTab = (ref: PrRefPayload): boolean => {
-  const key = canonicalRefKey(ref);
+const hasOpenTab = (ref: PrLocated): boolean => {
+  const key = ref.locator;
   const { tabs, pr } = useUi.getState();
-  return (
-    tabs.some((t) => canonicalRefKey(t) === key) || (pr !== null && canonicalRefKey(pr) === key)
-  );
+  return tabs.some((t) => t.locator === key) || (pr !== null && pr.locator === key);
 };
 
 /**
@@ -428,8 +407,8 @@ const hasOpenTab = (ref: PrRefPayload): boolean => {
 export const handleReviewChanged = (data: string): boolean => {
   const event = parseEvent(reviewChangedEventSchema, data);
   if (!event) return false;
-  const { owner, repo, number } = event;
-  const ref: PrRefPayload = { owner, repo, number };
+  const { locator } = event;
+  const ref: PrLocated = { locator };
   if (!hasOpenTab(ref)) return true;
   void queryClient.invalidateQueries({ queryKey: reviewKey(ref) });
   return true;
@@ -443,8 +422,8 @@ export const handleReviewChanged = (data: string): boolean => {
 export const handleStatusChanged = (data: string): boolean => {
   const event = parseEvent(statusChangedEventSchema, data);
   if (!event) return false;
-  const { owner, repo, number } = event;
-  const ref: PrRefPayload = { owner, repo, number };
+  const { locator } = event;
+  const ref: PrLocated = { locator };
   if (!hasOpenTab(ref)) return true;
   void queryClient.invalidateQueries({ queryKey: statusKey(ref) });
   return true;
@@ -464,9 +443,9 @@ export const handleStatusChanged = (data: string): boolean => {
 export const handlePrActing = (data: string): boolean => {
   const event = parseEvent(prActingEventSchema, data);
   if (!event) return false;
-  const ref = canonicalPrRef(event);
-  if (ref) staleActing(prKey(ref));
-  if (ref && hasOpenTab(ref) && !hasActingAnswer(ref)) {
+  const ref: PrLocated = { locator: event.locator };
+  staleActing(ref.locator);
+  if (hasOpenTab(ref) && !hasActingAnswer(ref)) {
     void queryClient.invalidateQueries({ queryKey: identityPrefix });
   }
   if (useUi.getState().activeModal === "settings") {
@@ -499,8 +478,8 @@ export const handleAuthChanged = (): void => {
 export const handleScopeBaselineChanged = (data: string): boolean => {
   const event = parseEvent(scopeBaselineChangedEventSchema, data);
   if (!event) return false;
-  const { owner, repo, number, scope, resolution } = event;
-  const ref: PrRefPayload = { owner, repo, number };
+  const { locator, scope, resolution } = event;
+  const ref: PrLocated = { locator };
   const key = sinceCoalesceKey(ref, scope);
   const s = getCoalescingState();
   const existing = s.sinceCoalesceTimers.get(key);
@@ -667,10 +646,10 @@ export const handleEventsHello = (data: string): void => {
 export const handleReviewRecordsUpdated = (data: string): boolean => {
   const event = parseEvent(reviewRecordsUpdatedEventSchema, data);
   if (!event) return false;
-  const { owner, repo, number } = event;
-  const ref: PrRefPayload = { owner, repo, number };
+  const { locator } = event;
+  const ref: PrLocated = { locator };
   const s = getCoalescingState();
-  s.pendingRecordsPrs.set(`${owner}/${repo}#${String(number)}`, ref);
+  s.pendingRecordsPrs.set(locator, ref);
 
   if (s.recordsCoalesceTimer !== null) clearTimeout(s.recordsCoalesceTimer);
   s.recordsCoalesceTimer = setTimeout(() => {
@@ -715,8 +694,8 @@ export const handleWhitespaceModeChanged = (data: string): boolean => {
 export const handleReviewPublished = (data: string): boolean => {
   const event = parseEvent(reviewPublishedEventSchema, data);
   if (!event) return false;
-  const { owner, repo, number, stamp } = event;
-  const pr: PrRefPayload = { owner, repo, number };
+  const { locator, stamp } = event;
+  const pr: PrLocated = { locator };
   const status = seeEpoch(pr, stamp.epoch, stamp.revision);
   if (status !== "lower") {
     needAll(pr, stamp.revision, stamp.epoch);
@@ -728,11 +707,8 @@ export const handleReviewPublished = (data: string): boolean => {
  * Rechecks each open tab's review records after a reconnect: `onScreen`
  * first, then the others one at a time, raising needs via `recheckReviewRecords`.
  */
-const recheckTabs = async (
-  onScreen: PrRefPayload | null,
-  tabs: readonly PrRefPayload[],
-): Promise<void> => {
-  const rest = onScreen ? tabs.filter((tab) => prTabKey(tab) !== prTabKey(onScreen)) : tabs;
+const recheckTabs = async (onScreen: PrTab | null, tabs: readonly PrTab[]): Promise<void> => {
+  const rest = onScreen ? tabs.filter((tab) => tab.locator !== onScreen.locator) : tabs;
   for (const tab of onScreen ? [onScreen, ...rest] : rest) {
     await recheckReviewRecords(tab);
   }
@@ -773,11 +749,11 @@ export const handleEventsOpen = (reconnect = true): void => {
   const { activeCommit, hideWhitespace, pr, scope, tabs } = useUi.getState();
   if (activeCommit) {
     void queryClient.invalidateQueries({
-      queryKey: repoMovesPrefix(activeCommit.owner, activeCommit.repo, activeCommit.oid),
+      queryKey: repoMovesPrefix(activeCommit.repoPath, activeCommit.oid),
     });
   }
   const cachedPrs = cachedSessionPrs();
-  const openPrs = pr ? [pr, ...tabs.filter((t) => prTabKey(t) !== prTabKey(pr))] : tabs;
+  const openPrs = pr ? [pr, ...tabs.filter((t) => t.locator !== pr.locator)] : tabs;
   const applicablePrs = openPrs.filter((tab) => cachedPrs.some((cached) => isSamePr(cached, tab)));
 
   if (reconnect) {

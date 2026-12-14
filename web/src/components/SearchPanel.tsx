@@ -39,7 +39,7 @@ import { COMMIT_MAIN_PANEL_ID, getFindSurface } from "../lib/findSources.ts";
 import { useBlobHighlight, type HighlightRepoRef } from "../lib/useBlobHighlight.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useCommitDetail, useSearch, useSession } from "../queries.ts";
-import { prTabKey, SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
+import { SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
 import { css, sva } from "styled-system/css";
 import { Button, Kbd, Segmented, Sheet, SheetKeys, Text } from "@/ui";
 import { formatChord, matchesShortcut, shortcutText } from "../lib/shortcuts.ts";
@@ -686,13 +686,12 @@ export const SearchPanel = (): ReactNode => {
   const activeCommit = useUi((state) => state.activeCommit);
   // What the picks below belong to: the commit tab's view, else the PR.
   const targetKey = activeCommit
-    ? `commit:${activeCommit.owner}/${activeCommit.repo}@${activeCommit.oid}^${activeCommit.parent ?? ""}`
+    ? `commit:${activeCommit.repoPath}@${activeCommit.oid}^${activeCommit.parent ?? ""}`
     : pr
-      ? prTabKey(pr)
+      ? pr.locator
       : null;
   const commitDetail = useCommitDetail(
-    activeCommit?.owner ?? "",
-    activeCommit?.repo ?? "",
+    activeCommit?.repoPath ?? "",
     activeCommit?.oid ?? null,
     open,
     activeCommit?.parent ?? "first",
@@ -818,14 +817,10 @@ export const SearchPanel = (): ReactNode => {
           : null,
     [activeCommit, commitFiles, session, currentScope],
   );
-  const commitOwner = activeCommit?.owner;
-  const commitRepo = activeCommit?.repo;
+  const commitRepoPath = activeCommit?.repoPath;
   const repoRef = useMemo(
-    () =>
-      commitOwner !== undefined && commitRepo !== undefined
-        ? { owner: commitOwner, repo: commitRepo }
-        : undefined,
-    [commitOwner, commitRepo],
+    () => (commitRepoPath !== undefined ? { repoPath: commitRepoPath } : undefined),
+    [commitRepoPath],
   );
 
   const revisionLabel = activeCommit

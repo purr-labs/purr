@@ -81,7 +81,6 @@ import {
   mentionableKey,
   mergeBoxKey,
   mergeOperationsKey,
-  prKey,
   prSearchKey,
   rangeViewKey,
   recentPrsKey,
@@ -116,7 +115,8 @@ const createWrapper = (client: QueryClient) => {
 
 const makeMergeOp = (overrides?: Partial<MergeOperationView>): MergeOperationView => ({
   opId: "op-1",
-  prKey: `${pr.owner}/${pr.repo}#${pr.number}`,
+  locator: pr.locator,
+  number: pr.number,
   revision: "r1",
   clientToken: "tok-1",
   state: "merged",
@@ -506,7 +506,8 @@ describe("merge, dependencies, search, browse, and global queries", () => {
     it("merge-operation reader settles into its rendering client", async () => {
       const op = {
         opId: "review-op",
-        prKey: prKey(pr),
+        locator: pr.locator,
+        number: pr.number,
         revision: "r1",
         clientToken: "t",
         state: "merged" as const,
@@ -621,7 +622,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
     it("a commit tab searches its commit through the repository route, keeping the previous results while the next query loads", async () => {
       queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
       useUi.setState({
-        activeCommit: { owner: "octo", repo: "other", oid: "c0ffee", parent: "p2", tab: "t1" },
+        activeCommit: { repoPath: "octo/other", oid: "c0ffee", parent: "p2", tab: "t1" },
       });
       const urls: string[] = [];
       let release: (() => void) | null = null;
@@ -676,7 +677,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
     it("a commit tab on its first parent sends no parent; leaving it returns to the PR route", async () => {
       queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
       useUi.setState({
-        activeCommit: { owner: "octo", repo: "purr", oid: "c0ffee", tab: "t1" },
+        activeCommit: { repoPath: "octo/purr", oid: "c0ffee", tab: "t1" },
       });
       const urls: string[] = [];
       vi.stubGlobal(
@@ -702,9 +703,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       await act(async () => {
         useUi.setState({ activeCommit: null });
       });
-      await waitFor(() =>
-        expect(urls.some((u) => u.startsWith("/api/pr/octo/purr/7/search"))).toBe(true),
-      );
+      await waitFor(() => expect(urls.some((u) => u.startsWith("/api/pr/L1/search"))).toBe(true));
     });
 
     it("definition lookups take the PR route in the PR's repository and the repository route elsewhere", async () => {
@@ -725,19 +724,19 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       const base = { commit: "c1", scope: "head", path: "a.ts", line: 2, column: 4 };
       const r = renderHook(({ p }) => useDefinition(p), {
         wrapper: createWrapper(queryClient),
-        initialProps: { p: { ...base, owner: "octo", repo: "purr" } as typeof base },
+        initialProps: { p: { ...base, repoPath: "octo/purr" } as typeof base },
       });
       await waitFor(() => expect(r.result.current.isSuccess).toBe(true));
-      expect(urls.at(-1)).toMatch(/^\/api\/pr\/octo\/purr\/7\/definition\?/);
+      expect(urls.at(-1)).toMatch(/^\/api\/pr\/L1\/definition\?/);
 
       // A file of another repository, opened beside the PR.
-      r.rerender({ p: { ...base, owner: "octo", repo: "lib" } as typeof base });
+      r.rerender({ p: { ...base, repoPath: "octo/lib" } as typeof base });
       await waitFor(() => expect(urls.at(-1)).toMatch(/^\/api\/repos\/octo\/lib\/definition\?/));
 
       // A commit tab: its repository, with the diff's commit and parent.
       await act(async () => {
         useUi.setState({
-          activeCommit: { owner: "octo", repo: "purr", oid: "c0ffee", parent: "p2", tab: "t1" },
+          activeCommit: { repoPath: "octo/purr", oid: "c0ffee", parent: "p2", tab: "t1" },
         });
       });
       r.rerender({
@@ -982,7 +981,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       expect(client.getQueryState(key)?.isInvalidated).toBe(false);
 
       act(() => {
-        refreshMovedScope(`${pr.owner}/${pr.repo}#${pr.number}`, "head", "snap-1");
+        refreshMovedScope(pr.locator, "head", "snap-1");
       });
 
       expect(client.getQueryState(key)?.isInvalidated).toBe(true);

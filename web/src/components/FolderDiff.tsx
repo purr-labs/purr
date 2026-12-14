@@ -667,7 +667,7 @@ const FolderDiffInner = ({
       return contextValue;
     }
     return session && pr ? { prKey: prKey(pr), session } : undefined;
-  }, [contextValue, session, pr?.owner, pr?.repo, pr?.number]);
+  }, [contextValue, session, pr?.locator]);
 
   if (files.length === 0) {
     // Same "in flight, not actually empty" check `FilePane` makes: a fetched

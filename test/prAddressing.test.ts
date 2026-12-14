@@ -590,7 +590,6 @@ void test("mergeOpReconciler: resolve failure records not_found observation, mis
 
   let getResultCalled = false;
   const reconciler = createMergeOpReconciler({
-    host: "github.com",
     store,
     watched: () => [{ owner: "octo", repo: "smoke", number: 1 }],
     getResult: async () => {
@@ -646,7 +645,6 @@ void test("mergeOpReconciler: resolve failure records not_found observation, mis
   });
 
   const reconciler2 = createMergeOpReconciler({
-    host: "github.com",
     store,
     watched: () => [{ owner: "octo", repo: "smoke", number: 1 }],
     getResult: async () => {

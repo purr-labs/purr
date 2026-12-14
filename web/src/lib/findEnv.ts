@@ -1,8 +1,6 @@
 // The app environment each panel's find controller runs in: store, query
 // cache and registry reads, frames, timers and gestures.
 
-import type { PrRefPayload } from "@purr/api-types";
-
 import { LANDING_DEADLINE_MS } from "../navTransaction.ts";
 import { isArea, keyArea, keyPr, prKey } from "../queries.ts";
 import { effectiveContext, openSearchSheet, projectFind, useUi, type UiState } from "../store.ts";
@@ -20,9 +18,10 @@ import { readerAnchor } from "./readerAnchors.ts";
 import { subscribeReviewModels } from "./reviewModels.ts";
 import { queryClient } from "../queryClient.ts";
 
+import type { PrTab } from "./prRef.ts";
 /** A pane's document for find: the PR, the scope, and the file or folder it shows. */
 export const docIdOf = (
-  pr: PrRefPayload | null,
+  pr: PrTab | null,
   scope: string,
   path: string | null,
   dir: string | null,

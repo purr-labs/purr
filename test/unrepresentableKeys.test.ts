@@ -43,38 +43,40 @@ const startOutside = async (t: TestContext) => {
   return { gh, base: `http://127.0.0.1:${addr.port}` };
 };
 
-void test("POST /api/pr/open answers a ref no locator can name without one", async (t) => {
+void test("POST /api/pr/open refuses a ref no locator can name", async (t) => {
   const { gh, base } = await startOutside(t);
   for (const [text, number] of [
     ["octo/smoke#0", 0],
     ["octo/smoke#1234567890", 1234567890],
   ] as const) {
-    const body = await jsonOf(
-      await fetch(`${base}/api/pr/open`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
-        body: JSON.stringify({ ref: text }),
-      }),
-    );
-    assert.deepEqual(body, { ref: { owner: "octo", repo: "smoke", number } }, text);
+    const res = await fetch(`${base}/api/pr/open`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({ ref: text }),
+    });
+    const body = await res.text();
+    assert.equal(res.status, 400, body);
+    assert.deepEqual(JSON.parse(body), { error: `no pull request has the number ${number}` }, text);
   }
 });
 
-void test("GET /api/auth lists a stored identity no key can name, without its key", async (t) => {
+void test("GET /api/auth leaves out a stored identity no key can name", async (t) => {
   const { base } = await startOutside(t);
   const body = await jsonOf(await fetch(`${base}/api/auth`));
   const identities = body.identities;
   assert.ok(Array.isArray(identities));
-  const odd = identities.filter(isRecord).find((i) => i.userId === LONE_SURROGATE);
-  assert.ok(odd, JSON.stringify(identities));
-  assert.ok(!("identityKey" in odd), JSON.stringify(odd));
-  const rest = identities.filter(isRecord).filter((i) => i !== odd);
-  assert.ok(rest.length > 0);
-  for (const identity of rest) assert.equal(typeof identity.identityKey, "string");
+  const listed = identities.filter(isRecord);
+  assert.ok(!listed.some((i) => i.login === "odd"), JSON.stringify(identities));
+  assert.ok(listed.length > 0);
+  for (const identity of listed) {
+    assert.equal(typeof identity.identityKey, "string");
+    assert.ok(!("userId" in identity), JSON.stringify(identity));
+  }
 });
 
-void test("GET …/acting offers a choice no key can name, without its key", async (t) => {
-  const gh = fakeGitHub(t, { others });
+void test("GET …/acting leaves out a choice no key can name", async (t) => {
+  // A second identity that does encode, so the PR offers choices at all.
+  const gh = fakeGitHub(t, { others: [...others, { login: "hubot", userId: "U_hubot" }] });
   const root = initRepo(t, "purr-unrepresentable-acting-");
   const baseCommit = commitFile(root, "a", "a", "base");
   const head = commitFile(root, "a", "b", "head");
@@ -91,7 +93,13 @@ void test("GET …/acting offers a choice no key can name, without its key", asy
   assert.equal(typeof body.identityKey, "string", "the bound identity keeps its key");
   const choices = body.choices;
   assert.ok(Array.isArray(choices));
-  const odd = choices.filter(isRecord).find((c) => c.userId === LONE_SURROGATE);
-  assert.ok(odd, JSON.stringify(choices));
-  assert.ok(!("identityKey" in odd), JSON.stringify(odd));
+  const listed = choices.filter(isRecord);
+  assert.ok(
+    listed.some((choice) => choice.login === "hubot"),
+    `the encodable choice is offered: ${JSON.stringify(choices)}`,
+  );
+  for (const choice of listed) {
+    assert.notEqual(choice.login, "odd", JSON.stringify(choices));
+    assert.equal(typeof choice.identityKey, "string", JSON.stringify(choice));
+  }
 });

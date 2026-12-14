@@ -49,7 +49,7 @@ import type { GitHubBudget } from "./githubBudget.ts";
 import type { GitHub } from "./github.ts";
 import { createLatestWins } from "./latestWins.ts";
 import { responseError } from "./responseErrors.ts";
-import { isValidRepoSegment } from "@purr/github-refs";
+import { isValidRepoSegment, type PrRef } from "@purr/github-refs";
 import { mergeRecentPrs } from "./sessions.ts";
 import {
   classifyRemoteError,
@@ -93,7 +93,7 @@ export const parseScopeParam = (raw: string | null): FinderScope => {
 
 /** One scoped GraphQL search's results, plus GitHub's full match count. */
 export interface RemoteSearchOutcome {
-  prs: SearchResultPr[];
+  prs: SearchResultPr<PrRef>[];
   /** `issueCount` — how many PRs MATCH, not how many were returned. */
   total: number;
 }
@@ -111,7 +111,7 @@ export interface PrSearcherDeps {
   /** The gh-backed scoped search. Rejects; the searcher classifies. */
   remote: (request: RemoteSearchRequest) => Promise<RemoteSearchOutcome>;
   /** Recents load asynchronously — gh calls must never block the event loop. */
-  recents: (() => SearchResultPr[] | Promise<SearchResultPr[]>) | RecentsProvider;
+  recents: (() => SearchResultPr<PrRef>[] | Promise<SearchResultPr<PrRef>[]>) | RecentsProvider;
   account: Account;
   scope: DisposerScope;
   /** The shared rate budget. Defaults to the process-wide meter. */
@@ -150,7 +150,7 @@ export interface PrSearchInput {
 }
 
 export interface PrSearcher {
-  (input: PrSearchInput): Promise<SearchPrsPayload>;
+  (input: PrSearchInput): Promise<SearchPrsPayload<PrRef>>;
 }
 
 /** Typing produces few distinct queries; anything past this is churn to drop. */
@@ -182,7 +182,7 @@ const RECOVERY_STAGGER_MS = 5_000;
 
 /** One tier's contribution: its rows and how it went. */
 interface TierOutcome {
-  prs: SearchResultPr[];
+  prs: SearchResultPr<PrRef>[];
   total: number;
   state: RemoteSearchState;
 }
@@ -509,7 +509,7 @@ export const createPrSearcher = ({
       yours = "immediate" in yoursLookup ? yoursLookup.immediate : await yoursLookup.pending();
     }
 
-    const recentResult: { prs: SearchResultPr[]; refresh?: () => Promise<void> } =
+    const recentResult: { prs: SearchResultPr<PrRef>[]; refresh?: () => Promise<void> } =
       "withDeferredRefresh" in recents
         ? await recents.withDeferredRefresh()
         : { prs: await recents() };
@@ -589,8 +589,8 @@ export interface RecentsProviderDeps {
 }
 
 export interface RecentsProvider {
-  (): Promise<RecentPr[]>;
-  withDeferredRefresh(): Promise<{ prs: RecentPr[]; refresh?: () => Promise<void> }>;
+  (): Promise<RecentPr<PrRef>[]>;
+  withDeferredRefresh(): Promise<{ prs: RecentPr<PrRef>[]; refresh?: () => Promise<void> }>;
 }
 
 /**
@@ -643,7 +643,7 @@ export const createRecentsProvider = (
   };
 
   const withDeferredRefresh = async (): Promise<{
-    prs: RecentPr[];
+    prs: RecentPr<PrRef>[];
     refresh?: () => Promise<void>;
   }> => {
     const lookup = readOrRefresh(cache, "", gatedLoad);
@@ -658,7 +658,7 @@ export const createRecentsProvider = (
   };
 
   return Object.assign(
-    async (): Promise<RecentPr[]> => {
+    async (): Promise<RecentPr<PrRef>[]> => {
       const { prs, refresh } = await withDeferredRefresh();
       void refresh?.();
       return prs;

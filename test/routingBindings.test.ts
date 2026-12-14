@@ -31,16 +31,35 @@ import {
   statusAnswer,
 } from "./helpers/multiAccountServer.ts";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
-import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { commitFile, initRepo, startPrServer, siblingPrUrl } from "./helpers/prServer.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
-import { keyed, located } from "./helpers/wireKeys.ts";
+
+/** `userId`'s identity key on github.com, spelled out as the wire names it. */
+const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
+
+/** `value` as the wire names its identity: the identity key in place of the user id. */
+const wireIdentity = <T extends { userId: string }>({
+  userId,
+  ...rest
+}: T): Omit<T, "userId"> & { identityKey: string } => ({ ...rest, identityKey: keyOf(userId) });
+
+/** A PR event's data as the wire carries it for `ref`: the PR's locator. */
+const locatedEvent = (ref: { owner: string; repo: string; number: number }) => ({
+  locator: `github:github.com:${ref.owner}/${ref.repo}#${ref.number}`,
+});
+
+/** The remember scopes `…/acting` names for a PR of octo/smoke. */
+const SMOKE_SCOPES = {
+  repo: { key: "octo/smoke", label: "octo/smoke" },
+  owner: { key: "octo", label: "octo" },
+};
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
 
 const named = (userId: string, init: RequestInit = {}): RequestInit => {
   const headers = new Headers(init.headers);
-  headers.set("x-purr-identity", userId);
+  headers.set("x-purr-identity", keyOf(userId));
   return { ...init, headers };
 };
 
@@ -64,7 +83,7 @@ const putActing = (pr: string, userId: string): Promise<Response> =>
   fetch(`${pr}/acting`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ userId }),
+    body: JSON.stringify({ identityKey: keyOf(userId) }),
   });
 
 const addCommentAnswer = JSON.stringify({
@@ -86,7 +105,7 @@ const postComment = (pr: string, userId: string, revision: string): Promise<Resp
     headers: {
       "content-type": "application/json",
       "x-purr-account": revision,
-      "x-purr-identity": userId,
+      "x-purr-identity": keyOf(userId),
     },
     body: JSON.stringify({ body: "hello" }),
   });
@@ -95,7 +114,7 @@ const prRef = (number: number): PrRef => ({ owner: "octo", repo: "smoke", number
 
 /** Whether a `pr-acting` event's data names PR `number` of octo/smoke. */
 const isPr = (data: unknown, number: number): boolean =>
-  JSON.stringify(data) === JSON.stringify(located(prRef(number)));
+  JSON.stringify(data) === JSON.stringify(locatedEvent(prRef(number)));
 
 const readyPr = (root: string, headOid: string, number: number): void => {
   execFileSync("git", ["-C", root, "push", "-qf", "origin", `${headOid}:refs/pull/${number}/head`]);
@@ -119,15 +138,15 @@ void test("a new tab's first acting read routes to the requested reviewer", asyn
   const hubotCtx = s.identities.liveFor(asHubot);
   assert.ok(hubotCtx, "binding to hubot built its pinned context");
   assert.deepEqual(acting, {
-    userId: hubot.userId,
-    identityKey: `github:github.com:${hubot.userId}`,
+    identityKey: keyOf(hubot.userId),
+    scopes: SMOKE_SCOPES,
     login: hubot.login,
     label: null,
     color: "teal",
     revision: hubotCtx.account.revision(),
     notice: null,
     choices: [
-      keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
+      wireIdentity({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
     ],
     remembered: null,
   });
@@ -160,7 +179,7 @@ void test("a header-less first request binds the default without routing", async
   await eventually(() => s.gh.account.state().kind === "signed-out", "default signed out");
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   assert.equal(acting.notice, null);
   assert.equal(routingReads(s.gh).length, 1);
   assert.equal(s.sessions.peekEntry(s.ref), undefined, "the fallback session left memory");
@@ -173,7 +192,7 @@ void test("a guess answers with its reason and holds a comment with identity-una
   t.after(() => events.close());
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(acting.userId, octocat.userId);
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
   assert.deepEqual(acting.notice, { reason: "write-access", from: null });
 
   s.gh.respondAlways("addComment(", addCommentAnswer);
@@ -216,12 +235,12 @@ void test("a guess answers with its reason and holds a comment with identity-una
     },
   );
   const pr2Acting = await bodyOf<PrActingPayload>(await getActing(s.pr2));
-  assert.equal(pr2Acting.userId, hubot.userId);
+  assert.equal(pr2Acting.identityKey, keyOf(hubot.userId));
   assert.deepEqual(pr2Acting.notice, { reason: "write-access", from: null });
 
   await s.gh.account.removeIdentity(hubot.userId);
   const afterRemoval = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(afterRemoval.userId, octocat.userId);
+  assert.equal(afterRemoval.identityKey, keyOf(octocat.userId));
   assert.equal(afterRemoval.notice, null, "no stale guess survives when one identity remains");
 });
 
@@ -237,10 +256,10 @@ void test("a guess on a fallback binding tells the tabs already showing it", asy
 
   // The tab's first acting read routes it: the same user, now with a guess the others lack.
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(acting.userId, octocat.userId);
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
   assert.deepEqual(acting.notice, { reason: "default", from: null });
   const event = await waitForEvent(events.events, "pr-acting", 3_000);
-  assert.deepEqual(event.data, located({ owner: "octo", repo: "smoke", number: 1 }));
+  assert.deepEqual(event.data, locatedEvent({ owner: "octo", repo: "smoke", number: 1 }));
 });
 
 void test("a Viewed push is not held by a guess", async (t) => {
@@ -265,7 +284,7 @@ void test("a Viewed push is not held by a guess", async (t) => {
     headers: {
       "content-type": "application/json",
       "x-purr-account": s.gh.account.revision(),
-      "x-purr-identity": octocat.userId,
+      "x-purr-identity": keyOf(octocat.userId),
     },
     body: JSON.stringify({
       path: "file.txt",
@@ -290,19 +309,19 @@ void test("a Viewed push is not held by a guess", async (t) => {
 
 void test("a routed PR is not routed again", async (t) => {
   const s = await startTwoIdentities(t, "purr-route-bind-once-");
-  const pr3 = s.pr1.replace(/\/1$/, "/3");
+  const pr3 = siblingPrUrl(s.pr1, 3);
   const ref3 = prRef(3);
   readyPr(s.root, s.head.oid, 3);
   answerRoutingAs(s.gh, octocat.login, { requestedReviewers: [hubot.login] });
 
   // 1. First tab opens PR 3: one routing read.
   const first = await bodyOf<PrActingPayload>(await getActing(pr3));
-  assert.equal(first.userId, hubot.userId);
+  assert.equal(first.identityKey, keyOf(hubot.userId));
   assert.equal(routingReads(s.gh).length, 1);
 
   // 2. Second tab asks with no header while still "routed": no second routing read.
   const second = await bodyOf<PrActingPayload>(await getActing(pr3));
-  assert.equal(second.userId, hubot.userId);
+  assert.equal(second.identityKey, keyOf(hubot.userId));
   assert.equal(routingReads(s.gh).length, 1);
 
   // 3. Session open + server poller tick + acting re-read: still one routing read.
@@ -334,13 +353,13 @@ void test("a remembered identity on a restored tab wins over routing", async (t)
 
   // Restored tab on PR 1 names octocat: wins with no routing read.
   const restored = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
-  assert.equal(restored.userId, octocat.userId);
+  assert.equal(restored.identityKey, keyOf(octocat.userId));
   assert.equal(restored.notice, null);
   assert.deepEqual(routingReads(s.gh), [], "restored tab needed no routing read");
 
   // Unrestored PR 2 routes to hubot.
   const fresh = await bodyOf<PrActingPayload>(await getActing(s.pr2));
-  assert.equal(fresh.userId, hubot.userId);
+  assert.equal(fresh.identityKey, keyOf(hubot.userId));
   assert.equal(routingReads(s.gh).length, 1);
 });
 
@@ -349,7 +368,7 @@ void test("a preference moves a routed binding silently and clears its guess", a
   answerRoutingAs(s.gh, octocat.login, { requestedReviewers: [] });
 
   const routed = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(routed.userId, octocat.userId);
+  assert.equal(routed.identityKey, keyOf(octocat.userId));
   assert.deepEqual(routed.notice, { reason: "default", from: null });
 
   // A live client or restored tab naming hubot moves the "routed" binding silently and clears the guess.
@@ -371,7 +390,7 @@ void test("naming the routed identity makes it concrete and keeps the guess", as
   answerRoutingAs(s.gh, octocat.login, { requestedReviewers: [] });
 
   const routed = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(routed.userId, octocat.userId);
+  assert.equal(routed.identityKey, keyOf(octocat.userId));
   assert.deepEqual(routed.notice, { reason: "default", from: null });
 
   // The tab's own follow-up read names the routed identity: concrete now, notice kept.
@@ -381,7 +400,7 @@ void test("naming the routed identity makes it concrete and keeps the guess", as
 
   // Because it is concrete, another preference on GET acting does not move it.
   const otherActing = await bodyOf<PrActingPayload>(await getActing(s.pr, hubot.userId));
-  assert.equal(otherActing.userId, octocat.userId);
+  assert.equal(otherActing.identityKey, keyOf(octocat.userId));
 
   // And the kept guess still holds content writes.
   s.gh.respondAlways("addComment(", addCommentAnswer);
@@ -396,7 +415,7 @@ void test("a second window naming another identity than the routed one gets iden
 
   // Window 1 opens the PR: routed to hubot, then made concrete by Window 1's session read.
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   const hubotCtx = s.identities.contextFor(asHubot);
   answerBuildAs(s.gh, 1, s.head.oid, hubot.login);
   assert.equal((await fetch(`${s.pr}/session`, named(hubot.userId))).status, 200);
@@ -437,7 +456,7 @@ void test("the launch PR is routed when its tab first asks; a saved tab's identi
     assert.ok(sessions.peekEntry(started.ref), "pre-opened as fallback");
 
     const acting = await bodyOf<PrActingPayload>(await getActing(started.pr));
-    assert.equal(acting.userId, hubot.userId);
+    assert.equal(acting.identityKey, keyOf(hubot.userId));
     assert.equal(acting.notice, null);
     assert.equal(routingReads(gh).length, 1, "launch tab's first acting read routed");
     assert.equal(sessions.peekEntry(started.ref), undefined, "fallback session dropped on move");
@@ -471,7 +490,7 @@ void test("the launch PR is routed when its tab first asks; a saved tab's identi
     });
     await gh.idle();
     const acting = await bodyOf<PrActingPayload>(await getActing(started.pr, hubot.userId));
-    assert.equal(acting.userId, hubot.userId);
+    assert.equal(acting.identityKey, keyOf(hubot.userId));
     assert.equal(acting.notice, null);
     assert.deepEqual(routingReads(gh), [], "saved tab won without a routing read");
     await started.close();
@@ -495,11 +514,15 @@ void test("a routed winner whose credential is dead is re-decided without new re
   });
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(acting.userId, carol.userId, "re-decided to carol after hubot's credential failed");
+  assert.equal(
+    acting.identityKey,
+    keyOf(carol.userId),
+    "re-decided to carol after hubot's credential failed",
+  );
   assert.equal(acting.login, carol.login);
   assert.equal(acting.notice, null);
   assert.deepEqual(acting.choices, [
-    keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
+    wireIdentity({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
   ]);
   assert.equal(routingReads(s.gh).length, 1, "no second routing read");
   assert.equal(permissionReads(s.gh).length, 0, "no permission read");
@@ -522,9 +545,9 @@ void test("a routed winner whose credential is dead is re-decided without new re
   });
 
   const secondActing = await bodyOf<PrActingPayload>(await getActing(s2.pr));
-  assert.equal(secondActing.userId, mona.userId, "second dead winner bound as is");
+  assert.equal(secondActing.identityKey, keyOf(mona.userId), "second dead winner bound as is");
   assert.deepEqual(secondActing.choices, [
-    keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
+    wireIdentity({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
   ]);
   assert.equal(routingReads(s2.gh).length, 1);
 
@@ -572,7 +595,7 @@ void test("a remember that lands mid-route leaves no guess for the remembered id
   gate1.release();
 
   const acting1 = await bodyOf<PrActingPayload>(await asking1);
-  assert.equal(acting1.userId, octocat.userId);
+  assert.equal(acting1.identityKey, keyOf(octocat.userId));
   assert.equal(acting1.notice, null, "no guess left when the bound identity was remembered");
 
   // Forget the owner choice; on PR 2, remembering a DIFFERENT identity mid-route keeps the guess.
@@ -603,7 +626,7 @@ void test("a remember that lands mid-route leaves no guess for the remembered id
   gate2.release();
 
   const acting2 = await bodyOf<PrActingPayload>(await asking2);
-  assert.equal(acting2.userId, octocat.userId);
+  assert.equal(acting2.identityKey, keyOf(octocat.userId));
   assert.deepEqual(
     acting2.notice,
     { reason: "default", from: null },
@@ -631,7 +654,7 @@ void test("after a server restart an acting read naming no identity routes again
     gh: gh1,
   });
   const firstActing = await bodyOf<PrActingPayload>(await getActing(first.pr));
-  assert.equal(firstActing.userId, octocat.userId);
+  assert.equal(firstActing.identityKey, keyOf(octocat.userId));
   assert.deepEqual(firstActing.notice, { reason: "default", from: null });
   assert.equal((await fetch(`${first.pr}/session`, named(octocat.userId))).status, 200);
   await gh1.idle();
@@ -663,7 +686,7 @@ void test("after a server restart an acting read naming no identity routes again
   // Per ruling R6, a tab whose cached acting answer has an unanswered guess omits X-Purr-Identity.
   const secondActing = await bodyOf<PrActingPayload>(await getActing(second.pr));
   assert.equal(routingReads(gh2).length, 1, "restarted server routed again");
-  assert.equal(secondActing.userId, octocat.userId);
+  assert.equal(secondActing.identityKey, keyOf(octocat.userId));
   assert.deepEqual(secondActing.notice, { reason: "default", from: null });
 
   gh2.respondAlways("addComment(", addCommentAnswer);
@@ -694,7 +717,7 @@ void test("a named write on a PR its header-less read bound as the default route
 
   // Once per PR: the acting read answers the same guess without routing again.
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(acting.userId, octocat.userId);
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
   assert.deepEqual(acting.notice, { reason: "default", from: null });
   assert.equal(routingReads(s.gh).length, 1);
 });
@@ -737,11 +760,11 @@ void test("Keep on an unbound PR after a restart lands", async (t) => {
   const kept = await bodyOf<PrActingPayload>(
     await fetch(`${s.pr}/acting`, {
       method: "PUT",
-      headers: { "content-type": "application/json", "x-purr-identity": octocat.userId },
-      body: JSON.stringify({ userId: octocat.userId }),
+      headers: { "content-type": "application/json", "x-purr-identity": keyOf(octocat.userId) },
+      body: JSON.stringify({ identityKey: keyOf(octocat.userId) }),
     }),
   );
-  assert.equal(kept.userId, octocat.userId);
+  assert.equal(kept.identityKey, keyOf(octocat.userId));
   assert.equal(kept.notice, null);
   assert.equal(routingReads(s.gh).length, 1, "the explicit answer went through routing once");
 });
@@ -835,27 +858,27 @@ void test("via on GET acting validates header-safe ids and opens the choices sto
   const badStored = { login: "bad", userId: "U bad" };
   const s = await startWith(t, "purr-route-via-", { others: [hubot, badStored] });
   readyPr2(s.root, s.head.oid);
-  const pr3 = s.pr.replace(/\/1$/, "/3");
+  const pr3 = siblingPrUrl(s.pr, 3);
   readyPr(s.root, s.head.oid, 3);
   answerRoutingAs(s.gh, octocat.login, { requestedReviewers: [octocat.login] });
 
   // Valid ?via= decides at step 3 with no GitHub routing read.
   const viaHubot = await bodyOf<PrActingPayload>(
-    await getActing(s.pr, undefined, `?via=${hubot.userId}`),
+    await getActing(s.pr, undefined, `?via=${keyOf(hubot.userId)}`),
   );
-  assert.equal(viaHubot.userId, hubot.userId);
+  assert.equal(viaHubot.identityKey, keyOf(hubot.userId));
   assert.equal(viaHubot.notice, null);
   assert.deepEqual(routingReads(s.gh), []);
 
   // Non-header-safe ?via= (even matching a stored candidate id) is ignored at entry; routing runs.
   const badVia = await bodyOf<PrActingPayload>(
-    await getActing(s.pr2, undefined, `?via=${encodeURIComponent(badStored.userId)}`),
+    await getActing(s.pr2, undefined, `?via=${encodeURIComponent(keyOf(badStored.userId))}`),
   );
-  assert.equal(badVia.userId, octocat.userId);
+  assert.equal(badVia.identityKey, keyOf(octocat.userId));
   assert.equal(routingReads(s.gh).length, 1);
 
   // ?via= on a non-acting route is ignored.
-  assert.equal((await fetch(`${pr3}/session?via=${hubot.userId}`)).status, 200);
+  assert.equal((await fetch(`${pr3}/session?via=${keyOf(hubot.userId)}`)).status, 200);
   assert.deepEqual(s.hook.identityOf(ref2), { userId: octocat.userId });
   assert.deepEqual(s.hook.identityOf(prRef(3)), { userId: octocat.userId });
 
