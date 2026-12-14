@@ -2897,7 +2897,29 @@ interface BodyNeed {
   readonly asked: (body: unknown) => boolean;
 }
 
-/** One route on a change: what it needs that only some providers offer. */
+/** A local write's response, and the revision its operation id records as committed. */
+type LocalWritten = { answer: unknown; committed: number };
+
+/** A request on a local change's route, as its read is served it. */
+interface LocalRequest {
+  readonly url: URL;
+  readonly id: LocalChangeId;
+  /** The route's match on its tail: the tail, then what its pattern captured. */
+  readonly params: readonly string[];
+  /** The whitespace mode a session read answers in: the request's, as it came. */
+  readonly mode: WhitespaceMode;
+}
+
+/** How a local change's path serves a route. */
+type LocalServe =
+  /** A read, answered without an operation id or an admission. */
+  | { readonly read: (request: LocalRequest) => Promise<unknown> }
+  /** A write, under its operation id, in the change's lane. */
+  | { readonly write: (session: LocalSession, body: unknown) => Promise<LocalWritten> }
+  /** The operation the tail names, when the change's provider declares it. */
+  | { readonly declared: true };
+
+/** One route on a change: what it needs that only some providers offer, and how it is served. */
 interface ChangeRouteEntry {
   /**
    * The capabilities it exists only with: for a change whose provider lacks one, it answers 404
@@ -2911,6 +2933,10 @@ interface ChangeRouteEntry {
    * write the operation ledger registers before its body (`WRITE_TAILS`).
    */
   readonly bodyNeeds?: BodyNeed;
+  /** A pattern route's match on a tail: the tail, then its captures; null when it does not match. */
+  readonly match?: (tail: string) => readonly string[] | null;
+  /** How a local change's path serves it: a route without it is not served on a local change. */
+  readonly local?: LocalServe;
 }
 
 /** A change route as `routeOf` finds it: its key, its entry, and its match on the tail. */
@@ -2938,34 +2964,16 @@ const MERGE_BODY_NEEDS: BodyNeed = {
   asked: (body) => isRecord(body) && body.action === "enqueue",
 };
 
-/**
- * The routes on a change, by `METHOD tail`, with what each needs that only some providers offer.
- * A route with nothing to describe has no entry. The one table the request entry reads
- * (`routeOf`).
- */
-const changeRoutes: Readonly<Record<string, ChangeRouteEntry>> = {
-  "GET sync-status": { needs: ["reviewedFiles"] },
-  "POST review/reactions": { needs: ["reactions"] },
-  "POST attachments": { needs: ["attachments"] },
-  "GET annotations": { needs: ["ciAnnotations"] },
-  "POST review/comments": { bodyNeeds: COMMENT_BODY_NEEDS },
-  "POST review/body": { needs: ["batchedReview"] },
-  "POST review/submit": { needs: ["batchedReview"] },
-  "DELETE review": { needs: ["batchedReview"] },
-  "POST merge": { bodyNeeds: MERGE_BODY_NEEDS },
-  "POST merge/update-branch": { needs: ["updateFromBase"] },
-  "POST merge/enable-auto": { needs: ["autoMerge"] },
-  "POST merge/disable-auto": { needs: ["autoMerge"] },
-  "POST merge/dequeue": { needs: ["mergeQueue"] },
-  "POST merge/rebase-stack": { needs: ["nativeStacks"] },
-};
+/** `GET …/review/ops/<id>`: a write operation's recorded outcome. */
+const OP_ID_TAIL = /^review\/ops\/([^/]+)$/;
+/** `POST …/<provider>/<name>`: a local provider's declared operation. */
+const DECLARED_TAIL = /^([^/]+)\/([^/]+)$/;
 
-/** The route `method` and `tail` name on a change in `changeRoutes`; null when it has no entry. */
-const routeOf = (method: string | undefined, tail: string): ChangeRouted | null => {
-  const key = `${method} ${tail}`;
-  const entry = Object.hasOwn(changeRoutes, key) ? changeRoutes[key] : undefined;
-  return entry === undefined ? null : { key, entry, params: [tail] };
-};
+/** `pattern`'s match on a tail, as a pattern route's `match`. */
+const matching =
+  (pattern: RegExp) =>
+  (tail: string): readonly string[] | null =>
+    pattern.exec(tail);
 
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: local-only mutation routes
@@ -6145,8 +6153,6 @@ export const startServer = async ({
       stamp,
     };
   };
-  /** A local write's response, and the revision its operation id records as committed. */
-  type LocalWritten = { answer: unknown; committed: number };
   /** A mark write's response, recorded at the ledger revision it committed. */
   const markWritten = ({ response, committed }: ReviewWriteResult): LocalWritten => ({
     answer: response,
@@ -6201,158 +6207,271 @@ export const startServer = async ({
     }));
   };
   /**
-   * A local change's review writes, by route: each through its change's own operations, in the
+   * Every route on a change that needs a capability or that a local change is served, by
+   * `METHOD tail` (a pattern route's key names its captures): what each needs, and how a local
+   * change's path serves it. A local write runs through its change's own operations, in the
    * change's write lane (`localSessions.write`, entered once; a mark write through
-   * `applyReviewWrite`).
-   * Each answers its response and the revision its operation id records (`runWithOp`). GitHub's
-   * write routes are its own, in `prRoutes`.
+   * `applyReviewWrite`), and answers its response and the revision its operation id records
+   * (`runWithOp`). GitHub's handlers are its own, in `prRoutes`. The one table the request entry
+   * reads (`routeOf`).
    */
-  const localWrites: Readonly<
-    Record<string, (session: LocalSession, body: unknown) => Promise<LocalWritten>>
-  > = {
-    "POST review/comments": async (session, body) => {
-      const comment = asReviewCommentBody(body);
-      const mode = comment.mode ?? "review";
-      const ops = session.source.operations;
-      // The change's lane serializes its writes: its pending review needs no lock of its own.
-      await localSessions.write(session, async () => {
-        // The head the comment lands on is the change's as it stands once the comment's turn
-        // comes, an operation queued ahead of it included (`fresh`: rebuilt first when stale).
-        const live = await localSessions.fresh(session.change);
-        const anchorCommit =
-          comment.subjectType === "LINE" && comment.commit !== undefined
-            ? await resolveAnchorCommit(live, comment.commit)
-            : null;
-        const input = commentInputOf(comment, mode, anchorCommit, live.pr.head);
-        if (mode === "single") {
-          try {
-            await ops.postComment(anchorCommit ?? live.pr.head, input);
-          } catch (error) {
-            if (error instanceof ReviewAlreadyPendingError) {
-              throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
+  const changeRoutes: Readonly<Record<string, ChangeRouteEntry>> = {
+    // A write operation's recorded outcome, on the ledger this process holds for the change.
+    "GET review/ops/:id": {
+      match: matching(OP_ID_TAIL),
+      local: {
+        read: async ({ url, id, params }) =>
+          operationStatus(
+            owners.getChange(id),
+            decodeURIComponent(params[1] ?? ""),
+            url.searchParams.get("epoch"),
+          ),
+      },
+    },
+    "GET session": {
+      local: { read: async ({ id, mode }) => await localSessionPayload(id, mode) },
+    },
+    "GET review": {
+      local: {
+        read: async ({ id }) => {
+          const session = await localSessions.open(id);
+          return await fromProvider(id.provider, () => localReviewPayload(session));
+        },
+      },
+    },
+    // An operation the change's provider declares (`<provider>/<name>`), run in the change's lane.
+    "POST :provider/:operation": {
+      match: (tail) => {
+        const named = DECLARED_TAIL.exec(tail);
+        return named !== null && providers.has(named[1] ?? "") ? named : null;
+      },
+      local: { declared: true },
+    },
+    "GET sync-status": { needs: ["reviewedFiles"] },
+    "POST review/reactions": { needs: ["reactions"] },
+    "POST attachments": { needs: ["attachments"] },
+    "GET annotations": { needs: ["ciAnnotations"] },
+    "POST merge": { bodyNeeds: MERGE_BODY_NEEDS },
+    "POST merge/update-branch": { needs: ["updateFromBase"] },
+    "POST merge/enable-auto": { needs: ["autoMerge"] },
+    "POST merge/disable-auto": { needs: ["autoMerge"] },
+    "POST merge/dequeue": { needs: ["mergeQueue"] },
+    "POST merge/rebase-stack": { needs: ["nativeStacks"] },
+    "POST review/comments": {
+      bodyNeeds: COMMENT_BODY_NEEDS,
+      local: {
+        write: async (session, body) => {
+          const comment = asReviewCommentBody(body);
+          const mode = comment.mode ?? "review";
+          const ops = session.source.operations;
+          // The change's lane serializes its writes: its pending review needs no lock of its own.
+          await localSessions.write(session, async () => {
+            // The head the comment lands on is the change's as it stands once the comment's turn
+            // comes, an operation queued ahead of it included (`fresh`: rebuilt first when stale).
+            const live = await localSessions.fresh(session.change);
+            const anchorCommit =
+              comment.subjectType === "LINE" && comment.commit !== undefined
+                ? await resolveAnchorCommit(live, comment.commit)
+                : null;
+            const input = commentInputOf(comment, mode, anchorCommit, live.pr.head);
+            if (mode === "single") {
+              try {
+                await ops.postComment(anchorCommit ?? live.pr.head, input);
+              } catch (error) {
+                if (error instanceof ReviewAlreadyPendingError) {
+                  throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
+                }
+                throw error;
+              }
+            } else {
+              const at =
+                anchorCommit !== null && input.subjectType === "LINE" ? anchorCommit : null;
+              // Joining an existing review at an earlier commit takes single lines only (the shared
+              // `commentModes` rule); starting one there takes ranges too.
+              if (at !== null && (await ops.pendingReview()) !== null) {
+                const refusal = commentModes({
+                  atCommit: true,
+                  range: input.subjectType === "LINE" && input.startLine !== undefined,
+                  pendingReview: true,
+                }).review;
+                if (refusal !== null) throw new BadRequest(refusal);
+              }
+              // Starting the review when there is none and adding the comment: one provider write.
+              await session.source.reviewWrites.addComment(input, at);
             }
-            throw error;
-          }
-        } else {
-          const at = anchorCommit !== null && input.subjectType === "LINE" ? anchorCommit : null;
-          // Joining an existing review at an earlier commit takes single lines only (the shared
-          // `commentModes` rule); starting one there takes ranges too.
-          if (at !== null && (await ops.pendingReview()) !== null) {
-            const refusal = commentModes({
-              atCommit: true,
-              range: input.subjectType === "LINE" && input.startLine !== undefined,
-              pendingReview: true,
-            }).review;
-            if (refusal !== null) throw new BadRequest(refusal);
-          }
-          // Starting the review when there is none and adding the comment: one provider write.
-          await session.source.reviewWrites.addComment(input, at);
-        }
-      });
-      return acknowledgeLocalWrite(session);
-    },
-    "PATCH review/comments": async (session, body) => {
-      const { id, body: text } = asCommentEditBody(body);
-      await localSessions.write(session, () => session.source.operations.editComment(id, text));
-      return acknowledgeLocalWrite(session);
-    },
-    "DELETE review/comments": async (session, body) => {
-      const { id } = asCommentDeleteBody(body);
-      await localSessions.write(session, () => session.source.operations.deleteComment(id));
-      return acknowledgeLocalWrite(session);
-    },
-    "POST review/replies": async (session, body) => {
-      const { threadId, body: text } = asThreadReplyBody(body);
-      await localSessions.write(session, () => session.source.operations.reply(threadId, text));
-      return acknowledgeLocalWrite(session);
-    },
-    "POST review/resolve": async (session, body) => {
-      const { threadId } = asThreadBody(body);
-      await localSessions.write(session, () => session.source.operations.resolveThread(threadId));
-      return acknowledgeLocalWrite(session);
-    },
-    "POST review/unresolve": async (session, body) => {
-      const { threadId } = asThreadBody(body);
-      await localSessions.write(session, () => session.source.operations.unresolveThread(threadId));
-      return acknowledgeLocalWrite(session);
-    },
-    "POST review/body": async (session, body) => {
-      const text = asReviewBodyBody(body).body ?? "";
-      await localSessions.write(session, async () => {
-        try {
-          await session.source.reviewWrites.setPendingBody(text);
-        } catch (error) {
-          // Persistence here is best-effort: the submit route passes the body along anyway.
-          if (!(error instanceof ReviewBodyRefusedError)) throw error;
-        }
-      });
-      return acknowledgeLocalWrite(session);
-    },
-    "POST review/submit": async (session, body) => {
-      const { event, body: text } = asSubmitBody(body);
-      const ops = session.source.operations;
-      const { result, committed } = await localSessions.write(session, async () => {
-        // The change made current first: a session that cannot be refuses the submit before
-        // anything is posted, and the anchor below moves on the session served now.
-        const live = await localSessions.fresh(session.change);
-        const blocked = eventBlockedReason(
-          await ops.viewer(),
-          live.pr.author?.login,
-          event,
-          live.pr.author?.isBot,
-        );
-        if (blocked !== null) throw new BadRequest(blocked);
-        // Submitting with no pending review (a plain Approve) still goes through one: one
-        // provider write either way.
-        const submitted = await session.source.reviewWrites
-          .submitPending(event, text)
-          .catch((error: unknown) => {
-            if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
-            throw error;
           });
-        const at = localCommit(session);
-        // The review just submitted is the viewer's last one now: the anchor moves with it.
-        await afterLocalCommit(at, async () => {
-          if (await review.rereadLastReview(live)) {
-            eventBroker.publishLastReviewChanged(live.change, {
-              anchor: live.lastReview?.anchor ?? null,
-            });
-          }
-        });
-        return { result: submitted, committed: at };
-      });
-      // Other tabs of the change read it again.
-      eventBroker.publishReviewChanged(session.change);
-      const answer: SubmitResult = {
-        state: result.state,
-        ...(result.url === undefined ? {} : { url: result.url }),
-        stamp: { epoch: processEpoch, revision: committed },
-      };
-      return { answer, committed };
+          return acknowledgeLocalWrite(session);
+        },
+      },
     },
-    "DELETE review": async (session) => {
-      await localSessions.write(session, () => session.source.reviewWrites.discardPending());
-      return acknowledgeLocalWrite(session);
+    "PATCH review/comments": {
+      local: {
+        write: async (session, body) => {
+          const { id, body: text } = asCommentEditBody(body);
+          await localSessions.write(session, () => session.source.operations.editComment(id, text));
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
+    "DELETE review/comments": {
+      local: {
+        write: async (session, body) => {
+          const { id } = asCommentDeleteBody(body);
+          await localSessions.write(session, () => session.source.operations.deleteComment(id));
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
+    "POST review/replies": {
+      local: {
+        write: async (session, body) => {
+          const { threadId, body: text } = asThreadReplyBody(body);
+          await localSessions.write(session, () => session.source.operations.reply(threadId, text));
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
+    "POST review/resolve": {
+      local: {
+        write: async (session, body) => {
+          const { threadId } = asThreadBody(body);
+          await localSessions.write(session, () =>
+            session.source.operations.resolveThread(threadId),
+          );
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
+    "POST review/unresolve": {
+      local: {
+        write: async (session, body) => {
+          const { threadId } = asThreadBody(body);
+          await localSessions.write(session, () =>
+            session.source.operations.unresolveThread(threadId),
+          );
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
+    "POST review/body": {
+      needs: ["batchedReview"],
+      local: {
+        write: async (session, body) => {
+          const text = asReviewBodyBody(body).body ?? "";
+          await localSessions.write(session, async () => {
+            try {
+              await session.source.reviewWrites.setPendingBody(text);
+            } catch (error) {
+              // Persistence here is best-effort: the submit route passes the body along anyway.
+              if (!(error instanceof ReviewBodyRefusedError)) throw error;
+            }
+          });
+          return acknowledgeLocalWrite(session);
+        },
+      },
+    },
+    "POST review/submit": {
+      needs: ["batchedReview"],
+      local: {
+        write: async (session, body) => {
+          const { event, body: text } = asSubmitBody(body);
+          const ops = session.source.operations;
+          const { result, committed } = await localSessions.write(session, async () => {
+            // The change made current first: a session that cannot be refuses the submit before
+            // anything is posted, and the anchor below moves on the session served now.
+            const live = await localSessions.fresh(session.change);
+            const blocked = eventBlockedReason(
+              await ops.viewer(),
+              live.pr.author?.login,
+              event,
+              live.pr.author?.isBot,
+            );
+            if (blocked !== null) throw new BadRequest(blocked);
+            // Submitting with no pending review (a plain Approve) still goes through one: one
+            // provider write either way.
+            const submitted = await session.source.reviewWrites
+              .submitPending(event, text)
+              .catch((error: unknown) => {
+                if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
+                throw error;
+              });
+            const at = localCommit(session);
+            // The review just submitted is the viewer's last one now: the anchor moves with it.
+            await afterLocalCommit(at, async () => {
+              if (await review.rereadLastReview(live)) {
+                eventBroker.publishLastReviewChanged(live.change, {
+                  anchor: live.lastReview?.anchor ?? null,
+                });
+              }
+            });
+            return { result: submitted, committed: at };
+          });
+          // Other tabs of the change read it again.
+          eventBroker.publishReviewChanged(session.change);
+          const answer: SubmitResult = {
+            state: result.state,
+            ...(result.url === undefined ? {} : { url: result.url }),
+            stamp: { epoch: processEpoch, revision: committed },
+          };
+          return { answer, committed };
+        },
+      },
+    },
+    "DELETE review": {
+      needs: ["batchedReview"],
+      local: {
+        write: async (session) => {
+          await localSessions.write(session, () => session.source.reviewWrites.discardPending());
+          return acknowledgeLocalWrite(session);
+        },
+      },
     },
     // A mark checks the head it was made at: its turn in the lane starts by making the change's
     // session current (`fresh`).
-    "POST marks/batch": async (session, body) =>
-      markWritten(
-        await prefetchedReviewWrite(session, reviewWriteOfBatch(asMarkBatchBody(body)), () =>
-          localSessions.fresh(session.change),
-        ),
-      ),
-    "POST marks": async (session, body) =>
-      markWritten(
-        await prefetchedReviewWrite(
-          session,
-          reviewWriteOfBatch(batchOfMark(asMarkBody(body))),
-          () => localSessions.fresh(session.change),
-        ),
-      ),
+    "POST marks/batch": {
+      local: {
+        write: async (session, body) =>
+          markWritten(
+            await prefetchedReviewWrite(session, reviewWriteOfBatch(asMarkBatchBody(body)), () =>
+              localSessions.fresh(session.change),
+            ),
+          ),
+      },
+    },
+    "POST marks": {
+      local: {
+        write: async (session, body) =>
+          markWritten(
+            await prefetchedReviewWrite(
+              session,
+              reviewWriteOfBatch(batchOfMark(asMarkBody(body))),
+              () => localSessions.fresh(session.change),
+            ),
+          ),
+      },
+    },
   };
-  /** `GET …/review/ops/<id>`: a write operation's recorded outcome. */
-  const OP_ID_TAIL = /^review\/ops\/([^/]+)$/;
+  /** The pattern routes of `changeRoutes`, tried in order once no route's key is the tail. */
+  const patternRoutes = Object.entries(changeRoutes).filter(
+    ([, entry]) => entry.match !== undefined,
+  );
+  /**
+   * The route `method` and `tail` name on a change, its key in `changeRoutes`, and its match on
+   * the tail (the tail, then a pattern's captures); null when no route is named so.
+   */
+  const routeOf = (method: string | undefined, tail: string): ChangeRouted | null => {
+    const key = `${method} ${tail}`;
+    const exact = Object.hasOwn(changeRoutes, key) ? changeRoutes[key] : undefined;
+    if (exact !== undefined && exact.match === undefined) {
+      return { key, entry: exact, params: [tail] };
+    }
+    for (const [pattern, entry] of patternRoutes) {
+      if (!pattern.startsWith(`${method} `)) continue;
+      const params = entry.match?.(tail) ?? null;
+      if (params !== null) return { key: pattern, entry, params };
+    }
+    return null;
+  };
   /**
    * A write operation's recorded outcome (`GET …/review/ops/<id>?epoch=<n>`) on `ledger`, the
    * change's ledger this process holds: `unknown-owner` when it holds none at that epoch.
@@ -6411,16 +6530,6 @@ export const startServer = async ({
     }
     return { ledger, ops: ledger.ops, id };
   };
-  /** The operation `tail` names when it is `<provider>/<name>`, a declared operation's route. */
-  const declaredOperation = (
-    id: LocalChangeId,
-    tail: string,
-  ): { name: string; declared: boolean } | null => {
-    const [provider, name, ...rest] = tail.split("/");
-    if (provider !== id.provider || name === undefined || rest.length > 0) return null;
-    const declares = changeDispatch.registrationOf(id).declares ?? [];
-    return { name, declared: declares.includes(name) };
-  };
   /**
    * Serves a request on a local change's path: only the routes its provider serves, from its
    * own session. Nothing here chooses an identity or takes a lease.
@@ -6440,40 +6549,35 @@ export const startServer = async ({
     id: LocalChangeId,
     tail: string,
   ): Promise<void> => {
-    const routeKey = `${req.method} ${tail}`;
-    const opIdMatch = req.method === "GET" ? OP_ID_TAIL.exec(tail) : null;
-    if (opIdMatch?.[1]) {
-      const status = operationStatus(
-        owners.getChange(id),
-        decodeURIComponent(opIdMatch[1]),
-        url.searchParams.get("epoch"),
-      );
-      return sendJson(res, 200, status);
+    // The whitespace mode a session read answers in: the request's, as it came.
+    const mode = currentWhitespaceMode();
+    const routed = routeOf(req.method, tail);
+    const serve = routed?.entry.local;
+    const unserved = (): void => {
+      const refusal = new UnservedOperationError(`${req.method} ${tail}`);
+      sendJson(res, 404, { error: refusal.message, code: refusal.code });
+    };
+    if (!routed || serve === undefined) return unserved();
+    if ("read" in serve) {
+      return sendJson(res, 200, await serve.read({ url, id, params: routed.params, mode }));
     }
-    if (routeKey === "GET session") {
-      return sendJson(res, 200, await localSessionPayload(id, currentWhitespaceMode()));
-    }
-    if (routeKey === "GET review") {
-      const session = await localSessions.open(id);
-      return sendJson(res, 200, await fromProvider(id.provider, () => localReviewPayload(session)));
-    }
-    const declared = req.method === "POST" ? declaredOperation(id, tail) : null;
-    const write = declared === null ? localWrites[routeKey] : undefined;
-    if (declared?.declared !== true && write === undefined) {
-      const refusal = new UnservedOperationError(routeKey);
-      return sendJson(res, 404, { error: refusal.message, code: refusal.code });
+    // A declared operation is served only on its own provider's change, and only as declared.
+    const [, provider, name = ""] = routed.params;
+    const declared = "declared" in serve ? name : null;
+    if (
+      declared !== null &&
+      (provider !== id.provider ||
+        !(changeDispatch.registrationOf(id).declares ?? []).includes(declared))
+    ) {
+      return unserved();
     }
     const column = changeDispatch.registrationOf(id).capabilities;
     const body = await readBody(req);
-    const entry = routeOf(req.method, tail)?.entry;
-    const bodyNeeds = entry?.bodyNeeds;
+    const { needs = [], bodyNeeds } = routed.entry;
     const missing =
-      entry &&
-      (missingCapability(column, entry.needs ?? []) ??
-        (bodyNeeds?.asked(body) && !column[bodyNeeds.capability]
-          ? bodyNeeds.capability
-          : undefined));
-    if (write !== undefined && missing !== undefined) throw new UnsupportedCapabilityError(missing);
+      missingCapability(column, needs) ??
+      (bodyNeeds?.asked(body) && !column[bodyNeeds.capability] ? bodyNeeds.capability : undefined);
+    if ("write" in serve && missing !== undefined) throw new UnsupportedCapabilityError(missing);
     // An operation id is registered on the ledger this process holds for the change, as a
     // GitHub write's is: a retry after a lost answer is answered from the registry, not run again.
     const opId = url.searchParams.get("op");
@@ -6506,7 +6610,7 @@ export const startServer = async ({
       const { answer } = await fromProvider(id.provider, () =>
         runWithOp(op, () =>
           storeCommitted(session, () =>
-            declared === null ? write!(session, body) : runDeclared(session, declared.name, body),
+            "write" in serve ? serve.write(session, body) : runDeclared(session, name, body),
           ),
         ),
       );
@@ -10533,9 +10637,13 @@ export const startServer = async ({
   // before the server listens. Read from the route tables themselves (and the UI-state write,
   // served before them).
   const routeHeads = new Set(
-    [...Object.keys(prRoutes), ...Object.keys(localWrites), "PUT ui-state", "GET review/ops"].map(
-      (key) => key.slice(key.indexOf(" ") + 1).split("/")[0],
-    ),
+    [
+      ...Object.keys(prRoutes),
+      ...Object.entries(changeRoutes).flatMap(([key, { local }]) => (local ? [key] : [])),
+      "PUT ui-state",
+    ]
+      .map((key) => key.slice(key.indexOf(" ") + 1).split("/")[0])
+      .filter((head) => head !== undefined && !head.startsWith(":")),
   );
   for (const name of providers.keys()) {
     if (routeHeads.has(name)) {

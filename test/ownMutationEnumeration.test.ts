@@ -75,6 +75,14 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST review/body", "a PENDING review's body — private to its author, no `updatedAt` bump"],
   ["DELETE review", "discards a PENDING review — same privacy, same absence of a bump"],
   ["POST refresh", "a rebuild, not a mutation; it re-seeds the poller via `track` directly"],
+  [
+    "POST attachments",
+    "uploads a file to the attachment store; the PR changes only once a comment embedding it posts",
+  ],
+  [
+    "POST :provider/:operation",
+    "a local provider's declared operation; reaches no GitHub PR the poller watches",
+  ],
   ["POST /api/pr/open", "opens a session; touches no GitHub state"],
   ["POST /api/prs/resolve", "a read: parses text to a PR ref; mutates nothing"],
   ["POST /api/storage/gc", "local clone cache only"],
