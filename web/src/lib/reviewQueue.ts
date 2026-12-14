@@ -38,8 +38,6 @@ const BACKOFF = [1000, 2000, 5000, 10000, 30000];
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-const prKeyStr = ({ locator }: PrLocated): string => locator;
-
 const queues = new Map<string, QueueItem<unknown>[]>();
 /** Each queue's PR as enqueued, so a reset can ask whether it owns the queue by the PR's key. */
 const queueRefs = new Map<string, PrLocated>();
@@ -65,7 +63,7 @@ const useWaitingStore = create<{ waiting: ReadonlySet<string> }>(() => ({
 }));
 
 export const setWaitingForServer = (pr: PrLocated, isWaiting: boolean): void => {
-  const key = prKeyStr(pr);
+  const key = pr.locator;
   useWaitingStore.setState((s) => {
     const has = s.waiting.has(key);
     if (has === isWaiting) return s;
@@ -77,14 +75,14 @@ export const setWaitingForServer = (pr: PrLocated, isWaiting: boolean): void => 
 };
 
 export const isWaitingForServer = (pr: PrLocated | null): boolean =>
-  pr ? useWaitingStore.getState().waiting.has(prKeyStr(pr)) : false;
+  pr ? useWaitingStore.getState().waiting.has(pr.locator) : false;
 
 export const useWaitingForServer = (pr: PrLocated | null): boolean =>
-  useWaitingStore((s) => (pr ? s.waiting.has(prKeyStr(pr)) : false));
+  useWaitingStore((s) => (pr ? s.waiting.has(pr.locator) : false));
 
 /** Whether a write of the PR is out or waiting (instant Undo needs none). */
 export const busy = (pr: PrLocated): boolean => {
-  const key = prKeyStr(pr);
+  const key = pr.locator;
   const queue = queues.get(key);
   if (!queue || queue.length === 0) return false;
   if (queue.length > 1) return true;
@@ -96,7 +94,7 @@ const lookupOperation = async (
   op: string,
   epoch: number,
 ): Promise<WriteOutcome<never>> => {
-  const key = prKeyStr(pr);
+  const key = pr.locator;
   const started = stampOf(key);
   const stillCurrent = (): void => {
     if (started !== stampOf(key)) throw new QueueReset();
@@ -141,7 +139,7 @@ const lookupOperation = async (
 };
 
 const drainQueue = async (pr: PrLocated): Promise<void> => {
-  const key = prKeyStr(pr);
+  const key = pr.locator;
   if (activeDrains.has(key)) return;
   activeDrains.add(key);
   const started = stampOf(key);
@@ -226,7 +224,7 @@ const drainQueue = async (pr: PrLocated): Promise<void> => {
 };
 
 export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<WriteOutcome<R>> => {
-  const key = prKeyStr(pr);
+  const key = pr.locator;
   let queue = queues.get(key);
   if (!queue) {
     queue = [];

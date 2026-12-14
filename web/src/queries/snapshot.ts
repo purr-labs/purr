@@ -18,7 +18,6 @@ export type MutationSnapshotDecision =
   | { kind: "local-mismatch" }
   | { kind: "server-conflict"; requestedPin: string };
 
-const keyOf = (pr: PrLocated | string): string => (typeof pr === "string" ? pr : prKey(pr));
 const recordOf = (key: string): SnapshotUiRecord | undefined => useUi.getState().snapshotUi[key];
 const update = (
   key: string,
@@ -57,7 +56,7 @@ export const evaluateMutationSnapshot = (
 };
 
 export const elsewhere = (pr: PrLocated | string): ElsewhereNotice | null => {
-  const key = keyOf(pr);
+  const key = prKey(pr);
   const record = recordOf(key);
   if (
     record?.hadSession &&
@@ -67,20 +66,20 @@ export const elsewhere = (pr: PrLocated | string): ElsewhereNotice | null => {
   return record?.notice ?? null;
 };
 export const markElsewhere = (pr: PrLocated | string, pin?: string): void => {
-  const key = keyOf(pr);
+  const key = prKey(pr);
   const selected = pin ?? pinned(key);
   const hadSession =
     queryClient.getQueryCache().find({ queryKey: sessionKey(key), exact: true }) !== undefined;
   update(key, (record) => ({ ...record, notice: { pinned: selected }, hadSession }));
 };
 export const clearElsewhere = (pr: PrLocated | string): void => {
-  const key = keyOf(pr);
+  const key = prKey(pr);
   update(key, (record) =>
     record?.notice ? { ...record, notice: undefined, hadSession: undefined } : record,
   );
 };
 export const closeTabSnapshot = (pr: PrLocated | string): void => {
-  update(keyOf(pr), () => undefined);
+  update(prKey(pr), () => undefined);
 };
 /**
  * An account reset of the PRs `owns` accepts (every PR by default) forgets
@@ -102,7 +101,7 @@ export const subscribeElsewhere = (
   listener: () => void,
 ): (() => void) => {
   if (!pr) return () => {};
-  const key = keyOf(pr);
+  const key = prKey(pr);
   let last = elsewhere(key);
   const changed = () => {
     const next = elsewhere(key);
@@ -129,19 +128,19 @@ export const subscribeElsewhere = (
   };
 };
 export const useElsewhere = (pr: PrLocated | string | null | undefined): ElsewhereNotice | null => {
-  const key = pr ? keyOf(pr) : null;
+  const key = pr ? prKey(pr) : null;
   const subscribe = useCallback((listener: () => void) => subscribeElsewhere(key, listener), [key]);
   const get = useCallback(() => (key ? elsewhere(key) : null), [key]);
   return useSyncExternalStore(subscribe, get, () => null);
 };
 export const holdDuring = (pr: PrLocated | string, token: unknown): void => {
-  update(keyOf(pr), (record) => ({
+  update(prKey(pr), (record) => ({
     ...record,
     refresh: { token, held: record?.refresh?.held ?? [] },
   }));
 };
 export const releaseHeld = (pr: PrLocated | string, token: unknown, newPin?: string): void => {
-  const key = keyOf(pr);
+  const key = prKey(pr);
   const record = recordOf(key),
     refresh = record?.refresh;
   if (!refresh || refresh.token !== token) return;
@@ -156,7 +155,7 @@ export const releaseHeld = (pr: PrLocated | string, token: unknown, newPin?: str
   }
 };
 export const onSnapshotChanged = (event: SnapshotChangedEvent): void => {
-  const key = keyOf(event),
+  const key = prKey(event),
     record = recordOf(key);
   if (record?.refresh) {
     update(key, (current) =>
@@ -173,7 +172,7 @@ export const onSnapshotChanged = (event: SnapshotChangedEvent): void => {
   } else if (event.snapshotId !== pinned(key)) markElsewhere(key, pinned(key));
 };
 export const onSnapshotConflict = (error: SnapshotChangedError, pr: PrLocated | string): void => {
-  const key = keyOf(pr),
+  const key = prKey(pr),
     record = recordOf(key);
   if (record?.refresh) {
     update(key, (current) =>

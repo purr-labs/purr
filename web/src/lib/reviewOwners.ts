@@ -2,7 +2,6 @@ import type { PrLocated } from "@purr/api-types";
 import { dropAllLayers } from "./pendingReview.ts";
 import { needAll } from "./reviewDemand.ts";
 
-const canonicalKey = ({ locator }: PrLocated): string => locator;
 type OwnerChangeListener = (pr: PrLocated, revision?: number) => void;
 // oxlint-disable-next-line purr/no-adhoc-state -- per-PR owner epoch, not server data
 const epochs = new Map<string, number>();
@@ -14,7 +13,7 @@ export const closeTabReviewOwners = (key: string): void => {
 };
 
 /** The highest owner-ledger epoch seen for this PR, or 0. */
-export const epochOf = (pr: PrLocated): number => epochs.get(canonicalKey(pr)) ?? 0;
+export const epochOf = (pr: PrLocated): number => epochs.get(pr.locator) ?? 0;
 
 /** Records the ordered owner-ledger epoch, not a process stamp. */
 export const seeEpoch = (
@@ -22,7 +21,7 @@ export const seeEpoch = (
   epoch: number,
   revision?: number,
 ): "lower" | "same" | "higher" => {
-  const key = canonicalKey(pr),
+  const key = pr.locator,
     current = epochOf(pr);
   if (epoch < current) return "lower";
   if (epoch === current) {
