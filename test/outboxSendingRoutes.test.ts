@@ -73,7 +73,7 @@ void test("editing or deleting the entry being posted answers 409 outbox-sending
   const entryId = addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "as queued" },
     undefined,
     server.stateDirectory,
@@ -112,7 +112,7 @@ void test("a leftover sending mark is cleared on a fresh acquisition, not on a h
     entryId = addEntry(
       "octo/smoke",
       1,
-      "PR_1",
+      "PR_smoke1",
       { kind: "conversation", body: "left by a crash" },
       USER2,
       stateDirectory,

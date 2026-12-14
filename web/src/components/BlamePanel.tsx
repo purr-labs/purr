@@ -486,11 +486,13 @@ const encodeRepoPath = (path: string): string => path.split("/").map(encodeURICo
 
 /**
  * The repository's page: the PR's own URL (GitHub supplied it) when it is this repository's,
- * else built on the host's web origin; `undefined` while neither is known.
+ * else built on the host's web origin; `undefined` while neither is known, or when this
+ * repository's PR has a provider with no page.
  */
 const useRepoWebBase = (repo: string): string | undefined => {
   const session = useSession().data;
   const webUrl = useWebUrl();
+  if (session?.repo === repo && session.pr.url === null) return undefined;
   if (session?.pr?.url && session.repo === repo) {
     return session.pr.url.replace(/\/pull\/\d+.*$/, "");
   }

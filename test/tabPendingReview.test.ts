@@ -19,7 +19,7 @@ const octocat = { login: "octocat", userId: "U_octocat" };
 const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
 
 const pendingAnswer = (id: string): string =>
-  pullRequest({ reviews: { nodes: [{ id, body: `${id} body` }] } });
+  pullRequest({ id: "PR_smoke1", reviews: { nodes: [{ id, body: `${id} body` }] } });
 
 const named = (userId: string, init: RequestInit = {}): RequestInit => {
   const headers = new Headers(init.headers);

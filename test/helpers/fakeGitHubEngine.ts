@@ -139,6 +139,12 @@ export interface FakeGh {
    * credentials, before any rule is tried (it is still recorded).
    */
   rejectToken: (token: string) => void;
+  /**
+   * GitHub's GraphQL quota runs low: once a GraphQL request whose body contains `trigger` is
+   * answered, `allowed` more GraphQL requests are answered, and every later one is refused as
+   * rate-limited (before any rule is tried; it is still recorded).
+   */
+  limitGraphqlAfter: (trigger: string, allowed: number) => void;
 }
 
 export interface FakeGhOptions {
@@ -469,6 +475,8 @@ export const createFakeGitHubEngine = ({
   const deniedCalls: string[] = [];
   // oxlint-disable-next-line purr/no-adhoc-state -- test fake: fingerprints GitHub refuses
   const rejectedFingerprints = new Set<string>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- test fake: the GraphQL quota a test set
+  let graphqlQuota: { trigger: string; allowed: number; left: number | null } | null = null;
   let callCounter = 0;
   let inFlight = 0;
 
@@ -535,6 +543,24 @@ export const createFakeGitHubEngine = ({
           authFingerprint,
         };
         recordedRequests.push(recorded);
+
+        if (graphqlQuota !== null && request.endpoint === "graphql") {
+          if (graphqlQuota.left === null) {
+            if (bodyText.includes(graphqlQuota.trigger)) graphqlQuota.left = graphqlQuota.allowed;
+          } else if (graphqlQuota.left > 0) {
+            graphqlQuota.left -= 1;
+          } else {
+            return {
+              status: 200,
+              headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
+              body: JSON.stringify({
+                errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }],
+              }),
+              generation: lease.generation,
+              authFingerprint,
+            };
+          }
+        }
 
         if (rejectedFingerprints.has(authFingerprint)) {
           return {
@@ -882,6 +908,9 @@ export const createFakeGitHubEngine = ({
     },
     rejectToken: (token: string): void => {
       rejectedFingerprints.add(fingerprint(token));
+    },
+    limitGraphqlAfter: (trigger: string, allowed: number): void => {
+      graphqlQuota = { trigger, allowed, left: null };
     },
     httpTransport,
     fakeAccount: (opts) => {

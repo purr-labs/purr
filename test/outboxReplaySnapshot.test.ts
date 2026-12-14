@@ -75,7 +75,7 @@ const deps = (
     addReviewComment: async () => {},
     addSingleComment: async () => {},
     replyToThread: async () => {},
-    addConversationComment: async (_subject, body) => {
+    addConversationComment: async (_target, body) => {
       sent.push(body);
       await hold(body);
     },
@@ -93,7 +93,16 @@ void test("an edit of a queued entry during another entry's dispatch is sent as 
     OWNER,
   );
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(updateEntryBody(REPO, PR, second.id, "corrected second", undefined, OWNER), true);
+  assert.equal(
+    updateEntryBody(
+      { repo: REPO, number: PR, changeId: PR_ID },
+      second.id,
+      "corrected second",
+      undefined,
+      OWNER,
+    ),
+    true,
+  );
   gate.resolve();
   const outcome = await run;
   assert.deepEqual(outcome, { synced: 2, failed: 0, aborted: false });
@@ -108,7 +117,13 @@ void test("the edited text is what GitHub receives", async (t) => {
   const recorder = deps((body) => (body === "first" ? gate.promise : Promise.resolve()));
   const run = replayOutbox(loadOutbox(REPO, PR)!, recorder, OWNER);
   await new Promise((resolve) => setImmediate(resolve));
-  updateEntryBody(REPO, PR, second.id, "corrected second", undefined, OWNER);
+  updateEntryBody(
+    { repo: REPO, number: PR, changeId: PR_ID },
+    second.id,
+    "corrected second",
+    undefined,
+    OWNER,
+  );
   gate.resolve();
   await run;
   assert.deepEqual(recorder.sent, ["first", "corrected second"]);
@@ -122,7 +137,10 @@ void test("a queued entry deleted during another entry's dispatch is never sent"
   const recorder = deps((body) => (body === "first" ? gate.promise : Promise.resolve()));
   const run = replayOutbox(loadOutbox(REPO, PR)!, recorder, OWNER);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(removeEntry(REPO, PR, second.id, undefined, OWNER), true);
+  assert.equal(
+    removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, second.id, undefined, OWNER),
+    true,
+  );
   gate.resolve();
   const outcome = await run;
   assert.deepEqual(recorder.sent, ["first"]);
@@ -141,10 +159,20 @@ void test("the entry in flight is marked sending on disk and refuses edits and d
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(entryOf(only.id)?.sending, true);
   assert.throws(
-    () => updateEntryBody(REPO, PR, only.id, "too late", undefined, OWNER),
+    () =>
+      updateEntryBody(
+        { repo: REPO, number: PR, changeId: PR_ID },
+        only.id,
+        "too late",
+        undefined,
+        OWNER,
+      ),
     OutboxSendingError,
   );
-  assert.throws(() => removeEntry(REPO, PR, only.id, undefined, OWNER), OutboxSendingError);
+  assert.throws(
+    () => removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, only.id, undefined, OWNER),
+    OutboxSendingError,
+  );
   assert.deepEqual(bodies(), ["posting"], "the refused edit left the entry intact");
   gate.resolve();
   await run;
@@ -197,7 +225,16 @@ for (const [name, error, expected] of settles) {
     );
     assert.deepEqual(outcome, { synced: 0, ...expected });
     assert.equal(entryOf(only.id)?.sending, undefined);
-    assert.equal(updateEntryBody(REPO, PR, only.id, "edited after", undefined, OWNER), true);
+    assert.equal(
+      updateEntryBody(
+        { repo: REPO, number: PR, changeId: PR_ID },
+        only.id,
+        "edited after",
+        undefined,
+        OWNER,
+      ),
+      true,
+    );
     assert.deepEqual(bodies(), ["edited after"]);
   });
 }
@@ -219,10 +256,13 @@ void test("clearSendingMarks clears a crashed process's leftover marks", (t) => 
   const outbox = loadOutbox(REPO, PR)!;
   outbox.entries[0]!.sending = true;
   saveOutbox(outbox);
-  assert.throws(() => removeEntry(REPO, PR, only.id), OutboxSendingError);
+  assert.throws(
+    () => removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, only.id),
+    OutboxSendingError,
+  );
   clearSendingMarks(REPO, PR);
   assert.equal(entryOf(only.id)?.sending, undefined);
-  assert.equal(removeEntry(REPO, PR, only.id), true);
+  assert.equal(removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, only.id), true);
 });
 
 void test("a PR whose ownership can't be claimed is not replayed", async (t) => {

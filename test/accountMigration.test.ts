@@ -321,7 +321,14 @@ void test("a legacy boot with an unknown fingerprint sends no queued outbox entr
     scope: createDisposerScope(),
   });
   const jane = { host: "github.com", userId: "U_jane", login: "jane" };
-  addEntry("octo/smoke", 1, "PR_1", { kind: "conversation", body: "queued offline" }, jane, dir);
+  addEntry(
+    "octo/smoke",
+    1,
+    "PR_smoke1",
+    { kind: "conversation", body: "queued offline" },
+    jane,
+    dir,
+  );
 
   const sent = (): number =>
     engine.requests().filter((r) => JSON.stringify(r.body ?? "").includes("addComment(")).length;
@@ -338,7 +345,8 @@ void test("a legacy boot with an unknown fingerprint sends no queued outbox entr
         replyToThread: async () => {
           throw new Error("unexpected");
         },
-        addConversationComment: (subjectId, body) => gh.addConversationComment(subjectId, body),
+        addConversationComment: (target, body) =>
+          gh.addConversationComment(target.pullRequestId, body),
       };
       const box = loadOutbox("octo/smoke", 1, dir);
       assert.ok(box);

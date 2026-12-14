@@ -29,6 +29,7 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import { prApiPath } from "@purr/api-types";
 
 import { startServer } from "../src/server.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { isSubjectMissingError } from "../src/server.ts";
@@ -949,6 +950,8 @@ void test("a network-shaped failure still wins over the missing-subject check", 
 void test("a session build that fails on a missing ref answers 404 through the route", async (t) => {
   useTempStateDir(t);
   const gh = fakeGitHub(t);
+  // The PR is read first; the clone that follows is what fails.
+  gh.respondAlways("PurrPullRequest", rawPrResponse({ number: 7 }));
   t.after(
     setGitLauncherForTests(() => ({
       spawn: (_args) => {
@@ -984,6 +987,8 @@ void test("a session build that fails on a missing ref answers 404 through the r
 void test("a session build that fails on an unreachable GitHub still answers 503", async (t) => {
   useTempStateDir(t);
   const gh = fakeGitHub(t);
+  // The PR is read first; the clone that follows is what fails.
+  gh.respondAlways("PurrPullRequest", rawPrResponse({ number: 7 }));
   t.after(
     setGitLauncherForTests(() => ({
       spawn: (_args) => {
@@ -1052,7 +1057,7 @@ void test("a route fails with 404 when an unknown branch target is requested", a
       ...gh,
       github: {
         ...gh.github,
-        pullRequestFor: () =>
+        pullRequestLocated: () =>
           Promise.reject(
             new SubjectNotFoundError('no pull requests found for branch "missing-branch"'),
           ),

@@ -1,0 +1,1057 @@
+// A test-only local provider: the review workflow's operations (`src/providers/operations.ts`)
+// served from one local git repository and in-memory review state. It holds no account,
+// lease, token or transport, so nothing it does can reach a remote or a credential. Its git
+// runs with an allowlisted environment, never the parent's, and only ever in its own
+// repository. It declares its own capability column, and its answers carry no data for a
+// capability that column declares false.
+//
+// A contract double, not a template for a real provider. Known simplifications a real provider
+// must not copy:
+// - its review history reads against the change's branches, so a merge, a squash or a deleted
+//   branch can leave reviewed commits without a ref that keeps them fetchable;
+// - it writes refs in a working repository, so updating a checked-out branch leaves that
+//   checkout's index and files behind the ref.
+
+import { execFile, spawn } from "node:child_process";
+import { requireCapability } from "../../src/providers/capabilities.ts";
+import { devNull } from "node:os";
+import { resolve } from "node:path";
+import { promisify } from "node:util";
+import type {
+  ConversationCommentPayload,
+  MergeLayerOutcome,
+  MergeAutoMergeInfo,
+  MergeBoxPayload,
+  MergeErrorCode,
+  MergeMethod,
+  PendingReviewPayload,
+  ProviderCapabilities,
+  ReviewEventState,
+  ReviewCommentPayload,
+  ReactionGroup,
+  ReviewThreadPayload,
+  Side,
+  SubmitEvent,
+  TimelineEventPayload,
+  TimelineReviewEvent,
+} from "@purr/api-types";
+import {
+  EmptyReviewError,
+  LineOutsideDiffError,
+  MergeWriteRefusedError,
+  ReviewAlreadyPendingError,
+  ThreadNotOnChangeError,
+  noReviews,
+  type Change,
+  type ChangeOperations,
+  type CommitCheck,
+  type ChangeReview,
+  type LocalSource,
+  type MergeGateRead,
+  type MergeSubmission,
+  type NewComment,
+} from "../../src/providers/operations.ts";
+import { canMergeGate, checkCountsFor, mergeGateFor, offeredActions } from "../../src/mergeBox.ts";
+import { mapCheckSuites } from "../../src/annotations.ts";
+
+const run = promisify(execFile);
+
+/**
+ * The test local provider's default column: every capability named, all off. A test that
+ * needs one on declares its own column (`LocalProviderOptions.capabilities`); none is ever
+ * taken from another provider's.
+ */
+export const LOCAL_TEST_COLUMN: ProviderCapabilities = {
+  reviewedFiles: false,
+  batchedReview: false,
+  mergeQueue: false,
+  autoMerge: false,
+  nativeStacks: false,
+  ciAnnotations: false,
+  reactions: false,
+  updateFromBase: false,
+  draftState: false,
+  attachments: false,
+};
+
+/** The only variables a local git child gets: none of the parent's credentials or git settings. */
+export const localGitEnv = (): NodeJS.ProcessEnv => ({
+  PATH: process.env.PATH ?? "",
+  LANG: "C",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: devNull,
+  GIT_TERMINAL_PROMPT: "0",
+});
+
+/** Runs git in `dir` with the allowlisted environment. */
+export type LocalGit = (args: readonly string[]) => Promise<string>;
+
+/** Runs `git update-ref --stdin` in `dir` with `commands`: every update, or none. */
+const refTransaction = (dir: string, commands: readonly string[]): Promise<void> =>
+  new Promise((done, reject) => {
+    const child = spawn("git", ["-C", dir, "update-ref", "--stdin"], {
+      env: localGitEnv(),
+      stdio: ["pipe", "ignore", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) done();
+      else reject(new Error(`git update-ref failed: ${stderr.trim()}`));
+    });
+    child.stdin.end(`${commands.join("\n")}\n`);
+  });
+
+export const localGit =
+  (dir: string): LocalGit =>
+  async (args) =>
+    (
+      await run("git", ["-C", dir, ...args], { env: localGitEnv(), encoding: "utf8" })
+    ).stdout.trim();
+
+/** The change as the local provider stores it. */
+export interface LocalChangeSeed {
+  number: number;
+  title: string;
+  body: string;
+  author: string;
+  baseBranch: string;
+  headBranch: string;
+  /** Whether the change is a draft: answered only where the column has `draftState`. */
+  draft?: boolean;
+  /** The viewer has a pending review here: their replies join it where reviews batch. */
+  viewerPendingReview?: boolean;
+  /** Reviews other people (another of the viewer's logins, say) submitted, oldest first. */
+  reviewsByOthers?: { login: string; at: string; state: ReviewEventState }[];
+  /** Review commits on the page before the first: what paging back finds. */
+  olderReviewCommits?: string[];
+  /**
+   * A thread already here, written at commit `at`: a published root with the viewer's reaction
+   * (answered only where the column has `reactions`), and the viewer's pending reply (answered
+   * only where it has `batchedReview`).
+   */
+  seededThread?: { at: string; path: string; line: number; body: string; pendingReply: string };
+  /** Commit statuses by commit: a commit not named reports no checks. */
+  statuses?: Readonly<Record<string, readonly { context: string; state: string }[]>>;
+}
+
+export interface LocalProviderOptions {
+  /** The provider's own repository: where its changes live, and the only origin it fetches. */
+  repo: string;
+  /** Who acts: the local viewer's name, with no account behind it. */
+  viewer: string;
+  now: () => string;
+  /** The provider's column; `LOCAL_TEST_COLUMN` when not given. */
+  capabilities?: ProviderCapabilities;
+  /** Test hook: runs once a merge's commit is made, before any ref moves. */
+  beforeMergeWrite?: () => Promise<void>;
+}
+
+const VERDICTS: Readonly<Record<SubmitEvent, ReviewEventState>> = {
+  COMMENT: "COMMENTED",
+  APPROVE: "APPROVED",
+  REQUEST_CHANGES: "CHANGES_REQUESTED",
+};
+
+/** A local provider holding changes in one repository. */
+export interface LocalProvider {
+  readonly capabilities: ProviderCapabilities;
+  /** Opens (creates) change `seed.number` and answers its operations. */
+  change: (seed: LocalChangeSeed) => ChangeOperations;
+  /** Opens (creates) change `seed.number` as a session's source: its operations and its fetch. */
+  source: (seed: LocalChangeSeed) => LocalSource;
+}
+
+/** Whether `patch` (a unified diff, context included) shows `anchor`'s line on its side. */
+const shownIn = (patch: string, anchor: { side: Side; line: number }): boolean =>
+  [...patch.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].some((hunk) => {
+    const [start, count] =
+      anchor.side === "LEFT" ? [hunk[1], hunk[2] ?? "1"] : [hunk[3], hunk[4] ?? "1"];
+    return anchor.line >= Number(start) && anchor.line < Number(start) + Number(count);
+  });
+
+export const createLocalProvider = ({
+  repo,
+  viewer,
+  now,
+  capabilities = LOCAL_TEST_COLUMN,
+  beforeMergeWrite,
+}: LocalProviderOptions): LocalProvider => {
+  const git = localGit(repo);
+  let ids = 0;
+  // Every change opened, by id: where a merge set's layers stand.
+  const layers = new Map<string, () => MergeLayerOutcome>();
+  const nextId = (kind: string): string => `sandbox-${kind}-${++ids}`;
+
+  const comment = (body: string, pending = false): ReviewCommentPayload => ({
+    id: nextId("comment"),
+    databaseId: null,
+    author: viewer,
+    body,
+    createdAt: now(),
+    pending,
+    viewerCanUpdate: true,
+    viewerCanDelete: true,
+    url: null,
+    reactions: [],
+  });
+
+  /** What a reader gets of `stored`: no reactions or pending comments the column lacks. */
+  const answered = <C extends { reactions: ReactionGroup[]; pending?: boolean }>(
+    stored: readonly C[],
+  ): C[] =>
+    stored
+      .filter((item) => capabilities.batchedReview || !item.pending)
+      .map((item) => (capabilities.reactions ? item : { ...item, reactions: [] }));
+
+  /** A new thread at commit `at`, anchored as `input` asks, before its comments. */
+  const threadAt = (at: string, input: NewComment): Omit<ReviewThreadPayload, "comments"> => {
+    const line = input.subjectType === "LINE" ? input : null;
+    return {
+      id: nextId("thread"),
+      path: input.path,
+      subjectType: input.subjectType,
+      line: line?.line ?? null,
+      startLine: line?.startLine ?? null,
+      originalLine: line?.line ?? null,
+      originalStartLine: line?.startLine ?? null,
+      originalCommit: at,
+      commit: at,
+      diffHunk: "",
+      side: line?.side ?? "RIGHT",
+      startSide: line?.startLine === undefined ? null : (line.startSide ?? line.side),
+      isResolved: false,
+      isOutdated: false,
+      viewerCanResolve: true,
+      viewerCanUnresolve: false,
+      commentsTruncated: false,
+    };
+  };
+
+  const change = (seed: LocalChangeSeed): ChangeOperations => {
+    const checksByCommit = async (): Promise<Map<string, CommitCheck[] | null>> =>
+      new Map(
+        (await commits(await head())).map((oid) => {
+          const statuses = seed.statuses?.[oid];
+          return [
+            oid,
+            statuses === undefined
+              ? null
+              : statuses.map(({ context, state }) => ({ kind: "status" as const, context, state })),
+          ] as const;
+        }),
+      );
+    const id = `sandbox-change-${seed.number}`;
+    const threads: ReviewThreadPayload[] = [];
+    const conversation: ConversationCommentPayload[] = [];
+    let description = seed.body;
+    const timeline: TimelineEventPayload[] = [];
+    // The viewer's submitted reviews, oldest first, with the head each was submitted at.
+    const submitted: {
+      login: string;
+      oid: string;
+      submittedAt: string;
+      state: ReviewEventState;
+    }[] = (seed.reviewsByOthers ?? []).map(({ login, at, state }) => ({
+      login,
+      oid: at,
+      submittedAt: now(),
+      state,
+    }));
+    const OLDER = "local-older-reviews";
+    let requested: string[] = [];
+    // When the change last changed (a write others see, or a push), never when it was read.
+    let updatedAt = now();
+    let lastHead: string | null = null;
+    const touch = (): void => {
+      updatedAt = now();
+    };
+    // The viewer's Viewed flags, by path, where the column has them.
+    const viewed: Record<string, string> = {};
+    let assigned: string[] = [];
+    // The change's merge into its base branch: the base it merged onto and the commit it made.
+    let merged: { at: string; base: string; head: string; commitOid: string } | null = null;
+    // Each merge's id, as its submission named it, and the commit it made.
+    const mergeCommits = new Map<string, string>();
+    let autoMerge: MergeAutoMergeInfo | null = null;
+    // The head when the change's branch was deleted: a change keeps its head without its branch.
+    let deletedHead: string | null = null;
+    layers.set(id, () => ({ number: seed.number, outcome: merged === null ? "open" : "merged" }));
+    /** `list` with `login` added once, or taken out. */
+    const toggled = (list: string[], login: string, on: boolean): string[] => [
+      ...list.filter((item) => item !== login),
+      ...(on ? [login] : []),
+    ];
+    // The viewer's unsubmitted review: only where reviews batch.
+    let pending: PendingReviewPayload | null =
+      capabilities.batchedReview && seed.viewerPendingReview === true
+        ? { id: nextId("review"), body: "" }
+        : null;
+    const pendingNamed = (reviewId: string): PendingReviewPayload => {
+      requireCapability(capabilities, "batchedReview");
+      if (pending?.id !== reviewId) throw new Error(`no pending review ${reviewId}`);
+      return pending;
+    };
+    const pendingComments = (): ReviewCommentPayload[] =>
+      threads.flatMap((t) => t.comments).filter((c) => c.pending);
+    const reviewComment = (commentId: string): ReviewCommentPayload => {
+      const found = threads.flatMap((t) => t.comments).find((c) => c.id === commentId);
+      if (!found) throw new Error(`no comment ${commentId}`);
+      return found;
+    };
+    const conversationComment = (commentId: string): ConversationCommentPayload => {
+      const found = conversation.find((c) => c.id === commentId);
+      if (!found) throw new Error(`no conversation comment ${commentId}`);
+      return found;
+    };
+    const resolving = (threadId: string, resolved: boolean): void => {
+      const thread = threads.find((t) => t.id === threadId);
+      if (!thread) throw new Error(`no thread ${threadId}`);
+      thread.isResolved = resolved;
+      thread.viewerCanResolve = !resolved;
+      thread.viewerCanUnresolve = resolved;
+    };
+    const seeded = seed.seededThread;
+    if (seeded) {
+      threads.push({
+        ...threadAt(seeded.at, {
+          path: seeded.path,
+          subjectType: "LINE",
+          line: seeded.line,
+          side: "RIGHT",
+          body: seeded.body,
+        }),
+        comments: [
+          {
+            ...comment(seeded.body),
+            reactions: [{ content: "THUMBS_UP", count: 1, viewerHasReacted: true }],
+          },
+          comment(seeded.pendingReply, true),
+        ],
+      });
+    }
+
+    // Once merged, the change's head is the one that merged, wherever its branch goes after.
+    const head = async (): Promise<string> =>
+      merged?.head ??
+      deletedHead ??
+      (await git(["rev-parse", "--verify", `${seed.headBranch}^{commit}`]));
+    /** The base the change's commits and diff are read against: where it merged, once merged. */
+    const baseOf = (): string => merged?.base ?? seed.baseBranch;
+    const commits = async (tip: string): Promise<string[]> => {
+      const out = await git(["rev-list", "--reverse", tip, "--not", baseOf()]);
+      return out === "" ? [] : out.split("\n");
+    };
+
+    const changedBetween = async (from: string, to: string, path: string): Promise<boolean> =>
+      (await git(["diff", "--name-only", from, to, "--", path])) !== "";
+
+    const open = async (): Promise<Change> => {
+      const tip = await head();
+      let additions = 0;
+      let deletions = 0;
+      const numstat = await git(["diff", "--numstat", `${baseOf()}...${tip}`]);
+      const files = numstat === "" ? [] : numstat.split("\n");
+      for (const line of files) {
+        const [added = "0", deleted = "0"] = line.split("\t");
+        additions += Number(added) || 0;
+        deletions += Number(deleted) || 0;
+      }
+      return {
+        id,
+        number: seed.number,
+        title: seed.title,
+        body: description,
+        // No site to link to: a local change has no page.
+        url: null,
+        author: { login: seed.author },
+        state: merged === null ? "open" : "merged",
+        baseBranch: seed.baseBranch,
+        headBranch: seed.headBranch,
+        head: tip,
+        commits: (await commits(tip)).map((oid) => ({ oid })),
+        additions,
+        deletions,
+        changedFiles: files.length,
+        updatedAt: movedTo(tip),
+        // A draft flag only where the column has drafts.
+        ...(capabilities.draftState ? { draft: seed.draft ?? false } : {}),
+        checks: { overall: "none", checks: [] },
+        review: reviewAt(tip),
+        lifecycle: {
+          merged:
+            merged === null
+              ? null
+              : { by: viewer, at: merged.at, commitOid: merged.commitOid, into: seed.baseBranch },
+          closedAt: null,
+        },
+        assignees: assigned.map((login) => ({ login })),
+      };
+    };
+
+    /** The change's update time, moved on by a push to `tip` since the last read. */
+    const movedTo = (tip: string): string => {
+      if (lastHead !== null && lastHead !== tip) touch();
+      lastHead = tip;
+      return updatedAt;
+    };
+
+    /**
+     * The review state at head `tip`: each reviewer's latest verdict (stale once given at
+     * another commit), and those asked since: a request supersedes the reviewer's verdict, and
+     * a review answers the request.
+     */
+    const reviewAt = (tip: string): ChangeReview => {
+      const latest = new Map(
+        submitted
+          .filter((review) => !requested.includes(review.login))
+          .map((review) => [review.login, review]),
+      );
+      const verdicts = [...latest.values()];
+      const by = (state: ReviewEventState) =>
+        verdicts.filter((review) => review.state === state).map((review) => review.login);
+      const awaiting = requested;
+      const newest = submitted.filter((review) => latest.get(review.login) === review).at(-1);
+      const approvedBy = by("APPROVED");
+      const changesRequestedBy = by("CHANGES_REQUESTED");
+      const commentedBy = by("COMMENTED");
+      return {
+        ...noReviews(),
+        decision:
+          changesRequestedBy.length > 0
+            ? "changes_requested"
+            : approvedBy.length > 0
+              ? "approved"
+              : commentedBy.length > 0
+                ? "commented"
+                : awaiting.length > 0
+                  ? "requested"
+                  : "none",
+        approvedBy,
+        changesRequestedBy,
+        commentedBy,
+        awaiting,
+        latest:
+          newest === undefined
+            ? null
+            : {
+                login: newest.login,
+                state: newest.state,
+                submittedAt: newest.submittedAt,
+                stale: newest.oid !== tip,
+              },
+        reviewers: [
+          ...awaiting.map((login) => ({
+            login,
+            state: "REQUESTED" as const,
+            reviewedCommitOid: null,
+            stale: false,
+            submittedAt: null,
+          })),
+          ...verdicts.map((review) => ({
+            login: review.login,
+            state: review.state,
+            reviewedCommitOid: review.oid,
+            stale: review.oid !== tip,
+            submittedAt: review.submittedAt,
+          })),
+        ],
+      };
+    };
+
+    /**
+     * Adds a thread at commit `at` from `input`, already placed there: pending or published.
+     * Synchronous, so a caller that has done its reads commits its change in one step.
+     */
+    const pushThread = (at: string, input: NewComment, unpublished: boolean): string => {
+      const root = comment(input.body, unpublished);
+      threads.push({ ...threadAt(at, input), comments: [root] });
+      return root.id;
+    };
+    const startPending = (body = ""): PendingReviewPayload => {
+      requireCapability(capabilities, "batchedReview");
+      if (pending) throw new ReviewAlreadyPendingError("A review is already pending here.");
+      pending = { id: nextId("review"), body };
+      return pending;
+    };
+
+    /** Refuses `input` at `at` unless `at` is a commit of the change and its diff shows the line. */
+    const place = async (at: string, input: NewComment): Promise<void> => {
+      const tip = await head();
+      // Anchored only at a commit of this change: never at one it does not hold.
+      if (!(await commits(tip)).includes(at)) {
+        throw new Error(`${at} is not a commit of change ${seed.number}`);
+      }
+      if (input.subjectType === "LINE") {
+        const base = await git(["merge-base", seed.baseBranch, at]);
+        const patch = await git(["diff", "-U3", base, at, "--", input.path]);
+        const anchors = [
+          { side: input.side, line: input.line },
+          ...(input.startLine === undefined
+            ? []
+            : [{ side: input.startSide ?? input.side, line: input.startLine }]),
+        ];
+        if (!anchors.every((anchor) => shownIn(patch, anchor))) {
+          throw new LineOutsideDiffError(
+            input,
+            "This line isn't in the change's diff: comments go on changed lines and the lines around them.",
+          );
+        }
+      }
+    };
+    const postComment = async (at: string, input: NewComment): Promise<string> => {
+      await place(at, input);
+      touch();
+      return pushThread(at, input, false);
+    };
+
+    /** The commit `branch` points at, or null when there is no such branch. */
+    const branchTip = async (branch: string): Promise<string | null> => {
+      try {
+        return await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+      } catch {
+        return null;
+      }
+    };
+    const baseTip = (): Promise<string> =>
+      git(["rev-parse", "--verify", `${seed.baseBranch}^{commit}`]);
+    /** The tree `ours` and `theirs` merge to, or null when they conflict. */
+    const mergedTree = async (ours: string, theirs: string): Promise<string | null> => {
+      try {
+        return (await git(["merge-tree", "--write-tree", ours, theirs])).split("\n")[0] ?? null;
+      } catch {
+        return null;
+      }
+    };
+    const isAncestor = async (ancestor: string, of: string): Promise<boolean> => {
+      try {
+        await git(["merge-base", "--is-ancestor", ancestor, of]);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    /** A commit of `tree` on `parents`, made as the viewer. */
+    const commitTree = (tree: string, parents: readonly string[], message: string) =>
+      git([
+        "-c",
+        `user.name=${viewer}`,
+        "-c",
+        `user.email=${viewer}@localhost`,
+        "commit-tree",
+        tree,
+        ...parents.flatMap((parent) => ["-p", parent]),
+        "-m",
+        message,
+      ]);
+    // A merge commit or one squashed commit: this provider rebases nothing onto its base.
+    const METHODS: readonly MergeMethod[] = ["MERGE", "SQUASH"];
+    const defaults = {
+      MERGE: { headline: `Merge change #${seed.number} from ${seed.headBranch}`, body: seed.title },
+      SQUASH: { headline: `${seed.title} (#${seed.number})`, body: "" },
+    };
+    const refusal = (code: MergeErrorCode, message: string): MergeSubmission => ({
+      outcome: "rejected",
+      details: { message, code },
+      origin: "ours",
+    });
+
+    return {
+      capabilities,
+      open,
+      diffBase: async ({ baseBranch, head: tip }) => {
+        try {
+          return await git(["merge-base", baseBranch, tip]);
+        } catch {
+          return null;
+        }
+      },
+      threads: async () => {
+        const tip = await head();
+        const read: ReviewThreadPayload[] = [];
+        for (const thread of structuredClone(threads)) {
+          // Outdated once its file changed between the commit it was written at and head; while
+          // current, its line is numbered at head.
+          const at = thread.originalCommit!;
+          const outdated = at !== tip && (await changedBetween(at, tip, thread.path));
+          read.push({
+            ...thread,
+            comments: answered(thread.comments),
+            isOutdated: outdated,
+            commit: outdated ? at : tip,
+          });
+        }
+        return read;
+      },
+      conversation: () => Promise.resolve(answered(structuredClone(conversation))),
+      postComment,
+      reply: (threadId, body) => {
+        const thread = threads.find((candidate) => candidate.id === threadId);
+        if (!thread) return Promise.reject(new ThreadNotOnChangeError(threadId));
+        // A reply joins the viewer's pending review where reviews batch; else it is published.
+        thread.comments.push(comment(body, pending !== null));
+        if (pending === null) touch();
+        return Promise.resolve();
+      },
+      postConversationComment: (body) => {
+        const { pending: _pending, ...rest } = comment(body);
+        conversation.push(rest);
+        touch();
+        return Promise.resolve();
+      },
+      editComment: async (commentId, body) => {
+        reviewComment(commentId).body = body;
+        touch();
+      },
+      deleteComment: async (commentId) => {
+        const thread = threads.find((t) => t.comments.some((c) => c.id === commentId));
+        if (!thread) throw new Error(`no comment ${commentId}`);
+        thread.comments = thread.comments.filter((c) => c.id !== commentId);
+        // A thread without comments is gone.
+        if (thread.comments.length === 0) threads.splice(threads.indexOf(thread), 1);
+        touch();
+      },
+      resolveThread: async (threadId) => {
+        resolving(threadId, true);
+        touch();
+      },
+      unresolveThread: async (threadId) => {
+        resolving(threadId, false);
+        touch();
+      },
+      react: async (commentId, content, on) => {
+        requireCapability(capabilities, "reactions");
+        const target = conversation.find((c) => c.id === commentId) ?? reviewComment(commentId);
+        const others = target.reactions.filter((group) => group.content !== content);
+        target.reactions = on ? [...others, { content, count: 1, viewerHasReacted: true }] : others;
+        touch();
+      },
+      editConversationComment: async (commentId, body) => {
+        conversationComment(commentId).body = body;
+        touch();
+      },
+      deleteConversationComment: async (commentId) => {
+        conversation.splice(conversation.indexOf(conversationComment(commentId)), 1);
+        touch();
+      },
+      description: async () => description,
+      setDescription: async (body) => {
+        description = body;
+        touch();
+      },
+      timeline: async () => structuredClone(timeline),
+      pendingReview: async () => (pending === null ? null : { ...pending }),
+      // Each write does its git reads first, then checks the review and changes the state in one
+      // synchronous step, so two writes in flight never both act on one review.
+      startReview: async ({ body, comments = [] }) => {
+        requireCapability(capabilities, "batchedReview");
+        const tip = await head();
+        // All or nothing: every comment is placed before the review starts.
+        for (const input of comments) await place(tip, input);
+        const review = startPending(body);
+        for (const input of comments) pushThread(tip, input, true);
+        return review.id;
+      },
+      startReviewAt: async (at, input) => {
+        requireCapability(capabilities, "batchedReview");
+        await place(at, input);
+        const review = startPending();
+        pushThread(at, input, true);
+        return review.id;
+      },
+      addToReview: async (reviewId, input) => {
+        pendingNamed(reviewId);
+        const tip = await head();
+        await place(tip, input);
+        pendingNamed(reviewId);
+        pushThread(tip, input, true);
+      },
+      addToReviewAt: async (reviewId, at, input) => {
+        pendingNamed(reviewId);
+        await place(at, input);
+        pendingNamed(reviewId);
+        pushThread(at, input, true);
+      },
+      setReviewBody: async (reviewId, body) => {
+        const published = timeline.find(
+          (event): event is TimelineReviewEvent => event.type === "review" && event.id === reviewId,
+        );
+        if (published) published.body = body;
+        else pendingNamed(reviewId).body = body;
+      },
+      submitReview: async (reviewId, event, given) => {
+        pendingNamed(reviewId);
+        const oid = await head();
+        const review = pendingNamed(reviewId);
+        const body = given ?? review.body;
+        const published = pendingComments();
+        // An approval needs nothing in it; any other verdict says something.
+        if (event !== "APPROVE" && body === "" && published.length === 0) {
+          throw new EmptyReviewError("An empty review can't be submitted.");
+        }
+        for (const item of published) item.pending = false;
+        const state = VERDICTS[event];
+        submitted.push({ login: viewer, oid, submittedAt: now(), state });
+        requested = toggled(requested, viewer, false);
+        touch();
+        timeline.push({
+          type: "review",
+          id: review.id,
+          at: now(),
+          actor: viewer,
+          state,
+          body,
+          url: null,
+          commentCount: published.length,
+          viewerCanUpdate: true,
+        });
+        pending = null;
+        return { state };
+      },
+      // The viewer's newest review, or one by another of their logins (`by` names it).
+      lastReview: async (others) => {
+        const mine = submitted.findLast(
+          (review) => review.login === viewer || others.includes(review.login),
+        );
+        return {
+          login: viewer,
+          review:
+            mine === undefined
+              ? null
+              : {
+                  oid: mine.oid,
+                  submittedAt: mine.submittedAt,
+                  state: mine.state,
+                  ...(mine.login === viewer ? {} : { by: mine.login }),
+                },
+          reviewCommits: [...new Set(submitted.map((review) => review.oid))],
+          reviewCommitsBefore: (seed.olderReviewCommits ?? []).length > 0 ? OLDER : null,
+          baseChanges: [],
+          baseTip: await git(["rev-parse", "--verify", `${seed.baseBranch}^{commit}`]),
+        };
+      },
+      olderReviewCommits: async (before) => ({
+        commits: before === OLDER ? [...(seed.olderReviewCommits ?? [])] : [],
+        before: null,
+      }),
+      // The same facts as an open, in the poller's shape; this host has no review rules.
+      status: async () => {
+        const opened = await open();
+        const { hostDecision: _none, ...review } = opened.review;
+        return {
+          headOid: opened.head,
+          updatedAt: opened.updatedAt,
+          checks: opened.checks,
+          review: { ...review, githubDecision: null },
+          lifecycle: opened.lifecycle,
+          prState: opened.state === "merged" ? "MERGED" : "OPEN",
+          ...(opened.draft === undefined ? {} : { isDraft: opened.draft }),
+          title: opened.title,
+          assignees: opened.assignees,
+          baseRefName: opened.baseBranch,
+        };
+      },
+      viewedFiles: async () => {
+        requireCapability(capabilities, "reviewedFiles");
+        return { ...viewed };
+      },
+      markViewed: async (path, on) => {
+        requireCapability(capabilities, "reviewedFiles");
+        viewed[path] = on ? "VIEWED" : "UNVIEWED";
+      },
+      requestReview: async (login) => {
+        requested = toggled(requested, login, true);
+        touch();
+      },
+      withdrawReviewRequest: async (login) => {
+        requested = toggled(requested, login, false);
+        touch();
+      },
+      assign: async (login) => {
+        assigned = toggled(assigned, login, true);
+        touch();
+      },
+      unassign: async (login) => {
+        assigned = toggled(assigned, login, false);
+        touch();
+      },
+      // The change's own participants: there is no directory of people beyond them.
+      mentionable: async (query) =>
+        [...new Set([seed.author, viewer, ...requested, ...assigned])]
+          .filter((login) => login.toLowerCase().includes(query.toLowerCase()))
+          .map((login) => ({ login })),
+      discardReview: async (reviewId) => {
+        pendingNamed(reviewId);
+        for (const thread of threads) thread.comments = thread.comments.filter((c) => !c.pending);
+        threads.splice(0, threads.length, ...threads.filter((t) => t.comments.length > 0));
+        pending = null;
+      },
+      // `base` names where a provider reads its queue: this one has no queues to read.
+      mergeGate: async (): Promise<MergeGateRead> => {
+        const tip = await head();
+        const onto = await baseTip();
+        const unmerged = merged === null;
+        const conflicted = unmerged && (await mergedTree(onto, tip)) === null;
+        const behind = unmerged && !(await isAncestor(onto, tip));
+        const headBranch = (await branchTip(seed.headBranch)) === null ? null : seed.headBranch;
+        const prState = unmerged ? "OPEN" : "MERGED";
+        const isDraft = capabilities.draftState && (seed.draft ?? false);
+        const mergeStateStatus = conflicted ? "DIRTY" : "CLEAN";
+        const gate = mergeGateFor({ state: prState, isDraft, mergeStateStatus });
+        const facts = {
+          viewerCanMergeAsAdmin: false,
+          viewerCanEnableAutoMerge: capabilities.autoMerge,
+          viewerCanDisableAutoMerge: capabilities.autoMerge,
+          effectiveTarget: seed.baseBranch,
+        };
+        return {
+          boxFor: (checks, { mergeDisabled }) => {
+            const box: Omit<MergeBoxPayload, "startActions" | "cancelActions"> = {
+              headRefOid: tip,
+              prState,
+              isDraft,
+              mergeStateStatus,
+              mergeableState: conflicted ? "CONFLICTING" : "MERGEABLE",
+              gate,
+              canMerge: canMergeGate({ gate, state: prState, isDraft }),
+              blocked: null,
+              checkCounts: checkCountsFor(checks),
+              methods: [...METHODS],
+              defaultMethod: "MERGE",
+              defaults,
+              writeAccess: true,
+              viewerCanMergeAsAdmin: false,
+              updateBranchOffered:
+                capabilities.updateFromBase && !mergeDisabled && unmerged && behind && !conflicted,
+              stackRebase: null,
+              baseRefName: seed.baseBranch,
+              effectiveTarget: seed.baseBranch,
+              headRefName: headBranch,
+              branchDeletion: {
+                automatic: false,
+                offered: headBranch !== null && headBranch !== seed.baseBranch,
+                headRefDeleted: headBranch === null,
+                fork: false,
+                defaultBranch: false,
+              },
+              autoMerge,
+              autoMergeAllowed: capabilities.autoMerge,
+              queueTarget: false,
+              mergeDisabled,
+              stack: null,
+              inQueue: null,
+            };
+            return { ...box, ...offeredActions(box, facts) };
+          },
+          // In no stack: there is no stack to rebase.
+          readStackBehind: async () => {},
+          changeId: id,
+          headBranch,
+          target: seed.baseBranch,
+          queue: { branch: seed.baseBranch, exists: false },
+          stackLayers: [],
+        };
+      },
+      // A local change never moves.
+      relocate: async () => ({ repo, number: seed.number }),
+      merge: async (request) => {
+        if (request.action === "merge_queue") {
+          requireCapability(capabilities, "mergeQueue");
+          return refusal("not_mergeable", `${seed.baseBranch} has no merge queue.`);
+        }
+        const tip = await head();
+        const onto = await baseTip();
+        // Already merged: the merge it made, as found.
+        if (merged !== null) {
+          return {
+            outcome: "already",
+            status: "merged",
+            details: { sha: merged.commitOid },
+            origin: "observed",
+          };
+        }
+        if (request.sha !== tip) {
+          return refusal("head_moved", "The change's head moved since it was read.");
+        }
+        // Whatever the gate refuses, the merge refuses: a draft here.
+        if (capabilities.draftState && seed.draft === true) {
+          return refusal("not_mergeable", "The change is a draft.");
+        }
+        if (!METHODS.includes(request.method)) {
+          return refusal("method_not_allowed", `${request.method} merges aren't offered here.`);
+        }
+        const tree = await mergedTree(onto, tip);
+        if (tree === null) return refusal("not_mergeable", "The change conflicts with its base.");
+        const message = [
+          request.commitTitle ?? defaults[request.method === "MERGE" ? "MERGE" : "SQUASH"].headline,
+          request.commitMessage ?? "",
+        ]
+          .filter((part) => part !== "")
+          .join("\n\n");
+        const commitOid = await commitTree(
+          tree,
+          request.method === "MERGE" ? [onto, tip] : [onto],
+          message,
+        );
+        await beforeMergeWrite?.();
+        try {
+          // One transaction: the base moves only from the base this merge read, and only while
+          // the head is still the one merged. Either moving meanwhile moves nothing.
+          await refTransaction(repo, [
+            "start",
+            `verify refs/heads/${seed.headBranch} ${tip}`,
+            `update refs/heads/${seed.baseBranch} ${commitOid} ${onto}`,
+            "commit",
+          ]);
+        } catch (error) {
+          if ((await branchTip(seed.headBranch)) !== tip) {
+            return refusal("head_moved", "The change's head moved while merging.");
+          }
+          if ((await branchTip(seed.baseBranch)) !== onto) {
+            return refusal("base_moved", `${seed.baseBranch} moved while merging.`);
+          }
+          // Neither moved: git itself failed (a held ref lock, say), and says why.
+          throw error;
+        }
+        merged = { at: now(), base: onto, head: tip, commitOid };
+        const mergeId = nextId("merge");
+        mergeCommits.set(mergeId, commitOid);
+        touch();
+        return { outcome: "accepted", status: "merged", uuid: mergeId, origin: "ours" };
+      },
+      mergeResult: async (mergeId) => {
+        const sha = mergeCommits.get(mergeId);
+        return sha === undefined
+          ? { kind: "not_found" }
+          : { kind: "status", status: "merged", sha };
+      },
+      mergeSetLayers: async (changeIds) =>
+        changeIds.flatMap((changeId) => {
+          const layer = layers.get(changeId);
+          return layer === undefined ? [] : [layer()];
+        }),
+      branchHead: branchTip,
+      deleteBranch: async (branch) => {
+        // Only the change's own head branch, never its base or another change's.
+        if (branch !== seed.headBranch || branch === seed.baseBranch) {
+          throw new MergeWriteRefusedError("forbidden", `${branch} is not this change's branch.`);
+        }
+        const tip = await head();
+        await git(["update-ref", "-d", `refs/heads/${branch}`, tip]);
+        deletedHead = tip;
+        touch();
+      },
+      enableAutoMerge: async ({ expectedHeadOid, mergeMethod }) => {
+        requireCapability(capabilities, "autoMerge");
+        if ((await head()) !== expectedHeadOid) {
+          throw new MergeWriteRefusedError(
+            "head_moved",
+            "The change's head moved since it was read.",
+          );
+        }
+        autoMerge = { enabledAt: now(), mergeMethod: mergeMethod ?? null, login: viewer };
+        touch();
+        return autoMerge;
+      },
+      disableAutoMerge: async () => {
+        requireCapability(capabilities, "autoMerge");
+        autoMerge = null;
+        touch();
+      },
+      dequeue: async () => {
+        requireCapability(capabilities, "mergeQueue");
+        throw new MergeWriteRefusedError("not_mergeable", "The change is in no merge queue.");
+      },
+      updateBranch: async ({ expectedHeadOid, method }) => {
+        requireCapability(capabilities, "updateFromBase");
+        const tip = await head();
+        const onto = await baseTip();
+        if (tip !== expectedHeadOid) {
+          throw new MergeWriteRefusedError(
+            "head_moved",
+            "The change's head moved since it was read.",
+          );
+        }
+        if (await isAncestor(onto, tip)) {
+          throw new MergeWriteRefusedError(
+            "already_up_to_date",
+            "The change is up to date with its base.",
+          );
+        }
+        if (method !== "MERGE") {
+          throw new MergeWriteRefusedError(
+            "method_not_allowed",
+            "Only a merge brings a change up to date here.",
+          );
+        }
+        const tree = await mergedTree(tip, onto);
+        if (tree === null) {
+          throw new MergeWriteRefusedError(
+            "update_conflict",
+            "The change conflicts with its base.",
+          );
+        }
+        const commitOid = await commitTree(
+          tree,
+          [tip, onto],
+          `Merge ${seed.baseBranch} into ${seed.headBranch}`,
+        );
+        await git(["update-ref", `refs/heads/${seed.headBranch}`, commitOid, tip]);
+        touch();
+      },
+      // The local viewer, with no account behind it.
+      viewer: async () => viewer,
+      // No CI runs here: a commit reports only the statuses seeded on it, else no checks.
+      commitChecks: async () => checksByCommit(),
+      commitChecksFirstPage: async () => ({ checks: await checksByCommit(), cursor: null }),
+      moreCommitChecks: async (firstPage) => new Map(firstPage),
+      checkAnnotations: async (commit) => {
+        requireCapability(capabilities, "ciAnnotations");
+        return mapCheckSuites(commit, []);
+      },
+      rebaseStackLayer: async () => {
+        requireCapability(capabilities, "nativeStacks");
+        throw new MergeWriteRefusedError("not_mergeable", "The change is in no stack.");
+      },
+      queueExists: async () => {
+        requireCapability(capabilities, "mergeQueue");
+        return false;
+      },
+    };
+  };
+
+  // Every branch of the provider's own repository into the clone, with the allowlisted env.
+  const fetchBranches = async (dir: string): Promise<void> => {
+    if (resolve(dir) === resolve(repo)) return;
+    await localGit(dir)(["fetch", "--no-tags", repo, "+refs/heads/*:refs/local-provider/*"]);
+  };
+
+  const source = (seed: LocalChangeSeed): LocalSource => ({
+    provider: "local",
+    operations: change(seed),
+    fetch: async (dir, opened) => {
+      await fetchBranches(dir);
+      const base = await git(["merge-base", opened.baseBranch, opened.head]);
+      const listed = await git(["rev-list", "--reverse", opened.head, "--not", base]);
+      return {
+        head: opened.head,
+        base,
+        baseIsMergeBase: true,
+        history: "full",
+        commits: listed === "" ? [] : listed.split("\n").map((oid) => ({ oid })),
+      };
+    },
+    fetchCommit: async (dir, oid) => {
+      await fetchBranches(dir);
+      return localGit(dir)(["cat-file", "-e", `${oid}^{commit}`]).then(
+        () => true,
+        () => false,
+      );
+    },
+  });
+
+  return { capabilities, change, source };
+};

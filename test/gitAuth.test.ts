@@ -1175,12 +1175,15 @@ void test("C1 product path: createOpenFn eager clone over loopback HTTPS stub se
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     github: {
       account,
-      pullRequestFor: async () => ({
-        id: "PR_1",
-        number: 1,
-        baseRefName: "main",
-        headRefOid: "a".repeat(40),
-        commits: [{ oid: "a".repeat(40) }],
+      pullRequestLocated: async () => ({
+        repo: "owner/repo",
+        pr: {
+          id: "PR_1",
+          number: 1,
+          baseRefName: "main",
+          headRefOid: "a".repeat(40),
+          commits: [{ oid: "a".repeat(40) }],
+        },
       }),
     } as unknown as import("../src/github.ts").GitHub,
     historyPolicy: () => "eager",

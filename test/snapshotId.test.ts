@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import { writeFileSync, readFileSync } from "node:fs";
@@ -74,12 +75,12 @@ void test("a fresh build and a Refresh mint different snapshotIds; a restore kee
   const dummySession: Session = {
     snapshotId: "saved-snapshot-123",
     repo: "octo/smoke",
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [{ oid: c2.oid, messageHeadline: "c2" }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseOid,
     head: c2.oid,
     state: dummyState,
@@ -475,12 +476,12 @@ void test("a mutation response's snapshotId is the producing session's: replace 
   const sessionA: Session = {
     snapshotId: "snapshot-A",
     repo: "octo/smoke",
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [{ oid: headOid, messageHeadline: "c1" }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseOid,
     head: headOid,
     state: dummyState,
@@ -502,12 +503,12 @@ void test("a mutation response's snapshotId is the producing session's: replace 
   const sessionB: Session = {
     snapshotId: "snapshot-B",
     repo: "octo/smoke",
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [{ oid: c2.oid, messageHeadline: "c2" }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseOid,
     head: c2.oid,
     state: dummyState,

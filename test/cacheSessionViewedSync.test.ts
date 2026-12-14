@@ -1,6 +1,7 @@
 // Regression tests for Group 2a-2c: shared cache joiner isolation, sessionCache you/reviewId,
 // and Spec §5/§13 owedTo Viewed sync on "Choose another".
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -149,7 +150,7 @@ const makeFakeSession = (
   return {
     snapshotId: "snap-1",
     repo,
-    pr,
+    ...sessionChangeOf(pr),
     head: HEAD,
     base: BASE,
     dir,

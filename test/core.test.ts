@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync, mkdirSync, utimesSync } from "node:fs";
@@ -980,8 +981,8 @@ const makeFakeSession = (
   const account = fakeAccount();
   return {
     repo: "o/r",
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test double
-    pr: {} as import("../src/review.ts").Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({} as unknown as Parameters<typeof sessionChangeOf>[0]),
     head,
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),

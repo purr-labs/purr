@@ -457,6 +457,10 @@ void test("after octocat's outbox replay on a PR served as hubot, the re-read ba
   await openPr2AsHubot(s);
   assert.equal(pr2Baseline(s), undefined);
   s.gh.respondAlways(
+    "ReviewThreadPullRequest(",
+    JSON.stringify({ data: { node: { pullRequest: { id: "PR_smoke2" } } } }),
+  );
+  s.gh.respondAlways(
     "addPullRequestReviewThreadReply(",
     JSON.stringify({ data: { addPullRequestReviewThreadReply: { comment: { id: "C" } } } }),
   );

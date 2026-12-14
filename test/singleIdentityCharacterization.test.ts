@@ -414,10 +414,12 @@ const EXPECTED: StepLog[] = [
 ];
 
 /** The scripted run, steps 0 to 11, through `recorder`'s `call` and `step`. */
+/** `beforeLastPost`: runs just before the last step's post, whose answer the script returns. */
 const runScript = async (
   s: SingleIdentity,
   { call, step }: Pick<ReturnType<typeof recorder>, "call" | "step">,
-): Promise<void> => {
+  { beforeLastPost }: { beforeLastPost?: () => void } = {},
+): Promise<Record<string, unknown>> => {
   /** The device flow, approved at once, gets `token`, which GitHub says is `login`'s. */
   const signIn = async (token: string, login: string): Promise<void> => {
     s.nextSignIn(token, { id: `U_${login}`, login });
@@ -494,8 +496,10 @@ const runScript = async (
 
   await call("POST", "/api/auth/sign-out");
   await signIn("token_hubot", "hubot");
-  await call("POST", "/review/conversation", { body: "Posted as hubot" });
+  beforeLastPost?.();
+  const posted = await call("POST", "/review/conversation", { body: "Posted as hubot" });
   await step("11 sign out, sign in as hubot, post");
+  return posted;
 };
 
 void test("one identity: open, write, outbox, rejection, keychain refusal and signing in again", async (t) => {
@@ -503,6 +507,15 @@ void test("one identity: open, write, outbox, rejection, keychain refusal and si
   const rec = recorder(s);
   await runScript(s, rec);
   assert.deepEqual(rec.log, EXPECTED);
+});
+
+void test("a post's own reread goes ahead of the background Viewed read: three GraphQL requests left after its status read confirm it", async (t) => {
+  const s = await startSingleIdentity(t, "purr-single-identity-quota-");
+  const posted = await runScript(s, recorder(s), {
+    beforeLastPost: () => s.gh.limitGraphqlAfter("PurrPullRequestStatus", 3),
+  });
+  assert.equal(posted.offline, undefined, JSON.stringify(posted).slice(0, 300));
+  assert.equal(posted.writeUnconfirmed, undefined);
 });
 
 /**

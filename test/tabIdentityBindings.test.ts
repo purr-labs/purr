@@ -461,7 +461,7 @@ void test("a migrated PR keeps no state captured from the default account", asyn
   // Commit checks tagged with the default's generation, which a fresh pinned account repeats.
   const sentinel = "f".repeat(40);
   entry1.session.commitChecks = new Map([
-    [sentinel, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
+    [sentinel, [{ kind: "run", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
   ]);
   entry1.session.commitChecksGeneration = s.gh.account.generation();
 

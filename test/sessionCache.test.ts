@@ -1,4 +1,6 @@
 import { test, type TestContext } from "node:test";
+import { editSessionPr, sessionChangeOf } from "./helpers/sessionChange.ts";
+import { withoutCursor } from "../src/providers/operations.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -18,7 +20,8 @@ import type {
   ReviewThreadPayload,
 } from "@purr/api-types";
 
-import type { PullRequest, StatusCheckRollupItem } from "../src/github.ts";
+import type { PullRequest } from "../src/github.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
 import type { Session } from "../src/review.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { splitReviewPayload } from "../src/prLayers.ts";
@@ -122,7 +125,7 @@ const makeFakeSession = (
   };
   return {
     repo,
-    pr: fakePullRequest(repo, number),
+    ...sessionChangeOf(fakePullRequest(repo, number)),
     head: "1111111111111111111111111111111111111111",
     base: "0000000000000000000000000000000000000000",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -196,10 +199,10 @@ void test("saveSession and loadSession round-trip session data and review payloa
   const cloneDir = tmpDir(t, "purr-repo-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
 
-  const fakeChecks = new Map<string, StatusCheckRollupItem[] | null>([
+  const fakeChecks = new Map<string, CommitCheck[] | null>([
     [
       "1111111111111111111111111111111111111111",
-      [{ __typename: "CheckRun", name: "ci", conclusion: "SUCCESS" }],
+      [{ kind: "run", name: "ci", conclusion: "SUCCESS" }],
     ],
   ]);
 
@@ -266,6 +269,57 @@ void test("saveSession and loadSession round-trip session data and review payloa
   assert.equal(restored.session.commitChecks.size, 1);
   assert.deepEqual(restored.session.state, savedState);
   assert.deepEqual(restored.reviewPayload, fakeReview);
+});
+
+void test("loadSession reads a check stored before checks had a kind as GitHub reported it", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const oid = "1".repeat(40);
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    readdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
+  };
+  const session = makeFakeSession("octo/widget", 7, cloneDir, {
+    commitChecks: new Map([[oid, [{ kind: "status", context: "ci/legacy", state: "SUCCESS" }]]]),
+  });
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
+  // As an older purr wrote it: GitHub's own context, no kind.
+  const stored = readdirSync(cache, { recursive: true, encoding: "utf8" })
+    .map((name) => join(cache, name))
+    .filter(
+      (path) => path.endsWith(".json") && /"kind":\s*"status"/.test(readFileSync(path, "utf8")),
+    );
+  assert.equal(stored.length, 1);
+  writeFileSync(
+    stored[0]!,
+    readFileSync(stored[0]!, "utf8").replace(/"kind":\s*"status"/, '"__typename": "StatusContext"'),
+  );
+
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    session.account,
+    deps,
+  );
+  if (restored.outcome !== "restored") throw new Error("expected restored");
+  assert.equal(restored.session.commitChecks?.get(oid)?.[0]?.kind, "status");
 });
 
 void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a missing one (a cache written before this field existed) as unknown, may page", async (t) => {
@@ -707,8 +761,8 @@ const viewerFacingReview = (canEdit: boolean): ReviewPayload => ({
   ],
 });
 
-const layerChecks: [string, StatusCheckRollupItem[] | null][] = [
-  [HEAD, [{ __typename: "CheckRun", name: "ci", conclusion: "SUCCESS" }]],
+const layerChecks: [string, CommitCheck[] | null][] = [
+  [HEAD, [{ kind: "run", name: "ci", conclusion: "SUCCESS" }]],
 ];
 
 /** Today's (version 2) single-file format, as an older build wrote it. */
@@ -747,7 +801,7 @@ const readJson = (path: string): Record<string, unknown> => JSON.parse(readFileS
 const persistedFields = (s: Session) => ({
   snapshotId: s.snapshotId,
   repo: s.repo,
-  pr: s.pr,
+  source: s.source,
   head: s.head,
   base: s.base,
   dir: s.dir,
@@ -888,7 +942,9 @@ void test("v2 file for another principal migrates shared part only", async (t) =
     await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), bob, deps),
   );
   assert.equal(restored.viewerStale, true);
-  assert.deepEqual(restored.session.pr, fakePullRequest("octo/widget", 7));
+  const restoredSource = restored.session.source;
+  assert.ok(restoredSource.provider === "github");
+  assert.deepEqual(restoredSource.pr, fakePullRequest("octo/widget", 7));
   assert.equal(restored.session.head, HEAD);
   assert.deepEqual(restored.session.commitChecks, new Map(layerChecks));
   assert.equal(restored.session.principal, undefined);
@@ -1566,7 +1622,7 @@ void test("a restored session drops a bot author URL that is not on the configur
   const owner = { scope: createDisposerScope(), account };
   const restoreWithAuthorUrl = async (url: string) => {
     const session = makeFakeSession("octo/widget", 7, cloneDir, { owner, account });
-    session.pr = { ...session.pr, author: { is_bot: true, login: "ci", url } };
+    editSessionPr(session, { author: { is_bot: true, login: "ci", url } });
     sessionCache.saveSession(
       ref,
       session,
@@ -1589,13 +1645,63 @@ void test("a restored session drops a bot author URL that is not on the configur
   // A legacy session saved with the synthetic github.com URL: the stale URL goes, and the
   // byline falls back to the configured origin.
   assert.deepEqual(await restoreWithAuthorUrl("https://github.com/apps/ci"), {
-    is_bot: true,
+    isBot: true,
     login: "ci",
   });
   // GitHub's own URL on the origin is kept exactly.
   assert.deepEqual(await restoreWithAuthorUrl("https://ghe.example:8443/apps/acme-ci"), {
-    is_bot: true,
+    isBot: true,
     login: "ci",
     url: "https://ghe.example:8443/apps/acme-ci",
   });
+});
+
+void test("a saved session keeps what it learned since GitHub answered: every commit, no page left, an edited description", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const account = fakeAccount();
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    readdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account },
+  };
+  const session = makeFakeSession("octo/widget", 7, cloneDir, {
+    owner: { scope: createDisposerScope(), account },
+    account,
+  });
+  // GitHub answered the first page, with a next one to read.
+  editSessionPr(session, {
+    body: "as opened",
+    commits: [{ oid: "a".repeat(40) }],
+    commitsEndCursor: "cursor-1",
+  });
+  // Since then: the rest of the commits were read, and the description was edited.
+  session.pr = {
+    ...withoutCursor(session.pr),
+    body: "edited",
+    commits: [{ oid: "a".repeat(40) }, { oid: "b".repeat(40) }],
+  };
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, account),
+    testWriterContext(session),
+  );
+
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the file this test just wrote
+  const saved = readJson(sessionCache.sessionCacheFile(ref, deps)).pr as Record<string, unknown>;
+  assert.equal(saved.body, "edited");
+  assert.deepEqual(saved.commits, [{ oid: "a".repeat(40) }, { oid: "b".repeat(40) }]);
+  assert.equal(saved.commitsEndCursor, undefined);
 });

@@ -17,19 +17,13 @@ import { join } from "node:path";
 import { normalizeHost, validateHost } from "./account/hostProfile.ts";
 import { defaultGitRunner } from "./git.ts";
 import { defaultSshHostOf, parseRepoUrl } from "./repoResolve.ts";
-import { saveOutbox, type Outbox } from "./outbox.ts";
+import { outboxFromDisk, saveOutbox } from "./outbox.ts";
 import { isStateFileName, OUTBOX_SUFFIX } from "./prFiles.ts";
 
 export type StorageKind = "state" | "cache" | "repos";
 
 const isRecord = (val: unknown): val is Record<string, unknown> =>
   typeof val === "object" && val !== null;
-
-const isOutboxLike = (val: unknown): val is Outbox =>
-  isRecord(val) &&
-  typeof val.repo === "string" &&
-  typeof val.number === "number" &&
-  Array.isArray(val.entries);
 
 export const userStateDir = (env: NodeJS.ProcessEnv = process.env): string =>
   join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "purr");
@@ -211,9 +205,8 @@ export const importLegacy = async (host: string): Promise<{ copied: string[]; ke
           try {
             const stat = statSync(sourcePath);
             const raw = readFileSync(sourcePath, "utf8");
-            const outboxParsed: unknown = JSON.parse(raw);
-            if (isOutboxLike(outboxParsed)) {
-              const outbox = outboxParsed;
+            const outbox = outboxFromDisk(JSON.parse(raw));
+            if (outbox) {
               const qualifying = outbox.entries.filter(
                 (item) => !item.owner && item.importedTo === undefined,
               );

@@ -1,4 +1,5 @@
 /* oxlint-disable typescript/no-unsafe-type-assertion */
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -83,7 +84,10 @@ void test("getBlobLineMap & peekBlobLineMap: product path caches mapping and pee
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -122,7 +126,10 @@ void test("checkAttrForcesText: product path caches check-attr per path", async 
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "b",
     head: "h",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -154,7 +161,10 @@ void test("scopeDiffCache: prefetchScopeDiff warms cache, cachedScopeDiff peeks,
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -194,7 +204,10 @@ void test("projectMarks: product path memoizes on immutable marks array referenc
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({
@@ -288,7 +301,10 @@ void test("unplacedReviewCount: product path caches known blobs per session", as
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [{ oid: c2.oid }] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [{ oid: c2.oid }] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({

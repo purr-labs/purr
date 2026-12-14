@@ -1,6 +1,7 @@
 // File incarnations: a rename continues a file under a new path, while a
 // later add at a renamed-away or deleted path starts a different file.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -198,7 +199,9 @@ void test("a session whose history build fails is not cached as an empty chain",
   const session: Session = {
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "pr_1", number: 1, commits: [{ oid: c1 }] } as unknown as Session["pr"],
+    ...sessionChangeOf({ id: "pr_1", number: 1, commits: [{ oid: c1 }] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base,
     head: c1,
     ...withLedger(

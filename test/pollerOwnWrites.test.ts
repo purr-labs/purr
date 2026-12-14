@@ -1,3 +1,4 @@
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -5,7 +6,7 @@ import { createPoller } from "../src/poller.ts";
 import type { PrStatus, QueueObservation } from "../src/poller.ts";
 import type { PrRef } from "../src/sessions.ts";
 import type { Account } from "../src/account/account.ts";
-import { pollObservationFrom } from "../src/server.ts";
+import { pollObservationFrom } from "../src/providers/github/status.ts";
 import { normalizePullRequestStatus } from "../src/github.ts";
 import { mapGhPullRequestStatusFromNode } from "../src/prQueries.ts";
 import { computeReviewers, deriveReviewState } from "../src/reviewState.ts";
@@ -434,7 +435,10 @@ void test("a head move first seen by the actual acknowledgement mapper becomes a
       baseRefName: "main",
     }),
   );
-  void p.acknowledgeOwnUpdate(p.beginObservation(REF), pollObservationFrom(reread));
+  void p.acknowledgeOwnUpdate(
+    p.beginObservation(REF),
+    pollObservationFrom(reread, PROVIDER_COLUMNS.github),
+  );
   p.endOwnMutation(REF);
   assert.equal(
     p.checks(REF).headOid,
@@ -852,6 +856,7 @@ void test("a full acknowledgement with unknown mergeability does not retain the 
         mergeStateStatus: "CLEAN",
       }),
     ),
+    PROVIDER_COLUMNS.github,
   );
   const after = pollObservationFrom(
     normalizePullRequestStatus(
@@ -865,6 +870,7 @@ void test("a full acknowledgement with unknown mergeability does not retain the 
         mergeStateStatus: null,
       }),
     ),
+    PROVIDER_COLUMNS.github,
   );
   assert.equal(after.mergeable, undefined);
   assert.equal(after.mergeStateStatus, undefined);

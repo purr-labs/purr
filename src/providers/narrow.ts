@@ -9,7 +9,12 @@
 // timeline items), caches it, or chooses a read or a target by it. Saved copies go through the
 // same function when they are loaded. Route refusals stay in `server.ts`.
 
-import type { ProviderCapabilities, ProviderCapability, ReviewPayload } from "@purr/api-types";
+import type {
+  ProviderCapabilities,
+  ProviderCapability,
+  ReviewPayload,
+  ReviewThreadPayload,
+} from "@purr/api-types";
 
 /** What carries one capability's data. */
 interface Family {
@@ -84,6 +89,22 @@ export const narrowProviderData = <T>(data: T, capabilities: ProviderCapabilitie
 };
 
 /**
+ * Review threads as a provider without pending reviews holds them: no pending comment, and no
+ * thread left with nothing else in it. The very same threads when `batchedReview` is on.
+ */
+export const narrowReviewThreads = (
+  threads: ReviewThreadPayload[],
+  capabilities: ProviderCapabilities,
+): ReviewThreadPayload[] => {
+  if (capabilities.batchedReview) return threads;
+  return threads.flatMap((thread) => {
+    const comments = thread.comments.filter((comment) => !comment.pending);
+    if (comments.length === thread.comments.length) return [thread];
+    return comments.length === 0 ? [] : [{ ...thread, comments }];
+  });
+};
+
+/**
  * A review payload assembled from reads already narrowed as they were parsed: without pending
  * reviews, no pending review, no pending comment, and no thread left with nothing else in it.
  */
@@ -95,11 +116,7 @@ export const narrowReviewPayload = (
   return {
     ...payload,
     pending: null,
-    threads: payload.threads.flatMap((thread) => {
-      const comments = thread.comments.filter((comment) => !comment.pending);
-      if (comments.length === thread.comments.length) return [thread];
-      return comments.length === 0 ? [] : [{ ...thread, comments }];
-    }),
+    threads: narrowReviewThreads(payload.threads, capabilities),
   };
 };
 
