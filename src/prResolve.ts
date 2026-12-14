@@ -16,7 +16,12 @@ import {
 } from "@purr/github-refs";
 
 import { notAPullRequestOn } from "./github.ts";
-import { wireRef, type Resolution } from "./providers/dispatch.ts";
+import {
+  wireRef,
+  type ChangeRefusal,
+  type Resolution,
+  type WireRef,
+} from "./providers/dispatch.ts";
 import { githubWireRef, type WireOf } from "./providers/github/wireKeys.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import type { PrRef } from "./sessions.ts";
@@ -85,22 +90,29 @@ export const wiredPrText = (
 };
 
 /**
- * The `pr` param of a location hash (`#pr=<locator>&…`, or the legacy `owner/repo/N`), decoded;
- * undefined for text that is no such hash.
+ * What `input` names a change by, as `resolvePrText` reads it: a location hash's decoded `pr`
+ * param (`#pr=<locator>&…`, or the legacy `owner/repo/N`; `fromHash`), or the trimmed text
+ * itself. The server classifies a resolve's change from this too, so a local change named either
+ * way is answered without the account.
  */
-const hashPrParam = (text: string): string | undefined => {
-  if (!text.startsWith("#")) return undefined;
-  return new URLSearchParams(text.slice(1)).get("pr") ?? undefined;
+export const prTextSubject = (input: string): { subject: string; fromHash: boolean } => {
+  const text = input.trim();
+  const param = text.startsWith("#") ? new URLSearchParams(text.slice(1)).get("pr") : null;
+  return param === null ? { subject: text, fromHash: false } : { subject: param, fromHash: true };
 };
 
 /**
- * What `input` names a change by, as `resolvePrText` reads it: a location hash's decoded `pr`
- * param, or the trimmed text itself. The server classifies a resolve's change from this too, so
- * a local change named either way is answered without the account.
+ * The change locator-shaped `text` names, as the dispatcher resolves it (`resolveLocator`), with
+ * its ref, or why none; undefined for text of no locator's shape. A locator is the dispatcher's,
+ * before anything reads it as GitHub's: a local change's needs no repository lookup or account.
  */
-export const prTextSubject = (input: string): string => {
-  const text = input.trim();
-  return hashPrParam(text) ?? text;
+export const locatedPrText = async (
+  text: string,
+  resolveLocator: PrResolveDeps["resolveLocator"],
+): Promise<{ ref: WireRef } | { refused: ChangeRefusal } | undefined> => {
+  if (locatorProvider(text) === null) return undefined;
+  const resolution = await resolveLocator(text);
+  return "refused" in resolution ? resolution : { ref: wireRef(resolution.id) };
 };
 
 /**
@@ -117,21 +129,17 @@ export const resolvePrText = async (
     return "ref" in wired ? wired : refused("unresolved", wired.reason);
   };
 
-  // A locator is the dispatcher's, before anything reads it as GitHub's: a local change's
-  // locator never reaches a GitHub argument lookup. A location hash's `pr` is a locator first,
-  // whichever provider it names; only then the legacy `owner/repo/N`.
-  const fromHash = hashPrParam(text);
-  const subject = fromHash ?? text;
-  if (locatorProvider(subject) !== null) {
-    const resolution = await deps.resolveLocator(subject);
-    if ("refused" in resolution) {
-      const { code, error } = resolution.refused;
-      return refused(code === "unserved-host" ? "not-on-host" : "unresolved", error);
-    }
-    return { ref: wireRef(resolution.id) };
+  // A local change's locator never reaches a GitHub argument lookup. A location hash's `pr` is a
+  // locator first, whichever provider it names; only then the legacy `owner/repo/N`.
+  const { subject, fromHash } = prTextSubject(text);
+  const located = await locatedPrText(subject, deps.resolveLocator);
+  if (located !== undefined && "refused" in located) {
+    const { code, error } = located.refused;
+    return refused(code === "unserved-host" ? "not-on-host" : "unresolved", error);
   }
-  if (fromHash !== undefined) {
-    const param = parsePrParam(fromHash);
+  if (located !== undefined) return located;
+  if (fromHash) {
+    const param = parsePrParam(subject);
     const legacy = param && canonicalPrRef(param);
     if (legacy) return found(legacy);
     return refused("unresolved", "the location names no pull request");

@@ -245,7 +245,13 @@ import {
 import { createMergedBrowser, extractBrowseTarget, pickAllBrowseIdentity } from "./browseMerged.ts";
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
-import { parsePrText, prTextSubject, resolvePrText, wiredPrText } from "./prResolve.ts";
+import {
+  locatedPrText,
+  parsePrText,
+  prTextSubject,
+  resolvePrText,
+  wiredPrText,
+} from "./prResolve.ts";
 import {
   actingWithKeys,
   authWithKeys,
@@ -4212,7 +4218,7 @@ const CHANGE_INPUTS: Readonly<Record<string, ChangeInputs>> = {
   "POST /api/pr/open": { body: true, texts: (_url, body) => [asOpenBody(body).ref] },
   "POST /api/prs/resolve": {
     body: true,
-    texts: (_url, body) => [prTextSubject(asResolveBody(body).text)],
+    texts: (_url, body) => [prTextSubject(asResolveBody(body).text).subject],
   },
   "PUT /api/presence": {
     body: true,
@@ -11497,12 +11503,13 @@ export const startServer = async ({
      */
     "POST /api/pr/open": async (_url, body): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
-      // A locator is the dispatcher's: a local change needs no repository lookup or account.
-      if (locatorProvider(text.trim()) !== null) {
-        const resolution = await changeDispatch.resolveLocator(text.trim());
-        if ("refused" in resolution) throw new ChangeRefusedError(resolution.refused);
-        return { ref: wireRef(resolution.id) };
+      const located = await locatedPrText(text.trim(), (locator) =>
+        changeDispatch.resolveLocator(locator),
+      );
+      if (located !== undefined && "refused" in located) {
+        throw new ChangeRefusedError(located.refused);
       }
+      if (located !== undefined) return located;
       // Bare numbers scope to gh's resolved base repo (upstream in a fork). A URL opens only when
       // it is on the configured host's web origin, and an `/issues/N` link opens as PR N: GitHub
       // serves a PR at its issue URL too, and a comment link the reader clicks is one the server
