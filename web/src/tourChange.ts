@@ -1,8 +1,10 @@
 // Following a demo tour's change to the one that replaced it. A tour change is opened by a ref
 // this window learned (an offer, or the change a reset answered), and the server may have made
 // another in its place since: then that tab's session is refused as no longer served, and the
-// change the landing data offers now is opened instead. Where each opens is decided as it opens,
-// after every wait, from what is shown then.
+// change the landing data offers now for the same demo scenario is opened instead (each
+// scenario's change is replaced on its own, so another scenario's offer is never its
+// replacement). Where each opens is decided as it opens, after every wait, from what is shown
+// then.
 
 import { useEffect } from "react";
 import { useQueries } from "@tanstack/react-query";
@@ -13,7 +15,7 @@ import type { PrTab } from "./lib/prRef.ts";
 import { bootQuery } from "./queries/boot.ts";
 import { sessionQuery } from "./queries/session.ts";
 import { queryClient } from "./queryClient.ts";
-import { closeTab, endTourFollows, followTourChange, useUi } from "./store.ts";
+import { closeTab, endTourFollows, followTourChange, useUi, type TourFollow } from "./store.ts";
 
 /** Whether `locator`'s review is what the user sees: its tab, and no commit tab opened over it. */
 export const reviewShown = (locator: string): boolean => {
@@ -27,51 +29,69 @@ const shownView = (): string => {
   return JSON.stringify([pr?.locator ?? null, activeCommit]);
 };
 
-/** The tour change the landing data offers now, read afresh, other than `replaced`. */
-export const currentTourChange = async (replaced: string): Promise<PrTab | undefined> =>
+/**
+ * The tour change the landing data offers now for demo scenario `scenario` (null: a tour offer
+ * that names none), read afresh, other than `replaced`.
+ */
+export const currentTourChange = async (
+  scenario: string | null,
+  replaced: string,
+): Promise<PrTab | undefined> =>
   (await queryClient.fetchQuery({ ...bootQuery(), staleTime: 0 })).localChanges.find(
-    (offer) => offer.tour && offer.ref.locator !== replaced,
+    (offer) =>
+      offer.tour && (offer.scenario?.id ?? null) === scenario && offer.ref.locator !== replaced,
   )?.ref;
 
 /**
- * Opens tour change `ref`, in the foreground or the background, and follows it until its session
- * first answers (`useTourFollow`).
+ * Opens tour change `ref` of demo scenario `scenario`, in the foreground or the background, and
+ * follows it until its session first answers (`useTourFollow`).
  */
-export const openTourChange = (ref: PrTab, foreground: boolean): void => {
+export const openTourChange = (ref: PrTab, foreground: boolean, scenario: string | null): void => {
   if (foreground) openPr(ref);
   else openPrBackground(ref);
-  followTourChange(ref.locator);
+  followTourChange(ref.locator, scenario);
 };
 
 /**
- * Opens `next` in place of tour change `old`, in the foreground when `foreground`, and closes
- * `old`'s tab unless it is still the active one (a commit tab opened over it is shown, so it
- * stays, showing its change gone).
+ * Opens `next` in place of tour change `old`, both of demo scenario `scenario`, in the foreground
+ * when `foreground`, and closes `old`'s tab unless it is still the active one (a commit tab opened
+ * over it is shown, so it stays, showing its change gone).
  */
-export const replaceTourChange = (old: PrTab, next: PrTab, foreground: boolean): void => {
-  openTourChange(next, foreground);
+export const replaceTourChange = (
+  old: PrTab,
+  next: PrTab,
+  foreground: boolean,
+  scenario: string | null,
+): void => {
+  openTourChange(next, foreground, scenario);
   if (useUi.getState().pr?.locator !== old.locator) closeTab(old);
 };
 
 /**
- * A followed tour change refused as no longer served: its tab, which has nothing to show, is
- * closed at once, the landing data read again, and the change it offers now opened in its place.
+ * A followed tour change of demo scenario `scenario` refused as no longer served: its tab, which
+ * has nothing to show, is closed at once, the landing data read again, and the change it offers
+ * now for that scenario opened in its place.
  * In the foreground only when the refused one's review was shown and the view (the tab shown and
  * any commit tab over it) is the same after the read as right after the refused tab closed;
  * changes between those two moments that end where they started are not seen.
  */
-const followRefused = (refused: PrTab): void => {
+const followRefused = (refused: PrTab, scenario: string | null): void => {
   const shown = reviewShown(refused.locator);
   closeTab(refused);
   const left = shownView();
-  void currentTourChange(refused.locator).then(
+  void currentTourChange(scenario, refused.locator).then(
     (next) => {
-      if (next !== undefined) replaceTourChange(refused, next, shown && shownView() === left);
+      if (next !== undefined) {
+        replaceTourChange(refused, next, shown && shownView() === left, scenario);
+      }
     },
     // Unreachable: what is shown stays, and the landing offers what it holds, to try again.
     () => {},
   );
 };
+
+const followOf = (followed: readonly TourFollow[], locator: string): TourFollow | undefined =>
+  followed.find((follow) => follow.locator === locator);
 
 /** How a followed tour change's session first answered: refused as no longer served, or otherwise. */
 type FollowOutcome = "refused" | "answered" | null;
@@ -100,11 +120,15 @@ export const useTourFollow = (): void => {
   // Selected narrowly: the app shell renders again for a followed change's tab only, never for
   // other tabs opening and closing.
   const followed = useUi(
-    useShallow((state) => state.tabs.filter((tab) => state.tourFollowed.includes(tab.locator))),
+    useShallow((state) =>
+      state.tabs.filter((tab) => followOf(state.tourFollowed, tab.locator) !== undefined),
+    ),
   );
   const closed = useUi(
     useShallow((state) =>
-      state.tourFollowed.filter((locator) => !state.tabs.some((tab) => tab.locator === locator)),
+      state.tourFollowed
+        .map((follow) => follow.locator)
+        .filter((locator) => !state.tabs.some((tab) => tab.locator === locator)),
     ),
   );
   const outcomes = useQueries({
@@ -118,8 +142,9 @@ export const useTourFollow = (): void => {
     followed.forEach((tab, index) => {
       const outcome = outcomes[index];
       if (outcome === null || outcome === undefined) return;
+      const follow = followOf(useUi.getState().tourFollowed, tab.locator);
       endTourFollows((locator) => locator === tab.locator);
-      if (outcome === "refused") followRefused(tab);
+      if (outcome === "refused" && follow !== undefined) followRefused(tab, follow.scenario);
     });
   }, [followed, outcomes]);
 };

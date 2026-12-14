@@ -242,6 +242,7 @@ export const keyArea = (queryKey: readonly unknown[]): KeyArea | null => {
       const sub = queryKey[3];
       if (sub === "changes") return "dependency-changes";
       if (sub === "screens") return "dependency-screens";
+      if (sub === "insight") return "dependency-insight";
       return null;
     }
     if (tag === "repo") {
@@ -262,11 +263,6 @@ export const keyArea = (queryKey: readonly unknown[]): KeyArea | null => {
     if (queryKey.length < 2) return null;
     const tag = queryKey[1];
     if (typeof tag !== "string") return null;
-    if (tag === "dependencies") {
-      const sub = queryKey[2];
-      if (sub === "insight") return "dependency-insight";
-      return null;
-    }
     return TAG_TO_AREA[tag] ?? null;
   }
 
@@ -712,12 +708,18 @@ export const dependencyChangesKey = (
     head ?? "",
   ] as const);
 
+/**
+ * One dependency's package facts as `pr` is answered them: per change, since a change's provider
+ * may answer them from its own source (the demo's recorded sample), never shared with another's.
+ */
 export const dependencyInsightKey = (
+  pr: PrLocated | string,
   lookup: NonNullable<DependencyChangeItem["lookup"]>,
   previousLookup?: DependencyChangeItem["previousLookup"],
 ) =>
   accountKey([
-    "global",
+    "pr",
+    prKey(pr),
     "dependencies",
     "insight",
     lookup.ecosystem,
@@ -729,7 +731,8 @@ export const dependencyInsightKey = (
     previousLookup?.range ?? "",
     previousLookup?.pin ?? "",
   ] as const);
-export const dependencyInsightPrefix = ["global", "dependencies", "insight"] as const;
+export const dependencyInsightPrefix = (pr: PrLocated | string) =>
+  ["pr", prKey(pr), "dependencies", "insight"] as const;
 
 export const serializeDependencyScreenLookup = (
   lookup?: DependencyChangeItem["lookup"],
@@ -1729,7 +1732,7 @@ export const checkAnnotationsDisabledKey = (scope: string = "head") =>
 export const dependencyChangesDisabledKey = (scope?: string) =>
   ["pr", "none", "dependencies", "changes", scope || "head", "", ""] as const;
 export const dependencyInsightDisabledKey = () =>
-  ["global", "dependencies", "insight", "none", "", "", "", "", "", ""] as const;
+  ["pr", "none", "dependencies", "insight", "none", "", "", "", "", "", ""] as const;
 export const rangeDisabledKey = () => ["pr", "none", "range"] as const;
 export const diffDisabledKey = (
   snapshotId?: string,

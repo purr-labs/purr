@@ -8,8 +8,10 @@ const containerClass = css({
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
-  justifyContent: "center",
   flex: "[1]",
+  // A window shorter than the card scrolls it, from its top, rather than clipping both ends.
+  minHeight: "[0]",
+  overflowY: "auto",
   padding: "6",
   background: "bg.sunken",
 });
@@ -20,6 +22,9 @@ const cardClass = css({
   gap: "6",
   width: "full",
   maxWidth: "[480px]",
+  flex: "none",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- centres the card while it fits, and gives way to scrolling when it doesn't
+  marginBlock: "auto",
   padding: "6",
   background: "bg.raised",
   borderWidth: "1px",

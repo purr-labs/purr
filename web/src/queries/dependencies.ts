@@ -133,23 +133,19 @@ export const fetchDependencyInsight = (
 };
 
 export const dependencyInsightQuery = (
+  ref: PrLocated,
   lookup: NonNullable<DependencyChangeItem["lookup"]>,
   previousLookup?: DependencyChangeItem["previousLookup"],
-  options?: { ref?: PrLocated | null; fresh?: boolean },
+  options?: { fresh?: boolean },
 ): QueryDef<DependencyInsightPayload, DefaultError, ReturnType<typeof dependencyInsightKey>> =>
-  // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- insight is per dependency lookup, independent of the PR
+  // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- `fresh` only asks the server past its negative cache: the same data, under the same key
   defineQuery({
     class: "on-demand",
     account: "github",
-    queryKey: dependencyInsightKey(lookup, previousLookup),
+    queryKey: dependencyInsightKey(ref, lookup, previousLookup),
     staleTime: 10 * 60 * 1000,
     retry: false,
-    queryFn: () => {
-      if (!options?.ref) {
-        throw new Error("PR reference required for dependency insight query");
-      }
-      return fetchDependencyInsight(options.ref, lookup, previousLookup, options.fresh);
-    },
+    queryFn: () => fetchDependencyInsight(ref, lookup, previousLookup, options?.fresh),
   });
 
 const dependencyInsightDisabledQueryOptions = {
@@ -173,7 +169,7 @@ export const useDependencyInsight = (
   const account = useAccountRevision();
   const queryOptions = useMemo(() => {
     if (!lookup || !pr) return dependencyInsightDisabledQueryOptions;
-    const query = dependencyInsightQuery(lookup, previousLookup, { ref: pr });
+    const query = dependencyInsightQuery(pr, lookup, previousLookup);
     return {
       ...query,
       enabled,
@@ -191,7 +187,7 @@ export const retryDependencyInsight = (
   previousLookup?: DependencyChangeItem["previousLookup"],
 ): Promise<DependencyInsightPayload> =>
   queryClient.fetchQuery({
-    ...dependencyInsightQuery(lookup, previousLookup, { ref, fresh: true }),
+    ...dependencyInsightQuery(ref, lookup, previousLookup, { fresh: true }),
     staleTime: 0,
   });
 

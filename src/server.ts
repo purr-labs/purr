@@ -5835,6 +5835,17 @@ export const startServer = async ({
       }),
       now: () => Date.now(),
     });
+  /** The package facts of the local providers that answer their own (`dependencyInsight`). */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each provider's own insight service, made once
+  const providerDependencyInsight = new Map<string, InsightService>();
+  for (const [provider, registration] of providers) {
+    const own = registration.dependencyInsight?.(serverDisposerScope);
+    if (own) providerDependencyInsight.set(provider, own);
+  }
+  /** Where `change`'s package facts come from: its provider's own, else the public sources. */
+  const dependencyInsightFor = (change: RouteChange): InsightService =>
+    (change.id.kind === "local" ? providerDependencyInsight.get(change.id.provider) : undefined) ??
+    dependencyInsight;
   const annotationsCache =
     explicitAnnotationsCache ?? createAnnotationsCache({ account, scope: serverDisposerScope });
   const eventBroker = explicitEventBroker ?? new EventBroker({ host: account.host().host });
@@ -12135,7 +12146,7 @@ export const startServer = async ({
      * Package insight data for an added or changed dependency.
      */
     "GET dependency-insight": changeRoute(
-      async (_entry, url): Promise<DependencyInsightPayload> => {
+      async (change, url): Promise<DependencyInsightPayload> => {
         const params = url.searchParams;
         const ecosystem = params.get("ecosystem") ?? "";
         const name = params.get("name") ?? "";
@@ -12164,7 +12175,7 @@ export const startServer = async ({
         };
 
         validateInsightQuery(query);
-        return await dependencyInsight.insight(query);
+        return await dependencyInsightFor(change).insight(query);
       },
     ),
 
@@ -12172,7 +12183,7 @@ export const startServer = async ({
      * Batch screen lockfile findings.
      */
     "POST dependency-screen": changeRoute(
-      async (_entry, _url, body): Promise<DependencyScreenPayload> => {
+      async (change, _url, body): Promise<DependencyScreenPayload> => {
         if (!isRecord(body)) {
           throw new BadRequest("expected JSON body");
         }
@@ -12269,7 +12280,7 @@ export const startServer = async ({
         }
 
         if (validItems.length > 0) {
-          const validScreens = await dependencyInsight.screen(validItems);
+          const validScreens = await dependencyInsightFor(change).screen(validItems);
           for (let j = 0; j < validIndices.length; j++) {
             screens[validIndices[j]!] = validScreens[j] ?? { signals: [], unavailable: [] };
           }
@@ -13447,11 +13458,13 @@ export const startServer = async ({
         try {
           const offers = (await registration.offers?.()) ?? [];
           return await Promise.all(
-            offers.map(async ({ name, number, title, tour }) => {
+            offers.map(async ({ name, number, title, tour, scenario }) => {
               const locator = localLocator({ provider, name, number });
               if (locator === undefined) return [];
               const resolved = await changeDispatch.resolveLocator(locator);
-              return "id" in resolved ? [{ ref: wire(resolved.id), title, tour }] : [];
+              return "id" in resolved
+                ? [{ ref: wire(resolved.id), title, tour, ...(scenario ? { scenario } : {}) }]
+                : [];
             }),
           );
         } catch (error) {

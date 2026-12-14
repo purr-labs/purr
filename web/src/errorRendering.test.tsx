@@ -328,7 +328,7 @@ describe("Error rendering on web error surfaces", () => {
   it("a followed tour change refused as no longer served closes with no report of it", async () => {
     renderAppWithError(404, { code: "unserved-change", error: "demo serves no change" });
     act(() => {
-      useUi.setState({ tourFollowed: [prRef.locator] });
+      useUi.setState({ tourFollowed: [{ locator: prRef.locator, scenario: null }] });
     });
     await waitFor(() => expect(useUi.getState().tabs).toEqual([]));
     await new Promise((resolve) => setTimeout(resolve, 50));

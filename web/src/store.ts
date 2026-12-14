@@ -95,7 +95,13 @@ import {
   type HelpTab,
 } from "./lib/discovery.ts";
 import type { ShortcutGateSnapshot } from "./lib/shortcuts.ts";
-import type { TourStepId } from "./lib/demoTour.ts";
+import {
+  tourBaselineOf,
+  tourRecordOf,
+  tourStepsOf,
+  type TourProgress,
+  type TourStepId,
+} from "./lib/demoTour.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
 import { applyBranchRules, makeContiguous } from "./lib/branchGroups.ts";
@@ -791,15 +797,16 @@ export interface UiState extends PrSnapshot {
   guideSeen: boolean;
   /** Seen What's New release IDs (`null` before first-boot baseline seed); persisted globally. */
   seenReleaseIds: readonly string[] | null;
-  /** The demo tour's steps the user has done; persisted globally. */
-  tourSteps: readonly TourStepId[];
+  /** The demo tour's steps the user has done, per demo scenario (`tourStepsOf`); persisted globally. */
+  tourSteps: TourProgress;
   /** Whether the landing's offer of the demo was dismissed; persisted globally. */
   tourOfferDismissed: boolean;
   /**
-   * Tour changes opened by a ref this window learned, by locator, until their session first
-   * answers (`useTourFollow`): one refused as replaced since is followed to the change offered now.
+   * Tour changes opened by a ref this window learned, until their session first answers
+   * (`useTourFollow`): one refused as replaced since is followed to the change of the same demo
+   * scenario offered now.
    */
-  tourFollowed: readonly string[];
+  tourFollowed: readonly TourFollow[];
   /** Hides whitespace-only diff changes (derived server-side from the shown diff); persisted, applies globally. */
   hideWhitespace: boolean;
   /**
@@ -1235,7 +1242,7 @@ export const useUi = create<UiState>(() => ({
   dismissedHints: saved.dismissedHints ?? [],
   guideSeen: saved.guideSeen ?? false,
   seenReleaseIds: saved.seenReleaseIds ?? null,
-  tourSteps: saved.tourSteps ?? [],
+  tourSteps: saved.tourSteps ?? {},
   tourOfferDismissed: saved.tourOfferDismissed ?? false,
   tourFollowed: [],
   hideWhitespace: readBootWhitespaceMode() === "hidden",
@@ -3979,31 +3986,92 @@ export const dismissDiscoveryHint = (id: DiscoveryHintId): void => {
   persistGlobal({ dismissedHints });
 };
 
-/** Records that the user did tour step `id`, once. */
-export const recordTourStep = (id: TourStepId): void => {
-  const current = useUi.getState().tourSteps;
+/**
+ * Records that the user did tour step `id` on change `change` of demo scenario `scenario`, once,
+ * with what the review showed for it then (`evidence`). Progress kept for another change of the
+ * scenario (one a reset replaced) is dropped.
+ */
+export const recordTourStep = (
+  scenario: string,
+  change: string,
+  id: TourStepId,
+  evidence: string,
+): void => {
+  const state = useUi.getState();
+  const current = tourStepsOf(state, scenario, change);
   if (current.includes(id)) return;
-  const tourSteps = [...current, id];
+  const tourSteps = {
+    ...state.tourSteps,
+    [scenario]: {
+      change,
+      steps: [...current, id],
+      evidence: { ...tourRecordOf(state, scenario, change), [id]: evidence },
+      reviewedBeforePush: tourBaselineOf(state, scenario, change),
+    },
+  };
   useUi.setState({ tourSteps });
   persistGlobal({ tourSteps });
 };
 
-/** Forgets every tour step the user did, so the tour starts over. */
-export const clearTourSteps = (): void => {
-  useUi.setState({ tourSteps: [] });
-  persistGlobal({ tourSteps: [] });
+/**
+ * Records the head files the server confirmed reviewed on change `change` of demo scenario
+ * `scenario` before its push (`reviewedBlobs`), which the push's evidence counts kept from.
+ */
+export const recordTourBaseline = (
+  scenario: string,
+  change: string,
+  reviewed: Readonly<Record<string, string>>,
+): void => {
+  const state = useUi.getState();
+  const before = tourBaselineOf(state, scenario, change);
+  const same =
+    before !== undefined &&
+    Object.keys(before).length === Object.keys(reviewed).length &&
+    Object.entries(reviewed).every(([path, blob]) => before[path] === blob);
+  if (same) return;
+  const tourSteps = {
+    ...state.tourSteps,
+    [scenario]: {
+      change,
+      steps: tourStepsOf(state, scenario, change),
+      evidence: tourRecordOf(state, scenario, change),
+      reviewedBeforePush: reviewed,
+    },
+  };
+  useUi.setState({ tourSteps });
+  persistGlobal({ tourSteps });
 };
 
-/** Follows tour change `locator` until its session first answers (`tourFollowed`). */
-export const followTourChange = (locator: string): void => {
+/** Forgets the tour steps the user did in demo scenario `scenario`, so its tour starts over. */
+export const clearTourSteps = (scenario: string): void => {
+  const progress = useUi.getState().tourSteps;
+  if (!Object.hasOwn(progress, scenario)) return;
+  const { [scenario]: _cleared, ...tourSteps } = progress;
+  useUi.setState({ tourSteps });
+  persistGlobal({ tourSteps });
+};
+
+/**
+ * A followed tour change: its locator, and the demo scenario it belongs to as the server named it
+ * (`DemoScenarioPayload.id`), or null for a tour change that names none.
+ */
+export interface TourFollow {
+  locator: string;
+  scenario: string | null;
+}
+
+/** Follows tour change `locator` of `scenario` until its session first answers (`tourFollowed`). */
+export const followTourChange = (locator: string, scenario: string | null): void => {
   const current = useUi.getState().tourFollowed;
-  if (!current.includes(locator)) useUi.setState({ tourFollowed: [...current, locator] });
+  if (!current.some((follow) => follow.locator === locator)) {
+    useUi.setState({ tourFollowed: [...current, { locator, scenario }] });
+  }
 };
 
 /** Stops following tour changes whose locator `ends` picks. */
 export const endTourFollows = (ends: (locator: string) => boolean): void => {
   const current = useUi.getState().tourFollowed;
-  const kept = current.filter((locator) => !ends(locator));
+  const kept = current.filter((follow) => !ends(follow.locator));
   if (kept.length !== current.length) useUi.setState({ tourFollowed: kept });
 };
 

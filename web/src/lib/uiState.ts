@@ -57,7 +57,7 @@ import type { LastSeenMark } from "./activity.ts";
 import { asDraftMetaMap, asDrafts, flushActiveDrafts, type DraftMeta } from "./drafts.ts";
 import { isColorVisionPref, type ColorVisionPref } from "./colorVision.ts";
 import { isDiscoveryHintId, type DiscoveryHintId } from "./discovery.ts";
-import { isTourStepId, type TourStepId } from "./demoTour.ts";
+import { isTourStepId, type TourProgress, type TourStepId } from "./demoTour.ts";
 import { isIntralineStylePref, type IntralineStylePref } from "./intralineStyle.ts";
 import { isFileSortMode, isSortDirection, type FileSortMode, type SortDirection } from "./files.ts";
 import { isViewMode, type ViewMode } from "./hash.ts";
@@ -199,8 +199,8 @@ export interface GlobalUiState {
   dismissedHints?: DiscoveryHintId[];
   guideSeen?: boolean;
   seenReleaseIds?: string[] | null;
-  /** The demo tour's steps the user has done, in the order they did them. */
-  tourSteps?: TourStepId[];
+  /** The demo tour's steps the user has done, per demo scenario, in the order they did them. */
+  tourSteps?: TourProgress;
   /** Whether the landing's offer of the demo was dismissed. */
   tourOfferDismissed?: boolean;
   /** Preferred surface placement for Down the Rabbit Hole ("dock" | "peek" | "inspector"). */
@@ -638,9 +638,42 @@ const asDismissedHints = (value: unknown): DiscoveryHintId[] | undefined => {
   return Array.from(seen);
 };
 
-const asTourSteps = (value: unknown): TourStepId[] | undefined => {
-  if (!Array.isArray(value)) return undefined;
-  return Array.from(new Set(value.filter(isTourStepId)));
+/**
+ * Progress per demo scenario, each on the change it was made on. Anything else an older purr
+ * kept (a single list, or lists not tied to a change) reads as absent, and the tour starts over.
+ */
+const asTourSteps = (value: unknown): TourProgress | undefined => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  // fromEntries defines own properties, so no scenario id reaches the record's prototype.
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([scenario, progress]: [string, unknown]) => {
+      if (typeof progress !== "object" || progress === null) return [];
+      const change = "change" in progress ? progress.change : undefined;
+      const steps = "steps" in progress ? progress.steps : undefined;
+      if (typeof change !== "string" || !Array.isArray(steps)) return [];
+      const said = "evidence" in progress ? progress.evidence : undefined;
+      const evidence =
+        typeof said === "object" && said !== null
+          ? Object.fromEntries(
+              Object.entries(said).filter(
+                (entry): entry is [TourStepId, string] =>
+                  isTourStepId(entry[0]) && typeof entry[1] === "string",
+              ),
+            )
+          : {};
+      const kept = "reviewedBeforePush" in progress ? progress.reviewedBeforePush : undefined;
+      const blobs =
+        typeof kept === "object" && kept !== null && !Array.isArray(kept)
+          ? Object.fromEntries(
+              Object.entries(kept).filter(
+                (entry): entry is [string, string] => typeof entry[1] === "string",
+              ),
+            )
+          : undefined;
+      const read = { change, steps: Array.from(new Set(steps.filter(isTourStepId))), evidence };
+      return [[scenario, blobs === undefined ? read : { ...read, reviewedBeforePush: blobs }]];
+    }),
+  );
 };
 
 const asSeenReleaseIds = (value: unknown): string[] | null | undefined => {

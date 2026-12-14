@@ -1,0 +1,153 @@
+{
+  "schema": 1,
+  "language": "Go",
+  "order": 2,
+  "change": {
+    "name": "go",
+    "title": "Cache verified session tokens with bounded TTL",
+    "baseBranch": "main",
+    "headBranch": "feat/ttl-token-cache",
+    "display": {
+      "owner": "demo",
+      "repo": "auth-gateway"
+    }
+  },
+  "people": {
+    "author": "alex-chen",
+    "requested": ["maya-lin"]
+  },
+  "history": {
+    "base": ["base-1", "base-2"],
+    "change": ["change-1", "change-2", "change-3"],
+    "main": ["main-1"],
+    "fixes": ["fix-1"]
+  },
+  "pushedAt": "2026-11-19T11:18:00Z",
+  "viewerReviewedAt": "2026-11-18T11:30:00Z",
+  "reviews": [
+    {
+      "id": "demo-review-samir",
+      "author": "samir-k",
+      "state": "APPROVED",
+      "at": "2026-11-18T11:14:00Z"
+    }
+  ],
+  "threads": [
+    {
+      "id": "demo-thread-ttl-clamp",
+      "anchor": {
+        "path": "internal/cache/ttlstore.go",
+        "text": "return min(candidate, MaxTTL)"
+      },
+      "resolved": false,
+      "comment": {
+        "id": "demo-comment-ttl-clamp",
+        "author": "maya-lin",
+        "at": "2026-11-18T11:05:00Z",
+        "body": "If a token already expired due to clock skew (`verified.ExpiresAt.Sub(now) < 0`), `min` passes a negative TTL through. Should we clamp non-positive values to `0` here?\n\n```suggestion\n\tif candidate <= 0 {\n\t\treturn 0\n\t}\n\treturn min(candidate, MaxTTL)\n```",
+        "reactions": [
+          {
+            "content": "THUMBS_UP",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "demo-thread-cache-hit",
+      "anchor": {
+        "path": "internal/auth/middleware.go",
+        "text": "if cached, hit := sessions.Read(rawToken, now); hit {"
+      },
+      "resolved": false,
+      "comment": {
+        "id": "demo-comment-cache-hit",
+        "author": "samir-k",
+        "at": "2026-11-18T11:12:00Z",
+        "body": "Nice how clean `AuthenticateRequest` reads after moving `VerifySessionClaims` into `validator.go`. Worth double-checking that `TTLStore.Read` evicts expired entries eagerly.",
+        "reactions": []
+      }
+    },
+    {
+      "id": "demo-thread-skew",
+      "anchor": {
+        "path": "internal/auth/validator.go",
+        "text": "if issuedAt.After(now.Add(clockSkewBudget)) {"
+      },
+      "resolved": true,
+      "comment": {
+        "id": "demo-comment-skew",
+        "author": "samir-k",
+        "at": "2026-11-18T11:00:00Z",
+        "body": "Confirmed the clock skew budget stayed `15 * time.Second` during the move from `middleware.go`.",
+        "reactions": []
+      }
+    }
+  ],
+  "conversation": [
+    {
+      "id": "demo-conversation-welcome",
+      "author": "alex-chen",
+      "at": "2026-11-18T10:45:00Z",
+      "body": "Ready for review! Try stepping through the 3 commits (`[` / `]`), inspecting the `[MOVED]` validator function, then simulating my push from the tour to watch untouched files stay reviewed.",
+      "reactions": [
+        {
+          "content": "ROCKET",
+          "count": 2
+        }
+      ]
+    }
+  ],
+  "inboxThreads": ["demo-thread-ttl-clamp", "demo-thread-cache-hit"],
+  "targets": {
+    "movedSource": {
+      "commit": "base-2",
+      "path": "internal/auth/middleware.go",
+      "text": "func VerifySessionClaims"
+    },
+    "movedTarget": {
+      "commit": "change-2",
+      "path": "internal/auth/validator.go",
+      "text": "func VerifySessionClaims",
+      "symbol": "VerifySessionClaims",
+      "endText": "}"
+    },
+    "valueFlow": {
+      "commit": "change-3",
+      "path": "internal/auth/middleware.go",
+      "text": "rawToken, ok := ExtractBearerToken(headerValue)",
+      "symbol": "rawToken"
+    },
+    "behaviorChange": {
+      "commit": "change-2",
+      "path": "internal/auth/validator.go",
+      "text": "return &cache.SessionClaims{",
+      "endText": "\t\tTokenFingerprint: rawToken[:8],"
+    },
+    "docs": {
+      "commit": "change-1",
+      "path": "README.md",
+      "text": "internal/cache/ttlstore.go"
+    },
+    "dependency": {
+      "commit": "change-1",
+      "path": "package.json",
+      "text": "\"purr-demo-cache\""
+    },
+    "fix": {
+      "path": "internal/cache/ttlstore.go",
+      "text": "if candidate <= 0 {"
+    },
+    "definition": {
+      "commit": "change-3",
+      "path": "internal/auth/middleware.go",
+      "text": "verified := VerifySessionClaims(rawToken, now)",
+      "symbol": "VerifySessionClaims"
+    }
+  },
+  "names": {
+    "movedFunction": "VerifySessionClaims",
+    "flowValue": "rawToken",
+    "cacheStore": "ttlstore"
+  }
+}

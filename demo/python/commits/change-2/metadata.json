@@ -1,0 +1,6 @@
+{
+  "author": "alex-chen",
+  "at": "2026-11-18T10:22:00Z",
+  "message": "refactor(auth): extract session claim validator",
+  "rebasedAt": "2026-11-19T11:11:00Z"
+}

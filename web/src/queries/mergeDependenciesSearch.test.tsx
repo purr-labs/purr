@@ -808,7 +808,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         wrapper: createWrapper(queryClient),
       });
 
-      const def = dependencyInsightQuery(item.lookup!, item.previousLookup, { ref: pr });
+      const def = dependencyInsightQuery(pr, item.lookup!, item.previousLookup);
       const q = queryClient.getQueryCache().find({ queryKey: def.queryKey });
       expect(q?.meta).toMatchObject({ class: "on-demand", account: "github" });
     });
@@ -1144,8 +1144,8 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       expect(mentionableQuery(pr, "dev").meta.class).toBe("on-demand");
 
       const lookup = { ecosystem: "npm", name: "foo", version: "1.0.0", range: "^1.0.0" };
-      expect(dependencyInsightQuery(lookup).queryKey).toEqual(dependencyInsightKey(lookup));
-      expect(dependencyInsightQuery(lookup).meta.class).toBe("on-demand");
+      expect(dependencyInsightQuery(pr, lookup).queryKey).toEqual(dependencyInsightKey(pr, lookup));
+      expect(dependencyInsightQuery(pr, lookup).meta.class).toBe("on-demand");
     });
   });
 });

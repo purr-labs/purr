@@ -13,7 +13,7 @@ import { dirname, join, parse } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-import { bundle } from "../scripts/build-desktop-sidecar.ts";
+import { bundle, copyDemoScenarios } from "../scripts/build-desktop-sidecar.ts";
 import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -336,3 +336,24 @@ void test(
     assert.equal(outline.symbols[0]?.children[0]?.name, "render");
   },
 );
+
+void test("the desktop bundle carries the demo's scenarios, and the bundled server finds them next to itself", async (t) => {
+  const out = tmpDir(t, "purr-desktop-demo-bundle-");
+  await bundle(["src/providers/demo/scenarios.ts"], out);
+  await copyDemoScenarios(out);
+  assert.ok(existsSync(join(out, "demo", "typescript", "metadata.json")));
+  const previous = process.env.PURR_DEMO_DIR;
+  delete process.env.PURR_DEMO_DIR;
+  t.after(() => {
+    if (previous !== undefined) process.env.PURR_DEMO_DIR = previous;
+  });
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the bundled loader's own module
+  const bundled = (await import(pathToFileURL(join(out, "scenarios.mjs")).href)) as {
+    demoScenariosDir: () => string;
+    discoverDemoScenarios: () => Promise<{ scenarios: { id: string }[]; problems: string[] }>;
+  };
+  assert.equal(bundled.demoScenariosDir(), join(out, "demo"));
+  const { scenarios, problems } = await bundled.discoverDemoScenarios();
+  assert.deepEqual(problems, []);
+  assert.equal(scenarios[0]?.id, "typescript");
+});

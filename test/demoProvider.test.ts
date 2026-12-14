@@ -4,9 +4,9 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import * as fsp from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import {
   CLIENT_PROTOCOL,
   CLIENT_PROTOCOL_HEADER,
@@ -14,11 +14,17 @@ import {
   newOperationId,
 } from "@purr/api-types";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
-import { DEMO_NAME, DEMO_NUMBER, TITLE, VIEWER } from "../src/providers/demo/content.ts";
 import { RELEASED_OPERATIONS_MAX_AGE_MS } from "../src/operations.ts";
 import type { LocalProviderRegistration } from "../src/providers/dispatch.ts";
-import { DEMO_COLUMN, demoRegistration } from "../src/providers/demo/provider.ts";
-import { demoRepository } from "../src/providers/demo/repository.ts";
+import {
+  DEMO_COLUMN,
+  DEMO_NUMBER,
+  VIEWER,
+  demoChangeName,
+  demoRegistration,
+} from "../src/providers/demo/provider.ts";
+import { demoRepository, type DemoRepository } from "../src/providers/demo/repository.ts";
+import { demoScenariosDir, loadDemoScenario } from "../src/providers/demo/scenarios.ts";
 import {
   localChangeDir,
   localChangeFiles,
@@ -33,10 +39,14 @@ import { builderGit } from "./helpers/fixtureGit.ts";
 import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
-const LOCATOR = `${DEMO_PROVIDER}:local:sandbox#1`;
+/** TypeScript's scenario, and the name its change goes by: what the provider offers it as. */
+const TYPESCRIPT = await loadDemoScenario(join(demoScenariosDir(), "typescript"));
+const DEMO_NAME = demoChangeName(TYPESCRIPT);
+const TITLE = TYPESCRIPT.change.title;
+const LOCATOR = `${DEMO_PROVIDER}:local:${DEMO_NAME}#1`;
 const PATH = `/api/pr/${encodeURIComponent(LOCATOR)}`;
 /** The change a reset makes in the first one's place. */
-const NEXT_LOCATOR = `${DEMO_PROVIDER}:local:sandbox#2`;
+const NEXT_LOCATOR = `${DEMO_PROVIDER}:local:${DEMO_NAME}#2`;
 const NEXT_PATH = `/api/pr/${encodeURIComponent(NEXT_LOCATOR)}`;
 
 interface Answer {
@@ -61,13 +71,25 @@ interface Answer {
   stamp?: { epoch: number };
   lastReview?: { reviewedOid: string; state: string; status: string } | null;
   pending?: { id: string; body: string } | null;
-  localChanges?: { ref: { locator: string }; title: string; tour: boolean }[];
+  localChanges?: {
+    ref: { locator: string };
+    title: string;
+    tour: boolean;
+    scenario?: { id: string; language: string };
+  }[];
   threads?: { path: string; isResolved: boolean; isOutdated: boolean }[];
   pr?: { state: string; lifecycle?: { merged: { commitOid: string | null } | null } };
   timeline?: { type: string; mergeRefName?: string }[];
   hunks?: unknown[];
   files?: { path: string }[];
 }
+
+/** TypeScript's scenario's origin, as the provider builds it. */
+const tsRepository = (): Promise<DemoRepository> => demoRepository(TYPESCRIPT, DEMO_NAME);
+
+/** The offers of TypeScript's scenario: other scenarios' offers are their own. */
+const tsOffers = (boot: Answer): NonNullable<Answer["localChanges"]> =>
+  (boot.localChanges ?? []).filter((offer) => offer.scenario?.id === "typescript");
 
 const ownStorage = (t: TestContext): void =>
   withEnv(t, {
@@ -122,20 +144,33 @@ const post = (base: string, tail: string, body: unknown): Promise<Response> =>
     body: JSON.stringify(body),
   });
 
-void test("the landing data offers the demo's change by its ref, with its tour", async (t) => {
+void test("the landing data offers TypeScript's change first, by its legacy ref, with its tour and scenario", async (t) => {
   ownStorage(t);
   const { base } = await serve(t);
   const boot = await answer(await fetch(`${base}/api/boot`));
+  const first = boot.localChanges?.[0];
   assert.deepEqual(
-    boot.localChanges?.map(({ ref, title, tour }) => ({ locator: ref.locator, title, tour })),
-    [{ locator: LOCATOR, title: TITLE, tour: true }],
+    first && {
+      locator: first.ref.locator,
+      title: first.title,
+      tour: first.tour,
+      scenario: first.scenario,
+    },
+    {
+      locator: LOCATOR,
+      title: TITLE,
+      tour: true,
+      scenario: { id: "typescript", language: "TypeScript" },
+    },
   );
+  // Every scenario's offer names its own: the tour follows a reset by it.
+  assert.ok(boot.localChanges?.every((offer) => offer.tour && offer.scenario !== undefined));
 });
 
 void test("the demo's change opens with no account: three commits, its reviewers' threads, its tour's places", async (t) => {
   ownStorage(t);
   const { base } = await serve(t);
-  const repo = await demoRepository();
+  const repo = await tsRepository();
   const session = await get(base, "/session");
   assert.equal(session.head, repo.initialHead);
   assert.deepEqual(
@@ -161,9 +196,9 @@ void test("the demo's change opens with no account: three commits, its reviewers
 
 void test("the same content makes the same commits on every machine", async (t) => {
   ownStorage(t);
-  const first = await demoRepository();
+  const first = await tsRepository();
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-demo-again-") });
-  const second = await demoRepository();
+  const second = await tsRepository();
   assert.notEqual(first.dir, second.dir);
   assert.deepEqual(
     [first.main, first.initialHead, first.pushedHead],
@@ -174,7 +209,7 @@ void test("the same content makes the same commits on every machine", async (t) 
 void test("the author's push rebases the change onto main and lands a fix, read since the viewer's review", async (t) => {
   ownStorage(t);
   const { base } = await serve(t);
-  const repo = await demoRepository();
+  const repo = await tsRepository();
   await get(base, "/session");
   await answer(await post(base, "/demo/push", {}));
   const session = await get(base, "/session");
@@ -196,7 +231,7 @@ void test("the author's push rebases the change onto main and lands a fix, read 
 const originRefs = (): string =>
   builderGit(
     "-C",
-    localOriginDir(DEMO_PROVIDER, "sandbox"),
+    localOriginDir(DEMO_PROVIDER, DEMO_NAME),
     "for-each-ref",
     "--format=%(refname) %(objectname)",
   );
@@ -205,7 +240,7 @@ void test("the demo's merge records the change merged in its own state: no commi
   ownStorage(t);
   const owners = createPrOwners();
   const { base } = await serve(t, owners);
-  const repo = await demoRepository();
+  const repo = await tsRepository();
   await get(base, "/session");
   await answer(await post(base, "/demo/push", {}));
   const refs = originRefs();
@@ -244,7 +279,7 @@ void test("the demo's merge records the change merged in its own state: no commi
 void test("the push adds no review: the viewer's own verdict stays their last review", async (t) => {
   ownStorage(t);
   const { base } = await serve(t);
-  const repo = await demoRepository();
+  const repo = await tsRepository();
   await get(base, "/session");
   await answer(
     await post(base, "/review/submit", { event: "REQUEST_CHANGES", body: "Please clamp it." }),
@@ -310,14 +345,14 @@ const writeTo = (
 void test("a reset makes a new change in the demo's place, as first opened: the landing data offers it, and the old one is gone", async (t) => {
   ownStorage(t);
   const { base } = await serve(t);
-  const repo = await demoRepository();
+  const repo = await tsRepository();
   await get(base, "/session");
   await answer(await post(base, "/demo/push", {}));
   await answer(await post(base, "/demo/merge", {}));
   await answer(await post(base, "/demo/reset", {}));
   const boot = await answer(await fetch(`${base}/api/boot`));
   assert.deepEqual(
-    boot.localChanges?.map(({ ref, tour }) => ({ locator: ref.locator, tour })),
+    tsOffers(boot).map(({ ref, tour }) => ({ locator: ref.locator, tour })),
     [{ locator: NEXT_LOCATOR, tour: true }],
   );
   await assertGone(await read(base, PATH, "/session"));
@@ -455,7 +490,7 @@ void test("a reset publishes the new change only once it is whole: another proce
   const b = await serve(t, createPrOwners());
   const offered = await answer(await fetch(`${b.base}/api/boot`));
   assert.deepEqual(
-    offered.localChanges?.map(({ ref }) => ref.locator),
+    tsOffers(offered).map(({ ref }) => ref.locator),
     [LOCATOR],
   );
   await assertGone(await read(b.base, NEXT_PATH, "/session"));
@@ -509,7 +544,7 @@ void test("a process stopped once the new change is published, before it answere
   assert.equal(existsSync(localChangeFiles(DEMO_PROVIDER, DEMO_NAME, 2).owner), false);
   const boot = await answer(await fetch(`${base}/api/boot`));
   assert.deepEqual(
-    boot.localChanges?.map(({ ref }) => ref.locator),
+    tsOffers(boot).map(({ ref }) => ref.locator),
     [NEXT_LOCATOR],
   );
   await assertGone(await read(base, PATH, "/session"));
@@ -593,7 +628,7 @@ void test("a note, a mark and a body save queued behind a reset are each refused
   const session = await get(base, "/session");
   const epoch = session.stamp?.epoch;
   assert.ok(epoch !== undefined);
-  const repo = await demoRepository();
+  const repo = await tsRepository();
   const blobSha = builderGit("-C", repo.dir, "rev-parse", `${repo.initialHead}:${MARKED_PATH}`);
   const { parked, letThrough } = await parkPublish(t);
   const reset = writeTo(base, PATH, "POST", "/demo/reset", epoch, {});
@@ -764,7 +799,7 @@ void test("a change its provider does not serve at startup, with no change publi
   const first = await serve(t);
   const epoch = (await get(first.base, "/session")).stamp?.epoch;
   assert.ok(epoch !== undefined);
-  const repo = await demoRepository();
+  const repo = await tsRepository();
   const blobSha = builderGit("-C", repo.dir, "rev-parse", `${repo.initialHead}:${MARKED_PATH}`);
   const note = { blobSha, line: 1, side: "RIGHT", name: "kept" };
   await answer(await writeTo(first.base, PATH, "POST", "/notes", epoch, note));
@@ -815,110 +850,60 @@ void test("two state directories sharing one cache directory: a reset's prune in
   withEnv(t, { PURR_STATE_DIR: stateB });
   assert.ok(existsSync(clonedB));
   const again = await serve(t);
-  assert.equal((await get(again.base, "/session")).head, (await demoRepository()).initialHead);
+  assert.equal((await get(again.base, "/session")).head, (await tsRepository()).initialHead);
 });
 
-/** Rewrites the demo's stored state as the first stored version wrote it: no review of the viewer's from before it opened. */
-const storeAsVersionOne = (keepViewerReviews: boolean): void => {
-  const file = localChangeFiles(DEMO_PROVIDER, DEMO_NAME, DEMO_NUMBER).provider;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the demo's own stored state
-  const meta = JSON.parse(readFileSync(file, "utf8")) as {
-    data: {
-      version: number;
-      timeline: { id: string; at: string }[];
-      submitted: { login: string; submittedAt: string }[];
-    };
-  };
-  const seeded = "demo-review-viewer";
-  const seededAt = meta.data.timeline.find((event) => event.id === seeded);
-  assert.ok(seededAt, "this version stores the viewer's earlier review");
-  meta.data.version = 1;
-  meta.data.timeline = meta.data.timeline.filter((event) => event.id !== seeded);
-  meta.data.submitted = meta.data.submitted.filter(
-    (review) =>
-      review.login !== VIEWER || (keepViewerReviews && review.submittedAt !== seededAt.at),
-  );
-  writeFileSync(file, JSON.stringify(meta));
-};
+/** The change's conversation, as its review answers it. */
+const conversationOf = async (base: string): Promise<{ id: string; body: string }[]> =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
+  ((await get(base, "/review")) as unknown as { conversation: { id: string; body: string }[] })
+    .conversation;
 
-void test("state stored by the first version keeps its comments, push, merge and ids, and gains the viewer's earlier review", async (t) => {
+void test("state stored for this content is kept across a restart: its comments, push and merge", async (t) => {
   ownStorage(t);
   const first = await serve(t);
   await get(first.base, "/session");
-  await answer(await post(first.base, "/review/conversation", { body: "kept across the upgrade" }));
+  await answer(await post(first.base, "/review/conversation", { body: "kept across a restart" }));
   await answer(await post(first.base, "/demo/push", {}));
   await answer(await post(first.base, "/demo/merge", {}));
-  const conversation = async (base: string): Promise<{ id: string; body: string }[]> =>
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
-    ((await get(base, "/review")) as unknown as { conversation: { id: string; body: string }[] })
-      .conversation;
-  const kept = (await conversation(first.base)).find((c) => c.body === "kept across the upgrade");
-  assert.ok(kept);
   await first.close();
-  storeAsVersionOne(false);
 
   const { base } = await serve(t);
   const session = await get(base, "/session");
   assert.equal(session.provider?.demo?.pushed, true);
   assert.equal(session.provider?.demo?.merged, true);
-  assert.equal(session.lastReview?.state, "COMMENTED");
-  const repo = await demoRepository();
-  assert.equal(session.lastReview?.reviewedOid, repo.initialHead);
-  const comments = await conversation(base);
-  assert.equal(comments.find((c) => c.id === kept.id)?.body, "kept across the upgrade");
-  // The id counter was kept: a new comment never takes an id handed out before.
-  await answer(await post(base, "/review/conversation", { body: "after the upgrade" }));
-  const added = (await conversation(base)).find((c) => c.body === "after the upgrade");
-  assert.ok(added);
-  assert.notEqual(added.id, kept.id);
+  assert.ok((await conversationOf(base)).some((c) => c.body === "kept across a restart"));
 });
 
-void test("state stored by the first version where the viewer already reviewed gains no review of theirs", async (t) => {
+void test("the first demo's change (`sandbox`), stored before scenarios, is no longer served, and what was written to it stays", async (t) => {
   ownStorage(t);
-  const first = await serve(t);
-  await get(first.base, "/session");
-  await answer(
-    await post(first.base, "/review/submit", { event: "REQUEST_CHANGES", body: "Clamp it." }),
-  );
-  await first.close();
-  storeAsVersionOne(true);
+  // The first demo's origin and state, as it stored them: version 2, under the bare name.
+  const legacyOrigin = localOriginDir(DEMO_PROVIDER, "sandbox");
+  await fsp.mkdir(legacyOrigin, { recursive: true });
+  builderGit("init", "-q", "--bare", legacyOrigin);
+  const legacy = localState.openLocalChangeState<unknown>(DEMO_PROVIDER, "sandbox", 1, () => ({
+    data: null,
+    refs: {},
+  }));
+  await legacy.transact(() => ({ data: { version: 2, pushed: true, ids: 7 }, refs: {} }));
+  const file = localChangeFiles(DEMO_PROVIDER, "sandbox", 1).provider;
+  const stored = readFileSync(file, "utf8");
 
   const { base } = await serve(t);
+  const boot = await answer(await fetch(`${base}/api/boot`));
+  assert.deepEqual(
+    tsOffers(boot).map(({ ref }) => ref.locator),
+    [LOCATOR],
+  );
+  assert.notEqual(LOCATOR, `${DEMO_PROVIDER}:local:sandbox#1`);
+  await assertGone(
+    await read(
+      base,
+      `/api/pr/${encodeURIComponent(`${DEMO_PROVIDER}:local:sandbox#1`)}`,
+      "/session",
+    ),
+  );
   const session = await get(base, "/session");
-  assert.equal(session.lastReview?.state, "CHANGES_REQUESTED");
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
-  const timeline = (await get(base, "/review")) as unknown as { timeline?: { id: string }[] };
-  assert.equal(
-    timeline.timeline?.some((event) => event.id === "demo-review-viewer"),
-    false,
-  );
-});
-
-void test("state stored by the first version whose push recorded a review dated before the viewer's own keeps the viewer's own as their latest", async (t) => {
-  ownStorage(t);
-  const first = await serve(t);
-  await get(first.base, "/session");
-  await answer(
-    await post(first.base, "/review/submit", { event: "REQUEST_CHANGES", body: "Clamp it." }),
-  );
-  await first.close();
-  storeAsVersionOne(true);
-  // The first version's push recorded a review of the viewer's dated at its push, before the
-  // review they submitted, after it in the list.
-  const file = localChangeFiles(DEMO_PROVIDER, DEMO_NAME, DEMO_NUMBER).provider;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the demo's own stored state
-  const meta = JSON.parse(readFileSync(file, "utf8")) as {
-    data: { submitted: { login: string; oid: string; submittedAt: string; state: string }[] };
-  };
-  const repo = await demoRepository();
-  meta.data.submitted.push({
-    login: VIEWER,
-    oid: repo.initialHead,
-    submittedAt: "2026-11-18T11:40:00Z",
-    state: "COMMENTED",
-  });
-  writeFileSync(file, JSON.stringify(meta));
-
-  const { base } = await serve(t);
-  assert.equal((await get(base, "/session")).lastReview?.state, "CHANGES_REQUESTED");
+  assert.equal(session.provider?.demo?.pushed, false);
+  assert.equal(readFileSync(file, "utf8"), stored);
 });

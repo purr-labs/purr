@@ -893,7 +893,7 @@ const initialUi = (): Partial<UiState> => ({
   dismissedHints: [],
   guideSeen: false,
   seenReleaseIds: null,
-  tourSteps: [],
+  tourSteps: {},
   tourOfferDismissed: false,
   tourFollowed: [],
   hideWhitespace: false,

@@ -1,17 +1,20 @@
 // The demo's guided tour: a strip above the review that names the next thing to try, a checklist
-// of every step, and the demo's own operations (push a new version, reset, close). It shows over
-// the review of a change whose session carries the tour (`demoTourOf`), never over a commit tab
-// opened from it, and ticks a step off when the review shows the user did it, through the same
-// controls and shortcuts as any change.
+// of every step with what the review shows for the ones done, and the demo's own operations
+// (reset, close). It shows over the review of a change whose session carries the tour
+// (`demoTourOf`), never over a commit tab opened from it. A step ticks off only when the review
+// shows its outcome (`tourEvidence`), whichever way the user got there, and its progress is kept
+// per demo scenario, so each language's tour stands apart.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useIsMutating } from "@tanstack/react-query";
 import {
   DEMO_PROVIDER,
   type DemoOperation,
   type DemoTourPayload,
+  type FileView,
   type SessionPayload,
 } from "@purr/api-types";
-import { Check, ChevronDown, ChevronUp, GitBranch, GitMerge, RotateCcw } from "lucide-react";
+import { BookOpen, Check, ChevronDown, ChevronUp, Columns2, RotateCcw, Route } from "lucide-react";
 import { css, cva } from "styled-system/css";
 import { visuallyHidden } from "styled-system/patterns";
 
@@ -29,15 +32,29 @@ import {
 } from "@/ui";
 import {
   failureToast,
+  openInSplit,
   runProviderOperation,
   sendProviderOperation,
   switchScope,
-  toggleReviewed,
 } from "../actions.ts";
-import { demoTourOf, TOUR_STEP_IDS, type TourStepId } from "../lib/demoTour.ts";
+import { COMMAND_HANDLERS, runLineComment } from "../lib/commandPalette.ts";
+import {
+  demoTourOf,
+  fileName,
+  openThreads,
+  reviewedBlobs,
+  TOUR_STEP_IDS,
+  tourBaselineOf,
+  tourEvidence,
+  tourRecordOf,
+  tourStepsOf,
+  type TourStepId,
+} from "../lib/demoTour.ts";
+import { usePendingReview } from "../lib/pendingReview.ts";
 import type { PrTab } from "../lib/prRef.ts";
 import { sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { shortcutText, type ShortcutId } from "../lib/shortcuts.ts";
+import { pendingWritesFilter } from "../queries/acting.ts";
 import { useNotes } from "../queries/notes.ts";
 import { useReview } from "../queries/review.ts";
 import { useSession, useSessionFlag } from "../queries/session.ts";
@@ -46,149 +63,216 @@ import {
   clearTourSteps,
   closeTab,
   openRabbitHole,
+  recordTourBaseline,
   recordTourStep,
   setInspectorTab,
   toast,
-  toggleBlameGutter,
   useUi,
 } from "../store.ts";
 import { currentTourChange, replaceTourChange, reviewShown } from "../tourChange.ts";
 
-type StepGroupId = "core" | "feedback" | "intel";
+/** What a step's copy and action read: the tour, its language's names, and where the user is. */
+interface StepContext {
+  readonly pr: PrTab;
+  readonly tour: DemoTourPayload;
+  readonly session: SessionWithRanges;
+  /** The moved function's and the followed value's names in this scenario's language. */
+  readonly names: { readonly moved: string; readonly flow: string };
+  readonly scope: string;
+  readonly focusLine: string | null;
+  /** The "Since my review" range to open, or null when there is none. */
+  readonly sinceScope: string | null;
+  /** The first generated file not yet reviewed. */
+  readonly generatedTodo: FileView | undefined;
+  /** The first of the dependency and docs files not yet reviewed. */
+  readonly contextTodo: { readonly path: string; readonly line: number } | undefined;
+  /** The change's threads still open. */
+  readonly openThreads: number;
+  /** The viewer's comments waiting in their pending review. */
+  readonly drafts: number;
+}
+
+type StepGroupId = "first" | "version";
 
 const STEP_GROUPS: readonly { id: StepGroupId; label: string }[] = [
-  { id: "core", label: "Review & new versions" },
-  { id: "feedback", label: "Feedback & moved code" },
-  { id: "intel", label: "Code intelligence & merge" },
+  { id: "first", label: "First pass" },
+  { id: "version", label: "A new version" },
 ];
-
-interface StepContext {
-  readonly tour: DemoTourPayload;
-  readonly path: string | null;
-  readonly focusLine: string | null;
-  /** Whether the change has a "Since my review" range to open. */
-  readonly sinceReview: boolean;
-}
 
 interface TourStep {
   readonly id: TourStepId;
   readonly group: StepGroupId;
   readonly title: string;
-  /** One line for the strip. */
-  readonly hint: string;
-  /** What the checklist says about it. */
-  readonly summary: string;
+  /** One line: what to do, in this scenario's names. */
+  readonly hint: (context: StepContext) => string;
   readonly shortcuts: readonly ShortcutId[];
+  /** The label of the step's own button, which runs the same action as its shortcuts. */
   readonly action: (context: StepContext) => string;
+  /** The demo operation the step's button runs, where it runs one. */
+  readonly operation?: DemoOperation;
   /** Why the step cannot be taken in the change's present state, when it cannot. */
   readonly unavailable?: (context: StepContext) => string | null;
 }
 
+const MERGED_FIRST = "The demo was merged before the author pushed. Reset it to try this step.";
+
+const plural = (count: number, one: string): string => `${count} ${one}${count === 1 ? "" : "s"}`;
+
 const TOUR_STEPS: Readonly<Record<TourStepId, TourStep>> = {
-  marks: {
-    id: "marks",
-    group: "core",
-    title: "Mark what you reviewed",
-    hint: "Jump to an unreviewed hunk, mark it reviewed, and try undo.",
-    summary:
-      "Jump to an unreviewed hunk, mark a file or hunk reviewed, and undo it. A mark belongs to the exact contents you read.",
-    shortcuts: ["pr.nextUnreviewed", "pr.toggleReviewed", "pr.undoReview"],
-    action: ({ focusLine }) => (focusLine === null ? "Jump to unreviewed" : "Mark file reviewed"),
-  },
-  commits: {
-    id: "commits",
-    group: "core",
-    title: "Step commit by commit",
-    hint: "Read one commit at a time; your marks stay with the contents.",
-    summary:
-      "Walk the commits one at a time from the left rail. Files you marked at the head stay reviewed in every view.",
-    shortcuts: ["pr.prevScope", "pr.nextScope"],
-    action: () => "Open the first commit",
-  },
-  rebase: {
-    id: "rebase",
-    group: "core",
-    title: "Review a new version",
-    hint: "The author rebases onto a newer main and adds a fix; open Since my review.",
-    summary:
-      "The author rebases every commit onto a newer main and pushes a fix. Files they did not touch keep your marks, and Since my review shows only the fix.",
-    shortcuts: ["pr.nextUnreviewed"],
-    action: ({ tour }) => (tour.pushed ? "Open Since my review" : "Push a new version"),
-    // From what the change says: merged with no push, it takes none; pushed with nothing since the
-    // viewer's last review (they reviewed the new version), there is no range to open.
-    unavailable: ({ tour, sinceReview }) => {
-      if (!tour.pushed) {
-        return tour.pushRefusal === null
-          ? null
-          : "The demo was merged before a new version was pushed. Reset it to try this step.";
-      }
-      return sinceReview
+  generated: {
+    id: "generated",
+    group: "first",
+    title: "Check generated churn, then set it aside",
+    hint: () =>
+      "Generated files are summarized apart from hand-written code. Look over the summary for anything unexpected, then mark them reviewed.",
+    shortcuts: ["pr.toggleReviewed"],
+    action: ({ generatedTodo }) =>
+      generatedTodo === undefined
+        ? "Open a generated file"
+        : `Open ${fileName(generatedTodo.path)}`,
+    unavailable: ({ session }) =>
+      session.headFiles.some((file) => file.generated)
         ? null
-        : "Your last review is of the new version, so nothing came after it. Reset the demo to try this step.";
-    },
+        : "This change has no generated files.",
   },
-  inbox: {
-    id: "inbox",
-    group: "feedback",
-    title: "Work through the open threads",
-    hint: "Resolve or answer an open thread in the Review Inbox, or add a private note.",
-    summary:
-      "Take the unresolved threads as a queue: resolve or answer each in one stroke, or leave yourself a private note on a line.",
-    shortcuts: ["pr.toggleInbox", "inbox.resolve", "pr.noteLine"],
-    action: () => "Open Review Inbox",
+  commit: {
+    id: "commit",
+    group: "first",
+    title: "Review one commit in full",
+    hint: () =>
+      "Open a commit, jump to the next unreviewed hunk and mark it. Repeat until the commit is done.",
+    shortcuts: ["pr.nextScope", "pr.nextUnreviewed", "pr.toggleHunkReviewed"],
+    action: ({ scope, session }) =>
+      session.commits.some((commit) => commit.oid === scope)
+        ? "Next unreviewed hunk"
+        : "Open a commit",
   },
   moved: {
     id: "moved",
-    group: "feedback",
-    title: "Compare moved code",
-    hint: "Find verifySessionClaims where it moved, and compare it with where it came from.",
-    summary:
-      "verifySessionClaims moved to another file and changed on the way. Its moved banner compares the two side by side.",
-    shortcuts: ["pr.changedSymbols"],
+    group: "first",
+    title: "Find the change in moved code",
+    hint: ({ names, tour }) =>
+      `${names.moved} moved to ${fileName(tour.targets.movedTarget.path)}. Compare it with where it came from and comment on what behaves differently.`,
+    shortcuts: ["pr.commentLine", "pr.noteLine"],
     action: () => "Show the moved function",
   },
-  intel: {
-    id: "intel",
-    group: "intel",
-    title: "Blame and definitions, offline",
-    hint: "Turn on the blame gutter, or peek a symbol's definition.",
-    summary:
-      "Every line's age and author in the gutter, and any symbol's definition in place, read from the local clone.",
-    shortcuts: ["pr.toggleBlameGutter", "pr.definitionPeek"],
-    action: () => "Turn on blame",
+  threads: {
+    id: "threads",
+    group: "first",
+    title: "Answer the open threads",
+    hint: () => "Work through the reviewers' threads as a queue. Resolve one or reply to it.",
+    shortcuts: ["pr.toggleInbox", "inbox.resolve"],
+    action: () => "Open Review Inbox",
   },
-  flow: {
-    id: "flow",
-    group: "intel",
-    title: "Follow a value across files",
-    hint: "Follow rawToken from the request header through the cache and the validator.",
-    summary:
-      "Follow rawToken from the Authorization header into readCached, verifySessionClaims and writeCached without losing your place.",
-    shortcuts: ["pr.rabbitHole"],
-    action: () => "Follow rawToken",
+  context: {
+    id: "context",
+    group: "first",
+    title: "Check the dependency and the docs",
+    hint: ({ tour }) =>
+      `${fileName(tour.targets.dependency.path)} adds a dependency with a fictional advisory. Open its chip to check the advisory and the fixed version, then read ${fileName(tour.targets.docs.path)} and mark both files reviewed.`,
+    shortcuts: ["pr.toggleReviewed"],
+    action: ({ contextTodo }) =>
+      contextTodo === undefined ? "Open the dependency" : `Open ${fileName(contextTodo.path)}`,
+  },
+  submit: {
+    id: "submit",
+    group: "first",
+    title: "Send your comments as one review",
+    hint: ({ drafts }) =>
+      drafts > 0
+        ? drafts === 1
+          ? "1 comment waits as a draft. Send it as one review with a verdict."
+          : `${drafts} comments wait as drafts. Send them together as one review with a verdict.`
+        : "Nothing is drafted yet. Comment on a line first, then send it with the review.",
+    shortcuts: ["pr.commentLine", "pr.openReviewBar"],
+    action: ({ drafts }) => (drafts > 0 ? "Open the review bar" : "Write a comment"),
+  },
+  push: {
+    id: "push",
+    group: "version",
+    title: "Keep your progress through a rebase",
+    hint: () =>
+      "Main moves on and the author rebases onto it with a fix. Your marks stay on the code you already read.",
+    shortcuts: [],
+    action: () => "Push a new version",
+    operation: "push",
+    unavailable: ({ tour }) =>
+      !tour.pushed && tour.pushRefusal === "merged" ? MERGED_FIRST : null,
+  },
+  since: {
+    id: "since",
+    group: "version",
+    title: "Review only what changed since your review",
+    hint: ({ tour, sinceScope }) =>
+      sinceScope === null
+        ? `Show the fix in ${fileName(tour.targets.fix.path)} and review it.`
+        : `Open Since my review to skip the code you already read, and review the fix in ${fileName(tour.targets.fix.path)}.`,
+    shortcuts: ["pr.nextUnreviewed", "pr.toggleReviewed"],
+    action: ({ sinceScope, scope }) =>
+      sinceScope !== null && scope !== sinceScope ? "Open Since my review" : "Show the fix",
+    unavailable: ({ tour }) => {
+      if (tour.pushed) return null;
+      return tour.pushRefusal === "merged" ? MERGED_FIRST : "This comes after the author's push.";
+    },
   },
   merge: {
     id: "merge",
-    group: "intel",
-    title: "Merge",
-    hint: "Merge the demo, then read it in the Conversation pane.",
-    summary:
-      "Merge (demo) records the change as merged on this machine: no commit is made and nothing leaves it. The header and the conversation show it merged.",
+    group: "version",
+    title: "Close it out",
+    hint: ({ openThreads: open }) =>
+      open > 0
+        ? `${plural(open, "thread")} still open. Settle what you need to, then merge.`
+        : "Nothing is left open. Merge when you're ready.",
     shortcuts: [],
     action: () => "Merge (demo)",
+    operation: "merge",
   },
 };
+
+/** The deeper ways in, offered and never counted: opening one shows nothing learned. */
+type DeeperId = "flow" | "definition" | "split";
+
+interface DeeperStep {
+  readonly id: DeeperId;
+  readonly icon: ReactNode;
+  readonly title: (context: StepContext) => string;
+  readonly shortcuts: readonly ShortcutId[];
+  readonly action: string;
+  /** Whether this scenario offers it. */
+  readonly offered: (context: StepContext) => boolean;
+}
+
+const DEEPER_STEPS: readonly DeeperStep[] = [
+  {
+    id: "flow",
+    icon: <Route size={13} aria-hidden="true" />,
+    title: ({ names }) => `Follow ${names.flow} across files`,
+    shortcuts: ["pr.rabbitHole"],
+    action: "Follow it",
+    offered: () => true,
+  },
+  {
+    id: "definition",
+    icon: <BookOpen size={13} aria-hidden="true" />,
+    title: ({ tour }) => `Peek at the definition of ${tour.targets.definition?.symbol ?? ""}`,
+    shortcuts: ["pr.definitionPeek"],
+    action: "Show the call",
+    offered: ({ tour }) => tour.targets.definition !== null,
+  },
+  {
+    id: "split",
+    icon: <Columns2 size={13} aria-hidden="true" />,
+    title: ({ tour }) => `Read ${fileName(tour.targets.valueFlow.path)} beside the diff`,
+    shortcuts: [],
+    action: "Open in a split",
+    offered: () => true,
+  },
+];
 
 const OPERATION_FAILED: Readonly<Record<DemoOperation, string>> = {
   push: "Push failed",
   merge: "Merge failed",
   reset: "Reset failed",
-};
-
-/** The operation a step's own button runs, where it runs one. */
-const STEP_OPERATION: Partial<Readonly<Record<TourStepId, DemoOperation>>> = {
-  rebase: "push",
-  merge: "merge",
 };
 
 /* ------------------------------------------------------------------- styles */
@@ -211,6 +295,7 @@ const barClass = css({
   paddingBlock: "2",
   paddingInline: "4.5",
   minHeight: "[36px]",
+  flexWrap: "wrap",
 });
 
 const leadClass = css({
@@ -218,7 +303,7 @@ const leadClass = css({
   alignItems: "center",
   gap: "2.5",
   minWidth: "[0]",
-  flex: "[1]",
+  flex: "[1 1 320px]",
   overflow: "hidden",
 });
 
@@ -275,9 +360,10 @@ const checklistClass = css({
 
 const checklistHeadClass = css({
   display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: "3",
+  flexDirection: "column",
+  gap: "1",
+  // Focused only as the popover opens, to keep it at its top: never a focus stop of its own.
+  outline: "none",
   paddingBottom: "2.5",
   borderBottomWidth: "1px",
   borderBottomStyle: "solid",
@@ -316,6 +402,7 @@ const stepRowRecipe = cva({
       pending: {},
       current: { borderColor: "accent" },
       done: { background: "bg.sunken" },
+      deeper: { paddingBlock: "1.5" },
     },
   },
   defaultVariants: { state: "pending" },
@@ -359,6 +446,16 @@ const stepNumberRecipe = cva({
   defaultVariants: { done: false },
 });
 
+const deeperIconClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: "[18px]",
+  height: "[18px]",
+  flex: "none",
+  color: "text.muted",
+});
+
 const stepTextClass = css({
   display: "flex",
   flexDirection: "column",
@@ -374,56 +471,23 @@ const stepTitleClass = css({
   flexWrap: "wrap",
 });
 
-/* -------------------------------------------------------------- what's done */
-
-/** The steps the review shows the user has done, from what the change and the view say. */
-const stepsShownDone = (
-  tour: DemoTourPayload,
-  session: SessionWithRanges,
-  view: {
-    scope: string;
-    blameGutterOpen: boolean;
-    rabbitHoleOpen: boolean;
-    comparingMoves: boolean;
-    threads: readonly { id: string; isResolved: boolean; comments: readonly unknown[] }[];
-    notes: number;
-  },
-): TourStepId[] => {
-  const done: TourStepId[] = [];
-  if (session.summary.reviewed > 0 || session.summary.size.reviewed > 0) done.push("marks");
-  const sinceScope = view.scope.startsWith("since:");
-  if (view.scope !== "head" && !sinceScope) done.push("commits");
-  if (tour.pushed && sinceScope) done.push("rebase");
-  const worked = view.threads.some(
-    (thread) =>
-      tour.targets.inboxThreads.includes(thread.id) &&
-      (thread.isResolved || thread.comments.length > 1),
-  );
-  if (worked || view.notes > 0) done.push("inbox");
-  if (view.comparingMoves) done.push("moved");
-  if (view.blameGutterOpen) done.push("intel");
-  if (view.rabbitHoleOpen) done.push("flow");
-  if (tour.merged) done.push("merge");
-  return done;
-};
-
 /* ----------------------------------------------------------------- the strip */
 
 const carriesTour = (session: SessionPayload): boolean => demoTourOf(session) !== null;
 
 /**
  * Resets the demo: its provider makes a new change in place of `pr`'s, which it no longer serves,
- * and answers its ref (asked of the landing data only when the answer names none). Where it
- * opens is decided once that is known, from what is shown then: in the old one's place when its
- * review is what the user sees, its tab closed; otherwise in the background, the old tab closed
- * when that leaves what is shown alone, and kept, showing its change gone, under a commit tab
- * opened over it (`replaceTourChange`). A newer reset that replaced that change meanwhile is
- * followed the same way (`useTourFollow`).
+ * and answers its ref (asked of the landing data, for the same scenario, only when the answer
+ * names none). Where it opens is decided once that is known, from what is shown then: in the old
+ * one's place when its review is what the user sees, its tab closed; otherwise in the background,
+ * the old tab closed when that leaves what is shown alone, and kept, showing its change gone,
+ * under a commit tab opened over it (`replaceTourChange`). A newer reset that replaced that change
+ * meanwhile is followed the same way (`useTourFollow`).
  */
-const resetDemo = async (pr: PrTab): Promise<void> => {
+const resetDemo = async (pr: PrTab, scenario: string): Promise<void> => {
   const { replacedBy } = await sendProviderOperation(pr, DEMO_PROVIDER, "reset");
-  const next = replacedBy ?? (await currentTourChange(pr.locator));
-  if (next !== undefined) replaceTourChange(pr, next, reviewShown(pr.locator));
+  const next = replacedBy ?? (await currentTourChange(scenario, pr.locator));
+  if (next !== undefined) replaceTourChange(pr, next, reviewShown(pr.locator), scenario);
 };
 
 export const DemoTour = (): ReactNode => {
@@ -442,6 +506,8 @@ const DemoTourShown = (): ReactNode => {
   ) : null;
 };
 
+const NO_THREADS: never[] = [];
+
 const DemoTourBar = ({
   session,
   tour,
@@ -451,81 +517,118 @@ const DemoTourBar = ({
   tour: DemoTourPayload;
   pr: PrTab;
 }): ReactNode => {
-  const path = useUi((state) => state.path);
-  const focusLine = useUi((state) => state.focusLine);
+  const scenario = tour.scenario.id;
   const scope = useUi((state) => state.scope);
-  const blameGutterOpen = useUi((state) => state.blameGutterOpen);
-  const rabbitHoleOpen = useUi((state) => state.rabbitHole !== null);
-  const doneSteps = useUi((state) => state.tourSteps);
-  const threads = useReview().data?.threads;
-  const notes = useNotes().data?.notes.length ?? 0;
-  // A moved-code comparison of this change's review is open (not of a commit tab over it).
-  const comparingMoves = useUi(
-    (state) =>
-      state.moveComparisonOpen?.change === pr.locator && state.moveComparisonOpen.commit === null,
-  );
+  const focusLine = useUi((state) => state.focusLine);
+  const doneSteps = useUi((state) => tourStepsOf(state, scenario, pr.locator));
+  const recorded = useUi((state) => tourRecordOf(state, scenario, pr.locator));
+  const reviewedBeforePush = useUi((state) => tourBaselineOf(state, scenario, pr.locator));
+  const checklistHead = useRef<HTMLDivElement>(null);
+  const review = useReview().data;
+  const threads = review?.threads ?? NO_THREADS;
+  const timeline = review?.timeline ?? NO_THREADS;
+  const notes = useNotes().data?.notes ?? NO_THREADS;
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [busy, setBusy] = useState<DemoOperation | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const announced = useRef(doneSteps.length);
 
+  const evidence = useMemo(
+    () => tourEvidence(tour, { session, threads, timeline, notes }, reviewedBeforePush),
+    [tour, session, threads, timeline, notes, reviewedBeforePush],
+  );
+
+  // What the review shows is the server's answer only once no write of the change is in flight
+  // and every mark it shows was acknowledged: until then it may show an optimistic mark or
+  // comment the server goes on to refuse.
+  const writing = useIsMutating(pendingWritesFilter(pr)) > 0;
+  const unacknowledged = usePendingReview(pr).some((entry) => entry.ack === undefined);
+  const confirmed = !writing && !unacknowledged;
+
+  // Until the author pushes, what the server confirmed reviewed is the baseline the push's
+  // evidence says was kept.
+  useEffect(() => {
+    if (confirmed && !tour.pushed) recordTourBaseline(scenario, pr.locator, reviewedBlobs(session));
+  }, [confirmed, tour.pushed, session, scenario, pr.locator]);
+
   // A step the review shows done is recorded once, and stays done across relaunches.
   useEffect(() => {
-    for (const id of stepsShownDone(tour, session, {
-      scope,
-      blameGutterOpen,
-      rabbitHoleOpen,
-      comparingMoves,
-      threads: threads ?? [],
-      notes,
-    })) {
-      recordTourStep(id);
+    if (!confirmed) return;
+    for (const id of TOUR_STEP_IDS) {
+      const said = evidence[id];
+      if (said !== undefined) recordTourStep(scenario, pr.locator, id, said);
     }
-  }, [tour, session, scope, blameGutterOpen, rabbitHoleOpen, comparingMoves, threads, notes]);
+  }, [confirmed, evidence, scenario, pr.locator]);
+
+  const sinceScope = sinceScopeOf(session);
+  const context: StepContext = {
+    pr,
+    tour,
+    session,
+    names: {
+      moved: tour.names.movedFunction ?? tour.targets.movedTarget.symbol,
+      flow: tour.names.flowValue ?? tour.targets.valueFlow.symbol,
+    },
+    scope,
+    focusLine,
+    sinceScope,
+    generatedTodo: session.headFiles.find((file) => file.generated && !file.reviewed),
+    contextTodo: [tour.targets.dependency, tour.targets.docs].find(
+      (place) => session.headFiles.find((file) => file.path === place.path)?.reviewed !== true,
+    ),
+    openThreads: openThreads(threads),
+    drafts: threads.reduce(
+      (sum, thread) => sum + thread.comments.filter((comment) => comment.pending).length,
+      0,
+    ),
+  };
 
   useEffect(() => {
     if (doneSteps.length > announced.current) {
       const latest = doneSteps[doneSteps.length - 1];
       if (latest !== undefined) {
+        const said = evidence[latest];
         setAnnouncement(
-          `Done step ${doneSteps.length} of ${TOUR_STEP_IDS.length}: ${TOUR_STEPS[latest].title}.`,
+          `Done step ${doneSteps.length} of ${TOUR_STEP_IDS.length}: ${TOUR_STEPS[latest].title}.${said === undefined ? "" : ` ${said}.`}`,
         );
       }
     }
     announced.current = doneSteps.length;
-  }, [doneSteps]);
+  }, [doneSteps, evidence]);
+
+  // The review's own state, which the tour's completion is not.
+  const { reviewed, total } = session.summary;
+  const reviewState = `The review has ${reviewed} of ${plural(total, "file")} reviewed${context.openThreads > 0 ? ` and ${plural(context.openThreads, "thread")} open` : ""}.`;
 
   const done = new Set<TourStepId>(doneSteps);
   const doneCount = TOUR_STEP_IDS.filter((id) => done.has(id)).length;
   const allDone = doneCount === TOUR_STEP_IDS.length;
-  const next = TOUR_STEPS[TOUR_STEP_IDS.find((id) => !done.has(id)) ?? "merge"];
-  const context: StepContext = {
-    tour,
-    path,
-    focusLine,
-    sinceReview: sinceScopeOf(session) !== null,
-  };
-  const nextUnavailable = next.unavailable?.(context) ?? null;
+  const unavailableOf = (id: TourStepId): string | null =>
+    done.has(id) ? null : (TOUR_STEPS[id].unavailable?.(context) ?? null);
+  // The first step not done that can be taken now; else the first not done, which says why not.
+  const pending = TOUR_STEP_IDS.filter((id) => !done.has(id));
+  const nextId = pending.find((id) => unavailableOf(id) === null) ?? pending[0] ?? null;
+  const next = nextId === null ? null : TOUR_STEPS[nextId];
+  const nextUnavailable = nextId === null ? null : unavailableOf(nextId);
 
   const operate = async (name: DemoOperation): Promise<void> => {
     setBusy(name);
     try {
       if (name === "reset") {
-        await resetDemo(pr);
-        if (allDone) clearTourSteps();
-        toast(
-          allDone ? "The demo and the tour start over" : "The demo is back to its first version",
-        );
+        await resetDemo(pr, scenario);
+        // The outcomes the tour ticked off were the old change's: its tour starts over with it.
+        clearTourSteps(scenario);
+        toast("The demo and its tour start over");
         return;
       }
       await runProviderOperation(pr, DEMO_PROVIDER, name);
       // The view it moves is the demo's review: another tab, or a commit tab opened over the
       // demo's, the user switched to meanwhile keeps its own inspector and scope.
       if (name === "push") {
-        toast("The author pushed a new version: files they didn't touch stay reviewed");
+        toast("The author pushed a new version. Files they didn't touch stay reviewed.");
       } else {
         if (reviewShown(pr.locator)) setInspectorTab("convo");
-        toast("Merged — recorded on this machine only; no commit was made");
+        toast("Merged on this machine only. No commit was made.");
       }
     } catch (error) {
       failureToast(OPERATION_FAILED[name], error);
@@ -536,7 +639,12 @@ const DemoTourBar = ({
 
   const run = (id: TourStepId): void => {
     setChecklistOpen(false);
-    runStep(id, pr, session, tour, operate);
+    runStep(id, context, operate);
+  };
+
+  const runDeeperStep = (id: DeeperId): void => {
+    setChecklistOpen(false);
+    runDeeper(id, pr, context);
   };
 
   return (
@@ -546,9 +654,9 @@ const DemoTourBar = ({
       </div>
       <div className={barClass}>
         <div className={leadClass}>
-          <Tooltip content="A change that lives only on this machine: marks, comments, pushes and merges never reach GitHub.">
-            <Badge tone="accent" size="sm">
-              Demo
+          <Tooltip content="This change lives only on this machine. Marks, comments, pushes and merges never reach GitHub.">
+            <Badge tone="accent" size="sm" data-demo-language={tour.scenario.id}>
+              {tour.scenario.language} demo
             </Badge>
           </Tooltip>
           <PopoverRoot open={checklistOpen} onOpenChange={setChecklistOpen}>
@@ -557,9 +665,7 @@ const DemoTourBar = ({
                 <Button size="sm" variant="default" data-demo-checklist-toggle="">
                   {allDone && <Check size={12} aria-hidden="true" />}
                   <span className={countClass}>
-                    {allDone
-                      ? `${doneCount} / ${TOUR_STEP_IDS.length} done`
-                      : `Tour ${doneCount} / ${TOUR_STEP_IDS.length}`}
+                    {allDone ? "Recap" : `Tour ${doneCount} / ${TOUR_STEP_IDS.length}`}
                   </span>
                   {checklistOpen ? (
                     <ChevronUp size={13} aria-hidden="true" />
@@ -574,17 +680,26 @@ const DemoTourBar = ({
                 <PopoverPopup
                   data-demo-checklist=""
                   className={checklistClass}
-                  aria-label="Tour checklist"
+                  aria-label={allDone ? "Tour recap" : "Tour checklist"}
+                  // Opens at its head, whichever of its rows has a button.
+                  initialFocus={checklistHead}
                 >
-                  <div className={checklistHeadClass}>
-                    <Text size="caption" tone="muted">
-                      Take the steps in any order. Each one ticks off when you do it, with the usual
-                      shortcuts and controls.
-                    </Text>
-                    {doneCount > 0 && (
-                      <Button size="sm" variant="ghost" onClick={clearTourSteps}>
-                        Clear ticks
-                      </Button>
+                  <div ref={checklistHead} tabIndex={-1} className={checklistHeadClass}>
+                    {allDone ? (
+                      <>
+                        {recorded.push !== undefined && (
+                          <Text size="caption" weight="semibold" data-demo-recap-kept="">
+                            {recorded.push}.
+                          </Text>
+                        )}
+                        <Text size="caption" tone="muted" data-demo-recap-state="">
+                          {`The tour is complete. ${reviewState}`}
+                        </Text>
+                      </>
+                    ) : (
+                      <Text size="caption" tone="muted">
+                        Take the steps in any order. Each ticks off when the review shows it done.
+                      </Text>
                     )}
                   </div>
                   {STEP_GROUPS.map((group) => (
@@ -592,138 +707,86 @@ const DemoTourBar = ({
                       <div className={groupLabelClass}>{group.label}</div>
                       <div className={groupClass} role="list" aria-label={group.label}>
                         {TOUR_STEP_IDS.filter((id) => TOUR_STEPS[id].group === group.id).map(
-                          (id) => {
-                            const step = TOUR_STEPS[id];
-                            const isDone = done.has(id);
-                            const isNext = !allDone && next.id === id;
-                            const unavailable = isDone
-                              ? null
-                              : (step.unavailable?.(context) ?? null);
-                            return (
-                              <div
-                                key={id}
-                                role="listitem"
-                                data-demo-step={id}
-                                data-demo-step-done={isDone ? "true" : "false"}
-                                className={stepRowRecipe({
-                                  state: isDone ? "done" : isNext ? "current" : "pending",
-                                })}
-                              >
-                                <div className={stepLeadClass}>
-                                  <span
-                                    className={stepNumberRecipe({ done: isDone })}
-                                    aria-hidden="true"
-                                  >
-                                    {isDone ? (
-                                      <Check size={11} strokeWidth={2.5} />
-                                    ) : (
-                                      TOUR_STEP_IDS.indexOf(id) + 1
-                                    )}
-                                  </span>
-                                  <div className={stepTextClass}>
-                                    <div className={stepTitleClass}>
-                                      <Text size="caption" weight="semibold">
-                                        {step.title}
-                                      </Text>
-                                      <Shortcuts ids={step.shortcuts} />
-                                    </div>
-                                    <Text size="caption" tone="muted">
-                                      {step.summary}
-                                    </Text>
-                                    {unavailable !== null && (
-                                      <Text size="caption" data-demo-step-unavailable={id}>
-                                        {unavailable}
-                                      </Text>
-                                    )}
-                                  </div>
-                                </div>
-                                <Button
-                                  size="sm"
-                                  variant={isNext ? "primary" : "default"}
-                                  data-demo-step-run={id}
-                                  disabled={busy !== null || unavailable !== null}
-                                  onClick={() => run(id)}
-                                >
-                                  {step.action(context)}
-                                </Button>
-                              </div>
-                            );
-                          },
+                          (id) => (
+                            <StepRow
+                              key={id}
+                              step={TOUR_STEPS[id]}
+                              number={TOUR_STEP_IDS.indexOf(id) + 1}
+                              context={context}
+                              done={done.has(id)}
+                              current={nextId === id}
+                              evidence={recorded[id] ?? evidence[id]}
+                              unavailable={unavailableOf(id)}
+                              busy={busy}
+                              onRun={() => run(id)}
+                            />
+                          ),
                         )}
                       </div>
                     </div>
                   ))}
+                  <div className={groupClass}>
+                    <div className={groupLabelClass}>Go deeper, if you like</div>
+                    <div className={groupClass} role="list" aria-label="Go deeper">
+                      {DEEPER_STEPS.filter((step) => step.offered(context)).map((step) => (
+                        <div
+                          key={step.id}
+                          role="listitem"
+                          data-demo-deeper={step.id}
+                          className={stepRowRecipe({ state: "deeper" })}
+                        >
+                          <div className={stepLeadClass}>
+                            <span className={deeperIconClass}>{step.icon}</span>
+                            <div className={stepTitleClass}>
+                              <Text size="caption">{step.title(context)}</Text>
+                              <Shortcuts ids={step.shortcuts} />
+                            </div>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            data-demo-deeper-run={step.id}
+                            onClick={() => runDeeperStep(step.id)}
+                          >
+                            {step.action}
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 </PopoverPopup>
               </PopoverPositioner>
             </PopoverPortal>
           </PopoverRoot>
-          {allDone ? (
+          {next === null ? (
             <span className={promptClass} data-demo-done="">
-              <span className={promptTitleClass}>Every step done</span>
-              <span className={promptHintClass}>
-                Keep trying things, start over with Reset, or open your own pull requests.
-              </span>
+              <span className={promptTitleClass}>Tour complete</span>
+              <span className={promptHintClass}>{reviewState} Read the recap or start over.</span>
             </span>
           ) : (
             <span className={promptClass} data-demo-next={next.id}>
               <span className={promptTitleClass}>Next: {next.title}</span>
-              <Tooltip content={next.summary}>
-                <span className={promptHintClass}>{nextUnavailable ?? next.hint}</span>
+              <Tooltip content={next.hint(context)}>
+                <span className={promptHintClass}>{nextUnavailable ?? next.hint(context)}</span>
               </Tooltip>
               <Shortcuts ids={next.shortcuts} />
             </span>
           )}
         </div>
         <div className={actionsClass}>
-          {!allDone && (
+          {next !== null && (
             <Button
               size="sm"
               variant="primary"
               data-demo-next-run={next.id}
-              aria-busy={busy !== null && busy === STEP_OPERATION[next.id]}
+              aria-busy={busy !== null && busy === next.operation}
               disabled={busy !== null || nextUnavailable !== null}
               onClick={() => run(next.id)}
             >
               {next.action(context)}
             </Button>
           )}
-          {tour.pushRefusal === null && done.has("marks") && next.id !== "rebase" && (
-            <Tooltip content="Main moves on, the author rebases all three commits onto it and pushes a fourth with a fix">
-              <Button
-                size="sm"
-                variant="ghost"
-                data-demo-push=""
-                aria-busy={busy === "push"}
-                disabled={busy !== null}
-                onClick={() => void operate("push")}
-              >
-                <GitBranch size={13} aria-hidden="true" />
-                Push a new version
-              </Button>
-            </Tooltip>
-          )}
-          {!tour.merged && next.id !== "merge" && (
-            <Tooltip content="Record the demo as merged on this machine: no commit is made, nothing leaves it">
-              <Button
-                size="sm"
-                variant="ghost"
-                data-demo-merge=""
-                aria-busy={busy === "merge"}
-                disabled={busy !== null}
-                onClick={() => void operate("merge")}
-              >
-                <GitMerge size={13} aria-hidden="true" />
-                Merge (demo)
-              </Button>
-            </Tooltip>
-          )}
-          <Tooltip
-            content={
-              allDone
-                ? "Put the demo back to its first version and start the tour over"
-                : "Start the demo over as first opened: its commits, threads, reviews and merge, and your marks"
-            }
-          >
+          <Tooltip content="Start the demo and its tour over as first opened, with its commits, threads, reviews, merge and your marks">
             <Button
               size="sm"
               variant="ghost"
@@ -745,6 +808,76 @@ const DemoTourBar = ({
   );
 };
 
+const StepRow = ({
+  step,
+  number,
+  context,
+  done,
+  current,
+  evidence,
+  unavailable,
+  busy,
+  onRun,
+}: {
+  step: TourStep;
+  number: number;
+  context: StepContext;
+  done: boolean;
+  current: boolean;
+  evidence: string | undefined;
+  unavailable: string | null;
+  busy: DemoOperation | null;
+  onRun: () => void;
+}): ReactNode => (
+  <div
+    role="listitem"
+    data-demo-step={step.id}
+    data-demo-step-done={done ? "true" : "false"}
+    className={stepRowRecipe({ state: done ? "done" : current ? "current" : "pending" })}
+  >
+    <div className={stepLeadClass}>
+      <span className={stepNumberRecipe({ done })} aria-hidden="true">
+        {done ? <Check size={11} strokeWidth={2.5} /> : number}
+      </span>
+      <div className={stepTextClass}>
+        <div className={stepTitleClass}>
+          <Text size="caption" weight="semibold">
+            {step.title}
+          </Text>
+          {!done && <Shortcuts ids={step.shortcuts} />}
+        </div>
+        {done ? (
+          // What the review showed when the step was done.
+          <Text size="caption" tone="muted" data-demo-step-evidence={step.id}>
+            {evidence ?? "Done"}
+          </Text>
+        ) : (
+          <Text size="caption" tone="muted">
+            {step.hint(context)}
+          </Text>
+        )}
+        {unavailable !== null && (
+          <Text size="caption" data-demo-step-unavailable={step.id}>
+            {unavailable}
+          </Text>
+        )}
+      </div>
+    </div>
+    {!done && (
+      <Button
+        size="sm"
+        variant={current ? "primary" : "default"}
+        data-demo-step-run={step.id}
+        aria-busy={busy !== null && busy === step.operation}
+        disabled={busy !== null || unavailable !== null}
+        onClick={onRun}
+      >
+        {step.action(context)}
+      </Button>
+    )}
+  </div>
+);
+
 const Shortcuts = ({ ids }: { ids: readonly ShortcutId[] }): ReactNode =>
   ids.length === 0 ? null : (
     <span className={kbdsClass}>
@@ -756,56 +889,112 @@ const Shortcuts = ({ ids }: { ids: readonly ShortcutId[] }): ReactNode =>
     </span>
   );
 
-/** Takes the user to step `id`, through the same actions its shortcuts run. */
+/** Lands on line `line` of `path` in the change's review, in `scope`. */
+const landOn = (path: string, line: number, scope: string): void => {
+  void jump(() => ({
+    kind: "diff",
+    scope,
+    path,
+    target: { kind: "line", side: "RIGHT", line },
+    widenContext: true,
+  }));
+};
+
+/** Takes the user to step `id`, through the same actions its shortcuts and controls run. */
 const runStep = (
   id: TourStepId,
-  pr: PrTab,
-  session: SessionWithRanges,
-  tour: DemoTourPayload,
+  context: StepContext,
   operate: (name: DemoOperation) => Promise<void>,
 ): void => {
-  const { movedTarget, valueFlow, movedSource } = tour.targets;
+  const { tour, session } = context;
+  const { targets } = tour;
   switch (id) {
-    case "marks":
-      if (useUi.getState().focusLine === null) void navigateUnreviewed(1);
-      else toggleReviewed();
-      return;
-    case "commits": {
-      const first = session.commits[0]?.oid;
-      if (first !== undefined) switchScope(first);
+    case "generated": {
+      const file = context.generatedTodo;
+      if (file !== undefined) {
+        void jump(() => ({
+          kind: "diff",
+          scope: "head",
+          path: file.path,
+          target: { kind: "file-start" },
+        }));
+      }
       return;
     }
-    case "rebase": {
-      if (!tour.pushed) {
-        void operate("push");
+    case "commit": {
+      if (session.commits.some((commit) => commit.oid === context.scope)) {
+        void navigateUnreviewed(1);
         return;
       }
-      const since = sinceScopeOf(session);
-      if (since !== null) switchScope(since);
+      // The first commit with hand-written code still to review that leaves the dependency and
+      // the docs to their own step; else the first with any; else the first.
+      const toReview = session.commits.filter(
+        (item) => item.reviewedCount < item.fileCount && item.files.some((file) => !file.generated),
+      );
+      const contextPaths = [targets.dependency.path, targets.docs.path];
+      const commit =
+        toReview.find((item) => !item.files.some((file) => contextPaths.includes(file.path))) ??
+        toReview[0] ??
+        session.commits[0];
+      if (commit !== undefined) switchScope(commit.oid);
       return;
     }
-    case "inbox":
+    case "moved":
+      landOn(targets.movedTarget.path, targets.movedTarget.line, "head");
+      return;
+    case "threads":
       setInspectorTab("inbox");
       return;
-    case "moved":
+    case "context": {
+      const place = context.contextTodo ?? targets.dependency;
+      landOn(place.path, place.line, "head");
+      return;
+    }
+    case "submit": {
+      if (context.drafts > 0) {
+        COMMAND_HANDLERS["pr.openReviewBar"].run();
+        return;
+      }
+      // Nothing drafted (a note and a resolve took the earlier steps): a comment on the moved
+      // function, through the same composer its shortcut opens.
+      const { movedTarget } = targets;
       void jump(() => ({
         kind: "diff",
         scope: "head",
         path: movedTarget.path,
         target: { kind: "line", side: "RIGHT", line: movedTarget.line },
         widenContext: true,
+        afterSelect: () => {
+          if (reviewShown(context.pr.locator)) runLineComment();
+        },
       }));
       return;
-    case "intel":
-      if (!useUi.getState().blameGutterOpen) toggleBlameGutter();
-      void jump(() => ({
-        kind: "diff",
-        scope: "head",
-        path: movedSource.path,
-        target: { kind: "file-start" },
-      }));
+    }
+    case "push":
+      void operate("push");
       return;
-    case "flow":
+    case "since":
+      if (context.sinceScope !== null && context.scope !== context.sinceScope) {
+        switchScope(context.sinceScope);
+        return;
+      }
+      // In the range since the viewer's review, else at head: the fix is in neither a commit
+      // the user happens to be reading nor one from before the push.
+      landOn(targets.fix.path, targets.fix.line, context.sinceScope ?? "head");
+      return;
+    case "merge":
+      if (tour.merged) setInspectorTab("convo");
+      else void operate("merge");
+      return;
+  }
+};
+
+/** Takes the user into deeper step `id`: the same panels its shortcut opens. */
+const runDeeper = (id: DeeperId, pr: PrTab, context: StepContext): void => {
+  const { targets } = context.tour;
+  switch (id) {
+    case "flow": {
+      const { valueFlow } = targets;
       void jump(() => ({
         kind: "diff",
         scope: "head",
@@ -815,7 +1004,7 @@ const runStep = (
         afterSelect: () => {
           if (!reviewShown(pr.locator)) return;
           openRabbitHole({
-            commit: session.head,
+            commit: context.session.head,
             scope: "head",
             path: valueFlow.path,
             line: valueFlow.line,
@@ -827,9 +1016,14 @@ const runStep = (
         },
       }));
       return;
-    case "merge":
-      if (tour.merged) setInspectorTab("convo");
-      else void operate("merge");
+    }
+    case "definition":
+      if (targets.definition !== null) {
+        landOn(targets.definition.path, targets.definition.line, "head");
+      }
+      return;
+    case "split":
+      openInSplit(targets.valueFlow.path);
       return;
   }
 };

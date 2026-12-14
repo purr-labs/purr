@@ -481,6 +481,16 @@ const copyGrammars = async (outdir: string): Promise<void> => {
   ]);
 };
 
+/**
+ * Copies the demo's scenarios (`demo/`) to `${outdir}/demo/`, where the bundled server looks for
+ * them first (`demoScenariosDir`): data read at run time, so the demo offers in the app what it
+ * offers from a checkout.
+ */
+export const copyDemoScenarios = async (outdir: string): Promise<void> => {
+  const source = fileURLToPath(new URL("../demo", import.meta.url));
+  await cp(source, join(outdir, "demo"), { recursive: true });
+};
+
 const bundleServer = async (): Promise<LicenseEntry[]> => {
   await rm(join(OUT, "server"), { recursive: true, force: true });
   await mkdir(OUT, { recursive: true });
@@ -495,6 +505,7 @@ const bundleServer = async (): Promise<LicenseEntry[]> => {
       workers: workerNames(SERVER_ENTRYPOINTS),
     }),
   ]);
+  await copyDemoScenarios(outdir);
   if (!serverBuild.metafile || !cliBuild.metafile) {
     throw new Error("expected metafile from Bun.build");
   }

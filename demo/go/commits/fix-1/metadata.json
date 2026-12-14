@@ -1,0 +1,5 @@
+{
+  "author": "alex-chen",
+  "at": "2026-11-19T11:18:00Z",
+  "message": "fix(cache): clamp negative TTL values to zero\n\nSeparately, bumps the dev-only docs-preview tool purr-demo-cache to 1.0.1. The gateway does not use it at runtime."
+}

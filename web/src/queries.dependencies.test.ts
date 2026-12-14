@@ -6,10 +6,14 @@ import type { DependencyChangeItem } from "@purr/api-types";
 import {
   dependencyChangesKey,
   dependencyInsightKey,
+  dependencyInsightQuery,
   dependencyScreenBatchKey,
   useDependencyScreens,
 } from "./queries.ts";
 import { fixtureRef, resetUi } from "./test/fixtures.tsx";
+
+/** A demo change: its package facts are its provider's recorded sample. */
+const DEMO_REF = { ...fixtureRef, locator: "demo:local:sandbox#1" };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
@@ -42,11 +46,11 @@ describe("dependency query keys", () => {
     const k2 = dependencyChangesKey(fixtureRef, "snap-1", "head", "base-sha", "head-2");
     expect(k1).not.toEqual(k2);
   });
-  it("insight is per dependency lookup, independent of the PR", () => {
-    expect(
-      dependencyInsightKey({ ecosystem: "npm", name: "x", version: null, range: "^1" }),
-    ).toEqual([
-      "global",
+  it("insight is per change: one change's answer is never another's", () => {
+    const lookup = { ecosystem: "npm", name: "x", version: null, range: "^1" };
+    expect(dependencyInsightKey(fixtureRef, lookup)).toEqual([
+      "pr",
+      fixtureRef.locator,
       "dependencies",
       "insight",
       "npm",
@@ -59,12 +63,49 @@ describe("dependency query keys", () => {
       "",
       "account",
     ]);
+    expect(dependencyInsightKey(fixtureRef, lookup)).toEqual(
+      dependencyInsightKey(fixtureRef.locator, lookup),
+    );
+    expect(dependencyInsightKey(fixtureRef, lookup)).not.toEqual(
+      dependencyInsightKey(DEMO_REF, lookup),
+    );
   });
+  // A demo change's facts are its recorded sample, a GitHub PR's the public sources': an answer
+  // cached for one must never be shown for the other, whichever was asked first.
+  for (const [first, second] of [
+    [DEMO_REF, fixtureRef],
+    [fixtureRef, DEMO_REF],
+  ] as const) {
+    it(`a lookup cached for ${first.locator} is asked again for ${second.locator}`, async () => {
+      const asked: string[] = [];
+      vi.stubGlobal("fetch", (url: string) => {
+        asked.push(url);
+        const sample = url.includes(encodeURIComponent(DEMO_REF.locator));
+        return Promise.resolve(
+          new Response(JSON.stringify({ name: "typescript", sample }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const lookup = { ecosystem: "npm", name: "typescript", version: "5.9.3", range: "5.9.3" };
+
+      const firstAnswer = await client.fetchQuery(dependencyInsightQuery(first, lookup));
+      const secondAnswer = await client.fetchQuery(dependencyInsightQuery(second, lookup));
+
+      expect(asked).toHaveLength(2);
+      expect(firstAnswer.sample).toBe(first === DEMO_REF);
+      expect(secondAnswer.sample).toBe(second === DEMO_REF);
+    });
+  }
   it("dependencyInsightKey differs for the same lookup with two different previous lookups", () => {
     const lookup = { ecosystem: "npm", name: "x", version: "2.0.0", range: "^2.0.0" };
     const prev1 = { ecosystem: "npm", name: "x", version: "1.0.0", range: "^1.0.0" };
     const prev2 = { ecosystem: "npm", name: "x", version: "1.1.0", range: "^1.0.0" };
-    expect(dependencyInsightKey(lookup, prev1)).not.toEqual(dependencyInsightKey(lookup, prev2));
+    expect(dependencyInsightKey(fixtureRef, lookup, prev1)).not.toEqual(
+      dependencyInsightKey(fixtureRef, lookup, prev2),
+    );
   });
   it("two lookups differing only by pin give different keys", () => {
     const l1 = {
@@ -81,7 +122,7 @@ describe("dependency query keys", () => {
       range: "20",
       pin: "sha256:bbb",
     };
-    expect(dependencyInsightKey(l1)).not.toEqual(dependencyInsightKey(l2));
+    expect(dependencyInsightKey(fixtureRef, l1)).not.toEqual(dependencyInsightKey(fixtureRef, l2));
   });
 
   it("screen keys distinguish known install script facts", () => {

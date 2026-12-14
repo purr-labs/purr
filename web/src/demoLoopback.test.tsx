@@ -4,24 +4,12 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
-import type { DemoTourPayload } from "@purr/api-types";
 
 import { bootApp } from "./test/appHarness.tsx";
+import { TOUR } from "./test/demoTourFixtures.ts";
 import { capabilitiesWith, makeAuth, makeSession } from "./test/fixtures.tsx";
 import { queryClient } from "./queryClient.ts";
 import { authKey } from "./queries.ts";
-
-const TOUR: DemoTourPayload = {
-  pushed: false,
-  merged: false,
-  pushRefusal: null,
-  targets: {
-    movedSource: { path: "a.ts", line: 1 },
-    movedTarget: { path: "b.ts", line: 1 },
-    valueFlow: { path: "a.ts", line: 1, column: 1, symbol: "a" },
-    inboxThreads: [],
-  },
-};
 
 /** Whether `url` names this machine: a path on purr's own origin, or loopback. */
 const isLoopback = (url: string): boolean => {

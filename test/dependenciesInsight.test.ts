@@ -5,6 +5,7 @@ import {
   mergeAdvisories,
   type OsvRecord,
 } from "../src/dependencies/insight.ts";
+import { upgradeFixingAll } from "../src/dependencies/advisories.ts";
 import { ECOSYSTEMS } from "../src/dependencies/ecosystems.ts";
 import type { FetchLike } from "../src/dependencies/fetch.ts";
 import { createOutbound } from "../src/dependencies/fetch.ts";
@@ -362,7 +363,28 @@ void test("advisories: aliases merged, count after merging, fixedIn", () => {
   assert.equal(inj.fixedIn, "4.17.21");
   assert.equal(inj.malicious, false);
   assert.equal(inj.introduced, false);
-  assert.match(inj.url, /^https:\/\/osv\.dev\/vulnerability\/GHSA-/);
+  assert.match(inj.url ?? "", /^https:\/\/osv\.dev\/vulnerability\/GHSA-/);
+});
+
+void test("upgradeFixingAll: the highest fix when every advisory names a valid one, else null", () => {
+  const advisory = (fixedIn: string | null) => ({
+    id: `GHSA-${fixedIn}`,
+    aliases: [],
+    severity: "HIGH" as const,
+    cvssScore: null,
+    summary: "s",
+    url: null,
+    fixedIn,
+    malicious: false,
+    introduced: false,
+  });
+  assert.equal(
+    upgradeFixingAll([advisory("4.17.21"), advisory("4.17.23"), advisory("4.17.9")]),
+    "4.17.23",
+  );
+  assert.equal(upgradeFixingAll([advisory("4.17.21"), advisory(null)]), null);
+  assert.equal(upgradeFixingAll([advisory("4.17.21"), advisory("not-a-version")]), null);
+  assert.equal(upgradeFixingAll([]), null);
 });
 
 const mal = (r: OsvRecord, name: string, v: string) => mergeAdvisories([r], name, v)[0]!.malicious;
@@ -1030,9 +1052,14 @@ void test("insight: what a bump fixes: previous 4.17.20 has 2 advisories, new 4.
   });
 
   assert.deepEqual(
-    got.fixedByChange.map((a) => a.id),
-    ["GHSA-35jh-r3h4-6jhm", "GHSA-29mw-wpgm-hmr9"],
+    got.fixedByChange.map((a) => [a.id, a.url]),
+    [
+      ["GHSA-35jh-r3h4-6jhm", "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm"],
+      ["GHSA-29mw-wpgm-hmr9", "https://osv.dev/vulnerability/GHSA-29mw-wpgm-hmr9"],
+    ],
   );
+  // Nothing the new version is affected by: no advisory listing to link to.
+  assert.ok(got.links.every((link) => link.label !== "OSV"));
   assert.deepEqual(
     got.signals.map((s) => [s.kind, s.level, s.text]),
     [["fixes-vulnerabilities", "good", "Fixes 2 vulnerabilities"]],
@@ -1080,6 +1107,12 @@ void test("insight: what a bump introduces: previous clean, new has one HIGH →
 
   assert.equal(got.advisories.length, 1);
   assert.equal(got.advisories[0]!.introduced, true);
+  assert.equal(got.upgradeTo, got.advisories[0]!.fixedIn);
+  // The server names every page the card links to, the advisory listing among them.
+  assert.deepEqual(got.links.at(-1), {
+    label: "OSV",
+    url: `https://osv.dev/list?ecosystem=npm&q=${encodeURIComponent(got.name)}`,
+  });
   const vulnSig = got.signals.find((s) => s.kind === "vulnerable");
   assert.ok(vulnSig);
   assert.equal(vulnSig.text, "1 vulnerability · 1 high · new");

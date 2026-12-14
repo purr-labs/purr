@@ -37,6 +37,7 @@
     ]
   },
   "ignorePatterns": [
+    "demo/*/commits/",
     "web/dist",
     "web/styled-system",
     ".smoke/run",

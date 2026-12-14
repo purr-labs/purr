@@ -84,10 +84,12 @@ export const FileAnnotationsProvider = ({
   /* oxlint-disable @tanstack/query/exhaustive-deps */
   const manifestQueries = useMemo(
     () =>
-      manifestItems.map((item) => ({
-        ...dependencyInsightQuery(item.lookup!, item.previousLookup, { ref: pr }),
-        enabled: showDependencyInsights && pr !== null,
-      })),
+      pr === null
+        ? []
+        : manifestItems.map((item) => ({
+            ...dependencyInsightQuery(pr, item.lookup!, item.previousLookup),
+            enabled: showDependencyInsights,
+          })),
     [manifestItems, showDependencyInsights, pr?.locator],
   );
   const combineManifestInsights = useCallback(

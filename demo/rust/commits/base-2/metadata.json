@@ -1,0 +1,5 @@
+{
+  "author": "samir-k",
+  "at": "2026-11-12T14:30:00Z",
+  "message": "fix(auth): tighten clock skew window to 15 seconds"
+}

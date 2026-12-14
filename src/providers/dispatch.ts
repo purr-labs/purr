@@ -10,7 +10,7 @@
 // both kinds cross (wire refs and events, presence, UI state, stamps, undo, the move cache) take
 // a `ChangeId` and key it with `changeKey`.
 
-import type { PrRefPayload, ProviderCapabilities } from "@purr/api-types";
+import type { DemoScenarioPayload, PrRefPayload, ProviderCapabilities } from "@purr/api-types";
 import { parsePrRef, type PrRef } from "@purr/github-refs";
 
 import { normalizeHost } from "../account/hostProfile.ts";
@@ -23,6 +23,8 @@ import {
   parseLocalLocator,
 } from "./localLocator.ts";
 import type { LocalSource } from "./operations.ts";
+import type { DisposerScope } from "../cache.ts";
+import type { InsightService } from "../dependencies/insight.ts";
 
 /** A GitHub pull request on the served host. */
 export interface GitHubChangeId {
@@ -220,17 +222,25 @@ export interface LocalProviderRegistration {
    * (`AuthPayload.subjects`), before any of them is opened. None: nothing does.
    */
   readonly viewer?: string;
+  /**
+   * Where the package facts of the provider's changes come from, made once per server for its
+   * `scope`: a provider whose packages no public source has (the demo's recorded sample) answers
+   * them itself. None: the public sources, as for every other change.
+   */
+  readonly dependencyInsight?: (scope: DisposerScope) => InsightService;
 }
 
 /**
  * A change a local provider offers to open before anyone names it: listed on the landing page.
- * `tour`: the change comes with a guided tour.
+ * `tour`: the change comes with a guided tour. `scenario`: which of the demo's scenarios it is.
  */
 export interface LocalChangeOffer {
   readonly name: string;
   readonly number: number;
   readonly title: string;
   readonly tour: boolean;
+  /** The demo scenario the change belongs to, passed to the landing data as it is. */
+  readonly scenario?: DemoScenarioPayload;
 }
 
 /** The registered local providers, by name. */

@@ -1,39 +1,36 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { DemoTourPayload, LocalChangeOfferPayload } from "@purr/api-types";
+import type {
+  DemoTourPayload,
+  LocalChangeOfferPayload,
+  ReviewPayload,
+  SessionPayload,
+} from "@purr/api-types";
 
+import { TOUR_STEP_IDS, type TourProgress, type TourStepId } from "../lib/demoTour.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
-import { bootKey, notesKey, reviewKey } from "../queries.ts";
-import { moveComparisonKey } from "../queries/keys.ts";
-import { openPr } from "../actions.ts";
+import { notesKey, reviewKey } from "../queries.ts";
 import { sessionQuery, useSession } from "../queries/session.ts";
 import { queryClient } from "../queryClient.ts";
-import { closeTab, showMoveComparison, useUi } from "../store.ts";
+import { addPending, pendingFor, removePending, resetPendingReview } from "../lib/pendingReview.ts";
+import { runPrWrite } from "../queries/acting.ts";
+import { showMoveComparison, useUi } from "../store.ts";
 import {
   emptyNotes,
   emptyReview,
   fixtureRef,
+  makeComment,
+  makeFile,
   makeSession,
   makeThread,
+  makeTimelineReview,
   resetUi,
   seedSession,
 } from "../test/fixtures.tsx";
-import { DemoOfferBanner, DemoOfferFooter } from "./DemoOffer.tsx";
-import { DemoTour } from "./DemoTour.tsx";
+import { PYTHON_TOUR, TOUR, tourSession, VIEWER } from "../test/demoTourFixtures.ts";
 import { useTourFollow } from "../tourChange.ts";
-
-const TOUR: DemoTourPayload = {
-  pushed: false,
-  merged: false,
-  pushRefusal: null,
-  targets: {
-    movedSource: { path: "src/auth/middleware.ts", line: 12 },
-    movedTarget: { path: "src/auth/validator.ts", line: 5 },
-    valueFlow: { path: "src/auth/middleware.ts", line: 18, column: 8, symbol: "rawToken" },
-    inboxThreads: ["thread-open"],
-  },
-};
+import { DemoTour } from "./DemoTour.tsx";
 
 /**
  * The app shell's active session read and its follow of tour changes (`useTourFollow`), mounted
@@ -53,17 +50,61 @@ const renderTour = () =>
     </QueryClientProvider>,
   );
 
-/** A demo session with nothing reviewed yet, carrying `tour`. */
-const tourSession = (tour: DemoTourPayload = TOUR, reviewed = 0) => {
-  const session = makeSession({ provider: { demo: tour } });
-  return {
-    ...session,
-    summary: { ...session.summary, reviewed, size: { ...session.summary.size, reviewed } },
-  };
+const seed = (
+  session: Parameters<typeof seedSession>[2] = tourSession(),
+  review: ReviewPayload = emptyReview,
+) => {
+  seedSession(queryClient, fixtureRef, session);
+  queryClient.setQueryData(reviewKey(fixtureRef), review);
+  queryClient.setQueryData(notesKey(fixtureRef, session.snapshotId ?? "unbound"), emptyNotes);
 };
 
+/** The session's answer changed to `session`, as a refetch after a write brings it. */
+const sessionAnswers = (session: SessionPayload): void => {
+  act(() => {
+    seedSession(queryClient, fixtureRef, session);
+  });
+};
+
+/** Progress of `steps` made on change `change` (the demo tab's own by default). */
+const on = (steps: readonly TourStepId[], change = fixtureRef.locator) => ({
+  change,
+  steps,
+  evidence: {},
+});
+
+/** Progress of `steps` recorded on change `change`, each with what the review showed then. */
+const seen = (steps: readonly TourStepId[], change = fixtureRef.locator) => ({
+  change,
+  steps,
+  evidence: expect.objectContaining(
+    Object.fromEntries(steps.map((id) => [id, expect.any(String)])),
+  ),
+});
+
+/**
+ * The steps recorded per scenario, each with its change and what it showed: the baseline the tour
+ * keeps before a push (`reviewedBeforePush`) left out, and a scenario with no step left out.
+ */
+const stepsIn = (progress: TourProgress): TourProgress =>
+  Object.fromEntries(
+    Object.entries(progress)
+      .filter(([, { steps }]) => steps.length > 0)
+      .map(([scenario, { change, steps, evidence }]) => [scenario, { change, steps, evidence }]),
+  );
+const recordedSteps = (): TourProgress => stepsIn(useUi.getState().tourSteps);
+
+/** The TypeScript tour's progress on the demo tab's change set to `steps`. */
+const progress = (steps: readonly TourStepId[], scenario = TOUR.scenario.id): void => {
+  useUi.setState({ tourSteps: { [scenario]: on(steps) } });
+};
+
+/** Every counted step but `left`. */
+const allBut = (...left: TourStepId[]): TourStepId[] =>
+  TOUR_STEP_IDS.filter((id) => !left.includes(id));
+
 /** `session` with a review of the viewer's that the change moved on from: a range to open. */
-const sinceReviewSession = <S extends ReturnType<typeof tourSession>>(session: S): S => ({
+const sinceReviewSession = (session: SessionPayload): SessionPayload => ({
   ...session,
   lastReview: {
     anchor: "review-1",
@@ -77,10 +118,13 @@ const sinceReviewSession = <S extends ReturnType<typeof tourSession>>(session: S
   },
 });
 
-const seed = (session: ReturnType<typeof tourSession> = tourSession()): void => {
-  seedSession(queryClient, fixtureRef, session);
-  queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-  queryClient.setQueryData(notesKey(fixtureRef, session.snapshotId ?? "unbound"), emptyNotes);
+const nextShown = (): string | null =>
+  document.querySelector("[data-demo-next]")?.getAttribute("data-demo-next") ?? null;
+const nextButton = (): HTMLButtonElement | null =>
+  document.querySelector<HTMLButtonElement>("[data-demo-next-run]");
+
+const openChecklist = (): void => {
+  fireEvent.click(document.querySelector("[data-demo-checklist-toggle]")!);
 };
 
 describe("DemoTour", () => {
@@ -101,148 +145,6 @@ describe("DemoTour", () => {
     expect(document.querySelector("[data-demo-tour]")).toBeNull();
   });
 
-  it("names the first step on a change whose session carries the tour", () => {
-    seed();
-    renderTour();
-    expect(document.querySelector("[data-demo-tour]")).not.toBeNull();
-    expect(document.querySelector("[data-demo-checklist-toggle]")?.textContent).toBe("Tour 0 / 8");
-    expect(document.querySelector("[data-demo-next='marks']")).not.toBeNull();
-  });
-
-  it("ticks a step off when the review shows it done, and keeps it across a relaunch", async () => {
-    seed(tourSession(TOUR, 1));
-    renderTour();
-    await waitFor(() => expect(useUi.getState().tourSteps).toEqual(["marks"]));
-    expect(readGlobal().tourSteps).toEqual(["marks"]);
-    expect(document.querySelector("[data-demo-next='commits']")).not.toBeNull();
-  });
-
-  it("ticks the inbox step off when one of the tour's threads is resolved", async () => {
-    seed();
-    queryClient.setQueryData(reviewKey(fixtureRef), {
-      ...emptyReview,
-      threads: [makeThread({ id: "thread-open", isResolved: true })],
-    });
-    renderTour();
-    await waitFor(() => expect(useUi.getState().tourSteps).toContain("inbox"));
-  });
-
-  it("pushes a new version through the change's declared operation", async () => {
-    // A local change, as the server names the demo: its writes need no account.
-    resetUi({ pr: { ...fixtureRef, needsAccount: false }, routeSettled: true });
-    useUi.setState({ tourSteps: ["marks", "commits"] });
-    seed();
-    // The operation answers; the reads it is followed by stay in flight.
-    const fetch = vi.fn((url: string, _init?: RequestInit) =>
-      url.includes("/demo/push")
-        ? Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) })
-        : new Promise(() => {}),
-    );
-    vi.stubGlobal("fetch", fetch);
-    renderTour();
-    const next = document.querySelector<HTMLButtonElement>("[data-demo-next-run='rebase']");
-    expect(next?.textContent).toBe("Push a new version");
-    await act(async () => {
-      fireEvent.click(next!);
-    });
-    await waitFor(() =>
-      expect(
-        fetch.mock.calls.some(
-          ([url, init]) =>
-            /^\/api\/pr\/L1\/demo\/push\?op=[^&]+&epoch=\d+$/.test(url) && init?.method === "POST",
-        ),
-      ).toBe(true),
-    );
-  });
-
-  it("merges the demo through the change's declared operation", async () => {
-    // A local change, as the server names the demo: its writes need no account.
-    resetUi({ pr: { ...fixtureRef, needsAccount: false }, routeSettled: true });
-    useUi.setState({ tourSteps: ["marks"] });
-    seed();
-    const fetch = vi.fn((url: string, _init?: RequestInit) =>
-      url.includes("/demo/merge")
-        ? Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) })
-        : new Promise(() => {}),
-    );
-    vi.stubGlobal("fetch", fetch);
-    renderTour();
-    const merge = document.querySelector<HTMLButtonElement>("[data-demo-merge]");
-    expect(merge?.textContent).toBe("Merge (demo)");
-    await act(async () => {
-      fireEvent.click(merge!);
-    });
-    await waitFor(() =>
-      expect(
-        fetch.mock.calls.some(
-          ([url, init]) =>
-            /^\/api\/pr\/L1\/demo\/merge\?op=[^&]+&epoch=\d+$/.test(url) && init?.method === "POST",
-        ),
-      ).toBe(true),
-    );
-  });
-
-  it("offers no merge once the demo reads merged", () => {
-    useUi.setState({ tourSteps: ["marks"] });
-    seed(tourSession({ ...TOUR, merged: true, pushRefusal: "merged" }));
-    renderTour();
-    expect(document.querySelector("[data-demo-merge]")).toBeNull();
-  });
-
-  it("reads Since my review once the new version is pushed", () => {
-    useUi.setState({ tourSteps: ["marks", "commits"] });
-    seed(sinceReviewSession(tourSession({ ...TOUR, pushed: true, pushRefusal: "pushed" })));
-    renderTour();
-    const next = document.querySelector<HTMLButtonElement>("[data-demo-next-run='rebase']");
-    expect(next?.textContent).toBe("Open Since my review");
-    expect(next?.disabled).toBe(false);
-  });
-
-  it("pushed and then reviewed at the new version, Since my review has nothing to open and says so", () => {
-    useUi.setState({ tourSteps: ["marks", "commits"] });
-    seed(tourSession({ ...TOUR, pushed: true, pushRefusal: "pushed" }));
-    renderTour();
-    const next = document.querySelector<HTMLButtonElement>("[data-demo-next-run='rebase']");
-    expect(next?.disabled).toBe(true);
-    expect(document.querySelector("[data-demo-next='rebase']")?.textContent).toContain(
-      "Your last review is of the new version",
-    );
-  });
-
-  it("merged after a push, the new-version step never says the merge came first", () => {
-    useUi.setState({ tourSteps: ["marks", "commits"] });
-    seed(tourSession({ ...TOUR, pushed: true, merged: true, pushRefusal: "merged" }));
-    renderTour();
-    const said = document.querySelector("[data-demo-next='rebase']")?.textContent ?? "";
-    expect(said).not.toContain("merged before");
-    expect(said).toContain("Your last review is of the new version");
-  });
-
-  it("ticks the moved-code step off once a moved-code comparison of the change's review is open", async () => {
-    seed();
-    renderTour();
-    act(() => {
-      showMoveComparison({ change: fixtureRef.locator, commit: null });
-    });
-    await waitFor(() => expect(useUi.getState().tourSteps).toContain("moved"));
-  });
-
-  it("does not tick the moved-code step off for a comparison read without opening it, open for another change, or open in a commit tab over the change", async () => {
-    seed();
-    renderTour();
-    await act(async () => {
-      await queryClient.prefetchQuery({
-        queryKey: moveComparisonKey(fixtureRef, "snap", "move-1", "head", "b", "h"),
-        queryFn: () => Promise.resolve({}),
-      });
-      showMoveComparison({ change: "someone/else#2", commit: null });
-    });
-    act(() => {
-      showMoveComparison({ change: fixtureRef.locator, commit: "c".repeat(40) });
-    });
-    expect(useUi.getState().tourSteps).not.toContain("moved");
-  });
-
   it("shows nothing over a commit tab opened from the demo", () => {
     seed();
     useUi.setState({
@@ -252,38 +154,558 @@ describe("DemoTour", () => {
     expect(document.querySelector("[data-demo-tour]")).toBeNull();
   });
 
-  it("merged before any push, the new-version step says why it can't be taken, and offers nothing that does nothing", () => {
-    useUi.setState({ tourSteps: ["marks", "commits"] });
-    seed(tourSession({ ...TOUR, merged: true, pushRefusal: "merged" }));
+  it("names the scenario's language and the first step on a change as first opened", () => {
+    seed();
     renderTour();
-    const next = document.querySelector<HTMLButtonElement>("[data-demo-next-run='rebase']");
-    expect(next?.disabled).toBe(true);
-    expect(document.querySelector("[data-demo-next='rebase']")?.textContent).toContain(
-      "merged before a new version was pushed",
+    expect(document.querySelector("[data-demo-language]")?.textContent).toBe("TypeScript demo");
+    expect(document.querySelector("[data-demo-checklist-toggle]")?.textContent).toBe(
+      `Tour 0 / ${TOUR_STEP_IDS.length}`,
+    );
+    expect(nextShown()).toBe("generated");
+    expect(nextButton()?.textContent).toBe("Open claims.generated.ts");
+  });
+
+  it("speaks in the scenario's own names", () => {
+    seed(tourSession(PYTHON_TOUR));
+    renderTour();
+    openChecklist();
+    expect(document.querySelector("[data-demo-step='moved']")?.textContent).toContain(
+      "verify_session_claims moved to validator.ts",
+    );
+    expect(document.querySelector("[data-demo-deeper='flow']")?.textContent).toContain(
+      "Follow raw_token across files",
     );
   });
 
-  it("says Reset starts the demo over as a new change, the reviewer's marks included", async () => {
+  describe("ticks a step off by what the review shows", () => {
+    it("generated churn, once the session shows every generated file reviewed, and keeps it across a relaunch", async () => {
+      seed();
+      renderTour();
+      expect(recordedSteps()).toEqual({});
+      sessionAnswers(tourSession(TOUR, { reviewed: ["src/auth/claims.generated.ts"] }));
+      await waitFor(() => expect(recordedSteps()).toEqual({ typescript: seen(["generated"]) }));
+      expect(stepsIn(readGlobal().tourSteps ?? {})).toEqual({ typescript: seen(["generated"]) });
+      expect(nextShown()).toBe("commit");
+      expect(screen.getByRole("status").textContent).toBe(
+        `Done step 1 of ${TOUR_STEP_IDS.length}: Check generated churn, then set it aside. 1 generated file reviewed, +120 −2.`,
+      );
+    });
+
+    it("the moved code, never by opening the comparison", () => {
+      seed();
+      renderTour();
+      act(() => {
+        showMoveComparison({ change: fixtureRef.locator, commit: null });
+      });
+      expect(recordedSteps()).toEqual({});
+    });
+
+    it("the moved code, by the viewer's comment on its changed lines", async () => {
+      seed(tourSession(), {
+        ...emptyReview,
+        threads: [
+          makeThread({
+            id: "mine",
+            path: TOUR.targets.behaviorChange.path,
+            line: TOUR.targets.behaviorChange.line,
+            comments: [makeComment({ author: VIEWER, pending: true })],
+          }),
+        ],
+      });
+      renderTour();
+      await waitFor(() => expect(recordedSteps()).toEqual({ typescript: seen(["moved"]) }));
+    });
+
+    it("the open threads, once one the tour asks about is resolved", async () => {
+      seed(tourSession(), {
+        ...emptyReview,
+        threads: [makeThread({ id: "thread-open", isResolved: true })],
+      });
+      renderTour();
+      await waitFor(() => expect(recordedSteps()).toEqual({ typescript: seen(["threads"]) }));
+    });
+
+    it("the batch review, once the viewer submitted one carrying comments", async () => {
+      seed(tourSession(), {
+        ...emptyReview,
+        timeline: [
+          makeTimelineReview({ actor: VIEWER, state: "COMMENTED", commentCount: 0 }),
+          makeTimelineReview({ id: "r2", actor: VIEWER, state: "COMMENTED", commentCount: 3 }),
+        ],
+      });
+      renderTour();
+      await waitFor(() => expect(recordedSteps()).toEqual({ typescript: seen(["submit"]) }));
+    });
+  });
+
+  describe("records only what the server confirmed", () => {
+    afterEach(() => {
+      resetPendingReview();
+    });
+
+    it("a mark shown while its write waits for an answer earns nothing, and nothing once refused", async () => {
+      // The optimistic view: the generated file reads reviewed while the check is unanswered.
+      const entry = {
+        scope: "head",
+        revs: { base: "base-sha", head: "head-sha" },
+        headRevs: { base: "base-sha", head: "head-sha" },
+        change: {
+          kind: "check" as const,
+          verdicts: new Map([["src/auth/claims.generated.ts", true]]),
+        },
+      };
+      act(() => {
+        addPending(fixtureRef, entry);
+      });
+      seed(tourSession(TOUR, { reviewed: ["src/auth/claims.generated.ts"] }));
+      renderTour();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(recordedSteps()).toEqual({});
+      // Refused: the entry is dropped as the session reads as the server has it.
+      act(() => {
+        removePending(fixtureRef, pendingFor(fixtureRef)[0]!);
+        seedSession(queryClient, fixtureRef, tourSession());
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(recordedSteps()).toEqual({});
+      // Confirmed by the server's own answer: recorded.
+      sessionAnswers(tourSession(TOUR, { reviewed: ["src/auth/claims.generated.ts"] }));
+      await waitFor(() => expect(recordedSteps()).toEqual({ typescript: seen(["generated"]) }));
+    });
+
+    it("a comment shown while its write is in flight earns nothing, and nothing once refused", async () => {
+      let refuse!: (error: Error) => void;
+      const written = runPrWrite(
+        fixtureRef,
+        () =>
+          new Promise<never>((_resolve, reject) => {
+            refuse = reject;
+          }),
+      ).catch(() => {});
+      seed(tourSession(), {
+        ...emptyReview,
+        threads: [
+          makeThread({
+            id: "mine",
+            path: TOUR.targets.behaviorChange.path,
+            line: TOUR.targets.behaviorChange.line,
+            comments: [makeComment({ author: VIEWER, pending: true })],
+          }),
+        ],
+      });
+      renderTour();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(recordedSteps()).toEqual({});
+      // Refused: its rollback leaves no comment.
+      act(() => {
+        queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+      });
+      await act(async () => {
+        refuse(new Error("refused"));
+        await written;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(recordedSteps()).toEqual({});
+    });
+  });
+
+  describe("out of order", () => {
+    it("ticks the since step from the range since the viewer's review, before any first-pass step", async () => {
+      const pushed = sinceReviewSession(
+        tourSession({ ...TOUR, pushed: true, pushRefusal: "pushed" }),
+      );
+      const since = `since:${"a".repeat(40)}`;
+      // The viewer reads Since my review, where the range's view is loaded.
+      useUi.setState({ scope: since });
+      seed({
+        ...pushed,
+        ranges: {
+          [since]: {
+            from: "a".repeat(40),
+            to: pushed.head,
+            left: "a".repeat(40),
+            files: [makeFile(TOUR.targets.fix.path, { additions: 3, reviewed: true })],
+            churn: pushed.churn,
+            baseline: "exact",
+            resolution: "r",
+            stamp: pushed.stamp,
+            identity: "i",
+            complete: true,
+            mode: "shown",
+          },
+        },
+      });
+      renderTour();
+      await waitFor(() => expect(recordedSteps()).toEqual({ typescript: seen(["push", "since"]) }));
+      expect(nextShown()).toBe("generated");
+    });
+
+    it("ticks off whichever step the review shows done, and names the first one left", async () => {
+      seed(tourSession(TOUR, { reviewed: ["package.json", "README.md"] }));
+      renderTour();
+      await waitFor(() => expect(recordedSteps()).toEqual({ typescript: seen(["context"]) }));
+      expect(nextShown()).toBe("generated");
+      expect(document.querySelector("[data-demo-checklist-toggle]")?.textContent).toBe(
+        `Tour 1 / ${TOUR_STEP_IDS.length}`,
+      );
+    });
+
+    it("offers what can be taken now before a step that waits for the push", () => {
+      progress(allBut("since", "merge"));
+      seed();
+      renderTour();
+      expect(nextShown()).toBe("merge");
+      openChecklist();
+      expect(document.querySelector("[data-demo-step-unavailable='since']")?.textContent).toBe(
+        "This comes after the author's push.",
+      );
+      expect(
+        document.querySelector<HTMLButtonElement>("[data-demo-step-run='since']")?.disabled,
+      ).toBe(true);
+    });
+
+    it("merged before any push, the push says why it can't be taken, and offers nothing that does nothing", () => {
+      progress(allBut("push", "since"));
+      seed(tourSession({ ...TOUR, merged: true, pushRefusal: "merged" }));
+      renderTour();
+      expect(nextShown()).toBe("push");
+      expect(nextButton()?.disabled).toBe(true);
+      expect(document.querySelector("[data-demo-next='push']")?.textContent).toContain(
+        "merged before the author pushed. Reset it",
+      );
+    });
+
+    it("pushed and then reviewed at the new version, the since step still shows the fix to review", () => {
+      progress(allBut("since"));
+      seed(tourSession({ ...TOUR, pushed: true, pushRefusal: "pushed" }));
+      renderTour();
+      expect(nextShown()).toBe("since");
+      expect(nextButton()?.textContent).toBe("Show the fix");
+      expect(nextButton()?.disabled).toBe(false);
+    });
+
+    it("with no range since the viewer's review, shows the fix at head, not in the commit being read", async () => {
+      progress(allBut("since"));
+      seed(tourSession({ ...TOUR, pushed: true, pushRefusal: "pushed" }));
+      // Reading a commit from before the push, which has no ttlStore.ts fix in it.
+      useUi.setState({ scope: "c2".padEnd(40, "2") });
+      renderTour();
+      expect(nextButton()?.textContent).toBe("Show the fix");
+      // The prompt says what its button does: there is no range to open.
+      expect(document.querySelector("[data-demo-next='since']")?.textContent).toContain(
+        "Show the fix in ttlStore.ts and review it.",
+      );
+      fireEvent.click(nextButton()!);
+      await waitFor(() => expect(useUi.getState().scope).toBe("head"));
+      await waitFor(() => expect(useUi.getState().path).toBe(TOUR.targets.fix.path));
+    });
+
+    it("with a range since the viewer's review, the since step opens it first", () => {
+      progress(allBut("since"));
+      seed(sinceReviewSession(tourSession({ ...TOUR, pushed: true, pushRefusal: "pushed" })));
+      renderTour();
+      expect(nextButton()?.textContent).toBe("Open Since my review");
+      fireEvent.click(nextButton()!);
+      expect(useUi.getState().scope).toMatch(/^since:/);
+    });
+  });
+
+  describe("runs each step through the app's own actions", () => {
+    it("opens a commit with hand-written code to review that leaves the dependency and docs to their own step, then steps to its unreviewed hunks", () => {
+      progress(["generated"]);
+      seed();
+      renderTour();
+      expect(nextButton()?.textContent).toBe("Open a commit");
+      fireEvent.click(nextButton()!);
+      // The first commit carries package.json and README.md: reviewing it would take the
+      // context step without its prompt.
+      expect(useUi.getState().scope).toBe("c2".padEnd(40, "2"));
+      expect(nextButton()?.textContent).toBe("Next unreviewed hunk");
+    });
+
+    it("opens the Review Inbox for the threads", () => {
+      progress(["generated", "commit", "moved"]);
+      seed();
+      renderTour();
+      fireEvent.click(nextButton()!);
+      expect(useUi.getState().inspector).toEqual({ open: true, tab: "inbox" });
+    });
+
+    it("with nothing drafted, as after a note and a resolve, asks for a comment before the review", async () => {
+      progress(allBut("submit", "push", "since", "merge"));
+      seed();
+      renderTour();
+      expect(nextButton()?.textContent).toBe("Write a comment");
+      expect(document.querySelector("[data-demo-next='submit']")?.textContent).toContain(
+        "Comment on a line first",
+      );
+      fireEvent.click(nextButton()!);
+      // The composer opens on the moved function, at head; the review bar waits for a draft.
+      await waitFor(() =>
+        expect(useUi.getState().composer).toMatchObject({
+          path: TOUR.targets.movedTarget.path,
+          side: "RIGHT",
+          line: TOUR.targets.movedTarget.line,
+        }),
+      );
+      expect(useUi.getState().scope).toBe("head");
+      expect(useUi.getState().drawerOpen).toBe(false);
+    });
+
+    it("opens the review bar to send the drafted comments as one review", () => {
+      progress(allBut("submit", "push", "since", "merge"));
+      seed(tourSession(), {
+        ...emptyReview,
+        threads: [makeThread({ comments: [makeComment({ author: VIEWER, pending: true })] })],
+      });
+      renderTour();
+      expect(nextButton()?.textContent).toBe("Open the review bar");
+      expect(document.querySelector("[data-demo-next='submit']")?.textContent).toContain(
+        "1 comment waits as a draft. Send it as one review",
+      );
+      fireEvent.click(nextButton()!);
+      expect(useUi.getState().drawerOpen).toBe(true);
+    });
+
+    it("opens a deeper step's file in a split, and never counts it", () => {
+      seed();
+      renderTour();
+      openChecklist();
+      fireEvent.click(document.querySelector("[data-demo-deeper-run='split']")!);
+      expect(recordedSteps()).toEqual({});
+      expect(document.querySelector("[data-demo-checklist-toggle]")?.textContent).toBe(
+        `Tour 0 / ${TOUR_STEP_IDS.length}`,
+      );
+    });
+
+    it("offers no definition peek where the scenario names none", () => {
+      seed(tourSession({ ...TOUR, targets: { ...TOUR.targets, definition: null } }));
+      renderTour();
+      openChecklist();
+      expect(document.querySelector("[data-demo-deeper='definition']")).toBeNull();
+      expect(document.querySelector("[data-demo-deeper='flow']")).not.toBeNull();
+    });
+  });
+
+  describe("completion", () => {
+    /** The tour done on a pushed and merged change, with what each step showed when done. */
+    const completed = (evidence: Partial<Record<TourStepId, string>>) => {
+      useUi.setState({
+        tourSteps: {
+          typescript: { change: fixtureRef.locator, steps: [...TOUR_STEP_IDS], evidence },
+        },
+      });
+      seed(
+        tourSession(
+          { ...TOUR, pushed: true, merged: true, pushRefusal: "merged" },
+          { reviewed: ["src/cache/ttlStore.ts", "src/auth/claims.generated.ts"] },
+        ),
+        { ...emptyReview, threads: [makeThread({ id: "thread-other" })] },
+      );
+      renderTour();
+    };
+
+    it("leads the recap with the marks kept through the rebase, and tells the tour's end from the review's", async () => {
+      completed({
+        push: "4 reviewed files kept their marks through the rebase. 1 file changed and needed another look",
+      });
+      const prompt = document.querySelector("[data-demo-done]")?.textContent ?? "";
+      expect(prompt).toContain("Tour complete");
+      expect(prompt).toContain("The review has 1 of 2 files reviewed and 1 thread open.");
+      // The button it names reads Start over.
+      expect(prompt).not.toContain("Reset");
+      expect(document.querySelector("[data-demo-reset]")?.textContent).toBe("Start over");
+      expect(document.querySelector("[data-demo-checklist-toggle]")?.textContent).toBe("Recap");
+      openChecklist();
+      expect(document.querySelector("[data-demo-recap-kept]")?.textContent).toBe(
+        "4 reviewed files kept their marks through the rebase. 1 file changed and needed another look.",
+      );
+      expect(document.querySelector("[data-demo-recap-state]")?.textContent).toBe(
+        "The tour is complete. The review has 1 of 2 files reviewed and 1 thread open.",
+      );
+      const recap = document.querySelector("[data-demo-checklist]")?.textContent ?? "";
+      expect(recap).not.toMatch(/\b(faster|time saved|saved you|minutes|understood|learned)\b/i);
+    });
+
+    it("opens the recap at its top, not at the first button below the done rows", async () => {
+      completed({});
+      openChecklist();
+      const head = document.querySelector("[data-demo-recap-state]")?.parentElement;
+      await waitFor(() => expect(document.activeElement).toBe(head));
+    });
+
+    it("says each step as the review showed it when done, falling back to what it shows now", () => {
+      completed({ context: "package.json and README.md reviewed" });
+      openChecklist();
+      const said = (id: TourStepId) =>
+        document.querySelector(`[data-demo-step-evidence='${id}']`)?.textContent;
+      // Unmarked since (the rebase took them): the step says what it showed then.
+      expect(said("context")).toBe("package.json and README.md reviewed");
+      // Recorded by an earlier build without what it showed: what the review shows now.
+      expect(said("generated")).toBe("1 generated file reviewed, +120 −2");
+      expect(said("merge")).toBe("Merged on this machine only");
+      // Nothing recorded and nothing shown now.
+      expect(said("threads")).toBe("Done");
+    });
+
+    it("records what a step showed when done, and keeps saying it once the review moves on", async () => {
+      seed(tourSession(TOUR, { reviewed: ["package.json", "README.md"] }));
+      renderTour();
+      await waitFor(() =>
+        expect(recordedSteps()).toEqual({
+          typescript: {
+            change: fixtureRef.locator,
+            steps: ["context"],
+            evidence: { context: "package.json and README.md reviewed" },
+          },
+        }),
+      );
+      sessionAnswers(tourSession());
+      openChecklist();
+      expect(document.querySelector("[data-demo-step-evidence='context']")?.textContent).toBe(
+        "package.json and README.md reviewed",
+      );
+    });
+
+    const PUSHED = { ...TOUR, pushed: true, pushRefusal: "pushed" as const };
+    const pushEvidence = () => useUi.getState().tourSteps.typescript?.evidence.push;
+
+    it("says the push kept the files reviewed before it, never the fix reviewed after it", async () => {
+      seed(tourSession(TOUR, { reviewed: ["package.json", "README.md", "src/auth/validator.ts"] }));
+      renderTour();
+      await waitFor(() =>
+        expect(readGlobal().tourSteps?.typescript?.reviewedBeforePush).toEqual({
+          "package.json": "blob-package.json",
+          "README.md": "blob-README.md",
+          "src/auth/validator.ts": "blob-src/auth/validator.ts",
+        }),
+      );
+      // The push rewrites validator.ts and the fix's ttlStore.ts; the fix is reviewed after it.
+      const pushed = tourSession(PUSHED, {
+        reviewed: ["package.json", "README.md", "src/cache/ttlStore.ts"],
+      });
+      const rewritten: readonly string[] = ["src/auth/validator.ts", "src/cache/ttlStore.ts"];
+      sessionAnswers({
+        ...pushed,
+        headFiles: pushed.headFiles.map((file) =>
+          rewritten.includes(file.path) ? { ...file, blob: `${file.blob}-pushed` } : file,
+        ),
+      });
+      await waitFor(() =>
+        expect(pushEvidence()).toBe(
+          "2 reviewed files kept their marks through the rebase. 1 file changed and needed another look",
+        ),
+      );
+    });
+
+    it("says only that the author pushed when the tour first saw the change already pushed", async () => {
+      seed(tourSession(PUSHED, { reviewed: ["package.json", "README.md"] }));
+      renderTour();
+      await waitFor(() => expect(pushEvidence()).toBe("The author rebased and pushed a fix"));
+      // What is reviewed after the push is never taken as reviewed before it.
+      expect(useUi.getState().tourSteps.typescript?.reviewedBeforePush).toBeUndefined();
+    });
+  });
+
+  describe("each language's tour stands apart", () => {
+    it("shows the progress of the session's own scenario, and records into it alone", async () => {
+      useUi.setState({ tourSteps: { python: on(["generated", "commit"], "demo:local:python#1") } });
+      seed(tourSession(TOUR, { reviewed: ["package.json", "README.md"] }));
+      renderTour();
+      await waitFor(() =>
+        expect(recordedSteps()).toEqual({
+          python: on(["generated", "commit"], "demo:local:python#1"),
+          typescript: seen(["context"]),
+        }),
+      );
+      expect(document.querySelector("[data-demo-checklist-toggle]")?.textContent).toBe(
+        `Tour 1 / ${TOUR_STEP_IDS.length}`,
+      );
+    });
+
+    it("a change made in the scenario's place, by a reset in another window, starts with no progress, and its first step replaces the old change's", async () => {
+      // Progress made on the change a reset elsewhere replaced; the tab follows to this one.
+      useUi.setState({
+        tourSteps: {
+          typescript: on(["generated", "commit", "moved"], "demo:local:sandbox#1"),
+          python: on(["generated"], "demo:local:python#1"),
+        },
+      });
+      seed(tourSession(TOUR, { reviewed: ["package.json", "README.md"] }));
+      renderTour();
+      await waitFor(() =>
+        expect(recordedSteps()).toEqual({
+          typescript: seen(["context"]),
+          python: on(["generated"], "demo:local:python#1"),
+        }),
+      );
+      expect(document.querySelector("[data-demo-checklist-toggle]")?.textContent).toBe(
+        `Tour 1 / ${TOUR_STEP_IDS.length}`,
+      );
+      expect(nextShown()).toBe("generated");
+    });
+
+    it("reads an older purr's single list as no progress, and keeps each scenario's own", () => {
+      resetUiState({ global: { tourSteps: ["marks", "commits"] } });
+      expect(readGlobal().tourSteps).toBeUndefined();
+      // Lists not tied to a change, as the first per-language build kept them.
+      resetUiState({ global: { tourSteps: { python: ["moved"] } } });
+      expect(readGlobal().tourSteps).toEqual({});
+      resetUiState({
+        global: {
+          tourSteps: {
+            python: { change: "demo:local:python#1", steps: ["moved", "marks", "moved"] },
+            go: "x",
+          },
+        },
+      });
+      expect(readGlobal().tourSteps).toEqual({ python: on(["moved"], "demo:local:python#1") });
+      resetUiState({
+        global: {
+          tourSteps: {
+            python: {
+              change: "demo:local:python#1",
+              steps: ["moved"],
+              evidence: { moved: "Note on validator.py:12", marks: "old", push: 3 },
+            },
+          },
+        },
+      });
+      expect(readGlobal().tourSteps).toEqual({
+        python: {
+          change: "demo:local:python#1",
+          steps: ["moved"],
+          evidence: { moved: "Note on validator.py:12" },
+        },
+      });
+    });
+  });
+
+  it("says Reset starts the demo and its tour over, the reviewer's marks included", async () => {
     seed();
     renderTour();
     fireEvent.mouseEnter(document.querySelector("[data-demo-reset]")!);
-    const tip = await screen.findByText(/Start the demo over as first opened/);
+    const tip = await screen.findByText(/Start the demo and its tour over as first opened/);
     expect(tip.textContent).toContain("and your marks");
   });
 
   /**
    * A demo tab whose operation `name` answers through `answer`, the landing data through `boot`
-   * (unreachable by default), every other read failing.
+   * (unreachable by default), every other read failing; its tour's progress is `steps`.
    */
   const demoOperation = (
     name: string,
     answer: (url: string) => Promise<unknown>,
     boot: () => Promise<unknown> = () => Promise.reject(new TypeError("Failed to fetch")),
+    {
+      steps = ["generated"],
+      tour = TOUR,
+    }: { steps?: readonly TourStepId[]; tour?: DemoTourPayload } = {},
   ) => {
     const demo = { ...fixtureRef, needsAccount: false };
     resetUi({ pr: demo, tabs: [demo], routeSettled: true });
-    useUi.setState({ tourSteps: ["marks"] });
-    seed();
+    useUi.setState({ tourSteps: { [tour.scenario.id]: on(steps), other: OTHER_PROGRESS } });
+    seed(tourSession(tour));
     const fetch = vi.fn((url: string, _init?: RequestInit) =>
       url.includes(`/demo/${name}`) || url.includes("/review/ops/")
         ? answer(url)
@@ -300,16 +722,58 @@ describe("DemoTour", () => {
     fetch.mock.calls.filter(([url]) => url.endsWith("/api/boot")).length;
   const okJson = (body: unknown) =>
     Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+  const RESET_TOAST = "The demo and its tour start over";
+
+  it("pushes a new version through the change's declared operation", async () => {
+    const fetch = demoOperation("push", () => okJson({ ok: true }), undefined, {
+      steps: allBut("push", "since", "merge"),
+    });
+    renderTour();
+    expect(nextButton()?.textContent).toBe("Push a new version");
+    await act(async () => {
+      fireEvent.click(nextButton()!);
+    });
+    await waitFor(() =>
+      expect(
+        fetch.mock.calls.some(
+          ([url, init]) =>
+            /^\/api\/pr\/L1\/demo\/push\?op=[^&]+&epoch=\d+$/.test(url) && init?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/^The author pushed/));
+  });
+
+  it("merges the demo from the checklist, out of order, through the change's declared operation", async () => {
+    const fetch = demoOperation("merge", () => okJson({ ok: true }));
+    renderTour();
+    openChecklist();
+    await act(async () => {
+      fireEvent.click(document.querySelector("[data-demo-step-run='merge']")!);
+    });
+    await waitFor(() =>
+      expect(
+        fetch.mock.calls.some(
+          ([url, init]) =>
+            /^\/api\/pr\/L1\/demo\/merge\?op=[^&]+&epoch=\d+$/.test(url) && init?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+  });
 
   it("a merge whose answer is lost is looked up by its operation id, and reported merged", async () => {
-    const fetch = demoOperation("merge", (url) =>
-      url.includes("/review/ops/")
-        ? okJson({ status: "committed", receipt: { committed: 1 } })
-        : Promise.reject(new TypeError("Failed to fetch")),
+    const fetch = demoOperation(
+      "merge",
+      (url) =>
+        url.includes("/review/ops/")
+          ? okJson({ status: "committed", receipt: { committed: 1 } })
+          : Promise.reject(new TypeError("Failed to fetch")),
+      undefined,
+      { steps: allBut("merge") },
     );
     renderTour();
     await act(async () => {
-      fireEvent.click(document.querySelector("[data-demo-merge]")!);
+      fireEvent.click(nextButton()!);
     });
     await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/^Merged/));
     const merge = fetch.mock.calls.find(([url]) => url.includes("/demo/merge"))?.[0];
@@ -329,10 +793,12 @@ describe("DemoTour", () => {
           answerMerge = () =>
             resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) });
         }),
+      undefined,
+      { steps: allBut("merge") },
     );
     renderTour();
     await act(async () => {
-      fireEvent.click(document.querySelector("[data-demo-merge]")!);
+      fireEvent.click(nextButton()!);
     });
     await waitFor(() => expect(answerMerge).toBeDefined());
     // The user moves to a GitHub PR's tab while the merge runs.
@@ -349,17 +815,17 @@ describe("DemoTour", () => {
     expect(useUi.getState().inspector).toEqual({ open: true, tab: "inbox" });
   });
 
-  it("the tour follows the reset: the demo's tab shows the change made in its place, the retired one's closed, with no landing data read", async () => {
+  it("the tour follows the reset: the demo's tab shows the change made in its place, the retired one's closed, its tour started over and no other's, with no landing data read", async () => {
     const fetch = demoOperation("reset", () => okJson(resetAnswer()));
     renderTour();
     await act(async () => {
       fireEvent.click(document.querySelector("[data-demo-reset]")!);
     });
-    await waitFor(() =>
-      expect(useUi.getState().toast?.message).toBe("The demo is back to its first version"),
-    );
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe(RESET_TOAST));
     expect(useUi.getState().pr?.locator).toBe(MADE_BY_RESET.ref.locator);
     expect(useUi.getState().tabs.map((tab) => tab.locator)).toEqual([MADE_BY_RESET.ref.locator]);
+    expect(recordedSteps()).toEqual({ other: OTHER_PROGRESS });
+    expect(readGlobal().tourSteps).toEqual({ other: OTHER_PROGRESS });
     // Offline but for the reset itself: its answer named the change, so nothing else was asked.
     expect(bootCalls(fetch)).toBe(0);
   });
@@ -378,6 +844,24 @@ describe("DemoTour", () => {
       fireEvent.click(document.querySelector("[data-demo-reset]")!);
     });
     await waitFor(() => expect(useUi.getState().pr?.locator).toBe(MADE_BY_RESET.ref.locator));
+  });
+
+  it("a reset whose answer names no change opens its own language's offer, not the first one", async () => {
+    const fetch = demoOperation(
+      "reset",
+      () => okJson({ ok: true }),
+      () => okJson({ localChanges: [MADE_BY_RESET, PYTHON_RESET] }),
+      { tour: PYTHON_TOUR },
+    );
+    renderTour();
+    await act(async () => {
+      fireEvent.click(document.querySelector("[data-demo-reset]")!);
+    });
+    await waitFor(() => expect(useUi.getState().pr?.locator).toBe(PYTHON_RESET.ref.locator));
+    expect(bootCalls(fetch)).toBe(1);
+    expect(useUi.getState().tabs.map((tab) => tab.locator)).not.toContain(
+      MADE_BY_RESET.ref.locator,
+    );
   });
 
   it("a reset whose answer names no change asks the landing data, and decides where it opens once that answers", async () => {
@@ -440,9 +924,7 @@ describe("DemoTour", () => {
     await act(async () => {
       answerReset();
     });
-    await waitFor(() =>
-      expect(useUi.getState().toast?.message).toBe("The demo is back to its first version"),
-    );
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe(RESET_TOAST));
     expect(useUi.getState().pr?.locator).toBe(other.locator);
     expect(useUi.getState().scope).toBe("since:abc1234");
     expect(useUi.getState().tabs.map((tab) => tab.locator)).toEqual([
@@ -511,10 +993,12 @@ describe("DemoTour", () => {
           answerMerge = () =>
             resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) });
         }),
+      undefined,
+      { steps: allBut("merge") },
     );
     renderTour();
     await act(async () => {
-      fireEvent.click(document.querySelector("[data-demo-merge]")!);
+      fireEvent.click(nextButton()!);
     });
     await waitFor(() => expect(answerMerge).toBeDefined());
     openCommitTab();
@@ -544,9 +1028,7 @@ describe("DemoTour", () => {
     await act(async () => {
       answerReset();
     });
-    await waitFor(() =>
-      expect(useUi.getState().toast?.message).toBe("The demo is back to its first version"),
-    );
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe(RESET_TOAST));
     // The commit tab stays as it was, over the retired change; the new one opens beside it.
     expect(useUi.getState().activeCommit?.oid).toBe("c".repeat(40));
     expect(useUi.getState().inspector).toEqual({ open: true, tab: "inbox" });
@@ -558,11 +1040,15 @@ describe("DemoTour", () => {
   });
 });
 
-/** The change a reset makes in the demo's place, as the landing data then offers it. */
+/** Another scenario's progress, which a reset of this one leaves alone. */
+const OTHER_PROGRESS = on(["generated"], "demo:local:other#1");
+
+/** The change a reset makes in the TypeScript demo's place, as the landing data then offers it. */
 const MADE_BY_RESET: LocalChangeOfferPayload = {
   ref: { ...fixtureRef, locator: "demo:local:sandbox#2", number: 2, needsAccount: false },
   title: "Cache verified session tokens with bounded TTL",
   tour: true,
+  scenario: TOUR.scenario,
 };
 
 /** The change a newer reset, from another window, made in place of `MADE_BY_RESET`'s. */
@@ -571,187 +1057,10 @@ const MADE_BY_NEWER_RESET: LocalChangeOfferPayload = {
   ref: { ...MADE_BY_RESET.ref, locator: "demo:local:sandbox#3", number: 3 },
 };
 
-const OFFER: LocalChangeOfferPayload = {
-  ref: { ...fixtureRef, locator: "demo:local:sandbox#1", number: 1 },
+/** The change a reset makes in the Python demo's place. */
+const PYTHON_RESET: LocalChangeOfferPayload = {
+  ref: { ...fixtureRef, locator: "demo:local:python#2", number: 2, needsAccount: false },
   title: "Cache verified session tokens with bounded TTL",
   tour: true,
+  scenario: PYTHON_TOUR.scenario,
 };
-
-const seedBoot = (localChanges: LocalChangeOfferPayload[]): void => {
-  queryClient.setQueryData(bootKey(), { localChanges });
-};
-
-const renderOffer = (ui: React.ReactElement) =>
-  render(
-    <QueryClientProvider client={queryClient}>
-      <TourFollow />
-      {ui}
-    </QueryClientProvider>,
-  );
-
-describe("DemoOffer", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    resetUiState();
-    resetUi();
-  });
-
-  afterEach(() => {
-    queryClient.clear();
-  });
-
-  it("opens the change the server offers, by the ref the server gave", () => {
-    seedBoot([OFFER]);
-    renderOffer(<DemoOfferBanner />);
-    fireEvent.click(screen.getByText("Try the demo"));
-    expect(useUi.getState().pr?.locator).toBe("demo:local:sandbox#1");
-  });
-
-  it("offers nothing when the server offers no change with a tour", () => {
-    seedBoot([{ ...OFFER, tour: false }]);
-    renderOffer(
-      <>
-        <DemoOfferBanner />
-        <DemoOfferFooter />
-      </>,
-    );
-    expect(screen.queryByText("Try the demo")).toBeNull();
-  });
-
-  it("stays dismissed once dismissed", () => {
-    seedBoot([OFFER]);
-    renderOffer(<DemoOfferBanner />);
-    fireEvent.click(screen.getByLabelText("Dismiss the demo offer"));
-    expect(document.querySelector("[data-demo-offer]")).toBeNull();
-    expect(readGlobal().tourOfferDismissed).toBe(true);
-  });
-
-  it("an offer the server no longer serves is read again once as it opens, and the change it offers now opens in its place", async () => {
-    seedBoot([OFFER]);
-    const reply = (status: number, body: unknown) =>
-      Promise.resolve({
-        ok: status < 400,
-        status,
-        json: () => Promise.resolve(body),
-        text: () => Promise.resolve(JSON.stringify(body)),
-      });
-    const fetch = vi.fn((url: string, _init?: RequestInit) =>
-      url.endsWith("/api/boot")
-        ? reply(200, { localChanges: [MADE_BY_RESET] })
-        : url.includes(`${encodeURIComponent(OFFER.ref.locator)}/session`)
-          ? reply(404, { error: "demo serves no change", code: "unserved-change" })
-          : Promise.reject(new TypeError("not in this test")),
-    );
-    vi.stubGlobal("fetch", fetch);
-    renderOffer(<DemoOfferBanner />);
-    fireEvent.click(screen.getByText("Try the demo"));
-    // What the opened tab reads first.
-    await queryClient.fetchQuery(sessionQuery(OFFER.ref)).catch(() => {});
-    await waitFor(() => expect(useUi.getState().pr?.locator).toBe(MADE_BY_RESET.ref.locator));
-    const open = useUi.getState().tabs.map((tab) => tab.locator);
-    expect(open).toContain(MADE_BY_RESET.ref.locator);
-    expect(open).not.toContain(OFFER.ref.locator);
-    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/api/boot"))).toHaveLength(1);
-  });
-
-  it("a refused offer whose landing data answers after the user moved to another tab opens the current demo in the background", async () => {
-    seedBoot([OFFER]);
-    const reply = (status: number, body: unknown) =>
-      Promise.resolve({
-        ok: status < 400,
-        status,
-        json: () => Promise.resolve(body),
-        text: () => Promise.resolve(JSON.stringify(body)),
-      });
-    let answerBoot!: () => void;
-    const fetch = vi.fn((url: string, _init?: RequestInit) =>
-      url.endsWith("/api/boot")
-        ? new Promise((resolve) => {
-            answerBoot = () => resolve(reply(200, { localChanges: [MADE_BY_RESET] }));
-          })
-        : url.includes(`${encodeURIComponent(OFFER.ref.locator)}/session`)
-          ? reply(404, { error: "demo serves no change", code: "unserved-change" })
-          : Promise.reject(new TypeError("not in this test")),
-    );
-    vi.stubGlobal("fetch", fetch);
-    renderOffer(<DemoOfferBanner />);
-    fireEvent.click(screen.getByText("Try the demo"));
-    await queryClient.fetchQuery(sessionQuery(OFFER.ref)).catch(() => {});
-    await waitFor(() => expect(answerBoot).toBeDefined());
-    // The user moves to a GitHub PR's tab while the landing data is read again.
-    const other = { ...fixtureRef, locator: "github:octo/widgets#3", number: 3 };
-    act(() => {
-      useUi.setState((state) => ({ pr: other, tabs: [...state.tabs, other] }));
-    });
-    await act(async () => {
-      answerBoot();
-    });
-    await waitFor(() =>
-      expect(useUi.getState().tabs.map((tab) => tab.locator)).toContain(MADE_BY_RESET.ref.locator),
-    );
-    expect(useUi.getState().pr?.locator).toBe(other.locator);
-  });
-
-  it("a refused offer whose session settles as the user moves to another tab is still followed: closed, and the current demo opened in the background", async () => {
-    seedBoot([OFFER]);
-    const reply = (status: number, body: unknown) => ({
-      ok: status < 400,
-      status,
-      json: () => Promise.resolve(body),
-      text: () => Promise.resolve(JSON.stringify(body)),
-    });
-    let refuseSession!: () => void;
-    const fetch = vi.fn((url: string, _init?: RequestInit) =>
-      url.endsWith("/api/boot")
-        ? Promise.resolve(reply(200, { localChanges: [MADE_BY_RESET] }))
-        : url.includes(`${encodeURIComponent(OFFER.ref.locator)}/session`)
-          ? new Promise((resolve) => {
-              refuseSession = () =>
-                resolve(reply(404, { error: "demo serves no change", code: "unserved-change" }));
-            })
-          : Promise.reject(new TypeError("not in this test")),
-    );
-    vi.stubGlobal("fetch", fetch);
-    renderOffer(<DemoOfferBanner />);
-    fireEvent.click(screen.getByText("Try the demo"));
-    // The session request the opened tab made itself.
-    await waitFor(() => expect(refuseSession).toBeDefined());
-    const session = queryClient
-      .getQueryCache()
-      .find({ queryKey: sessionQuery(OFFER.ref).queryKey });
-    // It settles refused, and the user moves to a GitHub PR's tab before anything renders it.
-    const other = { ...fixtureRef, locator: "github:octo/widgets#3", number: 3 };
-    await act(async () => {
-      refuseSession();
-      await session?.promise?.catch(() => {});
-      openPr(other);
-    });
-    await waitFor(() =>
-      expect(useUi.getState().tabs.map((tab) => tab.locator)).toContain(MADE_BY_RESET.ref.locator),
-    );
-    expect(useUi.getState().tabs.map((tab) => tab.locator)).not.toContain(OFFER.ref.locator);
-    expect(useUi.getState().pr?.locator).toBe(other.locator);
-  });
-
-  it("an opened offer is followed until its tab closes, whatever its session has answered by then", () => {
-    seedBoot([OFFER]);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => new Promise(() => {})),
-    );
-    renderOffer(<DemoOfferBanner />);
-    fireEvent.click(screen.getByText("Try the demo"));
-    expect(useUi.getState().tourFollowed).toEqual([OFFER.ref.locator]);
-    act(() => {
-      closeTab(OFFER.ref);
-    });
-    expect(useUi.getState().tourFollowed).toEqual([]);
-  });
-
-  it("the sign-in screen's offer opens the change too", () => {
-    seedBoot([OFFER]);
-    renderOffer(<DemoOfferFooter />);
-    fireEvent.click(screen.getByText("Try the demo"));
-    expect(useUi.getState().pr?.locator).toBe("demo:local:sandbox#1");
-  });
-});

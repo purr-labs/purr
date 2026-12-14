@@ -1,15 +1,18 @@
-// The demo provider: one active change (`demo:local:sandbox#<n>`) served from a repository on the
-// user's machine (`repository.ts`), its review kept in its durable provider state (`local/state.ts`).
-// It holds no account, token or transport; its git runs under the launcher's local policy.
+// The demo provider: one active change per scenario (`demo:local:<name>-<version>#<n>`, named by
+// `demoChangeName`), each served from a repository on the user's machine built from its scenario
+// (`scenarios.ts`, `repository.ts`), its review kept in its durable provider state
+// (`local/state.ts`). Scenarios are independent: each has its own name, origin, state, active
+// number and reset. It holds no account, token or transport; its git runs under the launcher's
+// local policy.
 //
-// Its repository exists for this one change, so the change's base and head are its own state:
+// A scenario's repository exists for its one change, so the change's base and head are its own state:
 // `main` and the head are recorded there, never moved as branches. Every commit the demo can show
 // is pinned outside the change's ref prefix, so a review's commits stay fetchable whatever the
 // change does. It declares three operations: `push` (its author rebases the change onto `main`
 // and lands a fix), `merge` (the change recorded as merged, in its state alone: no commit is made
 // and no ref moves) and `reset` (a new change, as first opened, in place of this one: see `reset`).
 //
-// The active change is the highest-numbered one with stored state, and the provider serves no
+// A scenario's active change is the highest-numbered one with stored state, and the provider serves no
 // other: anything still naming one (another window, a write on its way) is refused as for a change
 // that does not exist. A reset publishes the next one whole (`publishLocalChange`): that one step
 // is the reset, and records it, which is what makes the change it replaced retired
@@ -21,21 +24,22 @@ import {
   type ConversationCommentPayload,
   type DemoPushRefusal,
   type DemoTourPayload,
+  type DemoTourPlace,
   type PendingReviewPayload,
   type ProviderCapabilities,
   type ReactionGroup,
   type ReviewCommentPayload,
   type ReviewEventState,
   type ReviewThreadPayload,
-  type Side,
   type SubmitEvent,
   type TimelineEventPayload,
   type TimelineReviewEvent,
 } from "@purr/api-types";
+import { createHash } from "node:crypto";
 import { gitText } from "../../git.ts";
 import { runningOperation } from "../../operations.ts";
 import { requireCapability } from "../capabilities.ts";
-import type { LocalProviderRegistration } from "../dispatch.ts";
+import type { LocalChangeOffer, LocalProviderRegistration } from "../dispatch.ts";
 import { fetchLocalRepository } from "../local/git.ts";
 import { localChangeNumbers, localChangeRefPrefix } from "../local/namespace.ts";
 import { committedInLocalState, openLocalChangeState, publishLocalChange } from "../local/state.ts";
@@ -55,24 +59,21 @@ import {
   type LocalSource,
   type NewComment,
 } from "../operations.ts";
+import { createDemoDependencyInsight } from "./dependencySample.ts";
+import { demoRepository, shownIn, type DemoRepository } from "./repository.ts";
 import {
-  AUTHOR,
-  BASE_BRANCH,
-  DEMO_NAME,
-  DEMO_NUMBER,
-  DEMO_TARGETS,
-  DESCRIPTION,
-  HEAD_BRANCH,
-  PUSHED_AT,
-  REVIEWER_MAYA,
-  REVIEWER_SAMIR,
-  THREAD_IDS,
-  THREAD_LINES,
-  TITLE,
-  VIEWER,
-  VIEWER_REVIEWED_AT,
-} from "./content.ts";
-import { demoRepository, type DemoRepository } from "./repository.ts";
+  discoverDemoScenarios,
+  demoScenariosDir,
+  type DemoPlace,
+  type DemoScenario,
+  type DemoSeededComment,
+} from "./scenarios.ts";
+
+/** Who views every scenario: "you" on its rows. */
+export const VIEWER = "you";
+
+/** A scenario's first change number, before any reset. */
+export const DEMO_NUMBER = 1;
 
 /**
  * The demo's column: reviews batch and comments take reactions. Nothing else a GitHub host
@@ -100,10 +101,24 @@ export const DEMO_COLUMN: ProviderCapabilities = {
 };
 
 /**
- * Bumped when the stored state's shape or the content it names changes: older state is brought
- * to it (`migrated`), or let go when it cannot be.
+ * Bumped when the stored state's shape changes. It is part of every change's name
+ * (`demoChangeName`), so a bump names new changes and leaves the old ones' state as it was.
  */
-const STATE_VERSION = 2;
+const STATE_VERSION = 3;
+
+/**
+ * The name `scenario`'s change goes by in its locators (`demo:local:<name>#<n>`): the scenario's
+ * declared name, versioned by what its stored review depends on (`DemoScenario.reviewKey`), the
+ * viewer and the state's shape. Content that makes other commits or seeds other threads is
+ * another change under another name: the old one is no longer served, and everything written to
+ * it (its state, marks, notes, drafts) stays as it was, never mixed with the new content.
+ * Changes to the scenario's other metadata, its formatting or stray files keep the name.
+ */
+export const demoChangeName = (scenario: DemoScenario): string =>
+  `${scenario.change.name}-${createHash("sha256")
+    .update(`${STATE_VERSION}\0${VIEWER}\0${scenario.reviewKey}`)
+    .digest("hex")
+    .slice(0, 12)}`;
 
 interface Submitted {
   login: string;
@@ -156,61 +171,47 @@ const VERDICTS: Readonly<Record<SubmitEvent, ReviewEventState>> = {
   REQUEST_CHANGES: "CHANGES_REQUESTED",
 };
 
-/** Whether `patch` (a unified diff, context included) shows `anchor`'s line on its side. */
-const shownIn = (patch: string, anchor: { side: Side; line: number }): boolean =>
-  [...patch.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].some((hunk) => {
-    const [start, count] =
-      anchor.side === "LEFT" ? [hunk[1], hunk[2] ?? "1"] : [hunk[3], hunk[4] ?? "1"];
-    return anchor.line >= Number(start) && anchor.line < Number(start) + Number(count);
-  });
+/** A seeded comment's reactions, none of them the viewer's. */
+const reactionsOf = (comment: DemoSeededComment): ReactionGroup[] =>
+  comment.reactions.map(({ content, count }) => ({ content, count, viewerHasReacted: false }));
 
 /** A published comment someone left before the viewer arrived. */
-const seededComment = (
-  id: string,
-  author: string,
-  body: string,
-  createdAt: string,
-  reactions: ReactionGroup[] = [],
-): ReviewCommentPayload => ({
-  id,
+const seededComment = (comment: DemoSeededComment): ReviewCommentPayload => ({
+  id: comment.id,
   databaseId: null,
-  author,
-  body,
-  createdAt,
+  author: comment.author,
+  body: comment.body,
+  createdAt: comment.at,
   pending: false,
   viewerCanUpdate: false,
   viewerCanDelete: false,
   url: null,
-  reactions,
+  reactions: reactionsOf(comment),
 });
 
-/** A thread on the change's first version, at `line` of `path`. */
+/** A thread on the change's first version, as the scenario seeds it. */
 const seededThread = (
   repo: DemoRepository,
-  id: string,
-  path: string,
-  line: number,
-  resolved: boolean,
-  comment: ReviewCommentPayload,
+  thread: DemoScenario["threads"][number],
 ): ReviewThreadPayload => ({
-  id,
-  path,
+  id: thread.id,
+  path: thread.path,
   subjectType: "LINE",
-  line,
+  line: thread.line,
   startLine: null,
-  originalLine: line,
+  originalLine: thread.line,
   originalStartLine: null,
   originalCommit: repo.initialHead,
   commit: repo.initialHead,
   diffHunk: "",
   side: "RIGHT",
   startSide: null,
-  isResolved: resolved,
+  isResolved: thread.resolved,
   isOutdated: false,
-  viewerCanResolve: !resolved,
-  viewerCanUnresolve: resolved,
+  viewerCanResolve: !thread.resolved,
+  viewerCanUnresolve: thread.resolved,
   commentsTruncated: false,
-  comments: [comment],
+  comments: [seededComment(thread.comment)],
 });
 
 /**
@@ -218,10 +219,10 @@ const seededThread = (
  * once the author pushes. It is the oldest of the viewer's reviews, so every review they submit
  * is newer and stands over it.
  */
-const viewerReviewEvent = (): TimelineEventPayload => ({
+const viewerReviewEvent = (scenario: DemoScenario): TimelineEventPayload => ({
   type: "review",
   id: "demo-review-viewer",
-  at: VIEWER_REVIEWED_AT,
+  at: scenario.viewerReviewedAt,
   actor: VIEWER,
   state: "COMMENTED",
   body: "",
@@ -230,159 +231,166 @@ const viewerReviewEvent = (): TimelineEventPayload => ({
   viewerCanUpdate: true,
 });
 
-/** The viewer's review of the first version (`viewerReviewEvent`), as the change records it. */
-const viewerReviewOf = (repo: DemoRepository): Submitted => ({
-  login: VIEWER,
-  oid: repo.initialHead,
-  submittedAt: VIEWER_REVIEWED_AT,
-  state: "COMMENTED",
-});
-
 /** `list` in time order (`at`), stable: entries of one instant keep their order. */
 const inTimeOrder = <T>(list: readonly T[], at: (item: T) => string): T[] =>
   list.toSorted((a, b) => (at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0));
 
 /**
- * State stored by an earlier version, brought to this one; null when it cannot be. Version 1
- * kept everything this one does (its commits, comments, push, merge and ids) but had no review
- * of the viewer's before the demo opened: one is added, oldest of the viewer's, unless the
- * viewer already reviewed. Its push recorded a review of the viewer's dated before the push, after
- * any they submitted: reviews and timeline are put in time order, so the latest review is the
- * one submitted last.
+ * The change as first opened: its reviewers' threads and reviews, its conversation, and the
+ * viewer's review of this first version, all as the scenario seeds them.
  */
-const migrated = (data: DemoState, repo: DemoRepository): DemoState | null => {
-  if (data.version === STATE_VERSION) return data;
-  if (data.version !== 1) return null;
-  const seeded = !data.submitted.some((review) => review.login === VIEWER);
+const initialState = (scenario: DemoScenario, repo: DemoRepository): DemoState => {
+  const submitted: Submitted[] = inTimeOrder(
+    [
+      ...scenario.reviews.map((review) => ({
+        login: review.author,
+        oid: repo.initialHead,
+        submittedAt: review.at,
+        state: review.state,
+      })),
+      {
+        login: VIEWER,
+        oid: repo.initialHead,
+        submittedAt: scenario.viewerReviewedAt,
+        state: "COMMENTED" as const,
+      },
+    ],
+    (review) => review.submittedAt,
+  );
   return {
-    ...data,
     version: STATE_VERSION,
-    timeline: inTimeOrder(
-      [...(seeded ? [viewerReviewEvent()] : []), ...data.timeline],
-      (event) => event.at,
-    ),
-    submitted: inTimeOrder(
-      [...(seeded ? [viewerReviewOf(repo)] : []), ...data.submitted],
-      (review) => review.submittedAt,
-    ),
-  };
-};
-
-/** The change as first opened: its reviewers' threads, its author's note, one approval. */
-const initialState = (repo: DemoRepository): DemoState => ({
-  version: STATE_VERSION,
-  pushed: false,
-  ids: 0,
-  description: DESCRIPTION,
-  threads: [
-    seededThread(
-      repo,
-      THREAD_IDS.ttlClamp,
-      "src/cache/ttlStore.ts",
-      THREAD_LINES.ttlClamp,
-      false,
-      seededComment(
-        "demo-comment-ttl-clamp",
-        REVIEWER_MAYA,
-        "If a token already expired due to clock skew (`verified.expiresAtMs - nowMs < 0`), `Math.min` passes a negative TTL through. Should we clamp non-positive values to `0` here?\n\n```suggestion\n  if (!Number.isFinite(candidate) || candidate <= 0) return 0;\n  return Math.min(candidate, MAX_TTL_MS);\n```",
-        "2026-11-18T11:05:00Z",
-        [{ content: "THUMBS_UP", count: 1, viewerHasReacted: false }],
-      ),
-    ),
-    seededThread(
-      repo,
-      THREAD_IDS.cacheHit,
-      "src/auth/middleware.ts",
-      THREAD_LINES.cacheHit,
-      false,
-      seededComment(
-        "demo-comment-cache-hit",
-        REVIEWER_SAMIR,
-        "Nice how clean `authenticateRequest` reads after moving `verifySessionClaims` into `validator.ts`. Worth double-checking that `readCached` evicts expired entries eagerly.",
-        "2026-11-18T11:12:00Z",
-      ),
-    ),
-    seededThread(
-      repo,
-      THREAD_IDS.skew,
-      "src/auth/validator.ts",
-      THREAD_LINES.skew,
-      true,
-      seededComment(
-        "demo-comment-skew",
-        REVIEWER_SAMIR,
-        "Confirmed the clock skew budget stayed `15_000` during the move from `middleware.ts`.",
-        "2026-11-18T11:00:00Z",
-      ),
-    ),
-  ],
-  conversation: [
-    {
-      id: "demo-conversation-welcome",
+    pushed: false,
+    ids: 0,
+    description: scenario.change.description,
+    threads: scenario.threads.map((thread) => seededThread(repo, thread)),
+    conversation: scenario.conversation.map((comment) => ({
+      id: comment.id,
       databaseId: null,
-      author: AUTHOR,
-      body: "Ready for review! Try stepping through the 3 commits (`[` / `]`), inspecting the `[MOVED]` validator function, then simulating my push from the tour to watch untouched files stay reviewed.",
-      createdAt: "2026-11-18T10:45:00Z",
+      author: comment.author,
+      body: comment.body,
+      createdAt: comment.at,
       viewerCanUpdate: false,
       viewerCanDelete: false,
       url: null,
-      reactions: [{ content: "ROCKET", count: 2, viewerHasReacted: false }],
-    },
-  ],
-  timeline: [
-    {
-      type: "review",
-      id: "demo-review-samir",
-      at: "2026-11-18T11:14:00Z",
-      actor: REVIEWER_SAMIR,
-      state: "APPROVED",
-      body: "",
-      url: null,
-      commentCount: 0,
-      viewerCanUpdate: false,
-    },
-    viewerReviewEvent(),
-  ],
-  pending: null,
-  submitted: [
-    {
-      login: REVIEWER_SAMIR,
-      oid: repo.initialHead,
-      submittedAt: "2026-11-18T11:14:00Z",
-      state: "APPROVED",
-    },
-    viewerReviewOf(repo),
-  ],
-  requested: [REVIEWER_MAYA],
-  assigned: [],
-  baseChanges: [],
-  merged: null,
-  updatedAt: "2026-11-18T11:14:00Z",
+      reactions: reactionsOf(comment),
+    })),
+    timeline: inTimeOrder(
+      [
+        ...scenario.reviews.map((review): TimelineEventPayload => ({
+          type: "review",
+          id: review.id,
+          at: review.at,
+          actor: review.author,
+          state: review.state,
+          body: "",
+          url: null,
+          commentCount: 0,
+          viewerCanUpdate: false,
+        })),
+        viewerReviewEvent(scenario),
+      ],
+      (event) => event.at,
+    ),
+    pending: null,
+    submitted,
+    requested: [...scenario.requested],
+    assigned: [],
+    baseChanges: [],
+    merged: null,
+    updatedAt:
+      submitted.filter((review) => review.login !== VIEWER).at(-1)?.submittedAt ??
+      scenario.viewerReviewedAt,
+  };
+};
+
+/** A place as the tour reads it: its file and line. */
+const placeOf = ({ path, line }: DemoPlace): DemoTourPlace => ({ path, line });
+
+/** A place the tour reads with its symbol: where the symbol starts on its line. */
+const symbolPlaceOf = (place: DemoPlace): DemoTourPlace & { column: number; symbol: string } => ({
+  ...placeOf(place),
+  column: place.column,
+  symbol: place.symbol ?? "",
 });
+
+/** What the session carries of the scenario for its tour: which one, its places, its names. */
+const tourOf = (
+  scenario: DemoScenario,
+): Omit<DemoTourPayload, "pushed" | "merged" | "pushRefusal"> => {
+  const { targets } = scenario;
+  return {
+    scenario: { id: scenario.id, language: scenario.language },
+    targets: {
+      movedSource: placeOf(targets.movedSource),
+      movedTarget: {
+        ...placeOf(targets.movedTarget),
+        symbol: targets.movedTarget.symbol ?? "",
+        endLine: targets.movedTarget.endLine ?? targets.movedTarget.line,
+      },
+      valueFlow: symbolPlaceOf(targets.valueFlow),
+      inboxThreads: scenario.inboxThreads,
+      behaviorChange: {
+        ...placeOf(targets.behaviorChange),
+        endLine: targets.behaviorChange.endLine ?? targets.behaviorChange.line,
+      },
+      docs: placeOf(targets.docs),
+      dependency: placeOf(targets.dependency),
+      fix: placeOf(targets.fix),
+      definition: targets.definition === null ? null : symbolPlaceOf(targets.definition),
+    },
+    names: scenario.names,
+  };
+};
 
 export interface DemoProviderOptions {
   /** The current time, as an ISO instant. */
   readonly now?: () => string;
+  /** Where the scenarios are read from (`demoScenariosDir`, when not given). */
+  readonly scenariosDir?: string;
 }
 
-/** The demo's active change: the highest-numbered one with stored state, else the first. */
-const activeNumber = (): number =>
-  Math.max(DEMO_NUMBER, ...localChangeNumbers(DEMO_PROVIDER, DEMO_NAME));
+/** A scenario's active change: the highest-numbered one with stored state, else the first. */
+const activeNumber = (scenario: DemoScenario): number =>
+  Math.max(DEMO_NUMBER, ...localChangeNumbers(DEMO_PROVIDER, demoChangeName(scenario)));
 
-/** The demo's change `number`, opened: its operations, its review writes, and what its source adds. */
-const openDemoChange = async (number: number, now: () => string): Promise<LocalSource> => {
-  const repo = await demoRepository();
+/** `scenario`'s change `number`, opened: its operations, its review writes, and what its source adds. */
+const openDemoChange = async (
+  scenario: DemoScenario,
+  number: number,
+  now: () => string,
+): Promise<LocalSource> => {
+  const name = demoChangeName(scenario);
+  const { author, change } = scenario;
+  const repo = await demoRepository(scenario, name);
   const git = (args: readonly string[]): Promise<string> =>
     gitText(["-C", repo.dir, ...args]).then((out) => out.trim());
   const capabilities = DEMO_COLUMN;
-  const kept = openLocalChangeState<DemoState | null>(DEMO_PROVIDER, DEMO_NAME, number, () => ({
+  /** The scenario's other people: its reviewers, those asked, and those who commented. */
+  const people = [
+    ...scenario.reviews.map((review) => review.author),
+    ...scenario.requested,
+    ...scenario.threads.map((thread) => thread.comment.author),
+    ...scenario.conversation.map((comment) => comment.author),
+  ];
+  const tour = tourOf(scenario);
+  const kept = openLocalChangeState<DemoState | null>(DEMO_PROVIDER, name, number, () => ({
     data: null,
     refs: {},
   }));
-  /** The stored state, brought to this version, or the first version's when none can be. */
+  /**
+   * The stored state, or the first version's when there is none. The change's name carries the
+   * state's version, so state of another shape is never found here; if it is, it is refused
+   * rather than replaced.
+   */
   const loaded = (): DemoState => {
     const data = kept.read().data;
-    return (data !== null ? migrated(data, repo) : null) ?? initialState(repo);
+    if (data === null) return initialState(scenario, repo);
+    if (data.version !== STATE_VERSION) {
+      throw new Error(
+        `the ${scenario.id} demo's stored state is version ${data.version}, not ${STATE_VERSION}`,
+      );
+    }
+    return data;
   };
   let state = loaded();
 
@@ -591,16 +599,16 @@ const openDemoChange = async (number: number, now: () => string): Promise<LocalS
       deletions += Number(deleted) || 0;
     }
     return {
-      id: `demo-change-${number}`,
+      id: `demo-change-${name}-${number}`,
       number,
-      title: TITLE,
+      title: change.title,
       body: state.description,
       // No site to link to: the demo's change has no page.
       url: null,
-      author: { login: AUTHOR },
+      author: { login: author },
       state: state.merged === null ? "open" : "merged",
-      baseBranch: BASE_BRANCH,
-      headBranch: HEAD_BRANCH,
+      baseBranch: change.baseBranch,
+      headBranch: change.headBranch,
       head: tip,
       commits: (await commits(tip)).map((oid) => ({ oid })),
       additions,
@@ -618,7 +626,7 @@ const openDemoChange = async (number: number, now: () => string): Promise<LocalS
                 at: state.merged.at,
                 // Recorded only: the demo made no merge commit.
                 commitOid: null,
-                into: BASE_BRANCH,
+                into: change.baseBranch,
               },
         closedAt: null,
       },
@@ -789,7 +797,7 @@ const openDemoChange = async (number: number, now: () => string): Promise<LocalS
       }),
     // The change's own people: there is no directory beyond them.
     mentionable: async (query) =>
-      [...new Set([AUTHOR, REVIEWER_MAYA, REVIEWER_SAMIR, VIEWER, ...state.assigned])]
+      [...new Set([author, ...people, VIEWER, ...state.assigned])]
         .filter((login) => login.toLowerCase().includes(query.toLowerCase()))
         .map((login) => ({ login })),
     // The viewer's newest review, or one by another of their logins (`by` names it).
@@ -855,7 +863,7 @@ const openDemoChange = async (number: number, now: () => string): Promise<LocalS
     },
     mergeSetLayers: async () => [],
     branchHead: async (branch) =>
-      branch === BASE_BRANCH ? repo.main : branch === HEAD_BRANCH ? head() : null,
+      branch === change.baseBranch ? repo.main : branch === change.headBranch ? head() : null,
     deleteBranch: async () => {
       requireCapability(capabilities, "merge");
     },
@@ -958,7 +966,7 @@ const openDemoChange = async (number: number, now: () => string): Promise<LocalS
 
   // Every commit the demo shows, and the change's own refs, into the change's repository.
   const fetchAll = (): Promise<string> =>
-    fetchLocalRepository(DEMO_PROVIDER, DEMO_NAME, number, [
+    fetchLocalRepository(DEMO_PROVIDER, name, number, [
       "+refs/demo/*:refs/demo/*",
       `+${localChangeRefPrefix(number)}*:refs/local-change/*`,
     ]);
@@ -979,7 +987,11 @@ const openDemoChange = async (number: number, now: () => string): Promise<LocalS
           const refused = pushRefusal(state);
           if (refused !== null) throw new OperationRefusedError(PUSH_REFUSED[refused]);
           state.pushed = true;
-          state.baseChanges.push({ kind: "force-push", at: PUSHED_AT, before: repo.initialHead });
+          state.baseChanges.push({
+            kind: "force-push",
+            at: scenario.pushedAt,
+            before: repo.initialHead,
+          });
           touch();
           return { answer: undefined };
         }),
@@ -995,7 +1007,7 @@ const openDemoChange = async (number: number, now: () => string): Promise<LocalS
             id: nextId("merged"),
             at,
             actor: VIEWER,
-            mergeRefName: BASE_BRANCH,
+            mergeRefName: change.baseBranch,
             commit: null,
           });
           touch();
@@ -1009,18 +1021,18 @@ const openDemoChange = async (number: number, now: () => string): Promise<LocalS
         const op = runningOperation();
         const replacedBy = await publishLocalChange(
           DEMO_PROVIDER,
-          DEMO_NAME,
-          { ...initialState(repo), updatedAt: now() },
+          name,
+          { ...initialState(scenario, repo), updatedAt: now() },
           { number, ...(op === undefined ? {} : { op }) },
         );
         return { replacedBy };
       },
     },
     sessionFields: async (): Promise<DemoTourPayload> => ({
+      ...tour,
       pushed: state.pushed,
       merged: state.merged !== null,
       pushRefusal: pushRefusal(state),
-      targets: DEMO_TARGETS,
     }),
     recover: async () => {
       await kept.recover();
@@ -1049,21 +1061,50 @@ const openDemoChange = async (number: number, now: () => string): Promise<LocalS
   };
 };
 
-/** The demo registered as a server takes it: its one change, offered on the landing page. */
+/**
+ * The demo registered as a server takes it: one provider serving every scenario found
+ * (`discoverDemoScenarios`), each scenario's change offered on the landing page, TypeScript's
+ * first. Scenarios are read once, on first use; one that fails to load is reported and left out,
+ * and the others are still served.
+ */
 export const demoRegistration = (options: DemoProviderOptions = {}): LocalProviderRegistration => {
   const now = options.now ?? (() => new Date().toISOString());
+  let found: Promise<readonly DemoScenario[]> | undefined;
+  const scenarios = (): Promise<readonly DemoScenario[]> => {
+    found ??= discoverDemoScenarios(options.scenariosDir ?? demoScenariosDir()).then(
+      ({ scenarios: loaded, problems }) => {
+        for (const problem of problems) console.error(`purr: demo scenario: ${problem}`);
+        return loaded;
+      },
+      (error: unknown) => {
+        found = undefined;
+        throw error;
+      },
+    );
+    return found;
+  };
   return {
     label: "Demo",
     capabilities: DEMO_COLUMN,
     declares: DEMO_OPERATIONS,
     viewer: VIEWER,
-    lookup: async (name, number) =>
-      name === DEMO_NAME && number === activeNumber()
+    lookup: async (name, number) => {
+      const scenario = (await scenarios()).find((candidate) => demoChangeName(candidate) === name);
+      return scenario !== undefined && number === activeNumber(scenario)
         ? {
-            display: { owner: "demo", repo: "auth-gateway" },
-            open: () => openDemoChange(number, now),
+            display: scenario.change.display,
+            open: () => openDemoChange(scenario, number, now),
           }
-        : null,
-    offers: async () => [{ name: DEMO_NAME, number: activeNumber(), title: TITLE, tour: true }],
+        : null;
+    },
+    offers: async () =>
+      (await scenarios()).map((scenario): LocalChangeOffer => ({
+        name: demoChangeName(scenario),
+        number: activeNumber(scenario),
+        title: scenario.change.title,
+        tour: true,
+        scenario: { id: scenario.id, language: scenario.language },
+      })),
+    dependencyInsight: createDemoDependencyInsight,
   };
 };

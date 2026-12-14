@@ -1324,6 +1324,10 @@ describe("Phase 7 — typography polish (spec §3.5)", () => {
     it("declares min-width: 960px on the shell root rule", () => {
       expect(ruleBody("#root")).toMatch(/min-width:\s*960px/);
     });
+
+    it("lifts the floor for the sign-in screen, a lone card a narrow window must not clip", () => {
+      expect(ruleBody("#root:has(> [data-signin])")).toMatch(/min-width:\s*0;/);
+    });
   });
 });
 
