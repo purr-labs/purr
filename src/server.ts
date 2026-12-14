@@ -2961,7 +2961,7 @@ const missingCapability = (
 /** A review-mode comment joins a pending review. Read, not validated: the route validates it. */
 const COMMENT_BODY_NEEDS: BodyNeed = {
   capability: "batchedReview",
-  asked: (body) => isRecord(body) && (body.mode ?? "review") === "review",
+  asked: (body) => isRecord(body) && commentModeOf(body) === "review",
 };
 
 /** An enqueue joins a merge queue. */
@@ -4460,12 +4460,7 @@ const addToPendingReviewAt = async (
   };
   const pending = await pendingOf(() => change.startReviewAt(commit, lineInput));
   if (pending.created || pending.id === null) return;
-  const refusal = commentModes({
-    atCommit: true,
-    range: startLine !== undefined,
-    pendingReview: true,
-  }).review;
-  if (refusal !== null) throw new BadRequest(refusal);
+  requireJoinableAtCommit(input);
   await change.addToReviewAt(pending.id, commit, lineInput);
 };
 
@@ -4500,6 +4495,62 @@ const commentInputOf = (
         ...commitId,
         ...(anchorCommit === null ? {} : { anchorCommit }),
       };
+};
+
+/** The mode a review comment request posts in: a review comment unless it asks for a single one. */
+const commentModeOf = <M>(comment: { readonly mode?: M }): M | "review" => comment.mode ?? "review";
+
+/**
+ * Review comment request `comment` as either provider writes it, read against `session` as it
+ * stands: its mode, the earlier commit of the change its line is anchored at (content head no
+ * longer has, src/commitAnchor.ts; null at head) and its input (`commentInputOf`).
+ */
+const preparedComment = async (
+  session: Session,
+  comment: ReturnType<typeof asReviewCommentBody>,
+): Promise<{
+  mode: CommentMode;
+  anchorCommit: string | null;
+  input: outbox.OutboxCommentInput;
+}> => {
+  const mode = commentModeOf(comment);
+  const anchorCommit =
+    comment.subjectType === "LINE" && comment.commit !== undefined
+      ? await resolveAnchorCommit(session, comment.commit)
+      : null;
+  return {
+    mode,
+    anchorCommit,
+    input: commentInputOf(comment, mode, anchorCommit, session.pr.head),
+  };
+};
+
+/**
+ * Refuses joining a pending review at an earlier commit with `input` where the shared rule
+ * (`commentModes`) does: the one way in takes a single line.
+ */
+const requireJoinableAtCommit = (input: outbox.OutboxCommentInput): void => {
+  const refusal = commentModes({
+    atCommit: true,
+    range: input.subjectType === "LINE" && input.startLine !== undefined,
+    pendingReview: true,
+  }).review;
+  if (refusal !== null) throw new BadRequest(refusal);
+};
+
+/**
+ * Posts a single comment through `post`, a provider's refusal while the viewer has a pending
+ * review answered in the shared rule's words (the client withholds the button first).
+ */
+const postSingleComment = async (post: () => Promise<unknown>): Promise<void> => {
+  try {
+    await post();
+  } catch (error) {
+    if (error instanceof ReviewAlreadyPendingError) {
+      throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
+    }
+    throw error;
+  }
 };
 
 /**
@@ -6268,39 +6319,22 @@ export const startServer = async ({
       local: {
         write: async (session, body) => {
           const comment = asReviewCommentBody(body);
-          const mode = comment.mode ?? "review";
           const ops = session.source.operations;
           // The change's lane serializes its writes: its pending review needs no lock of its own.
           await localSessions.write(session, async () => {
             // The head the comment lands on is the change's as it stands once the comment's turn
             // comes, an operation queued ahead of it included (`fresh`: rebuilt first when stale).
             const live = await localSessions.fresh(session.change);
-            const anchorCommit =
-              comment.subjectType === "LINE" && comment.commit !== undefined
-                ? await resolveAnchorCommit(live, comment.commit)
-                : null;
-            const input = commentInputOf(comment, mode, anchorCommit, live.pr.head);
+            const { mode, anchorCommit, input } = await preparedComment(live, comment);
             if (mode === "single") {
-              try {
-                await ops.postComment(anchorCommit ?? live.pr.head, input);
-              } catch (error) {
-                if (error instanceof ReviewAlreadyPendingError) {
-                  throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
-                }
-                throw error;
-              }
+              await postSingleComment(() => ops.postComment(anchorCommit ?? live.pr.head, input));
             } else {
               const at =
                 anchorCommit !== null && input.subjectType === "LINE" ? anchorCommit : null;
-              // Joining an existing review at an earlier commit takes single lines only (the shared
-              // `commentModes` rule); starting one there takes ranges too.
+              // Joining an existing review at an earlier commit takes single lines only; starting
+              // one there takes ranges too.
               if (at !== null && (await ops.pendingReview()) !== null) {
-                const refusal = commentModes({
-                  atCommit: true,
-                  range: input.subjectType === "LINE" && input.startLine !== undefined,
-                  pendingReview: true,
-                }).review;
-                if (refusal !== null) throw new BadRequest(refusal);
+                requireJoinableAtCommit(input);
               }
               // Starting the review when there is none and adding the comment: one provider write.
               await session.source.reviewWrites.addComment(input, at);
@@ -9427,24 +9461,16 @@ export const startServer = async ({
 
     "POST review/comments": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
       const session = entry.session;
-      const comment = asReviewCommentBody(body);
       // A review-mode comment was refused before the open where the provider has no pending
-      // reviews (`COMMENT_BODY_NEEDS`).
-      const mode = comment.mode ?? "review";
-      // Normalized once, shared verbatim by the online mutation and the
-      // outbox entry — a replayed comment must be the same thread the online
-      // path would have opened.
-      // Content that no longer exists at head is anchored at the earlier
-      // PR commit that has it (src/commitAnchor.ts); null means head.
-      const anchorCommit =
-        comment.subjectType === "LINE" && comment.commit !== undefined
-          ? await resolveAnchorCommit(session, comment.commit)
-          : null;
-      // A single comment's REST replay needs a commit sha GraphQL's
-      // line-anchored addReviewThread never did — captured now, at the
-      // same head the diff was shown against when the comment was drafted
-      // (or at the anchor commit).
-      const input = commentInputOf(comment, mode, anchorCommit, session.pr.head);
+      // reviews (`COMMENT_BODY_NEEDS`). Normalized once, shared verbatim by the online mutation
+      // and the outbox entry — a replayed comment must be the same thread the online path would
+      // have opened. A single comment's REST replay needs a commit sha GraphQL's line-anchored
+      // addReviewThread never did — captured now, at the same head the diff was shown against
+      // when the comment was drafted (or at the anchor commit).
+      const { mode, anchorCommit, input } = await preparedComment(
+        session,
+        asReviewCommentBody(body),
+      );
       if (anchorCommit !== null && mode === "review" && input.subjectType === "LINE") {
         // No outbox for this one: joining a pending review at an earlier
         // commit depends on the viewer's pending review at post time.
@@ -9466,9 +9492,11 @@ export const startServer = async ({
           // and does not bump `updatedAt`, so wrapping it would only swallow
           // genuine upstream events that happened to land during the post.
           await withOwnMutation(ref, async () => {
-            await changeOperationsOf(session, gh!, hostCapabilities()).postComment(
-              anchorCommit ?? session.pr.head,
-              input,
+            await postSingleComment(() =>
+              changeOperationsOf(session, gh!, hostCapabilities()).postComment(
+                anchorCommit ?? session.pr.head,
+                input,
+              ),
             );
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
@@ -9489,11 +9517,6 @@ export const startServer = async ({
         if (isNetworkError(error)) {
           requireCurrent(entry, lease!);
           return acceptIntoOutbox(entry, { kind: "comment", comment: input });
-        }
-        // The shared rule, in GitHub's words: no single comment while the
-        // viewer has a pending review (the client withholds the button first).
-        if (mode === "single" && error instanceof ReviewAlreadyPendingError) {
-          throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
         }
         throw error;
       }
