@@ -598,8 +598,25 @@ export const renderMermaidDiagram = (source: string, theme: MermaidThemeKey): Pr
     }
 
     const id = `purr-mermaid-${++renderSeq}`;
+    // Render inside an out-of-flow fixed container so Mermaid's temporary
+    // measurement DOM never appends into document.body flow and causes a
+    // full-UI layout jump when an uncached diagram renders.
+    let scratch: HTMLDivElement | null = null;
+    if (typeof document !== "undefined" && document.body) {
+      scratch = document.createElement("div");
+      scratch.setAttribute("aria-hidden", "true");
+      scratch.style.position = "fixed";
+      scratch.style.left = "-100000px";
+      scratch.style.top = "0";
+      scratch.style.visibility = "hidden";
+      scratch.style.pointerEvents = "none";
+      scratch.style.overflow = "hidden";
+      document.body.append(scratch);
+    }
     try {
-      const { svg } = await mermaid.render(id, trimmed);
+      const { svg } = scratch
+        ? await mermaid.render(id, trimmed, scratch)
+        : await mermaid.render(id, trimmed);
       const clean = sanitizeMermaidSvg(svg);
       if (!clean.trim()) {
         throw new Error("Mermaid rendered empty output");
@@ -607,6 +624,7 @@ export const renderMermaidDiagram = (source: string, theme: MermaidThemeKey): Pr
       putCachedMermaidSvg(trimmed, theme, clean);
       return clean;
     } finally {
+      scratch?.remove();
       // Mermaid can leave an orphaned element in document.body on parse failure.
       if (typeof document !== "undefined") {
         document.getElementById(id)?.remove();
