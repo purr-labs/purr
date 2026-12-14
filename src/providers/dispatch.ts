@@ -100,7 +100,10 @@ export const wireRefOrNull = (id: ChangeId): WireRef | null => {
   return wired === undefined ? null : { ...wired, needsAccount: true };
 };
 
-/** The GitHub pull request `ref` on `host`: for entries that name GitHub explicitly (a triple). */
+/**
+ * The GitHub pull request `ref` on `host`: for what names a GitHub PR other than by a locator (a
+ * launch target, a PR GitHub's own registries hold).
+ */
 export const githubChangeId = (host: string, ref: PrRef): GitHubChangeId => ({
   kind: "github",
   provider: GITHUB_PROVIDER,
@@ -123,8 +126,8 @@ export interface LocalChangeHandle {
 /**
  * A local provider, registered with the server before any request names its changes.
  *
- * Register one only where the client names changes by locator; the legacy routes (a triple, the
- * global asset proxy) reach GitHub only.
+ * Its changes are named only by locator: the retired owner/repo/number route shape is refused as
+ * an outdated client (`parsePrPath`), and the global asset proxy refuses a local change.
  */
 export interface LocalProviderRegistration {
   /** A local provider serves its changes with no GitHub account. */
@@ -223,7 +226,7 @@ export interface ChangeDispatch {
    * text naming neither, which an entry may still resolve on GitHub (a branch name).
    */
   resolveText(text: string, options?: { currentRepo?: string | null }): Promise<Resolution | null>;
-  /** The GitHub PR `ref` on the served host: for the entries that name GitHub (a triple). */
+  /** The GitHub PR `ref` on the served host, as `githubChangeId` makes it. */
   github(ref: PrRef): GitHubChangeId;
   /** The registration serving `id`. */
   registrationOf(id: LocalChangeId): LocalProviderRegistration;

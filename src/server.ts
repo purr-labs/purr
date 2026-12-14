@@ -2774,8 +2774,8 @@ export interface StartServerOptions {
   ) => GitHubSession | Promise<GitHubSession>;
   /**
    * The local providers, by name: each serves the changes its locators name
-   * (`<provider>:local:<name>#<number>`). Register one only where clients name changes by
-   * locator; a triple or the global asset proxy reaches GitHub only.
+   * (`<provider>:local:<name>#<number>`), and only those: the retired owner/repo/number route
+   * shape is refused as an outdated client, and the global asset proxy refuses a local change.
    */
   providers?: LocalProviders;
   /** Dependency insight service; defaults to production service with disk caching. */
@@ -6156,7 +6156,7 @@ export const startServer = async ({
     // takes it for its own.
     onPublish: (id, stamp) => eventBroker.publishReviewPublished(id, { stamp }),
   });
-  /** The GitHub PR `ref` on the served host: for the entries that name GitHub (a triple). */
+  /** The GitHub PR `ref` on the served host (`ChangeDispatch.github`). */
   const githubId = (ref: PrRef): GitHubChangeId => changeDispatch.github(ref);
   /**
    * Opens `id`'s session ahead of any request for it, through its provider: a local change builds
