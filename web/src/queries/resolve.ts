@@ -20,16 +20,9 @@ export const resolvePrQuery = (
     queryFn: () => post<PrResolveResult>("/api/prs/resolve", { text }),
   });
 
-// oxlint-disable-next-line purr/query-definitions -- the observer of no text: never fetches
-const NO_TEXT = {
-  queryKey: resolvePrKey(""),
-  enabled: false,
-  queryFn: (): Promise<PrResolveResult> => Promise.reject(new Error("no text")),
-};
-
-/** The PR `text` names, once the server has read it; undefined for null text or while asked. */
+/** The PR `text` names, once the server has read it; undefined while asked, and for null text, which asks nothing. */
 export const useResolvedPr = (text: string | null): UseQueryResult<PrResolveResult> =>
-  useQuery(text === null ? NO_TEXT : resolvePrQuery(text));
+  useQuery({ ...resolvePrQuery(text ?? ""), enabled: text !== null });
 
 /** Asks the server which PR `text` names. */
 export const resolvePr = (text: string): Promise<PrResolveResult> =>
