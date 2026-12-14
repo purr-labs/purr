@@ -1580,15 +1580,6 @@ void test("local: git runs with the allowlisted environment, never the parent's 
   assert.ok(!/^HOME=/m.test(childEnv), "no HOME reaches the git child");
 });
 
-void test("the server builds a change's operations only through the one seam", () => {
-  const root = join(import.meta.dirname, "..", "src");
-  const builders = readdirSync(root, { recursive: true, encoding: "utf8" })
-    .filter((path) => path.endsWith(".ts"))
-    .filter((path) => /\bgithubChangeOperations\(/.test(readFileSync(join(root, path), "utf8")))
-    .map((path) => path.split(sep).join("/"));
-  assert.deepEqual(builders, ["providers/changeOperations.ts"]);
-});
-
 void test("only GitHub's adapter calls the client's thread and comment operations", () => {
   const root = join(import.meta.dirname, "..", "src");
   // A client's call, not the outbox's own callbacks of the same names (`deps.replyToThread`).

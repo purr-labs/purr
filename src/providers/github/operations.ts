@@ -82,6 +82,16 @@ export interface GitHubChange {
   readonly id?: string;
 }
 
+/** The pull request a session reviews, as the adapter addresses it: its repo, number and id. */
+export const githubChangeOf = (session: {
+  readonly repo: string;
+  readonly pr: { readonly number: number; readonly id: string };
+}): GitHubChange & { readonly id: string } => ({
+  repo: session.repo,
+  number: session.pr.number,
+  id: session.pr.id,
+});
+
 /** The client members the adapter calls. */
 export type GitHubOperationsClient = Pick<
   GitHub,

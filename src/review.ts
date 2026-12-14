@@ -3,8 +3,12 @@ import { isDeepStrictEqual } from "node:util";
 import { SESSION_VIEWER_FIELDS } from "@purr/api-types";
 import { mapBounded } from "./mapBounded.ts";
 import type { CapabilitySource } from "./providers/capabilities.ts";
-import { changeOperationsFor } from "./providers/changeOperations.ts";
-import { githubSessionChange, type GitHubSource } from "./providers/github/operations.ts";
+import {
+  githubChangeOf,
+  githubChangeOperations,
+  githubSessionChange,
+  type GitHubSource,
+} from "./providers/github/operations.ts";
 import {
   ReviewBodyRefusedError,
   withoutCursor,
@@ -328,12 +332,7 @@ const githubOperationsOn = (
   session: Session,
   gh: GitHub,
   capabilities: ProviderCapabilities,
-): ChangeOperations =>
-  changeOperationsFor(
-    gh,
-    { repo: session.repo, number: session.pr.number, id: session.pr.id },
-    capabilities,
-  );
+): ChangeOperations => githubChangeOperations(gh, githubChangeOf(session), capabilities);
 
 /** An open review, bundling the PR, its diff range, and persisted progress. */
 export interface Session {
@@ -514,7 +513,7 @@ const fetchFromGitHub = async (
   const mergeBase = needsRemoteMergeBase
     ? unchanged
       ? previous.base
-      : await changeOperationsFor(
+      : await githubChangeOperations(
           gh,
           { repo, number: change.number, id: change.id },
           deps.capabilities,

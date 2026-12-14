@@ -32,7 +32,6 @@ import type { ProviderCapabilities } from "@purr/api-types";
 import type { GitHub } from "./github.ts";
 import { wireMergeOp } from "./providers/github/wireKeys.ts";
 import { AccountChangedError } from "./account/account.ts";
-import { changeOperationsFor } from "./providers/changeOperations.ts";
 import {
   mergeFailureOf,
   MergeWriteRefusedError,
@@ -57,6 +56,7 @@ import type { Session } from "./review.ts";
 import { BadRequest } from "./scope.ts";
 import type { PrRef, SessionManager } from "./sessions.ts";
 import { legacyKey, legacyKeyAsGiven } from "./providers/github/prKeys.ts";
+import { githubChangeOf, githubChangeOperations } from "./providers/github/operations.ts";
 
 export class MergeDisabledError extends Error {
   constructor() {
@@ -557,14 +557,14 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
   const mergesInFlight = deps.mergesInFlight;
   /** The operations on change `number` of `repo` (bound to `id`, when known) through `gh`. */
   const changeOn = (gh: GitHub, repo: string, number: number, id?: string): ChangeOperations =>
-    changeOperationsFor(
+    githubChangeOperations(
       gh,
       { repo, number, ...(id === undefined ? {} : { id }) },
       deps.capabilities,
     );
   /** The operations on `session`'s change through `gh`. */
   const sessionChange = (gh: GitHub, session: Session): ChangeOperations =>
-    changeOn(gh, session.repo, session.pr.number, session.pr.id);
+    githubChangeOperations(gh, githubChangeOf(session), deps.capabilities);
 
   const putTimeoutMs = deps.timeouts?.putTimeoutMs ?? 30_000;
   const submitDeadlineMs = deps.timeouts?.submitDeadlineMs ?? putTimeoutMs + 120_000;

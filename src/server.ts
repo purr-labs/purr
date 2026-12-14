@@ -435,7 +435,7 @@ import {
   type CapabilitySource,
 } from "./providers/capabilities.ts";
 import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narrow.ts";
-import { changeOperationsFor } from "./providers/changeOperations.ts";
+import { githubChangeOf, githubChangeOperations } from "./providers/github/operations.ts";
 import {
   answeredError,
   EmptyReviewError,
@@ -2239,11 +2239,8 @@ const changeOperationsOf = (
   gh: GitHub,
   capabilities: ProviderCapabilities,
 ): ChangeOperations =>
-  changeOperationsFor(
-    gh,
-    { repo: session.repo, number: session.pr.number, id: session.pr.id },
-    capabilities,
-    (commit, path, side, line) => review.commitDiffPosition(session, commit, path, side, line),
+  githubChangeOperations(gh, githubChangeOf(session), capabilities, (commit, path, side, line) =>
+    review.commitDiffPosition(session, commit, path, side, line),
   );
 
 /**
@@ -4707,7 +4704,7 @@ export const startServer = async ({
     options?: { expectedPrId: string },
   ): Promise<PrStatus> =>
     fencedAs(ctx, (gh) =>
-      changeOperationsFor(
+      githubChangeOperations(
         gh,
         {
           repo: `${ref.owner}/${ref.repo}`,
@@ -6389,7 +6386,7 @@ export const startServer = async ({
       return (
         capabilities.mergeQueue &&
         (await fencedAs(bindings.contextOf(ref), (gh) =>
-          changeOperationsFor(
+          githubChangeOperations(
             gh,
             { repo: `${ref.owner}/${ref.repo}`, number: ref.number },
             capabilities,
@@ -6470,7 +6467,7 @@ export const startServer = async ({
     getResult: async (observed, target, uuid, timeoutMs, startedBy) => {
       const reader = mergeReaderOf(observed, startedBy);
       const response = await fencedAs(reader.ctx, (gh) =>
-        changeOperationsFor(
+        githubChangeOperations(
           gh,
           { repo: target.repo, number: target.number, id: target.changeId },
           hostCapabilities(),
@@ -6481,7 +6478,7 @@ export const startServer = async ({
     refreshLayers: async (observed, nodeIds, timeoutMs, startedBy) => {
       const ref = refOfPrKey(observed);
       return await fencedAs(mergeReaderOf(observed, startedBy).ctx, (gh) =>
-        changeOperationsFor(
+        githubChangeOperations(
           gh,
           { repo: `${ref.owner}/${ref.repo}`, number: ref.number },
           hostCapabilities(),
@@ -6688,7 +6685,7 @@ export const startServer = async ({
   ): Promise<string | null> => {
     // The identity the cascade was admitted as, even if the PR's binding has moved since.
     const ctx = ctxOf(session);
-    const change = changeOperationsFor(
+    const change = githubChangeOperations(
       ctx.github,
       {
         repo: session.repo,
@@ -6780,7 +6777,7 @@ export const startServer = async ({
    */
   /** Where a session's Viewed flags are pushed: its pull request, under the host's column. */
   const viewedTargetOf = (session: Session): ViewedTarget => ({
-    change: { repo: session.repo, number: session.pr.number, id: session.pr.id },
+    change: githubChangeOf(session),
     capabilities: hostCapabilities(),
   });
 
@@ -7355,7 +7352,7 @@ export const startServer = async ({
   const makeReplayDeps = (gh: GitHub, ctx: IdentityContext): outbox.ReplayDeps => {
     /** The operations on the PR an outbox posts to, through `gh`. */
     const operationsOn = (target: PrTarget): ChangeOperations =>
-      changeOperationsFor(
+      githubChangeOperations(
         gh,
         { repo: target.repo, number: target.number, id: target.pullRequestId },
         hostCapabilities(),

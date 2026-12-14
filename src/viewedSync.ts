@@ -19,8 +19,7 @@
 
 import type { GitHub } from "./github.ts";
 import type { ProviderCapabilities, SyncStatusPayload } from "@purr/api-types";
-import { changeOperationsFor } from "./providers/changeOperations.ts";
-import type { GitHubChange } from "./providers/github/operations.ts";
+import { githubChangeOperations, type GitHubChange } from "./providers/github/operations.ts";
 import { registerAccountScoped, type DisposerScope } from "./cache.ts";
 import {
   AccountChangedError,
@@ -54,7 +53,7 @@ export type ViewedPusher = (target: ViewedTarget, path: string, viewed: boolean)
 const operationsPusher =
   (gh: GitHub): ViewedPusher =>
   (target, path, viewed) =>
-    changeOperationsFor(gh, target.change, target.capabilities).markViewed(path, viewed);
+    githubChangeOperations(gh, target.change, target.capabilities).markViewed(path, viewed);
 
 /** One path's chain: the intent actually being (or about to be) pushed, and its generation. */
 interface PathState {
