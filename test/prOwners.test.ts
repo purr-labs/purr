@@ -309,7 +309,7 @@ void test("a held PR's lock file, owner file, and state file are protected from 
 void test("a local change whose state directory is planted as a link is refused before its lock is taken", async (t) => {
   withStateDir(t);
   ensureLocalProvidersRoot("state");
-  const change = testChangeId();
+  const change = await testChangeId();
   const dir = localChangeDir("state", change.provider, change.name, change.number);
   const elsewhere = tmpDir(t, "purr-owners-elsewhere-");
   mkdirSync(dirname(dir), { recursive: true });
@@ -328,7 +328,7 @@ void test("a local change whose state directory is planted as a link is refused 
 
 void test("a local change's lock, owner and state live in its own namespace directory", async (t) => {
   withStateDir(t);
-  const change = testChangeId();
+  const change = await testChangeId();
   const files = localChangeFiles(change.provider, change.name, change.number);
   const owners = createPrOwners();
   t.after(() => owners.closeAll());
@@ -341,7 +341,7 @@ void test("a local change's lock, owner and state live in its own namespace dire
 void test("a link planted at the owner file's temporary path is not written through", async (t) => {
   withStateDir(t);
   ensureLocalProvidersRoot("state");
-  const change = testChangeId();
+  const change = await testChangeId();
   const files = localChangeFiles(change.provider, change.name, change.number);
   mkdirSync(files.dir, { recursive: true });
   const outside = join(tmpDir(t, "purr-owners-outside-"), "kept.json");

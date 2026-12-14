@@ -1062,7 +1062,7 @@ void test("a local change's moves are cached and announced as its own, apart fro
     skippedFiles: 0,
     skippedPaths: [],
   });
-  const local = { ...testChangeId("movesmoke", 1), display: { owner: "octo", repo: "movesmoke" } };
+  const local = await testChangeId("movesmoke", 1, { owner: "octo", repo: "movesmoke" });
 
   const announced: ChangeRef[] = [];
   const completed = Promise.withResolvers<void>();
@@ -1128,7 +1128,7 @@ void test("a local change's moves stay its own when its display repo is given, a
     skippedFiles: 0,
     skippedPaths: [],
   });
-  const local = { ...testChangeId("movesmoke", 1), display: { owner: "octo", repo: "movesmoke" } };
+  const local = await testChangeId("movesmoke", 1, { owner: "octo", repo: "movesmoke" });
 
   const completed = Promise.withResolvers<void>();
   const first = new MoveService({ moveCache, publish: () => completed.resolve() });

@@ -1685,7 +1685,7 @@ void test("a local change builds with its provider's fetch, and its session neve
     return lease(...args);
   };
 
-  const session = await buildLocalSession(testChangeId(), source, {
+  const session = await buildLocalSession(await testChangeId(), source, {
     ledger: testLedger(emptyReviewState()),
     dir: clone,
     scope: gh.github.scope,
@@ -1739,7 +1739,7 @@ const localSessionBesideGitHub = async (t: TestContext, fixture: Repo, clone: st
     counted.leases += 1;
     return lease(...args);
   };
-  const session = await buildLocalSession(testChangeId(), source, {
+  const session = await buildLocalSession(await testChangeId(), source, {
     ledger: testLedger(emptyReviewState()),
     dir: clone,
     scope: gh.github.scope,

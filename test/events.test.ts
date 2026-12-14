@@ -437,7 +437,7 @@ void test("a local change's event goes out under its own locator, never re-locat
   t.after(() => client.close());
   await client.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
   // Shown as GitHub's `octo/purr#7`, and still its own change.
-  const local = { ...testChangeId("purr", 7), display: { owner: "octo", repo: "purr" } };
+  const local = await testChangeId("purr", 7, { owner: "octo", repo: "purr" });
   broker.publishStatusChanged(local);
   broker.publishStatusChanged(githubChangeRef({ owner: "octo", repo: "purr", number: 7 }));
   broker.publishAuthChanged();
