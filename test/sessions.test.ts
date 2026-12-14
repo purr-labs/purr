@@ -16,7 +16,6 @@ import {
   mergeRecentPrs,
   parsePrRef,
   protectedCacheDirs,
-  refKey,
   resolveRepoDir,
   UnmanagedCloneError,
   LocalCopyGoneError,
@@ -44,6 +43,7 @@ import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 let currentGh: FakeGitHub;
 beforeEach((t) => {
@@ -171,8 +171,8 @@ void test("parsePrRef rejects traversal and flag-looking segments", () => {
   );
 });
 
-void test("refKey canonicalizes to owner/repo#number", () => {
-  assert.equal(refKey({ owner: "o", repo: "r", number: 3 }), "o/r#3");
+void test("legacyKey canonicalizes to owner/repo#number", () => {
+  assert.equal(legacyKey({ owner: "o", repo: "r", number: 3 }), "o/r#3");
 });
 
 void test("refs canonicalize case: GitHub names are case-insensitive", () => {
@@ -187,7 +187,7 @@ void test("refs canonicalize case: GitHub names are case-insensitive", () => {
     repo: "demo",
     number: 3,
   });
-  assert.equal(refKey({ owner: "Faux-Org", repo: "Demo", number: 1 }), "faux-org/demo#1");
+  assert.equal(legacyKey({ owner: "Faux-Org", repo: "Demo", number: 1 }), "faux-org/demo#1");
 });
 
 /* ------------------------------------------------------- clone cache paths */
@@ -644,7 +644,7 @@ void test("the session manager opens once per ref and reopens after invalidate",
   assert.notEqual(reopened, a);
   assert.equal(opens, 3);
 
-  assert.deepEqual(manager.openRefs().map(refKey), ["o/r#2", "o/r#1"]);
+  assert.deepEqual(manager.openRefs().map(legacyKey), ["o/r#2", "o/r#1"]);
 });
 
 void test("protectedCacheDirs covers a session mid-open, before any bytes land", async (t) => {
@@ -808,7 +808,7 @@ void test("a failed open is evicted, so the next open retries", async () => {
 void test("session manager serves from cache when available without calling openFn", async () => {
   let opens = 0;
   const cached = fakeSession(REF);
-  const cacheMap = new Map<string, Session>([[refKey(REF), cached]]);
+  const cacheMap = new Map<string, Session>([[legacyKey(REF), cached]]);
 
   const manager = createSessionManager(
     (_ref, ledger) => {
@@ -816,12 +816,12 @@ void test("session manager serves from cache when available without calling open
       return fakeSession(REF, ledger);
     },
     {
-      load: (ref, ledger) => rehomed(cacheMap.get(refKey(ref)), ledger),
+      load: (ref, ledger) => rehomed(cacheMap.get(legacyKey(ref)), ledger),
       save: (ref, s) => {
-        cacheMap.set(refKey(ref), s);
+        cacheMap.set(legacyKey(ref), s);
       },
       delete: (ref) => {
-        cacheMap.delete(refKey(ref));
+        cacheMap.delete(legacyKey(ref));
       },
     },
   );
@@ -842,13 +842,13 @@ void test("session manager calls openFn and saves to cache on cache miss", async
       return fakeSession(REF, ledger);
     },
     {
-      load: (ref, ledger) => rehomed(cacheMap.get(refKey(ref)), ledger),
+      load: (ref, ledger) => rehomed(cacheMap.get(legacyKey(ref)), ledger),
       save: (ref, s) => {
         saved += 1;
-        cacheMap.set(refKey(ref), s);
+        cacheMap.set(legacyKey(ref), s);
       },
       delete: (ref) => {
-        cacheMap.delete(refKey(ref));
+        cacheMap.delete(legacyKey(ref));
       },
     },
   );
@@ -856,13 +856,13 @@ void test("session manager calls openFn and saves to cache on cache miss", async
   const entry = await manager.open(REF);
   assert.equal(opens, 1);
   assert.equal(saved, 1);
-  assert.equal(cacheMap.get(refKey(REF)), entry.session);
+  assert.equal(cacheMap.get(legacyKey(REF)), entry.session);
 });
 
 void test("rebuild bypasses cache, calls openFn, and updates cache", async () => {
   let opens = 0;
   const original = fakeSession(REF);
-  const cacheMap = new Map<string, Session>([[refKey(REF), original]]);
+  const cacheMap = new Map<string, Session>([[legacyKey(REF), original]]);
 
   const manager = createSessionManager(
     () => {
@@ -870,33 +870,33 @@ void test("rebuild bypasses cache, calls openFn, and updates cache", async () =>
       return fakeSession({ ...REF, number: 999 });
     },
     {
-      load: (ref, ledger) => rehomed(cacheMap.get(refKey(ref)), ledger),
+      load: (ref, ledger) => rehomed(cacheMap.get(legacyKey(ref)), ledger),
       save: (ref, s) => {
-        cacheMap.set(refKey(ref), s);
+        cacheMap.set(legacyKey(ref), s);
       },
       delete: (ref) => {
-        cacheMap.delete(refKey(ref));
+        cacheMap.delete(legacyKey(ref));
       },
     },
   );
 
   const rebuilt = await manager.rebuild(REF);
   assert.equal(opens, 1, "rebuild calls openFn even when cache exists");
-  assert.equal(cacheMap.get(refKey(REF)), rebuilt.session);
+  assert.equal(cacheMap.get(legacyKey(REF)), rebuilt.session);
 });
 
 void test("invalidate removes session from in-memory entries and deletes from cache", async () => {
-  const cacheMap = new Map<string, Session>([[refKey(REF), fakeSession(REF)]]);
+  const cacheMap = new Map<string, Session>([[legacyKey(REF), fakeSession(REF)]]);
   let deletes = 0;
 
   const manager = createSessionManager((_ref, ledger) => fakeSession(REF, ledger), {
-    load: (ref, ledger) => rehomed(cacheMap.get(refKey(ref)), ledger),
+    load: (ref, ledger) => rehomed(cacheMap.get(legacyKey(ref)), ledger),
     save: (ref, s) => {
-      cacheMap.set(refKey(ref), s);
+      cacheMap.set(legacyKey(ref), s);
     },
     delete: (ref) => {
       deletes += 1;
-      cacheMap.delete(refKey(ref));
+      cacheMap.delete(legacyKey(ref));
     },
   });
 
@@ -906,7 +906,7 @@ void test("invalidate removes session from in-memory entries and deletes from ca
   manager.invalidate(REF);
   assert.equal(manager.openRefs().length, 0);
   assert.equal(deletes, 1);
-  assert.equal(cacheMap.has(refKey(REF)), false);
+  assert.equal(cacheMap.has(legacyKey(REF)), false);
 });
 
 /* ------------------------------------------------------------ recent merge */

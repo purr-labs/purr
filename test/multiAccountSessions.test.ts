@@ -18,7 +18,6 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
-import { refKey } from "../src/processStamps.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { GitHub, StatusCheckRollupItem } from "../src/github.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
@@ -32,6 +31,7 @@ import { commitTree } from "./helpers/reviewScenario.ts";
 import { boxJson, STACK_ONE_BEHIND, stackBox, stackPin } from "./helpers/mergeRouteFixture.ts";
 import { createScopeResolver, resolverOf } from "../src/scopeResolver.ts";
 import { answerReviews, pullRequest } from "./helpers/multiAccountServer.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 const hubot = { login: "hubot", userId: "U_hubot" };
 
@@ -354,9 +354,9 @@ void test("the review of a bound session is read and composed as its identity", 
   // Its viewer part is remembered in hubot's slice only.
   const bound = identitiesOf(server)?.contextFor({ userId: hubot.userId });
   assert.ok(bound);
-  assert.ok(viewerReviewsOf(gh, bound.github).peek(refKey(ref)), "hubot's slice has it");
+  assert.ok(viewerReviewsOf(gh, bound.github).peek(legacyKey(ref)), "hubot's slice has it");
   assert.equal(
-    viewerReviewsOf(gh, gh.github).peek(refKey(ref)),
+    viewerReviewsOf(gh, gh.github).peek(legacyKey(ref)),
     undefined,
     "the default's has not",
   );
@@ -463,7 +463,7 @@ void test("a refresh of a bound session reads as its identity and reconciles its
   const viewed = dispatchOf(gh, bound.github).viewedSync;
   // A push hubot dropped as stale: the next refresh owes hubot a Viewed reconcile.
   await viewed.queueViewedChanges(
-    refKey(ref),
+    legacyKey(ref),
     "PR_smoke1",
     [{ path: "file.txt", reviewed: true }],
     {
@@ -473,11 +473,14 @@ void test("a refresh of a bound session reads as its identity and reconciles its
       debounceMs: 0,
     },
   );
-  assert.equal(viewed.syncStatus(refKey(ref)).staleSkipped, true);
+  assert.equal(viewed.syncStatus(legacyKey(ref)).staleSkipped, true);
 
   const before = gh.requests().length;
   await refresh(head.oid, [{ oid: head.oid, headline: "head" }]);
-  await eventually(() => !viewed.syncStatus(refKey(ref)).staleSkipped, "hubot's Viewed reconcile");
+  await eventually(
+    () => !viewed.syncStatus(legacyKey(ref)).staleSkipped,
+    "hubot's Viewed reconcile",
+  );
   await gh.idle();
   assert.deepEqual(
     gh
@@ -495,11 +498,11 @@ void test("a bound session whose local copy is gone forgets its identity's viewe
   assert.equal((await fetch(`${pr}/review`)).status, 200);
   const bound = identitiesOf(server)?.contextFor({ userId: hubot.userId });
   assert.ok(bound);
-  assert.ok(viewerReviewsOf(gh, bound.github).peek(refKey(ref)));
+  assert.ok(viewerReviewsOf(gh, bound.github).peek(legacyKey(ref)));
   rmSync(root, { recursive: true, force: true });
   const res = await fetch(`${pr}/diff?path=file.txt`);
   assert.equal(res.status, 503);
-  assert.equal(viewerReviewsOf(gh, bound.github).peek(refKey(ref)), undefined);
+  assert.equal(viewerReviewsOf(gh, bound.github).peek(legacyKey(ref)), undefined);
 });
 
 void test("a background review refresh of a bound session survives a default generation change", async (t) => {
@@ -575,7 +578,7 @@ void test("sync-status of a bound session reports its identity's Viewed queue", 
   assert.equal(checked.status, 200, await checked.text());
   const status = await jsonOf<SyncStatusPayload>(await fetch(`${pr}/sync-status`));
   assert.deepEqual(status.pending, ["file.txt"], "hubot's push is pending");
-  const defaultStatus = dispatchOf(gh, gh.github).viewedSync.syncStatus(refKey(ref));
+  const defaultStatus = dispatchOf(gh, gh.github).viewedSync.syncStatus(legacyKey(ref));
   assert.deepEqual(defaultStatus.pending, [], "the default identity queued nothing");
 });
 

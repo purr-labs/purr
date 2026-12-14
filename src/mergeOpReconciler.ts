@@ -22,13 +22,13 @@ import {
   deriveMergeOp,
   isReadable,
   MergeOpStoreError,
-  prKeyOf,
   refOfPrKey,
   type MergeOpFiles,
   type MergeOpObservation,
   type MergeOpStore,
   type MergeStarter,
 } from "./mergeOps.ts";
+import { legacyKeyAsGiven } from "./providers/github/prKeys.ts";
 
 export interface MergeOpReconcilerDeps {
   store: MergeOpStore;
@@ -347,7 +347,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
     for (const ref of deps.watched()) {
       if (!currency.check()) return delay;
       // oxlint-disable-next-line no-await-in-loop -- a handful of watched PRs; sequential keeps GETs bounded
-      delay = Math.min(delay, await reconcilePr(prKeyOf(ref), currency));
+      delay = Math.min(delay, await reconcilePr(legacyKeyAsGiven(ref), currency));
     }
     return delay;
   };

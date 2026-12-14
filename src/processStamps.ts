@@ -9,9 +9,8 @@ export const processEpoch = randomInt(2 ** 48 - 1);
 const reviewRevisions = new Map<string, number>();
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: per-PR checks observation counters for the process lifetime
 const checksRevisions = new Map<string, number>();
-export const refKey = (ref: PrRefPayload): string => legacyKey(ref);
 const allocate = (map: Map<string, number>, ref: PrRefPayload): number => {
-  const key = refKey(ref);
+  const key = legacyKey(ref);
   const revision = (map.get(key) ?? 0) + 1;
   map.set(key, revision);
   return revision;

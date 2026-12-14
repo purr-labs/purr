@@ -6410,7 +6410,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
     /**
      * Every ref's queue status from ONE `gh api graphql` call, keyed by
-     * `owner/repo#number` lowercased (the poller's `refKey`). A PR GitHub could not
+     * `owner/repo#number` lowercased (the poller's `legacyKey`). A PR GitHub could not
      * answer is absent; the poller keeps its last observation for it.
      */
     const mergeQueueStatusFor = async (

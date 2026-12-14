@@ -15,11 +15,11 @@ export interface MergeHold {
 
 /** The viewer-independent dispatch state: one per server, whichever client serves a PR. */
 export interface SharedDispatch {
-  /** The viewer-independent part of each PR's last adopted review, keyed by `refKey`. */
+  /** The viewer-independent part of each PR's last adopted review, keyed by `legacyKey`. */
   sharedReviews: Cache<string, SharedReview>;
   mergedHeadCache: Cache<string, string>;
   /**
-   * The PRs whose merge (or other branch write) this process is running, by `refKey`, each
+   * The PRs whose merge (or other branch write) this process is running, by `legacyKey`, each
    * with its run's hold: the double-submit guard. One map for every identity; the server
    * frees a key on its writer's account change (the map is not account-scoped here).
    */
@@ -33,7 +33,7 @@ export interface SharedDispatch {
 export interface AppDispatchState extends Omit<SharedDispatch, "stop"> {
   viewedSync: ViewedSync;
   baseChangeDeps: BaseChangeDeps;
-  /** The viewer's part of each PR's last adopted review, keyed by `refKey`. */
+  /** The viewer's part of each PR's last adopted review, keyed by `legacyKey`. */
   viewerReviews: Cache<string, ViewerReview>;
   pendingDiscards: Map<string, number>;
   /** The shared dispatch this one was built with, for another client's dispatch to share. */

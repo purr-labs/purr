@@ -10,7 +10,7 @@ import { link, lstat, mkdir, open, readFile, readdir, rename, rm, unlink } from 
 import { join, resolve, sep } from "node:path";
 
 import { mergeOpDir } from "./prFiles.ts";
-import { legacyKeyAsGiven, refFromLegacyKey, type PrKeyRef } from "./providers/github/prKeys.ts";
+import { refFromLegacyKey, type PrKeyRef } from "./providers/github/prKeys.ts";
 
 import type {
   MergeErrorCode,
@@ -109,8 +109,6 @@ const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 const isEnoent = (error: unknown): boolean => hasCode(error, "ENOENT");
 
-/** A merge op's PR key, on disk and on the wire (`MergeOperationView.prKey`): case as given. */
-export const prKeyOf = (ref: PrKeyRef): string => legacyKeyAsGiven(ref);
 export const refOfPrKey = (prKey: string): PrKeyRef => {
   const ref = refFromLegacyKey(prKey);
   if (!ref) throw new Error(`bad prKey ${prKey}`);

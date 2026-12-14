@@ -1,7 +1,7 @@
 import type { PrActivityEvent } from "@purr/api-types";
 import { AccountChangedError } from "../account/account.ts";
 import type { CurrencyCheck } from "../cache.ts";
-import { refKey, type PrRef } from "../sessions.ts";
+import type { PrRef } from "../sessions.ts";
 import type { ObservationStore } from "./store.ts";
 import {
   DEFAULT_QUEUE_BATCH_TIMEOUT_MS,
@@ -11,6 +11,7 @@ import {
   type QueueObservation,
   type TrackedPr,
 } from "./types.ts";
+import { legacyKey } from "../providers/github/prKeys.ts";
 
 export interface QueueObserverDeps {
   fetchQueueStatus?: (
@@ -62,7 +63,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
   let promptQueueFollowup = false;
 
   const recordQueueTarget = (ref: PrRef, branch: string, exists: boolean): void => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const state = deps.getTracked(key);
     if (!state) return;
     if (state.queueTargetFor === branch && state.queueTarget === exists) return;
@@ -71,12 +72,12 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
   };
 
   const queueTarget = (ref: PrRef): boolean | null =>
-    deps.getTracked(refKey(ref))?.queueTarget ?? null;
+    deps.getTracked(legacyKey(ref))?.queueTarget ?? null;
 
   const triggerQueueTargetLookup = (state: TrackedPr, target: string): void => {
     if (deps.queueExists === undefined || deps.skips(state.ref)) return;
     if (state.queueTargetFor === target) return;
-    const key = refKey(state.ref);
+    const key = legacyKey(state.ref);
     if (inFlightQueueLookups.has(key)) return;
     const flight = {};
     inFlightQueueLookups.set(key, flight);
@@ -119,7 +120,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
         queueEvents = [{ type: "queue", at: new Date(timestamp).toISOString(), from, to }];
       }
     }
-    store.commitQueue(currency, refKey(state.ref), queueEvents, observed);
+    store.commitQueue(currency, legacyKey(state.ref), queueEvents, observed);
   };
 
   const triggerPromptQueue = (): void => {
@@ -159,7 +160,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
     const batchCurrency = deps.baseCurrency();
     const generation = ++queueBatchGeneration;
     queueBatchStartedAt = Date.now();
-    queueBatchKeys = states.map((state) => refKey(state.ref));
+    queueBatchKeys = states.map((state) => legacyKey(state.ref));
     const abort = new AbortController();
     queueBatchAbort = abort;
     try {
@@ -177,7 +178,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
               state.mutating > 0 ||
               state.mutationsBegun !== snapshot.begunAtStart);
           if (overlapped) return;
-          const observed = answers.get(refKey(state.ref));
+          const observed = answers.get(legacyKey(state.ref));
           const currency = currencies.get(state);
           if (observed !== undefined && currency !== undefined) {
             await applyQueueObservation(currency, state, observed);

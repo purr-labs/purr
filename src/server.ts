@@ -2,7 +2,7 @@ import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
 import { legacyKey, legacyKeyAsGivenOfSlug, legacyKeyOfSlug } from "./providers/github/prKeys.ts";
 import { isDeepStrictEqual } from "node:util";
-import { ledgerKey, NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
+import { NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import {
   createPrOwners,
   OwnedElsewhereError,
@@ -205,7 +205,6 @@ import {
   isValidRepoSegment,
   LocalCopyGoneError,
   parsePrRef,
-  refKey,
   UnmanagedCloneError,
   type BoundDeps,
   type PrRef,
@@ -2140,7 +2139,7 @@ const outboxFor = (session: Session): outbox.Outbox | null =>
 const storedReview = (session: Session, reviews?: ReviewCaches): ReviewPayload | undefined => {
   if (!reviews) return undefined;
   const [owner = "", repo = ""] = session.repo.split("/");
-  const key = refKey({ owner, repo, number: session.pr.number });
+  const key = legacyKey({ owner, repo, number: session.pr.number });
   const shared = reviews.sharedReviews.peek(key)?.value;
   const viewer = reviews.viewerReviews.peek(key)?.value;
   return shared && viewer ? composeReviewPayload(shared, viewer) : undefined;
@@ -3096,7 +3095,7 @@ export const pollObservationFrom = (status: PullRequestStatus): PrStatus => {
  * (§5.4's known F16 gap already covers that "current baseRefName" caveat).
  */
 /** The key a server's last-announced completed-run fingerprint is stored under, per PR and commit. */
-const fingerprintKey = (ref: PrRef, commit: string): string => `${refKey(ref)}@${commit}`;
+const fingerprintKey = (ref: PrRef, commit: string): string => `${legacyKey(ref)}@${commit}`;
 
 /** Every since: oid a PR request carries (query params and a JSON body's scope). */
 /**
@@ -3717,7 +3716,7 @@ const serverSessionIdentities = new WeakMap<Server, SessionIdentitiesHook>();
 export const sessionIdentitiesOf = (server: Server): SessionIdentitiesHook | undefined =>
   serverSessionIdentities.get(server);
 
-/** A running server's per-PR controller state, keyed by `refKey` (or `refKey@commit`), as tests inspect it. */
+/** A running server's per-PR controller state, keyed by `legacyKey` (or `legacyKey@commit`), as tests inspect it. */
 export interface ServerControllersHook {
   boundedAckTokens: Map<string, string>;
   lastCompletedFingerprints: Map<string, string>;
@@ -4147,7 +4146,7 @@ export const refreshViewerState = async (
         },
       );
       if (writeRes.outcome === "disk-failed") {
-        console.error(`purr: failed to save session cache for ${refKey(ref)}:`, writeRes.error);
+        console.error(`purr: failed to save session cache for ${legacyKey(ref)}:`, writeRes.error);
       }
     }
 
@@ -4214,8 +4213,8 @@ export const triggerViewerRefresh = (
 };
 
 /**
- * The PR a per-PR controller key names. Keys are `refKey`, `prKeyOf` or the pending-review
- * lock's `owner/repo#n`, or `refKey@commit`.
+ * The PR a per-PR controller key names. Keys are `legacyKey`, `legacyKeyAsGiven` or the pending-review
+ * lock's `owner/repo#n`, or `legacyKey@commit`.
  */
 const refOfControllerKey = (key: string): PrRef => refOfPrKey(key.split("@", 1)[0]!);
 
@@ -4346,7 +4345,7 @@ export const startServer = async ({
   // Both hooks run only once a request or an account change reaches the bindings, after the
   // server below has defined what they call.
   const publishPrActing = (ref: { owner: string; repo: string; number: number }): void => {
-    migratingPublished?.push(refKey(ref));
+    migratingPublished?.push(legacyKey(ref));
     eventBroker.publishPrActing({ owner: ref.owner, repo: ref.repo, number: ref.number });
   };
   /**
@@ -4366,9 +4365,9 @@ export const startServer = async ({
       leave: (ref, from) => leavePr(ref, from),
       changed: publishPrActing,
       // A window shows a tab for the PR: it leases it (`PUT /api/presence`).
-      shown: (ref) => owners.leased(refKey(ref)),
+      shown: (ref) => owners.leased(legacyKey(ref)),
       // A session open or opening keeps its PR's binding (S4-05).
-      sessionKeys: () => new Set(sessions.openRefs().map(refKey)),
+      sessionKeys: () => new Set(sessions.openRefs().map(legacyKey)),
       windowLive: (window) => owners.windowLive(window),
       // The one re-read signal for a PR whose background context moved: what the poller holds
       // for it goes, it is read again as its new identity (one batch per identity, through the
@@ -4593,14 +4592,14 @@ export const startServer = async ({
   /** A PR's viewer review goes from every identity's cache. */
   const forgetViewerReviews = (ref: PrRef): void => {
     for (const ctx of identities.live())
-      perIdentity(ctx).dispatch.viewerReviews.delete(refKey(ref));
+      perIdentity(ctx).dispatch.viewerReviews.delete(legacyKey(ref));
   };
   /** The shared part goes to the one shared cache; the viewer part to the session identity's. */
   const rememberReview = (session: Session, ref: PrRef, payload: ReviewPayload): void => {
     const { dispatch: reviews } = servedAs(session);
     const { shared, viewer } = splitReviewPayload(payload);
-    reviews.sharedReviews.put(refKey(ref), { kind: "ok", value: shared });
-    reviews.viewerReviews.put(refKey(ref), { kind: "ok", value: viewer });
+    reviews.sharedReviews.put(legacyKey(ref), { kind: "ok", value: shared });
+    reviews.viewerReviews.put(legacyKey(ref), { kind: "ok", value: viewer });
   };
   const requireOnline = (): void => {
     if (!connectivity.isOnline()) throw new OfflineError();
@@ -5472,7 +5471,7 @@ export const startServer = async ({
       ? {
           load: (ref, ledger, acct) => {
             // Every open names its identity, so the restore is always handed its account.
-            if (!acct) throw new Error(`a restore of ${refKey(ref)} must name its account`);
+            if (!acct) throw new Error(`a restore of ${legacyKey(ref)} must name its account`);
             return sessionCache.loadSession(ref, ledger, acct, {
               ...sessionCache.defaultSessionCacheDeps,
               owner: { scope: serverDisposerScope, account: acct },
@@ -5538,7 +5537,8 @@ export const startServer = async ({
     sessions.drop(ref);
     forgetViewerReviews(ref);
     // Another process may own the PR next: owed-Viewed records are read again on reacquiring.
-    for (const ctx of identities.live()) perIdentity(ctx).dispatch.viewedSync.released(refKey(ref));
+    for (const ctx of identities.live())
+      perIdentity(ctx).dispatch.viewedSync.released(legacyKey(ref));
     // Its session gone, a binding no window shows goes too, memory only (S4-05).
     bindings.evictIdle([ref]);
   });
@@ -5765,7 +5765,7 @@ export const startServer = async ({
     const dir = session.dir;
     if (!dir) return;
     const { account: ctxAccount } = ctxOf(session);
-    const key = `${ctxAccount.key()}\u0000${refKey(ref)}\u0000${session.head}`;
+    const key = `${ctxAccount.key()}\u0000${legacyKey(ref)}\u0000${session.head}`;
     const online = connectivity.isOnline();
     const retryFetch = online && fetchRetried.get(key) !== ctxAccount.generation();
     if (retryFetch) {
@@ -5785,7 +5785,10 @@ export const startServer = async ({
         await runCarryOver(ref, session, env, gen);
       })
       .catch((error: unknown) => {
-        console.error(`purr: carrying review across the rewrite of ${refKey(ref)} failed`, error);
+        console.error(
+          `purr: carrying review across the rewrite of ${legacyKey(ref)} failed`,
+          error,
+        );
       });
     carryOverLanes.set(dir, lane);
     void lane.finally(() => {
@@ -5856,17 +5859,17 @@ export const startServer = async ({
           computeCompletedRunsFingerprint(computeChecksRollup(oldMap?.get(commit) ?? []).checks),
         );
       }
-      rollupRefreshFailing.delete(refKey(ref));
+      rollupRefreshFailing.delete(legacyKey(ref));
     } catch (error) {
       if (!stillCurrent()) {
         return;
       }
       // Retried on the next tick. Logged once per failure streak: a
       // persistent error must not silently freeze per-commit annotations.
-      if (!rollupRefreshFailing.has(refKey(ref))) {
-        rollupRefreshFailing.add(refKey(ref));
+      if (!rollupRefreshFailing.has(legacyKey(ref))) {
+        rollupRefreshFailing.add(legacyKey(ref));
         console.error(
-          `purr: refreshing per-commit checks failed for ${refKey(ref)}: ${error instanceof Error ? error.message : String(error)}`,
+          `purr: refreshing per-commit checks failed for ${legacyKey(ref)}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }
@@ -6115,7 +6118,7 @@ export const startServer = async ({
       if (!stillCurrent()) return;
       const entry = sessions.peekEntry(ref);
       if (!entry) return;
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       if (reviewRefreshFailing.has(key)) {
         if (!stillCurrent()) return;
         triggerBackgroundReviewRefresh?.(entry, ref);
@@ -6468,7 +6471,7 @@ export const startServer = async ({
   ): void => {
     if (changes.length === 0) return;
     servedAs(session)
-      .dispatch.viewedSync.queueViewedChanges(refKey(ref), session.pr.id, changes, {
+      .dispatch.viewedSync.queueViewedChanges(legacyKey(ref), session.pr.id, changes, {
         // Admitted on the PR's ledger until pushed or owed on disk: the owed-sync record is
         // written only while this process owns the PR.
         admit: () => session.ledger.admit(),
@@ -6669,7 +6672,7 @@ export const startServer = async ({
    * cleared, and every per-PR key deleted, whether or not the PR is open.
    */
   const resetPrControllers = (ref: PrRef): void => {
-    const ofRef = (key: string): boolean => refKey(refOfControllerKey(key)) === refKey(ref);
+    const ofRef = (key: string): boolean => legacyKey(refOfControllerKey(key)) === legacyKey(ref);
     for (const [key, waiters] of pendingReviewWaiters) {
       if (!ofRef(key)) continue;
       for (const w of waiters) {
@@ -6688,9 +6691,9 @@ export const startServer = async ({
   /** Drops one PR's viewer slice from `ctx`: its viewer review, pending discards and Viewed pushes. */
   const forgetViewerSlice = (ctx: IdentityContext, ref: PrRef): void => {
     const { dispatch: viewer } = perIdentity(ctx);
-    viewer.viewerReviews.delete(refKey(ref));
-    viewer.pendingDiscards.delete(refKey(ref));
-    viewer.viewedSync.forget(refKey(ref));
+    viewer.viewerReviews.delete(legacyKey(ref));
+    viewer.pendingDiscards.delete(legacyKey(ref));
+    viewer.viewedSync.forget(legacyKey(ref));
   };
 
   /**
@@ -7076,7 +7079,7 @@ export const startServer = async ({
     onPrSynced: (repo, number) => {
       const [owner = "", name = ""] = repo.split("/");
       const ref = { owner, repo: name, number };
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       perIdentity(ctx).dispatch.viewerReviews.delete(key);
       sharedReviews.delete(key);
       const entry = sessions.peekEntry(ref);
@@ -7253,7 +7256,7 @@ export const startServer = async ({
 
   triggerBackgroundReviewRefresh = (entry: SessionEntry, ref: PrRef): void => {
     if (!connectivity.isOnline()) return;
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     if (inFlightReviewRefreshes.has(key)) return;
     const { account: ctxAccount } = ctxOf(entry.session);
     const genAtStart = ctxAccount.generation();
@@ -7324,10 +7327,10 @@ export const startServer = async ({
    * it moves have had their own full reset.
    */
   const ownedBy = (ctx: IdentityContext): ((key: string) => boolean) => {
-    const owned = new Set(bindings.servedRefs(ctx).map(refKey));
+    const owned = new Set(bindings.servedRefs(ctx).map(legacyKey));
     return (key) => {
       const ref = refOfControllerKey(key);
-      if (owned.has(refKey(ref))) return true;
+      if (owned.has(legacyKey(ref))) return true;
       return bindings.servedBy(ref) === null && bindings.heldBy(ref) === ctx;
     };
   };
@@ -7424,7 +7427,7 @@ export const startServer = async ({
       entry.reviewPayload = undefined;
       entry.reviewPayloadStale = true;
       entry.viewerStale = true;
-      viewer.viewerReviews.delete(refKey(ref));
+      viewer.viewerReviews.delete(legacyKey(ref));
     }
 
     // 5. Clear pending discards and cancel active viewed sync
@@ -7530,7 +7533,7 @@ export const startServer = async ({
     // A status alone (the active identity, a keychain refusal) leaves every tab's choices.
     if (sameIdentityChoices(previous, next)) return false;
     for (const ref of bindings.boundRefs()) {
-      if (!alreadyPublished?.includes(refKey(ref))) publishPrActing(ref);
+      if (!alreadyPublished?.includes(legacyKey(ref))) publishPrActing(ref);
     }
     return true;
   };
@@ -8236,7 +8239,7 @@ export const startServer = async ({
     },
 
     "GET sync-status": (entry, ref): SyncStatusPayload =>
-      servedAs(entry.session).dispatch.viewedSync.syncStatus(refKey(ref)),
+      servedAs(entry.session).dispatch.viewedSync.syncStatus(legacyKey(ref)),
 
     "GET review": async (entry, ref, url) => {
       const force = url.searchParams.get("refresh") === "1";
@@ -8817,7 +8820,7 @@ export const startServer = async ({
       // the flag, so the next refresh owes it again). Refreshes with no
       // stale-skip owed skip this entirely — it is not a per-refresh sync.
       const { ctx: servedCtx, dispatch: served } = servedAs(refreshed.session);
-      void served.viewedSync.reconcileAfterRefresh(refKey(ref), () =>
+      void served.viewedSync.reconcileAfterRefresh(legacyKey(ref), () =>
         review.syncViewed(
           refreshed.session,
           {
@@ -8885,7 +8888,7 @@ export const startServer = async ({
       const { account: ctxAccount } = ctxOf(session);
       const commitAnnotations = (commit: string) => {
         const gen = ctxAccount.generation();
-        const sessionKey = refKey(ref);
+        const sessionKey = legacyKey(ref);
         const checks = checksForCommit(ref, session, commit);
         const fingerprint = computeCompletedRunsFingerprint(checks);
         return annotationsCache.getAnnotations({
@@ -10390,13 +10393,13 @@ export const startServer = async ({
     ): void => {
       if (ref) {
         sessions.markGone(ref);
-        sharedReviews.delete(refKey(ref));
+        sharedReviews.delete(legacyKey(ref));
         forgetViewerReviews(ref);
       } else if (ownerRepo) {
         for (const openRef of sessions.openRefs()) {
           if (openRef.owner === ownerRepo.owner && openRef.repo === ownerRepo.repo) {
             sessions.markGone(openRef);
-            sharedReviews.delete(refKey(openRef));
+            sharedReviews.delete(legacyKey(openRef));
             forgetViewerReviews(openRef);
           }
         }
@@ -11260,7 +11263,7 @@ export const startServer = async ({
         let remembered: RememberOutcome = "skipped";
         if (req.method === "PUT") {
           const { userId, remember } = asActingBody(body);
-          const key = refKey(scoped.ref);
+          const key = legacyKey(scoped.ref);
           const prevActing = bindings.acting(scoped.ref);
           const prevUnconfirmedCtx =
             prevActing !== null &&
@@ -11783,7 +11786,7 @@ export const startServer = async ({
     (host: string) =>
     async (box: outbox.Outbox): Promise<(() => void) | null> => {
       const repo = box.repo.toLowerCase();
-      const key = ledgerKey(repo, box.number);
+      const key = legacyKeyOfSlug(repo, box.number);
       // Taken only for this replay: given back once it settles, so another purr window can
       // open the PR (a held PR answers it `owned_elsewhere`).
       const fresh = owners.get(repo, box.number) === undefined;
@@ -11818,7 +11821,7 @@ export const startServer = async ({
         // A tab that opened the PR meanwhile (a session, or one still building) keeps it.
         const [owner = "", name = ""] = repo.split("/");
         const ref: PrRef = { owner, repo: name, number: box.number };
-        const opened = sessions.openRefs().some((other) => refKey(other) === refKey(ref));
+        const opened = sessions.openRefs().some((other) => legacyKey(other) === legacyKey(ref));
         if (opened || ledger.admitted > 0 || owners.leased(key)) return;
         void owners.release(key);
       };

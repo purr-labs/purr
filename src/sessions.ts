@@ -13,8 +13,8 @@ import {
   statSync,
 } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
-import { currentProcessReview, processEpoch, refKey } from "./processStamps.ts";
-export { refKey } from "./processStamps.ts";
+import { currentProcessReview, processEpoch } from "./processStamps.ts";
+import { legacyKey } from "./providers/github/prKeys.ts";
 import { publishCheckAnnotationsUpdated } from "./events.ts";
 
 import * as git from "./git.ts";
@@ -78,13 +78,13 @@ export const createGoneController = (): GoneController => {
   const gone = new Set<string>();
   return {
     markGone: (ref: PrRef) => {
-      gone.add(refKey(ref));
+      gone.add(legacyKey(ref));
     },
     isGone: (ref: PrRef) => {
-      return gone.has(refKey(ref));
+      return gone.has(legacyKey(ref));
     },
     clear: (ref: PrRef) => {
-      gone.delete(refKey(ref));
+      gone.delete(legacyKey(ref));
     },
     clearAll: () => {
       gone.clear();
@@ -116,7 +116,7 @@ export type PrRef = PrRefPayload;
 /**
  * GitHub names are case-insensitive, so refs canonicalize to lowercase; the
  * key (and the state filename derived from `owner/repo`) must never split by
- * case. `refKey` lowercases defensively in case a ref bypassed `makePrRef`.
+ * case. `legacyKey` lowercases defensively in case a ref bypassed `makePrRef`.
  */
 /** The review epoch is shared by all entries in this process. */
 export const nextReviewEpoch = (): number => processEpoch;
@@ -949,7 +949,7 @@ export const createSessionManager = (
    */
   const refuseUnbound = (ref: PrRef, bound: BoundDeps | undefined): void => {
     if (!stillBound) return;
-    if (!bound) throw new Error(`an open of ${refKey(ref)} must name the identity it builds as`);
+    if (!bound) throw new Error(`an open of ${legacyKey(ref)} must name the identity it builds as`);
     if (!stillBound(ref, bound.account)) throw new AccountChangedError("binding moved");
   };
   // One commit-views cache per owner scope; fixed deps have one, checked here.
@@ -977,8 +977,8 @@ export const createSessionManager = (
   const dropListeners: Array<(ref: PrRef) => void> = [];
   const goneController = createGoneController();
   const evict = (ref: PrRef): void => {
-    entries.get(refKey(ref))?.managed?.resetViews();
-    entries.delete(refKey(ref));
+    entries.get(legacyKey(ref))?.managed?.resetViews();
+    entries.delete(legacyKey(ref));
     for (const listener of dropListeners) listener(ref);
   };
   const runCommitChecksDrain = async (
@@ -1069,7 +1069,7 @@ export const createSessionManager = (
       reviewPayloadStale,
       viewerStale,
     );
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const existing = entries.get(key);
     // Adopted only by an open of the same account: one that took the slot as another
     // identity (a rebind and back) is never handed this session.
@@ -1350,7 +1350,7 @@ export const createSessionManager = (
     const { bound, ...buildOptions } = options ?? {};
     // A caller resolved before its PR's binding moved is refused before anything else.
     refuseUnbound(ref, bound);
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const ledger = await acquire(ref);
     const end = ledger.admit();
     try {
@@ -1372,7 +1372,7 @@ export const createSessionManager = (
       if (goneController.isGone(ref)) {
         throw new LocalCopyGoneError();
       }
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const existing = entries.get(key);
       if (existing) {
         if (existing.bound?.account === bound?.account) {
@@ -1417,7 +1417,7 @@ export const createSessionManager = (
     // refresh semantics — the freshest successful build is the session.
     rebuild,
     retryCommitsDrain: async (ref) => {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const managed = entries.get(key)?.managed;
       if (!managed || managed.entry.viewerStale) return;
       const session = managed.entry.session;
@@ -1434,7 +1434,7 @@ export const createSessionManager = (
       if (started) await runCommitsDrain(ref, key, session);
     },
     retryCommitChecksDrain: async (ref) => {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const managed = entries.get(key)?.managed;
       if (!managed || managed.entry.viewerStale) return;
       const session = managed.entry.session;
@@ -1465,10 +1465,10 @@ export const createSessionManager = (
       };
     },
     invalidateViews: (ref) => {
-      entries.get(refKey(ref))?.managed?.resetViews();
+      entries.get(legacyKey(ref))?.managed?.resetViews();
     },
-    peek: (ref) => entries.get(refKey(ref))?.managed?.entry.session,
-    peekEntry: (ref) => entries.get(refKey(ref))?.managed?.entry,
+    peek: (ref) => entries.get(legacyKey(ref))?.managed?.entry.session,
+    peekEntry: (ref) => entries.get(legacyKey(ref))?.managed?.entry,
     openRefs: () => [...entries.values()].map(({ ref }) => ref),
     openDirs: () => {
       const dirs: string[] = [];
@@ -1506,7 +1506,7 @@ export const mergeRecentPrs = (
           updatedAt: pr.updatedAt,
           source: "open",
         });
-        seen.add(refKey(ref));
+        seen.add(legacyKey(ref));
       }
     }
   }
@@ -1514,8 +1514,8 @@ export const mergeRecentPrs = (
     const [owner, repo] = saved.repo.split("/");
     if (!owner || !repo) continue;
     const ref = makePrRef(owner, repo, saved.pr);
-    if (!ref || seen.has(refKey(ref))) continue;
-    seen.add(refKey(ref));
+    if (!ref || seen.has(legacyKey(ref))) continue;
+    seen.add(legacyKey(ref));
     // The title as of this session's last build (see `review.ts#buildSession`,
     // which is the only place purr ever learns it for a repo that isn't the
     // cwd's) — omitted, not faked, when the session predates that or was

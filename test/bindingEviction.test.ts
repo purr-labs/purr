@@ -14,7 +14,6 @@ import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { createViewedSync } from "../src/viewedSync.ts";
 import { createSessionBindings, type IdentityContexts } from "../src/identityContexts.ts";
-import { refKey } from "../src/processStamps.ts";
 import { pollerOf } from "../src/server.ts";
 import type { PrRef } from "../src/sessions.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -27,6 +26,7 @@ import {
   queryOf,
   startWith,
 } from "./helpers/multiAccountServer.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 type Started = Awaited<ReturnType<typeof startWith>>;
 
@@ -149,7 +149,7 @@ void test("an owed Viewed record survives eviction and reopen", async (t) => {
     // The server already created this dispatch; `owns` only matters on creation.
     { owns: () => true },
   ).viewedSync;
-  const key = refKey(s.ref);
+  const key = legacyKey(s.ref);
   const stateDir = process.env.PURR_STATE_DIR ?? "";
   const recordFile = join(stateDir, "octo__smoke__1.viewed.json");
   const onDisk = (): unknown => JSON.parse(readFileSync(recordFile, "utf8"));

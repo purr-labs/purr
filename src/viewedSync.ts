@@ -2,7 +2,7 @@
 // GitHub's native "Viewed" checkboxes. The server fires this off a reviewed
 // toggle's request path without awaiting it — a `gh` GraphQL round-trip must
 // never delay that response. Failures are tracked per PR (`PrRef` key, see
-// `sessions.refKey`) and retried the next time that PR's reviewed state
+// `legacyKey`) and retried the next time that PR's reviewed state
 // changes, per the spec's "failures are non-blocking: toast + retry on next
 // change" rule.
 //

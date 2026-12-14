@@ -8,11 +8,11 @@ import { join } from "node:path";
 
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
-import { refKey } from "../src/processStamps.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { createViewedSync } from "../src/viewedSync.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { startWith } from "./helpers/multiAccountServer.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 const RECORD = "octo__smoke__1.viewed.json";
 
@@ -103,7 +103,7 @@ void test("a reviewed toggle's failing push keeps the PR owned until its failure
 
   // The tab closes and the PR is let go while the unmark is out.
   let released = false;
-  const releasing = owners.release(refKey(s.ref)).then(() => {
+  const releasing = owners.release(legacyKey(s.ref)).then(() => {
     released = true;
   });
   await new Promise((r) => setTimeout(r, 50));
@@ -117,7 +117,7 @@ void test("a reviewed toggle's failing push keeps the PR owned until its failure
 void test("a server that owns a PR again reads the owed record another owner wrote meanwhile", async (t) => {
   withDebounce(t, 0);
   const { s, owners, record } = await open(t, "purr-viewed-srv-handoff-", true);
-  const key = refKey(s.ref);
+  const key = legacyKey(s.ref);
   const github = s.identities.default.github;
   // The server already built this dispatch; `owns` only matters on creation.
   const served = getOrCreateAppDispatch(github, s.gh.connectivity, { owns: () => true });

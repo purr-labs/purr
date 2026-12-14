@@ -15,7 +15,6 @@ import { AccountChangedError } from "../src/account/account.ts";
 import { createAppDispatchState } from "../src/appDispatch.ts";
 import { reviewPayload } from "../src/server.ts";
 import { splitReviewPayload } from "../src/prLayers.ts";
-import { refKey } from "../src/processStamps.ts";
 import type { Session } from "../src/review.ts";
 import { scopeDiffLoad } from "../src/marks.ts";
 import {
@@ -32,6 +31,7 @@ import {
   shapeFor,
   unlistedGenerated,
 } from "../src/review.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 const turn = () => new Promise<void>((r) => setImmediate(r));
 
@@ -1203,7 +1203,7 @@ void test("principal change keeps the shared review and drops the viewer review"
   assert.equal(payload.threads[0]!.viewerCanResolve, true);
   assert.equal(payload.threads[0]!.comments[1]!.pending, true);
 
-  const key = refKey({ owner: "octo", repo: "smoke", number: 1 });
+  const key = legacyKey({ owner: "octo", repo: "smoke", number: 1 });
   const { shared, viewer } = splitReviewPayload(payload);
   dispatch.sharedReviews.put(key, { kind: "ok", value: shared });
   dispatch.viewerReviews.put(key, { kind: "ok", value: viewer });

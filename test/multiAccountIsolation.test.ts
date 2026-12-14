@@ -23,10 +23,10 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import { emptyReviewState } from "./helpers/ledger.ts";
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
-import { refKey } from "../src/processStamps.ts";
 import { historyGeneration } from "../src/historyGeneration.ts";
 import type { GitHub, StatusCheckRollupItem } from "../src/github.ts";
 import { reconcileScopes } from "../src/server.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const jsonOf = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -57,21 +57,21 @@ void test("a principal change on the default identity migrates its PR and leaves
   const entry1 = sessions.peekEntry(ref1);
   const entry2 = sessions.peekEntry(ref2);
   assert.ok(entry1?.reviewPayload && entry2?.reviewPayload, "both PRs read their review");
-  assert.ok(viewerReviewsOf(gh, gh.github).peek(refKey(ref1)), "the default holds PR 1's slice");
+  assert.ok(viewerReviewsOf(gh, gh.github).peek(legacyKey(ref1)), "the default holds PR 1's slice");
 
   await gh.account.activateIdentity(hubot.userId);
 
   assert.equal(entry2.reviewPayload !== undefined, true, "PR 2 keeps its review");
   assert.ok(!entry2.viewerStale, "PR 2's viewer slice is not stale");
   assert.ok(
-    viewerReviewsOf(gh, hubotCtx.github).peek(refKey(ref2)),
+    viewerReviewsOf(gh, hubotCtx.github).peek(legacyKey(ref2)),
     "hubot's viewer reviews still hold PR 2",
   );
   // PR 1 stays octocat's: it leaves the default, which now serves hubot.
   assert.equal(sessions.peekEntry(ref1), undefined, "PR 1's session left memory");
   assert.equal(s.hook.servedBy(ref1), null, "PR 1's record was cleared");
   assert.deepEqual(s.hook.identityOf(ref1), { userId: "U_octocat" }, "PR 1 keeps its identity");
-  assert.equal(viewerReviewsOf(gh, gh.github).peek(refKey(ref1)), undefined);
+  assert.equal(viewerReviewsOf(gh, gh.github).peek(legacyKey(ref1)), undefined);
 });
 
 void test("removing the pinned identity resets only its sessions", async (t) => {
@@ -109,7 +109,7 @@ void test("a signed-out pinned context swept on removal clears its PRs' per-PR s
   // hubot is signed out first: its removal later makes no transition of its own.
   await moveHubot(s);
   assert.equal(hubotCtx.account.state().kind, "signed-out");
-  for (const key of [refKey(ref1), refKey(ref2)]) {
+  for (const key of [legacyKey(ref1), legacyKey(ref2)]) {
     controllers.boundedAckTokens.set(key, "token");
     controllers.reviewRefreshFailing.add(key);
   }
@@ -120,8 +120,8 @@ void test("a signed-out pinned context swept on removal clears its PRs' per-PR s
 
   // Retirement moves the generation without a transition: no account reset cleared them.
   assert.equal(hubotCtx.account.generation(), hubotGeneration + 1);
-  assert.deepEqual([...controllers.boundedAckTokens.keys()], [refKey(ref1)]);
-  assert.deepEqual([...controllers.reviewRefreshFailing], [refKey(ref1)]);
+  assert.deepEqual([...controllers.boundedAckTokens.keys()], [legacyKey(ref1)]);
+  assert.deepEqual([...controllers.reviewRefreshFailing], [legacyKey(ref1)]);
 });
 
 const FILE_COMMENT = { subjectType: "FILE", path: "file.txt", body: "draft", mode: "review" };
@@ -179,7 +179,7 @@ void test("a pinned account's change resets only its own sessions and per-PR sta
   }
   entry1.session.commitChecksGeneration = gh.account.generation();
   entry2.session.commitChecksGeneration = s.hubotCtx.account.generation();
-  for (const key of [refKey(ref1), refKey(ref2)]) {
+  for (const key of [legacyKey(ref1), legacyKey(ref2)]) {
     controllers.boundedAckTokens.set(key, "token");
     controllers.lastCompletedFingerprints.set(`${key}@${head.oid}`, "fingerprint");
     controllers.reviewRefreshFailing.add(key);
@@ -203,7 +203,7 @@ void test("a pinned account's change resets only its own sessions and per-PR sta
   ];
   assert.deepEqual(
     keys(),
-    [[refKey(ref1)], [`${refKey(ref1)}@${head.oid}`], [refKey(ref1)], [refKey(ref1)]],
+    [[legacyKey(ref1)], [`${legacyKey(ref1)}@${head.oid}`], [legacyKey(ref1)], [legacyKey(ref1)]],
     "only PR 1's per-PR state remains",
   );
 });
@@ -307,7 +307,7 @@ void test("commit checks of a bound session are judged by its own account's gene
 void test("rebinding drops the viewer slice and reads it again as the new identity", async (t) => {
   const s = await start(t, "purr-iso-rebind-");
   const { gh, hook, controllers, ref1, pr1, head } = s;
-  assert.ok(viewerReviewsOf(gh, gh.github).peek(refKey(ref1)), "the default holds PR 1's slice");
+  assert.ok(viewerReviewsOf(gh, gh.github).peek(legacyKey(ref1)), "the default holds PR 1's slice");
   const prevDebounce = process.env.PURR_VIEWED_DEBOUNCE_MS;
   process.env.PURR_VIEWED_DEBOUNCE_MS = "300";
   t.after(() => {
@@ -328,7 +328,7 @@ void test("rebinding drops the viewer slice and reads it again as the new identi
   });
   assert.equal(checked.status, 200, await checked.text());
   // Per-PR controller state the default identity holds for PR 1, beside hubot's for PR 2.
-  for (const key of [refKey(ref1), refKey(ref2)]) {
+  for (const key of [legacyKey(ref1), legacyKey(ref2)]) {
     controllers.boundedAckTokens.set(key, "token");
     controllers.lastCompletedFingerprints.set(`${key}@${head.oid}`, "fingerprint");
     controllers.reviewRefreshFailing.add(key);
@@ -347,17 +347,17 @@ void test("rebinding drops the viewer slice and reads it again as the new identi
       [...controllers.inFlightReviewRefreshes.keys()],
     ],
     [
-      [refKey(ref2)],
-      [`${refKey(ref2)}@${head.oid}`],
-      [refKey(ref2)],
-      [refKey(ref2)],
-      [refKey(ref2)],
+      [legacyKey(ref2)],
+      [`${legacyKey(ref2)}@${head.oid}`],
+      [legacyKey(ref2)],
+      [legacyKey(ref2)],
+      [legacyKey(ref2)],
     ],
     "PR 1's per-PR state is not carried to its new identity; PR 2's stays",
   );
 
   assert.equal(
-    viewerReviewsOf(gh, gh.github).peek(refKey(ref1)),
+    viewerReviewsOf(gh, gh.github).peek(legacyKey(ref1)),
     undefined,
     "the default's viewer reviews no longer hold PR 1",
   );
