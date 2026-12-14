@@ -186,6 +186,7 @@ export interface GlobalUiState {
   showDependencyInsights?: boolean;
   markdownDiffMode?: RenderedDiffViewMode;
   svgDiffMode?: RenderedDiffViewMode;
+  mermaidDiffMode?: RenderedDiffViewMode;
   imageDiffMode?: ImageDiffMode;
   imageZoom?: ImageZoomMode;
   showKeybar?: boolean;
@@ -660,6 +661,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "showDependencyInsights", asBoolean(raw.showDependencyInsights));
   set(out, "markdownDiffMode", asGuarded(raw.markdownDiffMode, isRenderedDiffViewMode));
   set(out, "svgDiffMode", asGuarded(raw.svgDiffMode, isRenderedDiffViewMode));
+  set(out, "mermaidDiffMode", asGuarded(raw.mermaidDiffMode, isRenderedDiffViewMode));
   set(out, "imageDiffMode", asGuarded(raw.imageDiffMode, isImageDiffMode));
   set(out, "imageZoom", asGuarded(raw.imageZoom, isImageZoomMode));
   set(out, "showKeybar", asBoolean(raw.showKeybar));

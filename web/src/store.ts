@@ -755,6 +755,8 @@ export interface UiState extends PrSnapshot {
   markdownDiffMode: RenderedDiffViewMode;
   /** Rendered vs raw diff mode for SVG files; persisted, applies globally. */
   svgDiffMode: RenderedDiffViewMode;
+  /** Rendered vs raw diff mode for standalone Mermaid (.mmd/.mermaid) files; persisted, applies globally. */
+  mermaidDiffMode: RenderedDiffViewMode;
   /** Image diff comparison mode ("2-up" | "swipe" | "onion-skin"); persisted, applies globally. */
   imageDiffMode: ImageDiffMode;
   /** Image diff zoom level ("fit" | "1x" | "2x" | "4x" | "8x"); persisted, applies globally. */
@@ -928,6 +930,11 @@ const initialMarkdownDiffMode = (): RenderedDiffViewMode => {
 
 const initialSvgDiffMode = (): RenderedDiffViewMode => {
   const mode = readGlobal().svgDiffMode;
+  return mode && isRenderedDiffViewMode(mode) ? mode : "rendered";
+};
+
+const initialMermaidDiffMode = (): RenderedDiffViewMode => {
+  const mode = readGlobal().mermaidDiffMode;
   return mode && isRenderedDiffViewMode(mode) ? mode : "rendered";
 };
 
@@ -1164,6 +1171,7 @@ export const useUi = create<UiState>(() => ({
   showDependencyInsights: readGlobal().showDependencyInsights ?? true,
   markdownDiffMode: initialMarkdownDiffMode(),
   svgDiffMode: initialSvgDiffMode(),
+  mermaidDiffMode: initialMermaidDiffMode(),
   imageDiffMode: initialImageDiffMode(),
   imageZoom: initialImageZoom(),
   showKeybar: saved.showKeybar ?? true,
@@ -3750,6 +3758,20 @@ export const toggleSvgMode = (): void => {
   const next: RenderedDiffViewMode =
     useUi.getState().svgDiffMode === "rendered" ? "raw" : "rendered";
   setSvgMode(next);
+};
+
+/** Sets the global diff view mode ("rendered" | "raw") for standalone Mermaid files. */
+export const setMermaidMode = (mermaidDiffMode: RenderedDiffViewMode): void => {
+  if (useUi.getState().mermaidDiffMode === mermaidDiffMode) return;
+  useUi.setState({ mermaidDiffMode });
+  persistGlobal({ mermaidDiffMode });
+};
+
+/** Toggles the global diff view mode between "rendered" and "raw" for standalone Mermaid files. */
+export const toggleMermaidMode = (): void => {
+  const next: RenderedDiffViewMode =
+    useUi.getState().mermaidDiffMode === "rendered" ? "raw" : "rendered";
+  setMermaidMode(next);
 };
 
 /** Sets the global comparison mode ("2-up" | "swipe" | "onion-skin") for image diffs. */

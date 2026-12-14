@@ -844,7 +844,9 @@ import {
   SnapshotNoticeContent,
   SnapshotRefreshButton,
 } from "./SnapshotChangedNotice.tsx";
+import { useShallow } from "zustand/react/shallow";
 import { ImageDiffView, RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
+import { MermaidDiffView } from "./MermaidDiffView.tsx";
 import { Segmented } from "../ui/Segmented/Segmented.tsx";
 import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
@@ -873,6 +875,7 @@ import {
   splitPairs,
   effectiveView,
   isImageFilename,
+  isMermaidFilename,
   isOneSided,
   isSvgFilename,
   type OneSided,
@@ -1114,6 +1117,7 @@ import {
   setActivePanel,
   setHoveredBlameOid,
   setMarkdownMode,
+  setMermaidMode,
   setSvgMode,
   setThreadCollapsed,
   toast,
@@ -6210,6 +6214,7 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
   const markdownDiffMode = useUi((state) => state.markdownDiffMode);
   const svgDiffMode = useUi((state) => state.svgDiffMode);
+  const mermaidDiffMode = useUi((state) => state.mermaidDiffMode);
   const imageZoom = useUi((state) => state.imageZoom);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   return prefsKey({
@@ -6222,6 +6227,7 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
     showDependencyInsights,
     markdownDiffMode,
     svgDiffMode,
+    mermaidDiffMode,
     imageZoom,
     blameGutterOpen,
     splitRatio,
@@ -8074,6 +8080,114 @@ interface DiffTableDataAttrs {
   "data-parent"?: string;
 }
 
+/**
+ * For standalone `.mmd`/`.mermaid` files in Rendered mode, renders
+ * `<MermaidDiffView>` and automatically reveals the underlying raw diff table
+ * beneath it whenever line-level feedback (placed threads, drafts, notes, CI
+ * annotations) or source-line navigation/Find/selection targets this file —
+ * without mutating the user's persisted `mermaidDiffMode`.
+ */
+const MermaidRenderedWithFeedback = ({
+  path,
+  file,
+  revs,
+  canToggleRaw,
+  noteGroups,
+  targetAnchor,
+  children,
+}: {
+  path: string;
+  file: DiffFile;
+  revs: DiffResponse["revs"];
+  canToggleRaw: boolean;
+  noteGroups: Map<string, NotePayload[]>;
+  targetAnchor?: string | null;
+  children: ReactNode;
+}): ReactNode => {
+  const surface = useContext(DiffSurfaceContext);
+  const isCommit = surface.kind === "commit";
+  const panelId = useContext(PanelIdContext);
+  const pane = panelId ?? "main";
+  const placements = useContext(PlacementsContext);
+  const draftPlacements = useContext(DraftPlacementsContext);
+  const annotationPlacements = useContext(AnnotationsContext);
+
+  const docKey = `${pane}\0${path}\0${revs.left}\0${revs.right}`;
+  const [retainedRestoreDoc, setRetainedRestoreDoc] = useState<string | null>(null);
+
+  const { needsSourceUi, hasRestoreTarget } = useUi(
+    useShallow((state) => {
+      const isActivePane = isCommit
+        ? state.activeCommit !== null && state.commitActiveSurface === "diff"
+        : panelId
+          ? state.panels.active === panelId
+          : true;
+      const isTargetPath =
+        state.dir === null ||
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path;
+      const restoreMatch =
+        isActivePane &&
+        !isCommit &&
+        ((state.restorePin !== null &&
+          state.restorePin.panelId === pane &&
+          state.restorePin.path === path) ||
+          (state.revealRequest !== null &&
+            state.revealRequest.panelId === pane &&
+            state.revealRequest.path === path &&
+            state.revealRequest.target !== undefined));
+      if (restoreMatch) return { needsSourceUi: true, hasRestoreTarget: true };
+      if (state.find[pane]?.open) return { needsSourceUi: true, hasRestoreTarget: false };
+      if (state.lineSelection?.path === path) {
+        return { needsSourceUi: true, hasRestoreTarget: false };
+      }
+      if (isActivePane && isTargetPath) {
+        if (state.focusLine || state.flashLine || state.noteForm) {
+          return { needsSourceUi: true, hasRestoreTarget: false };
+        }
+        if (
+          state.composer &&
+          (state.composer.path === null ||
+            state.composer.path === undefined ||
+            state.composer.path === path)
+        ) {
+          return { needsSourceUi: true, hasRestoreTarget: false };
+        }
+      }
+      return { needsSourceUi: false, hasRestoreTarget: false };
+    }),
+  );
+
+  // Retain source visibility for this document after Purr clears the transient
+  // restorePin/revealRequest on successful navigation acknowledgment.
+  useEffect(() => {
+    if (hasRestoreTarget) {
+      setRetainedRestoreDoc(docKey);
+    }
+  }, [hasRestoreTarget, docKey]);
+
+  const hasLineFeedback =
+    placements.groups.size > 0 ||
+    draftPlacements.groups.size > 0 ||
+    annotationPlacements.groups.size > 0 ||
+    annotationPlacements.ranges.size > 0 ||
+    noteGroups.size > 0;
+
+  const showSourceBelow =
+    hasLineFeedback || Boolean(targetAnchor) || needsSourceUi || retainedRestoreDoc === docKey;
+
+  return (
+    <>
+      <MermaidDiffView
+        file={file}
+        revs={revs}
+        mermaidMode="rendered"
+        onMermaidModeChange={canToggleRaw ? setMermaidMode : undefined}
+      />
+      {showSourceBelow && children}
+    </>
+  );
+};
+
 const DiffFileContent = ({
   path,
   activeFile,
@@ -8090,6 +8204,7 @@ const DiffFileContent = ({
   blameGutterOpen,
   markdownMode,
   svgMode,
+  mermaidMode,
   isPlaceholderData,
   targetAnchor,
   loading,
@@ -8119,6 +8234,7 @@ const DiffFileContent = ({
   blameGutterOpen: boolean;
   markdownMode: RenderedDiffViewMode;
   svgMode: RenderedDiffViewMode;
+  mermaidMode: RenderedDiffViewMode;
   isPlaceholderData: boolean;
   targetAnchor?: string | null;
   loading: ReactNode;
@@ -8153,7 +8269,15 @@ const DiffFileContent = ({
   const filePath = activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath;
   const isSvg = isSvgFilename(filePath);
   const isMarkdown = isMarkdownFilename(filePath) && !activeFile.binary;
-  const canToggleRaw = (isSvg || isMarkdown) && (!activeFile.binary || activeFile.hunks.length > 0);
+  const isMermaid = isMermaidFilename(filePath) && !activeFile.binary;
+  const canToggleRaw =
+    (isSvg || isMarkdown || isMermaid) && (!activeFile.binary || activeFile.hunks.length > 0);
+  const rawToggleOnChange = isMarkdown ? setMarkdownMode : isMermaid ? setMermaidMode : setSvgMode;
+  const rawToggleLabel = isMarkdown
+    ? "Markdown diff view"
+    : isMermaid
+      ? "Mermaid diff view"
+      : "SVG diff view";
   const hasModeChange = Boolean(
     activeFile.oldMode && activeFile.newMode && activeFile.oldMode !== activeFile.newMode,
   );
@@ -8192,6 +8316,22 @@ const DiffFileContent = ({
         </BlameGutterContext.Provider>
       );
     }
+    if (isMermaid && mermaidMode === "rendered") {
+      return (
+        <PlacementsProvider file={activeFile} revs={diffRevs}>
+          {banner}
+          {modeChangedNote}
+          {moveStatusBanner}
+          {fileThreads}
+          <MermaidDiffView
+            file={activeFile}
+            revs={diffRevs}
+            mermaidMode="rendered"
+            onMermaidModeChange={canToggleRaw ? setMermaidMode : undefined}
+          />
+        </PlacementsProvider>
+      );
+    }
     if (isSvg && svgMode === "rendered") {
       return (
         <PlacementsProvider file={activeFile} revs={diffRevs}>
@@ -8216,14 +8356,14 @@ const DiffFileContent = ({
         {modeChangedNote}
         {moveStatusBanner}
         {fileThreads}
-        {(isSvg || isMarkdown) && canToggleRaw && (
+        {(isSvg || isMarkdown || isMermaid) && canToggleRaw && (
           <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
             <Segmented<RenderedDiffViewMode>
               value="raw"
-              onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
+              onValueChange={rawToggleOnChange}
               options={RENDERED_VIEW_OPTIONS}
               size="mini"
-              aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
+              aria-label={rawToggleLabel}
             />
           </div>
         )}
@@ -8314,173 +8454,189 @@ const DiffFileContent = ({
     <BlameGutterContext.Provider value={blameGutter}>
       <FilePathContext.Provider value={path}>
         <PlacementsProvider file={activeFile} revs={diffRevs} noteGroups={noteGroups}>
-          {(shown) => (
-            <DiffFileContext.Provider value={shown}>
-              <RowRevsContext.Provider value={rowIdentity}>
-                <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
-                <MoveUI.MoveContext.Provider value={moveContextValue}>
-                  {banner}
-                  {activeFile.whitespace === "indentation" && (
-                    <PlaceBlock>
-                      <IndentationKeptNote />
-                    </PlaceBlock>
-                  )}
-                  {modeChangedNote}
-                  {moveStatusBanner}
-                  {fileThreads}
-                  {(isSvg || isMarkdown) && canToggleRaw && (
-                    <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
-                      <Segmented<RenderedDiffViewMode>
-                        value="raw"
-                        onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
-                        options={RENDERED_VIEW_OPTIONS}
-                        size="mini"
-                        aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
+          {(shown) => {
+            const diffTableWrap = (
+              <div
+                className="diff-table-wrap"
+                ref={setCombinedWrapRef}
+                onWheel={(event) => {
+                  if (effective !== "split" || wrap) return;
+                  if (Math.abs(event.deltaX) === 0) return;
+                  const target = event.target instanceof HTMLElement ? event.target : null;
+                  const cell = target?.closest("td[data-side]");
+                  const side =
+                    cell?.getAttribute("data-side") ??
+                    (event.clientX <
+                    (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
+                      ? "LEFT"
+                      : "RIGHT");
+                  if (side === "LEFT" && leftScrollbarRef.current) {
+                    leftScrollbarRef.current.scrollLeft += event.deltaX;
+                  } else if (side === "RIGHT" && rightScrollbarRef.current) {
+                    rightScrollbarRef.current.scrollLeft += event.deltaX;
+                  }
+                }}
+              >
+                <DiffTableWithMarks
+                  shown={shown}
+                  scope={scope}
+                  tablePath={path}
+                  revs={rowIdentity ?? undefined}
+                  source={diffSource}
+                  marksPayload={marksPayload}
+                >
+                  <table
+                    ref={splitTableRef}
+                    className={`diff-table${wrap ? "" : " nowrap"}${effective === "split" ? " split" : ""}`}
+                    data-one-sided={view === "split" && oneSided ? oneSided : undefined}
+                    data-path={path}
+                    data-old-path={activeFile.oldPath ?? path}
+                    data-rev-left={diffRevs.left}
+                    data-rev-right={diffRevs.right}
+                    data-left-commit={leftCommit ?? undefined}
+                    {...tableDataAttrs}
+                  >
+                    {effective === "split" ? (
+                      <SplitColgroup
+                        ratio={splitRatio}
+                        tableWidthPx={tableWidthPx}
+                        blameOpen={blameGutterOpen}
+                        colgroupRef={colgroupRef}
+                      />
+                    ) : (
+                      <UnifiedColgroup
+                        blameOpen={blameGutterOpen}
+                        oneSided={view === "split" ? oneSided : null}
+                      />
+                    )}
+                    <WrapCharsContext.Provider value={wrapChars}>
+                      {effective === "split" ? (
+                        <SplitRows
+                          file={shown}
+                          targetAnchor={targetAnchor}
+                          placeholder={isPlaceholderData}
+                          splitRatio={splitRatio}
+                          noteGroups={noteGroups}
+                          narrow={isNarrowHunkWidth(tableWidthPx)}
+                        />
+                      ) : (
+                        <UnifiedRows
+                          file={shown}
+                          targetAnchor={targetAnchor}
+                          placeholder={isPlaceholderData}
+                          noteGroups={noteGroups}
+                          oneSided={view === "split" ? oneSided : null}
+                          narrow={isNarrowHunkWidth(tableWidthPx)}
+                        />
+                      )}
+                    </WrapCharsContext.Provider>
+                  </table>
+                </DiffTableWithMarks>
+                {effective === "split" && (
+                  <SplitResizeHandle
+                    ratio={splitRatio}
+                    onLiveRatio={paintSplitRatio}
+                    onChange={commitSplitRatio}
+                    onReset={() => commitSplitRatio(50)}
+                  />
+                )}
+                {effective === "split" && !wrap && (
+                  <div
+                    data-split-strip
+                    ref={noteSplitStripRef}
+                    className="split-scrollbars"
+                    data-testid="split-scrollbars"
+                  >
+                    <div
+                      className="split-scrollbar left"
+                      data-testid="split-scrollbar-left"
+                      data-split-scrollbar="left"
+                      ref={leftScrollbarRef}
+                      style={{ width: leftColWidth }}
+                      onScroll={(e) => {
+                        wrapContainerRef.current?.style.setProperty(
+                          "--split-scroll-left",
+                          `${e.currentTarget.scrollLeft}px`,
+                        );
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
+                          height: 1,
+                        }}
                       />
                     </div>
-                  )}
-                  <div
-                    className="diff-table-wrap"
-                    ref={setCombinedWrapRef}
-                    onWheel={(event) => {
-                      if (effective !== "split" || wrap) return;
-                      if (Math.abs(event.deltaX) === 0) return;
-                      const target = event.target instanceof HTMLElement ? event.target : null;
-                      const cell = target?.closest("td[data-side]");
-                      const side =
-                        cell?.getAttribute("data-side") ??
-                        (event.clientX <
-                        (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
-                          ? "LEFT"
-                          : "RIGHT");
-                      if (side === "LEFT" && leftScrollbarRef.current) {
-                        leftScrollbarRef.current.scrollLeft += event.deltaX;
-                      } else if (side === "RIGHT" && rightScrollbarRef.current) {
-                        rightScrollbarRef.current.scrollLeft += event.deltaX;
-                      }
-                    }}
-                  >
-                    <DiffTableWithMarks
-                      shown={shown}
-                      scope={scope}
-                      tablePath={path}
-                      revs={rowIdentity ?? undefined}
-                      source={diffSource}
-                      marksPayload={marksPayload}
+                    <div
+                      className="split-scrollbar right"
+                      data-testid="split-scrollbar-right"
+                      data-split-scrollbar="right"
+                      ref={rightScrollbarRef}
+                      style={{ width: rightColWidth }}
+                      onScroll={(e) => {
+                        wrapContainerRef.current?.style.setProperty(
+                          "--split-scroll-right",
+                          `${e.currentTarget.scrollLeft}px`,
+                        );
+                      }}
                     >
-                      <table
-                        ref={splitTableRef}
-                        className={`diff-table${wrap ? "" : " nowrap"}${effective === "split" ? " split" : ""}`}
-                        data-one-sided={view === "split" && oneSided ? oneSided : undefined}
-                        data-path={path}
-                        data-old-path={activeFile.oldPath ?? path}
-                        data-rev-left={diffRevs.left}
-                        data-rev-right={diffRevs.right}
-                        data-left-commit={leftCommit ?? undefined}
-                        {...tableDataAttrs}
-                      >
-                        {effective === "split" ? (
-                          <SplitColgroup
-                            ratio={splitRatio}
-                            tableWidthPx={tableWidthPx}
-                            blameOpen={blameGutterOpen}
-                            colgroupRef={colgroupRef}
-                          />
-                        ) : (
-                          <UnifiedColgroup
-                            blameOpen={blameGutterOpen}
-                            oneSided={view === "split" ? oneSided : null}
-                          />
-                        )}
-                        <WrapCharsContext.Provider value={wrapChars}>
-                          {effective === "split" ? (
-                            <SplitRows
-                              file={shown}
-                              targetAnchor={targetAnchor}
-                              placeholder={isPlaceholderData}
-                              splitRatio={splitRatio}
-                              noteGroups={noteGroups}
-                              narrow={isNarrowHunkWidth(tableWidthPx)}
-                            />
-                          ) : (
-                            <UnifiedRows
-                              file={shown}
-                              targetAnchor={targetAnchor}
-                              placeholder={isPlaceholderData}
-                              noteGroups={noteGroups}
-                              oneSided={view === "split" ? oneSided : null}
-                              narrow={isNarrowHunkWidth(tableWidthPx)}
-                            />
-                          )}
-                        </WrapCharsContext.Provider>
-                      </table>
-                    </DiffTableWithMarks>
-                    {effective === "split" && (
-                      <SplitResizeHandle
-                        ratio={splitRatio}
-                        onLiveRatio={paintSplitRatio}
-                        onChange={commitSplitRatio}
-                        onReset={() => commitSplitRatio(50)}
-                      />
-                    )}
-                    {effective === "split" && !wrap && (
                       <div
-                        data-split-strip
-                        ref={noteSplitStripRef}
-                        className="split-scrollbars"
-                        data-testid="split-scrollbars"
-                      >
-                        <div
-                          className="split-scrollbar left"
-                          data-testid="split-scrollbar-left"
-                          data-split-scrollbar="left"
-                          ref={leftScrollbarRef}
-                          style={{ width: leftColWidth }}
-                          onScroll={(e) => {
-                            wrapContainerRef.current?.style.setProperty(
-                              "--split-scroll-left",
-                              `${e.currentTarget.scrollLeft}px`,
-                            );
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
-                              height: 1,
-                            }}
-                          />
-                        </div>
-                        <div
-                          className="split-scrollbar right"
-                          data-testid="split-scrollbar-right"
-                          data-split-scrollbar="right"
-                          ref={rightScrollbarRef}
-                          style={{ width: rightColWidth }}
-                          onScroll={(e) => {
-                            wrapContainerRef.current?.style.setProperty(
-                              "--split-scroll-right",
-                              `${e.currentTarget.scrollLeft}px`,
-                            );
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: Math.max(
-                                rightColWidth,
-                                GUTTER_WIDTH + splitContentWidths.right,
-                              ),
-                              height: 1,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )}
+                        style={{
+                          width: Math.max(rightColWidth, GUTTER_WIDTH + splitContentWidths.right),
+                          height: 1,
+                        }}
+                      />
+                    </div>
                   </div>
-                  {afterTable}
-                </MoveUI.MoveContext.Provider>
-              </RowRevsContext.Provider>
-            </DiffFileContext.Provider>
-          )}
+                )}
+              </div>
+            );
+            return (
+              <DiffFileContext.Provider value={shown}>
+                <RowRevsContext.Provider value={rowIdentity}>
+                  <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
+                  <MoveUI.MoveContext.Provider value={moveContextValue}>
+                    {banner}
+                    {activeFile.whitespace === "indentation" && (
+                      <PlaceBlock>
+                        <IndentationKeptNote />
+                      </PlaceBlock>
+                    )}
+                    {modeChangedNote}
+                    {moveStatusBanner}
+                    {fileThreads}
+                    {(isSvg || isMarkdown || (isMermaid && mermaidMode !== "rendered")) &&
+                      canToggleRaw && (
+                        <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
+                          <Segmented<RenderedDiffViewMode>
+                            value="raw"
+                            onValueChange={rawToggleOnChange}
+                            options={RENDERED_VIEW_OPTIONS}
+                            size="mini"
+                            aria-label={rawToggleLabel}
+                          />
+                        </div>
+                      )}
+                    {isMermaid && mermaidMode === "rendered" ? (
+                      <MermaidRenderedWithFeedback
+                        path={path}
+                        file={activeFile}
+                        revs={diffRevs}
+                        canToggleRaw={canToggleRaw}
+                        noteGroups={noteGroups}
+                        targetAnchor={targetAnchor}
+                      >
+                        {diffTableWrap}
+                      </MermaidRenderedWithFeedback>
+                    ) : (
+                      diffTableWrap
+                    )}
+                    {afterTable}
+                  </MoveUI.MoveContext.Provider>
+                </RowRevsContext.Provider>
+              </DiffFileContext.Provider>
+            );
+          }}
         </PlacementsProvider>
       </FilePathContext.Provider>
     </BlameGutterContext.Provider>
@@ -8521,6 +8677,7 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
   const wrap = useUi((state) => state.wrap);
   const markdownMode = useUi((state) => state.markdownDiffMode);
   const svgMode = useUi((state) => state.svgDiffMode);
+  const mermaidMode = useUi((state) => state.mermaidDiffMode);
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
   const oneSided = isOneSided(file);
   const effective = effectiveView(view, file);
@@ -8685,6 +8842,7 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
       blameGutterOpen={blameGutterOpen}
       markdownMode={markdownMode}
       svgMode={svgMode}
+      mermaidMode={mermaidMode}
       isPlaceholderData={isPlaceholderData}
       targetAnchor={targetAnchor}
       loading={DEFAULT_DIFF_LOADING}
@@ -8734,6 +8892,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   const wrap = useUi((state) => state.wrap);
   const markdownMode = useUi((state) => state.markdownDiffMode);
   const svgMode = useUi((state) => state.svgDiffMode);
+  const mermaidMode = useUi((state) => state.mermaidDiffMode);
   const pr = useUi((state) => state.pr);
   const session = useConsumerSession(pr);
   // A gated (collapsed) file never even fetches its diff — the fetch, parse,
@@ -9256,6 +9415,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       blameGutterOpen={blameGutterOpen}
       markdownMode={markdownMode}
       svgMode={svgMode}
+      mermaidMode={mermaidMode}
       isPlaceholderData={diff.isPlaceholderData}
       targetAnchor={targetAnchor}
       loading={loading}
@@ -10839,7 +10999,8 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     !file.present &&
     path !== "" &&
     !isMarkdownFilename(path) &&
-    !isSvgFilename(path),
+    !isSvgFilename(path) &&
+    !isMermaidFilename(path),
   );
   const stateKey = useUi((state) => {
     const baseScope = scopeOverride ?? (isCommit ? scopeKey : state.scope);

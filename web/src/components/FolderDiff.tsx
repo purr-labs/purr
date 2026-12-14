@@ -438,6 +438,7 @@ const FolderDiffInner = ({
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
   const markdownDiffMode = useUi((state) => state.markdownDiffMode);
   const svgDiffMode = useUi((state) => state.svgDiffMode);
+  const mermaidDiffMode = useUi((state) => state.mermaidDiffMode);
   const imageZoom = useUi((state) => state.imageZoom);
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
 
@@ -453,6 +454,7 @@ const FolderDiffInner = ({
     showDependencyInsights,
     markdownDiffMode,
     svgDiffMode,
+    mermaidDiffMode,
     imageZoom,
     blameGutterOpen,
     splitRatio: 50,
@@ -467,6 +469,7 @@ const FolderDiffInner = ({
     showDependencyInsights,
     markdownDiffMode,
     svgDiffMode,
+    mermaidDiffMode,
     imageZoom,
     blameGutterOpen,
     splitRatio: 0,
