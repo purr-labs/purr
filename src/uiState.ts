@@ -434,15 +434,6 @@ export const patchGlobal = (state: StoredUiState, patch: UiBucket): MergeResult 
   return result;
 };
 
-/**
- * The canonical per-PR bucket key — `owner/repo#number`, lowercased, matching
- * the web store's `prTabKey` and `state.ts`'s case-folding rule (GitHub repo
- * names are case-insensitive, so case-variant refs must not split one PR's
- * state across two buckets).
- */
-export const prKey = (owner: string, repo: string, number: number): string =>
-  legacyKeyNamesFolded({ owner, repo, number });
-
 /** Applies a validated patch to one PR's bucket, evicting stale PRs if needed. */
 export const patchPr = (state: StoredUiState, key: string, patch: UiBucket): MergeResult => {
   const result = mergeWithinCaps(state.prs[key] ?? {}, patch, key);
@@ -494,7 +485,7 @@ const openPrKeys = (state: StoredUiState): Set<string> => {
       const { owner, repo, number } = tab;
       if (typeof owner !== "string" || typeof repo !== "string") continue;
       if (typeof number !== "number") continue;
-      open.add(prKey(owner, repo, number));
+      open.add(legacyKeyNamesFolded({ owner, repo, number }));
     }
   }
   return open;

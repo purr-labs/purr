@@ -14,10 +14,10 @@ import { sessionCacheFile, sessionViewerFile } from "../src/sessionCache.ts";
 import { loadOutbox, saveOutbox, type Outbox } from "../src/outbox.ts";
 import { createMergeOpStore, refOfPrKey } from "../src/mergeOps.ts";
 import { mergeRecentPrs } from "../src/sessions.ts";
-import { prKey as uiPrKey } from "../src/uiState.ts";
 import {
   legacyKey,
   legacyKeyAsGiven,
+  legacyKeyNamesFolded,
   legacyKeyOfSlug,
   refFromLegacyKey,
 } from "../src/providers/github/prKeys.ts";
@@ -194,7 +194,7 @@ for (const golden of GOLDEN) {
 
   void test(`PR keys stay byte-identical: ${name}`, () => {
     assert.equal(legacyKeyOfSlug(slugOf(ref), ref.number), golden.ledgerKey);
-    assert.equal(uiPrKey(ref.owner, ref.repo, ref.number), golden.uiKey);
+    assert.equal(legacyKeyNamesFolded(ref), golden.uiKey);
     assert.deepEqual(refOfPrKey(golden.mergeOpKey), ref);
   });
 }
@@ -221,7 +221,7 @@ void test("odd inputs keep their old keys and paths", (t) => {
     "café/smoke#9007199254740992",
   );
   assert.equal(legacyKey({ owner: "O", repo: "R", number: Number.NaN }), "o/r#nan");
-  assert.equal(uiPrKey("O", "R", Number.NaN), "o/r#NaN");
+  assert.equal(legacyKeyNamesFolded({ owner: "O", repo: "R", number: Number.NaN }), "o/r#NaN");
   assert.equal(legacyKeyOfSlug("Octo", 1), "octo#1");
   assert.equal(legacyKeyAsGiven({ owner: "-x", repo: ".", number: -7 }), "-x/.#-7");
   assert.deepEqual(refOfPrKey("Octo/Smoke#0007"), { owner: "Octo", repo: "Smoke", number: 7 });

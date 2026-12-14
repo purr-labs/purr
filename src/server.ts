@@ -1,6 +1,11 @@
 import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
-import { legacyKey, legacyKeyAsGivenOfSlug, legacyKeyOfSlug } from "./providers/github/prKeys.ts";
+import {
+  legacyKey,
+  legacyKeyAsGivenOfSlug,
+  legacyKeyNamesFolded,
+  legacyKeyOfSlug,
+} from "./providers/github/prKeys.ts";
 import { isDeepStrictEqual } from "node:util";
 import { NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import {
@@ -10665,7 +10670,7 @@ export const startServer = async ({
           throw new BadRequest(`invalid repo: ${owner}/${repo}`);
         }
         const state = uiStateStore.load(uiStateStore.instanceKey(shell));
-        const key = uiStateStore.prKey(owner, repo, Number(number));
+        const key = legacyKeyNamesFolded({ owner, repo, number: Number(number) });
         const checked = asUiStatePatch(body);
         const result = uiStateStore.patchPr(state, key, checked.patch);
         uiStateStore.save(state);
