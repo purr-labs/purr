@@ -542,6 +542,9 @@ void test("a locator this server does not serve is refused with its own status a
     // A provider nobody registered, and malformed local locators.
     ["nobody:local:sandbox#1", 400, "invalid-locator"],
     ["testlocal:local:sandbox#0", 400, "invalid-locator"],
+    // Another spelling of a served change's number: one change, one spelling.
+    ["testlocal:local:sandbox#01", 400, "invalid-locator"],
+    ["testlocal:local:sandbox#1000000000", 400, "invalid-locator"],
     ["testlocal:remote:sandbox#1", 400, "invalid-locator"],
   ];
   for (const [locator, status, code] of cases) {

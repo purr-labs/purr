@@ -16,12 +16,7 @@ import { parsePrRef, type PrRef } from "@purr/github-refs";
 import { normalizeHost } from "../account/hostProfile.ts";
 import { GITHUB_PROVIDER, legacyKey, refFromLocator } from "./github/prKeys.ts";
 import { githubWireRef } from "./github/wireKeys.ts";
-import {
-  isLocalProviderName,
-  localLocator,
-  locatorProvider,
-  parseLocalLocator,
-} from "./localLocator.ts";
+import { isLocalProviderName, locatorProvider, parseLocalLocator } from "./localLocator.ts";
 import type { LocalSource } from "./operations.ts";
 
 /** A GitHub pull request on the served host. */
@@ -268,8 +263,7 @@ export const createChangeDispatch = ({
     }
     const registration = provider === null ? undefined : providers.get(provider);
     const parts = registration ? parseLocalLocator(locator) : null;
-    const canonical = parts ? localLocator(parts) : undefined;
-    if (!registration || !parts || canonical === undefined) {
+    if (!registration || !parts) {
       return refusal(400, "invalid-locator", "invalid PR locator");
     }
     return {
@@ -287,7 +281,7 @@ export const createChangeDispatch = ({
           id: {
             kind: "local",
             provider: parts.provider,
-            locator: canonical,
+            locator,
             name: parts.name,
             number: parts.number,
             display: found,

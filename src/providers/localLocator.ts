@@ -40,32 +40,31 @@ export interface LocalLocatorParts {
   number: number;
 }
 
-// The number is digits with no leading zero (one change, one spelling), at most nine of them.
-const LOCAL_LOCATOR = /^([^:]+):local:([^:#]+)#([1-9]\d{0,8})$/;
+// A number is spelled without a leading zero; its range is `isLocalChangeNumber`'s.
+const LOCAL_LOCATOR = /^([^:]+):local:([^:#]+)#([1-9]\d*)$/;
 
 /**
  * The parts `value` names, or null for anything `localLocator` would not have built: another
- * shape, a provider or name outside its grammar, GitHub's provider name.
+ * shape, a provider, name or number outside its grammar, GitHub's provider name, a number with a
+ * leading zero. A locator it accepts is its canonical spelling (one change, one spelling), so a
+ * reader keeps the text it accepted.
  */
 export const parseLocalLocator = (value: string): LocalLocatorParts | null => {
   const match = LOCAL_LOCATOR.exec(value);
   if (!match) return null;
   const [, provider = "", name = "", digits = ""] = match;
-  if (!isLocalProviderName(provider) || !isLocalChangeName(name)) return null;
-  return { provider, name, number: Number(digits) };
+  const number = Number(digits);
+  if (!isLocalChangeNumber(number) || !isLocalProviderName(provider) || !isLocalChangeName(name)) {
+    return null;
+  }
+  return { provider, name, number };
 };
 
-/**
- * `<provider>:local:<name>#<number>`; undefined for parts no locator can name, so what it returns
- * is exactly what `parseLocalLocator` reads back.
- */
-export const localLocator = ({ provider, name, number }: LocalLocatorParts): string | undefined => {
-  const value = `${provider}:${LOCAL_FIELD}:${name}#${number}`;
-  const back = parseLocalLocator(value);
-  return back && back.provider === provider && back.name === name && back.number === number
-    ? value
+/** `<provider>:local:<name>#<number>`; undefined for parts no locator can name. */
+export const localLocator = ({ provider, name, number }: LocalLocatorParts): string | undefined =>
+  isLocalProviderName(provider) && isLocalChangeName(name) && isLocalChangeNumber(number)
+    ? `${provider}:${LOCAL_FIELD}:${name}#${number}`
     : undefined;
-};
 
 // A provider name, `:`, then a field with no `/` before the next `:`. A URL (`https://…`), a
 // `host:port/…` and an `owner/repo#n` never match; every locator, GitHub's or a local one, does.

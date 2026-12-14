@@ -22,7 +22,7 @@
 // src/uiStateImport.ts) and never writes or deletes a v1 file afterwards, so a
 // downgraded purr still finds its own state where it left it.
 
-import { localLocator, parseLocalLocator } from "./providers/localLocator.ts";
+import { parseLocalLocator } from "./providers/localLocator.ts";
 import {
   mkdirSync,
   readdirSync,
@@ -582,8 +582,7 @@ export const patchGlobal = (state: StoredUiState, patch: UiBucket): MergeResult 
  */
 export const prBucketKey = (value: string): string | null => {
   if (refFromLocator(value) !== null) return value;
-  const local = parseLocalLocator(value);
-  return local !== null && localLocator(local) === value ? value : null;
+  return parseLocalLocator(value) !== null ? value : null;
 };
 
 /** Applies a validated patch to one PR's bucket, evicting stale PRs if needed. */
