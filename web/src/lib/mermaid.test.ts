@@ -7,6 +7,7 @@ import {
   isMermaidFenceInfo,
   renderMermaidDiagram,
   sanitizeMermaidSvg,
+  sanitizeSvgStyleText,
   scopeSvgIds,
 } from "./mermaid.ts";
 
@@ -78,6 +79,66 @@ describe("sanitizeMermaidSvg", () => {
   it("does not interfere with sanitizeHtml's strict prose style stripping", () => {
     sanitizeMermaidSvg('<svg style="max-width: 120px"><rect width="10" height="10" /></svg>');
     expect(sanitizeHtml('<div style="color: red">hello</div>')).toBe("<div>hello</div>");
+  });
+
+  it("blocks external resource loads on <use>, <image>, <img>, and CSS-escaped style attributes", () => {
+    const dirty = [
+      '<svg id="m1">',
+      '<use href="https://evil.example/sprite.svg#icon"></use>',
+      '<linearGradient id="g2" href="#local-grad"></linearGradient>',
+      '<image href="https://evil.example/pixel.png" width="10" height="10"></image>',
+      '<foreignObject><img src="https://evil.example/track.png" alt="" /></foreignObject>',
+      '<rect style="background:\\75 rl(https://evil.example/a.png)" />',
+      '<rect style="fill:/*comment*/url(https://evil.example/b.png)" />',
+      '<a xlink:href="https://example.com/docs"><text>Docs</text></a>',
+      '<a xlink:href="javascript:alert(1)"><text>Bad</text></a>',
+      "</svg>",
+    ].join("");
+
+    const clean = sanitizeMermaidSvg(dirty);
+    expect(clean).not.toContain("evil.example");
+    expect(clean).not.toContain("<img");
+    expect(clean).not.toContain("<use");
+    expect(clean).not.toContain("javascript:");
+    expect(clean).toContain('href="#local-grad"');
+    expect(clean).toContain('href="https://example.com/docs"');
+    expect(clean).toContain('rel="nofollow noreferrer"');
+    expect(clean).toContain('target="_blank"');
+  });
+
+  it("sanitizes <style> blocks and confines unscoped selectors to the diagram root ID", () => {
+    const dirty = [
+      '<svg id="diag-1">',
+      "<style>",
+      '@import url("https://evil.example/steal.css");',
+      "@font-face { font-family: leak; src: url(https://evil.example/font.woff2); }",
+      "body { display: none; }",
+      ".node rect { fill: #eee; background-image: url(https://evil.example/leak.png); }",
+      "#diag-1 .edge { marker-end: url(#arrow); }",
+      "@media (prefers-color-scheme: dark) { :root { color: red; } .label { color: #fff; } }",
+      "</style>",
+      '<g class="node"><rect /></g>',
+      "</svg>",
+    ].join("");
+
+    const clean = sanitizeMermaidSvg(dirty);
+    expect(clean).not.toContain("@import");
+    expect(clean).not.toContain("@font-face");
+    expect(clean).not.toContain("evil.example");
+    expect(clean).not.toMatch(/(^|[\s{])body\s*\{/);
+    expect(clean).toContain("#diag-1{display: none}");
+    expect(clean).toContain("#diag-1 .node rect{fill: #eee}");
+    expect(clean).toContain("#diag-1 .edge{marker-end: url(#arrow)}");
+    expect(clean).toContain("#diag-1 .label{color: #fff}");
+  });
+
+  it("strips CSS backslash-escaped exfiltration inside <style> elements", () => {
+    const sanitized = sanitizeSvgStyleText(
+      '.a { background: \\75rl("https://evil.example/p"); color: red; }',
+      "root-1",
+    );
+    expect(sanitized).not.toContain("evil.example");
+    expect(sanitized).toBe("#root-1 .a{color: red}");
   });
 });
 
