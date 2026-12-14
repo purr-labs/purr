@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { ProviderCapabilities, ProviderCapability } from "@purr/api-types";
 import { hasOpenExternalModal, hasOpenInteractiveOverlay } from "../ui/surface.ts";
 import { isTypingTarget } from "./keyTarget.ts";
 
@@ -73,6 +74,10 @@ export interface HelpEntrySpec {
   readonly pairAfter?: string;
   /** Ordering rank within `section`. */
   readonly order: number;
+  /** A capability this shortcut exists for: Help lists it only where the provider offers it. */
+  readonly requires?: ProviderCapability;
+  /** What the shortcut does instead where the provider does not offer `capability`. */
+  readonly without?: { readonly capability: ProviderCapability; readonly description: string };
 }
 
 export interface ShortcutDefinition {
@@ -360,6 +365,7 @@ export const SHORTCUTS = {
       contextSuffix: "elsewhere",
       description: "open the review bar",
       order: 90,
+      requires: "batchedReview",
     },
   },
 
@@ -810,6 +816,11 @@ export const SHORTCUTS = {
       contextSuffix: "in a comment box",
       description:
         "submit it — the line/file composer adds to (or starts) a pending review; Add single comment posts immediately; a reply, an edit, or the conversation box posts right away",
+      without: {
+        capability: "batchedReview",
+        description:
+          "submit it — the line/file composer posts a single comment; a reply, an edit, or the conversation box posts right away",
+      },
       order: 20,
     },
   },
@@ -1337,7 +1348,16 @@ const formatHelpChords = (id: ShortcutId, def: ShortcutDefinition, platform?: st
 const isShortcutId = (key: string): key is ShortcutId => Object.hasOwn(SHORTCUTS, key);
 
 /** Builds the Help sheet's sections directly from `SHORTCUTS` so Help can never drift. */
-export const buildHelpSections = (platform?: string): HelpSection[] => {
+/**
+ * Help's sections, for a provider offering `capabilities` (none known: every capability
+ * declared false). A shortcut for a feature the provider lacks is left out, and one that does
+ * something else without it says what.
+ */
+export const buildHelpSections = (
+  capabilities: ProviderCapabilities | undefined,
+  platform?: string,
+): HelpSection[] => {
+  const offered = (capability: ProviderCapability): boolean => capabilities?.[capability] === true;
   const byId = new Map<string, HelpEntrySpec & { id: ShortcutId; def: ShortcutDefinition }>();
   const pairedInto = new Map<
     string,
@@ -1353,8 +1373,12 @@ export const buildHelpSections = (platform?: string): HelpSection[] => {
       const list = pairedInto.get(spec.pairAfter) ?? [];
       list.push({ id, def, spec });
       pairedInto.set(spec.pairAfter, list);
-    } else {
-      byId.set(id, { ...spec, id, def });
+    } else if (!spec.requires || offered(spec.requires)) {
+      const description =
+        spec.without && !offered(spec.without.capability)
+          ? spec.without.description
+          : spec.description;
+      byId.set(id, { ...spec, description, id, def });
     }
   }
 

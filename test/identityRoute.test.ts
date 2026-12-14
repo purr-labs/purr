@@ -26,6 +26,7 @@ import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -1218,7 +1219,8 @@ void test("rate-limited attempt reports its response remaining, not pre-dispatch
     connectivity: gh.connectivity,
     budget: gh.github.budget,
     fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
-    fetchIdentitiesDetailed: (refs) => gh.github.pullRequestIdentitiesDetailed(refs),
+    fetchIdentitiesDetailed: (refs) =>
+      gh.github.pullRequestIdentitiesDetailed(refs, PROVIDER_COLUMNS.github),
   });
   t.after(() => p.stop());
   const provider = createPrIdentityProvider({ poller: p, skips: p.skips, saved: () => null });

@@ -70,18 +70,20 @@ export const useCheckAnnotations = (
   const snapshotId = options?.snapshotId ?? session?.snapshotId ?? snapshotIdFromHook;
   const targetScope = scope || "head";
   const hasIdentity = pr !== null && snapshotId !== undefined && session !== undefined;
+  // A provider without check annotations has no query to run (TanStack's `enabled: false`).
+  const offered = session?.capabilities.ciAnnotations === true;
 
   const client = useQueryClient();
   const account = useActivePrRevision(pr);
   const queryOptions = useMemo(() => {
-    if (!hasIdentity) return checkAnnotationsDisabledQueryOptions(targetScope);
+    if (!hasIdentity || !offered) return checkAnnotationsDisabledQueryOptions(targetScope);
     const query = checkAnnotationsQuery(pr, snapshotId, targetScope);
     return {
       ...query,
       placeholderData: () => previousGithubData<CheckAnnotationsPayload>(client, query.queryKey),
       enabled: account !== undefined,
     };
-  }, [hasIdentity, pr, snapshotId, targetScope, client, account]);
+  }, [hasIdentity, offered, pr, snapshotId, targetScope, client, account]);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(queryOptions as UseQueryOptions<CheckAnnotationsPayload>);

@@ -11,6 +11,7 @@ import {
 } from "../src/readyToMerge.ts";
 import { pollObservationFrom } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const readyFacts = (overrides: Partial<ReadyToMergeFacts> = {}): ReadyToMergeFacts => ({
   state: "OPEN",
@@ -546,12 +547,15 @@ void test("wire mappers (pullRequestIdentitiesDetailed, pullRequestStatusFor, an
     }),
   );
 
-  const idRes = await gh.github.pullRequestIdentitiesDetailed([
-    { owner: "octo", repo: "purr", number: 1 },
-    { owner: "octo", repo: "purr", number: 2 },
-    { owner: "octo", repo: "purr", number: 3 },
-    { owner: "octo", repo: "purr", number: 11 },
-  ]);
+  const idRes = await gh.github.pullRequestIdentitiesDetailed(
+    [
+      { owner: "octo", repo: "purr", number: 1 },
+      { owner: "octo", repo: "purr", number: 2 },
+      { owner: "octo", repo: "purr", number: 3 },
+      { owner: "octo", repo: "purr", number: 11 },
+    ],
+    PROVIDER_COLUMNS.github,
+  );
 
   const p0 = idRes.byKey["octo/purr#1"];
   const p1 = idRes.byKey["octo/purr#2"];
@@ -619,7 +623,9 @@ void test("wire mappers (pullRequestIdentitiesDetailed, pullRequestStatusFor, an
       },
     }),
   );
-  const rawStatus = await gh.github.pullRequestStatusFor("octo/purr", 20);
+  const rawStatus = await gh.github.pullRequestStatusFor("octo/purr", 20, {
+    capabilities: PROVIDER_COLUMNS.github,
+  });
   const mappedObs = pollObservationFrom(rawStatus);
   assert.equal(
     areLowerStackLayersReady({
@@ -686,7 +692,10 @@ void test("wire mappers (pullRequestIdentitiesDetailed, pullRequestStatusFor, an
     }),
   );
 
-  const searchRes = await gh.github.searchPrs({ scope: { kind: "global" } });
+  const searchRes = await gh.github.searchPrs(
+    { scope: { kind: "global" } },
+    PROVIDER_COLUMNS.github,
+  );
   const rowMap = new Map(searchRes.rows.map((r) => [r.number, r]));
   const byNumber = new Map(searchRes.rows.map((r) => [r.number, r.readyToMerge]));
   assert.equal(byNumber.get(1), true);

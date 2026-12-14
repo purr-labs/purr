@@ -2,6 +2,7 @@
 // attachLastReview, adoptLastReview, older-review paging, scope resolution landings,
 // and history generation advances.
 
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Scope } from "@purr/scope";
@@ -23,6 +24,7 @@ const makeSessionDeps = (gh: ReturnType<typeof fakeGitHub>) => {
     scope: gh.scope,
   });
   return {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,

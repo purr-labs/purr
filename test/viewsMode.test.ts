@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import { commitTree, scenario } from "./helpers/reviewScenario.ts";
 import { initRepo, sessionFor } from "./helpers/prServer.ts";
@@ -225,7 +226,12 @@ void test("status and sync paths compute in hidden mode when state file is hidde
   const session = sessionFor(root, [base, head], { marks: [], acks: [], collapsed: [], notes: [] });
   // The session's own account's client: a lease is never served through another's.
   const github = githubFor(gh, session.account);
-  session.deps = { youLogins: () => undefined, github, connectivity: gh.connectivity };
+  session.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    github,
+    connectivity: gh.connectivity,
+  };
 
   // 1. Status path: loadWhitespaceMode loads hidden; summary excludes ws.txt
   loadWhitespaceMode(stateDir);
@@ -242,6 +248,7 @@ void test("status and sync paths compute in hidden mode when state file is hidde
 
   // 2. Sync path: syncViewed computes in the already-loaded mode
   const syncResult = await syncViewed(session, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     github,
     connectivity: gh.connectivity,

@@ -1,4 +1,5 @@
 import type { TestContext } from "node:test";
+import { PROVIDER_COLUMNS } from "../../src/providers/capabilities.ts";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 
@@ -37,7 +38,12 @@ export const shallowP2 = (
   const session = sessionFor(clone, { base: p2.base, head: p2.change3 }, commits, scope);
   const scopeDeps = createScopeDeps({ account: session.account, scope });
   session.owner = { scope, account: session.account };
-  session.deps = { youLogins: () => undefined, scope, scopeDeps };
+  session.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    scope,
+    scopeDeps,
+  };
 
   session.pr = {
     ...session.pr,

@@ -24,6 +24,7 @@ import { createMergeOpStore } from "../src/mergeOps.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const gitExec = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
@@ -163,6 +164,7 @@ void test("spec §5.3: open session on o/old#7, warm caches; rename o/old -> o/n
   );
 
   const session = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "o/old",
     number: 7,
     dir: repoDir,
@@ -283,7 +285,10 @@ void test("spec §5.3: open session on o/old#7, warm caches; rename o/old -> o/n
     },
   });
 
-  const readPr = await gh.github.pullRequestFor("o/old", 7, { expectedPrId: session.pr.id });
+  const readPr = await gh.github.pullRequestFor("o/old", 7, {
+    expectedPrId: session.pr.id,
+    capabilities: PROVIDER_COLUMNS.github,
+  });
   assert.equal(readPr.id, "PR_node_old_pr");
 });
 
@@ -326,7 +331,11 @@ void test("spec §5.3 read mismatch: fails with RepositoryMovedError when node n
   });
 
   await assert.rejects(
-    () => gh.github.pullRequestFor("o/old", 7, { expectedPrId: "PR_node_expected" }),
+    () =>
+      gh.github.pullRequestFor("o/old", 7, {
+        expectedPrId: "PR_node_expected",
+        capabilities: PROVIDER_COLUMNS.github,
+      }),
     (err: unknown) => err instanceof RepositoryMovedError,
   );
 });

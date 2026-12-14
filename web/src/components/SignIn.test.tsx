@@ -6,6 +6,7 @@ import { SignIn } from "./SignIn.tsx";
 import { authKey } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { getAccountRevision, setAccountRevision } from "../api.ts";
+import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 
 describe("SignIn", () => {
   let queryClient: QueryClient;
@@ -31,6 +32,7 @@ describe("SignIn", () => {
   const renderSignIn = (authData: Partial<AuthPayload> = {}) => {
     const fullAuth: AuthPayload = {
       revision: "rev.1",
+      capabilities: GITHUB_CAPABILITIES,
       state: "signed-out",
       reason: "none",
       source: null,
@@ -283,6 +285,7 @@ describe("SignIn", () => {
     const newRevision = "bootNonce.42";
     const newAuthPayload: AuthPayload = {
       revision: newRevision,
+      capabilities: GITHUB_CAPABILITIES,
       state: "signed-in",
       reason: null,
       source: "token",

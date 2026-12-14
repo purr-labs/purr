@@ -1,4 +1,5 @@
 import test from "node:test";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { CommitChecksPayload } from "@purr/api-types";
@@ -174,7 +175,12 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   await attachCommitChecks(
     session,
     prevMap,
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
     5,
   );
   assert.equal(session.commitChecksGeneration, gh.account.generation());
@@ -186,7 +192,12 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   await attachCommitChecks(
     session,
     prevMap,
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
     5,
   );
   assert.equal(session.commitChecks, prevMap);
@@ -197,6 +208,7 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
     session,
     prevMap,
     {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: { ...gh.connectivity, isOnline: () => false },
@@ -216,7 +228,12 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   await attachCommitChecks(
     session,
     prevMap,
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
     5,
   );
   assert.equal(session.commitChecks, prevMap);
@@ -445,6 +462,7 @@ void test("failed fetch does not relabel unknown-generation previous checks", as
     throw new Error("offline");
   };
   await attachCommitChecks(session, old, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     github: gh.github,
     connectivity: gh.connectivity,

@@ -4,6 +4,7 @@
 // patch lines are the ones GitHub showed (rows 1–2) and the replay produced
 // (rows 3–7), verified live on 2026-09-24.
 
+import { PROVIDER_COLUMNS } from "../../src/providers/capabilities.ts";
 import { execFileSync } from "node:child_process";
 import { writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
@@ -185,6 +186,6 @@ export const sessionFor = (
     reviewCommits,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 };

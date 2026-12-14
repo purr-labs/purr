@@ -106,6 +106,7 @@ const authKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): Pro
   const expectedKeys = [
     ...(addSecond ? ["anyCanAct"] : []),
     "appAvailable",
+    "capabilities",
     "confirmed",
     "credentialStorage",
     "device",

@@ -341,7 +341,7 @@ const EXPECTED_SINGLE: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"confirmed":true,"identities":[{"login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"}]} revision=current rev=current',
+      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"capabilities":{"reviewedFiles":true,"batchedReview":true,"mergeQueue":true,"autoMerge":true,"nativeStacks":true,"ciAnnotations":true,"reactions":true,"updateFromBase":true,"draftState":true,"attachments":true},"confirmed":true,"identities":[{"login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"}]} revision=current rev=current',
     ],
   },
   ...EXPECTED_TAIL,
@@ -395,7 +395,7 @@ const EXPECTED_SECOND_NEEDS_SIGN_IN: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"confirmed":true,"anyCanAct":true,"you":["octocat","hubot"],"identities":[{"login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"},{"login":"hubot","source":"app","status":"needs-sign-in","confirmed":true,"color":"teal","label":null,"identityKey":"github:github.com:U_hubot"}]} revision=current rev=current',
+      'GET auth → 200 {"state":"signed-in","reason":null,"source":"app","host":"github.com","webOrigin":"https://github.com","login":"octocat","credentialStorage":"keychain","device":null,"appAvailable":true,"capabilities":{"reviewedFiles":true,"batchedReview":true,"mergeQueue":true,"autoMerge":true,"nativeStacks":true,"ciAnnotations":true,"reactions":true,"updateFromBase":true,"draftState":true,"attachments":true},"confirmed":true,"anyCanAct":true,"you":["octocat","hubot"],"identities":[{"login":"octocat","source":"app","status":"active","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"},{"login":"hubot","source":"app","status":"needs-sign-in","confirmed":true,"color":"teal","label":null,"identityKey":"github:github.com:U_hubot"}]} revision=current rev=current',
     ],
   },
   // The same requests; the browse answer lists both stored identities in `sources`.
@@ -464,7 +464,7 @@ const EXPECTED_LEGACY: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET auth → 200 {"state":"unverified","reason":null,"source":"gh","host":"github.com","webOrigin":"https://github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"confirmed":false,"identities":[{"login":"hubot","source":"gh","status":"available","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_hubot"}]} revision=current rev=current',
+      'GET auth → 200 {"state":"unverified","reason":null,"source":"gh","host":"github.com","webOrigin":"https://github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"capabilities":{"reviewedFiles":true,"batchedReview":true,"mergeQueue":true,"autoMerge":true,"nativeStacks":true,"ciAnnotations":true,"reactions":true,"updateFromBase":true,"draftState":true,"attachments":true},"confirmed":false,"identities":[{"login":"hubot","source":"gh","status":"available","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_hubot"}]} revision=current rev=current',
     ],
   },
   {

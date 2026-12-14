@@ -18,6 +18,7 @@ import { openPr, openPrBackground } from "./actions.ts";
 import {
   emptyReview,
   fixtureRef,
+  GITHUB_CAPABILITIES,
   makeAuth,
   makeChecksPayload,
   makeComment,
@@ -1328,6 +1329,7 @@ describe("a signed-out default account", () => {
         },
         ...(alone ? [] : [hubotIdentity]),
       ],
+      capabilities: GITHUB_CAPABILITIES,
       confirmed: true,
       ...(anyCanAct === undefined ? {} : { anyCanAct }),
     });

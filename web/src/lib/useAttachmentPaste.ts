@@ -9,6 +9,7 @@ import {
 
 import { failureToast, uploadAttachment } from "../actions.ts";
 import { actingOf } from "../queries/acting.ts";
+import { useCapability } from "../queries/session.ts";
 import { toast, useUi } from "../store.ts";
 import {
   attachmentMarkdown,
@@ -57,10 +58,25 @@ export interface UseAttachmentPasteResult {
    */
   noteValue: (value: string) => void;
   /**
-   * Manually attach files (e.g. from an explicit file picker / file input).
+   * Manually attach files (e.g. from an explicit file picker / file input). Absent where the
+   * PR's provider takes no uploads, and the composer then offers no attach button.
    */
-  attachFiles: (files: File[] | FileList) => void;
+  attachFiles?: (files: File[] | FileList) => void;
 }
+
+/**
+ * Where the PR's provider takes no uploads: a paste is the textarea's own, and a dropped file
+ * is refused rather than left to the browser, which would navigate to it.
+ */
+const NO_ATTACHMENT_HANDLERS: UseAttachmentPasteResult["handlers"] = {
+  onPaste: () => {},
+  onDrop: (event) => {
+    if (filesFromTransfer(event.dataTransfer).length > 0) event.preventDefault();
+  },
+  onDragOver: (event) => {
+    if (Array.from(event.dataTransfer?.types ?? []).includes("Files")) event.preventDefault();
+  },
+};
 
 export interface UseAttachmentPasteOptions {
   /**
@@ -93,6 +109,8 @@ export const useAttachmentPaste = (
   textareaRef: RefObject<HTMLTextAreaElement | null>,
   { onSettled }: UseAttachmentPasteOptions = {},
 ): UseAttachmentPasteResult => {
+  // Uploads go to the routed PR (`handleFiles`), so its provider decides whether there are any.
+  const offered = useCapability("attachments");
   const [inFlight, setInFlight] = useState(0);
   // Ref-counted so concurrent uploads (a multi-file drop) settle to 0 exactly
   // once, without each completion racing a stale state value.
@@ -233,6 +251,7 @@ export const useAttachmentPaste = (
     [handleFiles],
   );
 
+  if (!offered) return { handlers: NO_ATTACHMENT_HANDLERS, uploading: inFlight > 0, noteValue };
   return {
     handlers: { onPaste, onDrop, onDragOver },
     uploading: inFlight > 0,
