@@ -2803,51 +2803,80 @@ const MUTATION_ROUTES = new Set([
   "DELETE review/assignees",
 ]);
 
-/**
- * The PR routes that exist only where the PR's provider offers a capability: for a PR whose
- * provider does not, each answers 404 `unsupported` before it resolves the PR's identity, reads
- * its body, opens a session or makes any provider request.
- */
-const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
-  "GET sync-status": "reviewedFiles",
-  "POST review/reactions": "reactions",
-  "POST attachments": "attachments",
-  "GET annotations": "ciAnnotations",
-  "POST review/body": "batchedReview",
-  "POST review/submit": "batchedReview",
-  "DELETE review": "batchedReview",
-  "POST merge/update-branch": "updateFromBase",
-  "POST merge/enable-auto": "autoMerge",
-  "POST merge/disable-auto": "autoMerge",
-  "POST merge/dequeue": "mergeQueue",
-  "POST merge/rebase-stack": "nativeStacks",
+/** What a route's body can ask for that only some providers offer, read from the body alone. */
+interface BodyNeed {
+  readonly capability: ProviderCapability;
+  readonly asked: (body: unknown) => boolean;
+}
+
+/** One route on a change: what it needs that only some providers offer. */
+interface ChangeRouteEntry {
+  /**
+   * The capabilities it exists only with: for a change whose provider lacks one, it answers 404
+   * `unsupported` before it resolves the PR's identity, reads its body, opens a session or makes
+   * any provider request.
+   */
+  readonly needs?: readonly ProviderCapability[];
+  /**
+   * What its body can ask for beyond `needs` (a review-mode comment, an enqueue): refused from
+   * the body alone, before a session is opened or any provider request is made. Neither is a
+   * write the operation ledger registers before its body (`WRITE_TAILS`).
+   */
+  readonly bodyNeeds?: BodyNeed;
+}
+
+/** A change route as `routeOf` finds it: its key, its entry, and its match on the tail. */
+interface ChangeRouted {
+  readonly key: string;
+  readonly entry: ChangeRouteEntry;
+  readonly params: readonly string[];
+}
+
+/** The first of `needs` that `column` declares false. */
+const missingCapability = (
+  column: ProviderCapabilities,
+  needs: readonly ProviderCapability[],
+): ProviderCapability | undefined => needs.find((name) => !column[name]);
+
+/** A review-mode comment joins a pending review. Read, not validated: the route validates it. */
+const COMMENT_BODY_NEEDS: BodyNeed = {
+  capability: "batchedReview",
+  asked: (body) => isRecord(body) && (body.mode ?? "review") === "review",
+};
+
+/** An enqueue joins a merge queue. */
+const MERGE_BODY_NEEDS: BodyNeed = {
+  capability: "mergeQueue",
+  asked: (body) => isRecord(body) && body.action === "enqueue",
 };
 
 /**
- * The PR routes whose body can ask for a capability, and which one: a review-mode comment joins
- * a pending review, and an enqueue joins a merge queue. Neither is a write the operation ledger
- * registers before its body (`WRITE_TAILS`).
+ * The routes on a change, by `METHOD tail`, with what each needs that only some providers offer.
+ * A route with nothing to describe has no entry. The one table the request entry reads
+ * (`routeOf`).
  */
-const BODY_CAPABILITY_ROUTES: Readonly<Record<string, ProviderCapability>> = {
-  "POST review/comments": "batchedReview",
-  "POST merge": "mergeQueue",
+const changeRoutes: Readonly<Record<string, ChangeRouteEntry>> = {
+  "GET sync-status": { needs: ["reviewedFiles"] },
+  "POST review/reactions": { needs: ["reactions"] },
+  "POST attachments": { needs: ["attachments"] },
+  "GET annotations": { needs: ["ciAnnotations"] },
+  "POST review/comments": { bodyNeeds: COMMENT_BODY_NEEDS },
+  "POST review/body": { needs: ["batchedReview"] },
+  "POST review/submit": { needs: ["batchedReview"] },
+  "DELETE review": { needs: ["batchedReview"] },
+  "POST merge": { bodyNeeds: MERGE_BODY_NEEDS },
+  "POST merge/update-branch": { needs: ["updateFromBase"] },
+  "POST merge/enable-auto": { needs: ["autoMerge"] },
+  "POST merge/disable-auto": { needs: ["autoMerge"] },
+  "POST merge/dequeue": { needs: ["mergeQueue"] },
+  "POST merge/rebase-stack": { needs: ["nativeStacks"] },
 };
 
-/**
- * What a PR route's body asks for that only some providers offer (`BODY_CAPABILITY_ROUTES`).
- * Read from the body alone, so the refusal comes before a session is opened or any provider
- * request is made.
- */
-const bodyCapability = (routeKey: string, body: unknown): ProviderCapability | undefined => {
-  if (routeKey === "POST review/comments") {
-    // Read, not validated: the route still validates the body, after the dispatcher's own checks.
-    const mode = isRecord(body) ? (body.mode ?? "review") : undefined;
-    return mode === "review" ? "batchedReview" : undefined;
-  }
-  if (routeKey === "POST merge") {
-    return isRecord(body) && body.action === "enqueue" ? "mergeQueue" : undefined;
-  }
-  return undefined;
+/** The route `method` and `tail` name on a change in `changeRoutes`; null when it has no entry. */
+const routeOf = (method: string | undefined, tail: string): ChangeRouted | null => {
+  const key = `${method} ${tail}`;
+  const entry = Object.hasOwn(changeRoutes, key) ? changeRoutes[key] : undefined;
+  return entry === undefined ? null : { key, entry, params: [tail] };
 };
 
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
@@ -8565,7 +8594,7 @@ export const startServer = async ({
       const session = entry.session;
       const comment = asReviewCommentBody(body);
       // A review-mode comment was refused before the open where the provider has no pending
-      // reviews (`bodyCapability`).
+      // reviews (`COMMENT_BODY_NEEDS`).
       const mode = comment.mode ?? "review";
       // Normalized once, shared verbatim by the online mutation and the
       // outbox entry — a replayed comment must be the same thread the online
@@ -10719,13 +10748,13 @@ export const startServer = async ({
       return sendJson(res, status, { error, code });
     }
     const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
+    const routed = scoped ? routeOf(req.method, scoped.tail) : null;
     // A route's own capability is refused from the host's column alone: before the PR's
     // identity is resolved (and so routed), a session is opened or GitHub is asked anything.
-    const routeCapability = scoped ? ROUTE_CAPABILITIES[routeKey] : undefined;
-    let refusal: UnsupportedCapabilityError | null =
-      routeCapability && !hostCapabilities()[routeCapability]
-        ? new UnsupportedCapabilityError(routeCapability)
-        : null;
+    const missing = routed && missingCapability(hostCapabilities(), routed.entry.needs ?? []);
+    let refusal: UnsupportedCapabilityError | null = missing
+      ? new UnsupportedCapabilityError(missing)
+      : null;
     // The body, when it was read before the resolve: only for a route whose body can ask for a
     // capability the host's column declares false, so that refusal comes before routing too.
     let earlyBody: { body: unknown } | { error: unknown } | null = null;
@@ -10741,13 +10770,12 @@ export const startServer = async ({
       const release = bindings.hold(scoped.ref);
       if (res.closed || res.destroyed) release();
       else res.on("close", release);
-      const bodyRouteCapability = BODY_CAPABILITY_ROUTES[routeKey];
-      if (bodyRouteCapability && !hostCapabilities()[bodyRouteCapability]) {
+      const bodyNeeds = routed?.entry.bodyNeeds;
+      if (bodyNeeds && !hostCapabilities()[bodyNeeds.capability]) {
         try {
           const body = await readBody(req);
           earlyBody = { body };
-          const needs = bodyCapability(routeKey, body);
-          if (needs) refusal = new UnsupportedCapabilityError(needs);
+          if (bodyNeeds.asked(body)) refusal = new UnsupportedCapabilityError(bodyNeeds.capability);
         } catch (error) {
           earlyBody = { error };
         }
@@ -10892,8 +10920,8 @@ export const startServer = async ({
       }
       // What the body asks for is refused here, before a session is opened or GitHub is asked
       // anything.
-      const bodyNeeds = scoped ? bodyCapability(routeKey, body) : undefined;
-      if (bodyNeeds) requireCapability(hostCapabilities(), bodyNeeds);
+      const bodyNeeds = routed?.entry.bodyNeeds;
+      if (bodyNeeds?.asked(body)) requireCapability(hostCapabilities(), bodyNeeds.capability);
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) {
         const isAuthRoute = url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/");
