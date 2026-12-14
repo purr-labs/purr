@@ -79,25 +79,23 @@ import {
   UNSAVED_REVIEW_BODY,
 } from "./helpers/installRecordings.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
+import { keyed, located } from "./helpers/wireKeys.ts";
 
 type Pr = { owner: string; repo: string; number: number };
 
 // This build names PRs and identities on the wire by key: a PR by its locator, an identity by its
-// identity key, each on its host. The recordings' own helpers speak the recorded builds' shapes.
+// identity key, each on its host. What the journey asks with is built by the server's own
+// builders (`builtKeys`); what it expects back is spelled out on its own (`wireKeys`), so the
+// journey pins the spelling too. The recordings' own helpers speak the recorded builds' shapes.
 const HOST = "github.com";
-const locatorOf = (pr: Pr, host = HOST): string =>
-  `github:${host}:${pr.owner}/${pr.repo}#${pr.number}`;
 /** A tab as this build stores and serves it. */
-const tabOf = (pr: Pr, host = HOST) => ({
-  locator: locatorOf(pr, host),
-  repoPath: `${pr.owner}/${pr.repo}`,
-  repoName: pr.repo,
-  repoOwner: pr.owner,
-  number: pr.number,
-});
-const keyOf = (userId: string, host = HOST): string =>
-  `github:${host}:${encodeURIComponent(userId)}`;
-const routeOf = (pr: Pr, host = HOST): string => prApiPath({ locator: locatorOf(pr, host) });
+const tabOf = (pr: Pr, host = HOST) => located(pr, host);
+/** `userId`'s identity key as an answer names it. */
+const keyOf = (userId: string, host = HOST): string => keyed({ userId }, host).identityKey;
+/** `userId`'s identity key as a request names it. */
+const askAs = (userId: string, host = HOST): string => builtIdentityKey(host, userId);
+const routeOf = (pr: Pr, host = HOST): string => prApiPath({ locator: builtLocator(host, pr) });
 /** `record` with every key `from` names moved to `to`'s. */
 const rekeyed = (record: unknown, keys: [string, string][]): Record<string, unknown> =>
   Object.fromEntries(
@@ -119,10 +117,10 @@ const headersOf = (acting: WireActing): Record<string, string> => ({
   ...(acting.identityKey === null ? {} : { "X-Purr-Identity": acting.identityKey }),
 });
 
-const P1 = locatorOf(PR1);
-const P2 = locatorOf(PR2);
-const P3 = locatorOf(PR3);
-const GHE_P = locatorOf(GHE_PR, GHE_HOST);
+const P1 = located(PR1).locator;
+const P2 = located(PR2).locator;
+const P3 = located(PR3).locator;
+const GHE_P = located(GHE_PR, GHE_HOST).locator;
 /** The recorded builds' keys of the same PRs, as v1 ui-state holds them. */
 const LEGACY_KEYS: [string, string][] = [
   [PR1_KEY, P1],
@@ -486,7 +484,7 @@ const addCommentSwitchRemove = async (
     server,
     "POST",
     "/api/auth/identities/activate",
-    { identityKey: keyOf(OCTOCAT.id) },
+    { identityKey: askAs(OCTOCAT.id) },
     accountHeaders(auth),
   );
   assert.equal(auth.login, "octocat");
@@ -521,14 +519,14 @@ const addCommentSwitchRemove = async (
     server,
     "PUT",
     `${routeOf(opts.switchPr)}/acting`,
-    { identityKey: keyOf(added.id) },
+    { identityKey: askAs(added.id) },
     headersOf(current),
   );
   assert.equal(switched.identityKey, keyOf(added.id));
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the session bucket's tabActing
   const tabActing = (opts.session.tabActing ?? {}) as Record<string, string>;
   await call(server, "PUT", "/api/ui-state/session", {
-    tabActing: { ...tabActing, [opts.switchKey]: keyOf(added.id) },
+    tabActing: { ...tabActing, [opts.switchKey]: askAs(added.id) },
   });
   const reread = await actingNow(server, opts.switchPr);
   assert.equal(reread.identityKey, keyOf(added.id), "the tab is served as the new account");
@@ -538,7 +536,7 @@ const addCommentSwitchRemove = async (
     server,
     "POST",
     "/api/auth/identities/remove",
-    { identityKey: keyOf(added.id) },
+    { identityKey: askAs(added.id) },
     accountHeaders(auth),
   );
   assert.deepEqual(
@@ -615,7 +613,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
     server,
     "POST",
     "/api/auth/confirm",
-    { identityKey: keyOf(OCTOCAT.id) },
+    { identityKey: askAs(OCTOCAT.id) },
     accountHeaders(auth),
   );
   assert.deepEqual(
@@ -709,7 +707,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
     secondUi.session.tabs,
     SECOND_STRIP.tabs.map((pr) => tabOf(pr)),
   );
-  assert.equal(secondUi.session.activeTab, locatorOf(PR2));
+  assert.equal(secondUi.session.activeTab, P2);
   assert.deepEqual(
     secondUi.session.tabIdentities,
     rekeyed(SECOND_STRIP.tabIdentities, LEGACY_KEYS),
@@ -865,7 +863,7 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   // GitHub answers again. A restored tab names its remembered identity on its first
   // acting request.
   await reachable(server, j);
-  const acting2 = await actingNow(server, PR2, { "X-Purr-Identity": keyOf(HUBOT.id) });
+  const acting2 = await actingNow(server, PR2, { "X-Purr-Identity": askAs(HUBOT.id) });
   assert.equal(acting2.identityKey, keyOf(HUBOT.id), "PR 2 is still hubot's");
   const acting1 = await actingNow(server, PR1);
   assert.equal(acting1.identityKey, keyOf(OCTOCAT.id));
@@ -885,7 +883,7 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
     session: ui.session,
   });
   // hubot was not touched: PR 2 is still its.
-  const stillHubot = await actingNow(server, PR2, { "X-Purr-Identity": keyOf(HUBOT.id) });
+  const stillHubot = await actingNow(server, PR2, { "X-Purr-Identity": askAs(HUBOT.id) });
   assert.equal(stillHubot.identityKey, keyOf(HUBOT.id));
 
   // 6. Restart: a new process on the same directories, GitHub refusing PR reads again.
@@ -982,7 +980,7 @@ void test("an install with locators and identity keys upgrades (F2)", async (t) 
 
   // GitHub answers again. PR 2, switched by its locator, is still hubot's.
   await reachable(server, j);
-  const acting2 = await actingNow(server, PR2, { "X-Purr-Identity": keyOf(HUBOT.id) });
+  const acting2 = await actingNow(server, PR2, { "X-Purr-Identity": askAs(HUBOT.id) });
   assert.equal(acting2.identityKey, keyOf(HUBOT.id), "PR 2 is still hubot's");
   const acting1 = await actingNow(server, PR1);
   assert.equal(acting1.identityKey, keyOf(OCTOCAT.id));
