@@ -9,6 +9,7 @@ import {
 import { diffBlock, type Segment, type WhitespaceMarks } from "./blockDiff.ts";
 import { whitespaceMarks } from "./diff.ts";
 import { decodeHtmlText, markRanges, sliceHtml } from "./markRanges.ts";
+import { isMermaidFenceInfo } from "./mermaid.ts";
 import type { Coverage, WriteBounds } from "./reviewProgress.ts";
 import { isLineCovered } from "./reviewProgress.ts";
 import { sanitizeHtml } from "./sanitizeHtml.ts";
@@ -104,11 +105,13 @@ export interface RenderedMarkdownLine {
   fenceMeta?: {
     fenceId: string;
     language: string | null;
+    isMermaid?: boolean;
     fullFenceText: string;
     fenceLineIndex: number;
     codeText: string;
     leftFenceId?: string;
     leftLanguage?: string | null;
+    leftIsMermaid?: boolean;
     leftFullFenceText?: string;
     leftFenceLineIndex?: number;
     leftCodeText?: string;
@@ -387,6 +390,7 @@ interface SideLineRaw {
   fenceLineMeta?: {
     fenceId: string;
     language: string | null;
+    isMermaid: boolean;
     rawInfo: string | null;
     fullFenceText: string;
     fenceLineIndex: number;
@@ -881,6 +885,7 @@ const parseSideBlocks = (
         const range = toRange1(token.map, 1);
         const rawInfo = (token.info ?? "").trim().split(/\s+/)[0] || null;
         const language = languageForFence(token.info ?? "");
+        const isMermaid = isMermaidFenceInfo(token.info ?? "");
         const fenceId = `${sidePrefix}-fence-${fenceCounter++}`;
         const fullFenceText = token.content;
         fences.push({ fenceId, language, text: fullFenceText });
@@ -911,7 +916,9 @@ const parseSideBlocks = (
             lineRange = [ln, ln];
           }
           const escaped =
-            language !== null ? escapeHtml(codeText) : escapeHtmlWithSwatches(codeText);
+            language !== null || isMermaid
+              ? escapeHtml(codeText)
+              : escapeHtmlWithSwatches(codeText);
           const wrapOpen = '<pre><code class="hl-fence">';
           const wrapClose = "</code></pre>";
           return {
@@ -927,6 +934,7 @@ const parseSideBlocks = (
             fenceLineMeta: {
               fenceId,
               language,
+              isMermaid,
               rawInfo,
               fullFenceText,
               fenceLineIndex: idx,
@@ -2338,6 +2346,7 @@ export const buildMarkdownDiff = (input: {
             fenceMeta: {
               fenceId: raw.fenceLineMeta.fenceId,
               language: raw.fenceLineMeta.language,
+              ...(raw.fenceLineMeta.isMermaid ? { isMermaid: true } : {}),
               fullFenceText: raw.fenceLineMeta.fullFenceText,
               fenceLineIndex: raw.fenceLineMeta.fenceLineIndex,
               codeText: raw.fenceLineMeta.codeText,
@@ -2506,6 +2515,7 @@ export const buildMarkdownDiff = (input: {
             fenceMeta: {
               fenceId: rRaw.fenceLineMeta.fenceId,
               language: rRaw.fenceLineMeta.language,
+              ...(rRaw.fenceLineMeta.isMermaid ? { isMermaid: true } : {}),
               fullFenceText: rRaw.fenceLineMeta.fullFenceText,
               fenceLineIndex: rRaw.fenceLineMeta.fenceLineIndex,
               codeText: rRaw.fenceLineMeta.codeText,
@@ -2513,6 +2523,7 @@ export const buildMarkdownDiff = (input: {
                 ? {
                     leftFenceId: lRaw.fenceLineMeta.fenceId,
                     leftLanguage: lRaw.fenceLineMeta.language,
+                    ...(lRaw.fenceLineMeta.isMermaid ? { leftIsMermaid: true } : {}),
                     leftFullFenceText: lRaw.fenceLineMeta.fullFenceText,
                     leftFenceLineIndex: lRaw.fenceLineMeta.fenceLineIndex,
                     leftCodeText: lRaw.fenceLineMeta.codeText,
@@ -3057,6 +3068,12 @@ const toLeftSideLine = (line: RenderedMarkdownLine): RenderedMarkdownLine => {
             ...line.fenceMeta,
             fenceId: line.fenceMeta.leftFenceId ?? line.fenceMeta.fenceId,
             language: line.fenceMeta.leftLanguage ?? line.fenceMeta.language,
+            // When paired with a distinct left fence, never inherit the right side's
+            // Mermaid classification onto a non-Mermaid left fence (e.g. ts -> mermaid).
+            isMermaid:
+              line.fenceMeta.leftFenceId !== undefined
+                ? Boolean(line.fenceMeta.leftIsMermaid)
+                : Boolean(line.fenceMeta.isMermaid),
             fullFenceText: line.fenceMeta.leftFullFenceText ?? line.fenceMeta.fullFenceText,
             fenceLineIndex: line.fenceMeta.leftFenceLineIndex ?? line.fenceMeta.fenceLineIndex,
             codeText: line.fenceMeta.leftCodeText ?? line.fenceMeta.codeText,
