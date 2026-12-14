@@ -52,6 +52,7 @@ const inputsOf = (state: UiState, panelId: string): readonly unknown[] => {
     state.loadedLargeDiffs,
     state.markdownDiffMode,
     state.svgDiffMode,
+    state.mermaidDiffMode,
     path,
     dir,
   ];
