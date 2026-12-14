@@ -1,0 +1,61 @@
+{
+  "version": 3,
+  "cachedAt": "2026-12-05T13:55:11.059Z",
+  "snapshotId": "dc61a77b-261a-4977-b059-a540df62a01b",
+  "repo": "faux-org/widgets",
+  "pr": {
+    "id": "PR_smoke7",
+    "number": 7,
+    "title": "Tune the widget",
+    "body": "",
+    "url": "https://ghe.faux-org.example/faux-org/widgets/pull/7",
+    "author": {
+      "id": "U_author",
+      "is_bot": false,
+      "login": "author",
+      "name": "author"
+    },
+    "baseRefName": "main",
+    "baseTip": null,
+    "headRefName": "tune-widget",
+    "headRefOid": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+    "isDraft": false,
+    "state": "OPEN",
+    "additions": 3,
+    "deletions": 2,
+    "changedFiles": 1,
+    "commits": [
+      {
+        "oid": "64c1b1043e89c852be0b5f213ec519d75283f855"
+      },
+      {
+        "oid": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92"
+      }
+    ],
+    "totalCommits": 2,
+    "reviewDecision": null,
+    "statusCheckRollup": [],
+    "reviewRequests": [],
+    "latestReviews": [],
+    "assignees": [],
+    "updatedAt": "2026-09-01T00:09:00Z",
+    "mergedAt": null,
+    "mergedBy": null,
+    "mergeCommit": null,
+    "closedAt": null
+  },
+  "head": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+  "base": "9421e837274a0b80c7bfd9e1f6550e83ee2f601d",
+  "dir": "@@INSTALL_ROOT@@/work",
+  "clone": {
+    "managed": false,
+    "history": "full"
+  },
+  "commitChecks": [],
+  "review": {
+    "threads": [],
+    "conversation": [],
+    "timeline": []
+  },
+  "reviewId": "ff72efe9-3bac-460c-862c-bf44fc979d35"
+}

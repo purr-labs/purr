@@ -1,0 +1,26 @@
+{
+  "repo": "octo/smoke",
+  "number": 1,
+  "pullRequestId": "PR_smoke1",
+  "entries": [
+    {
+      "kind": "comment",
+      "comment": {
+        "path": "src/widget.ts",
+        "subjectType": "LINE",
+        "line": 16,
+        "side": "RIGHT",
+        "body": "Queued while offline: why 150?",
+        "mode": "review"
+      },
+      "id": "699f2b4c-8c7d-4e13-bec9-83f2967b9106",
+      "createdAt": "2026-12-05T13:53:39.276Z",
+      "owner": {
+        "host": "github.com",
+        "userId": "U_octocat",
+        "login": "octocat"
+      }
+    }
+  ],
+  "host": "github.com"
+}

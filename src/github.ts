@@ -6797,25 +6797,56 @@ export interface GitHubContext {
   identities: IdentityContexts;
 }
 
+export interface AccountStores {
+  fingerprints: FingerprintStore;
+  settings: SettingsStore;
+  secrets: SecretStore;
+  /** Prior state on disk: whether the state dir holds `fingerprints.json`. */
+  hasPriorState: () => boolean;
+}
+
+/**
+ * Where `host`'s account keeps its settings, fingerprints and credentials: files under
+ * its state dir, credentials in `keychain` (default the OS keychain through
+ * `Bun.secrets`; `null`, the credentials file). Each of `overrides` replaces its store.
+ */
+export const accountStores = (
+  host: string,
+  overrides: Partial<AccountStores> & { keychain?: BunSecrets | null } = {},
+): AccountStores => {
+  const stateRoot = storageRoot("state", host);
+  const fingerprintsPath = join(stateRoot, "fingerprints.json");
+  return {
+    fingerprints: overrides.fingerprints ?? fileFingerprintStore(fingerprintsPath),
+    settings: overrides.settings ?? fileSettingsStore(accountSettingsPath(host)),
+    secrets:
+      overrides.secrets ??
+      createSecretStore({
+        secrets:
+          overrides.keychain !== undefined
+            ? overrides.keychain
+            : // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+              ((globalThis as Record<string, unknown>).Bun as { secrets: BunSecrets })?.secrets,
+        fallbackPath: join(stateRoot, "credentials.json"),
+        keychainLockPath: join(userStateDir(), "credentials.lock"),
+        isServiceUnavailable: defaultIsServiceUnavailable,
+      }),
+    hasPriorState: overrides.hasPriorState ?? (() => existsSync(fingerprintsPath)),
+  };
+};
+
 export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHubContext => {
   const host = options?.host ?? "github.com";
   const connectivity = options?.connectivity ?? createConnectivity();
   const scope = options?.scope ? options.scope : createDisposerScope();
-  const fingerprintsPath = join(storageRoot("state", host), "fingerprints.json");
-  const fingerprints = options?.fingerprints ?? fileFingerprintStore(fingerprintsPath);
-  const settings = options?.settings ?? fileSettingsStore(accountSettingsPath(host));
-  const secrets =
-    options?.secrets ??
-    createSecretStore({
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-      secrets: ((globalThis as Record<string, unknown>).Bun as { secrets: BunSecrets })?.secrets,
-      fallbackPath: join(storageRoot("state", host), "credentials.json"),
-      keychainLockPath: join(userStateDir(), "credentials.lock"),
-      isServiceUnavailable: defaultIsServiceUnavailable,
-    });
+  const { fingerprints, settings, secrets, hasPriorState } = accountStores(host, {
+    ...(options?.fingerprints ? { fingerprints: options.fingerprints } : {}),
+    ...(options?.settings ? { settings: options.settings } : {}),
+    ...(options?.secrets ? { secrets: options.secrets } : {}),
+    ...(options?.hasPriorState ? { hasPriorState: options.hasPriorState } : {}),
+  });
   const readToken = options?.readGhToken ?? readGhToken;
   const ghAccounts = options?.listGhAccounts ?? listGhAccounts;
-  const hasPriorState = options?.hasPriorState ?? (() => existsSync(fingerprintsPath));
   const viewerTimeoutMs = options?.viewerTimeoutMs ?? 10_000;
 
   /**
