@@ -26,6 +26,7 @@ import {
   startWith,
 } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
+import { keyed } from "./helpers/wireKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
@@ -100,13 +101,13 @@ void test("adding a third identity tells open tabs to re-read their choices", as
   const pr1Before = await bodyOf<PrActingPayload>(await getActing(s.pr));
   assert.equal(pr1Before.userId, octocat.userId);
   assert.deepEqual(pr1Before.choices, [
-    { userId: hubot.userId, login: hubot.login, color: "teal", label: null },
+    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
   ]);
 
   const pr2Before = await bodyOf<PrActingPayload>(await putActing(s.pr2, hubot.userId));
   assert.equal(pr2Before.userId, hubot.userId);
   assert.deepEqual(pr2Before.choices, [
-    { userId: octocat.userId, login: octocat.login, color: "purple", label: null },
+    keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
   ]);
 
   const events = await openEvents(origin);
@@ -136,15 +137,15 @@ void test("adding a third identity tells open tabs to re-read their choices", as
   const pr1After = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.equal(pr1After.userId, octocat.userId);
   assert.deepEqual(pr1After.choices, [
-    { userId: hubot.userId, login: hubot.login, color: "teal", label: null },
-    { userId: carol.userId, login: carol.login, color: "pink", label: null },
+    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
+    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 
   const pr2After = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
   assert.equal(pr2After.userId, hubot.userId);
   assert.deepEqual(pr2After.choices, [
-    { userId: octocat.userId, login: octocat.login, color: "purple", label: null },
-    { userId: carol.userId, login: carol.login, color: "pink", label: null },
+    keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
+    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 
   // Steady reads, a token rotation, and switching the host's active identity leave every
@@ -256,8 +257,8 @@ void test("device-flow completion tells open tabs to re-read their choices", asy
 
   const pr2After = await bodyOf<PrActingPayload>(await getActing(pr2, hubot.userId));
   assert.deepEqual(pr2After.choices, [
-    { userId: octocat.userId, login: octocat.login, color: "purple", label: null },
-    { userId: carol.userId, login: carol.login, color: "pink", label: null },
+    keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
+    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 });
 
@@ -297,7 +298,7 @@ void test("adding a second identity and removing it tells open tabs to re-read t
 
   const withSecond = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.deepEqual(withSecond.choices, [
-    { userId: hubot.userId, login: hubot.login, color: "teal", label: null },
+    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
   ]);
 
   // Another process replacing the second identity with another able to act still publishes once per tab.
@@ -328,7 +329,7 @@ void test("adding a second identity and removing it tells open tabs to re-read t
   assert.deepEqual(prActingNumbers(events.events), [1, 2]);
   const withCarol = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.deepEqual(withCarol.choices, [
-    { userId: carol.userId, login: carol.login, color: "pink", label: null },
+    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 
   // Removing the non-active second identity (2 -> 1) fires no account `onChange`; the route
@@ -371,8 +372,8 @@ void test("a pinned identity whose first load settles signed out tells open tabs
   const before = await bodyOf<PrActingPayload>(await getActing(s.pr));
   assert.equal(before.userId, octocat.userId);
   assert.deepEqual(before.choices, [
-    { userId: hubot.userId, login: hubot.login, color: "teal", label: null },
-    { userId: carol.userId, login: carol.login, color: "pink", label: null },
+    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
+    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 
   const events = await openEvents(origin);
@@ -389,7 +390,7 @@ void test("a pinned identity whose first load settles signed out tells open tabs
 
   const after = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.deepEqual(after.choices, [
-    { userId: carol.userId, login: carol.login, color: "pink", label: null },
+    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
 });
 
@@ -405,8 +406,8 @@ void test("a pinned identity signing out tells other open tabs to re-read their 
   const before = await bodyOf<PrActingPayload>(await getActing(s.pr));
   assert.equal(before.userId, octocat.userId);
   assert.deepEqual(before.choices, [
-    { userId: hubot.userId, login: hubot.login, color: "teal", label: null },
-    { userId: carol.userId, login: carol.login, color: "pink", label: null },
+    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
+    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
   await bodyOf<PrActingPayload>(await putActing(s.pr2, carol.userId));
 
@@ -429,7 +430,7 @@ void test("a pinned identity signing out tells other open tabs to re-read their 
 
   const after = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.deepEqual(after.choices, [
-    { userId: hubot.userId, login: hubot.login, color: "teal", label: null },
+    keyed({ userId: hubot.userId, login: hubot.login, color: "teal", label: null }),
   ]);
 });
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { buildHash, parseHash, parsePrParam, samePrRef } from "./hash.ts";
+import { parsePrParam } from "@purr/github-refs";
+
+import { buildHash, parseHash, samePrRef } from "./hash.ts";
 
 const PR = { owner: "faux-org", repo: "demo", number: 7 };
 

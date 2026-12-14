@@ -13,6 +13,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { located } from "./helpers/wireKeys.ts";
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -288,12 +289,7 @@ void test("Freshness: event published when head completed-run fingerprint change
     "check-annotations-updated",
     (data) => data.commit === headOid,
   );
-  assert.deepEqual(event, {
-    owner: "octo",
-    repo: "smoke",
-    number: 1,
-    commit: headOid,
-  });
+  assert.deepEqual(event, located({ owner: "octo", repo: "smoke", number: 1, commit: headOid }));
 
   const eventCountAfter = sseClient.events.filter(
     (e) => e.name === "check-annotations-updated" && e.data.commit === headOid,
@@ -461,12 +457,7 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
     "check-annotations-updated",
     (data) => data.commit === commit1Oid,
   );
-  assert.deepEqual(event, {
-    owner: "octo",
-    repo: "smoke",
-    number: 1,
-    commit: commit1Oid,
-  });
+  assert.deepEqual(event, located({ owner: "octo", repo: "smoke", number: 1, commit: commit1Oid }));
 
   // Now all checks on commit1 are COMPLETED.
   // Count how many times commitChecksRollups was called

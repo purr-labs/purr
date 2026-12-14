@@ -17,6 +17,7 @@ import { fingerprint } from "../src/account/fingerprints.ts";
 import { SecretStoreError } from "../src/account/secrets.ts";
 import { actingCandidates } from "../src/identityContexts.ts";
 import { createInMemorySecretStore } from "./helpers/accountFakes.ts";
+import { keyed } from "./helpers/wireKeys.ts";
 import {
   APP_TOKEN_TTL_MS,
   asHubot,
@@ -102,7 +103,7 @@ void test("a restored tab (unbound PR, GET acting naming hubot, hubot's keychain
   assert.equal(acting.login, hubot.login);
   assert.equal(acting.keychainRefused, refusalOf("hubot"));
   assert.equal(acting.notice, null);
-  assert.deepEqual(acting.choices, [{ ...octocat, color: "purple", label: null }]);
+  assert.deepEqual(acting.choices, [keyed({ ...octocat, color: "purple", label: null })]);
   assert.deepEqual(s.hook.identityOf(ref2), asHubot);
   const hubotCtx = s.identities.liveFor(asHubot);
   assert.ok(hubotCtx);
@@ -134,7 +135,7 @@ void test("two stored, hubot refused and loaded (actingCandidates 1): keychainRe
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
   assert.equal(acting.userId, hubot.userId);
   assert.equal(acting.keychainRefused, refusalOf("hubot"));
-  assert.deepEqual(acting.choices, [{ ...octocat, color: "purple", label: null }]);
+  assert.deepEqual(acting.choices, [keyed({ ...octocat, color: "purple", label: null })]);
   // The default's own tab names no refusal.
   const pr1 = await bodyOf<PrActingPayload>(await getActing(s.pr));
   assert.equal(pr1.userId, octocat.userId);

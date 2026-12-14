@@ -155,7 +155,7 @@ const restoredServer = async (
     },
   };
   const published: ScopeBaselineChangedEvent[] = [];
-  const eventBroker = new EventBroker();
+  const eventBroker = new EventBroker({ host: "github.com" });
   eventBroker.publishScopeBaselineChanged = (event) => {
     published.push(event);
   };

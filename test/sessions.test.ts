@@ -981,23 +981,30 @@ void test("mergeRecentPrs prefers an open PR's live title over a saved session's
 
 /* --------------------------------------------------------- pr route parsing */
 
+/** `parsePrPath` on github.com, for owner-named paths (no refusal can come back). */
+const matchPrPath = (pathname: string) => {
+  const parsed = parsePrPath(pathname, "github.com");
+  assert.ok(!parsed || !("refused" in parsed), pathname);
+  return parsed;
+};
+
 void test("parsePrPath extracts the ref and the scoped tail", () => {
-  assert.deepEqual(parsePrPath("/api/pr/o/r/7/session"), {
+  assert.deepEqual(matchPrPath("/api/pr/o/r/7/session"), {
     ref: { owner: "o", repo: "r", number: 7 },
     tail: "session",
   });
-  assert.deepEqual(parsePrPath("/api/pr/o/my-repo.js/7/reviewed/bulk")?.tail, "reviewed/bulk");
+  assert.deepEqual(matchPrPath("/api/pr/o/my-repo.js/7/reviewed/bulk")?.tail, "reviewed/bulk");
   assert.deepEqual(
-    parsePrPath("/api/pr/Faux-Org/Demo/1/session")?.ref,
+    matchPrPath("/api/pr/Faux-Org/Demo/1/session")?.ref,
     { owner: "faux-org", repo: "demo", number: 1 },
     "case-variant URLs canonicalize to one ref",
   );
-  assert.equal(parsePrPath("/api/pr/o/r/7"), null, "a ref without a tail is not a route");
-  assert.equal(parsePrPath("/api/pr/o/r/x/session"), null);
-  assert.equal(parsePrPath("/api/session"), null);
-  assert.equal(parsePrPath("/api/pr/../r/1/session"), null, "traversal segments are rejected");
-  assert.equal(parsePrPath("/api/pr/o/../1/session"), null);
-  assert.equal(parsePrPath("/api/pr/-x/-y/1/session"), null, "flag-looking segments are rejected");
+  assert.equal(matchPrPath("/api/pr/o/r/7"), null, "a ref without a tail is not a route");
+  assert.equal(matchPrPath("/api/pr/o/r/x/session"), null);
+  assert.equal(matchPrPath("/api/session"), null);
+  assert.equal(matchPrPath("/api/pr/../r/1/session"), null, "traversal segments are rejected");
+  assert.equal(matchPrPath("/api/pr/o/../1/session"), null);
+  assert.equal(matchPrPath("/api/pr/-x/-y/1/session"), null, "flag-looking segments are rejected");
 });
 
 const restoreHarness = (

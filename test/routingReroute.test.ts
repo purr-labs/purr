@@ -23,6 +23,7 @@ import {
   startTwoIdentities,
   startWith,
 } from "./helpers/multiAccountServer.ts";
+import { keyed } from "./helpers/wireKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const monalisa = { login: "monalisa", userId: "U_monalisa" };
@@ -98,12 +99,15 @@ void test("a removed identity's tab is re-routed through routing with from set",
   assert.ok(monalisaCtx, "binding to monalisa built her context");
   assert.deepEqual(acting, {
     userId: monalisa.userId,
+    identityKey: `github:github.com:${monalisa.userId}`,
     login: monalisa.login,
     label: null,
     color: "pink",
     revision: monalisaCtx.account.revision(),
-    notice: { reason: "involved", from: fromHubot },
-    choices: [{ userId: octocat.userId, login: octocat.login, color: "purple", label: null }],
+    notice: { reason: "involved", from: keyed(fromHubot) },
+    choices: [
+      keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
+    ],
     remembered: null,
   });
   assert.deepEqual(s.hook.identityOf(ref2), { userId: monalisa.userId });
@@ -161,10 +165,10 @@ void test("a restored tab naming an unusable identity is re-routed through routi
   const monalisaCtx = s.identities.liveFor({ userId: monalisa.userId });
   assert.ok(monalisaCtx, "binding to monalisa built her context");
   assert.equal(acting.userId, monalisa.userId);
-  assert.deepEqual(acting.notice, { reason: "involved", from: fromHubot });
+  assert.deepEqual(acting.notice, { reason: "involved", from: keyed(fromHubot) });
   assert.deepEqual(
     acting.choices,
-    [{ userId: octocat.userId, login: octocat.login, color: "purple", label: null }],
+    [keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null })],
     "hubot is known not to be usable now",
   );
   assert.deepEqual(s.hook.identityOf(s.ref), { userId: monalisa.userId });
@@ -211,7 +215,7 @@ void test("a re-route whose routing cannot read guesses with its reason and keep
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
   assert.equal(acting.userId, octocat.userId);
-  assert.deepEqual(acting.notice, { reason: "unchecked", from: fromHubot });
+  assert.deepEqual(acting.notice, { reason: "unchecked", from: keyed(fromHubot) });
   assert.equal(routingReads(s.gh).length, 1);
 });
 
@@ -225,7 +229,7 @@ void test("a re-route that routing settles by a remembered choice says so", asyn
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
   assert.equal(acting.userId, octocat.userId);
-  assert.deepEqual(acting.notice, { reason: "remembered", from: fromHubot });
+  assert.deepEqual(acting.notice, { reason: "remembered", from: keyed(fromHubot) });
   assert.deepEqual(routingReads(s.gh), [], "a remembered choice decides with no read");
 });
 
@@ -277,7 +281,7 @@ void test("a re-route that only one identity can see says reach", async (t) => {
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
   assert.equal(acting.userId, monalisa.userId);
-  assert.deepEqual(acting.notice, { reason: "reach", from: fromHubot });
+  assert.deepEqual(acting.notice, { reason: "reach", from: keyed(fromHubot) });
 });
 
 void test("a re-route off an involved identity says tied when remaining identities tie on involvement", async (t) => {
@@ -290,7 +294,7 @@ void test("a re-route off an involved identity says tied when remaining identiti
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
   assert.equal(acting.userId, octocat.userId);
-  assert.deepEqual(acting.notice, { reason: "tied", from: fromHubot });
+  assert.deepEqual(acting.notice, { reason: "tied", from: keyed(fromHubot) });
 });
 
 void test("a routed PR meeting an unusable preference is not routed again", async (t) => {
@@ -312,7 +316,7 @@ void test("a routed PR meeting an unusable preference is not routed again", asyn
   // stays, concrete, and its notice gives routing's reason. No second routing read.
   const restored = await bodyOf<PrActingPayload>(await getActing(s.pr, hubot.userId));
   assert.equal(restored.userId, monalisa.userId);
-  assert.deepEqual(restored.notice, { reason: "involved", from: fromHubot });
+  assert.deepEqual(restored.notice, { reason: "involved", from: keyed(fromHubot) });
   assert.equal(routingReads(s.gh).length, 1, "a routed PR is not routed again");
 
   // Concrete: a usable preference no longer moves it.

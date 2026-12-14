@@ -32,6 +32,7 @@ import { boxJson, STACK_ONE_BEHIND, stackBox, stackPin } from "./helpers/mergeRo
 import { createScopeResolver, resolverOf } from "../src/scopeResolver.ts";
 import { answerReviews, pullRequest } from "./helpers/multiAccountServer.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
+import { located } from "./helpers/wireKeys.ts";
 
 const hubot = { login: "hubot", userId: "U_hubot" };
 
@@ -528,7 +529,7 @@ void test("a background review refresh of a bound session survives a default gen
   gate.release();
 
   const event = await waitForEvent(sse.events, "review-changed", 3_000);
-  assert.deepEqual(event.data, { owner: "octo", repo: "smoke", number: 1 });
+  assert.deepEqual(event.data, located({ owner: "octo", repo: "smoke", number: 1 }));
   assert.equal(entry.reviewPayloadStale, false, "the refresh adopted");
   assert.equal(
     sse.events.some((e) => e.name === "status-changed"),
