@@ -75,7 +75,9 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST review/body", "a PENDING review's body — private to its author, no `updatedAt` bump"],
   ["DELETE review", "discards a PENDING review — same privacy, same absence of a bump"],
   ["POST refresh", "a rebuild, not a mutation; it re-seeds the poller via `track` directly"],
+  ["POST asset-urls", "a read: classifies attachment URLs; mutates nothing"],
   ["POST repo/:owner/:repo/*", "a read of the change's repository (highlighting); mutates nothing"],
+  ["POST repo/*", "a scoped read path no repo read names; mutates nothing"],
   [
     "POST attachments",
     "uploads a file to the attachment store; the PR changes only once a comment embedding it posts",

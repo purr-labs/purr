@@ -2512,21 +2512,6 @@ export const mentionParticipants = async (
   }
 };
 
-/**
- * A PR route's scoped reads: a profile, a repo read and an asset, read with the PR's identity,
- * the URLs its assets are read through, and the detached reads of its clone (line history, a
- * raw file). For a GitHub PR each is served by its **existing** binding (`incarnationOf`), never
- * by resolving one: one with none is refused (`BindingGoneError`) and none is created.
- */
-const isScopedRead = (method: string | undefined, tail: string): boolean =>
-  (method === "GET" &&
-    (tail.startsWith("user/") ||
-      tail.startsWith("asset/") ||
-      tail === "line-history" ||
-      tail === "raw")) ||
-  ((method === "GET" || method === "POST") && tail.startsWith("repo/")) ||
-  (method === "POST" && tail === "asset-urls");
-
 /** `/api/user/:login` — the hovercard route shape, not PR-scoped. */
 const USER_PATH = /^\/api\/user\/([^/]+)$/;
 /** `GET /api/pr/<change>/asset/:token`: an asset read through a URL minted for the PR. */
@@ -3024,6 +3009,13 @@ interface ChangeRouteEntry {
    * write the operation ledger registers before its body (`WRITE_TAILS`).
    */
   readonly bodyNeeds?: BodyNeed;
+  /**
+   * A scoped read: a profile, a repo read and an asset, read with the PR's identity, the URLs its
+   * assets are read through, and the detached reads of its clone (line history, a raw file). For
+   * a GitHub PR each is served by its **existing** binding (`incarnationOf`), never by resolving
+   * one: one with none is refused (`BindingGoneError`) and none is created.
+   */
+  readonly scopedRead?: true;
   /** A pattern route's match on a tail: the tail, then its captures; null when it does not match. */
   readonly match?: (tail: string) => readonly string[] | null;
   /** How a local change's path serves it: a route without it is not served on a local change. */
@@ -3059,6 +3051,12 @@ const MERGE_BODY_NEEDS: BodyNeed = {
 const OP_ID_TAIL = /^review\/ops\/([^/]+)$/;
 /** `POST …/<provider>/<name>`: a local provider's declared operation. */
 const DECLARED_TAIL = /^([^/]+)\/([^/]+)$/;
+
+/** A tail starting with `prefix`, as a pattern route's `match`. */
+const startingWith =
+  (prefix: string) =>
+  (tail: string): readonly string[] | null =>
+    tail.startsWith(prefix) ? [tail] : null;
 
 /** `pattern`'s match on a tail, as a pattern route's `match`. */
 const matching =
@@ -6388,6 +6386,7 @@ export const startServer = async ({
   /** A repo read of a change's own repository: on a local change, from its session's clone. */
   const localRepoRoute: ChangeRouteEntry = {
     match: matching(REPO_TAIL),
+    scopedRead: true,
     local: {
       read: async ({ req, res, url, id, params }) => {
         const read = scopedRepoRead(params, id.display);
@@ -6433,6 +6432,14 @@ export const startServer = async ({
     // by its local session's own producers, with no account.
     "GET repo/:owner/:repo/*": localRepoRoute,
     "POST repo/:owner/:repo/*": localRepoRoute,
+    // A repo path no repo read names is still a scoped read: it never resolves a binding.
+    "GET repo/*": { match: startingWith("repo/"), scopedRead: true },
+    "POST repo/*": { match: startingWith("repo/"), scopedRead: true },
+    "GET user/*": { match: startingWith("user/"), scopedRead: true },
+    "GET asset/*": { match: startingWith("asset/"), scopedRead: true },
+    "POST asset-urls": { scopedRead: true },
+    "GET line-history": { scopedRead: true },
+    "GET raw": { scopedRead: true },
     // An operation the change's provider declares (`<provider>/<name>`), run in the change's lane.
     "POST :provider/:operation": {
       match: (tail) => {
@@ -12407,7 +12414,7 @@ export const startServer = async ({
         // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
         // when it names no identity it routes an unbound or fallback PR once (spec §8.1).
         const named = namedIdentityOf(req, account.host().host);
-        if (isScopedRead(req.method, scoped.tail)) {
+        if (routed?.entry.scopedRead) {
           // A scoped read is served by the PR's binding as it stands: none is resolved for it.
           const live = bindings.incarnationOf(scoped.ref);
           if (live === null) throw new BindingGoneError();
