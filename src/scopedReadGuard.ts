@@ -6,6 +6,13 @@
 // still ask GitHub as the account that serves now (its leases are not pinned to the admission),
 // as the global routes do. Its reply never reaches the tab; the accounts are one person's, so
 // what crosses between them in the server is not exposed by that.
+//
+// The check sits on the response itself, not in the server's response writers, because a scoped
+// read answers through many of them: JSON and byte answers (`sendJson`, `sendUntrustedBytes`),
+// the line-history stream (`lineHistoryRoute.ts`, its own module), the static fallback for a
+// tail no read serves, and the request entry's error answers. Each would need the guard passed
+// in, and a writer added later would deliver unchecked until it was; held here, every write to
+// the response is checked, whichever code makes it.
 
 import type { ServerResponse } from "node:http";
 
