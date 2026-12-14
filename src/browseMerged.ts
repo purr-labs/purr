@@ -24,6 +24,7 @@ import {
   type RemoteSearchState,
   type RemoteSearchStatus,
 } from "@purr/api-types";
+import { legacyKeyAsGiven } from "./providers/github/prKeys.ts";
 import type { StoredIdentity } from "./account/settings.ts";
 import {
   browseFirstPageKey,
@@ -632,7 +633,7 @@ export const createMergedBrowser = ({
       rows: part.read.rows.map((row) => ({ ...row, as: [part.source.userId] })),
       sources,
     }));
-    const merged = mergeBrowsePages(pages);
+    const merged = mergeBrowsePages(pages, legacyKeyAsGiven);
     const rows = sortRows(merged, sort, ranked);
 
     // Completeness (first pages only): every other acting identity read now and reaches past

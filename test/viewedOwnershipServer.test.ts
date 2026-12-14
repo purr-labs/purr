@@ -59,8 +59,8 @@ const open = async (t: TestContext, prefix: string, confirmed: boolean) => {
   const stateDir = process.env.PURR_STATE_DIR ?? "";
   const opened = await fetch(`${s.pr}/session`);
   assert.equal(opened.status, 200, await opened.text());
-  const toggle = async (reviewed: boolean): Promise<void> => {
-    const res = await fetch(`${s.pr}/reviewed`, {
+  const toggle = async (reviewed: boolean, pr = s.pr): Promise<void> => {
+    const res = await fetch(`${pr}/reviewed`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -141,4 +141,35 @@ void test("a server that owns a PR again reads the owed record another owner wro
   await owners.acquire("octo/smoke", 1);
   served.viewedSync.loadOwed(key);
   assert.equal(served.viewedSync.keepsLocalDecision(key, "other.ts"), true);
+});
+
+void test("a mixed-case PR's owed unmark is written under its canonical name", async (t) => {
+  withDebounce(t, 60_000);
+  const { s, toggle, record } = await open(t, "purr-viewed-srv-mixed-", false);
+  const mixed = s.pr.replace("/octo/smoke/", "/Octo/Smoke/");
+  assert.notEqual(mixed, s.pr);
+  await toggle(true, mixed);
+  await toggle(false, mixed);
+  await s.close();
+  assert.deepEqual(record(), { version: 2, owner: "U_octocat", paths: ["file.txt"] });
+});
+
+void test("a failed Viewed push owes its record under the key as the controller spells it", async (t) => {
+  // The record's name is the controller's key with its delimiters replaced, verbatim: a key
+  // the controller holds in another spelling is not folded or reparsed.
+  withDebounce(t, 0);
+  const { s, stateDir } = await open(t, "purr-viewed-srv-verbatim-", true);
+  const sync = createViewedSync({ github: s.identities.default.github, owns: () => true });
+  t.after(() => sync.stop());
+  await sync.pushViewedChanges("Octo/Smoke#0007", "PR_1", [{ path: "a.ts", reviewed: false }], () =>
+    Promise.reject(new Error("offline")),
+  );
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(stateDir, "Octo__Smoke__0007.viewed.json"), "utf8")),
+    {
+      version: 2,
+      owner: "U_octocat",
+      paths: ["a.ts"],
+    },
+  );
 });

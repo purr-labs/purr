@@ -18,11 +18,9 @@ import { normalizeHost, validateHost } from "./account/hostProfile.ts";
 import { defaultGitRunner } from "./git.ts";
 import { defaultSshHostOf, parseRepoUrl } from "./repoResolve.ts";
 import { saveOutbox, type Outbox } from "./outbox.ts";
+import { isStateFileName, OUTBOX_SUFFIX } from "./prFiles.ts";
 
 export type StorageKind = "state" | "cache" | "repos";
-
-const SESSION_FILE_PATTERN = /^[\w.-]+__[\w.-]+__\d+\.json$/;
-const OUTBOX_SUFFIX = ".outbox.json";
 
 const isRecord = (val: unknown): val is Record<string, unknown> =>
   typeof val === "object" && val !== null;
@@ -79,7 +77,7 @@ export const hasLegacyData = (): boolean => {
       const entries = readdirSync(sDir, { withFileTypes: true });
       for (const entry of entries) {
         if (!entry.isFile()) continue;
-        if (SESSION_FILE_PATTERN.test(entry.name) || entry.name.endsWith(OUTBOX_SUFFIX)) {
+        if (isStateFileName(entry.name) || entry.name.endsWith(OUTBOX_SUFFIX)) {
           return true;
         }
       }
@@ -191,7 +189,7 @@ export const importLegacy = async (host: string): Promise<{ copied: string[]; ke
       src: sourceStateDir,
       dst: targetStateDir,
       pathField: "repoPath",
-      filter: (name) => SESSION_FILE_PATTERN.test(name),
+      filter: isStateFileName,
     },
     norm,
     copied,

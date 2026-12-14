@@ -62,6 +62,22 @@ void test("transport: all-NOT_FOUND batch is a valid answer", async (t) => {
   });
 });
 
+void test("transport: the batch answers each ref under its key as spelled", async (t) => {
+  // The identity batch never folded case: a mixed-case ref is answered under its own spelling.
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.respondWhen(
+    "PrIdentityFields",
+    JSON.stringify({
+      data: { p0: null, rateLimit: { cost: 1, remaining: 4999, resetAt: "2026-01-01T01:00:00Z" } },
+      errors: [{ path: ["p0"], type: "NOT_FOUND", message: "Could not resolve to a PullRequest" }],
+    }),
+  );
+  const result = await gh.github.pullRequestIdentitiesDetailed([
+    { owner: "Octo", repo: "Purr", number: 1 },
+  ]);
+  assert.deepEqual(result.byKey, { "Octo/Purr#1": { kind: "not-found" } });
+});
+
 void test("transport: mixed ok / NOT_FOUND / other error / null-without-error map per alias", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   const refD: PrRef = { owner: "octo", repo: "purr", number: 4 };

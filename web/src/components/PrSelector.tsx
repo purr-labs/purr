@@ -94,7 +94,7 @@ import { AddToGroupMenuSection } from "./SessionMenuItems.tsx";
 import { RemoteSearchStatus } from "./RemoteSearchStatus.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
-import { prRefKey } from "../lib/prRef.ts";
+import { canonicalRefKey, prRefKey } from "../lib/prRef.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 const overlayClass = css({
@@ -789,7 +789,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       : rawRemotePrs;
     return {
       tabKeys: new Set(tabCandidates.map((pr) => keyOf(pr).toLowerCase())),
-      merged: mergeSearchPrs(tabCandidates, recents.data?.prs ?? [], remotePrs),
+      merged: mergeSearchPrs(canonicalRefKey, tabCandidates, recents.data?.prs ?? [], remotePrs),
     };
   }, [tabs, recents.data, remoteData, staleRemoteQuery]);
 

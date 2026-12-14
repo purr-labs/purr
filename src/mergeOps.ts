@@ -9,6 +9,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, readdir, rename, rm, unlink } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 
+import { mergeOpDir } from "./prFiles.ts";
+import { legacyKeyAsGiven, refFromLegacyKey, type PrKeyRef } from "./providers/github/prKeys.ts";
+
 import type {
   MergeErrorCode,
   MergeLayerOutcome,
@@ -106,17 +109,15 @@ const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 const isEnoent = (error: unknown): boolean => hasCode(error, "ENOENT");
 
-export const prKeyOf = (ref: { owner: string; repo: string; number: number }): string =>
-  `${ref.owner}/${ref.repo}#${ref.number}`;
-export const refOfPrKey = (prKey: string): { owner: string; repo: string; number: number } => {
-  const match = /^([^/]+)\/([^#]+)#(\d+)$/.exec(prKey);
-  if (!match) throw new Error(`bad prKey ${prKey}`);
-  return { owner: match[1]!, repo: match[2]!, number: Number(match[3]) };
+/** A merge op's PR key, on disk and on the wire (`MergeOperationView.prKey`): case as given. */
+export const prKeyOf = (ref: PrKeyRef): string => legacyKeyAsGiven(ref);
+export const refOfPrKey = (prKey: string): PrKeyRef => {
+  const ref = refFromLegacyKey(prKey);
+  if (!ref) throw new Error(`bad prKey ${prKey}`);
+  return ref;
 };
-const dirName = (prKey: string): string => {
-  const { owner, repo, number } = refOfPrKey(prKey);
-  return `${owner}__${repo}__${number}`;
-};
+/** The op directory under `root` keeps the key's spelling (`prFiles.mergeOpDir`). */
+const prDir = (root: string, prKey: string): string => mergeOpDir(root, refOfPrKey(prKey));
 
 const OP_ID_PATTERN = /^[0-9a-f]{32}$/;
 
@@ -153,7 +154,7 @@ export const createMergeOpStore = (
   // process, or a reused pid after a restart, never pick the same file name.
   const writer = `${process.pid}-${randomBytes(4).toString("hex")}`;
   let seq = 0;
-  const opDir = (prKey: string, opId: string) => join(root, dirName(prKey), opId);
+  const opDir = (prKey: string, opId: string) => join(prDir(root, prKey), opId);
 
   const publish = async (dir: string, name: string, value: unknown): Promise<void> => {
     await mkdir(dir, { recursive: true });
@@ -237,7 +238,7 @@ export const createMergeOpStore = (
   };
 
   const list = async (prKey: string): Promise<MergeOpFiles[]> => {
-    const base = join(root, dirName(prKey));
+    const base = prDir(root, prKey);
     const opIds = (await readDir(base)).filter((name) => !name.startsWith(".trash-"));
     const ops = await Promise.all(opIds.map((opId) => readOp(prKey, base, opId)));
     return ops.filter((op): op is MergeOpFiles => op !== null);
@@ -263,7 +264,7 @@ export const createMergeOpStore = (
     list,
     cleanup: async (prKey, now) => {
       const canonicalRoot = resolve(root);
-      const base = join(root, dirName(prKey));
+      const base = prDir(root, prKey);
       const canonicalBase = resolve(base);
       if (!canonicalBase.startsWith(canonicalRoot + sep)) return;
       const expired = (await list(prKey)).filter(

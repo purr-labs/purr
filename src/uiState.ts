@@ -28,6 +28,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
+import { legacyKeyNamesFolded } from "./providers/github/prKeys.ts";
 import { stateDir } from "./state.ts";
 
 /** One bucket of UI state: opaque JSON values keyed by the client's schema names. */
@@ -440,7 +441,7 @@ export const patchGlobal = (state: StoredUiState, patch: UiBucket): MergeResult 
  * state across two buckets).
  */
 export const prKey = (owner: string, repo: string, number: number): string =>
-  `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`;
+  legacyKeyNamesFolded({ owner, repo, number });
 
 /** Applies a validated patch to one PR's bucket, evicting stale PRs if needed. */
 export const patchPr = (state: StoredUiState, key: string, patch: UiBucket): MergeResult => {
