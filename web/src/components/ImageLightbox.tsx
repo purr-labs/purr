@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { TriangleAlert, X } from "lucide-react";
 import { css, cva, cx } from "styled-system/css";
 import { button } from "styled-system/recipes";
 import { IconButton, Segmented, type SegmentedOption } from "@/ui";
 import { pushDismissible } from "../lib/dismissStack.ts";
+import { sanitizeMermaidSvg, scopeSvgIds } from "../lib/mermaid.ts";
 import { closeLightbox, useUi } from "../store.ts";
 import { Spinner } from "./Spinner.tsx";
 
@@ -140,6 +141,43 @@ const lightboxImageRecipe = cva({
   },
 });
 
+const lightboxSvgRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    background: "bg",
+    borderRadius: "md",
+    padding: "6",
+    boxShadow: "pop",
+    "& svg": {
+      display: "block",
+      height: "auto",
+    },
+  },
+  variants: {
+    zoom: {
+      fit: {
+        maxWidth: "full",
+        maxHeight: "full",
+        cursor: "zoom-in",
+        "& svg": {
+          maxWidth: "full",
+          maxHeight: "[calc(100vh - 120px)]",
+        },
+      },
+      actual: {
+        maxWidth: "none",
+        maxHeight: "none",
+        cursor: "zoom-out",
+        "& svg": {
+          maxWidth: "none",
+        },
+      },
+    },
+  },
+});
+
 const statusBoxRecipe = cva({
   base: {
     // oxlint-disable-next-line @pandacss/no-margin-properties -- centers loading/error message in flex viewport
@@ -178,6 +216,15 @@ export const ImageLightbox = (): ReactNode => {
   const [error, setError] = useState(false);
   const [dims, setDims] = useState<{ width: number; height: number } | null>(null);
 
+  const lightboxId = useId();
+  const sanitizedSvg = useMemo(
+    () =>
+      image?.svgHtml
+        ? { __html: scopeSvgIds(sanitizeMermaidSvg(image.svgHtml), `lb-${lightboxId}`) }
+        : null,
+    [image?.svgHtml, lightboxId],
+  );
+
   // Close on Escape via the shared dismiss stack so tooltips inside the
   // lightbox peel off first rather than racing a second capture listener.
   useEffect(() => {
@@ -185,9 +232,21 @@ export const ImageLightbox = (): ReactNode => {
     return pushDismissible(closeLightbox);
   }, [image]);
 
+  useEffect(() => {
+    setZoom("fit");
+    setLoaded(false);
+    setError(false);
+    setDims(null);
+  }, [image]);
+
   if (!image) return null;
 
-  const displayName = image.title || image.alt || image.url.split("/").pop() || "Image";
+  const isInlineSvg = sanitizedSvg !== null;
+  const displayName =
+    image.title ||
+    image.alt ||
+    (image.url ? image.url.split("/").pop() : undefined) ||
+    (isInlineSvg ? "Mermaid diagram" : "Image");
 
   return (
     <div
@@ -211,7 +270,7 @@ export const ImageLightbox = (): ReactNode => {
           )}
         </div>
         <div className={actionsClass}>
-          {loaded && !error && (
+          {(isInlineSvg || (loaded && !error)) && (
             <Segmented<"fit" | "actual">
               value={zoom}
               onValueChange={setZoom}
@@ -220,15 +279,17 @@ export const ImageLightbox = (): ReactNode => {
               aria-label="Zoom mode"
             />
           )}
-          <a
-            href={image.url}
-            target="_blank"
-            rel="noreferrer"
-            className={cx(button({ variant: "ghost", size: "sm" }), openExternalLinkClass)}
-            aria-label="Open original image in new tab"
-          >
-            Open external
-          </a>
+          {image.url && (
+            <a
+              href={image.url}
+              target="_blank"
+              rel="noreferrer"
+              className={cx(button({ variant: "ghost", size: "sm" }), openExternalLinkClass)}
+              aria-label="Open original image in new tab"
+            >
+              Open external
+            </a>
+          )}
           <IconButton
             variant="ghost"
             size="sm"
@@ -245,14 +306,14 @@ export const ImageLightbox = (): ReactNode => {
           if (e.target === e.currentTarget) closeLightbox();
         }}
       >
-        {!loaded && !error && (
+        {!isInlineSvg && !loaded && !error && (
           <div className={statusBoxRecipe({ tone: "loading" })}>
             <Spinner size="lg" />
             <span>Loading image…</span>
           </div>
         )}
 
-        {error && (
+        {!isInlineSvg && error && (
           <div className={statusBoxRecipe({ tone: "error" })}>
             <span>
               <TriangleAlert size={14} className={warningIconClass} aria-hidden="true" />
@@ -267,25 +328,35 @@ export const ImageLightbox = (): ReactNode => {
             if (e.target === e.currentTarget) closeLightbox();
           }}
         >
-          <img
-            src={image.url}
-            alt={image.alt ?? ""}
-            title={zoom === "fit" ? "Click to zoom to 100%" : "Click to fit to window"}
-            className={lightboxImageRecipe({ zoom })}
-            style={{
-              display: error ? "none" : "block",
-              opacity: loaded ? 1 : 0,
-            }}
-            onClick={() => setZoom((z) => (z === "fit" ? "actual" : "fit"))}
-            onLoad={(e) => {
-              setLoaded(true);
-              setDims({
-                width: e.currentTarget.naturalWidth,
-                height: e.currentTarget.naturalHeight,
-              });
-            }}
-            onError={() => setError(true)}
-          />
+          {isInlineSvg ? (
+            <div
+              data-lightbox-svg=""
+              title={zoom === "fit" ? "Click to zoom to 100%" : "Click to fit to window"}
+              className={lightboxSvgRecipe({ zoom })}
+              onClick={() => setZoom((z) => (z === "fit" ? "actual" : "fit"))}
+              dangerouslySetInnerHTML={sanitizedSvg}
+            />
+          ) : (
+            <img
+              src={image.url}
+              alt={image.alt ?? ""}
+              title={zoom === "fit" ? "Click to zoom to 100%" : "Click to fit to window"}
+              className={lightboxImageRecipe({ zoom })}
+              style={{
+                display: error ? "none" : "block",
+                opacity: loaded ? 1 : 0,
+              }}
+              onClick={() => setZoom((z) => (z === "fit" ? "actual" : "fit"))}
+              onLoad={(e) => {
+                setLoaded(true);
+                setDims({
+                  width: e.currentTarget.naturalWidth,
+                  height: e.currentTarget.naturalHeight,
+                });
+              }}
+              onError={() => setError(true)}
+            />
+          )}
         </div>
       </div>
     </div>

@@ -213,14 +213,25 @@ const isAllowedUrl = (url: string): boolean => {
   return /^(?:https?|mailto)$/i.test(scheme[1] ?? "");
 };
 
-// DOMPurify in DOM/jsdom environments exposes .sanitize directly, while in bare
-// Node environments without global window it acts as a factory function.
+// Create an isolated DOMPurify instance for Purr's prose sanitizer so its
+// prose-specific hooks (e.g. stripping non-swatch `style` attributes) never
+// pollute the default `DOMPurify` singleton used internally by libraries like
+// Mermaid.
 const purify =
-  typeof DOMPurify.sanitize === "function"
-    ? DOMPurify
-    : typeof window !== "undefined"
-      ? DOMPurify(window)
-      : DOMPurify;
+  typeof window !== "undefined" && typeof DOMPurify === "function" ? DOMPurify(window) : DOMPurify;
+
+/**
+ * Registers a hook on Purr's dedicated prose DOMPurify instance (used by
+ * `markdown.ts` for `<ol start>` and trusted parser-emitted `<img>` tracking).
+ */
+export const addProseSanitizeHook = (
+  entryPoint: "beforeSanitizeAttributes" | "afterSanitizeAttributes",
+  hookFunction: (node: Element) => void,
+): void => {
+  if (typeof purify.addHook === "function") {
+    purify.addHook(entryPoint, hookFunction);
+  }
+};
 
 const isCanonicalColorSwatch = (node: Element): boolean =>
   node.tagName.toLowerCase() === "span" &&
