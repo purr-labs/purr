@@ -3013,8 +3013,54 @@ export interface GhAccountsPayload {
   accounts: { name: string; active: boolean }[];
 }
 
+/**
+ * A change a local provider offers to open, as the landing page lists it: opened by its ref.
+ * `tour`: the change comes with a guided tour.
+ */
+export interface LocalChangeOfferPayload {
+  ref: PrRefPayload;
+  title: string;
+  tour: boolean;
+}
+
+/** A place in the demo's change the tour points at. */
+export interface DemoTourPlace {
+  path: string;
+  line: number;
+}
+
+/** The demo's provider: its session fields (under `provider.demo`) carry the tour. */
+export const DEMO_PROVIDER = "demo";
+
+/** The operations the demo's provider declares, each run as `POST …/demo/<name>`. */
+export const DEMO_OPERATIONS = ["push", "merge", "reset"] as const;
+
+export type DemoOperation = (typeof DEMO_OPERATIONS)[number];
+
+/** Why the demo refuses the author's push in its present state: merged, or pushed already. */
+export type DemoPushRefusal = "merged" | "pushed";
+
+/** What the demo's session carries under `provider.demo`: which version it shows, and where the tour points. */
+export interface DemoTourPayload {
+  /** Whether the author pushed the new version. */
+  pushed: boolean;
+  /** Whether the change was merged (after a push or not). */
+  merged: boolean;
+  /** Why the provider refuses a push now, or null when it takes one. */
+  pushRefusal: DemoPushRefusal | null;
+  targets: {
+    movedSource: DemoTourPlace;
+    movedTarget: DemoTourPlace;
+    valueFlow: DemoTourPlace & { column: number; symbol: string };
+    /** The open review threads the tour asks the reviewer to resolve or answer. */
+    inboxThreads: readonly string[];
+  };
+}
+
 export interface BootPayload extends Partial<AuthPayload> {
   initialPr: PrRefPayload | null;
+  /** The changes the server's local providers offer to open, in registration order. */
+  localChanges: LocalChangeOfferPayload[];
   launchError?: { target: string; message: string } | null;
   currentRepo: string | null;
   viewer: string | null;
@@ -4722,9 +4768,20 @@ export const reviewPublishedEventSchema: z.ZodType<ReviewPublishedEvent> = z.obj
  */
 export interface WriteReceipt {
   committed: number;
+  /**
+   * The change the write made in its own change's place (a provider's declared operation), after
+   * which that change is no longer served: opened by this ref.
+   */
+  replacedBy?: PrRefPayload;
   ack?: ProcessStamp;
   queued?: true;
   outbox?: true;
+}
+
+/** A provider's declared operation's answer: the change it made in its own change's place, if any. */
+export interface DeclaredOperationAnswer {
+  ok: true;
+  replacedBy?: PrRefPayload;
 }
 
 /**

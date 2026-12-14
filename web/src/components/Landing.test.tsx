@@ -17,7 +17,12 @@ const renderLanding = (payload: RecentPrsPayload, scope = "all"): void => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(recentPrsKey(), payload);
-  client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: null });
+  client.setQueryData(bootKey(), {
+    initialPr: null,
+    localChanges: [],
+    currentRepo: null,
+    viewer: null,
+  });
   client.setQueryData(
     browseKey({
       scope,

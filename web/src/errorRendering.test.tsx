@@ -8,6 +8,7 @@ import { PrBrowser } from "./components/PrBrowser.tsx";
 import {
   GITHUB_CAPABILITIES,
   emptyReview,
+  makeAuth,
   makeSession,
   onlineConnectivity,
   resetUi,
@@ -43,7 +44,7 @@ const scopes: PrActingPayload["scopes"] = {
 const toUrlString = (input: RequestInfo | URL): string =>
   typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 
-const jsonResponse = (status: number, body: Record<string, unknown>): Response =>
+const jsonResponse = (status: number, body: object): Response =>
   new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json" },
@@ -79,15 +80,18 @@ describe("Error rendering on web error surfaces", () => {
           return Promise.resolve(
             jsonResponse(200, {
               initialPr: null,
+              localChanges: [],
               currentRepo: "octo/sec",
               viewer: "testuser",
               historyPolicy: "eager",
             }),
           );
         }
-        if (url.includes("/api/recent-prs")) {
+        if (url.includes("/api/prs/recent")) {
           return Promise.resolve(jsonResponse(200, { prs: [] }));
         }
+        // The landing, shown once a refused tab closes, reads the accounts.
+        if (url.endsWith("/api/auth")) return Promise.resolve(jsonResponse(200, makeAuth()));
         if (url.includes("/api/connectivity")) {
           return Promise.resolve(jsonResponse(200, { online: true }));
         }
@@ -103,6 +107,7 @@ describe("Error rendering on web error surfaces", () => {
     });
     client.setQueryData(bootKey(), {
       initialPr: null,
+      localChanges: [],
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
@@ -312,6 +317,24 @@ describe("Error rendering on web error surfaces", () => {
     expect(useUi.getState().pr).toEqual(prRef);
   });
 
+  it("a session refused as no longer served is escaped with why: the tab closes", async () => {
+    renderAppWithError(404, { code: "unserved-change", error: "demo serves no change" });
+    await waitFor(() => expect(useUi.getState().tabs).toEqual([]));
+    expect(useUi.getState().toast?.message).toBe(
+      "Could not open octo/sec#1: demo serves no change",
+    );
+  });
+
+  it("a followed tour change refused as no longer served closes with no report of it", async () => {
+    renderAppWithError(404, { code: "unserved-change", error: "demo serves no change" });
+    act(() => {
+      useUi.setState({ tourFollowed: [prRef.locator] });
+    });
+    await waitFor(() => expect(useUi.getState().tabs).toEqual([]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(useUi.getState().toast).toBeNull();
+  });
+
   describe("a tab whose pinned identity the keychain refused (PR 4c-2a)", () => {
     const REFUSED =
       "The system keychain didn't let purr open the saved GitHub sign-in for @hubot. Unlock it and choose Try again.";
@@ -510,6 +533,7 @@ describe("Error rendering on web error surfaces", () => {
           return Promise.resolve(
             jsonResponse(200, {
               initialPr: null,
+              localChanges: [],
               currentRepo: "octo/sec",
               viewer: "testuser",
               historyPolicy: "eager",
@@ -534,6 +558,7 @@ describe("Error rendering on web error surfaces", () => {
     });
     client.setQueryData(bootKey(), {
       initialPr: null,
+      localChanges: [],
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
@@ -569,6 +594,7 @@ describe("Error rendering on web error surfaces", () => {
     });
     client.setQueryData(bootKey(), {
       initialPr: null,
+      localChanges: [],
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
@@ -619,6 +645,7 @@ describe("Error rendering on web error surfaces", () => {
     });
     client.setQueryData(bootKey(), {
       initialPr: null,
+      localChanges: [],
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
@@ -665,6 +692,7 @@ describe("Error rendering on web error surfaces", () => {
     });
     client.setQueryData(bootKey(), {
       initialPr: null,
+      localChanges: [],
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
@@ -709,6 +737,7 @@ describe("Error rendering on web error surfaces", () => {
     });
     client.setQueryData(bootKey(), {
       initialPr: null,
+      localChanges: [],
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
@@ -794,6 +823,7 @@ describe("Error rendering on web error surfaces", () => {
     });
     client.setQueryData(bootKey(), {
       initialPr: null,
+      localChanges: [],
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
@@ -849,6 +879,7 @@ describe("Error rendering on web error surfaces", () => {
             return Promise.resolve(
               jsonResponse(200, {
                 initialPr: null,
+                localChanges: [],
                 state: "unverified",
                 currentRepo: "octo/sec",
                 viewer: null,
@@ -859,6 +890,7 @@ describe("Error rendering on web error surfaces", () => {
           return Promise.resolve(
             jsonResponse(200, {
               initialPr: prRef,
+              localChanges: [],
               state: "signed-in",
               currentRepo: "octo/sec",
               viewer: "octocat",
@@ -905,6 +937,7 @@ describe("Error rendering on web error surfaces", () => {
     act(() => {
       queryClient.setQueryData(bootKey(), {
         initialPr: prRef,
+        localChanges: [],
         state: "signed-in",
         currentRepo: "octo/sec",
         viewer: "octocat",
@@ -926,6 +959,7 @@ describe("Error rendering on web error surfaces", () => {
           return Promise.resolve(
             jsonResponse(200, {
               initialPr: null,
+              localChanges: [],
               state: "signed-in",
               launchError: { target: "bad-branch", message: "no pull requests found" },
               currentRepo: "octo/sec",
@@ -970,6 +1004,7 @@ describe("Error rendering on web error surfaces", () => {
   it("launchError toast is NOT shown when a tab is already open", async () => {
     queryClient.setQueryData(bootKey(), {
       initialPr: null,
+      localChanges: [],
       state: "signed-in",
       launchError: { target: "bad-branch", message: "no pull requests found" },
       currentRepo: "octo/sec",
@@ -1008,6 +1043,7 @@ describe("Error rendering on web error surfaces", () => {
           return Promise.resolve(
             jsonResponse(200, {
               initialPr: null,
+              localChanges: [],
               currentRepo: "octo/sec",
               viewer: "testuser",
               historyPolicy: "eager",
@@ -1055,6 +1091,7 @@ describe("Error rendering on web error surfaces", () => {
     });
     client.setQueryData(bootKey(), {
       initialPr: null,
+      localChanges: [],
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",

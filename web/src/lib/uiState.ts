@@ -57,6 +57,7 @@ import type { LastSeenMark } from "./activity.ts";
 import { asDraftMetaMap, asDrafts, flushActiveDrafts, type DraftMeta } from "./drafts.ts";
 import { isColorVisionPref, type ColorVisionPref } from "./colorVision.ts";
 import { isDiscoveryHintId, type DiscoveryHintId } from "./discovery.ts";
+import { isTourStepId, type TourStepId } from "./demoTour.ts";
 import { isIntralineStylePref, type IntralineStylePref } from "./intralineStyle.ts";
 import { isFileSortMode, isSortDirection, type FileSortMode, type SortDirection } from "./files.ts";
 import { isViewMode, type ViewMode } from "./hash.ts";
@@ -198,6 +199,10 @@ export interface GlobalUiState {
   dismissedHints?: DiscoveryHintId[];
   guideSeen?: boolean;
   seenReleaseIds?: string[] | null;
+  /** The demo tour's steps the user has done, in the order they did them. */
+  tourSteps?: TourStepId[];
+  /** Whether the landing's offer of the demo was dismissed. */
+  tourOfferDismissed?: boolean;
   /** Preferred surface placement for Down the Rabbit Hole ("dock" | "peek" | "inspector"). */
   rabbitHolePlacement?: RabbitHolePlacement;
   /** Height in pixels of the docked bottom Rabbit Hole drawer (default 280). */
@@ -633,6 +638,11 @@ const asDismissedHints = (value: unknown): DiscoveryHintId[] | undefined => {
   return Array.from(seen);
 };
 
+const asTourSteps = (value: unknown): TourStepId[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  return Array.from(new Set(value.filter(isTourStepId)));
+};
+
 const asSeenReleaseIds = (value: unknown): string[] | null | undefined => {
   if (value === null) return null;
   if (!Array.isArray(value)) return undefined;
@@ -710,6 +720,8 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "dismissedHints", asDismissedHints(raw.dismissedHints));
   set(out, "guideSeen", asBoolean(raw.guideSeen));
   set(out, "seenReleaseIds", asSeenReleaseIds(raw.seenReleaseIds));
+  set(out, "tourSteps", asTourSteps(raw.tourSteps));
+  set(out, "tourOfferDismissed", asBoolean(raw.tourOfferDismissed));
   set(out, "rabbitHolePlacement", asGuarded(raw.rabbitHolePlacement, isRabbitHolePlacement));
   set(out, "rabbitHoleDockHeight", asFiniteNumber(raw.rabbitHoleDockHeight));
   set(out, "rabbitHolePeekWidth", asFiniteNumber(raw.rabbitHolePeekWidth));

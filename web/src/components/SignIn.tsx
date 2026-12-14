@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { css } from "styled-system/css";
 import { Stack, Text } from "@/ui";
+import { DemoOfferFooter } from "./DemoOffer.tsx";
 import { SignInOptions } from "./SignInOptions.tsx";
 
 const containerClass = css({
@@ -42,6 +43,7 @@ export const SignIn = (): ReactNode => {
           </Text>
         </Stack>
         <SignInOptions />
+        <DemoOfferFooter />
       </div>
     </main>
   );

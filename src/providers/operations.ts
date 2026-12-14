@@ -403,6 +403,18 @@ export class EmptyReviewError extends Error {
 }
 
 /**
+ * A declared operation the change's present state does not allow (a new version of a change
+ * already merged, a second new version), refused with nothing written: its message is the
+ * provider's own explanation.
+ */
+export class OperationRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OperationRefusedError";
+  }
+}
+
+/**
  * A review's overall comment the provider will not set (some reviews cannot take one once
  * started without it). The comment is still sent on submit.
  */
@@ -637,6 +649,14 @@ export interface LocalReviewWrites {
 }
 
 /**
+ * What a declared operation made: the number of the change it published in this one's place
+ * (`publishLocalChange`), after which the provider no longer serves this one.
+ */
+export interface DeclaredOutcome {
+  readonly replacedBy?: number;
+}
+
+/**
  * The source of a change whose provider serves it with no identity: its operations, bound to the
  * change when it was opened, and its own fetch. Nothing reachable from it holds an account, a
  * lease, a token or a transport.
@@ -657,9 +677,10 @@ export interface LocalSource {
   recover?(): Promise<void>;
   /**
    * The operations the provider declares on the change, by name: each runs in the change's write
-   * lane, with the request's JSON body. Their names are the registration's `declares`.
+   * lane, with the request's JSON body, and answers what it made (`DeclaredOutcome`). Their names
+   * are the registration's `declares`.
    */
-  readonly declared?: Readonly<Record<string, (input: unknown) => Promise<void>>>;
+  readonly declared?: Readonly<Record<string, (input: unknown) => Promise<DeclaredOutcome | void>>>;
   /** What the change's session payload carries for its provider, under `provider[<name>]`. */
   sessionFields?(): Promise<unknown>;
 }

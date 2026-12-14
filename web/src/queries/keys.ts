@@ -1604,6 +1604,8 @@ export type Resolution = "locator" | "pasted";
 export const resolvePrKey = (as: Resolution, text: string) =>
   ["global", "resolve-pr", as, text] as const;
 export const bootKey = () => accountKey(["global", "boot"] as const);
+/** Every account's landing data (`bootKey`). */
+export const bootPrefix = ["global", "boot"] as const;
 
 export const authKey = () => accountKey(["global", "auth"] as const);
 

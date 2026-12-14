@@ -95,6 +95,7 @@ import {
   type HelpTab,
 } from "./lib/discovery.ts";
 import type { ShortcutGateSnapshot } from "./lib/shortcuts.ts";
+import type { TourStepId } from "./lib/demoTour.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
 import { applyBranchRules, makeContiguous } from "./lib/branchGroups.ts";
@@ -530,6 +531,12 @@ export interface ToastState {
  * Later changes what a tab shows, so a tab is its id, never the commit it
  * happens to show. Client state only: no route ever sees it.
  */
+/** What a moved-code comparison dialog shows: from `change`'s review, or commit tab `commit`. */
+export interface MoveComparisonShown {
+  readonly change: string;
+  readonly commit: string | null;
+}
+
 export type CommitTab = CommitRefPayload & {
   tab: string;
   /**
@@ -784,6 +791,15 @@ export interface UiState extends PrSnapshot {
   guideSeen: boolean;
   /** Seen What's New release IDs (`null` before first-boot baseline seed); persisted globally. */
   seenReleaseIds: readonly string[] | null;
+  /** The demo tour's steps the user has done; persisted globally. */
+  tourSteps: readonly TourStepId[];
+  /** Whether the landing's offer of the demo was dismissed; persisted globally. */
+  tourOfferDismissed: boolean;
+  /**
+   * Tour changes opened by a ref this window learned, by locator, until their session first
+   * answers (`useTourFollow`): one refused as replaced since is followed to the change offered now.
+   */
+  tourFollowed: readonly string[];
   /** Hides whitespace-only diff changes (derived server-side from the shown diff); persisted, applies globally. */
   hideWhitespace: boolean;
   /**
@@ -861,6 +877,12 @@ export interface UiState extends PrSnapshot {
    */
   tabRouteVia: Readonly<Record<string, readonly string[]>>;
   rabbitHole: RabbitHoleSeed | null;
+  /**
+   * What the open moved-code comparison dialog compares, or null: the change whose diff it came
+   * from, and the commit tab it was opened over (`activeCommit`'s oid), else null for the change's
+   * own review. Set by the dialog itself while it is shown (`showMoveComparison`).
+   */
+  moveComparisonOpen: MoveComparisonShown | null;
   rabbitHoleHistory: readonly RabbitHoleSeed[];
   rabbitHolePlacement: RabbitHolePlacement;
   rabbitHoleDockHeight: number;
@@ -1213,6 +1235,9 @@ export const useUi = create<UiState>(() => ({
   dismissedHints: saved.dismissedHints ?? [],
   guideSeen: saved.guideSeen ?? false,
   seenReleaseIds: saved.seenReleaseIds ?? null,
+  tourSteps: saved.tourSteps ?? [],
+  tourOfferDismissed: saved.tourOfferDismissed ?? false,
+  tourFollowed: [],
   hideWhitespace: readBootWhitespaceMode() === "hidden",
   wrap: initialWrap(),
   sidebarOpen: initialSidebarOpen(),
@@ -1234,6 +1259,7 @@ export const useUi = create<UiState>(() => ({
   autoGroupByBranch: readGlobal().autoGroupByBranch ?? true,
   autoGroupByTitle: readGlobal().autoGroupByTitle ?? true,
   rabbitHole: null,
+  moveComparisonOpen: null,
   rabbitHoleHistory: [],
   rabbitHolePlacement: saved.rabbitHolePlacement ?? "dock",
   rabbitHoleDockHeight: saved.rabbitHoleDockHeight ?? 280,
@@ -3698,6 +3724,17 @@ export const registerBlobBlame = (panelId: string, toggle: () => void): (() => v
   };
 };
 
+/**
+ * A moved-code comparison dialog shows `shown`: `moveComparisonOpen` names it until the answer is
+ * called (the dialog closes), unless another dialog opened meanwhile.
+ */
+export const showMoveComparison = (shown: MoveComparisonShown): (() => void) => {
+  useUi.setState({ moveComparisonOpen: shown });
+  return () => {
+    if (useUi.getState().moveComparisonOpen === shown) useUi.setState({ moveComparisonOpen: null });
+  };
+};
+
 export const toggleDiffBlameGutter = (): void => {
   useUi.setState((state) => ({ blameGutterOpen: !state.blameGutterOpen }));
 };
@@ -3940,6 +3977,40 @@ export const dismissDiscoveryHint = (id: DiscoveryHintId): void => {
   const dismissedHints = [...current, id];
   useUi.setState({ dismissedHints });
   persistGlobal({ dismissedHints });
+};
+
+/** Records that the user did tour step `id`, once. */
+export const recordTourStep = (id: TourStepId): void => {
+  const current = useUi.getState().tourSteps;
+  if (current.includes(id)) return;
+  const tourSteps = [...current, id];
+  useUi.setState({ tourSteps });
+  persistGlobal({ tourSteps });
+};
+
+/** Forgets every tour step the user did, so the tour starts over. */
+export const clearTourSteps = (): void => {
+  useUi.setState({ tourSteps: [] });
+  persistGlobal({ tourSteps: [] });
+};
+
+/** Follows tour change `locator` until its session first answers (`tourFollowed`). */
+export const followTourChange = (locator: string): void => {
+  const current = useUi.getState().tourFollowed;
+  if (!current.includes(locator)) useUi.setState({ tourFollowed: [...current, locator] });
+};
+
+/** Stops following tour changes whose locator `ends` picks. */
+export const endTourFollows = (ends: (locator: string) => boolean): void => {
+  const current = useUi.getState().tourFollowed;
+  const kept = current.filter((locator) => !ends(locator));
+  if (kept.length !== current.length) useUi.setState({ tourFollowed: kept });
+};
+
+/** Hides the landing's offer of the demo for good. */
+export const dismissTourOffer = (): void => {
+  useUi.setState({ tourOfferDismissed: true });
+  persistGlobal({ tourOfferDismissed: true });
 };
 
 export const markGuideSeen = (): void => {

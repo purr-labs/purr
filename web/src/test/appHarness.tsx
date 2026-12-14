@@ -54,7 +54,8 @@ const isReviewPayload = (val: SessionPayload | ReviewPayload): val is ReviewPayl
   "reviews" in val;
 
 export const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy"> & Partial<BootPayload>,
+  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy" | "localChanges"> &
+    Partial<BootPayload>,
   sessionOrReview: SessionPayload | ReviewPayload = defaultSession(),
   seed?: ((client: QueryClient) => void) | MergeBoxPayload,
 ): void => {
@@ -64,6 +65,7 @@ export const renderApp = (
   installSingleIdentityScope([client, queryClient]);
   client.setQueryData(bootKey(), {
     currentRepo: null,
+    localChanges: [],
     viewer: null,
     historyPolicy: "eager",
     ...boot,

@@ -68,7 +68,7 @@ import {
   useMoves,
   useSession,
 } from "../queries.ts";
-import { useUi } from "../store.ts";
+import { showMoveComparison, useUi } from "../store.ts";
 import { css, cva, cx, sva } from "styled-system/css";
 import { Button, IconButton, Spacer } from "@/ui";
 import { Spinner } from "./Spinner.tsx";
@@ -753,6 +753,14 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
 
   const scope = useUi((s) => s.scope ?? "head");
   const pr = useUi((s) => s.pr);
+  const change = pr?.locator;
+  // A commit tab opened over the change shows its own diff: the comparison is of that commit.
+  const commit = useUi((s) => s.activeCommit?.oid ?? null);
+  // Shown while mounted: what follows what the user reads knows which comparison is open.
+  useEffect(
+    () => (change === undefined ? undefined : showMoveComparison({ change, commit })),
+    [change, commit],
+  );
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const openedHideWhitespaceRef = useRef(hideWhitespace);
   const { data: session } = useSession();

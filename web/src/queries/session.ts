@@ -529,7 +529,7 @@ const useSessionAnswer = (flag: (session: SessionPayload) => boolean): boolean |
  * `useSessionAnswer`, false until the session has loaded: a surface the answer gates never
  * shows, not even briefly.
  */
-const useSessionFlag = (flag: (session: SessionPayload) => boolean): boolean =>
+export const useSessionFlag = (flag: (session: SessionPayload) => boolean): boolean =>
   useSessionAnswer(flag) === true;
 
 /** Whether the routed PR's provider offers `capability`: its session's answer. */

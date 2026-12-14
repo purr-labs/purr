@@ -5,6 +5,7 @@ import { diffPrefix, identityPrefix } from "./queries/keys.ts";
 // the zustand store, so these are plain functions rather than hooks.
 
 import type {
+  DeclaredOperationAnswer,
   ProviderCapability,
   AttachmentPayload,
   CheckAnnotationPayload,
@@ -657,13 +658,15 @@ const openForWrite = async (pr: PrLocated, again: boolean): Promise<void> => {
  * as: its answer, or, committed with its answer lost, `committed(outcome)` (never sent
  * again): a write its outcome confirmed committed succeeds, with nothing read for it. A refusal
  * throws the server's own error; a write that may have run, or that another owner took over,
- * throws `WriteNotSettledError` and is offered again by its caller, which keeps the draft.
+ * throws `WriteNotSettledError` (`unknownText` when nothing can tell whether it ran) and is
+ * offered again by its caller, which keeps the draft.
  */
 const settledReviewWrite = async <R, C>(
   pr: PrLocated,
   request: (operation: Operation) => Promise<R>,
   committed: (outcome: CommittedOutcome) => C,
   binding: WriteBinding,
+  unknownText: string = MAY_NOT_BE_POSTED_TEXT,
 ): Promise<R | C> => {
   const outcome = await sendReviewWrite(pr, request, (again) => openForWrite(pr, again), binding);
   if (outcome.kind === "answered") return outcome.answer;
@@ -677,7 +680,7 @@ const settledReviewWrite = async <R, C>(
     needAll(pr, "fresh");
     throw new WriteNotSettledError(REOPENED_TEXT);
   }
-  throw new WriteNotSettledError(MAY_NOT_BE_POSTED_TEXT);
+  throw new WriteNotSettledError(unknownText);
 };
 
 /**
@@ -4086,6 +4089,49 @@ const operationIn = (payload: Record<string, unknown>): MergeOperationView | nul
     ? // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own MergeOperationView, checked by its identifying fields
       (candidate as MergeOperationView)
     : null;
+};
+
+/**
+ * Sends operation `name` that the change's provider declares (`POST <change>/<provider>/<name>`)
+ * as every local write is settled (`settledReviewWrite`): under its operation id, so an answer
+ * lost on the way is looked up (`…/review/ops/<id>`) and an operation that ran succeeds, never
+ * reported failed nor run again. Answers the change it made in this one's place, if it made one.
+ */
+export const sendProviderOperation = async (
+  pr: PrTab,
+  provider: string,
+  name: string,
+): Promise<DeclaredOperationAnswer> => {
+  const binding = await beginWriteGesture(pr);
+  return await settledReviewWrite(
+    pr,
+    (operation) =>
+      post<DeclaredOperationAnswer>(
+        withOperation(prUrl(pr, `/${provider}/${name}`), operation),
+        undefined,
+        operation.binding,
+      ),
+    // Settled from its lookup: what its receipt names.
+    ({ receipt }): DeclaredOperationAnswer => ({
+      ok: true,
+      ...(receipt.replacedBy === undefined ? {} : { replacedBy: receipt.replacedBy }),
+    }),
+    binding,
+    MAY_NOT_BE_SAVED_TEXT,
+  );
+};
+
+/**
+ * `sendProviderOperation`, then the change refreshed as Refresh refreshes it: the operation may
+ * move the change or its state.
+ */
+export const runProviderOperation = async (
+  pr: PrTab,
+  provider: string,
+  name: string,
+): Promise<void> => {
+  await sendProviderOperation(pr, provider, name);
+  await refreshPr(pr, true, { quiet: true });
 };
 
 export const mergePullRequest = (input: MergeRequestBody): Promise<MergeResultPayload> => {

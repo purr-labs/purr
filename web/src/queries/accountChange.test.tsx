@@ -395,6 +395,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
       initialPr: null,
       currentRepo: null,
       historyPolicy: "eager" as const,
+      localChanges: [],
     });
     openPr(prA, { title: "Enterprise PR", state: "OPEN", asOf: "2026-01-01T00:00:00Z" });
     const { unmount } = render(<Toolbar />, { wrapper: harness.wrapper });

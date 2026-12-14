@@ -193,6 +193,13 @@ export interface ReleasedOperationsHistory {
   get(key: string): ReleasedOperations | undefined;
 }
 
+/**
+ * How long a write's outcome is answered after its change's ownership ended: a released
+ * ownership's (`createReleasedOperations`), and a retired local change's receipts, which are
+ * kept at least this long.
+ */
+export const RELEASED_OPERATIONS_MAX_AGE_MS = 30 * 60 * 1000;
+
 export interface ReleasedOperationsOptions {
   /** How many changes' released ownerships are kept (default 64), the oldest dropped first. */
   limit?: number;
@@ -212,7 +219,7 @@ export const createReleasedOperations = (
   options: ReleasedOperationsOptions = {},
 ): ReleasedOperationsHistory => {
   const limit = options.limit ?? 64;
-  const maxAgeMs = options.maxAgeMs ?? 30 * 60 * 1000;
+  const maxAgeMs = options.maxAgeMs ?? RELEASED_OPERATIONS_MAX_AGE_MS;
   const outcomesLimit = options.outcomesLimit ?? 1024;
   const now = options.now ?? Date.now;
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: released ownerships' outcomes, bounded

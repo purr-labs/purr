@@ -64,7 +64,8 @@ import { App } from "./App.tsx";
 const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
 const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy"> & Partial<BootPayload>,
+  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy" | "localChanges"> &
+    Partial<BootPayload>,
   /** The fixture PR's review — a case that needs threads (the inbox) passes its own. */
   review: ReviewPayload = emptyReview,
   /** Seeds `GET .../merge` for the fixture PR — omit and the merge box (the
@@ -76,6 +77,7 @@ const renderApp = (
   });
   client.setQueryData(bootKey(), {
     currentRepo: null,
+    localChanges: [],
     viewer: null,
     historyPolicy: "eager",
     ...boot,
@@ -112,6 +114,7 @@ const renderAppNoSessions = (
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
+    localChanges: [],
   } satisfies BootPayload);
   client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(connectivityKey, onlineConnectivity);
@@ -286,6 +289,7 @@ const renderAppColdCache = (): void => {
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
+    localChanges: [],
   } satisfies BootPayload);
   client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(connectivityKey, onlineConnectivity);
@@ -521,6 +525,7 @@ describe("Global session navigation and Return to review integration", () => {
       currentRepo: null,
       viewer: null,
       historyPolicy: "eager",
+      localChanges: [],
     } satisfies BootPayload);
     client.setQueryData(sessionKey(fixtureRef), undefined);
     queryClient.setQueryData(sessionKey(fixtureRef), undefined);
@@ -746,6 +751,7 @@ describe("Global session navigation and Return to review integration", () => {
       currentRepo: null,
       viewer: null,
       historyPolicy: "eager",
+      localChanges: [],
     } satisfies BootPayload);
     client.setQueryData(sessionKey(fixtureRef), undefined);
     queryClient.setQueryData(sessionKey(fixtureRef), undefined);
@@ -1242,6 +1248,7 @@ const launchOnSharedClient = (): void => {
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
+    localChanges: [],
   } satisfies BootPayload);
   queryClient.setQueryData(recentPrsKey(), { prs: [] });
   queryClient.setQueryData(connectivityKey, onlineConnectivity);
