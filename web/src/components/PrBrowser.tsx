@@ -580,11 +580,11 @@ const bannerRecipe = cva({
     tone: {
       warn: {
         color: "yellow",
-        background: "[color-mix(in srgb, {colors.yellow} 12%, transparent)]",
+        background: "[color-mix(in srgb, {colors.yellow} 12%, {colors.bg})]",
       },
       error: {
         color: "red",
-        background: "[color-mix(in srgb, {colors.red} 12%, transparent)]",
+        background: "[color-mix(in srgb, {colors.red} 12%, {colors.bg})]",
       },
     },
   },
@@ -705,7 +705,7 @@ const checkboxRecipe = cva({
     // oxlint-disable-next-line @pandacss/no-margin-properties -- reset global checkbox margin
     margin: "0",
     cursor: "pointer",
-    opacity: "[var(--browse-control-opacity, 0.45)]",
+    opacity: "[var(--browse-control-opacity, 1)]",
     transition: "[opacity 150ms ease-out]",
     "&:hover, &:focus-visible, &:checked, &[data-indeterminate]": {
       opacity: "[1]",
@@ -732,7 +732,7 @@ export const rowRecipe = cva({
     },
     "&:not([data-selected]):not([data-has-selection]):hover [data-row-checkbox], &:not([data-selected]):not([data-has-selection]):focus-within [data-row-checkbox]":
       {
-        opacity: "[0.9]",
+        opacity: "[1]",
       },
     "&:hover [data-browse-part='row-actions'] button, &:focus-within [data-browse-part='row-actions'] button, &[data-active] [data-browse-part='row-actions'] button":
       {
@@ -822,7 +822,7 @@ const checksToneRecipe = cva({
       success: { color: "green" },
       failing: { color: "red" },
       pending: { color: "yellow" },
-      unknown: { color: "[var(--browse-no-checks-color, {colors.border.muted})]" },
+      unknown: { color: "text.muted" },
     },
   },
 });
@@ -914,7 +914,7 @@ const stackLayerClass = css({
   fontWeight: "semibold",
   fontVariantNumeric: "tabular-nums",
   color: "purple",
-  background: "[color-mix(in srgb, {colors.purple} 14%, transparent)]",
+  background: "[color-mix(in srgb, {colors.purple} 14%, {colors.bg})]",
 });
 
 const targetBranchClass = css({
@@ -969,7 +969,7 @@ export const labelChipClass = css({
   paddingBlock: "0",
   paddingInline: "3.5",
   fontSize: "small",
-  color: "text.muted",
+  color: "text",
   background: "control.bg",
   boxSizing: "border-box",
   maxWidth: "[calc(14ch + 18px)]",
@@ -990,7 +990,7 @@ export const labelsMoreClass = css({
   paddingBlock: "0",
   paddingInline: "3.5",
   fontSize: "small",
-  color: "text.muted",
+  color: "text",
   background: "control.bg",
   boxSizing: "border-box",
   whiteSpace: "nowrap",
@@ -1063,7 +1063,7 @@ export const rowActionsInnerClass = css({
     paddingBlock: "px",
     paddingInline: "2.5",
     cursor: "pointer",
-    opacity: "[var(--browse-control-opacity, 0.5)]",
+    opacity: "[var(--browse-control-opacity, 1)]",
     "& kbd": {
       font: "[inherit]",
       color: "inherit",
@@ -1978,7 +1978,7 @@ const LabelChips = ({
                 key={label.name}
                 data-browse-chip=""
                 className={labelChipClass}
-                style={{ background: `#${label.color}22` }}
+                style={{ background: `color-mix(in srgb, #${label.color} 13%, var(--bg))` }}
               >
                 {label.name}
               </span>

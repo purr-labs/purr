@@ -126,6 +126,11 @@ describe("ThemePicker", () => {
     expect(document.documentElement.dataset.themeFamily).toBe("tokyo-night");
   });
 
+  it("explains that community themes are adapted for review", () => {
+    render(<ThemePicker />);
+    expect(screen.getByText(/community themes.*contrast/i)).toBeTruthy();
+  });
+
   it("shows the hint that each mode keeps its own pick", () => {
     render(<ThemePicker />);
     expect(screen.getByText(/each mode keeps its own pick/i)).toBeTruthy();

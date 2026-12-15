@@ -1,12 +1,8 @@
+/* Family colors override the mode defaults in tokens.css. Most palettes
+   mix diff fills over their own canvas. Purr and GitHub pin each fill. */
+
 /* ---------- light families ---------- */
 
-/* Purr Light (default light — Primer Obsidian Soft Slate): glare-free alabaster
-   code canvas (`#fbfcfe`) with cool-slate sunken rails (`#f1f3f9`), Purr
-   Indigo primary CTAs (`#4e58be`) and sharper royal-iris accents (`#3b47c9`),
-   pinned airy diff washes, and Primer Obsidian syntax hues (`--hl-fn` wisteria
-   `#7822c4`, `--hl-type` champagne-ochre `#785300`, `--hl-attr` azure `#054fa8`,
-   coral-crimson `--hl-keyword`, emerald `--hl-string`, terracotta `--hl-builtin`
-   `#a12b00`, and sea-teal `--hl-tag`). */
 [data-theme="light"][data-theme-family="purr-light"] {
   --bg: #fbfcfe;
   --bg-sunken: #f1f3f9;
@@ -14,7 +10,7 @@
   --border: #d2d7e3;
   --border-muted: #e5e8f1;
   --text: #181b22;
-  --text-muted: #565e6d;
+  --text-muted: #4c5361;
   --accent: #3b47c9;
   --accent-fg: #ffffff;
   --primary: #4e58be;
@@ -22,30 +18,28 @@
   --primary-hover-mix: #000000;
   --comment-pin-bg: var(--primary);
   --comment-pin-fg: var(--primary-fg);
-  --green: #1a7f37;
-  --red: #cf222e;
-  --yellow: #946200;
-  --purple: #7c3aed;
+  --green: #15672d;
+  --red: #ae1d27;
+  --yellow: #7b5100;
+  --purple: #6d33d1;
   --green-fg: #ffffff;
   --red-fg: #ffffff;
-  --add-bg: #e6f9ec;
-  --add-gutter: #caefd5;
-  --add-emph: #b3e8c2;
-  --del-bg: #fdebeb;
-  --del-gutter: #fad6d6;
-  --del-emph: #f8c5c5;
-  --hl-keyword: #c41e2a;
+  --add-bg: #d8f1e6;
+  --add-gutter: #bae7d1;
+  --add-emph: #b7e6cf;
+  --del-bg: #fce1e5;
+  --del-gutter: #fccdd1;
+  --del-emph: #fccbcf;
+  --hl-keyword: #b41b4e;
   --hl-fn: #7822c4;
-  --hl-type: #785300;
+  --hl-type: #765400;
   --hl-attr: #054fa8;
-  --hl-string: #116128;
-  --hl-builtin: #a12b00;
+  --hl-string: #116121;
+  --hl-builtin: #a72100;
   --hl-comment: #545c6a;
   --hl-tag: #0d6658;
 }
 
-/* Purrsian: pale sand with deeper sandstone rails, turquoise controls,
-   and mint and coral washes for additions and deletions. */
 [data-theme="light"][data-theme-family="purrsian"] {
   --bg: #f5eddb;
   --bg-sunken: #efe5cf;
@@ -55,19 +49,7 @@
   --text: #2b231c;
   --text-muted: #423c32;
   --placeholder-color: #615645;
-  --check-border: var(--text-muted);
   --browse-control-opacity: 0.85;
-  --browse-no-checks-color: var(--text-muted);
-  /* Named session groups keep their colors when status colors change. */
-  --tab-group-blue: #0043d3;
-  --tab-group-purple: #7823a8;
-  --tab-group-teal: #00605c;
-  --tab-group-green: #2a640f;
-  --tab-group-amber: #754b00;
-  --tab-group-coral: #a42617;
-  --tab-group-gray: #4e5766;
-  --tab-group-pink: #a00056;
-  --line-number-color: var(--text-muted);
   --accent: #004a49;
   --accent-fg: #ffffff;
   --primary: #146864;
@@ -88,6 +70,7 @@
   --del-gutter: #ffaea3;
   --del-emph: #ffbab1;
   --find-match-bg: #d4c9fc;
+  --find-current-bg: #76988f;
   --occurrence-bg: #f8d687;
   --hl-keyword: #9f2105;
   --hl-fn: #0043d3;
@@ -99,17 +82,13 @@
   --hl-tag: #6c4e00;
 }
 
-/* Tint-only: every other token in this family already resolves correctly
-   from the :root mode default above (both target <html>); this block just
-   re-pins GitHub's own fixed hex over the shared derivation so the GitHub Light
-   family renders pixel-identical to what GitHub Light has always shipped. */
 [data-theme="light"][data-theme-family="github-light"] {
-  --add-bg: #e6ffec;
-  --add-gutter: #ccffd8;
-  --add-emph: #abf2bf;
-  --del-bg: #ffebe9;
-  --del-gutter: #ffd7d5;
-  --del-emph: #ffc1c0;
+  --add-bg: #dbf3e6;
+  --add-gutter: #bde9d2;
+  --add-emph: #bae8d0;
+  --del-bg: #ffe4e6;
+  --del-gutter: #ffcfd2;
+  --del-emph: #ffcdd0;
 }
 
 [data-theme="light"][data-theme-family="paper"] {
@@ -119,26 +98,25 @@
   --border: #cecdc3;
   --border-muted: #e6e4d9;
   --text: #100f0f;
-  --text-muted: #6c6b67;
-  --accent: #205ea6;
+  --text-muted: #53524e;
+  --accent: #1f5a9f;
   --accent-fg: #ffffff;
   --primary: var(--accent);
   --primary-fg: var(--accent-fg);
   --primary-hover-mix: var(--accent-hover-mix);
-  --green: #5b720a;
-  --red: #af3029;
-  --yellow: #876601;
+  --green: #4c6008;
+  --red: #a42d27;
+  --yellow: #705501;
   --purple: #5e409d;
   --green-fg: #ffffff;
-  --del-emph: color-mix(in srgb, var(--red) 37%, var(--bg));
-  --hl-keyword: #576d05;
-  --hl-fn: #ac4500;
-  --hl-type: #806002;
-  --hl-attr: #5e409d;
-  --hl-string: #00716a;
-  --hl-builtin: #806002;
-  --hl-comment: #676560;
-  --hl-tag: #205ea6;
+  --hl-keyword: #436805;
+  --hl-fn: #ae2f00;
+  --hl-type: #9e03be;
+  --hl-attr: #2c49b1;
+  --hl-string: #006a5d;
+  --hl-builtin: #b70366;
+  --hl-comment: #5f5d58;
+  --hl-tag: #156c28;
 }
 
 [data-theme="light"][data-theme-family="frost"] {
@@ -147,27 +125,26 @@
   --bg-raised: #f5f7fa;
   --border: #bfc7d5;
   --border-muted: #d8dee9;
-  --text: #2e3440;
-  --text-muted: #4c566a;
-  /* Darkened from Nord's #5e81ac so white --accent-fg clears 4.5:1. */
-  --accent: #5579a5;
+  --text: #202630;
+  --text-muted: #444d60;
+  --accent: #3c5675;
   --accent-fg: #ffffff;
   --primary: var(--accent);
   --primary-fg: var(--accent-fg);
   --primary-hover-mix: var(--accent-hover-mix);
-  --green: #437533;
-  --red: #ac4650;
-  --yellow: #896119;
-  --purple: #8a6a9e;
+  --green: #355c28;
+  --red: #8b3941;
+  --yellow: #6e4e14;
+  --purple: #624b70;
   --green-fg: #ffffff;
-  --hl-keyword: #3e5f88;
-  --hl-fn: #6d5097;
-  --hl-type: #256673;
-  --hl-attr: #71517e;
-  --hl-string: #3f6829;
-  --hl-builtin: #904b2c;
-  --hl-comment: #505d78;
-  --hl-tag: #256673;
+  --hl-keyword: #265798;
+  --hl-fn: #6e31c4;
+  --hl-type: #19633e;
+  --hl-attr: #952587;
+  --hl-string: #316219;
+  --hl-builtin: #8b4223;
+  --hl-comment: #4b5771;
+  --hl-tag: #a12846;
 }
 
 [data-theme="light"][data-theme-family="dawn"] {
@@ -176,32 +153,26 @@
   --bg-raised: #fffaf3;
   --border: #cecacd;
   --border-muted: #dfdad9;
-  --text: #575279;
-  --text-muted: #6a6683;
-  --accent: #286983;
+  --text: #342f4c;
+  --text-muted: #524f65;
+  --accent: #245e76;
   --accent-fg: #ffffff;
   --primary: var(--accent);
   --primary-fg: var(--accent-fg);
   --primary-hover-mix: var(--accent-hover-mix);
-  --green: #3f7342;
-  --red: #a44f67;
-  --yellow: #905f0b;
-  --purple: #907aa9;
+  --green: #356137;
+  --red: #864154;
+  --yellow: #784f09;
+  --purple: #605271;
   --green-fg: #ffffff;
-  /* Overridden (not the mode default's 40% derivation): at 40% this still
-     dips under 4.5:1 for --text — this family's own bg/text pair needs a
-     lighter wash than the shared percentage gives every other light
-     family. */
-  --add-emph: #c6d0bd;
-  --del-emph: #e2c6c7;
-  --hl-keyword: #266881;
-  --hl-fn: #a04442;
-  --hl-type: #296973;
-  --hl-attr: #296973;
-  --hl-string: #8a5404;
-  --hl-builtin: #a04442;
-  --hl-comment: #645f71;
-  --hl-tag: #6d5784;
+  --hl-keyword: #20607f;
+  --hl-fn: #a82a30;
+  --hl-type: #7e30be;
+  --hl-attr: #196652;
+  --hl-string: #7d5104;
+  --hl-builtin: #9f2876;
+  --hl-comment: #5c5768;
+  --hl-tag: #31661a;
 }
 
 [data-theme="light"][data-theme-family="latte"] {
@@ -211,48 +182,40 @@
   --border: #bcc0cc;
   --border-muted: #ccd0da;
   --text: #4c4f69;
-  --text-muted: #65687d;
-  --accent: #1e66f5;
+  --text-muted: #4f5163;
+  --text-quiet: var(--text-muted);
+  --accent: #174eba;
   --accent-fg: #ffffff;
   --primary: var(--accent);
   --primary-fg: var(--accent-fg);
   --primary-hover-mix: var(--accent-hover-mix);
-  --green: #307820;
-  --red: #cd0f38;
-  --yellow: #905c13;
-  --purple: #8839ef;
+  --green: #27611a;
+  --red: #aa0c2e;
+  --yellow: #764b10;
+  --purple: #6e2ec2;
   --green-fg: #ffffff;
-  /* Overridden — same reason as dawn's above. */
-  --add-emph: #b2cab1;
-  --del-emph: #e6b6c4;
-  --hl-keyword: #7d27e1;
-  --hl-fn: #0652e0;
-  --hl-type: #82510a;
-  --hl-attr: #a63b01;
-  --hl-string: #1d6d05;
-  --hl-builtin: #bd1232;
-  --hl-comment: #5b5e6f;
-  --hl-tag: #036a6f;
+  --find-current-bg: #b9c8e6;
+  --hl-keyword: #7013e9;
+  --hl-fn: #094cd0;
+  --hl-type: #7b4e10;
+  --hl-attr: #9a3901;
+  --hl-string: #28641b;
+  --hl-builtin: #b00d30;
+  --hl-comment: #555769;
+  --hl-tag: #106267;
 }
 
 /* ---------- dark families ---------- */
 
-/* Purr Dark (default dark — Primer Obsidian Soft Slate): low-glare velvety
-   slate-obsidian canvas (`#131720`), Purr Indigo primary CTAs (`#5762c8`)
-   and periwinkle accents (`#8b95f6`), pinned deep emerald/ruby diff washes,
-   and Primer Obsidian syntax hues (`--hl-fn` wisteria-orchid `#e6a8ff`,
-   `--hl-type` champagne-gold `#ecd15f`, `--hl-attr` sky-azure `#82c6ff`, coral
-   `--hl-keyword` `#ff857d`, spring-mint `--hl-string` `#94eba2`, coral-tangerine
-   `--hl-builtin` `#ff9757`, and aqua-teal `--hl-tag` `#70e6cc`). */
 [data-theme="dark"][data-theme-family="purr-dark"] {
   --bg: #131720;
   --bg-sunken: #0c0f16;
   --bg-raised: #1b202c;
   --border: #303747;
   --border-muted: #222836;
-  --text: #e9edf5;
-  --text-muted: #949db0;
-  --accent: #8b95f6;
+  --text: #eef2fa;
+  --text-muted: #b0b7c5;
+  --accent: #98a1f7;
   --accent-fg: #131720;
   --accent-hover-mix: #ffffff;
   --primary: #5762c8;
@@ -261,45 +224,36 @@
   --comment-pin-bg: var(--primary);
   --comment-pin-fg: var(--primary-fg);
   --green: #46c158;
-  --red: #fb5c55;
+  --red: #fc8580;
   --yellow: #e3ac2e;
-  --purple: #b88eff;
+  --purple: #bb93ff;
   --green-fg: #0c0f16;
   --red-fg: #131720;
   --green-hover-mix: #ffffff;
-  --add-bg: #0e2619;
-  --add-gutter: #173d27;
-  --add-emph: #1c4b30;
-  --del-bg: #2c1318;
-  --del-gutter: #521f28;
-  --del-emph: #5c232d;
-  --hl-keyword: #ff857d;
+  --add-bg: #112c29;
+  --add-gutter: #0f4333;
+  --add-emph: #0f4333;
+  --del-bg: #3b202c;
+  --del-gutter: #552634;
+  --del-emph: #5a2735;
+  --hl-keyword: #ff829b;
   --hl-fn: #e6a8ff;
-  --hl-type: #ecd15f;
-  --hl-attr: #82c6ff;
-  --hl-string: #94eba2;
-  --hl-builtin: #ff9757;
-  --hl-comment: #969fb2;
-  --hl-tag: #70e6cc;
+  --hl-type: #debf0e;
+  --hl-attr: #81c6ff;
+  --hl-string: #41db5b;
+  --hl-builtin: #ff9666;
+  --hl-comment: #9da6b7;
+  --hl-tag: #26d8b4;
 }
 
-/* Purrgatory (volcanic basalt, ash & smoldering ember): scorched basalt-soot
-   canvas (`#191316`) over abyssal obsidian rails (`#110c0e`) and warm cinder
-   stone (`#241b20`), burnished forge-copper primary CTAs (`#c4511d`) and
-   molten hearth-ember accents (`#f69653`), pinned spectral-jade and hellfire
-   diff washes, and liminal flame/incense syntax hues (`--hl-fn` molten ember
-   `#ffa86e`, `--hl-type` ghostfire cyan `#6ee0d6`, `--hl-attr` incense
-   amethyst `#dfa8ff`, hellfire rose `--hl-keyword` `#ff7885`, brimstone gold
-   `--hl-string` `#f2cf68`, cinder-magenta `--hl-builtin` `#ff91c5`, and
-   phosphor soul-mint `--hl-tag` `#82e5a5`). */
 [data-theme="dark"][data-theme-family="purrgatory"] {
   --bg: #191316;
   --bg-sunken: #110c0e;
   --bg-raised: #241b20;
   --border: #46343d;
   --border-muted: #31242b;
-  --text: #f3eae6;
-  --text-muted: #b49fa7;
+  --text: #f8efe9;
+  --text-muted: #c1afb6;
   --accent: #f69653;
   --accent-fg: #191316;
   --accent-hover-mix: #ffffff;
@@ -309,36 +263,35 @@
   --comment-pin-bg: var(--primary);
   --comment-pin-fg: var(--primary-fg);
   --green: #5dc982;
-  --red: #ff6e7a;
+  --red: #ff7e89;
   --yellow: #ebd059;
   --purple: #cf9eff;
   --green-fg: #110c0e;
   --red-fg: #191316;
   --green-hover-mix: #ffffff;
-  --add-bg: #11261b;
-  --add-gutter: #183d29;
-  --add-emph: #1e4b32;
-  --del-bg: #2e141a;
-  --del-gutter: #52202a;
-  --del-emph: #5e2430;
-  --hl-keyword: #ff7885;
-  --hl-fn: #ffa86e;
-  --hl-type: #6ee0d6;
+  --add-bg: #162820;
+  --add-gutter: #13402b;
+  --add-emph: #13402b;
+  --del-bg: #401d24;
+  --del-gutter: #59232d;
+  --del-emph: #5e242e;
+  --hl-keyword: #ff778c;
+  --hl-fn: #ffa871;
+  --hl-type: #38d4c7;
   --hl-attr: #dfa8ff;
-  --hl-string: #f2cf68;
-  --hl-builtin: #ff91c5;
+  --hl-string: #d1c212;
+  --hl-builtin: #ff8ce0;
   --hl-comment: #b49fa7;
-  --hl-tag: #82e5a5;
+  --hl-tag: #46d979;
 }
 
-/* Line and gutter tints only — re-pinning GitHub Dark's fixed hex over the
-   [data-theme="dark"] mode default's shared derivation, while inheriting its
-   32% --add-emph/--del-emph mix so every syntax role clears 3:1. */
 [data-theme="dark"][data-theme-family="github-dark"] {
-  --add-bg: #0f2b1a;
-  --add-gutter: #1b4721;
-  --del-bg: #2d1214;
-  --del-gutter: #6a2529;
+  --add-bg: #0c2721;
+  --add-gutter: #0a3e2c;
+  --del-bg: #361b25;
+  --del-gutter: #51222d;
+  --add-emph: #0a3e2c;
+  --del-emph: #56232f;
 }
 
 [data-theme="dark"][data-theme-family="ink"] {
@@ -347,33 +300,29 @@
   --bg-raised: #282726;
   --border: #403e3c;
   --border-muted: #343331;
-  --text: #cecdc3;
-  --text-muted: #908e89;
-  /* Darkened from Flexoki's #4385be so white --accent-fg clears 4.5:1. */
-  --accent: #3d7bb0;
-  --accent-fg: #ffffff;
-  --accent-hover-mix: #000000;
+  --text: #f1efe7;
+  --text-muted: #bcbbb8;
+  --accent: #8bb0d0;
+  --accent-fg: #1c1b1a;
+  --accent-hover-mix: #ffffff;
   --primary: var(--accent);
   --primary-fg: var(--accent-fg);
   --primary-hover-mix: var(--accent-hover-mix);
-  --green: #879a39;
-  --red: #da7066;
-  --yellow: #d0a215;
-  --purple: #8b7ec8;
-  /* Unlike most dark families, white --green-fg fails against this olive
-     green (and against the fixed colorblind blue) — use the family's own
-     near-black bg instead, same idiom the pastel-green dark families use. */
+  --green: #a5b36a;
+  --red: #e59992;
+  --yellow: #d2a61e;
+  --purple: #afa6d9;
   --green-fg: #1c1b1a;
   --red-fg: #1c1b1a;
   --green-hover-mix: #ffffff;
-  --hl-keyword: #91a545;
-  --hl-fn: #eb803e;
-  --hl-type: #d0a215;
-  --hl-attr: #9f92de;
-  --hl-string: #3eaca2;
-  --hl-builtin: #d0a215;
-  --hl-comment: #9d9c97;
-  --hl-tag: #5fa1dc;
+  --hl-keyword: #96b43d;
+  --hl-fn: #ee9258;
+  --hl-type: #e386eb;
+  --hl-attr: #a6a2e3;
+  --hl-string: #40bc9d;
+  --hl-builtin: #f384bd;
+  --hl-comment: #aaa9a5;
+  --hl-tag: #78ade2;
 }
 
 [data-theme="dark"][data-theme-family="nord"] {
@@ -382,29 +331,29 @@
   --bg-raised: #3b4252;
   --border: #4c566a;
   --border-muted: #434c5e;
-  --text: #eceff4;
-  --text-muted: #a6afc1;
-  --accent: #88c0d0;
+  --text: #f4f7fc;
+  --text-muted: #dde1e7;
+  --accent: #b5d8e2;
   --accent-fg: #2e3440;
   --primary: var(--accent);
   --primary-fg: var(--accent-fg);
   --primary-hover-mix: var(--accent-hover-mix);
-  --green: #a3be8c;
-  --red: #d9a1a6;
-  --yellow: #ebcb8b;
-  --purple: #b48ead;
+  --green: #c7d7b9;
+  --red: #eacbce;
+  --yellow: #eccf93;
+  --purple: #decddb;
   --green-fg: #2e3440;
   --red-fg: #2e3440;
   --accent-hover-mix: #ffffff;
   --green-hover-mix: #ffffff;
-  --hl-keyword: #99badb;
-  --hl-fn: #88c0d0;
-  --hl-type: #92bfbe;
-  --hl-attr: #d3abcb;
-  --hl-string: #a5c08e;
-  --hl-builtin: #f0a48d;
-  --hl-comment: #aab8d2;
-  --hl-tag: #92bfbe;
+  --hl-keyword: #b1c3e4;
+  --hl-fn: #89ced7;
+  --hl-type: #d3c37f;
+  --hl-attr: #e5b3db;
+  --hl-string: #9cd17a;
+  --hl-builtin: #f4b3a8;
+  --hl-comment: #b8c3d9;
+  --hl-tag: #80d3ab;
 }
 
 [data-theme="dark"][data-theme-family="rose-pine"] {
@@ -414,28 +363,27 @@
   --border: #403d52;
   --border-muted: #26233a;
   --text: #e0def4;
-  --text-muted: #908caa;
+  --text-muted: #b5b3c6;
   --accent: #c4a7e7;
   --accent-fg: #191724;
   --primary: var(--accent);
   --primary-fg: var(--accent-fg);
   --primary-hover-mix: var(--accent-hover-mix);
   --green: #9ccfd8;
-  --red: #eb6f92;
+  --red: #ef8faa;
   --yellow: #f6c177;
   --purple: #ebbcba;
   --green-fg: #191724;
   --red-fg: #191724;
   --accent-hover-mix: #ffffff;
   --green-hover-mix: #ffffff;
-  --add-emph: color-mix(in srgb, var(--green) 31%, var(--bg));
-  --hl-keyword: #63a5c1;
+  --hl-keyword: #68afcb;
   --hl-fn: #ebbcba;
   --hl-type: #9ccfd8;
   --hl-attr: #c4a7e7;
   --hl-string: #f6c177;
-  --hl-builtin: #f07497;
-  --hl-comment: #9e9ab7;
+  --hl-builtin: #ee86a3;
+  --hl-comment: #a6a3bb;
   --hl-tag: #9ccfd8;
 }
 
@@ -446,28 +394,27 @@
   --border: #45475a;
   --border-muted: #313244;
   --text: #cdd6f4;
-  --text-muted: #a6adc8;
+  --text-muted: #b4bad0;
   --accent: #89b4fa;
   --accent-fg: #1e1e2e;
   --primary: var(--accent);
   --primary-fg: var(--accent-fg);
   --primary-hover-mix: var(--accent-hover-mix);
   --green: #a6e3a1;
-  --red: #f38ba8;
+  --red: #f497b1;
   --yellow: #f9e2af;
   --purple: #cba6f7;
   --green-fg: #1e1e2e;
   --red-fg: #1e1e2e;
   --accent-hover-mix: #ffffff;
   --green-hover-mix: #ffffff;
-  --add-emph: color-mix(in srgb, var(--green) 30%, var(--bg));
   --hl-keyword: #cba6f7;
   --hl-fn: #89b4fa;
   --hl-type: #f9e2af;
   --hl-attr: #fab387;
   --hl-string: #a6e3a1;
   --hl-builtin: #eba0ac;
-  --hl-comment: #a0a5bc;
+  --hl-comment: #a7abc0;
   --hl-tag: #94e2d5;
 }
 
@@ -478,28 +425,28 @@
   --border: #3b4261;
   --border-muted: #292e42;
   --text: #c0caf5;
-  --text-muted: #8089b3;
-  --accent: #7aa2f7;
+  --text-muted: #acb2cd;
+  --accent: #8aadf8;
   --accent-fg: #1a1b26;
   --primary: var(--accent);
   --primary-fg: var(--accent-fg);
   --primary-hover-mix: var(--accent-hover-mix);
   --green: #9ece6a;
-  --red: #f7768e;
+  --red: #f88fa2;
   --yellow: #e0af68;
-  --purple: #bb9af7;
+  --purple: #be9ef7;
   --green-fg: #1a1b26;
   --red-fg: #1a1b26;
   --accent-hover-mix: #ffffff;
   --green-hover-mix: #ffffff;
   --hl-keyword: #bb9af7;
-  --hl-fn: #7aa2f7;
+  --hl-fn: #82a8f7;
   --hl-type: #2ac3de;
   --hl-attr: #ff9e64;
   --hl-string: #9ece6a;
-  --hl-builtin: #2ac3de;
-  --hl-comment: #909ccb;
-  --hl-tag: #f7768e;
+  --hl-builtin: #bb9af7;
+  --hl-comment: #a1a8c4;
+  --hl-tag: #f8879c;
 }
 
 [data-theme="dark"][data-theme-family="gruvbox"] {
@@ -509,28 +456,28 @@
   --border: #504945;
   --border-muted: #3c3836;
   --text: #ebdbb2;
-  --text-muted: #a89984;
-  --accent: #83a598;
+  --text-muted: #cec5b9;
+  --accent: #acc3ba;
   --accent-fg: #1d2021;
   --primary: var(--accent);
   --primary-fg: var(--accent-fg);
   --primary-hover-mix: var(--accent-hover-mix);
-  --green: #b8bb26;
-  --red: #fc6b5a;
+  --green: #c1c442;
+  --red: #fda89e;
   --yellow: #fabd2f;
-  --purple: #d3869b;
+  --purple: #e3b2bf;
   --green-fg: #1d2021;
   --red-fg: #1d2021;
   --accent-hover-mix: #ffffff;
   --green-hover-mix: #ffffff;
-  --hl-keyword: #ff8875;
+  --hl-keyword: #fd9c90;
   --hl-fn: #fabd2f;
-  --hl-type: #8ec07c;
-  --hl-attr: #e294a9;
-  --hl-string: #b8bb26;
-  --hl-builtin: #ff8b3a;
-  --hl-comment: #b7a898;
-  --hl-tag: #8ec07c;
+  --hl-type: #93c381;
+  --hl-attr: #dfa7b6;
+  --hl-string: #b9bc26;
+  --hl-builtin: #fe9f50;
+  --hl-comment: #bdb4aa;
+  --hl-tag: #93c381;
 }
 
 [data-theme="dark"][data-theme-family="one-dark"] {
@@ -539,105 +486,88 @@
   --bg-raised: #2c313c;
   --border: #3e4452;
   --border-muted: #333842;
-  --text: #d7dae0;
-  --text-muted: #969aa2;
-  --accent: #61afef;
+  --text: #cfd4de;
+  --text-muted: #c8cbcf;
+  --text-quiet: var(--text-muted);
+  --accent: #94c9f4;
   --accent-fg: #282c34;
   --primary: var(--accent);
   --primary-fg: var(--accent-fg);
   --primary-hover-mix: var(--accent-hover-mix);
-  --green: #98c379;
-  --red: #e37b83;
+  --green: #abce91;
+  --red: #efb5ba;
   --yellow: #e5c07b;
-  --purple: #c678dd;
+  --purple: #e0b5ec;
   --green-fg: #282c34;
   --red-fg: #282c34;
   --accent-hover-mix: #ffffff;
   --green-hover-mix: #ffffff;
-  --hl-keyword: #df8ff6;
-  --hl-fn: #66b4f4;
+  --find-current-bg: #435364;
+  --hl-keyword: #dba9e9;
+  --hl-fn: #82c0f2;
   --hl-type: #e5c07b;
-  --hl-attr: #dba36f;
-  --hl-string: #98c379;
-  --hl-builtin: #5bbbc7;
-  --hl-comment: #a4aebe;
-  --hl-tag: #ff8c93;
+  --hl-attr: #dcb28a;
+  --hl-string: #9cc67f;
+  --hl-builtin: #7ac6cf;
+  --hl-comment: #b5bac2;
+  --hl-tag: #eda8ad;
 }
 
-/*
- * Color-vision pref, applied the same way theme is (see the block comment
- * above): `data-color-vision` is always "default" or "colorblind", set
- * before first paint by the inline snippet in index.html and re-derived by
- * colorVision.ts. `--green`/`--red` and the `--add-*`/`--del-*` diff tokens
- * are the only hues in this file that ever stand ALONE for a red-vs-green
- * distinction (add/del backgrounds+gutters+intraline emphasis, the churn
- * +/- text, the PR status/checks/review chips, the reviewer glyphs, the
- * progress bar, file-status letters) — every consumer reads these two
- * custom properties, so overriding them here, once, per mode, recolors
- * every one of those at once FOR EVERY FAMILY, not just the GitHub
- * defaults: the six diff tints below are `color-mix(...)` derivations over
- * `var(--bg)` — each family's own background — rather than fixed hex, so
- * the same two blocks work regardless of which family is picked. GitHub's
- * own "Colorblind" themes use the same convention: blue for
- * additions/success, orange for deletions/failure — a hue pair
- * deuteranopes/protanopes (~8% of men) can actually tell apart, unlike
- * red/green.
- *
- * These two blocks are declared AFTER every family block, and — unlike the
- * mode defaults above — deliberately match TWO attribute selectors' worth
- * of specificity each (not just `[data-color-vision="colorblind"]` alone):
- * a family selector like `[data-theme="light"][data-theme-family="<id>"]`
- * already has that much specificity, so an unqualified single-attribute
- * colorblind selector would lose to it on specificity, not just source
- * order, and colorblind mode would silently stop recoloring every
- * non-default family. The dark block gets there with a second attribute
- * selector, `[data-theme="dark"][data-color-vision="colorblind"]` — the
- * same fix the ORIGINAL (pre-families) dark colorblind block already needed
- * to outrank `[data-theme="dark"]` mode defaults. The light block instead
- * pairs `[data-color-vision="colorblind"]` with `:not([data-theme="dark"])`
- * — same (0,2,0) specificity (a `:not()` pseudo-class counts as its
- * argument's specificity), but it ALSO matches the pre-paint edge case
- * where `data-color-vision` has been set but `data-theme` has not (index
- * .html's snippet sets both together today, but nothing enforces that
- * order at every call site) — a plain `[data-theme="light"]` qualifier
- * would miss that case and leave colorblind mode unapplied.
- *
- * `--green`/`--red` on `--bg-sunken` (chip text), every `--hl-*` role and
- * `--text` on `--bg`/`--add-bg`/`--del-bg`, and `--text` on
- * `--add-emph`/`--del-emph` all clear WCAG AA (>= 4.5:1), and every `--hl-*`
- * role and `--text` on `--add-emph`/`--del-emph` clears >= 3:1 across all
- * 13 families × 2 color-vision modes — pinned in styles.test.ts.
- */
+/* Use common blue/orange diff cues, backed up by weight and italics
+   for code that would otherwise rely on hue alone. These rules follow
+   the individual family rules so they also replace fixed diff tints. */
 [data-color-vision="colorblind"]:not([data-theme="dark"]) {
-  --green: #0550ae;
-  --red: #9a5510;
-  --add-bg: color-mix(in srgb, var(--green) 14%, var(--bg));
-  --add-gutter: color-mix(in srgb, var(--green) 28%, var(--bg));
-  --add-emph: color-mix(in srgb, var(--green) 36%, var(--bg));
-  --del-bg: color-mix(in srgb, var(--red) 12%, var(--bg));
-  --del-gutter: color-mix(in srgb, var(--red) 24%, var(--bg));
-  --del-emph: color-mix(in srgb, var(--red) 40%, var(--bg));
+  --green: #003e93;
+  --red: #703300;
+  --add-tint: #2277fa;
+  --del-tint: #e96d05;
+  --add-bg: color-mix(in srgb, var(--add-tint) 12%, var(--bg));
+  --add-gutter: color-mix(in srgb, var(--add-tint) 22%, var(--bg));
+  --add-emph: color-mix(in srgb, var(--add-tint) 23%, var(--bg));
+  --del-bg: color-mix(in srgb, var(--del-tint) 14%, var(--bg));
+  --del-gutter: color-mix(in srgb, var(--del-tint) 26%, var(--bg));
+  --del-emph: color-mix(in srgb, var(--del-tint) 27%, var(--bg));
+  --hl-keyword-weight: 700;
+  --hl-tag-weight: 700;
+  --hl-type-style: italic;
+  --hl-keyword: #b40929;
+  --hl-fn: #043cf7;
+  --hl-type: #7b1cd9;
+  --hl-attr: #765304;
+  --hl-string: #14671c;
+  --hl-builtin: #0f6366;
+  --hl-tag: #9e2185;
+  --hl-comment: #555965;
 }
+
 [data-theme="dark"][data-color-vision="colorblind"] {
-  --green: #58a6ff;
-  --red: #ffa657;
+  --green: #a6d8ff;
+  --red: #ffc581;
+  --add-tint: #3899ff;
+  --del-tint: #fc8930;
+  --add-bg: color-mix(in srgb, var(--add-tint) 14%, var(--bg));
+  --add-gutter: color-mix(in srgb, var(--add-tint) 25%, var(--bg));
+  --add-emph: color-mix(in srgb, var(--add-tint) 26%, var(--bg));
+  --del-bg: color-mix(in srgb, var(--del-tint) 12%, var(--bg));
+  --del-gutter: color-mix(in srgb, var(--del-tint) 22%, var(--bg));
+  --del-emph: color-mix(in srgb, var(--del-tint) 23%, var(--bg));
+  --hl-keyword-weight: 700;
+  --hl-tag-weight: 700;
+  --hl-type-style: italic;
   --green-fg: #0d1117;
   --red-fg: #0d1117;
   --green-hover-mix: #ffffff;
-  --add-bg: color-mix(in srgb, var(--green) 16%, var(--bg));
-  --add-gutter: color-mix(in srgb, var(--green) 30%, var(--bg));
-  --add-emph: color-mix(in srgb, var(--green) 37%, var(--bg));
-  --del-bg: color-mix(in srgb, var(--red) 16%, var(--bg));
-  --del-gutter: color-mix(in srgb, var(--red) 30%, var(--bg));
-  --del-emph: color-mix(in srgb, var(--red) 32%, var(--bg));
+  --hl-keyword: #faa7b7;
+  --hl-fn: #a8bcfe;
+  --hl-type: #d3b0f5;
+  --hl-attr: #f8b10e;
+  --hl-string: #3ada4a;
+  --hl-builtin: #1fd2d9;
+  --hl-tag: #eda8df;
+  --hl-comment: #bbbec7;
 }
 
-/* Per-family colorblind overrides: three attribute selectors' worth of
-   specificity beats both the family block and the colorblind block above, so
-   these always win when both attributes match, regardless of source order. */
 [data-theme="light"][data-theme-family="purrsian"][data-color-vision="colorblind"] {
-  --green: #003e93;
-  --red: #703300;
   --add-bg: #bfdfff;
   --add-gutter: #8bc1f7;
   --add-emph: #98ceff;
@@ -645,6 +575,7 @@
   --del-gutter: #f7b571;
   --del-emph: #ffbf7c;
   --find-match-bg: #cccec9;
+  --hl-fn: #0043d3;
   --hl-keyword: #9c0a31;
   --hl-type: #74009b;
   --hl-attr: #744800;
@@ -652,52 +583,31 @@
   --hl-builtin: #005460;
   --hl-comment: #4c515d;
   --hl-tag: #4e34ae;
-  --hl-keyword-weight: 700;
-  --hl-tag-weight: 700;
-  --hl-type-style: italic;
 }
-[data-theme="light"][data-theme-family="frost"][data-color-vision="colorblind"] {
-  --add-emph: color-mix(in srgb, var(--green) 37%, var(--bg));
-}
-[data-theme="light"][data-theme-family="dawn"][data-color-vision="colorblind"] {
-  --add-emph: #bfcdde;
-  --del-emph: #e0c9b1;
-}
+
+/* The shared colorblind syntax needs more separation from plain text
+   than the original foregrounds in these palettes provide. */
 [data-theme="light"][data-theme-family="latte"][data-color-vision="colorblind"] {
-  --add-emph: #b0c6e2;
-  --del-emph: #d4bfac;
-}
-[data-theme="dark"][data-theme-family="ink"][data-color-vision="colorblind"] {
-  --add-emph: color-mix(in srgb, var(--green) 38%, var(--bg));
-}
-[data-theme="dark"][data-theme-family="nord"][data-color-vision="colorblind"] {
-  /* The one --green override in this section (the rest are emph tints):
-     Nord's --bg-raised (#3b4252) is the lightest raised surface of any dark
-     family, and the SHARED colorblind blue (#58a6ff) only reaches 3.98:1 on
-     it — under AA for the merge strip's headline and the tab card's counts
-     (see the --bg-raised note in the theme-families comment above). Same
-     hue, lightness only, so the blue-vs-orange hue distance every
-     colorblind pin checks is unchanged. */
-  --green: #72b4ff;
-  --del-emph: color-mix(in srgb, var(--red) 35%, var(--bg));
+  --text: #303247;
+  --text-muted: #4c4e5e;
 }
 [data-theme="dark"][data-theme-family="rose-pine"][data-color-vision="colorblind"] {
-  --add-emph: color-mix(in srgb, var(--green) 39%, var(--bg));
-  --del-emph: color-mix(in srgb, var(--red) 34%, var(--bg));
+  --text: #f2edf9;
+  --text-muted: #bab8ca;
 }
 [data-theme="dark"][data-theme-family="mocha"][data-color-vision="colorblind"] {
-  --add-emph: color-mix(in srgb, var(--green) 40%, var(--bg));
-  --del-emph: color-mix(in srgb, var(--red) 36%, var(--bg));
+  --text: #f0f0fc;
+  --text-muted: #bbc1d5;
 }
 [data-theme="dark"][data-theme-family="tokyo-night"][data-color-vision="colorblind"] {
-  --add-emph: color-mix(in srgb, var(--green) 38%, var(--bg));
-  --del-emph: color-mix(in srgb, var(--red) 33%, var(--bg));
+  --text: #ecf1ff;
+  --text-muted: #b6bbd4;
 }
 [data-theme="dark"][data-theme-family="gruvbox"][data-color-vision="colorblind"] {
-  --add-emph: color-mix(in srgb, var(--green) 40%, var(--bg));
-  --del-emph: color-mix(in srgb, var(--red) 34%, var(--bg));
+  --text: #fff0cf;
+  --text-muted: #d3ccc1;
 }
 [data-theme="dark"][data-theme-family="one-dark"][data-color-vision="colorblind"] {
-  --add-emph: #355885;
-  --del-emph: color-mix(in srgb, var(--red) 34%, var(--bg));
+  --text: #eff2f9;
+  --text-muted: #d0d2d6;
 }

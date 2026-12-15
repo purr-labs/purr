@@ -175,8 +175,8 @@ export const ThemePicker = (): ReactNode => {
         colorVision={colorVision}
       />
       <Text as="div" size="caption" tone="muted">
-        Each mode keeps its own pick: the light one applies whenever the effective theme is light,
-        the dark one whenever it is dark.
+        Each mode keeps its own pick. Community themes are adapted for Purr, with contrast
+        adjustments for code review and diff highlighting.
       </Text>
     </div>
   );

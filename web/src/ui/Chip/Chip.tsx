@@ -27,16 +27,16 @@ export const chipRecipe = cva({
         color: "text.muted",
       },
       tint: {
-        background: "[color-mix(in srgb, {colors.accent} 14%, transparent)]",
+        background: "[color-mix(in srgb, {colors.accent} 14%, {colors.bg})]",
         color: "accent",
       },
       warning: {
-        background: "[color-mix(in srgb, {colors.yellow} 14%, transparent)]",
+        background: "[color-mix(in srgb, {colors.yellow} 14%, {colors.bg})]",
         borderColor: "[color-mix(in srgb, {colors.yellow} 40%, transparent)]",
         color: "yellow",
       },
       danger: {
-        background: "[color-mix(in srgb, {colors.red} 14%, transparent)]",
+        background: "[color-mix(in srgb, {colors.red} 14%, {colors.bg})]",
         borderColor: "[color-mix(in srgb, {colors.red} 40%, transparent)]",
         color: "red",
       },
