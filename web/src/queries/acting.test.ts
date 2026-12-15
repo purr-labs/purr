@@ -64,7 +64,7 @@ const PR = prApiPath(testPr);
 
 /** The server has read `ref`'s locator, as it does for a change no tab holds. */
 const resolvedRef = (ref: PrRefPayload): void => {
-  queryClient.setQueryData(resolvePrKey(ref.locator), { ref });
+  queryClient.setQueryData(resolvePrKey("locator", ref.locator), { ref });
 };
 
 const acting = (over: Partial<PrActingPayload> = {}): PrActingPayload => ({
@@ -155,6 +155,8 @@ describe("the acting query", () => {
     const net = server((path) =>
       path === `${PR}/acting` ? answer.promise : json(makeStatus(), "rev-work"),
     );
+    // The session the status poll follows, as each answer's account reads it.
+    queryClient.setQueryData(["pr", "test:L7", "session", "account:rev-work"], makeSession());
     const { result } = renderHook(() => useStatus(), { wrapper });
     await vi.waitFor(() => expect(net.count("acting")).toBe(1));
     await act(async () => {
@@ -213,6 +215,9 @@ describe("the acting query", () => {
         ? json(answer, answer.revision)
         : json(makeStatus({ updatedAt: answer.revision }), answer.revision),
     );
+    for (const revision of ["rev-work", "rev-home"]) {
+      queryClient.setQueryData(["pr", "test:L7", "session", `account:${revision}`], makeSession());
+    }
     const { result } = renderHook(() => useStatus(), { wrapper });
     await vi.waitFor(() => expect(result.current.data?.updatedAt).toBe("rev-work"));
     answer = acting({ identityKey: "u-home", login: "home", revision: "rev-home" });

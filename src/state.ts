@@ -36,7 +36,7 @@ export const ABSENT_BLOB = "absent";
  * A purr-local named note on one diff line, blob+line-keyed exactly like
  * reviewed state: a note anchors to a specific blob's line, so it survives
  * a rebase that leaves the file untouched and silently stops resolving once
- * a later commit rewrites that blob (see `review.resolveNotes`).
+ * a later commit rewrites that blob (see `review.noteLocator`).
  */
 export interface Note {
   id: string;

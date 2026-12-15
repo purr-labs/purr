@@ -352,7 +352,26 @@
         "number": 1,
         "needsAccount": true,
         "subjectsKey": "github",
-        "webLinks": true
+        "webLinks": true,
+        "capabilities": {
+          "reviewedFiles": true,
+          "merge": true,
+          "batchedReview": true,
+          "mergeQueue": true,
+          "autoMerge": true,
+          "nativeStacks": true,
+          "ciAnnotations": true,
+          "reactions": true,
+          "updateFromBase": true,
+          "draftState": true,
+          "attachments": true,
+          "reviewRequests": true,
+          "assignees": true,
+          "reviewEdits": true,
+          "commitChecks": true,
+          "people": true
+        },
+        "providerName": "GitHub"
       },
       "stamp": {
         "epoch": 2,
@@ -360,6 +379,7 @@
       },
       "capabilities": {
         "reviewedFiles": true,
+        "merge": true,
         "batchedReview": true,
         "mergeQueue": true,
         "autoMerge": true,
@@ -368,8 +388,15 @@
         "reactions": true,
         "updateFromBase": true,
         "draftState": true,
-        "attachments": true
-      }
+        "attachments": true,
+        "reviewRequests": true,
+        "assignees": true,
+        "reviewEdits": true,
+        "commitChecks": true,
+        "people": true
+      },
+      "connection": "github",
+      "statusPolled": true
     }
   }
 }

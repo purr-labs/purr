@@ -89,7 +89,7 @@ const freshClient = (): QueryClient => {
 
 /** The server has read `locator`: a GitHub PR, which needs an account. */
 const resolvedGitHubPr = (locator: string): void => {
-  queryClient.setQueryData(resolvePrKey(locator), {
+  queryClient.setQueryData(resolvePrKey("locator", locator), {
     ref: { locator, repoPath: "o/r", repoName: "r", repoOwner: "o", number: 1, needsAccount: true },
   });
 };

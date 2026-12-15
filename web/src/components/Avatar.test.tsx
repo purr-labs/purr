@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render as rtlRender, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -7,13 +7,23 @@ import { Avatar } from "./Avatar.tsx";
 import { authQuery, CachedAuthContext, WebOriginContext } from "../queries/auth.ts";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { userProfileKey } from "../queries/keys.ts";
-import { makeAuth } from "../test/fixtures.tsx";
+import { queryClient } from "../queryClient.ts";
+import {
+  capabilitiesWithout,
+  fixtureRef,
+  makeAuth,
+  makeSession,
+  resetUi,
+  seedSession,
+} from "../test/fixtures.tsx";
 
-/** Renders inside the app root's web origin context, as every in-app avatar is. */
+/** Renders inside the app's query client and root web origin context, as every in-app avatar is. */
 const renderOnHost = (ui: ReactNode, origin: string | undefined) =>
   rtlRender(ui, {
     wrapper: ({ children }) => (
-      <WebOriginContext.Provider value={origin}>{children}</WebOriginContext.Provider>
+      <QueryClientProvider client={queryClient}>
+        <WebOriginContext.Provider value={origin}>{children}</WebOriginContext.Provider>
+      </QueryClientProvider>
     ),
   });
 
@@ -40,7 +50,37 @@ const renderBot = (ui: ReactNode, profiles: Record<string, string> = {}) => {
 const DEPENDABOT = "https://avatars.githubusercontent.com/in/29110?v=4";
 
 describe("Avatar", () => {
+  beforeEach(() => resetUi({ pr: null }));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
   describe("a user's avatar, from the account's own GitHub server", () => {
+    it("in a change whose provider serves people, asks the host's own picture URL", () => {
+      resetUi({ pr: fixtureRef, routeSettled: true });
+      seedSession(queryClient, fixtureRef, makeSession());
+      const { container } = render(<Avatar login="octocat" size={20} />);
+      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+        "https://github.com/octocat.png?size=40",
+      );
+    });
+
+    it("in a change whose provider serves no people, asks nothing and shows the initial", () => {
+      const fetchSpy = vi.fn<typeof fetch>(() => new Promise<Response>(() => {}));
+      vi.stubGlobal("fetch", fetchSpy);
+      resetUi({ pr: fixtureRef, routeSettled: true });
+      seedSession(
+        queryClient,
+        fixtureRef,
+        makeSession({ capabilities: capabilitiesWithout("people") }),
+      );
+      const { container } = render(<Avatar login="maya" size={20} />);
+      expect(container.querySelector("img")).toBeNull();
+      expect(container.querySelector("[data-avatar-fallback]")?.textContent).toBe("M");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
     it("requests github.com/<login>.png at 2x the rendered size, for HiDPI screens", () => {
       const { container } = render(<Avatar login="octocat" size={20} />);
       const img = container.querySelector("img");

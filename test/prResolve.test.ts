@@ -12,8 +12,9 @@ import { resolvePrText, type PrResolveDeps } from "../src/prResolve.ts";
 import { prApiPath } from "@purr/api-types";
 
 import { parsePrPath, startServer } from "../src/server.ts";
-import { createChangeDispatch, githubChangeId } from "../src/providers/dispatch.ts";
+import { createChangeDispatch, githubChangeId, wireRefOrNull } from "../src/providers/dispatch.ts";
 import { isRecord } from "../src/moveService.ts";
+import { providerCapabilities } from "../src/providers/capabilities.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { LOCAL_TEST_COLUMN, TEST_PROVIDER } from "./helpers/localProvider.ts";
@@ -55,6 +56,18 @@ const resolver = (currentRepo: string | null = "octo/smoke", changes = dispatch)
       return Promise.reject(new Error(`no pull requests found for branch "${text}"`));
     },
     resolveLocator: (locator) => changes.resolveLocator(locator),
+    // As the server's `describeChange` answers: the provider's column, the host's for GitHub.
+    wire: (id) =>
+      wireRefOrNull(
+        id,
+        id.kind === "local"
+          ? { needsAccount: false, capabilities: LOCAL_TEST_COLUMN, providerName: id.provider }
+          : {
+              needsAccount: true,
+              capabilities: providerCapabilities(id.host),
+              providerName: "GitHub",
+            },
+      ),
   };
   return { calls, hostReads, resolve: (text: string) => resolvePrText(text, deps) };
 };
@@ -69,6 +82,8 @@ const located = (owner: string, repo: string, number: number) => ({
     needsAccount: true,
     subjectsKey: "github",
     webLinks: true,
+    capabilities: providerCapabilities(GHE),
+    providerName: "GitHub",
   },
 });
 
@@ -297,7 +312,6 @@ void test("resolve classifies a local locator before anything reads the served h
       [
         TEST_PROVIDER,
         {
-          needsAccount: false,
           capabilities: LOCAL_TEST_COLUMN,
           lookup: async (name: string, number: number) =>
             name === "sandbox" && number === 1
@@ -323,6 +337,8 @@ void test("resolve classifies a local locator before anything reads the served h
       needsAccount: false,
       subjectsKey: "testlocal",
       webLinks: false,
+      capabilities: LOCAL_TEST_COLUMN,
+      providerName: TEST_PROVIDER,
     },
   });
   // A location hash naming it by its locator is the dispatcher's too.

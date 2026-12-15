@@ -81,11 +81,14 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ],
   ["POST asset-urls", "a read: classifies attachment URLs; mutates nothing"],
   ["POST repo/:owner/:repo/*", "a read of the change's repository (highlighting); mutates nothing"],
-  ["POST repo/*", "a scoped read path no repo read names; mutates nothing"],
+  ["PATCH notes/:id", "purr-local notes; never leaves the machine"],
+  ["DELETE notes/:id", "purr-local notes; never leaves the machine"],
+  ["DELETE acting/remembered", "forgets a locally remembered identity choice; no GitHub state"],
   [
     "POST attachments",
     "uploads a file to the attachment store; the PR changes only once a comment embedding it posts",
   ],
+  ["POST merge/ack", "acknowledges a persisted merge outcome in purr's own state"],
   [
     "POST :provider/:operation",
     "a local provider's declared operation; reaches no GitHub PR the poller watches",

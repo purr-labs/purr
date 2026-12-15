@@ -1309,6 +1309,8 @@ export const stampSchema: z.ZodType<Stamp> = z.object({
 export const PROVIDER_CAPABILITY_NAMES = [
   /** Per-file "reviewed" marks kept by the provider; purr's progress follows them both ways. */
   "reviewedFiles",
+  /** Merging the change through the provider: the merge box and the merge it starts. */
+  "merge",
   /** Review comments held unpublished and submitted together, with a body and a verdict. */
   "batchedReview",
   /** A merge queue: enqueue and dequeue. */
@@ -1327,6 +1329,16 @@ export const PROVIDER_CAPABILITY_NAMES = [
   "draftState",
   /** File and image uploads into comments. */
   "attachments",
+  /** Asking people to review the change, asking again, and withdrawing the request. */
+  "reviewRequests",
+  /** Assigning people to the change and unassigning them. */
+  "assignees",
+  /** Editing the body of a review once it is submitted. */
+  "reviewEdits",
+  /** CI results per commit, beside each commit in the commit list. */
+  "commitChecks",
+  /** The provider's people: who can be @-mentioned, and the profile a name's hovercard shows. */
+  "people",
 ] as const;
 
 export type ProviderCapability = (typeof PROVIDER_CAPABILITY_NAMES)[number];
@@ -1344,6 +1356,9 @@ export type ProviderCapabilities = Readonly<Record<ProviderCapability, boolean>>
 
 /** The `code` a route answers (404) for a feature its PR's provider does not offer. */
 export const UNSUPPORTED_CODE = "unsupported";
+
+/** The `code` a route answers (503) when a local provider cannot be reached: its error names it. */
+export const PROVIDER_UNREACHABLE_CODE = "provider-unreachable";
 
 /**
  * The headers a scoped read's answer carries: the identity key of the user its PR's binding
@@ -1445,6 +1460,18 @@ export interface SessionPayload {
   mode: WhitespaceMode;
   /** What the PR's provider supports (host, then repo). */
   capabilities: ProviderCapabilities;
+  /**
+   * The connection the change is read and written through, whose outage the offline chip, the
+   * outbox and its sync wording describe: GitHub's for a GitHub PR. Null for a change a local
+   * provider serves: GitHub being unreachable does not take it offline, and its own failures
+   * name its provider.
+   */
+  connection: "github" | null;
+  /**
+   * Whether the server polls the change for what moved outside purr, and so answers its
+   * `GET status`. A change it does not poll hears of every change through events alone.
+   */
+  statusPolled: boolean;
 }
 
 /**
@@ -2013,6 +2040,19 @@ export interface PrRefPayload {
    * for a change a local provider serves). Set on every ref the server sends.
    */
   webLinks?: boolean;
+  /**
+   * What the change's provider offers on it: the same answer its session carries
+   * (`SessionPayload.capabilities`), so a tab whose session is still loading, or failed, asks
+   * only what it is served. Set on a ref the server sends for one change (an open, a resolve, a
+   * session, boot's); a list row leaves it out, and a tab holding such a ref learns it by
+   * resolving its locator (`POST /api/prs/resolve`), as it learns `needsAccount`.
+   */
+  capabilities?: ProviderCapabilities;
+  /**
+   * The change's provider as the user reads it ("GitHub", "Demo"): what the client's copy names
+   * it by. Set where `capabilities` is.
+   */
+  providerName?: string;
 }
 
 /**

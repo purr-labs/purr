@@ -1595,8 +1595,14 @@ export const assetUrlsKey = (
   urls: readonly string[],
 ) => ["pr", typeof ref === "string" ? ref : prKey(ref), "asset-urls", incarnation, urls] as const;
 
-/** The PR text names (`POST /api/prs/resolve`), keyed by the text as given. */
-export const resolvePrKey = (text: string) => ["global", "resolve-pr", text] as const;
+/** How text naming a PR is resolved: as a locator, or as text pasted into the finder. */
+export type Resolution = "locator" | "pasted";
+/**
+ * The PR text names (`POST /api/prs/resolve`), keyed by how it is resolved (`Resolution`) and the
+ * text as given: the same text resolved both ways is two reads, each under its own network policy.
+ */
+export const resolvePrKey = (as: Resolution, text: string) =>
+  ["global", "resolve-pr", as, text] as const;
 export const bootKey = () => accountKey(["global", "boot"] as const);
 
 export const authKey = () => accountKey(["global", "auth"] as const);

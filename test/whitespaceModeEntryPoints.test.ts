@@ -63,8 +63,8 @@ const ALLOWED_CURRENT_WHITESPACE_MODE: Record<string, Set<string>> = {
   ]),
   "src/server.ts": new Set([
     "route:GET session",
-    // A local change's session open: the same route, served at the request entry.
-    "fn:serveLocalChange",
+    // A change route's request: its mode, read once at the change route entry.
+    "fn:serveChange",
     "route:GET range",
     "route:POST refresh",
     "route:GET marks",
@@ -147,7 +147,27 @@ const findViolations = (
 
         let scopeName = "anonymous";
         if (fnNode) {
-          const fnParent = fnNode.parent;
+          // A change route's handler is wrapped in `changeRoute(...)`: its route is the call's key.
+          const wrapped =
+            fnNode.parent?.type === "CallExpression" &&
+            isAstNode(fnNode.parent.callee) &&
+            fnNode.parent.callee.type === "Identifier" &&
+            fnNode.parent.callee.name === "changeRoute";
+          const direct = wrapped ? fnNode.parent?.parent : fnNode.parent;
+          // A route table entry's handler sits under its provider's key (`github: { session }`,
+          // `local: { read }`): its route is the entry's key.
+          const provider = direct?.parent?.parent;
+          const entry = provider?.parent?.parent;
+          const nested =
+            direct?.type === "Property" &&
+            provider?.type === "Property" &&
+            isAstNode(provider.key) &&
+            provider.key.type === "Identifier" &&
+            (provider.key.name === "github" || provider.key.name === "local") &&
+            entry?.type === "Property" &&
+            isAstNode(entry.key) &&
+            entry.key.type === "Literal";
+          const fnParent = nested ? entry : direct;
           if (
             fnParent &&
             fnParent.type === "VariableDeclarator" &&

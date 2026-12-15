@@ -10,8 +10,7 @@ import {
   type DiskCacheDeps,
 } from "./diskCache.ts";
 import * as movedCode from "./movedCode.ts";
-import { canonicalPath } from "./canonicalPath.ts";
-import { PROVIDERS_DIR, requireCanonical } from "./providers/local/namespace.ts";
+import { ownedChangeCacheDirs, requireCanonical } from "./providers/local/namespace.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
 
 const detectorVersionCandidate: unknown =
@@ -226,7 +225,8 @@ export class MoveCache {
 
   /**
    * Size-capped LRU eviction sweep across PURR_CACHE_DIR/moves and every local change's own
-   * moves (`<cacheDir>/@providers/<provider>/<name>/<number>/cache/moves`), one budget for all.
+   * moves (`ownedChangeCacheDirs`), one budget for all. Only this state directory's changes:
+   * another purr's sharing the cache directory keeps its own.
    * Evicts oldest entries by mtime until total size is within maxBytes.
    */
   sweep(maxBytes: number = this.maxBytes): MoveCacheSweepResult {
@@ -252,10 +252,8 @@ export class MoveCache {
         return [];
       }
     };
-    return subdirs(canonicalPath(join(this.deps.cacheDir(), PROVIDERS_DIR)))
-      .flatMap(subdirs)
-      .flatMap(subdirs)
-      .map((change) => join(change, "cache", "moves"))
+    return ownedChangeCacheDirs(this.deps.cacheDir(), subdirs)
+      .map((cache) => join(cache, "moves"))
       .filter((dir) => this.deps.existsSync(dir) && leadsWhereNamed(dir));
   }
 }

@@ -66,7 +66,7 @@ import { isGeneratedFile } from "./generated.ts";
 import { diffEntryFor, hiddenFilesOf, suppressedOf, type DiffEntry } from "./whitespace.ts";
 import { aggregateSuffixes } from "./suffix.ts";
 import * as store from "./state.ts";
-import type { ReviewState } from "./state.ts";
+import type { Note, ReviewState } from "./state.ts";
 import { createReadOnlyLedger, publishOn, type Ledger } from "./ledger.ts";
 import { sameLogin } from "./routing.ts";
 import { OwnedElsewhereError, type PrOwners } from "./prOwners.ts";
@@ -2470,13 +2470,15 @@ export const drainSessionCommits = async (
 };
 
 /**
- * Resolves every note of `session` against where it currently lives: the
+ * How notes of `session` are located against where they currently live: the
  * head diff first (the common case — most notes point at the file's
  * current blob), then each known commit's blobs (a note whose blob a later
  * commit rewrote no longer applies at head, but may still match the commit
  * where it was set), so a jump can still land there. A blob matching
  * nothing known is stale — `resolved` is null, and the caller (the Notes
- * panel) disables the jump rather than erroring.
+ * panel) disables the jump rather than erroring. The repository is read here, once; the
+ * function it answers only places notes, so a note write looks its notes up before it saves
+ * them and has nothing left to fail once it has.
  *
  * Known limitation — LEFT-side notes are weakly anchored: a note's
  * `blobSha` is always the file's own (post-image) blob at the scope it was
@@ -2489,21 +2491,22 @@ export const drainSessionCommits = async (
  * gives RIGHT-side notes for free. This mirrors reviewed-state's existing
  * blob-keyed model and is an accepted trade-off, not a bug to fix here.
  */
-export const resolveNotes = async (
+export const noteLocator = async (
   session: Session,
   commits: CommitView[],
-): Promise<NotePayload[]> => {
+): Promise<(notes: readonly Note[]) => NotePayload[]> => {
   // Pure path/blob lookup reads no coverage
   const head = await headView(session, "shown");
-  return session.state.notes.map((note) => {
-    const atHead = head.find((file) => file.blob === note.blobSha);
-    if (atHead) return { ...note, resolved: { scope: "head", path: atHead.path } };
-    for (const commit of commits) {
-      const file = commit.files.find((entry) => entry.blob === note.blobSha);
-      if (file) return { ...note, resolved: { scope: commit.oid, path: file.path } };
-    }
-    return { ...note, resolved: null };
-  });
+  return (notes) =>
+    notes.map((note) => {
+      const atHead = head.find((file) => file.blob === note.blobSha);
+      if (atHead) return { ...note, resolved: { scope: "head", path: atHead.path } };
+      for (const commit of commits) {
+        const file = commit.files.find((entry) => entry.blob === note.blobSha);
+        if (file) return { ...note, resolved: { scope: commit.oid, path: file.path } };
+      }
+      return { ...note, resolved: null };
+    });
 };
 
 /**
@@ -2525,7 +2528,7 @@ export const churnBreakdown = async (session: Session): Promise<ChurnPayload> =>
  * then each commit's own (a file only ever touched mid-PR and reverted back
  * to its base content by head has no net entry in the cumulative diff but
  * still shows up in its own commit). Same fallback order as
- * `resolveNotes`. Used by the blame/history routes to reject a path that
+ * `noteLocator`. Used by the blame/history routes to reject a path that
  * never appeared anywhere in this PR before spawning any git command on it.
  */
 export const isKnownPath = async (

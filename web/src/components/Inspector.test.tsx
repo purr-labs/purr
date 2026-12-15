@@ -67,6 +67,17 @@ describe("Inspector", () => {
     expect(notesTab.textContent).toContain("3");
   });
 
+  it("shows no merge box for a change whose session does not offer merging", () => {
+    const session = makeSession();
+    const { container } = renderWithData(<Inspector width={320} />, {
+      review: emptyReview,
+      session: { ...session, capabilities: { ...session.capabilities, merge: false } },
+      mergeBox: makeMergeBox(),
+    });
+    expect(container.querySelector("[data-conversation-pane]")).not.toBeNull();
+    expect(container.querySelector("[data-merge-box]")).toBeNull();
+  });
+
   it("switches tabs on tab button click and renders corresponding panels", () => {
     const review = makeReview({
       conversation: [makeConversationComment({ id: "c1", body: "Discussion body" })],

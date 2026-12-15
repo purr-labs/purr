@@ -117,8 +117,14 @@ export const useGithubReachable = (): boolean => {
  */
 export const OfflineIndicator = ({
   variant = "pr",
+  servedWithoutConnection = false,
 }: {
   variant?: "pr" | "landing";
+  /**
+   * The PR's session says no connection reaches its change (`useServedWithoutConnection`):
+   * passed by the PR's header, which reads it inside the PR's provider.
+   */
+  servedWithoutConnection?: boolean;
 } = {}): ReactNode => {
   const client = useQueryClient();
   const connectivity = useConnectivity().data;
@@ -126,6 +132,9 @@ export const OfflineIndicator = ({
   // same verdict the merge box reads (see `useGithubReachable`).
   const offline = !useGithubReachable();
   const outboxCount = connectivity?.outboxCount ?? 0;
+  // A tab whose change no connection reaches is not offline with GitHub: GitHub's outage is
+  // named as GitHub's, and its outbox's promise is not made for this tab.
+  const notThisTab = variant === "pr" && servedWithoutConnection;
 
   // The offline↔online snackbars fire on transitions only — the first
   // observation is a state, not a transition.
@@ -135,9 +144,14 @@ export const OfflineIndicator = ({
     previousOffline.current = offline;
     if (previous === null || previous === offline) return;
     if (offline) {
-      toast("You're offline — comments will be saved locally and synced later");
+      toast(
+        notThisTab
+          ? "GitHub is unreachable — comments on its PRs will be saved locally and synced later"
+          : "You're offline — comments will be saved locally and synced later",
+      );
     } else {
-      toast(outboxCount > 0 ? "Back online — syncing…" : "Back online");
+      const back = notThisTab ? "GitHub is reachable again" : "Back online";
+      toast(outboxCount > 0 ? `${back} — syncing…` : back);
       // Re-ask everything whose answer depended on GitHub being reachable. Without
       // this the landing's table and search box kept their offline results for
       // their full 60s staleTime after purr was demonstrably back.
@@ -145,7 +159,7 @@ export const OfflineIndicator = ({
         predicate: (query) => query.meta?.recoverOnReconnect === true,
       });
     }
-  }, [offline, outboxCount, client]);
+  }, [offline, outboxCount, client, notThisTab]);
 
   // A NEW completed replay (a lastSync we haven't seen this page load —
   // `undefined` start, so a stale result from before a reload never toasts)
@@ -202,7 +216,7 @@ export const OfflineIndicator = ({
     );
   }
 
-  if (!offline) return null;
+  if (!offline || notThisTab) return null;
   const tooltip =
     variant === "landing"
       ? "GitHub is unreachable — this list is what purr already has; it refreshes itself when you're back online"

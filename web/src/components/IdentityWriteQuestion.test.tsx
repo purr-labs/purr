@@ -21,7 +21,7 @@ const ref = { ...testRef(7, { locator: "test:L7" }), needsAccount: true };
 
 /** The server has read `ref`'s locator: the change is opened as an account. */
 const resolvedRef = (resolved: PrRefPayload): void => {
-  queryClient.setQueryData(resolvePrKey(resolved.locator), { ref: resolved });
+  queryClient.setQueryData(resolvePrKey("locator", resolved.locator), { ref: resolved });
 };
 const PR = prApiPath(ref);
 

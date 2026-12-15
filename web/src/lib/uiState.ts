@@ -46,6 +46,7 @@ import type {
   PrIdentity,
   PrInvolvement,
   PrLocated,
+  ProviderCapabilities,
   RabbitHolePlacement,
   SearchMode,
   UiStatePayload,
@@ -69,7 +70,7 @@ import {
   type RefinementId,
   type StaleDays,
 } from "./prFilters.ts";
-import { isHeaderSafeId, isPrInvolvement } from "@purr/api-types";
+import { isHeaderSafeId, isPrInvolvement, PROVIDER_CAPABILITY_NAMES } from "@purr/api-types";
 
 import { clientFetch } from "./clientFetch.ts";
 import { normalizeGitHubLogins } from "@purr/github-refs";
@@ -398,14 +399,32 @@ const asInspector = (value: unknown): InspectorState | undefined => {
 };
 
 /**
+ * Whether a saved tab's capabilities name every capability, each true or false. A column saved
+ * before a capability existed is dropped, and the tab asks as one that holds none.
+ */
+const isCapabilities = (value: unknown): value is ProviderCapabilities =>
+  isRecord(value) && PROVIDER_CAPABILITY_NAMES.every((name) => typeof value[name] === "boolean");
+
+/**
  * A saved tab: the PR's locator (never parsed), with its repo path, name, owner and number
- * (display and the finder's scope only) when the server had said them. A tab a link opened and
- * closed before its session answered is saved by its locator alone, and loads like any other.
+ * (display and the finder's scope only) when the server had said them, what its provider offers
+ * on it, and the provider's name. A tab a link opened and closed before its session answered is
+ * saved by its locator alone, and loads like any other.
  */
 const asPrRef = (value: unknown): PrTab | undefined => {
   if (!isRecord(value)) return undefined;
-  const { locator, repoPath, repoName, repoOwner, number, needsAccount, subjectsKey, webLinks } =
-    value;
+  const {
+    locator,
+    repoPath,
+    repoName,
+    repoOwner,
+    number,
+    needsAccount,
+    subjectsKey,
+    webLinks,
+    capabilities,
+    providerName,
+  } = value;
   if (typeof locator !== "string" || locator === "") return undefined;
   const described =
     typeof repoPath === "string" &&
@@ -420,6 +439,8 @@ const asPrRef = (value: unknown): PrTab | undefined => {
     ...(typeof needsAccount === "boolean" ? { needsAccount } : {}),
     ...(typeof subjectsKey === "string" && subjectsKey !== "" ? { subjectsKey } : {}),
     ...(typeof webLinks === "boolean" ? { webLinks } : {}),
+    ...(isCapabilities(capabilities) ? { capabilities } : {}),
+    ...(typeof providerName === "string" && providerName !== "" ? { providerName } : {}),
   };
 };
 

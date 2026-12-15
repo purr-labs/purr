@@ -1279,6 +1279,31 @@ describe("InboxPanel first-load skeleton", () => {
   });
 });
 
+describe("InboxPanel failed load", () => {
+  it.each(["GitHub", "Demo"])("names the %s change's provider", async (providerName) => {
+    queryClient.clear();
+    resetUi({ inboxOpen: true, pr: { ...fixtureRef, providerName } });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(new Response(JSON.stringify({ error: "refused" }), { status: 400 })),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    render(
+      <QueryClientProvider client={client}>
+        <InboxPanel />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByText(new RegExp(`Couldn't load review data from ${providerName}`)),
+      ).toBeTruthy(),
+    );
+  });
+});
+
 describe("InboxPanel button focus & resolve Undo toast", () => {
   it("n and p step threads even when a button inside the Inbox has focus, while Enter activates the button", () => {
     openInbox({ inboxCursor: null });

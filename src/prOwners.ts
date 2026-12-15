@@ -11,7 +11,12 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { createLedger, NotOwnerError, type Ledger } from "./ledger.ts";
 import { tryLock as realTryLock, type PrLock } from "./prLock.ts";
 import type { OperationRegistryOptions } from "./operations.ts";
-import { changeKey, githubChangeRef, type ChangeRef } from "./providers/dispatch.ts";
+import {
+  changeKey,
+  githubChangeRef,
+  type ChangeKeyRef,
+  type ChangeRef,
+} from "./providers/dispatch.ts";
 import {
   ensureLocalChangeDir,
   localChangeFiles,
@@ -90,7 +95,7 @@ export interface PrOwners {
   /** The held, not-closing ledger for the PR, if any. */
   get(repo: string, number: number): Ledger | undefined;
   /** The held, not-closing ledger for `change`, if any. */
-  getChange(change: ChangeRef): Ledger | undefined;
+  getChange(change: ChangeKeyRef): Ledger | undefined;
   /** Keys of the PRs whose locks are held (closing ones included). */
   held(): string[];
   /** Whether this process holds the PR's lock now (closing included), by `legacyKeyOfSlug`. */

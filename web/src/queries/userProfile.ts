@@ -14,6 +14,7 @@ import { previousGithubData, useAccountRevision } from "./account.ts";
 import { ActivePrRevisionContext, usePrRevision } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { userProfileKey } from "./keys.ts";
+import { usePeopleRefusedIn } from "./session.ts";
 
 const userProfilePath = (scope: ReadScope, login: string): string =>
   scope.kind === "pr"
@@ -69,7 +70,10 @@ export const useUserProfile = (
       : activePr?.pr === scope.pr.locator
         ? activePr.revision
         : otherPrRevision;
-  const ready = isEnabled && (scope.kind === "global" || revision !== undefined);
+  // A hovercard read for the routed PR is not asked where its provider is known to have no
+  // profiles; any other answers `unsupported` (null) where its provider has none.
+  const unoffered = usePeopleRefusedIn(scope);
+  const ready = isEnabled && !unoffered && (scope.kind === "global" || revision !== undefined);
 
   const options = useMemo(() => {
     if (!ready) return userProfileDisabledQueryOptions(scope ?? GLOBAL_READ_SCOPE, cleanLogin);

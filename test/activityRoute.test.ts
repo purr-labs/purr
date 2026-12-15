@@ -6,6 +6,14 @@
 // keys plus a malformed one.
 
 import { located } from "./helpers/wireKeys.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+
+/** A ref the server sends for one PR: `located`, carrying GitHub's column as its session does. */
+const sent = (ref: Parameters<typeof located>[0]) => ({
+  ...located(ref),
+  capabilities: PROVIDER_COLUMNS.github,
+  providerName: "GitHub",
+});
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -189,7 +197,7 @@ void test("GET /api/activity aggregates two tracked PRs and ignores a never-trac
       headOid: "",
       checksOverall: "none",
       events: [],
-      ref: located({ owner: "octo", repo: "smoke", number: 99 }),
+      ref: sent({ owner: "octo", repo: "smoke", number: 99 }),
     });
   });
 });
@@ -260,7 +268,7 @@ void test("GET /api/activity handles 50 distinct (never-tracked) keys in one req
         headOid: "",
         checksOverall: "none",
         events: [],
-        ref: located({ owner: "octo", repo: "smoke", number: Number(key.split("#")[1]) }),
+        ref: sent({ owner: "octo", repo: "smoke", number: Number(key.split("#")[1]) }),
       });
     }
   });

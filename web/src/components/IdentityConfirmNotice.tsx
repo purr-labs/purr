@@ -25,7 +25,7 @@ import {
 } from "../api.ts";
 import { failureToast } from "../actions.ts";
 import { useAuth } from "../queries.ts";
-import { useAuthMutation } from "../queries/auth.ts";
+import { useAuthMutation, useScreenNeedsNoAccount } from "../queries/auth.ts";
 import { actingKey } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
 import {
@@ -133,10 +133,13 @@ const ConfirmBannerInner = ({ auth }: { auth: AuthPayload }): ReactNode => {
 
 export const IdentityConfirmBanner = memo(function IdentityConfirmBanner(): ReactNode {
   const auth = useAuth().data;
+  // A change that needs no account is read through none: the account's source is not its
+  // question. A tab still opening keeps the banner: its own load brings the ref that says.
+  const needsNoAccount = useScreenNeedsNoAccount();
   // Only an explicit `false` asks: a payload without the field (an older server) has
   // nothing to confirm. Read as `unknown`, since the type says the field is always there.
   const confirmed: unknown = auth?.confirmed;
-  if (auth?.state !== "signed-in" || confirmed !== false) return null;
+  if (auth?.state !== "signed-in" || confirmed !== false || needsNoAccount) return null;
   return <ConfirmBannerInner auth={auth} />;
 });
 

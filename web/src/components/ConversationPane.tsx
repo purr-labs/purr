@@ -77,7 +77,7 @@ import {
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { useReview, useSession } from "../queries.ts";
 import { useReviewIncarnation } from "../queries/review.ts";
-import { useSessionIncarnation } from "../queries/session.ts";
+import { useCapability, useProviderName, useSessionIncarnation } from "../queries/session.ts";
 import { conversationDraftKey, toggleConversation, useUi } from "../store.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
 
@@ -636,7 +636,9 @@ const TimelineReview = ({
   const [editing, setEditing] = useEditing(event.id);
   const saving = useInflight(editCommentKey(event.id));
   const prAuthor = useSession().data?.pr.author;
-  const canEdit = Boolean(event.body) && event.viewerCanUpdate === true;
+  // A submitted review's body is edited only where the provider serves it.
+  const reviewEditsOffered = useCapability("reviewEdits");
+  const canEdit = Boolean(event.body) && event.viewerCanUpdate === true && reviewEditsOffered;
   const showEditor = editing && canEdit;
   const save = async (body: string): Promise<boolean> => {
     if (!body || body === event.body) {
@@ -1215,6 +1217,7 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
   const [saving, setSaving] = useState(false);
   const [baseBody, setBaseBody] = useState("");
   const [conflict, setConflict] = useState<string | null>(null);
+  const providerName = useProviderName();
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
 
@@ -1304,7 +1307,10 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
           />
           {conflict !== null && (
             <div className={convoClasses.composerError} role="alert">
-              <div>The description changed on GitHub since you started editing.</div>
+              <div>
+                The description changed{providerName === null ? "" : ` on ${providerName}`} since
+                you started editing.
+              </div>
               <Wrap gap="2" justify="start" align="center">
                 <Button size="sm" disabled={busy} onClick={() => void save(conflict)}>
                   Overwrite
@@ -1323,7 +1329,9 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
                     setConflict(null);
                   }}
                 >
-                  Use GitHub&apos;s version
+                  {providerName === null
+                    ? "Use the current version"
+                    : `Use ${providerName}'s version`}
                 </Button>
               </Wrap>
             </div>
@@ -1430,6 +1438,8 @@ export const ConversationPane = ({
 } = {}): ReactNode => {
   const pr = useUi((state) => state.pr);
   const key = pr ? pr.locator : "none";
+  // The box shows only for a change its provider merges: the session's one answer.
+  const mergeOffered = useCapability("merge");
   const own = useRef<HTMLElement | null>(null);
   const paneClasses = conversationRecipe({ inInspector });
   // One element, two consumers: this component restores its scroll, and App's
@@ -1481,7 +1491,7 @@ export const ConversationPane = ({
           Keying here rather than on the whole pane deliberately: the pane owns
           per-PR scroll memory and a comment draft that a remount would discard.
       */}
-      <MergeBox key={key} />
+      {mergeOffered && <MergeBox key={key} />}
     </aside>
   );
 };

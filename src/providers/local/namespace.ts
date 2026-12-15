@@ -4,11 +4,16 @@
 // every per-host root never see them, and no GitHub host name (which always holds a dot or is
 // a bare name without `@`) can collide with them.
 //
+// A change's caches and repository are keyed by the state directory that owns it
+// (`localStateKey`): its numbers are that state directory's own, so two purrs sharing a cache
+// directory with their own state never read, write or remove each other's.
+//
 // Paths answered here are canonical: the roots are resolved through `realpath`, and everything
 // below them is built from validated plain names. The git launcher classifies a directory as
 // local by comparing canonical paths against these roots, so a symlink alias into a namespace
 // is local once its owner canonicalizes it, and `@providers-backup` is not inside `@providers`.
 
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 
@@ -83,10 +88,30 @@ const validateAddress = (provider: string, name: string, number: number): void =
 };
 
 /**
+ * The directory under the cache root's namespace that this state directory's changes keep their
+ * caches and repositories in: a digest of its canonical namespace root, a fixed-length hex name
+ * (providers sit one level below it).
+ */
+const localStateKey = (): string =>
+  createHash("sha256").update(canonicalRoot("state")).digest("hex").slice(0, 16);
+
+/** This state directory's changes' root under a cache root's namespace root (`providersRoot`). */
+const ownedCachesRoot = (providersRoot: string): string => join(providersRoot, localStateKey());
+
+/**
+ * Everything change `number` of `provider`'s `name` keeps under the cache root, canonical: its
+ * caches and its repository (`localChangeDir`'s cache and repos), and nothing else.
+ */
+export const localChangeCachesDir = (provider: string, name: string, number: number): string => {
+  validateAddress(provider, name, number);
+  return join(ownedCachesRoot(canonicalRoot("cache")), provider, name, String(number));
+};
+
+/**
  * Change `number` of `provider`'s `name`: its directory of `kind`, canonical.
  * - state: `<stateDir>/@providers/<provider>/<name>/<number>`
- * - cache: `<cacheDir>/@providers/<provider>/<name>/<number>/cache`
- * - repos: `<cacheDir>/@providers/<provider>/<name>/<number>/repos`
+ * - cache: `<cacheDir>/@providers/<localStateKey>/<provider>/<name>/<number>/cache`
+ * - repos: `<cacheDir>/@providers/<localStateKey>/<provider>/<name>/<number>/repos`
  * Throws on a provider, name or number outside their grammars (`github` is reserved).
  */
 export const localChangeDir = (
@@ -96,9 +121,24 @@ export const localChangeDir = (
   number: number,
 ): string => {
   validateAddress(provider, name, number);
-  const change = join(canonicalRoot(kind), provider, name, String(number));
-  return kind === "state" ? change : join(change, kind);
+  return kind === "state"
+    ? join(canonicalRoot(kind), provider, name, String(number))
+    : join(localChangeCachesDir(provider, name, number), kind);
 };
+
+/**
+ * The cache directory (`localChangeDir("cache", …)`) of every change this state directory owns
+ * under cache root `cacheRoot`, read with `list` (a directory's subdirectories, none when it
+ * cannot be read): another state directory's, sharing the cache root, are never among them.
+ */
+export const ownedChangeCacheDirs = (
+  cacheRoot: string,
+  list: (dir: string) => readonly string[],
+): string[] =>
+  list(canonicalPath(ownedCachesRoot(join(cacheRoot, PROVIDERS_DIR))))
+    .flatMap(list)
+    .flatMap(list)
+    .map((change) => join(change, "cache"));
 
 /** `localChangeDir`, created when missing (its root canonicalized first). */
 export const ensureLocalChangeDir = (
@@ -128,21 +168,21 @@ export interface LocalChangeFiles {
   readonly provider: string;
 }
 
+/** A change's files in state directory `dir`, wherever that directory sits. */
+export const localChangeFilesIn = (dir: string): LocalChangeFiles => ({
+  dir,
+  state: join(dir, "review.json"),
+  lock: join(dir, "lock"),
+  owner: join(dir, "owner.json"),
+  provider: join(dir, "provider.json"),
+});
+
 /** Change `number` of `provider`'s `name`: its files, in its state directory. */
 export const localChangeFiles = (
   provider: string,
   name: string,
   number: number,
-): LocalChangeFiles => {
-  const dir = localChangeDir("state", provider, name, number);
-  return {
-    dir,
-    state: join(dir, "review.json"),
-    lock: join(dir, "lock"),
-    owner: join(dir, "owner.json"),
-    provider: join(dir, "provider.json"),
-  };
-};
+): LocalChangeFiles => localChangeFilesIn(localChangeDir("state", provider, name, number));
 
 /**
  * `provider`'s source repository for `name`, the one repository its changes of that name

@@ -25,6 +25,7 @@ import {
   useSession,
   useStatus,
 } from "../queries.ts";
+import { useCapability, useServedWithoutConnection } from "../queries/session.ts";
 import {
   openExclusiveModal,
   setProgressMode,
@@ -796,11 +797,17 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const stateChip = effectivePrState ? prStatusChip(effectivePrState, effectiveIsDraft) : null;
 
   const viewerLogin = session?.viewerLogin ?? null;
+  const reviewRequestsOffered = useCapability("reviewRequests");
+  const assigneesOffered = useCapability("assignees");
+  const servedWithoutConnection = useServedWithoutConnection();
   // Court counts every identity (spec §4); review management, the pill's
   // "(you)" and the self-review block stay on `viewerLogin`, the tab's own.
   const you = subjectsFor(auth, activeRef, viewerLogin);
   const reviewManagementLocked =
     viewerLogin === null || effectivePrState === "MERGED" || effectivePrState === "CLOSED";
+  // Who reviews and who is assigned are managed only where the provider serves it.
+  const reviewersLocked = reviewManagementLocked || !reviewRequestsOffered;
+  const assigneesLocked = reviewManagementLocked || !assigneesOffered;
   const reviewRequiredApplies =
     effectivePrState !== "MERGED" && effectivePrState !== "CLOSED" && !effectiveIsDraft;
   const refreshLabel = refreshing ? "Refreshing…" : "Refresh";
@@ -1128,7 +1135,8 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               checks={checks}
               viewerLogin={viewerLogin}
               you={you}
-              reviewManagementLocked={reviewManagementLocked}
+              reviewersLocked={reviewersLocked}
+              assigneesLocked={assigneesLocked}
               reviewRequiredApplies={reviewRequiredApplies}
               stateChip={stateChip}
               stateChipTooltip={stateChipTooltip}
@@ -1269,7 +1277,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
 
           {pr && (
             <div data-capsule-meta="" className={capsuleMetaClass} {...macNoDrag}>
-              <OfflineIndicator />
+              <OfflineIndicator servedWithoutConnection={servedWithoutConnection} />
               {session?.churn && <ChurnIndicator churn={session.churn} />}
               <ChecksIndicator
                 rollup={checks?.checks ?? pr.checks}

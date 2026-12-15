@@ -132,6 +132,8 @@ export interface CompareMoveOptions {
   expectedHead: string;
   whitespaceMode?: WhitespaceMode;
   prRef?: ChangeRef;
+  /** The scope as the client spelled it, which the moves' completion event carries. */
+  scopeParam?: string;
   notify?: boolean;
 }
 
@@ -1422,6 +1424,7 @@ export class MoveService {
       headRev: options.headRev,
       ...(options.whitespaceMode ? { whitespaceMode: options.whitespaceMode } : {}),
       ...(options.prRef ? { prRef: options.prRef } : {}),
+      ...(options.scopeParam !== undefined ? { scopeParam: options.scopeParam } : {}),
       ...(options.notify !== undefined ? { notify: options.notify } : {}),
     });
 

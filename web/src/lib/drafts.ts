@@ -987,7 +987,7 @@ export const findEditableCommentTarget = (
 
 /** What `draftUpkeep` found for the reply and edit drafts. */
 export interface DraftUpkeep {
-  /** Drafts of the acting identity whose target is gone (or no longer editable) for it. */
+  /** Drafts of the acting identity whose target is gone for it. */
   readonly orphaned: readonly string[];
   /** Drafts with no recorded identity whose target the acting identity can reach. */
   readonly unowned: readonly string[];
@@ -1022,20 +1022,24 @@ export const draftUpkeep = (
   const threadIds = new Set(review.threads.map((t) => t.id));
   const orphaned: string[] = [];
   const unowned: string[] = [];
-  const judge = (key: string, reachable: boolean): void => {
+  /** `actionable`: the acting identity can act on the target; `gone`: the target no longer exists. */
+  const judge = (key: string, actionable: boolean, gone: boolean): void => {
     const owner = draftMeta[key]?.owner;
     if (owner === undefined) {
-      if (reachable) unowned.push(key);
-    } else if (owner === actingIdentityKey && !reachable) {
+      if (actionable) unowned.push(key);
+    } else if (owner === actingIdentityKey && gone) {
       orphaned.push(key);
     }
   };
   for (const [threadId, entry] of idx.replyByThreadId) {
-    judge(entry.key, threadIds.has(threadId));
+    const exists = threadIds.has(threadId);
+    judge(entry.key, exists, !exists);
   }
   for (const [commentId, entry] of idx.editByCommentId) {
+    // A comment the viewer can no longer edit still stands: its draft is kept, locked, to copy or
+    // discard (its editor saves nothing). Only a gone target orphans it.
     const target = findEditableCommentTarget(commentId, review, undefined, "head");
-    judge(entry.key, target !== null && target.viewerCanUpdate);
+    judge(entry.key, target !== null && target.viewerCanUpdate, target === null);
   }
   return orphaned.length === 0 && unowned.length === 0 ? NO_UPKEEP : { orphaned, unowned };
 };
@@ -1119,7 +1123,9 @@ export const resolveDrafts = (
         const target = review
           ? findEditableCommentTarget(entry.commentId, review, session, scope)
           : null;
-        if (canValidateAgainstReview && (!target || !target.viewerCanUpdate)) break;
+        // A target gone is dropped; one the viewer can no longer edit keeps its draft to copy or
+        // discard, and its editor saves nothing.
+        if (canValidateAgainstReview && !target) break;
         const foundThreadPath = target?.kind === "thread" ? target.scopePath : null;
         const foundLine = target?.kind === "thread" ? target.line : null;
         const foundSide: Side = target?.kind === "thread" ? target.side : "RIGHT";

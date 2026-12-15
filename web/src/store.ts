@@ -34,6 +34,7 @@ import type {
   SearchMode,
   Side,
 } from "@purr/api-types";
+import { PROVIDER_CAPABILITY_NAMES } from "@purr/api-types";
 import { findUsesQuery } from "@purr/symbols";
 
 import type { LastSeenMark } from "./lib/activity.ts";
@@ -2262,7 +2263,13 @@ const needsRefUpdate = (tab: PrTab | null, ref: PrTab): boolean =>
       tab.number !== ref.number)) ||
     (ref.needsAccount !== undefined && tab.needsAccount !== ref.needsAccount) ||
     (ref.subjectsKey !== undefined && tab.subjectsKey !== ref.subjectsKey) ||
-    (ref.webLinks !== undefined && tab.webLinks !== ref.webLinks));
+    (ref.webLinks !== undefined && tab.webLinks !== ref.webLinks) ||
+    (ref.capabilities !== undefined &&
+      (tab.capabilities === undefined ||
+        PROVIDER_CAPABILITY_NAMES.some(
+          (name) => tab.capabilities?.[name] !== ref.capabilities?.[name],
+        ))) ||
+    (ref.providerName !== undefined && tab.providerName !== ref.providerName));
 
 const mergeRefFields = (tab: PrTab, ref: PrTab): PrTab => {
   if (!needsRefUpdate(tab, ref)) return tab;
@@ -2270,6 +2277,8 @@ const mergeRefFields = (tab: PrTab, ref: PrTab): PrTab => {
   const needsAccount = ref.needsAccount ?? tab.needsAccount;
   const subjectsKey = ref.subjectsKey ?? tab.subjectsKey;
   const webLinks = ref.webLinks ?? tab.webLinks;
+  const capabilities = ref.capabilities ?? tab.capabilities;
+  const providerName = ref.providerName ?? tab.providerName;
   return {
     locator: ref.locator,
     ...(details
@@ -2283,6 +2292,8 @@ const mergeRefFields = (tab: PrTab, ref: PrTab): PrTab => {
     ...(needsAccount === undefined ? {} : { needsAccount }),
     ...(subjectsKey === undefined ? {} : { subjectsKey }),
     ...(webLinks === undefined ? {} : { webLinks }),
+    ...(capabilities === undefined ? {} : { capabilities }),
+    ...(providerName === undefined ? {} : { providerName }),
   };
 };
 

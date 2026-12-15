@@ -112,6 +112,7 @@ const OTHER_LOGIN = "mona-work";
 /** Every capability on: a test column for GitHub data with every slice feature present. */
 const ALL_ON: ProviderCapabilities = {
   reviewedFiles: true,
+  merge: true,
   batchedReview: true,
   mergeQueue: true,
   autoMerge: true,
@@ -121,6 +122,11 @@ const ALL_ON: ProviderCapabilities = {
   updateFromBase: true,
   draftState: true,
   attachments: true,
+  reviewRequests: true,
+  assignees: true,
+  reviewEdits: true,
+  commitChecks: true,
+  people: true,
 };
 
 /**

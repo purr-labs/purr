@@ -106,17 +106,25 @@ export const narrowReviewThreads = (
 
 /**
  * A review payload assembled from reads already narrowed as they were parsed: without pending
- * reviews, no pending review, no pending comment, and no thread left with nothing else in it.
+ * reviews, no pending review, no pending comment, and no thread left with nothing else in it;
+ * without review edits, no submitted review the viewer may edit.
  */
 export const narrowReviewPayload = (
   payload: ReviewPayload,
   capabilities: ProviderCapabilities,
 ): ReviewPayload => {
-  if (capabilities.batchedReview) return payload;
+  const batched: ReviewPayload = capabilities.batchedReview
+    ? payload
+    : { ...payload, pending: null, threads: narrowReviewThreads(payload.threads, capabilities) };
+  if (capabilities.reviewEdits || !batched.timeline) return batched;
+  // A submitted review its provider cannot edit is offered to no one for editing.
   return {
-    ...payload,
-    pending: null,
-    threads: narrowReviewThreads(payload.threads, capabilities),
+    ...batched,
+    timeline: batched.timeline.map((event) =>
+      event.type === "review" && event.viewerCanUpdate
+        ? { ...event, viewerCanUpdate: false }
+        : event,
+    ),
   };
 };
 

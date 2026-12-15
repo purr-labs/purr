@@ -262,6 +262,7 @@ export const makeRangeView = (overrides: Partial<RangeViewPayload> = {}): RangeV
 /** What the server sends for a GitHub host: GitHub's column, as the server declares it. */
 export const GITHUB_CAPABILITIES: ProviderCapabilities = {
   reviewedFiles: true,
+  merge: true,
   batchedReview: true,
   mergeQueue: true,
   autoMerge: true,
@@ -271,6 +272,11 @@ export const GITHUB_CAPABILITIES: ProviderCapabilities = {
   updateFromBase: true,
   draftState: true,
   attachments: true,
+  reviewRequests: true,
+  assignees: true,
+  reviewEdits: true,
+  commitChecks: true,
+  people: true,
 };
 
 /**
@@ -337,6 +343,8 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
     },
     commits,
     capabilities: GITHUB_CAPABILITIES,
+    connection: "github",
+    statusPolled: true,
     commitsLoading: overrides.commitsLoading ?? false,
     commitsTotal: overrides.commitsTotal ?? commits.length,
     headFiles: [makeFile("src/widget.ts"), makeFile("README.md", { reviewed: true })],
