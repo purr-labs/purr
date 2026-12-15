@@ -3,7 +3,7 @@
 // read under, signed with a key this process holds alone. A token is only ever redeemed by the
 // process that minted it, so a restart retires every one.
 
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createSignedTokens } from "./signedTokens.ts";
 
 /** What a minted asset URL names. */
 export interface AssetToken {
@@ -32,30 +32,15 @@ const isToken = (value: unknown): value is AssetToken =>
   typeof value.incarnation === "string";
 
 /** A process's asset tokens, signed with `key` (a fresh random key by default). */
-export const createAssetTokens = (key: Buffer = randomBytes(32)): AssetTokens => {
-  const sign = (payload: string): Buffer => createHmac("sha256", key).update(payload).digest();
+export const createAssetTokens = (key?: Buffer): AssetTokens => {
+  const tokens = createSignedTokens(isToken, key);
   return {
-    mint: ({ url, change, incarnation }) => {
-      const payload = Buffer.from(JSON.stringify({ url, change, incarnation })).toString(
-        "base64url",
-      );
-      return `${payload}.${sign(payload).toString("base64url")}`;
-    },
+    mint: ({ url, change, incarnation }) => tokens.mint({ url, change, incarnation }),
     redeem: (text) => {
-      const [payload, mac, ...rest] = text.split(".");
-      if (payload === undefined || mac === undefined || rest.length > 0) return null;
-      const given = Buffer.from(mac, "base64url");
-      const expected = sign(payload);
-      if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-      } catch {
-        return null;
-      }
-      return isToken(parsed)
-        ? { url: parsed.url, change: parsed.change, incarnation: parsed.incarnation }
-        : null;
+      const named = tokens.redeem(text);
+      return named === null
+        ? null
+        : { url: named.url, change: named.change, incarnation: named.incarnation };
     },
   };
 };

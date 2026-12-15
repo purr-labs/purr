@@ -1805,6 +1805,7 @@ const PATTERN_TAILS: Readonly<Record<string, string>> = {
   "POST :provider/:operation": `${TEST_PROVIDER}/reset`,
   "GET asset/:token": "asset/a.b",
   "GET artifacts/:key/content": "artifacts/123/content",
+  "GET artifact-frame/:token": "artifact-frame/x.y",
   "GET repo/:owner/:repo/*": "repo/local/sandbox/blob?path=a.ts&rev=HEAD",
   "POST repo/:owner/:repo/*": "repo/local/sandbox/blob",
   "GET user/:login": "user/octocat",

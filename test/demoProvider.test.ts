@@ -13,6 +13,11 @@ import {
   DEMO_PROVIDER,
   newOperationId,
 } from "@purr/api-types";
+import {
+  ARTIFACT_FRAME_CSP,
+  FRAME_HELPER_SCRIPT,
+  insertFrameHelper,
+} from "../src/artifacts/frame.ts";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
 import { RELEASED_OPERATIONS_MAX_AGE_MS } from "../src/operations.ts";
 import type { LocalProviderRegistration } from "../src/providers/dispatch.ts";
@@ -280,6 +285,30 @@ void test("demo html content has source and a previewToken", async (t) => {
   );
   assert.match(md.body ?? "", /> \[!NOTE\]/);
   assert.match(md.body ?? "", /\[\^1\]/);
+});
+
+void test("demo html preview token opens its frame document; a forged one, or one for another change, does not", async (t) => {
+  ownStorage(t);
+  const { base } = await serve(t);
+  const rows = await listed(base, "/artifacts?scope=head");
+  const html = rows.find((row) => row.format === "html");
+  assert.ok(html?.selected);
+  const content = await get(
+    base,
+    `/artifacts/${encodeURIComponent(html.key)}/content?fingerprint=${html.selected.fingerprint}`,
+  );
+  const frame = await fetch(`${base}${PATH}/artifact-frame/${content.previewToken}`);
+  const doc = await frame.text();
+  assert.equal(frame.status, 200, doc);
+  assert.equal(frame.headers.get("content-security-policy"), ARTIFACT_FRAME_CSP);
+  assert.equal(doc, insertFrameHelper(content.source ?? ""));
+  assert.ok(doc.indexOf(FRAME_HELPER_SCRIPT) > 0, "after the doctype");
+  const forged = await fetch(`${base}${PATH}/artifact-frame/${content.previewToken}x`);
+  assert.equal(forged.status, 404, await forged.text());
+  // The change a reset makes in its place is another change: the token names the first.
+  await answer(await post(base, "/demo/reset", {}));
+  const elsewhere = await fetch(`${base}${NEXT_PATH}/artifact-frame/${content.previewToken}`);
+  assert.equal(elsewhere.status, 404, await elsewhere.text());
 });
 
 void test("the same content makes the same commits on every machine", async (t) => {

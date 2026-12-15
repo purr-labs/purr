@@ -41,7 +41,7 @@ import {
 import { createReadCollector, withReadCollector } from "./readCollector.ts";
 import { undoTop } from "./reviewUndo.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize, posix } from "node:path";
@@ -194,6 +194,7 @@ import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
 import { createUserProfileProvider } from "./userProfile.ts";
 import { createAssetTokens } from "./assetTokens.ts";
+import { createSignedTokens } from "./signedTokens.ts";
 import { BindingGoneError, guardScopedRead, type ScopedReadGuard } from "./scopedReadGuard.ts";
 import {
   asEnableAutoMergeBody,
@@ -544,6 +545,13 @@ import {
 import { movedSinceReview } from "./movedSinceReview.ts";
 import { ArtifactsUnavailableError, ArtifactVersionGoneError } from "./artifacts/errors.ts";
 import { createArtifactService } from "./artifacts/service.ts";
+import {
+  ARTIFACT_FRAME_EXPIRED_HTML,
+  ARTIFACT_FRAME_HEADERS,
+  insertFrameHelper,
+  isFrameToken,
+  type FrameToken,
+} from "./artifacts/frame.ts";
 import type { RelationContext } from "./artifacts/summaries.ts";
 import { accountIdentities, getUsagePayload, recordDisclosure, setOptOut } from "./usage.ts";
 import {
@@ -2114,6 +2122,8 @@ export const appCsp = (html: string): string =>
     "img-src 'self' data: blob: https: http:",
     "font-src 'self' data:",
     "connect-src 'self'",
+    // HTML artifacts' frame documents, served by purr itself (`artifact-frame/:token`).
+    "frame-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
@@ -2695,6 +2705,10 @@ export const mentionParticipants = async (
 const USER_PATH = /^\/api\/user\/([^/]+)$/;
 /** `GET /api/pr/<change>/asset/:token`: an asset read through a URL minted for the PR. */
 const ASSET_TAIL = /^asset\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+/** `GET /api/pr/<change>/artifact-frame/:token`: an HTML artifact's sandboxed frame document. */
+const ARTIFACT_FRAME_TAIL = /^artifact-frame\/([A-Za-z0-9_.-]{1,2048})$/;
+/** A local change's frame tokens' incarnation: it has no binding. */
+const LOCAL_FRAME_INCARNATION = "local";
 /** `GET /api/pr/<change>/artifacts/:key/content`: one artifact version's content. */
 const ARTIFACT_CONTENT_TAIL = /^artifacts\/([0-9A-Za-z_-]{1,64})\/content$/;
 /** The same tail where it ends a request's path. */
@@ -8561,12 +8575,35 @@ export const startServer = async ({
     if (review.isGitHubSession(session)) throw new Error("a GitHub session on a local change");
     return { ops: session.source.operations, account: undefined, ctx: ctx(null) };
   };
+  /** The tokens HTML artifacts' frame URLs carry (`artifact-frame/:token`): purr's, never GitHub's. */
+  const frameTokens = createSignedTokens(isFrameToken);
   /**
-   * A preview's token. Task 10 replaces this with the signed FrameToken mint: until then it is
-   * opaque and redeems nothing (no frame route exists).
+   * How content read on change `id` mints its preview tokens: bound to the change and the binding
+   * incarnation it is read under (a scoped read's, as it stands; its answer is refused if that
+   * moves before it is delivered). A local change has no binding: its tokens name a constant.
    */
-  const mintPreview = (_fingerprint: string, _key: string): string =>
-    `unredeemable.${randomUUID()}`;
+  const previewMinter = (id: ChangeRef): ((fingerprint: string, key: string) => string) => {
+    const incarnation =
+      id.kind === "github" ? bindings.incarnationOf(id.ref)?.incarnation : LOCAL_FRAME_INCARNATION;
+    if (incarnation === undefined) throw new BindingGoneError();
+    const change = changeKey(id);
+    return (fingerprint, key) => frameTokens.mint({ change, incarnation, key, fingerprint });
+  };
+  /**
+   * Answers frame token `named` once its change and incarnation are checked: the stored version
+   * as a sandboxed document, or the expired page once the store no longer holds it. Nothing is
+   * asked of GitHub.
+   */
+  const answerArtifactFrame = (res: ServerResponse, named: FrameToken): void => {
+    const stored = artifacts.body(named.fingerprint);
+    if (stored === undefined || stored.id !== named.key) {
+      res.writeHead(410, { "content-type": "text/html; charset=utf-8", ...ARTIFACT_FRAME_HEADERS });
+      res.end(ARTIFACT_FRAME_EXPIRED_HTML);
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...ARTIFACT_FRAME_HEADERS });
+    res.end(insertFrameHelper(stored.body));
+  };
   // Per-PR state and the per-PR reset, defined before the first open: the bindings' `leave`
   // hook and the session manager's `onSuperseded` (created earlier) call into these.
   /**
@@ -10422,6 +10459,38 @@ export const startServer = async ({
           }
           if (scopedRead?.incarnation !== named.incarnation) throw new BindingGoneError();
           return await answerAsset(new URL(named.url), served().account, SCOPED_BYTES_CACHE);
+        },
+      },
+    },
+
+    // An HTML artifact's frame document, through a token its content read minted: only for the
+    // change and binding incarnation it names, and only while the store holds its version.
+    "GET artifact-frame/:token": {
+      needs: ["artifacts"],
+      match: matching(ARTIFACT_FRAME_TAIL),
+      scopedRead: true,
+      offeredWhen: "account",
+      github: {
+        direct: async ({ res, ref, params, scopedRead }) => {
+          const named = frameTokens.redeem(params[1] ?? "");
+          if (named === null || named.change !== legacyKey(ref)) {
+            return sendJson(res, 404, { error: "no such artifact preview" });
+          }
+          if (scopedRead?.incarnation !== named.incarnation) throw new BindingGoneError();
+          answerArtifactFrame(res, named);
+        },
+      },
+      local: {
+        read: async ({ res, id, params }) => {
+          const named = frameTokens.redeem(params[1] ?? "");
+          if (
+            named === null ||
+            named.change !== changeKey(id) ||
+            named.incarnation !== LOCAL_FRAME_INCARNATION
+          ) {
+            return sendJson(res, 404, { error: "no such artifact preview" });
+          }
+          answerArtifactFrame(res, named);
         },
       },
     },
@@ -12351,7 +12420,7 @@ export const startServer = async ({
           read.ctx,
           key,
           fingerprint,
-          mintPreview,
+          previewMinter(change.id),
           read.account,
         );
       }),
