@@ -3,7 +3,7 @@
   "notes": [],
   "marks": [
     {
-      "id": "e4477d0d-a0d9-4453-bde7-1ac843fa85c5",
+      "id": "4b92f157-9d14-4b87-aa76-bcc7d1d50202",
       "oldBlob": "d4ac3acb4718d5d28bc33121422da6139b252f2d",
       "newBlob": "3c2fe713e1cdc906d7692dbe747a3ffe0910f886",
       "oldRange": null,
@@ -12,13 +12,13 @@
       "path": "src/widget.ts",
       "context": "all",
       "identityAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
-      "nameId": "766d7d46-a5e7-4d52-9192-d572b708f7a6"
+      "nameId": "745a231b-5a38-40cc-9e47-2100863aa8bf"
     }
   ],
   "acks": [],
   "names": [
     {
-      "id": "766d7d46-a5e7-4d52-9192-d572b708f7a6",
+      "id": "745a231b-5a38-40cc-9e47-2100863aa8bf",
       "seen": "src/widget.ts",
       "path": "src/widget.ts",
       "identityAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
@@ -26,7 +26,7 @@
       "seenMode": "100644"
     }
   ],
-  "lastInteractionAt": "2026-12-06T07:12:43.511Z",
+  "lastInteractionAt": "2026-12-14T10:43:47.095Z",
   "epoch": 1,
   "repo": "octo/smoke",
   "pr": 1,

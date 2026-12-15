@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "cachedAt": "2026-12-06T07:12:43.550Z",
+  "cachedAt": "2026-12-14T10:43:47.119Z",
   "principal": {
     "host": "github.com",
     "userId": "U_hubot"
@@ -19,5 +19,5 @@
     "meta": {},
     "keys": ["pending", "threads", "conversation", "timeline"]
   },
-  "reviewId": "6bb4897f-d0bc-430f-87d2-65b62b546742"
+  "reviewId": "ecba2e3c-8775-4190-bb01-8255434a647c"
 }

@@ -630,7 +630,7 @@ export const FIXTURES: readonly InstallFixture[] = [
   },
   {
     name: "F2",
-    commit: "b77f05a",
+    commit: "597b005fc",
     contents:
       "The first build whose answers carry locators and identity keys beside the old names: " +
       "two identities (octocat through gh, hubot with a token in the file keychain), " +
