@@ -140,6 +140,12 @@ const hexToRgb = (hex: string): [number, number, number] => {
   return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
 };
 
+const colorDist = (c1: string, c2: string): number => {
+  const [r1, g1, b1] = hexToRgb(c1);
+  const [r2, g2, b2] = hexToRgb(c2);
+  return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
+};
+
 /** Hex -> hue in degrees (0-360), the only HSL component that matters here:
  * red and green sit close in LIGHTNESS in this palette (that's exactly why
  * deuteranopes/protanopes struggle with them), so lightness/saturation
@@ -393,8 +399,6 @@ const palettes: Palette[] = allFamilies.flatMap((family) =>
   })),
 );
 
-const highlightContrastMin = (id: string) => (id === "purrsian" ? WCAG_AA_TEXT : WCAG_AA_LARGE);
-
 describe("theme families: registry shape", () => {
   it("declares all 17 known family ids, unique", () => {
     expect(allFamilies).toHaveLength(17);
@@ -473,12 +477,9 @@ describe("theme families: registry shape", () => {
     ]);
     const ghDarkBlock = familyBlocks.find((b) => b.id === "github-dark");
     expect(ghDarkBlock).toBeTruthy();
-    expect(Object.keys(ghDarkBlock?.props ?? {}).toSorted()).toEqual([
-      "--add-bg",
-      "--add-gutter",
-      "--del-bg",
-      "--del-gutter",
-    ]);
+    expect(Object.keys(ghDarkBlock?.props ?? {}).toSorted()).toEqual(
+      Object.keys(ghLightBlock?.props ?? {}).toSorted(),
+    );
     for (const block of [ghLightBlock, ghDarkBlock]) {
       for (const [key, value] of Object.entries(block?.props ?? {})) {
         expect(value, `${block?.id} ${key} should be a fixed hex`).toMatch(/^#[0-9a-fA-F]{6}$/);
@@ -540,21 +541,6 @@ describe("mode-default blocks stay complete (fallback for an unknown/missing fam
 // Retired legacy .pr-tab-card / .tb-sessions-* CSS tests removed: TabCard.tsx and SessionsMenu.tsx moved to Panda CSS.
 
 describe("WCAG AA/AA-large contrast — every family x color-vision pair", () => {
-  // github-dark's --accent-fg/--green-fg are the two shipped-default pixels
-  // this PR must NOT recolor (see the block comment in styles.css next to
-  // [data-theme="dark"]'s --green-fg): white was already the hard-coded
-  // `.btn-toggle`/`.btn-primary` text color before this feature existed, at
-  // a MEASURED ~3.10:1 and ~2.54:1 respectively (white on #4493f8, white on
-  // #3fb950) — floors just above those measurements, not round numbers
-  // picked to make the exemption look tighter than it is. Every OTHER
-  // family gets the full 4.5:1 pin. The exemption applies to both
-  // color-vision variants explicitly (not just "default"): colorblind mode
-  // only ever recolors --green/--red, never --accent-fg/--green-fg
-  // themselves, so github-dark's colorblind palette inherits the exact same
-  // two pixels and needs the exact same floor.
-  const accentFgMin = (id: string) => (id === "github-dark" ? 3.0 : WCAG_AA_TEXT);
-  const greenFgMin = (id: string) => (id === "github-dark" ? 2.5 : WCAG_AA_TEXT);
-
   it.each(palettes)("$name: --green/--red on --bg-sunken clears 4.5:1", ({ props }) => {
     const bgSunken = resolveToken(props, "--bg-sunken");
     expect(contrastRatio(resolveToken(props, "--green"), bgSunken)).toBeGreaterThanOrEqual(
@@ -592,19 +578,10 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
     }
   });
 
-  // The PR tab tooltip's at-a-glance card (tab-tooltip-card layer) uses only
-  // existing tokens (`--bg-raised`, `--text`, `--text-muted`, `--green`,
-  // `--red`) — no new colors of its own — but it is the first consumer to
-  // put `--text-muted`/`--green`/`--red` on `--bg-raised` specifically (the
-  // shared `.tooltip` background every rich tooltip already uses); this
-  // extends the contrast suite to that pairing rather than assuming it's
-  // covered by the `--bg`/`--bg-sunken` checks above. (`--text` on
-  // `--bg-raised` is already pinned by the `--text on …` case above; the
-  // three below are the ones this card newly depends on, now across all 13
-  // families × 2 color-vision settings rather than the original 4 palettes.)
+  // PR tooltips and merge status strips put colored text on raised surfaces.
   it.each(palettes)("$name: card text on --bg-raised clears 4.5:1", ({ props }) => {
     const bgRaised = resolveToken(props, "--bg-raised");
-    for (const token of ["--text-muted", "--green", "--red"]) {
+    for (const token of ["--text-muted", "--green", "--red", "--yellow", "--accent", "--purple"]) {
       const ratio = contrastRatio(resolveToken(props, token), bgRaised);
       expect(ratio, `${token} on --bg-raised`).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
     }
@@ -613,8 +590,7 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
   // A reviewed line's ✓ (`td.num[data-reviewed]::before`) is `--text` drawn
   // over the gutter's add/del tint. It is a symbol, not text, so its floor is
   // WCAG 1.4.11's 3:1 for graphical objects; `--text` is already each
-  // palette's strongest ink, and the lowest measured pair (dawn/colorblind
-  // --add-gutter) sits at ~4.18:1.
+  // palette's strongest ink.
   it.each(palettes)(
     "$name: the reviewed ✓ (--text) on --add-gutter/--del-gutter clears 3:1",
     ({ props }) => {
@@ -626,36 +602,17 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
     },
   );
 
-  // The merge box's status strip colors its headline by tone
-  // (`.merge-strip-success/-warning/-blocked/-neutral`) on top of the box's
-  // `--bg-raised`. Resolution goes through the same cascade as every other
-  // pin here, so `--green`/`--red` are already the color-vision-corrected
-  // values for this palette and `--yellow`/`--text-muted` the family's own —
-  // no hand-split of "theme" vs "vision" blocks needed any more.
-  it.each(palettes)(
-    "$name: every merge-strip tone's headline clears 4.5:1 on --bg-raised",
-    ({ props }) => {
-      const raised = resolveToken(props, "--bg-raised");
-      for (const token of ["--green", "--red", "--yellow", "--text-muted"]) {
-        expect(
-          contrastRatio(resolveToken(props, token), raised),
-          `${token} on --bg-raised`,
-        ).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
-      }
-    },
-  );
-
-  it.each(palettes)("$name: --accent-fg on --accent clears its threshold", ({ id, props }) => {
+  it.each(palettes)("$name: --accent-fg on --accent clears its threshold", ({ props }) => {
     const ratio = contrastRatio(
       resolveToken(props, "--accent-fg"),
       resolveToken(props, "--accent"),
     );
-    expect(ratio).toBeGreaterThanOrEqual(accentFgMin(id));
+    expect(ratio).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
   });
 
   it.each(palettes)(
-    "$name: focused selection secondary text (82% --accent-fg on --accent) clears 3:1 (large) threshold",
-    ({ id, props }) => {
+    "$name: focused selection secondary text (82% --accent-fg on --accent) clears 4.5:1",
+    ({ props }) => {
       const accent = resolveToken(props, "--accent");
       const accentFg = resolveToken(props, "--accent-fg");
       const [fgR, fgG, fgB] = hexToRgb(accentFg);
@@ -666,21 +623,21 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
         mixChannel(fgB, bgB, 82),
       );
       const ratio = contrastRatio(mixed, accent);
-      expect(ratio).toBeGreaterThanOrEqual(id === "github-dark" ? 2.5 : WCAG_AA_LARGE);
+      expect(ratio).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
     },
   );
 
-  it.each(palettes)("$name: --green-fg on --green clears its threshold", ({ id, props }) => {
+  it.each(palettes)("$name: --green-fg on --green clears its threshold", ({ props }) => {
     const ratio = contrastRatio(resolveToken(props, "--green-fg"), resolveToken(props, "--green"));
-    expect(ratio).toBeGreaterThanOrEqual(greenFgMin(id));
+    expect(ratio).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
   });
 
-  it.each(palettes)("$name: --primary-fg on --primary clears its threshold", ({ id, props }) => {
+  it.each(palettes)("$name: --primary-fg on --primary clears its threshold", ({ props }) => {
     const ratio = contrastRatio(
       resolveToken(props, "--primary-fg"),
       resolveToken(props, "--primary"),
     );
-    expect(ratio).toBeGreaterThanOrEqual(id === "github-dark" ? 2.5 : WCAG_AA_TEXT);
+    expect(ratio).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
   });
 
   it.each(palettes)("$name: separates --hl-fn and --hl-type into distinct hues", ({ props }) => {
@@ -689,10 +646,29 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
     );
   });
 
-  // Purrsian design targets, separate from the WCAG text-on-background checks.
-  // Readable ink alone can still leave a row lost in the sand or a function
-  // indistinguishable from an adjacent identifier.
-  describe.each(palettes.filter(({ id }) => id === "purrsian"))("$name", ({ props }) => {
+  // Keep recognizable upstream colors where they meet the same contrast
+  // floor as every other family. Some palettes reuse a hue for several roles.
+  const sourceColors: Record<string, PropMap> = {
+    "github-light": { "--hl-string": "#0a3069", "--hl-type": "#953800" },
+    "github-dark": { "--hl-string": "#a5d6ff", "--hl-keyword": "#ff7b72" },
+    latte: { "--text": "#4c4f69" },
+    mocha: { "--text": "#cdd6f4", "--hl-string": "#a6e3a1", "--hl-type": "#f9e2af" },
+    "rose-pine": { "--text": "#e0def4", "--hl-type": "#9ccfd8" },
+    "tokyo-night": { "--text": "#c0caf5", "--hl-string": "#9ece6a" },
+    gruvbox: { "--text": "#ebdbb2", "--hl-fn": "#fabd2f" },
+    "one-dark": { "--hl-type": "#e5c07b" },
+  };
+
+  describe.each(palettes)("$name", ({ props, id, vision }) => {
+    const source = sourceColors[id];
+    if (source && vision === "default") {
+      it("keeps the source palette's signature colors", () => {
+        for (const [token, expected] of Object.entries(source)) {
+          expect(resolveToken(props, token), token).toBe(expected);
+        }
+      });
+    }
+
     it.each(["add", "del"])("separates %s lines from the canvas and changed words", (kind) => {
       const line = resolveToken(props, `--${kind}-bg`);
       expect(contrastRatio(line, resolveToken(props, "--bg"))).toBeGreaterThanOrEqual(1.13);
@@ -701,61 +677,126 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
       );
     });
 
-    it("keeps function calls visibly blue and lighter than adjacent identifiers", () => {
-      const fn = resolveToken(props, "--hl-fn");
-      const [red, green, blue] = hexToRgb(fn);
-      expect(blue - Math.max(red, green)).toBeGreaterThanOrEqual(120);
-      expect(contrastRatio(fn, resolveToken(props, "--text"))).toBeGreaterThanOrEqual(1.9);
-    });
+    if (id === "purrsian") {
+      it("keeps function calls visibly blue and lighter than adjacent identifiers", () => {
+        const fn = resolveToken(props, "--hl-fn");
+        const [red, green, blue] = hexToRgb(fn);
+        expect(blue - Math.max(red, green)).toBeGreaterThanOrEqual(120);
+        expect(contrastRatio(fn, resolveToken(props, "--text"))).toBeGreaterThanOrEqual(1.9);
+      });
 
-    it("separates types from keywords in imports and declarations", () => {
-      const type = hue(resolveToken(props, "--hl-type"));
-      expect(type).toBeGreaterThanOrEqual(270);
-      expect(type).toBeLessThanOrEqual(295);
-      expect(hueDistance(type, hue(resolveToken(props, "--hl-keyword")))).toBeGreaterThanOrEqual(
-        55,
-      );
-    });
-
-    it("separates chromatic syntax roles from plain text and each other", () => {
-      // Comments intentionally use neutral ink. Markdown reuses these roles.
-      const text = resolveToken(props, "--text");
-      const roles = ["keyword", "fn", "type", "attr", "string", "builtin", "tag"];
-      for (const [i, role] of roles.entries()) {
-        const color = resolveToken(props, `--hl-${role}`);
-        expect(contrastRatio(color, text), `${role} vs text`).toBeGreaterThanOrEqual(1.6);
-        for (const other of roles.slice(i + 1)) {
-          const otherColor = resolveToken(props, `--hl-${other}`);
+      it("uses violet for imported types", () => {
+        const type = hue(resolveToken(props, "--hl-type"));
+        expect(type).toBeGreaterThanOrEqual(270);
+        expect(type).toBeLessThanOrEqual(295);
+      });
+    }
+    // Community defaults can reuse hues. Guard common adjacent pairs
+    // against collisions without imposing the house hue wheel on them.
+    if (source && vision === "default") {
+      it("distinguishes imported types from keywords and calls from identifiers", () => {
+        for (const [a, b] of [
+          ["--hl-keyword", "--hl-type"],
+          ["--hl-fn", "--text"],
+        ] as const) {
           expect(
-            hueDistance(hue(color), hue(otherColor)),
-            `${role} vs ${other}`,
-          ).toBeGreaterThanOrEqual(30);
+            colorDist(resolveToken(props, a), resolveToken(props, b)),
+            `${a} vs ${b}`,
+          ).toBeGreaterThan(40);
         }
-      }
-    });
+      });
+    } else {
+      it("separates types from keywords in imports and declarations", () => {
+        const type = hue(resolveToken(props, "--hl-type"));
+        const keyword = hue(resolveToken(props, "--hl-keyword"));
+        expect(hueDistance(type, keyword)).toBeGreaterThanOrEqual(55);
+      });
 
-    // Test the stack of translucent fills under badge text. The plain canvas
-    // misses the worst case on a hovered selection and the focused session.
-    it.each(["--accent", "--green", "--red", "--yellow", "--purple"])(
-      "keeps %s badges readable in Browse and the session switcher",
+      it("separates chromatic syntax roles from plain text and each other", () => {
+        // Comments intentionally use neutral ink. Markdown reuses these roles.
+        const text = resolveToken(props, "--text");
+        const roles = ["keyword", "fn", "type", "attr", "string", "builtin", "tag"];
+        for (const [i, role] of roles.entries()) {
+          const color = resolveToken(props, `--hl-${role}`);
+          expect(contrastRatio(color, text), `${role} vs text`).toBeGreaterThanOrEqual(1.6);
+          for (const other of roles.slice(i + 1)) {
+            const otherColor = resolveToken(props, `--hl-${other}`);
+            expect(
+              hueDistance(hue(color), hue(otherColor)),
+              `${role} vs ${other}`,
+            ).toBeGreaterThanOrEqual(30);
+          }
+        }
+      });
+    }
+
+    const layers = {
+      ...props,
+      "--hover": "color-mix(in srgb, var(--text) 10%, var(--bg))",
+      "--browse": "color-mix(in srgb, var(--accent) 12%, var(--hover))",
+      "--session": "color-mix(in srgb, var(--accent) 16%, var(--bg-raised))",
+    };
+
+    // Status text appears directly on selected rows and on opaque badges.
+    // Exercise both selected-row recipes and the strongest badge fill.
+    it.each(["--accent", "--green", "--red", "--yellow", "--purple", "--text-muted"])(
+      "keeps %s readable in Browse and the session switcher",
       (tone) => {
-        const layers = {
-          ...props,
-          "--hover": "color-mix(in srgb, var(--text) 10%, var(--bg))",
-          "--browse": "color-mix(in srgb, var(--accent) 12%, var(--hover))",
-          "--session": "color-mix(in srgb, var(--accent) 16%, var(--bg-raised))",
-        };
+        const ink = resolveRgb(props, tone);
+        const badge = resolveCssColor(props, `color-mix(in srgb, var(${tone}) 15%, var(--bg))`);
+        expect(contrastRatio(ink, badge), "badge").toBeGreaterThanOrEqual(WCAG_AA_TEXT);
         for (const row of ["--browse", "--session"]) {
-          const fill = resolveCssColor(layers, `color-mix(in srgb, var(${tone}) 14%, var(${row}))`);
-          expect(contrastRatio(resolveRgb(props, tone), fill), row).toBeGreaterThanOrEqual(
+          expect(contrastRatio(ink, resolveRgb(layers, row)), row).toBeGreaterThanOrEqual(
             WCAG_AA_TEXT,
           );
         }
       },
     );
 
+    it("keeps neutral labels readable over selected rows", () => {
+      for (const row of ["--browse", "--session"]) {
+        const fill = resolveCssColor(layers, `color-mix(in srgb, var(--text) 6%, var(${row}))`);
+        expect(contrastRatio(resolveRgb(props, "--text-muted"), fill), row).toBeGreaterThanOrEqual(
+          WCAG_AA_TEXT,
+        );
+      }
+    });
+
+    it("keeps quiet text readable on the active session", () => {
+      const quiet = props["--text-quiet"]!;
+      const ink = resolveCssColor(layers, quiet.replace("transparent", "var(--session)"));
+      expect(contrastRatio(ink, resolveRgb(layers, "--session"))).toBeGreaterThanOrEqual(
+        WCAG_AA_TEXT,
+      );
+    });
+
+    it("keeps active segmented controls readable on raised sheets", () => {
+      const surface = resolveCssColor(
+        props,
+        "color-mix(in srgb, var(--text) 6%, var(--bg-raised))",
+      );
+      const fill = props["--control-raised"]!.replace("#ffffff", "var(--white)").replace(
+        "transparent",
+        "var(--track)",
+      );
+      const control = resolveCssColor(
+        { ...props, "--white": "#ffffff", "--track": rgbToHex(...surface) },
+        fill,
+      );
+      expect(contrastRatio(resolveRgb(props, "--text"), control)).toBeGreaterThanOrEqual(
+        WCAG_AA_TEXT,
+      );
+    });
+
+    it("keeps filter hints readable on inset fields", () => {
+      const field = resolveCssColor(props, "color-mix(in srgb, var(--text) 6%, var(--bg-sunken))");
+      expect(contrastRatio(resolveRgb(props, "--placeholder-color"), field)).toBeGreaterThanOrEqual(
+        WCAG_AA_TEXT,
+      );
+    });
+
     it("keeps line numbers readable on both gutters", () => {
-      expect(ruleBody(".diff-table td.num")).toContain("var(--line-number-color,");
+      expect(ruleBody(".diff-table td.num")).toContain("var(--line-number-color)");
       const ink = resolveToken(props, "--line-number-color");
       for (const gutter of ["--add-gutter", "--del-gutter"]) {
         expect(contrastRatio(ink, resolveToken(props, gutter))).toBeGreaterThanOrEqual(
@@ -765,20 +806,22 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
     });
   });
 
-  it("keeps Purrsian group colors readable and independent of the color-vision setting", () => {
-    const family = { id: "purrsian", mode: "light" } as const;
-    const normal = resolvePalette(family, "default");
-    const accessible = resolvePalette(family, "colorblind");
-    const blue = hue(resolveToken(normal, "--tab-group-blue"));
-    expect(hueDistance(blue, 220)).toBeLessThan(25);
-    for (const { label, dot, bg, text } of Object.values(TAB_GROUP_COLOR_CONFIG)) {
-      expect(resolveCssColor(normal, dot), label).toEqual(resolveCssColor(accessible, dot));
-      const fill = resolveCssColor(normal, bg.replace("transparent", "var(--bg-sunken)"));
-      expect(contrastRatio(resolveCssColor(normal, text), fill), label).toBeGreaterThanOrEqual(
-        WCAG_AA_TEXT,
-      );
-    }
-  });
+  it.each(allFamilies)(
+    "$id keeps group colors readable and independent of the color-vision setting",
+    (family) => {
+      const normal = resolvePalette(family, "default");
+      const accessible = resolvePalette(family, "colorblind");
+      const blue = hue(resolveToken(normal, "--tab-group-blue"));
+      expect(hueDistance(blue, 220)).toBeLessThan(25);
+      for (const { label, dot, bg, text } of Object.values(TAB_GROUP_COLOR_CONFIG)) {
+        expect(resolveCssColor(normal, dot), label).toEqual(resolveCssColor(accessible, dot));
+        const fill = resolveCssColor(normal, bg.replace("transparent", "var(--bg-sunken)"));
+        expect(contrastRatio(resolveCssColor(normal, text), fill), label).toBeGreaterThanOrEqual(
+          WCAG_AA_TEXT,
+        );
+      }
+    },
+  );
 
   it("purr house families pin explicit diff washes and >= 55deg hue separation between --hl-fn, --hl-type, and --hl-attr", () => {
     for (const id of ["purr-light", "purrsian", "purr-dark", "purrgatory"]) {
@@ -868,10 +911,9 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
     },
   );
 
-  it.each(palettes)("$name: --red-fg on --red clears its threshold", ({ id, vision, props }) => {
-    const min = id === "github-dark" && vision === "default" ? 3.3 : WCAG_AA_TEXT;
+  it.each(palettes)("$name: --red-fg on --red clears its threshold", ({ props }) => {
     const ratio = contrastRatio(resolveToken(props, "--red-fg"), resolveToken(props, "--red"));
-    expect(ratio).toBeGreaterThanOrEqual(min);
+    expect(ratio).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
   });
 
   it("derives syntax contrast coverage from every @purr/highlight ROLE_CLASSES rule in syntax.css", () => {
@@ -895,15 +937,13 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
 
   it.each(palettes)(
     "$name: every .hl-* role in syntax.css and --text meet the contrast target on --add-emph and --del-emph",
-    ({ id, props }) => {
+    ({ props }) => {
       const fgs = [{ role: "--text", colorExpr: "var(--text)" }, ...roleColorRules];
       for (const emph of ["--add-emph", "--del-emph"] as const) {
         const bg = resolveRgb(props, emph);
         for (const { role, colorExpr } of fgs) {
           const ratio = contrastRatio(resolveCssColor(props, colorExpr), bg);
-          expect(ratio, `${role} (${colorExpr}) on ${emph}`).toBeGreaterThanOrEqual(
-            highlightContrastMin(id),
-          );
+          expect(ratio, `${role} (${colorExpr}) on ${emph}`).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
         }
       }
     },
@@ -927,26 +967,41 @@ describe("find and occurrence marks stay readable on every surface", () => {
     );
   });
 
+  it("distinguishes search and occurrence marks even when their fills resemble a diff tint", () => {
+    const diff = read("styles/diff-canvas.css");
+    expect(ruleBody("mark.find-match", diff)).toContain(
+      "text-decoration: underline solid var(--accent)",
+    );
+    expect(ruleBody("mark.occurrence", diff)).toContain(
+      "text-decoration: underline dotted var(--yellow)",
+    );
+  });
+
   it.each(palettes)(
     "$name: every .hl-* role and --text meet the contrast target on occurrence and find-match fills; --text on the current match",
-    ({ id, props }) => {
+    ({ props }) => {
       const fgs = [{ role: "--text", colorExpr: "var(--text)" }, ...roleColorRules];
       for (const fill of ["--occurrence-bg", "--find-match-bg"] as const) {
         const bg = resolveRgb(props, fill);
         for (const { role, colorExpr } of fgs) {
           const ratio = contrastRatio(resolveCssColor(props, colorExpr), bg);
-          expect(ratio, `${role} (${colorExpr}) on ${fill}`).toBeGreaterThanOrEqual(
-            highlightContrastMin(id),
-          );
+          expect(ratio, `${role} (${colorExpr}) on ${fill}`).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
         }
+      }
+      for (const [ink, fill] of [
+        ["--accent", "--find-match-bg"],
+        ["--yellow", "--occurrence-bg"],
+      ] as const) {
+        expect(
+          contrastRatio(resolveRgb(props, ink), resolveRgb(props, fill)),
+          ink,
+        ).toBeGreaterThanOrEqual(WCAG_AA_LARGE);
       }
       const current = contrastRatio(
         resolveRgb(props, "--text"),
         resolveRgb(props, "--find-current-bg"),
       );
-      expect(current, "--text on --find-current-bg").toBeGreaterThanOrEqual(
-        highlightContrastMin(id),
-      );
+      expect(current, "--text on --find-current-bg").toBeGreaterThanOrEqual(WCAG_AA_TEXT);
     },
   );
 });
@@ -994,11 +1049,6 @@ describe("color-vision (colorblind) recolors --green/--red the same way for ever
       const addEmph = resolveToken(props, "--add-emph");
       const delBg = resolveToken(props, "--del-bg");
       const delEmph = resolveToken(props, "--del-emph");
-      const colorDist = (c1: string, c2: string): number => {
-        const [r1, g1, b1] = hexToRgb(c1);
-        const [r2, g2, b2] = hexToRgb(c2);
-        return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
-      };
       expect(colorDist(addBg, addEmph)).toBeGreaterThan(20);
       expect(colorDist(delBg, delEmph)).toBeGreaterThan(20);
     },
@@ -1538,7 +1588,7 @@ describe("hunk progress slot", () => {
 });
 
 describe("selection occurrence marks", () => {
-  it("defines --occurrence-bg once for both modes and styles mark.occurrence without layout shift", () => {
+  it("defines --occurrence-bg for both modes and styles mark.occurrence without layout shift", () => {
     expect(rootBlock).toContain("--occurrence-bg:");
     const diff = read("styles/diff-canvas.css");
     const rule = ruleBody("mark.occurrence", diff);

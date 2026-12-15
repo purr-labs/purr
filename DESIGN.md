@@ -107,11 +107,11 @@ components:
 
 purr is a high-velocity optical instrument for reading code diffs across commits. When an engineer opens a 200-file, 30,000-line pull request, every pixel of application chrome competes with eight syntax highlighting roles, intraline diff emphasis, blame heat, and review coverage marks. Accordingly, purr's interface recedes into calm, macOS-native architectural framing—hairline dividers, sunken source lists, quiet translucent controls, and crisp tabular counters—so the diff canvas commands undivided attention at 60/120fps.
 
-Because purr ships 17 user-selectable light and dark theme families alongside a dedicated color-vision mode (34 contrast-pinned combinations—led by **Purr Dark** and **Purr Light** as the out-of-the-box defaults, while **GitHub Dark** and **GitHub Light** stay 100% faithful to GitHub Primer in Settings), brand identity works at two levels: out of the box, purr greets you with velvety slate-obsidian (`#131720`) / glare-free alabaster (`#fbfcfe` + `#f1f3f9` sunken rail) chrome, **Purr Indigo** (`#5762c8` dark / `#4e58be` light) primary CTAs, pinned high-contrast diff washes, and Primer Obsidian Soft Slate syntax hues (`--hl-fn` wisteria-orchid, `--hl-type` champagne-gold, `--hl-attr` sky-azure, coral `--hl-keyword`, mint `--hl-string`, tangerine `--hl-builtin`, and aqua-teal `--hl-tag`); when a user switches to Purrsian, GitHub Dark, Nord, Rosé Pine, Catppuccin Mocha, or Flexoki Paper, purr preserves the exact same proportion, surface elevation, unified tactile controls, and durable blob-reviewed state cues.
+Purr ships 17 theme families with two color-vision settings each. Purr Dark and Purr Light are the defaults. Every palette uses the same layout, hierarchy and review cues.
 
 **Key Characteristics:**
 
-- **Signature default + faithful selectable themes:** Out-of-the-box `purr-dark` / `purr-light` pair velvety slate/alabaster surfaces, Purr Indigo primary CTAs (`--primary`), pinned diff tints, and `>= 55°` warm/cool syntax separation; `github-dark` / `github-light` preserve authentic GitHub green primary buttons and blue gutter pins, and community palettes bind `--primary` to their own `--accent` across 34 verified palette variants.
+- **Theme families** share contrast targets while retaining their own canvas, controls and syntax hues. Purr Light and Purr Dark use indigo primary buttons. The GitHub themes use green primary buttons and blue gutter pins inspired by Primer. GitHub Dark uses dark ink on its bright buttons. Community palettes use their accent for primary actions. Keep their characteristic foreground and syntax colors wherever they meet the contrast targets. Preserve intentional color reuse across roles. The colorblind setting uses a separate syntax palette.
 - **Single interactive voice (`--primary`) + gated Merge verdict (`--green`):** Ordinary primary UI actions speak `--primary`; `--green` means GitHub truth and the irreversible Merge gate.
 - **Native macOS workbench density:** Compact fixed typography (11px–13px), sunken navigator rails, raised segmented thumbs, and full keyboard reachability.
 - **Zero-drift 120fps discipline:** Fixed 20px diff row geometry, CSS containment on file sections, and zero React state commits during continuous resize or scroll gestures.
@@ -123,24 +123,24 @@ purr uses a restrained semantic token architecture resolved before first paint v
 ### Primary
 
 - **Purr Indigo Primary** (`--primary` / `--primary-fg` — `#5762c8` in `purr-dark`, `#4e58be` in `purr-light`, crisp `#ffffff` ink): Powers every interactive call-to-action button (`Review` in the top toolbar, `Comment`, `Reply`, `Save`, `Sign in`) and diff-gutter `+` pins on Purr defaults; resolves to GitHub's native `--green` on `github-light` / `github-dark` and to `--accent` on community palettes.
-- **Interactive Accent** (`--accent` / `--accent-fg` — `#8b95f6` in `purr-dark`, `#3b47c9` in `purr-light`): Powers inline links, `@mentions`, focus-visible rings (40% alpha mix), active document-tab and inspector indicators, `"your court"`, focused-line highlights, and active search matches.
+- **Interactive accent** (`--accent`, `--accent-fg`) identifies links, mentions, focus rings, active tabs and search matches. Purr Dark uses `#97a0f7` and Purr Light uses `#3b47c9`.
 
 ### Secondary
 
-- **Verdict & Positive Truth** (`--green` / `--green-fg`): Reserved strictly for GitHub positive semantics—diff addition washes (`--add-bg`, `--add-gutter`, `--add-emph`), the `open` PR state chip, passing CI tallies, and progress bars—plus the two-step irreversible **Merge** verdict button in the Conversation footer. Under `data-color-vision="colorblind"`, `--green` shifts to accessible blue across all 13 families without altering `--primary` / `--accent` UI controls or reviewed checkboxes.
+- **Verdict and status** (`--green`, `--green-fg`) show open PRs, passing checks, progress and the Merge action. The colorblind setting switches status and diff cues to blue and orange. Named session group colors stay fixed.
 
 ### Tertiary
 
-- **Danger & Deletions** (`--red` / `--red-fg`): Diff deletion washes (`--del-bg`, `--del-gutter`, `--del-emph`), closed PR badges, failing checks, destructive `<Button variant="danger">` actions, and admin-bypass warnings (shifts to accessible orange with dark `--red-fg` in dark colorblind mode).
+- **Danger and deletions** (`--red`, `--red-fg`) cover closed PRs, failed checks, destructive actions and admin warnings. Diff fills use separate tint tokens so adjusting status text leaves the code canvas stable.
 - **Caution & Pending Sync** (`--yellow`): Offline outbox indicators, stale comparison notices, warning merge strips, and word-occurrence highlights.
 - **Merged State** (`--purple`): GitHub's canonical "done" hue for merged PR state chips and indicators.
 
 ### Neutral
 
-- **Diff Canvas** (`--bg`): The primary code reading surface and active document tab background.
+- **Diff canvas** (`--bg`) is the reading surface. All 34 combinations target at least 4.5:1 for text and syntax on context, added and removed lines, changed words, search results and occurrences. A solid underline marks search matches and a dotted underline marks symbol occurrences. The active search result uses plain text and an outline. Colorblind mode also distinguishes keywords and tags by weight and types by italics outside Markdown fences.
 - **Sunken Rail** (`--bg-sunken`): Receding structural ground for the left Navigator, Inspector backdrop, tab strip well, and hunk headers.
 - **Raised Surface** (`--bg-raised` / `--control-raised`): Floating sheets, popovers, hovercards, composer cards, and active segmented thumbs (`--control-raised` uses a 16% light mix in dark mode for crisp lift above `--control-bg` tracks).
-- **Primary & Muted Ink** (`--text`, `--text-muted`): Contrast-pinned foreground hierarchy across all 26 palettes, plus translucent control states (`--control-bg` at 6% `--text`, `--control-hover` at 10% `--text`, and `--hairline` at 12% `--text`).
+- **Primary and muted ink** (`--text`, `--text-muted`) must stay legible when selected rows and hover fills overlap. Mix colored badge fills against the canvas to keep their contrast predictable.
 
 ### Named Rules
 

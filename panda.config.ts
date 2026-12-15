@@ -228,7 +228,7 @@ export default defineConfig({
         text: {
           DEFAULT: { value: "var(--text)" },
           muted: { value: "var(--text-muted)" },
-          quiet: { value: "color-mix(in srgb, var(--text) 78%, transparent)" },
+          quiet: { value: "var(--text-quiet)" },
         },
         stack: {
           edge: { value: "color-mix(in srgb, var(--purple) 35%, var(--border-muted))" },

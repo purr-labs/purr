@@ -78,12 +78,12 @@ const tierBadgeRecipe = cva({
       },
       warn: {
         color: "yellow",
-        background: "[color-mix(in srgb, {colors.yellow} 12%, transparent)]",
+        background: "[color-mix(in srgb, {colors.yellow} 12%, {colors.bg})]",
         borderColor: "[color-mix(in srgb, {colors.yellow} 26%, transparent)]",
       },
       danger: {
         color: "red",
-        background: "[color-mix(in srgb, {colors.red} 12%, transparent)]",
+        background: "[color-mix(in srgb, {colors.red} 12%, {colors.bg})]",
         borderColor: "[color-mix(in srgb, {colors.red} 26%, transparent)]",
       },
     },

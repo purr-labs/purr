@@ -285,7 +285,7 @@ const groupMetaClass = css({
 const groupNewsClass = css({
   fontSize: "small",
   color: "accent",
-  background: "[color-mix(in srgb, {colors.accent} 12%, transparent)]",
+  background: "[color-mix(in srgb, {colors.accent} 12%, {colors.bg})]",
   paddingBlock: "0",
   paddingInline: "3",
   lineHeight: "[18px]",
@@ -316,15 +316,15 @@ const groupPillRecipe = cva({
   variants: {
     tone: {
       approved: {
-        background: "[color-mix(in srgb, {colors.green} 15%, transparent)]",
+        background: "[color-mix(in srgb, {colors.green} 15%, {colors.bg})]",
         color: "green",
       },
       changes: {
-        background: "[color-mix(in srgb, {colors.red} 15%, transparent)]",
+        background: "[color-mix(in srgb, {colors.red} 15%, {colors.bg})]",
         color: "red",
       },
       merged: {
-        background: "[color-mix(in srgb, {colors.purple} 15%, transparent)]",
+        background: "[color-mix(in srgb, {colors.purple} 15%, {colors.bg})]",
         color: "purple",
       },
       branch: {
@@ -591,7 +591,7 @@ const rowRefRecipe = cva({
   variants: {
     active: {
       true: {
-        color: "[color-mix(in srgb, {colors.text} 78%, transparent)]",
+        color: "text.quiet",
       },
       false: {},
     },
@@ -642,7 +642,7 @@ const layerBadgeClass = css({
   fontWeight: "semibold",
   fontVariantNumeric: "tabular-nums",
   color: "purple",
-  background: "[color-mix(in srgb, {colors.purple} 14%, transparent)]",
+  background: "[color-mix(in srgb, {colors.purple} 14%, {colors.bg})]",
 });
 
 const rowStateRecipe = cva({
@@ -670,11 +670,11 @@ const rowStateRecipe = cva({
     state: {
       merged: {
         color: "purple",
-        background: "[color-mix(in srgb, {colors.purple} 14%, transparent)]",
+        background: "[color-mix(in srgb, {colors.purple} 14%, {colors.bg})]",
       },
       closed: {
         color: "red",
-        background: "[color-mix(in srgb, {colors.red} 12%, transparent)]",
+        background: "[color-mix(in srgb, {colors.red} 12%, {colors.bg})]",
       },
       draft: {},
       ready: {
@@ -682,28 +682,28 @@ const rowStateRecipe = cva({
         alignItems: "center",
         gap: "1.5",
         color: "green",
-        background: "[color-mix(in srgb, {colors.green} 14%, transparent)]",
+        background: "[color-mix(in srgb, {colors.green} 14%, {colors.bg})]",
       },
       queued: {
         display: "inline-flex",
         alignItems: "center",
         gap: "1.5",
         color: "yellow",
-        background: "[color-mix(in srgb, {colors.yellow} 14%, transparent)]",
+        background: "[color-mix(in srgb, {colors.yellow} 14%, {colors.bg})]",
       },
       "auto-merge": {
         display: "inline-flex",
         alignItems: "center",
         gap: "1.5",
         color: "accent",
-        background: "[color-mix(in srgb, {colors.accent} 14%, transparent)]",
+        background: "[color-mix(in srgb, {colors.accent} 14%, {colors.bg})]",
       },
       conflicts: {
         display: "inline-flex",
         alignItems: "center",
         gap: "1.5",
         color: "red",
-        background: "[color-mix(in srgb, {colors.red} 12%, transparent)]",
+        background: "[color-mix(in srgb, {colors.red} 12%, {colors.bg})]",
       },
     },
   },
@@ -833,7 +833,7 @@ const rowActionBtnRecipe = cva({
         opacity: "[0]",
       },
       close: {
-        opacity: "[0.65]",
+        opacity: "[0.8]",
       },
       groupMenu: {},
     },

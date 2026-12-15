@@ -174,7 +174,7 @@ const commitCopyClass = css({
   paddingInline: "1",
   borderRadius: "xs",
   lineHeight: "[1]",
-  opacity: "[0.6]",
+  opacity: "[0.8]",
   "&:hover, &:focus-visible": {
     opacity: "[1]",
     background: "control.bg",
