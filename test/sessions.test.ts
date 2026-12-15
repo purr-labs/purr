@@ -44,6 +44,7 @@ import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
+import { isBareNumber } from "@purr/github-refs";
 
 let currentGh: FakeGitHub;
 beforeEach((t) => {
@@ -116,6 +117,13 @@ void test("parsePrRef reads owner/repo#N, URLs on the origin, and bare numbers",
     repo: "r",
     number: 42,
   });
+});
+
+void test("a bare PR number is digits, optionally after one #, and nothing else", () => {
+  for (const text of [" 42 ", "#42", "007"]) assert.equal(isBareNumber(text), true, text);
+  for (const text of ["42x", "##42", "o/r#42", "-1", "4 2", "#", "", "４２"]) {
+    assert.equal(isBareNumber(text), false, JSON.stringify(text));
+  }
 });
 
 void test("parsePrRef reads a URL only on the configured web origin", () => {
@@ -981,23 +989,30 @@ void test("mergeRecentPrs prefers an open PR's live title over a saved session's
 
 /* --------------------------------------------------------- pr route parsing */
 
+/** `parsePrPath` on github.com, for owner-named paths (no refusal can come back). */
+const matchPrPath = (pathname: string) => {
+  const parsed = parsePrPath(pathname, "github.com");
+  assert.ok(!parsed || !("refused" in parsed), pathname);
+  return parsed;
+};
+
 void test("parsePrPath extracts the ref and the scoped tail", () => {
-  assert.deepEqual(parsePrPath("/api/pr/o/r/7/session"), {
+  assert.deepEqual(matchPrPath("/api/pr/o/r/7/session"), {
     ref: { owner: "o", repo: "r", number: 7 },
     tail: "session",
   });
-  assert.deepEqual(parsePrPath("/api/pr/o/my-repo.js/7/reviewed/bulk")?.tail, "reviewed/bulk");
+  assert.deepEqual(matchPrPath("/api/pr/o/my-repo.js/7/reviewed/bulk")?.tail, "reviewed/bulk");
   assert.deepEqual(
-    parsePrPath("/api/pr/Faux-Org/Demo/1/session")?.ref,
+    matchPrPath("/api/pr/Faux-Org/Demo/1/session")?.ref,
     { owner: "faux-org", repo: "demo", number: 1 },
     "case-variant URLs canonicalize to one ref",
   );
-  assert.equal(parsePrPath("/api/pr/o/r/7"), null, "a ref without a tail is not a route");
-  assert.equal(parsePrPath("/api/pr/o/r/x/session"), null);
-  assert.equal(parsePrPath("/api/session"), null);
-  assert.equal(parsePrPath("/api/pr/../r/1/session"), null, "traversal segments are rejected");
-  assert.equal(parsePrPath("/api/pr/o/../1/session"), null);
-  assert.equal(parsePrPath("/api/pr/-x/-y/1/session"), null, "flag-looking segments are rejected");
+  assert.equal(matchPrPath("/api/pr/o/r/7"), null, "a ref without a tail is not a route");
+  assert.equal(matchPrPath("/api/pr/o/r/x/session"), null);
+  assert.equal(matchPrPath("/api/session"), null);
+  assert.equal(matchPrPath("/api/pr/../r/1/session"), null, "traversal segments are rejected");
+  assert.equal(matchPrPath("/api/pr/o/../1/session"), null);
+  assert.equal(matchPrPath("/api/pr/-x/-y/1/session"), null, "flag-looking segments are rejected");
 });
 
 const restoreHarness = (

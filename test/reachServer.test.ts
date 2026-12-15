@@ -39,6 +39,7 @@ import {
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { openEvents, waitForEvent, type SseClient } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { keyed, located } from "./helpers/wireKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const HOUR = 60 * 60 * 1_000;
@@ -108,7 +109,7 @@ const actingEventsFor = (events: SseClient, number: number) =>
   events.events.filter(
     (e) =>
       e.name === "pr-acting" &&
-      JSON.stringify(e.data) === JSON.stringify({ owner: "octo", repo: "smoke", number }),
+      JSON.stringify(e.data) === JSON.stringify(located({ owner: "octo", repo: "smoke", number })),
   );
 
 /** GraphQL's 200 answer when an org's SAML enforcement refuses this credential. */
@@ -251,7 +252,7 @@ void test("needsAuthorising never uses an untrusted host or raw URL from x-githu
   const acting = await bodyOf<PrActingPayload>(res.clone());
   const sso = { org: "octo", url: "https://github.com/orgs/octo/sso" };
   assert.deepEqual(acting.needsAuthorising, [
-    { userId: octocat.userId, login: octocat.login, ...sso },
+    keyed({ userId: octocat.userId, login: octocat.login, ...sso }),
   ]);
   const auth = await bodyOf<AuthPayload>(await fetch(`${s.origin}/api/auth`));
   assert.deepEqual(identityOf(auth, octocat.userId).needsAuthorising, [sso]);
@@ -316,12 +317,12 @@ void test("any fresh PR read (session build, review read, poller status, routing
   // The tab shows only identities whose stored reach names the PR's owner (globex is not it).
   const shown = await bodyOf<PrActingPayload>(await fetch(`${s.pr2}/acting`, named("U_octocat")));
   assert.deepEqual(shown.needsAuthorising, [
-    {
+    keyed({
       userId: hubot.userId,
       login: hubot.login,
       org: "octo",
       url: "https://github.com/orgs/octo/sso",
-    },
+    }),
   ]);
 
   // A review read clears it again.
@@ -454,12 +455,12 @@ void test("POST /api/auth/identities/reach-refresh builds a non-live identity on
   assert.equal((await fetch(`${s.pr}/session`)).status, 200);
   const before = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`, named("U_octocat")));
   assert.deepEqual(before.needsAuthorising, [
-    {
+    keyed({
       userId: hubot.userId,
       login: hubot.login,
       org: "octo",
       url: "https://github.com/orgs/octo/sso",
-    },
+    }),
   ]);
   assert.equal(s.identities.liveFor(asHubot), null, "hubot is not live");
   const events = await openEvents(s.origin);

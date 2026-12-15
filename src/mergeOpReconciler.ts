@@ -11,6 +11,7 @@ import type { MergeLayerOutcome, MergeOperationView } from "@purr/api-types";
 import { AccountChangedError } from "./account/account.ts";
 import { RepositoryMovedError, type AsyncMergeResponse, type PrTarget } from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
+import { locator } from "./providers/github/prKeys.ts";
 import {
   captureCurrency,
   registerAccountScoped,
@@ -53,6 +54,8 @@ export interface MergeOpReconcilerDeps {
     startedBy?: MergeStarter,
   ) => Promise<MergeLayerOutcome[]>;
   publish: (view: MergeOperationView) => void;
+  /** The served host, as `HostProfile.host`: every view's `locator` names a PR on it. */
+  host: string;
   account: CacheAccount;
   scope: DisposerScope;
   now?: () => number;
@@ -284,7 +287,12 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
     const at = now();
     return (await deps.store.list(prKey))
       .filter((files) => isReadable(files, at))
-      .map((files) => deriveMergeOp(files, at));
+      .map((files) => {
+        const view = deriveMergeOp(files, at);
+        // Left out for a PR no locator can name (`locator` answers undefined).
+        const located = locator(deps.host, refOfPrKey(files.prKey));
+        return located === undefined ? view : { ...view, locator: located };
+      });
   };
 
   const publishChanged = async (

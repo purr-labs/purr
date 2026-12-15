@@ -31,6 +31,7 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
 import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
+import { keyed } from "./helpers/wireKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const RENAMED_HUBOT = "hubot-renamed";
@@ -174,7 +175,7 @@ void test("a renamed pinned identity: its first session read answering viewer hu
   // The default identity's tab offers the renamed login as its choice.
   const pr1 = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`));
   assert.deepEqual(pr1.choices, [
-    { userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null },
+    keyed({ userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null }),
   ]);
 });
 
@@ -571,7 +572,7 @@ void test("a renamed app identity whose expired token refreshes and verifies at 
   assert.equal(acting.login, RENAMED_HUBOT);
   const pr1 = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`));
   assert.deepEqual(pr1.choices, [
-    { userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null },
+    keyed({ userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null }),
   ]);
 });
 
@@ -629,7 +630,7 @@ void test("a refused renamed identity revived by keychain Try again: the refresh
   assert.equal("keychainRefused" in after, false);
   const pr1 = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`));
   assert.deepEqual(pr1.choices, [
-    { userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null },
+    keyed({ userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null }),
   ]);
 });
 

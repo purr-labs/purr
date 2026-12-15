@@ -18,6 +18,7 @@ import {
   startSingleIdentity,
   startWith,
 } from "./helpers/multiAccountServer.ts";
+import { keyed } from "./helpers/wireKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 
@@ -283,10 +284,13 @@ void test("a restored tab's remembered identity and a repo choice win over via",
   );
   assert.equal(pr2Acting.userId, hubot.userId);
   assert.equal(pr2Acting.notice, null);
-  assert.deepEqual(pr2Acting.remembered, {
-    scope: "repo",
-    userId: hubot.userId,
-    login: hubot.login,
-  });
+  assert.deepEqual(
+    pr2Acting.remembered,
+    keyed({
+      scope: "repo",
+      userId: hubot.userId,
+      login: hubot.login,
+    }),
+  );
   assert.equal(routingReads(s.gh).length, 0);
 });

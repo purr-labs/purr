@@ -305,6 +305,24 @@ export const writtenAuthority = (raw: string): string | null => {
 export const isUrlShaped = (text: string): boolean => urlInput(text).kind !== "text";
 
 /**
+ * The `pr` param of purr's location hash (`#pr=owner/repo/number&…`): `owner/repo/number`.
+ * Case-insensitive, like GitHub. Segments are not validated here (`canonicalPrRef` does that):
+ * the web client reads its own hash with it, and the server reads a pasted one.
+ */
+export const parsePrParam = (value: string | null): PrRef | null => {
+  if (!value) return null;
+  const match = /^([^/]+)\/([^/]+)\/(\d+)$/.exec(value);
+  if (!match?.[1] || !match[2] || !match[3]) return null;
+  return { owner: match[1].toLowerCase(), repo: match[2].toLowerCase(), number: Number(match[3]) };
+};
+
+/**
+ * Whether `text` (trimmed) is a bare PR number, `42` or `#42`: the one form `parsePrRef` reads
+ * against `currentRepo`, so the one a caller looks the current repo up for.
+ */
+export const isBareNumber = (text: string): boolean => /^#?\d+$/.test(text.trim());
+
+/**
  * Parses a PR reference: a bare number or `#N` (resolved against
  * `currentRepo`, when known), `owner/repo#N`, or a PR URL on `origin` (the
  * configured host's web origin). A URL on any other host, or with no origin
@@ -315,7 +333,7 @@ export const parsePrRef = (
   options: { origin?: string | null; currentRepo?: string | null } = {},
 ): PrRef | null => {
   const text = input.trim();
-  if (/^#?\d+$/.test(text)) {
+  if (isBareNumber(text)) {
     const currentRepo = options.currentRepo;
     if (!currentRepo) return null;
     const [owner, repo] = currentRepo.split("/");

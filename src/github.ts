@@ -72,7 +72,13 @@ export {
 } from "./githubErrors.ts";
 import type { GitHubBucket } from "./githubBudget.ts";
 import type { QueueObservation } from "./poller.ts";
-import { isOnOrigin, isUrlShaped, parsePrRef, splitRepoName } from "@purr/github-refs";
+import {
+  isBareNumber,
+  isOnOrigin,
+  isUrlShaped,
+  parsePrRef,
+  splitRepoName,
+} from "@purr/github-refs";
 import { asMergeStateStatus } from "./mergeBox.ts";
 import {
   graphqlRollupToChecksOverall,
@@ -3008,7 +3014,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
       const origin = account.host().web;
       let parsed = parsePrRef(trimmed, { origin });
-      if (!parsed && /^#?\d+$/.test(trimmed)) {
+      if (!parsed && isBareNumber(trimmed)) {
         const repo = await currentRepo();
         parsed = parsePrRef(trimmed, { origin, currentRepo: repo });
       }

@@ -77,7 +77,8 @@
       "status": "active",
       "confirmed": true,
       "color": "purple",
-      "label": null
+      "label": null,
+      "identityKey": "github:github.com:U_octocat"
     },
     {
       "userId": "U_hubot",
@@ -86,7 +87,8 @@
       "status": "available",
       "confirmed": true,
       "color": "teal",
-      "label": null
+      "label": null,
+      "identityKey": "github:github.com:U_hubot"
     }
   ],
   "acting": {
@@ -101,10 +103,12 @@
           "userId": "U_hubot",
           "login": "hubot",
           "color": "teal",
-          "label": null
+          "label": null,
+          "identityKey": "github:github.com:U_hubot"
         }
       ],
-      "remembered": null
+      "remembered": null,
+      "identityKey": "github:github.com:U_octocat"
     },
     "octo/smoke#2": {
       "userId": "U_hubot",
@@ -117,10 +121,12 @@
           "userId": "U_octocat",
           "login": "octocat",
           "color": "purple",
-          "label": null
+          "label": null,
+          "identityKey": "github:github.com:U_octocat"
         }
       ],
-      "remembered": null
+      "remembered": null,
+      "identityKey": "github:github.com:U_hubot"
     }
   },
   "session": {
