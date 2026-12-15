@@ -54,7 +54,6 @@ import type { MergeOpReconciler } from "./mergeOpReconciler.ts";
 import {
   isBlockingForAdmission,
   MergeOpStoreError,
-  prKeyOf,
   type MergeOpStore,
   type MergeStarter,
   type MergeOpSubmitted,
@@ -62,7 +61,8 @@ import {
 import type { OwnMergeState, Poller } from "./poller.ts";
 import type { Session } from "./review.ts";
 import { BadRequest } from "./scope.ts";
-import { refKey, type PrRef, type SessionManager } from "./sessions.ts";
+import type { PrRef, SessionManager } from "./sessions.ts";
+import { legacyKey, legacyKeyAsGiven } from "./providers/github/prKeys.ts";
 
 export class MergeDisabledError extends Error {
   constructor() {
@@ -750,7 +750,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     input: MergeRequestBody,
     gh: GitHub,
   ): Promise<MergeResultPayload> => {
-    const opsKey = prKeyOf(ref);
+    const opsKey = legacyKeyAsGiven(ref);
     const opId = deps.mergeOpStore.newOpId();
     const startedAt = deps.now();
     const stacked = gate.box.stack !== null;
@@ -942,7 +942,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     run: () => Promise<T>,
   ): Promise<T> => {
     const refList = Array.isArray(refs) ? refs : [refs];
-    const keys = [...new Set(refList.map(refKey))];
+    const keys = [...new Set(refList.map(legacyKey))];
     for (const key of keys) {
       if (mergesInFlight.has(key)) throw new MergeRefused("in_flight", inFlightMessage);
     }
@@ -954,7 +954,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     }
     try {
       for (const r of refList) {
-        await admitStart(prKeyOf(r));
+        await admitStart(legacyKeyAsGiven(r));
       }
       return await run();
     } finally {
@@ -1035,7 +1035,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
 
   return {
     read: async (ref: PrRef, { reads, stillServes }: MergeReadAs): Promise<MergeReadPayload> => {
-      const opsKey = prKeyOf(ref);
+      const opsKey = legacyKeyAsGiven(ref);
       const operations = await operationsOf(opsKey);
       const session = deps.sessions.peek(ref);
       const baseGuess = session?.pr.baseRefName ?? "main";
@@ -1090,7 +1090,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     },
 
     operations: async (ref: PrRef): Promise<MergeOperationsPayload> => {
-      const opsKey = prKeyOf(ref);
+      const opsKey = legacyKeyAsGiven(ref);
       const operations = await operationsOf(opsKey);
       return { operations };
     },
@@ -1388,7 +1388,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       if (opId.length > 64 || revision.length > 64) {
         throw new BadRequest("opId and revision are short ids");
       }
-      const opsKey = prKeyOf(ref);
+      const opsKey = legacyKeyAsGiven(ref);
       const view = (await operationsOf(opsKey)).find((candidate) => candidate.opId === opId);
       const settled =
         view !== undefined &&
@@ -1402,7 +1402,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     },
 
     ownMergeState: async (ref: PrRef): Promise<OwnMergeState | null> => {
-      const views = await deps.mergeOps.viewsFor(prKeyOf(ref)).catch(() => []);
+      const views = await deps.mergeOps.viewsFor(legacyKeyAsGiven(ref)).catch(() => []);
       const active = views.find(
         (view) =>
           view.origin === "ours" && (view.state === "submitting" || view.state === "pending"),

@@ -39,10 +39,10 @@ import {
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { createAnnotationsCache, type CommitAnnotations } from "../src/annotations.ts";
 import { createDisposerScope } from "../src/cache.ts";
-import { refKey } from "../src/processStamps.ts";
 import { checkKeyOf } from "../src/checks.ts";
 import type { CheckStatusPayload } from "@purr/api-types";
 import type { PrRef } from "../src/sessions.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 const asOctocat = { userId: "U_octocat" };
 
@@ -300,7 +300,7 @@ const heldHubotMerge = async (t: TestContext, prefix: string) => {
     });
   const first = merge("tok-first");
   await put.reached();
-  return { s, hubotCtx, put, merge, first, key: refKey(s.ref) };
+  return { s, hubotCtx, put, merge, first, key: legacyKey(s.ref) };
 };
 
 void test("a default change does not admit a second merge of a PR served by another identity", async (t) => {
@@ -740,11 +740,11 @@ void test("an identity batch reads only the PRs its group's account still serves
     repo: "r",
     number: i + 1,
   }));
-  const served = new Map(refs.map((ref) => [refKey(ref), a.account]));
+  const served = new Map(refs.map((ref) => [legacyKey(ref), a.account]));
   const reads: { asA: boolean; prs: number[] }[] = [];
   const poller = createPoller({
     account: a.account,
-    accountOf: (ref) => served.get(refKey(ref)) ?? null,
+    accountOf: (ref) => served.get(legacyKey(ref)) ?? null,
     fetchStatus: unusedStatus,
     fetchIdentitiesDetailed: async (batch, account) => {
       reads.push({ asA: account === a.account, prs: batch.map((ref) => ref.number) });
@@ -755,7 +755,7 @@ void test("an identity batch reads only the PRs its group's account still serves
   t.after(() => poller.stop());
   // Two batches: the second waits half the interval, and its PR moves to b meanwhile.
   const ensured = poller.identityTier.ensure(refs, "scheduled");
-  served.set(refKey(refs[50]!), b.account);
+  served.set(legacyKey(refs[50]!), b.account);
   await ensured;
   assert.deepEqual(
     reads.map((r) => ({ asA: r.asA, count: r.prs.length, has51: r.prs.includes(51) })),

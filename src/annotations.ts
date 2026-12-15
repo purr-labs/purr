@@ -21,8 +21,8 @@ import {
   type CacheAccount,
   type DisposerScope,
 } from "./cache.ts";
-import { refKey } from "./processStamps.ts";
 import type { PrRef } from "./sessions.ts";
+import { legacyKey } from "./providers/github/prKeys.ts";
 
 const isAnnotationLevel = (level: string): level is CheckAnnotationLevel =>
   level === "NOTICE" || level === "WARNING" || level === "FAILURE";
@@ -478,7 +478,7 @@ export class AnnotationsCache {
     ref: PrRef | string,
     { stillCurrent, checksForCommit, fetcher, onSettled }: RetryAnnotationsOptions,
   ): Promise<void> {
-    const sessionKey = typeof ref === "string" ? ref : refKey(ref);
+    const sessionKey = typeof ref === "string" ? ref : legacyKey(ref);
     const pending = Object.entries(this.annotationsPaging).filter(
       ([, entry]) => entry.sessionKey === sessionKey && entry.paging === "failed",
     );
@@ -530,7 +530,7 @@ export class AnnotationsCache {
   }
 
   forget(ref: PrRef | string): void {
-    const sessionKey = typeof ref === "string" ? ref : refKey(ref);
+    const sessionKey = typeof ref === "string" ? ref : legacyKey(ref);
     for (const [commitKey, entry] of Object.entries(this.annotationsPaging)) {
       if (entry.sessionKey === sessionKey) {
         delete this.annotationsPaging[commitKey];

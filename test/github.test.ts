@@ -1003,7 +1003,7 @@ void test("mergedHeadOf answers with the PR merged from that branch at or before
   assert.equal(await gh.github.mergedHeadOf("o/r", "feat-x", "2026-02-01T00:00:00Z"), "older-head");
 });
 
-void test("mergeQueueStatusFor reads every ref in one aliased call and keys by refKey", async (t) => {
+void test("mergeQueueStatusFor reads every ref in one aliased call and keys by legacyKey", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
     "isInMergeQueue",

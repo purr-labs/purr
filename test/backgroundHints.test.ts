@@ -24,7 +24,6 @@ import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { asPresenceBody, pollerOf } from "../src/server.ts";
 import { createSessionBindings, type IdentityContext } from "../src/identityContexts.ts";
-import { refKey } from "../src/processStamps.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { withoutIdentity } from "../src/account/settings.ts";
@@ -33,6 +32,7 @@ import { createInMemorySecretStore } from "./helpers/accountFakes.ts";
 import { BadRequest } from "../src/scope.ts";
 import type { PrIdentitiesPayload } from "@purr/api-types";
 import type { PrRef } from "../src/sessions.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 const ref3: PrRef = { owner: "octo", repo: "smoke", number: 3 };
 const KEY3 = "octo/smoke#3";
@@ -366,7 +366,7 @@ void test("an unbound hinted PR with a non-moving flight in flight when its hint
   bindings = createSessionBindings(gh.identities, {
     leave: () => {},
     shown: () => true,
-    backgroundMoved: (refs) => moved.push(refs.map(refKey)),
+    backgroundMoved: (refs) => moved.push(refs.map(legacyKey)),
   });
   bindings.noteRemembered("w1", new Map([[KEY3, hubot.userId]]));
   assert.equal(bindings.contextOf(ref3), gh.identities.default, "hubot is not live yet");
@@ -423,19 +423,19 @@ void test("a move that leave already covers is not reported again; a first bind 
   const left: string[] = [];
   const moved: string[][] = [];
   const bindings = createSessionBindings(gh.identities, {
-    leave: (ref) => left.push(refKey(ref)),
-    backgroundMoved: (refs) => moved.push(refs.map(refKey)),
+    leave: (ref) => left.push(legacyKey(ref)),
+    backgroundMoved: (refs) => moved.push(refs.map(legacyKey)),
   });
   const ref1: PrRef = { owner: "octo", repo: "smoke", number: 1 };
   assert.equal(await bindings.resolve(ref1), gh.identities.default);
   assert.deepEqual(moved, [], "a first bind to the context it read as moved nothing");
   await bindings.rebind(ref1, asHubot);
-  assert.deepEqual(left, [refKey(ref1)], "the switch left its record");
+  assert.deepEqual(left, [legacyKey(ref1)], "the switch left its record");
   assert.deepEqual(moved, [], "a move leave covered was reported again");
 
   await bindings.resolve(ref3, asHubot);
-  assert.deepEqual(left, [refKey(ref1)]);
-  assert.deepEqual(moved, [[refKey(ref3)]], "a first bind to hubot was not reported");
+  assert.deepEqual(left, [legacyKey(ref1)]);
+  assert.deepEqual(moved, [[legacyKey(ref3)]], "a first bind to hubot was not reported");
 });
 
 void test("with fewer than two identities that can act, a presence's acting is ignored", async (t) => {
@@ -622,7 +622,7 @@ void test("a retiring pinned context reports only the hinted PRs it held: none n
     const bindings = createSessionBindings(gh.identities, {
       leave: () => {},
       shown: (ref) => ref.number !== 9,
-      backgroundMoved: (refs) => moved.push(refs.map(refKey)),
+      backgroundMoved: (refs) => moved.push(refs.map(legacyKey)),
     });
     const hubotCtx = gh.identities.contextFor(asHubot);
     await hubotCtx.account.ready;
@@ -662,7 +662,7 @@ void test("a pinned context retired as its first load settles signed in reports 
   const bindings = createSessionBindings(gh.identities, {
     leave: () => {},
     shown: () => true,
-    backgroundMoved: (refs) => moved.push(refs.map(refKey)),
+    backgroundMoved: (refs) => moved.push(refs.map(legacyKey)),
   });
   bindings.noteRemembered("w1", new Map([[KEY3, hubot.userId]]));
   const hubotCtx = gh.identities.contextFor(asHubot);

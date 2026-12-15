@@ -81,6 +81,7 @@ import {
   type StackLayerMergeFacts,
 } from "./readyToMerge.ts";
 import { defaultGitRunner } from "./git.ts";
+import { legacyKey, legacyKeyAsGiven } from "./providers/github/prKeys.ts";
 import {
   resolveBaseRepo,
   findPullRequest,
@@ -3720,7 +3721,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
       refs.forEach((ref, index) => {
         const aliasKey = `p${index}`;
-        const key = `${ref.owner}/${ref.repo}#${ref.number}`;
+        const key = legacyKeyAsGiven(ref);
         const aliasErrors = errors.filter((e) => e.path?.[0] === aliasKey);
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- identity alias mapping
         const alias = dataRecord[aliasKey] as WireIdentityAlias | undefined;
@@ -6409,7 +6410,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
     /**
      * Every ref's queue status from ONE `gh api graphql` call, keyed by
-     * `owner/repo#number` lowercased (the poller's `refKey`). A PR GitHub could not
+     * `owner/repo#number` lowercased (the poller's `legacyKey`). A PR GitHub could not
      * answer is absent; the poller keeps its last observation for it.
      */
     const mergeQueueStatusFor = async (
@@ -6434,8 +6435,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       const data = response.data ?? {};
       refs.forEach((ref, index) => {
         const pr = data[`q${index}`]?.pullRequest;
-        if (pr)
-          statuses.set(`${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase(), queueStatusOf(pr));
+        if (pr) statuses.set(legacyKey(ref), queueStatusOf(pr));
       });
       return statuses;
     };

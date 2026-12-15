@@ -8,11 +8,12 @@
 
 import { hostname } from "node:os";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { createLedger, ledgerKey, NotOwnerError, type Ledger } from "./ledger.ts";
+import { createLedger, NotOwnerError, type Ledger } from "./ledger.ts";
 import { tryLock as realTryLock, type PrLock } from "./prLock.ts";
 import { clearTransactions } from "./reviewUndo.ts";
 import * as store from "./state.ts";
 import { storageRoot } from "./hostStorage.ts";
+import { legacyKeyOfSlug } from "./providers/github/prKeys.ts";
 
 interface OwnerInfo {
   host: string;
@@ -64,7 +65,7 @@ export interface PrOwners {
   get(repo: string, number: number): Ledger | undefined;
   /** Keys of the PRs whose locks are held (closing ones included). */
   held(): string[];
-  /** Whether this process holds the PR's lock now (closing included), by `ledgerKey`. */
+  /** Whether this process holds the PR's lock now (closing included), by `legacyKeyOfSlug`. */
   holds(key: string): boolean;
   /** A window's event stream opened; call the answer when it closes. */
   connect(window: string): () => void;
@@ -330,7 +331,7 @@ export const createPrOwners = ({
 
   return {
     acquire: (repo, number, overrideHost) => {
-      const key = ledgerKey(repo, number);
+      const key = legacyKeyOfSlug(repo, number);
       if (closed) return Promise.reject(new NotOwnerError(key));
       const current = held.get(key);
       if (current && !current.releasing) {
@@ -345,7 +346,7 @@ export const createPrOwners = ({
       return work;
     },
     get: (repo, number) => {
-      const h = held.get(ledgerKey(repo, number));
+      const h = held.get(legacyKeyOfSlug(repo, number));
       return h && !h.releasing ? h.ledger : undefined;
     },
     held: () => [...held.keys()],

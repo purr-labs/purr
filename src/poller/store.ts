@@ -7,7 +7,7 @@ import {
   isSinglePrReadyToMerge,
   type LiveSiblingMergeFacts,
 } from "../readyToMerge.ts";
-import { refKey, type PrRef } from "../sessions.ts";
+import type { PrRef } from "../sessions.ts";
 import {
   comparableCommit,
   diffSharedFields,
@@ -32,6 +32,7 @@ import {
   type QueueObservation,
   type StatusRecord,
 } from "./types.ts";
+import { legacyKey } from "../providers/github/prKeys.ts";
 
 export interface CommitExtras {
   flightIsCurrent?: () => boolean;
@@ -141,7 +142,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
     principal: { host: string; login: string } | null = null,
   ): boolean => {
     if (!currency.check()) return false;
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const current = now();
     if (tier === "status") {
       if (!("headOid" in value)) return false;
@@ -164,7 +165,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
 
   const observationCurrent = (handle: ObservationHandle, tier: "status" | "identity"): boolean => {
     if (!handle.currency.check()) return false;
-    const key = refKey(handle.ref);
+    const key = legacyKey(handle.ref);
     const rec = tier === "status" ? statusRecords.get(key) : identityRecords.get(key);
     return (rec?.seq ?? -Infinity) <= handle.seq;
   };
@@ -291,7 +292,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
     if (!observationCurrent(handle, tier)) return false;
     if (extras?.flightIsCurrent && !extras.flightIsCurrent()) return false;
 
-    const key = refKey(handle.ref);
+    const key = legacyKey(handle.ref);
     const prevStatusRecord = statusRecords.get(key)?.value;
 
     if ("inaccessible" in value) {
@@ -524,7 +525,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
     for (const [id, entry] of released) {
       if (current - entry.at > HELD_MERGE_RELEASE_MS) released.delete(id);
     }
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const entries = heldTransitionsByPr.get(key) ?? [];
     for (const entry of entries) {
       if (entry.opId === opId) {
@@ -609,7 +610,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
   };
 
   const readyToMerge = (ref: PrRef): boolean | undefined => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const sRec = statusRecords.get(key);
     if (!sRec) return undefined;
     if (!statusSelfReady(key, sRec)) return false;
@@ -622,7 +623,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
   };
 
   const activity = (ref: PrRef): PrActivityPayload => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const currentEvents = eventsByPr.get(key) ?? [];
     const events = pruneEvents(currentEvents, now());
     eventsByPr.set(key, events);
@@ -693,8 +694,8 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
     observe,
     releaseHeld,
     releaseMerged,
-    statusRecord: (ref) => statusRecords.get(refKey(ref)) ?? null,
-    identityRecord: (ref) => identityRecords.get(refKey(ref)) ?? null,
+    statusRecord: (ref) => statusRecords.get(legacyKey(ref)) ?? null,
+    identityRecord: (ref) => identityRecords.get(legacyKey(ref)) ?? null,
     readyToMerge,
     activity,
     eventBaseline: (key) => eventBaselines.get(key),

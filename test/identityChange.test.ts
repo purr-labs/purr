@@ -58,7 +58,7 @@ import { initRepo, commitFile, startPrServer, boundOf } from "./helpers/prServer
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { splitReviewPayload, type SharedReview, type ViewerReview } from "../src/prLayers.ts";
-import { refKey } from "../src/processStamps.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 const fakePullRequest = (repo: string, number: number): PullRequest => ({
   id: "PR_kwDOtest",
@@ -3649,7 +3649,7 @@ void test("per-ref controller state of a dropped PR is cleared by a default gene
   const controllers = serverControllersOf(server);
   const sessions = sessionsOf(server);
   assert.ok(controllers && sessions);
-  const key = refKey(ref);
+  const key = legacyKey(ref);
   controllers.boundedAckTokens.set(key, "token");
   controllers.lastCompletedFingerprints.set(`${key}@${headOid}`, "fingerprint");
   controllers.reviewRefreshFailing.add(key);

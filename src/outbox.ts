@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 
 import { storageRoot, stateDir } from "./hostStorage.ts";
+import { OUTBOX_SUFFIX, outboxFile } from "./prFiles.ts";
 import { isNetworkError } from "./connectivity.ts";
 import type { PrTarget } from "./github.ts";
 import {
@@ -145,15 +146,13 @@ export const fromLocalId = (id: string): string => id.slice(LOCAL_ID_PREFIX.leng
 
 /* ---------------------------------------------------------- persistence */
 
-const OUTBOX_SUFFIX = ".outbox.json";
-
-// Same lowercasing as `state.fileFor`: GitHub names are case-insensitive and
+// Lowercased like the state file (`prFiles.ts`): GitHub names are case-insensitive and
 // one PR's outbox must never split across case-variant files.
 const fileFor = (
   repo: string,
   number: number,
   store: string = storageRoot("state", "github.com"),
-): string => join(store, `${repo.toLowerCase().replace("/", "__")}__${number}${OUTBOX_SUFFIX}`);
+): string => outboxFile(store, repo, number);
 
 export const loadOutbox = (
   repo: string,

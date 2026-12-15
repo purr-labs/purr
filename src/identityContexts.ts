@@ -21,7 +21,6 @@ import type { GitHub } from "./github.ts";
 import { ssoAuthoriseUrl } from "./githubErrors.ts";
 import type { IdentityChoices, RememberedChoice } from "./identityChoices.ts";
 import { parsePrRef } from "@purr/github-refs";
-import { refKey } from "./processStamps.ts";
 import { withheldSsoOrgsOf, type IdentityReachStore } from "./reach.ts";
 import {
   redecide,
@@ -30,6 +29,7 @@ import {
   type Router,
   type RoutingStep,
 } from "./routing.ts";
+import { legacyKey } from "./providers/github/prKeys.ts";
 
 /** A stored user a PR is bound to. */
 export type SessionIdentity = { userId: string };
@@ -667,7 +667,7 @@ export interface SessionBindingsHooks {
    */
   shown?(ref: PrRefPayload): boolean;
   /**
-   * The keys (`refKey`) of the PRs with a session, open or opening (the server: its session
+   * The keys (`legacyKey`) of the PRs with a session, open or opening (the server: its session
    * manager's). Read once per eviction sweep. Absent: every PR counts as having one, so nothing
    * is ever evicted.
    */
@@ -751,7 +751,7 @@ export const createSessionBindings = (
     provisional: Binding["provisional"],
     reason?: TabNoticeReason,
   ): void => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const previous = bound.get(key);
     const login = loginOf(userId) ?? (previous?.userId === userId ? previous.login : null);
     bound.set(key, {
@@ -781,7 +781,7 @@ export const createSessionBindings = (
     if (prunedRefs.size > 0 && hooks.backgroundMoved) {
       const moved = [...prunedRefs.values()];
       queueMicrotask(() => {
-        const stillUnbound = moved.filter((ref) => !bound.has(refKey(ref)));
+        const stillUnbound = moved.filter((ref) => !bound.has(legacyKey(ref)));
         if (stillUnbound.length > 0) hooks.backgroundMoved?.(stillUnbound);
       });
     }
@@ -796,7 +796,7 @@ export const createSessionBindings = (
    */
   const hinted = (ref: PrRefPayload): IdentityContext | null => {
     if (hints.size === 0) return null;
-    const userId = hintedUserOf(refKey(ref));
+    const userId = hintedUserOf(legacyKey(ref));
     if (userId === null || !(hooks.shown?.(ref) ?? true)) return null;
     const ctx = contexts.liveFor({ userId });
     return ctx !== null && serves(ctx) ? ctx : null;
@@ -814,7 +814,7 @@ export const createSessionBindings = (
   };
 
   const contextOf = (ref: PrRefPayload): IdentityContext => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const recorded = records.get(key)?.ctx;
     if (recorded !== undefined && contexts.isLive(recorded)) return recorded;
     const binding = bound.get(key);
@@ -855,7 +855,7 @@ export const createSessionBindings = (
    * What is left is a PR with no record: a first bind, or an unrecorded binding dropped.
    */
   const contextBefore = (ref: PrRefPayload): IdentityContext | null =>
-    records.has(refKey(ref)) ? null : contextNow(ref);
+    records.has(legacyKey(ref)) ? null : contextNow(ref);
 
   /** Runs `change` on the PR and reports it when its `contextOf` moved (by effect, I5). */
   const moving = <T>(ref: PrRefPayload, change: () => T): T => {
@@ -869,7 +869,7 @@ export const createSessionBindings = (
   };
   const movingAsync = async <T>(ref: PrRefPayload, change: () => Promise<T>): Promise<T> => {
     if (!tracking) return change();
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const before = contextBefore(ref);
     comparing.add(key);
     try {
@@ -882,18 +882,18 @@ export const createSessionBindings = (
 
   /** The PR leaves its recorded context: its per-PR state there goes, and so does the record. */
   const leaveRecord = (ref: PrRefPayload): void => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     hooks.leave(ref, records.get(key)?.ctx ?? null);
     records.delete(key);
     hooks.changed?.(ref);
   };
 
   const clearNotice = (ref: PrRefPayload): void => {
-    if (notices.delete(refKey(ref))) hooks.changed?.(ref);
+    if (notices.delete(legacyKey(ref))) hooks.changed?.(ref);
   };
 
   const record = (ref: PrRefPayload, ctx: IdentityContext): IdentityContext => {
-    records.set(refKey(ref), { ref, ctx });
+    records.set(legacyKey(ref), { ref, ctx });
     return ctx;
   };
 
@@ -946,7 +946,7 @@ export const createSessionBindings = (
       return;
     }
     const login = "login" in from ? from.login : null;
-    notices.set(refKey(ref), {
+    notices.set(legacyKey(ref), {
       reason,
       from: { userId: from.userId, login: loginOf(from.userId) ?? login },
     });
@@ -986,7 +986,7 @@ export const createSessionBindings = (
   ): Promise<boolean> => {
     const outcome = await routeOf(ref, { exclude: from.userId });
     if (outcome === null) return false;
-    if (bound.get(refKey(ref)) !== before) return true;
+    if (bound.get(legacyKey(ref)) !== before) return true;
     setBinding(ref, outcome.userId, false);
     noticeIfChoice(ref, from, outcome.userId, routedReason(outcome));
     return true;
@@ -1001,7 +1001,7 @@ export const createSessionBindings = (
     ref: PrRefPayload,
     input: { via?: readonly string[] },
   ): Promise<boolean> => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const outcome = await routeOf(ref, input);
     if (outcome === null) return false;
     const current = bound.get(key);
@@ -1026,7 +1026,7 @@ export const createSessionBindings = (
     route?: { via?: readonly string[] },
     write?: "content" | "other",
   ): Promise<IdentityContext> => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     let prefer = named;
 
     // A content write (named or not) or any named write on an unrouted PR routes first when
@@ -1156,7 +1156,7 @@ export const createSessionBindings = (
 
   /** `exact`: the PR must be bound to `named` (when bound at all). */
   const requireBound = (ref: PrRefPayload, named: SessionIdentity, ctx: IdentityContext): void => {
-    const binding = bound.get(refKey(ref));
+    const binding = bound.get(legacyKey(ref));
     if (binding !== undefined && binding.userId !== named.userId) {
       throw new IdentityChangedError(ctx);
     }
@@ -1167,7 +1167,7 @@ export const createSessionBindings = (
     identity: SessionIdentity,
     from: SessionIdentity | undefined,
   ): Promise<IdentityContext> => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const served = await resolveNow(ref, from);
     // Defensive: the request entry already refused a stale tab; this covers a switch that
     // landed between that check and this flight (three requests racing).
@@ -1223,7 +1223,7 @@ export const createSessionBindings = (
    * record or not.
    */
   const drop = (ref: PrRefPayload): void => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     bound.delete(key);
     notices.delete(key);
     const recorded = records.get(key);
@@ -1246,7 +1246,7 @@ export const createSessionBindings = (
    * Each flight is queued before the first await, so a caller need not wait for them.
    */
   const settleScope = async (of: PrRefPayload, scope: RememberScope): Promise<void> => {
-    const ofKey = refKey(of);
+    const ofKey = legacyKey(of);
     const settling: Promise<void>[] = [];
     for (const [key, { ref }] of bound) {
       if (!inScope(ref, of, scope)) continue;
@@ -1271,7 +1271,7 @@ export const createSessionBindings = (
 
   /** Runs `step` after every earlier resolution of the PR: one at a time per PR. */
   const inFlight = <T>(ref: PrRefPayload, step: () => Promise<T>): Promise<T> => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const run = (flights.get(key) ?? Promise.resolve()).catch(() => undefined).then(step);
     const settled = run.then(
       () => undefined,
@@ -1341,7 +1341,9 @@ export const createSessionBindings = (
    * and no record (which `contextOf` reads first).
    */
   const hintServedRefsOf = (userId: string): PrRefPayload[] =>
-    hintedRefsOf(userId).filter((ref) => !records.has(refKey(ref)) && (hooks.shown?.(ref) ?? true));
+    hintedRefsOf(userId).filter(
+      (ref) => !records.has(legacyKey(ref)) && (hooks.shown?.(ref) ?? true),
+    );
 
   // A pinned context starting or stopping serving (its first load settling, a sign-in, Try
   // again, a sign-out), or its retirement, moves the PRs hinted to its user. The context object
@@ -1366,7 +1368,7 @@ export const createSessionBindings = (
         if (serves(ctx) === serving) return;
         serving = !serving;
         const moved = hintServedRefsOf(userId).filter(
-          (ref) => !comparing.has(refKey(ref)) && (contextNow(ref) === ctx) === serving,
+          (ref) => !comparing.has(legacyKey(ref)) && (contextNow(ref) === ctx) === serving,
         );
         if (moved.length > 0) hooks.backgroundMoved?.(moved);
       };
@@ -1391,7 +1393,7 @@ export const createSessionBindings = (
 
   return {
     identityOf(ref) {
-      const binding = bound.get(refKey(ref));
+      const binding = bound.get(legacyKey(ref));
       return binding === undefined ? undefined : { userId: binding.userId };
     },
     resolve(ref, prefer, options) {
@@ -1404,16 +1406,16 @@ export const createSessionBindings = (
       );
     },
     servedBy(ref) {
-      return records.get(refKey(ref))?.ctx ?? null;
+      return records.get(legacyKey(ref))?.ctx ?? null;
     },
     servedRefs(ctx) {
       return [...records.values()].filter((r) => r.ctx === ctx).map((r) => r.ref);
     },
     contextOf,
     heldBy(ref) {
-      const recorded = records.get(refKey(ref))?.ctx;
+      const recorded = records.get(legacyKey(ref))?.ctx;
       if (recorded !== undefined) return recorded;
-      const binding = bound.get(refKey(ref));
+      const binding = bound.get(legacyKey(ref));
       if (binding === undefined) return hinted(ref) ?? contexts.default;
       return contexts.liveFor(binding);
     },
@@ -1447,10 +1449,10 @@ export const createSessionBindings = (
       return moved;
     },
     notice(ref) {
-      return notices.get(refKey(ref)) ?? null;
+      return notices.get(legacyKey(ref)) ?? null;
     },
     confirmedForWrites(ref) {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       if (notices.has(key)) return false;
       const binding = bound.get(key);
       if (binding === undefined) return storedIdentities().length <= 1;
@@ -1460,7 +1462,7 @@ export const createSessionBindings = (
       return true;
     },
     acting(ref) {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const binding = bound.get(key);
       if (binding === undefined) return null;
       const identity = { userId: binding.userId };
@@ -1499,7 +1501,7 @@ export const createSessionBindings = (
     },
     async forget(ref, expected) {
       const found = await inFlight(ref, async () => {
-        const binding = bound.get(refKey(ref));
+        const binding = bound.get(legacyKey(ref));
         if (!deps?.choices || binding === undefined) return null;
         if (choicesBesides(binding.userId).length === 0) return null;
         const choices = deps.choices();
@@ -1523,7 +1525,7 @@ export const createSessionBindings = (
       });
     },
     hold(ref) {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       holds.set(key, (holds.get(key) ?? 0) + 1);
       let held = true;
       return () => {
@@ -1538,7 +1540,7 @@ export const createSessionBindings = (
       const keys =
         refs === undefined
           ? new Set([...bound.keys(), ...records.keys()])
-          : new Set([...refs].map(refKey));
+          : new Set([...refs].map(legacyKey));
       const evicted: PrRefPayload[] = [];
       // One read of the sessions per sweep (evicting a binding opens or drops none).
       const sessionKeys = sessionKeysOnce();
@@ -1552,7 +1554,7 @@ export const createSessionBindings = (
       const next = new Map<string, { ref: PrRefPayload; userId: string }>();
       for (const [key, userId] of acting) {
         const ref = parsePrRef(key, { origin: contexts.default.account.host().web });
-        if (ref !== null) next.set(refKey(ref), { ref, userId });
+        if (ref !== null) next.set(legacyKey(ref), { ref, userId });
       }
       // An unchanged map (the 30-second resend) keeps the window's place: re-inserting it
       // would let two windows naming different identities take turns winning.

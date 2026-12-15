@@ -16,6 +16,7 @@ import type {
 } from "@purr/api-types";
 
 import type { Poller } from "./poller.ts";
+import { legacyKey } from "./providers/github/prKeys.ts";
 import { stackDiffers, toStackSummary } from "./poller/events.ts";
 
 export interface PrIdentityDeps {
@@ -27,14 +28,10 @@ export interface PrIdentityDeps {
 
 export type PrIdentityProvider = (refs: PrRefPayload[]) => Promise<PrIdentitiesPayload>;
 
-/** `owner/repo#number`, the key the route was given and the key the payload answers with. */
-const identityKey = ({ owner, repo, number }: PrRefPayload): string =>
-  `${owner}/${repo}#${number}`.toLowerCase();
-
 /** Deduplicates `refs` preserving request order. */
 const dedupe = (refs: readonly PrRefPayload[]): PrRefPayload[] => {
   const byKey = new Map<string, PrRefPayload>();
-  for (const ref of refs) byKey.set(identityKey(ref), ref);
+  for (const ref of refs) byKey.set(legacyKey(ref), ref);
   return [...byKey.values()];
 };
 
@@ -64,7 +61,7 @@ export const createPrIdentityProvider = ({
     const identities: Record<string, PrIdentity> = {};
     for (const ref of refs) {
       const fallback = saved(ref);
-      if (fallback) identities[identityKey(ref)] = fallback;
+      if (fallback) identities[legacyKey(ref)] = fallback;
     }
     return identities;
   };
@@ -107,7 +104,7 @@ export const createPrIdentityProvider = ({
     const inaccessible: string[] = [];
 
     for (const ref of requested) {
-      const key = identityKey(ref);
+      const key = legacyKey(ref);
       const rec = poller.identityRecord(ref);
       if (rec !== null) {
         if ("inaccessible" in rec.value) {

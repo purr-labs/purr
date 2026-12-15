@@ -2,7 +2,7 @@
 // GitHub's native "Viewed" checkboxes. The server fires this off a reviewed
 // toggle's request path without awaiting it — a `gh` GraphQL round-trip must
 // never delay that response. Failures are tracked per PR (`PrRef` key, see
-// `sessions.refKey`) and retried the next time that PR's reviewed state
+// `legacyKey`) and retried the next time that PR's reviewed state
 // changes, per the spec's "failures are non-blocking: toast + retry on next
 // change" rule.
 //
@@ -30,7 +30,7 @@ import { withWriteLease } from "./writeLease.ts";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { storageRoot } from "./hostStorage.ts";
+import { viewedFile } from "./prFiles.ts";
 
 /** One file's desired Viewed state, pushed because its head-status flipped. */
 export interface ViewedChange {
@@ -170,9 +170,6 @@ export interface OwedRecordFiles {
   /** Replaces the whole record; null (or no paths) removes it. */
   write: (file: string, record: OwedRecord | null) => void;
 }
-
-const owedFileFor = (key: string, host: string): string =>
-  join(storageRoot("state", host), `${key.replace("/", "__").replace("#", "__")}.viewed.json`);
 
 /** What the file holds; a missing, unreadable or unknown-format file owes nothing. */
 const readRecord = (file: string): OwedRecord | null => {
@@ -373,7 +370,7 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
   };
 
   const recordFile = (key: string): string | null =>
-    account ? owedFileFor(key, account.host().host) : null;
+    account ? viewedFile(account.host().host, key) : null;
 
   /** Creates, replaces or removes the PR's record on disk, only while this process owns the PR. */
   const writeOwned = (key: string, file: string, record: OwedRecord | null): void => {

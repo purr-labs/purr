@@ -16,6 +16,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createOperationRegistry, type OperationRegistry } from "./operations.ts";
 import type { Session } from "./review.ts";
 import { applyUndoChange, type UndoChange } from "./reviewUndo.ts";
+import { legacyKeyOfSlug } from "./providers/github/prKeys.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 
@@ -148,9 +149,6 @@ export interface LedgerInit {
   onAdmit?: () => void;
 }
 
-export const ledgerKey = (repo: string, number: number): string =>
-  `${repo}#${number}`.toLowerCase();
-
 export const createLedger = ({
   repo,
   number,
@@ -159,7 +157,7 @@ export const createLedger = ({
   save = store.save,
   onAdmit,
 }: LedgerInit): Ledger => {
-  const key = ledgerKey(repo, number);
+  const key = legacyKeyOfSlug(repo, number);
   let closing = false;
   let admitted = 0;
   let drained: (() => void) | null = null;
@@ -340,7 +338,7 @@ export const createLedger = ({
 
 /** The ledger of a PR another process owns: it reads the state file once and never saves. */
 export const createReadOnlyLedger = (repo: string, number: number, state: ReviewState): Ledger => {
-  const key = ledgerKey(repo, number);
+  const key = legacyKeyOfSlug(repo, number);
   let current: Session | undefined;
   const readOnlySession = (): Session => {
     if (!current) throw new Error(`${key} has no session yet`);

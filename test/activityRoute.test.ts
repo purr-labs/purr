@@ -181,6 +181,19 @@ void test("GET /api/activity aggregates two tracked PRs and ignores a never-trac
   });
 });
 
+void test("GET /api/activity answers a key past the safe integers with an empty entry", async (t) => {
+  // The route parser accepts any digits; the PR keys built from the ref afterwards (the
+  // poller's `noteOpen`, the answer) must not refuse what it accepted.
+  await withServer(t, async (base) => {
+    const key = "octo/smoke#9007199254740992";
+    const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(key)}`);
+    assert.equal(activity.status, 200);
+    const body = await json<Record<string, PrActivityPayload>>(activity);
+    assert.deepEqual(Object.keys(body), [key]);
+    assert.equal(body[key]?.headOid, "");
+  });
+});
+
 void test("GET /api/activity 400s on a malformed key", async (t) => {
   await withServer(t, async (base) => {
     const activity = await fetch(
