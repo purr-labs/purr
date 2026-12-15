@@ -370,8 +370,34 @@ describe("context expansion around a thread on an unchanged line", () => {
         document.querySelector(`tr[data-right-key="RIGHT:20"] [data-code-cell][data-side="LEFT"]`)
           ?.textContent ?? null;
       expect(left()).toContain("L20");
+      // Back online, the old side's read resumes; hold its answer. The rows
+      // already showing stay, the thread with them, until it arrives.
+      const answered = globalThis.fetch;
+      let asked = false;
+      let release = (): void => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) => {
+          if (!url.includes("rev=base-sha")) return answered(url);
+          asked = true;
+          return held.then(() => answered(url));
+        }),
+      );
       act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(asked).toBe(true));
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        });
+        expect(threadUnder("RIGHT:20")).toContain("a comment");
+        expect(left()).toContain("L20");
+      }
+      release();
       await waitFor(() => expect(left()).toContain("old:L19"));
+      expect(threadUnder("RIGHT:20")).toContain("a comment");
     });
   });
 

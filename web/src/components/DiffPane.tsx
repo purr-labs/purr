@@ -993,6 +993,7 @@ import {
   annotationsAt,
   type AnnotationPlacements,
   type FilledRegion,
+  hunkNewSpans,
   oldSideRequest,
   type PlacedAnnotationItem,
   type UnplacedAnnotation,
@@ -3417,13 +3418,11 @@ const useSettledBlobLines = (
   const oldHunks = oldSide?.hunks;
   const oldBlob = oldSide?.blob ?? null;
   const oldWhitespace = oldSide?.whitespace;
-  const oldRequests = useMemo(
-    () =>
-      oldHunks === undefined || oldWhitespace === undefined
-        ? null
-        : lineRequests.map((request) => oldSideRequest(oldHunks, request, oldBlob, oldWhitespace)),
-    [lineRequests, oldHunks, oldBlob, oldWhitespace],
-  );
+  const oldRequests = useMemo(() => {
+    if (oldHunks === undefined || oldWhitespace === undefined) return null;
+    const spans = hunkNewSpans(oldHunks);
+    return lineRequests.map((request) => oldSideRequest(spans, request, oldBlob, oldWhitespace));
+  }, [lineRequests, oldHunks, oldBlob, oldWhitespace]);
   const allRequests = useMemo(
     () =>
       oldRequests === null
@@ -3432,6 +3431,10 @@ const useSettledBlobLines = (
     [lineRequests, oldRequests],
   );
   const linesFor = useBlobLines(allRequests);
+  // What the rows show now (`filled` below, as of the last render): a region
+  // already showing without its old side keeps showing while that side
+  // loads, rather than leaving and coming back (see `loaded`).
+  const shownRef = useRef<readonly FilledRegion[]>([]);
   const loaded = useMemo(
     () =>
       lineRequests.flatMap((request, i): FilledRegion[] => {
@@ -3445,7 +3448,14 @@ const useSettledBlobLines = (
         // side that failed or is waiting on the network (offline) leaves them
         // as before, and re-splices them should it arrive.
         const oldState = linesFor(oldRequest);
-        if (oldState.status === "loading") return [];
+        if (oldState.status === "loading") {
+          // Already showing without it (it was paused offline, and is now
+          // on its way): keep the rows, and the thread on them, in place.
+          const shown = shownRef.current.find(
+            (spliced) => spliced.lines === region.lines && spliced.old === undefined,
+          );
+          return shown ? [shown] : [];
+        }
         if (oldState.status !== "loaded") return [region];
         return [{ ...region, old: { from: oldState.payload.from, lines: oldState.payload.lines } }];
       }),
@@ -3478,6 +3488,7 @@ const useSettledBlobLines = (
     return onGestureIdle(adopt);
   }, [settled.key, loadedKey, source, loaded]);
   const filled = settled.source === source ? settled.filled : loaded;
+  shownRef.current = filled;
   return { linesFor, filled };
 };
 

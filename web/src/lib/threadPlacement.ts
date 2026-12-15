@@ -1102,15 +1102,48 @@ export interface FilledRegion {
   old?: { from: number; lines: readonly string[] };
 }
 
+/** Each hunk's new-side extent and the `new - old` offset after it (see `oldSideRequest`). */
+export interface HunkNewSpan {
+  /** Whether the hunk has rows on the new side at all. */
+  hasNew: boolean;
+  startNew: number;
+  endNew: number;
+  /** `new - old` for the unchanged lines after the hunk (`deltaAtNew`'s step). */
+  delta: number;
+}
+
+/** `hunkNewSpans` once per hunks array: every region's `oldSideRequest` reads it. */
+export const hunkNewSpans = (hunks: readonly DiffHunk[]): HunkNewSpan[] =>
+  hunks.map((hunk) => {
+    const span = hunkSpan(hunk);
+    return {
+      hasNew: hunkLengths(hunk).new > 0,
+      startNew: hunkStart(hunk).startNew,
+      endNew: span.endNew,
+      delta: span.nextNew - span.nextOld,
+    };
+  });
+
+/** `deltaAtNew`, over precomputed spans. */
+const deltaAtNewOf = (spans: readonly HunkNewSpan[], n: number): number => {
+  let delta = 0;
+  for (const span of spans) {
+    if (span.endNew >= n) break;
+    delta = span.delta;
+  }
+  return delta;
+};
+
 /**
  * The old side's lines a new-side region's spliced rows need, or null when
  * its rows read the same on both sides. They differ only where the diff
  * hides whitespace (`DiffFile.whitespace`): an unchanged-looking line may be
  * re-indented, and its old side shows its own text (`DiffLine.oldText`).
- * Null too when the old span exceeds what one request may ask for.
+ * Null too when no row is spliced, or the old span exceeds what one request
+ * may ask for.
  */
 export const oldSideRequest = (
-  hunks: readonly DiffHunk[],
+  spans: readonly HunkNewSpan[],
   region: { from: number; to: number },
   oldBlob: { rev: string; path: string } | null,
   whitespace: DiffFile["whitespace"],
@@ -1123,20 +1156,16 @@ export const oldSideRequest = (
   // uncovered rows bound the old span.
   let first = region.from;
   let last = region.to;
-  for (const hunk of hunks) {
-    if (hunkLengths(hunk).new === 0) continue;
-    const start = hunkStart(hunk).startNew;
-    if (first >= start && first <= hunkSpan(hunk).endNew) first = hunkSpan(hunk).nextNew;
+  for (const span of spans) {
+    if (span.hasNew && first >= span.startNew && first <= span.endNew) first = span.endNew + 1;
   }
-  for (const hunk of hunks.toReversed()) {
-    if (hunkLengths(hunk).new === 0) continue;
-    if (last >= hunkStart(hunk).startNew && last <= hunkSpan(hunk).endNew) {
-      last = hunkStart(hunk).startNew - 1;
-    }
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const span = spans[i]!;
+    if (span.hasNew && last >= span.startNew && last <= span.endNew) last = span.startNew - 1;
   }
   if (first > last) return null;
-  const from = Math.max(1, first - deltaAtNew(hunks, first));
-  const to = last - deltaAtNew(hunks, last);
+  const from = Math.max(1, first - deltaAtNewOf(spans, first));
+  const to = last - deltaAtNewOf(spans, last);
   if (to < from || to - from + 1 > maxSpan) return null;
   return { rev: oldBlob.rev, path: oldBlob.path, from, to };
 };

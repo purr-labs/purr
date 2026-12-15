@@ -13,6 +13,7 @@ import { excerptAround } from "./inbox.ts";
 import {
   contextRegions,
   diffSides,
+  hunkNewSpans,
   MAX_CONTEXT_LINES,
   oldSideRequest,
   placeThreads,
@@ -588,14 +589,14 @@ describe("spliced context under hidden whitespace", () => {
   const oldBlob = { rev: "base", path: "a.ts" };
 
   it("asks for the old side's lines only when whitespace is hidden", () => {
-    expect(oldSideRequest(hunks, { from: 7, to: 9 }, oldBlob, "hidden")).toEqual({
+    expect(oldSideRequest(hunkNewSpans(hunks), { from: 7, to: 9 }, oldBlob, "hidden")).toEqual({
       rev: "base",
       path: "a.ts",
       from: 6,
       to: 8,
     });
-    expect(oldSideRequest(hunks, { from: 7, to: 9 }, oldBlob, undefined)).toBeNull();
-    expect(oldSideRequest(hunks, { from: 7, to: 9 }, null, "hidden")).toBeNull();
+    expect(oldSideRequest(hunkNewSpans(hunks), { from: 7, to: 9 }, oldBlob, undefined)).toBeNull();
+    expect(oldSideRequest(hunkNewSpans(hunks), { from: 7, to: 9 }, null, "hidden")).toBeNull();
   });
 
   it("bounds the old span by the rows no hunk covers, across an insertion-heavy hunk", () => {
@@ -620,14 +621,18 @@ describe("spliced context under hidden whitespace", () => {
         ],
       },
     ];
-    expect(oldSideRequest(inserted, { from: 11, to: 17 }, oldBlob, "hidden")).toEqual({
-      rev: "base",
-      path: "a.ts",
-      from: 4,
-      to: 7,
-    });
+    expect(oldSideRequest(hunkNewSpans(inserted), { from: 11, to: 17 }, oldBlob, "hidden")).toEqual(
+      {
+        rev: "base",
+        path: "a.ts",
+        from: 4,
+        to: 7,
+      },
+    );
     // Nothing uncovered: nothing to ask for.
-    expect(oldSideRequest(inserted, { from: 5, to: 13 }, oldBlob, "hidden")).toBeNull();
+    expect(
+      oldSideRequest(hunkNewSpans(inserted), { from: 5, to: 13 }, oldBlob, "hidden"),
+    ).toBeNull();
   });
 
   it("gives a spliced row its old side's text where it differs", () => {
