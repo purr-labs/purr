@@ -8981,7 +8981,8 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
     ) : null;
 
   const fileBlame = useRepoFileBlame(repoPath, path, oid, blameGutterOpen);
-  const blameMap = useBlameMap(fileBlame.data);
+  // A disabled repo read still serves its cache: a closed gutter maps nothing.
+  const blameMap = useBlameMap(blameGutterOpen ? fileBlame.data : undefined);
   // The LEFT side is blamed at the commit holding its blob (the diff's
   // parent), under its old path; a side no commit holds has no blame.
   const basePath = file.oldPath ?? path;
@@ -8991,7 +8992,7 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
     leftCommit,
     blameGutterOpen && file.status !== "added",
   );
-  const baseBlameMap = useBlameMap(baseBlame.data);
+  const baseBlameMap = useBlameMap(blameGutterOpen ? baseBlame.data : undefined);
   const blameHistory = fileBlame.data?.history ?? "full";
   const blameGutter = useMemo(
     () => ({
