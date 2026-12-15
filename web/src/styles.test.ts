@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ROLE_CLASSES } from "@purr/highlight";
 
+import { TAB_GROUP_COLOR_CONFIG } from "./lib/tabGroupColors.ts";
 import { DARK_FAMILIES, LIGHT_FAMILIES, type ThemeMode } from "./lib/themeFamilies.ts";
 
 // Reads the split stylesheets rather than importing them (vitest doesn't process
@@ -733,6 +734,26 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
       }
     });
 
+    // Test the stack of translucent fills under badge text. The plain canvas
+    // misses the worst case on a hovered selection and the focused session.
+    it.each(["--accent", "--green", "--red", "--yellow", "--purple"])(
+      "keeps %s badges readable in Browse and the session switcher",
+      (tone) => {
+        const layers = {
+          ...props,
+          "--hover": "color-mix(in srgb, var(--text) 10%, var(--bg))",
+          "--browse": "color-mix(in srgb, var(--accent) 12%, var(--hover))",
+          "--session": "color-mix(in srgb, var(--accent) 16%, var(--bg-raised))",
+        };
+        for (const row of ["--browse", "--session"]) {
+          const fill = resolveCssColor(layers, `color-mix(in srgb, var(${tone}) 14%, var(${row}))`);
+          expect(contrastRatio(resolveRgb(props, tone), fill), row).toBeGreaterThanOrEqual(
+            WCAG_AA_TEXT,
+          );
+        }
+      },
+    );
+
     it("keeps line numbers readable on both gutters", () => {
       expect(ruleBody(".diff-table td.num")).toContain("var(--line-number-color,");
       const ink = resolveToken(props, "--line-number-color");
@@ -742,6 +763,21 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
         );
       }
     });
+  });
+
+  it("keeps Purrsian group colors readable and independent of the color-vision setting", () => {
+    const family = { id: "purrsian", mode: "light" } as const;
+    const normal = resolvePalette(family, "default");
+    const accessible = resolvePalette(family, "colorblind");
+    const blue = hue(resolveToken(normal, "--tab-group-blue"));
+    expect(hueDistance(blue, 220)).toBeLessThan(25);
+    for (const { label, dot, bg, text } of Object.values(TAB_GROUP_COLOR_CONFIG)) {
+      expect(resolveCssColor(normal, dot), label).toEqual(resolveCssColor(accessible, dot));
+      const fill = resolveCssColor(normal, bg.replace("transparent", "var(--bg-sunken)"));
+      expect(contrastRatio(resolveCssColor(normal, text), fill), label).toBeGreaterThanOrEqual(
+        WCAG_AA_TEXT,
+      );
+    }
   });
 
   it("purr house families pin explicit diff washes and >= 55deg hue separation between --hl-fn, --hl-type, and --hl-attr", () => {

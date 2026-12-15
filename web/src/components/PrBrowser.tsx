@@ -705,7 +705,7 @@ const checkboxRecipe = cva({
     // oxlint-disable-next-line @pandacss/no-margin-properties -- reset global checkbox margin
     margin: "0",
     cursor: "pointer",
-    opacity: "[0.45]",
+    opacity: "[var(--browse-control-opacity, 0.45)]",
     transition: "[opacity 150ms ease-out]",
     "&:hover, &:focus-visible, &:checked, &[data-indeterminate]": {
       opacity: "[1]",
@@ -822,7 +822,7 @@ const checksToneRecipe = cva({
       success: { color: "green" },
       failing: { color: "red" },
       pending: { color: "yellow" },
-      unknown: { color: "border.muted" },
+      unknown: { color: "[var(--browse-no-checks-color, {colors.border.muted})]" },
     },
   },
 });
@@ -1063,7 +1063,7 @@ export const rowActionsInnerClass = css({
     paddingBlock: "px",
     paddingInline: "2.5",
     cursor: "pointer",
-    opacity: "[0.5]",
+    opacity: "[var(--browse-control-opacity, 0.5)]",
     "& kbd": {
       font: "[inherit]",
       color: "inherit",

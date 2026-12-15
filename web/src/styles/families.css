@@ -53,19 +53,32 @@
   --border: #cdbfa4;
   --border-muted: #dfd3ba;
   --text: #2b231c;
-  --text-muted: #494339;
+  --text-muted: #423c32;
+  --placeholder-color: #615645;
+  --check-border: var(--text-muted);
+  --browse-control-opacity: 0.85;
+  --browse-no-checks-color: var(--text-muted);
+  /* Named session groups keep their colors when status colors change. */
+  --tab-group-blue: #0043d3;
+  --tab-group-purple: #7823a8;
+  --tab-group-teal: #00605c;
+  --tab-group-green: #2a640f;
+  --tab-group-amber: #754b00;
+  --tab-group-coral: #a42617;
+  --tab-group-gray: #4e5766;
+  --tab-group-pink: #a00056;
   --line-number-color: var(--text-muted);
-  --accent: #006865;
+  --accent: #004a49;
   --accent-fg: #ffffff;
   --primary: #146864;
   --primary-fg: #ffffff;
   --primary-hover-mix: #000000;
   --comment-pin-bg: var(--primary);
   --comment-pin-fg: var(--primary-fg);
-  --green: #366b42;
-  --red: #ac3f2c;
-  --yellow: #825800;
-  --purple: #814687;
+  --green: #005026;
+  --red: #861412;
+  --yellow: #633d00;
+  --purple: #662678;
   --green-fg: #ffffff;
   --red-fg: #ffffff;
   --add-bg: #b5ebd0;
@@ -623,6 +636,8 @@
    specificity beats both the family block and the colorblind block above, so
    these always win when both attributes match, regardless of source order. */
 [data-theme="light"][data-theme-family="purrsian"][data-color-vision="colorblind"] {
+  --green: #003e93;
+  --red: #703300;
   --add-bg: #bfdfff;
   --add-gutter: #8bc1f7;
   --add-emph: #98ceff;
