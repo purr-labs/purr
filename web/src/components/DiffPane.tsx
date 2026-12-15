@@ -993,8 +993,6 @@ import {
   annotationsAt,
   type AnnotationPlacements,
   type FilledRegion,
-  hunkNewSpans,
-  oldSideRequest,
   type PlacedAnnotationItem,
   type UnplacedAnnotation,
   type Placement,
@@ -3398,87 +3396,35 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
  * (`scope: "head"`), so the two can never disagree about a thread's row.
  */
 export type PlacementFile = Pick<DiffFile, "path" | "oldPath" | "displayPath"> &
-  Partial<Pick<DiffFile, "hunks" | "binary" | "whitespace">> & { present?: ReadonlySet<string> };
+  Partial<Pick<DiffFile, "hunks" | "binary">> & { present?: ReadonlySet<string> };
 
 const NO_REGIONS: BlobLinesRequest[] = [];
 
 const useSettledBlobLines = (
   lineRequests: readonly BlobLinesRequest[],
   rightBlob: { rev: string; path: string } | null,
-  /** Where each region's old-side lines come from, when they can differ (`oldSideRequest`). */
-  oldSide: {
-    hunks: readonly DiffHunk[];
-    blob: { rev: string; path: string } | null;
-    whitespace: DiffFile["whitespace"];
-  } | null = null,
 ): {
   linesFor: ReturnType<typeof useBlobLines>;
   filled: readonly FilledRegion[];
 } => {
-  const oldHunks = oldSide?.hunks;
-  const oldBlob = oldSide?.blob ?? null;
-  const oldWhitespace = oldSide?.whitespace;
-  const oldRequests = useMemo(() => {
-    if (oldHunks === undefined || oldWhitespace === undefined || lineRequests.length === 0) {
-      return null;
-    }
-    const spans = hunkNewSpans(oldHunks);
-    return lineRequests.map((request) => oldSideRequest(spans, request, oldBlob, oldWhitespace));
-  }, [lineRequests, oldHunks, oldBlob, oldWhitespace]);
-  const allRequests = useMemo(
-    () =>
-      oldRequests === null
-        ? lineRequests
-        : [...lineRequests, ...oldRequests.filter((request) => request !== null)],
-    [lineRequests, oldRequests],
-  );
-  const linesFor = useBlobLines(allRequests);
-  // What the rows show now (`filled` below, as of the last render): a region
-  // already showing without its old side keeps showing while that side
-  // loads, rather than leaving and coming back (see `loaded`).
-  const shownRef = useRef<readonly FilledRegion[]>([]);
+  const linesFor = useBlobLines(lineRequests);
   const loaded = useMemo(
     () =>
-      lineRequests.flatMap((request, i): FilledRegion[] => {
+      lineRequests.flatMap((request) => {
         const state = linesFor(request);
-        if (state.status !== "loaded") return [];
-        const region = { from: state.payload.from, lines: state.payload.lines };
-        const oldRequest = oldRequests?.[i] ?? null;
-        if (oldRequest === null) return [region];
-        // A region waits for its old side while it is on its way, so its rows
-        // never land with the new side's text on both sides first; an old
-        // side that failed or is waiting on the network (offline) leaves them
-        // as before, and re-splices them should it arrive.
-        const oldState = linesFor(oldRequest);
-        if (oldState.status === "loading") {
-          // Already showing without it (it was paused offline, and is now
-          // on its way): keep the rows, and the thread on them, in place.
-          const shown = shownRef.current.find(
-            (spliced) => spliced.lines === region.lines && spliced.old === undefined,
-          );
-          return shown ? [shown] : [];
-        }
-        if (oldState.status !== "loaded") return [region];
-        return [{ ...region, old: { from: oldState.payload.from, lines: oldState.payload.lines } }];
+        return state.status === "loaded"
+          ? [{ from: state.payload.from, lines: state.payload.lines }]
+          : [];
       }),
-    [lineRequests, oldRequests, linesFor],
+    [lineRequests, linesFor],
   );
   // Spliced rows are a change to the file's code-row model, which the reader
   // place holds (`RowModelHold`). Rows that land mid-gesture (a scroll, a
   // drag) wait until it ends: nothing is committed under a moving reader, and
   // the session that holds their place opens once the reader has stopped. A
   // splice from another blob (a new scope) is not held back.
-  // Both sides' blobs: two comparisons ending at one head (head, since my
-  // review) splice the same new rows over different old ones.
-  const source = `${rightBlob ? `${rightBlob.rev}:${rightBlob.path}` : ""}|${
-    oldRequests !== null && oldBlob ? `${oldBlob.rev}:${oldBlob.path}` : ""
-  }`;
-  const loadedKey = `${source}|${loaded
-    .map(
-      (region) =>
-        `${region.from}+${region.lines.length}${region.old ? `/${region.old.from}+${region.old.lines.length}` : ""}`,
-    )
-    .join(",")}`;
+  const source = rightBlob ? `${rightBlob.rev}:${rightBlob.path}` : "";
+  const loadedKey = `${source}|${loaded.map((region) => `${region.from}+${region.lines.length}`).join(",")}`;
   const [settled, setSettled] = useState({ key: loadedKey, source, filled: loaded });
   useEffect(() => {
     if (settled.key === loadedKey) return undefined;
@@ -3490,7 +3436,6 @@ const useSettledBlobLines = (
     return onGestureIdle(adopt);
   }, [settled.key, loadedKey, source, loaded]);
   const filled = settled.source === source ? settled.filled : loaded;
-  shownRef.current = filled;
   return { linesFor, filled };
 };
 
@@ -3557,7 +3502,8 @@ export const useThreadPlacements = <F extends PlacementFile>(
     [lineDraftEntries, session, sides, lookup, present],
   );
   // The scope's RIGHT blob is where context rows come from (an unchanged line
-  // reads the same on both sides). No right side (a deleted file) means
+  // reads the same on both sides, but for a re-indented one the hidden view
+  // left out, whose old text the server sends: `DiffFile.pairedOldText`). No right side (a deleted file) means
   // every row is already a deletion row — nothing to expand. A BINARY file
   // has no line rows at all and its blob is not text: fetching a slice of it
   // would splice bytes in as rows (and, since the binary branch renders
@@ -3580,11 +3526,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
       to: region.to,
     }));
   }, [expandable, hunks, rightBlob, hiddenWithDrafts]);
-  const oldSide = useMemo(
-    () => (hunks ? { hunks, blob: sides?.left ?? null, whitespace: file.whitespace } : null),
-    [hunks, sides, file.whitespace],
-  );
-  const { linesFor, filled } = useSettledBlobLines(lineRequests, rightBlob, oldSide);
+  const { linesFor, filled } = useSettledBlobLines(lineRequests, rightBlob);
   const shown = useMemo((): F => {
     if (lineRequests.length === 0 || !hunks) return file;
     return filled.length === 0 ? file : spliceContext({ ...file, hunks }, filled);
@@ -3617,7 +3559,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
       // No region, or none requested: wider than the route serves at once.
       if (!request) return "expand-too-far";
       const state = linesFor(request);
-      if (state.status === "loading" || state.status === "paused") return "pending";
+      if (state.status === "loading") return "pending";
       if (state.status === "failed") return "lines-failed";
       // Loaded but not yet spliced in (`useSettledBlobLines` adopts rows in an
       // effect, after any gesture): still locating, not a verdict.
@@ -11433,14 +11375,7 @@ const useSymbolExpansion = <F extends PlacementFile>(
     );
   }, [binary, file.hunks, rightBlob, effectiveExpandedSymbols, basePresentRightLines]);
 
-  const oldSide = useMemo(
-    () =>
-      file.hunks
-        ? { hunks: file.hunks, blob: sides?.left ?? null, whitespace: file.whitespace }
-        : null,
-    [file.hunks, sides, file.whitespace],
-  );
-  const { linesFor, filled } = useSettledBlobLines(lineRequests, rightBlob, oldSide);
+  const { linesFor, filled } = useSettledBlobLines(lineRequests, rightBlob);
 
   const failedSymbols = useMemo(
     () =>

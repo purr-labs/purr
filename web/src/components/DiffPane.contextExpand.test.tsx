@@ -3,7 +3,7 @@
 // commit scope, and says exactly why the genuinely unplaceable ones stay out.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { BlobLinesPayload, LineMapPayload, ReviewPayload } from "@purr/api-types";
@@ -173,13 +173,7 @@ const stubFetch = (requested: string[], fail: { ranges: string[] } = { ranges: [
           from,
           to,
           lines: Array.from({ length: to - from + 1 }, (_, i) =>
-            rev === C1
-              ? `c1:L${from + i}`
-              : rev === "base-sha"
-                ? `old:L${from + i}`
-                : rev === "other-base"
-                  ? `other:L${from + i}`
-                  : `L${from + i}`,
+            rev === C1 ? `c1:L${from + i}` : `L${from + i}`,
           ),
         };
         return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
@@ -301,103 +295,30 @@ describe("context expansion around a thread on an unchanged line", () => {
       resetUi({ scope: "head", path: PATH, hideWhitespace: true, booted: true, view: "split" }),
     );
 
-    // An unchanged-looking line may be re-indented when whitespace is hidden:
-    // a spliced row's old cell shows the base blob's own text, as the server's
-    // context rows do (`oldText`), so its marks and find match what it shows.
-    it("splices each row's old side from the base blob, once both sides have loaded", async () => {
+    // A re-indented line the hidden view left out: a row spliced in for it
+    // shows the old side's own text, which the server sent with the file, so
+    // the old cell's marks and find match what it shows. No second fetch.
+    it("gives a spliced row's old side the text the server paired with its line", async () => {
       const requested: string[] = [];
       stubFetch(requested);
-      const diff = { ...HEAD_DIFF, files: [{ ...HEAD_DIFF.files[0]!, whitespace: "hidden" }] };
+      const diff = {
+        ...HEAD_DIFF,
+        files: [{ ...HEAD_DIFF.files[0]!, whitespace: "hidden", pairedOldText: { 20: "  L20" } }],
+      };
       renderScope("head", diff, [makeThread({ id: "T", line: 20, side: "RIGHT" })]);
       await waitFor(() => expect(threadUnder("RIGHT:20")).toContain("a comment"));
-      expect(requested.toSorted()).toEqual(["lines base-sha 16-22", "lines head-sha 17-23"]);
+      expect(requested).toEqual(["lines head-sha 17-23"]);
       const cell = (side: "LEFT" | "RIGHT"): string | null =>
         document.querySelector(
           `tr[data-right-key="RIGHT:20"] [data-code-cell][data-side="${side}"]`,
         )?.textContent ?? null;
-      expect(cell("LEFT")).toContain("old:L19");
-      expect(cell("RIGHT")).toContain("L20");
-
-      // Another comparison ending at the same head (a since-review scope's
-      // base): the same new rows over another base's, of the same length,
-      // already cached, so no loading state in between tells them apart.
-      const otherLines: BlobLinesPayload = {
-        rev: "other-base",
-        path: PATH,
-        from: 16,
-        to: 22,
-        lines: Array.from({ length: 7 }, (_, i) => `other:L${16 + i}`),
-      };
-      queryClient.setQueryData(
-        blobLinesKey(fixtureRef, "unbound", "other-base", PATH, 16, 22),
-        otherLines,
-      );
-      await act(async () => {
-        queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", PATH, 3, true), {
-          ...diffAt(queryClient, "head", diff),
-          revs: { left: "other-base", right: "head-sha" },
-        });
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      });
-      await waitFor(() => expect(cell("LEFT")).toContain("other:L19"));
-    });
-  });
-
-  describe("with whitespace hidden, offline (split)", () => {
-    beforeEach(() =>
-      resetUi({ scope: "head", path: PATH, hideWhitespace: true, booted: true, view: "split" }),
-    );
-    afterEach(() => onlineManager.setOnline(true));
-
-    // The new side's rows are cached; the old side's read waits on the network.
-    // That read is not failed, but nothing will come of it while offline: the
-    // rows splice without it, and take its text once it arrives.
-    it("splices the cached new side while the old side's read is paused, then takes it", async () => {
-      const requested: string[] = [];
-      stubFetch(requested);
-      queryClient.setQueryData(blobLinesKey(fixtureRef, "unbound", "head-sha", PATH, 17, 23), {
-        rev: "head-sha",
-        path: PATH,
-        from: 17,
-        to: 23,
-        lines: Array.from({ length: 7 }, (_, i) => `L${17 + i}`),
-      } satisfies BlobLinesPayload);
-      onlineManager.setOnline(false);
-      const diff = { ...HEAD_DIFF, files: [{ ...HEAD_DIFF.files[0]!, whitespace: "hidden" }] };
-      renderScope("head", diff, [makeThread({ id: "T", line: 20, side: "RIGHT" })]);
-      await waitFor(() => expect(threadUnder("RIGHT:20")).toContain("a comment"));
-      const left = (): string | null =>
-        document.querySelector(`tr[data-right-key="RIGHT:20"] [data-code-cell][data-side="LEFT"]`)
-          ?.textContent ?? null;
-      expect(left()).toContain("L20");
-      // Back online, the old side's read resumes; hold its answer. The rows
-      // already showing stay, the thread with them, until it arrives.
-      const answered = globalThis.fetch;
-      let asked = false;
-      let release = (): void => {};
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      vi.stubGlobal(
-        "fetch",
-        vi.fn((url: string) => {
-          if (!url.includes("rev=base-sha")) return answered(url);
-          asked = true;
-          return held.then(() => answered(url));
-        }),
-      );
-      act(() => onlineManager.setOnline(true));
-      await waitFor(() => expect(asked).toBe(true));
-      for (let i = 0; i < 5; i++) {
-        await act(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        });
-        expect(threadUnder("RIGHT:20")).toContain("a comment");
-        expect(left()).toContain("L20");
-      }
-      release();
-      await waitFor(() => expect(left()).toContain("old:L19"));
-      expect(threadUnder("RIGHT:20")).toContain("a comment");
+      expect(cell("LEFT")).toContain("  L20");
+      expect(cell("RIGHT")).not.toContain("  L20");
+      // Only that line: its neighbours read the same on both sides.
+      expect(
+        document.querySelector(`tr[data-right-key="RIGHT:19"] [data-code-cell][data-side="LEFT"]`)
+          ?.textContent,
+      ).not.toContain("  L19");
     });
   });
 

@@ -112,7 +112,6 @@ import { rawQuery, rawUrl } from "./queries/raw.ts";
 import { patchQuery, patchUrl } from "./queries/patch.ts";
 import {
   blobLinesQuery,
-  isLinesPending,
   useBlobLines,
   type BlobLinesRequest,
   type BlobLinesState,
@@ -239,7 +238,6 @@ export {
   patchQuery,
   patchUrl,
   blobLinesQuery,
-  isLinesPending,
   useBlobLines,
   lineMapQuery,
   fetchLineMap,

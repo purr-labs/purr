@@ -358,6 +358,14 @@ export interface DiffFile {
    */
   whitespace?: "hidden" | "indentation";
   /**
+   * Under hidden whitespace, the old side's text of each line the view shows
+   * as unchanged though its old side reads differently (a re-indented line:
+   * see `DiffLine.oldText`) and that its hunks leave out, by new line number.
+   * A context row spliced in for such a line (expanded context) carries this
+   * as its `oldText`, as the view's own context rows do. Absent when none.
+   */
+  pairedOldText?: Record<number, string>;
+  /**
    * This file's replay conflicted with the base, so its left side is the
    * scope's own version of it and it may show base changes the author merged
    * (design 2026-10-01). The server's answer; the client only labels it.

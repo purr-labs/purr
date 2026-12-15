@@ -1094,84 +1094,7 @@ export const contextRegions = (
 export interface FilledRegion {
   from: number;
   lines: readonly string[];
-  /**
-   * The old side's lines for the same rows, `lines[i]` being old line
-   * `from + i`, when they can read differently: hidden whitespace shows a
-   * re-indented line as an unchanged one (see `oldSideRequest`).
-   */
-  old?: { from: number; lines: readonly string[] };
 }
-
-/** Each hunk's new-side extent and the `new - old` offset after it (see `oldSideRequest`). */
-export interface HunkNewSpan {
-  /** Whether the hunk has rows on the new side at all. */
-  hasNew: boolean;
-  startNew: number;
-  endNew: number;
-  /** `new - old` for the unchanged lines after the hunk (`deltaAtNew`'s step). */
-  delta: number;
-}
-
-/** `hunkNewSpans` once per hunks array: every region's `oldSideRequest` reads it. */
-export const hunkNewSpans = (hunks: readonly DiffHunk[]): HunkNewSpan[] =>
-  hunks.map((hunk) => {
-    // One walk of the hunk's rows (`hunkSpan`/`hunkStart` would each take one).
-    const len = hunkLengths(hunk);
-    const endOld = len.old === 0 ? hunk.oldStart : hunk.oldStart + len.old - 1;
-    const endNew = len.new === 0 ? hunk.newStart : hunk.newStart + len.new - 1;
-    return {
-      hasNew: len.new > 0,
-      startNew: len.new === 0 ? hunk.newStart + 1 : hunk.newStart,
-      endNew,
-      delta: endNew + 1 - (endOld + 1),
-    };
-  });
-
-/** `deltaAtNew`, over precomputed spans. */
-const deltaAtNewOf = (spans: readonly HunkNewSpan[], n: number): number => {
-  let delta = 0;
-  for (const span of spans) {
-    if (span.endNew >= n) break;
-    delta = span.delta;
-  }
-  return delta;
-};
-
-/**
- * The old side's lines a new-side region's spliced rows need, or null when
- * its rows read the same on both sides. They differ only where the diff
- * hides whitespace (`DiffFile.whitespace`): an unchanged-looking line may be
- * re-indented, and its old side shows its own text (`DiffLine.oldText`).
- * Null too when no row is spliced, or the old span exceeds what one request
- * may ask for.
- */
-export const oldSideRequest = (
-  spans: readonly HunkNewSpan[],
-  region: { from: number; to: number },
-  oldBlob: { rev: string; path: string } | null,
-  whitespace: DiffFile["whitespace"],
-  maxSpan = MAX_CONTEXT_LINES,
-): { rev: string; path: string; from: number; to: number } | null => {
-  if (!oldBlob || whitespace === undefined) return null;
-  // Only rows no hunk covers are spliced (see `spliceContext`), numbered on
-  // the old side `n - delta`: monotonic across those rows, though not across
-  // a hunk's own (its delta applies only after it). So the first and last
-  // uncovered rows bound the old span.
-  let first = region.from;
-  let last = region.to;
-  for (const span of spans) {
-    if (span.hasNew && first >= span.startNew && first <= span.endNew) first = span.endNew + 1;
-  }
-  for (let i = spans.length - 1; i >= 0; i--) {
-    const span = spans[i]!;
-    if (span.hasNew && last >= span.startNew && last <= span.endNew) last = span.startNew - 1;
-  }
-  if (first > last) return null;
-  const from = Math.max(1, first - deltaAtNewOf(spans, first));
-  const to = last - deltaAtNewOf(spans, last);
-  if (to < from || to - from + 1 > maxSpan) return null;
-  return { rev: oldBlob.rev, path: oldBlob.path, from, to };
-};
 
 /**
  * `file` with synthetic context hunks spliced in for `filled` regions: every
@@ -1186,7 +1109,9 @@ export const oldSideRequest = (
  * `expanded: true`, so its head can say so. Returns `file` itself when
  * nothing needed splicing.
  */
-export const spliceContext = <F extends Pick<DiffFile, "hunks">>(
+export const spliceContext = <
+  F extends Pick<DiffFile, "hunks"> & Pick<Partial<DiffFile>, "pairedOldText">,
+>(
   file: F,
   filled: readonly FilledRegion[],
 ): F => {
@@ -1204,15 +1129,15 @@ export const spliceContext = <F extends Pick<DiffFile, "hunks">>(
         return;
       }
       present.add(n);
-      const oldNumber = n - deltaAtNew(file.hunks, n);
-      // The old side's own text, when hidden whitespace made it differ.
-      const oldText = region.old?.lines[oldNumber - region.old.from];
+      // A re-indented line the hidden view left out reads differently on its
+      // old side: the server says how (`DiffFile.pairedOldText`).
+      const oldText = file.pairedOldText?.[n];
       const row: DiffLine = {
         type: "context",
-        oldNumber,
+        oldNumber: n - deltaAtNew(file.hunks, n),
         newNumber: n,
         text,
-        ...(oldText === undefined || oldText === text ? {} : { oldText }),
+        ...(oldText === undefined ? {} : { oldText }),
       };
       // Consecutive on BOTH sides, or a new hunk: with `-U0` hunks in play the
       // old numbers can jump between two adjacent new lines (the lines git

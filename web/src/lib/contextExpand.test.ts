@@ -13,9 +13,7 @@ import { excerptAround } from "./inbox.ts";
 import {
   contextRegions,
   diffSides,
-  hunkNewSpans,
   MAX_CONTEXT_LINES,
-  oldSideRequest,
   placeThreads,
   presentRows,
   spliceContext,
@@ -568,76 +566,25 @@ describe("the inbox excerpt agrees with the expanded row", () => {
   });
 });
 
-// Hidden whitespace shows a re-indented line as unchanged, so a row spliced in
-// from the new blob may read differently on its old side: it carries the old
-// blob's text (`oldText`), as the server's own context rows do, or the old cell
-// shows the old indentation while its marks are laid out on the new.
+// Hidden whitespace shows a re-indented line as unchanged: a row spliced in for
+// one the view left out reads differently on its old side, which the server
+// sends with the file (`pairedOldText`), as its own context rows carry it.
 describe("spliced context under hidden whitespace", () => {
-  // Old 1..10 / new 1..11: one line added at new 3, so old n is new n + 1 past it.
-  const hunks = [
-    {
-      header: "",
-      oldStart: 2,
-      newStart: 2,
-      lines: [
-        { type: "context" as const, oldNumber: 2, newNumber: 2, text: "a" },
-        { type: "add" as const, oldNumber: null, newNumber: 3, text: "added" },
-        { type: "context" as const, oldNumber: 3, newNumber: 4, text: "b" },
-      ],
-    },
-  ];
-  const oldBlob = { rev: "base", path: "a.ts" };
-
-  it("asks for the old side's lines only when whitespace is hidden", () => {
-    expect(oldSideRequest(hunkNewSpans(hunks), { from: 7, to: 9 }, oldBlob, "hidden")).toEqual({
-      rev: "base",
-      path: "a.ts",
-      from: 6,
-      to: 8,
-    });
-    expect(oldSideRequest(hunkNewSpans(hunks), { from: 7, to: 9 }, oldBlob, undefined)).toBeNull();
-    expect(oldSideRequest(hunkNewSpans(hunks), { from: 7, to: 9 }, null, "hidden")).toBeNull();
-  });
-
-  it("bounds the old span by the rows no hunk covers, across an insertion-heavy hunk", () => {
-    // Old 1..3 / new 1..13: ten lines inserted. A region from inside the
-    // hunk (new 11) past it (17) splices new 14..17, old 4..7; a hunk's own
-    // rows number their old side before its delta applies.
-    const inserted = [
+  it("gives a spliced row the old text the server paired with its line", () => {
+    const hunks = [
       {
         header: "",
-        oldStart: 1,
-        newStart: 1,
+        oldStart: 2,
+        newStart: 2,
         lines: [
-          { type: "context" as const, oldNumber: 1, newNumber: 1, text: "top" },
-          ...Array.from({ length: 10 }, (_, i) => ({
-            type: "add" as const,
-            oldNumber: null,
-            newNumber: i + 2,
-            text: `new ${i}`,
-          })),
-          { type: "context" as const, oldNumber: 2, newNumber: 12, text: "x" },
-          { type: "context" as const, oldNumber: 3, newNumber: 13, text: "y" },
+          { type: "context" as const, oldNumber: 2, newNumber: 2, text: "a" },
+          { type: "add" as const, oldNumber: null, newNumber: 3, text: "added" },
+          { type: "context" as const, oldNumber: 3, newNumber: 4, text: "b" },
         ],
       },
     ];
-    expect(oldSideRequest(hunkNewSpans(inserted), { from: 11, to: 17 }, oldBlob, "hidden")).toEqual(
-      {
-        rev: "base",
-        path: "a.ts",
-        from: 4,
-        to: 7,
-      },
-    );
-    // Nothing uncovered: nothing to ask for.
-    expect(
-      oldSideRequest(hunkNewSpans(inserted), { from: 5, to: 13 }, oldBlob, "hidden"),
-    ).toBeNull();
-  });
-
-  it("gives a spliced row its old side's text where it differs", () => {
-    const shown = spliceContext({ hunks }, [
-      { from: 7, lines: ["    x();", "same"], old: { from: 6, lines: ["  x();", "same"] } },
+    const shown = spliceContext({ hunks, pairedOldText: { 7: "  x();" } }, [
+      { from: 7, lines: ["    x();", "same"] },
     ]);
     const spliced = shown.hunks.flatMap((h) => h.lines).filter((l) => (l.newNumber ?? 0) >= 7);
     expect(spliced).toEqual([

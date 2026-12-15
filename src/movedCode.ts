@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v25";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "c022a763f442d6656b74dbeb16f42513915918ef67d6ff41f2691952c1f07c69";
+  "888dd7dea22fc1197aecef0ae786e5086776a27592bf83ffcc0f99c8448c28d6";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */

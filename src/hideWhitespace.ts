@@ -201,18 +201,30 @@ export const hideWhitespace = (
   const whitespace = policy === "all" ? "hidden" : "indentation";
   let paired = false;
   const hunks: DiffHunk[] = [];
+  // Every pair's old text where it differs, by new line number: the cut keeps
+  // some as context rows (carrying `oldText`); the rest the file carries for
+  // context spliced in later (`DiffFile.pairedOldText`).
+  const oldTexts = new Map<number, string>();
   for (const hunk of shown.hunks) {
     const result = pairHunk(unitsOf(hunk), policy);
     paired ||= result.paired;
+    for (const { row } of result.units) {
+      if (row.oldText !== undefined && row.newNumber !== null)
+        oldTexts.set(row.newNumber, row.oldText);
+    }
     for (const cut of recut(hunk, result.units, context)) hunks.push(cut);
   }
   if (!paired) return { file: { ...shown, whitespace }, outcome: "unchanged" };
+  for (const hunk of hunks) {
+    for (const row of hunk.lines) if (row.newNumber !== null) oldTexts.delete(row.newNumber);
+  }
   const file: DiffFile = {
     ...shown,
     hunks,
     additions: count(hunks, "add"),
     deletions: count(hunks, "del"),
     whitespace,
+    ...(oldTexts.size === 0 ? {} : { pairedOldText: Object.fromEntries(oldTexts) }),
   };
   if (hunks.length > 0) return { file, outcome: "reduced" };
   const plainModification =

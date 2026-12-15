@@ -340,13 +340,7 @@ const stubLines = (options?: {
           path: params.get("path") ?? "",
           from,
           to,
-          // The base blob, asked for only under hidden whitespace, is indented
-          // two columns deeper: its lines are re-indented ones.
-          lines: Array.from({ length: to - from + 1 }, (_, i) =>
-            params.get("rev") === "base-sha"
-              ? `  ${makeBlobLineText(from + i)}`
-              : makeBlobLineText(from + i),
-          ),
+          lines: Array.from({ length: to - from + 1 }, (_, i) => makeBlobLineText(from + i)),
         };
         const respond = () =>
           new Response(JSON.stringify(payload), {
@@ -859,15 +853,25 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
     },
   );
 
-  // Hidden whitespace shows a re-indented line as unchanged: a row spliced in
-  // by symbol expansion takes its old side's own text from the base blob, so
-  // the left copy of a fold marker sits at the old indentation, not the new.
-  it("under hidden whitespace, a spliced row's left side reads the base blob (split)", async () => {
+  // A re-indented line the hidden view left out: the row symbol expansion
+  // splices in for it reads its old side's text from the file the server sent
+  // (`pairedOldText`), so the left copy of its fold marker sits at the old
+  // indentation, not the new.
+  it("under hidden whitespace, a spliced row's left side reads the server's old text (split)", async () => {
     cleanup();
     queryClient.clear();
     await openPane({
       viewMode: "split",
-      diff: { ...DIFF, files: [{ ...DIFF.files[0]!, whitespace: "hidden" as const }] },
+      diff: {
+        ...DIFF,
+        files: [
+          {
+            ...DIFF.files[0]!,
+            whitespace: "hidden" as const,
+            pairedOldText: { 20: "    constructor(private readonly options: SchedulerOptions) {" },
+          },
+        ],
+      },
     });
     fireEvent.click(screen.getAllByRole("button", { name: "ReviewScheduler" })[0]!);
     await waitFor(() => {
