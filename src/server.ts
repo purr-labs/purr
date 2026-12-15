@@ -41,7 +41,7 @@ import {
 import { createReadCollector, withReadCollector } from "./readCollector.ts";
 import { undoTop } from "./reviewUndo.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize, posix } from "node:path";
@@ -458,6 +458,8 @@ import type {
   OperationStatus,
   WriteReceipt,
   WriteRefusalCode,
+  ArtifactsPayload,
+  ArtifactContentPayload,
 } from "@purr/api-types";
 import {
   ChangeRefusedError,
@@ -540,6 +542,9 @@ import {
   setWhitespaceMode,
 } from "./whitespaceMode.ts";
 import { movedSinceReview } from "./movedSinceReview.ts";
+import { ArtifactsUnavailableError, ArtifactVersionGoneError } from "./artifacts/errors.ts";
+import { createArtifactService } from "./artifacts/service.ts";
+import type { RelationContext } from "./artifacts/summaries.ts";
 import { accountIdentities, getUsagePayload, recordDisclosure, setOptOut } from "./usage.ts";
 import {
   MAX_DIFF_BULK_PATHS,
@@ -563,6 +568,8 @@ import {
   isThemePref,
   parsePrApiPath,
   PROVIDER_UNREACHABLE_CODE,
+  ARTIFACTS_UNAVAILABLE_CODE,
+  ARTIFACT_VERSION_GONE_CODE,
   CLIENT_OUTDATED,
   CLIENT_PROTOCOL,
   CLIENT_PROTOCOL_HEADER,
@@ -2688,6 +2695,12 @@ export const mentionParticipants = async (
 const USER_PATH = /^\/api\/user\/([^/]+)$/;
 /** `GET /api/pr/<change>/asset/:token`: an asset read through a URL minted for the PR. */
 const ASSET_TAIL = /^asset\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+/** `GET /api/pr/<change>/artifacts/:key/content`: one artifact version's content. */
+const ARTIFACT_CONTENT_TAIL = /^artifacts\/([0-9A-Za-z_-]{1,64})\/content$/;
+/** The same tail where it ends a request's path. */
+const ARTIFACT_CONTENT_PATH_END = /\/artifacts\/([0-9A-Za-z_-]{1,64})\/content$/;
+/** An artifact version's fingerprint, as the server mints it (`artifactFingerprint`). */
+const ARTIFACT_FINGERPRINT = /^[A-Za-z0-9_-]{22}$/;
 /**
  * A scoped read's bytes (a minted asset, a raw file): never stored, so every reuse asks again and
  * its binding is checked again. Nothing here can tell whether the bytes behind a mutable asset
@@ -3916,6 +3929,8 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET range": ["query.since", "query.from+to"],
   "GET annotations": ["query.scope"],
   "GET dependencies": ["query.scope"],
+  "GET artifacts": ["query.scope"],
+  "GET artifacts/:key/content": ["query.scope"],
   "GET line-history": ["query.scope"],
   "GET marks": ["query.scope"],
   "GET search": ["query.scope"],
@@ -8516,6 +8531,42 @@ export const startServer = async ({
     accountOf: (session) => ctxOf(session).account,
     scope: serverDisposerScope,
   });
+  // PR artifacts (spec §5.3): shared caches of successful provider data, loaded as the serving
+  // account; the page store is byte-bounded across PRs.
+  const artifacts = createArtifactService({ account, scope: serverDisposerScope });
+  /**
+   * What an artifact route reads `change` through, and judges it against: its provider's
+   * operations, the account serving it (none for a local change), and the relation context with
+   * `commit` as C. C is always the displayed review's commit (spec §5.2): the scope's, or the
+   * session's head, never GitHub's live head, which is only the upstream head a version can be
+   * newer than.
+   */
+  const artifactReadOf = (change: RouteChange, commit: string) => {
+    const { session } = change;
+    const ctx = (upstreamHead: string | null): RelationContext => ({
+      commit,
+      displayedHead: resolvedHeadScope(session).right,
+      sessionCommits: session.pr.commits.map((c) => c.oid),
+      commitsComplete: !session.commitsPaging,
+      upstreamHead,
+    });
+    if (review.isGitHubSession(session) && change.id.kind === "github") {
+      const served = ctxOf(session);
+      return {
+        ops: changeOperationsOf(session, served.github, hostCapabilities()),
+        account: served.account,
+        ctx: ctx(poller.upstreamHead(change.id.ref)),
+      };
+    }
+    if (review.isGitHubSession(session)) throw new Error("a GitHub session on a local change");
+    return { ops: session.source.operations, account: undefined, ctx: ctx(null) };
+  };
+  /**
+   * A preview's token. Task 10 replaces this with the signed FrameToken mint: until then it is
+   * opaque and redeems nothing (no frame route exists).
+   */
+  const mintPreview = (_fingerprint: string, _key: string): string =>
+    `unredeemable.${randomUUID()}`;
   // Per-PR state and the per-PR reset, defined before the first open: the bindings' `leave`
   // hook and the session manager's `onSuperseded` (created earlier) call into these.
   /**
@@ -12258,6 +12309,55 @@ export const startServer = async ({
     ),
 
     /**
+     * The scope's artifacts (spec §5.3): C's versions joined with each one's newest. C is the
+     * scope's commit (its `to` for a range; the session's head for `All changes`).
+     */
+    "GET artifacts": {
+      needs: ["artifacts"],
+      ...changeRoute(async (change, _url, _body, scopes): Promise<ArtifactsPayload> => {
+        const C = scopeFor(change.session, scopes, "query.scope").right;
+        const read = artifactReadOf(change, C);
+        return await artifacts.scoped(read.ops, changeKey(change.id), read.ctx, read.account);
+      }),
+    },
+
+    /** Discovery: each artifact's newest version, judged against the displayed head. */
+    "GET artifacts/newest": {
+      needs: ["artifacts"],
+      ...changeRoute(async (change): Promise<ArtifactsPayload> => {
+        const read = artifactReadOf(change, resolvedHeadScope(change.session).right);
+        return await artifacts.newest(read.ops, changeKey(change.id), read.ctx, read.account);
+      }),
+    },
+
+    /** One exact version's content, by its fingerprint; a version gone upstream answers 409. */
+    "GET artifacts/:key/content": {
+      needs: ["artifacts"],
+      match: matching(ARTIFACT_CONTENT_TAIL),
+      scopedRead: true,
+      ...changeRoute(async (change, url, _body, scopes): Promise<ArtifactContentPayload> => {
+        // The tail its `match` admitted ends the path: a change handle is given no captures.
+        const key = ARTIFACT_CONTENT_PATH_END.exec(url.pathname)?.[1];
+        const fingerprint = url.searchParams.get("fingerprint") ?? "";
+        if (key === undefined) throw new BadRequest("not an artifact key");
+        if (!ARTIFACT_FINGERPRINT.test(fingerprint)) {
+          throw new BadRequest("fingerprint must be an artifact version's fingerprint");
+        }
+        const C = scopeFor(change.session, scopes, "query.scope").right;
+        const read = artifactReadOf(change, C);
+        return await artifacts.content(
+          read.ops,
+          changeKey(change.id),
+          read.ctx,
+          key,
+          fingerprint,
+          mintPreview,
+          read.account,
+        );
+      }),
+    },
+
+    /**
      * Package insight data for an added or changed dependency.
      */
     "GET dependency-insight": changeRoute(
@@ -14933,6 +15033,14 @@ export const startServer = async ({
       }
       if (error instanceof UnsupportedCapabilityError || error instanceof UnservedOperationError) {
         return sendJson(res, 404, { error: error.message, code: error.code });
+      }
+      // The provider's artifacts endpoint answered 404/410 (preview off, GHES, not rolled out):
+      // its own code, never the route's `unsupported` above (spec §5.8).
+      if (error instanceof ArtifactsUnavailableError) {
+        return sendJson(res, 404, { error: error.message, code: ARTIFACTS_UNAVAILABLE_CODE });
+      }
+      if (error instanceof ArtifactVersionGoneError) {
+        return sendJson(res, 409, { error: error.message, code: ARTIFACT_VERSION_GONE_CODE });
       }
       if (error instanceof ChangeRefusedError) {
         const { status, code, error: refusedWith } = error.refusal;

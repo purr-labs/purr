@@ -1,0 +1,185 @@
+/**
+ * PR artifacts as the routes serve them (spec §5.3): the lists, joined into summaries judged
+ * against the displayed review's commit, and one version's content.
+ *
+ * Shared caches hold successful provider data only (`{ on: "shared" }`, failures never kept):
+ * a load fails by throwing, so an error is answered under the identity that asked and never
+ * reused. Viewer-relative data is not computed here.
+ */
+import {
+  MAX_ARTIFACT_BODY_BYTES,
+  type ArtifactContentPayload,
+  type ArtifactsPayload,
+} from "@purr/api-types";
+import { createCache, type CacheAccount, type DisposerScope } from "../cache.ts";
+import type {
+  ArtifactSelection,
+  ChangeOperations,
+  ProviderArtifact,
+} from "../providers/operations.ts";
+import { ArtifactVersionGoneError } from "./errors.ts";
+import { loadArtifactList, type LoadedList } from "./load.ts";
+import { createArtifactStore, type ArtifactStore } from "./store.ts";
+import { summarize, type RelationContext } from "./summaries.ts";
+import { resolveVersionNumber } from "./versions.ts";
+
+type ArtifactOps = Pick<ChangeOperations, "artifactsPage" | "artifactHistoryPage">;
+
+export interface ArtifactService {
+  /** Discovery: each artifact's newest version, judged against `ctx.commit` (the displayed head). */
+  newest(
+    ops: ArtifactOps,
+    prKey: string,
+    ctx: RelationContext,
+    account?: CacheAccount,
+  ): Promise<ArtifactsPayload>;
+  /** The scope's list (`ctx.commit`'s versions) joined with each artifact's newest version. */
+  scoped(
+    ops: ArtifactOps,
+    prKey: string,
+    ctx: RelationContext,
+    account?: CacheAccount,
+  ): Promise<ArtifactsPayload>;
+  /** The exact version `fingerprint` of artifact `key`; gone upstream is `ArtifactVersionGoneError`. */
+  content(
+    ops: ArtifactOps,
+    prKey: string,
+    ctx: RelationContext,
+    key: string,
+    fingerprint: string,
+    mintPreview: (fingerprint: string, key: string) => string,
+    account?: CacheAccount,
+  ): Promise<ArtifactContentPayload>;
+  /** The stored version `fingerprint`, for the frame route. */
+  body(fingerprint: string): ProviderArtifact | undefined;
+}
+
+const selectionKey = (selection: ArtifactSelection): string =>
+  selection === "all" ? "all" : `commit:${selection.commit}`;
+
+export const createArtifactService = (deps: {
+  account: CacheAccount;
+  scope: DisposerScope;
+  store?: ArtifactStore;
+}): ArtifactService => {
+  const store = deps.store ?? createArtifactStore();
+  const lists = createCache<string, LoadedList>(
+    {
+      name: "artifactLists",
+      invalidation: { on: "shared" },
+      okTtlMs: 5_000,
+      failureTtlMs: 0,
+      maxEntries: 500,
+    },
+    { account: deps.account, scope: deps.scope },
+    (k) => k,
+  );
+  const versions = createCache<string, number | null>(
+    {
+      name: "artifactVersions",
+      invalidation: { on: "shared" },
+      okTtlMs: 10 * 60_000,
+      failureTtlMs: 0,
+      maxEntries: 2_000,
+    },
+    { account: deps.account, scope: deps.scope },
+    (k) => k,
+  );
+
+  const listOf = async (
+    ops: ArtifactOps,
+    prKey: string,
+    selection: ArtifactSelection,
+    account: CacheAccount | undefined,
+  ): Promise<LoadedList> => {
+    const key = `${prKey}|${selectionKey(selection)}`;
+    const answer = await lists.get(
+      key,
+      async () => ({ kind: "ok", value: await loadArtifactList(ops, store, key, selection) }),
+      account === undefined ? undefined : { account },
+    );
+    return answer.value;
+  };
+
+  const newestList = (ops: ArtifactOps, prKey: string, account?: CacheAccount) =>
+    listOf(ops, prKey, "all", account);
+
+  /** The version number of `artifact`'s content; an unreadable history is "unknown" (null). */
+  const versionOf = async (
+    ops: ArtifactOps,
+    artifact: ProviderArtifact,
+    fingerprint: string,
+    account: CacheAccount | undefined,
+  ): Promise<number | null> => {
+    try {
+      const answer = await versions.get(
+        fingerprint,
+        async () => ({ kind: "ok", value: await resolveVersionNumber(ops, artifact) }),
+        account === undefined ? undefined : { account },
+      );
+      return answer.value;
+    } catch {
+      // A history that cannot be read (one deleted artifact's 404 included) does not fail the
+      // content: the reader says "Version unknown". Not cached: the load threw.
+      return null;
+    }
+  };
+
+  return {
+    async newest(ops, prKey, ctx, account) {
+      const all = await newestList(ops, prKey, account);
+      return {
+        commit: ctx.commit,
+        displayedHead: ctx.displayedHead,
+        artifacts: summarize(null, all.items, ctx),
+        truncated: all.truncated,
+      };
+    },
+
+    async scoped(ops, prKey, ctx, account) {
+      const [selected, all] = await Promise.all([
+        listOf(ops, prKey, { commit: ctx.commit }, account),
+        newestList(ops, prKey, account),
+      ]);
+      return {
+        commit: ctx.commit,
+        displayedHead: ctx.displayedHead,
+        artifacts: summarize(selected.items, all.items, ctx),
+        truncated: selected.truncated || all.truncated,
+      };
+    },
+
+    async content(ops, prKey, ctx, key, fingerprint, mintPreview, account) {
+      let artifact = store.byFingerprint(fingerprint);
+      if (artifact === undefined) {
+        // Not held (never listed here, or evicted): read both lists again, once, past the cache.
+        lists.delete(`${prKey}|${selectionKey("all")}`);
+        lists.delete(`${prKey}|${selectionKey({ commit: ctx.commit })}`);
+        await Promise.all([
+          newestList(ops, prKey, account),
+          listOf(ops, prKey, { commit: ctx.commit }, account),
+        ]);
+        artifact = store.byFingerprint(fingerprint);
+      }
+      // A fingerprint names one artifact's version: under another key it is not this one's.
+      if (artifact === undefined || artifact.id !== key) throw new ArtifactVersionGoneError();
+      const version = await versionOf(ops, artifact, fingerprint, account);
+      const tooLarge = Buffer.byteLength(artifact.body) > MAX_ARTIFACT_BODY_BYTES;
+      const head = { key, fingerprint, version, tooLarge };
+      if (artifact.format === "markdown") {
+        return { ...head, format: "markdown", body: tooLarge ? null : artifact.body };
+      }
+      if (artifact.format === "html") {
+        return {
+          ...head,
+          format: "html",
+          source: tooLarge ? null : artifact.body,
+          previewToken: tooLarge ? null : mintPreview(fingerprint, key),
+        };
+      }
+      return { ...head, format: "unsupported" };
+    },
+
+    body: (fingerprint) => store.byFingerprint(fingerprint),
+  };
+};

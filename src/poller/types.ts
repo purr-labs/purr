@@ -511,6 +511,8 @@ export interface Poller {
     ((handle: ObservationHandle, tier: "identity", outcome: IdentityObservationOutcome) => void);
   /** Returns the current atomic status record, or null if unobserved. */
   statusRecord: (ref: PrRef) => StatusRecord | null;
+  /** The head oid the latest status observation saw upstream, or null if unobserved. */
+  upstreamHead: (ref: PrRef) => string | null;
   /** Returns the current atomic identity record, or null if unobserved. */
   identityRecord: (ref: PrRef) => IdentityRecord | null;
   /** The identity tier for ensuring tab-strip metadata. */
