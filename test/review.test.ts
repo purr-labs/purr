@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -78,7 +79,7 @@ const dummySession = (state: ReviewState): Session => {
     dir: "",
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 };
 
@@ -158,7 +159,7 @@ const fakeSession = (
     dir: root,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, ...deps, scope },
+    deps: { youLogins: () => undefined, capabilities: PROVIDER_COLUMNS.github, ...deps, scope },
   };
 };
 
@@ -687,6 +688,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
 
   gh.respond(prJson("Original title"));
   await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
@@ -718,6 +720,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
   // upstream between two opens. Metadata updates; recents order must not.
   gh.respond(prJson("Renamed upstream"));
   await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
@@ -797,6 +800,7 @@ void test("openSessionFor shares one review state across sessions of the PR", as
   const ledger = await testOwners().acquire("octo/smoke", 1);
   gh.respond(prJson);
   const a = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
@@ -806,6 +810,7 @@ void test("openSessionFor shares one review state across sessions of the PR", as
   });
   gh.respond(prJson);
   const b = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
@@ -893,6 +898,7 @@ void test("openSessionFor lists all 300 commits from the local clone when GitHub
 
   gh.respond(prJson);
   const session = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
@@ -2432,7 +2438,11 @@ void test("migrateLocalDrafts: account switch during initial pending-review read
     state,
     ledger: testLedger(state, { repo: "octo/widgets", number: 7 }),
     account: gh.account,
-    deps: { github: gh.github, connectivity: gh.connectivity },
+    deps: {
+      github: gh.github,
+      connectivity: gh.connectivity,
+      capabilities: PROVIDER_COLUMNS.github,
+    },
   } as unknown as Session;
 
   const gate = gh.respondWhenGated(

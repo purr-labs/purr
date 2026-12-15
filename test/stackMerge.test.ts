@@ -23,6 +23,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { testOwners } from "./helpers/ledger.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -132,6 +133,7 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
   // First open: PR #2, based on layer-1, head at layer2C.
   gh.respond(prJson({ baseRefName: "layer-1", headRefOid: layer2C, commitOids: [layer2C] }));
   const first = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/stack",
     number: 2,
     dir: cloneDir,
@@ -181,6 +183,7 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
   // for a retargeted PR is `rev-list <newBase>..<newHead>`).
   gh.respond(prJson({ baseRefName: "main", headRefOid: layer2C2, commitOids: [layer2C2] }));
   const rebuilt = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/stack",
     number: 2,
     dir: cloneDir,
@@ -288,6 +291,7 @@ void test("cascade rebase on a MANAGED shallow clone: the shallow file stays int
     prJson({ baseRefName: "layer-1", headRefOid: layer2C, commitOids: [layer2C] }),
   );
   const first = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/stack",
     number: 2,
     dir: managedDir,
@@ -329,6 +333,7 @@ void test("cascade rebase on a MANAGED shallow clone: the shallow file stays int
     prJson({ baseRefName: "main", headRefOid: layer2C2, commitOids: [layer2C2] }),
   );
   const rebuilt = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/stack",
     number: 2,
     dir: managedDir,

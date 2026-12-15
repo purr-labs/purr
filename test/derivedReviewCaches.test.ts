@@ -1,4 +1,5 @@
 /* oxlint-disable typescript/no-unsafe-type-assertion */
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -142,7 +143,7 @@ void test("incarnations: caches Incarnations graph; invalidates on history gener
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const launches = recordLaunches(t);
@@ -187,7 +188,7 @@ void test("changedSinceReview: caches result payload; invalidates on mark or led
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   // With no marks/acks, returns NONE immediately and caches it
@@ -281,7 +282,7 @@ void test("movedSinceReview: caches payload; returns identical instance while in
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const initial = await movedSinceReview(session, moveService);
@@ -341,7 +342,7 @@ void test("scopeCoverage: caches coverage map per mode & revision; invalidates o
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const cov1 = await scopeCoverage(session, { kind: "head" }, "shown");

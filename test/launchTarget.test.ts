@@ -9,8 +9,9 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { resolveLaunchTarget } from "../src/launchTarget.ts";
 import { SubjectNotFoundError } from "../src/githubErrors.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
-const GITHUB = { origin: "https://github.com" };
+const GITHUB = { origin: "https://github.com", capabilities: PROVIDER_COLUMNS.github };
 
 void test("resolveLaunchTarget: no argument inside a clone on a branch without a PR returns null", async (t) => {
   const root = tmpDir(t, "launch-target-no-arg-");
@@ -175,6 +176,7 @@ void test("resolveLaunchTarget: an Enterprise PR URL on :8443 opens outside a cl
   const gh = fakeGitHub(t, { host: "ghe.example:8443" });
   const res = await resolveLaunchTarget(gh.github, "https://ghe.example:8443/o/r/pull/1", {
     origin: "https://ghe.example:8443",
+    capabilities: GITHUB.capabilities,
   });
   assert.deepEqual(res, { owner: "o", repo: "r", number: 1 });
 });
@@ -218,7 +220,10 @@ void test("resolveLaunchTarget: inside a clone, a credential-bearing or foreign 
       return true;
     });
     // github.pullRequest refuses it too, should anything reach it: never a branch lookup.
-    await assert.rejects(gh.github.pullRequest(url), /is not a pull request on/);
+    await assert.rejects(
+      gh.github.pullRequest(url, { capabilities: PROVIDER_COLUMNS.github }),
+      /is not a pull request on/,
+    );
   }
   assert.deepEqual(
     gh.requests().filter((r) => JSON.stringify(r.body ?? "").includes("PullRequestForBranch")),

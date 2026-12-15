@@ -8,7 +8,13 @@ import {
   type NotifyOnChangeProps,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { PrLocated, RangeViewPayload, SessionPayload, WhitespaceMode } from "@purr/api-types";
+import type {
+  PrLocated,
+  ProviderCapability,
+  RangeViewPayload,
+  SessionPayload,
+  WhitespaceMode,
+} from "@purr/api-types";
 import type { PendingReview } from "../lib/pendingReview.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { isFetchedScope, type SessionWithRanges } from "../lib/scope.ts";
@@ -179,37 +185,47 @@ export const DISABLED_SESSION_QUERY_OPTIONS = {
   notifyOnChangeProps: NO_NOTIFY_PROPS,
 };
 
-export const useSnapshotId = (
+/**
+ * `select` of `pr`'s session, kept in no cache of its own: the session context's answer when it
+ * holds `pr`, otherwise the session query read through `select` (so a reader re-renders only when
+ * its answer changes), fetched only when `enabled` and the PR's account is known. Undefined while
+ * neither has it.
+ */
+const useSessionSelect = <T>(
   pr: PrLocated | null,
-  options?: { enabled?: boolean },
-): string | undefined => {
+  select: (session: SessionPayload) => T,
+  enabled: boolean,
+): T | undefined => {
   const client = useQueryClient();
   const account = useActivePrRevision(pr);
   const contextValue = useContext(SessionContext);
   const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
-  const targetPrKey = pr ? prKey(pr) : null;
-  const isMatch = Boolean(pr && ctxPrKey && ctxPrKey === targetPrKey && ctxSession);
-
-  const isEnabled = pr !== null && !isMatch && (options?.enabled ?? true) && account !== undefined;
+  const isMatch = Boolean(pr && ctxPrKey && ctxPrKey === prKey(pr) && ctxSession);
+  const isEnabled = enabled && account !== undefined;
   const query = useMemo(
     () => (pr && !isMatch ? sessionQuery(pr, account) : undefined),
     [pr?.locator, isMatch, account],
   );
   const queryOptions = useMemo(
     () =>
-      pr && !isMatch && query
+      query
         ? {
             ...query,
             enabled: isEnabled,
-            select: selectSnapshotId,
+            select,
             placeholderData: () => previousGithubData<SessionPayload>(client, query.queryKey),
           }
         : DISABLED_SESSION_QUERY_OPTIONS,
-    [query, isEnabled, isMatch, pr],
+    [query, isEnabled, select, client],
   );
   const { data } = useQuery(queryOptions);
-  return isMatch ? (ctxSession?.snapshotId ?? "unbound") : data;
+  return isMatch && ctxSession ? select(ctxSession) : data;
 };
+
+export const useSnapshotId = (
+  pr: PrLocated | null,
+  options?: { enabled?: boolean },
+): string | undefined => useSessionSelect(pr, selectSnapshotId, options?.enabled ?? true);
 
 export const composeSession = (
   session: SessionPayload | undefined,
@@ -432,6 +448,20 @@ export const useCachedSession = (ref: PrLocated | null): SessionWithRanges | und
     [session, views, pending],
   );
   return useSessionProjection(ref ?? emptyProjectionRef, composed);
+};
+
+/**
+ * Whether the routed PR's provider offers `capability`: its session's answer. False until the
+ * session has loaded, so a surface for an absent feature never shows, not even briefly. Reads
+ * the session query through `select` (as `useSnapshotId` does), never fetching it itself, so a
+ * surface asking re-renders only when this one answer changes.
+ */
+export const useCapability = (capability: ProviderCapability): boolean => {
+  const select = useCallback(
+    (session: SessionPayload): boolean => session.capabilities[capability],
+    [capability],
+  );
+  return useSessionSelect(useRoutedPr(), select, false) === true;
 };
 
 export const useRoutedPr = (): PrTab | null => {

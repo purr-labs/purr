@@ -17,6 +17,7 @@ import { publishReviewModel } from "../lib/reviewModels.ts";
 import { NO_COVERAGE } from "../lib/reviewProgress.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   BootPayload,
@@ -30,11 +31,13 @@ import type {
 } from "@purr/api-types";
 
 import {
+  capabilitiesWith,
   emptyChurn,
   emptyNotes,
   emptyReview,
   fixtureRef,
   makeComment,
+  makeAuth,
   makeFile,
   makeMarks,
   makeReview,
@@ -60,7 +63,6 @@ import { actingKey, installPrScope } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
 import { DISCOVERY_HINTS, GUIDE_CARDS, RELEASES, visibleReleases } from "../lib/discovery.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
-import { shortcutText } from "../lib/shortcuts.ts";
 import { openExclusiveModal, openHelpTab, setActivePanelPath, useUi } from "../store.ts";
 import { App } from "../App.tsx";
 import { CommitRail } from "./CommitRail.tsx";
@@ -69,8 +71,31 @@ import { InboxPanel } from "./InboxPanel.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { PrSelector } from "./PrSelector.tsx";
-import { Help, RULES, SECTIONS } from "./Help.tsx";
-import { WebOriginContext } from "../queries/auth.ts";
+import { Help, RULES } from "./Help.tsx";
+import { CachedAuthContext, WebOriginContext } from "../queries/auth.ts";
+import {
+  buildHelpSections,
+  SHORTCUTS,
+  shortcutText,
+  type ShortcutDefinition,
+} from "../lib/shortcuts.ts";
+
+/** Every capability some shortcut's Help entry depends on, declared true: every row shows. */
+const HELP_CAPABILITIES = capabilitiesWith(
+  ...Object.values<ShortcutDefinition>(SHORTCUTS).flatMap((def) =>
+    "aliasOf" in def.help
+      ? []
+      : [def.help.requires, def.help.without?.capability].filter((name) => name !== undefined),
+  ),
+);
+/** What Help documents with `HELP_CAPABILITIES`: every key the tests below must cover. */
+const SECTIONS = buildHelpSections(HELP_CAPABILITIES);
+/** Help as the app root renders it: under the cached auth answer, the host's column. */
+const HelpWithAuth = (): ReactElement => (
+  <CachedAuthContext.Provider value={makeAuth({ capabilities: HELP_CAPABILITIES })}>
+    <Help />
+  </CachedAuthContext.Provider>
+);
 
 const emptyChurnPayload: ChurnPayload = emptyChurn;
 
@@ -201,7 +226,7 @@ describe("Help content", () => {
 
   it("renders every section as its own titled group, in order", () => {
     useUi.setState({ activeModal: "help" });
-    render(<Help />);
+    render(<HelpWithAuth />);
     expect(
       screen.getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent),
     ).toEqual(SECTIONS.map((section) => section.title));
@@ -209,7 +234,7 @@ describe("Help content", () => {
 
   it("renders every documented key and its description", () => {
     useUi.setState({ activeModal: "help" });
-    render(<Help />);
+    render(<HelpWithAuth />);
     for (const section of SECTIONS) {
       for (const [key, description] of section.keys) {
         expect(screen.getByText(key)).toBeTruthy();

@@ -9,7 +9,7 @@ import { authKey } from "../queries.ts";
 import { actingKey, installPrScope } from "../queries/acting.ts";
 import { useActingLogin } from "../queries/auth.ts";
 import { useUi } from "../store.ts";
-import { fixtureRef, testRef } from "../test/fixtures.tsx";
+import { fixtureRef, GITHUB_CAPABILITIES, testRef } from "../test/fixtures.tsx";
 import { ActingAs } from "./ActingAs.tsx";
 import { IdentityTags } from "./multiIdentityUi.tsx";
 import { PrRevisionProvider } from "./PrRevisionProvider.tsx";
@@ -21,6 +21,7 @@ const twoIdentities: AuthPayload["identities"] = [
 
 const auth = (over: Partial<AuthPayload>): AuthPayload => ({
   revision: "rev.1",
+  capabilities: GITHUB_CAPABILITIES,
   state: "signed-in",
   reason: null,
   source: "gh",

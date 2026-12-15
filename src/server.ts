@@ -428,7 +428,16 @@ import type {
   RabbitHoleReturnContext,
   PrActingBody,
   PrForgetRememberedBody,
+  ProviderCapabilities,
+  ProviderCapability,
 } from "@purr/api-types";
+import {
+  providerCapabilities,
+  requireCapability,
+  UnsupportedCapabilityError,
+  type CapabilitySource,
+} from "./providers/capabilities.ts";
+import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narrow.ts";
 import { dependencyChanges } from "./dependencies/changes.ts";
 import {
   createInsightService,
@@ -1995,7 +2004,7 @@ const sessionPayloadOf = async (
   session: Session,
   commitViewsFn: (mode: WhitespaceMode) => Promise<CommitView[]>,
   mode: WhitespaceMode,
-): Promise<Omit<SessionPayload, "stamp" | "ref">> => {
+): Promise<Omit<SessionPayload, "stamp" | "ref" | "capabilities">> => {
   const collector = createReadCollector();
   return withReadCollector(collector, async () => {
     const commits = await commitViewsFn(mode);
@@ -2182,10 +2191,14 @@ const storedReview = (session: Session, reviews?: ReviewCaches): ReviewPayload |
 export const offlineReviewPayload = (
   session: Session,
   signedIn: SignedInSet,
+  capabilities: ProviderCapabilities,
   reviews?: ReviewCaches,
   adopted?: ReviewPayload,
 ): ReviewPayload => {
-  const cached = currentProcessReview(adopted ?? storedReview(session, reviews) ?? EMPTY_REVIEW);
+  const cached = narrowSavedReviewPayload(
+    currentProcessReview(adopted ?? storedReview(session, reviews) ?? EMPTY_REVIEW),
+    capabilities,
+  );
   const curState = session.account?.state();
   const currentPrincipal = curState?.kind === "signed-in" ? curState.principal : null;
   return {
@@ -2241,6 +2254,8 @@ export const reviewPayload = async (
     mergeOutbox?: boolean;
     /** The server's signed-in owners (see `offlineReviewPayload`). */
     signedIn: SignedInSet;
+    /** What the PR's provider supports. */
+    capabilities: ProviderCapabilities;
   },
 ): Promise<ReviewPayload> => {
   const gh = deps.github;
@@ -2250,16 +2265,18 @@ export const reviewPayload = async (
   // Known-offline: answer from the fallback immediately rather than spending
   // three gh timeouts per read — the poller (and any other gh call) is the
   // reconnect probe that flips this back.
-  if (!conn.isOnline()) return offlineReviewPayload(session, deps.signedIn, reviews);
+  if (!conn.isOnline())
+    return offlineReviewPayload(session, deps.signedIn, deps.capabilities, reviews);
   const accountRef = session.account ?? gh.account;
   const genAtStart = accountRef.generation();
   let payload: ReviewPayload;
   let timelineError: string | undefined;
   try {
     const [pending, threads, conversation, timeline] = await Promise.all([
-      gh.getPendingReview(session.repo, session.pr.number),
-      gh.listReviewThreads(session.repo, session.pr.number),
-      gh.listConversationComments(session.repo, session.pr.number),
+      // A provider without pending reviews has none to read.
+      deps.capabilities.batchedReview ? gh.getPendingReview(session.repo, session.pr.number) : null,
+      gh.listReviewThreads(session.repo, session.pr.number, deps.capabilities),
+      gh.listConversationComments(session.repo, session.pr.number, deps.capabilities),
       // Known cost, deliberately left alone: this is a `--paginate` fetch on
       // EVERY review read, including the re-read after each comment post and
       // resolve. A TTL cache would cut the bursts, but the timeline's whole
@@ -2274,24 +2291,30 @@ export const reviewPayload = async (
       // empty timeline instead. Network failures still fall through to the
       // catch below (and so to the cached offline payload), since those mean
       // the whole read is untrustworthy, not just this part of it.
-      gh.listTimeline(session.repo, session.pr.number).catch((error: unknown) => {
-        if (isNetworkError(error)) throw error;
-        const raw = error instanceof Error ? error.message : String(error);
-        timelineError = raw.trim() || "could not load timeline";
-        return [];
-      }),
+      gh
+        .listTimeline(session.repo, session.pr.number, deps.capabilities)
+        .catch((error: unknown) => {
+          if (isNetworkError(error)) throw error;
+          const raw = error instanceof Error ? error.message : String(error);
+          timelineError = raw.trim() || "could not load timeline";
+          return [];
+        }),
     ]);
-    payload = {
-      pending,
-      threads,
-      conversation,
-      timeline,
-      ...(timelineError !== undefined ? { timelineError } : {}),
-    };
+    payload = narrowReviewPayload(
+      {
+        pending,
+        threads,
+        conversation,
+        timeline,
+        ...(timelineError !== undefined ? { timelineError } : {}),
+      },
+      deps.capabilities,
+    );
   } catch (error) {
     // The failed gh call has already reported itself (github.ts's seam), so
     // a network failure has flipped the tracker offline by now.
-    if (isNetworkError(error)) return offlineReviewPayload(session, deps.signedIn, reviews);
+    if (isNetworkError(error))
+      return offlineReviewPayload(session, deps.signedIn, deps.capabilities, reviews);
     throw error;
   }
   if (accountRef.generation() === genAtStart) {
@@ -2710,6 +2733,11 @@ export interface StartServerOptions {
    * builds must take it; one that reads the file through `node:fs` directly would go unseen.
    */
   jsonFs?: JsonFileSystem;
+  /**
+   * Test hook: where the server looks its host's column up. Defaults to the providers' own
+   * columns (`providerCapabilities`); only tests pass another source.
+   */
+  capabilities?: CapabilitySource;
 }
 
 /**
@@ -2774,6 +2802,82 @@ const MUTATION_ROUTES = new Set([
   "POST review/assignees",
   "DELETE review/assignees",
 ]);
+
+/** What a route's body can ask for that only some providers offer, read from the body alone. */
+interface BodyNeed {
+  readonly capability: ProviderCapability;
+  readonly asked: (body: unknown) => boolean;
+}
+
+/** One route on a change: what it needs that only some providers offer. */
+interface ChangeRouteEntry {
+  /**
+   * The capabilities it exists only with: for a change whose provider lacks one, it answers 404
+   * `unsupported` before it resolves the PR's identity, reads its body, opens a session or makes
+   * any provider request.
+   */
+  readonly needs?: readonly ProviderCapability[];
+  /**
+   * What its body can ask for beyond `needs` (a review-mode comment, an enqueue): refused from
+   * the body alone, before a session is opened or any provider request is made. Neither is a
+   * write the operation ledger registers before its body (`WRITE_TAILS`).
+   */
+  readonly bodyNeeds?: BodyNeed;
+}
+
+/** A change route as `routeOf` finds it: its key, its entry, and its match on the tail. */
+interface ChangeRouted {
+  readonly key: string;
+  readonly entry: ChangeRouteEntry;
+  readonly params: readonly string[];
+}
+
+/** The first of `needs` that `column` declares false. */
+const missingCapability = (
+  column: ProviderCapabilities,
+  needs: readonly ProviderCapability[],
+): ProviderCapability | undefined => needs.find((name) => !column[name]);
+
+/** A review-mode comment joins a pending review. Read, not validated: the route validates it. */
+const COMMENT_BODY_NEEDS: BodyNeed = {
+  capability: "batchedReview",
+  asked: (body) => isRecord(body) && (body.mode ?? "review") === "review",
+};
+
+/** An enqueue joins a merge queue. */
+const MERGE_BODY_NEEDS: BodyNeed = {
+  capability: "mergeQueue",
+  asked: (body) => isRecord(body) && body.action === "enqueue",
+};
+
+/**
+ * The routes on a change, by `METHOD tail`, with what each needs that only some providers offer.
+ * A route with nothing to describe has no entry. The one table the request entry reads
+ * (`routeOf`).
+ */
+const changeRoutes: Readonly<Record<string, ChangeRouteEntry>> = {
+  "GET sync-status": { needs: ["reviewedFiles"] },
+  "POST review/reactions": { needs: ["reactions"] },
+  "POST attachments": { needs: ["attachments"] },
+  "GET annotations": { needs: ["ciAnnotations"] },
+  "POST review/comments": { bodyNeeds: COMMENT_BODY_NEEDS },
+  "POST review/body": { needs: ["batchedReview"] },
+  "POST review/submit": { needs: ["batchedReview"] },
+  "DELETE review": { needs: ["batchedReview"] },
+  "POST merge": { bodyNeeds: MERGE_BODY_NEEDS },
+  "POST merge/update-branch": { needs: ["updateFromBase"] },
+  "POST merge/enable-auto": { needs: ["autoMerge"] },
+  "POST merge/disable-auto": { needs: ["autoMerge"] },
+  "POST merge/dequeue": { needs: ["mergeQueue"] },
+  "POST merge/rebase-stack": { needs: ["nativeStacks"] },
+};
+
+/** The route `method` and `tail` name on a change in `changeRoutes`; null when it has no entry. */
+const routeOf = (method: string | undefined, tail: string): ChangeRouted | null => {
+  const key = `${method} ${tail}`;
+  const entry = Object.hasOwn(changeRoutes, key) ? changeRoutes[key] : undefined;
+  return entry === undefined ? null : { key, entry, params: [tail] };
+};
 
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: local-only mutation routes
@@ -3063,7 +3167,10 @@ export const asAttachmentFileBody = (body: unknown): AttachmentRequest => {
  * `createRecentsProvider`, which merges it on every call with fresh local
  * sessions (`store.listSessions`).
  */
-const recentPrs = async (gh: GitHub): Promise<Classified<CwdOpenPrs>> => {
+const recentPrs = async (
+  gh: GitHub,
+  capabilities: ProviderCapabilities,
+): Promise<Classified<CwdOpenPrs>> => {
   const curState = gh.account.state();
   if (curState.kind !== "signed-in") {
     return {
@@ -3096,7 +3203,7 @@ const recentPrs = async (gh: GitHub): Promise<Classified<CwdOpenPrs>> => {
   let openPrs: PullRequestListItem[] = [];
   if (cwdRepo) {
     try {
-      openPrs = await gh.listPullRequests();
+      openPrs = await gh.listPullRequests(capabilities);
     } catch (error) {
       if (
         error instanceof SignedOutError ||
@@ -4080,7 +4187,11 @@ const identitiesPayload = (acct: Account): ByUserId<IdentityPayload>[] =>
     label: identity.label ?? null,
   }));
 
-const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayloadRead => {
+const authPayload = (
+  acct: Account,
+  capabilities: ProviderCapabilities,
+  df?: DeviceFlowManager,
+): AuthPayloadRead => {
   const state = acct.state();
   const revision = acct.revision();
   const profile = acct.host();
@@ -4110,6 +4221,7 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayloadRead => 
       device,
       appAvailable,
       identities,
+      capabilities,
       confirmed,
     };
   }
@@ -4126,6 +4238,7 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayloadRead => 
       device,
       appAvailable,
       identities,
+      capabilities,
       confirmed,
     };
   }
@@ -4143,6 +4256,7 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayloadRead => 
     device,
     appAvailable,
     identities,
+    capabilities,
     confirmed,
   };
 };
@@ -4181,6 +4295,8 @@ export interface RefreshViewerStateDeps {
   scopeDeps?: ScopeDeps;
   /** The server's "you" set, as every `ReviewDeps` carries it. */
   youLogins: review.ReviewDeps["youLogins"];
+  /** What the PR's provider supports, as every `ReviewDeps` carries it. */
+  capabilities: ProviderCapabilities;
   serverDisposerScope?: DisposerScope;
   useSessionCache?: boolean;
   sessionCacheDeps?: SessionCacheDeps;
@@ -4220,6 +4336,7 @@ export const refreshViewerState = async (
       scopeDeps: deps.scopeDeps,
       scope: deps.serverDisposerScope,
       youLogins: deps.youLogins,
+      capabilities: deps.capabilities,
     });
     if (lastReviewResult.kind === "failed") {
       return failureOutcome();
@@ -4312,6 +4429,7 @@ export const refreshViewerState = async (
         account: deps.account,
         scope: deps.serverDisposerScope,
         youLogins: deps.youLogins,
+        capabilities: deps.capabilities,
       });
     } catch {
       // Best effort
@@ -4419,8 +4537,11 @@ export const startServer = async ({
   identityReach: explicitIdentityReach,
   reachRefresh = true,
   jsonFs,
+  capabilities: capabilitySource = providerCapabilities,
 }: StartServerOptions): Promise<PurrServer> => {
   const account = explicitAccount ?? unadmittedRootGithub.account;
+  /** What the server's host's provider supports: its column, for every PR, read and route. */
+  const hostCapabilities = (): ProviderCapabilities => capabilitySource(account.host().host);
   if (explicitIdentities && explicitIdentities.default.account !== account) {
     throw new Error("identity contexts must be built over the server's account");
   }
@@ -4602,6 +4723,18 @@ export const startServer = async ({
       return value;
     });
   };
+  /** `ref`'s status, read as `ctx` (fenced), as its provider supports it. */
+  const readStatus = (
+    ctx: IdentityContext,
+    ref: PrRef,
+    options?: { expectedPrId: string },
+  ): Promise<PullRequestStatus> =>
+    fencedAs(ctx, (gh) =>
+      gh.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number, {
+        ...options,
+        capabilities: hostCapabilities(),
+      }),
+    );
   /**
    * A write's lease is still current for the account of the session serving it: the
    * identity it was admitted as (spec §8.3; admission refuses another identity's session).
@@ -4737,6 +4870,7 @@ export const startServer = async ({
       youLogins,
       canMigrateLocalDrafts: (ref) => bindings.confirmedForWrites(ref),
       currentHeadOid: (ref) => poller.currentHeadOid(ref),
+      capabilities: hostCapabilities(),
     };
   };
   const mergesInFlight = dispatch.mergesInFlight;
@@ -4765,12 +4899,14 @@ export const startServer = async ({
       pendingDiscards: served.pendingDiscards,
       mergeOutbox: false,
       signedIn: identities.signedIn,
+      capabilities: hostCapabilities(),
     });
   };
   const getOfflineReviewPayload = (entry: SessionEntry) =>
     offlineReviewPayload(
       entry.session,
       identities.signedIn,
+      hostCapabilities(),
       servedAs(entry.session).dispatch,
       entry.reviewPayload,
     );
@@ -5605,6 +5741,7 @@ export const startServer = async ({
       ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
       scope: serverDisposerScope,
       connectivity,
+      capabilities: hostCapabilities(),
     });
   const sessions = createSessionManager(
     // Every open and rebuild that reads GitHub (never a restore from memory or disk): a built
@@ -5646,7 +5783,12 @@ export const startServer = async ({
     owners,
     // Every open and rebuild names its identity's deps (`boundDepsOf`), resolved once by
     // its caller; these are the parts every identity shares.
-    { connectivity, scope: serverDisposerScope, youLogins },
+    () => ({
+      connectivity,
+      scope: serverDisposerScope,
+      youLogins,
+      capabilities: hostCapabilities(),
+    }),
     (ref, session, stillCurrent, refillChecks) =>
       onBackgroundRebuild?.(ref, session, stillCurrent, refillChecks),
     // A session is installed only while its identity still serves the PR.
@@ -5672,6 +5814,7 @@ export const startServer = async ({
       baseChangeDeps: ctxDispatch.baseChangeDeps,
       scopeDeps: ctxScopeDeps,
       youLogins,
+      capabilities: hostCapabilities(),
       serverDisposerScope,
       useSessionCache,
       sessions,
@@ -5955,7 +6098,8 @@ export const startServer = async ({
     checks: CheckStatusPayload[],
     previous: string,
   ): void => {
-    if (!stillCurrent()) return;
+    // A provider without check annotations has none to announce.
+    if (!stillCurrent() || !hostCapabilities().ciAnnotations) return;
     const key = fingerprintKey(ref, commit);
     const fingerprint = computeCompletedRunsFingerprint(checks);
     if (fingerprint === (lastCompletedFingerprints.get(key) ?? previous)) {
@@ -6062,6 +6206,7 @@ export const startServer = async ({
           scopeDeps: servedScopeDeps,
           scope: serverDisposerScope,
           youLogins,
+          capabilities: hostCapabilities(),
         },
         stillCurrent,
       );
@@ -6143,7 +6288,7 @@ export const startServer = async ({
     // One batch per serving account (the poller groups by `accountOf`), read as it.
     fetchIdentitiesDetailed: (refs, served) =>
       fencedAs((served && identities.forAccount(served)) || identities.default, (gh) =>
-        gh.pullRequestIdentitiesDetailed(refs),
+        gh.pullRequestIdentitiesDetailed(refs, hostCapabilities()),
       ),
     // purr's own merge of a PR, from every process's records (async-merge spec
     // §3.9): a running one holds the PR's MERGED transition; one that merged
@@ -6154,12 +6299,10 @@ export const startServer = async ({
       const session = sessions.peek(ref);
       const ctx = bindings.contextOf(ref);
       const generation = ctx.account.generation();
-      const status = await fencedAs(ctx, (gh) =>
-        gh.pullRequestStatusFor(
-          `${ref.owner}/${ref.repo}`,
-          ref.number,
-          session ? { expectedPrId: session.pr.id } : undefined,
-        ),
+      const status = await readStatus(
+        ctx,
+        ref,
+        session ? { expectedPrId: session.pr.id } : undefined,
       );
       noteServedRead(ctx, generation, ref, session);
       return pollObservationFrom(status);
@@ -6219,7 +6362,11 @@ export const startServer = async ({
     fetchQueueStatus: async (refs, signal) => {
       const options = signal === undefined ? {} : { signal };
       const groups = new Map<IdentityContext, PrRef[]>();
-      for (const ref of refs) {
+      // The batch reads a PR's queue entry and its auto-merge: a provider with neither is not
+      // asked.
+      const capabilities = hostCapabilities();
+      const asked = capabilities.mergeQueue || capabilities.autoMerge ? refs : [];
+      for (const ref of asked) {
         const ctx = bindings.contextOf(ref);
         const group = groups.get(ctx);
         if (group) group.push(ref);
@@ -6227,23 +6374,32 @@ export const startServer = async ({
       }
       const settled = await Promise.allSettled(
         [...groups].map(([ctx, group]) =>
-          fencedAs(ctx, (gh) => gh.mergeQueueStatusFor(group, options)),
+          fencedAs(ctx, (gh) =>
+            gh.mergeQueueStatusFor(group, { ...options, capabilities: hostCapabilities() }),
+          ),
         ),
       );
-      const answers = new Map<string, QueueObservation>();
+      const read = new Map<string, QueueObservation>();
       for (const result of settled) {
         if (result.status === "fulfilled") {
-          for (const [key, status] of result.value) answers.set(key, status);
+          for (const [key, status] of result.value) read.set(key, status);
         }
+      }
+      const answers = new Map<string, QueueObservation>();
+      for (const ref of asked) {
+        const observed = read.get(legacyKey(ref));
+        if (observed) answers.set(legacyKey(ref), observed);
       }
       const fulfilled = settled.some((result) => result.status === "fulfilled");
       if (!fulfilled && settled[0]?.status === "rejected") throw settled[0].reason;
       return answers;
     },
-    queueExists: (ref, branch) =>
-      fencedAs(bindings.contextOf(ref), (gh) =>
+    // A provider without merge queues has none on any branch: nothing to ask.
+    queueExists: async (ref, branch) =>
+      hostCapabilities().mergeQueue &&
+      (await fencedAs(bindings.contextOf(ref), (gh) =>
         gh.mergeQueueExists(`${ref.owner}/${ref.repo}`, branch),
-      ),
+      )),
     onDiff: async (ref, stillCurrent) => {
       if (!stillCurrent()) return;
       // `GET status` compares `updatedAt` with the session's baseline, so this
@@ -6443,13 +6599,7 @@ export const startServer = async ({
       const ctx = options?.ctx ?? bindings.contextOf(ref);
       const expectedPrId = session && ctxOf(session) === ctx ? session.pr.id : undefined;
       // Fenced: a read its identity changed under is dropped, as the poller's own are.
-      const status = await fencedAs(ctx, (gh) =>
-        gh.pullRequestStatusFor(
-          `${ref.owner}/${ref.repo}`,
-          ref.number,
-          expectedPrId ? { expectedPrId } : undefined,
-        ),
-      );
+      const status = await readStatus(ctx, ref, expectedPrId ? { expectedPrId } : undefined);
       await commitAcknowledgeObservation(handle, status, options);
     } catch {
       // best-effort; see the comment above.
@@ -6497,7 +6647,6 @@ export const startServer = async ({
     try {
       const session = sessions.peek(ref);
       const readsAs = bindings.contextOf(ref);
-      const target = `${ref.owner}/${ref.repo}`;
       const prOpts = session ? { expectedPrId: session.pr.id } : undefined;
       const started = now();
       const timeoutDeadline =
@@ -6506,9 +6655,7 @@ export const startServer = async ({
           : started + mergeAckTimeoutMs;
       let lastStatus: PullRequestStatus | null = null;
       while (true) {
-        lastStatus = await fencedAs(readsAs, (gh) =>
-          gh.pullRequestStatusFor(target, ref.number, prOpts),
-        );
+        lastStatus = await readStatus(readsAs, ref, prOpts);
         if (lastStatus.headRefOid !== fromOid) break;
         if (now() >= timeoutDeadline) break;
         await sleep(1000);
@@ -6601,6 +6748,7 @@ export const startServer = async ({
     now,
     sleep,
     mergeDisabled,
+    capabilities: hostCapabilities(),
     mergesInFlight,
   });
 
@@ -6622,7 +6770,7 @@ export const startServer = async ({
     changes: ViewedChange[],
     skipIfAlreadyPushed?: boolean,
   ): void => {
-    if (changes.length === 0) return;
+    if (changes.length === 0 || !hostCapabilities().reviewedFiles) return;
     servedAs(session)
       .dispatch.viewedSync.queueViewedChanges(legacyKey(ref), session.pr.id, changes, {
         // Admitted on the PR's ledger until pushed or owed on disk: the owed-sync record is
@@ -6702,12 +6850,15 @@ export const startServer = async ({
    * `recentPrs` again — the finder opens by firing both endpoints at once, so an
    * uncached route doubled every open's `gh repo view` + `gh pr list`.
    */
-  const cachedRecents = createRecentsProvider(() => recentPrs(unadmittedRootGithub), {
-    account,
-    scope: serverDisposerScope,
-    sessions: () => store.listSessions(unadmittedRootGithub.account.host().host),
-    budget: unadmittedRootGithub.budget,
-  });
+  const cachedRecents = createRecentsProvider(
+    () => recentPrs(unadmittedRootGithub, hostCapabilities()),
+    {
+      account,
+      scope: serverDisposerScope,
+      sessions: () => store.listSessions(unadmittedRootGithub.account.host().host),
+      budget: unadmittedRootGithub.budget,
+    },
+  );
 
   const searchPrs = createPrSearcher({
     github: unadmittedRootGithub,
@@ -6728,10 +6879,10 @@ export const startServer = async ({
     // swallowed here: the searcher classifies them (rate limit vs offline vs
     // error) to decide whether anything may retry.
     remote: async (request) => {
-      const { rows, total } = await unadmittedRootGithub.searchPrs({
-        ...request,
-        selection: "finder",
-      });
+      const { rows, total } = await unadmittedRootGithub.searchPrs(
+        { ...request, selection: "finder" },
+        hostCapabilities(),
+      );
       return { prs: rows, total };
     },
     budget: unadmittedRootGithub.budget,
@@ -6746,7 +6897,7 @@ export const startServer = async ({
     github: unadmittedRootGithub,
     account,
     scope: serverDisposerScope,
-    remote: (request) => unadmittedRootGithub.searchPrs(request),
+    remote: (request) => unadmittedRootGithub.searchPrs(request, hostCapabilities()),
     budget: unadmittedRootGithub.budget,
   });
 
@@ -6762,7 +6913,7 @@ export const startServer = async ({
           github: ctx.github,
           account: ctx.account,
           scope: ctx.scope,
-          remote: (request) => ctx.github.searchPrs(request),
+          remote: (request) => ctx.github.searchPrs(request, hostCapabilities()),
           budget: ctx.github.budget,
         }),
   );
@@ -6847,7 +6998,8 @@ export const startServer = async ({
     const { dispatch: viewer } = perIdentity(ctx);
     viewer.viewerReviews.delete(legacyKey(ref));
     viewer.pendingDiscards.delete(legacyKey(ref));
-    viewer.viewedSync.forget(legacyKey(ref));
+    // A provider without reviewed-file marks has no pushes to drop; its owed record stays on disk.
+    if (hostCapabilities().reviewedFiles) viewer.viewedSync.forget(legacyKey(ref));
   };
 
   /**
@@ -6939,6 +7091,7 @@ export const startServer = async ({
       try {
         const resolved = await resolveLaunchTarget(unadmittedRootGithub, targetToResolve, {
           origin: account.host().web,
+          capabilities: hostCapabilities(),
         });
         if (account.generation() !== curGen || account.state().kind !== "signed-in") {
           return null;
@@ -7217,8 +7370,13 @@ export const startServer = async ({
         ctx.account.confirmed()
       );
     },
-    addReviewComment: (repo, number, pullRequestId, input) =>
-      addPendingReviewComment(repo, number, pullRequestId, input, gh),
+    // A review-mode entry queued while the PR's provider had pending reviews: refused where it
+    // has none, so the entry stays queued with that reason (its `syncError`) for the viewer to
+    // edit or delete, and no pending review is started.
+    addReviewComment: async (repo, number, pullRequestId, input) => {
+      requireCapability(hostCapabilities(), "batchedReview");
+      return addPendingReviewComment(repo, number, pullRequestId, input, gh);
+    },
     addSingleComment: (target, commitId, input) => gh.createSingleComment(target, commitId, input),
     replyToThread: (threadId, text) => gh.replyToThread(threadId, text),
     addConversationComment: (pullRequestId, text) => gh.addConversationComment(pullRequestId, text),
@@ -7855,7 +8013,7 @@ export const startServer = async ({
         ),
       );
       rememberSessionShapes(entry.session);
-      return { ...value, ref: sessionRef(ref), stamp };
+      return { ...value, ref: sessionRef(ref), stamp, capabilities: hostCapabilities() };
     },
 
     "GET commit-checks": async (entry): Promise<CommitChecksPayload> =>
@@ -8339,7 +8497,8 @@ export const startServer = async ({
           snapshotId: response.snapshotId,
           path: file?.path ?? path,
           reviewed: file?.reviewed ?? false,
-          headChanged: file?.headChanged ?? false,
+          // Reports a Viewed push to check on only where the provider has reviewed-file marks.
+          headChanged: hostCapabilities().reviewedFiles && (file?.headChanged ?? false),
           summary: response.summary,
           views: response.views,
           transactionId: response.transactionId,
@@ -8375,7 +8534,9 @@ export const startServer = async ({
         return {
           snapshotId: response.snapshotId,
           summary: response.summary,
-          syncPaths: response.files.filter((f) => f.headChanged).map((f) => f.path),
+          syncPaths: hostCapabilities().reviewedFiles
+            ? response.files.filter((f) => f.headChanged).map((f) => f.path)
+            : [],
           views: response.views,
           transactionId: response.transactionId,
           blocked: response.blocked,
@@ -8432,6 +8593,8 @@ export const startServer = async ({
     "POST review/comments": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
       const session = entry.session;
       const comment = asReviewCommentBody(body);
+      // A review-mode comment was refused before the open where the provider has no pending
+      // reviews (`COMMENT_BODY_NEEDS`).
       const mode = comment.mode ?? "review";
       // Normalized once, shared verbatim by the online mutation and the
       // outbox entry — a replayed comment must be the same thread the online
@@ -8996,6 +9159,7 @@ export const startServer = async ({
             viewedSync: served.viewedSync,
             baseChangeDeps: served.baseChangeDeps,
             youLogins,
+            capabilities: hostCapabilities(),
           },
           { waitForConfirmation: true },
         ),
@@ -9021,6 +9185,7 @@ export const startServer = async ({
         ...value,
         ref: sessionRef(ref),
         stamp,
+        capabilities: hostCapabilities(),
         ...(checks.stamp ? { refreshedChecks: checks } : {}),
       };
     },
@@ -9336,6 +9501,7 @@ export const startServer = async ({
       req,
       gh,
     ): Promise<MergeResultPayload> => {
+      // An enqueue was refused before the open where the provider has no merge queues.
       return mergeService.startMerge(session, ref, body, { gh: gh! });
     },
 
@@ -9713,7 +9879,7 @@ export const startServer = async ({
    * serves (the other accounts were removed after it loaded) reads that context's health.
    */
   const authAnswerOfAccounts = (): AuthPayloadRead => {
-    const base = withAnyCanAct(authPayload(account, deviceFlow));
+    const base = withAnyCanAct(authPayload(account, hostCapabilities(), deviceFlow));
     const known = census();
     const projected =
       known.severalStored ||
@@ -10482,7 +10648,10 @@ export const startServer = async ({
         origin: account.host().web,
         currentRepo: () => unadmittedRootGithub.currentRepoOrNull(),
         resolveArgument: (argument) =>
-          resolveLaunchTarget(unadmittedRootGithub, argument, { origin: account.host().web }),
+          resolveLaunchTarget(unadmittedRootGithub, argument, {
+            origin: account.host().web,
+            capabilities: hostCapabilities(),
+          }),
       });
     },
 
@@ -10579,18 +10748,40 @@ export const startServer = async ({
       return sendJson(res, status, { error, code });
     }
     const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
+    const routed = scoped ? routeOf(req.method, scoped.tail) : null;
+    // A route's own capability is refused from the host's column alone: before the PR's
+    // identity is resolved (and so routed), a session is opened or GitHub is asked anything.
+    const missing = routed && missingCapability(hostCapabilities(), routed.entry.needs ?? []);
+    let refusal: UnsupportedCapabilityError | null = missing
+      ? new UnsupportedCapabilityError(missing)
+      : null;
+    // The body, when it was read before the resolve: only for a route whose body can ask for a
+    // capability the host's column declares false, so that refusal comes before routing too.
+    let earlyBody: { body: unknown } | { error: unknown } | null = null;
     // The identity a PR route is served as, resolved once, and recorded as serving the PR.
     // A resolution that fails leaves none: the route answers its error, stamped as the default.
     let servedCtx: IdentityContext | undefined;
     // The served account's generation when it was resolved: reach is recorded only in it.
     let servedGeneration = 0;
     let unservedError: unknown = null;
-    if (scoped) {
+    if (scoped && refusal === null) {
       // The request uses the PR's binding until its response ends: no eviction drops it (or
       // the notice a write must ask about) between the resolve and the route (S4-05).
       const release = bindings.hold(scoped.ref);
       if (res.closed || res.destroyed) release();
       else res.on("close", release);
+      const bodyNeeds = routed?.entry.bodyNeeds;
+      if (bodyNeeds && !hostCapabilities()[bodyNeeds.capability]) {
+        try {
+          const body = await readBody(req);
+          earlyBody = { body };
+          if (bodyNeeds.asked(body)) refusal = new UnsupportedCapabilityError(bodyNeeds.capability);
+        } catch (error) {
+          earlyBody = { error };
+        }
+      }
+    }
+    if (scoped && refusal === null) {
       try {
         // A request naming another identity than its PR's binding is refused here, before
         // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
@@ -10711,10 +10902,13 @@ export const startServer = async ({
       writeOpContext = { ledger, ops: ledger.ops, id: op };
     }
     try {
+      if (refusal !== null) throw refusal;
       if (unservedError !== null) throw unservedError;
       const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
       let body: unknown = null;
-      if (hasBody) {
+      if (earlyBody && "error" in earlyBody) throw earlyBody.error;
+      if (earlyBody) body = earlyBody.body;
+      else if (hasBody) {
         try {
           body = await readBody(req);
         } catch (error) {
@@ -10724,6 +10918,10 @@ export const startServer = async ({
           throw error;
         }
       }
+      // What the body asks for is refused here, before a session is opened or GitHub is asked
+      // anything.
+      const bodyNeeds = routed?.entry.bodyNeeds;
+      if (bodyNeeds?.asked(body)) requireCapability(hostCapabilities(), bodyNeeds.capability);
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) {
         const isAuthRoute = url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/");
@@ -11887,6 +12085,9 @@ export const startServer = async ({
           return repoMissingResponse(scoped?.ref, ownerRepo);
         }
         return;
+      }
+      if (error instanceof UnsupportedCapabilityError) {
+        return sendJson(res, 404, { error: error.message, code: error.code });
       }
       if (error instanceof NotFound || error instanceof MoveNotFoundError) {
         return sendJson(res, 404, { error: message });

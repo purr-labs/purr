@@ -33,6 +33,14 @@ const FILTER_PREDICATES: Record<InboxFilter, (thread: ReviewThreadPayload) => bo
   drafts: () => false,
 };
 
+/**
+ * The filter in force. Where the provider has no pending reviews (`batchedReview` off) there is
+ * no Pending filter, so a saved Pending reads as Unresolved; the saved choice itself is kept, and
+ * applies again on a provider that has them.
+ */
+export const inboxFilterInForce = (filter: InboxFilter, batchedReview: boolean): InboxFilter =>
+  filter === "pending" && !batchedReview ? "unresolved" : filter;
+
 export const inboxShowsDrafts = (filter: InboxFilter): boolean =>
   filter === "unresolved" || filter === "all" || filter === "pending" || filter === "drafts";
 

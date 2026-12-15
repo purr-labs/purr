@@ -8,6 +8,7 @@
 //   - a blocked self-review submit on a session bound to a pinned identity re-checks as that
 //     identity, never as the default.
 
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { LastReviewPayload } from "@purr/api-types";
@@ -319,6 +320,7 @@ void test("by survives a same-principal rebuild (lookup false), a failed lookup,
     session.owner = { scope: gh.scope, account: gh.account };
     session.deps = {
       ...session.deps,
+      capabilities: PROVIDER_COLUMNS.github,
       github: gh.github,
       connectivity: gh.connectivity,
       account: gh.account,

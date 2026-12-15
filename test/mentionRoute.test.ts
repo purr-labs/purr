@@ -1,3 +1,4 @@
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 // `mentionParticipants` (src/server.ts): the PR author plus every
 // thread/conversation comment's author, derived from the same gh calls the
 // review payload already makes — this is the "participants" half of the
@@ -39,6 +40,7 @@ const fakeSession = (
 /** The review read a mention list needs without a server: no outbox rows (no set of owners). */
 const reviewOf = (session: Session) =>
   reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: session.deps!.github!,
     connectivity: session.deps!.connectivity!,
     mergeOutbox: false,

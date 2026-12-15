@@ -49,6 +49,7 @@ import {
 import { commentSnippet, pendingComments, type PendingComment } from "../lib/threads.ts";
 import { eventBlockedReason } from "../lib/selfReview.ts";
 import { useReview, useSession } from "../queries.ts";
+import { useCapability } from "../queries/session.ts";
 import { ActivePrActingContext } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
 import { useActingLogin } from "../queries/auth.ts";
@@ -603,7 +604,10 @@ const PendingCommentRow = ({
   );
 };
 
-export const ReviewBar = (): ReactNode => {
+/** The review bar submits a pending review: absent where the PR's provider has none. */
+export const ReviewBar = (): ReactNode => (useCapability("batchedReview") ? <ReviewSheet /> : null);
+
+const ReviewSheet = (): ReactNode => {
   const open = useUi((state) => state.drawerOpen);
   const pr = useUi((state) => state.pr);
   // What this drawer writes to. While the tab is still opening every field and action that

@@ -18,6 +18,7 @@ import {
 } from "../src/server.ts";
 import { addEntry, replayAllOutboxes, lastSyncResult, resetReplayForTests } from "../src/outbox.ts";
 import type { ConnectivityPayload, OutboxSyncResult, ReviewPayload } from "@purr/api-types";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 void test("isolation: repository-id cache and eviction are scoped to each client", async (t) => {
   const fakeA = fakeGitHub(t);
@@ -107,8 +108,8 @@ void test("isolation: in-flight search deduplication does not bleed across clien
 
   const req = { scope: { kind: "repo", owner: "org", repo: "repo" } as const };
 
-  const promiseA = fakeA.github.searchPrs(req);
-  const promiseB = fakeB.github.searchPrs(req);
+  const promiseA = fakeA.github.searchPrs(req, PROVIDER_COLUMNS.github);
+  const promiseB = fakeB.github.searchPrs(req, PROVIDER_COLUMNS.github);
 
   await gateA.reached();
   await gateB.reached();

@@ -27,6 +27,7 @@ import type { Session } from "../src/review.ts";
 import { currentWhitespaceMode, loadWhitespaceMode } from "../src/whitespaceMode.ts";
 import { terminalSafe } from "../src/terminalText.ts";
 import { VERSION } from "../src/version.ts";
+import { providerCapabilities } from "../src/providers/capabilities.ts";
 import {
   DISCLOSURE_VERSION,
   TERMINAL_NOTICE,
@@ -244,7 +245,8 @@ const main = async () => {
     }
 
     if (command === "list") {
-      for (const pr of await context.github.listPullRequests()) {
+      const capabilities = providerCapabilities(context.account.host().host);
+      for (const pr of await context.github.listPullRequests(capabilities)) {
         console.log(formatListLine(pr));
       }
       const sessions = listSessions(context.account.host().host);
@@ -292,15 +294,16 @@ const main = async () => {
     }
 
     // The terminal commands act as the one signed-in identity: no "you" set.
-    const reviewDeps: review.ReviewDeps = { ...context, youLogins: () => undefined };
+    // Each PR is opened with its provider's real column (`providerCapabilities`).
+    const reviewDeps = { ...context, youLogins: () => undefined };
     switch (command) {
       case "status":
         return await withOwners(context.account.host().host, (owners) =>
-          review.openSession(target, owners, reviewDeps).then(printStatus),
+          review.openSession(target, owners, reviewDeps, providerCapabilities).then(printStatus),
         );
       case "sync": {
-        const result = await withOwners(context.account.host().host, async (owners) =>
-          review.syncViewed(await review.openSession(target, owners, reviewDeps), reviewDeps),
+        const result = await withOwners(context.account.host().host, (owners) =>
+          review.syncCommand(target, owners, reviewDeps, providerCapabilities),
         );
         return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
       }
@@ -331,6 +334,7 @@ const main = async () => {
           // If target was passed and resolution fails, it throws, aborting startup with non-zero exit!
           initial = await resolveLaunchTarget(context.github, target, {
             origin: context.account.host().web,
+            capabilities: providerCapabilities(context.account.host().host),
           });
         } else {
           // Not signed in at startup (signed-out OR unverified):

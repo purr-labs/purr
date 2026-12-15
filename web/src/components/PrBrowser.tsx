@@ -2444,6 +2444,9 @@ export const PrBrowser = (): ReactNode => {
   // answer is) for every consumer below.
   const auth = useCachedAuth();
   const you = youOf(auth, viewer);
+  // "Draft" only where the host's provider has draft PRs: hidden, and a saved one not applied,
+  // until the auth answer says so.
+  const draftsOffered = auth?.capabilities.draftState === true;
   const webUrl = useWebUrl();
   const recents = useRecentPrs();
   const tabs = useUi((state) => state.tabs);
@@ -3033,12 +3036,16 @@ export const PrBrowser = (): ReactNode => {
   // to explain why. Drop it from the ACTIVE set whenever its button isn't
   // enabled, without touching the persisted preference itself — flipping
   // back to Created still shows it toggled on.
+  // A persisted "Draft" is dropped the same way until the provider is known to have drafts.
   const activeRefinements = useMemo(() => {
-    if (unresolvedAvailable || !prefs.refinements.has("unresolved")) return prefs.refinements;
+    const dropUnresolved = !unresolvedAvailable && prefs.refinements.has("unresolved");
+    const dropDraft = !draftsOffered && prefs.refinements.has("draft");
+    if (!dropUnresolved && !dropDraft) return prefs.refinements;
     const next = new Set(prefs.refinements);
-    next.delete("unresolved");
+    if (dropUnresolved) next.delete("unresolved");
+    if (dropDraft) next.delete("draft");
     return next;
-  }, [prefs.refinements, unresolvedAvailable]);
+  }, [prefs.refinements, unresolvedAvailable, draftsOffered]);
   const refined = useMemo(
     () => {
       const base = applyRefinements(textFiltered, activeRefinements, refinementCtx);
@@ -3956,6 +3963,7 @@ export const PrBrowser = (): ReactNode => {
         <span className={dividerClass} aria-hidden="true" />
 
         {REFINEMENTS.map((refinement) => {
+          if (refinement.id === "draft" && !draftsOffered) return null;
           const disabled =
             (refinement.id === "waitingOnYou" && you.length === 0) ||
             (refinement.id === "unresolved" && !unresolvedAvailable);

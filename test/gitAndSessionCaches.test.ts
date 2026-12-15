@@ -1,4 +1,5 @@
 /* oxlint-disable typescript/no-unsafe-type-assertion */
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -329,7 +330,7 @@ void test("commitViews memo: caches views per whitespace mode; invalidates on le
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const owners1 = testOwners();
@@ -337,7 +338,7 @@ void test("commitViews memo: caches views per whitespace mode; invalidates on le
     async (_ref, ledger) => ({ ...session, ledger, state: ledger.state }),
     undefined,
     owners1,
-    { youLogins: () => undefined, scope },
+    { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   );
 
   const entry = await mgr.open({ owner: "owner", repo: "repo-memo", number: 1 });
@@ -389,7 +390,7 @@ void test("session commit-view cache does not retain dropped session in owner sc
         }) as unknown as Session,
       undefined,
       testOwners(),
-      { youLogins: () => undefined, scope },
+      { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
     );
     const pr = { owner: "owner", repo: "repo-gc-test", number: 1 };
     const entry = await mgr.open(pr);
@@ -470,7 +471,7 @@ void test("prCommitRefs: caches PrCommitRef[] per parent map reference", async (
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const refs1 = await prCommitRefsOf(session);

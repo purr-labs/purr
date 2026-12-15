@@ -2,6 +2,7 @@
 // its caller resolved, once, and installs only while that identity still serves the PR. A
 // caller resolved before a binding moved is refused before it touches any entry.
 
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -420,7 +421,7 @@ const fakeSession = (
   dir: "/tmp/fake",
   owner: { scope, account },
   account,
-  deps: { youLogins: () => undefined, scope },
+  deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
 });
 
 /**
@@ -442,6 +443,7 @@ const fencedManager = (
   gh.respondAlways("viewerViewedState", "!error");
   const dispatch = getOrCreateAppDispatch(gh.github, gh.connectivity, { owns: () => true });
   const bound: BoundDeps = {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     account: gh.account,
     github: gh.github,
@@ -462,7 +464,12 @@ const fencedManager = (
     },
     save ? { save } : undefined,
     testOwners(),
-    { youLogins: () => undefined, connectivity: gh.connectivity, scope: gh.scope },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      connectivity: gh.connectivity,
+      scope: gh.scope,
+    },
     undefined,
     { stillBound: (_ref, account) => account === binding.account },
   );

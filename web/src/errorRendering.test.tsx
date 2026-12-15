@@ -6,6 +6,7 @@ import type { BootPayload, NotesPayload, PrActingPayload } from "@purr/api-types
 import { App } from "./App.tsx";
 import { PrBrowser } from "./components/PrBrowser.tsx";
 import {
+  GITHUB_CAPABILITIES,
   emptyReview,
   makeSession,
   onlineConnectivity,
@@ -870,7 +871,16 @@ describe("Error rendering on web error surfaces", () => {
         if (url.includes("/api/connectivity")) {
           return Promise.resolve(jsonResponse(200, { online: true }));
         }
-        return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
+        // Every other read (the auth answer included) gets one answer; it names the host's
+        // capabilities so the dashboard can read them.
+        return Promise.resolve(
+          jsonResponse(200, {
+            rows: [],
+            total: 0,
+            remote: { status: "ok" },
+            capabilities: GITHUB_CAPABILITIES,
+          }),
+        );
       }),
     );
 
@@ -929,7 +939,15 @@ describe("Error rendering on web error surfaces", () => {
         if (url.includes("/api/connectivity")) {
           return Promise.resolve(jsonResponse(200, { online: true }));
         }
-        return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
+        // As above: one answer for every other read, naming the host's capabilities.
+        return Promise.resolve(
+          jsonResponse(200, {
+            rows: [],
+            total: 0,
+            remote: { status: "ok" },
+            capabilities: GITHUB_CAPABILITIES,
+          }),
+        );
       }),
     );
 

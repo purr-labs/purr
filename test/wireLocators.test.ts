@@ -23,6 +23,7 @@ import {
 import type { PrKeyRef } from "../src/providers/github/prKeys.ts";
 import { startSingleIdentity } from "./helpers/multiAccountServer.ts";
 import { isRecord } from "../src/moveService.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const searchAnswer = JSON.stringify({
   data: {
@@ -201,6 +202,7 @@ void test("every identity id on the acting, auth and browse answers has its iden
     device: null,
     appAvailable: false,
     identities: [{ userId: "U_a", login: "a", source: "gh", status: "active", confirmed: true }],
+    capabilities: PROVIDER_COLUMNS.github,
     confirmed: true,
     you: ["a", "team:o/t"],
   });

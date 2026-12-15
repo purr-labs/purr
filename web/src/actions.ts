@@ -5,6 +5,7 @@ import { diffPrefix, identityPrefix } from "./queries/keys.ts";
 // the zustand store, so these are plain functions rather than hooks.
 
 import type {
+  ProviderCapability,
   AttachmentPayload,
   CheckAnnotationPayload,
   CommentMode,
@@ -98,7 +99,7 @@ import {
   visibleFiles,
 } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
-import { inboxItems, matchesFilter, nextUnresolvedAfter } from "./lib/inbox.ts";
+import { inboxFilterInForce, inboxItems, matchesFilter, nextUnresolvedAfter } from "./lib/inbox.ts";
 import {
   assigneeKey,
   autoMergeKey,
@@ -549,6 +550,13 @@ const getSession = (): SessionWithRanges | undefined => {
 
 /** The open PR's composed session (payload plus loaded views), as read now. */
 export const getSessionNow = getSession;
+
+/**
+ * Whether the open PR's provider offers `capability`, from its session as cached now: what a
+ * command or shortcut outside React asks (components use `useCapability`).
+ */
+export const sessionOffers = (capability: ProviderCapability): boolean =>
+  getSession()?.capabilities[capability] === true;
 
 /** Runs a review write and projects its pending edit over server data. */
 const mutateReview = async (
@@ -5736,7 +5744,8 @@ const advanceInboxPast = (pr: PrLocated, thread: ReviewThreadPayload): void => {
   const { inboxCursor, inboxFilter } = useUi.getState();
   if (inboxCursor !== thread.id) return;
   const threads = getReviewFor(pr)?.threads;
-  setInboxCursor(nextUnresolvedAfter(inboxItems(threads, inboxFilter), thread));
+  const filter = inboxFilterInForce(inboxFilter, sessionOffers("batchedReview"));
+  setInboxCursor(nextUnresolvedAfter(inboxItems(threads, filter), thread));
 };
 
 /** A failed inbox gesture's Show: back to the thread in the inbox, on its PR's tab, with a filter that lists it. */
@@ -5746,7 +5755,8 @@ const showInInbox = (pr: PrTab, threadId: string): void => {
   // A thread the cache no longer holds can't be checked against the
   // filter, so "all" — the one filter certain to list it.
   const thread = getReviewFor(pr)?.threads.find((entry) => entry.id === threadId);
-  if (!thread || !matchesFilter(thread, useUi.getState().inboxFilter)) setInboxFilter("all");
+  const filter = inboxFilterInForce(useUi.getState().inboxFilter, sessionOffers("batchedReview"));
+  if (!thread || !matchesFilter(thread, filter)) setInboxFilter("all");
   setInboxCursor(threadId);
 };
 

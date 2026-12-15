@@ -26,6 +26,7 @@ import { RateLimitedError } from "../src/github.ts";
 import { AccountNotWritableError } from "../src/githubTransport.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
 import type { PrRef } from "@purr/github-refs";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 /** A search result as the server reads it, before the wire names it by locator. */
 type ResultRead = SearchResultPr<PrRef>;
@@ -1197,7 +1198,7 @@ const graphqlSearcher = (
     now,
     github: gh.github,
     remote: async (request) => {
-      const { rows, total } = await gh.github.searchPrs(request);
+      const { rows, total } = await gh.github.searchPrs(request, PROVIDER_COLUMNS.github);
       return { prs: rows, total };
     },
   });
@@ -1505,7 +1506,7 @@ void test("eviction-after-resetAt holds a repeated query on its own, with the ga
     now: () => clock,
     github: gh.github,
     remote: async (request) => {
-      const { rows, total } = await gh.github.searchPrs(request);
+      const { rows, total } = await gh.github.searchPrs(request, PROVIDER_COLUMNS.github);
       return { prs: rows, total };
     },
   });

@@ -27,7 +27,7 @@ import { authKey, prKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { setIdentityMenuOpenFor, settleIdentityAnswer, useUi } from "./store.ts";
 import { bootKey, recentPrsKey } from "./queries.ts";
-import { makeAuth, resetUi, stubResizeObserver } from "./test/fixtures.tsx";
+import { GITHUB_CAPABILITIES, makeAuth, resetUi, stubResizeObserver } from "./test/fixtures.tsx";
 
 // A PR route is scoped only when its segment names a provider (holds a `:`), so this
 // locator carries one; the client never reads what it names.
@@ -283,6 +283,7 @@ describe("multi-identity UI lazy chunk isolation", () => {
     );
     queryClient.setQueryData(authKey(), {
       revision: "rev-octo",
+      capabilities: GITHUB_CAPABILITIES,
       state: "signed-in",
       reason: null,
       source: "gh",
