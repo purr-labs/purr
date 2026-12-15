@@ -278,6 +278,7 @@ export const GITHUB_CAPABILITIES: ProviderCapabilities = {
   reviewEdits: true,
   commitChecks: true,
   people: true,
+  artifacts: true,
 };
 
 /**

@@ -1755,6 +1755,9 @@ void test("a local change is advertised only the capabilities whose routes it is
     reviewEdits: false,
     commitChecks: false,
     people: false,
+    // No route needs `artifacts` yet, so nothing is withheld; the task adding the artifacts
+    // routes (with no local handler) turns this false.
+    artifacts: true,
   });
   // Not offered, and not served: the merge box's read answers as unsupported, never as a box.
   const box = await answer(await fetch(`${base}${PATH}/merge`), 404);

@@ -79,7 +79,7 @@ export const DEMO_NUMBER = 1;
  * The demo's column: reviews batch and comments take reactions. Nothing else a GitHub host
  * offers is here: no merge box (the demo merges through its own `merge` operation), Viewed
  * flags, queues, auto-merge, stacks, CI annotations, branch updates, drafts, uploads, review
- * requests, assignees, review edits, per-commit checks or people.
+ * requests, assignees, review edits, per-commit checks, people or PR artifacts.
  */
 export const DEMO_COLUMN: ProviderCapabilities = {
   reviewedFiles: false,
@@ -99,6 +99,7 @@ export const DEMO_COLUMN: ProviderCapabilities = {
   reviewEdits: false,
   commitChecks: false,
   people: false,
+  artifacts: false,
 };
 
 /**

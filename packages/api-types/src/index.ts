@@ -1361,6 +1361,8 @@ export const PROVIDER_CAPABILITY_NAMES = [
   "commitChecks",
   /** The provider's people: who can be @-mentioned, and the profile a name's hovercard shows. */
   "people",
+  /** Pull request artifacts: read the documents attached to a PR. */
+  "artifacts",
 ] as const;
 
 export type ProviderCapability = (typeof PROVIDER_CAPABILITY_NAMES)[number];
@@ -1381,6 +1383,81 @@ export const UNSUPPORTED_CODE = "unsupported";
 
 /** The `code` a route answers (503) when a local provider cannot be reached: its error names it. */
 export const PROVIDER_UNREACHABLE_CODE = "provider-unreachable";
+
+/** How an artifact's content is shown: rendered Markdown, a sandboxed HTML frame, or not at all. */
+export type ArtifactFormat = "markdown" | "html" | "unsupported";
+
+/** How a version relates to the commit the list was judged against. */
+export type ArtifactRelation =
+  | "this-commit"
+  | "pr-wide"
+  | "other-commit"
+  | "newer-upstream"
+  | "unknown-commit";
+
+export interface ArtifactActor {
+  readonly login: string;
+  readonly isBot: boolean;
+}
+
+export interface ArtifactVersionRef {
+  readonly fingerprint: string;
+  readonly title: string;
+  readonly revision: string | null;
+  readonly relation: ArtifactRelation;
+  readonly commitsBehind: number | null;
+  readonly createdBy: ArtifactActor | null;
+  readonly updatedBy: ArtifactActor | null;
+  readonly createdAt: string | null;
+  readonly updatedAt: string | null;
+  readonly size: number;
+}
+
+export interface ArtifactSummary {
+  readonly key: string;
+  readonly number: number | null;
+  readonly format: ArtifactFormat;
+  /** The version for the scope's commit; null when it has none. Always null in the newest list. */
+  readonly selected: ArtifactVersionRef | null;
+  readonly newest: ArtifactVersionRef;
+  readonly webUrl: string | null;
+}
+
+export interface ArtifactsPayload {
+  /** The commit the relations were judged against (`C`; the displayed head for the newest list). */
+  readonly commit: string;
+  readonly displayedHead: string;
+  readonly artifacts: readonly ArtifactSummary[];
+  readonly truncated: boolean;
+}
+
+/**
+ * One artifact version's content. An HTML preview carries a `previewToken`, not a URL: the
+ * client builds the URL with `prApiPath(ref)`, so the server never spells a client URL shape.
+ */
+export type ArtifactContentPayload = {
+  readonly key: string;
+  readonly fingerprint: string;
+  readonly version: number | null;
+  readonly tooLarge: boolean;
+} & (
+  | { readonly format: "markdown"; readonly body: string | null }
+  | {
+      readonly format: "html";
+      readonly source: string | null;
+      readonly previewToken: string | null;
+    }
+  | { readonly format: "unsupported" }
+);
+
+/** The `code` a route answers with when the PR's artifacts cannot be read right now. */
+export const ARTIFACTS_UNAVAILABLE_CODE = "artifacts-unavailable";
+
+/** The `code` a route answers with when the requested artifact version no longer exists. */
+export const ARTIFACT_VERSION_GONE_CODE = "artifact-version-gone";
+
+/** The most bytes of an artifact's body the server reads and sends. */
+export const MAX_ARTIFACT_BODY_BYTES = 5 * 1024 * 1024;
 
 /**
  * The headers a scoped read's answer carries: the identity key of the user its PR's binding

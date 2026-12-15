@@ -127,6 +127,7 @@ export const LOCAL_TEST_COLUMN: ProviderCapabilities = {
   reviewEdits: false,
   commitChecks: false,
   people: false,
+  artifacts: false,
 };
 
 /**
