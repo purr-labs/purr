@@ -75,6 +75,12 @@ const RULES: readonly { pattern: RegExp; why: string; exceptIn?: string }[] = [
 
 const EXEMPT: readonly { file: string; expr: string; count: number; why: string }[] = [
   {
+    file: "src/artifacts/load.ts",
+    expr: "`${listKey}#${page}`",
+    count: 1,
+    why: "artifact list page key, not a PR key",
+  },
+  {
     file: "src/github.ts",
     expr: "`Pull request ${repo}#${number} not found`",
     count: 1,
