@@ -3785,14 +3785,16 @@ export const wrapCharsFor = ({
   charPx: number;
   gutters?: number;
 }): WrapChars => {
-  const blame = blameOpen ? BLAME_GUTTER_WIDTH : 0;
-  // Unified has one blame column; split has one per side (`splitColumnLayout`).
-  const codeTotal = Math.max(0, tableWidthPx - gutters * GUTTER_WIDTH - blame);
-  const splitTotal = Math.max(0, tableWidthPx - 2 * GUTTER_WIDTH - 2 * blame);
+  // Unified has one blame column; split has one per side (`splitGeometry`).
+  const codeTotal = Math.max(
+    0,
+    tableWidthPx - gutters * GUTTER_WIDTH - (blameOpen ? BLAME_GUTTER_WIDTH : 0),
+  );
+  const split = splitGeometry(tableWidthPx, splitRatio, blameOpen);
   return {
     unified: charsPerLine(codeTotal, charPx),
-    left: charsPerLine(splitTotal * (splitRatio / 100), charPx),
-    right: charsPerLine(splitTotal * (1 - splitRatio / 100), charPx),
+    left: charsPerLine(split.left, charPx),
+    right: charsPerLine(split.right, charPx),
   };
 };
 
@@ -5375,6 +5377,19 @@ const useBlameMap = (payload: BlamePayload | undefined): Map<number, BlameLine> 
     [payload],
   );
 
+/**
+ * The line a unified row's blame cell continues a commit run from: the row
+ * above's, only when that row shows the same side's blame. A context row
+ * shows the head's; a deleted row after it comparing against the context
+ * line's (never shown) base blame would hide its own author and commit.
+ */
+const unifiedPrevBlameLine = (side: Side, prev: DiffLine | undefined): number | null => {
+  if (!prev) return null;
+  const prevSide: Side = prev.type === "del" ? "LEFT" : "RIGHT";
+  if (prevSide !== side) return null;
+  return side === "LEFT" ? prev.oldNumber : prev.newNumber;
+};
+
 /** A side's blame map: each side is blamed at its own rev, by its own line numbers. */
 const blameMapFor = (state: BlameGutterState, side: Side): Map<number, BlameLine> | null =>
   (side === "LEFT" ? state.baseBlameMap : state.blameMap) ?? null;
@@ -5455,13 +5470,14 @@ export const BlameGutterCell = ({
   line: number | null;
   prevLine?: number | null;
 }): ReactNode => {
+  const panelId = useContext(PanelIdContext);
   const blameGutter = useContext(BlameGutterContext);
   const { active: blameGutterOpen, repoPath = "", history = "full" } = blameGutter;
   const hoveredBlameOid = useUi((state) => state.hoveredBlameOid);
   const [hasFocus, setHasFocus] = useState(false);
   if (!blameGutterOpen) return null;
   if (line === null) {
-    return <td className="blame-col empty" data-side={side} />;
+    return <td className="blame-col empty" data-blame-col="" data-side={side} />;
   }
   // Each side's line number is only meaningful in its own side's blame.
   const blameMap = blameMapFor(blameGutter, side);
@@ -5469,7 +5485,7 @@ export const BlameGutterCell = ({
   const path = side === "LEFT" ? (blameGutter.basePath ?? rowPath) : rowPath;
   const blameLine = blameMap?.get(line);
   if (!blameLine) {
-    return <td className="blame-col empty" data-side={side} />;
+    return <td className="blame-col empty" data-blame-col="" data-side={side} />;
   }
   const prevBlame = prevLine ? blameMap?.get(prevLine) : undefined;
   const isFirstInRun = !prevBlame || prevBlame.oid !== blameLine.oid;
@@ -5483,6 +5499,7 @@ export const BlameGutterCell = ({
   return (
     <td
       className={`blame-col${isHovered ? " blame-commit-match" : ""}`}
+      data-blame-col=""
       data-side={side}
       data-blame-oid={blameLine.oid}
       title={`${blameLine.short} · ${blameLine.author} · ${relativeTimeLong(blameLine.authorTime)}: ${blameLine.summary}`}
@@ -5509,7 +5526,12 @@ export const BlameGutterCell = ({
           setHasFocus(false);
         }
       }}
-      onClick={() => openBlame(path, side, line)}
+      onClick={(event) => {
+        // The row's click would focus its RIGHT line: a cell keeps its own side.
+        event.stopPropagation();
+        focusOn(side, line, rowPath, panelId);
+        openBlame(path, side, line);
+      }}
     >
       <span
         className={`blame-gutter-stripe blame-age-${bucket}${showActions ? " blame-highlight" : ""}`}
@@ -6182,12 +6204,14 @@ const UnifiedRow = memo(function UnifiedRow({
           }
         }}
       >
-        <BlameGutterCell
-          path={path}
-          side={side}
-          line={number}
-          prevLine={prevLine ? (side === "LEFT" ? prevLine.oldNumber : prevLine.newNumber) : null}
-        />
+        {blameGutterOpen && (
+          <BlameGutterCell
+            path={path}
+            side={side}
+            line={number}
+            prevLine={unifiedPrevBlameLine(side, prevLine)}
+          />
+        )}
         {oneSided === "removed" ? (
           <td
             className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
@@ -6760,7 +6784,7 @@ const SplitCell = ({
   if (!line) {
     return (
       <>
-        {blameGutterOpen && <td className="blame-col empty" data-side={side} />}
+        {blameGutterOpen && <td className="blame-col empty" data-blame-col="" data-side={side} />}
         <td className={`num empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
         <td className={`code empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
       </>
@@ -6783,12 +6807,14 @@ const SplitCell = ({
   const isFolded = Boolean(fold && fold.folded !== false);
   return (
     <>
-      <BlameGutterCell
-        path={path}
-        side={side}
-        line={number}
-        prevLine={prevLine ? (side === "LEFT" ? prevLine.oldNumber : prevLine.newNumber) : null}
-      />
+      {blameGutterOpen && (
+        <BlameGutterCell
+          path={path}
+          side={side}
+          line={number}
+          prevLine={prevLine ? (side === "LEFT" ? prevLine.oldNumber : prevLine.newNumber) : null}
+        />
+      )}
       <GutterCell
         path={path}
         side={side}
@@ -7254,9 +7280,49 @@ const BLAME_GUTTER_WIDTH = 200;
  * width measured for real — see the scan in `FileDiffBody`. */
 const WIDEST_LINE_SAMPLE = 3;
 
-/** One split code column's width: its share of whatever's left after both gutters. */
-const splitCodeWidth = (percent: number): string =>
-  `calc((100% - ${2 * GUTTER_WIDTH}px) * ${percent / 100})`;
+/**
+ * Split view's geometry, the one definition every split width reads (the
+ * colgroup, its per-frame repaint, the resize handle, the scrollbars and the
+ * wrap estimates): each side's fixed columns (`splitColumnLayout`: the blame
+ * column when open, then the gutter) and its code column's share of the rest.
+ */
+const splitFixedWidth = (blameOpen: boolean): number =>
+  GUTTER_WIDTH + (blameOpen ? BLAME_GUTTER_WIDTH : 0);
+
+/** Split view's code columns, in px, for a table `widthPx` wide (see `splitFixedWidth`). */
+export const splitGeometry = (
+  widthPx: number,
+  ratio: number,
+  blameOpen: boolean,
+): { fixed: number; left: number; right: number } => {
+  const fixed = splitFixedWidth(blameOpen);
+  const codeTotal = Math.max(0, widthPx - 2 * fixed);
+  const left = codeTotal * (ratio / 100);
+  return { fixed, left, right: codeTotal - left };
+};
+
+/**
+ * The split scrollbars' widths: each bar spans its whole side (fixed columns
+ * and code), and its spacer the side's fixed columns plus its widest line, so
+ * a bar scrolls exactly as far as that line overflows its code column.
+ */
+export const splitScrollbarWidths = (
+  geometry: { fixed: number; left: number; right: number },
+  content: { left: number; right: number },
+): { leftBar: number; leftSpacer: number; rightBar: number; rightSpacer: number } => {
+  const leftBar = geometry.fixed + geometry.left;
+  const rightBar = geometry.fixed + geometry.right;
+  return {
+    leftBar,
+    leftSpacer: Math.max(leftBar, geometry.fixed + content.left),
+    rightBar,
+    rightSpacer: Math.max(rightBar, geometry.fixed + content.right),
+  };
+};
+
+/** One split code column's width before the table is measured, as a `calc()` (see `splitGeometry`). */
+const splitCodeWidth = (percent: number, blameOpen: boolean): string =>
+  `calc((100% - ${2 * splitFixedWidth(blameOpen)}px) * ${percent / 100})`;
 
 /**
  * Tracks the width available to a split table via `ResizeObserver`, and hands
@@ -7441,16 +7507,13 @@ export const SplitColgroup = ({
    * plain px on every resize frame without going through React. */
   colgroupRef?: RefObject<HTMLTableColElement | null>;
 }): ReactNode => {
-  const blameExtra = blameOpen ? 2 * BLAME_GUTTER_WIDTH : 0;
   let leftCode: number | string;
   let rightCode: number | string;
   if (tableWidthPx !== null) {
-    const codeTotal = Math.max(0, tableWidthPx - 2 * GUTTER_WIDTH - blameExtra);
-    leftCode = codeTotal * (ratio / 100);
-    rightCode = codeTotal - leftCode;
+    ({ left: leftCode, right: rightCode } = splitGeometry(tableWidthPx, ratio, Boolean(blameOpen)));
   } else {
-    leftCode = splitCodeWidth(ratio);
-    rightCode = splitCodeWidth(100 - ratio);
+    leftCode = splitCodeWidth(ratio, Boolean(blameOpen));
+    rightCode = splitCodeWidth(100 - ratio, Boolean(blameOpen));
   }
   const layout = splitColumnLayout(Boolean(blameOpen));
   const width = (column: SplitColumn, code: number | string): number | string =>
@@ -7502,16 +7565,22 @@ const UnifiedColgroup = ({
  * string React would have rendered, or the two disagree about where the handle
  * lives.
  */
-const splitHandleLeft = (ratio: number): string =>
-  `calc(${GUTTER_WIDTH}px + (100% - ${2 * GUTTER_WIDTH}px) * ${ratio / 100})`;
+const splitHandleLeft = (ratio: number, blameOpen: boolean): string => {
+  const fixed = splitFixedWidth(blameOpen);
+  // The boundary: the left side's fixed columns, then its code share.
+  return `calc(${fixed}px + (100% - ${2 * fixed}px) * ${ratio / 100})`;
+};
 
 export const SplitResizeHandle = ({
   ratio,
+  blameOpen = false,
   onLiveRatio,
   onChange,
   onReset,
 }: {
   ratio: number;
+  /** Whether each side has a blame column before its gutter (`splitGeometry`). */
+  blameOpen?: boolean;
   /**
    * Paints a mid-drag ratio straight to the DOM (see `paintSplitRatio`).
    * Called at most once per animation frame.
@@ -7555,7 +7624,8 @@ export const SplitResizeHandle = ({
      * thousands of rows tall.
      */
     const rect = table.getBoundingClientRect();
-    const usable = rect.width - 2 * GUTTER_WIDTH;
+    const fixed = splitFixedWidth(blameOpen);
+    const usable = rect.width - 2 * fixed;
     if (usable <= 0) return;
     const dragPointer = event.pointerId;
     reader?.hold(LAYOUT_CORRECTION_MS);
@@ -7579,12 +7649,12 @@ export const SplitResizeHandle = ({
       onLiveRatio(latest);
       // A plain px offset while the pointer is down, so the handle tracks it
       // without a React render.
-      self.style.left = `${GUTTER_WIDTH + usable * (latest / 100)}px`;
+      self.style.left = `${fixed + usable * (latest / 100)}px`;
       reader?.extend(LAYOUT_CORRECTION_MS);
     };
     const move = (moveEvent: PointerEvent): void => {
       if (moveEvent.pointerId !== dragPointer) return;
-      const x = moveEvent.clientX - rect.left - GUTTER_WIDTH;
+      const x = moveEvent.clientX - rect.left - fixed;
       const next = Math.min(90, Math.max(10, (x / usable) * 100));
       if (next === latest) return;
       latest = next;
@@ -7625,7 +7695,7 @@ export const SplitResizeHandle = ({
        * double-clicking could not recover because resetting to a ratio that is
        * already 50 is likewise a no-op for React.
        */
-      self.style.left = splitHandleLeft(latest);
+      self.style.left = splitHandleLeft(latest, blameOpen);
       onChange(latest);
       reader?.extend(LAYOUT_CORRECTION_MS);
     };
@@ -7649,7 +7719,7 @@ export const SplitResizeHandle = ({
         aria-valuemin={10}
         aria-valuemax={90}
         tabIndex={0}
-        style={{ left: splitHandleLeft(ratio) }}
+        style={{ left: splitHandleLeft(ratio, blameOpen) }}
         aria-label="Drag to resize the split"
         onPointerDown={onPointerDown}
         onKeyDown={(event) => {
@@ -7664,7 +7734,7 @@ export const SplitResizeHandle = ({
           event.stopPropagation();
           // Open the layout-intent window BEFORE mutating column widths (AGENTS.md §3.1 #1 & #4).
           reader?.hold(LAYOUT_CORRECTION_MS);
-          event.currentTarget.style.left = splitHandleLeft(next);
+          event.currentTarget.style.left = splitHandleLeft(next, blameOpen);
           onChange(next);
         }}
         onDoubleClick={() => {
@@ -8062,15 +8132,9 @@ const useDiffTableGeometry = ({
     const ratio = ratioRef.current;
     if (currentView !== "split") return;
     lastPaintedWidthRef.current = widthPx;
-    const blameExtra = blameOpen ? 2 * BLAME_GUTTER_WIDTH : 0;
-    // Columns: blame-adjusted (mirrors `SplitColgroup`).
-    const colTotal = Math.max(0, widthPx - 2 * GUTTER_WIDTH - blameExtra);
-    const left = colTotal * (ratio / 100);
-    const right = colTotal - left;
-    // Scrollbars: NOT blame-adjusted (mirrors `codeTotal` below).
-    const barTotal = Math.max(0, widthPx - 2 * GUTTER_WIDTH);
-    const barLeft = barTotal * (ratio / 100);
-    const barRight = barTotal - barLeft;
+    // The same geometry `SplitColgroup` and the rendered scrollbars read.
+    const geometry = splitGeometry(widthPx, ratio, blameOpen);
+    const { left, right } = geometry;
     const cols = colgroupRef.current?.children;
     if (cols) {
       // [(blame), gutter, leftCode, (blame), gutter, rightCode] — same order
@@ -8082,20 +8146,16 @@ const useDiffTableGeometry = ({
     }
     const leftBar = leftScrollbarRef.current;
     const rightBar = rightScrollbarRef.current;
-    const content = contentWidthsRef.current;
+    const bars = splitScrollbarWidths(geometry, contentWidthsRef.current);
     if (leftBar) {
-      leftBar.style.width = `${GUTTER_WIDTH + barLeft}px`;
+      leftBar.style.width = `${bars.leftBar}px`;
       const spacer = leftBar.firstElementChild;
-      if (spacer instanceof HTMLElement) {
-        spacer.style.width = `${Math.max(GUTTER_WIDTH + barLeft, GUTTER_WIDTH + content.left)}px`;
-      }
+      if (spacer instanceof HTMLElement) spacer.style.width = `${bars.leftSpacer}px`;
     }
     if (rightBar) {
-      rightBar.style.width = `${GUTTER_WIDTH + barRight}px`;
+      rightBar.style.width = `${bars.rightBar}px`;
       const spacer = rightBar.firstElementChild;
-      if (spacer instanceof HTMLElement) {
-        spacer.style.width = `${Math.max(GUTTER_WIDTH + barRight, GUTTER_WIDTH + content.right)}px`;
-      }
+      if (spacer instanceof HTMLElement) spacer.style.width = `${bars.rightSpacer}px`;
     }
   }, []);
 
@@ -8141,11 +8201,10 @@ const useDiffTableGeometry = ({
     [paintSplitWidth],
   );
 
-  const codeTotal = Math.max(0, (tableWidthPx ?? 800) - 2 * GUTTER_WIDTH);
-  const leftPx = codeTotal * (splitRatio / 100);
-  const rightPx = codeTotal - leftPx;
-  const leftColWidth = GUTTER_WIDTH + leftPx;
-  const rightColWidth = GUTTER_WIDTH + rightPx;
+  const scrollbarWidths = splitScrollbarWidths(
+    splitGeometry(tableWidthPx ?? 800, splitRatio, blameGutterOpen),
+    splitContentWidths,
+  );
 
   const setCombinedWrapRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -8178,8 +8237,7 @@ const useDiffTableGeometry = ({
     wrapChars,
     paintSplitRatio,
     commitSplitRatio,
-    leftColWidth,
-    rightColWidth,
+    scrollbarWidths,
     setCombinedWrapRef,
   };
 };
@@ -8376,13 +8434,11 @@ const DiffFileContent = ({
     leftScrollbarRef,
     rightScrollbarRef,
     colgroupRef,
-    splitContentWidths,
     tableWidthPx,
     wrapChars,
     paintSplitRatio,
     commitSplitRatio,
-    leftColWidth,
-    rightColWidth,
+    scrollbarWidths,
     setCombinedWrapRef,
   } = geometry;
 
@@ -8587,7 +8643,8 @@ const DiffFileContent = ({
                   const side =
                     cell?.getAttribute("data-side") ??
                     (event.clientX <
-                    (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
+                    (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) +
+                      scrollbarWidths.leftBar
                       ? "LEFT"
                       : "RIGHT");
                   if (side === "LEFT" && leftScrollbarRef.current) {
@@ -8655,6 +8712,7 @@ const DiffFileContent = ({
                 {effective === "split" && (
                   <SplitResizeHandle
                     ratio={splitRatio}
+                    blameOpen={blameGutterOpen}
                     onLiveRatio={paintSplitRatio}
                     onChange={commitSplitRatio}
                     onReset={() => commitSplitRatio(50)}
@@ -8672,7 +8730,7 @@ const DiffFileContent = ({
                       data-testid="split-scrollbar-left"
                       data-split-scrollbar="left"
                       ref={leftScrollbarRef}
-                      style={{ width: leftColWidth }}
+                      style={{ width: scrollbarWidths.leftBar }}
                       onScroll={(e) => {
                         wrapContainerRef.current?.style.setProperty(
                           "--split-scroll-left",
@@ -8682,7 +8740,7 @@ const DiffFileContent = ({
                     >
                       <div
                         style={{
-                          width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
+                          width: scrollbarWidths.leftSpacer,
                           height: 1,
                         }}
                       />
@@ -8692,7 +8750,7 @@ const DiffFileContent = ({
                       data-testid="split-scrollbar-right"
                       data-split-scrollbar="right"
                       ref={rightScrollbarRef}
-                      style={{ width: rightColWidth }}
+                      style={{ width: scrollbarWidths.rightBar }}
                       onScroll={(e) => {
                         wrapContainerRef.current?.style.setProperty(
                           "--split-scroll-right",
@@ -8702,7 +8760,7 @@ const DiffFileContent = ({
                     >
                       <div
                         style={{
-                          width: Math.max(rightColWidth, GUTTER_WIDTH + splitContentWidths.right),
+                          width: scrollbarWidths.rightSpacer,
                           height: 1,
                         }}
                       />
@@ -8924,12 +8982,13 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
 
   const fileBlame = useRepoFileBlame(repoPath, path, oid, blameGutterOpen);
   const blameMap = useBlameMap(fileBlame.data);
-  // The LEFT side is blamed at the diff's own left rev, under its old path.
+  // The LEFT side is blamed at the commit holding its blob (the diff's
+  // parent), under its old path; a side no commit holds has no blame.
   const basePath = file.oldPath ?? path;
   const baseBlame = useRepoFileBlame(
     repoPath,
     basePath,
-    diffRevs.left,
+    leftCommit,
     blameGutterOpen && file.status !== "added",
   );
   const baseBlameMap = useBlameMap(baseBlame.data);
@@ -9070,12 +9129,14 @@ export const FileDiffBody = memo(function FileDiffBody({
   const blameRev = rowRevs?.right ?? null;
   const fileBlame = useFileBlame(path, blameRev, blameGutterOpen);
   const blameMap = useBlameMap(fileBlame.data);
-  // The LEFT side is blamed at the rows' own left rev, under its old path.
+  // The LEFT side is blamed at the commit the server says holds its blob
+  // (`leftCommit`), not at the rows' left rev: that can be a replayed tree,
+  // which `git blame` cannot read. No such commit, no LEFT blame.
   const blameBasePath = file?.oldPath ?? path;
   const baseBlame = useFileBlame(
     blameBasePath,
-    rowRevs?.left ?? null,
-    blameGutterOpen && file !== null && file.status !== "added",
+    file?.leftCommit ?? null,
+    blameGutterOpen && file?.leftCommit !== undefined,
   );
   const baseBlameMap = useBlameMap(baseBlame.data);
   const blameRepoPath = pr?.repoPath ?? session?.repo ?? "";

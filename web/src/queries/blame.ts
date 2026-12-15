@@ -104,13 +104,15 @@ export const useRepoFileBlame = (
   const scope = useReadScope();
   const ready = path !== null && rev !== null && repoPath !== "";
   const options = useMemo(() => {
-    if (!ready) {
+    // Disabled reads no cache either (as `useFileBlame`): a closed gutter
+    // must not map a payload left over from when it was open.
+    if (!ready || !enabled) {
       return blameDisabledQueryOptions;
     }
     const query = repoFileBlameQuery(scope, repoPath, path, rev, ignoreRevs);
     return {
       ...query,
-      enabled: enabled && ready,
+      enabled: true,
     };
   }, [ready, scope, repoPath, path, rev, ignoreRevs, enabled]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion

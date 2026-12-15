@@ -7,7 +7,7 @@ import { diffKey, fileBlameKey, notesKey, reviewKey, sessionKey } from "../queri
 import * as largeDiff from "../lib/largeDiff.ts";
 import { useUi } from "../store.ts";
 import { emptyNotes, emptyReview, fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
-import { DiffPane } from "./DiffPane.tsx";
+import { DiffPane, SplitResizeHandle, splitGeometry, splitScrollbarWidths } from "./DiffPane.tsx";
 
 const ROWS = 200;
 
@@ -319,121 +319,204 @@ const blame = (line: number, author: string) => ({
 describe("the blame gutter", () => {
   afterEach(() => cleanup());
 
-  const renderGutter = async (
-    view: "unified" | "split",
-    baseLines: ReturnType<typeof blame>[] | null,
-  ): Promise<void> => {
+  type Line = {
+    type: "add" | "del" | "context";
+    oldNumber: number | null;
+    newNumber: number | null;
+    text: string;
+  };
+  const DEFAULT_LINES: Line[] = [
+    { type: "del", oldNumber: 4, newNumber: null, text: "gone" },
+    { type: "context", oldNumber: 5, newNumber: 7, text: "unchanged" },
+    { type: "add", oldNumber: null, newNumber: 8, text: "fresh" },
+  ];
+  const DEFAULT_HEAD = [
+    blame(4, "head-four"),
+    blame(5, "head-five"),
+    blame(7, "ctx"),
+    blame(8, "added"),
+  ];
+
+  /**
+   * Renders one file whose rows' left rev is a replayed tree (`revs.left`)
+   * while the server names `base-commit` as the commit holding its left blob
+   * (`leftCommit`): LEFT blame is only ever read at the latter.
+   */
+  const renderGutter = async ({
+    view,
+    baseLines,
+    lines = DEFAULT_LINES,
+    headLines = DEFAULT_HEAD,
+    leftCommit = "base-commit",
+  }: {
+    view: "unified" | "split";
+    baseLines: ReturnType<typeof blame>[] | null;
+    lines?: Line[];
+    headLines?: ReturnType<typeof blame>[];
+    leftCommit?: string;
+  }): Promise<void> => {
     client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
-    resetUi({
-      scope: "head",
-      path: "src/widget.ts",
-      hideWhitespace: true,
-      booted: true,
-      view,
-    });
+    resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true, booted: true, view });
     const session = makeSession();
+    const snapshotId = session.snapshotId ?? "unbound";
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), {
-      revs: { left: "base-sha", right: "head-sha" },
+      revs: { left: "replayed-tree", right: "head-sha" },
       whitespaceOnly: false,
       files: [
         {
           ...diff.files[0]!,
+          leftCommit,
           additions: 1,
           deletions: 1,
-          hunks: [
-            {
-              header: "",
-              oldStart: 4,
-              newStart: 6,
-              lines: [
-                { type: "del", oldNumber: 4, newNumber: null, text: "gone" },
-                { type: "context", oldNumber: 5, newNumber: 7, text: "unchanged" },
-                { type: "add", oldNumber: null, newNumber: 8, text: "fresh" },
-              ],
-            },
-          ],
+          hunks: [{ header: "", oldStart: 4, newStart: 6, lines }],
         },
       ],
     });
-    client.setQueryData(
-      fileBlameKey(fixtureRef, session.snapshotId ?? "unbound", "src/widget.ts", session.head),
-      {
-        path: "src/widget.ts",
-        rev: session.head,
-        from: 1,
-        to: 8,
-        history: "full",
-        // Head lines 4 and 5 are other lines than the deleted old 4 and the context's old 5.
-        lines: [blame(4, "head-four"), blame(5, "head-five"), blame(7, "ctx"), blame(8, "added")],
-      },
-    );
+    client.setQueryData(fileBlameKey(fixtureRef, snapshotId, "src/widget.ts", session.head), {
+      path: "src/widget.ts",
+      rev: session.head,
+      from: 1,
+      to: 8,
+      history: "full",
+      lines: headLines,
+    });
     if (baseLines) {
-      client.setQueryData(
-        fileBlameKey(fixtureRef, session.snapshotId ?? "unbound", "src/widget.ts", "base-sha"),
-        {
-          path: "src/widget.ts",
-          rev: "base-sha",
-          from: 1,
-          to: 5,
-          history: "full",
-          lines: baseLines,
-        },
-      );
+      const base = { path: "src/widget.ts", from: 1, to: 5, history: "full", lines: baseLines };
+      client.setQueryData(fileBlameKey(fixtureRef, snapshotId, "src/widget.ts", "base-commit"), {
+        ...base,
+        rev: "base-commit",
+      });
+      // What a blame at the replayed tree would say, were it ever asked for.
+      client.setQueryData(fileBlameKey(fixtureRef, snapshotId, "src/widget.ts", "replayed-tree"), {
+        ...base,
+        rev: "replayed-tree",
+        lines: baseLines.map((line) => ({ ...line, author: `tree-${line.author}` })),
+      });
     }
     act(() => useUi.setState({ blameGutterOpen: true }));
     render(<DiffPane />, { wrapper });
     await frame();
   };
+  const blameCell = (row: Element, side?: "LEFT" | "RIGHT"): HTMLElement =>
+    row.querySelector<HTMLElement>(`[data-blame-col]${side ? `[data-side="${side}"]` : ""}`)!;
+  const shownCells = (side: "LEFT" | "RIGHT"): HTMLElement[] => [
+    ...document.querySelectorAll<HTMLElement>(
+      `[data-blame-col][data-blame-oid][data-side="${side}"]`,
+    ),
+  ];
 
   it("shows head blame only on lines the head has, never by an old line number", async () => {
-    await renderGutter("unified", null);
+    await renderGutter({ view: "unified", baseLines: null });
     const deleted = document.querySelector<HTMLElement>('tr[data-left-key="LEFT:4"]')!;
-    expect(deleted.querySelector("td.blame-col")?.classList.contains("empty")).toBe(true);
+    expect(blameCell(deleted).dataset.blameOid).toBeUndefined();
     expect(deleted.textContent).not.toContain("head-four");
-    expect(deleted.querySelector(".blame-gutter-stripe")).toBeNull();
     const context = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:7"]')!;
-    expect(context.querySelector("td.blame-col")?.textContent).toContain("ctx");
-    expect(context.querySelector('td.num[data-side="LEFT"] .blame-gutter-stripe')).toBeNull();
+    expect(blameCell(context).textContent).toContain("ctx");
     expect(document.body.textContent).not.toContain("head-five");
   });
 
   it("shows a deleted line the base's blame, by its old line number (unified)", async () => {
-    await renderGutter("unified", [blame(4, "base-four"), blame(5, "base-five")]);
+    await renderGutter({
+      view: "unified",
+      baseLines: [blame(4, "base-four"), blame(5, "base-five")],
+    });
     const deleted = document.querySelector<HTMLElement>('tr[data-left-key="LEFT:4"]')!;
-    const cell = deleted.querySelector<HTMLElement>("td.blame-col")!;
-    expect(cell.classList.contains("empty")).toBe(false);
+    const cell = blameCell(deleted);
     expect(cell.dataset.side).toBe("LEFT");
     expect(cell.textContent).toContain("base-four");
     expect(document.body.textContent).not.toContain("head-four");
     // A context row is RIGHT in unified: its one blame cell stays the head's.
     const context = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:7"]')!;
-    expect(context.querySelector("td.blame-col")?.textContent).toContain("ctx");
+    expect(blameCell(context).textContent).toContain("ctx");
     expect(document.body.textContent).not.toContain("base-five");
   });
 
+  it("blames the LEFT side at the file's leftCommit, never at a replayed left rev", async () => {
+    await renderGutter({ view: "unified", baseLines: [blame(4, "base-four")] });
+    expect(document.body.textContent).toContain("base-four");
+    expect(document.body.textContent).not.toContain("tree-base-four");
+  });
+
   it("gives each split side its own blame column, at its own rev", async () => {
-    await renderGutter("split", [blame(4, "base-four"), blame(5, "base-five")]);
-    const leftCells = [
-      ...document.querySelectorAll<HTMLElement>('td.blame-col[data-side="LEFT"]:not(.empty)'),
-    ];
-    const rightCells = [
-      ...document.querySelectorAll<HTMLElement>('td.blame-col[data-side="RIGHT"]:not(.empty)'),
-    ];
-    expect(leftCells.map((cell) => cell.textContent)).toEqual([
+    await renderGutter({
+      view: "split",
+      baseLines: [blame(4, "base-four"), blame(5, "base-five")],
+    });
+    expect(shownCells("LEFT").map((cell) => cell.textContent)).toEqual([
       expect.stringContaining("base-four"),
       expect.stringContaining("base-five"),
     ]);
-    expect(rightCells.map((cell) => cell.textContent)).toEqual([
+    expect(shownCells("RIGHT").map((cell) => cell.textContent)).toEqual([
       expect.stringContaining("ctx"),
       expect.stringContaining("added"),
     ]);
     // One <col> per column: blame, gutter, code on each side.
-    const table = leftCells[0]!.closest("table")!;
+    const table = shownCells("LEFT")[0]!.closest("table")!;
     expect(table.querySelectorAll("colgroup > col")).toHaveLength(6);
+  });
+
+  it("a LEFT blame cell's click focuses its own line, not the row's RIGHT one", async () => {
+    await renderGutter({
+      view: "split",
+      baseLines: [blame(4, "base-four")],
+      lines: [
+        { type: "del", oldNumber: 4, newNumber: null, text: "old" },
+        { type: "add", oldNumber: null, newNumber: 6, text: "new" },
+      ],
+      headLines: [blame(6, "head-six")],
+    });
+    fireEvent.click(shownCells("LEFT")[0]!);
+    expect(useUi.getState().focusLine).toBe("LEFT:4");
+  });
+
+  it("a deleted line after a context row of the same base commit still shows its commit (unified)", async () => {
+    // The context row shows its HEAD blame (ctx); its base blame (base-run) is
+    // never shown, so the deleted line below starts its own run.
+    await renderGutter({
+      view: "unified",
+      baseLines: [blame(4, "base-run"), blame(5, "base-run")],
+      lines: [
+        { type: "context", oldNumber: 4, newNumber: 6, text: "kept" },
+        { type: "del", oldNumber: 5, newNumber: null, text: "gone" },
+      ],
+      headLines: [blame(6, "ctx")],
+    });
+    const deleted = document.querySelector<HTMLElement>('tr[data-left-key="LEFT:5"]')!;
+    expect(blameCell(deleted).textContent).toContain("base-run");
+  });
+});
+
+describe("split view geometry with the blame gutter open", () => {
+  afterEach(() => cleanup());
+
+  it("gives each side's fixed columns the blame column too", () => {
+    // 1200px, 50/50: (1200 - 2 × (56 + 200)) / 2 per code column.
+    expect(splitGeometry(1200, 50, true)).toEqual({ fixed: 256, left: 344, right: 344 });
+    expect(splitGeometry(1200, 50, false)).toEqual({ fixed: 56, left: 544, right: 544 });
+  });
+
+  it("lets a scrollbar scroll exactly as far as its widest line overflows", () => {
+    const bars = splitScrollbarWidths(splitGeometry(1200, 50, true), { left: 500, right: 100 });
+    expect(bars.leftSpacer - bars.leftBar).toBe(500 - 344);
+    expect(bars.rightSpacer - bars.rightBar).toBe(0);
+  });
+
+  it("puts the resize handle on the code boundary, past the left blame column", () => {
+    render(
+      <SplitResizeHandle
+        ratio={30}
+        blameOpen
+        onLiveRatio={() => {}}
+        onChange={() => {}}
+        onReset={() => {}}
+      />,
+    );
+    const handle = document.querySelector<HTMLElement>('[role="separator"]')!;
+    expect(handle.style.left).toBe("calc(256px + 0.3 * (100% - 512px))");
   });
 });
