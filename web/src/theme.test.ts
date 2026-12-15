@@ -125,9 +125,9 @@ describe("theme", () => {
       expect(document.documentElement.dataset.themeFamily).toBe("paper");
     });
 
-    it("falls back to the default family when the stored id is unknown/garbage", () => {
+    it("falls back to the default family when the stored family is retired or unknown", () => {
       stubMatchMedia(false); // light
-      localStorage.setItem(LIGHT_THEME_STORAGE_KEY, "not-a-real-family");
+      localStorage.setItem(LIGHT_THEME_STORAGE_KEY, "purrcelain");
       localStorage.setItem(DARK_THEME_STORAGE_KEY, "also-garbage");
       initTheme();
       expect(useTheme.getState()).toMatchObject({

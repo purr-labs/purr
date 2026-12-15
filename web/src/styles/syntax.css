@@ -5,12 +5,14 @@
    palette colors, with .hl-section sharing --hl-attr's hue. */
 .hl-keyword {
   color: var(--hl-keyword);
+  font-weight: var(--hl-keyword-weight, inherit);
 }
 .hl-fn {
   color: var(--hl-fn);
 }
 .hl-type {
   color: var(--hl-type);
+  font-style: var(--hl-type-style, inherit);
 }
 .hl-attr {
   color: var(--hl-attr);
@@ -26,6 +28,7 @@
 }
 .hl-tag {
   color: var(--hl-tag);
+  font-weight: var(--hl-tag-weight, inherit);
 }
 .hl-bullet {
   color: var(--hl-builtin);
@@ -63,6 +66,11 @@
 /* Inside a Markdown code fence, syntax highlighting arrives after the comment
    has rendered inside a diff row, so it must change colours only, never font
    metrics or row height (spec §5.1). */
+.hl-fence {
+  --hl-keyword-weight: initial;
+  --hl-tag-weight: initial;
+  --hl-type-style: initial;
+}
 .hl-fence .hl-section,
 .hl-fence .hl-strong,
 .hl-fence .hl-emphasis {

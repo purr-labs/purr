@@ -44,50 +44,59 @@
   --hl-tag: #0d6658;
 }
 
-/* Purrcelain (kiln-fired kaolin & celadon glaze): crisp glazed bone-china
-   canvas (`#fbfdfc`) with misty celadon stoneware rails (`#ebf2ef`) and
-   vitrified white raised sheets (`#ffffff`), Qinghua cobalt primary CTAs
-   (`#134ec2`) and vivid cobalt accents (`#1554cf`), pinned celadon/blush
-   diff washes, and high-chroma ceramic overglaze syntax hues (`--hl-fn` Qinghua
-   cobalt `#0e50c4`, `--hl-type` kintsugi ochre `#725200`, `--hl-attr` imperial
-   orchid `#7d22c2`, rouge-de-fer `--hl-keyword` `#c41e2e`, celadon-jade
-   `--hl-string` `#0b6c42`, kiln-terracotta `--hl-builtin` `#a62f00`, and
-   peacock-turquoise `--hl-tag` `#076678`). */
-[data-theme="light"][data-theme-family="purrcelain"] {
-  --bg: #fbfdfc;
-  --bg-sunken: #ebf2ef;
-  --bg-raised: #ffffff;
-  --border: #bfd0ca;
-  --border-muted: #d7e3df;
-  --text: #121b1e;
-  --text-muted: #4a5d63;
-  --accent: #1554cf;
+/* Purrsian: pale sand with deeper sandstone rails, turquoise controls,
+   and mint and coral washes for additions and deletions. */
+[data-theme="light"][data-theme-family="purrsian"] {
+  --bg: #f5eddb;
+  --bg-sunken: #efe5cf;
+  --bg-raised: #fff9ed;
+  --border: #cdbfa4;
+  --border-muted: #dfd3ba;
+  --text: #2b231c;
+  --text-muted: #423c32;
+  --placeholder-color: #615645;
+  --check-border: var(--text-muted);
+  --browse-control-opacity: 0.85;
+  --browse-no-checks-color: var(--text-muted);
+  /* Named session groups keep their colors when status colors change. */
+  --tab-group-blue: #0043d3;
+  --tab-group-purple: #7823a8;
+  --tab-group-teal: #00605c;
+  --tab-group-green: #2a640f;
+  --tab-group-amber: #754b00;
+  --tab-group-coral: #a42617;
+  --tab-group-gray: #4e5766;
+  --tab-group-pink: #a00056;
+  --line-number-color: var(--text-muted);
+  --accent: #004a49;
   --accent-fg: #ffffff;
-  --primary: #134ec2;
+  --primary: #146864;
   --primary-fg: #ffffff;
   --primary-hover-mix: #000000;
   --comment-pin-bg: var(--primary);
   --comment-pin-fg: var(--primary-fg);
-  --green: #0e7750;
-  --red: #c82028;
-  --yellow: #855600;
-  --purple: #7c34b5;
+  --green: #005026;
+  --red: #861412;
+  --yellow: #633d00;
+  --purple: #662678;
   --green-fg: #ffffff;
   --red-fg: #ffffff;
-  --add-bg: #e7f9f0;
-  --add-gutter: #c8f0dc;
-  --add-emph: #b4e9cf;
-  --del-bg: #fdeced;
-  --del-gutter: #fad6d8;
-  --del-emph: #f8c6c9;
-  --hl-keyword: #c41e2e;
-  --hl-fn: #0e50c4;
-  --hl-type: #725200;
-  --hl-attr: #7d22c2;
-  --hl-string: #0b6c42;
-  --hl-builtin: #a62f00;
-  --hl-comment: #506268;
-  --hl-tag: #076678;
+  --add-bg: #b5ebd0;
+  --add-gutter: #89d9af;
+  --add-emph: #77e0a5;
+  --del-bg: #ffd3cd;
+  --del-gutter: #ffaea3;
+  --del-emph: #ffbab1;
+  --find-match-bg: #d4c9fc;
+  --occurrence-bg: #f8d687;
+  --hl-keyword: #9f2105;
+  --hl-fn: #0043d3;
+  --hl-type: #8000c2;
+  --hl-attr: #005c44;
+  --hl-string: #206000;
+  --hl-builtin: #9f0047;
+  --hl-comment: #5b5045;
+  --hl-tag: #6c4e00;
 }
 
 /* Tint-only: every other token in this family already resolves correctly
@@ -623,9 +632,30 @@
   --del-emph: color-mix(in srgb, var(--red) 32%, var(--bg));
 }
 
-/* Per-family colorblind emph overrides: three attribute selectors' worth of
+/* Per-family colorblind overrides: three attribute selectors' worth of
    specificity beats both the family block and the colorblind block above, so
    these always win when both attributes match, regardless of source order. */
+[data-theme="light"][data-theme-family="purrsian"][data-color-vision="colorblind"] {
+  --green: #003e93;
+  --red: #703300;
+  --add-bg: #bfdfff;
+  --add-gutter: #8bc1f7;
+  --add-emph: #98ceff;
+  --del-bg: #ffd9ac;
+  --del-gutter: #f7b571;
+  --del-emph: #ffbf7c;
+  --find-match-bg: #cccec9;
+  --hl-keyword: #9c0a31;
+  --hl-type: #74009b;
+  --hl-attr: #744800;
+  --hl-string: #00532c;
+  --hl-builtin: #005460;
+  --hl-comment: #4c515d;
+  --hl-tag: #4e34ae;
+  --hl-keyword-weight: 700;
+  --hl-tag-weight: 700;
+  --hl-type-style: italic;
+}
 [data-theme="light"][data-theme-family="frost"][data-color-vision="colorblind"] {
   --add-emph: color-mix(in srgb, var(--green) 37%, var(--bg));
 }
