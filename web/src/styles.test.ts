@@ -707,6 +707,32 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
       expect(contrastRatio(fn, resolveToken(props, "--text"))).toBeGreaterThanOrEqual(1.9);
     });
 
+    it("separates types from keywords in imports and declarations", () => {
+      const type = hue(resolveToken(props, "--hl-type"));
+      expect(type).toBeGreaterThanOrEqual(270);
+      expect(type).toBeLessThanOrEqual(295);
+      expect(hueDistance(type, hue(resolveToken(props, "--hl-keyword")))).toBeGreaterThanOrEqual(
+        55,
+      );
+    });
+
+    it("separates chromatic syntax roles from plain text and each other", () => {
+      // Comments intentionally use neutral ink. Markdown reuses these roles.
+      const text = resolveToken(props, "--text");
+      const roles = ["keyword", "fn", "type", "attr", "string", "builtin", "tag"];
+      for (const [i, role] of roles.entries()) {
+        const color = resolveToken(props, `--hl-${role}`);
+        expect(contrastRatio(color, text), `${role} vs text`).toBeGreaterThanOrEqual(1.6);
+        for (const other of roles.slice(i + 1)) {
+          const otherColor = resolveToken(props, `--hl-${other}`);
+          expect(
+            hueDistance(hue(color), hue(otherColor)),
+            `${role} vs ${other}`,
+          ).toBeGreaterThanOrEqual(30);
+        }
+      }
+    });
+
     it("keeps line numbers readable on both gutters", () => {
       expect(ruleBody(".diff-table td.num")).toContain("var(--line-number-color,");
       const ink = resolveToken(props, "--line-number-color");

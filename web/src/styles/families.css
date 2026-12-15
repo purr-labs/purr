@@ -78,12 +78,12 @@
   --occurrence-bg: #f8d687;
   --hl-keyword: #9f2105;
   --hl-fn: #0043d3;
-  --hl-type: #734700;
-  --hl-attr: #8020a5;
-  --hl-string: #00602a;
-  --hl-builtin: #9e004e;
+  --hl-type: #8000c2;
+  --hl-attr: #005c44;
+  --hl-string: #206000;
+  --hl-builtin: #9f0047;
   --hl-comment: #5b5045;
-  --hl-tag: #005b58;
+  --hl-tag: #6c4e00;
 }
 
 /* Tint-only: every other token in this family already resolves correctly
@@ -630,13 +630,13 @@
   --del-gutter: #f7b571;
   --del-emph: #ffbf7c;
   --find-match-bg: #cccec9;
-  --hl-keyword: #96114a;
-  --hl-type: #704500;
-  --hl-attr: #662392;
-  --hl-string: #00544c;
-  --hl-builtin: #8b3100;
+  --hl-keyword: #9c0a31;
+  --hl-type: #74009b;
+  --hl-attr: #744800;
+  --hl-string: #00532c;
+  --hl-builtin: #005460;
   --hl-comment: #4c515d;
-  --hl-tag: #39275d;
+  --hl-tag: #4e34ae;
   --hl-keyword-weight: 700;
   --hl-tag-weight: 700;
   --hl-type-style: italic;
