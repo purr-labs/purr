@@ -10,6 +10,7 @@ import type {
   ChangeOperations,
   ProviderArtifact,
 } from "../providers/operations.ts";
+import { legacyKeyAsGivenOfSlug } from "../providers/github/prKeys.ts";
 import type { ArtifactStore } from "./store.ts";
 
 export const ARTIFACT_PAGE_CAP = 10;
@@ -28,7 +29,7 @@ export const loadArtifactList = async (
 ): Promise<LoadedList> => {
   const items: ProviderArtifact[] = [];
   for (let page = 1; page <= cap; page++) {
-    const key = `${listKey}#${page}`;
+    const key = legacyKeyAsGivenOfSlug(listKey, page);
     const stored = store.page(key);
     let current: { items: readonly ProviderArtifact[]; hasNext: boolean };
     try {
