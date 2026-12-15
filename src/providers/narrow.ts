@@ -37,6 +37,7 @@ const FAMILIES: Readonly<Partial<Record<ProviderCapability, Family>>> = {
   },
   nativeStacks: { fields: { stack: null, stackEntry: null } },
   updateFromBase: { fields: { viewerCanUpdateBranch: false } },
+  draftEdits: { fields: { viewerCanChangeDraft: false } },
   reactions: { fields: { reactionGroups: [], reactions: [] } },
 };
 

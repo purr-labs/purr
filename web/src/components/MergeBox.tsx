@@ -963,7 +963,9 @@ export const MergeBox = (): ReactNode => {
   const rebaseBusy = useInflight(pr ? rebaseStackKey(pr) : null);
   const refreshing = useInflight(pr ? refreshKey(pr) : null);
   const draftBusy = useInflight(pr ? prDraftStateKey(pr) : null);
-  const branchWriteBusy = mergeBusy || autoMergeBusy || updateBusy || rebaseBusy || refreshing;
+  // A stage change is a write on this box too: nothing else in it runs while it does.
+  const branchWriteBusy =
+    mergeBusy || autoMergeBusy || updateBusy || rebaseBusy || refreshing || draftBusy;
   const [updateMethod, setUpdateMethod] = useState<UpdateBranchMethod>("MERGE");
 
   const startRef = useRef<HTMLButtonElement | null>(null);
@@ -1168,17 +1170,10 @@ export const MergeBox = (): ReactNode => {
   const bypassShown =
     !view.startHidden && view.bypass.offered && (view.kind === "merge" || view.kind === "queue");
   const presentation = view.presentation;
-  // Draft/ready is offered to whoever can write here, on an open PR only. The checks read
-  // carries an in-flight draft change at once; the box's own read catches up after.
-  const isDraft = checks?.isDraft ?? payload.isDraft;
-  const draftOffer: "ready" | "draft" | null =
-    !payload.writeAccess || payload.prState !== "OPEN"
-      ? null
-      : isDraft
-        ? "ready"
-        : view.kind === "merge"
-          ? "draft"
-          : null;
+  // The stage change the server offers. Once one is made, the checks read says so at once and
+  // the box's own read catches up after: until it does, its offer is stale and not shown.
+  const draftOffer =
+    (checks?.isDraft ?? payload.isDraft) === payload.isDraft ? payload.draftAction : null;
 
   return (
     <section data-merge-box="" className={mergeClasses.box} aria-label={`Merge #${pr.number}`}>
@@ -1195,9 +1190,13 @@ export const MergeBox = (): ReactNode => {
         )}
       </div>
 
-      {draftOffer === "ready" && (
+      {draftOffer === "mark-ready" && (
         <div className={mergeClasses.actions}>
-          <Button variant="primary" disabled={draftBusy} onClick={() => void setPrDraft(false)}>
+          <Button
+            variant="primary"
+            disabled={branchWriteBusy}
+            onClick={() => void setPrDraft(false)}
+          >
             <ButtonProgress
               busy={draftBusy}
               idleLabel="Ready for review"
@@ -1207,13 +1206,13 @@ export const MergeBox = (): ReactNode => {
         </div>
       )}
 
-      {draftOffer === "draft" && (
+      {draftOffer === "convert-to-draft" && (
         <div className={mergeClasses.toDraft}>
           <span>Still in progress?</span>
           <Button
             variant="quiet"
             size="sm"
-            disabled={draftBusy || branchWriteBusy}
+            disabled={branchWriteBusy}
             onClick={() => void setPrDraft(true)}
           >
             <ButtonProgress busy={draftBusy} idleLabel="Convert to draft" busyLabel="Converting…" />

@@ -12695,11 +12695,8 @@ export const startServer = async ({
     },
 
     /** Marks the PR ready for review (`{ draft: false }`) or converts it to draft (`{ draft: true }`). */
-    // Offered from the merge box only, so it needs `merge`. Not `draftState` here: a route
-    // without a local handler takes its `needs` away from local changes, and a local change
-    // still shows draft state. `setDraft` refuses without `draftState` before any request.
     "POST review/draft": {
-      needs: ["merge"],
+      needs: ["draftEdits"],
       mutation: "github",
       github: {
         session: async (

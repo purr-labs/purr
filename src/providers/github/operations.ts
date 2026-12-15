@@ -502,7 +502,7 @@ export const githubChangeOperations = (
     description: async () => gh.getPullRequestBody((await target()).pullRequestId),
     setDescription: async (body) => gh.updatePullRequestBody((await target()).pullRequestId, body),
     setDraft: async (draft) => {
-      requireCapability(capabilities, "draftState");
+      requireCapability(capabilities, "draftEdits");
       const { pullRequestId } = await target();
       await (draft
         ? gh.convertPullRequestToDraft(pullRequestId)

@@ -1726,6 +1726,12 @@ export interface MergeBoxWire {
       mergeQueueEntry: { id: string; position: number | null; state: string | null } | null;
       viewerCanUpdateBranch: boolean;
       viewerCanMergeAsAdmin: boolean;
+      /**
+       * `viewerCanUpdate`, aliased: whether this viewer may change the PR's stage (its author,
+       * or anyone with write access). Its own name, so narrowing `draftEdits` off touches
+       * nothing else. Absent from older fixtures.
+       */
+      viewerCanChangeDraft?: boolean;
       viewerCanEnableAutoMerge?: boolean;
       viewerCanDisableAutoMerge?: boolean;
       reviewDecision: string | null;
@@ -6399,6 +6405,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       mergeQueueEntry{ id position state }
       viewerCanUpdateBranch
       viewerCanMergeAsAdmin
+      viewerCanChangeDraft: viewerCanUpdate
       viewerCanEnableAutoMerge
       viewerCanDisableAutoMerge
       reviewDecision

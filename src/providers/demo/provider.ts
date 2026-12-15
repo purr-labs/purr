@@ -92,6 +92,7 @@ export const DEMO_COLUMN: ProviderCapabilities = {
   reactions: true,
   updateFromBase: false,
   draftState: false,
+  draftEdits: false,
   attachments: false,
   reviewRequests: false,
   assignees: false,
@@ -742,8 +743,8 @@ const openDemoChange = async (
         state.description = body;
         touch();
       }),
-    // The demo's column has no `draftState`: the draft routes refuse before reaching it.
-    setDraft: async () => requireCapability(capabilities, "draftState"),
+    // The demo's column has no `draftEdits`: the draft route refuses before reaching it.
+    setDraft: async () => requireCapability(capabilities, "draftEdits"),
     timeline: async () => structuredClone(state.timeline),
     pendingReview: async () => (state.pending === null ? null : { ...state.pending }),
     startReview: ({ body, comments = [] }) =>
