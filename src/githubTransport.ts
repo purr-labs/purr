@@ -251,7 +251,8 @@ export const fetchGitHubTransport = (deps: {
     if (request.headers) {
       for (const [key, value] of Object.entries(request.headers)) {
         const lower = key.toLowerCase();
-        if (ALLOWED_HEADERS.has(lower)) {
+        // A conditional read is a GET's: no other method may carry a validator.
+        if (ALLOWED_HEADERS.has(lower) || (lower === "if-none-match" && request.method === "GET")) {
           headers.set(key, value);
         }
       }

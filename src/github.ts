@@ -2040,6 +2040,10 @@ const withDeadline = async <T>(
   }
 };
 
+export type ConditionalResult<T> =
+  | { kind: "modified"; headers: Headers; json: T; validator: string | null }
+  | { kind: "not-modified"; headers: Headers };
+
 export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   const connectivity = clientOptions.connectivity;
   const account = clientOptions.account;
@@ -2167,7 +2171,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   const rest = async <T>(
     lease: Lease,
     request: GitHubRequest,
-    o?: { answers?: "ok" | "all"; bucket?: GitHubBucket },
+    o?: { answers?: "ok" | "all"; bucket?: GitHubBucket; conditional?: true },
   ): Promise<{ status: number; headers: Headers; json: T }> => {
     const isWrite = request.write ?? request.method !== "GET";
     const onPhase = isWrite ? (request.onPhase ?? currentMutationAttempt()?.set) : undefined;
@@ -2203,6 +2207,11 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       json = res.body as unknown as T;
     }
 
+    // A conditional read's 304 means "unchanged", not "moved"; settle() above has recorded its headers.
+    if (o?.conditional && res.status === 304) {
+      return { status: res.status, headers: res.headers, json };
+    }
+
     if (res.status >= 300 && res.status < 400) {
       throw new RepositoryMovedError("repository moved", { cause: apiError });
     }
@@ -2216,6 +2225,31 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
     onPhase?.("accepted");
     return { status: res.status, headers: res.headers, json };
+  };
+
+  /** A GET carrying `validator` as If-None-Match: a 304 is `not-modified`, a 200 brings the new etag. */
+  const restConditional = async <T>(
+    lease: Lease,
+    request: GitHubRequest,
+    validator: string | null,
+    o?: { bucket?: GitHubBucket },
+  ): Promise<ConditionalResult<T>> => {
+    const res = await rest<T>(
+      lease,
+      {
+        ...request,
+        headers:
+          validator === null ? request.headers : { ...request.headers, "If-None-Match": validator },
+      },
+      { bucket: o?.bucket, conditional: true },
+    );
+    if (res.status === 304) return { kind: "not-modified", headers: res.headers };
+    return {
+      kind: "modified",
+      headers: res.headers,
+      json: res.json,
+      validator: res.headers.get("etag"),
+    };
   };
 
   const budget = createGitHubBudget({
@@ -6977,6 +7011,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       graphql: boundGraphql,
       graphqlPages,
       rest,
+      restConditional,
       // createView rebuilt per withLease: we keep createView per withLease because each
       // withLease view must pin its immutable Lease snapshot independently without mutable
       // shared state that could cross-talk between concurrent async operations across
