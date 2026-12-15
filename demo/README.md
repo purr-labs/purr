@@ -67,6 +67,7 @@ non-empty. `rebasedAt` is required on change commits and allowed nowhere else.
 | `reviews`                      | `[{ id, author, state: APPROVED \| CHANGES_REQUESTED \| COMMENTED, at }]` on the first version                                                                                                                                                                                                                                                         |
 | `threads`                      | `[{ id, anchor: { path, text }, resolved, comment: { id, author, at, body, reactions? } }]`, anchored at the first version's head, on a line its diff shows                                                                                                                                                                                            |
 | `conversation`                 | `[{ id, author, at, body, reactions? }]`                                                                                                                                                                                                                                                                                                               |
+| `artifacts`                    | `[{ id, number, name, format: markdown \| html, versions: [{ body, author, at, commit }] }]`, optional. Versions are oldest first. `commit` is an index into the change's commits (0 is the oldest), or `null` for the whole PR. An HTML body is a self-contained page.                                                                                |
 | `inboxThreads`                 | ids of unresolved threads the tour asks the reviewer to work through; at least one                                                                                                                                                                                                                                                                     |
 | `targets`                      | the places the tour points at (below)                                                                                                                                                                                                                                                                                                                  |
 | `names`                        | language-specific words for the tour's prompts. `movedFunction` is required, `flowValue` optional.                                                                                                                                                                                                                                                     |
@@ -106,7 +107,7 @@ characters hashed from everything the change's stored review depends on:
   `pushedAt`;
 - the viewer and the provider's stored-state version.
 
-Nothing else counts. Comment bodies, reactions, the title, order, targets, names and description
+Nothing else counts. Comment bodies, reactions, artifacts, the title, order, targets, names and description
 keep the version, as do how `metadata.json` is formatted, the commit ids and files outside
 `commits/`.
 
