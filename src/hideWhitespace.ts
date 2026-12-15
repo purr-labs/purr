@@ -104,6 +104,8 @@ const pairBlock = (block: Unit[], policy: WhitespacePolicy): Unit[] | null => {
         oldNumber: old.row.oldNumber,
         newNumber: added.row.newNumber,
         text: added.row.text,
+        // The old side still shows its own text (its own indentation).
+        ...(old.row.text === added.row.text ? {} : { oldText: old.row.text }),
       },
       // The marker follows the new side, as git prints `-w` context.
       marker: added.marker,

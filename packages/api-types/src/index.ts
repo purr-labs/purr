@@ -286,7 +286,14 @@ export interface DiffLine {
   type: DiffLineType;
   oldNumber: number | null;
   newNumber: number | null;
+  /** The line's text; a context row's is its new side's. */
   text: string;
+  /**
+   * A context row's old-side text, when it differs from `text`: a
+   * whitespace-only change the whitespace toggle shows as context (a
+   * re-indented line). The old side shows, finds and marks this text.
+   */
+  oldText?: string;
 }
 
 /** A contiguous run of diff lines sharing one `@@` header. */

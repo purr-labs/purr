@@ -127,6 +127,26 @@ void test("code wrapped in a new block reads as the new lines only", async (t) =
   assert.equal(hidden.file!.whitespace, "hidden");
 });
 
+void test("a re-indented line shown as context keeps its old side's own text", async (t) => {
+  const shown = await shownFile(
+    t,
+    lines(["function f() {", "  a();", "  b();", "}"]),
+    lines(["function f() {", "  if (x) {", "    a();", "    b();", "  }", "}"]),
+  );
+  const hidden = hide(shown);
+  const context = hidden.file!.hunks[0]!.lines.filter((l) => l.type === "context");
+  // The old side shows (and marks, finds, selects in) its own indentation.
+  assert.deepEqual(
+    context.map((l) => [l.text, l.oldText]),
+    [
+      ["function f() {", undefined],
+      ["    a();", "  a();"],
+      ["    b();", "  b();"],
+      ["}", undefined],
+    ],
+  );
+});
+
 void test("a whitespace-only change the shown anchors split stays", async (t) => {
   const shown = await shownFile(t, lines(["x", " x"]), lines([" x", "  x"]));
   const hidden = hide(shown);

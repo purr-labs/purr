@@ -878,6 +878,7 @@ import {
   hunkLayout,
   whitespaceMarks,
   splitPairs,
+  lineTextOn,
   effectiveView,
   isImageFilename,
   isMermaidFilename,
@@ -5904,7 +5905,7 @@ const splitPairMarksKey = (
   const f = state.find[pane];
   if (occ === null && !(f !== undefined && f.open)) return "";
   const leftKey = left
-    ? diffCellMarksKey(state, pane, path, "LEFT", left.oldNumber, left.text)
+    ? diffCellMarksKey(state, pane, path, "LEFT", left.oldNumber, lineTextOn(left, "LEFT"))
     : "";
   const rightKey = right
     ? diffCellMarksKey(state, pane, path, "RIGHT", right.newNumber, right.text)
@@ -7013,14 +7014,17 @@ const SplitRow = memo(function SplitRow({
     (leftAnchor !== null && placements.ranges.has(`LEFT:${leftAnchor}`)) ||
     (anchor !== null && placements.ranges.has(`RIGHT:${anchor}`));
   const highlighted = useContext(BlobHighlightContext);
+  // The old side's own text: a re-indented line the whitespace toggle shows
+  // as context has the new side's in `text` (see `DiffLine.oldText`).
+  const leftText = left ? lineTextOn(left, "LEFT") : "";
   const leftBaseHtml = left
-    ? markedLineHtml(lineHtml(highlighted.left, left.oldNumber, left.text, path), leftMarks)
+    ? markedLineHtml(lineHtml(highlighted.left, left.oldNumber, leftText, path), leftMarks)
     : null;
   const leftHtml =
     left && leftBaseHtml !== null
       ? sliceFocus !== null
         ? applySliceTokenMarks(leftBaseHtml, sliceFocus, "LEFT", left.oldNumber)
-        : renderDiffCellHtml(leftBaseHtml, left.text, leftMarksKey)
+        : renderDiffCellHtml(leftBaseHtml, leftText, leftMarksKey)
       : null;
   const rightBaseHtml = right
     ? markedLineHtml(lineHtml(highlighted.right, right.newNumber, right.text, path), rightMarks)

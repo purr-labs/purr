@@ -517,4 +517,66 @@ describe("server highlighting is used only for the blob the diff shows", () => {
       .filter((url) => url.includes("/highlight?") && url.includes("rev=c1oid"));
     expect(asked).toEqual([]);
   });
+
+  // Hiding whitespace shows a re-indented line as context. Its old side shows
+  // the old file's highlighted line (old indentation), so its marks must be
+  // laid out on that text: laid out on the new side's, every occurrence mark,
+  // the one over a selection included, sat shifted by the indent difference.
+  it("marks a re-indented context row's old side on its own text (split)", async () => {
+    const session = makeSession();
+    act(() => useUi.setState({ view: "split" }));
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), {
+      ...diff,
+      files: [
+        {
+          ...diff.files[0]!,
+          additions: 0,
+          deletions: 0,
+          hunks: [
+            {
+              header: "",
+              oldStart: 1,
+              newStart: 1,
+              lines: [
+                {
+                  type: "context",
+                  oldNumber: 1,
+                  newNumber: 1,
+                  text: "    run();",
+                  oldText: "  run();",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    client.setQueryData(highlightKey(fixtureRef, "h", session.head, "src/widget.ts"), {
+      blob: "h",
+      language: "typescript",
+      lines: ["    run();"],
+    });
+    client.setQueryData(highlightKey(fixtureRef, "b", session.base, "src/widget.ts"), {
+      blob: "b",
+      language: "typescript",
+      lines: ["  run();"],
+    });
+    act(() =>
+      useUi.setState({
+        occurrence: { term: "run", wholeWord: true, slotKey: "1:run", at: null },
+      }),
+    );
+    render(<DiffPane />, { wrapper });
+    const left = (): HTMLElement =>
+      document.querySelector<HTMLElement>('tr[data-left-key="LEFT:1"] td.code[data-side="LEFT"]')!;
+    await vi.waitFor(() => expect(left().querySelector("mark")).toBeTruthy());
+    expect(left().textContent).toBe("  run();");
+    const mark = left().querySelector("mark")!;
+    expect(mark.textContent).toBe("run");
+    // What precedes the mark in the cell: exactly the old indentation.
+    const before = document.createRange();
+    before.setStart(left(), 0);
+    before.setEndBefore(mark);
+    expect(before.toString()).toBe("  ");
+  });
 });
