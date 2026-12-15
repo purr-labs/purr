@@ -61,6 +61,7 @@
 
 import type { DiffFile, DiffLine, Side } from "@purr/api-types";
 
+import { lineTextOn } from "./diff.ts";
 import type { EditResult } from "./markdownEditing.ts";
 
 /** One piece of a comment body: prose (markdown) or one suggestion block. */
@@ -255,7 +256,7 @@ export const rangeText = (
       // duplicate row could never fake full coverage of a gappy range.
       if (seen.has(number)) continue;
       seen.add(number);
-      found.push(row.text);
+      found.push(lineTextOn(row, side));
     }
   }
   return { lines: found, complete: seen.size === to - from + 1 };

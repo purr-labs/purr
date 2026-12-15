@@ -502,7 +502,8 @@ describe("split view geometry with the blame gutter open", () => {
 
   it("lets a scrollbar scroll exactly as far as its widest line overflows", () => {
     const bars = splitScrollbarWidths(splitGeometry(1200, 50, true), { left: 500, right: 100 });
-    expect(bars.leftSpacer - bars.leftBar).toBe(500 - 344);
+    // The 344px code column holds 322px of text inside its padding.
+    expect(bars.leftSpacer - bars.leftBar).toBe(500 - 322);
     expect(bars.rightSpacer - bars.rightBar).toBe(0);
   });
 

@@ -1094,7 +1094,36 @@ export const contextRegions = (
 export interface FilledRegion {
   from: number;
   lines: readonly string[];
+  /**
+   * The old side's lines for the same rows, `lines[i]` being old line
+   * `from + i`, when they can read differently: hidden whitespace shows a
+   * re-indented line as an unchanged one (see `oldSideRequest`).
+   */
+  old?: { from: number; lines: readonly string[] };
 }
+
+/**
+ * The old side's lines a new-side region's spliced rows need, or null when
+ * its rows read the same on both sides. They differ only where the diff
+ * hides whitespace (`DiffFile.whitespace`): an unchanged-looking line may be
+ * re-indented, and its old side shows its own text (`DiffLine.oldText`).
+ * Null too when the old span exceeds what one request may ask for.
+ */
+export const oldSideRequest = (
+  hunks: readonly DiffHunk[],
+  region: { from: number; to: number },
+  oldBlob: { rev: string; path: string } | null,
+  whitespace: DiffFile["whitespace"],
+  maxSpan = MAX_CONTEXT_LINES,
+): { rev: string; path: string; from: number; to: number } | null => {
+  if (!oldBlob || whitespace === undefined) return null;
+  // Spliced rows number their old side `n - delta` (see `spliceContext`),
+  // which only grows with `n`: the region's ends bound the old span.
+  const from = Math.max(1, region.from - deltaAtNew(hunks, region.from));
+  const to = region.to - deltaAtNew(hunks, region.to);
+  if (to < from || to - from + 1 > maxSpan) return null;
+  return { rev: oldBlob.rev, path: oldBlob.path, from, to };
+};
 
 /**
  * `file` with synthetic context hunks spliced in for `filled` regions: every
@@ -1127,11 +1156,15 @@ export const spliceContext = <F extends Pick<DiffFile, "hunks">>(
         return;
       }
       present.add(n);
+      const oldNumber = n - deltaAtNew(file.hunks, n);
+      // The old side's own text, when hidden whitespace made it differ.
+      const oldText = region.old?.lines[oldNumber - region.old.from];
       const row: DiffLine = {
         type: "context",
-        oldNumber: n - deltaAtNew(file.hunks, n),
+        oldNumber,
         newNumber: n,
         text,
+        ...(oldText === undefined || oldText === text ? {} : { oldText }),
       };
       // Consecutive on BOTH sides, or a new hunk: with `-U0` hunks in play the
       // old numbers can jump between two adjacent new lines (the lines git

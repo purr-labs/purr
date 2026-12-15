@@ -14,6 +14,7 @@ import {
   contextRegions,
   diffSides,
   MAX_CONTEXT_LINES,
+  oldSideRequest,
   placeThreads,
   presentRows,
   spliceContext,
@@ -563,5 +564,48 @@ describe("the inbox excerpt agrees with the expanded row", () => {
     const paneRow = shown.hunks[1]!.lines.find((l) => l.newNumber === 20)!;
     expect(paneRow).toEqual(excerptRow);
     expect(paneRow.text).toBe("L20");
+  });
+});
+
+// Hidden whitespace shows a re-indented line as unchanged, so a row spliced in
+// from the new blob may read differently on its old side: it carries the old
+// blob's text (`oldText`), as the server's own context rows do, or the old cell
+// shows the old indentation while its marks are laid out on the new.
+describe("spliced context under hidden whitespace", () => {
+  // Old 1..10 / new 1..11: one line added at new 3, so old n is new n + 1 past it.
+  const hunks = [
+    {
+      header: "",
+      oldStart: 2,
+      newStart: 2,
+      lines: [
+        { type: "context" as const, oldNumber: 2, newNumber: 2, text: "a" },
+        { type: "add" as const, oldNumber: null, newNumber: 3, text: "added" },
+        { type: "context" as const, oldNumber: 3, newNumber: 4, text: "b" },
+      ],
+    },
+  ];
+  const oldBlob = { rev: "base", path: "a.ts" };
+
+  it("asks for the old side's lines only when whitespace is hidden", () => {
+    expect(oldSideRequest(hunks, { from: 7, to: 9 }, oldBlob, "hidden")).toEqual({
+      rev: "base",
+      path: "a.ts",
+      from: 6,
+      to: 8,
+    });
+    expect(oldSideRequest(hunks, { from: 7, to: 9 }, oldBlob, undefined)).toBeNull();
+    expect(oldSideRequest(hunks, { from: 7, to: 9 }, null, "hidden")).toBeNull();
+  });
+
+  it("gives a spliced row its old side's text where it differs", () => {
+    const shown = spliceContext({ hunks }, [
+      { from: 7, lines: ["    x();", "same"], old: { from: 6, lines: ["  x();", "same"] } },
+    ]);
+    const spliced = shown.hunks.flatMap((h) => h.lines).filter((l) => (l.newNumber ?? 0) >= 7);
+    expect(spliced).toEqual([
+      { type: "context", oldNumber: 6, newNumber: 7, text: "    x();", oldText: "  x();" },
+      { type: "context", oldNumber: 7, newNumber: 8, text: "same" },
+    ]);
   });
 });

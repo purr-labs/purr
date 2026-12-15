@@ -283,6 +283,21 @@ describe("rangeText", () => {
     expect(rangeText(sample, "LEFT", 2)).toEqual({ lines: ["old two"], complete: true });
   });
 
+  it("reads a re-indented context row's old text on the LEFT side, single- and multi-line", () => {
+    // Hidden whitespace shows a re-indented line as context: its old side shows
+    // the old indentation, so that is what a LEFT suggestion replaces.
+    const reindented = file([
+      { type: "context", oldNumber: 1, newNumber: 1, text: "    run();", oldText: "  run();" },
+      row("context", 2, 2, "done();"),
+    ]);
+    expect(rangeText(reindented, "LEFT", 1)).toEqual({ lines: ["  run();"], complete: true });
+    expect(rangeText(reindented, "LEFT", 2, 1)).toEqual({
+      lines: ["  run();", "done();"],
+      complete: true,
+    });
+    expect(rangeText(reindented, "RIGHT", 1)).toEqual({ lines: ["    run();"], complete: true });
+  });
+
   it("normalizes a reversed range", () => {
     expect(rangeText(sample, "RIGHT", 2, 4)).toEqual({
       lines: ["new two", "new three", "four"],

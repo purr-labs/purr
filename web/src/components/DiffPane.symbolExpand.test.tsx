@@ -340,7 +340,13 @@ const stubLines = (options?: {
           path: params.get("path") ?? "",
           from,
           to,
-          lines: Array.from({ length: to - from + 1 }, (_, i) => makeBlobLineText(from + i)),
+          // The base blob, asked for only under hidden whitespace, is indented
+          // two columns deeper: its lines are re-indented ones.
+          lines: Array.from({ length: to - from + 1 }, (_, i) =>
+            params.get("rev") === "base-sha"
+              ? `  ${makeBlobLineText(from + i)}`
+              : makeBlobLineText(from + i),
+          ),
         };
         const respond = () =>
           new Response(JSON.stringify(payload), {
@@ -364,6 +370,7 @@ const stubLines = (options?: {
 
 const openPane = async (opts?: {
   viewMode?: "unified" | "split";
+  diff?: unknown;
   readingLine?: number;
   review?: ReviewPayload;
   notes?: NotesPayload;
@@ -400,7 +407,7 @@ const openPane = async (opts?: {
     opts?.annotations ?? emptyAnnotations,
   );
   for (const ws of [true, false]) {
-    client.setQueryData(diffKey(fixtureRef, "unbound", "head", PATH, 3, ws), DIFF);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", PATH, 3, ws), opts?.diff ?? DIFF);
   }
   for (const mode of ["shown", "hidden"] as const) {
     client.setQueryData(
@@ -851,6 +858,33 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
       });
     },
   );
+
+  // Hidden whitespace shows a re-indented line as unchanged: a row spliced in
+  // by symbol expansion takes its old side's own text from the base blob, so
+  // the left copy of a fold marker sits at the old indentation, not the new.
+  it("under hidden whitespace, a spliced row's left side reads the base blob (split)", async () => {
+    cleanup();
+    queryClient.clear();
+    await openPane({
+      viewMode: "split",
+      diff: { ...DIFF, files: [{ ...DIFF.files[0]!, whitespace: "hidden" as const }] },
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "ReviewScheduler" })[0]!);
+    await waitFor(() => {
+      expect(pane.querySelector('tr[data-right-key="RIGHT:20"]')).toBeTruthy();
+    });
+    const row20 = pane.querySelector<HTMLElement>('tr[data-right-key="RIGHT:20"]')!;
+    const side = (s: "LEFT" | "RIGHT") =>
+      row20.querySelector<HTMLElement>(`[data-code-cell][data-side="${s}"]`)!;
+    expect(side("LEFT").textContent).toContain("    constructor(");
+    expect(side("RIGHT").textContent).not.toContain("    constructor(");
+    const indent = (s: "LEFT" | "RIGHT") =>
+      side(s)
+        .querySelector<HTMLElement>("[aria-expanded], [aria-hidden='true']")
+        ?.style.getPropertyValue("--fold-indent");
+    expect(indent("LEFT")).toBe("4");
+    expect(indent("RIGHT")).toBe("2");
+  });
 
   it("supports nested container fold, unfold, and refold via ▸ and ▾ markers", async () => {
     const innerTest1 = sym("test", "inner test 1", 21, 24, [], 21);

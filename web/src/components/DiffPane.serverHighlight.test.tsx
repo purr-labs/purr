@@ -568,7 +568,9 @@ describe("server highlighting is used only for the blob the diff shows", () => {
     );
     render(<DiffPane />, { wrapper });
     const left = (): HTMLElement =>
-      document.querySelector<HTMLElement>('tr[data-left-key="LEFT:1"] td.code[data-side="LEFT"]')!;
+      document.querySelector<HTMLElement>(
+        'tr[data-left-key="LEFT:1"] [data-code-cell][data-side="LEFT"]',
+      )!;
     await vi.waitFor(() => expect(left().querySelector("mark")).toBeTruthy());
     expect(left().textContent).toBe("  run();");
     const mark = left().querySelector("mark")!;

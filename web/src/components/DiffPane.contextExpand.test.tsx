@@ -173,7 +173,11 @@ const stubFetch = (requested: string[], fail: { ranges: string[] } = { ranges: [
           from,
           to,
           lines: Array.from({ length: to - from + 1 }, (_, i) =>
-            rev === C1 ? `c1:L${from + i}` : `L${from + i}`,
+            rev === C1
+              ? `c1:L${from + i}`
+              : rev === "base-sha"
+                ? `old:L${from + i}`
+                : `L${from + i}`,
           ),
         };
         return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
@@ -287,6 +291,30 @@ describe("context expansion around a thread on an unchanged line", () => {
         tr.getAttribute("data-right-key"),
       );
       expect(rows).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map((n) => `RIGHT:${n}`));
+    });
+  });
+
+  describe("with whitespace hidden (split)", () => {
+    beforeEach(() =>
+      resetUi({ scope: "head", path: PATH, hideWhitespace: true, booted: true, view: "split" }),
+    );
+
+    // An unchanged-looking line may be re-indented when whitespace is hidden:
+    // a spliced row's old cell shows the base blob's own text, as the server's
+    // context rows do (`oldText`), so its marks and find match what it shows.
+    it("splices each row's old side from the base blob, once both sides have loaded", async () => {
+      const requested: string[] = [];
+      stubFetch(requested);
+      const diff = { ...HEAD_DIFF, files: [{ ...HEAD_DIFF.files[0]!, whitespace: "hidden" }] };
+      renderScope("head", diff, [makeThread({ id: "T", line: 20, side: "RIGHT" })]);
+      await waitFor(() => expect(threadUnder("RIGHT:20")).toContain("a comment"));
+      expect(requested.toSorted()).toEqual(["lines base-sha 16-22", "lines head-sha 17-23"]);
+      const cell = (side: "LEFT" | "RIGHT"): string | null =>
+        document.querySelector(
+          `tr[data-right-key="RIGHT:20"] [data-code-cell][data-side="${side}"] .code-body`,
+        )?.textContent ?? null;
+      expect(cell("LEFT")).toContain("old:L19");
+      expect(cell("RIGHT")).toContain("L20");
     });
   });
 
