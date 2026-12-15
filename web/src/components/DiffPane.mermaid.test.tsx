@@ -6,6 +6,8 @@ import { prApiPath } from "@purr/api-types";
 import type { BlobPayload, DiffFile, DiffResponse, SessionPayload } from "@purr/api-types";
 import { isMermaidFilename } from "../lib/diff.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
+import { GLOBAL_READ_SCOPE, prReadScope, type ReadScope } from "../lib/prRef.ts";
+import { ReadScopeProvider } from "../lib/readScope.tsx";
 import { clearMermaidCache } from "../lib/mermaid.ts";
 import { PLACEHOLDER_ATTRIBUTE } from "../lib/placeKeeper.ts";
 import { diffKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
@@ -632,9 +634,16 @@ describe("where a mermaid diff reads its two sides", () => {
     expect(blobReads.every((url) => url.startsWith(`${prApiPath(fixtureRef)}/blob?`))).toBe(true);
   });
 
-  it("reads a commit's diff from the commit's own repository, not the open PR's", async () => {
+  it.each<[string, ReadScope, string]>([
+    ["a commit tab of its own", GLOBAL_READ_SCOPE, "/api/repos/acme/lib/blob?"],
+    [
+      "a commit opened from the PR",
+      prReadScope(fixtureRef),
+      `${prApiPath(fixtureRef)}/repo/acme/lib/blob?`,
+    ],
+  ])("reads a commit's diff from the commit's own repository, in %s", async (_, scope, route) => {
     const blobRoute = (rev: string): string =>
-      `/api/repos/acme/lib/blob?path=${encodeURIComponent(path)}&rev=${rev}`;
+      `${route}path=${encodeURIComponent(path)}&rev=${rev}`;
     resetUi({ booted: true, pr: fixtureRef });
     const asked = serveBlobsAt({
       [blobRoute("c1")]: { ...makeBlobPayload(path, "c1", before), owner: "acme", repo: "lib" },
@@ -642,15 +651,19 @@ describe("where a mermaid diff reads its two sides", () => {
     });
 
     const { container } = render(
-      <DiffSurfaceContext.Provider value={{ kind: "commit", repoPath: "acme/lib", oid: "c2" }}>
-        <MermaidDiffView file={file} revs={{ left: "c1", right: "c2" }} />
-      </DiffSurfaceContext.Provider>,
+      <ReadScopeProvider scope={scope}>
+        <DiffSurfaceContext.Provider
+          value={{ kind: "commit", repoPath: "acme/lib", oid: "c2", scope }}
+        >
+          <MermaidDiffView file={file} revs={{ left: "c1", right: "c2" }} />
+        </DiffSurfaceContext.Provider>
+      </ReadScopeProvider>,
       { wrapper },
     );
 
     await waitFor(() => expect(renderedSides(container)).toBe(2));
     const blobReads = asked.filter((url) => url.includes("/blob?"));
     expect(blobReads).toHaveLength(2);
-    expect(blobReads.every((url) => url.startsWith("/api/repos/acme/lib/blob?"))).toBe(true);
+    expect(blobReads.every((url) => url.startsWith(route))).toBe(true);
   });
 });

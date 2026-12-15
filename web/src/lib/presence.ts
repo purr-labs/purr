@@ -49,6 +49,7 @@ export const presenceActingOf = (
   const seen = new Set<string>();
   for (let index = tabs.length - 1; index >= 0; index--) {
     const tab = tabs[index]!;
+    if (tab.needsAccount === false) continue;
     const key = tab.locator;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -61,6 +62,7 @@ export const presenceActingOf = (
   const acting: Record<string, string> = {};
   const byKey = new Map(tabs.map((tab) => [tab.locator, tab] as const));
   for (const [key, tab] of [...byKey].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (tab.needsAccount === false) continue;
     const answer = answerOf(tab);
     const identityKey =
       answer === undefined

@@ -20,6 +20,9 @@ export const layerRef = (ref: PrRefPayload, layer: PrStackLayer): PrRefPayload =
   repoName: ref.repoName,
   repoOwner: ref.repoOwner,
   number: layer.number,
+  ...(ref.needsAccount === undefined ? {} : { needsAccount: ref.needsAccount }),
+  ...(ref.subjectsKey === undefined ? {} : { subjectsKey: ref.subjectsKey }),
+  ...(ref.webLinks === undefined ? {} : { webLinks: ref.webLinks }),
 });
 
 /**

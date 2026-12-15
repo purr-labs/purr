@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useQueries, useQuery, useQueryClient, type DefaultError } from "@tanstack/react-query";
 import type { PrIdentitiesPayload } from "@purr/api-types";
 import { api } from "../api.ts";
-import { upsertTabIdentity } from "../store.ts";
+import { adoptPrDetails, upsertTabIdentity } from "../store.ts";
 import { defaultRefetchInterval, defineQuery, type QueryDef } from "./define.ts";
 import { identityQueryKey, prKey } from "./keys.ts";
 import { useSession } from "./session.ts";
@@ -180,6 +180,7 @@ export const useTabIdentities = (tabs: readonly PrTab[]): void => {
       if (lastAccepted.current.get(chunk) !== res.data) {
         lastAccepted.current.set(chunk, res.data);
         for (const [locator, identity] of Object.entries(res.data.identities)) {
+          if (identity.ref) adoptPrDetails(identity.ref);
           upsertTabIdentity({ locator }, identity);
         }
       }

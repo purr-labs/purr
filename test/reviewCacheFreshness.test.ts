@@ -20,7 +20,7 @@ import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import * as sessionCache from "../src/sessionCache.ts";
 import * as outbox from "../src/outbox.ts";
-import type { ReviewPayload } from "@purr/api-types";
+import type { ReviewPayload, WriteReceipt } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { prApiPath } from "@purr/api-types";
 import { builtLocator } from "./helpers/builtKeys.ts";
@@ -1297,7 +1297,7 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
     assert.equal(patchRes.status, 200);
     const patchPayload = await json<ReviewPayload>(patchRes);
     assert.equal(patchPayload.offline, true, "PATCH response indicates offline");
-    assert.equal(patchPayload.outboxWrite, true);
+    assert.equal(patchPayload.receipt?.queued, true);
     assert.equal(
       patchPayload.conversation.find((item) => item.id === localId)?.body,
       "edited local body",
@@ -1325,7 +1325,7 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
     );
     assert.equal(deleteResponse.status, 200);
     const deleted = await json<ReviewPayload>(deleteResponse);
-    assert.equal(deleted.outboxWrite, true);
+    assert.equal(deleted.receipt?.queued, true);
     assert.equal(
       deleted.conversation.some((item) => item.id === deletedId),
       false,
@@ -1572,9 +1572,10 @@ void test("reaction acknowledgement survives an unavailable reread and a later r
       body: JSON.stringify({ subjectId: "C", content: "HEART", remove: false }),
     });
     assert.equal(response.status, 200);
-    const ack = await json<{ stamp: { epoch: number; revision: number } }>(response);
-    assert.equal(ack.stamp.epoch, before.stamp.epoch);
-    assert.ok(ack.stamp.revision > before.stamp.revision);
+    const ack = (await json<{ receipt: WriteReceipt }>(response)).receipt.ack;
+    assert.ok(ack);
+    assert.equal(ack.epoch, before.stamp.epoch);
+    assert.ok(ack.revision > before.stamp.revision);
     mockGhReviewResponses(gh, headOid, []);
     const failedRead = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review?refresh=1`);
     assert.equal(failedRead.status, 500);
@@ -1589,7 +1590,7 @@ void test("reaction acknowledgement survives an unavailable reread and a later r
     );
     assert.equal(queuedResponse.status, 200);
     const queued = await json<ReviewPayload>(queuedResponse);
-    assert.equal(queued.outboxWrite, true);
+    assert.equal(queued.receipt?.queued, true);
     const queuedComment = queued.conversation.find((item) => item.body === "queued offline");
     assert.ok(queuedComment);
     assert.deepEqual(queued.stamp, before.stamp);
@@ -1607,8 +1608,8 @@ void test("reaction acknowledgement survives an unavailable reread and a later r
     assert.equal(afterResponse.status, 200, await afterResponse.clone().text());
     const after = await json<ReviewPayload>(afterResponse);
     assert.ok(after.stamp);
-    assert.equal(after.stamp.epoch, ack.stamp.epoch);
-    assert.ok(after.stamp.revision >= ack.stamp.revision);
+    assert.equal(after.stamp.epoch, ack.epoch);
+    assert.ok(after.stamp.revision >= ack.revision);
   } finally {
     await closeServer(run.server);
   }
@@ -1669,12 +1670,16 @@ void test("a successful resolve returns an acknowledgement even if its reread fa
     assert.equal(response.status, 200, await response.clone().text());
     const ack = await json<ReviewPayload>(response);
     assert.deepEqual(ack.stamp, before.stamp);
-    assert.ok(ack.ackStamp);
-    assert.equal(ack.ackStamp.epoch, restored.reviewEpoch);
-    assert.ok(ack.ackStamp.revision > before.stamp.revision);
+    const acked = ack.receipt?.ack;
+    assert.ok(acked);
+    assert.equal(acked.epoch, restored.reviewEpoch);
+    assert.ok(acked.revision > before.stamp.revision);
     assert.equal(ack.writeUnconfirmed, true);
     restored.reviewPayload = before;
-    const gate = gh.respondWhenGated("addComment", "{}");
+    const gate = gh.respondWhenGated(
+      "addComment",
+      JSON.stringify({ data: { addComment: { commentEdge: { node: { id: "C2" } } } } }),
+    );
     t.after(() => gate.release());
     const commentRequest = fetch(
       `${run.url}${prRoute("octo", "freshness", 1)}/review/conversation`,
@@ -1699,8 +1704,8 @@ void test("a successful resolve returns an acknowledgement even if its reread fa
     const commentAck = await json<ReviewPayload>(commentResponse);
     assert.equal(commentAck.writeUnconfirmed, true);
     assert.deepEqual(commentAck.stamp, before.stamp);
-    assert.equal(commentAck.ackStamp?.epoch, ack.ackStamp.epoch);
-    assert.ok(commentAck.ackStamp && commentAck.ackStamp.revision > ack.ackStamp.revision);
+    assert.equal(commentAck.receipt?.ack?.epoch, acked.epoch);
+    assert.ok(commentAck.receipt?.ack && commentAck.receipt.ack.revision > acked.revision);
   } finally {
     await closeServer(run.server);
   }

@@ -198,7 +198,7 @@ One server-owned module (`account`, in `src/account/account.ts`) is the only pla
 
 ### 6.1 Rules
 
-- **Every authenticated operation takes a lease.** The transport (`fetchGitHubTransport`), the asset proxy, and git operations take a lease snapshot (`Lease`), never a raw or mutable token.
+- **Every authenticated operation takes a lease.** The transport (`fetchGitHubTransport`), the change-scoped asset redemption route (`GET /api/pr/<locator>/asset/<token>`), and git operations take a lease snapshot (`Lease`), never a raw or mutable token.
 - **The token is read only through `lease.authorize(url)`.** Code outside `lease.authorize` never reads or formats the token. `lease.authorize(url)` returns the token only when the parsed URL has no userinfo and its protocol, host, and port match one of the lease's host profile entries exactly (authorization is host-level; endpoint and path confinement is enforced by the transport's `validatePathAndBuildUrl`).
 - **The host profile is the only place token-bearing URLs are defined.** A token is sent only to its own host's profile (`rest`, `graphql`, `uploads`, `web`). Compare parsed `URL` components exactly; never use substring, suffix, or wildcard matches (`*.github.com`, `endsWith("github.com")`, `includes(...)`).
 - **Fixed no-token destinations.** The only fixed destinations purr deliberately calls without a token are the keyless endpoints `github.com/login/device/code` and `github.com/login/oauth/access_token`.
@@ -212,7 +212,7 @@ One server-owned module (`account`, in `src/account/account.ts`) is the only pla
 
 ### 6.2 Red Flags
 
-- Setting an `Authorization` header outside the transport or the asset proxy.
+- Setting an `Authorization` header outside the transport or the change-scoped asset route.
 - Reading or resolving a token outside `account`.
 - A host allowlist with a wildcard, suffix, or substring match.
 - `redirect: "follow"` (the default) on a request carrying credentials.
@@ -221,7 +221,7 @@ One server-owned module (`account`, in `src/account/account.ts`) is the only pla
 
 ### 6.3 Past Incidents
 
-- The asset proxy attached the token to any `*.github.com` URL requested by the page, which made it an authenticated GitHub API reader for scripts running in Purr's page. It also followed redirects without re-checking destination hosts.
+- The asset proxy attached the token to any `*.github.com` URL requested by the page, which made it an authenticated GitHub API reader for scripts running in Purr's page. It also followed redirects without re-checking destination hosts. The global proxy is retired (`/api/asset-proxy` answers 410); images are minted per change (`…/asset-urls`) and redeemed under it.
 - The desktop updater (`desktop/src/update.rs`) sent an `Authorization` header to whatever download URL the unsigned `latest.json` manifest specified. A compromised manifest could have exfiltrated credentials.
 
 ---

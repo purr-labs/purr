@@ -8,13 +8,14 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { BlamePayload, PrLocated } from "@purr/api-types";
-import { api } from "../api.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { fileBlameDisabledKey, fileBlameKey, repoFileBlameKey } from "./keys.ts";
+import { scopedRepoApi } from "./repoRead.ts";
 import { useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
-import { repoApiPath } from "../lib/prRef.ts";
+import { type ReadScope } from "../lib/prRef.ts";
+import { useReadScope } from "../lib/readScope.tsx";
 
 export const fileBlameQuery = (
   pr: PrLocated,
@@ -38,6 +39,7 @@ export const fileBlameQuery = (
   });
 
 export const repoFileBlameQuery = (
+  scope: ReadScope,
   repoPath: string,
   path: string,
   rev: string,
@@ -47,11 +49,13 @@ export const repoFileBlameQuery = (
     class: "snapshot",
     account: "local",
     historyDependent: true,
-    queryKey: repoFileBlameKey(repoPath, path, rev, ignoreRevs),
+    queryKey: repoFileBlameKey(scope, repoPath, path, rev, ignoreRevs),
     staleTime: 60_000,
     queryFn: () =>
-      api<BlamePayload>(
-        `${repoApiPath(repoPath)}/blame?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}&all=true${ignoreRevs ? "&ignoreRevs=1" : ""}`,
+      scopedRepoApi<BlamePayload>(
+        scope,
+        repoPath,
+        `/blame?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}&all=true${ignoreRevs ? "&ignoreRevs=1" : ""}`,
       ),
   });
 
@@ -97,17 +101,18 @@ export const useRepoFileBlame = (
   enabled: boolean,
   ignoreRevs: boolean = true,
 ): UseQueryResult<BlamePayload> => {
+  const scope = useReadScope();
   const ready = path !== null && rev !== null && repoPath !== "";
   const options = useMemo(() => {
     if (!ready) {
       return blameDisabledQueryOptions;
     }
-    const query = repoFileBlameQuery(repoPath, path, rev, ignoreRevs);
+    const query = repoFileBlameQuery(scope, repoPath, path, rev, ignoreRevs);
     return {
       ...query,
       enabled: enabled && ready,
     };
-  }, [ready, repoPath, path, rev, ignoreRevs, enabled]);
+  }, [ready, scope, repoPath, path, rev, ignoreRevs, enabled]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<BlamePayload>);
 };

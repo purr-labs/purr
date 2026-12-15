@@ -75,6 +75,10 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST review/body", "a PENDING review's body — private to its author, no `updatedAt` bump"],
   ["DELETE review", "discards a PENDING review — same privacy, same absence of a bump"],
   ["POST refresh", "a rebuild, not a mutation; it re-seeds the poller via `track` directly"],
+  [
+    "POST recover",
+    "a local change's own session: releases and reopens it; touches no GitHub state",
+  ],
   ["POST asset-urls", "a read: classifies attachment URLs; mutates nothing"],
   ["POST repo/:owner/:repo/*", "a read of the change's repository (highlighting); mutates nothing"],
   ["POST repo/*", "a scoped read path no repo read names; mutates nothing"],
@@ -97,6 +101,7 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST dependency-screen", "a read: many dependency screens in one body; mutates nothing"],
   ["POST outbox/adopt", "purr-local outbox state; the replay is its own off-path sync"],
   ["POST outbox/discard", "purr-local outbox state; drops local queued writes"],
+  ["POST outbox/requeue", "purr-local outbox state; the replay is its own off-path sync"],
   ["POST /api/auth/device", "starts OAuth device flow; touches no PR state"],
   ["DELETE /api/auth/device", "cancels active device flow; touches no PR state"],
   ["POST /api/auth/gh", "selects gh source; touches no PR state"],

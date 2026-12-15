@@ -8,6 +8,7 @@ import { act, cleanup as cleanupRender, render } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { prReadScope } from "./prRef.ts";
 import { BlobPane } from "../components/BlobPane.tsx";
 import { CommitViewer } from "../components/CommitViewer.tsx";
 import { DiffPane } from "../components/DiffPane.tsx";
@@ -16,8 +17,8 @@ import { initialLayout, openSplit } from "./panels.ts";
 import {
   blobKey,
   checkAnnotationsKey,
-  commitDetailKey,
-  commitDiffKey,
+  repoCommitDetailKey,
+  repoCommitDiffKey,
   diffKey,
   marksKey,
   movedSinceReviewKey,
@@ -1291,32 +1292,37 @@ describe("selectionOccurrences real pane rendering", () => {
   });
 
   it("CommitViewer and BlobPane: marks every occurrence including the selected line and restores the selection", () => {
+    // Opened from the PR: the commit reads as the PR.
     const commitRef = {
       repoPath: fixtureRef.repoPath,
       oid: "abcdef1234567890abcdef1234567890abcdef12",
+      scope: prReadScope(fixtureRef),
     };
     const session = makeSession();
     seedSessionFixture(queryClient, fixtureRef, session);
-    queryClient.setQueryData(commitDetailKey(fixtureRef, "unbound", commitRef.oid), {
-      owner: "octo",
-      repo: "purr",
-      oid: commitRef.oid,
-      short: "abcdef1",
-      subject: "feat: test",
-      body: "",
-      author: "Alice",
-      authorTime: "2026-09-10T12:00:00Z",
-      parents: ["1234567"],
-      parent: null,
-      files: [makeFile(path, { additions: 2, deletions: 0 })],
-      churn: {
-        handwritten: { additions: 2, deletions: 0 },
-        generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
-        suffixes: [],
-      },
-    });
     queryClient.setQueryData(
-      commitDiffKey(fixtureRef, "unbound", commitRef.oid, path, false, undefined),
+      repoCommitDetailKey(commitRef.scope, commitRef.repoPath, commitRef.oid),
+      {
+        owner: "octo",
+        repo: "purr",
+        oid: commitRef.oid,
+        short: "abcdef1",
+        subject: "feat: test",
+        body: "",
+        author: "Alice",
+        authorTime: "2026-09-10T12:00:00Z",
+        parents: ["1234567"],
+        parent: null,
+        files: [makeFile(path, { additions: 2, deletions: 0 })],
+        churn: {
+          handwritten: { additions: 2, deletions: 0 },
+          generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+          suffixes: [],
+        },
+      },
+    );
+    queryClient.setQueryData(
+      repoCommitDiffKey(commitRef.scope, commitRef.repoPath, commitRef.oid, path, false, undefined),
       {
         revs: { left: "base-sha", right: "head-sha" },
         whitespaceOnly: false,

@@ -1,4 +1,10 @@
-import type { ReactionContent, ReviewPayload, ProcessStamp, Side } from "@purr/api-types";
+import type {
+  ReactionContent,
+  ReviewPayload,
+  ProcessStamp,
+  Side,
+  WriteReceipt,
+} from "@purr/api-types";
 import { toggleReactionInPayload, viewerHasReaction } from "./reactions.ts";
 import { includesAcknowledgement } from "./stamp.ts";
 
@@ -76,10 +82,22 @@ function applyItems<T extends { id: string }>(items: T[], patch: ItemPatch<T>): 
 export interface PendingReviewEdit {
   edit: ReviewEdit;
   ack?: ProcessStamp;
+  /**
+   * Its write changed the outbox (queued to it, or a change of it alone): a review that merges
+   * the outbox past `ack` shows it.
+   */
+  outbox?: boolean;
 }
 
+/** Whether a write's receipt names a change of the outbox: queued to it, or of it alone. */
+export const changedOutbox = (receipt: WriteReceipt | undefined): boolean =>
+  receipt?.queued === true || receipt?.outbox === true;
+
 export function isReviewEditConfirmed(payload: ReviewPayload, pending: PendingReviewEdit): boolean {
-  return includesAcknowledgement(payload.stamp, pending.ack);
+  return (
+    includesAcknowledgement(payload.stamp, pending.ack) ||
+    (pending.outbox === true && includesAcknowledgement(payload.outboxStamp, pending.ack))
+  );
 }
 
 export const applyPendingReviewEdits = (

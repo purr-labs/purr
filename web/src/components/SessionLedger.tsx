@@ -79,7 +79,7 @@ import { useListDrag } from "../lib/useListDrag.ts";
 import { useStripViewerLogin } from "../queries.ts";
 import { tabActingIdentityKey } from "../queries/acting.ts";
 import { useCachedAuth } from "../queries/auth.ts";
-import { youOf } from "../lib/you.ts";
+import { subjectsFor } from "../lib/you.ts";
 import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
 import { activityQuery } from "../queries/activity.ts";
 import {
@@ -1903,7 +1903,6 @@ export const SessionLedger = ({
   const lastSeen = useUi((state) => state.lastSeen);
   const viewerLogin = useStripViewerLogin(tabs, pr ? pr.locator : null);
   const auth = useCachedAuth();
-  const you = youOf(auth, viewerLogin);
   const tabActing = useUi((state) => state.tabActing);
   const multiIdentity = auth?.you !== undefined;
   const storedIdentities = auth?.identities;
@@ -2258,7 +2257,12 @@ export const SessionLedger = ({
         const groupUnseen = inGroup
           ? group.tabs.reduce(
               (acc, tab) =>
-                acc + tabActivity(activity?.[tab.locator], lastSeen[tab.locator], you).unseenCount,
+                acc +
+                tabActivity(
+                  activity?.[tab.locator],
+                  lastSeen[tab.locator],
+                  subjectsFor(auth, tab, viewerLogin),
+                ).unseenCount,
               0,
             )
           : 0;
@@ -2460,7 +2464,7 @@ export const SessionLedger = ({
                     tabChecks={checksMap[key]}
                     mark={lastSeen[key]}
                     viewerLogin={viewerLogin}
-                    you={you}
+                    you={subjectsFor(auth, tab, viewerLogin)}
                     actingIdentityKey={actingIdentityKey}
                     actingLogin={actingLogin}
                     actingLabel={actingLabel}

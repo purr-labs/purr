@@ -46,14 +46,10 @@ import { lineHtml, useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { useSnippetHighlight } from "../lib/useSnippetHighlight.ts";
 import { parseComment } from "../lib/suggestions.ts";
-import {
-  useCommentRepo,
-  useImageUrlResolver,
-  useMentionUrlResolver,
-  type HighlightSide,
-} from "../queries.ts";
+import { useCommentRepo, useMentionUrlResolver, type HighlightSide } from "../queries.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { useWebUrl } from "../queries/auth.ts";
+import { useMintedRender } from "../queries/assetUrls.ts";
 
 export const suggestionRecipe = sva({
   slots: ["root", "head", "table", "note", "num", "sign", "code"],
@@ -196,14 +192,22 @@ export const useSuggestionAnchor = (): SuggestionAnchor | null =>
 /** One prose segment, with the same memoized-`__html` care as `DiffPane`'s
  * `RenderedMarkdown` (a fresh `{ __html }` object every render makes React
  * tear down and rebuild every child node, breaking mention hovercards). */
-const ProseSegment = ({ text, delayMs }: { text: string; delayMs?: number }): ReactNode => {
+const ProseSegment = ({
+  text,
+  incarnation,
+  delayMs,
+}: {
+  text: string;
+  incarnation: string | null | undefined;
+  delayMs?: number;
+}): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
-  const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
   const webUrl = useWebUrl();
-  const rendered = useMemo(
-    () => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
-    [text, resolveMentionUrl, resolveImageUrl, repo, webUrl],
+  const { rendered } = useMintedRender(
+    (resolveImageUrl) => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
+    [text, resolveMentionUrl, repo, webUrl],
+    incarnation,
   );
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const proseRef = useRef<HTMLDivElement | null>(null);
@@ -360,6 +364,8 @@ export const SuggestionDiff = ({
 export interface SuggestionBodyProps {
   /** The raw comment body — must contain at least one suggestion block. */
   text: string;
+  /** The binding incarnation `text` was read under, or the PR's current one for a draft. */
+  incarnation: string | null | undefined;
   /** The anchored range this comment's suggestions replace (see `SuggestionDiffProps.anchor`). */
   anchor?: SuggestionAnchor | null;
   url?: string | null;
@@ -377,6 +383,7 @@ export interface SuggestionBodyProps {
  */
 export const SuggestionBody = ({
   text,
+  incarnation,
   anchor = null,
   url = null,
   containerRef,
@@ -388,7 +395,12 @@ export const SuggestionBody = ({
     <div ref={containerRef} data-suggestion-body="" className={cx(suggestionBodyClass, className)}>
       {segments.map((segment, index) =>
         segment.kind === "text" ? (
-          <ProseSegment key={index} text={segment.text} delayMs={delayMs} />
+          <ProseSegment
+            key={index}
+            text={segment.text}
+            incarnation={incarnation}
+            delayMs={delayMs}
+          />
         ) : (
           <SuggestionDiff
             key={index}

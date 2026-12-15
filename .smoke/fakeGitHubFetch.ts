@@ -434,6 +434,13 @@ export const createFakeFetch = (dir: string): typeof fetch => {
       return new Response(`unauthorized origin: ${url.origin}`, { status: 599 });
     }
     const st = readState();
+    // `offline`: GitHub is unreachable, and every request fails as fetch does with no network.
+    if (st.offline) throw new TypeError("fetch failed (smoke: offline)");
+    // `dropMutations`: a GraphQL mutation fails the same way once handed over, so purr cannot
+    // tell whether GitHub got it.
+    if (st.dropMutations && /"query"\s*:\s*"(?:\\n|\s)*mutation\b/.test(body)) {
+      throw new TypeError("fetch failed (smoke: mutation dropped)");
+    }
     // The viewer is whoever the token belongs to: octocat, or (multi-identity
     // scenarios) one of the fixture's signed-in `identities`.
     const viewer = viewerOf(st, auth);

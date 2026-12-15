@@ -372,6 +372,11 @@ export interface SessionEntry {
    */
   reviewEpoch: number;
   reviewAdoptedSeq: number;
+  /**
+   * The acknowledgement of the latest write queued to the PR's outbox. A review answer that
+   * merges the outbox includes every write queued at or before it (`ReviewPayload.outboxStamp`).
+   */
+  outboxAck?: { epoch: number; revision: number };
   viewerRefresh?: {
     generation: number;
     entry: SessionEntry;

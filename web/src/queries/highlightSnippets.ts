@@ -10,13 +10,14 @@ import { api, DiscardedResponseError } from "../api.ts";
 import { captureAccountFence } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { highlightSnippetKey, prKey } from "./keys.ts";
-import { repoApiPath } from "../lib/prRef.ts";
+import { scopedRepoApi } from "./repoRead.ts";
+import { repoReadPath, type ReadScope } from "../lib/prRef.ts";
 
 export type CachedHighlightSnippet = Exclude<HighlightSnippetResult, { status: "busy" }>;
 
 export type HighlightSnippetsTarget =
   | { kind: "pr"; pr: PrLocated }
-  | { kind: "repo"; repoPath: string };
+  | { kind: "repo"; scope: ReadScope; repoPath: string };
 
 export class SnippetBusyError extends Error {
   constructor() {
@@ -32,7 +33,7 @@ export const snippetBusyRetryDelay = (failures: number): number => 250 * 2 ** fa
 export const highlightSnippetsPath = (target: HighlightSnippetsTarget): string =>
   target.kind === "pr"
     ? `${prApiPath(target.pr)}/highlight/snippets`
-    : `${repoApiPath(target.repoPath)}/highlight/snippets`;
+    : `${repoReadPath(target.scope, target.repoPath)}/highlight/snippets`;
 
 export const highlightSnippetQuery = (
   target: HighlightSnippetsTarget,
@@ -41,8 +42,13 @@ export const highlightSnippetQuery = (
   enabled: boolean = true,
 ): QueryDef<CachedHighlightSnippet, DefaultError, ReturnType<typeof highlightSnippetKey>> => {
   const path = highlightSnippetsPath(target);
-  // The PR whose reset fences the answer; none for a repo's snippets.
-  const fencedPr = target.kind === "pr" ? prKey(target.pr) : undefined;
+  // The PR whose reset fences the answer; none for a global repo's snippets.
+  const fencedPr =
+    target.kind === "pr"
+      ? prKey(target.pr)
+      : target.scope.kind === "pr"
+        ? prKey(target.scope.pr)
+        : undefined;
   // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- fencedPr names the same PR as `path`, which the key holds
   return defineQuery({
     class: "snapshot",
@@ -58,11 +64,20 @@ export const highlightSnippetQuery = (
       const body: HighlightSnippetsBody = {
         snippets: [{ language, text }],
       };
-      const batch = await api<HighlightSnippetsPayload>(path, {
+      const init: RequestInit = {
         method: "POST",
         body: JSON.stringify(body),
         signal,
-      });
+      };
+      const batch =
+        target.kind === "pr"
+          ? await api<HighlightSnippetsPayload>(path, init)
+          : await scopedRepoApi<HighlightSnippetsPayload>(
+              target.scope,
+              target.repoPath,
+              "/highlight/snippets",
+              init,
+            );
       if (!current()) {
         throw new DiscardedResponseError();
       }

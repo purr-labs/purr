@@ -4,7 +4,7 @@
 
 import { useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
 import type { PrResolveResult } from "@purr/api-types";
-import { post } from "../api.ts";
+import { DiscardedResponseError, post } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { resolvePrKey } from "./keys.ts";
@@ -17,6 +17,10 @@ export const resolvePrQuery = (
     account: "local",
     queryKey: resolvePrKey(text),
     staleTime: Number.POSITIVE_INFINITY,
+    // An answer discarded because the account settled while it was asked (a cold boot) is asked
+    // again at once under the settled one: a few times at most, as the revision settles once.
+    retry: (failures, error) => error instanceof DiscardedResponseError && failures < 2,
+    retryDelay: 0,
     queryFn: () => post<PrResolveResult>("/api/prs/resolve", { text }),
   });
 

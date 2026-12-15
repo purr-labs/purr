@@ -664,7 +664,7 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string, init?: RequestInit) => {
-        if (url.endsWith("/review/comments") && init?.method === "POST") {
+        if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
           const rawBody = typeof init.body === "string" ? init.body : "{}";
           const parsed: unknown = JSON.parse(rawBody);
           const bodyVal =

@@ -66,7 +66,11 @@ export const changeKey = (id: ChangeRef): string =>
   id.kind === "github" ? legacyKey(id.ref) : id.locator;
 
 /** A ref as the server sends it: its locator, and whether opening it needs a GitHub account. */
-export type WireRef = PrRefPayload & { needsAccount: boolean; subjectsKey: string };
+export type WireRef = PrRefPayload & {
+  needsAccount: boolean;
+  subjectsKey: string;
+  webLinks: boolean;
+};
 
 /**
  * `id` as a ref payload. Every ref the server sends for a change goes out through here, so a
@@ -95,6 +99,7 @@ export const wireRefOrNull = (id: ChangeId): WireRef | null => {
       number: id.number,
       needsAccount: false,
       subjectsKey: id.provider,
+      webLinks: false,
     };
   }
   return githubWireRef(id.host, id.ref) ?? null;
@@ -127,7 +132,7 @@ export interface LocalChangeHandle {
  * A local provider, registered with the server before any request names its changes.
  *
  * Its changes are named only by locator: the retired owner/repo/number route shape is refused as
- * an outdated client (`parsePrPath`), and the global asset proxy refuses a local change.
+ * an outdated client (`parsePrPath`).
  */
 export interface LocalProviderRegistration {
   /** A local provider serves its changes with no GitHub account. */

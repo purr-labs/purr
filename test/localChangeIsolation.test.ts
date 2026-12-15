@@ -41,6 +41,7 @@ const LOCAL_REF = {
   number: 1,
   needsAccount: false,
   subjectsKey: "testlocal",
+  webLinks: false,
 };
 const GITHUB_REF = {
   locator: GITHUB_KEY,
@@ -50,6 +51,7 @@ const GITHUB_REF = {
   number: 1,
   needsAccount: true,
   subjectsKey: "github",
+  webLinks: true,
 };
 
 /**

@@ -1,0 +1,343 @@
+// Images in a PR's content are loaded only as the server answers each one, minted under the
+// incarnation of the content they came with: nothing is loaded before that answer, a legacy
+// proxy URL is never loaded, and a failed minted image is asked for once more.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import type { AssetUrlDisposition } from "@purr/api-types";
+import { escapeRegexLiteral } from "@purr/symbols";
+import { CommentBody } from "../components/DiffPane.tsx";
+import { MarkdownEditor } from "../components/MarkdownEditor.tsx";
+import { ReadScopeProvider } from "../lib/readScope.tsx";
+import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
+import { markdown, markdownFile } from "../markdown.ts";
+import { fixtureRef, makeAuth, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { queryClient } from "../queryClient.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { actingKey, adoptActing, installPrScope } from "./acting.ts";
+import { assetUrlsQuery } from "./assetUrls.ts";
+import { authKey, resolvePrKey } from "./keys.ts";
+
+const ATTACHMENT = "https://github.com/user-attachments/assets/a";
+const EXTERNAL = "https://example.com/b.png";
+const LEGACY = "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx";
+
+interface Minting {
+  path: string;
+  incarnation: string;
+  urls: string[];
+}
+
+/** Answers `asset-urls` by URL; records every request, mints included. */
+const server = (dispose: (url: string) => AssetUrlDisposition) => {
+  const requests: string[] = [];
+  const mints: Minting[] = [];
+  /** The account each judging request named. */
+  const accounts: (string | null)[] = [];
+  let minted = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const path =
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requests.push(path);
+      if (path.endsWith("/asset-urls")) {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+          incarnation: string;
+          urls: string[];
+        };
+        mints.push({ path, ...body });
+        accounts.push(new Headers(init?.headers).get("x-purr-account"));
+        minted++;
+        const urls = body.urls.map((url) => {
+          const answer = dispose(url);
+          return answer.kind === "minted"
+            ? { ...answer, url: `${answer.url}?n=${minted}` }
+            : answer;
+        });
+        const text = JSON.stringify({ urls });
+        const response = new Response(text, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+        response.json = () => Promise.resolve(JSON.parse(text));
+        return Promise.resolve(response);
+      }
+      return Promise.resolve(new Response("{}", { status: 404 }));
+    }),
+  );
+  return { requests, mints, accounts };
+};
+
+const byKind = (url: string): AssetUrlDisposition => {
+  if (url.startsWith("https://github.com/user-attachments/")) {
+    return { kind: "minted", url: `/api/pr/L1/asset/${encodeURIComponent(url.slice(-4))}` };
+  }
+  if (new URL(url).origin === window.location.origin) return { kind: "blocked" };
+  return { kind: "direct" };
+};
+
+const freshClient = (): QueryClient => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  client.setQueryData(authKey(), makeAuth());
+  return client;
+};
+
+/** The server has read `locator`: a GitHub PR, which needs an account. */
+const resolvedGitHubPr = (locator: string): void => {
+  queryClient.setQueryData(resolvePrKey(locator), {
+    ref: { locator, repoPath: "o/r", repoName: "r", repoOwner: "o", number: 1, needsAccount: true },
+  });
+};
+
+const images = (): HTMLImageElement[] => [...document.querySelectorAll("img")];
+
+beforeEach(() => {
+  resetUi({ pr: fixtureRef, routeSettled: true });
+});
+afterEach(() => {
+  queryClient.clear();
+  resetAccountRevisionForTests();
+});
+
+describe("the markdown renderer offers every image to the resolver", () => {
+  it("visits every srcset candidate, even after one it answered null for", () => {
+    const seen: string[] = [];
+    markdown(
+      `<picture><source srcset="${ATTACHMENT} 1x, ${EXTERNAL} 2x"><img src="${ATTACHMENT}" alt="p"></picture>`,
+      undefined,
+      (url) => {
+        seen.push(url);
+        return null;
+      },
+    );
+    expect(seen).toContain(EXTERNAL);
+  });
+
+  it("gives a file's absolute images to the caller's resolver", () => {
+    const seen: string[] = [];
+    const { html } = markdownFile(`![a](${ATTACHMENT})`, {
+      filePath: "README.md",
+      resolveImageUrl: (url) => {
+        seen.push(url);
+        return null;
+      },
+    });
+    expect(seen).toEqual([ATTACHMENT]);
+    expect(html).not.toContain(ATTACHMENT);
+  });
+});
+
+describe("a comment's images", () => {
+  it("load only as the server answers them, minted under the comment's incarnation", async () => {
+    const net = server(byKind);
+    renderWithData(
+      <CommentBody
+        text={`![a](${ATTACHMENT}) ![b](${EXTERNAL}) ![c](${LEGACY})`}
+        incarnation="i1"
+      />,
+      { client: freshClient() },
+    );
+    // The first render sets no source at all.
+    expect(images().map((img) => img.hasAttribute("src"))).toEqual([false, false, false]);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toMatch(/^\/api\/pr\/L1\/asset/));
+    expect(images()[1]?.getAttribute("src")).toBe(EXTERNAL);
+    // The authored legacy proxy URL is purr's own origin: blocked, never loaded.
+    expect(images()[2]?.hasAttribute("src")).toBe(false);
+    expect(net.mints).toEqual([
+      {
+        path: "/api/pr/L1/asset-urls",
+        incarnation: "i1",
+        urls: [ATTACHMENT, EXTERNAL, `${window.location.origin}${LEGACY}`],
+      },
+    ]);
+    expect(net.requests.some((path) => path.includes("/api/asset-proxy"))).toBe(false);
+  });
+
+  it("sets no source on a picture's sources until every candidate is minted", async () => {
+    const dark = `${ATTACHMENT}-dark`;
+    const light = `${ATTACHMENT}-lite`;
+    const net = server(byKind);
+    renderWithData(
+      <CommentBody
+        text={`<picture><source media="(prefers-color-scheme: dark)" srcset="${EXTERNAL} 1x, ${dark} 2x"><source media="(prefers-color-scheme: light)" srcset="${light}"><img src="${light}" alt="logo"></picture>`}
+        incarnation="i1"
+      />,
+      { client: freshClient() },
+    );
+    const sources = () => [...document.querySelectorAll("source")];
+    expect(sources().map((s) => s.hasAttribute("srcset"))).toEqual([false, false]);
+    expect(images()[0]?.hasAttribute("src")).toBe(false);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toMatch(/^\/api\/pr\/L1\/asset/));
+    expect(sources()[0]?.getAttribute("srcset")).toMatch(
+      new RegExp(`^${escapeRegexLiteral(EXTERNAL)} 1x, /api/pr/L1/asset/.+ 2x$`),
+    );
+    expect(sources()[1]?.getAttribute("srcset")).toMatch(/^\/api\/pr\/L1\/asset\//);
+    expect(net.mints[0]?.urls).toEqual([EXTERNAL, dark, light]);
+  });
+
+  it("read under another incarnation mints again under it", async () => {
+    const net = server(byKind);
+    const client = freshClient();
+    const view = renderWithData(<CommentBody text={`![a](${ATTACHMENT})`} incarnation="i1" />, {
+      client,
+    });
+    await waitFor(() => expect(net.mints).toHaveLength(1));
+    view.rerender(<CommentBody text={`![a](${ATTACHMENT})`} incarnation="i2" />);
+    await waitFor(() => expect(net.mints.map((m) => m.incarnation)).toEqual(["i1", "i2"]));
+  });
+
+  it("of a change no account serves are judged too, and never minted", async () => {
+    const net = server((url) => (url === EXTERNAL ? { kind: "direct" } : { kind: "blocked" }));
+    renderWithData(<CommentBody text={`![b](${EXTERNAL}) ![c](${LEGACY})`} incarnation={null} />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toBe(EXTERNAL));
+    expect(images()[1]?.hasAttribute("src")).toBe(false);
+    expect(net.mints[0]?.incarnation).toBe("");
+  });
+
+  it("on a surface that reads for no change are judged with no account, never minted", async () => {
+    // The window holds an account, which this judge is never told.
+    await setAccountRevision("rev-default");
+    const net = server((url) => (url === EXTERNAL ? { kind: "direct" } : { kind: "blocked" }));
+    renderWithData(
+      <ReadScopeProvider scope={GLOBAL_READ_SCOPE}>
+        <CommentBody text={`![b](${EXTERNAL}) ![a](${ATTACHMENT})`} incarnation={null} />
+      </ReadScopeProvider>,
+      { client: freshClient() },
+    );
+    expect(images().map((img) => img.hasAttribute("src"))).toEqual([false, false]);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toBe(EXTERNAL));
+    // An attachment is read only through a change: with none, it stays unloaded.
+    expect(images()[1]?.hasAttribute("src")).toBe(false);
+    expect(net.mints).toEqual([{ path: "/api/asset-urls", urls: [EXTERNAL, ATTACHMENT] }]);
+    // Judged with no account, it names none.
+    expect(net.accounts).toEqual([null]);
+  });
+
+  it("are not asked for while the content's incarnation is unknown", () => {
+    const net = server(byKind);
+    renderWithData(<CommentBody text={`![a](${ATTACHMENT})`} incarnation={undefined} />, {
+      client: freshClient(),
+    });
+    expect(images()[0]?.hasAttribute("src")).toBe(false);
+    expect(net.mints).toEqual([]);
+  });
+
+  it("read a relative image from the change's head, under the content's incarnation", () => {
+    const net = server(byKind);
+    renderWithData(<CommentBody text="![r](./docs/r.png)" incarnation="i1" />, {
+      client: freshClient(),
+    });
+    expect(images()[0]?.getAttribute("src")).toBe(
+      "/api/pr/L1/repo/octo/purr/raw?path=docs%2Fr.png&rev=head-sha&incarnation=i1",
+    );
+    expect(net.mints).toEqual([]);
+  });
+
+  it("ask for a failed minted image once more, then show it as failed", async () => {
+    const net = server(byKind);
+    renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
+    expect(screen.queryByText(/Failed to load image/)).toBeNull();
+    fireEvent.error(images()[0]!);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(net.mints).toHaveLength(2);
+    expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
+  });
+});
+
+describe("minting", () => {
+  it("re-reads the PR's acting answer when the content's binding has ended", async () => {
+    const uninstall = installPrScope();
+    try {
+      const ref = { locator: "test:L9" };
+      resolvedGitHubPr(ref.locator);
+      const acting = {
+        identityKey: "u",
+        login: "u",
+        revision: "r",
+        notice: null,
+        choices: [],
+        scopes: { repo: { key: "o/r", label: "o/r" }, owner: { key: "o", label: "o" } },
+      };
+      queryClient.setQueryData(actingKey(ref), adoptActing(ref, acting, "i2"));
+      const calls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL) => {
+          const path = typeof input === "string" ? input : input instanceof URL ? input.href : "";
+          calls.push(path);
+          const body = path.endsWith("/acting")
+            ? JSON.stringify(acting)
+            : JSON.stringify({ code: "binding-gone", error: "gone" });
+          const response = new Response(body, {
+            status: path.endsWith("/acting") ? 200 : 409,
+            headers: {
+              "content-type": "application/json",
+              "x-purr-account": "r",
+              "x-purr-incarnation": "i2",
+            },
+          });
+          response.json = () => Promise.resolve(JSON.parse(body));
+          return Promise.resolve(response);
+        }),
+      );
+      await expect(
+        queryClient.fetchQuery(assetUrlsQuery(ref, "i1", [ATTACHMENT])),
+      ).rejects.toMatchObject({ code: "binding-gone" });
+      await waitFor(() => expect(calls).toContain("/api/pr/test%3AL9/acting"));
+    } finally {
+      uninstall();
+    }
+  });
+});
+
+describe("a draft's preview", () => {
+  it("mints under the PR's current incarnation, from its acting answer", async () => {
+    const uninstall = installPrScope();
+    try {
+      const other = { locator: "test:L2" };
+      resolvedGitHubPr(other.locator);
+      const acting = {
+        identityKey: "u",
+        login: "u",
+        revision: "r",
+        notice: null,
+        choices: [],
+        scopes: { repo: { key: "o/r", label: "o/r" }, owner: { key: "o", label: "o" } },
+      };
+      const client = freshClient();
+      client.setQueryData(actingKey(other), adoptActing(other, acting, "i7"));
+      const net = server(byKind);
+      renderWithData(
+        <ReadScopeProvider scope={prReadScope(other)}>
+          <MarkdownEditor defaultValue={`![a](${ATTACHMENT})`} />
+        </ReadScopeProvider>,
+        { client },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+      const preview = (): HTMLImageElement | null =>
+        document.querySelector("[data-md-editor-preview] img");
+      expect(preview()?.hasAttribute("src")).toBe(false);
+      await waitFor(() => expect(net.mints).toHaveLength(1));
+      expect(net.mints[0]).toMatchObject({
+        path: "/api/pr/test%3AL2/asset-urls",
+        incarnation: "i7",
+      });
+    } finally {
+      uninstall();
+    }
+  });
+});

@@ -15,9 +15,12 @@ import type {
 } from "@purr/api-types";
 
 import { formatScope, HEAD_SCOPE, parseScope } from "../lib/scope.ts";
+import type { ReadScope } from "../lib/prRef.ts";
 import type { BlobRef } from "../lib/threadPlacement.ts";
 
 export interface LineBeforeAsk {
+  /** Read scope the line-before lookup runs under (PR or global). */
+  scope: ReadScope;
   /** The repo as `owner/name` (`PrRefPayload.repoPath` for a PR's). */
   repoPath: string;
   rev: string;
@@ -147,7 +150,8 @@ export type KeyArea =
   | "symbols"
   | "comment-anchor"
   | "raw"
-  | "patch";
+  | "patch"
+  | "asset-urls";
 
 const TAG_TO_AREA: Record<string, KeyArea> = {
   acting: "acting",
@@ -215,6 +219,7 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   "comment-anchor": "comment-anchor",
   raw: "raw",
   patch: "patch",
+  "asset-urls": "asset-urls",
 };
 
 /** Extracts the canonical KeyArea from a query key array. */
@@ -238,6 +243,10 @@ export const keyArea = (queryKey: readonly unknown[]): KeyArea | null => {
       if (sub === "changes") return "dependency-changes";
       if (sub === "screens") return "dependency-screens";
       return null;
+    }
+    if (tag === "repo") {
+      const sub = queryKey[4];
+      return typeof sub === "string" ? (TAG_TO_AREA[sub] ?? null) : null;
     }
     return TAG_TO_AREA[tag] ?? null;
   }
@@ -557,6 +566,16 @@ export const accountOfKey = (key: readonly unknown[]): string | null | undefined
  * what is shown is the server's `repoPath`.
  */
 export const repoKeyOf = (repoPath: string): string => repoPath.toLowerCase();
+
+/**
+ * Prefix for a repo-read query key: PR-scoped reads sit under `["pr", locator, "repo", repoKey]`,
+ * so replies cached under one change are never served for another; explicit global reads sit under
+ * `["repo", repoKey]`.
+ */
+const scopedRepoPrefix = (scope: ReadScope, repoPath: string) =>
+  scope.kind === "pr"
+    ? (["pr", prKey(scope.pr), "repo", repoKeyOf(repoPath)] as const)
+    : (["repo", repoKeyOf(repoPath)] as const);
 // Global: ["global", area, ...]
 
 export const prPrefix = (ref: PrLocated | string) =>
@@ -811,15 +830,16 @@ export const movesKey = (
   ] as const;
 
 export const repoMovesKey = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
   parent = "first",
   ws: WhitespaceMode = "shown",
-) => ["repo", repoKeyOf(repoPath), "moves", oid, parent, ws ?? "shown"] as const;
-export const repoMovesPrefix = (repoPath: string, oid?: string) =>
+) => [...scopedRepoPrefix(scope, repoPath), "moves", oid, parent, ws ?? "shown"] as const;
+export const repoMovesPrefix = (scope: ReadScope, repoPath: string, oid?: string) =>
   oid !== undefined
-    ? (["repo", repoKeyOf(repoPath), "moves", oid] as const)
-    : (["repo", repoKeyOf(repoPath), "moves"] as const);
+    ? ([...scopedRepoPrefix(scope, repoPath), "moves", oid] as const)
+    : ([...scopedRepoPrefix(scope, repoPath), "moves"] as const);
 
 export const movesPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
@@ -858,6 +878,7 @@ export const moveComparisonKey = (
   ] as const;
 
 export const repoMoveComparisonKey = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
   id: string,
@@ -867,8 +888,7 @@ export const repoMoveComparisonKey = (
   ws: WhitespaceMode = "shown",
 ) =>
   [
-    "repo",
-    repoKeyOf(repoPath),
+    ...scopedRepoPrefix(scope, repoPath),
     "move-compare",
     oid,
     id,
@@ -1061,12 +1081,13 @@ export const blobLinesKey = (
   ] as const;
 
 export const repoBlobLinesKey = (
+  scope: ReadScope,
   repoPath: string,
   rev: string,
   path: string,
   from: number,
   to: number,
-) => ["repo", repoKeyOf(repoPath), "lines", rev, path, from, to] as const;
+) => [...scopedRepoPrefix(scope, repoPath), "lines", rev, path, from, to] as const;
 
 export const blobLinesPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
@@ -1097,12 +1118,14 @@ export const lineHistoryStepKey = (
   ] as const;
 
 export const repoLineHistoryStepKey = (
+  scope: ReadScope,
   repoPath: string,
   walkId: string,
   deep: boolean,
   index: number,
   oid: string,
-) => ["repo", repoKeyOf(repoPath), "lineHistory", "step", walkId, deep, index, oid] as const;
+) =>
+  [...scopedRepoPrefix(scope, repoPath), "lineHistory", "step", walkId, deep, index, oid] as const;
 
 export interface LineHistoryKeyOptions {
   deep: boolean;
@@ -1131,13 +1154,13 @@ export const lineHistoryBase = (
   ] as const;
 
 export const repoLineHistoryBase = (
+  scope: ReadScope,
   repoPath: string,
   start: LineHistoryStart,
   options: LineHistoryKeyOptions,
 ) =>
   [
-    "repo",
-    repoPath,
+    ...scopedRepoPrefix(scope, repoPath),
     "lineHistory",
     start.rev,
     start.path,
@@ -1158,12 +1181,13 @@ export const lineHistoryPageKey = (
 ) => [...lineHistoryBase(ref, snapshotId, start, options), from, walk ?? "new"] as const;
 
 export const repoLineHistoryPageKey = (
+  scope: ReadScope,
   repoPath: string,
   start: LineHistoryStart,
   options: LineHistoryKeyOptions,
   from: number,
   walk: string | null | undefined,
-) => [...repoLineHistoryBase(repoPath, start, options), from, walk ?? "new"] as const;
+) => [...repoLineHistoryBase(scope, repoPath, start, options), from, walk ?? "new"] as const;
 
 export const lineHistoryPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
@@ -1187,11 +1211,23 @@ export const fileBlameKey = (
     ignoreRevs ? "ignore" : "plain",
   ] as const;
 
-export const repoFileBlameKey = (repoPath: string, path: string, rev: string, ignoreRevs = true) =>
-  ["repo", repoKeyOf(repoPath), "blame", path, rev, ignoreRevs ? "ignore" : "plain"] as const;
+export const repoFileBlameKey = (
+  scope: ReadScope,
+  repoPath: string,
+  path: string,
+  rev: string,
+  ignoreRevs = true,
+) =>
+  [
+    ...scopedRepoPrefix(scope, repoPath),
+    "blame",
+    path,
+    rev,
+    ignoreRevs ? "ignore" : "plain",
+  ] as const;
 
-export const repoFileBlamePrefix = (repoPath: string) =>
-  ["repo", repoKeyOf(repoPath), "blame"] as const;
+export const repoFileBlamePrefix = (scope: ReadScope, repoPath: string) =>
+  [...scopedRepoPrefix(scope, repoPath), "blame"] as const;
 
 export const fileBlamePrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
@@ -1200,8 +1236,7 @@ export const fileBlamePrefix = (ref: PrLocated | string, snapshotId?: string) =>
 
 export const lineBeforeKey = (ask: LineBeforeAsk) =>
   [
-    "repo",
-    repoKeyOf(ask.repoPath),
+    ...scopedRepoPrefix(ask.scope, ask.repoPath),
     "lineBefore",
     ask.rev,
     ask.path,
@@ -1240,18 +1275,24 @@ export const symbolsKey = (
   ] as const;
 
 export const repoSymbolsKey = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
   path: string,
   ws: WhitespaceMode = "shown",
   parent = "first",
-) => ["repo", repoKeyOf(repoPath), "symbols", oid, path, ws ?? "shown", parent] as const;
-export const repoSymbolsPrefix = (repoPath: string, oid?: string, path?: string) =>
+) => [...scopedRepoPrefix(scope, repoPath), "symbols", oid, path, ws ?? "shown", parent] as const;
+export const repoSymbolsPrefix = (
+  scope: ReadScope,
+  repoPath: string,
+  oid?: string,
+  path?: string,
+) =>
   oid !== undefined
     ? path !== undefined
-      ? (["repo", repoKeyOf(repoPath), "symbols", oid, path] as const)
-      : (["repo", repoKeyOf(repoPath), "symbols", oid] as const)
-    : (["repo", repoKeyOf(repoPath), "symbols"] as const);
+      ? ([...scopedRepoPrefix(scope, repoPath), "symbols", oid, path] as const)
+      : ([...scopedRepoPrefix(scope, repoPath), "symbols", oid] as const)
+    : ([...scopedRepoPrefix(scope, repoPath), "symbols"] as const);
 
 export const symbolsPrefix = (
   ref: PrLocated | string,
@@ -1280,8 +1321,8 @@ export const symbolsPrefix = (
       : (["pr", typeof ref === "string" ? ref : prKey(ref), "symbols", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "symbols"] as const);
 
-export const repoBlobKey = (repoPath: string, path: string, rev: string) =>
-  ["repo", repoKeyOf(repoPath), "blob", path, rev] as const;
+export const repoBlobKey = (scope: ReadScope, repoPath: string, path: string, rev: string) =>
+  [...scopedRepoPrefix(scope, repoPath), "blob", path, rev] as const;
 
 export const blobPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
@@ -1291,8 +1332,8 @@ export const blobPrefix = (ref: PrLocated | string, snapshotId?: string) =>
 export const nextCommitKey = (pr: PrLocated | string, snapshotId: string, oid: string) =>
   ["pr", typeof pr === "string" ? pr : prKey(pr), "nextCommit", snapshotId, oid] as const;
 
-export const repoNextCommitKey = (repoPath: string, oid: string) =>
-  ["repo", repoKeyOf(repoPath), "nextCommit", oid] as const;
+export const repoNextCommitKey = (scope: ReadScope, repoPath: string, oid: string) =>
+  [...scopedRepoPrefix(scope, repoPath), "nextCommit", oid] as const;
 
 export const commitDetailKey = (
   pr: PrLocated | string,
@@ -1301,8 +1342,12 @@ export const commitDetailKey = (
   parent = "first",
 ) => ["pr", typeof pr === "string" ? pr : prKey(pr), "commit", snapshotId, oid, parent] as const;
 
-export const repoCommitDetailKey = (repoPath: string, oid: string, parent = "first") =>
-  ["repo", repoKeyOf(repoPath), "commit", oid, parent] as const;
+export const repoCommitDetailKey = (
+  scope: ReadScope,
+  repoPath: string,
+  oid: string,
+  parent = "first",
+) => [...scopedRepoPrefix(scope, repoPath), "commit", oid, parent] as const;
 
 export const commitDiffKey = (
   pr: PrLocated | string,
@@ -1337,6 +1382,7 @@ export const commitDiffKey = (
       ] as const);
 
 export const repoCommitDiffKey = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
   path: string | undefined,
@@ -1346,8 +1392,7 @@ export const repoCommitDiffKey = (
 ) =>
   context !== undefined && context !== 3
     ? ([
-        "repo",
-        repoPath,
+        ...scopedRepoPrefix(scope, repoPath),
         "commitDiff",
         oid,
         path ?? "",
@@ -1355,7 +1400,14 @@ export const repoCommitDiffKey = (
         parent,
         context,
       ] as const)
-    : (["repo", repoPath, "commitDiff", oid, path ?? "", hideWhitespace ?? false, parent] as const);
+    : ([
+        ...scopedRepoPrefix(scope, repoPath),
+        "commitDiff",
+        oid,
+        path ?? "",
+        hideWhitespace ?? false,
+        parent,
+      ] as const);
 
 export const historyKey = (
   ref: PrLocated | string,
@@ -1364,8 +1416,8 @@ export const historyKey = (
   rev: string,
 ) => ["pr", typeof ref === "string" ? ref : prKey(ref), "history", snapshotId, path, rev] as const;
 
-export const repoHistoryKey = (repoPath: string, path: string, rev: string) =>
-  ["repo", repoKeyOf(repoPath), "history", path, rev] as const;
+export const repoHistoryKey = (scope: ReadScope, repoPath: string, path: string, rev: string) =>
+  [...scopedRepoPrefix(scope, repoPath), "history", path, rev] as const;
 
 export const historyPrefix = (ref: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
@@ -1409,10 +1461,15 @@ export const definitionKey = (ref: PrLocated | string, snapshotId: string, p: De
 export const repoParentParam = (parent: string | undefined): string =>
   parent && parent !== "first" ? parent : "";
 
-export const repoSearchKey = (repoPath: string, rev: string, parent: string, p: SearchParams) =>
+export const repoSearchKey = (
+  scope: ReadScope,
+  repoPath: string,
+  rev: string,
+  parent: string,
+  p: SearchParams,
+) =>
   [
-    "repo",
-    repoPath,
+    ...scopedRepoPrefix(scope, repoPath),
     "search",
     rev,
     repoParentParam(parent),
@@ -1423,10 +1480,9 @@ export const repoSearchKey = (repoPath: string, rev: string, parent: string, p: 
     p.mode === "repo" ? null : p.hideWhitespace,
   ] as const;
 
-export const repoDefinitionKey = (repoPath: string, p: DefinitionParams) =>
+export const repoDefinitionKey = (scope: ReadScope, repoPath: string, p: DefinitionParams) =>
   [
-    "repo",
-    repoPath,
+    ...scopedRepoPrefix(scope, repoPath),
     "definition",
     p.commit,
     p.side ?? "RIGHT",
@@ -1483,10 +1539,9 @@ export const rabbitHoleKey = (
     p.includeBelow ?? true,
   ] as const;
 
-export const repoRabbitHoleKey = (repoPath: string, p: RabbitHoleQueryParams) =>
+export const repoRabbitHoleKey = (scope: ReadScope, repoPath: string, p: RabbitHoleQueryParams) =>
   [
-    "repo",
-    repoPath,
+    ...scopedRepoPrefix(scope, repoPath),
     "rabbit-hole",
     p.commit,
     p.side ?? "RIGHT",
@@ -1524,9 +1579,21 @@ export const mentionableKey = (ref: PrLocated | string, query: string, revision?
 export const mentionablePrefix = (ref: PrLocated | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "mentionable"] as const;
 
-export const userProfileKey = (login: string) =>
-  accountKey(["global", "user-profile", login.toLowerCase()] as const);
+export const userProfileKey = (scope: ReadScope, login: string, revision?: KnownRevision) =>
+  scope.kind === "pr"
+    ? accountKey(["pr", prKey(scope.pr), "user-profile", login.toLowerCase()] as const, revision)
+    : accountKey(["global", "user-profile", login.toLowerCase()] as const, revision);
 export const userProfilePrefix = ["global", "user-profile"] as const;
+
+/** The dispositions of images on a surface that reads for no change (`globalAssetUrlsQuery`). */
+export const globalAssetUrlsKey = (urls: readonly string[]) =>
+  ["global", "asset-urls", urls] as const;
+
+export const assetUrlsKey = (
+  ref: PrLocated | string,
+  incarnation: string,
+  urls: readonly string[],
+) => ["pr", typeof ref === "string" ? ref : prKey(ref), "asset-urls", incarnation, urls] as const;
 
 /** The PR text names (`POST /api/prs/resolve`), keyed by the text as given. */
 export const resolvePrKey = (text: string) => ["global", "resolve-pr", text] as const;
@@ -1577,17 +1644,22 @@ export const highlightBulkKey = (
     "bulk",
     sides.map((side) => `${side.rev}:${side.path}`),
   ] as const);
-export const repoHighlightKey = (repoPath: string, blob: string, rev: string, path: string) =>
-  ["repo", repoKeyOf(repoPath), "highlight", blob, rev, path] as const;
-export const repoHighlightPrefix = (repoPath: string) =>
-  ["repo", repoKeyOf(repoPath), "highlight"] as const;
+export const repoHighlightKey = (
+  scope: ReadScope,
+  repoPath: string,
+  blob: string,
+  rev: string,
+  path: string,
+) => [...scopedRepoPrefix(scope, repoPath), "highlight", blob, rev, path] as const;
+export const repoHighlightPrefix = (scope: ReadScope, repoPath: string) =>
+  [...scopedRepoPrefix(scope, repoPath), "highlight"] as const;
 export const repoHighlightBulkKey = (
+  scope: ReadScope,
   repoPath: string,
   sides: readonly { rev: string; path: string }[],
 ) =>
   accountKey([
-    "repo",
-    repoPath,
+    ...scopedRepoPrefix(scope, repoPath),
     "highlight",
     "bulk",
     sides.map((side) => `${side.rev}:${side.path}`),

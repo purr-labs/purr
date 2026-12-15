@@ -17,7 +17,7 @@ import { installPrScope } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
 import { settleIdentityConfirmation, useUi } from "../store.ts";
 import { IdentityConfirmBanner, IdentityConfirmDialog } from "./IdentityConfirmNotice.tsx";
-import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
+import { GITHUB_CAPABILITIES, testRef } from "../test/fixtures.tsx";
 
 const COPY = "purr is using @octocat for github.com, signed in via GitHub CLI.";
 
@@ -373,7 +373,12 @@ describe("the first write while unconfirmed", () => {
 describe("a PR write whose tab identity is unconfirmed", () => {
   const PR = "/api/pr/L1";
   let uninstall: (() => void) | undefined;
+  beforeEach(() => {
+    // The tab is open, so its ref says it is opened as an account.
+    useUi.setState({ tabs: [testRef(1)] });
+  });
   afterEach(() => {
+    useUi.setState({ tabs: [] });
     uninstall?.();
     queryClient.clear();
   });

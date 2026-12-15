@@ -61,6 +61,25 @@ const PR_77 = "octo/smoke#77";
 // itself show it without the one-time tip (`tab-identity-hint` shows the tip).
 const NO_CHIP_HINT = ["tab-identity"];
 
+// The client sheets of changes from more than one provider: purr light, dark, and colour-blind dark.
+const CLIENT_VARIANTS = [
+  variant("purr-light", "light"),
+  variant("purr-dark", "dark"),
+  variant("purr-dark", "dark", { colorVision: "colorblind" }),
+];
+// The test double's local change (`local` fixture, `.smoke/run.sh`), shown as local/sandbox.
+const LOCAL_SANDBOX = {
+  name: "sandbox",
+  viewer: "octocat",
+  display: { owner: "local", repo: "sandbox" },
+};
+const LOCAL_LOCATOR = "testlocal:local:sandbox#1";
+// A host the server answers direct; the scenario routes each of its images (`routes`).
+const IMAGES = "https://images.example.test";
+// An image that names itself, in its own colours.
+const swatch = (fill, ink, label) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="64"><rect width="240" height="64" fill="${fill}"/><text x="16" y="40" font-family="DejaVu Sans" font-size="20" fill="${ink}">${label}</text></svg>`;
+
 const COMMENT_ON_LINE_2 = [
   ["hover", '[data-action-host][data-action-line="2"]'],
   ["wait", 150],
@@ -2640,6 +2659,145 @@ export const scenarios = [
       ],
       ["shot", "palette-switch"],
       ["key", "Escape"],
+    ],
+  },
+  // Provider-neutral client sheets: one light, one dark and the colour-blind dark.
+  {
+    name: "outbox-offline",
+    themes: ["github-light", "github-dark"],
+    variants: CLIENT_VARIANTS,
+    fixture: {},
+    steps: [
+      ["park"],
+      // GitHub goes away; the next poll finds it unreachable.
+      ["fakeState", { offline: true }],
+      ["assertOpen", "[data-offline-chip]", 120000],
+      ["hover", '[data-action-host][data-action-line="2"]'],
+      ["wait", 150],
+      ["click", 'button[aria-label="Comment on this line"]'],
+      ["assertOpen", 'textarea[placeholder="Leave a comment…"]'],
+      ["type", "Fix this typo before merge"],
+      ["key", "Ctrl+Enter"],
+      ["assertOpen", '[role="dialog"][aria-modal="true"] button:text(Keep)'],
+      ["click", '[role="dialog"][aria-modal="true"] button:text(Keep)'],
+      ["assertOpen", "[data-local-chip]"],
+      ["park"],
+      ["shot", "saved-locally", { inFlight: true }],
+      // Back online, the replay's post is lost after it left: it may have been posted.
+      ["fakeState", { offline: false, dropMutations: true }],
+      ["assertOpen", "[data-local-chip][data-indeterminate]", 120000],
+      ["park"],
+      ["shot", "may-not-have-been-posted"],
+    ],
+  },
+  {
+    name: "local-tab",
+    themes: ["github-light", "github-dark"],
+    variants: CLIENT_VARIANTS,
+    fixture: { local: LOCAL_SANDBOX },
+    steps: [
+      ["eval", `location.hash = "pr=${encodeURIComponent(LOCAL_LOCATOR)}"`],
+      ["wait", 1500],
+      ["park"],
+      ["shot", "local-tab"],
+      ["key", "t"],
+      ["assertOpen", "[data-session-key]"],
+      ["shot", "tabs-local-and-github"],
+      ["key", "Escape"],
+    ],
+  },
+  {
+    name: "sign-in-needs-account",
+    themes: ["github-light", "github-dark"],
+    variants: CLIENT_VARIANTS,
+    fixture: {
+      identities: [{ ...OCTOCAT, signedIn: false }, HUBOT],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+      local: LOCAL_SANDBOX,
+    },
+    steps: [
+      ["assertOpen", "[data-default-sign-in]"],
+      ["park"],
+      ["shot", "github-tab-notice"],
+      ["eval", `location.hash = "pr=${encodeURIComponent(LOCAL_LOCATOR)}"`],
+      ["wait", 1500],
+      ["assertClosed", "[data-default-sign-in]"],
+      ["park"],
+      ["shot", "local-tab-no-notice"],
+    ],
+  },
+  {
+    name: "content-images",
+    themes: ["github-light", "github-dark"],
+    variants: CLIENT_VARIANTS,
+    matchColorScheme: true,
+    routes: {
+      [`${IMAGES}/slow`]: "hang",
+      [`${IMAGES}/missing`]: "fail",
+      [`${IMAGES}/light`]: { svg: swatch("#f5f0e6", "#1f2328", "light source") },
+      [`${IMAGES}/dark`]: { svg: swatch("#1f2328", "#f5f0e6", "dark source") },
+    },
+    fixture: {
+      reviewThreads: [
+        {
+          id: "RT_images_1",
+          isResolved: false,
+          isOutdated: false,
+          path: "widget.txt",
+          subjectType: "LINE",
+          line: 2,
+          originalLine: 2,
+          diffSide: "RIGHT",
+          viewerCanResolve: true,
+          viewerCanUnresolve: false,
+          comments: {
+            nodes: [
+              {
+                id: "PRRC_images_1",
+                databaseId: 501,
+                body: [
+                  "Still loading:",
+                  "",
+                  `![loading](${IMAGES}/slow.png)`,
+                  "",
+                  "Refused:",
+                  "",
+                  `![missing](${IMAGES}/missing.png)`,
+                  "",
+                  "Themed:",
+                  "",
+                  "<picture>",
+                  `  <source media="(prefers-color-scheme: dark)" srcset="${IMAGES}/dark.svg">`,
+                  `  <img alt="themed" src="${IMAGES}/light.svg">`,
+                  "</picture>",
+                ].join("\n"),
+                createdAt: "2026-09-01T10:00:00Z",
+                url: "https://github.com/octo/smoke/pull/42#discussion_r501",
+                state: "SUBMITTED",
+                viewerCanUpdate: true,
+                viewerCanDelete: true,
+                author: {
+                  login: "reviewer1",
+                  __typename: "User",
+                  url: "https://github.com/reviewer1",
+                },
+                originalCommit: { oid: "HEAD" },
+                commit: { oid: "HEAD" },
+                diffHunk: "@@ -1,2 +1,3 @@\n the widget sits\n+the widget purrs",
+                reactionGroups: [],
+              },
+            ],
+            pageInfo: {},
+          },
+        },
+      ],
+    },
+    steps: [
+      ["assertOpen", 'img[alt="themed"]', 10000],
+      ["wait", 1500],
+      ["park"],
+      ["shot", "images", { inFlight: true }],
     ],
   },
   {

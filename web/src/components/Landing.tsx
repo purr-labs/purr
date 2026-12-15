@@ -14,6 +14,8 @@
 import type { ReactNode } from "react";
 import { sva } from "styled-system/css";
 
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
+import { ReadScopeProvider } from "../lib/readScope.tsx";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { SessionList } from "./SessionList.tsx";
 
@@ -50,10 +52,12 @@ const landingClasses = landingRecipe();
 // viewport width (the centered column is `<main>` inside it) so the
 // scrollbar lands at the window's right edge, where the page's used to.
 export const Landing = (): ReactNode => (
-  <div data-landing-scroll="" className={landingClasses.scroll}>
-    <main className={landingClasses.main}>
-      <SessionList />
-      <PrBrowser />
-    </main>
-  </div>
+  <ReadScopeProvider scope={GLOBAL_READ_SCOPE}>
+    <div data-landing-scroll="" className={landingClasses.scroll}>
+      <main className={landingClasses.main}>
+        <SessionList />
+        <PrBrowser />
+      </main>
+    </div>
+  </ReadScopeProvider>
 );

@@ -122,6 +122,7 @@ describe("SuggestionBody", () => {
   it("interleaves prose and the mini diff, in source order", () => {
     renderWithData(
       <SuggestionBody
+        incarnation={null}
         text={"nit: rename it\n\n```suggestion\nconst better = 1;\n```\n\nthanks!"}
         anchor={{ lines: ["const worse = 1;"], firstLine: 1 }}
       />,
@@ -147,6 +148,7 @@ describe("SuggestionBody", () => {
   it("renders a CRLF body (github.com's own) the same as an LF one", () => {
     renderWithData(
       <SuggestionBody
+        incarnation={null}
         text={"nit: rename it\r\n\r\n```suggestion\r\nconst better = 1;\r\n```"}
         anchor={{ lines: ["const worse = 1;"], firstLine: 1 }}
       />,
@@ -161,6 +163,7 @@ describe("SuggestionBody", () => {
   it("renders each of several suggestion blocks against the same anchored range", () => {
     renderWithData(
       <SuggestionBody
+        incarnation={null}
         text={"```suggestion\none\n```\nor:\n```suggestion\ntwo\n```"}
         anchor={{ lines: ["current"], firstLine: 1 }}
       />,
@@ -173,6 +176,7 @@ describe("SuggestionBody", () => {
   it("still renders prose markdown through the app's pipeline", () => {
     renderWithData(
       <SuggestionBody
+        incarnation={null}
         text={"see **this**\n```suggestion\nx\n```"}
         anchor={{ lines: ["y"], firstLine: 1 }}
       />,
@@ -186,12 +190,15 @@ describe("SuggestionBody", () => {
     // text in a `<td>` — an image marker inside the fence stays literal.
     renderWithData(
       <SuggestionBody
+        incarnation={null}
         text={"![shot](https://example.com/a.png)\n\n```suggestion\n![not an image](x.png)\n```"}
         anchor={{ lines: ["y"], firstLine: 1 }}
       />,
     );
     const image = document.querySelector("[data-suggestion-prose] img");
-    expect(image?.getAttribute("src")).toBe("https://example.com/a.png");
+    expect(image?.getAttribute("alt")).toBe("shot");
+    // An absolute image has no source until the server's disposition for it is in.
+    expect(image?.hasAttribute("src")).toBe(false);
     expect(document.querySelector("table[data-suggestion-diff] img")).toBeNull();
     expect(rowsOf("add")).toEqual(["![not an image](x.png)"]);
   });
@@ -215,6 +222,7 @@ describe("SuggestionBody", () => {
 
     renderWithData(
       <SuggestionBody
+        incarnation={null}
         text={"```ts\nconst x = 1;\n```\n```suggestion\nz\n```"}
         anchor={{ lines: ["y"], firstLine: 1 }}
       />,
@@ -248,6 +256,7 @@ describe("SuggestionBody", () => {
       resetUi();
       const { unmount } = renderWithData(
         <SuggestionBody
+          incarnation={null}
           text={"cc @octocat, see cli/cli#9\n```suggestion\nz\n```"}
           anchor={{ lines: ["y"], firstLine: 1 }}
         />,
@@ -266,6 +275,7 @@ describe("SuggestionBody", () => {
     resetUi();
     renderWithData(
       <SuggestionBody
+        incarnation={null}
         text={"cc @claude\n```suggestion\nz\n```"}
         anchor={{ lines: ["y"], firstLine: 1 }}
       />,
@@ -533,6 +543,7 @@ describe("SuggestionDiff syntax highlighting", () => {
 
     renderWithData(
       <SuggestionBody
+        incarnation={null}
         text={`\`\`\`suggestion\n${hostileText}\n\`\`\``}
         anchor={{
           lines: [hostileText],

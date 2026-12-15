@@ -141,6 +141,7 @@ const adoptServerSession = (_client: unknown, pr: PrRefPayload, payload: Session
   queryClient.setQueryData(def.queryKey, payload);
 };
 import { queryClient } from "./queryClient.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { actingKey, hasPendingWrites, installPrScope } from "./queries/acting.ts";
 import { resetMergeOperationsForTests } from "./lib/mergeOperations.ts";
 import {
@@ -4934,6 +4935,64 @@ describe("file checks apply the server's per-view updates", () => {
       }
     });
 
+    it("a keyboard Undo waiting for the top it undoes is sent under the account it was pressed under", async () => {
+      unmountReader?.();
+      unmountReader = undefined;
+      const seeded = cachedSession()!;
+      await setAccountRevision("before");
+      adoptServerSession(queryClient, fixtureRef, seeded);
+      vi.useFakeTimers();
+      try {
+        const spy = routedFetch([
+          ["/review/undo", () => okJson({ undone: true, summary, remaining: 0 })],
+          [
+            "/session",
+            () =>
+              okJson({
+                ...sessionWithViews(),
+                stamp: { epoch: 1, revision: 5 },
+                undoTop: { id: "tx-other", label: "Another account's mark" },
+              }),
+          ],
+        ]);
+        vi.stubGlobal("fetch", spy);
+
+        const entry = {
+          scope: "head",
+          revs: scopeRevs(cachedSession()!, "head"),
+          headRevs: scopeRevs(cachedSession()!, "head"),
+          change: { kind: "check" as const, verdicts: new Map([["src/widget.ts", true]]) },
+          seq: 1,
+        };
+        addPending(fixtureRef, entry);
+        acknowledge(fixtureRef, entry, {
+          at: 5,
+          epoch: 1,
+          identities: { head: "head-identity" },
+        });
+
+        // Pressed now; it waits for the top it undoes.
+        const undoing = undoLastReview();
+        await vi.advanceTimersByTimeAsync(10);
+        // The tab is bound to another account while it waits.
+        await setAccountRevision("after");
+        unmountReader = renderHook(() => useSession(), {
+          wrapper: ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client: queryClient }, children),
+        }).unmount;
+        await vi.advanceTimersByTimeAsync(1100);
+        await undoing;
+
+        // The server holds it to that account: it refuses it, never undoes as "after".
+        expect(
+          undoPosts(spy).map(([, init]) => new Headers(init?.headers).get("X-Purr-Account")),
+        ).toEqual(["before"]);
+      } finally {
+        vi.useRealTimers();
+        resetAccountRevisionForTests();
+      }
+    });
+
     it("off-screen PR → no busy spin (no timers firing every 20 ms) and the wait resolves when the read lands after switching back", async () => {
       unmountReader?.();
       unmountReader = undefined;
@@ -6552,7 +6611,7 @@ describe("review inbox actions", () => {
     );
     useUi.setState({ drafts: { [replyDraftKey("T_b")]: "fixed in abc123" } });
     const ok = await replyToThreadFromInbox(threadB, "fixed in abc123", { resolve: true });
-    expect(ok).toBe(false);
+    expect(ok.posted).toBe(false);
     expect(useUi.getState().inboxCursor).toBe("T_c");
     expect(useUi.getState().toast?.message).toMatch(/^Reply failed/);
     useUi.setState({ inboxOpen: false });
@@ -6619,7 +6678,7 @@ describe("review inbox actions", () => {
     });
     vi.stubGlobal("fetch", spy);
     const ok = await replyToThreadFromInbox(threadB, "fixed in abc123", { resolve: true });
-    expect(ok).toBe(true);
+    expect(ok.posted).toBe(true);
     const urls = spy.mock.calls.map(([url]) => url);
     expect(urls.some((url) => url.includes("/review/replies"))).toBe(true);
     expect(urls.some((url) => url.includes("/review/resolve"))).toBe(true);
@@ -6628,11 +6687,16 @@ describe("review inbox actions", () => {
 
   it("Done while offline saves the reply but SKIPS the resolve, with one honest toast", async () => {
     const spy = fakeFetchSpy({
-      "/review/replies": { ...makeReview({ threads: [threadA, threadB, threadC] }), offline: true },
+      // The server's outbox answer: queued, and merged offline.
+      "/review/replies": {
+        ...makeReview({ threads: [threadA, threadB, threadC] }),
+        offline: true,
+        receipt: { committed: 1, queued: true },
+      },
     });
     vi.stubGlobal("fetch", spy);
     const ok = await replyToThreadFromInbox(threadB, "Done", { resolve: true });
-    expect(ok).toBe(true);
+    expect(ok.posted).toBe(true);
     const urls = spy.mock.calls.map(([url]) => url);
     expect(urls.some((url) => url.includes("/review/resolve"))).toBe(false);
     expect(useUi.getState().toast?.message).toMatch(/resolve skipped/i);
@@ -6725,6 +6789,54 @@ describe("review inbox actions", () => {
     expect(postUrls.filter((u) => u.includes("/review/unresolve"))).toHaveLength(1);
     expect(cachedReview()?.threads.find((t) => t.id === "T_b")?.isResolved).toBe(false);
     expect(useUi.getState().toast?.message).toBe("Undone: thread resolved");
+  });
+
+  it("an Undo pressed while the resolve is out is sent only as the account it was pressed under", async () => {
+    let releaseResolve!: () => void;
+    const resolveHeld = new Promise<void>((resolve) => {
+      releaseResolve = resolve;
+    });
+    const resolvedB = { ...threadB, isResolved: true };
+    const spy = vi.fn<FakeFetch>((url) => {
+      if (url.includes("/review/resolve")) {
+        return resolveHeld.then(() => ({
+          ok: true,
+          json: () => Promise.resolve(makeReview({ threads: [threadA, resolvedB, threadC] })),
+        }));
+      }
+      // The resolve's answer, read under the old binding, is dropped: its lookup says it ran.
+      if (url.includes("/review/ops/")) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ status: "committed", receipt: { committed: 2 } }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve(makeReview({ threads: [threadA, threadB, threadC] })),
+      });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    try {
+      const resolving = resolveThreadFromInbox(threadB);
+      const undoing = undoLastReview();
+      await vi.waitFor(() =>
+        expect(spy.mock.calls.some(([url]) => url.includes("/review/resolve"))).toBe(true),
+      );
+      // The tab is bound to another account before the resolve ahead of the Undo lands.
+      await setAccountRevision("after");
+      releaseResolve();
+      await Promise.allSettled([resolving, undoing]);
+
+      const posts = spy.mock.calls
+        .filter(([, init]) => (init?.method ?? "GET") === "POST")
+        .map(([url]) => url);
+      expect(posts.filter((u) => u.includes("/review/resolve"))).toHaveLength(1);
+      expect(posts.filter((u) => u.includes("/review/unresolve"))).toHaveLength(0);
+    } finally {
+      resetAccountRevisionForTests();
+    }
   });
 
   it("skips /review/unresolve cleanly if an in-flight /review/resolve fails after the user already pressed `u`", async () => {
@@ -6986,7 +7098,7 @@ describe("review inbox actions", () => {
     const spy = fakeFetchSpy({});
     vi.stubGlobal("fetch", spy);
     const ok = await replyToThreadFromInbox(threadB, "nope", { resolve: true });
-    expect(ok).toBe(false);
+    expect(ok.posted).toBe(false);
     const urls = spy.mock.calls.map(([url]) => url);
     expect(urls.some((url) => url.includes("/review/resolve"))).toBe(false);
   });
@@ -7445,7 +7557,11 @@ describe("offline behavior", () => {
   });
 
   it("an outboxed comment adopts the offline payload and toasts 'saved locally'", async () => {
-    const offlineReview = { ...emptyReview, offline: true, outboxWrite: true };
+    const offlineReview = {
+      ...emptyReview,
+      offline: true,
+      receipt: { committed: 1, queued: true },
+    };
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -11054,12 +11170,22 @@ describe("uploadAttachment", () => {
     ]);
   });
 
-  it("is bound to the tab's identity at the paste: registered at once, refused once it moves", async () => {
+  it("is bound to the tab's identity at the paste: registered at once, sent as it once it moves", async () => {
     const uninstall = installPrScope();
     const ref = testRef(9);
+    const { tabs } = useUi.getState();
     try {
-      const posts = vi.fn(() => Promise.resolve(new Response("{}")));
+      // The server admits the upload only at the revision the tab acts as now.
+      const posts = vi.fn((_url: string, init?: RequestInit) =>
+        Promise.resolve(
+          new Headers(init?.headers).get("X-Purr-Account") === "rev-b"
+            ? new Response("{}")
+            : Response.json({ error: "account changed", code: "account-changed" }, { status: 409 }),
+        ),
+      );
       vi.stubGlobal("fetch", posts);
+      // An open tab: its ref says it is opened as an account.
+      useUi.setState({ tabs: [...tabs, ref] });
       queryClient.setQueryData(actingKey(ref), actingAnswerAs("u-a", "rev-a"));
       const read = Promise.withResolvers<ArrayBuffer>();
       const file = new File([new Uint8Array([1])], "a.png", { type: "image/png" });
@@ -11071,9 +11197,12 @@ describe("uploadAttachment", () => {
       queryClient.setQueryData(actingKey(ref), actingAnswerAs("u-b", "rev-b"));
       read.resolve(new Uint8Array([1]).buffer);
       await expect(upload).rejects.toMatchObject({ code: "account-changed" });
-      expect(posts).not.toHaveBeenCalled();
+      expect(
+        posts.mock.calls.map(([, init]) => new Headers(init?.headers).get("X-Purr-Account")),
+      ).toEqual(["rev-a"]);
     } finally {
       queryClient.removeQueries({ queryKey: actingKey(ref) });
+      useUi.setState({ tabs });
       uninstall();
     }
   });

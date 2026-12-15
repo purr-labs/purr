@@ -145,8 +145,6 @@ void test("an identity switch mid-session, seen by a normal web GET: switches to
 
   // Step 2: User 1 queues a comment while GitHub is unreachable ({reject:"network"})
   gh.respondWhen("reviews(states:[PENDING]", { reject: "network" });
-  gh.respondWhen("addPullRequestReviewThread", { reject: "network" });
-  gh.respondWhen("addPullRequestReview", { reject: "network" });
 
   const queueRes = await fetch(`${server.pr}/review/comments`, {
     method: "POST",
@@ -433,8 +431,6 @@ void test("an identity switch mid-session, seen by a poller tick: switches token
 
   // Step 2: User 1 queues a comment while GitHub is unreachable ({reject:"network"})
   gh.respondWhen("reviews(states:[PENDING]", { reject: "network" });
-  gh.respondWhen("addPullRequestReviewThread", { reject: "network" });
-  gh.respondWhen("addPullRequestReview", { reject: "network" });
 
   const queueRes = await fetch(`${server.pr}/review/comments`, {
     method: "POST",

@@ -28,6 +28,7 @@ import { useUi } from "../store.ts";
 import { fileInScope } from "./files.ts";
 import type { SessionWithRanges } from "./scope.ts";
 import { isPrRepo } from "./prRef.ts";
+import { commitTabScope, useReadScope } from "./readScope.tsx";
 
 const NONE: readonly string[] | null = null;
 const HIGHLIGHT_NOTIFY_PROPS: NotifyOnChangeProps = ["data"];
@@ -69,8 +70,11 @@ export const useBlobHighlight = (
   repo?: HighlightRepoRef | null,
   requestOptions?: { priority?: HighlightRequestPriority },
 ): readonly string[] | null => {
+  const ctxScope = useReadScope();
   const pr = useUi((state) => state.pr);
-  const isPrBound = pr !== null && (!repo || isPrRepo(pr, repo.repoPath));
+  const activeCommit = useUi((state) => state.activeCommit);
+  const scope = activeCommit !== null ? commitTabScope(activeCommit) : ctxScope;
+  const isPrBound = activeCommit === null && pr !== null && (!repo || isPrRepo(pr, repo.repoPath));
   const hasRepo = Boolean(repo && repo.repoPath !== "");
   const enabled = side !== null && side.rev !== "" && side.path !== "" && (isPrBound || hasRepo);
   const priority = requestOptions?.priority;
@@ -87,7 +91,7 @@ export const useBlobHighlight = (
     }
     if (hasRepo && repo) {
       return {
-        ...repoHighlightQuery(repo.repoPath, side.blob, side.rev, side.path, priority),
+        ...repoHighlightQuery(scope, repo.repoPath, side.blob, side.rev, side.path, priority),
         enabled: true,
         notifyOnChangeProps: HIGHLIGHT_NOTIFY_PROPS,
       };
@@ -98,6 +102,7 @@ export const useBlobHighlight = (
     isPrBound,
     hasRepo,
     pr?.locator,
+    scope,
     repo?.repoPath,
     side?.blob,
     side?.rev,

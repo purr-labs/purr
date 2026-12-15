@@ -111,10 +111,15 @@ describe("queries account revision protocol", () => {
       seq: 1,
     };
 
-    // Enqueue an intent
+    // One intent out (its send never settles), one waiting behind it.
+    void enqueue(pr, {
+      intent: fakeIntent,
+      send: vi.fn().mockReturnValue(new Promise(() => {})),
+      landed: vi.fn(),
+    });
     const promise = enqueue(pr, {
       intent: fakeIntent,
-      send: vi.fn().mockReturnValue(new Promise(() => {})), // never settles
+      send: vi.fn().mockReturnValue(new Promise(() => {})),
       landed: vi.fn(),
     });
 

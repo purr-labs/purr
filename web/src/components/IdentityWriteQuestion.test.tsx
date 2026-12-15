@@ -6,17 +6,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { prApiPath, type PrActingPayload } from "@purr/api-types";
+import { prApiPath, type PrActingPayload, type PrRefPayload } from "@purr/api-types";
 
 import { DiscardedResponseError, post, resetAccountRevisionForTests, send } from "../api.ts";
 import { actingKey, ensureActing, installPrScope } from "../queries/acting.ts";
+import { resolvePrKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { settleIdentityAnswer, useUi } from "../store.ts";
 import { testRef } from "../test/fixtures.tsx";
 import { IdentityWriteQuestion } from "./IdentityWriteQuestion.tsx";
 
 // PR scoping reads a provider-named locator (one holding a colon) from the path.
-const ref = testRef(7, { locator: "test:L7" });
+const ref = { ...testRef(7, { locator: "test:L7" }), needsAccount: true };
+
+/** The server has read `ref`'s locator: the change is opened as an account. */
+const resolvedRef = (resolved: PrRefPayload): void => {
+  queryClient.setQueryData(resolvePrKey(resolved.locator), { ref: resolved });
+};
 const PR = prApiPath(ref);
 
 const scopes: PrActingPayload["scopes"] = {
@@ -118,6 +124,7 @@ const callsTo = (url: string): Call[] => calls.filter((call) => call.url === url
 /** The tab's answer becomes an unanswered guess, as a routed tab's first answer is. */
 const asGuess = async (): Promise<void> => {
   queryClient.clear();
+  resolvedRef(ref);
   stubFetch(refusedFirst(), guess);
   await ensureActing(ref);
 };
@@ -133,6 +140,7 @@ const mount = (): void => {
 beforeEach(async () => {
   calls = [];
   useUi.setState({ pendingIdentityQuestion: null });
+  resolvedRef(ref);
   uninstall = installPrScope();
   stubFetch(refusedFirst());
   await ensureActing(ref);
@@ -224,6 +232,7 @@ describe("the identity write question", () => {
   it("a late Post as resolution after Cancel does not settle a second queued PR's question", async () => {
     const ref2 = testRef(8, { locator: "test:L8" });
     const PR2 = prApiPath(ref2);
+    resolvedRef(ref2);
     let resolveFirstPut!: () => void;
     const firstPut = new Promise<void>((resolve) => {
       resolveFirstPut = resolve;
@@ -351,6 +360,7 @@ describe("the identity write question", () => {
   it("truncates long logins in the question title and Post button with full @login in title/aria-label and uses explicit scope labels", async () => {
     const longLogin = "the-octocat-has-a-remarkably-long-login";
     queryClient.clear();
+    resolvedRef(ref);
     stubFetch(refusedFirst(), { ...guess, login: longLogin });
     await ensureActing(ref);
     mount();
@@ -377,6 +387,7 @@ describe("the identity write question", () => {
 
   it("IdentityWriteQuestion renders repo-involvement", async () => {
     queryClient.clear();
+    resolvedRef(ref);
     stubFetch(refusedFirst(), { ...guess, notice: { reason: "repo-involvement", from: null } });
     await ensureActing(ref);
     mount();
@@ -400,6 +411,7 @@ describe("the identity write question", () => {
     const installGuess = async (): Promise<void> => {
       calls = [];
       queryClient.clear();
+      resolvedRef(ref);
       const refused = refusedFirst();
       vi.stubGlobal(
         "fetch",
