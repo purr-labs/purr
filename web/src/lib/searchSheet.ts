@@ -125,11 +125,33 @@ export const queryProblemText = (
         hint: "Search for text within a single line.",
       };
 
-/** The summary line over a result list: `shown` of `total` matches, all of them unless capped. */
-export const summaryText = (shown: number, total: number, axes: string): string =>
-  total > shown
-    ? `${total} matches — showing the first ${shown} · ${axes} · narrow it with a folder or a /regex/`
-    : `${total} match${total === 1 ? "" : "es"} · ${axes}`;
+/** What a search that ran out of time adds: it stopped, and what might let it finish. */
+export const TIMED_OUT_NOTE = "the regex took too long, so the search stopped";
+const TIMED_OUT_HINT = "a simpler regex or a folder may let it finish";
+
+/**
+ * The summary line over a result list: `shown` of `total` matches, all of them unless
+ * capped. A search that ran out of time (`timedOut`) says its count is only what it found.
+ */
+export const summaryText = (
+  shown: number,
+  total: number,
+  axes: string,
+  timedOut = false,
+): string => {
+  const count = `${total} match${total === 1 ? "" : "es"}`;
+  const capped = total > shown ? ` — showing the first ${shown}` : "";
+  if (timedOut) return `${count} before ${TIMED_OUT_NOTE}${capped} · ${axes} · ${TIMED_OUT_HINT}`;
+  return capped
+    ? `${count}${capped} · ${axes} · narrow it with a folder or a /regex/`
+    : `${count} · ${axes}`;
+};
+
+/** The empty state's line: no matches, or none before the search ran out of time. */
+export const noMatchesText = (axes: string, timedOut = false): string =>
+  timedOut
+    ? `No matches before ${TIMED_OUT_NOTE} · ${axes} · ${TIMED_OUT_HINT}`
+    : `No matches · ${axes}`;
 
 /** What the sheet shows below the crumbs: exactly one of these at a time. */
 export type SearchStatus = "idle" | "unsearchable" | "searching" | "failed" | "empty" | "results";

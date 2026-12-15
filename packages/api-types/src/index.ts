@@ -3582,6 +3582,11 @@ export interface SearchResponse {
     left: string;
     right: string;
   };
+  /**
+   * A regex search ran past its deadline and stopped: `results` and `total` are what it
+   * found before. Absent when the search finished.
+   */
+  timedOut?: true;
 }
 
 /* ---------------------------------------------------------- storage lifecycle
