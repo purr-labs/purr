@@ -14,7 +14,7 @@
 // is local once its owner canonicalizes it, and `@providers-backup` is not inside `@providers`.
 
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 
 import { canonicalPath } from "../../canonicalPath.ts";
@@ -122,7 +122,7 @@ export const localChangeDir = (
 ): string => {
   validateAddress(provider, name, number);
   return kind === "state"
-    ? join(canonicalRoot(kind), provider, name, String(number))
+    ? join(localNameDir(provider, name), String(number))
     : join(localChangeCachesDir(provider, name, number), kind);
 };
 
@@ -185,14 +185,44 @@ export const localChangeFiles = (
 ): LocalChangeFiles => localChangeFilesIn(localChangeDir("state", provider, name, number));
 
 /**
+ * Where `provider`'s changes of `name` keep their state, canonical: each change's numbered
+ * directory, the origin they share (`localOriginDir`), and changes being published.
+ */
+export const localNameDir = (provider: string, name: string): string => {
+  validateNames(provider, name);
+  return join(canonicalRoot("state"), provider, name);
+};
+
+/**
+ * The numbers of `provider`'s changes of `name` that have a state directory, ascending: each one
+ * opened or stored, whether or not its provider stored state there.
+ */
+export const localChangeDirNumbers = (provider: string, name: string): number[] => {
+  const dir = localNameDir(provider, name);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((entry) => /^[1-9]\d*$/.test(entry))
+    .map(Number)
+    .filter((number) => isLocalChangeNumber(number))
+    .toSorted((a, b) => a - b);
+};
+
+/**
+ * The numbers of `provider`'s changes of `name` that have stored state, ascending: each one
+ * whose own directory holds the provider's state file. None stored: none.
+ */
+export const localChangeNumbers = (provider: string, name: string): number[] =>
+  localChangeDirNumbers(provider, name).filter((number) =>
+    existsSync(localChangeFiles(provider, name, number).provider),
+  );
+
+/**
  * `provider`'s source repository for `name`, the one repository its changes of that name
  * fetch from: `<stateDir>/@providers/<provider>/<name>/origin`, canonical. Never a change's
  * own directory, whose last component is its number.
  */
-export const localOriginDir = (provider: string, name: string): string => {
-  validateNames(provider, name);
-  return join(canonicalRoot("state"), provider, name, "origin");
-};
+export const localOriginDir = (provider: string, name: string): string =>
+  join(localNameDir(provider, name), "origin");
 
 /**
  * Where change `number` keeps its refs in the origin its provider's name shares:

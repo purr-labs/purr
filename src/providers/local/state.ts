@@ -12,15 +12,26 @@
 //
 // Operations run in the change's write lane, under its ownership, so one process at a time
 // writes here and its writes never interleave.
+//
+// A change can be made in another's place (`publishLocalChange`): written whole in a staging
+// directory, then renamed to its number, so no process sees it before it is complete. It records
+// the change it replaced and the operation that made it, which is that operation's receipt.
 
 import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
+import { join } from "node:path";
 import { gitOrNull, gitText } from "../../git.ts";
 import { runningOperation } from "../../operations.ts";
 import {
   ensureLocalChangeDir,
+  ensureLocalProvidersRoot,
   localChangeDir,
+  localChangeDirNumbers,
   localChangeFiles,
+  localChangeFilesIn,
+  localChangeNumbers,
+  localNameDir,
   localChangeRefPrefix,
   localOriginDir,
   requireCanonical,
@@ -43,16 +54,29 @@ interface Receipt {
   readonly outcome: LocalReceiptOutcome;
 }
 
+/**
+ * The change a change was made in place of, the operation that made it (when it had an id), and
+ * when it was published (ms since the epoch): the durable record that the replaced change is
+ * retired, and since when.
+ */
+export interface LocalReplacement {
+  readonly number: number;
+  readonly op?: string;
+  readonly at?: number;
+}
+
 /** How many operations' receipts the metadata keeps. */
 const RECEIPTS_LIMIT = 256;
 
 /**
  * The metadata file: the state, the one it is moving to while an operation runs (with the
- * operation's id, when it has one), and the receipts of the operations it settled.
+ * operation's id, when it has one), the receipts of the operations it settled, and the change it
+ * was made in place of (`publishLocalChange`), kept through every write.
  */
 interface Meta<T> extends LocalStateSnapshot<T> {
   readonly intent?: LocalStateSnapshot<T> & { readonly op?: string };
   readonly receipts?: readonly Receipt[];
+  readonly replaces?: LocalReplacement;
 }
 
 /** `receipts` with `op` settled as `outcome` last, bounded; unchanged with no `op`. */
@@ -65,14 +89,16 @@ const withReceipt = (
     ? receipts
     : [...(receipts ?? []).filter((r) => r.op !== op), { op, outcome }].slice(-RECEIPTS_LIMIT);
 
-/** A settled metadata file: `state`, no intent, and `receipts`. */
+/** A settled metadata file: `state`, no intent, `receipts`, and what `kept` was made in place of. */
 const settledMeta = <T>(
   state: LocalStateSnapshot<T>,
   receipts: readonly Receipt[] | undefined,
+  kept: Pick<Meta<T>, "replaces">,
 ): Meta<T> => ({
   data: state.data,
   refs: state.refs,
   ...(receipts === undefined ? {} : { receipts }),
+  ...(kept.replaces === undefined ? {} : { replaces: kept.replaces }),
 });
 
 /** Whether `value` is a state's shape: its data and refs naming oids. */
@@ -94,16 +120,26 @@ const isReceipt = (value: unknown): value is Receipt =>
   "outcome" in value &&
   (value.outcome === "committed" || value.outcome === "refused");
 
+/** Whether `value` names a replaced change: its number, and maybe the operation's id. */
+const isReplacement = (value: unknown): value is LocalReplacement =>
+  typeof value === "object" &&
+  value !== null &&
+  "number" in value &&
+  typeof value.number === "number" &&
+  (!("op" in value) || value.op === undefined || typeof value.op === "string") &&
+  (!("at" in value) || value.at === undefined || typeof value.at === "number");
+
 /**
- * Whether `value` is the metadata file's shape: a state, maybe the intent it moves to, and maybe
- * receipts (a file written before receipts were kept has none).
+ * Whether `value` is the metadata file's shape: a state, maybe the intent it moves to, maybe
+ * receipts (a file written before receipts were kept has none), and maybe what it replaced.
  */
 const isMeta = (value: unknown): value is Meta<unknown> =>
   isSnapshot(value) &&
   (!("intent" in value) || value.intent === undefined || isSnapshot(value.intent)) &&
   (!("receipts" in value) ||
     value.receipts === undefined ||
-    (Array.isArray(value.receipts) && value.receipts.every(isReceipt)));
+    (Array.isArray(value.receipts) && value.receipts.every(isReceipt))) &&
+  (!("replaces" in value) || value.replaces === undefined || isReplacement(value.replaces));
 
 /** Whether two refs maps name the same refs at the same oids. */
 const sameRefs = (
@@ -361,7 +397,11 @@ export const openLocalChangeState = <T>(
     }
     await moveRefs(now, target.refs);
     // A finished intent is its operation committed.
-    const done = settledMeta(target, withReceipt(meta.receipts, meta.intent?.op, "committed"));
+    const done = settledMeta(
+      target,
+      withReceipt(meta.receipts, meta.intent?.op, "committed"),
+      meta,
+    );
     writeMeta(done);
     return done;
   };
@@ -392,7 +432,7 @@ export const openLocalChangeState = <T>(
         try {
           await hooks.beforeRollback?.();
           // Rolled back is refused: its receipt is written with the rollback.
-          writeMeta(settledMeta(current, withReceipt(current.receipts, op, "refused")));
+          writeMeta(settledMeta(current, withReceipt(current.receipts, op, "refused"), current));
           rolledBack = true;
         } catch (rollbackFailure) {
           failures.push(rollbackFailure);
@@ -436,7 +476,7 @@ export const openLocalChangeState = <T>(
         target = next({ data: current.data, refs: current.refs });
         await requireOwnRefs(target.refs);
         writeMeta({
-          ...settledMeta(current, current.receipts),
+          ...settledMeta(current, current.receipts, current),
           intent: { data: target.data, refs: target.refs, ...(op === undefined ? {} : { op }) },
         });
         await hooks.afterIntent?.();
@@ -444,7 +484,7 @@ export const openLocalChangeState = <T>(
         await moveRefs(current.refs, target.refs);
         moved = true;
         await hooks.afterRefs?.();
-        writeMeta(settledMeta(target, withReceipt(current.receipts, op, "committed")));
+        writeMeta(settledMeta(target, withReceipt(current.receipts, op, "committed"), current));
         return { data: target.data, refs: target.refs };
       } catch (error) {
         return resolve(error, current, target, moved, op);
@@ -457,26 +497,164 @@ export const openLocalChangeState = <T>(
   };
 };
 
+/** The metadata file at `file`, parsed; undefined when there is none, or none readable. */
+const storedMeta = (file: string): Meta<unknown> | undefined => {
+  requireCanonical(file);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return undefined;
+  }
+  return isMeta(parsed) ? parsed : undefined;
+};
+
+/** How an operation of a change settled, as its state records it, and the change it made in its place. */
+export interface LocalReceipt {
+  readonly outcome: LocalReceiptOutcome;
+  /** The change the operation made in this one's place (`publishLocalChange`), if it made one. */
+  readonly replacedBy?: number;
+}
+
 /**
- * How operation `op` of change `number` of `provider`'s `name` settled, from the receipts its
- * state's metadata keeps (`openLocalChangeState`); undefined when none is kept for it: it never
- * reached the state store, or its receipt is gone, and either is unknown.
+ * How operation `op` of change `number` of `provider`'s `name` settled: from the receipts its
+ * state's metadata keeps (`openLocalChangeState`), else from a change published in its place by
+ * that operation (`publishLocalChange`), which is that operation committed. Undefined when
+ * neither is kept: it never reached the state store, or its receipt is gone, and either is
+ * unknown.
  */
 export const localStateReceipt = (
   provider: string,
   name: string,
   number: number,
   op: string,
-): LocalReceiptOutcome | undefined => {
-  const file = localChangeFiles(provider, name, number).provider;
-  requireCanonical(file);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    // No state stored, or none readable: no receipt to answer from.
-    return undefined;
+): LocalReceipt | undefined => {
+  const own = storedMeta(localChangeFiles(provider, name, number).provider)?.receipts?.find(
+    (receipt) => receipt.op === op,
+  );
+  if (own !== undefined) return { outcome: own.outcome };
+  const replaced = localReplacements(provider, name).get(number);
+  return replaced !== undefined && replaced.op === op
+    ? { outcome: "committed", replacedBy: replaced.by }
+    : undefined;
+};
+
+/** A change's retirement, as the change published in its place records it. */
+export interface LocalRetirement {
+  /** The change made in its place. */
+  readonly by: number;
+  /** The operation that made it, when it had an id. */
+  readonly op?: string;
+  /** When it was published (ms since the epoch), when recorded. */
+  readonly at?: number;
+}
+
+/**
+ * Every change of `provider`'s `name` another was published in place of (`publishLocalChange`),
+ * by number: the durable records of which changes are retired. A change not here is not retired,
+ * whatever its provider serves now.
+ */
+export const localReplacements = (provider: string, name: string): Map<number, LocalRetirement> => {
+  const retired = new Map<number, LocalRetirement>();
+  for (const by of localChangeNumbers(provider, name)) {
+    const replaces = storedMeta(localChangeFiles(provider, name, by).provider)?.replaces;
+    if (replaces === undefined || replaces.number >= by) continue;
+    retired.set(replaces.number, {
+      by,
+      ...(replaces.op === undefined ? {} : { op: replaces.op }),
+      ...(replaces.at === undefined ? {} : { at: replaces.at }),
+    });
   }
-  if (!isMeta(parsed)) return undefined;
-  return parsed.receipts?.find((receipt) => receipt.op === op)?.outcome;
+  return retired;
+};
+
+/** Where a change is staged before `publishLocalChange` renames it to its number. */
+const STAGING_PREFIX = ".publishing-";
+
+/**
+ * A new change of `provider`'s `name`, made in place of `replaces.number` by operation
+ * `replaces.op`, with `data` and no refs: written whole in a staging directory beside the
+ * changes, then renamed to the next free number, the one step that publishes it and its commit
+ * point: it records the replaced change, the operation and when (`now`), and nothing after it
+ * can fail it. Until then no process can find it (`localChangeNumbers` lists numbered directories
+ * only), and once found it is complete. Answers its number. No receipt is written for it: the
+ * operation that made it is the replaced change's (`localStateReceipt`).
+ */
+export const publishLocalChange = async (
+  provider: string,
+  name: string,
+  data: unknown,
+  replaces: Omit<LocalReplacement, "at">,
+  now: () => number = Date.now,
+): Promise<number> => {
+  ensureLocalProvidersRoot("state");
+  const parent = localNameDir(provider, name);
+  await fsp.mkdir(parent, { recursive: true });
+  requireCanonical(parent);
+  const staging = join(parent, `${STAGING_PREFIX}${randomUUID()}`);
+  await fsp.mkdir(staging);
+  try {
+    const meta: Meta<unknown> = { data, refs: {}, replaces: { ...replaces, at: now() } };
+    await fsp.writeFile(localChangeFilesIn(staging).provider, JSON.stringify(meta));
+    // Past every number a directory holds, stored state or not: a rename never lands on one
+    // something else made.
+    const taken = localChangeDirNumbers(provider, name);
+    for (let number = Math.max(replaces.number, ...taken) + 1; ; number++) {
+      try {
+        await fsp.rename(staging, localChangeDir("state", provider, name, number));
+        // Published: the staging directory is the change now, and nothing is left to remove.
+        return number;
+      } catch (error) {
+        // Taken meanwhile: the next one.
+        const code = error instanceof Error && "code" in error ? error.code : undefined;
+        if (code !== "EEXIST" && code !== "ENOTEMPTY") throw error;
+      }
+    }
+  } catch (error) {
+    // Nothing published. What was staged is removed when it can be, or later
+    // (`removeStaleStaging`); the failure is the publication's.
+    await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+};
+
+/**
+ * Change `number`'s provider state reduced to what a lookup of its operations reads: its data
+ * dropped (null), its receipts, refs and what it replaced kept. For a change its provider no
+ * longer serves, while nothing owns it; one with no state is left as it is.
+ */
+export const pruneLocalChangeState = (provider: string, name: string, number: number): void => {
+  const file = localChangeFiles(provider, name, number).provider;
+  const meta = storedMeta(file);
+  if (meta === undefined || (meta.data === null && meta.intent === undefined)) return;
+  const pruned: Meta<null> = settledMeta({ data: null, refs: meta.refs }, meta.receipts, meta);
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify(pruned));
+    renameSync(temp, file);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+};
+
+/** Staging directories of `provider`'s `name` left by a process that stopped while publishing. */
+export const removeStaleStaging = (provider: string, name: string, olderThanMs: number): void => {
+  const parent = localNameDir(provider, name);
+  let entries: string[];
+  try {
+    entries = readdirSync(parent);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - olderThanMs;
+  for (const entry of entries) {
+    if (!entry.startsWith(STAGING_PREFIX)) continue;
+    const dir = join(parent, entry);
+    try {
+      if (statSync(dir).mtimeMs < cutoff) rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Gone meanwhile (published, or removed by another process).
+    }
+  }
 };

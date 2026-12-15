@@ -465,6 +465,7 @@ const seedQueryData = (marks?: MarksPayload): void => {
     currentRepo: "octo/purr",
     viewer: "reviewer",
     historyPolicy: "eager",
+    localChanges: [],
     host: "github.com",
   });
 

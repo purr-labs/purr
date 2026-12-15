@@ -10,14 +10,21 @@
 // both kinds cross (wire refs and events, presence, UI state, stamps, undo, the move cache) take
 // a `ChangeId` and key it with `changeKey`.
 
-import type { PrRefPayload, ProviderCapabilities } from "@purr/api-types";
+import type { DemoScenarioPayload, PrRefPayload, ProviderCapabilities } from "@purr/api-types";
 import { parsePrRef, type PrRef } from "@purr/github-refs";
 
 import { normalizeHost } from "../account/hostProfile.ts";
 import { GITHUB_PROVIDER, legacyKey, refFromLocator } from "./github/prKeys.ts";
 import { githubWireName } from "./github/wireKeys.ts";
-import { isLocalProviderName, locatorProvider, parseLocalLocator } from "./localLocator.ts";
+import {
+  isLocalProviderName,
+  localLocator,
+  locatorProvider,
+  parseLocalLocator,
+} from "./localLocator.ts";
 import type { LocalSource } from "./operations.ts";
+import type { DisposerScope } from "../cache.ts";
+import type { InsightService } from "../dependencies/insight.ts";
 
 /** A GitHub pull request on the served host. */
 export interface GitHubChangeId {
@@ -166,6 +173,21 @@ export const githubChangeId = (host: string, ref: PrRef): GitHubChangeId => ({
   ref: { owner: ref.owner, repo: ref.repo, number: ref.number },
 });
 
+/**
+ * Change `number` of `change`'s provider and name, shown as `display`: for a change a local
+ * provider's own operation published in `change`'s place (`DeclaredOutcome.replacedBy`), named
+ * without asking the provider. Undefined when its parts name no locator.
+ */
+export const siblingChangeId = (
+  change: LocalChangeAddress,
+  number: number,
+  display: LocalChangeId["display"],
+): LocalChangeId | undefined => {
+  const locator = localLocator({ provider: change.provider, name: change.name, number });
+  if (locator === undefined) return undefined;
+  return { kind: "local", provider: change.provider, name: change.name, number, locator, display };
+};
+
 /** One change a local provider serves, as its `lookup` answers it. */
 export interface LocalChangeHandle {
   /** The owner and repository the change's rows show. */
@@ -191,6 +213,8 @@ export interface LocalProviderRegistration {
   readonly capabilities: ProviderCapabilities;
   /** Change `number` of `name`, or null when there is none. Reads only; changes nothing. */
   lookup(name: string, number: number): Promise<LocalChangeHandle | null>;
+  /** The changes the provider offers to open, unasked (`LocalChangeOffer`). Reads only. */
+  offers?(): Promise<readonly LocalChangeOffer[]>;
   /** The names of the operations the provider declares on its changes (`LocalSource.declared`). */
   readonly declares?: readonly string[];
   /**
@@ -198,6 +222,25 @@ export interface LocalProviderRegistration {
    * (`AuthPayload.subjects`), before any of them is opened. None: nothing does.
    */
   readonly viewer?: string;
+  /**
+   * Where the package facts of the provider's changes come from, made once per server for its
+   * `scope`: a provider whose packages no public source has (the demo's recorded sample) answers
+   * them itself. None: the public sources, as for every other change.
+   */
+  readonly dependencyInsight?: (scope: DisposerScope) => InsightService;
+}
+
+/**
+ * A change a local provider offers to open before anyone names it: listed on the landing page.
+ * `tour`: the change comes with a guided tour. `scenario`: which of the demo's scenarios it is.
+ */
+export interface LocalChangeOffer {
+  readonly name: string;
+  readonly number: number;
+  readonly title: string;
+  readonly tour: boolean;
+  /** The demo scenario the change belongs to, passed to the landing data as it is. */
+  readonly scenario?: DemoScenarioPayload;
 }
 
 /** The registered local providers, by name. */

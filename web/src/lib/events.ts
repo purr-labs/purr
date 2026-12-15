@@ -1,5 +1,6 @@
 import {
   authKey,
+  bootPrefix,
   identityPrefix,
   isArea,
   keyPr,
@@ -24,6 +25,7 @@ import {
   whitespaceModeChangedEventSchema,
   snapshotChangedEventSchema,
   prActingEventSchema,
+  type BootPayload,
   type MoveIndexUpdatedEvent,
   type PrLocated,
   type RangeViewPayload,
@@ -424,16 +426,24 @@ export const handleReviewChanged = (data: string): boolean => {
   return true;
 };
 
+/** Whether the landing data this window holds offers the change `locator` names. */
+const offersChange = (locator: string): boolean =>
+  queryClient
+    .getQueriesData<BootPayload>({ queryKey: bootPrefix })
+    .some(([, boot]) => boot?.localChanges.some((offer) => offer.ref.locator === locator) ?? false);
+
 /**
- * Handles `status-changed`: a poll saw the PR move upstream. Marks an open
- * tab's status query stale so the drift dot and toast follow at once instead
- * of at the next status poll.
+ * Handles `status-changed`: a poll saw the PR move upstream, or a local change was replaced by
+ * another. Marks an open tab's status query stale so the drift dot and toast follow at once
+ * instead of at the next status poll, and reads the landing data again when it offers the change,
+ * so an offer names what the server offers now.
  */
 export const handleStatusChanged = (data: string): boolean => {
   const event = parseEvent(statusChangedEventSchema, data);
   if (!event) return false;
   const { locator } = event;
   const ref: PrLocated = { locator };
+  if (offersChange(locator)) void queryClient.invalidateQueries({ queryKey: bootPrefix });
   if (!hasOpenTab(ref)) return true;
   void queryClient.invalidateQueries({ queryKey: statusKey(ref) });
   return true;

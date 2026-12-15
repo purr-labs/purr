@@ -16,6 +16,7 @@ import { sva } from "styled-system/css";
 
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { ReadScopeProvider } from "../lib/readScope.tsx";
+import { DemoOfferBanner } from "./DemoOffer.tsx";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { SessionList } from "./SessionList.tsx";
 
@@ -55,6 +56,7 @@ export const Landing = (): ReactNode => (
   <ReadScopeProvider scope={GLOBAL_READ_SCOPE}>
     <div data-landing-scroll="" className={landingClasses.scroll}>
       <main className={landingClasses.main}>
+        <DemoOfferBanner />
         <SessionList />
         <PrBrowser />
       </main>

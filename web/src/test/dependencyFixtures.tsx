@@ -211,7 +211,10 @@ export const renderDependencyDiff = ({
   for (const insight of insights) {
     const item = items.find((i) => i.lookup?.name === insight.name);
     if (item?.lookup)
-      client.setQueryData(dependencyInsightKey(item.lookup, item.previousLookup), insight);
+      client.setQueryData(
+        dependencyInsightKey(fixtureRef, item.lookup, item.previousLookup),
+        insight,
+      );
   }
   if (screens) {
     const chunks = chunkDependencyScreenItems(items);
@@ -229,9 +232,12 @@ export const renderDependencyDiff = ({
   if (pendingInsight) {
     for (const item of items) {
       if (item.lookup)
-        client.setQueryDefaults(dependencyInsightKey(item.lookup, item.previousLookup), {
-          queryFn: () => new Promise<never>(() => {}),
-        });
+        client.setQueryDefaults(
+          dependencyInsightKey(fixtureRef, item.lookup, item.previousLookup),
+          {
+            queryFn: () => new Promise<never>(() => {}),
+          },
+        );
     }
   }
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (

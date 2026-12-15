@@ -367,7 +367,10 @@ const entries: PolicyEntry[] = [
   { name: "globalAssetUrlsQuery", def: globalAssetUrlsQuery(["https://x.test/a.png"]) },
   { name: "mergeBoxQuery", def: mergeBoxQuery(fixtureRef) },
   { name: "mergeOperationsQuery", def: mergeOperationsQuery(fixtureRef) },
-  { name: "dependencyInsightQuery", def: dependencyInsightQuery(dependencyItem().lookup!) },
+  {
+    name: "dependencyInsightQuery",
+    def: dependencyInsightQuery(fixtureRef, dependencyItem().lookup!),
+  },
   {
     name: "dependencyScreenBatchQuery",
     def: dependencyScreenBatchQuery(fixtureRef, [dependencyItem()]),

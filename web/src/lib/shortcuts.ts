@@ -525,7 +525,7 @@ export const SHORTCUTS = {
   },
   "pr.toggleHunkReviewed": {
     scope: "diff",
-    chords: [{ shift: true, key: "R" }],
+    chords: [{ shift: true, key: "R", shiftGlyph: true }],
     help: {
       section: "Files & diff",
       description: "toggle hunk or selected lines reviewed",
@@ -589,7 +589,7 @@ export const SHORTCUTS = {
   },
   "pr.toggleHunkSymbol": {
     scope: "diffOrCommit",
-    chords: [{ shift: true, key: "X" }],
+    chords: [{ shift: true, key: "X", shiftGlyph: true }],
     help: {
       section: "Files & diff",
       description: "expand or collapse the focused hunk's symbol",

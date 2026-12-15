@@ -234,6 +234,8 @@ describe("the app, signed out, once the browser is offline", () => {
             json({ ref: { ...localRef, capabilities: {}, providerName: "Test" } }),
           );
         }
+        // Boot as the server answers it: no local change offered on the landing.
+        if (path === "/api/boot") return Promise.resolve(json({ localChanges: [] }));
         if (fixtures !== undefined) {
           if (path === "/api/auth") {
             return Promise.resolve(json(fixtures.makeAuth({ state: "signed-out", login: null })));

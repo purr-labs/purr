@@ -17,8 +17,14 @@ import {
   localChangeFiles,
   localOriginDir,
 } from "../src/providers/local/namespace.ts";
-import type { LocalStateHooks } from "../src/providers/local/state.ts";
+import {
+  localReplacements,
+  publishLocalChange,
+  type LocalStateHooks,
+} from "../src/providers/local/state.ts";
+import { OperationRefusedError } from "../src/providers/operations.ts";
 import * as reviewModule from "../src/review.ts";
+import { runningOperation } from "../src/operations.ts";
 import { changeRoutesOf, startServer, type OfferedWhen } from "../src/server.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -252,7 +258,13 @@ interface Answer {
   summary?: { reviewed: number };
   notes?: { id: string; name?: string }[];
   stamp?: { epoch: number; revision: number };
-  receipt?: { committed: number; ack?: { epoch: number; revision: number }; queued?: true };
+  receipt?: {
+    committed: number;
+    ack?: { epoch: number; revision: number };
+    queued?: true;
+    replacedBy?: { locator: string };
+  };
+  replacedBy?: { locator: string };
   duplicate?: boolean;
   status?: string;
   lastReview?: { anchor: string; reviewedOid: string; baseChanged: boolean } | null;
@@ -686,6 +698,122 @@ void test("a mark carrying a previous owner's epoch is refused under its success
   );
   assert.equal((await answer(refused, 409)).code, "stale_epoch");
   assert.equal((await sessionOf(base)).summary?.reviewed, 0);
+});
+
+void test("a declared operation's refusal is answered as one, thrown at once or rejected", async (t) => {
+  ownStorage(t);
+  origin();
+  const registration = durableRegistration({});
+  // The first push throws its refusal before it makes a promise; the next rejects with it.
+  let pushes = 0;
+  const refusing: LocalProviderRegistration = {
+    ...registration,
+    lookup: async (name, number) => {
+      const handle = await registration.lookup(name, number);
+      if (handle === null) return null;
+      return {
+        display: handle.display,
+        open: async () => {
+          const source = await handle.open();
+          const refusal = new OperationRefusedError("It was already pushed.");
+          return {
+            ...source,
+            declared: {
+              ...source.declared,
+              push: () => {
+                pushes += 1;
+                if (pushes === 1) throw refusal;
+                return Promise.reject(refusal);
+              },
+            },
+          };
+        },
+      };
+    },
+  };
+  const { base } = await serve(t, refusing);
+  for (const how of ["thrown", "rejected"]) {
+    const refused = await send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {});
+    const text = await refused.text();
+    assert.equal(refused.status, 400, `${how}: ${text}`);
+    assert.ok(text.includes("It was already pushed."), text);
+    assert.ok(text.includes(`"code":"operation-refused"`), text);
+  }
+  assert.equal(pushes, 2);
+});
+
+/**
+ * The durable double whose declared `replace` publishes a new change of `sandbox` in the served
+ * one's place (`publishLocalChange`), from which on only the newest published one is served and
+ * offered, in this process and the next.
+ */
+const replacingRegistration = (): LocalProviderRegistration => {
+  const registration = durableRegistration({}, { sandbox: [SEED, { ...SEED, number: 2 }] });
+  const active = (): number =>
+    Math.max(1, ...[...localReplacements(TEST_PROVIDER, "sandbox").values()].map(({ by }) => by));
+  return {
+    ...registration,
+    declares: [...(registration.declares ?? []), "replace"],
+    offers: async () => [{ name: "sandbox", number: active(), title: "Change a", tour: false }],
+    lookup: async (name, number) => {
+      if (name !== "sandbox" || number !== active()) return null;
+      const handle = await registration.lookup(name, number);
+      if (handle === null) return null;
+      return {
+        display: handle.display,
+        open: async () => {
+          const source = await handle.open();
+          return {
+            ...source,
+            declared: {
+              ...source.declared,
+              replace: async () => {
+                const op = runningOperation();
+                const replacedBy = await publishLocalChange(TEST_PROVIDER, "sandbox", null, {
+                  number,
+                  ...(op === undefined ? {} : { op }),
+                });
+                return { replacedBy };
+              },
+            },
+          };
+        },
+      };
+    },
+  };
+};
+
+void test("an operation that publishes a change in its change's place answers that change, and its lost answer is looked up on the old one", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base, server } = await serve(t, replacingRegistration());
+  const epoch = await epochOf(base);
+  const replaced = await answer(
+    await send(base, `${PATH}/${TEST_PROVIDER}/replace?op=op-replace&epoch=${epoch}`, "POST", {}),
+  );
+  const next = `${TEST_PROVIDER}:local:sandbox#2`;
+  assert.equal(replaced.replacedBy?.locator, next);
+  // The old change is no longer served, and its operation's outcome still names the new one.
+  assert.equal((await answer(await fetch(`${base}${PATH}/session`), 404)).code, "unserved-change");
+  const status = await answer(await fetch(`${base}${PATH}/review/ops/op-replace?epoch=${epoch}`));
+  assert.equal(status.status, "committed");
+  assert.equal(status.receipt?.replacedBy?.locator, next);
+  // The new change records no receipt under that id.
+  const nextPath = `/api/pr/${encodeURIComponent(next)}`;
+  const nextStamp = (await answer(await fetch(`${base}${nextPath}/session`))).stamp;
+  assert.ok(nextStamp);
+  const there = await answer(
+    await fetch(`${base}${nextPath}/review/ops/op-replace?epoch=${nextStamp.epoch}`),
+  );
+  assert.notEqual(there.status, "committed");
+  // The next process, which never held the old change, finds the same in what its files record.
+  server.close();
+  const restarted = await serve(t, replacingRegistration());
+  const found = await answer(
+    await fetch(`${restarted.base}${PATH}/review/ops/op-replace?epoch=${epoch}`),
+  );
+  assert.equal(found.status, "committed");
+  assert.equal(found.receipt?.replacedBy?.locator, next);
 });
 
 void test("a declared operation that moves the change's head is served before it answers", async (t) => {

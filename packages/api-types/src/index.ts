@@ -3013,8 +3013,88 @@ export interface GhAccountsPayload {
   accounts: { name: string; active: boolean }[];
 }
 
+/**
+ * A change a local provider offers to open, as the landing page lists it: opened by its ref.
+ * `tour`: the change comes with a guided tour.
+ */
+export interface LocalChangeOfferPayload {
+  ref: PrRefPayload;
+  title: string;
+  tour: boolean;
+  /** The demo scenario the offer opens; absent for other providers' offers. */
+  scenario?: DemoScenarioPayload;
+}
+
+/**
+ * A demo scenario as the server identifies it. `id` is stable and opaque: compare it with `===`,
+ * never parse it. A reset keeps it; only the change's locator changes.
+ */
+export interface DemoScenarioPayload {
+  id: string;
+  /** The language's display name ("TypeScript", "Python", …). */
+  language: string;
+}
+
+/** A place in the demo's change the tour points at. */
+export interface DemoTourPlace {
+  path: string;
+  line: number;
+}
+
+/** The demo's provider: its session fields (under `provider.demo`) carry the tour. */
+export const DEMO_PROVIDER = "demo";
+
+/** The operations the demo's provider declares, each run as `POST …/demo/<name>`. */
+export const DEMO_OPERATIONS = ["push", "merge", "reset"] as const;
+
+export type DemoOperation = (typeof DEMO_OPERATIONS)[number];
+
+/** Why the demo refuses the author's push in its present state: merged, or pushed already. */
+export type DemoPushRefusal = "merged" | "pushed";
+
+/**
+ * What the demo's session carries under `provider.demo`: its scenario, which version it shows,
+ * and where the tour points. Lines are 1-based on the RIGHT side; columns 0-based.
+ */
+export interface DemoTourPayload {
+  /** The scenario the change belongs to. */
+  scenario: DemoScenarioPayload;
+  /** Whether the author pushed the new version. */
+  pushed: boolean;
+  /** Whether the change was merged (after a push or not). */
+  merged: boolean;
+  /** Why the provider refuses a push now, or null when it takes one. */
+  pushRefusal: DemoPushRefusal | null;
+  targets: {
+    /** The moved function before the move. */
+    movedSource: DemoTourPlace;
+    /** The moved function in its new file: lines `line`..`endLine`, named `symbol`. */
+    movedTarget: DemoTourPlace & { symbol: string; endLine: number };
+    valueFlow: DemoTourPlace & { column: number; symbol: string };
+    /** The open review threads the tour asks the reviewer to resolve or answer. */
+    inboxThreads: readonly string[];
+    /** The real behaviour change inside the moved function: lines `line`..`endLine`. */
+    behaviorChange: DemoTourPlace & { endLine: number };
+    /** A line of the documentation the change edits. */
+    docs: DemoTourPlace;
+    /** The manifest line that adds the change's dependency. */
+    dependency: DemoTourPlace;
+    /** Where the author's push lands its fix, at the pushed head (whether or not pushed yet). */
+    fix: DemoTourPlace;
+    /** A call site whose definition is worth a peek, or null when the scenario offers none. */
+    definition: (DemoTourPlace & { column: number; symbol: string }) | null;
+  };
+  /**
+   * The scenario's own names for the tour's shared prompts, by key: `movedFunction` always,
+   * `flowValue` when given, and any others the scenario names.
+   */
+  names: Readonly<Record<string, string>>;
+}
+
 export interface BootPayload extends Partial<AuthPayload> {
   initialPr: PrRefPayload | null;
+  /** The changes the server's local providers offer to open, in registration order. */
+  localChanges: LocalChangeOfferPayload[];
   launchError?: { target: string; message: string } | null;
   currentRepo: string | null;
   viewer: string | null;
@@ -4722,9 +4802,20 @@ export const reviewPublishedEventSchema: z.ZodType<ReviewPublishedEvent> = z.obj
  */
 export interface WriteReceipt {
   committed: number;
+  /**
+   * The change the write made in its own change's place (a provider's declared operation), after
+   * which that change is no longer served: opened by this ref.
+   */
+  replacedBy?: PrRefPayload;
   ack?: ProcessStamp;
   queued?: true;
   outbox?: true;
+}
+
+/** A provider's declared operation's answer: the change it made in its own change's place, if any. */
+export interface DeclaredOperationAnswer {
+  ok: true;
+  replacedBy?: PrRefPayload;
 }
 
 /**
@@ -5245,11 +5336,12 @@ export interface AdvisorySummary {
   severity: Severity | null;
   cvssScore: number | null;
   summary: string;
+  /** The advisory's page; null when it has none (a recorded sample's fictional advisory). */
+  url: string | null;
 }
 
 export interface Advisory extends AdvisorySummary {
   fixedIn: string | null;
-  url: string;
   malicious: boolean;
   introduced: boolean;
 }
@@ -5295,8 +5387,11 @@ export interface DependencyInsightPayload {
     scorecard: { score: number; maintained: number | null; date: string } | null;
   } | null;
   advisories: Advisory[];
+  /** The lowest version that fixes every advisory, when each names a valid fix; else absent or null. */
+  upgradeTo?: string | null;
   fixedByChange: AdvisorySummary[];
   endOfLife: EolFact[];
+  /** Every page the card links to, in order: the client builds no link of its own. */
   links: { label: string; url: string }[];
   details: InsightDetails;
   signals: DependencySignal[]; // ordered
@@ -5304,6 +5399,11 @@ export interface DependencyInsightPayload {
   notFound: boolean;
   versionNotFound: boolean; // the package exists but the assessed version does not (unpublished); a 404 is an answer, cached like one
   noMatchingVersion: boolean; // the range matches no published version
+  /**
+   * The facts are a recorded sample a local provider ships (the demo's fictional package), not a
+   * public source's answer: no public page exists for them, so they carry no links.
+   */
+  sample?: boolean;
 }
 
 export interface DependencyScreen {

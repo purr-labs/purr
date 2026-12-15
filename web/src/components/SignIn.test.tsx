@@ -116,7 +116,9 @@ describe("SignIn", () => {
         deleteCalled = true;
         return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
       }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      // The landing data: no local change offered.
+      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 
     renderSignIn();
@@ -198,7 +200,9 @@ describe("SignIn", () => {
           }),
         );
       }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      // The landing data: no local change offered.
+      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 
     renderSignIn();
@@ -268,7 +272,9 @@ describe("SignIn", () => {
           ),
         );
       }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      // The landing data: no local change offered.
+      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 
     renderSignIn();
@@ -312,7 +318,9 @@ describe("SignIn", () => {
           }),
         );
       }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      // The landing data: no local change offered.
+      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 
     await setAccountRevision("bootNonce.1");

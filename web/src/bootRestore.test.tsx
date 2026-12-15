@@ -132,6 +132,7 @@ const bootApp = async (
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
+    localChanges: [],
     ...(options.signedIn ? { state: "signed-in" as const } : {}),
   } satisfies BootPayload);
   client.setQueryData(recentPrsKey(), { prs: [] });

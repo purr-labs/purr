@@ -169,8 +169,16 @@ if (values.initial) {
   }
 }
 
+// Not signed in at startup (a smoke fixture whose identity gh holds no token for): the PR is the
+// pending launch intent, resolved once signed in, as the CLI launches (`launchIntent`); a
+// signed-in start (every perf:check run) pre-opens it as before.
+const signedIn = context.account.state().kind === "signed-in";
+
 const { server, stopBackground } = await launchWeb({
-  initial,
+  initial: signedIn ? initial : null,
+  ...(signedIn || initial === null
+    ? {}
+    : { launchTarget: `${initial.owner}/${initial.repo}#${initial.number}` }),
   port,
   open: false,
   github: context.github,

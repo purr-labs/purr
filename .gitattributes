@@ -1,0 +1,3 @@
+# The demo scenarios are data the demo builds commits from, byte for byte: LF in every checkout,
+# so every platform makes the same commits, places and locators.
+demo/** text eol=lf

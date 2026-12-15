@@ -453,6 +453,7 @@ import type {
   PrForgetRememberedBody,
   ProviderCapabilities,
   ProviderCapability,
+  LocalChangeOfferPayload,
   OperationStatus,
   WriteReceipt,
   WriteRefusalCode,
@@ -464,6 +465,7 @@ import {
   fromProvider,
   LocalProviderError,
   githubChangeRef,
+  siblingChangeId,
   type ChangeDispatch,
   type ChangeRef,
   type ChangeRefusal,
@@ -492,9 +494,10 @@ import {
   committedInLocalState,
   localStateReceipt,
   unresolvedInLocalState,
-  type LocalReceiptOutcome,
 } from "./providers/local/state.ts";
-import { locatorProvider } from "./providers/localLocator.ts";
+import { localChangeFiles } from "./providers/local/namespace.ts";
+import { pruneRetiredLocalChanges } from "./providers/local/retired.ts";
+import { localLocator, locatorProvider } from "./providers/localLocator.ts";
 import {
   NO_CAPABILITIES,
   providerCapabilities,
@@ -511,6 +514,7 @@ import {
   EmptyReviewError,
   LineOutsideDiffError,
   ReviewAlreadyPendingError,
+  OperationRefusedError,
   ReviewBodyRefusedError,
   ThreadNotOnChangeError,
   type ChangeOperations,
@@ -560,6 +564,7 @@ import {
   CLIENT_OUTDATED,
   CLIENT_PROTOCOL,
   CLIENT_PROTOCOL_HEADER,
+  type DeclaredOperationAnswer,
   type IdentityTone,
   type ThemePref,
 } from "@purr/api-types";
@@ -3128,7 +3133,20 @@ const requireSnapshot = (asked: string | null, current: () => string | undefined
 };
 
 /** A local write's response, and the receipt its operation id records. */
-type LocalWritten = { answer: unknown; receipt: WriteReceipt };
+type LocalWritten = {
+  answer: unknown;
+  receipt: WriteReceipt;
+  /** What runs once the answer is out, bearing on nothing it says (a replacement's settlement). */
+  afterAnswer?: () => void;
+};
+
+/**
+ * A local operation's outcome as its change's files record it (`localStateReceipt`): committed
+ * with the number of the change it published in this one's place among them.
+ */
+type StoredLocalOutcome =
+  | OperationOutcome
+  | { status: "committed"; receipt: WriteReceipt; replacedBy: number };
 
 /** How GitHub's path serves a route, once the PR's identity is resolved. */
 type GitHubServe =
@@ -5817,6 +5835,17 @@ export const startServer = async ({
       }),
       now: () => Date.now(),
     });
+  /** The package facts of the local providers that answer their own (`dependencyInsight`). */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each provider's own insight service, made once
+  const providerDependencyInsight = new Map<string, InsightService>();
+  for (const [provider, registration] of providers) {
+    const own = registration.dependencyInsight?.(serverDisposerScope);
+    if (own) providerDependencyInsight.set(provider, own);
+  }
+  /** Where `change`'s package facts come from: its provider's own, else the public sources. */
+  const dependencyInsightFor = (change: RouteChange): InsightService =>
+    (change.id.kind === "local" ? providerDependencyInsight.get(change.id.provider) : undefined) ??
+    dependencyInsight;
   const annotationsCache =
     explicitAnnotationsCache ?? createAnnotationsCache({ account, scope: serverDisposerScope });
   const eventBroker = explicitEventBroker ?? new EventBroker({ host: account.host().host });
@@ -6897,31 +6926,26 @@ export const startServer = async ({
    * pending id of an ownership a write left unresolved is `recovery-required`, since it settles
    * only once the change is acquired again. At another epoch: what the released ownership under it
    * recorded, then the receipts written with the effects (the review state's `recentOps`, and
-   * `localReceipt`'s for a local provider's operations). With none, `unknown-owner`: not known,
-   * never "did not run".
+   * `stored`'s: what a local change's files record). With none, `unknown-owner`: not known, never
+   * "did not run".
    */
-  const operationStatus = (
+  const operationStatus = <Stored extends OperationOutcome = OperationOutcome>(
     ledger: Ledger | undefined,
     key: string,
     id: string,
     epochParam: string | null,
-    localReceipt?: () => LocalReceiptOutcome | undefined,
-  ): OperationStatus => {
+    stored?: () => Stored | undefined,
+  ): OperationStatus | Stored => {
     const epoch = epochParam !== null ? Number(epochParam) : null;
     if (epoch === null || Number.isNaN(epoch)) return { status: "unknown-owner" };
     const released = releasedOperations.get(key);
     /** What the receipts written with the effects say of `id`, if anything. */
-    const receipt = (): OperationOutcome | undefined => {
+    const receipt = (): OperationOutcome | Stored | undefined => {
       const recent = ledger
         ? ledger.state.recentOps?.find((op) => op.id === id)?.committed
         : released?.receipts.get(id);
       if (recent !== undefined) return { status: "committed", receipt: { committed: recent } };
-      const local = localReceipt?.();
-      if (local === "committed") {
-        return { status: "committed", receipt: { committed: ledger?.revision ?? 0 } };
-      }
-      if (local === "refused") return { status: "refused" };
-      return undefined;
+      return stored?.();
     };
     if (ledger?.epoch === epoch) {
       const recorded = ledger.ops.peek(id);
@@ -6946,6 +6970,35 @@ export const startServer = async ({
       if (outcome?.status === "unknown") return receipt() ?? outcome;
     }
     return receipt() ?? { status: "unknown-owner" };
+  };
+  /**
+   * The change a local change's operation published in its place (`DeclaredOutcome.replacedBy`)
+   * on the wire, as a replacement answer names it: change `number` of `change`'s provider and
+   * name (`siblingChangeId`). Shown as `display` when given (the replaced change's own, read at
+   * no cost: an operation's own answer reads nothing after its commit point). Otherwise as its
+   * provider shows it now, asked best effort, or by its provider and name when that fails: the
+   * answer never fails for the lookup.
+   */
+  const replacementRef = async (
+    change: LocalChangeAddress,
+    number: number,
+    display?: LocalChangeId["display"],
+  ): Promise<WireRef | undefined> => {
+    const named = siblingChangeId(
+      change,
+      number,
+      display ?? { owner: change.provider, repo: change.name },
+    );
+    if (named === undefined) return undefined;
+    if (display === undefined) {
+      try {
+        const resolved = await changeDispatch.resolveLocator(named.locator);
+        if ("id" in resolved) return wire(resolved.id);
+      } catch {
+        // Named as below.
+      }
+    }
+    return wire(named);
   };
   /**
    * Registers a write's operation id (`?op=<id>&epoch=<n>`) on `ledger`, the change's ledger this
@@ -7045,7 +7098,8 @@ export const startServer = async ({
 
   /**
    * Runs declared operation `name` in the change's lane. What it moved (the change's head, its
-   * commits) is served before it answers, so the next read and a mark's head check see it.
+   * commits) is served before it answers, so the next read and a mark's head check see it. A
+   * change it made in this one's place is answered by its ref, in its answer and its receipt.
    */
   const runDeclared = async (
     session: LocalSession,
@@ -7054,24 +7108,61 @@ export const startServer = async ({
   ): Promise<LocalWritten> => {
     const run = session.source.declared?.[name];
     if (!run) throw new UnservedOperationError(`POST ${session.change.provider}/${name}`);
-    await localSessions.write(session, async () => {
+    const made = await localSessions.write(session, async () => {
       // An operation its state store reports committed moved the change even though it failed
       // after: what it moved is served first, then it answers as committed.
-      const ran = await run(body).then(
-        () => null,
+      // A refusal thrown before the operation's promise is made is the same refusal.
+      const ran = await (async () => await run(body))().then(
+        (outcome) => ({ outcome }),
         (error: unknown) => {
           if (committedInLocalState(error)) return { error };
+          // Refused by the change's state: nothing was written, and the provider says why.
+          if (error instanceof OperationRefusedError) {
+            throw new BadRequest(error.message, "operation-refused");
+          }
           throw error;
         },
       );
+      // One that published another change in this one's place leaves nothing here to serve.
+      if ("outcome" in ran && ran.outcome?.replacedBy !== undefined) return ran.outcome;
+      // One that changed this change in place: served from its new state, and announced.
       try {
         await afterLocalCommit(session, () => localSessions.refresh(session.change));
       } finally {
         eventBroker.publishReviewChanged(session.change);
       }
-      if (ran !== null) throw new CommittedError(session.ledger.revision, ran.error);
+      if ("error" in ran) throw new CommittedError(session.ledger.revision, ran.error);
+      return ran.outcome;
     });
-    return { answer: { ok: true }, receipt: { committed: session.ledger.revision } };
+    const committed = session.ledger.revision;
+    if (made?.replacedBy === undefined) return { answer: { ok: true }, receipt: { committed } };
+    // A replacement: answered with the change it published, built from what it published with
+    // nothing read after its commit point. Once the answer is out, windows are told this change
+    // moved (an offer of it is read again), its ownership is let go, and what nothing
+    // needs of it pruned.
+    const replacedBy = await replacementRef(
+      session.change,
+      made.replacedBy,
+      session.change.display,
+    );
+    const id = session.change;
+    const answer: DeclaredOperationAnswer = {
+      ok: true,
+      ...(replacedBy === undefined ? {} : { replacedBy }),
+    };
+    return {
+      answer,
+      receipt: { committed, ...(replacedBy === undefined ? {} : { replacedBy }) },
+      afterAnswer: () => {
+        eventBroker.publishStatusChanged(id);
+        void owners
+          .release(changeKey(id))
+          .then(() => pruneRetired(id.provider))
+          .catch((error: unknown) => {
+            console.error(`purr: ${id.locator} could not be let go`, error);
+          });
+      },
+    };
   };
   /**
    * `?prs=` dispatched locator by locator, in request order: GitHub's PRs and local changes. A
@@ -10023,22 +10114,47 @@ export const startServer = async ({
   /**
    * A local change's write operation outcome (`GET …/review/ops/<id>?epoch=<n>`, the id and epoch
    * from `url` and the route's `params`): from the ledger this process holds for the change, if
-   * any, and the receipts its provider state records. The same whether or not its provider still
-   * serves it.
+   * any, and what the change's files record: its provider state's receipts, a change published in
+   * its place by the operation (`localStateReceipt`, answered with that change's ref,
+   * `replacementRef`), and, with no ledger held, its review state's receipts. The same whether or
+   * not its provider still serves it.
    */
-  const localOperationStatus = (
+  const localOperationStatus = async (
     change: LocalChangeAddress,
     url: URL,
     params: readonly string[],
-  ): OperationStatus => {
+  ): Promise<OperationStatus> => {
     const opId = decodeURIComponent(params[1] ?? "");
-    return operationStatus(
-      owners.getChange(change),
+    const ledger = owners.getChange(change);
+    const status = operationStatus<StoredLocalOutcome>(
+      ledger,
       changeKey(change),
       opId,
       url.searchParams.get("epoch"),
-      () => localStateReceipt(change.provider, change.name, change.number, opId),
+      () => {
+        const local = localStateReceipt(change.provider, change.name, change.number, opId);
+        if (local?.outcome === "refused") return { status: "refused" };
+        if (local?.outcome === "committed") {
+          const receipt = { committed: ledger?.revision ?? 0 };
+          return local.replacedBy === undefined
+            ? { status: "committed", receipt }
+            : { status: "committed", receipt, replacedBy: local.replacedBy };
+        }
+        if (ledger !== undefined) return undefined;
+        const recent = store
+          .loadFile(localChangeFiles(change.provider, change.name, change.number).state)
+          .recentOps?.find((op) => op.id === opId)?.committed;
+        return recent === undefined
+          ? undefined
+          : { status: "committed", receipt: { committed: recent } };
+      },
     );
+    if (!("replacedBy" in status)) return status;
+    const { replacedBy, ...committed } = status;
+    const ref = await replacementRef(change, replacedBy);
+    return ref === undefined
+      ? committed
+      : { ...committed, receipt: { ...committed.receipt, replacedBy: ref } };
   };
 
   /**
@@ -12030,7 +12146,7 @@ export const startServer = async ({
      * Package insight data for an added or changed dependency.
      */
     "GET dependency-insight": changeRoute(
-      async (_entry, url): Promise<DependencyInsightPayload> => {
+      async (change, url): Promise<DependencyInsightPayload> => {
         const params = url.searchParams;
         const ecosystem = params.get("ecosystem") ?? "";
         const name = params.get("name") ?? "";
@@ -12059,7 +12175,7 @@ export const startServer = async ({
         };
 
         validateInsightQuery(query);
-        return await dependencyInsight.insight(query);
+        return await dependencyInsightFor(change).insight(query);
       },
     ),
 
@@ -12067,7 +12183,7 @@ export const startServer = async ({
      * Batch screen lockfile findings.
      */
     "POST dependency-screen": changeRoute(
-      async (_entry, _url, body): Promise<DependencyScreenPayload> => {
+      async (change, _url, body): Promise<DependencyScreenPayload> => {
         if (!isRecord(body)) {
           throw new BadRequest("expected JSON body");
         }
@@ -12164,7 +12280,7 @@ export const startServer = async ({
         }
 
         if (validItems.length > 0) {
-          const validScreens = await dependencyInsight.screen(validItems);
+          const validScreens = await dependencyInsightFor(change).screen(validItems);
           for (let j = 0; j < validIndices.length; j++) {
             screens[validIndices[j]!] = validScreens[j] ?? { signals: [], unavailable: [] };
           }
@@ -12870,12 +12986,13 @@ export const startServer = async ({
       }
       // The operation id settles on the write's own outcome (a `CommittedError` included),
       // before a provider's failure is attributed to it.
-      const { answer } = await fromProvider(id.provider, () =>
+      const { answer, afterAnswer } = await fromProvider(id.provider, () =>
         settleOperation(op, { session }, carriedReceipt, () =>
           storeCommitted(session, () => run(session)),
         ),
       );
-      return sendJson(res, 200, answer);
+      sendJson(res, 200, answer);
+      afterAnswer?.();
     } finally {
       end();
     }
@@ -13316,6 +13433,49 @@ export const startServer = async ({
     return { ...payload, subjects };
   };
 
+  /**
+   * Prunes `provider`'s changes it no longer serves (`pruneRetiredLocalChanges`), skipping any
+   * this process owns: after an operation replaced its change, and once at startup.
+   */
+  const pruneRetired = async (provider: string): Promise<void> => {
+    const registration = providers.get(provider);
+    if (registration === undefined) return;
+    try {
+      await pruneRetiredLocalChanges(provider, registration, (locator) => owners.holds(locator));
+    } catch (error) {
+      console.error(`purr: ${provider}'s retired changes could not be pruned`, error);
+    }
+  };
+  for (const provider of providers.keys()) void pruneRetired(provider);
+
+  /**
+   * The changes the local providers offer to open, each named by the ref its locator resolves to.
+   * A provider whose offers cannot be read offers none, and the landing page still opens.
+   */
+  const localChangeOffers = async (): Promise<LocalChangeOfferPayload[]> => {
+    const listed = await Promise.all(
+      [...providers].map(async ([provider, registration]) => {
+        try {
+          const offers = (await registration.offers?.()) ?? [];
+          return await Promise.all(
+            offers.map(async ({ name, number, title, tour, scenario }) => {
+              const locator = localLocator({ provider, name, number });
+              if (locator === undefined) return [];
+              const resolved = await changeDispatch.resolveLocator(locator);
+              return "id" in resolved
+                ? [{ ref: wire(resolved.id), title, tour, ...(scenario ? { scenario } : {}) }]
+                : [];
+            }),
+          );
+        } catch (error) {
+          console.error(`purr: ${provider}'s offered changes could not be read`, error);
+          return [];
+        }
+      }),
+    );
+    return listed.flat(2);
+  };
+
   /** What every auth route answers: the accounts' payload, with reach's SAML warnings and you. */
   const authAnswer = (): AuthPayload =>
     authWithKeys(
@@ -13334,6 +13494,7 @@ export const startServer = async ({
       launchError = null;
       return {
         initialPr: currentInitialPr ? wireOrNull(currentInitialPr) : null,
+        localChanges: await localChangeOffers(),
         launchError: deliveredError,
         currentRepo,
         viewer,

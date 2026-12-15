@@ -16,6 +16,7 @@
     "test:web": "vitest run --config web/vite.config.ts",
     "test:perf": "bun scripts/test.ts --perf",
     "test:live": "bun scripts/test.ts --live",
+    "demo:validate": "bun scripts/demo-validate.ts",
     "perf": "bun run build:web && bun perf/perf.mjs run",
     "perf:check": "bun perf/perf.mjs check",
     "typecheck": "tsc --noEmit && tsc -p web --noEmit && tsc -p scripts --noEmit && tsc -p site --noEmit && tsc -p usage-endpoint --noEmit && tsc -p grammars --noEmit",

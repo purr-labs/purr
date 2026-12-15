@@ -94,6 +94,9 @@ const LazyRabbitHoleDock = lazy(() =>
 const LazyRabbitHolePeek = lazy(() =>
   import("./components/RabbitHole.tsx").then((m) => ({ default: m.RabbitHolePeek })),
 );
+// Static, not lazy: as its own chunk the tour splits the modules it shares with App (actions and
+// more) into separate chunks, which every tab then loads at a higher heap cost than its own code.
+import { DemoTour } from "./components/DemoTour.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, isLegacyPrParam, parseHash, type HashLocation } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
@@ -167,6 +170,7 @@ import {
   type UiState,
 } from "./store.ts";
 import { hashPrText, resolvePr } from "./queries/resolve.ts";
+import { useTourFollow } from "./tourChange.ts";
 
 import { hasDetails, prLabel, prMention, type PrTab } from "./lib/prRef.ts";
 /**
@@ -421,6 +425,8 @@ export const useSessionErrorEscape = (): void => {
   useEffect(() => {
     if (!failed || !pr || transient) return;
     const key = pr.locator;
+    // Closed since this render (followed elsewhere): nothing is left to escape.
+    if (!useUi.getState().tabs.some((tab) => tab.locator === key)) return;
     if (escaped.current.has(key)) return;
     if (closedInPass.current) return;
     escaped.current.add(key);
@@ -1531,6 +1537,7 @@ const AppView = (): ReactNode => {
   });
   useHashRoute();
   useCloneBusyRetry();
+  useTourFollow();
   useSessionErrorEscape();
   useRangeScope();
   useLegacyConversationLink();
@@ -1741,6 +1748,7 @@ const AppView = (): ReactNode => {
         authQuery.data?.state === "signed-out" &&
         signedOutRequirement === "needs-account" && <DefaultSignInNotice auth={authQuery.data} />}
       <TabIdentityNotice openAsShown={openAsShown} />
+      {!signInScreen && <DemoTour />}
       <SessionTelemetry />
       {content}
       <Keybar />

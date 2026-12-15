@@ -72,6 +72,12 @@ body {
   min-width: 960px;
 }
 
+/* The sign-in screen is one centred card with no app grid to keep wide: a narrow window gets the
+   card at its own width, so nothing on it (the demo's language menu included) is cut off. */
+#root:has(> [data-signin]) {
+  min-width: 0;
+}
+
 /* Focus ring: 3px ring of accent 40% outside control */
 :focus-visible {
   outline: 3px solid color-mix(in srgb, var(--accent) 40%, transparent);

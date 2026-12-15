@@ -269,9 +269,15 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "snap-1",
     ]);
     expect(
-      dependencyInsightKey({ ecosystem: "npm", name: "foo", version: "1.0.0", range: "^1.0.0" }),
+      dependencyInsightKey("L42", {
+        ecosystem: "npm",
+        name: "foo",
+        version: "1.0.0",
+        range: "^1.0.0",
+      }),
     ).toEqual([
-      "global",
+      "pr",
+      "L42",
       "dependencies",
       "insight",
       "npm",
@@ -1061,9 +1067,9 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "dependencyInsightKey",
-      key: dependencyInsightKey({ ecosystem: "npm", name: "foo", version: "1", range: "1" }),
+      key: dependencyInsightKey("L42", { ecosystem: "npm", name: "foo", version: "1", range: "1" }),
       expectedArea: "dependency-insight",
-      expectedPr: null,
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
@@ -1897,7 +1903,8 @@ describe("disabled key accessors follow Contract 1 prefix hierarchy roots", () =
       "",
     ]);
     expect(dependencyInsightDisabledKey()).toEqual([
-      "global",
+      "pr",
+      "none",
       "dependencies",
       "insight",
       "none",
@@ -1987,6 +1994,9 @@ describe("every accessor output starts with its hierarchy root", () => {
 
   const prScopedKeys: readonly (readonly unknown[])[] = [
     prPrefix(pr),
+    dependencyInsightKey(pr, { ecosystem: "npm", name: "foo", version: "1", range: "1" }),
+    dependencyInsightPrefix(pr),
+    dependencyInsightDisabledKey(),
     sessionKey(pr),
     sessionPrefix(pr),
     reviewKey(pr),
@@ -2215,13 +2225,10 @@ describe("every accessor output starts with its hierarchy root", () => {
     storagePrefix,
     highlightKey(pr, "b", "r", "p"),
     highlightPrefix,
-    dependencyInsightKey({ ecosystem: "npm", name: "foo", version: "1", range: "1" }),
-    dependencyInsightPrefix,
     cloneDisabledKey(),
     highlightDisabledKey(),
     activityDisabledKey(),
     identityDisabledKey(),
-    dependencyInsightDisabledKey(),
   ];
 
   it.each(globalScopedKeys.map((k, i) => [i, k] as const))(
@@ -2389,8 +2396,8 @@ describe("every decoder round-trips every accessor output", () => {
     },
     {
       name: "dependencyInsightKey",
-      key: dependencyInsightKey({ ecosystem: "npm", name: "foo", version: "1", range: "1" }),
-      expected: { family: "dependency-insight", prKey: null, scope: null, snapshotId: null },
+      key: dependencyInsightKey("L42", { ecosystem: "npm", name: "foo", version: "1", range: "1" }),
+      expected: { family: "dependency-insight", prKey: "L42", scope: null, snapshotId: null },
     },
     {
       name: "dependencyScreenBatchKey",

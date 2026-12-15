@@ -25,7 +25,13 @@ import { sessionQuery } from "../queries/session.ts";
 import { ensureActing, installPrScope } from "../queries/acting.ts";
 import { authQuery } from "../queries/auth.ts";
 import { setAccountRevision } from "../api.ts";
-import { identityQueryKey, statusKey, symbolsKey, symbolsPrefix } from "../queries/keys.ts";
+import {
+  bootKey,
+  identityQueryKey,
+  statusKey,
+  symbolsKey,
+  symbolsPrefix,
+} from "../queries/keys.ts";
 import { elsewhere as elsewhereNotice, nextEpochSnapshot } from "../queries/snapshot.ts";
 import { resetRequestedRangeScopesForTests } from "../queries/range.ts";
 import { installViewReaction } from "./viewReaction.ts";
@@ -825,6 +831,20 @@ describe("handleStatusChanged", () => {
 
     expect(handleStatusChanged(JSON.stringify(fixtureRef))).toBe(true);
     expect(client.getQueryState(statusKey(fixtureRef))?.isInvalidated).toBe(true);
+  });
+
+  it("reads the landing data again when it offers the change, and only then", () => {
+    const client = newClient();
+    useUi.setState({ tabs: [], pr: null });
+    const offered = { ...fixtureRef, locator: "demo:local:sandbox#1" };
+    client.setQueryData(bootKey(), {
+      localChanges: [{ ref: offered, title: "Demo", tour: true }],
+    });
+
+    expect(handleStatusChanged(JSON.stringify({ locator: "github:octo/other#9" }))).toBe(true);
+    expect(client.getQueryState(bootKey())?.isInvalidated).toBe(false);
+    expect(handleStatusChanged(JSON.stringify({ locator: offered.locator }))).toBe(true);
+    expect(client.getQueryState(bootKey())?.isInvalidated).toBe(true);
   });
 
   it("leaves a PR without an open tab alone", () => {

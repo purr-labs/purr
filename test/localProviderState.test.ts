@@ -148,7 +148,7 @@ void test("an operation failing before its refs moved is rolled back, intent and
 void test("an operation's receipt is written with its effect: committed, refused, or finished by recovery", async (t) => {
   const { first, second } = origin(t);
   const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
-  const receipt = (op: string) => localStateReceipt(PROVIDER, "sandbox", 1, op);
+  const receipt = (op: string) => localStateReceipt(PROVIDER, "sandbox", 1, op)?.outcome;
   const state = openLocalChangeState(PROVIDER, "sandbox", 1, initial);
 
   await runAsOperation("op-done", () =>
@@ -203,7 +203,7 @@ void test("a metadata file written before receipts were kept is read, and keeps 
   await runAsOperation("op-after", () =>
     state.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } })),
   );
-  assert.equal(localStateReceipt(PROVIDER, "sandbox", 1, "op-after"), "committed");
+  assert.equal(localStateReceipt(PROVIDER, "sandbox", 1, "op-after")?.outcome, "committed");
 });
 
 void test("recovery puts a ref moved behind the metadata's back where the metadata says", async (t) => {
@@ -612,7 +612,7 @@ void test("the metadata keeps its last 256 receipts", async (t) => {
   await runAsOperation("op-new", () =>
     state.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } })),
   );
-  const receipt = (op: string) => localStateReceipt(PROVIDER, "sandbox", 1, op);
+  const receipt = (op: string) => localStateReceipt(PROVIDER, "sandbox", 1, op)?.outcome;
   assert.equal(receipt("op-new"), "committed");
   assert.equal(receipt("op-1"), "committed");
   assert.equal(receipt("op-0"), undefined, "the oldest is evicted: unknown, never refused");

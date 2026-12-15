@@ -171,7 +171,8 @@ const makeCommit = (oid: string, subject: string): CommitView => ({
  * (that file doesn't export it) so this file has no coupling to it beyond
  * the shared builders in `test/fixtures.tsx`. */
 const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy"> & Partial<BootPayload>,
+  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy" | "localChanges"> &
+    Partial<BootPayload>,
   session = makeSession({
     headFiles: [makeFile("a.ts"), makeFile("b.ts", { reviewed: true })],
   }),
@@ -183,6 +184,7 @@ const renderApp = (
   });
   client.setQueryData(bootKey(), {
     currentRepo: null,
+    localChanges: [],
     viewer: null,
     historyPolicy: "eager",
     ...boot,
@@ -655,8 +657,8 @@ describe("Files & diff bindings", () => {
     expect(fetchSpy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(false);
   });
 
-  it("R toggles hunk or line marks reviewed", async () => {
-    covers("R");
+  it("⇧R toggles hunk or line marks reviewed", async () => {
+    covers("⇧R");
     await bootApp();
     useUi.setState({
       scope: "head",
@@ -755,8 +757,8 @@ describe("Files & diff bindings", () => {
     expect(useUi.getState().context).not.toBe(before);
   });
 
-  it("X expands and collapses the focused hunk's symbol", async () => {
-    covers("X");
+  it("⇧X expands and collapses the focused hunk's symbol", async () => {
+    covers("⇧X");
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string) => {

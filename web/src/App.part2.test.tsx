@@ -44,7 +44,8 @@ const prTitle = (): HTMLElement =>
   screen.getByText("Add widgets", { selector: "[data-pr-title-text]" });
 
 const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy"> & Partial<BootPayload>,
+  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy" | "localChanges"> &
+    Partial<BootPayload>,
   /** The fixture PR's review — a case that needs threads (the inbox) passes its own. */
   review: ReviewPayload = emptyReview,
   /** Seeds `GET .../merge` for the fixture PR — omit and the merge box (the
@@ -56,6 +57,7 @@ const renderApp = (
   });
   client.setQueryData(bootKey(), {
     currentRepo: null,
+    localChanges: [],
     viewer: null,
     historyPolicy: "eager",
     ...boot,
