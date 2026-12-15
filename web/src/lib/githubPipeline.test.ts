@@ -39,7 +39,7 @@ const renderWithPipeline = (
   options: Parameters<typeof githubPipeline>[1] = {},
 ): string => render(source, options).innerHTML;
 
-const repo = { owner: "faux-org", repo: "demo" };
+const repo = "faux-org/demo";
 
 describe("githubPipeline", () => {
   describe("emoji shortcodes", () => {
@@ -434,7 +434,7 @@ describe("githubPipeline", () => {
     it("does not link @mentions or #123 / GH-123 / owner/repo#123 in file mode, but keeps emojis and autolinks", () => {
       const html = renderWithPipeline(
         "cc @octocat on #123, GH-45, cli/cli#9 :tada: www.example.com a@b.example",
-        { mode: "file", repo: { owner: "octo", repo: "smoke" } },
+        { mode: "file", repo: "octo/smoke" },
       );
       expect(html).toContain("cc @octocat on #123, GH-45, cli/cli#9 🎉");
       expect(html).toContain('href="http://www.example.com"');

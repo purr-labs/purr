@@ -2,7 +2,7 @@
 import { replaceEqualDeep, type Query } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import type { PrRefPayload, SessionPayload, LedgerStamp } from "@purr/api-types";
+import type { PrLocated, SessionPayload, LedgerStamp } from "@purr/api-types";
 import { defaultRefetchInterval } from "../queries/defineTypes.ts";
 import { isArea, keyPr, keyScope, prKey, sessionKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
@@ -26,9 +26,9 @@ type ReadAnswer = { stamp?: LedgerStamp; complete?: boolean; [GENERATION]?: numb
 
 const store = createStore<ReviewReadUi>(() => ({ sequence: 0, demands: {}, prefetched: {} }));
 
-export const getReviewDemand = (pr: PrRefPayload): ReviewReadDemand | undefined =>
+export const getReviewDemand = (pr: PrLocated): ReviewReadDemand | undefined =>
   store.getState().demands[prKey(pr)];
-export const reviewGeneration = (pr: PrRefPayload): number => getReviewDemand(pr)?.generation ?? 0;
+export const reviewGeneration = (pr: PrLocated): number => getReviewDemand(pr)?.generation ?? 0;
 export const tagReviewAnswer = <T extends object>(answer: T, generation: number): T => {
   const tagged = { ...answer };
   Object.defineProperty(tagged, GENERATION, { value: generation });
@@ -61,7 +61,7 @@ const meets = (
 };
 
 export const reviewReadInterval = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   query: Query<any, any, any, any>,
 ): number | false => {
   if (elsewhere(pr)) return false;
@@ -73,11 +73,11 @@ export const reviewReadInterval = (
   return meets(data, demand?.generation ?? 0, demand?.required) ? false : 1_000;
 };
 
-const isReviewRead = (q: Query<any, any, any, any>, ref: PrRefPayload): boolean =>
+const isReviewRead = (q: Query<any, any, any, any>, ref: PrLocated): boolean =>
   keyPr(q.queryKey) === prKey(ref) &&
   (isArea(q.queryKey, "session") || isArea(q.queryKey, "range") || isArea(q.queryKey, "marks"));
 
-const raise = (pr: PrRefPayload, target: Need, epoch: number): boolean => {
+const raise = (pr: PrLocated, target: Need, epoch: number): boolean => {
   if (elsewhere(pr)) return false;
   const key = prKey(pr),
     currentEpoch =
@@ -98,7 +98,7 @@ const raise = (pr: PrRefPayload, target: Need, epoch: number): boolean => {
   });
   return true;
 };
-const invalidate = (pr: PrRefPayload, target?: EntryKey | "views"): void => {
+const invalidate = (pr: PrLocated, target?: EntryKey | "views"): void => {
   void queryClient.invalidateQueries({
     refetchType: "none",
     predicate: (q) => {
@@ -112,25 +112,20 @@ const invalidate = (pr: PrRefPayload, target?: EntryKey | "views"): void => {
     },
   });
 };
-const request = (
-  pr: PrRefPayload,
-  target: Need,
-  epoch: number,
-  entry?: EntryKey | "views",
-): void => {
+const request = (pr: PrLocated, target: Need, epoch: number, entry?: EntryKey | "views"): void => {
   if (!raise(pr, target, epoch)) return;
   invalidate(pr, target === "fresh" ? entry : undefined);
 };
-export const need = (pr: PrRefPayload, entry: EntryKey, target: Need, epoch?: number): void => {
+export const need = (pr: PrLocated, entry: EntryKey, target: Need, epoch?: number): void => {
   request(pr, target, epoch ?? epochOf(pr), entry);
 };
-export const needAll = (pr: PrRefPayload, target: Need, epoch?: number): void => {
+export const needAll = (pr: PrLocated, target: Need, epoch?: number): void => {
   request(pr, target, epoch ?? epochOf(pr));
 };
-export const needViews = (pr: PrRefPayload, target: Need, epoch?: number): void => {
+export const needViews = (pr: PrLocated, target: Need, epoch?: number): void => {
   request(pr, target, epoch ?? epochOf(pr), "views");
 };
-export const invalidateReviewViews = (pr: PrRefPayload): void => {
+export const invalidateReviewViews = (pr: PrLocated): void => {
   void queryClient.invalidateQueries(
     {
       predicate: (q) => isReviewRead(q, pr) && !isArea(q.queryKey, "session"),
@@ -139,11 +134,11 @@ export const invalidateReviewViews = (pr: PrRefPayload): void => {
     { cancelRefetch: false },
   );
 };
-export const getPrefetchedRangeScope = (pr: PrRefPayload): string | undefined =>
+export const getPrefetchedRangeScope = (pr: PrLocated): string | undefined =>
   store.getState().prefetched[prKey(pr)];
-export const usePrefetchedRangeScope = (pr: PrRefPayload | null): string | undefined =>
+export const usePrefetchedRangeScope = (pr: PrLocated | null): string | undefined =>
   useStore(store, (state) => (pr ? state.prefetched[prKey(pr)] : undefined));
-export const markPrefetchedRangeScope = (pr: PrRefPayload, scope: string | null): void => {
+export const markPrefetchedRangeScope = (pr: PrLocated, scope: string | null): void => {
   const key = prKey(pr);
   store.setState((state) => {
     if (state.prefetched[key] === (scope ?? undefined)) return state;

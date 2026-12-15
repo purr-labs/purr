@@ -12,7 +12,8 @@ import {
 
 const op = (over: Partial<MergeOperationView> = {}): MergeOperationView => ({
   opId: "op1",
-  prKey: "o/r#1",
+  locator: "L1",
+  number: 1,
   revision: "r1",
   clientToken: "tok",
   state: "pending",
@@ -140,7 +141,7 @@ describe("the default toast names the op's own target (async-merge §3.1)", () =
       "fetch",
       vi.fn(() => new Promise(() => {})),
     );
-    const ref = { owner: "o", repo: "r", number: 1 };
+    const ref = { locator: "L1" };
     queryClient.setQueryData(
       mergeBoxKey(ref),
       mergeRead(makeMergeBox({ baseRefName: "feature-1" })),
@@ -153,7 +154,7 @@ describe("the default toast names the op's own target (async-merge §3.1)", () =
   });
 
   it("settling an acked outcome_unknown op invalidates the operations key", () => {
-    const ref = { owner: "o", repo: "r", number: 1 };
+    const ref = { locator: "L1" };
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
     try {
       settleMergeOperation(op({ state: "outcome_unknown", acked: true, revision: "r-ack" }));

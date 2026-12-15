@@ -29,13 +29,13 @@ import { dependencyChangesQuery } from "./dependencies.ts";
 import { checkAnnotationsQuery } from "./checkAnnotations.ts";
 import { useImageUrlResolver } from "../queries.ts";
 import { resetMergeOperationsForTests } from "../lib/mergeOperations.ts";
-import { prKey } from "./keys.ts";
 import { FileAnnotationsProvider } from "../components/FileAnnotations.tsx";
 const wrapper = ({ children }: any) =>
   createElement(QueryClientProvider, { client: queryClient }, children);
 const op = {
   opId: "op-r2",
-  prKey: prKey(pr),
+  locator: pr.locator,
+  number: pr.number,
   revision: "r1",
   clientToken: "tok-r2",
   state: "merged" as const,

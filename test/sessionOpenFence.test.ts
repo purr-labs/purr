@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
+import { CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER } from "@purr/api-types";
 import { AccountChangedError, type Account } from "../src/account/account.ts";
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import type { DisposerScope } from "../src/cache.ts";
@@ -34,7 +35,13 @@ import {
   ref2,
   startTwoIdentities,
 } from "./helpers/multiAccountServer.ts";
-import { commitFile, initRepo, requestReached, startPrServer } from "./helpers/prServer.ts";
+import {
+  commitFile,
+  initRepo,
+  requestReached,
+  siblingPrUrl,
+  startPrServer,
+} from "./helpers/prServer.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -87,7 +94,7 @@ const readyPr2 = async (s: Awaited<ReturnType<typeof start>>): Promise<string> =
     marks: [],
     repoPath: s.root,
   });
-  return s.pr.replace(/\/1$/, "/2");
+  return siblingPrUrl(s.pr, 2);
 };
 
 /** Answers one build of PR `number` as `login`, holding its PR read until released. */
@@ -327,6 +334,7 @@ const postHeld = (url: string, revision: string, body: unknown) => {
       "Content-Type": "application/json",
       "Content-Length": Buffer.byteLength(payload),
       "X-Purr-Account": revision,
+      [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL,
     },
   });
   const answer = new Promise<{ status: number; code: unknown }>((resolve, reject) => {

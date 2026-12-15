@@ -9,7 +9,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { PrRefPayload, PrStatusPayload } from "@purr/api-types";
+import type { PrLocated, PrStatusPayload } from "@purr/api-types";
 import { api, ApiError } from "../api.ts";
 import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
 import { statusDisabledKey, statusKey } from "./keys.ts";
@@ -18,7 +18,7 @@ import { useRoutedPr } from "./session.ts";
 export const STATUS_POLL_INTERVAL_MS = 30_000;
 
 export const statusQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
 ): QueryDef<PrStatusPayload, DefaultError, ReturnType<typeof statusKey>> =>
   defineQuery({
     class: "live",

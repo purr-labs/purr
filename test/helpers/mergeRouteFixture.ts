@@ -28,6 +28,8 @@ import { deriveMergeBox, stackRebasePin } from "../../src/mergeBox.ts";
 import type { MergeBoxWire } from "../../src/github.ts";
 import type { MergeStartAction, PrChecksPayload } from "@purr/api-types";
 import type { Account } from "../../src/account/account.ts";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./builtKeys.ts";
 import { http } from "./asyncMergeHttp.ts";
 
 export const git = (dir: string, ...args: string[]): string =>
@@ -334,7 +336,9 @@ export const openFixture = async (
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({
+    locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }),
+  })}`;
 
   gh.respond(prJson(headOid), "{}", "{}");
   assert.equal((await fetch(`${pr}/session`)).status, 200);

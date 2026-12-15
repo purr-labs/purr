@@ -72,6 +72,7 @@ import {
   expectNoMutations,
   getSeededReview,
   setSeededReview,
+  testRef,
 } from "../test/fixtures.tsx";
 import {
   closePanelById,
@@ -809,7 +810,7 @@ describe("DiffPane file-level threads", () => {
   it("keys file comments per PR, so the same path in another tab stays actionable", () => {
     // `comment:<pr>:<path>:file` — the old per-path set had no PR ref, so two
     // tabs commenting on the same file would have blocked each other.
-    const other = { owner: "octo", repo: "purr", number: 8 };
+    const other = testRef(8);
     expect(fileCommentKey(fixtureRef, "src/widget.ts")).not.toBe(
       fileCommentKey(other, "src/widget.ts"),
     );

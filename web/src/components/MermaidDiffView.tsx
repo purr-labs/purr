@@ -134,15 +134,14 @@ export const MermaidDiffView = memo(function MermaidDiffView({
 }: MermaidDiffViewProps): ReactNode {
   const surface = useContext(DiffSurfaceContext);
   const pr = useUi((state) => state.pr);
-  const owner = surface.kind === "commit" ? surface.owner : (pr?.owner ?? "");
-  const repo = surface.kind === "commit" ? surface.repo : (pr?.repo ?? "");
+  const repoPath = surface.kind === "commit" ? surface.repoPath : (pr?.repoPath ?? "");
 
   const isUnchangedRename = file.status === "renamed" && file.hunks.length === 0;
   const hasBefore = file.status !== "added" && !isUnchangedRename && Boolean(file.oldPath);
   const hasAfter = file.status !== "removed" && Boolean(file.path);
 
-  const beforeBlob = useBlob(owner, repo, hasBefore ? file.oldPath : null, revs.left, hasBefore);
-  const afterBlob = useBlob(owner, repo, hasAfter ? file.path : null, revs.right, hasAfter);
+  const beforeBlob = useBlob(repoPath, hasBefore ? file.oldPath : null, revs.left, hasBefore);
+  const afterBlob = useBlob(repoPath, hasAfter ? file.path : null, revs.right, hasAfter);
 
   const isLoading =
     (hasBefore && beforeBlob.data === undefined && !beforeBlob.isError) ||

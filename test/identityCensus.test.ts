@@ -12,9 +12,13 @@ import { storageRoot } from "../src/hostStorage.ts";
 import { fileIdentityReach, IDENTITY_REACH_FILE } from "../src/reach.ts";
 import { asHubot, eventually, hubot, startWith } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
+import { builtIdentityKey } from "./helpers/builtKeys.ts";
 
 const mona = { login: "mona", userId: "U_mona" };
 const asMona = { userId: mona.userId };
+
+/** An identity's key on the served host, as the wire names it. */
+const keyOf = (userId: string): string => builtIdentityKey("github.com", userId);
 
 const authOf = async (origin: string): Promise<AuthPayload> => {
   const response = await fetch(`${origin}/api/auth`);
@@ -25,7 +29,7 @@ const authOf = async (origin: string): Promise<AuthPayload> => {
 };
 
 const statusOf = (auth: AuthPayload, userId: string): string | undefined =>
-  auth.identities.find((identity) => identity.userId === userId)?.status;
+  auth.identities.find((identity) => identity.identityKey === keyOf(userId))?.status;
 
 const post = (origin: string, path: string, revision: string, body: unknown): Promise<Response> =>
   fetch(`${origin}${path}`, {
@@ -110,7 +114,7 @@ void test("Load builds the only identity that can act while the default is signe
   assert.equal(census.severalActing, false);
 
   const loaded = await post(origin, "/api/auth/identities/load", s.gh.account.revision(), {
-    userId: hubot.userId,
+    identityKey: keyOf(hubot.userId),
   });
   assert.equal(loaded.status, 200, await loaded.clone().text());
   const hubotCtx = s.identities.liveFor(asHubot);
@@ -131,7 +135,7 @@ void test("removing a stored identity that needs sign-in tells every window to r
   const events = await openEvents(origin);
   t.after(() => events.close());
   const removed = await post(origin, "/api/auth/identities/remove", s.gh.account.revision(), {
-    userId: mona.userId,
+    identityKey: keyOf(mona.userId),
   });
   assert.equal(removed.status, 200, await removed.clone().text());
   await eventually(
@@ -148,14 +152,14 @@ void test("nothing is published when nothing in the auth answer changed", async 
   t.after(() => events.close());
   // The same label again: an auth route runs, the answer is unchanged.
   const same = await post(origin, "/api/auth/identities/profile", s.gh.account.revision(), {
-    userId: hubot.userId,
+    identityKey: keyOf(hubot.userId),
     color: s.gh.account.identities().find((i) => i.userId === hubot.userId)?.color,
   });
   assert.equal(same.status, 200, await same.clone().text());
   // A real change after it is the barrier: events arrive in order, so one event means the
   // unchanged answer published none.
   const label = await post(origin, "/api/auth/identities/profile", s.gh.account.revision(), {
-    userId: hubot.userId,
+    identityKey: keyOf(hubot.userId),
     label: "Work",
   });
   assert.equal(label.status, 200, await label.clone().text());
@@ -182,7 +186,9 @@ const startOneActingWithSso = async (t: Parameters<typeof startWith>[0], prefix:
     ...(octocat.credentialAt === undefined ? {} : { credentialAt: octocat.credentialAt }),
   });
   reach.noteNeedsAuthorising(octocat.userId, { login: "octo" }, octocat.credentialAt);
-  const shown = (await authOf(origin)).identities.find((i) => i.userId === octocat.userId);
+  const shown = (await authOf(origin)).identities.find(
+    (i) => i.identityKey === keyOf(octocat.userId),
+  );
   assert.equal(shown?.needsAuthorising?.[0]?.org, "octo");
   const lease = await hubotCtx.account.lease();
   await hubotCtx.account.reportUnauthorized(lease, fingerprint("token_hubot"));
@@ -195,7 +201,9 @@ void test("with one identity left acting, a shown SSO warning clears once that i
   const { s, origin, octocat } = await startOneActingWithSso(t, "purr-census-sso-read-");
   const review = await fetch(`${s.pr}/review?refresh=1`);
   assert.equal(review.status, 200, await review.text());
-  const after = (await authOf(origin)).identities.find((i) => i.userId === octocat.userId);
+  const after = (await authOf(origin)).identities.find(
+    (i) => i.identityKey === keyOf(octocat.userId),
+  );
   assert.equal(after?.needsAuthorising, undefined);
 });
 
@@ -207,7 +215,7 @@ void test("with one identity left acting, Check again checks it; one that needs 
     "/api/auth/identities/reach-refresh",
     s.gh.account.revision(),
     {
-      userId: octocat.userId,
+      identityKey: keyOf(octocat.userId),
     },
   );
   assert.equal(checked.status, 200, await checked.clone().text());
@@ -217,7 +225,7 @@ void test("with one identity left acting, Check again checks it; one that needs 
     "/api/auth/identities/reach-refresh",
     s.gh.account.revision(),
     {
-      userId: hubot.userId,
+      identityKey: keyOf(hubot.userId),
     },
   );
   assert.equal(refused.status, 400, await refused.clone().text());

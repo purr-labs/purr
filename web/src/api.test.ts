@@ -144,7 +144,7 @@ describe("api transport", () => {
         vi.fn(async () => refusal()),
       );
       await expect(api("/api/x")).rejects.toBeInstanceOf(ApiError);
-      await expect(send("POST", "/api/auth/confirm", { userId: "1" })).rejects.toBeInstanceOf(
+      await expect(send("POST", "/api/auth/confirm", { identityKey: "1" })).rejects.toBeInstanceOf(
         ApiError,
       );
       expect(ask).not.toHaveBeenCalled();

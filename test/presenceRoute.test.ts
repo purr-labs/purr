@@ -5,6 +5,9 @@ import assert from "node:assert/strict";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { tryLock } from "../src/prLock.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+const SMOKE_1 = builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 });
 
 const serve = async (t: import("node:test").TestContext) => {
   const repo = initRepo(t, "purr-presence-");
@@ -43,7 +46,7 @@ const serve = async (t: import("node:test").TestContext) => {
 void test("a window's stream and presence lease its PRs until a minute after the stream drops", async (t) => {
   const { owners, stream, presence, advance } = await serve(t);
   const close = await stream("w1");
-  assert.equal((await presence({ window: "w1", seq: 1, prs: ["Octo/Smoke#1"] })).status, 200);
+  assert.equal((await presence({ window: "w1", seq: 1, prs: [SMOKE_1] })).status, 200);
   assert.ok(owners.leased("octo/smoke#1"));
   await close();
   advance(59_000);
@@ -55,7 +58,7 @@ void test("a window's stream and presence lease its PRs until a minute after the
 void test("a reload's new stream keeps the lease through the old stream's close", async (t) => {
   const { owners, stream, presence, advance } = await serve(t);
   const old = await stream("w1");
-  await presence({ window: "w1", seq: 1, prs: ["octo/smoke#1"] });
+  await presence({ window: "w1", seq: 1, prs: [SMOKE_1] });
   const next = await stream("w1");
   await old();
   advance(120_000);

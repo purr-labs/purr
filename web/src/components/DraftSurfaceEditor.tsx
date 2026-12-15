@@ -26,7 +26,7 @@ import { conversationCommentKey, editCommentKey, replyKey, useInflight } from ".
 import { shortcutText } from "../lib/shortcuts.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { useReview, useSession } from "../queries.ts";
-import { useUi, type ComposerTarget } from "../store.ts";
+import { selectDescribedPr, useUi, type ComposerTarget } from "../store.ts";
 import { copyCommentMarkdown } from "./CommentControls.tsx";
 import { Composer, FileComposer, useComposerDraft } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -153,8 +153,12 @@ const ReplySurfaceDraftEditor = ({
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
   draft.bindUpload(attach);
   const busy = useInflight(replyKey(entry.threadId)) || attach.uploading;
+  // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
+  const writable = useUi(selectDescribedPr) !== null;
 
   const send = async (resolve: boolean): Promise<void> => {
+    // First: a tab still opening sends nothing and leaves the draft exactly as it is.
+    if (!writable) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
@@ -219,7 +223,7 @@ const ReplySurfaceDraftEditor = ({
         </Button>
         <Button
           variant={canResolve ? "default" : "primary"}
-          disabled={busy}
+          disabled={busy || !writable}
           aria-busy={busy || undefined}
           onClick={() => void send(false)}
         >
@@ -228,7 +232,7 @@ const ReplySurfaceDraftEditor = ({
         {canResolve && (
           <Button
             variant="primary"
-            disabled={busy}
+            disabled={busy || !writable}
             aria-busy={busy || undefined}
             onClick={() => void send(true)}
           >
@@ -266,8 +270,12 @@ const EditSurfaceDraftEditor = ({
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
   draft.bindUpload(attach);
   const busy = useInflight(editCommentKey(entry.commentId)) || attach.uploading;
+  // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
+  const writable = useUi(selectDescribedPr) !== null;
 
   const save = async (): Promise<void> => {
+    // First: a tab still opening sends nothing and leaves the draft exactly as it is.
+    if (!writable) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!target || !body) {
       draft.discard();
@@ -336,7 +344,7 @@ const EditSurfaceDraftEditor = ({
         <Tooltip content={shortcutText("editor.submit")}>
           <Button
             variant="primary"
-            disabled={busy || !target}
+            disabled={busy || !target || !writable}
             aria-busy={busy || undefined}
             onClick={() => void save()}
           >
@@ -363,8 +371,12 @@ const ConversationSurfaceDraftEditor = ({
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
   draft.bindUpload(attach);
   const busy = useInflight(pr ? conversationCommentKey(pr) : null) || attach.uploading;
+  // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
+  const writable = useUi(selectDescribedPr) !== null;
 
   const send = async (): Promise<void> => {
+    // First: a tab still opening sends nothing and leaves the draft exactly as it is.
+    if (!writable) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
@@ -425,7 +437,7 @@ const ConversationSurfaceDraftEditor = ({
         <Tooltip content={shortcutText("editor.submit")}>
           <Button
             variant="primary"
-            disabled={busy}
+            disabled={busy || !writable}
             aria-busy={busy || undefined}
             onClick={() => void send()}
           >

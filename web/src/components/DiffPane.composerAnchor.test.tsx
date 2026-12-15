@@ -29,8 +29,9 @@ import {
   resetUi,
   seedRangeView,
   diffAt,
+  testRef,
 } from "../test/fixtures.tsx";
-import { lineDraftKey, openFileComposer, openTab, prTabKey, useUi } from "../store.ts";
+import { lineDraftKey, openFileComposer, openTab, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
 const testMarksKey = (scope: string, ws?: WhitespaceMode) => {
@@ -913,16 +914,16 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
     await waitFor(() => expect(failPost).not.toBeNull());
     const key = lineDraftKey(PATH, "LEFT", 6, undefined);
-    const other = { owner: "octo", repo: "purr", number: 8 };
+    const other = testRef(8);
     act(() => openTab(other));
     act(() => useUi.setState({ drafts: { [key]: "PR 8's own draft" } }));
     await act(async () => failPost!());
     // PR 8's draft on the same anchor is untouched…
-    await waitFor(() => expect(useUi.getState().stash[prTabKey(fixtureRef)]).toBeDefined());
+    await waitFor(() => expect(useUi.getState().stash[fixtureRef.locator]).toBeDefined());
     expect(useUi.getState().drafts[key]).toBe("PR 8's own draft");
     // …and PR 7's comes back in PR 7's stashed tab.
     await waitFor(() =>
-      expect(useUi.getState().stash[prTabKey(fixtureRef)]?.drafts[key]).toBe("belongs to PR 7"),
+      expect(useUi.getState().stash[fixtureRef.locator]?.drafts[key]).toBe("belongs to PR 7"),
     );
   });
 
@@ -969,12 +970,12 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     const key = lineDraftKey(PATH, "LEFT", 6, undefined);
     // Mid-post, the text is still a draft (nothing is confirmed yet)…
     expect(useUi.getState().drafts[key]).toBe("going up");
-    act(() => openTab({ owner: "octo", repo: "purr", number: 8 }));
+    act(() => openTab(testRef(8)));
     act(() => useUi.setState({ drafts: { [key]: "PR 8's own draft" } }));
     await act(async () => succeed!());
     // …and once GitHub has it, PR 7's copy is dropped, PR 8's left alone.
     await waitFor(() =>
-      expect(useUi.getState().stash[prTabKey(fixtureRef)]?.drafts[key]).toBeUndefined(),
+      expect(useUi.getState().stash[fixtureRef.locator]?.drafts[key]).toBeUndefined(),
     );
     expect(useUi.getState().drafts[key]).toBe("PR 8's own draft");
   });

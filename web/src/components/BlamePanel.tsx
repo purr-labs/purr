@@ -550,9 +550,8 @@ const CommitRef = ({
       onOpenCommit();
       return;
     }
-    const [owner, name] = repo.split("/");
-    if (owner && name) {
-      openOrFocusCommit(owner, name, oid);
+    if (repo) {
+      openOrFocusCommit(repo, oid);
       (onDone ?? closeBlame)();
     }
   };
@@ -633,10 +632,9 @@ const EntryRows = ({ entry }: { entry: LineHistoryEntry }): ReactNode =>
   );
 
 const openLineEntryCommit = (entry: LineHistoryEntry, repo: string, nav?: LineNavigation): void => {
-  const [owner, name] = repo.split("/");
-  if (!owner || !name) return;
+  if (!repo) return;
   const { after } = entry;
-  openOrFocusCommit(owner, name, entry.commit.oid, after.path, {
+  openOrFocusCommit(repo, entry.commit.oid, after.path, {
     ...(entry.parent ? { parent: entry.parent } : {}),
     ...(after.focusLine === null ? {} : { focus: { path: after.path, line: after.focusLine } }),
     ...(nav ? { nav } : {}),
@@ -659,11 +657,10 @@ const EntryActions = ({
   repo: string;
   nav?: LineNavigation;
 }): ReactNode => {
-  const [owner, name] = repo.split("/");
   const { before, after } = entry;
   return (
     <div className={blameLineActionsClass}>
-      {owner && name && (
+      {repo && (
         <Button
           variant="ghost"
           size="sm"
@@ -739,11 +736,10 @@ const BlameTop = ({
       openLineEntryCommit(top.entry, repo, topNav);
       return;
     }
-    const [owner, name] = repo.split("/");
-    if (!owner || !name) return;
+    if (!repo) return;
     const atPath = blame.pathAtCommit ?? path;
     const atLine = blame.originalLine ?? blame.line;
-    openOrFocusCommit(owner, name, blame.oid, atPath, {
+    openOrFocusCommit(repo, blame.oid, atPath, {
       focus: { path: atPath, line: atLine },
     });
     closeBlame();
@@ -1047,19 +1043,12 @@ const HistoryRow = ({
   onSelectSnapshot?: (path: string, rev: string) => void;
   onDone?: () => void;
 }): ReactNode => {
-  const [owner, name] = repo.split("/");
   const canViewBefore = Boolean(entry.parent) && entry.status !== "added";
   const canViewAfter = entry.status !== "removed";
   const beforePath = entry.previousPath ?? entry.path;
   const handleOpenCommit = (): void => {
-    if (owner && name) {
-      openOrFocusCommit(
-        owner,
-        name,
-        entry.oid,
-        entry.path,
-        entry.parent ? { parent: entry.parent } : {},
-      );
+    if (repo) {
+      openOrFocusCommit(repo, entry.oid, entry.path, entry.parent ? { parent: entry.parent } : {});
       onDone();
     }
   };
@@ -1083,7 +1072,7 @@ const HistoryRow = ({
         <span className={blameHistoryRenameClass}>renamed from {entry.previousPath}</span>
       )}
       <div className={blameHistoryActionsClass}>
-        {owner && name && (
+        {repo && (
           <Button
             variant="ghost"
             size="sm"
@@ -1148,7 +1137,6 @@ export const HistorySection = ({
   const scope = useUi((state) => state.scope);
   const session = useSession().data;
   const webBase = useRepoWebBase(repo);
-  const [owner = "", name = ""] = repo.split("/");
   const defaultRev = commitTarget
     ? commitTarget.oid
     : session
@@ -1157,13 +1145,7 @@ export const HistorySection = ({
   const rev = explicitRev ?? defaultRev;
   const useRepoRoute = explicitRev !== undefined;
   const scopedQuery = useHistory(path, rev, !useRepoRoute && rev !== null);
-  const repoQuery = useRepoHistory(
-    owner,
-    name,
-    path,
-    rev,
-    useRepoRoute && Boolean(owner && name && rev),
-  );
+  const repoQuery = useRepoHistory(repo, path, rev, useRepoRoute && Boolean(repo && rev));
   const query = useRepoRoute ? repoQuery : scopedQuery;
   if (query.isPending)
     return <LoadingLine text="Loading history…" className={blameEmptyStateClass} />;
@@ -1228,9 +1210,7 @@ export const HistoryPopoverContent = ({
   const activeCommit = useUi((state) => state.activeCommit);
   const commitTarget = surface.kind === "commit" ? surface : activeCommit;
   const session = useSession().data;
-  const repo =
-    explicitRepo ??
-    (commitTarget ? `${commitTarget.owner}/${commitTarget.repo}` : (session?.repo ?? ""));
+  const repo = explicitRepo ?? (commitTarget ? commitTarget.repoPath : (session?.repo ?? ""));
   const prCommitOids =
     commitTarget === null && !onSelectSnapshot
       ? new Set(session?.commits.map((commit) => commit.oid) ?? [])
@@ -1282,7 +1262,7 @@ export const BlamePanelContent = ({
   const activeCommit = useUi((state) => state.activeCommit);
   const commitTarget = surface.kind === "commit" ? surface : activeCommit;
   const session = useSession().data;
-  const repo = commitTarget ? `${commitTarget.owner}/${commitTarget.repo}` : (session?.repo ?? "");
+  const repo = commitTarget ? commitTarget.repoPath : (session?.repo ?? "");
   return (
     <div className={blamePanelClass} data-blame-panel="">
       <div className={blameStickyHeadClass}>

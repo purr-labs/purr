@@ -21,7 +21,7 @@ export const IdentityWriteQuestion = (): ReactNode => {
     };
   }, []);
   if (!pending) return null;
-  const key = `${pending.pr.owner}/${pending.pr.repo}#${pending.pr.number}`;
+  const key = pending.pr.locator;
   const lazyUi = getMultiIdentityLazy();
   return (
     <IdentityUiBoundary

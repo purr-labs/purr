@@ -81,10 +81,10 @@ describe("ImageDiffView", () => {
     const afterImg = screen.getByAltText("After: assets/logo.png");
 
     expect(beforeImg.getAttribute("src")).toContain(
-      "/api/pr/octo/purr/7/raw?path=assets%2Flogo.png&rev=base",
+      "/api/pr/L1/raw?path=assets%2Flogo.png&rev=base",
     );
     expect(afterImg.getAttribute("src")).toContain(
-      "/api/pr/octo/purr/7/raw?path=assets%2Flogo.png&rev=head",
+      "/api/pr/L1/raw?path=assets%2Flogo.png&rev=head",
     );
   });
 

@@ -32,7 +32,7 @@ import type {
   MergeableState,
   MergeStateStatus,
   PrGithubState,
-  PrStackSummary,
+  PrStackSummaryRead,
 } from "@purr/api-types";
 import type {
   PullRequest,
@@ -1070,7 +1070,7 @@ export const mapGhPullRequest = (raw: unknown): GhPullRequestJson =>
  * `null` when either key is present and null,
  * the header fields otherwise.
  */
-export const stackHeaderFromNode = (node: unknown): PrStackSummary | null | undefined => {
+export const stackHeaderFromNode = (node: unknown): PrStackSummaryRead | null | undefined => {
   if (!isRecord(node) || !("stack" in node) || !("stackEntry" in node)) return undefined;
   const { stack, stackEntry } = node;
   if (stack === null || stackEntry === null) return null;

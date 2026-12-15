@@ -1,11 +1,11 @@
 import { prApiPath } from "@purr/api-types";
 import { create } from "zustand";
-import type { PrRefPayload } from "@purr/api-types";
+import type { PrLocated } from "@purr/api-types";
 import { ApiError, api } from "../api.ts";
 import { toast } from "../store.ts";
 import { epochOf, seeEpoch } from "./reviewOwners.ts";
 import { needAll } from "./reviewDemand.ts";
-import { prRefKey } from "./prRef.ts";
+
 import type { PendingReview } from "./pendingReview.ts";
 
 export interface QueuedWrite<R> {
@@ -38,12 +38,9 @@ const BACKOFF = [1000, 2000, 5000, 10000, 30000];
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-const prKeyStr = ({ owner, repo, number }: PrRefPayload): string =>
-  `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`;
-
 const queues = new Map<string, QueueItem<unknown>[]>();
 /** Each queue's PR as enqueued, so a reset can ask whether it owns the queue by the PR's key. */
-const queueRefs = new Map<string, PrRefPayload>();
+const queueRefs = new Map<string, PrLocated>();
 const activeDrains = new Set<string>();
 const landedRunningPrs = new Set<string>();
 /**
@@ -65,8 +62,8 @@ const useWaitingStore = create<{ waiting: ReadonlySet<string> }>(() => ({
   waiting: new Set(),
 }));
 
-export const setWaitingForServer = (pr: PrRefPayload, isWaiting: boolean): void => {
-  const key = prKeyStr(pr);
+export const setWaitingForServer = (pr: PrLocated, isWaiting: boolean): void => {
+  const key = pr.locator;
   useWaitingStore.setState((s) => {
     const has = s.waiting.has(key);
     if (has === isWaiting) return s;
@@ -77,15 +74,15 @@ export const setWaitingForServer = (pr: PrRefPayload, isWaiting: boolean): void 
   });
 };
 
-export const isWaitingForServer = (pr: PrRefPayload | null): boolean =>
-  pr ? useWaitingStore.getState().waiting.has(prKeyStr(pr)) : false;
+export const isWaitingForServer = (pr: PrLocated | null): boolean =>
+  pr ? useWaitingStore.getState().waiting.has(pr.locator) : false;
 
-export const useWaitingForServer = (pr: PrRefPayload | null): boolean =>
-  useWaitingStore((s) => (pr ? s.waiting.has(prKeyStr(pr)) : false));
+export const useWaitingForServer = (pr: PrLocated | null): boolean =>
+  useWaitingStore((s) => (pr ? s.waiting.has(pr.locator) : false));
 
 /** Whether a write of the PR is out or waiting (instant Undo needs none). */
-export const busy = (pr: PrRefPayload): boolean => {
-  const key = prKeyStr(pr);
+export const busy = (pr: PrLocated): boolean => {
+  const key = pr.locator;
   const queue = queues.get(key);
   if (!queue || queue.length === 0) return false;
   if (queue.length > 1) return true;
@@ -93,11 +90,11 @@ export const busy = (pr: PrRefPayload): boolean => {
 };
 
 const lookupOperation = async (
-  pr: PrRefPayload,
+  pr: PrLocated,
   op: string,
   epoch: number,
 ): Promise<WriteOutcome<never>> => {
-  const key = prKeyStr(pr);
+  const key = pr.locator;
   const started = stampOf(key);
   const stillCurrent = (): void => {
     if (started !== stampOf(key)) throw new QueueReset();
@@ -141,8 +138,8 @@ const lookupOperation = async (
   }
 };
 
-const drainQueue = async (pr: PrRefPayload): Promise<void> => {
-  const key = prKeyStr(pr);
+const drainQueue = async (pr: PrLocated): Promise<void> => {
+  const key = pr.locator;
   if (activeDrains.has(key)) return;
   activeDrains.add(key);
   const started = stampOf(key);
@@ -226,8 +223,8 @@ const drainQueue = async (pr: PrRefPayload): Promise<void> => {
   }
 };
 
-export const enqueue = <R>(pr: PrRefPayload, write: QueuedWrite<R>): Promise<WriteOutcome<R>> => {
-  const key = prKeyStr(pr);
+export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<WriteOutcome<R>> => {
+  const key = pr.locator;
   let queue = queues.get(key);
   if (!queue) {
     queue = [];
@@ -276,7 +273,7 @@ const resetPrQueue = (key: string): void => {
 export const dropQueuedIntents = (owns: (pr: string) => boolean = () => true): void => {
   let hadItems = false;
   for (const [key, ref] of queueRefs) {
-    if (!owns(prRefKey(ref))) continue;
+    if (!owns(ref.locator)) continue;
     for (const item of queues.get(key) ?? []) {
       hadItems = true;
       item.resolve({

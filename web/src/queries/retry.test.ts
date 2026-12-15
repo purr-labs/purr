@@ -1,8 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { useQuery, MutationObserver } from "@tanstack/react-query";
-import type { PrIdentitiesPayload } from "@purr/api-types";
-import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
+import { prApiPath, type PrIdentitiesPayload } from "@purr/api-types";
+import {
+  createProductionHarness,
+  singleIdentityActing,
+  type ProductionHarness,
+} from "../test/productionHarness.tsx";
 import { defineQuery } from "./define.ts";
 import { identityQuery } from "./identity.ts";
 import { sessionQuery } from "./session.ts";
@@ -28,7 +32,7 @@ describe("Native query retry & recovery policy", () => {
 
     const recoverPayload: PrIdentitiesPayload = {
       identities: {
-        "octo/purr#7": {
+        L7: {
           title: "Recovered",
           state: "OPEN",
           asOf: new Date().toISOString(),
@@ -55,7 +59,7 @@ describe("Native query retry & recovery policy", () => {
       return signedOutPayload;
     });
 
-    const identDef = identityQuery("octo/purr#7");
+    const identDef = identityQuery("prs", "L7");
     const { result } = renderHook(() => useQuery(identDef), { wrapper: harness.wrapper });
 
     // Initial attempt (1) + 3 transient retries (2, 3, 4) at 1s, 2s, 4s = 7s
@@ -72,7 +76,7 @@ describe("Native query retry & recovery policy", () => {
     await harness.advance(1);
     expect(attempts).toBe(5);
     expect(result.current.status).toBe("success");
-    expect(result.current.data?.identities["octo/purr#7"]?.title).toBe("Recovered");
+    expect(result.current.data?.identities.L7?.title).toBe("Recovered");
 
     // Next attempt comes from live interval (computeIdentityInterval = 300s)
     mode = "signedOut";
@@ -147,7 +151,8 @@ describe("Native query retry & recovery policy", () => {
 
   it("owner_changed recovers through the session query domain retry", async () => {
     let sessionAttempts = 0;
-    harness.network.respond("/api/pr/octo/purr/7/session", () => {
+    harness.network.respond(`${prApiPath(fixtureRef)}/acting`, singleIdentityActing);
+    harness.network.respond(`${prApiPath(fixtureRef)}/session`, () => {
       sessionAttempts++;
       if (sessionAttempts === 1) {
         return {
@@ -486,7 +491,7 @@ describe("Native query retry & recovery policy", () => {
         nextAttemptAt: new Date(Date.now() + 1_200_000).toISOString(),
       };
     });
-    const { unmount } = renderHook(() => useQuery(identityQuery("o/r#1")), {
+    const { unmount } = renderHook(() => useQuery(identityQuery("prs", "L1")), {
       wrapper: harness.wrapper,
     });
     await harness.advance(0);
@@ -604,7 +609,7 @@ describe("Native query retry & recovery policy", () => {
       calls++;
       return { ok: false, status: 404, json: async () => ({ error: "missing" }) };
     });
-    const { unmount } = renderHook(() => useQuery(identityQuery("o/r#1")), {
+    const { unmount } = renderHook(() => useQuery(identityQuery("prs", "L1")), {
       wrapper: harness.wrapper,
     });
     await harness.advance(0);

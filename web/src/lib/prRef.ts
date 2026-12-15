@@ -1,40 +1,63 @@
-// Client-side PR-reference helpers. Parsing itself lives in
-// `@purr/github-refs` and is shared with the server rather than mirrored here
-// — this file used to carry a second copy of `parsePrRef` and of the
-// owner/repo validity rule, which is exactly the drift hazard the package
-// exists to remove.
-//
-// What remains is web-specific: the key helpers below own the spelling a PR is
-// tabbed and persisted under. What finder text is (a PR, a link, search text)
-// is `classifyFinderInput` in `finderInput.ts`, beside this file.
+// Client-side PR-reference helpers. A PR is the server's: the client holds the refs it was given
+// (`PrRefPayload`) and names, keys and compares a PR only by its opaque `locator`, never by a key
+// it spells itself. Text naming a PR (a paste, a link, a legacy hash) becomes a ref through
+// `POST /api/prs/resolve`.
 
 import type { PrRefPayload } from "@purr/api-types";
-import { canonicalPrRef } from "@purr/github-refs";
+
+/**
+ * A PR tab: the locator the server wrote, and the PR's details once the server has said them. A
+ * link opens its tab at once with the locator alone (the client never reads a locator); the
+ * details arrive with the tab's session (`SessionPayload.ref`).
+ */
+export type PrTab = Pick<PrRefPayload, "locator"> & Partial<Omit<PrRefPayload, "locator">>;
+
+/** Whether the server has said the tab's PR details yet. */
+export const hasDetails = (tab: PrTab): tab is PrRefPayload =>
+  tab.repoPath !== undefined &&
+  tab.repoName !== undefined &&
+  tab.repoOwner !== undefined &&
+  tab.number !== undefined;
+
+/**
+ * The ref alone out of a value that carries one (a search hit, a dashboard row): the store keeps
+ * a plain ref as a tab, never a whole row.
+ */
+export const refOf = ({
+  locator,
+  repoPath,
+  repoName,
+  repoOwner,
+  number,
+}: PrRefPayload): PrRefPayload => ({ locator, repoPath, repoName, repoOwner, number });
 
 /** A PR's page path on its host, for `useWebUrl`'s builder: `/<owner>/<repo>/pull/<n>`. */
-export const prPagePath = ({ owner, repo, number }: PrRefPayload): string =>
-  `/${owner}/${repo}/pull/${number}`;
+export const prPagePath = ({ repoPath, number }: PrRefPayload): string =>
+  `/${repoPath}/pull/${number}`;
+
+/** What a tab whose PR details the server has not said yet is called, wherever it is named. */
+export const PR_LOADING_LABEL = "Loading…";
+
+/** `owner/repo#n`: how a PR is named to a person. Display only; never a key. */
+export const prLabel = (tab: PrTab): string =>
+  hasDetails(tab) ? `${tab.repoPath}#${tab.number}` : PR_LOADING_LABEL;
+
+/** The PR named in a sentence ("Could not open …"): its label, or "the PR" until it is known. */
+export const prMention = (tab: PrTab): string => (hasDetails(tab) ? prLabel(tab) : "the PR");
+
+/** `repo#n`: a PR's short name, the repo's own name as the server sends it. Display only. */
+export const prShortLabel = (tab: PrTab): string =>
+  hasDetails(tab) ? `${tab.repoName}#${tab.number}` : PR_LOADING_LABEL;
 
 /**
- * The stable key one PR is tabbed, stashed and PERSISTED under —
- * `owner/repo#number`, lowercase like every parsed ref. Lives here rather than
- * in the store so `uiState.ts` (which the store imports) can mint the same key
- * without a cycle; `store.ts` re-exports it as `prTabKey`. Must stay in step
- * with `prKey` in src/uiState.ts, which is the server's spelling of it.
+ * A repo's API path (`/api/repos/<owner>/<name>`) from its `owner/name` path, which is used whole:
+ * the client never splits it. Each part is percent-encoded; the one separator stays.
  */
-export const prRefKey = ({ owner, repo, number }: PrRefPayload): string =>
-  `${owner}/${repo}#${number}`;
+export const repoApiPath = (repoPath: string): string =>
+  `/api/repos/${encodeURIComponent(repoPath).replace(/%2F/gi, "/")}`;
 
-/**
- * `prRefKey` with owner and repo lowercased (GitHub names compare without case): what an open
- * tab and a ref from the server are matched by, and what presence names a tab by, whatever
- * spelling the tab holds.
- */
-export const canonicalRefKey = (ref: PrRefPayload): string => prRefKey(ref).toLowerCase();
-
-/** Inverse of `prRefKey`: turns a persisted bucket key back into a ref. */
-export const parsePrRefKey = (key: string): PrRefPayload | null => {
-  const match = /^([\w.-]+)\/([\w.-]+)#(\d+)$/.exec(key);
-  if (!match?.[1] || !match[2] || !match[3]) return null;
-  return canonicalPrRef({ owner: match[1], repo: match[2], number: Number(match[3]) });
-};
+/** Whether `repoPath` is the PR's repo. Repo paths compare case-insensitively, as hosts do. */
+export const isPrRepo = <T extends Partial<Pick<PrRefPayload, "repoPath">>>(
+  pr: T | null | undefined,
+  repoPath: string,
+): pr is T => pr?.repoPath !== undefined && pr.repoPath.toLowerCase() === repoPath.toLowerCase();

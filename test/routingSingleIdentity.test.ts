@@ -33,6 +33,9 @@ import {
   type SingleIdentity,
 } from "./helpers/multiAccountServer.ts";
 
+/** octocat's identity key, as a browse row names it in `?via=`. */
+const OCTOCAT_KEY = "github:github.com:U_octocat";
+
 interface StepLog {
   step: string;
   github: string[];
@@ -119,8 +122,8 @@ const recorder = (s: Started) => {
       const rows = Array.isArray(body.rows) ? body.rows : [];
       const keys = Object.keys(body).toSorted().join(",");
       const shown = rows.map((row: unknown) => {
-        const { owner, repo, number } = asRecord(JSON.stringify(row));
-        return `${String(owner)}/${String(repo)}#${String(number)}`;
+        const { repoPath, number } = asRecord(JSON.stringify(row));
+        return `${String(repoPath)}#${String(number)}`;
       });
       answers.push(
         `${label} → ${res.status} keys=${keys} rows=${shown.join(",")} viewer=${String(body.viewer)} rev=${rev}`,
@@ -180,7 +183,10 @@ const searchAnswer = JSON.stringify({
  */
 const openNewTab = async (s: Started, { via }: { via?: string } = {}): Promise<StepLog[]> => {
   const rec = recorder(s);
-  await rec.get("GET acting", via === undefined ? "/acting" : `/acting?via=${via}`);
+  await rec.get(
+    "GET acting",
+    via === undefined ? "/acting" : `/acting?via=${encodeURIComponent(via)}`,
+  );
   await rec.step("acting");
   await rec.get("GET session", "/session");
   await rec.step("session");
@@ -198,7 +204,7 @@ const EXPECTED_NEW_TAB: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET acting → 200 {"userId":"U_octocat","login":"octocat","label":null,"color":"purple","notice":null,"choices":[],"identityKey":"github:github.com:U_octocat"} revision=current rev=current',
+      'GET acting → 200 {"login":"octocat","label":null,"color":"purple","scopes":{"repo":{"key":"octo/smoke","label":"octo/smoke"},"owner":{"key":"octo","label":"octo"}},"identityKey":"github:github.com:U_octocat","notice":null,"choices":[]} revision=current rev=current',
     ],
   },
   {
@@ -248,7 +254,7 @@ void test("one identity opens a new tab with no routing request", async (t) => {
 
 void test("one identity ignores a row identity", async (t) => {
   const s = await startSingleIdentity(t, "purr-routing-single-via-");
-  const log = await openNewTab(s, { via: "U_octocat" });
+  const log = await openNewTab(s, { via: OCTOCAT_KEY });
   assert.deepEqual(log, EXPECTED_NEW_TAB);
   assertNoRoutingWork(s);
 });
@@ -270,7 +276,7 @@ const EXPECTED_LAUNCH: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET acting → 200 {"userId":"U_octocat","login":"octocat","label":null,"color":"purple","notice":null,"choices":[],"identityKey":"github:github.com:U_octocat"} revision=current rev=current',
+      'GET acting → 200 {"login":"octocat","label":null,"color":"purple","scopes":{"repo":{"key":"octo/smoke","label":"octo/smoke"},"owner":{"key":"octo","label":"octo"}},"identityKey":"github:github.com:U_octocat","notice":null,"choices":[]} revision=current rev=current',
     ],
   },
   {
@@ -336,7 +342,7 @@ void test("one identity never creates the remembered-choices file", async (t) =>
   const s = await startSingleIdentity(t, "purr-routing-single-nofile-");
   await addHubotNeedingSignIn(s);
   await openNewTab(s);
-  await openNewTab(s, { via: "U_octocat" });
+  await openNewTab(s, { via: OCTOCAT_KEY });
   assertNoRoutingWork(s);
   assert.deepEqual(findNamed(s.stateDirectory, IDENTITY_CHOICES_FILE), []);
 });
@@ -374,7 +380,7 @@ const EXPECTED_LEGACY: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET acting → 200 {"userId":null,"login":null,"label":null,"color":null,"notice":null,"choices":[],"identityKey":null} revision=current rev=current',
+      'GET acting → 200 {"login":null,"label":null,"color":null,"scopes":{"repo":{"key":"octo/smoke","label":"octo/smoke"},"owner":{"key":"octo","label":"octo"}},"identityKey":null,"notice":null,"choices":[]} revision=current rev=current',
     ],
   },
   {

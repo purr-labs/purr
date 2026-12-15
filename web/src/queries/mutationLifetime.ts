@@ -1,5 +1,5 @@
 import { type Mutation, type QueryClient } from "@tanstack/react-query";
-import type { PrRefPayload } from "@purr/api-types";
+import type { PrLocated } from "@purr/api-types";
 import { getClientEpoch } from "./clientEpoch.ts";
 import type { BaseQueryDef } from "./defineTypes.ts";
 import { keyPr, prKey } from "./keys.ts";
@@ -7,7 +7,7 @@ import { keyPr, prKey } from "./keys.ts";
 /** Fence a mutation when its tab or account goes away, without retaining its query. */
 export function observeMutationQuery<T>(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   def: BaseQueryDef<T, any, any, any>,
   onClose: () => void,
   onRemoved?: () => void,

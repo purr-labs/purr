@@ -8,7 +8,6 @@ import type { PrRefPayload } from "@purr/api-types";
 import { makeAuth, makeSession, resetUi } from "../test/fixtures.tsx";
 import { activityKey, authKey, sessionKey } from "../queries.ts";
 import { actingKey, adoptActing } from "../queries/acting.ts";
-import { stackGroupKey } from "../lib/tabGroups.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import { useUi } from "../store.ts";
 import { SessionList } from "./SessionList.tsx";
@@ -18,14 +17,36 @@ import { SessionsMenu } from "./SessionsMenu.tsx";
 const render = (ui: ReactElement) =>
   rtlRender(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-const prA2: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };
-const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 42 };
+const prA: PrRefPayload = {
+  locator: "L7",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+};
+const prA2: PrRefPayload = {
+  locator: "L8",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 8,
+};
+const prB: PrRefPayload = {
+  locator: "L42",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  repoOwner: "octo",
+  number: 42,
+};
 
-const answer = (userId: string, login: string) => ({
-  userId,
+const answer = (identityKey: string, login: string) => ({
+  identityKey,
   login,
-  revision: `rev.${userId}`,
+  revision: `rev.${identityKey}`,
+  scopes: {
+    repo: { key: "octo/purr", label: "octo/purr" },
+    owner: { key: "octo", label: "octo" },
+  },
   notice: null,
   choices: [],
   previousRevision: null,
@@ -63,15 +84,15 @@ describe("SessionList", () => {
       pr: null,
       tabs: [prA, prB],
       identities: {
-        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
-        "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+        L7: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
     const { container } = render(<SessionList />);
     expect(container.querySelector("[data-session-list]")).toBeDefined();
     expect(screen.getByRole("heading", { name: "Open sessions 2" })).toBeDefined();
-    // The row shows "repo#N"; the full owner/repo#N is its accessible name.
+    // The row shows "owner/repo#N", and so does its accessible name.
     expect(screen.getByText("purr#7")).toBeDefined();
     expect(screen.getByText("Add widgets")).toBeDefined();
     expect(screen.getByRole("button", { name: "octo/purr#7 — Add widgets" })).toBeDefined();
@@ -86,7 +107,7 @@ describe("SessionList", () => {
       pr: null,
       tabs: [prA],
       identities: {
-        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        L7: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -110,12 +131,12 @@ describe("SessionList", () => {
           name: "Feature Team",
           color: "teal",
           branch: "feat/widgets",
-          keys: ["octo/purr#7", "octo/widgets#42"],
+          keys: ["L7", "L42"],
         },
       ],
       identities: {
-        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
-        "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+        L7: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -130,14 +151,20 @@ describe("SessionList", () => {
   });
 
   it("shows repository names for grouped sessions with the same number and title", () => {
-    const otherPr: PrRefPayload = { owner: "octo", repo: "widgets", number: 7 };
+    const otherPr: PrRefPayload = {
+      locator: "L77",
+      repoPath: "octo/widgets",
+      repoName: "widgets",
+      repoOwner: "octo",
+      number: 7,
+    };
     resetUi({
       pr: null,
       tabs: [prA, otherPr],
-      tabGroups: [{ id: "g1", name: "Release", keys: ["octo/purr#7", "octo/widgets#7"] }],
+      tabGroups: [{ id: "g1", name: "Release", keys: ["L7", "L77"] }],
       identities: {
-        "octo/purr#7": { title: "Release", asOf: "2026-09-01T00:00:00Z" },
-        "octo/widgets#7": { title: "Release", asOf: "2026-09-01T00:00:00Z" },
+        L7: { title: "Release", asOf: "2026-09-01T00:00:00Z" },
+        L77: { title: "Release", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -152,8 +179,8 @@ describe("SessionList", () => {
       tabs: [prA, prB],
       tabGroups: [],
       identities: {
-        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
-        "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+        L7: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -179,7 +206,7 @@ describe("SessionList", () => {
     const state = useUi.getState();
     expect(state.tabGroups).toHaveLength(1);
     expect(state.tabGroups[0]?.name).toBe("Selected Group");
-    expect(state.tabGroups[0]?.keys).toEqual(["octo/purr#7", "octo/widgets#42"]);
+    expect(state.tabGroups[0]?.keys).toEqual(["L7", "L42"]);
   });
 
   it("header action buttons trigger auto-group, sort, and sweep closed", () => {
@@ -187,8 +214,8 @@ describe("SessionList", () => {
       pr: null,
       tabs: [prA, prB],
       identities: {
-        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z", state: "MERGED" },
-        "octo/widgets#42": {
+        L7: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z", state: "MERGED" },
+        L42: {
           title: "Teach widget to purr",
           asOf: "2026-09-01T00:00:00Z",
           state: "OPEN",
@@ -215,12 +242,12 @@ describe("SessionList", () => {
           id: "g1",
           name: "Feature Team",
           color: "teal",
-          keys: ["octo/purr#7"],
+          keys: ["L7"],
         },
       ],
       identities: {
-        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
-        "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+        L7: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -253,12 +280,12 @@ describe("SessionList", () => {
           id: "g1",
           name: "Feature Team",
           color: "teal",
-          keys: ["octo/purr#7"],
+          keys: ["L7"],
         },
       ],
       identities: {
-        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
-        "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+        L7: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -281,12 +308,12 @@ describe("SessionList", () => {
           id: "g1",
           name: "Feature Team",
           color: "teal",
-          keys: ["octo/purr#7"],
+          keys: ["L7"],
         },
       ],
       identities: {
-        "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
-        "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+        L7: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -315,8 +342,8 @@ describe("SessionList", () => {
       tabs: [prA, prB],
       tabGroups: [],
       identities: {
-        "octo/purr#7": { title: "Shared Feature Title", asOf: "2026-09-01T00:00:00Z" },
-        "octo/widgets#42": { title: "Shared Feature Title", asOf: "2026-09-01T00:00:00Z" },
+        L7: { title: "Shared Feature Title", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Shared Feature Title", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -335,8 +362,8 @@ describe("SessionList", () => {
       tabs: [prA, prB],
       tabGroups: [],
       identities: {
-        "octo/purr#7": { title: "PR A", asOf: "2026-09-01T00:00:00Z" },
-        "octo/widgets#42": { title: "PR B", asOf: "2026-09-01T00:00:00Z" },
+        L7: { title: "PR A", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "PR B", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -365,25 +392,39 @@ describe("SessionList", () => {
   });
 
   it("stack header includes ⋯ menu with move, close all, and sweep closed", () => {
-    const sKey = stackGroupKey(prA, 100);
+    const sKey = "S100";
     resetUi({
       pr: null,
       tabs: [prA, prA2, prB],
       tabGroups: [],
       identities: {
-        "octo/purr#7": {
+        L7: {
           title: "PR 7",
           asOf: "2026-09-01T00:00:00Z",
           state: "MERGED",
-          stack: { number: 100, size: 2, position: 1, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S100",
+            number: 100,
+            size: 2,
+            position: 1,
+            baseRefName: "main",
+            layers: [],
+          },
         },
-        "octo/purr#8": {
+        L8: {
           title: "PR 8",
           asOf: "2026-09-01T00:00:00Z",
           state: "OPEN",
-          stack: { number: 100, size: 2, position: 2, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S100",
+            number: 100,
+            size: 2,
+            position: 2,
+            baseRefName: "main",
+            layers: [],
+          },
         },
-        "octo/widgets#42": {
+        L42: {
           title: "Widgets PR",
           asOf: "2026-09-01T00:00:00Z",
           state: "OPEN",
@@ -429,23 +470,37 @@ describe("SessionList", () => {
       tabs: [prA, prA2, prB],
       tabGroups: [],
       identities: {
-        "octo/purr#7": {
+        L7: {
           title: "PR 7",
           asOf: "2026-09-01T00:00:00Z",
-          stack: { number: 100, size: 2, position: 1, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S100",
+            number: 100,
+            size: 2,
+            position: 1,
+            baseRefName: "main",
+            layers: [],
+          },
         },
-        "octo/purr#8": {
+        L8: {
           title: "PR 8",
           asOf: "2026-09-01T00:00:00Z",
-          stack: { number: 100, size: 2, position: 2, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S100",
+            number: 100,
+            size: 2,
+            position: 2,
+            baseRefName: "main",
+            layers: [],
+          },
         },
-        "octo/widgets#42": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
     render(<SessionList />);
 
-    const stackHeader = screen.getByTestId("stack-group-header-octo/purr/stack:100");
+    const stackHeader = screen.getByTestId("stack-group-header-S100");
     fireEvent.keyDown(stackHeader, { key: "ArrowDown", altKey: true, shiftKey: true });
     expect(useUi.getState().tabs).toEqual([prB, prA, prA2]);
 
@@ -459,23 +514,37 @@ describe("SessionList", () => {
       tabs: [prA, prA2, prB],
       tabGroups: [],
       identities: {
-        "octo/purr#7": {
+        L7: {
           title: "PR 7",
           asOf: "2026-09-01T00:00:00Z",
-          stack: { number: 100, size: 2, position: 1, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S100",
+            number: 100,
+            size: 2,
+            position: 1,
+            baseRefName: "main",
+            layers: [],
+          },
         },
-        "octo/purr#8": {
+        L8: {
           title: "PR 8",
           asOf: "2026-09-01T00:00:00Z",
-          stack: { number: 100, size: 2, position: 2, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S100",
+            number: 100,
+            size: 2,
+            position: 2,
+            baseRefName: "main",
+            layers: [],
+          },
         },
-        "octo/widgets#42": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
     render(<SessionList />);
 
-    const stackHeader = screen.getByTestId("stack-group-header-octo/purr/stack:100");
+    const stackHeader = screen.getByTestId("stack-group-header-S100");
     stackHeader.getBoundingClientRect = () => new DOMRect(0, 0, 360, 40);
 
     const rowB = screen.getByRole("button", { name: /^octo\/widgets#42/i });
@@ -498,17 +567,31 @@ describe("SessionList", () => {
       tabs: [prA, prA2, prB],
       tabGroups: [],
       identities: {
-        "octo/purr#7": {
+        L7: {
           title: "PR 7",
           asOf: "2026-09-01T00:00:00Z",
-          stack: { number: 100, size: 2, position: 1, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S100",
+            number: 100,
+            size: 2,
+            position: 1,
+            baseRefName: "main",
+            layers: [],
+          },
         },
-        "octo/purr#8": {
+        L8: {
           title: "PR 8",
           asOf: "2026-09-01T00:00:00Z",
-          stack: { number: 100, size: 2, position: 2, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S100",
+            number: 100,
+            size: 2,
+            position: 2,
+            baseRefName: "main",
+            layers: [],
+          },
         },
-        "octo/widgets#42": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -522,7 +605,7 @@ describe("SessionList", () => {
     const collapseBtn = screen.getByRole("button", { name: "Collapse Stack #100" });
     fireEvent.click(collapseBtn);
 
-    expect(useUi.getState().collapsedStackKeys).toContain("octo/purr/stack:100");
+    expect(useUi.getState().collapsedStackKeys).toContain("S100");
 
     // Shows repo name in collapsed view!
     expect(screen.getByText("Stack #100")).toBeDefined();
@@ -534,7 +617,7 @@ describe("SessionList", () => {
     // Click expand
     const expandBtn = screen.getByRole("button", { name: "Expand Stack #100" });
     fireEvent.click(expandBtn);
-    expect(useUi.getState().collapsedStackKeys).not.toContain("octo/purr/stack:100");
+    expect(useUi.getState().collapsedStackKeys).not.toContain("S100");
     expect(screen.getByText("PR 7")).toBeDefined();
   });
 
@@ -547,18 +630,18 @@ describe("SessionList", () => {
           id: "g1",
           name: "Group 1",
           color: "teal",
-          keys: ["octo/purr#7"],
+          keys: ["L7"],
         },
         {
           id: "g2",
           name: "Group 2",
           color: "amber",
-          keys: ["octo/widgets#42"],
+          keys: ["L42"],
         },
       ],
       identities: {
-        "octo/purr#7": { title: "PR 7", asOf: "2026-09-01T00:00:00Z" },
-        "octo/widgets#42": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+        L7: { title: "PR 7", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -588,7 +671,7 @@ describe("SessionList", () => {
     fireEvent.click(screen.getByRole("button", { name: "Actions for octo/purr#7" }));
     expect(screen.queryByText("Remove from group")).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "New group with this PR" }));
-    const createdGroup = useUi.getState().tabGroups.find((g) => g.keys.includes("octo/purr#7"));
+    const createdGroup = useUi.getState().tabGroups.find((g) => g.keys.includes("L7"));
     expect(createdGroup?.name).toBe("PR 7");
 
     // Multi-select bar's "Add to group" also renders group colors
@@ -607,6 +690,22 @@ describe("SessionList", () => {
     expect(useUi.getState().tabs).toEqual([prB]);
   });
 
+  it("a tab still opening offers no PR reference to copy and no group to name after it", () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    resetUi({ pr: null, tabs: [prA, { locator: "L9" }] });
+    render(<SessionList />);
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Loading…" }));
+    const copy = screen.getByRole("menuitem", { name: "Copy PR reference" });
+    const group = screen.getByRole("menuitem", { name: "New group with this PR" });
+    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    expect(group.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(copy);
+    fireEvent.click(group);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(useUi.getState().tabGroups).toEqual([]);
+  });
+
   it("⌥⇧↓ / ⌥⇧↑ in SessionList reorders non-contiguous stack members in display space", () => {
     // tabs[] = [prA2 (pos 2), prB (singleton), prA (pos 1)] — non-contiguous in store,
     // rendered in display order as [prA, prA2, prB].
@@ -614,17 +713,31 @@ describe("SessionList", () => {
       pr: null,
       tabs: [prA2, prB, prA],
       identities: {
-        "octo/purr#7": {
+        L7: {
           title: "Layer 1",
           asOf: "2026-09-01T00:00:00Z",
-          stack: { number: 100, size: 2, position: 1, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S100",
+            number: 100,
+            size: 2,
+            position: 1,
+            baseRefName: "main",
+            layers: [],
+          },
         },
-        "octo/purr#8": {
+        L8: {
           title: "Layer 2",
           asOf: "2026-09-01T00:00:00Z",
-          stack: { number: 100, size: 2, position: 2, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S100",
+            number: 100,
+            size: 2,
+            position: 2,
+            baseRefName: "main",
+            layers: [],
+          },
         },
-        "octo/widgets#42": { title: "Singleton", asOf: "2026-09-01T00:00:00Z" },
+        L42: { title: "Singleton", asOf: "2026-09-01T00:00:00Z" },
       },
     });
 
@@ -634,11 +747,7 @@ describe("SessionList", () => {
     fireEvent.keyDown(rowA, { key: "ArrowDown", altKey: true, shiftKey: true });
     expect(useUi.getState().tabs).toEqual([prB, prA2, prA]);
     const rowsAfter = [...container.querySelectorAll<HTMLElement>("[data-session-key]")];
-    expect(rowsAfter.map((r) => r.dataset.sessionKey)).toEqual([
-      "octo/widgets#42",
-      "octo/purr#7",
-      "octo/purr#8",
-    ]);
+    expect(rowsAfter.map((r) => r.dataset.sessionKey)).toEqual(["L42", "L7", "L8"]);
   });
 
   describe("you as every identity (spec §4)", () => {
@@ -653,17 +762,17 @@ describe("SessionList", () => {
       resetUi({
         pr: prA,
         tabs: [prA, prB],
-        lastSeen: { "octo/purr#7": seen, "octo/widgets#42": seen },
+        lastSeen: { L7: seen, L42: seen },
         identities: {
-          "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
-          "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+          L7: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+          L42: { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
         },
       });
       // The strip's login is octocat's; hubot is another of your identities.
       queryClient.setQueryData(sessionKey(prA), makeSession({ viewerLogin: "octocat" }));
       queryClient.setQueryData(authKey(), makeAuth({ you: ["octocat", "hubot"] }));
       queryClient.setQueryData(activityKey([prA, prB]), {
-        "octo/widgets#42": {
+        L42: {
           updatedAt: "2026-09-01T00:00:00Z",
           headOid: "a",
           checksOverall: "none",
@@ -680,17 +789,23 @@ describe("SessionList", () => {
   });
 
   describe("each tab's identity (spec §8, Task B4)", () => {
-    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 9 };
+    const prC: PrRefPayload = {
+      locator: "L9",
+      repoPath: "octo/gadgets",
+      repoName: "gadgets",
+      repoOwner: "octo",
+      number: 9,
+    };
     const identities = [
       {
-        userId: "u-octo",
+        identityKey: "u-octo",
         login: "octocat",
         source: "gh" as const,
         status: "active" as const,
         confirmed: true,
       },
       {
-        userId: "u-hub",
+        identityKey: "u-hub",
         login: "hubot",
         source: "gh" as const,
         status: "active" as const,
@@ -702,11 +817,11 @@ describe("SessionList", () => {
         pr: prA,
         tabs: [prA, prB, prC],
         identities: {
-          "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
-          "octo/widgets#42": { title: "Teach widget", asOf: "2026-09-01T00:00:00Z" },
-          "octo/gadgets#9": { title: "Gadget", asOf: "2026-09-01T00:00:00Z" },
+          L7: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+          L42: { title: "Teach widget", asOf: "2026-09-01T00:00:00Z" },
+          L9: { title: "Gadget", asOf: "2026-09-01T00:00:00Z" },
         },
-        tabActing: { "octo/widgets#42": "u-hub" },
+        tabActing: { L42: "u-hub" },
       });
       queryClient.setQueryData(authKey(), makeAuth({ you: ["octocat", "hubot"], identities }));
       queryClient.setQueryData(actingKey(prA), answer("u-octo", "octocat"));
@@ -724,10 +839,10 @@ describe("SessionList", () => {
     it("two identities: band rows show each tab's tag (answered tab by its answer, restored tab by tabActing, unanswered tab an empty slot)", async () => {
       setUp();
       render(<SessionList />);
-      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]));
-      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
-      expect(tagsOf("octo/gadgets#9")).toEqual([]);
-      expect(slotOf("octo/gadgets#9")).not.toBeNull();
+      await waitFor(() => expect(tagsOf("L7")).toEqual(["u-octo"]));
+      await waitFor(() => expect(tagsOf("L42")).toEqual(["u-hub"]));
+      expect(tagsOf("L9")).toEqual([]);
+      expect(slotOf("L9")).not.toBeNull();
     });
 
     it("a tab bound to an identity no longer stored draws no tag (not its raw id)", async () => {
@@ -736,59 +851,59 @@ describe("SessionList", () => {
         pr: prA,
         tabs: [prA, prB],
         identities: {
-          "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
-          "octo/widgets#42": { title: "Teach widget", asOf: "2026-09-01T00:00:00Z" },
+          L7: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+          L42: { title: "Teach widget", asOf: "2026-09-01T00:00:00Z" },
         },
-        tabActing: { "octo/widgets#42": "u-gone" },
+        tabActing: { L42: "u-gone" },
       });
       render(<SessionList />);
-      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]));
-      expect(tagsOf("octo/widgets#42")).toEqual([]);
+      await waitFor(() => expect(tagsOf("L7")).toEqual(["u-octo"]));
+      expect(tagsOf("L42")).toEqual([]);
       expect(document.body.textContent).not.toContain("u-gone");
     });
 
     it("switching a tab's identity updates its row tag", async () => {
       setUp();
       render(<SessionList />);
-      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]));
+      await waitFor(() => expect(tagsOf("L7")).toEqual(["u-octo"]));
       act(() => {
         // The caller stores the adopted answer, as `ensureActing` and the switch do.
         queryClient.setQueryData(actingKey(prA), adoptActing(prA, answer("u-hub", "hubot")));
       });
-      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-hub"]));
+      await waitFor(() => expect(tagsOf("L7")).toEqual(["u-hub"]));
     });
 
     it("the popover ledger shows the same tags", async () => {
       setUp();
       render(<SessionsMenu variant="capsule" />);
       fireEvent.click(screen.getByRole("button", { name: /Open pull requests/ }));
-      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
-      expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]);
-      expect(slotOf("octo/gadgets#9")).not.toBeNull();
+      await waitFor(() => expect(tagsOf("L42")).toEqual(["u-hub"]));
+      expect(tagsOf("L7")).toEqual(["u-octo"]);
+      expect(slotOf("L9")).not.toBeNull();
     });
 
     it("rendering the band makes no request", async () => {
       setUp();
       render(<SessionList />);
-      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]));
+      await waitFor(() => expect(tagsOf("L7")).toEqual(["u-octo"]));
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
     it("a tabActing-only change updates the row tag", async () => {
       setUp();
       render(<SessionList />);
-      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
+      await waitFor(() => expect(tagsOf("L42")).toEqual(["u-hub"]));
       act(() => {
-        useUi.setState({ tabActing: { "octo/widgets#42": "u-octo" } });
+        useUi.setState({ tabActing: { L42: "u-octo" } });
       });
-      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-octo"]));
+      await waitFor(() => expect(tagsOf("L42")).toEqual(["u-octo"]));
     });
 
     it("band: hovering a row through its tag opens the row tip, which names the login; the tag has no tooltip of its own", async () => {
       setUp();
       render(<SessionList />);
-      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]));
-      hover("octo/purr#7");
+      await waitFor(() => expect(tagsOf("L7")).toEqual(["u-octo"]));
+      hover("L7");
       const tips = [...document.querySelectorAll('[role="tooltip"]')];
       expect(tips).toHaveLength(1);
       expect(tips[0]?.textContent).toContain("octo/purr#7");
@@ -799,8 +914,8 @@ describe("SessionList", () => {
       setUp();
       render(<SessionsMenu variant="capsule" />);
       fireEvent.click(screen.getByRole("button", { name: /Open pull requests/ }));
-      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
-      hover("octo/widgets#42");
+      await waitFor(() => expect(tagsOf("L42")).toEqual(["u-hub"]));
+      hover("L42");
       const card = document.querySelector("[data-tab-card]");
       expect(card).not.toBeNull();
       expect(card?.textContent).toContain("@hubot");
@@ -810,21 +925,17 @@ describe("SessionList", () => {
       setUp();
       render(<SessionsMenu variant="capsule" />);
       fireEvent.click(screen.getByRole("button", { name: /Open pull requests/ }));
-      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
+      await waitFor(() => expect(tagsOf("L42")).toEqual(["u-hub"]));
       expect(screen.getByRole("button", { name: /^octo\/widgets#42.*as @hubot/ })).toBeDefined();
-      const tag = document.querySelector(
-        '[data-session-key="octo/widgets#42"] [data-identity-tag]',
-      );
+      const tag = document.querySelector('[data-session-key="L42"] [data-identity-tag]');
       expect(tag?.textContent).toBe("");
     });
 
     it("band: the tag shows the login", async () => {
       setUp();
       render(<SessionList />);
-      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
-      const tag = document.querySelector(
-        '[data-session-key="octo/widgets#42"] [data-identity-tag]',
-      );
+      await waitFor(() => expect(tagsOf("L42")).toEqual(["u-hub"]));
+      const tag = document.querySelector('[data-session-key="L42"] [data-identity-tag]');
       expect(tag?.textContent).toBe("hubot");
     });
 

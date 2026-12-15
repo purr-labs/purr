@@ -32,7 +32,11 @@ import type {
   ServerBlobOutline,
   ServerOutlineSymbol,
 } from "../src/symbols/extract.ts";
-import type { DiffFile, MoveIndexUpdatedEvent, MovesResponse } from "@purr/api-types";
+import type { DiffFile, MovesResponse } from "@purr/api-types";
+import type { PurrEventPayloadMap } from "../src/events.ts";
+
+/** A move-index event as the service publishes it (the PR's ref; the broker adds the locator). */
+type MoveIndexUpdatedEvent = PurrEventPayloadMap["move-index-updated"];
 
 /** Phase B starts synchronously inside getMoves; wait (bounded) until it has finished. */
 const waitForPhaseBIdle = async (service: MoveService, timeoutMs = 10_000): Promise<void> => {

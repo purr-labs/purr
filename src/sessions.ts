@@ -103,15 +103,14 @@ import { createReadCollector, recordReadIncomplete, withReadCollector } from "./
 import type {
   CommitView,
   HistoryPolicy,
-  PrRefPayload,
   RecentPr,
   ReviewPayload,
   WhitespaceMode,
 } from "@purr/api-types";
-import { isValidRepoSegment, parsePrRef } from "@purr/github-refs";
+import { isValidRepoSegment, parsePrRef, type PrRef as GithubPrRef } from "@purr/github-refs";
 
-/** A fully-qualified PR reference — the key everything here is scoped by. */
-export type PrRef = PrRefPayload;
+/** A PR ref inside the server: owner, repo and number (the wire's `PrRefPayload` is opaque). */
+export type PrRef = GithubPrRef;
 
 /**
  * GitHub names are case-insensitive, so refs canonicalize to lowercase; the
@@ -1490,8 +1489,8 @@ export const mergeRecentPrs = (
   sessions: SessionSummary[],
   cwdRepo: string | null,
   openPrs: { number: number; title: string; updatedAt: string; headRefName?: string }[],
-): RecentPr[] => {
-  const recents: RecentPr[] = [];
+): RecentPr<PrRef>[] => {
+  const recents: RecentPr<PrRef>[] = [];
   const seen = new Set<string>();
   if (cwdRepo) {
     const [owner, repo] = cwdRepo.split("/");

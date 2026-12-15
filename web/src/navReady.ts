@@ -4,7 +4,7 @@ import { queryClient } from "./queryClient.ts";
 // revisions. Data that is invalidated, mid-refresh, a placeholder, failed or
 // at other revisions is not ready, and is never read as "nothing left".
 
-import type { DiffResponse, FileView, MarksPayload, PrRefPayload } from "@purr/api-types";
+import type { DiffResponse, FileView, MarksPayload } from "@purr/api-types";
 
 import { ApiError } from "./api.ts";
 import { effectiveView, isMarkdownFilename } from "./lib/diff.ts";
@@ -19,8 +19,9 @@ import { prBlobQuery } from "./queries/blob.ts";
 import { diffQuery, marksQuery, rangeViewQuery, sessionQuery } from "./queries.ts";
 import { useUi } from "./store.ts";
 
+import type { PrTab } from "./lib/prRef.ts";
 export interface NavInputs {
-  pr: PrRefPayload;
+  pr: PrTab;
   scope: string;
   context: number;
   hideWhitespace: boolean;
@@ -46,7 +47,7 @@ const rangeDefOf = (i: NavInputs) => {
   return rangeViewQuery(i.pr, snapshotId, i.scope, ws);
 };
 
-const marksDefOf = (i: NavInputs | { pr: PrRefPayload; scope: string }) => {
+const marksDefOf = (i: NavInputs | { pr: PrTab; scope: string }) => {
   const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
   const snapshotId = session?.snapshotId ?? "unbound";
   const ws = session?.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
@@ -118,7 +119,7 @@ const freshDiff = (def: ReturnType<typeof diffQuery>): DiffResponse | undefined 
   const state = queryClient.getQueryState(def.queryKey);
   return state && !state.isInvalidated ? data : undefined;
 };
-const freshMarks = (pr: PrRefPayload, scope: string): MarksPayload | undefined => {
+const freshMarks = (pr: PrTab, scope: string): MarksPayload | undefined => {
   const def = marksDefOf({ pr, scope });
   const data = queryClient.getQueryData(def.queryKey);
   if (data === undefined) return undefined;

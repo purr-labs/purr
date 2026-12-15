@@ -7,7 +7,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { MergeOperationsPayload, MergeReadPayload, PrRefPayload } from "@purr/api-types";
+import type { MergeOperationsPayload, MergeReadPayload, PrLocated } from "@purr/api-types";
 import { api } from "../api.ts";
 import { settleMergeOperation } from "../lib/mergeOperations.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
@@ -20,7 +20,7 @@ import {
 import { useRoutedPr } from "./session.ts";
 
 export const mergeBoxQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
 ): QueryDef<MergeReadPayload, DefaultError, ReturnType<typeof mergeBoxKey>> =>
   defineQuery({
     class: "on-demand",
@@ -63,7 +63,7 @@ export const useMergeBox = ({ open }: { open: boolean }): UseQueryResult<MergeRe
 };
 
 export const mergeOperationsQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
 ): QueryDef<MergeOperationsPayload, DefaultError, ReturnType<typeof mergeOperationsKey>> =>
   defineQuery({
     class: "on-demand",

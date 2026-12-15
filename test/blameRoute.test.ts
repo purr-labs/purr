@@ -15,6 +15,8 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
 import { startServer, requireKnownRev, requireKnownPath, requireLineRange } from "../src/server.ts";
@@ -283,7 +285,7 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/blamesmoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "blamesmoke", number: 1 }) })}`;
 
   gh.respond(prJson(midOid, headOid));
   const opened = await fetch(`${pr}/session`);

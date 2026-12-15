@@ -3,7 +3,8 @@
 // so a format has one owner and every copy of it agrees.
 //
 // Three formats exist, each with a case rule that differs per use:
-// - the legacy key, `owner/repo#number`, for maps, locks, wire keys and ui-state buckets;
+// - the legacy key, `owner/repo#number`, for the server's maps and locks, and for reading what
+//   was stored by it before locators (the v1 ui-state buckets);
 // - the storage stem, `owner__repo__number`, the name every per-PR file and directory is
 //   built from (`src/prFiles.ts`);
 // - the locator, `github:<host>:<owner>/<repo>#<number>`, the opaque name a client holds a PR
@@ -47,9 +48,9 @@ export const legacyKeyOfSlug = (slug: string, number: number): string =>
   legacyKeyAsGivenOfSlug(slug, number).toLowerCase();
 
 /**
- * `owner/repo#number` with only the owner and repo lowercased: the ui-state bucket key and the
- * browse stack key. It differs from `legacyKey` only for a number whose text has capitals
- * (`NaN`, `Infinity`), which those two always spelled as written.
+ * `owner/repo#number` with only the owner and repo lowercased: the browse stack key, and the key
+ * the v1 ui-state buckets were stored by. It differs from `legacyKey` only for a number whose
+ * text has capitals (`NaN`, `Infinity`), which those two always spelled as written.
  */
 export const legacyKeyNamesFolded = ({ owner, repo, number }: PrKeyRef): string =>
   `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`;
@@ -165,4 +166,20 @@ export const refFromLocator = (value: string): LocatedRef | null => {
   const number = Number(digits);
   if (!isLocatablePrNumber(number)) return null;
   return { host, ref: { owner, repo, number } };
+};
+
+/**
+ * `github:<host>:<owner>/<repo>/stack:<number>`: the opaque name of a GitHub stack, what a client
+ * groups a stack's tabs by and remembers a collapsed stack under. Spelled like a locator (host
+ * normalized, owner and repo lowercased) with the stack's number in place of the PR's; undefined
+ * when the repo has no locator (`locator`) or the number is not a plain positive integer.
+ */
+export const stackKey = (
+  host: string,
+  repo: { owner: string; repo: string },
+  stackNumber: number,
+): string | undefined => {
+  const located = locator(host, { ...repo, number: 1 });
+  if (located === undefined || !isLocatablePrNumber(stackNumber)) return undefined;
+  return `${located.slice(0, -"#1".length)}/stack:${stackNumber}`;
 };

@@ -50,8 +50,9 @@ const asOctocat = { userId: "U_octocat" };
 const jsonOf = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
 /** The PR number an event names, if any. */
-const numberOf = (data: unknown): unknown =>
-  typeof data === "object" && data !== null && "number" in data ? data.number : undefined;
+// PR events name their PR by locator on the wire.
+const locatorOf = (data: unknown): unknown =>
+  typeof data === "object" && data !== null && "locator" in data ? data.locator : undefined;
 const ref1: PrRef = { owner: "octo", repo: "smoke", number: 1 };
 
 const isStatusReadOf =
@@ -357,7 +358,9 @@ void test("a default change emits no poll event for a PR served by another ident
   const sse = await openEvents(new URL(s.pr1).origin);
   t.after(() => sse.close());
   const statusEventsOf2 = () =>
-    sse.events.filter((e) => e.name === "status-changed" && numberOf(e.data) === 2).length;
+    sse.events.filter(
+      (e) => e.name === "status-changed" && locatorOf(e.data) === "github:github.com:octo/smoke#2",
+    ).length;
   s.gh.respondAlways("PurrPullRequestStatus", statusAnswer(2, s.head.oid, "2026-09-02T00:00:00Z"), {
     as: hubot.login,
   });

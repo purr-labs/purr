@@ -952,8 +952,8 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
   const commitTarget = surface.kind === "commit" ? surface : activeCommit;
   const isCommitSurface = commitTarget !== null;
   const highlightRepo = useMemo(
-    () => (commitTarget ? { owner: commitTarget.owner, repo: commitTarget.repo } : undefined),
-    [commitTarget?.owner, commitTarget?.repo],
+    () => (commitTarget ? { repoPath: commitTarget.repoPath } : undefined),
+    [commitTarget?.repoPath],
   );
   const sourceHighlight = useBlobHighlight(sourceSide, highlightRepo);
   const targetHighlight = useBlobHighlight(targetSide, highlightRepo);

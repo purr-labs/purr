@@ -22,7 +22,12 @@ import * as sessionCache from "../src/sessionCache.ts";
 import * as outbox from "../src/outbox.ts";
 import type { ReviewPayload } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
-import { located } from "./helpers/wireKeys.ts";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's API path, named by its locator on the fake GitHub's host. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 /** The fake account's signed-in principal, whose viewer file the disk cache reads. */
 const principalOf = (gh: FakeGitHub) => {
@@ -256,10 +261,10 @@ void test("a GET after the poller observed a new updatedAt serves cached payload
 
   try {
     // First open: session and review
-    const sessionRes = await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    const sessionRes = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
     assert.equal(sessionRes.status, 200);
 
-    const reviewRes1 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const reviewRes1 = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(reviewRes1.status, 200);
     const review1 = await json<ReviewPayload>(reviewRes1);
     assert.equal(review1.threads.length, 0);
@@ -299,7 +304,7 @@ void test("a GET after the poller observed a new updatedAt serves cached payload
     fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     // Stale GET review: returns cached payload immediately (0 threads)
-    const staleGetRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const staleGetRes = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(staleGetRes.status, 200);
     const stalePayload = await json<ReviewPayload>(staleGetRes);
     assert.equal(stalePayload.threads.length, 0, "stale GET must serve cached payload immediately");
@@ -309,7 +314,7 @@ void test("a GET after the poller observed a new updatedAt serves cached payload
     assert.equal(entry.reviewPayloadStale, false, "stale flag cleared after refresh completes");
 
     // Next GET review returns the newly added thread!
-    const freshGetRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const freshGetRes = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(freshGetRes.status, 200);
     const freshPayload = await json<ReviewPayload>(freshGetRes);
     assert.equal(freshPayload.threads.length, 1, "next GET after refresh returns new thread");
@@ -354,8 +359,8 @@ void test("a payload restored from disk is served instantly and refreshed in the
   // Run 1: initial open to persist to disk cache
   const run1 = await startTestServer(fakeGh);
   try {
-    await fetch(`${run1.url}/api/pr/octo/freshness/1/session`);
-    const r1 = await fetch(`${run1.url}/api/pr/octo/freshness/1/review`);
+    await fetch(`${run1.url}${prRoute("octo", "freshness", 1)}/session`);
+    const r1 = await fetch(`${run1.url}${prRoute("octo", "freshness", 1)}/review`);
     const initialReview = await json<ReviewPayload>(r1);
     assert.equal(initialReview.threads.length, 0);
   } finally {
@@ -378,7 +383,7 @@ void test("a payload restored from disk is served instantly and refreshed in the
 
   try {
     // GET session on run2 restores from disk
-    const res2 = await fetch(`${run2.url}/api/pr/octo/freshness/1/session`);
+    const res2 = await fetch(`${run2.url}${prRoute("octo", "freshness", 1)}/session`);
     assert.equal(res2.status, 200);
 
     const ref = { owner: "octo", repo: "freshness", number: 1 };
@@ -387,7 +392,7 @@ void test("a payload restored from disk is served instantly and refreshed in the
     assert.equal(entry.reviewPayloadStale, true, "payload restored from disk must be marked stale");
 
     // GET review: served instantly from disk cache (0 threads)
-    const reviewRes2 = await fetch(`${run2.url}/api/pr/octo/freshness/1/review`);
+    const reviewRes2 = await fetch(`${run2.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(reviewRes2.status, 200);
     const review2 = await json<ReviewPayload>(reviewRes2);
     assert.equal(review2.threads.length, 0, "served immediately from disk");
@@ -397,7 +402,7 @@ void test("a payload restored from disk is served instantly and refreshed in the
     assert.equal(entry.reviewPayloadStale, false, "stale flag cleared after refresh");
 
     // Next GET review returns refreshed data
-    const reviewRes3 = await fetch(`${run2.url}/api/pr/octo/freshness/1/review`);
+    const reviewRes3 = await fetch(`${run2.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(reviewRes3.status, 200);
     const review3 = await json<ReviewPayload>(reviewRes3);
     assert.equal(review3.threads.length, 1);
@@ -444,8 +449,8 @@ void test("review-changed is broadcast after the refresh", async (t) => {
   const sse = await openEvents(run.url);
 
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
-    await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
 
     const ref = { owner: "octo", repo: "freshness", number: 1 };
     const entry = sessionsOf(run.server)?.peekEntry(ref);
@@ -462,11 +467,13 @@ void test("review-changed is broadcast after the refresh", async (t) => {
     fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
     fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
-    const res = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const res = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(res.status, 200);
 
     const evt = await waitForEvent(sse.events, "review-changed");
-    assert.deepEqual(evt.data, located({ owner: "octo", repo: "freshness", number: 1 }));
+    assert.deepEqual(evt.data, {
+      locator: builtLocator("github.com", { owner: "octo", repo: "freshness", number: 1 }),
+    });
   } finally {
     sse.close();
     await closeServer(run.server);
@@ -508,8 +515,8 @@ void test("concurrent stale GETs start only one refresh", async (t) => {
   const sse = await openEvents(run.url);
 
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
-    await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
 
     const ref = { owner: "octo", repo: "freshness", number: 1 };
     const entry = sessionsOf(run.server)?.peekEntry(ref);
@@ -527,10 +534,10 @@ void test("concurrent stale GETs start only one refresh", async (t) => {
     fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     const results = await Promise.all([
-      fetch(`${run.url}/api/pr/octo/freshness/1/review`),
-      fetch(`${run.url}/api/pr/octo/freshness/1/review`),
-      fetch(`${run.url}/api/pr/octo/freshness/1/review`),
-      fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+      fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`),
+      fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`),
+      fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`),
+      fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`),
     ]);
 
     for (const r of results) {
@@ -591,8 +598,8 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
   const sse = await openEvents(run.url);
 
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
-    await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
 
     const ref = { owner: "octo", repo: "freshness", number: 1 };
     const entry = sessionsOf(run.server)?.peekEntry(ref);
@@ -610,7 +617,7 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
     fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
     fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
-    const r1 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const r1 = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(r1.status, 200);
 
     await gate.reached();
@@ -637,7 +644,7 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
     const firstRefreshEvt = await waitForEvent(sse.events, "review-changed");
     assert.deepEqual(
       firstRefreshEvt.data,
-      located({ owner: "octo", repo: "freshness", number: 1 }),
+      { locator: builtLocator("github.com", { owner: "octo", repo: "freshness", number: 1 }) },
       "first refresh must broadcast review-changed upon completion",
     );
 
@@ -656,7 +663,7 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
     fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
     fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
-    const r2 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const r2 = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(r2.status, 200);
 
     await waitForEvent(sse.events, "review-changed");
@@ -666,7 +673,7 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
       "entry is not stale after second refresh completes",
     );
 
-    const r3 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const r3 = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(r3.status, 200);
     const p3 = await json<ReviewPayload>(r3);
     assert.equal(p3.threads.length, 2, "second refresh successfully brought in the newer comment");
@@ -713,8 +720,8 @@ void test("own write not reverted by older background refresh: latest-started re
   const sse = await openEvents(run.url);
 
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
-    const r0 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
+    const r0 = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     const p0 = await json<ReviewPayload>(r0);
     assert.ok(Number.isSafeInteger(revisionOf(p0)));
     assert.equal(p0.threads[0]?.comments[0]?.body, "original comment text");
@@ -738,7 +745,7 @@ void test("own write not reverted by older background refresh: latest-started re
     fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     // Start background refresh
-    const r1 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const r1 = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(r1.status, 200);
 
     // Wait until the background refresh is paused in flight
@@ -763,7 +770,7 @@ void test("own write not reverted by older background refresh: latest-started re
     fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
     fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
-    const patchRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review/comments`, {
+    const patchRes = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review/comments`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json", "x-purr-account": fakeGh.account.revision() },
       body: JSON.stringify({ id: "c_t1", body: "edited comment text" }),
@@ -796,7 +803,7 @@ void test("own write not reverted by older background refresh: latest-started re
       "disk cache must retain the post-edit body",
     );
 
-    const getRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const getRes = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(getRes.status, 200);
     const getPayload = await json<ReviewPayload>(getRes);
     assert.ok(revisionOf(getPayload) >= revisionOf(patchPayload));
@@ -806,25 +813,31 @@ void test("own write not reverted by older background refresh: latest-started re
       "GET review serves edited text",
     );
     reportGitHubFailure(new GitHubNetworkError("offline"));
-    const queuedResponse = await fetch(`${run.url}/api/pr/octo/freshness/1/review/conversation`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-purr-account": fakeGh.account.revision() },
-      body: JSON.stringify({ body: "queued after the edit" }),
-    });
+    const queuedResponse = await fetch(
+      `${run.url}${prRoute("octo", "freshness", 1)}/review/conversation`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-purr-account": fakeGh.account.revision(),
+        },
+        body: JSON.stringify({ body: "queued after the edit" }),
+      },
+    );
     assert.equal(queuedResponse.status, 200);
     const queued = await json<ReviewPayload>(queuedResponse);
     assert.ok(revisionOf(queued) >= revisionOf(patchPayload));
     assert.equal(queued.threads[0]?.comments[0]?.body, "edited comment text");
     assert.ok(queued.conversation.some((comment) => comment.body === "queued after the edit"));
     const offlineGet = await json<ReviewPayload>(
-      await fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`),
+      await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review?refresh=1`),
     );
     assert.equal(offlineGet.threads[0]?.comments[0]?.body, "edited comment text");
     assert.deepEqual(offlineGet.stamp, queued.stamp);
     // A cold entry falls back to the separately retained adopted answer.
     entry.reviewPayload = undefined;
     const cold = await json<ReviewPayload>(
-      await fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`),
+      await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review?refresh=1`),
     );
     assert.equal(cold.threads[0]?.comments[0]?.body, "edited comment text");
     assert.deepEqual(cold.stamp, queued.stamp);
@@ -870,8 +883,8 @@ void test("a review read started before a write cannot claim its revision", asyn
   const run = await startTestServer(fakeGh);
 
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
-    const r0 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
+    const r0 = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     const p0 = await json<ReviewPayload>(r0);
     assert.ok(Number.isSafeInteger(revisionOf(p0)));
     assert.equal(p0.threads[0]?.comments[0]?.body, "original comment text");
@@ -893,7 +906,7 @@ void test("a review read started before a write cannot claim its revision", asyn
     fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     // Force a read to start before the write and complete afterward.
-    const oldRead = fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`);
+    const oldRead = fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review?refresh=1`);
 
     // Wait until the background refresh is paused in flight
     await gate.reached();
@@ -917,7 +930,7 @@ void test("a review read started before a write cannot claim its revision", asyn
     fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
     fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
-    const patchRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review/comments`, {
+    const patchRes = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review/comments`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json", "x-purr-account": fakeGh.account.revision() },
       body: JSON.stringify({ id: "c_t1", body: "edited comment text" }),
@@ -952,7 +965,7 @@ void test("a review read started before a write cannot claim its revision", asyn
       "disk cache must retain the post-edit body",
     );
 
-    const getRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const getRes = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(getRes.status, 200);
     const getPayload = await json<ReviewPayload>(getRes);
     assert.ok(revisionOf(getPayload) >= revisionOf(patchPayload));
@@ -1004,8 +1017,8 @@ void test("checks-only poller tick does not mark review payload stale or broadca
   const sse = await openEvents(run.url);
 
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
-    await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
 
     const ref = { owner: "octo", repo: "freshness", number: 1 };
     const entry = sessionsOf(run.server)?.peekEntry(ref);
@@ -1088,8 +1101,8 @@ void test("offline: background refresh does not run offline, and refresh after r
   const run = await startTestServer(fakeGh);
 
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
-    await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
 
     const ref = { owner: "octo", repo: "freshness", number: 1 };
     const entry = sessionsOf(run.server)?.peekEntry(ref);
@@ -1101,7 +1114,7 @@ void test("offline: background refresh does not run offline, and refresh after r
 
     const reqsBeforeOfflineGet = fakeGh.requests().length;
 
-    const offlineGet = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const offlineGet = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(offlineGet.status, 200);
     const offlinePayload = await json<ReviewPayload>(offlineGet);
     assert.equal(offlinePayload.offline, true);
@@ -1125,7 +1138,7 @@ void test("offline: background refresh does not run offline, and refresh after r
     fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
     fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
-    const getAfterReconnect = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const getAfterReconnect = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(getAfterReconnect.status, 200);
 
     await new Promise<void>((resolve, reject) => {
@@ -1141,7 +1154,7 @@ void test("offline: background refresh does not run offline, and refresh after r
       }, 20);
     });
 
-    const finalGet = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const finalGet = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(finalGet.status, 200);
     const finalPayload = await json<ReviewPayload>(finalGet);
     assert.equal(finalPayload.threads.length, 1);
@@ -1185,8 +1198,8 @@ void test("offline: updateReviewPayload does not clear stale flag when payload i
   const run = await startTestServer(fakeGh);
 
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
-    await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
 
     const ref = { owner: "octo", repo: "freshness", number: 1 };
     const entry = sessionsOf(run.server)?.peekEntry(ref);
@@ -1195,7 +1208,7 @@ void test("offline: updateReviewPayload does not clear stale flag when payload i
 
     reportGitHubFailure(new GitHubNetworkError("check your internet connection"));
 
-    const forcedGet = await fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`);
+    const forcedGet = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review?refresh=1`);
     assert.equal(forcedGet.status, 200);
     const payload = await json<ReviewPayload>(forcedGet);
     assert.equal(payload.offline, true);
@@ -1244,8 +1257,8 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
   const run = await startTestServer(fakeGh);
 
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
-    await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
 
     const ref = { owner: "octo", repo: "freshness", number: 1 };
     const entry = sessionsOf(run.server)?.peekEntry(ref);
@@ -1270,11 +1283,17 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
 
     reportGitHubFailure(new GitHubNetworkError("check your internet connection"));
 
-    const patchRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review/conversation`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json", "x-purr-account": fakeGh.account.revision() },
-      body: JSON.stringify({ id: localId, body: "edited local body" }),
-    });
+    const patchRes = await fetch(
+      `${run.url}${prRoute("octo", "freshness", 1)}/review/conversation`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "x-purr-account": fakeGh.account.revision(),
+        },
+        body: JSON.stringify({ id: localId, body: "edited local body" }),
+      },
+    );
     assert.equal(patchRes.status, 200);
     const patchPayload = await json<ReviewPayload>(patchRes);
     assert.equal(patchPayload.offline, true, "PATCH response indicates offline");
@@ -1293,11 +1312,17 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
       stateDir,
     );
     const deletedId = outbox.toLocalId(another.id);
-    const deleteResponse = await fetch(`${run.url}/api/pr/octo/freshness/1/review/conversation`, {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json", "x-purr-account": fakeGh.account.revision() },
-      body: JSON.stringify({ id: deletedId }),
-    });
+    const deleteResponse = await fetch(
+      `${run.url}${prRoute("octo", "freshness", 1)}/review/conversation`,
+      {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          "x-purr-account": fakeGh.account.revision(),
+        },
+        body: JSON.stringify({ id: deletedId }),
+      },
+    );
     assert.equal(deleteResponse.status, 200);
     const deleted = await json<ReviewPayload>(deleteResponse);
     assert.equal(deleted.outboxWrite, true);
@@ -1307,7 +1332,7 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
     );
     assert.deepEqual(deleted.stamp, entry.reviewPayload.stamp);
     const afterDelete = await json<ReviewPayload>(
-      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+      await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`),
     );
     assert.equal(
       afterDelete.conversation.some((item) => item.id === deletedId),
@@ -1328,7 +1353,7 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
     const gate = fakeGh.respondWhenGated("addComment", "{}");
     reportGitHubSuccess();
 
-    const getRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const getRes = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(getRes.status, 200);
     const getPayload = await json<ReviewPayload>(getRes);
     assert.equal(getPayload.offline, undefined, "GET review after reconnect is not offline");
@@ -1407,9 +1432,9 @@ void test("a timeline failure yields timelineError with clean message and keeps 
   const run = await startTestServer(fakeGh);
 
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
 
-    const reviewRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`);
+    const reviewRes = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review?refresh=1`);
     assert.equal(reviewRes.status, 200);
     const payload = await json<ReviewPayload>(reviewRes);
 
@@ -1447,10 +1472,10 @@ void test("background review refresh does not publish an answer that stopped bei
   const sse = await openEvents(run.url);
 
   try {
-    const sessionRes = await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    const sessionRes = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
     assert.equal(sessionRes.status, 200);
 
-    const initialReview = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const initialReview = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(initialReview.status, 200);
 
     const ref = { owner: "octo", repo: "freshness", number: 1 };
@@ -1473,7 +1498,7 @@ void test("background review refresh does not publish an answer that stopped bei
     sse.events.length = 0;
 
     // Trigger background refresh by GET
-    const r1 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const r1 = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`);
     assert.equal(r1.status, 200);
 
     // Wait until background refresh reaches the gate
@@ -1532,16 +1557,16 @@ void test("reaction acknowledgement survives an unavailable reread and a later r
   gh.github.addReaction = async () => {};
   const run = await startTestServer(gh);
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
     const before = await json<ReviewPayload>(
-      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+      await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`),
     );
     assert.ok(before.stamp);
     const originalRead = gh.github.listReviewThreads;
     gh.github.listReviewThreads = async () => {
       throw new Error("read unavailable");
     };
-    const response = await fetch(`${run.url}/api/pr/octo/freshness/1/review/reactions`, {
+    const response = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review/reactions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
       body: JSON.stringify({ subjectId: "C", content: "HEART", remove: false }),
@@ -1551,14 +1576,17 @@ void test("reaction acknowledgement survives an unavailable reread and a later r
     assert.equal(ack.stamp.epoch, before.stamp.epoch);
     assert.ok(ack.stamp.revision > before.stamp.revision);
     mockGhReviewResponses(gh, headOid, []);
-    const failedRead = await fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`);
+    const failedRead = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review?refresh=1`);
     assert.equal(failedRead.status, 500);
     reportGitHubFailure(new GitHubNetworkError("offline"));
-    const queuedResponse = await fetch(`${run.url}/api/pr/octo/freshness/1/review/conversation`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
-      body: JSON.stringify({ body: "queued offline" }),
-    });
+    const queuedResponse = await fetch(
+      `${run.url}${prRoute("octo", "freshness", 1)}/review/conversation`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
+        body: JSON.stringify({ body: "queued offline" }),
+      },
+    );
     assert.equal(queuedResponse.status, 200);
     const queued = await json<ReviewPayload>(queuedResponse);
     assert.equal(queued.outboxWrite, true);
@@ -1566,14 +1594,16 @@ void test("reaction acknowledgement survives an unavailable reread and a later r
     assert.ok(queuedComment);
     assert.deepEqual(queued.stamp, before.stamp);
     const cached = await json<ReviewPayload>(
-      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+      await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`),
     );
     assert.deepEqual(cached.stamp, before.stamp);
     assert.ok(cached.conversation.some((item) => item.id === queuedComment.id));
     gh.github.listReviewThreads = originalRead;
     mockGhReviewResponses(gh, headOid, []);
     reportGitHubSuccess();
-    const afterResponse = await fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`);
+    const afterResponse = await fetch(
+      `${run.url}${prRoute("octo", "freshness", 1)}/review?refresh=1`,
+    );
     assert.equal(afterResponse.status, 200, await afterResponse.clone().text());
     const after = await json<ReviewPayload>(afterResponse);
     assert.ok(after.stamp);
@@ -1612,9 +1642,9 @@ void test("a successful resolve returns an acknowledgement even if its reread fa
   mockGhReviewResponses(gh, headOid, [makeThreadNode("t1", "body")]);
   const run = await startTestServer(gh);
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
     const before = await json<ReviewPayload>(
-      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+      await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`),
     );
     assert.ok(before.stamp);
     const manager = sessionsOf(run.server)!;
@@ -1631,7 +1661,7 @@ void test("a successful resolve returns an acknowledgement even if its reread fa
     gh.github.listReviewThreads = async () => {
       throw new Error("read unavailable");
     };
-    const response = await fetch(`${run.url}/api/pr/octo/freshness/1/review/resolve`, {
+    const response = await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
       body: JSON.stringify({ threadId: "t1" }),
@@ -1646,14 +1676,17 @@ void test("a successful resolve returns an acknowledgement even if its reread fa
     restored.reviewPayload = before;
     const gate = gh.respondWhenGated("addComment", "{}");
     t.after(() => gate.release());
-    const commentRequest = fetch(`${run.url}/api/pr/octo/freshness/1/review/conversation`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
-      body: JSON.stringify({ body: "accepted comment" }),
-    });
+    const commentRequest = fetch(
+      `${run.url}${prRoute("octo", "freshness", 1)}/review/conversation`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
+        body: JSON.stringify({ body: "accepted comment" }),
+      },
+    );
     await gate.reached();
     const during = await json<ReviewPayload>(
-      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+      await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`),
     );
     assert.deepEqual(during.stamp, before.stamp);
     assert.equal(
@@ -1699,9 +1732,9 @@ void test("a review payload restored from another process has no stamp", async (
   mockGhReviewResponses(gh, headOid, [makeThreadNode("t1", "body")]);
   const run = await startTestServer(gh);
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
     const payload = await json<ReviewPayload>(
-      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+      await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/review`),
     );
     assert.ok(payload.stamp);
     const ref = { owner: "octo", repo: "freshness", number: 1 };
@@ -1764,7 +1797,7 @@ void test("a poll that sees the PR move upstream broadcasts status-changed, so t
   const sse = await openEvents(run.url);
 
   try {
-    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    await fetch(`${run.url}${prRoute("octo", "freshness", 1)}/session`);
     const ref = { owner: "octo", repo: "freshness", number: 1 };
 
     fakeGh.respondWhen(
@@ -1776,7 +1809,7 @@ void test("a poll that sees the PR move upstream broadcasts status-changed, so t
     await poller.pollNow(ref);
 
     const event = await waitForEvent(sse.events, "status-changed");
-    assert.deepEqual(event.data, located(ref));
+    assert.deepEqual(event.data, { locator: builtLocator("github.com", ref) });
   } finally {
     sse.close();
     await closeServer(run.server);

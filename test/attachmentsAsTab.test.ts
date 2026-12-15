@@ -11,13 +11,16 @@ const PNG = Buffer.from(
   "hex",
 );
 
+// The tab names its identity by key on the wire.
+const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
+
 const upload = (pr: string, userId: string, revision: string): Promise<Response> =>
   fetch(`${pr}/attachments`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       "x-purr-account": revision,
-      "x-purr-identity": userId,
+      "x-purr-identity": keyOf(userId),
     },
     body: JSON.stringify({
       name: "shot.png",

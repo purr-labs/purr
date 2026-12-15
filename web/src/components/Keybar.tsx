@@ -17,7 +17,6 @@ import {
   openCommandPalette,
   openExclusiveModal,
   openHelpTab,
-  prTabKey,
   setShowKeybar,
   useUi,
 } from "../store.ts";
@@ -180,7 +179,7 @@ const handleDismiss = (): void => {
   const currentPr = useUi.getState().pr;
   setShowKeybar(false);
   offerClientUndoToast({
-    prKey: currentPr ? prTabKey(currentPr) : "__global__",
+    prKey: currentPr ? currentPr.locator : "__global__",
     text: "Shortcut bar hidden — re-enable in Settings",
     token: bumpUndoIntentToken(),
     targetKey: "keybar:visibility",

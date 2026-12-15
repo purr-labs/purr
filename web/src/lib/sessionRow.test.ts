@@ -1,34 +1,51 @@
 import { describe, expect, it } from "vitest";
 import type { BrowsePrRow, PrActivityPayload, PrRefPayload } from "@purr/api-types";
+import { prLabel, prShortLabel } from "./prRef.ts";
 
 import {
   browseRowState,
   sessionAriaLabel,
-  sessionLabel,
   sessionRowState,
   sessionSince,
-  sessionTitle,
   unseenSessionCount,
 } from "./sessionRow.ts";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
-const prC: PrRefPayload = { owner: "other", repo: "tool", number: 42 };
+const prA: PrRefPayload = {
+  locator: "L1",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+};
+const prB: PrRefPayload = {
+  locator: "L3",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  repoOwner: "octo",
+  number: 3,
+};
+const prC: PrRefPayload = {
+  locator: "L42",
+  repoPath: "other/tool",
+  repoName: "tool",
+  repoOwner: "other",
+  number: 42,
+};
 
 describe("sessionRow", () => {
-  describe("sessionLabel", () => {
+  describe("prShortLabel", () => {
     it("formats repo#number", () => {
-      expect(sessionLabel(prA)).toBe("purr#7");
-      expect(sessionLabel(prB)).toBe("widgets#3");
-      expect(sessionLabel(prC)).toBe("tool#42");
+      expect(prShortLabel(prA)).toBe("purr#7");
+      expect(prShortLabel(prB)).toBe("widgets#3");
+      expect(prShortLabel(prC)).toBe("tool#42");
     });
   });
 
-  describe("sessionTitle", () => {
+  describe("prLabel", () => {
     it("formats owner/repo#number", () => {
-      expect(sessionTitle(prA)).toBe("octo/purr#7");
-      expect(sessionTitle(prB)).toBe("octo/widgets#3");
-      expect(sessionTitle(prC)).toBe("other/tool#42");
+      expect(prLabel(prA)).toBe("octo/purr#7");
+      expect(prLabel(prB)).toBe("octo/widgets#3");
+      expect(prLabel(prC)).toBe("other/tool#42");
     });
   });
 
@@ -79,13 +96,13 @@ describe("sessionRow", () => {
       const past = new Date(Date.now() - 60_000).toISOString();
 
       const activity: Record<string, PrActivityPayload> = {
-        "octo/purr#7": {
+        L1: {
           updatedAt: future,
           headOid: "bbb",
           checksOverall: "none",
           events: [{ type: "commits", at: future, from: "aaa", to: "bbb" }],
         },
-        "octo/widgets#3": {
+        L3: {
           updatedAt: past,
           headOid: "111",
           checksOverall: "none",
@@ -94,12 +111,12 @@ describe("sessionRow", () => {
       };
 
       const lastSeen = {
-        "octo/purr#7": {
+        L1: {
           seenAt: past,
           updatedAt: past,
           headOid: "aaa",
         },
-        "octo/widgets#3": {
+        L3: {
           seenAt: future,
           updatedAt: future,
           headOid: "111",
@@ -276,8 +293,10 @@ describe("sessionSince", () => {
 
     it("maps BrowsePrRow states with identical badge precedence in browseRowState", () => {
       const baseRow: BrowsePrRow = {
-        owner: "octo",
-        repo: "purr",
+        locator: "L1",
+        repoPath: "octo/purr",
+        repoName: "purr",
+        repoOwner: "octo",
         number: 7,
         title: "PR",
         branch: "feat/x",

@@ -6,7 +6,7 @@
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { commitFile, initRepo, startPrServer } from "./prServer.ts";
+import { commitFile, initRepo, siblingPrUrl, startPrServer } from "./prServer.ts";
 import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./fakeGitHubEngine.ts";
 import { rawPrResponse } from "./rawPrFixture.ts";
@@ -363,7 +363,7 @@ export const startWith = async (
   });
   answerReviews(gh);
   answerRoutingByDefault(gh);
-  const pr2 = started.pr.replace(/\/1$/, "/2");
+  const pr2 = siblingPrUrl(started.pr, 2);
   return { ...started, ...hooksOf(started.server), root, base, head, pr2 };
 };
 
@@ -388,7 +388,7 @@ export const startTwoIdentities = async (t: TestContext, prefix: string) => {
   const controllers = serverControllersOf(started.server);
   assert.ok(hook && identities && sessions && controllers, "the server registers its test hooks");
   const pr1 = started.pr;
-  const pr2 = pr1.replace(/\/1$/, "/2");
+  const pr2 = siblingPrUrl(pr1, 2);
   assert.equal((await fetch(`${pr1}/session`)).status, 200);
   assert.equal((await fetch(`${pr1}/review`)).status, 200);
   await gh.idle();

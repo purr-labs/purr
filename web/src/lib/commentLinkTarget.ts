@@ -18,8 +18,8 @@ export interface CommentLinkContext {
    * purr; a link to any other host is external. Undefined while unknown: every link is.
    */
   origin?: string;
-  /** Owner/repo of the routed PR, or undefined when none is routed. */
-  repo?: { owner: string; repo: string };
+  /** The routed PR's repo (`owner/name`, its `repoPath`), or undefined when none is routed. */
+  repo?: string;
   /** Number of the routed PR, or undefined when none is routed. */
   number?: number;
   /** Commit oids in this PR (full sha strings). */
@@ -27,7 +27,8 @@ export interface CommentLinkContext {
   /** File paths present in this PR's diff. */
   paths: readonly string[];
   /**
-   * `owner/repo#number` keys confirmed by GitHub to be PULL REQUESTS.
+   * `owner/repo#number` references (as `collectReferenceKeys` writes them) confirmed by
+   * GitHub to be PULL REQUESTS.
    *
    * Needed because purr's own `#N` linkification emits an `/issues/N` URL —
    * GitHub shares one numbering space between issues and pull requests, so the
@@ -43,7 +44,8 @@ const MIN_ABBREVIATED_REV = 7;
 
 export type CommentLinkTarget =
   | { kind: "file"; path: string; line: number | null }
-  | { kind: "pr"; ref: { owner: string; repo: string; number: number } }
+  /** A PR to open: the link as written, which the server resolves (`openPrFromText`). */
+  | { kind: "pr"; text: string }
   | { kind: "conversation" };
 
 /**
@@ -78,9 +80,8 @@ export const resolveCommentLink = (
     return null;
   }
 
-  const contextOwner = context.repo.owner.toLowerCase();
-  const contextRepo = context.repo.repo.toLowerCase();
-  const sameRepo = parsed.owner === contextOwner && parsed.repo === contextRepo;
+  // The link's repo, as its own parts, against the routed PR's whole `owner/name`.
+  const sameRepo = `${parsed.owner}/${parsed.repo}` === context.repo.toLowerCase();
 
   // An `/issues/N` URL is only actionable once GitHub has said it is a PR.
   // Unconfirmed — including while the lookup is still in flight — falls through
@@ -101,16 +102,9 @@ export const resolveCommentLink = (
       return { kind: "conversation" };
     }
 
-    // If the link points to another PR in the same repository, purr can open it
-    // in a new review tab using existing local session infrastructure.
-    return {
-      kind: "pr",
-      ref: {
-        owner: parsed.owner,
-        repo: parsed.repo,
-        number: parsed.number,
-      },
-    };
+    // Another PR opens in a review tab. The link is handed over as written:
+    // which PR it names is the server's to say.
+    return { kind: "pr", text: href };
   }
 
   if (parsed.kind === "blob") {

@@ -25,6 +25,12 @@ import { createStorageJanitor, DEFAULT_POLICY } from "../src/storage.ts";
 import type { GcResult, SessionPayload, StoragePayload, StoragePolicy } from "@purr/api-types";
 import { createDisposerScope } from "../src/cache.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's route prefix on github.com, named by its locator as the client names it. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -172,7 +178,7 @@ const startTestServer = async (
 /** Opens the octo/smoke#1 session via the real route — the queued `gh pr view` plus the two best-effort last-review calls. */
 const openSession = async (base: string, gh: FakeGitHub, headOid: string): Promise<void> => {
   gh.respond(prJson(headOid), "{}", "{}");
-  const response = await fetch(`${base}/api/pr/octo/smoke/1/session`);
+  const response = await fetch(`${base}${prRoute("octo", "smoke", 1)}/session`);
   assert.equal(response.status, 200);
   const body = await json<SessionPayload>(response);
   assert.equal(body.pr.number, 1);

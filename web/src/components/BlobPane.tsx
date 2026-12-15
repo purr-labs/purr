@@ -38,7 +38,6 @@ import { isSnapshotChangedError } from "../api.ts";
 import { SnapshotNoticeContent, SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import {
   closePanelById,
-  prTabKey,
   pushBlobVisit,
   registerBlobBlame,
   setActivePanel,
@@ -614,10 +613,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
 
   useEffect(() => registerBlobBlame(panelId, () => setBlameOn((v) => !v)), [panelId]);
 
-  const owner = activeCommit
-    ? activeCommit.owner
-    : (pr?.owner ?? session?.repo.split("/")[0] ?? "");
-  const repo = activeCommit ? activeCommit.repo : (pr?.repo ?? session?.repo.split("/")[1] ?? "");
+  const repoPath = activeCommit ? activeCommit.repoPath : (pr?.repoPath ?? session?.repo ?? "");
 
   const blobHistory = useMemo(() => {
     const activeVisit = panel?.blobHistory?.stack[panel.blobHistory.at];
@@ -658,7 +654,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     line: number | null;
   } | null>(null);
   liveBlobRef.current = path && rev ? { key: visitKey, path, rev, line: targetLine } : null;
-  const memoryKey = pr && activeCommit === null ? `${prTabKey(pr)}|${panelId}` : null;
+  const memoryKey = pr && activeCommit === null ? `${pr.locator}|${panelId}` : null;
   useEffect(() => {
     if (!memoryKey) return undefined;
     return registerPane(memoryKey, {
@@ -693,7 +689,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     });
   }, [memoryKey, panelId]);
 
-  const blame = useRepoFileBlame(owner, repo, path, rev, blameOn, !showIgnored);
+  const blame = useRepoFileBlame(repoPath, path, rev, blameOn, !showIgnored);
   const blameByLine = useMemo(
     () => new Map((blame.data?.lines ?? []).map((line) => [line.line, line])),
     [blame.data],
@@ -706,28 +702,27 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   const history = blame.data?.history ?? "full";
   const askFor = useCallback(
     (line: BlameLine): LineBeforeAsk => ({
-      owner,
-      repo,
+      repoPath,
       rev: line.oid,
       path: line.pathAtCommit ?? path ?? "",
       line: line.originalLine ?? line.line,
       history,
     }),
-    [owner, repo, path, history],
+    [repoPath, path, history],
   );
   const openBlamedCommit = useCallback(
     (line: BlameLine, event: ReactMouseEvent<HTMLButtonElement>): void => {
-      if (!owner || !repo) return;
+      if (!repoPath) return;
       const atPath = line.pathAtCommit ?? path ?? "";
       const atLine = line.originalLine ?? line.line;
-      activateBlamedCommit(owner, repo, line.oid, atPath, {
+      activateBlamedCommit(repoPath, line.oid, atPath, {
         ...(line.previous ? { parent: line.previous.oid } : {}),
         focus: { path: atPath, line: atLine },
         standalone: event.metaKey || event.ctrlKey || event.altKey,
         fromBlob: true,
       });
     },
-    [owner, repo, path],
+    [repoPath, path],
   );
   const blameAtCommit = useCallback(
     (line: BlameLine): void => {
@@ -780,7 +775,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     [askFor, panelId, visitKey],
   );
 
-  const query = useBlob(owner, repo, path, rev, Boolean(path && rev && owner && repo));
+  const query = useBlob(repoPath, path, rev, Boolean(path && rev && repoPath));
   const paneRef = useRef<HTMLDivElement | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const active = useUi((s) =>
@@ -790,7 +785,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   );
   const definitionPeek = useDefinitionPeek(paneRef, active);
   const findOpen = useUi((s) => !!s.find[panelId]?.open);
-  const findDoc = path && rev ? `blob:${owner}/${repo}@${rev}:${path}` : null;
+  const findDoc = path && rev ? `blob:${repoPath}@${rev}:${path}` : null;
   const surface = useMemo(
     () => ({
       docId: () => findDoc,
@@ -819,34 +814,32 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   );
   useRegisteredFindSurface(panelId, surface);
   useSurfaceFindReveal(panelId, scroller, findDoc, Boolean(panel && path && rev && place));
+  const repoRef = useMemo(() => (repoPath ? { repoPath } : null), [repoPath]);
   const highlightSide = useMemo(
-    () => (path && rev && owner && repo && !query.data?.binary ? { blob: "", rev, path } : null),
-    [path, rev, owner, repo, query.data?.binary],
+    () => (path && rev && repoPath && !query.data?.binary ? { blob: "", rev, path } : null),
+    [path, rev, repoPath, query.data?.binary],
   );
-  const repoRef = useMemo(() => (owner && repo ? { owner, repo } : null), [owner, repo]);
   const highlightedLines = useBlobHighlight(highlightSide, repoRef);
   const resolvedOid = query.data?.oid ?? rev ?? "";
   const revMatchesActiveCommit = Boolean(
     activeCommit &&
-    activeCommit.owner === owner &&
-    activeCommit.repo === repo &&
+    activeCommit.repoPath === repoPath &&
     (activeCommit.oid === resolvedOid || activeCommit.oid === rev),
   );
   const diffParent = revMatchesActiveCommit ? activeCommit?.parent : undefined;
-  const diffQuery = useCommitDiff(owner, repo, rev, {
+  const diffQuery = useCommitDiff(repoPath, rev, {
     path: path ?? undefined,
     parent: diffParent,
-    enabled: Boolean(path && rev && owner && repo),
+    enabled: Boolean(path && rev && repoPath),
   });
   const diffFiles = Array.isArray(diffQuery.data?.files) ? diffQuery.data.files : null;
   const needHistory =
     historyOpen || revMatchesActiveCommit || (diffFiles !== null && diffFiles.length === 0);
   const historyQuery = useRepoHistory(
-    owner,
-    repo,
+    repoPath,
     path,
     rev,
-    Boolean(path && rev && owner && repo && needHistory),
+    Boolean(path && rev && repoPath && needHistory),
   );
 
   const commitAddedLines = useMemo(() => {
@@ -915,12 +908,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     !revTouchedFile || revMatchesActiveCommit
       ? (historyCommits?.find(
           (c) =>
-            !(
-              activeCommit &&
-              activeCommit.owner === owner &&
-              activeCommit.repo === repo &&
-              c.oid === activeCommit.oid
-            ),
+            !(activeCommit && activeCommit.repoPath === repoPath && c.oid === activeCommit.oid),
         ) ?? null)
       : null;
   const isPreviousChange = revTouchedFile && revMatchesActiveCommit;
@@ -932,10 +920,9 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     historyQuery.data?.history === "shallow";
 
   const handleOpenCommit = (): void => {
-    if (owner && repo && rev) {
+    if (repoPath && rev) {
       openOrFocusCommit(
-        owner,
-        repo,
+        repoPath,
         resolvedOid || rev,
         path,
         targetLine !== null ? { focus: { path, line: targetLine } } : {},
@@ -944,10 +931,9 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   };
 
   const handleOpenLastCommit = (): void => {
-    if (owner && repo && lastTouchingCommit) {
+    if (repoPath && lastTouchingCommit) {
       openOrFocusCommit(
-        owner,
-        repo,
+        repoPath,
         lastTouchingCommit.oid,
         lastTouchingCommit.path,
         lastTouchingCommit.parent ? { parent: lastTouchingCommit.parent } : {},
@@ -1078,7 +1064,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                     <HistoryPopoverContent
                       path={path}
                       rev={rev}
-                      repo={owner && repo ? `${owner}/${repo}` : undefined}
+                      repo={repoPath || undefined}
                       onSelectSnapshot={(snapPath, snapRev) => {
                         askedRef.current = null;
                         pushBlobVisit(panelId, { path: snapPath, rev: snapRev, line: null });
@@ -1229,8 +1215,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
             ) : (
               <table
                 className={blobClasses.table}
-                data-owner={owner}
-                data-repo={repo}
+                data-repo={repoPath}
                 data-panel-id={panelId}
                 data-path={path}
                 data-rev={rev}

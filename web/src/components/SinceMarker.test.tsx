@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
 
 import { fixtureRef, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
-import { prTabKey, useUi } from "../store.ts";
+import { useUi } from "../store.ts";
 import { SinceMarker } from "./SinceMarker.tsx";
 import { iconText } from "../test/iconText.ts";
 
@@ -125,7 +125,7 @@ describe("SinceMarker", () => {
       screen.getByRole("button", { name: "2 reviewed lines changed since your review" }),
     );
     expect(useUi.getState().sinceNotice).toEqual({
-      prKey: prTabKey(fixtureRef),
+      prKey: fixtureRef.locator,
       only: ["src/widget.ts"],
     });
     expect(rowClick).not.toHaveBeenCalled();

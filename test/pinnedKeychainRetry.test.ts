@@ -17,7 +17,7 @@ import { fingerprint } from "../src/account/fingerprints.ts";
 import { SecretStoreError } from "../src/account/secrets.ts";
 import { actingCandidates } from "../src/identityContexts.ts";
 import { createInMemorySecretStore } from "./helpers/accountFakes.ts";
-import { keyed } from "./helpers/wireKeys.ts";
+import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
 import {
   APP_TOKEN_TTL_MS,
   asHubot,
@@ -32,6 +32,9 @@ import { openEvents } from "./helpers/sseClient.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const hubotKey = `github.com:${hubot.userId}`;
+
+/** An identity's key on github.com: what the wire names it by. */
+const keyOf = (userId: string): string => builtIdentityKey("github.com", userId);
 
 /** The tab copy naming `login`, worded by the account (Settings uses the same copy). */
 const refusalOf = (login: string, again = false): string =>
@@ -56,7 +59,7 @@ const bodyOf = async <T>(response: Response): Promise<T> => {
 const getActing = (prUrl: string, userId?: string): Promise<Response> =>
   fetch(
     `${prUrl}/acting`,
-    userId === undefined ? undefined : { headers: { "x-purr-identity": userId } },
+    userId === undefined ? undefined : { headers: { "x-purr-identity": keyOf(userId) } },
   );
 
 const retryKeychain = (origin: string, revision: string): Promise<Response> =>
@@ -65,8 +68,12 @@ const retryKeychain = (origin: string, revision: string): Promise<Response> =>
     headers: { "x-purr-account": revision },
   });
 
-const numberOf = (data: unknown): unknown =>
-  typeof data === "object" && data !== null && "number" in data ? data.number : undefined;
+const locatorOf = (data: unknown): unknown =>
+  typeof data === "object" && data !== null && "locator" in data ? data.locator : undefined;
+
+/** The locator of `octo/smoke#number` on github.com: what an event names a PR by. */
+const prLocator = (number: number): string =>
+  builtLocator("github.com", { owner: "octo", repo: "smoke", number });
 
 /** A server with octocat (default) and hubot (app) stored, hubot's keychain read refused. */
 const startRefused = async (t: Parameters<typeof startWith>[0], prefix: string) => {
@@ -99,21 +106,25 @@ void test("a restored tab (unbound PR, GET acting naming hubot, hubot's keychain
   assert.equal(s.hook.identityOf(ref2), undefined, "a fresh server holds no binding");
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   assert.equal(acting.login, hubot.login);
   assert.equal(acting.keychainRefused, refusalOf("hubot"));
   assert.equal(acting.notice, null);
-  assert.deepEqual(acting.choices, [keyed({ ...octocat, color: "purple", label: null })]);
+  assert.deepEqual(acting.choices, [
+    { identityKey: keyOf(octocat.userId), login: octocat.login, color: "purple", label: null },
+  ]);
   assert.deepEqual(s.hook.identityOf(ref2), asHubot);
   const hubotCtx = s.identities.liveFor(asHubot);
   assert.ok(hubotCtx);
   assert.equal(acting.revision, hubotCtx.account.revision());
   // Concrete: a usable preference (octocat) would move a provisional binding silently.
   const named = await bodyOf<PrActingPayload>(await getActing(s.pr2, octocat.userId));
-  assert.equal(named.userId, hubot.userId);
+  assert.equal(named.identityKey, keyOf(hubot.userId));
   assert.deepEqual(s.hook.identityOf(ref2), asHubot);
 
-  const session = await fetch(`${s.pr2}/session`, { headers: { "x-purr-identity": hubot.userId } });
+  const session = await fetch(`${s.pr2}/session`, {
+    headers: { "x-purr-identity": keyOf(hubot.userId) },
+  });
   const body = asRecord(await session.text());
   assert.equal(session.status, 409, JSON.stringify(body));
   assert.equal(body.code, "identity-signed-out");
@@ -133,12 +144,14 @@ void test("two stored, hubot refused and loaded (actingCandidates 1): keychainRe
   );
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   assert.equal(acting.keychainRefused, refusalOf("hubot"));
-  assert.deepEqual(acting.choices, [keyed({ ...octocat, color: "purple", label: null })]);
+  assert.deepEqual(acting.choices, [
+    { identityKey: keyOf(octocat.userId), login: octocat.login, color: "purple", label: null },
+  ]);
   // The default's own tab names no refusal.
   const pr1 = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(pr1.userId, octocat.userId);
+  assert.equal(pr1.identityKey, keyOf(octocat.userId));
   assert.equal("keychainRefused" in pr1, false);
 });
 
@@ -149,7 +162,7 @@ void test("a fallback-bound PR meeting a refused hubot preference binds hubot co
   assert.deepEqual(s.hook.identityOf(ref2), { userId: octocat.userId });
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   assert.equal(acting.keychainRefused, refusalOf("hubot"));
   assert.equal(acting.notice, null);
   assert.deepEqual(s.hook.identityOf(ref2), asHubot);
@@ -158,7 +171,7 @@ void test("a fallback-bound PR meeting a refused hubot preference binds hubot co
   await fetch(`${s.pr2}/merge`);
   assert.deepEqual(s.hook.identityOf(ref2), asHubot);
   const named = await bodyOf<PrActingPayload>(await getActing(s.pr2, octocat.userId));
-  assert.equal(named.userId, hubot.userId);
+  assert.equal(named.identityKey, keyOf(hubot.userId));
   assert.deepEqual(s.hook.identityOf(ref2), asHubot);
 });
 
@@ -166,10 +179,10 @@ void test("a routed PR meeting a refused hubot preference stays on its routed id
   const s = await startRefused(t, "purr-pinned-keychain-routed-");
   // A new tab's acting read with no identity routes PR 2: octocat is the requested reviewer.
   const routed = await bodyOf<PrActingPayload>(await getActing(s.pr2));
-  assert.equal(routed.userId, octocat.userId);
+  assert.equal(routed.identityKey, keyOf(octocat.userId));
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(acting.userId, octocat.userId, "a routed binding stays where it is");
+  assert.equal(acting.identityKey, keyOf(octocat.userId), "a routed binding stays where it is");
   assert.equal("keychainRefused" in acting, false);
   assert.deepEqual(s.hook.identityOf(ref2), { userId: octocat.userId });
 });
@@ -186,7 +199,7 @@ void test("a rejected hubot preference still re-routes to the default", async (t
   assert.equal(state.kind === "signed-out" ? state.reason : state.kind, "rejected");
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(acting.userId, octocat.userId);
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
   assert.equal("keychainRefused" in acting, false);
   assert.deepEqual(s.hook.identityOf(ref2), { userId: octocat.userId });
 });
@@ -205,12 +218,12 @@ void test("keychain Try again revives hubot, publishes pr-acting for its PR, and
   assert.equal(res.status, 200, await res.clone().text());
   assert.equal(hubotCtx.account.state().kind, "signed-in");
   await eventually(
-    () => events.events.some((e) => e.name === "pr-acting" && numberOf(e.data) === 2),
+    () => events.events.some((e) => e.name === "pr-acting" && locatorOf(e.data) === prLocator(2)),
     "a pr-acting event for PR 2",
   );
 
   const after = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(after.userId, hubot.userId);
+  assert.equal(after.identityKey, keyOf(hubot.userId));
   assert.equal(after.revision, hubotCtx.account.revision());
   assert.notEqual(after.revision, before.revision);
   assert.equal("keychainRefused" in after, false);
@@ -231,7 +244,7 @@ void test("a second refusal answers keychainRefusalWarning's again variant namin
   assert.equal(hubotCtx.account.revision(), before.revision, "a refused retry moves nothing");
 
   const after = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(after.userId, hubot.userId);
+  assert.equal(after.identityKey, keyOf(hubot.userId));
   assert.equal(after.keychainRefused, refusalOf("hubot", true));
   assert.notEqual(after.keychainRefused, state.kind === "signed-out" ? state.error : undefined);
   assert.notEqual(after.keychainRefused, keychainRefusalCopy(process.platform, { again: true }));
@@ -308,7 +321,7 @@ void test("a pinned unsaved rotation is still retried by POST /api/auth/keychain
   assert.match(auth.warning ?? "", /@hubot/);
   // Not a refusal of the tab's identity: its acting answer names none.
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   assert.equal("keychainRefused" in acting, false);
 
   saving.refusing = false;
@@ -402,7 +415,9 @@ void test("reviving a refused pinned identity while the default is signed out te
   );
   readyPr2(s.root, s.head.oid);
   const origin = new URL(s.pr).origin;
-  const acting = await fetch(`${s.pr2}/acting`, { headers: { "x-purr-identity": hubot.userId } });
+  const acting = await fetch(`${s.pr2}/acting`, {
+    headers: { "x-purr-identity": keyOf(hubot.userId) },
+  });
   assert.equal(acting.status, 200);
   const lease = await s.gh.account.lease();
   await s.gh.account.reportUnauthorized(lease, fingerprint("token_octocat"));
@@ -416,7 +431,7 @@ void test("reviving a refused pinned identity while the default is signed out te
   const profile = await fetch(`${origin}/api/auth/identities/profile`, {
     method: "POST",
     headers: { "x-purr-account": s.gh.account.revision(), "content-type": "application/json" },
-    body: JSON.stringify({ userId: hubot.userId, label: "Work" }),
+    body: JSON.stringify({ identityKey: keyOf(hubot.userId), label: "Work" }),
   });
   assert.equal(profile.status, 200);
   await eventually(() => events.events.some((e) => e.name === "pr-acting"), "a tab event");
@@ -451,7 +466,7 @@ void test("with the default rejected, a pinned identity the keychain refused is 
   assert.equal(auth.keychainRetry, true);
   assert.equal(auth.warning, refusalOf("hubot"));
   assert.equal(
-    auth.identities.find((identity) => identity.userId === hubot.userId)?.status,
+    auth.identities.find((identity) => identity.identityKey === keyOf(hubot.userId))?.status,
     "needs-sign-in",
   );
 

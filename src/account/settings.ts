@@ -237,8 +237,12 @@ export const createInMemorySettingsStore = (
   };
 };
 
-/** Settings from parsed file contents; anything unusable reads as "auto". */
-const settingsFrom = (parsed: unknown): AccountSettingsData => {
+/**
+ * Settings from parsed file contents; anything unusable reads as "auto". The one decoder of a
+ * stored identity: the account reads its settings with it, and the ui-state import reads which
+ * identities a host stores with it.
+ */
+export const settingsFrom = (parsed: unknown): AccountSettingsData => {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return { mode: "auto" };
   }

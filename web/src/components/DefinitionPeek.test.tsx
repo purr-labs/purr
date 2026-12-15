@@ -154,19 +154,19 @@ const renderDiffPane = (seed?: (client: QueryClient) => void): QueryClient => {
       });
     }
     c.setQueryData(
-      diffKey("octo/purr#7", "unbound", "head", "src/review/scheduler.ts", 3, true),
+      diffKey(fixtureRef, "unbound", "head", "src/review/scheduler.ts", 3, true),
       DIFF_FIXTURE,
     );
     c.setQueryData(
-      diffKey("octo/purr#7", "unbound", "head", "src/review/scheduler.ts", 100000, true),
+      diffKey(fixtureRef, "unbound", "head", "src/review/scheduler.ts", 100000, true),
       DIFF_FIXTURE,
     );
     c.setQueryData(
-      diffKey("octo/purr#7", "unbound", "head", "src/review/retry.ts", 3, true),
+      diffKey(fixtureRef, "unbound", "head", "src/review/retry.ts", 3, true),
       RETRY_DIFF_FIXTURE,
     );
     c.setQueryData(
-      diffKey("octo/purr#7", "unbound", "head", "src/review/retry.ts", 100000, true),
+      diffKey(fixtureRef, "unbound", "head", "src/review/retry.ts", 100000, true),
       RETRY_DIFF_FIXTURE,
     );
     seed?.(c);
@@ -482,7 +482,7 @@ describe("DefinitionPeek and ⌘-hover / ⌘-click / F12", () => {
     };
     renderDiffPane((c) => {
       c.setQueryData(
-        diffKey("octo/purr#7", "unbound", "head", "src/review/scheduler.ts", 3, true),
+        diffKey(fixtureRef, "unbound", "head", "src/review/scheduler.ts", 3, true),
         customDiff,
       );
       c.setQueryData(
@@ -1810,8 +1810,7 @@ const surfaceSession = (): ReturnType<typeof makeSession> =>
   });
 
 const blobTable = (rev: string): Record<string, string> => ({
-  "data-owner": "octo",
-  "data-repo": "purr",
+  "data-repo": "octo/purr",
   "data-path": "src/review/scheduler.ts",
   "data-rev": rev,
 });
@@ -1959,16 +1958,14 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
 
   describe("a commit's diff (CommitViewer contract), no PR open", () => {
     const tab = {
-      owner: "octo",
-      repo: "lib",
+      repoPath: "octo/lib",
       oid: "c0ffee",
       parent: "p2",
       path: "src/a.ts",
       tab: "t1",
     };
     const commitTable = {
-      "data-owner": "octo",
-      "data-repo": "lib",
+      "data-repo": "octo/lib",
       "data-commit": "c0ffee",
       "data-parent": "p2",
       "data-path": "src/a.ts",
@@ -1992,7 +1989,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
           return Promise.resolve(new Response("not found", { status: 404 }));
         }),
       );
-      queryClient.setQueryData(repoHighlightKey("octo", "lib", "", "c0ffee", "src/b.ts"), {
+      queryClient.setQueryData(repoHighlightKey("octo/lib", "", "c0ffee", "src/b.ts"), {
         blob: "b-blob",
         language: "typescript",
         lines: [

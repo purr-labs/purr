@@ -42,6 +42,8 @@ import { createDisposerScope } from "../src/cache.ts";
 import { fakeGitHub, githubFor } from "./helpers/fakeGitHub.ts";
 import { createFakeGitHubEngine } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 
 const PNG = Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001",
@@ -205,7 +207,7 @@ void test("an attachment goes to its PR's path; the global upload route is gone"
   });
   assert.equal(global.status, 404);
   const dotted = await fetch(
-    `http://127.0.0.1:${String(address.port)}/api/pr/octo/-rf/7/attachments`,
+    `http://127.0.0.1:${String(address.port)}${prApiPath({ locator: `github:${gh.account.host().host}:octo/-rf#7` })}/attachments`,
     {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
@@ -285,8 +287,9 @@ const withSavedSession = (t: TestContext): void => {
   store.save("octo/widgets", 7, { collapsed: [], notes: [], marks: [], acks: [] });
 };
 
-/** The saved session's PR's upload path (`withSavedSession`). */
-const PR_UPLOAD = "/api/pr/octo/widgets/7/attachments";
+/** The saved session's PR's upload path on `host` (`withSavedSession`). */
+const prUpload = (host: string): string =>
+  `${prApiPath({ locator: builtLocator(host, { owner: "octo", repo: "widgets", number: 7 }) })}/attachments`;
 
 void test("the attachments route refuses to upload while offline, before calling gh", async (t) => {
   const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
@@ -307,15 +310,18 @@ void test("the attachments route refuses to upload while offline, before calling
   assert.ok(address && typeof address !== "string");
   const callsBefore = gh.requests().length;
 
-  const response = await fetch(`http://127.0.0.1:${String(address.port)}${PR_UPLOAD}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
-    body: JSON.stringify({
-      name: "shot.png",
-      contentType: "image/png",
-      data: PNG.toString("base64"),
-    }),
-  });
+  const response = await fetch(
+    `http://127.0.0.1:${String(address.port)}${prUpload(gh.account.host().host)}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({
+        name: "shot.png",
+        contentType: "image/png",
+        data: PNG.toString("base64"),
+      }),
+    },
+  );
   assert.equal(response.status, 503);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await response.json()) as { offline?: boolean; error?: string };
@@ -326,29 +332,35 @@ void test("the attachments route refuses to upload while offline, before calling
   // 400 BEFORE 503: an over-cap or wrong-type file is invalid whether or not
   // the network is up, and answering "you're offline" sends the user chasing
   // the wrong problem. Still offline for both of these.
-  const oversize = await fetch(`http://127.0.0.1:${String(address.port)}${PR_UPLOAD}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
-    body: JSON.stringify({
-      name: "big.png",
-      contentType: "image/png",
-      data: Buffer.alloc(MAX_ATTACHMENT_BYTES + 1, 0x41).toString("base64"),
-    }),
-  });
+  const oversize = await fetch(
+    `http://127.0.0.1:${String(address.port)}${prUpload(gh.account.host().host)}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({
+        name: "big.png",
+        contentType: "image/png",
+        data: Buffer.alloc(MAX_ATTACHMENT_BYTES + 1, 0x41).toString("base64"),
+      }),
+    },
+  );
   assert.equal(oversize.status, 400);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const oversizeBody = (await oversize.json()) as { error?: string };
   assert.match(oversizeBody.error ?? "", /too large/);
 
-  const badType = await fetch(`http://127.0.0.1:${String(address.port)}${PR_UPLOAD}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
-    body: JSON.stringify({
-      name: "x.html",
-      contentType: "text/html",
-      data: PNG.toString("base64"),
-    }),
-  });
+  const badType = await fetch(
+    `http://127.0.0.1:${String(address.port)}${prUpload(gh.account.host().host)}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({
+        name: "x.html",
+        contentType: "text/html",
+        data: PNG.toString("base64"),
+      }),
+    },
+  );
   assert.equal(badType.status, 400);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const badTypeBody = (await badType.json()) as { error?: string };
@@ -516,7 +528,7 @@ void test("the attachments route 400s for a repo purr is not reviewing, before c
   const callsBefore = gh.requests().length;
 
   const response = await fetch(
-    `http://127.0.0.1:${String(address.port)}/api/pr/someone/else/7/attachments`,
+    `http://127.0.0.1:${String(address.port)}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "someone", repo: "else", number: 7 }) })}/attachments`,
     {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },

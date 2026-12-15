@@ -9,14 +9,14 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { CheckAnnotationsPayload, PrRefPayload } from "@purr/api-types";
+import type { CheckAnnotationsPayload, PrLocated } from "@purr/api-types";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { checkAnnotationsDisabledKey, checkAnnotationsKey } from "./keys.ts";
 import { useRoutedPr, useSession, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 
 export const fetchCheckAnnotations = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   scope: string = "head",
   snapshotId?: string,
 ): Promise<CheckAnnotationsPayload> =>
@@ -27,7 +27,7 @@ export const fetchCheckAnnotations = (
   );
 
 export const checkAnnotationsQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   scope: string = "head",
 ): QueryDef<CheckAnnotationsPayload, DefaultError, ReturnType<typeof checkAnnotationsKey>> => {

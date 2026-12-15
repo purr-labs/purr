@@ -171,16 +171,16 @@ const CustomizeIdentityPopover = ({
 
 const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => {
   const activate = useAuthMutation(
-    () => post<AuthPayload>("/api/auth/identities/activate", { userId: identity.userId }),
+    () => post<AuthPayload>("/api/auth/identities/activate", { identityKey: identity.identityKey }),
     (_previous, data) => data,
   );
   const client = useQueryClient();
   const remove = useAuthMutation(
-    () => post<AuthPayload>("/api/auth/identities/remove", { userId: identity.userId }),
+    () => post<AuthPayload>("/api/auth/identities/remove", { identityKey: identity.identityKey }),
     (_previous, data) => data,
   );
-  const activateKey = authIdentityKey("activate", identity.userId);
-  const removeKey = authIdentityKey("remove", identity.userId);
+  const activateKey = authIdentityKey("activate", identity.identityKey);
+  const removeKey = authIdentityKey("remove", identity.identityKey);
   const activateBusy = useInflight(activateKey);
   const removeBusy = useInflight(removeKey);
   const [error, setError] = useState<string | null>(null);
@@ -345,7 +345,7 @@ export const SettingsIdentities = (): ReactNode => {
       )}
 
       {identities.map((identity) => (
-        <IdentityRow key={identity.userId} identity={identity} />
+        <IdentityRow key={identity.identityKey} identity={identity} />
       ))}
 
       {identities.length > 0 && (

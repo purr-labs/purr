@@ -90,11 +90,11 @@ import {
   useStatus,
 } from "../queries.ts";
 import { useWebUrl } from "../queries/auth.ts";
-import { useUi } from "../store.ts";
+import { selectDescribedPr, useUi } from "../store.ts";
 import { useGithubReachable } from "./OfflineIndicator.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
 import { ActingAs } from "./ActingAs.tsx";
-import { prPagePath } from "../lib/prRef.ts";
+import { hasDetails, prPagePath } from "../lib/prRef.ts";
 
 const mergeBoxRecipe = sva({
   slots: [
@@ -899,20 +899,28 @@ const MergeOperationNoticeView = ({
  * shows a persisted unknown outcome or failure, from the session-free merge read.
  */
 export const MergeOperationsWithoutSession = (): ReactNode => {
+  // The tab as it stands, details or not: a tab a link opened by its locator
+  // alone keeps its persisted outcome too, numbered by the operation itself.
   const pr = useUi((state) => state.pr);
   const query = useMergeOperations({ open: true });
   const webUrl = useWebUrl();
+  // The notice names and links to the operation it shows: its own recorded page first, else
+  // (for one recorded before the page was kept) the one the tab's details name; else no link.
   const notice =
     pr === null
       ? null
       : operationNotices(query.data?.operations ?? NO_OPERATIONS, {
-          ...pr,
-          url: webUrl?.(prPagePath(pr)) ?? null,
+          locator: pr.locator,
+          ...(hasDetails(pr) ? { number: pr.number, url: webUrl?.(prPagePath(pr)) ?? null } : {}),
         });
-  if (pr === null || notice === null) return null;
+  if (notice === null) return null;
   const standaloneClasses = mergeBoxRecipe({ standalone: true });
   return (
-    <section data-merge-box="" className={standaloneClasses.box} aria-label={`Merge #${pr.number}`}>
+    <section
+      data-merge-box=""
+      className={standaloneClasses.box}
+      aria-label={`Merge #${notice.op.number}`}
+    >
       <MergeOperationNoticeView notice={notice} />
     </section>
   );
@@ -924,7 +932,7 @@ export const MergeOperationsWithoutSession = (): ReactNode => {
  * state comes entirely from `useChecks` — there is nothing left to ask GitHub).
  */
 export const MergeBox = (): ReactNode => {
-  const pr = useUi((state) => state.pr);
+  const pr = useUi(selectDescribedPr);
   const conversationOpen = useUi((state) => state.conversationOpen);
   const drawerOpen = useUi((state) => state.drawerOpen);
   const session = useSession().data;
@@ -1063,8 +1071,8 @@ export const MergeBox = (): ReactNode => {
             payload,
             ui,
             {
-              owner: pr.owner,
-              repo: pr.repo,
+              locator: pr.locator,
+              repoPath: pr.repoPath,
               number: pr.number,
               commitCount: session.commits.length,
               queueEstimateSeconds: status?.queueEstimateSeconds ?? null,
@@ -1342,7 +1350,7 @@ export const MergeBox = (): ReactNode => {
                 );
                 if (offer === undefined) return;
                 expand(payload.headRefOid, {
-                  prKey: `${pr.owner}/${pr.repo}#${pr.number}`,
+                  prKey: pr.locator,
                   action: offer.action,
                   pin: offer.pin,
                 });

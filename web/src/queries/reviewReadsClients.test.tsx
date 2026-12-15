@@ -40,7 +40,7 @@ describe("review reads lifecycle", () => {
     vi.unstubAllGlobals();
   });
   it("singleton SSE last-review does not fetch a hidden PR", async () => {
-    const other = { ...pr, number: 99 };
+    const other = { ...pr, locator: "L99", number: 99 };
     queryClient.setQueryData(sessionQuery(other).queryKey, makeSession());
     expect(handleLastReviewChanged(JSON.stringify({ ...other, anchor: "new-anchor" }))).toBe(true);
     await vi.advanceTimersByTimeAsync(1000);

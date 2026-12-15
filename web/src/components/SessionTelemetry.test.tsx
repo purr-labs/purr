@@ -9,7 +9,7 @@ import type {
   PrRefPayload,
 } from "@purr/api-types";
 
-import { makeSession, resetUi } from "../test/fixtures.tsx";
+import { makeSession, resetUi, testRef } from "../test/fixtures.tsx";
 import {
   activityKey,
   identityQueryKey,
@@ -18,11 +18,11 @@ import {
   sessionKey,
 } from "../queries.ts";
 import { setUiStateTransport } from "../lib/uiState.ts";
-import { closeTab, openTab, openTabBackground, prTabKey, useUi } from "../store.ts";
+import { closeTab, openTab, openTabBackground, useUi } from "../store.ts";
 import { SessionTelemetry } from "./SessionTelemetry.tsx";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+const prA: PrRefPayload = testRef(7);
+const prB: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
 const emptyPayload = (overrides: Partial<PrActivityPayload> = {}): PrActivityPayload => ({
   updatedAt: "2026-09-01T00:00:00Z",
@@ -59,10 +59,13 @@ const renderTelemetry = (
   });
   client.setQueryData(activityKey(tabs), activity);
   if (seedIdentityQuery) {
-    client.setQueryData(identityQueryKey(identityRequestParam(tabs.map(prTabKey))), {
-      identities: {},
-      remote: { status: "ok" },
-    } satisfies PrIdentitiesPayload);
+    client.setQueryData(
+      identityQueryKey("prs", identityRequestParam(tabs.map((ref) => ref.locator))),
+      {
+        identities: {},
+        remote: { status: "ok" },
+      } satisfies PrIdentitiesPayload,
+    );
   }
   const active = useUi.getState().pr;
   if (active) client.setQueryData(sessionKey(active), makeSession({ viewerLogin }));
@@ -94,10 +97,10 @@ describe("SessionTelemetry — the batched identity call", () => {
     });
     const answer: PrIdentitiesPayload = {
       identities: {
-        "octo/purr#7": identity("Add widgets to the settings modal", {
+        L7: identity("Add widgets to the settings modal", {
           asOf: new Date().toISOString(),
         }),
-        "octo/widgets#3": identity("Rework the gadget rail", {
+        L3: identity("Rework the gadget rail", {
           asOf: new Date().toISOString(),
         }),
       },
@@ -112,7 +115,7 @@ describe("SessionTelemetry — the batched identity call", () => {
 
     const { rerender } = renderTelemetry(
       [prA, prB],
-      { "octo/purr#7": emptyPayload(), "octo/widgets#3": emptyPayload() },
+      { L7: emptyPayload(), L3: emptyPayload() },
       null,
       (client) =>
         client.setQueryData(sessionKey(prA), makeSession(), { updatedAt: Date.now() - 60_000 }),
@@ -120,14 +123,12 @@ describe("SessionTelemetry — the batched identity call", () => {
     );
 
     await waitFor(() => {
-      expect(useUi.getState().identities["octo/widgets#3"]?.title).toBe("Rework the gadget rail");
+      expect(useUi.getState().identities["L3"]?.title).toBe("Rework the gadget rail");
     });
     expect(identityRequests(fetchMock)).toEqual([
-      `/api/prs/identity?prs=${encodeURIComponent("octo/purr#7,octo/widgets#3")}`,
+      `/api/prs/identity?prs=${encodeURIComponent("L3,L7")}`,
     ]);
-    expect(useUi.getState().identities["octo/purr#7"]?.title).toBe(
-      "Add widgets to the settings modal",
-    );
+    expect(useUi.getState().identities["L7"]?.title).toBe("Add widgets to the settings modal");
 
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 400));
@@ -135,8 +136,8 @@ describe("SessionTelemetry — the batched identity call", () => {
     const sessionPatches = patches.filter((patch) => patch.path === "/api/ui-state/session");
     expect(sessionPatches).toHaveLength(1);
     expect(sessionPatches[0]?.tabIdentities).toMatchObject({
-      "octo/purr#7": { title: "Add widgets to the settings modal" },
-      "octo/widgets#3": { title: "Rework the gadget rail" },
+      L7: { title: "Add widgets to the settings modal" },
+      L3: { title: "Rework the gadget rail" },
     });
 
     rerender(<SessionTelemetry />);
@@ -155,19 +156,19 @@ describe("SessionTelemetry — the batched identity call", () => {
         : Promise.reject(new Error(`unexpected fetch: ${url}`)),
     );
     vi.stubGlobal("fetch", fetchMock);
-    renderTelemetry([prA, prB], { "octo/purr#7": emptyPayload() }, null, undefined, {
+    renderTelemetry([prA, prB], { L7: emptyPayload() }, null, undefined, {
       seedIdentityQuery: false,
     });
     await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(1));
 
-    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 9 };
+    const prC: PrRefPayload = testRef(9, { repoPath: "octo/gadgets" });
     await act(async () => {
       openTabBackground(prC);
       await Promise.resolve();
     });
     await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
     expect(identityRequests(fetchMock)[1]).toBe(
-      `/api/prs/identity?prs=${encodeURIComponent("octo/gadgets#9,octo/purr#7,octo/widgets#3")}`,
+      `/api/prs/identity?prs=${encodeURIComponent("L3,L7,L9")}`,
     );
   });
 
@@ -182,19 +183,19 @@ describe("SessionTelemetry — the batched identity call", () => {
       pr: prA,
       tabs: [prA, prB],
       identities: {
-        "octo/purr#7": identity("Add widgets"),
-        "octo/widgets#3": identity("Rework the gadget rail"),
+        L7: identity("Add widgets"),
+        L3: identity("Rework the gadget rail"),
       },
     });
-    renderTelemetry([prA, prB], { "octo/purr#7": emptyPayload() });
+    renderTelemetry([prA, prB], { L7: emptyPayload() });
 
     await act(async () => {
       closeTab(prB);
       await new Promise((resolve) => setTimeout(resolve, 400));
     });
-    expect(Object.keys(useUi.getState().identities)).toEqual(["octo/purr#7"]);
+    expect(Object.keys(useUi.getState().identities)).toEqual(["L7"]);
     const last = patches.filter((patch) => patch.path === "/api/ui-state/session").at(-1);
-    expect(Object.keys(last?.tabIdentities ?? {})).toEqual(["octo/purr#7"]);
+    expect(Object.keys(last?.tabIdentities ?? {})).toEqual(["L7"]);
     expect(last?.tabs).toEqual([prA]);
   });
 });
@@ -226,11 +227,7 @@ describe("SessionTelemetry — the identity call's bounds", () => {
     });
 
   it("chunks a strip larger than the route's cap, so no tab is silently skipped", async () => {
-    const many = Array.from({ length: 70 }, (_, index) => ({
-      owner: "octo",
-      repo: "purr",
-      number: index + 1,
-    }));
+    const many = Array.from({ length: 70 }, (_, index) => testRef(index + 1));
     resetUi({ pr: many[0], tabs: many });
     const fetchMock = answeringFetch();
     vi.stubGlobal("fetch", fetchMock);
@@ -242,7 +239,7 @@ describe("SessionTelemetry — the identity call's bounds", () => {
     );
     expect(asked).toEqual([MAX_IDENTITY_KEYS_PER_REQUEST, 70 - MAX_IDENTITY_KEYS_PER_REQUEST]);
     await waitFor(() => expect(Object.keys(useUi.getState().identities)).toHaveLength(70));
-    expect(useUi.getState().identities["octo/purr#70"]?.title).toBe("Title for octo/purr#70");
+    expect(useUi.getState().identities["L70"]?.title).toBe("Title for L70");
   });
 });
 
@@ -267,13 +264,13 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
       ],
     };
     renderTelemetry([prA, prB], {
-      "octo/purr#7": freshPayload,
+      L7: freshPayload,
     });
 
     // In Browse, active PR is null
     expect(useUi.getState().pr).toBeNull();
     // Watermark was NOT advanced
-    expect(useUi.getState().lastSeen["octo/purr#7"]).toBeUndefined();
+    expect(useUi.getState().lastSeen["L7"]).toBeUndefined();
     // No toast was dispatched
     expect(useUi.getState().toast).toBeNull();
 
@@ -281,8 +278,8 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
     act(() => {
       openTab(prA);
     });
-    await waitFor(() => expect(useUi.getState().lastSeen["octo/purr#7"]).toBeDefined());
-    expect(useUi.getState().lastSeen["octo/purr#7"]?.updatedAt).toBe("2026-09-02T12:00:00Z");
+    await waitFor(() => expect(useUi.getState().lastSeen["L7"]).toBeDefined());
+    expect(useUi.getState().lastSeen["L7"]?.updatedAt).toBe("2026-09-02T12:00:00Z");
   });
 
   it("toasts new typed events on the active PR when fresh events arrive", async () => {
@@ -298,7 +295,7 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
     };
 
     const { client } = renderTelemetry([prA, prB], {
-      "octo/purr#7": initialPayload,
+      L7: initialPayload,
     });
 
     // Initial render seeds the toastCursor without toasting
@@ -317,7 +314,7 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
 
     act(() => {
       client.setQueryData(activityKey([prA, prB]), {
-        "octo/purr#7": updatedPayload,
+        L7: updatedPayload,
       });
     });
 
@@ -331,7 +328,7 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
     resetUi({ pr: prA, tabs: [prA, prB] });
 
     const { client } = renderTelemetry([prA, prB], {
-      "octo/purr#7": {
+      L7: {
         updatedAt: t0,
         headOid: "aaa",
         checksOverall: "none",
@@ -344,7 +341,7 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
 
     act(() => {
       client.setQueryData(activityKey([prA, prB]), {
-        "octo/purr#7": {
+        L7: {
           updatedAt: t1,
           headOid: "bbb",
           checksOverall: "none",
@@ -363,7 +360,7 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
   });
 
   it("acts as the single observer of the activity query", () => {
-    const { client } = renderTelemetry([prA, prB], { "octo/purr#7": emptyPayload() });
+    const { client } = renderTelemetry([prA, prB], { L7: emptyPayload() });
     const query = client.getQueryCache().find({ queryKey: activityKey([prA, prB]) });
     expect(query?.getObserversCount()).toBe(1);
   });

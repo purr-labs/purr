@@ -127,7 +127,7 @@ describe("RebaseCarryOverBanner", () => {
     });
     const { container } = renderWithData(<RebaseCarryOverBanner />, { session });
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
-    expect(useUi.getState().sinceNotice).toEqual({ prKey: "octo/purr#7", only: null });
+    expect(useUi.getState().sinceNotice).toEqual({ prKey: "L1", only: null });
     expect(useUi.getState().dismissedHints).toContain("rebase-carryover");
     expect(container.querySelector('[data-discovery-hint="rebase-carryover"]')).toBeNull();
   });

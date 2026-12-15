@@ -195,7 +195,7 @@ describe("snapshot changes across windows (UI)", () => {
     client.setQueryData(bootKey(), {
       state: "signed-in",
       initialPr: fixtureRef,
-      currentRepo: `${fixtureRef.owner}/${fixtureRef.repo}`,
+      currentRepo: fixtureRef.repoPath,
       viewer: "octocat",
       historyPolicy: "eager",
     });
@@ -260,9 +260,7 @@ describe("snapshot changes across windows (UI)", () => {
 
     act(() => {
       sse.emit("snapshot-changed", {
-        owner: fixtureRef.owner,
-        repo: fixtureRef.repo,
-        number: fixtureRef.number,
+        locator: fixtureRef.locator,
         snapshotId: "B",
       });
     });
@@ -439,15 +437,11 @@ describe("snapshot changes across windows (UI)", () => {
 
       act(() => {
         sse.emit("review-published", {
-          owner: fixtureRef.owner,
-          repo: fixtureRef.repo,
-          number: fixtureRef.number,
+          locator: fixtureRef.locator,
           stamp: { epoch: 1, revision: 10 },
         });
         sse.emit("snapshot-changed", {
-          owner: fixtureRef.owner,
-          repo: fixtureRef.repo,
-          number: fixtureRef.number,
+          locator: fixtureRef.locator,
           snapshotId: "B",
         });
       });
@@ -575,9 +569,7 @@ describe("snapshot changes across windows (UI)", () => {
 
       act(() => {
         sse.emit("review-published", {
-          owner: fixtureRef.owner,
-          repo: fixtureRef.repo,
-          number: fixtureRef.number,
+          locator: fixtureRef.locator,
           stamp: { epoch: 1, revision: 10 },
         });
       });
@@ -768,7 +760,7 @@ describe("snapshot changes across windows (UI)", () => {
     errorClient.setQueryData(bootKey(), {
       state: "signed-in",
       initialPr: fixtureRef,
-      currentRepo: `${fixtureRef.owner}/${fixtureRef.repo}`,
+      currentRepo: fixtureRef.repoPath,
       viewer: "octocat",
       historyPolicy: "eager",
     });
@@ -1058,7 +1050,7 @@ describe("snapshot changes across windows (UI)", () => {
       noDataClient.setQueryData(bootKey(), {
         state: "signed-in",
         initialPr: fixtureRef,
-        currentRepo: `${fixtureRef.owner}/${fixtureRef.repo}`,
+        currentRepo: fixtureRef.repoPath,
         viewer: "octocat",
         historyPolicy: "eager",
       });
@@ -1096,7 +1088,7 @@ describe("snapshot changes across windows (UI)", () => {
       retainedClient.setQueryData(bootKey(), {
         state: "signed-in",
         initialPr: fixtureRef,
-        currentRepo: `${fixtureRef.owner}/${fixtureRef.repo}`,
+        currentRepo: fixtureRef.repoPath,
         viewer: "octocat",
         historyPolicy: "eager",
       });
@@ -1131,7 +1123,7 @@ describe("snapshot changes across windows (UI)", () => {
       genericClient.setQueryData(bootKey(), {
         state: "signed-in",
         initialPr: fixtureRef,
-        currentRepo: `${fixtureRef.owner}/${fixtureRef.repo}`,
+        currentRepo: fixtureRef.repoPath,
         viewer: "octocat",
         historyPolicy: "eager",
       });
@@ -1256,7 +1248,7 @@ describe("snapshot changes across windows (UI)", () => {
         size: 7,
       };
       client.setQueryData(bKey, dummyBlob);
-      const blameQueryKey = repoFileBlameKey("octo", "purr", "head-sha", "src/widget.ts");
+      const blameQueryKey = repoFileBlameKey("octo/purr", "head-sha", "src/widget.ts");
 
       const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
         Promise.resolve(
@@ -1370,7 +1362,7 @@ describe("snapshot changes across windows (UI)", () => {
 
     it("4. CommitViewer: detail and diff empty snapshot error shows notice text-only; retained stays; generic shows error", async () => {
       setupPrData("A");
-      const commit = { owner: fixtureRef.owner, repo: fixtureRef.repo, oid: "c1", parent: "first" };
+      const commit = { repoPath: fixtureRef.repoPath, oid: "c1", parent: "first" };
       const detailKey = commitDetailKey(fixtureRef, "A", commit.oid, "first");
 
       const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
@@ -1824,7 +1816,7 @@ describe("snapshot changes across windows (UI)", () => {
       client.setQueryData(
         [
           "pr",
-          `${fixtureRef.owner}/${fixtureRef.repo}#${fixtureRef.number}`,
+          `${fixtureRef.repoPath}#${fixtureRef.number}`,
           "lines",
           "A",
           "base-sha",
@@ -1837,7 +1829,7 @@ describe("snapshot changes across windows (UI)", () => {
       client.setQueryData(
         [
           "pr",
-          `${fixtureRef.owner}/${fixtureRef.repo}#${fixtureRef.number}`,
+          `${fixtureRef.repoPath}#${fixtureRef.number}`,
           "lines",
           "A",
           "head-sha",

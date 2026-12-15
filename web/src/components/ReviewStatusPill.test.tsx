@@ -11,7 +11,13 @@ import {
 } from "@testing-library/react";
 import type { PrChecksPayload, ReviewerStatusPayload, ReviewStatePayload } from "@purr/api-types";
 
-import { emptyChecksPayload, fixtureRef, makeReviewState, resetUi } from "../test/fixtures.tsx";
+import {
+  emptyChecksPayload,
+  fixtureRef,
+  makeReviewState,
+  resetUi,
+  testRef,
+} from "../test/fixtures.tsx";
 import * as actions from "../actions.ts";
 import { exactTime } from "../lib/time.ts";
 import { checksKey, mentionableKey } from "../queries.ts";
@@ -618,7 +624,7 @@ describe("ReviewStatusPill", () => {
       fireEvent.click(requestButton(container));
       await waitFor(() => expect(requestButton(container).disabled).toBe(true));
       // Same reviewer, different PR: a login can be requested on several at once.
-      useUi.setState({ pr: { owner: "octo", repo: "purr", number: 8 } });
+      useUi.setState({ pr: testRef(8) });
       await waitFor(() => expect(requestButton(container).disabled).toBe(false));
       fireEvent.click(requestButton(container));
       await waitFor(() => expect(posts()).toBe(2));

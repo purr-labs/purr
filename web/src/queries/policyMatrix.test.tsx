@@ -76,6 +76,7 @@ import { marksQuery } from "./marks.ts";
 import { rangeViewQuery } from "./range.ts";
 import { rawQuery } from "./raw.ts";
 import { recentPrsQuery } from "./recentPrs.ts";
+import { resolvePrQuery } from "./resolve.ts";
 import { reviewQuery } from "./review.ts";
 import { repoSearchQuery, searchQuery } from "./search.ts";
 import { definitionDisabledQuery, definitionQuery, repoDefinitionQuery } from "./definition.ts";
@@ -267,11 +268,11 @@ const rows: PolicyRow[] = [
   },
   {
     name: "repoSearchQuery",
-    def: repoSearchQuery("octo", "purr", "oid", "first", defaultSearchParams),
+    def: repoSearchQuery("octo/purr", "oid", "first", defaultSearchParams),
   },
   {
     name: "repoDefinitionQuery",
-    def: repoDefinitionQuery("octo", "purr", {
+    def: repoDefinitionQuery("octo/purr", {
       commit: "oid",
       scope: "head",
       path: "src/file.ts",
@@ -297,7 +298,7 @@ const rows: PolicyRow[] = [
   },
   {
     name: "repoRabbitHoleQuery",
-    def: repoRabbitHoleQuery("octo", "purr", {
+    def: repoRabbitHoleQuery("octo/purr", {
       commit: "oid",
       scope: "head",
       path: "src/file.ts",
@@ -321,8 +322,9 @@ const rows: PolicyRow[] = [
   { name: "reviewQuery", def: reviewQuery(fixtureRef) },
   { name: "statusQuery", def: statusQuery(fixtureRef) },
   { name: "checksQuery", def: checksQuery(fixtureRef) },
-  { name: "activityQuery", def: activityQuery(["octo/purr#7"]) },
-  { name: "identityQuery", def: identityQuery("octo/purr#7") },
+  { name: "activityQuery", def: activityQuery(["L1"]) },
+  { name: "identityQuery", def: identityQuery("prs", "L1") },
+  { name: "resolvePrQuery", def: resolvePrQuery("octo/purr#7") },
   { name: "connectivityQuery", def: connectivityQuery() },
   { name: "storageQuery", def: storageQuery() },
   { name: "usageQuery", def: usageQuery() },
@@ -352,54 +354,52 @@ const rows: PolicyRow[] = [
     name: "dependencyScreenBatchQuery",
     def: dependencyScreenBatchQuery(fixtureRef, [dependencyItem()]),
   },
-  { name: "repoBlobQuery", def: repoBlobQuery("octo", "purr", "src/file.ts", "oid") },
+  { name: "repoBlobQuery", def: repoBlobQuery("octo/purr", "src/file.ts", "oid") },
   {
     name: "repoBlobLinesQuery",
-    def: repoBlobLinesQuery("octo", "purr", "oid", "src/file.ts", 1, 10),
+    def: repoBlobLinesQuery("octo/purr", "oid", "src/file.ts", 1, 10),
   },
   {
     name: "repoSymbolsQuery",
-    def: repoSymbolsQuery("octo", "purr", "oid", "src/file.ts", "shown"),
+    def: repoSymbolsQuery("octo/purr", "oid", "src/file.ts", "shown"),
   },
   {
     name: "repoHistoryQuery",
-    def: repoHistoryQuery("octo", "purr", "src/file.ts", "oid"),
+    def: repoHistoryQuery("octo/purr", "src/file.ts", "oid"),
   },
   {
     name: "repoMovesQuery",
-    def: repoMovesQuery("octo", "purr", "oid"),
+    def: repoMovesQuery("octo/purr", "oid"),
   },
   {
     name: "repoMoveComparisonQuery",
-    def: repoMoveComparisonQuery("octo", "purr", "oid", "move-1", "base", "oid"),
+    def: repoMoveComparisonQuery("octo/purr", "oid", "move-1", "base", "oid"),
   },
   {
     name: "repoLineHistoryStepQuery",
-    def: repoLineHistoryStepQuery("octo", "purr", "walk-1", false, 0, "oid"),
+    def: repoLineHistoryStepQuery("octo/purr", "walk-1", false, 0, "oid"),
   },
   {
     name: "repoLineHistoryQuery",
     def: repoLineHistoryQuery(
-      "octo",
-      "purr",
+      "octo/purr",
       { rev: "oid", path: "src/file.ts", line: 1, side: "RIGHT" },
       { deep: false, ws: "show", ignored: "collapse" },
       0,
       null,
     ),
   },
-  { name: "repoFileBlameQuery", def: repoFileBlameQuery("octo", "purr", "src/file.ts", "oid") },
-  { name: "repoNextCommitQuery", def: repoNextCommitQuery("octo", "purr", "oid") },
-  { name: "repoCommitDetailQuery", def: repoCommitDetailQuery("octo", "purr", "oid") },
+  { name: "repoFileBlameQuery", def: repoFileBlameQuery("octo/purr", "src/file.ts", "oid") },
+  { name: "repoNextCommitQuery", def: repoNextCommitQuery("octo/purr", "oid") },
+  { name: "repoCommitDetailQuery", def: repoCommitDetailQuery("octo/purr", "oid") },
   {
     name: "repoCommitDiffQuery",
-    def: repoCommitDiffQuery("octo", "purr", "oid", "src/file.ts", false),
+    def: repoCommitDiffQuery("octo/purr", "oid", "src/file.ts", false),
   },
   {
     name: "lineBeforeQuery",
     def: lineBeforeQuery({
-      owner: "octo",
-      repo: "purr",
+      repoPath: "octo/purr",
       rev: "oid",
       path: "src/file.ts",
       line: 1,
@@ -430,13 +430,11 @@ const rows: PolicyRow[] = [
   },
   {
     name: "repoHighlightQuery",
-    def: repoHighlightQuery("octo", "purr", "blob", "rev", "src/file.ts"),
+    def: repoHighlightQuery("octo/purr", "blob", "rev", "src/file.ts"),
   },
   {
     name: "repoHighlightBulkQuery",
-    def: repoHighlightBulkQuery("octo", "purr", [
-      { blob: "blob", rev: "rev", path: "src/file.ts" },
-    ]),
+    def: repoHighlightBulkQuery("octo/purr", [{ blob: "blob", rev: "rev", path: "src/file.ts" }]),
   },
   {
     name: "highlightDisabledQuery",

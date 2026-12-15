@@ -5,6 +5,7 @@ import { api } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { lineBeforeDisabledKey, lineBeforeKey, type LineBeforeAsk } from "./keys.ts";
+import { repoApiPath } from "../lib/prRef.ts";
 
 export type { LineBeforeAsk };
 
@@ -22,9 +23,7 @@ export const lineBeforeQuery = (
         path: ask.path,
         line: String(ask.line),
       });
-      return api<LineBeforePayload>(
-        `/api/repos/${encodeURIComponent(ask.owner)}/${encodeURIComponent(ask.repo)}/line-before?${params}`,
-      );
+      return api<LineBeforePayload>(`${repoApiPath(ask.repoPath)}/line-before?${params}`);
     },
   });
 
@@ -47,7 +46,7 @@ export const fetchLineBefore = async (ask: LineBeforeAsk): Promise<LineBeforePay
 export const useCachedLineBefore = (ask: LineBeforeAsk | null): LineBeforePayload | undefined => {
   const options = useMemo(
     () => (ask ? { ...lineBeforeQuery(ask), enabled: false } : lineBeforeDisabledQueryOptions),
-    [ask?.owner, ask?.repo, ask?.rev, ask?.path, ask?.line, ask?.history],
+    [ask?.repoPath, ask?.rev, ask?.path, ask?.line, ask?.history],
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const result = useQuery(options as UseQueryOptions<LineBeforePayload>);
