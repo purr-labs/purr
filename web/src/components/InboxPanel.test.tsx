@@ -120,6 +120,41 @@ describe("InboxPanel list and progress", () => {
     expect(files).toEqual(["a.ts", "b.ts"]);
   });
 
+  it("a queue row carries its first comment's severity, never a reply's", () => {
+    const result = openInbox({}, [
+      makeThread({
+        id: "T_s",
+        path: "a.ts",
+        line: 1,
+        originalLine: 1,
+        comments: [
+          makeComment({ id: "C_s", author: "copilot", body: "leaks a handle", severity: "low" }),
+          makeComment({ id: "C_s2", author: "alice", body: "closing it now" }),
+        ],
+      }),
+      makeThread({
+        id: "T_reply",
+        path: "a.ts",
+        line: 3,
+        originalLine: 3,
+        comments: [
+          makeComment({ id: "C_q", author: "alice", body: "is this safe?" }),
+          makeComment({ id: "C_q2", author: "copilot", body: "no", severity: "high" }),
+        ],
+      }),
+      ...threads(),
+    ]);
+    const heads = [...panelOf(result).querySelectorAll("[data-inbox-item-head]")];
+    const labelled = heads.flatMap((head) =>
+      [...head.querySelectorAll("[data-comment-severity]")].map((label) => [
+        head.textContent?.includes("leaks a handle"),
+        label.getAttribute("data-comment-severity"),
+        label.textContent,
+      ]),
+    );
+    expect(labelled).toEqual([[true, "low", "Low"]]);
+  });
+
   it("the filter chips widen the queue", () => {
     openInbox();
     fireEvent.click(screen.getByRole("button", { name: "All" }));

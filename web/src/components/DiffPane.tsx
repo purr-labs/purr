@@ -37,7 +37,17 @@ import {
 import { createPortal, flushSync } from "react-dom";
 import { css, cva, cx } from "styled-system/css";
 import { button } from "styled-system/recipes";
-import { Button, Chip, EmptyState, HStack, IconButton, Spacer, Text } from "@/ui";
+import {
+  Badge,
+  Button,
+  Chip,
+  EmptyState,
+  HStack,
+  IconButton,
+  Spacer,
+  Text,
+  type BadgeTone,
+} from "@/ui";
 import { Popover } from "../ui/Popover/Popover.tsx";
 import {
   Check,
@@ -735,6 +745,7 @@ import type {
   CheckAnnotationLevel,
   CodeMove,
   CommentMode,
+  CommentSeverity,
   CommitRefPayload,
   DiffFile,
   DiffHunk,
@@ -1777,6 +1788,42 @@ export const CommentEditor = ({
 /** What an outbox comment's id (`local:<entry>`) names: its outbox entry. */
 const outboxEntryOf = (id: string): string => id.slice("local:".length);
 
+const SEVERITY_LABEL: Record<CommentSeverity, { text: string; tone: BadgeTone }> = {
+  high: { text: "High", tone: "danger" },
+  medium: { text: "Medium", tone: "warning" },
+  low: { text: "Low", tone: "neutral" },
+};
+
+/**
+ * The severity GitHub gave a comment (only Copilot code review's carry one),
+ * labelled with GitHub's own words: the word leads, the hue backs it up.
+ * One look on every surface that shows a comment or its thread — the comment
+ * header, the collapsed thread summary and the inbox queue row.
+ */
+export const CommentSeverityBadge = ({
+  severity,
+}: {
+  severity: CommentSeverity | undefined;
+}): ReactNode => {
+  if (!severity) return null;
+  const { text, tone } = SEVERITY_LABEL[severity];
+  return (
+    <Badge
+      tone={tone}
+      // Outline, not subtle: the tone's color sits on the card itself, the
+      // pairing each theme's tokens are tuned for (styles.test.ts). Subtle
+      // lays it over its own translucent wash, and Medium's `--yellow` then
+      // falls below 4.5:1 on a collapsed thread's summary.
+      variant="outline"
+      size="sm"
+      data-comment-severity={severity}
+      title={`Copilot code review severity: ${text}`}
+    >
+      {text}
+    </Badge>
+  );
+};
+
 /**
  * The offline-outbox marker on a comment that only exists locally so far: a
  * cloud-off "pending sync" chip, or — when its replay failed with a real API
@@ -1921,6 +1968,7 @@ export const ThreadComment = ({
               Author
             </span>
           )}
+          <CommentSeverityBadge severity={comment.severity} />
           {comment.pending && !comment.local && (
             <Chip data-pending-chip="" tone="warning">
               pending
@@ -2260,6 +2308,7 @@ const ThreadCard = ({
               · {replyCount} {replyCount === 1 ? "reply" : "replies"}
             </span>
           )}
+          <CommentSeverityBadge severity={root?.severity} />
           {(replyDraft || hasEditDraft) && (
             <Chip data-draft-chip="" tone="warning">
               {replyDraft ? "Draft reply" : "Draft edit"}

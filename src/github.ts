@@ -159,6 +159,7 @@ import type {
   UpdateBranchMethod,
   UserProfilePayload,
 } from "@purr/api-types";
+import { COMMENT_SEVERITIES } from "@purr/api-types";
 
 export type PrTarget = { repo: string; number: number; pullRequestId: string };
 
@@ -3945,6 +3946,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       /** The commit `line` is currently numbered in — see `ReviewThreadPayload.commit`. */
       commit: { oid: string } | null;
       diffHunk: string;
+      /** Set by GitHub only on Copilot code review's comments: `LOW`, `MEDIUM` or `HIGH`. */
+      copilotCodeReviewSeverity?: string | null;
     }
 
     interface WirePageInfo {
@@ -3990,6 +3993,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const mapComment = (comment: WireReviewComment): ReviewCommentPayload => {
       const authorIsBot = authorIsBotOf(comment.author);
       const authorUrl = authorUrlOf(comment.author);
+      const severity = oneOf(COMMENT_SEVERITIES, comment.copilotCodeReviewSeverity?.toLowerCase());
       return {
         id: comment.id,
         databaseId: comment.databaseId,
@@ -4000,6 +4004,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         ...(authorUrl !== undefined ? { authorUrl } : {}),
         body: comment.body,
         createdAt: comment.createdAt,
+        ...(severity !== null ? { severity } : {}),
         pending: comment.state === "PENDING",
         viewerCanUpdate: comment.viewerCanUpdate,
         viewerCanDelete: comment.viewerCanDelete,
@@ -4015,7 +4020,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * per-thread drain queries below — a single spelling so the two can't drift.
      */
     const REVIEW_COMMENT_FIELDS = `id databaseId body createdAt url state viewerCanUpdate viewerCanDelete
-            author{login __typename url} originalCommit{oid} commit{oid} diffHunk ${REACTION_FIELDS}`;
+            author{login __typename url} originalCommit{oid} commit{oid} diffHunk copilotCodeReviewSeverity
+            ${REACTION_FIELDS}`;
 
     // The `reviewThreads` pageInfo MUST stay selected before `nodes`: gh's
     // --paginate takes the first complete pageInfo in the response document

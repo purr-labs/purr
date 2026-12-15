@@ -1206,6 +1206,38 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
   assert.deepEqual(body1.variables, { owner: "octo", name: "widgets", number: 7, endCursor: "p1" });
 });
 
+void test("listReviewThreads carries a Copilot comment's severity, and none for any other comment", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond(
+    threadsPage({
+      nodes: [
+        { ...wireComment("PRRC_high"), copilotCodeReviewSeverity: "HIGH" },
+        { ...wireComment("PRRC_medium"), copilotCodeReviewSeverity: "MEDIUM" },
+        { ...wireComment("PRRC_low"), copilotCodeReviewSeverity: "LOW" },
+        { ...wireComment("PRRC_human"), copilotCodeReviewSeverity: null },
+        // A level GitHub may add later is not guessed at: no severity.
+        { ...wireComment("PRRC_future"), copilotCodeReviewSeverity: "CRITICAL" },
+      ],
+      pageInfo: { hasNextPage: false, endCursor: null },
+    }),
+  );
+  const [thread] = await gh.github.listReviewThreads("octo/widgets", 7, PROVIDER_COLUMNS.github);
+  assert.deepEqual(
+    thread!.comments.map((comment) => [comment.id, comment.severity]),
+    [
+      ["PRRC_high", "high"],
+      ["PRRC_medium", "medium"],
+      ["PRRC_low", "low"],
+      ["PRRC_human", undefined],
+      ["PRRC_future", undefined],
+    ],
+  );
+  assert.ok(!("severity" in thread!.comments[3]!), "no own key when there is none");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = gh.requests()[0]!.body as { query: string };
+  assert.match(body.query, /copilotCodeReviewSeverity/);
+});
+
 void test("listReviewThreads drains a 100+-comment thread with node(id:) follow-ups, in order", async (t) => {
   const gh = fakeGitHub(t);
   gh.respond(

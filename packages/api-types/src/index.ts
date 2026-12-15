@@ -1506,6 +1506,10 @@ export const SESSION_VIEWER_FIELDS = [
   "commitChecksGeneration",
 ] as const;
 
+/** A review comment's severity, lowest first — see `ReviewCommentPayload.severity`. */
+export const COMMENT_SEVERITIES = ["low", "medium", "high"] as const;
+export type CommentSeverity = (typeof COMMENT_SEVERITIES)[number];
+
 /**
  * One review comment as GitHub holds it — inside a thread, pending (part of
  * the viewer's unsubmitted review) or published. Ids are GraphQL node ids;
@@ -1526,6 +1530,13 @@ export interface ReviewCommentPayload {
   authorUrl?: string;
   body: string;
   createdAt: string;
+  /**
+   * The severity GitHub gave this comment, shown as its label. Only Copilot
+   * code review sets one (`copilotCodeReviewSeverity`), and nobody can set
+   * one when commenting; absent on every other comment, and on a level purr
+   * doesn't know.
+   */
+  severity?: CommentSeverity;
   /** True while the comment belongs to the viewer's pending review. */
   pending: boolean;
   viewerCanUpdate: boolean;

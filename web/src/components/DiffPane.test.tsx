@@ -4518,6 +4518,36 @@ describe("author chip (#15) — ThreadComment", () => {
   });
 });
 
+describe("severity label — ThreadComment", () => {
+  it("labels a Copilot comment with its severity, and no other comment", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    const review = makeReview({
+      threads: [
+        makeFileThread({
+          id: "PRRT_copilot",
+          comments: [
+            makeComment({ id: "PRRC_copilot", author: "copilot", severity: "high" }),
+            makeComment({ id: "PRRC_reply", author: "octocat" }),
+          ],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+    const block = document.querySelector("[data-file-threads-block]")!;
+    const labels = [...block.querySelectorAll("[data-comment-severity]")];
+    expect(
+      labels.map((label) => [label.getAttribute("data-comment-severity"), label.textContent]),
+    ).toEqual([["high", "High"]]);
+    expect(labels[0]!.closest("[data-comment-card]")?.textContent).toContain("copilot");
+  });
+});
+
 /** The line composer's textarea, when one is open. */
 const composerTextarea = (): HTMLTextAreaElement => {
   const node = screen.getByPlaceholderText("Leave a comment…");
