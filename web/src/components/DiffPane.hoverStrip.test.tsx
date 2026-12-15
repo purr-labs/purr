@@ -311,14 +311,18 @@ const blame = (line: number, author: string) => ({
   summary: "a change",
 });
 
-// The blame gutter shows the HEAD revision's blame, keyed by head line
-// numbers. A deleted line has none (it is not in the head), and an old line
-// number is not a head one: looking it up showed another line's author and
-// commit, and clicking it asked for blame under the wrong path and rev.
+// Each side of the blame gutter shows its own revision's blame, keyed by its
+// own line numbers: the head's for RIGHT lines, the base's for LEFT (deleted)
+// ones. An old line number is not a head one: looking it up in the head's
+// blame showed another line's author and commit, and clicking it asked for
+// blame under the wrong path and rev.
 describe("the blame gutter", () => {
   afterEach(() => cleanup());
 
-  it("shows head blame only on lines the head has, never by an old line number", async () => {
+  const renderGutter = async (
+    view: "unified" | "split",
+    baseLines: ReturnType<typeof blame>[] | null,
+  ): Promise<void> => {
     client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
@@ -327,7 +331,7 @@ describe("the blame gutter", () => {
       path: "src/widget.ts",
       hideWhitespace: true,
       booted: true,
-      view: "unified",
+      view,
     });
     const session = makeSession();
     client.setQueryData(sessionKey(fixtureRef), session);
@@ -368,9 +372,26 @@ describe("the blame gutter", () => {
         lines: [blame(4, "head-four"), blame(5, "head-five"), blame(7, "ctx"), blame(8, "added")],
       },
     );
+    if (baseLines) {
+      client.setQueryData(
+        fileBlameKey(fixtureRef, session.snapshotId ?? "unbound", "src/widget.ts", "base-sha"),
+        {
+          path: "src/widget.ts",
+          rev: "base-sha",
+          from: 1,
+          to: 5,
+          history: "full",
+          lines: baseLines,
+        },
+      );
+    }
     act(() => useUi.setState({ blameGutterOpen: true }));
     render(<DiffPane />, { wrapper });
     await frame();
+  };
+
+  it("shows head blame only on lines the head has, never by an old line number", async () => {
+    await renderGutter("unified", null);
     const deleted = document.querySelector<HTMLElement>('tr[data-left-key="LEFT:4"]')!;
     expect(deleted.querySelector("td.blame-col")?.classList.contains("empty")).toBe(true);
     expect(deleted.textContent).not.toContain("head-four");
@@ -379,5 +400,40 @@ describe("the blame gutter", () => {
     expect(context.querySelector("td.blame-col")?.textContent).toContain("ctx");
     expect(context.querySelector('td.num[data-side="LEFT"] .blame-gutter-stripe')).toBeNull();
     expect(document.body.textContent).not.toContain("head-five");
+  });
+
+  it("shows a deleted line the base's blame, by its old line number (unified)", async () => {
+    await renderGutter("unified", [blame(4, "base-four"), blame(5, "base-five")]);
+    const deleted = document.querySelector<HTMLElement>('tr[data-left-key="LEFT:4"]')!;
+    const cell = deleted.querySelector<HTMLElement>("td.blame-col")!;
+    expect(cell.classList.contains("empty")).toBe(false);
+    expect(cell.dataset.side).toBe("LEFT");
+    expect(cell.textContent).toContain("base-four");
+    expect(document.body.textContent).not.toContain("head-four");
+    // A context row is RIGHT in unified: its one blame cell stays the head's.
+    const context = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:7"]')!;
+    expect(context.querySelector("td.blame-col")?.textContent).toContain("ctx");
+    expect(document.body.textContent).not.toContain("base-five");
+  });
+
+  it("gives each split side its own blame column, at its own rev", async () => {
+    await renderGutter("split", [blame(4, "base-four"), blame(5, "base-five")]);
+    const leftCells = [
+      ...document.querySelectorAll<HTMLElement>('td.blame-col[data-side="LEFT"]:not(.empty)'),
+    ];
+    const rightCells = [
+      ...document.querySelectorAll<HTMLElement>('td.blame-col[data-side="RIGHT"]:not(.empty)'),
+    ];
+    expect(leftCells.map((cell) => cell.textContent)).toEqual([
+      expect.stringContaining("base-four"),
+      expect.stringContaining("base-five"),
+    ]);
+    expect(rightCells.map((cell) => cell.textContent)).toEqual([
+      expect.stringContaining("ctx"),
+      expect.stringContaining("added"),
+    ]);
+    // One <col> per column: blame, gutter, code on each side.
+    const table = leftCells[0]!.closest("table")!;
+    expect(table.querySelectorAll("colgroup > col")).toHaveLength(6);
   });
 });

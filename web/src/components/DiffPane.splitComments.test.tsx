@@ -257,14 +257,14 @@ describe("split view comment rows sit in their side's half", () => {
     expect(right).toMatchObject({ empty: true, bare: true });
   });
 
-  it("with the blame gutter open, the right half spans it and the halves add up to a line row", async () => {
+  it("with the blame gutter open, each half spans its own and the halves add up to a line row", async () => {
     renderPane([thread("T_R", "RIGHT", 2, "right says")]);
     await screen.findByText("right says");
     act(() => {
       useUi.setState({ blameGutterOpen: true });
     });
     const spans = cellsOf(commentRowsUnder("RIGHT:2")[0]!).map((cell) => cell.colSpan);
-    expect(spans).toEqual([2, 3]);
+    expect(spans).toEqual([3, 3]);
     expect(spans[0]! + spans[1]!).toBe(cellsOf(lineRow("RIGHT:2")).length);
   });
 

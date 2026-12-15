@@ -218,7 +218,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     ]);
   });
 
-  it("in split view with the blame gutter open, the target half spans it and the halves add up to a line row", () => {
+  it("in split view with the blame gutter open, each half spans its own and the halves add up to a line row", () => {
     renderDiffPaneWithMoves([exactMove, editedMove], "split");
     act(() => {
       useUi.setState({ blameGutterOpen: true });
@@ -228,7 +228,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     const spans = Array.from(markerRow.querySelectorAll<HTMLTableCellElement>(":scope > td")).map(
       (c) => c.colSpan,
     );
-    expect(spans).toEqual([2, 3]);
+    expect(spans).toEqual([3, 3]);
     const lineRow = document.querySelector("tr[data-left-key][data-right-key]")!;
     expect(spans[0]! + spans[1]!).toBe(lineRow.querySelectorAll(":scope > td").length);
   });

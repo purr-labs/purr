@@ -730,6 +730,7 @@ const THREAD_COLLAPSE_ICON = (
 const NOTE_ICON = <FileText size={12} className={inlineIconClass} aria-hidden="true" />;
 import type {
   BlameLine,
+  BlamePayload,
   AnnotationEvidencePayload,
   CheckAnnotationLevel,
   CodeMove,
@@ -3784,14 +3785,14 @@ export const wrapCharsFor = ({
   charPx: number;
   gutters?: number;
 }): WrapChars => {
-  const codeTotal = Math.max(
-    0,
-    tableWidthPx - gutters * GUTTER_WIDTH - (blameOpen ? BLAME_GUTTER_WIDTH : 0),
-  );
+  const blame = blameOpen ? BLAME_GUTTER_WIDTH : 0;
+  // Unified has one blame column; split has one per side (`splitColumnLayout`).
+  const codeTotal = Math.max(0, tableWidthPx - gutters * GUTTER_WIDTH - blame);
+  const splitTotal = Math.max(0, tableWidthPx - 2 * GUTTER_WIDTH - 2 * blame);
   return {
     unified: charsPerLine(codeTotal, charPx),
-    left: charsPerLine(codeTotal * (splitRatio / 100), charPx),
-    right: charsPerLine(codeTotal * (1 - splitRatio / 100), charPx),
+    left: charsPerLine(splitTotal * (splitRatio / 100), charPx),
+    right: charsPerLine(splitTotal * (1 - splitRatio / 100), charPx),
   };
 };
 
@@ -5348,7 +5349,12 @@ const BLAME_FILE_AT_ICON = <FileCode size={11} aria-hidden="true" />;
 const BLAME_FILE_BEFORE_ICON = <Undo2 size={11} aria-hidden="true" />;
 
 export interface BlameGutterState {
+  /** The head's blame, by head (RIGHT) line number. */
   blameMap: Map<number, BlameLine> | null;
+  /** The base's blame, by base (LEFT) line number. */
+  baseBlameMap?: Map<number, BlameLine> | null;
+  /** The file's path at the base, when it differs from the row's `path` (a rename). */
+  basePath?: string;
   active: boolean;
   /** The repo blamed (`owner/name`, used whole). */
   repoPath?: string;
@@ -5361,6 +5367,17 @@ const DEFAULT_BLAME_GUTTER: BlameGutterState = {
 };
 
 export const BlameGutterContext = createContext<BlameGutterState>(DEFAULT_BLAME_GUTTER);
+
+/** A blame payload's lines, by line number. */
+const useBlameMap = (payload: BlamePayload | undefined): Map<number, BlameLine> | null =>
+  useMemo(
+    () => (payload?.lines ? new Map(payload.lines.map((l) => [l.line, l])) : null),
+    [payload],
+  );
+
+/** A side's blame map: each side is blamed at its own rev, by its own line numbers. */
+const blameMapFor = (state: BlameGutterState, side: Side): Map<number, BlameLine> | null =>
+  (side === "LEFT" ? state.baseBlameMap : state.blameMap) ?? null;
 
 /**
  * Mounted ONLY while `isFirstInRun && isHovered` so unhovered diff rows pay zero
@@ -5428,7 +5445,7 @@ const BlameGutterHoverActions = ({
 };
 
 export const BlameGutterCell = ({
-  path,
+  path: rowPath,
   side,
   line,
   prevLine,
@@ -5438,20 +5455,18 @@ export const BlameGutterCell = ({
   line: number | null;
   prevLine?: number | null;
 }): ReactNode => {
-  const {
-    blameMap,
-    active: blameGutterOpen,
-    repoPath = "",
-    history = "full",
-  } = useContext(BlameGutterContext);
+  const blameGutter = useContext(BlameGutterContext);
+  const { active: blameGutterOpen, repoPath = "", history = "full" } = blameGutter;
   const hoveredBlameOid = useUi((state) => state.hoveredBlameOid);
   const [hasFocus, setHasFocus] = useState(false);
   if (!blameGutterOpen) return null;
-  // The map is the head's blame, by head line number: a LEFT (deleted) line
-  // is not in the head, and its old number would find another line's blame.
-  if (line === null || side !== "RIGHT") {
+  if (line === null) {
     return <td className="blame-col empty" data-side={side} />;
   }
+  // Each side's line number is only meaningful in its own side's blame.
+  const blameMap = blameMapFor(blameGutter, side);
+  // A LEFT line is the base's, under the base's path (the old one, if renamed).
+  const path = side === "LEFT" ? (blameGutter.basePath ?? rowPath) : rowPath;
   const blameLine = blameMap?.get(line);
   if (!blameLine) {
     return <td className="blame-col empty" data-side={side} />;
@@ -5589,10 +5604,10 @@ const GutterCell = ({
   action?: { side: Side; line: number; changed: boolean };
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
-  const { blameMap, active: blameGutterOpen } = useContext(BlameGutterContext);
-  // Head blame, by head line number: only a RIGHT cell's line is one (see `BlameGutterCell`).
+  const blameGutter = useContext(BlameGutterContext);
+  // Each side's blame, by that side's line number (see `BlameGutterCell`).
   const blameLine =
-    blameGutterOpen && side === "RIGHT" && line !== null ? blameMap?.get(line) : undefined;
+    blameGutter.active && line !== null ? blameMapFor(blameGutter, side)?.get(line) : undefined;
   const cellFlags = useUi((state) => {
     const sel = line !== null && inSelection(state.lineSelection, path, side, line) ? 1 : 0;
     const hov =
@@ -5614,7 +5629,9 @@ const GutterCell = ({
       onMouseLeave={() => setHoveredBlameOid(null)}
       onClick={(e) => {
         e.stopPropagation();
-        if (line !== null) openBlame(path, side, line);
+        // A LEFT line blames under the base's path (the old one, if renamed).
+        const blamePath = side === "LEFT" ? (blameGutter.basePath ?? path) : path;
+        if (line !== null) openBlame(blamePath, side, line);
       }}
     />
   ) : null;
@@ -6169,7 +6186,7 @@ const UnifiedRow = memo(function UnifiedRow({
           path={path}
           side={side}
           line={number}
-          prevLine={prevLine ? prevLine.newNumber : null}
+          prevLine={prevLine ? (side === "LEFT" ? prevLine.oldNumber : prevLine.newNumber) : null}
         />
         {oneSided === "removed" ? (
           <td
@@ -6743,7 +6760,7 @@ const SplitCell = ({
   if (!line) {
     return (
       <>
-        {side === "RIGHT" && blameGutterOpen && <td className="blame-col empty" data-side={side} />}
+        {blameGutterOpen && <td className="blame-col empty" data-side={side} />}
         <td className={`num empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
         <td className={`code empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
       </>
@@ -6766,14 +6783,12 @@ const SplitCell = ({
   const isFolded = Boolean(fold && fold.folded !== false);
   return (
     <>
-      {side === "RIGHT" && (
-        <BlameGutterCell
-          path={path}
-          side="RIGHT"
-          line={number}
-          prevLine={prevLine ? prevLine.newNumber : null}
-        />
-      )}
+      <BlameGutterCell
+        path={path}
+        side={side}
+        line={number}
+        prevLine={prevLine ? (side === "LEFT" ? prevLine.oldNumber : prevLine.newNumber) : null}
+      />
       <GutterCell
         path={path}
         side={side}
@@ -6864,6 +6879,7 @@ const SplitRow = memo(function SplitRow({
   path,
   left,
   right,
+  prevLeft,
   prevRight,
   leftMarks,
   rightMarks,
@@ -6876,6 +6892,7 @@ const SplitRow = memo(function SplitRow({
   path: string;
   left: DiffLine | null;
   right: DiffLine | null;
+  prevLeft?: DiffLine | null;
   prevRight?: DiffLine | null;
   /** Each side's intraline marks, from the hunk's layout (`hunkLayout`). */
   leftMarks?: readonly Segment[];
@@ -7024,6 +7041,7 @@ const SplitRow = memo(function SplitRow({
         <SplitCell
           path={path}
           line={left}
+          prevLine={prevLeft}
           side="LEFT"
           notes={leftAnchor === null ? [] : notesAt(noteGroups, "LEFT", leftAnchor)}
           html={leftHtml}
@@ -7143,14 +7161,15 @@ const SplitRows = memo(function SplitRows({
     pair: { left: DiffLine | null; right: DiffLine | null },
     hunkIndex: number,
     key: number,
-    prevRight?: DiffLine | null,
+    prevPair?: { left: DiffLine | null; right: DiffLine | null },
   ): ReactNode => (
     <SplitRow
       key={key}
       path={path}
       left={pair.left}
       right={pair.right}
-      prevRight={prevRight}
+      prevLeft={prevPair?.left}
+      prevRight={prevPair?.right}
       leftMarks={pair.left ? marksByHunk[hunkIndex]?.get(pair.left) : undefined}
       rightMarks={pair.right ? marksByHunk[hunkIndex]?.get(pair.right) : undefined}
       placements={placements}
@@ -7208,7 +7227,7 @@ const SplitRows = memo(function SplitRows({
                   pair,
                   chunk.hunkIndex,
                   pairIndex,
-                  pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1]?.right,
+                  pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1],
                 ),
               )
             }
@@ -7388,7 +7407,7 @@ type SplitColumn = "gutter" | "code" | "blame";
 const splitColumnLayout = (
   blameOpen: boolean,
 ): { left: readonly SplitColumn[]; right: readonly SplitColumn[] } => ({
-  left: ["gutter", "code"],
+  left: blameOpen ? ["blame", "gutter", "code"] : ["gutter", "code"],
   right: blameOpen ? ["blame", "gutter", "code"] : ["gutter", "code"],
 });
 
@@ -7422,7 +7441,7 @@ export const SplitColgroup = ({
    * plain px on every resize frame without going through React. */
   colgroupRef?: RefObject<HTMLTableColElement | null>;
 }): ReactNode => {
-  const blameExtra = blameOpen ? BLAME_GUTTER_WIDTH : 0;
+  const blameExtra = blameOpen ? 2 * BLAME_GUTTER_WIDTH : 0;
   let leftCode: number | string;
   let rightCode: number | string;
   if (tableWidthPx !== null) {
@@ -8043,7 +8062,7 @@ const useDiffTableGeometry = ({
     const ratio = ratioRef.current;
     if (currentView !== "split") return;
     lastPaintedWidthRef.current = widthPx;
-    const blameExtra = blameOpen ? BLAME_GUTTER_WIDTH : 0;
+    const blameExtra = blameOpen ? 2 * BLAME_GUTTER_WIDTH : 0;
     // Columns: blame-adjusted (mirrors `SplitColgroup`).
     const colTotal = Math.max(0, widthPx - 2 * GUTTER_WIDTH - blameExtra);
     const left = colTotal * (ratio / 100);
@@ -8054,10 +8073,10 @@ const useDiffTableGeometry = ({
     const barRight = barTotal - barLeft;
     const cols = colgroupRef.current?.children;
     if (cols) {
-      // [gutter, leftCode, (blame), gutter, rightCode] — same order the
-      // measured branch of `SplitColgroup` emits.
-      const leftCol = cols[1];
-      const rightCol = cols[blameOpen ? 4 : 3];
+      // [(blame), gutter, leftCode, (blame), gutter, rightCode] — same order
+      // the measured branch of `SplitColgroup` emits.
+      const leftCol = cols[blameOpen ? 2 : 1];
+      const rightCol = cols[blameOpen ? 5 : 3];
       if (leftCol instanceof HTMLElement) leftCol.style.width = `${left}px`;
       if (rightCol instanceof HTMLElement) rightCol.style.width = `${right}px`;
     }
@@ -8904,14 +8923,27 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
     ) : null;
 
   const fileBlame = useRepoFileBlame(repoPath, path, oid, blameGutterOpen);
-  const blameMap = useMemo(() => {
-    if (!fileBlame.data?.lines) return null;
-    return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
-  }, [fileBlame.data]);
+  const blameMap = useBlameMap(fileBlame.data);
+  // The LEFT side is blamed at the diff's own left rev, under its old path.
+  const basePath = file.oldPath ?? path;
+  const baseBlame = useRepoFileBlame(
+    repoPath,
+    basePath,
+    diffRevs.left,
+    blameGutterOpen && file.status !== "added",
+  );
+  const baseBlameMap = useBlameMap(baseBlame.data);
   const blameHistory = fileBlame.data?.history ?? "full";
   const blameGutter = useMemo(
-    () => ({ blameMap, active: blameGutterOpen, repoPath, history: blameHistory }),
-    [blameMap, blameGutterOpen, repoPath, blameHistory],
+    () => ({
+      blameMap,
+      baseBlameMap,
+      basePath,
+      active: blameGutterOpen,
+      repoPath,
+      history: blameHistory,
+    }),
+    [blameMap, baseBlameMap, basePath, blameGutterOpen, repoPath, blameHistory],
   );
   const tableDataAttrs = useMemo(
     (): DiffTableDataAttrs => ({
@@ -9037,10 +9069,15 @@ export const FileDiffBody = memo(function FileDiffBody({
   const rowRevs = diff.data?.revs ?? null;
   const blameRev = rowRevs?.right ?? null;
   const fileBlame = useFileBlame(path, blameRev, blameGutterOpen);
-  const blameMap = useMemo(() => {
-    if (!fileBlame.data?.lines) return null;
-    return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
-  }, [fileBlame.data]);
+  const blameMap = useBlameMap(fileBlame.data);
+  // The LEFT side is blamed at the rows' own left rev, under its old path.
+  const blameBasePath = file?.oldPath ?? path;
+  const baseBlame = useFileBlame(
+    blameBasePath,
+    rowRevs?.left ?? null,
+    blameGutterOpen && file !== null && file.status !== "added",
+  );
+  const baseBlameMap = useBlameMap(baseBlame.data);
   const blameRepoPath = pr?.repoPath ?? session?.repo ?? "";
   const blameHistory = fileBlame.data?.history ?? "full";
   // Every mounted row and cell reads this context: a fresh object per render
@@ -9049,11 +9086,13 @@ export const FileDiffBody = memo(function FileDiffBody({
   const blameGutter = useMemo(
     () => ({
       blameMap,
+      baseBlameMap,
+      basePath: blameBasePath,
       active: blameGutterOpen,
       repoPath: blameRepoPath,
       history: blameHistory,
     }),
-    [blameMap, blameGutterOpen, blameRepoPath, blameHistory],
+    [blameMap, baseBlameMap, blameBasePath, blameGutterOpen, blameRepoPath, blameHistory],
   );
 
   const isHeadScope = !scope || scope === "head";
