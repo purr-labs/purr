@@ -1,0 +1,168 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { artifactFingerprint } from "../src/artifacts/identity.ts";
+import { relationOf, summarize, type RelationContext } from "../src/artifacts/summaries.ts";
+import type { ProviderArtifact } from "../src/providers/operations.ts";
+
+const C1 = "198e71ce2327f6a36b6701f9bce1c1206907bf0f";
+const C2 = "c1f7f3f9ac1ef40d0c2f05e0f874bd1bf2ea7480";
+const C3 = "2c64f7feefb6ede471694910256e9c62cff037ca";
+const HEAD = "0ef5e5ff238c9648b3ad918aaecf7413dc0ea07e";
+const SESSION = [C1, C2, C3, HEAD];
+
+const art = (
+  number: number | null,
+  commitOid: string | null,
+  extra: Partial<ProviderArtifact> = {},
+): ProviderArtifact => ({
+  id: `art-${number}`,
+  number,
+  format: "markdown",
+  name: `Artifact ${number}`,
+  body: `body ${number} @ ${commitOid}`,
+  commitOid,
+  creator: { login: "dev", isBot: false },
+  updatedBy: { login: "dev", isBot: false },
+  createdAt: "2026-12-15T00:00:00Z",
+  updatedAt: "2026-12-15T01:00:00Z",
+  webUrl: null,
+  ...extra,
+});
+
+// §11: newest version of each artifact (the `all` list).
+const NEWEST = [
+  art(1, HEAD),
+  art(2, null),
+  art(3, HEAD),
+  art(4, HEAD),
+  art(5, C1),
+  art(6, HEAD),
+  art(7, HEAD),
+  art(8, HEAD),
+  art(9, HEAD),
+];
+const at = (n: number, c: string | null) => art(n, c);
+
+const ctx = (commit: string, over: Partial<RelationContext> = {}): RelationContext => ({
+  commit,
+  displayedHead: HEAD,
+  sessionCommits: SESSION,
+  commitsComplete: true,
+  upstreamHead: null,
+  ...over,
+});
+
+const byNumber = (list: ReturnType<typeof summarize>, n: number) => {
+  const s = list.find((x) => x.number === n);
+  if (!s) throw new Error(`no artifact ${n}`);
+  return s;
+};
+
+void test("relationOf: a revision equal to the upstream head is newer-upstream", () => {
+  const up = "f".repeat(40);
+  assert.deepEqual(relationOf(up, ctx(HEAD, { upstreamHead: up })), {
+    relation: "newer-upstream",
+    commitsBehind: null,
+  });
+});
+
+void test("relationOf: revision outside an incomplete commit list is unknown-commit, never newer-upstream", () => {
+  const stranger = "a".repeat(40);
+  const partial = ctx(HEAD, {
+    sessionCommits: [HEAD],
+    commitsComplete: false,
+    upstreamHead: "b".repeat(40),
+  });
+  assert.deepEqual(relationOf(stranger, partial), {
+    relation: "unknown-commit",
+    commitsBehind: null,
+  });
+  // Even when the commit list is complete, an unknown non-upstream oid is unknown-commit.
+  assert.deepEqual(relationOf(stranger, ctx(HEAD)), {
+    relation: "unknown-commit",
+    commitsBehind: null,
+  });
+});
+
+void test("relationOf: older C: an artifact at a later session commit is other-commit with null count", () => {
+  assert.deepEqual(relationOf(HEAD, ctx(C2)), { relation: "other-commit", commitsBehind: null });
+});
+
+void test("relationOf: null revision is pr-wide; the commit itself is this-commit", () => {
+  assert.deepEqual(relationOf(null, ctx(HEAD)), { relation: "pr-wide", commitsBehind: null });
+  assert.deepEqual(relationOf(HEAD, ctx(HEAD)), { relation: "this-commit", commitsBehind: null });
+});
+
+void test("summarize: C = 198e71c: 4 and 5 this-commit; 2 pr-wide; 1,3,6–9 selected null", () => {
+  const selected = [at(2, null), at(4, C1), at(5, C1)];
+  const out = summarize(selected, NEWEST, ctx(C1));
+  assert.equal(byNumber(out, 4).selected?.relation, "this-commit");
+  assert.equal(byNumber(out, 5).selected?.relation, "this-commit");
+  assert.equal(byNumber(out, 2).selected?.relation, "pr-wide");
+  for (const n of [1, 3, 6, 7, 8, 9]) assert.equal(byNumber(out, n).selected, null);
+  // 4's newest is at head, which is later than C: other-commit with no count.
+  assert.equal(byNumber(out, 4).newest.relation, "other-commit");
+  assert.equal(byNumber(out, 4).newest.commitsBehind, null);
+  assert.equal(byNumber(out, 4).newest.revision, HEAD);
+});
+
+void test("summarize: C = head: 5 other-commit, 3 commits behind; 1 this-commit", () => {
+  const selected = [
+    at(1, HEAD),
+    at(2, null),
+    at(3, HEAD),
+    at(4, HEAD),
+    at(6, HEAD),
+    at(7, HEAD),
+    at(8, HEAD),
+    at(9, HEAD),
+  ];
+  const out = summarize(selected, NEWEST, ctx(HEAD));
+  assert.equal(byNumber(out, 1).selected?.relation, "this-commit");
+  const five = byNumber(out, 5);
+  assert.equal(five.selected, null);
+  assert.equal(five.newest.relation, "other-commit");
+  assert.equal(five.newest.commitsBehind, 3);
+});
+
+void test("summarize: C = c1f7f3f: 3 this-commit; 4 selected null with newest at head", () => {
+  const out = summarize([at(2, null), at(3, C2)], NEWEST, ctx(C2));
+  assert.equal(byNumber(out, 3).selected?.relation, "this-commit");
+  const four = byNumber(out, 4);
+  assert.equal(four.selected, null);
+  assert.equal(four.newest.revision, HEAD);
+});
+
+void test("summarize: discovery: selected null everywhere; sorted by number, nulls last", () => {
+  const shuffled = [art(null, null, { id: "z" }), NEWEST[4]!, NEWEST[0]!, NEWEST[2]!];
+  const out = summarize(null, shuffled, ctx(HEAD));
+  assert.deepEqual(
+    out.map((s) => s.number),
+    [1, 3, 5, null],
+  );
+  assert.equal(
+    out.every((s) => s.selected === null),
+    true,
+  );
+});
+
+void test("summarize: key is the provider id; size is the UTF-8 byte length; fingerprint per version", () => {
+  const a = art(9, HEAD, { body: "Résumé 東京" });
+  const out = summarize(null, [a], ctx(HEAD));
+  const s = out[0]!;
+  assert.equal(s.key, a.id);
+  assert.equal(s.newest.size, Buffer.byteLength("Résumé 東京"));
+  assert.notEqual(s.newest.size, "Résumé 東京".length);
+  assert.equal(s.newest.fingerprint, artifactFingerprint(a));
+  assert.equal(s.newest.title, a.name);
+  assert.deepEqual(s.newest.createdBy, a.creator);
+  assert.deepEqual(s.newest.updatedBy, a.updatedBy);
+});
+
+void test("summarize: selected present but missing from newest (race) uses selected as newest", () => {
+  const sel = art(4, C1);
+  const out = summarize([sel], [], ctx(C1));
+  assert.equal(out.length, 1);
+  assert.equal(out[0]!.selected?.fingerprint, artifactFingerprint(sel));
+  assert.equal(out[0]!.newest.fingerprint, artifactFingerprint(sel));
+});
