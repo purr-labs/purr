@@ -95,6 +95,8 @@ const ALLOWED_ATTR: string[] = [
   "checked",
   "class",
   "colspan",
+  // A task checkbox's source line (`markdown.ts`'s task-list plugin); digits on <input> only.
+  "data-task-line",
   "disabled",
   "height",
   "href",
@@ -288,6 +290,12 @@ if (typeof purify.addHook === "function") {
             return url.length > 0 && isAllowedUrl(url);
           });
         if (!valid) {
+          hookEvent.keepAttr = false;
+        }
+      }
+
+      if (hookEvent.attrName === "data-task-line") {
+        if (_currentNode.tagName !== "INPUT" || !/^\d+$/.test(hookEvent.attrValue)) {
           hookEvent.keepAttr = false;
         }
       }

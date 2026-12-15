@@ -297,10 +297,13 @@ const taskListPlugin = (md: MarkdownItInstance): void => {
       firstChild.content = firstChild.content.slice(match[0].length);
 
       const isChecked = match[1]!.toLowerCase() === "x";
+      // The item's source line, so a click can flip exactly that `[ ]` (`toggleTaskLine`).
+      const line = inlineToken.map?.[0];
+      const lineAttr = line === undefined ? "" : ` data-task-line="${line}"`;
       const checkbox = new state.Token("html_inline", "", 0);
-      checkbox.content = isChecked
-        ? '<input class="task-list-item-checkbox" type="checkbox" disabled checked> '
-        : '<input class="task-list-item-checkbox" type="checkbox" disabled> ';
+      checkbox.content = `<input class="task-list-item-checkbox" type="checkbox" disabled${
+        isChecked ? " checked" : ""
+      }${lineAttr}> `;
 
       inlineToken.children.unshift(checkbox);
     }

@@ -1,0 +1,38 @@
+import { describe, expect, it } from "vitest";
+
+import { toggleTaskLine } from "./taskList.ts";
+
+describe("toggleTaskLine", () => {
+  it("ticks and unticks the named line only", () => {
+    expect(toggleTaskLine("- [ ] a\n- [ ] b", 1, true)).toBe("- [ ] a\n- [x] b");
+    expect(toggleTaskLine("- [x] a\n- [X] b", 1, false)).toBe("- [x] a\n- [ ] b");
+  });
+
+  it("refuses a line already in the asked-for state", () => {
+    expect(toggleTaskLine("- [ ] a\n- [ ] b", 1, false)).toBeNull();
+    expect(toggleTaskLine("- [x] a", 0, true)).toBeNull();
+  });
+
+  it("keeps CRLF line endings", () => {
+    expect(toggleTaskLine("- [ ] a\r\n- [ ] b\r\n", 0, true)).toBe("- [x] a\r\n- [ ] b\r\n");
+  });
+
+  it("handles nested, ordered, starred, plus and quoted items", () => {
+    for (const [line, ticked] of [
+      ["  - [ ] n", "  - [x] n"],
+      ["1. [ ] o", "1. [x] o"],
+      ["3) [ ] o", "3) [x] o"],
+      ["> - [ ] q", "> - [x] q"],
+      ["* [ ] s", "* [x] s"],
+      ["+ [ ] p", "+ [x] p"],
+    ] as const) {
+      expect(toggleTaskLine(line, 0, true)).toBe(ticked);
+    }
+  });
+
+  it("refuses a line that is not a task, or out of range", () => {
+    expect(toggleTaskLine("text [ ] no", 0, true)).toBeNull();
+    expect(toggleTaskLine("- [ ] a", 1, true)).toBeNull();
+    expect(toggleTaskLine("- [ ] a", -1, true)).toBeNull();
+  });
+});

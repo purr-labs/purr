@@ -65,6 +65,15 @@ describe("markdown — GFM constructs", () => {
       expect(inputs[1]?.hasAttribute("checked")).toBe(true);
       expect(inputs.every((i) => i.hasAttribute("disabled"))).toBe(true);
     });
+
+    it("tags each task checkbox with its source line, and none inside a code fence", () => {
+      const host = parse("intro\n\n- [ ] a\n  - [x] b\n\n```\n- [ ] not a task\n```\n1. [ ] c");
+      const lines = [...host.querySelectorAll("input[data-task-line]")].map((i) =>
+        i.getAttribute("data-task-line"),
+      );
+      expect(lines).toEqual(["2", "3", "8"]);
+      expect(host.querySelectorAll('input[type="checkbox"]')).toHaveLength(3);
+    });
   });
 
   describe("inline constructs the old pipeline lacked", () => {
