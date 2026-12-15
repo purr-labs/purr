@@ -488,6 +488,8 @@ export interface ChangeOperations {
   description(): Promise<string>;
   /** Replaces the change's description with `body`. */
   setDescription(body: string): Promise<void>;
+  /** Marks the change draft (`true`) or ready for review (`false`). Refused without `draftState`. */
+  setDraft(draft: boolean): Promise<void>;
   /** The change's conversation events (submitted reviews and the like), oldest first. */
   timeline(): Promise<TimelineEventPayload[]>;
   /**

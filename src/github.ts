@@ -5570,6 +5570,40 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       );
     };
 
+    /** Marks a draft pull request ready for review. */
+    const markPullRequestReadyForReview = async (pullRequestId: string): Promise<void> => {
+      const lease = await getLease();
+      await graphql(
+        lease,
+        `
+          mutation ($input: MarkPullRequestReadyForReviewInput!) {
+            markPullRequestReadyForReview(input: $input) {
+              clientMutationId
+            }
+          }
+        `,
+        { input: { pullRequestId } },
+        { write: true },
+      );
+    };
+
+    /** Converts an open pull request back to a draft. */
+    const convertPullRequestToDraft = async (pullRequestId: string): Promise<void> => {
+      const lease = await getLease();
+      await graphql(
+        lease,
+        `
+          mutation ($input: ConvertPullRequestToDraftInput!) {
+            convertPullRequestToDraft(input: $input) {
+              clientMutationId
+            }
+          }
+        `,
+        { input: { pullRequestId } },
+        { write: true },
+      );
+    };
+
     const requestReview = async (pullRequestId: string, login: string): Promise<void> => {
       const userId = await resolveUserId(login);
       const lease = await getLease();
@@ -6958,6 +6992,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       unresolveReviewThread,
       getPullRequestBody,
       updatePullRequestBody,
+      markPullRequestReadyForReview,
+      convertPullRequestToDraft,
       requestReview,
       removeReviewRequest,
       addAssignee,

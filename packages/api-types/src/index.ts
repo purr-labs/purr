@@ -1996,6 +1996,11 @@ export interface DescriptionPayload {
   body: string;
 }
 
+/** The POST /api/pr/.../review/draft request body: `true` converts to draft, `false` marks ready. */
+export interface DraftBody {
+  draft: boolean;
+}
+
 /** The PATCH /api/pr/.../review/description request body. */
 export interface DescriptionPatchBody {
   body: string;

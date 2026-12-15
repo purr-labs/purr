@@ -731,6 +731,8 @@ const openDemoChange = async (
         state.description = body;
         touch();
       }),
+    // The demo's column has no `draftState`: the draft routes refuse before reaching it.
+    setDraft: async () => requireCapability(capabilities, "draftState"),
     timeline: async () => structuredClone(state.timeline),
     pendingReview: async () => (state.pending === null ? null : { ...state.pending }),
     startReview: ({ body, comments = [] }) =>

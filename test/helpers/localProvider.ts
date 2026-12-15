@@ -840,6 +840,7 @@ export const createLocalProvider = ({
         description = body;
         touch();
       },
+      setDraft: async () => requireCapability(capabilities, "draftState"),
       timeline: async () => structuredClone(timeline),
       pendingReview: async () => (pending === null ? null : { ...pending }),
       // Each write does its git reads first, then checks the review and changes the state in one

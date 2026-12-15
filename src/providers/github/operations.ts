@@ -114,6 +114,8 @@ export type GitHubOperationsClient = Pick<
   | "deleteIssueComment"
   | "getPullRequestBody"
   | "updatePullRequestBody"
+  | "markPullRequestReadyForReview"
+  | "convertPullRequestToDraft"
   | "listTimeline"
   | "getPendingReview"
   | "updatePendingReviewBody"
@@ -496,6 +498,13 @@ export const githubChangeOperations = (
     deleteConversationComment: (commentId) => gh.deleteIssueComment(commentId),
     description: async () => gh.getPullRequestBody((await target()).pullRequestId),
     setDescription: async (body) => gh.updatePullRequestBody((await target()).pullRequestId, body),
+    setDraft: async (draft) => {
+      requireCapability(capabilities, "draftState");
+      const { pullRequestId } = await target();
+      await (draft
+        ? gh.convertPullRequestToDraft(pullRequestId)
+        : gh.markPullRequestReadyForReview(pullRequestId));
+    },
     timeline: () => gh.listTimeline(bound.repo, bound.number, capabilities),
     pendingReview: () => {
       if (!capabilities.batchedReview) return Promise.resolve(null);

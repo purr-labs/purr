@@ -444,6 +444,7 @@ import type {
   DependencyScreenPayload,
   DependencyScreenRequestItem,
   DescriptionPatchBody,
+  DraftBody,
   DescriptionPatchResult,
   DescriptionPayload,
   RabbitHoleDirection,
@@ -1616,6 +1617,13 @@ export const asReviewerRequestBody = (body: unknown): ReviewerRequestBody => {
 export interface LoginBody {
   login: string;
 }
+
+export const asDraftBody = (body: unknown): DraftBody => {
+  if (!isRecord(body) || typeof body.draft !== "boolean") {
+    throw new BadRequest("expected boolean property 'draft'");
+  }
+  return { draft: body.draft };
+};
 
 export const asLoginBody = (body: unknown): LoginBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
@@ -12636,6 +12644,35 @@ export const startServer = async ({
           let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
           await withOwnMutation(ref, async () => {
             await changeOperationsOf(session, gh!, hostCapabilities()).assign(login);
+            ackStamp = checksWriteStamp(ref, session, lease!);
+            await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+          });
+          return { ...poller.checks(ref), ackStamp };
+        },
+      },
+    },
+
+    /** Marks the PR ready for review (`{ draft: false }`) or converts it to draft (`{ draft: true }`). */
+    "POST review/draft": {
+      needs: ["draftState"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          _url,
+          body,
+          _scopes,
+          _op,
+          _req,
+          gh,
+          lease,
+        ): Promise<PrChecksPayload> => {
+          const { draft } = asDraftBody(body);
+          requireOnline();
+          let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
+          await withOwnMutation(ref, async () => {
+            await changeOperationsOf(session, gh!, hostCapabilities()).setDraft(draft);
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
