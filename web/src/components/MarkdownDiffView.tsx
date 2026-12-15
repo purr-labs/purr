@@ -12,11 +12,11 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { Circle, Square } from "lucide-react";
+import { Circle, Link2, Square } from "lucide-react";
 import { useQueries } from "@tanstack/react-query";
+import { useShallow } from "zustand/react/shallow";
 import { escapeHtml, escapeHtmlWithSwatches } from "@purr/highlight";
 import {
-  prApiPath,
   type DiffFile,
   type DiffResponse,
   type MarksPayload,
@@ -41,10 +41,13 @@ import {
   resolveRenderedMarkSpan,
   tableRowFindText,
   type MarkdownDiffModel,
+  type MarkdownSideContext,
   type RenderedMarkdownLine,
   type SplitMarkdownRow,
 } from "../lib/markdownDiff.ts";
 import { markRanges } from "../lib/markRanges.ts";
+import { jumpToMermaidSourceLine, useMermaidSemanticDiff } from "../lib/useMermaidSemanticDiff.ts";
+import { createPanZoomSyncGroup } from "../lib/usePanZoom.ts";
 import { queryLineElement } from "../lib/panels.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
 import { resolveCommentLink } from "../lib/commentLinkTarget.ts";
@@ -71,8 +74,9 @@ import { inSelection } from "../lib/lineSelection.ts";
 import { focusOn, lineDraftKey, useUi, type RenderedDiffViewMode } from "../store.ts";
 import { useTheme } from "../theme.ts";
 import { css, cva } from "styled-system/css";
-import { Button, Segmented } from "@/ui";
-import { Notice } from "@/ui";
+import { Badge, Button, Notice, Segmented, Toggle } from "@/ui";
+import { MermaidDiagram } from "./MermaidDiagram.tsx";
+import { MermaidHighlightDiffToggle } from "./MermaidDiffView.tsx";
 import {
   AnnotationRows,
   AnnotationsContext,
@@ -116,6 +120,862 @@ import {
   type PlacementFile,
 } from "./DiffPane.tsx";
 import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
+import { useReadScope } from "../lib/readScope.tsx";
+import { judgedImageUrl, useMintedRender, type ImageResolve } from "../queries/assetUrls.ts";
+import { useNoAccount, usePrIncarnation } from "../queries/acting.ts";
+import { changeRawUrl, repoRawUrl } from "../queries/raw.ts";
+
+const mermaidPreviewCellClass = css({
+  paddingBlock: "3",
+  paddingInline: "4",
+  verticalAlign: "top",
+});
+
+const mermaidPreviewHeaderClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "3",
+  paddingBlockEnd: "2",
+});
+
+const mermaidPreviewMetaClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  fontSize: "small",
+  color: "text.muted",
+});
+
+const mermaid2UpClass = css({
+  display: "flex",
+  gap: "4",
+  flexWrap: "wrap",
+});
+
+const mermaid2UpPaneClass = css({
+  flex: "[1]",
+  minWidth: "[260px]",
+  display: "flex",
+  flexDirection: "column",
+  gap: "1.5",
+});
+
+const mermaid2UpLabelRecipe = cva({
+  base: {
+    fontSize: "small",
+    fontWeight: "semibold",
+  },
+  variants: {
+    tone: {
+      removed: { color: "red" },
+      added: { color: "green" },
+    },
+  },
+});
+
+interface MermaidFenceGroup {
+  /** Stable key for source-expansion toggles (content + fence identity, not positional blockId). */
+  stableKey: string;
+  /** Line IDs (unified) or split row IDs (split) belonging exclusively to this Mermaid fence. */
+  memberIds: ReadonlySet<string>;
+  /** First member ID in document order where the preview row is inserted. */
+  firstMemberId: string;
+  before: string | null;
+  after: string | null;
+  status: "unchanged" | "added" | "removed" | "edited";
+  /** True when one side is Mermaid and the paired side is a non-Mermaid code fence (never collapse). */
+  isMixedLanguage: boolean;
+  /** Combined base source range across all lines in this fence. */
+  leftRange: readonly [number, number] | null;
+  /** Combined head source range across all lines in this fence. */
+  rightRange: readonly [number, number] | null;
+  /** Exact 1-based first body line of the base fence (unwidened by list markers). */
+  leftBodyStartLine: number | null;
+  /** Exact 1-based first body line of the head fence (unwidened by list markers). */
+  rightBodyStartLine: number | null;
+}
+
+const mergeRange = (
+  current: readonly [number, number] | null,
+  next: readonly [number, number] | null | undefined,
+): readonly [number, number] | null => {
+  if (!next) return current;
+  if (!current) return [next[0], next[1]];
+  return [Math.min(current[0], next[0]), Math.max(current[1], next[1])];
+};
+
+const fenceIdentityForLine = (line: RenderedMarkdownLine): string | null => {
+  const fm = line.fenceMeta;
+  if (!fm || (!fm.isMermaid && !fm.leftIsMermaid)) return null;
+  if (fm.leftFenceId !== undefined) {
+    return `pair:${fm.leftFenceId}|${fm.fenceId}`;
+  }
+  return line.status === "removed" ? `left:${fm.fenceId}` : `right:${fm.fenceId}`;
+};
+
+const fenceIdentityForSplitRow = (row: SplitMarkdownRow): string | null => {
+  const lfm = row.left?.fenceMeta;
+  const rfm = row.right?.fenceMeta;
+  const leftMermaid = Boolean(lfm?.isMermaid);
+  const rightMermaid = Boolean(rfm?.isMermaid);
+  if (!leftMermaid && !rightMermaid) return null;
+  if (lfm && rfm) return `pair:${lfm.fenceId}|${rfm.fenceId}`;
+  if (lfm) return `left:${lfm.fenceId}`;
+  return `right:${rfm!.fenceId}`;
+};
+
+const buildStableMermaidKey = (
+  docScope: string,
+  before: string | null,
+  after: string | null,
+  occurrence: number,
+): string => `${docScope}\0${occurrence}\0${before ?? ""}\0${after ?? ""}`;
+
+interface MermaidDraftGroup {
+  ident: string;
+  memberIds: Set<string>;
+  firstMemberId: string;
+  before: string | null;
+  after: string | null;
+  isMixedLanguage: boolean;
+  leftRange: readonly [number, number] | null;
+  rightRange: readonly [number, number] | null;
+  leftBodyStartLine: number | null;
+  rightBodyStartLine: number | null;
+}
+
+const finalizeMermaidDrafts = (
+  drafts: readonly MermaidDraftGroup[],
+  docScope: string,
+): readonly MermaidFenceGroup[] => {
+  const contentCounts = new Map<string, number>();
+  return drafts
+    .filter((d) => d.before !== null || d.after !== null)
+    .map((d) => {
+      const contentSig = `${d.before ?? ""}\0${d.after ?? ""}`;
+      const occ = contentCounts.get(contentSig) ?? 0;
+      contentCounts.set(contentSig, occ + 1);
+      const status: MermaidFenceGroup["status"] =
+        d.before === null
+          ? "added"
+          : d.after === null
+            ? "removed"
+            : d.before.trim() === d.after.trim()
+              ? "unchanged"
+              : "edited";
+      return {
+        stableKey: buildStableMermaidKey(docScope, d.before, d.after, occ),
+        memberIds: d.memberIds,
+        firstMemberId: d.firstMemberId,
+        before: d.before,
+        after: d.after,
+        status,
+        isMixedLanguage: d.isMixedLanguage,
+        leftRange: d.leftRange,
+        rightRange: d.rightRange,
+        leftBodyStartLine: d.leftBodyStartLine,
+        rightBodyStartLine: d.rightBodyStartLine,
+      };
+    });
+};
+
+/**
+ * Groups Mermaid fence lines in Unified view by actual fence identity (never by
+ * `blockId`), so surrounding list items and sibling fences inside the same
+ * Markdown block stay untouched, and mixed-language transitions (`mermaid` <->
+ * `ts`) are flagged so source rows remain visible.
+ */
+const collectUnifiedMermaidGroups = (
+  lines: readonly RenderedMarkdownLine[],
+  docScope: string,
+): readonly MermaidFenceGroup[] => {
+  const drafts: MermaidDraftGroup[] = [];
+  const byIdent = new Map<string, MermaidDraftGroup>();
+  const aliasToDraft = new Map<string, MermaidDraftGroup>();
+
+  for (const line of lines) {
+    const ident = fenceIdentityForLine(line);
+    if (!ident) continue;
+    const fm = line.fenceMeta!;
+    let draft =
+      byIdent.get(ident) ??
+      (fm.leftFenceId ? aliasToDraft.get(`L:${fm.leftFenceId}`) : undefined) ??
+      aliasToDraft.get(line.status === "removed" ? `L:${fm.fenceId}` : `R:${fm.fenceId}`);
+    if (!draft) {
+      draft = {
+        ident,
+        memberIds: new Set(),
+        firstMemberId: line.id,
+        before: null,
+        after: null,
+        isMixedLanguage: false,
+        leftRange: null,
+        rightRange: null,
+        leftBodyStartLine: null,
+        rightBodyStartLine: null,
+      };
+      drafts.push(draft);
+      byIdent.set(ident, draft);
+    }
+    if (fm.leftFenceId) aliasToDraft.set(`L:${fm.leftFenceId}`, draft);
+    if (line.status === "removed") aliasToDraft.set(`L:${fm.fenceId}`, draft);
+    else aliasToDraft.set(`R:${fm.fenceId}`, draft);
+
+    draft.memberIds.add(line.id);
+    draft.leftRange = mergeRange(draft.leftRange, line.leftRange);
+    draft.rightRange = mergeRange(draft.rightRange, line.rightRange);
+
+    if (fm.leftFenceId !== undefined && Boolean(fm.leftIsMermaid) !== Boolean(fm.isMermaid)) {
+      draft.isMixedLanguage = true;
+    }
+    if (draft.before === null) {
+      if (fm.leftIsMermaid && fm.leftFullFenceText !== undefined) {
+        draft.before = fm.leftFullFenceText;
+        draft.leftBodyStartLine = fm.leftBodyStartLine ?? null;
+      } else if (fm.isMermaid && (line.status === "removed" || line.status === "unchanged")) {
+        draft.before = fm.fullFenceText;
+        draft.leftBodyStartLine =
+          line.status === "removed"
+            ? (fm.bodyStartLine ?? null)
+            : (fm.leftBodyStartLine ?? fm.bodyStartLine ?? null);
+      }
+    }
+    if (draft.after === null && fm.isMermaid && line.status !== "removed") {
+      draft.after = fm.fullFenceText;
+      draft.rightBodyStartLine = fm.bodyStartLine ?? null;
+    }
+  }
+
+  return finalizeMermaidDrafts(drafts, docScope);
+};
+
+const collectSplitMermaidGroups = (
+  splitRows: readonly SplitMarkdownRow[],
+  docScope: string,
+): readonly MermaidFenceGroup[] => {
+  const drafts: MermaidDraftGroup[] = [];
+  const byIdent = new Map<string, MermaidDraftGroup>();
+  const aliasToDraft = new Map<string, MermaidDraftGroup>();
+
+  for (const row of splitRows) {
+    const ident = fenceIdentityForSplitRow(row);
+    if (!ident) continue;
+    const lfm = row.left?.fenceMeta;
+    const rfm = row.right?.fenceMeta;
+    let draft =
+      byIdent.get(ident) ??
+      (lfm ? aliasToDraft.get(`L:${lfm.fenceId}`) : undefined) ??
+      (rfm ? aliasToDraft.get(`R:${rfm.fenceId}`) : undefined);
+    if (!draft) {
+      draft = {
+        ident,
+        memberIds: new Set(),
+        firstMemberId: row.id,
+        before: null,
+        after: null,
+        isMixedLanguage: false,
+        leftRange: null,
+        rightRange: null,
+        leftBodyStartLine: null,
+        rightBodyStartLine: null,
+      };
+      drafts.push(draft);
+      byIdent.set(ident, draft);
+    }
+    if (lfm) aliasToDraft.set(`L:${lfm.fenceId}`, draft);
+    if (rfm) aliasToDraft.set(`R:${rfm.fenceId}`, draft);
+
+    draft.memberIds.add(row.id);
+    draft.leftRange = mergeRange(draft.leftRange, row.left?.leftRange);
+    draft.rightRange = mergeRange(draft.rightRange, row.right?.rightRange);
+
+    if (lfm && rfm && Boolean(lfm.isMermaid) !== Boolean(rfm.isMermaid)) {
+      draft.isMixedLanguage = true;
+    }
+    if (draft.before === null && lfm?.isMermaid) {
+      draft.before = lfm.fullFenceText;
+      draft.leftBodyStartLine = lfm.bodyStartLine ?? null;
+    }
+    if (draft.after === null && rfm?.isMermaid) {
+      draft.after = rfm.fullFenceText;
+      draft.rightBodyStartLine = rfm.bodyStartLine ?? null;
+    }
+  }
+
+  return finalizeMermaidDrafts(drafts, docScope);
+};
+
+const rangeContainsKey = (
+  range: readonly [number, number] | null,
+  side: Side,
+  key: string | null,
+): boolean => {
+  if (!range || !key) return false;
+  const prefix = `${side}:`;
+  if (!key.startsWith(prefix)) return false;
+  const n = Number(key.slice(prefix.length));
+  return Number.isFinite(n) && n >= range[0] && n <= range[1];
+};
+
+const rangeOverlapsLines = (
+  range: readonly [number, number] | null,
+  lo: number,
+  hi: number,
+): boolean => range !== null && range[0] <= hi && range[1] >= lo;
+
+const groupHasSourceFeedback = (
+  group: MermaidFenceGroup,
+  placements: ThreadPlacements,
+  draftPlacements: DraftPlacements,
+  annotationPlacements: AnnotationPlacements,
+  noteGroups: Map<string, NotePayload[]>,
+  dependencyItems: ReadonlyMap<string, readonly unknown[]>,
+): boolean => {
+  if (group.leftRange) {
+    for (let ln = group.leftRange[0]; ln <= group.leftRange[1]; ln++) {
+      if (threadsAt(placements.groups, "LEFT", ln).length > 0) return true;
+      if (draftPlacements.groups.has(`LEFT:${ln}`)) return true;
+      if (notesAt(noteGroups, "LEFT", ln).length > 0) return true;
+      if (annotationsAt(annotationPlacements, ln, null).items.length > 0) return true;
+    }
+  }
+  if (group.rightRange) {
+    for (let rn = group.rightRange[0]; rn <= group.rightRange[1]; rn++) {
+      if (threadsAt(placements.groups, "RIGHT", rn).length > 0) return true;
+      if (draftPlacements.groups.has(`RIGHT:${rn}`)) return true;
+      if (notesAt(noteGroups, "RIGHT", rn).length > 0) return true;
+      if (annotationsAt(annotationPlacements, null, rn).items.length > 0) return true;
+      if ((dependencyItems.get(`RIGHT:${rn}`)?.length ?? 0) > 0) return true;
+    }
+  }
+  return false;
+};
+
+const sameStringSet = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => {
+  if (a.size !== b.size) return false;
+  for (const key of a) {
+    if (!b.has(key)) return false;
+  }
+  return true;
+};
+
+interface ExpandedMermaidState {
+  /** Keys whose source rows are currently visible (manual OR forced). */
+  expandedKeys: ReadonlySet<string>;
+  /** Keys forced open by feedback, mixed language, Find, selection, focus, or restore pins. */
+  forcedKeys: ReadonlySet<string>;
+}
+
+/**
+ * Shared hook computing which Mermaid fence groups must show their source rows
+ * (either explicitly toggled open, mixed-language, containing placed review
+ * feedback, or intersecting active selection/focus/composer/Find/restorePin on
+ * either side).
+ *
+ * Feedback-derived expansion is memoized independently from transient UI state,
+ * and the returned sets preserve referential stability whenever membership is
+ * unchanged so navigating ordinary Markdown rows never rebuilds chunks.
+ */
+const useExpandedMermaidGroupKeys = (
+  mermaidGroups: readonly MermaidFenceGroup[],
+  expandedMermaidKeys: ReadonlySet<string>,
+  onRetainMermaidSource: (stableKey: string) => void,
+  path: string,
+  panelId: string | null | undefined,
+  placements: ThreadPlacements,
+  draftPlacements: DraftPlacements,
+  annotationPlacements: AnnotationPlacements,
+  noteGroups: Map<string, NotePayload[]>,
+  dependencyItems: ReadonlyMap<string, readonly unknown[]>,
+): ExpandedMermaidState => {
+  const surface = useContext(DiffSurfaceContext);
+  const isCommit = surface.kind === "commit";
+  const pane = panelId ?? "main";
+  const hasMermaid = mermaidGroups.length > 0;
+
+  // 1. Feedback & mixed-language expansion (independent of transient focus/selection).
+  const feedbackForcedKeys = useMemo(() => {
+    const out = new Set<string>();
+    if (!hasMermaid) return out;
+    for (const group of mermaidGroups) {
+      if (
+        group.isMixedLanguage ||
+        groupHasSourceFeedback(
+          group,
+          placements,
+          draftPlacements,
+          annotationPlacements,
+          noteGroups,
+          dependencyItems,
+        )
+      ) {
+        out.add(group.stableKey);
+      }
+    }
+    return out;
+  }, [
+    hasMermaid,
+    mermaidGroups,
+    placements,
+    draftPlacements,
+    annotationPlacements,
+    noteGroups,
+    dependencyItems,
+  ]);
+
+  // 2. Transient UI interaction state (only subscribed when the doc has Mermaid fences).
+  const uiInteraction = useUi(
+    useShallow((state) => {
+      if (!hasMermaid) {
+        return {
+          findOpen: false,
+          focusLine: null as string | null,
+          flashLine: null as string | null,
+          restorePinKey: null as string | null,
+          revealTargetKey: null as string | null,
+          selSide: null as Side | null,
+          selAnchor: 0,
+          selHead: 0,
+          composerSide: null as Side | null,
+          composerLine: 0,
+          noteSide: null as Side | null,
+          noteLine: 0,
+        };
+      }
+      const isActivePane = isCommit
+        ? state.activeCommit !== null && state.commitActiveSurface === "diff"
+        : panelId
+          ? state.panels.active === panelId
+          : true;
+      const isTargetPath =
+        state.dir === null ||
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path;
+      const sel = state.lineSelection?.path === path ? state.lineSelection : null;
+      const comp =
+        isActivePane &&
+        isTargetPath &&
+        state.composer &&
+        (state.composer.path === null ||
+          state.composer.path === undefined ||
+          state.composer.path === path)
+          ? state.composer
+          : null;
+      const nf = isActivePane && isTargetPath ? state.noteForm : null;
+      const restorePinKey =
+        isActivePane &&
+        !isCommit &&
+        state.restorePin !== null &&
+        state.restorePin.panelId === pane &&
+        state.restorePin.path === path
+          ? state.restorePin.key
+          : null;
+      const revealTargetKey =
+        isActivePane &&
+        !isCommit &&
+        state.revealRequest !== null &&
+        state.revealRequest.panelId === pane &&
+        state.revealRequest.path === path &&
+        state.revealRequest.target !== undefined
+          ? state.revealRequest.target
+          : null;
+      return {
+        findOpen: Boolean(state.find[pane]?.open),
+        focusLine: isActivePane && isTargetPath ? state.focusLine : null,
+        flashLine: isActivePane && isTargetPath ? state.flashLine : null,
+        restorePinKey,
+        revealTargetKey,
+        selSide: sel?.side ?? null,
+        selAnchor: sel?.anchor ?? 0,
+        selHead: sel?.head ?? 0,
+        composerSide: comp?.side ?? null,
+        composerLine: comp?.line ?? 0,
+        noteSide: nf?.side ?? null,
+        noteLine: nf?.line ?? 0,
+      };
+    }),
+  );
+
+  // Promote any fence targeted by a transient restorePin/revealRequest into the
+  // document-scoped expansion set so clearing the pin on successful navigation
+  // acknowledgment does not collapse the restored source row out from under the
+  // viewport — while still letting the user click "Hide source" afterward.
+  useEffect(() => {
+    if (!hasMermaid) return;
+    if (!uiInteraction.restorePinKey && !uiInteraction.revealTargetKey) return;
+    for (const group of mermaidGroups) {
+      if (
+        rangeContainsKey(group.leftRange, "LEFT", uiInteraction.restorePinKey) ||
+        rangeContainsKey(group.rightRange, "RIGHT", uiInteraction.restorePinKey) ||
+        rangeContainsKey(group.leftRange, "LEFT", uiInteraction.revealTargetKey) ||
+        rangeContainsKey(group.rightRange, "RIGHT", uiInteraction.revealTargetKey)
+      ) {
+        onRetainMermaidSource(group.stableKey);
+      }
+    }
+  }, [
+    hasMermaid,
+    mermaidGroups,
+    uiInteraction.restorePinKey,
+    uiInteraction.revealTargetKey,
+    onRetainMermaidSource,
+  ]);
+
+  const prevRef = useRef<ExpandedMermaidState>({
+    expandedKeys: new Set(),
+    forcedKeys: new Set(),
+  });
+
+  return useMemo(() => {
+    const forced = new Set<string>(feedbackForcedKeys);
+    if (hasMermaid) {
+      for (const group of mermaidGroups) {
+        if (forced.has(group.stableKey)) continue;
+        if (uiInteraction.findOpen) {
+          forced.add(group.stableKey);
+          continue;
+        }
+        if (
+          rangeContainsKey(group.leftRange, "LEFT", uiInteraction.focusLine) ||
+          rangeContainsKey(group.rightRange, "RIGHT", uiInteraction.focusLine) ||
+          rangeContainsKey(group.leftRange, "LEFT", uiInteraction.flashLine) ||
+          rangeContainsKey(group.rightRange, "RIGHT", uiInteraction.flashLine) ||
+          rangeContainsKey(group.leftRange, "LEFT", uiInteraction.restorePinKey) ||
+          rangeContainsKey(group.rightRange, "RIGHT", uiInteraction.restorePinKey) ||
+          rangeContainsKey(group.leftRange, "LEFT", uiInteraction.revealTargetKey) ||
+          rangeContainsKey(group.rightRange, "RIGHT", uiInteraction.revealTargetKey)
+        ) {
+          forced.add(group.stableKey);
+          continue;
+        }
+        if (uiInteraction.selSide !== null) {
+          const lo = Math.min(uiInteraction.selAnchor, uiInteraction.selHead);
+          const hi = Math.max(uiInteraction.selAnchor, uiInteraction.selHead);
+          if (
+            (uiInteraction.selSide === "LEFT" && rangeOverlapsLines(group.leftRange, lo, hi)) ||
+            (uiInteraction.selSide === "RIGHT" && rangeOverlapsLines(group.rightRange, lo, hi))
+          ) {
+            forced.add(group.stableKey);
+            continue;
+          }
+        }
+        if (uiInteraction.composerSide !== null) {
+          if (
+            rangeContainsKey(
+              uiInteraction.composerSide === "LEFT" ? group.leftRange : group.rightRange,
+              uiInteraction.composerSide,
+              `${uiInteraction.composerSide}:${uiInteraction.composerLine}`,
+            )
+          ) {
+            forced.add(group.stableKey);
+            continue;
+          }
+        }
+        if (uiInteraction.noteSide !== null) {
+          if (
+            rangeContainsKey(
+              uiInteraction.noteSide === "LEFT" ? group.leftRange : group.rightRange,
+              uiInteraction.noteSide,
+              `${uiInteraction.noteSide}:${uiInteraction.noteLine}`,
+            )
+          ) {
+            forced.add(group.stableKey);
+          }
+        }
+      }
+    }
+
+    const expanded = new Set<string>(forced);
+    if (hasMermaid) {
+      for (const group of mermaidGroups) {
+        if (expandedMermaidKeys.has(group.stableKey)) {
+          expanded.add(group.stableKey);
+        }
+      }
+    }
+
+    const prev = prevRef.current;
+    if (sameStringSet(prev.expandedKeys, expanded) && sameStringSet(prev.forcedKeys, forced)) {
+      return prev;
+    }
+    const next: ExpandedMermaidState = { expandedKeys: expanded, forcedKeys: forced };
+    prevRef.current = next;
+    return next;
+  }, [hasMermaid, mermaidGroups, feedbackForcedKeys, expandedMermaidKeys, uiInteraction]);
+};
+
+const MermaidDiagramStatusBadge = ({
+  status,
+}: {
+  status: MermaidFenceGroup["status"];
+}): ReactNode => {
+  if (status === "added") {
+    return (
+      <Badge tone="success" size="sm">
+        Added diagram
+      </Badge>
+    );
+  }
+  if (status === "removed") {
+    return (
+      <Badge tone="danger" size="sm">
+        Removed diagram
+      </Badge>
+    );
+  }
+  if (status === "edited") {
+    return (
+      <Badge tone="neutral" size="sm">
+        Modified diagram
+      </Badge>
+    );
+  }
+  return null;
+};
+
+const resolveGroupSourceLine = (
+  group: MermaidFenceGroup,
+  side: Side,
+  diagramLine: number,
+): number | null => {
+  const bodyStart = side === "LEFT" ? group.leftBodyStartLine : group.rightBodyStartLine;
+  const range = side === "LEFT" ? group.leftRange : group.rightRange;
+  if (bodyStart !== null) {
+    const exact = bodyStart + diagramLine - 1;
+    return range ? Math.min(range[1], Math.max(range[0], exact)) : exact;
+  }
+  if (!range) return null;
+  const [start, end] = range;
+  const candidate = start + diagramLine;
+  return Math.min(end, Math.max(start, candidate));
+};
+
+const MermaidUnifiedPreviewRow = memo(function MermaidUnifiedPreviewRow({
+  group,
+  showSource,
+  canToggleSource,
+  onToggleSource,
+  onSelectSourceLine,
+}: {
+  group: MermaidFenceGroup;
+  showSource: boolean;
+  canToggleSource: boolean;
+  onToggleSource: () => void;
+  onSelectSourceLine?: (side: Side, line: number) => void;
+}): ReactNode {
+  const [syncZoom, setSyncZoom] = useState(true);
+  const syncGroup = useMemo(() => createPanZoomSyncGroup(), []);
+  const isEdited2Up = group.status === "edited" && group.before !== null && group.after !== null;
+  const semanticDiff = useMermaidSemanticDiff(
+    isEdited2Up ? group.before : null,
+    isEdited2Up ? group.after : null,
+  );
+
+  const rowTone =
+    group.status === "added"
+      ? "add"
+      : group.status === "removed"
+        ? "del"
+        : group.status === "edited"
+          ? "md-edited"
+          : "context";
+  return (
+    <tr className={`md-row md-kind-fence ${rowTone}`} data-md-mermaid-preview={group.status}>
+      <td className="num" aria-hidden="true" />
+      <td className={mermaidPreviewCellClass}>
+        <div className={mermaidPreviewHeaderClass}>
+          <div className={mermaidPreviewMetaClass}>
+            <MermaidDiagramStatusBadge status={group.status} />
+            <MermaidHighlightDiffToggle diff={semanticDiff} />
+            {isEdited2Up && (
+              <Toggle
+                size="sm"
+                pressed={syncZoom}
+                onPressedChange={setSyncZoom}
+                aria-label="Sync zoom and pan between Before and After"
+              >
+                <Link2 size={12} aria-hidden="true" />
+                <span>Sync view</span>
+              </Toggle>
+            )}
+          </div>
+          {canToggleSource && (
+            <Button variant="ghost" size="sm" onClick={onToggleSource}>
+              {showSource ? "Hide source" : "Show source"}
+            </Button>
+          )}
+        </div>
+        {isEdited2Up ? (
+          <div className={mermaid2UpClass} data-md-mermaid-2up="">
+            <div className={mermaid2UpPaneClass} data-md-mermaid-side="before">
+              <span className={mermaid2UpLabelRecipe({ tone: "removed" })}>Before</span>
+              <MermaidDiagram
+                source={group.before!}
+                renderSource={
+                  semanticDiff.showSemanticDiff
+                    ? semanticDiff.annotation?.beforeAnnotated
+                    : undefined
+                }
+                title="Before"
+                compact
+                spacing="flush"
+                showSourceToggle={false}
+                syncGroup={syncZoom ? syncGroup : null}
+                onSelectSourceLine={
+                  onSelectSourceLine
+                    ? (line) => {
+                        const abs = resolveGroupSourceLine(group, "LEFT", line);
+                        if (abs !== null) onSelectSourceLine("LEFT", abs);
+                      }
+                    : undefined
+                }
+              />
+            </div>
+            <div className={mermaid2UpPaneClass} data-md-mermaid-side="after">
+              <span className={mermaid2UpLabelRecipe({ tone: "added" })}>After</span>
+              <MermaidDiagram
+                source={group.after!}
+                renderSource={
+                  semanticDiff.showSemanticDiff
+                    ? semanticDiff.annotation?.afterAnnotated
+                    : undefined
+                }
+                title="After"
+                compact
+                spacing="flush"
+                showSourceToggle={false}
+                syncGroup={syncZoom ? syncGroup : null}
+                onSelectSourceLine={
+                  onSelectSourceLine
+                    ? (line) => {
+                        const abs = resolveGroupSourceLine(group, "RIGHT", line);
+                        if (abs !== null) onSelectSourceLine("RIGHT", abs);
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          </div>
+        ) : (
+          <MermaidDiagram
+            source={(group.after ?? group.before)!}
+            compact
+            spacing="flush"
+            showSourceToggle={false}
+            onSelectSourceLine={
+              onSelectSourceLine
+                ? (line) => {
+                    const side: Side = group.after !== null ? "RIGHT" : "LEFT";
+                    const abs = resolveGroupSourceLine(group, side, line);
+                    if (abs !== null) onSelectSourceLine(side, abs);
+                  }
+                : undefined
+            }
+          />
+        )}
+      </td>
+    </tr>
+  );
+});
+
+const MermaidSplitPreviewRow = memo(function MermaidSplitPreviewRow({
+  group,
+  showSource,
+  canToggleSource,
+  onToggleSource,
+  onSelectSourceLine,
+}: {
+  group: MermaidFenceGroup;
+  showSource: boolean;
+  canToggleSource: boolean;
+  onToggleSource: () => void;
+  onSelectSourceLine?: (side: Side, line: number) => void;
+}): ReactNode {
+  const [syncZoom, setSyncZoom] = useState(true);
+  const syncGroup = useMemo(() => createPanZoomSyncGroup(), []);
+  const isEdited2Up = group.status === "edited" && group.before !== null && group.after !== null;
+  const semanticDiff = useMermaidSemanticDiff(
+    isEdited2Up ? group.before : null,
+    isEdited2Up ? group.after : null,
+  );
+
+  return (
+    <tr className="md-row md-kind-fence" data-md-mermaid-preview={group.status}>
+      <td colSpan={2} className={mermaidPreviewCellClass} data-side="LEFT">
+        {group.before !== null && (
+          <div data-md-mermaid-side="before">
+            <MermaidDiagram
+              source={group.before}
+              renderSource={
+                semanticDiff.showSemanticDiff ? semanticDiff.annotation?.beforeAnnotated : undefined
+              }
+              title="Before"
+              compact
+              spacing="flush"
+              showSourceToggle={false}
+              syncGroup={isEdited2Up && syncZoom ? syncGroup : null}
+              onSelectSourceLine={
+                onSelectSourceLine
+                  ? (line) => {
+                      const abs = resolveGroupSourceLine(group, "LEFT", line);
+                      if (abs !== null) onSelectSourceLine("LEFT", abs);
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        )}
+      </td>
+      <td colSpan={2} className={mermaidPreviewCellClass} data-side="RIGHT">
+        <div className={mermaidPreviewHeaderClass}>
+          <div className={mermaidPreviewMetaClass}>
+            <MermaidDiagramStatusBadge status={group.status} />
+            <MermaidHighlightDiffToggle diff={semanticDiff} />
+            {isEdited2Up && (
+              <Toggle
+                size="sm"
+                pressed={syncZoom}
+                onPressedChange={setSyncZoom}
+                aria-label="Sync zoom and pan between Before and After"
+              >
+                <Link2 size={12} aria-hidden="true" />
+                <span>Sync view</span>
+              </Toggle>
+            )}
+          </div>
+          {canToggleSource && (
+            <Button variant="ghost" size="sm" onClick={onToggleSource}>
+              {showSource ? "Hide source" : "Show source"}
+            </Button>
+          )}
+        </div>
+        {group.after !== null && (
+          <div data-md-mermaid-side="after">
+            <MermaidDiagram
+              source={group.after}
+              renderSource={
+                semanticDiff.showSemanticDiff ? semanticDiff.annotation?.afterAnnotated : undefined
+              }
+              title="After"
+              compact
+              spacing="flush"
+              showSourceToggle={false}
+              syncGroup={isEdited2Up && syncZoom ? syncGroup : null}
+              onSelectSourceLine={
+                onSelectSourceLine
+                  ? (line) => {
+                      const abs = resolveGroupSourceLine(group, "RIGHT", line);
+                      if (abs !== null) onSelectSourceLine("RIGHT", abs);
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        )}
+      </td>
+    </tr>
+  );
+});
 
 export interface MarkdownDiffViewProps {
   file: DiffFile;
@@ -1028,38 +1888,79 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
   );
 });
 
-interface ChunkedMarkdownItem {
-  head: DiffFile["hunks"][number] | null;
-  hunkId: string | undefined;
-  line: RenderedMarkdownLine;
-}
+type ChunkedMarkdownItem =
+  | {
+      kind: "line";
+      head: DiffFile["hunks"][number] | null;
+      hunkId: string | undefined;
+      line: RenderedMarkdownLine;
+    }
+  | {
+      kind: "mermaid-preview";
+      key: string;
+      head: DiffFile["hunks"][number] | null;
+      hunkId: string | undefined;
+      group: MermaidFenceGroup;
+      showSource: boolean;
+    };
 
 const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
   path,
+  docScope,
   file,
   model,
   fenceHighlights,
   targetAnchor,
   noteGroups,
   ownerBySourceKey,
+  expandedMermaidKeys,
+  onToggleMermaidSource,
+  onRetainMermaidSource,
 }: {
   path: string;
+  docScope: string;
   file: DiffFile;
   model: MarkdownDiffModel;
   fenceHighlights: ReadonlyMap<string, readonly string[]>;
   targetAnchor: string | null;
   noteGroups: Map<string, NotePayload[]>;
   ownerBySourceKey: ReadonlyMap<string, string>;
+  expandedMermaidKeys: ReadonlySet<string>;
+  onToggleMermaidSource: (stableKey: string) => void;
+  onRetainMermaidSource: (stableKey: string) => void;
 }): ReactNode {
+  const panelId = useContext(PanelIdContext);
   const placements = useContext(PlacementsContext);
   const draftPlacements = useContext(DraftPlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
+  const dependencyItems = useContext(DependencyItemsContext);
   const seedPx = chunkSeedPx();
   const baseBlockLayout = useRowPrefsKey("unified", NO_SPLIT_RATIO);
+
+  const mermaidGroups = useMemo(
+    () => collectUnifiedMermaidGroups(model.lines, docScope),
+    [model.lines, docScope],
+  );
+  const { expandedKeys: expandedGroupKeys, forcedKeys: forcedGroupKeys } =
+    useExpandedMermaidGroupKeys(
+      mermaidGroups,
+      expandedMermaidKeys,
+      onRetainMermaidSource,
+      path,
+      panelId,
+      placements,
+      draftPlacements,
+      annotationPlacements,
+      noteGroups,
+      dependencyItems,
+    );
+
+  const mermaidLayoutSuffix =
+    mermaidGroups.length > 0 ? `\0m${[...expandedGroupKeys].toSorted().join(",")}` : "";
   const blockLayout =
-    draftPlacements.groups.size > 0
+    (draftPlacements.groups.size > 0
       ? `${baseBlockLayout}\0d${draftPlacements.groups.size}`
-      : baseBlockLayout;
+      : baseBlockLayout) + mermaidLayoutSuffix;
   const heightScope = useBlockScope();
   const totalCols = 2;
 
@@ -1078,16 +1979,51 @@ const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
         hunkIdByLine.set(idx, id);
       }
     });
-    const allItems: ChunkedMarkdownItem[] = model.lines.map((line, lineIdx) => ({
-      head: hunkByStartLine.get(lineIdx) ?? null,
-      hunkId: hunkIdByLine.get(lineIdx),
-      line,
-    }));
-    return buildMarkdownRowChunks(allItems, (item) => ({
-      leftRange: item.line.leftRange,
-      rightRange: item.line.rightRange,
-    }));
-  }, [model.lines, model.renderedHunks]);
+
+    const groupByMemberId = new Map<string, MermaidFenceGroup>();
+    for (const g of mermaidGroups) {
+      for (const id of g.memberIds) groupByMemberId.set(id, g);
+    }
+
+    const allItems: ChunkedMarkdownItem[] = [];
+    for (let lineIdx = 0; lineIdx < model.lines.length; lineIdx++) {
+      const line = model.lines[lineIdx]!;
+      const head = hunkByStartLine.get(lineIdx) ?? null;
+      const hunkId = hunkIdByLine.get(lineIdx);
+      const group = groupByMemberId.get(line.id);
+      if (!group) {
+        allItems.push({ kind: "line", head, hunkId, line });
+        continue;
+      }
+      const showSource = expandedGroupKeys.has(group.stableKey);
+      if (group.firstMemberId === line.id) {
+        allItems.push({
+          kind: "mermaid-preview",
+          key: `mermaid:${group.stableKey}`,
+          head,
+          hunkId,
+          group,
+          showSource,
+        });
+      }
+      if (showSource) {
+        allItems.push({
+          kind: "line",
+          head: group.firstMemberId === line.id ? null : head,
+          hunkId,
+          line,
+        });
+      }
+    }
+
+    return buildMarkdownRowChunks(allItems, (item) =>
+      item.kind === "mermaid-preview"
+        ? item.showSource
+          ? { leftRange: null, rightRange: null }
+          : { leftRange: item.group.leftRange, rightRange: item.group.rightRange }
+        : { leftRange: item.line.leftRange, rightRange: item.line.rightRange },
+    );
+  }, [model.lines, model.renderedHunks, mermaidGroups, expandedGroupKeys]);
 
   return (
     <>
@@ -1096,7 +2032,9 @@ const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
           key={chunk.key}
           path={path}
           columns={totalCols}
-          estimate={chunkEstimate(chunk.items, false, (item) => (item.head ? 2 : 1) * 2)}
+          estimate={chunkEstimate(chunk.items, false, (item) =>
+            item.kind === "mermaid-preview" ? 12 : (item.head ? 2 : 1) * 2,
+          )}
           ranges={chunk.ranges}
           id={chunkId(heightScope, path, `md:${chunk.key}`)}
           layout={blockLayout}
@@ -1104,32 +2042,56 @@ const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
           targetAnchor={targetAnchor}
           render={() => (
             <>
-              {chunk.items.map((item) => (
-                <Fragment key={item.line.id}>
-                  {item.head && (
-                    <HunkHead
-                      hunk={item.head}
-                      columns={totalCols}
-                      path={path}
-                      hideHeaderText
-                      hunkId={item.hunkId}
+              {chunk.items.map((item) =>
+                item.kind === "mermaid-preview" ? (
+                  <Fragment key={item.key}>
+                    {item.head && (
+                      <HunkHead
+                        hunk={item.head}
+                        columns={totalCols}
+                        path={path}
+                        hideHeaderText
+                        hunkId={item.hunkId}
+                      />
+                    )}
+                    <MermaidUnifiedPreviewRow
+                      group={item.group}
+                      showSource={item.showSource}
+                      canToggleSource={!forcedGroupKeys.has(item.group.stableKey)}
+                      onToggleSource={() => onToggleMermaidSource(item.group.stableKey)}
+                      onSelectSourceLine={(side, line) => {
+                        onRetainMermaidSource(item.group.stableKey);
+                        void jumpToMermaidSourceLine(file, path, side, line);
+                      }}
                     />
-                  )}
-                  <RenderedUnifiedRow
-                    path={path}
-                    file={file}
-                    line={item.line}
-                    hunkId={item.hunkId}
-                    fenceHighlights={fenceHighlights}
-                    placements={placements}
-                    rowDrafts={draftsByLineId.get(item.line.id) ?? EMPTY_PLACED_DRAFTS}
-                    inDraftRange={rangeLineIds.has(item.line.id)}
-                    annotationPlacements={annotationPlacements}
-                    noteGroups={noteGroups}
-                    ownerBySourceKey={ownerBySourceKey}
-                  />
-                </Fragment>
-              ))}
+                  </Fragment>
+                ) : (
+                  <Fragment key={item.line.id}>
+                    {item.head && (
+                      <HunkHead
+                        hunk={item.head}
+                        columns={totalCols}
+                        path={path}
+                        hideHeaderText
+                        hunkId={item.hunkId}
+                      />
+                    )}
+                    <RenderedUnifiedRow
+                      path={path}
+                      file={file}
+                      line={item.line}
+                      hunkId={item.hunkId}
+                      fenceHighlights={fenceHighlights}
+                      placements={placements}
+                      rowDrafts={draftsByLineId.get(item.line.id) ?? EMPTY_PLACED_DRAFTS}
+                      inDraftRange={rangeLineIds.has(item.line.id)}
+                      annotationPlacements={annotationPlacements}
+                      noteGroups={noteGroups}
+                      ownerBySourceKey={ownerBySourceKey}
+                    />
+                  </Fragment>
+                ),
+              )}
             </>
           )}
         />
@@ -1771,14 +2733,26 @@ const RenderedSplitRow = memo(function RenderedSplitRow({
   );
 });
 
-interface ChunkedSplitMarkdownItem {
-  head: DiffFile["hunks"][number] | null;
-  hunkId: string | undefined;
-  row: SplitMarkdownRow;
-}
+type ChunkedSplitMarkdownItem =
+  | {
+      kind: "row";
+      head: DiffFile["hunks"][number] | null;
+      hunkId: string | undefined;
+      row: SplitMarkdownRow;
+    }
+  | {
+      kind: "mermaid-preview";
+      key: string;
+      head: DiffFile["hunks"][number] | null;
+      hunkId: string | undefined;
+      group: MermaidFenceGroup;
+      showSource: boolean;
+    };
 
 const RenderedSplitRows = memo(function RenderedSplitRows({
+  file,
   path,
+  docScope,
   model,
   splitRows,
   splitRatio,
@@ -1786,8 +2760,13 @@ const RenderedSplitRows = memo(function RenderedSplitRows({
   targetAnchor,
   noteGroups,
   ownerBySourceKey,
+  expandedMermaidKeys,
+  onToggleMermaidSource,
+  onRetainMermaidSource,
 }: {
+  file: DiffFile;
   path: string;
+  docScope: string;
   model: MarkdownDiffModel;
   splitRows: readonly SplitMarkdownRow[];
   splitRatio: number;
@@ -1795,16 +2774,42 @@ const RenderedSplitRows = memo(function RenderedSplitRows({
   targetAnchor: string | null;
   noteGroups: Map<string, NotePayload[]>;
   ownerBySourceKey: ReadonlyMap<string, string>;
+  expandedMermaidKeys: ReadonlySet<string>;
+  onToggleMermaidSource: (stableKey: string) => void;
+  onRetainMermaidSource: (stableKey: string) => void;
 }): ReactNode {
+  const panelId = useContext(PanelIdContext);
   const placements = useContext(PlacementsContext);
   const draftPlacements = useContext(DraftPlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
+  const dependencyItems = useContext(DependencyItemsContext);
   const seedPx = chunkSeedPx();
   const baseBlockLayout = useRowPrefsKey("split", splitRatio);
+
+  const mermaidGroups = useMemo(
+    () => collectSplitMermaidGroups(splitRows, docScope),
+    [splitRows, docScope],
+  );
+  const { expandedKeys: expandedGroupKeys, forcedKeys: forcedGroupKeys } =
+    useExpandedMermaidGroupKeys(
+      mermaidGroups,
+      expandedMermaidKeys,
+      onRetainMermaidSource,
+      path,
+      panelId,
+      placements,
+      draftPlacements,
+      annotationPlacements,
+      noteGroups,
+      dependencyItems,
+    );
+
+  const mermaidLayoutSuffix =
+    mermaidGroups.length > 0 ? `\0m${[...expandedGroupKeys].toSorted().join(",")}` : "";
   const blockLayout =
-    draftPlacements.groups.size > 0
+    (draftPlacements.groups.size > 0
       ? `${baseBlockLayout}\0d${draftPlacements.groups.size}`
-      : baseBlockLayout;
+      : baseBlockLayout) + mermaidLayoutSuffix;
   const heightScope = useBlockScope();
   const totalCols = 4;
 
@@ -1823,17 +2828,51 @@ const RenderedSplitRows = memo(function RenderedSplitRows({
         hunkIdByRow.set(idx, id);
       }
     });
-    const allItems: ChunkedSplitMarkdownItem[] = splitRows.map((row, rowIdx) => ({
-      head: hunkByStartRow.get(rowIdx) ?? null,
-      hunkId: hunkIdByRow.get(rowIdx),
-      row,
-    }));
 
-    return buildMarkdownRowChunks(allItems, (item) => ({
-      leftRange: item.row.left?.leftRange,
-      rightRange: item.row.right?.rightRange,
-    }));
-  }, [model.splitRenderedHunks, splitRows]);
+    const groupByMemberId = new Map<string, MermaidFenceGroup>();
+    for (const g of mermaidGroups) {
+      for (const id of g.memberIds) groupByMemberId.set(id, g);
+    }
+
+    const allItems: ChunkedSplitMarkdownItem[] = [];
+    for (let rowIdx = 0; rowIdx < splitRows.length; rowIdx++) {
+      const row = splitRows[rowIdx]!;
+      const head = hunkByStartRow.get(rowIdx) ?? null;
+      const hunkId = hunkIdByRow.get(rowIdx);
+      const group = groupByMemberId.get(row.id);
+      if (!group) {
+        allItems.push({ kind: "row", head, hunkId, row });
+        continue;
+      }
+      const showSource = expandedGroupKeys.has(group.stableKey);
+      if (group.firstMemberId === row.id) {
+        allItems.push({
+          kind: "mermaid-preview",
+          key: `mermaid:${group.stableKey}`,
+          head,
+          hunkId,
+          group,
+          showSource,
+        });
+      }
+      if (showSource) {
+        allItems.push({
+          kind: "row",
+          head: group.firstMemberId === row.id ? null : head,
+          hunkId,
+          row,
+        });
+      }
+    }
+
+    return buildMarkdownRowChunks(allItems, (item) =>
+      item.kind === "mermaid-preview"
+        ? item.showSource
+          ? { leftRange: null, rightRange: null }
+          : { leftRange: item.group.leftRange, rightRange: item.group.rightRange }
+        : { leftRange: item.row.left?.leftRange, rightRange: item.row.right?.rightRange },
+    );
+  }, [model.splitRenderedHunks, splitRows, mermaidGroups, expandedGroupKeys]);
 
   return (
     <>
@@ -1842,7 +2881,9 @@ const RenderedSplitRows = memo(function RenderedSplitRows({
           key={chunk.key}
           path={path}
           columns={totalCols}
-          estimate={chunkEstimate(chunk.items, false, (item) => (item.head ? 2 : 1) * 2)}
+          estimate={chunkEstimate(chunk.items, false, (item) =>
+            item.kind === "mermaid-preview" ? 12 : (item.head ? 2 : 1) * 2,
+          )}
           ranges={chunk.ranges}
           id={chunkId(heightScope, path, `md-split:${chunk.key}`)}
           layout={blockLayout}
@@ -1850,43 +2891,69 @@ const RenderedSplitRows = memo(function RenderedSplitRows({
           targetAnchor={targetAnchor}
           render={() => (
             <>
-              {chunk.items.map((item) => (
-                <Fragment key={item.row.id}>
-                  {item.head && (
-                    <HunkHead
-                      hunk={item.head}
-                      columns={totalCols}
-                      path={path}
-                      hideHeaderText
-                      hunkId={item.hunkId}
-                    />
-                  )}
-                  <RenderedSplitRow
-                    path={path}
-                    row={item.row}
-                    hunkId={item.hunkId}
-                    fenceHighlights={fenceHighlights}
-                    placements={placements}
-                    leftDrafts={
-                      item.row.left
-                        ? (draftsByLineId.get(item.row.left.id) ?? EMPTY_PLACED_DRAFTS)
-                        : EMPTY_PLACED_DRAFTS
-                    }
-                    rightDrafts={
-                      item.row.right
-                        ? (draftsByLineId.get(item.row.right.id) ?? EMPTY_PLACED_DRAFTS)
-                        : EMPTY_PLACED_DRAFTS
-                    }
-                    leftInDraftRange={Boolean(item.row.left && rangeLineIds.has(item.row.left.id))}
-                    rightInDraftRange={Boolean(
-                      item.row.right && rangeLineIds.has(item.row.right.id),
+              {chunk.items.map((item) =>
+                item.kind === "mermaid-preview" ? (
+                  <Fragment key={item.key}>
+                    {item.head && (
+                      <HunkHead
+                        hunk={item.head}
+                        columns={totalCols}
+                        path={path}
+                        hideHeaderText
+                        hunkId={item.hunkId}
+                      />
                     )}
-                    annotationPlacements={annotationPlacements}
-                    noteGroups={noteGroups}
-                    ownerBySourceKey={ownerBySourceKey}
-                  />
-                </Fragment>
-              ))}
+                    <MermaidSplitPreviewRow
+                      group={item.group}
+                      showSource={item.showSource}
+                      canToggleSource={!forcedGroupKeys.has(item.group.stableKey)}
+                      onToggleSource={() => onToggleMermaidSource(item.group.stableKey)}
+                      onSelectSourceLine={(side, line) => {
+                        onRetainMermaidSource(item.group.stableKey);
+                        void jumpToMermaidSourceLine(file, path, side, line);
+                      }}
+                    />
+                  </Fragment>
+                ) : (
+                  <Fragment key={item.row.id}>
+                    {item.head && (
+                      <HunkHead
+                        hunk={item.head}
+                        columns={totalCols}
+                        path={path}
+                        hideHeaderText
+                        hunkId={item.hunkId}
+                      />
+                    )}
+                    <RenderedSplitRow
+                      path={path}
+                      row={item.row}
+                      hunkId={item.hunkId}
+                      fenceHighlights={fenceHighlights}
+                      placements={placements}
+                      leftDrafts={
+                        item.row.left
+                          ? (draftsByLineId.get(item.row.left.id) ?? EMPTY_PLACED_DRAFTS)
+                          : EMPTY_PLACED_DRAFTS
+                      }
+                      rightDrafts={
+                        item.row.right
+                          ? (draftsByLineId.get(item.row.right.id) ?? EMPTY_PLACED_DRAFTS)
+                          : EMPTY_PLACED_DRAFTS
+                      }
+                      leftInDraftRange={Boolean(
+                        item.row.left && rangeLineIds.has(item.row.left.id),
+                      )}
+                      rightInDraftRange={Boolean(
+                        item.row.right && rangeLineIds.has(item.row.right.id),
+                      )}
+                      annotationPlacements={annotationPlacements}
+                      noteGroups={noteGroups}
+                      ownerBySourceKey={ownerBySourceKey}
+                    />
+                  </Fragment>
+                ),
+              )}
             </>
           )}
         />
@@ -1914,29 +2981,31 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   fileThreads,
 }: MarkdownDiffViewProps): ReactNode {
   const surface = useContext(DiffSurfaceContext);
+  const readScope = useReadScope();
+  const rawScope = surface.kind === "commit" ? surface.scope : readScope;
   const panelId = useContext(PanelIdContext);
   const pr = useUi((state) => state.pr);
   const view = useUi((state) => state.view);
   const theme = useTheme((state) => state.effective);
   const session = useConsumerSession();
   const webUrl = useWebUrl();
-  const owner = surface.kind === "commit" ? surface.owner : (pr?.owner ?? "");
-  const repo = surface.kind === "commit" ? surface.repo : (pr?.repo ?? "");
-  const prNumber = surface.kind === "commit" ? 0 : (pr?.number ?? 0);
+  const repoPath = surface.kind === "commit" ? surface.repoPath : (pr?.repoPath ?? "");
+  const rawPr = surface.kind === "commit" ? null : pr;
 
   // The PR's own URL (GitHub supplied it), else built on the host's web origin; null while
-  // neither is known, and file links then carry no `href`.
+  // neither is known, or when the PR's provider has no page, and file links then carry no `href`.
   const repoBaseUrl = useMemo(() => {
+    if (session?.pr.url === null) return null;
     const fromPrUrl = session?.pr.url.replace(/\/pull\/\d+.*$/, "");
     if (fromPrUrl) return fromPrUrl;
-    return webUrl?.(`/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`) ?? null;
-  }, [session?.pr.url, webUrl, owner, repo]);
+    return webUrl?.(`/${encodeURIComponent(repoPath).replace(/%2F/gi, "/")}`) ?? null;
+  }, [session?.pr.url, webUrl, repoPath]);
 
   const hasBefore = file.status !== "added" && Boolean(file.oldPath);
   const hasAfter = file.status !== "removed" && Boolean(file.path);
 
-  const beforeBlob = useBlob(owner, repo, hasBefore ? file.oldPath : null, revs.left, hasBefore);
-  const afterBlob = useBlob(owner, repo, hasAfter ? file.path : null, revs.right, hasAfter);
+  const beforeBlob = useBlob(repoPath, hasBefore ? file.oldPath : null, revs.left, hasBefore);
+  const afterBlob = useBlob(repoPath, hasAfter ? file.path : null, revs.right, hasAfter);
 
   const loadingRef = useRef<HTMLDivElement | null>(null);
   const isWaitingForBlobs =
@@ -1969,62 +3038,61 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     [hasAfter, afterBlob.data],
   );
 
-  const leftContext = useMemo(() => {
-    if (!file.oldPath) return undefined;
-    const oldPath = file.oldPath;
-    const rev = revs.left;
-    return {
-      filePath: oldPath,
-      rev,
-      resolveImageUrl: (p: string): string => {
-        if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
-        return prNumber > 0
-          ? `${prApiPath({ owner, repo, number: prNumber })}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
-          : `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
-      },
-      resolveLinkUrl: (p: string, hash: string): string | null =>
-        repoBaseUrl === null
-          ? null
-          : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
-    };
-  }, [file.oldPath, revs.left, owner, repo, prNumber, repoBaseUrl]);
+  // A file's text is the same whoever reads it: its images mint under the PR's current
+  // incarnation, and its relative images read the file's own rev under that incarnation.
+  const incarnation = usePrIncarnation(rawScope.kind === "pr" ? rawScope.pr : null);
+  const noAccount = useNoAccount(rawPr);
+  const rawImage = useCallback(
+    (p: string, rev: string): string | null => {
+      if (rawScope.kind === "global") return repoRawUrl(rawScope, repoPath, p, rev, null);
+      if (incarnation === undefined) return null;
+      return rawPr
+        ? changeRawUrl(rawPr, noAccount, p, rev, incarnation)
+        : repoRawUrl(rawScope, repoPath, p, rev, incarnation);
+    },
+    [rawPr, rawScope, repoPath, incarnation, noAccount],
+  );
+  const sideContext = useCallback(
+    (
+      filePath: string | null | undefined,
+      rev: string,
+      resolve: ImageResolve,
+    ): MarkdownSideContext | undefined =>
+      filePath
+        ? {
+            filePath,
+            rev,
+            resolveImageUrl: (p: string): string | null =>
+              judgedImageUrl(p) !== null ? resolve(p) : rawImage(p, rev),
+            resolveLinkUrl: (p: string, hash: string): string | null =>
+              repoBaseUrl === null
+                ? null
+                : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
+          }
+        : undefined,
+    [rawImage, repoBaseUrl],
+  );
 
-  const rightContext = useMemo(() => {
-    if (!file.path) return undefined;
-    const curPath = file.path;
-    const rev = revs.right;
-    return {
-      filePath: curPath,
-      rev,
-      resolveImageUrl: (p: string): string => {
-        if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
-        return prNumber > 0
-          ? `${prApiPath({ owner, repo, number: prNumber })}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
-          : `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
-      },
-      resolveLinkUrl: (p: string, hash: string): string | null =>
-        repoBaseUrl === null
-          ? null
-          : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
-    };
-  }, [file.path, revs.right, owner, repo, prNumber, repoBaseUrl]);
-
-  const model = useMemo((): MarkdownDiffModel | null => {
-    if (isWaitingForBlobs) return null;
-    return buildMarkdownDiff({
-      file,
-      baseText,
-      headText,
-      leftContext,
-      rightContext,
-      theme,
-    });
-  }, [isWaitingForBlobs, file, baseText, headText, leftContext, rightContext, theme]);
+  const { rendered: model } = useMintedRender(
+    (resolve): MarkdownDiffModel | null =>
+      isWaitingForBlobs
+        ? null
+        : buildMarkdownDiff({
+            file,
+            baseText,
+            headText,
+            leftContext: sideContext(file.oldPath, revs.left, resolve),
+            rightContext: sideContext(file.path, revs.right, resolve),
+            theme,
+          }),
+    [isWaitingForBlobs, file, baseText, headText, sideContext, revs.left, revs.right, theme],
+    incarnation,
+  );
 
   const rawSnippetTarget = useHighlightSnippetsTarget();
   const snippetTarget = useMemo(
-    () => rawSnippetTarget ?? { kind: "repo" as const, owner, repo },
-    [rawSnippetTarget, owner, repo],
+    () => rawSnippetTarget ?? { kind: "repo" as const, scope: rawScope, repoPath },
+    [rawSnippetTarget, rawScope, repoPath],
   );
   const fenceQueries = useMemo(
     () =>
@@ -2122,6 +3190,27 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     (): readonly SplitMarkdownRow[] => (model && isSplit ? buildSplitMarkdownRows(model) : []),
     [model, isSplit],
   );
+
+  const mermaidDocScope = `${path}\0${revs.left}\0${revs.right}`;
+  const [expandedMermaidKeys, setExpandedMermaidKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const toggleMermaidSource = useCallback((stableKey: string) => {
+    setExpandedMermaidKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(stableKey)) next.delete(stableKey);
+      else next.add(stableKey);
+      return next;
+    });
+  }, []);
+  const retainMermaidSource = useCallback((stableKey: string) => {
+    setExpandedMermaidKeys((prev) => {
+      if (prev.has(stableKey)) return prev;
+      const next = new Set(prev);
+      next.add(stableKey);
+      return next;
+    });
+  }, []);
 
   const renderedReviewModel = useMemo(() => {
     if (!model) return undefined;
@@ -2457,7 +3546,9 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                         </tr>
                       </thead>
                       <RenderedSplitRows
+                        file={file}
                         path={path}
+                        docScope={mermaidDocScope}
                         model={model}
                         splitRows={splitRows}
                         splitRatio={splitRatio}
@@ -2465,6 +3556,9 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                         targetAnchor={revealAnchor ?? targetAnchor}
                         noteGroups={noteGroups}
                         ownerBySourceKey={ownerBySourceKey}
+                        expandedMermaidKeys={expandedMermaidKeys}
+                        onToggleMermaidSource={toggleMermaidSource}
+                        onRetainMermaidSource={retainMermaidSource}
                       />
                     </>
                   ) : (
@@ -2475,12 +3569,16 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                       </colgroup>
                       <RenderedUnifiedRows
                         path={path}
+                        docScope={mermaidDocScope}
                         file={file}
                         model={model}
                         fenceHighlights={fenceHighlights}
                         targetAnchor={revealAnchor ?? targetAnchor}
                         noteGroups={noteGroups}
                         ownerBySourceKey={ownerBySourceKey}
+                        expandedMermaidKeys={expandedMermaidKeys}
+                        onToggleMermaidSource={toggleMermaidSource}
+                        onRetainMermaidSource={retainMermaidSource}
                       />
                     </>
                   )}

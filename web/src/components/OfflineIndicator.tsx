@@ -15,8 +15,13 @@ import { isArea } from "../queries/keys.ts";
 
 import { connectivityKey, useConnectivity } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
-import { useWaitingForServer } from "../lib/reviewQueue.ts";
-import { Tooltip } from "@/ui";
+import {
+  recoverNow,
+  RECOVERING_TEXT,
+  useRecovering,
+  useWaitingForServer,
+} from "../lib/reviewQueue.ts";
+import { Button, Tooltip } from "@/ui";
 
 const cloudOffIconClass = css({
   flex: "none",
@@ -112,8 +117,14 @@ export const useGithubReachable = (): boolean => {
  */
 export const OfflineIndicator = ({
   variant = "pr",
+  servedWithoutConnection = false,
 }: {
   variant?: "pr" | "landing";
+  /**
+   * The PR's session says no connection reaches its change (`useServedWithoutConnection`):
+   * passed by the PR's header, which reads it inside the PR's provider.
+   */
+  servedWithoutConnection?: boolean;
 } = {}): ReactNode => {
   const client = useQueryClient();
   const connectivity = useConnectivity().data;
@@ -121,6 +132,9 @@ export const OfflineIndicator = ({
   // same verdict the merge box reads (see `useGithubReachable`).
   const offline = !useGithubReachable();
   const outboxCount = connectivity?.outboxCount ?? 0;
+  // A tab whose change no connection reaches is not offline with GitHub: GitHub's outage is
+  // named as GitHub's, and its outbox's promise is not made for this tab.
+  const notThisTab = variant === "pr" && servedWithoutConnection;
 
   // The offline↔online snackbars fire on transitions only — the first
   // observation is a state, not a transition.
@@ -130,9 +144,14 @@ export const OfflineIndicator = ({
     previousOffline.current = offline;
     if (previous === null || previous === offline) return;
     if (offline) {
-      toast("You're offline — comments will be saved locally and synced later");
+      toast(
+        notThisTab
+          ? "GitHub is unreachable — comments on its PRs will be saved locally and synced later"
+          : "You're offline — comments will be saved locally and synced later",
+      );
     } else {
-      toast(outboxCount > 0 ? "Back online — syncing…" : "Back online");
+      const back = notThisTab ? "GitHub is reachable again" : "Back online";
+      toast(outboxCount > 0 ? `${back} — syncing…` : back);
       // Re-ask everything whose answer depended on GitHub being reachable. Without
       // this the landing's table and search box kept their offline results for
       // their full 60s staleTime after purr was demonstrably back.
@@ -140,7 +159,7 @@ export const OfflineIndicator = ({
         predicate: (query) => query.meta?.recoverOnReconnect === true,
       });
     }
-  }, [offline, outboxCount, client]);
+  }, [offline, outboxCount, client, notThisTab]);
 
   // A NEW completed replay (a lastSync we haven't seen this page load —
   // `undefined` start, so a stale result from before a reload never toasts)
@@ -166,6 +185,28 @@ export const OfflineIndicator = ({
 
   const pr = useUi((s) => s.pr);
   const waitingForServer = useWaitingForServer(pr);
+  const recovering = useRecovering(pr);
+  const [recoverBusy, setRecoverBusy] = useState(false);
+
+  // Only a local change's writes are held for recovery, and it is the one to recover now.
+  if (recovering && pr !== null) {
+    const recover = (): void => {
+      setRecoverBusy(true);
+      recoverNow(pr)
+        .catch((error: unknown) => {
+          toast(`Recovering failed: ${error instanceof Error ? error.message : String(error)}`);
+        })
+        .finally(() => setRecoverBusy(false));
+    };
+    return (
+      <span data-offline-chip="" data-recovering="" className={offlineChipClass} role="status">
+        {RECOVERING_TEXT}
+        <Button variant="ghost" size="sm" disabled={recoverBusy} onClick={recover}>
+          Recover now
+        </Button>
+      </span>
+    );
+  }
 
   if (waitingForServer) {
     return (
@@ -175,7 +216,7 @@ export const OfflineIndicator = ({
     );
   }
 
-  if (!offline) return null;
+  if (!offline || notThisTab) return null;
   const tooltip =
     variant === "landing"
       ? "GitHub is unreachable — this list is what purr already has; it refreshes itself when you're back online"

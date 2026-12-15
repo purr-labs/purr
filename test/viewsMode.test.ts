@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import { commitTree, scenario } from "./helpers/reviewScenario.ts";
 import { initRepo, sessionFor } from "./helpers/prServer.ts";
@@ -147,11 +148,12 @@ void test("fresh PR with no records in hidden mode warms hidden diff during pref
   await prefetchLineMaps(session, [undefined, { kind: "commit", oid: head }], [], "hidden");
   assert.notEqual(cachedScopeDiff(session, revs, "hidden"), null);
 
-  const spy = installGitCallSpy(t, '*"-w"*');
-  const countBefore = spy.count();
+  // Any patch run: the hidden overlay derives from the shown load, so a miss
+  // would show up as another `git diff`.
+  const spy = installGitCallSpy(t, '*" diff "*');
   await scopeCoverage(session, undefined, "hidden");
   await scopeCoverage(session, { kind: "commit", oid: head }, "hidden");
-  assert.equal(spy.count(), countBefore, "no hidden -w diff spawned after prefetch");
+  assert.equal(spy.count(), 0, "no scope diff spawned after prefetch");
 });
 
 void test("after a hidden-mode write's prefetch (prefetchWriteDiffs), the hidden scope diffs of the scopes it writes are cached", async (t) => {
@@ -224,7 +226,12 @@ void test("status and sync paths compute in hidden mode when state file is hidde
   const session = sessionFor(root, [base, head], { marks: [], acks: [], collapsed: [], notes: [] });
   // The session's own account's client: a lease is never served through another's.
   const github = githubFor(gh, session.account);
-  session.deps = { youLogins: () => undefined, github, connectivity: gh.connectivity };
+  session.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    github,
+    connectivity: gh.connectivity,
+  };
 
   // 1. Status path: loadWhitespaceMode loads hidden; summary excludes ws.txt
   loadWhitespaceMode(stateDir);
@@ -241,6 +248,7 @@ void test("status and sync paths compute in hidden mode when state file is hidde
 
   // 2. Sync path: syncViewed computes in the already-loaded mode
   const syncResult = await syncViewed(session, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     github,
     connectivity: gh.connectivity,

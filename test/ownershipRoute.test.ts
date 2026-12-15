@@ -9,6 +9,8 @@ import { tryLock } from "../src/prLock.ts";
 import { NotOwnerError } from "../src/ledger.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 
 const fixture = (t: import("node:test").TestContext) => {
   const repo = initRepo(t, "purr-own-");
@@ -109,7 +111,9 @@ void test("a launch on a PR another process owns still serves, and the PR names 
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const refused = await fetch(`http://127.0.0.1:${address.port}/api/pr/octo/smoke/1/session`);
+  const refused = await fetch(
+    `http://127.0.0.1:${address.port}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }) })}/session`,
+  );
   assert.equal(refused.status, 409);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
   assert.equal(((await refused.json()) as { code: string }).code, "owned_elsewhere");

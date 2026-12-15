@@ -7,16 +7,18 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { BlamePayload, PrRefPayload } from "@purr/api-types";
-import { api } from "../api.ts";
+import type { BlamePayload, PrLocated } from "@purr/api-types";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { fileBlameDisabledKey, fileBlameKey, repoFileBlameKey } from "./keys.ts";
+import { scopedRepoApi } from "./repoRead.ts";
 import { useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
+import { type ReadScope } from "../lib/prRef.ts";
+import { useReadScope } from "../lib/readScope.tsx";
 
 export const fileBlameQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   path: string,
   rev: string,
@@ -37,8 +39,8 @@ export const fileBlameQuery = (
   });
 
 export const repoFileBlameQuery = (
-  owner: string,
-  repo: string,
+  scope: ReadScope,
+  repoPath: string,
   path: string,
   rev: string,
   ignoreRevs = true,
@@ -47,11 +49,13 @@ export const repoFileBlameQuery = (
     class: "snapshot",
     account: "local",
     historyDependent: true,
-    queryKey: repoFileBlameKey(owner, repo, path, rev, ignoreRevs),
+    queryKey: repoFileBlameKey(scope, repoPath, path, rev, ignoreRevs),
     staleTime: 60_000,
     queryFn: () =>
-      api<BlamePayload>(
-        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/blame?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}&all=true${ignoreRevs ? "&ignoreRevs=1" : ""}`,
+      scopedRepoApi<BlamePayload>(
+        scope,
+        repoPath,
+        `/blame?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}&all=true${ignoreRevs ? "&ignoreRevs=1" : ""}`,
       ),
   });
 
@@ -85,30 +89,30 @@ export const useFileBlame = (
       ...query,
       enabled: true,
     };
-  }, [hasIdentity, pr?.owner, pr?.repo, pr?.number, snapshotId, path, rev, enabled]);
+  }, [hasIdentity, pr?.locator, snapshotId, path, rev, enabled]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<BlamePayload>);
 };
 
 export const useRepoFileBlame = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   path: string | null,
   rev: string | null,
   enabled: boolean,
   ignoreRevs: boolean = true,
 ): UseQueryResult<BlamePayload> => {
-  const ready = path !== null && rev !== null && owner !== "" && repo !== "";
+  const scope = useReadScope();
+  const ready = path !== null && rev !== null && repoPath !== "";
   const options = useMemo(() => {
     if (!ready) {
       return blameDisabledQueryOptions;
     }
-    const query = repoFileBlameQuery(owner, repo, path, rev, ignoreRevs);
+    const query = repoFileBlameQuery(scope, repoPath, path, rev, ignoreRevs);
     return {
       ...query,
       enabled: enabled && ready,
     };
-  }, [ready, owner, repo, path, rev, ignoreRevs, enabled]);
+  }, [ready, scope, repoPath, path, rev, ignoreRevs, enabled]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<BlamePayload>);
 };

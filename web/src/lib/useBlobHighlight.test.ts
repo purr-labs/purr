@@ -3,6 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { GLOBAL_READ_SCOPE } from "./prRef.ts";
 import { highlightKey, highlightSides, repoHighlightKey } from "../queries.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import { lineHtml, useBlobHighlight, useFileHighlight } from "./useBlobHighlight.ts";
@@ -71,11 +72,7 @@ describe("useBlobHighlight & useFileHighlight across PR and repo sessions", () =
       lines: ['<span class="hl-keyword">export</span>'],
     });
     const prHook = renderHook(
-      () =>
-        useFileHighlight(file, revs, false, undefined, {
-          owner: fixtureRef.owner,
-          repo: fixtureRef.repo,
-        }),
+      () => useFileHighlight(file, revs, false, undefined, { repoPath: fixtureRef.repoPath }),
       { wrapper },
     );
     await waitFor(() =>
@@ -85,17 +82,16 @@ describe("useBlobHighlight & useFileHighlight across PR and repo sessions", () =
 
     // 2. Repo session (pr is null)
     resetUi({ pr: null });
-    client.setQueryData(repoHighlightKey("octo", "purr", "old-blob", "left-rev", "a.ts"), {
-      blob: "old-blob",
-      language: "typescript",
-      lines: ['<span class="hl-comment">// old</span>'],
-    });
+    client.setQueryData(
+      repoHighlightKey(GLOBAL_READ_SCOPE, "octo/purr", "old-blob", "left-rev", "a.ts"),
+      {
+        blob: "old-blob",
+        language: "typescript",
+        lines: ['<span class="hl-comment">// old</span>'],
+      },
+    );
     const repoHook = renderHook(
-      () =>
-        useFileHighlight(file, revs, false, undefined, {
-          owner: "octo",
-          repo: "purr",
-        }),
+      () => useFileHighlight(file, revs, false, undefined, { repoPath: "octo/purr" }),
       { wrapper },
     );
     await waitFor(() =>
@@ -110,15 +106,14 @@ describe("useBlobHighlight & useFileHighlight across PR and repo sessions", () =
     });
     const wrapper = makeWrapper(client);
     resetUi({ pr: null });
-    client.setQueryData(repoHighlightKey("octo", "purr", "", "rev-1", "a.ts"), {
+    client.setQueryData(repoHighlightKey(GLOBAL_READ_SCOPE, "octo/purr", "", "rev-1", "a.ts"), {
       blob: "resolved-server-blob",
       language: "typescript",
       lines: ['<span class="hl-keyword">let</span> x = 1;'],
     });
 
     const hook = renderHook(
-      () =>
-        useBlobHighlight({ blob: "", rev: "rev-1", path: "a.ts" }, { owner: "octo", repo: "purr" }),
+      () => useBlobHighlight({ blob: "", rev: "rev-1", path: "a.ts" }, { repoPath: "octo/purr" }),
       { wrapper },
     );
     await waitFor(() =>

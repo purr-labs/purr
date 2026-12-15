@@ -6,6 +6,7 @@ import { SignInOptions } from "./SignInOptions.tsx";
 import { authKey } from "../queries.ts";
 import { getAccountRevision, setAccountRevision } from "../api.ts";
 import { useUi } from "../store.ts";
+import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 
 const jsonResponse = (body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -62,6 +63,7 @@ describe("SignInOptions", () => {
   const renderOptions = (authData: Partial<AuthPayload> = {}) => {
     const fullAuth: AuthPayload = {
       revision: "rev.1",
+      capabilities: GITHUB_CAPABILITIES,
       state: "signed-out",
       reason: "none",
       source: null,
@@ -97,6 +99,7 @@ describe("SignInOptions", () => {
         postMethod = init?.method ?? "GET";
         const body: AuthPayload = {
           revision: "rev.2",
+          capabilities: GITHUB_CAPABILITIES,
           state: "signed-in",
           reason: null,
           source: "app",
@@ -170,6 +173,7 @@ describe("SignInOptions", () => {
       if (urlStr.endsWith("/api/auth/keychain-retry")) {
         const body: AuthPayload = {
           revision: "rev.1",
+          capabilities: GITHUB_CAPABILITIES,
           state: "signed-out",
           reason: "keychain",
           error: refusedAgain,
@@ -242,6 +246,7 @@ describe("SignInOptions", () => {
 
     queryClient.setQueryData<AuthPayload>(authKey(), {
       revision: "rev.1",
+      capabilities: GITHUB_CAPABILITIES,
       state: "signed-in",
       reason: null,
       source: "app",

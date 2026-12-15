@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import assert from "node:assert/strict";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -10,10 +11,17 @@ import { startServer, type StartServerOptions } from "../src/server.ts";
 import type { PullRequest } from "../src/github.ts";
 import { describeGitFailure, GitError, setGitLauncherForTests } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { testLedger } from "./helpers/ledger.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's API path, named by its locator on the fake GitHub's host. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 const createEnoentError = (binary = "git", args: string[] = []): Error => {
   const cmd = [binary, ...args].join(" ");
@@ -33,8 +41,14 @@ const createEnoentError = (binary = "git", args: string[] = []): Error => {
   return err;
 };
 
-const defaultTestServer = (t: TestContext, opts: Partial<StartServerOptions> = {}) => {
+const defaultTestServer = (
+  t: TestContext,
+  opts: Partial<StartServerOptions> = {},
+  { servePr = false }: { servePr?: boolean } = {},
+) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
+  // The PR is read before its clone is chosen: a test of the clone's failure needs the read.
+  if (servePr) gh.respondAlways("PurrPullRequest", rawPrResponse({ number: 1 }));
   return startServer({
     initial: null,
     port: 0,
@@ -267,13 +281,13 @@ void test("git clone process failure (missing binary ENOENT) reads git not found
     })),
   );
 
-  const server = await defaultTestServer(t);
+  const server = await defaultTestServer(t, {}, { servePr: true });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/ghleak/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "ghleak", 1)}/session`);
   assert.equal(res.status, 500);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; detail?: string };
@@ -327,7 +341,7 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
         snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        pr: {
+        ...sessionChangeOf({
           number: 1,
           title: "test pr",
           state: "OPEN",
@@ -347,7 +361,7 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
           reviewRequests: [],
           latestReviews: [],
           files: [],
-        } as unknown as import("../src/github.ts").PullRequest,
+        } as unknown as import("../src/github.ts").PullRequest),
         head: headOid,
         base: headOid,
         state: ledger?.state ?? state,
@@ -379,7 +393,7 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
   assert.ok(!rawJson.includes(root), "body must not contain local root path");
 
   assert.equal(openCalls, 1);
-  const sessionRes = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const sessionRes = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(sessionRes.status, 503);
   assert.equal(openCalls, 1, "no rebuild runs on a gone local copy");
 });
@@ -425,7 +439,7 @@ void test("route throwing real readFileSync ENOENT does not format as command no
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/secret-repo/7/session`);
+  const res = await fetch(`${base}${prRoute("octo", "secret-repo", 7)}/session`);
   assert.equal(res.status, 500);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; detail?: string };
@@ -480,13 +494,13 @@ void test("git clone failure shapes error message without leaking paths, argv, o
     })),
   );
 
-  const server = await defaultTestServer(t);
+  const server = await defaultTestServer(t, {}, { servePr: true });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/ghleak/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "ghleak", 1)}/session`);
   assert.equal(res.status, 500);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; detail?: string };
@@ -619,13 +633,13 @@ void test("git clone process failure with string error code (EACCES) reads git e
     })),
   );
 
-  const server = await defaultTestServer(t);
+  const server = await defaultTestServer(t, {}, { servePr: true });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/ghleak/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "ghleak", 1)}/session`);
   assert.equal(res.status, 500);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; detail?: string };
@@ -653,7 +667,7 @@ void test("404 on PR route returns not-found-or-inaccessible code, current login
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(res.status, 404);
   // oxlint-disable-next-line no-unsafe-type-assertion
   const body = (await res.json()) as {
@@ -689,7 +703,7 @@ void test("404 on PR route returns not-found-or-inaccessible code and copy witho
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(res.status, 404);
   // oxlint-disable-next-line no-unsafe-type-assertion
   const body = (await res.json()) as {
@@ -725,7 +739,7 @@ void test("SSO required on PR route returns 403 with sso-required code, checked 
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(res.status, 403);
   // oxlint-disable-next-line no-unsafe-type-assertion
   const body = (await res.json()) as {
@@ -763,7 +777,7 @@ void test("OAuth app access restriction returns 403 with org-restricted code, or
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(res.status, 403);
   // oxlint-disable-next-line no-unsafe-type-assertion
   const body = (await res.json()) as { code?: string; org?: string; message?: string };
@@ -795,7 +809,7 @@ void test("forbidden without SSO or org restriction returns 403 with forbidden c
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(res.status, 403);
   // oxlint-disable-next-line no-unsafe-type-assertion
   const body = (await res.json()) as { code?: string; message?: string; detail?: string };
@@ -824,7 +838,7 @@ void test("422 returns 422 with GitHub message", async (t) => {
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(res.status, 422);
   // oxlint-disable-next-line no-unsafe-type-assertion
   const body = (await res.json()) as { message?: string };
@@ -851,7 +865,7 @@ void test("5xx returns 5xx with generic trouble copy and suppresses raw details"
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(res.status, 502);
   // oxlint-disable-next-line no-unsafe-type-assertion
   const body = (await res.json()) as { message?: string };
@@ -1029,7 +1043,11 @@ void test("source token: 403 on a review write produces forbidden code and pull 
 
   gh.respondAlways("reviews", {
     status: 200,
-    body: { data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_123" }] } } } } },
+    body: {
+      data: {
+        repository: { pullRequest: { id: "PR_1", reviews: { nodes: [{ id: "PRR_123" }] } } },
+      },
+    },
   });
   gh.respondAlways("submitPullRequestReview", {
     status: 403,
@@ -1052,7 +1070,8 @@ void test("source token: 403 on a review write produces forbidden code and pull 
         snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        pr: {
+        ...sessionChangeOf({
+          id: "PR_1",
           number: 1,
           title: "test pr",
           url: "https://github.com/octo/sec/pull/1",
@@ -1072,7 +1091,7 @@ void test("source token: 403 on a review write produces forbidden code and pull 
           mergedBy: null,
           mergeCommit: null,
           closedAt: null,
-        } as unknown as PullRequest,
+        } as unknown as PullRequest),
         head: headOid,
         base: "main",
         dir: repoDir,
@@ -1091,7 +1110,7 @@ void test("source token: 403 on a review write produces forbidden code and pull 
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/review/submit`, {
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/review/submit`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -1133,7 +1152,7 @@ void test("source token: 403 on a GET read produces forbidden code and contents 
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(res.status, 403);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const body = (await res.json()) as Record<string, unknown>;
@@ -1164,7 +1183,7 @@ void test("source token: 403 on a merge produces forbidden code and contents wri
         snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        pr: {
+        ...sessionChangeOf({
           id: "PR_123",
           number: 1,
           title: "test pr",
@@ -1185,7 +1204,7 @@ void test("source token: 403 on a merge produces forbidden code and contents wri
           mergedBy: null,
           mergeCommit: null,
           closedAt: null,
-        } as unknown as PullRequest,
+        } as unknown as PullRequest),
         head: headOid,
         base: "main",
         dir: repoDir,
@@ -1203,7 +1222,7 @@ void test("source token: 403 on a merge produces forbidden code and contents wri
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/merge`, {
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/merge`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -1252,7 +1271,7 @@ void test("source token: 404 on an excluded repository yields not-found message 
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(res.status, 404);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const body = (await res.json()) as Record<string, unknown>;
@@ -1265,7 +1284,7 @@ void test("source token: 404 on an excluded repository yields not-found message 
   assert.equal(gh.account.state().kind, "signed-in");
 
   // A subsequent GET of the session still answers 404-with-code rather than a deleted marker
-  const res2 = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const res2 = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(res2.status, 404);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const body2 = (await res2.json()) as Record<string, unknown>;
@@ -1295,7 +1314,7 @@ void test("source token: GitHub masks both excluded repo and missing PR and purr
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
 
-  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  const res = await fetch(`${base}${prRoute("octo", "sec", 1)}/session`);
   assert.equal(res.status, 404);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const body = (await res.json()) as Record<string, unknown>;

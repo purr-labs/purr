@@ -1,11 +1,12 @@
 import type { TestContext } from "node:test";
+import { PROVIDER_COLUMNS } from "../../src/providers/capabilities.ts";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 
 import { tmpDir } from "./tmp.ts";
 import { buildShapes } from "./prRelativeScenarios.ts";
 import { sessionFor } from "./sinceScenarios.ts";
-import type { Session } from "../../src/review.ts";
+import type { GitHubSession } from "../../src/review.ts";
 
 const sh = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();
@@ -19,7 +20,7 @@ export const shallowP2 = (
   origin: string;
   clone: string;
   p2: ReturnType<typeof buildShapes>["p2"];
-  session: Session;
+  session: GitHubSession;
 } => {
   const origin = tmpDir(t, "purr-shallow-refresh-ranges-origin-");
   const shapes = buildShapes(origin);
@@ -37,7 +38,12 @@ export const shallowP2 = (
   const session = sessionFor(clone, { base: p2.base, head: p2.change3 }, commits, scope);
   const scopeDeps = createScopeDeps({ account: session.account, scope });
   session.owner = { scope, account: session.account };
-  session.deps = { youLogins: () => undefined, scope, scopeDeps };
+  session.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    scope,
+    scopeDeps,
+  };
 
   session.pr = {
     ...session.pr,

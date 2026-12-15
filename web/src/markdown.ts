@@ -1,4 +1,3 @@
-import DOMPurify from "dompurify";
 import MarkdownIt, {
   type MarkdownIt as MarkdownItInstance,
   type RendererRule,
@@ -6,47 +5,49 @@ import MarkdownIt, {
   type StateCore,
   type Token,
 } from "markdown-it";
+import { addProseSanitizeHook, sanitizeHtml } from "./lib/sanitizeHtml.ts";
 
 const pendingOlStart = new WeakMap<Node, string>();
 const trustedParserImages = new WeakSet<Element>();
 let activeParserImgNonce: string | null = null;
 let parserImgNonceSeq = 0;
 
-// Hook into DOMPurify to preserve `start` on <ol> elements, which GFM uses for ordered lists starting at numbers > 1,
-// and to record parser-emitted <img> elements carrying the current render's nonce before DOMPurify strips data-* attributes.
-if (typeof DOMPurify.addHook === "function") {
-  DOMPurify.addHook("beforeSanitizeAttributes", (node) => {
-    if (!(node instanceof Element)) return;
-    const tag = node.tagName.toLowerCase();
-    if (tag === "ol" && node.hasAttribute("start")) {
-      pendingOlStart.set(node, node.getAttribute("start") ?? "");
-    } else if (
-      tag === "img" &&
-      activeParserImgNonce !== null &&
-      node.getAttribute("data-purr-img") === activeParserImgNonce
-    ) {
-      trustedParserImages.add(node);
-    }
-  });
+// Hook into Purr's dedicated prose DOMPurify instance to preserve `start` on <ol> elements,
+// which GFM uses for ordered lists starting at numbers > 1, and to record parser-emitted <img>
+// elements carrying the current render's nonce before DOMPurify strips data-* attributes.
+addProseSanitizeHook("beforeSanitizeAttributes", (node) => {
+  if (!(node instanceof Element)) return;
+  const tag = node.tagName.toLowerCase();
+  if (tag === "ol" && node.hasAttribute("start")) {
+    pendingOlStart.set(node, node.getAttribute("start") ?? "");
+  } else if (
+    tag === "img" &&
+    activeParserImgNonce !== null &&
+    node.getAttribute("data-purr-img") === activeParserImgNonce
+  ) {
+    trustedParserImages.add(node);
+  }
+});
 
-  DOMPurify.addHook("afterSanitizeAttributes", (node) => {
-    const start = pendingOlStart.get(node);
-    if (start !== undefined && node instanceof Element && node.tagName.toLowerCase() === "ol") {
-      node.setAttribute("start", start);
-      pendingOlStart.delete(node);
-    }
-  });
-}
+addProseSanitizeHook("afterSanitizeAttributes", (node) => {
+  const start = pendingOlStart.get(node);
+  if (start !== undefined && node instanceof Element && node.tagName.toLowerCase() === "ol") {
+    node.setAttribute("start", start);
+    pendingOlStart.delete(node);
+  }
+});
 
 import { isValidUsername, type WebUrlBuilder } from "@purr/github-refs";
 import { escapeHtml, escapeHtmlWithSwatches, languageForFence } from "@purr/highlight";
 import { githubPipeline, isLinkedTextToken } from "./lib/githubPipeline.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
-import { sanitizeHtml } from "./lib/sanitizeHtml.ts";
+import { isMermaidFenceInfo } from "./lib/mermaid.ts";
 
 export interface MarkdownFence {
   language: string | null;
   text: string;
+  /** True when the fence info string declares a Mermaid diagram (` ```mermaid `). */
+  mermaid?: boolean;
 }
 
 export interface MarkdownRendered {
@@ -61,8 +62,11 @@ export interface MarkdownFileOptions {
   filePath?: string;
   /** Active app theme for selecting <picture><source media="(prefers-color-scheme: ...)">. */
   theme?: "light" | "dark";
-  /** Resolves a repo-relative image path (already normalized relative to filePath) or raw URL. */
-  resolveImageUrl?: (repoRelativeOrRawUrl: string) => string;
+  /**
+   * Resolves a repo-relative image path (already normalized relative to filePath) or an
+   * absolute URL; null leaves the image with no source.
+   */
+  resolveImageUrl?: (repoRelativeOrRawUrl: string) => string | null;
   /**
    * Resolves a repo-relative file link (path normalized relative to filePath + optional #hash)
    * to its page on the host, or null when there is none yet (no web origin known). Without it,
@@ -240,16 +244,21 @@ const imageRule: RendererRule = (tokens, idx, options, env, self) => {
 const fenceRule: RendererRule = (tokens, idx, _options, env) => {
   const token = tokens[idx]!;
   const language = languageForFence(token.info ?? "");
+  const mermaid = isMermaidFenceInfo(token.info ?? "");
   let isHostedFence = false;
   if (isRenderEnv(env) && env.fences) {
-    env.fences.push({ language, text: token.content });
+    env.fences.push(
+      mermaid
+        ? { language, text: token.content, mermaid: true }
+        : { language, text: token.content },
+    );
     isHostedFence = true;
   }
   // When `useFenceHighlight` will highlight a supported language via the server
-  // AST, keep the placeholder plain so AST-excluded `#` tokens never flash a
-  // swatch; plain fences and standalone `markdown()` callers render plain-text swatches.
+  // AST (or replace a Mermaid fence with a rendered diagram), keep the
+  // placeholder plain so AST-excluded `#` tokens never flash a swatch.
   const body =
-    isHostedFence && language !== null
+    isHostedFence && (language !== null || mermaid)
       ? escapeHtml(token.content)
       : escapeHtmlWithSwatches(token.content);
   return `<pre><code class="hl-fence">${body}</code></pre>\n`;
@@ -634,6 +643,12 @@ const multilineImgBlockquotePlugin = (md: MarkdownItInstance): void => {
 
 const matchedPictureSrc = new WeakMap<Element, string>();
 
+/**
+ * A `srcset` with each candidate resolved. Every candidate is offered to the resolver (one
+ * it answers null for, unresolved or refused, must not hide the ones after it from a
+ * resolver that collects them); the attribute keeps the candidates that resolved, and is
+ * null when none did.
+ */
 const resolveSrcsetValue = (
   srcset: string,
   resolveImageUrl?: (url: string) => string | null,
@@ -643,9 +658,9 @@ const resolveSrcsetValue = (
   for (const candidate of candidates) {
     const parts = candidate.trim().split(/\s+/).filter(Boolean);
     const url = parts[0] ?? "";
-    if (!url || !isAllowedScheme(url)) return null;
+    if (!url || !isAllowedScheme(url)) continue;
     const nextUrl = resolveImageUrl ? resolveImageUrl(url) : url;
-    if (nextUrl === null || !isAllowedScheme(nextUrl)) return null;
+    if (nextUrl === null || !isAllowedScheme(nextUrl)) continue;
     resolved.push([nextUrl, ...parts.slice(1)].join(" "));
   }
   return resolved.length > 0 ? resolved.join(", ") : null;
@@ -768,7 +783,8 @@ interface MarkdownParserOptions {
   mode: "comment" | "file";
   webUrl?: WebUrlBuilder;
   resolveMention?: (login: string) => string | undefined;
-  repo?: { owner: string; repo: string };
+  /** The repository bare `#123` references name (`owner/name`). */
+  repo?: string;
 }
 
 export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownItInstance => {
@@ -883,8 +899,8 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
 export const markdown = (
   text: string,
   resolveUrl?: (login: string) => string | undefined,
-  resolveImageUrl?: (url: string) => string,
-  repo?: { owner: string; repo: string },
+  resolveImageUrl?: (url: string) => string | null,
+  repo?: string,
   webUrl?: WebUrlBuilder,
 ): MarkdownRendered => {
   if (!text) return { html: "", fences: [] };
@@ -919,11 +935,16 @@ const createFileImageResolver = (
 ): ((rawUrl: string) => string | null) => {
   return (rawUrl: string): string | null => {
     if (!isAllowedScheme(rawUrl)) return null;
-    if (isExternalSchemeUrl(rawUrl)) return rawUrl;
+    // An absolute URL goes to the caller's resolver too, which decides whether it is loaded.
+    if (isExternalSchemeUrl(rawUrl)) {
+      if (!options?.resolveImageUrl) return rawUrl;
+      const resolved = options.resolveImageUrl(rawUrl);
+      return resolved !== null && isAllowedScheme(resolved) ? resolved : null;
+    }
     const repoRel = resolveRepoRelativePath(options?.filePath ?? "", rawUrl);
     if (repoRel === null) return null;
     const resolved = options?.resolveImageUrl ? options.resolveImageUrl(repoRel) : repoRel;
-    return isAllowedScheme(resolved) ? resolved : null;
+    return resolved !== null && isAllowedScheme(resolved) ? resolved : null;
   };
 };
 

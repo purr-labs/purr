@@ -36,11 +36,25 @@ import {
   ref2,
   statusAnswer,
 } from "./helpers/multiAccountServer.ts";
-import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { commitFile, initRepo, siblingPrUrl, startPrServer } from "./helpers/prServer.ts";
 import { openEvents, waitForEvent, type SseClient } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
+
+/** An identity's key on github.com: what the wire names it by. */
+const keyOf = (userId: string): string => builtIdentityKey("github.com", userId);
+
+/** `value` (naming an identity by `userId`) as the wire sends it: by its identity key. */
+const keyed = <T extends { userId: string }>({ userId, ...rest }: T) => ({
+  ...rest,
+  identityKey: keyOf(userId),
+});
+
+/** The locator of `octo/smoke#number` on github.com. */
+const prLocator = (number: number): string =>
+  builtLocator("github.com", { owner: "octo", repo: "smoke", number });
 const HOUR = 60 * 60 * 1_000;
 const DAY = 24 * HOUR;
 const CRED: Readonly<Record<string, string>> = {
@@ -84,10 +98,12 @@ const errorBodyOf = async (response: Response): Promise<Record<string, unknown>>
   return (await response.json()) as Record<string, unknown>;
 };
 
-const named = (userId: string): RequestInit => ({ headers: { "x-purr-identity": userId } });
+const named = (userId: string): RequestInit => ({
+  headers: { "x-purr-identity": keyOf(userId) },
+});
 
 const identityOf = (auth: AuthPayload, userId: string): IdentityPayload => {
-  const found = auth.identities.find((i) => i.userId === userId);
+  const found = auth.identities.find((i) => i.identityKey === keyOf(userId));
   assert.ok(found, `${userId} is listed`);
   return found;
 };
@@ -108,7 +124,7 @@ const actingEventsFor = (events: SseClient, number: number) =>
   events.events.filter(
     (e) =>
       e.name === "pr-acting" &&
-      JSON.stringify(e.data) === JSON.stringify({ owner: "octo", repo: "smoke", number }),
+      JSON.stringify(e.data) === JSON.stringify({ locator: prLocator(number) }),
   );
 
 /** GraphQL's 200 answer when an org's SAML enforcement refuses this credential. */
@@ -172,7 +188,7 @@ const start = async (
   });
   answerReviews(gh);
   const origin = new URL(started.pr).origin;
-  const pr2 = started.pr.replace(/\/1$/, "/2");
+  const pr2 = siblingPrUrl(started.pr, 2);
   return { ...started, ...hooksOf(started.server), root, base, head, origin, pr2 };
 };
 
@@ -251,7 +267,7 @@ void test("needsAuthorising never uses an untrusted host or raw URL from x-githu
   const acting = await bodyOf<PrActingPayload>(res.clone());
   const sso = { org: "octo", url: "https://github.com/orgs/octo/sso" };
   assert.deepEqual(acting.needsAuthorising, [
-    { userId: octocat.userId, login: octocat.login, ...sso },
+    keyed({ userId: octocat.userId, login: octocat.login, ...sso }),
   ]);
   const auth = await bodyOf<AuthPayload>(await fetch(`${s.origin}/api/auth`));
   assert.deepEqual(identityOf(auth, octocat.userId).needsAuthorising, [sso]);
@@ -316,12 +332,12 @@ void test("any fresh PR read (session build, review read, poller status, routing
   // The tab shows only identities whose stored reach names the PR's owner (globex is not it).
   const shown = await bodyOf<PrActingPayload>(await fetch(`${s.pr2}/acting`, named("U_octocat")));
   assert.deepEqual(shown.needsAuthorising, [
-    {
+    keyed({
       userId: hubot.userId,
       login: hubot.login,
       org: "octo",
       url: "https://github.com/orgs/octo/sso",
-    },
+    }),
   ]);
 
   // A review read clears it again.
@@ -348,7 +364,7 @@ void test("any fresh PR read (session build, review read, poller status, routing
     marks: [],
     repoPath: s.root,
   });
-  assert.equal((await fetch(s.pr.replace(/\/1$/, "/3") + "/acting")).status, 200);
+  assert.equal((await fetch(`${siblingPrUrl(s.pr, 3)}/acting`)).status, 200);
   assert.deepEqual(owners(hubot.userId), [], "hubot's octo cleared by its routing read");
   await eventually(() => actingEventsFor(events, 2).length === 4, "a fourth pr-acting");
 
@@ -454,12 +470,12 @@ void test("POST /api/auth/identities/reach-refresh builds a non-live identity on
   assert.equal((await fetch(`${s.pr}/session`)).status, 200);
   const before = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`, named("U_octocat")));
   assert.deepEqual(before.needsAuthorising, [
-    {
+    keyed({
       userId: hubot.userId,
       login: hubot.login,
       org: "octo",
       url: "https://github.com/orgs/octo/sso",
-    },
+    }),
   ]);
   assert.equal(s.identities.liveFor(asHubot), null, "hubot is not live");
   const events = await openEvents(s.origin);
@@ -471,12 +487,12 @@ void test("POST /api/auth/identities/reach-refresh builds a non-live identity on
       headers: { "content-type": "application/json", "x-purr-account": revision },
       body: JSON.stringify(body),
     });
-  assert.equal((await post({ userId: hubot.userId }, "stale")).status, 409);
-  assert.equal((await post({ userId: "U_nobody" })).status, 409);
+  assert.equal((await post({ identityKey: keyOf(hubot.userId) }, "stale")).status, 409);
+  assert.equal((await post({ identityKey: keyOf("U_nobody") })).status, 409);
   assert.equal((await post({})).status, 400);
   assert.equal(s.identities.liveFor(asHubot), null, "refused clicks build nothing");
 
-  const auth = await bodyOf<AuthPayload>(await post({ userId: hubot.userId }));
+  const auth = await bodyOf<AuthPayload>(await post({ identityKey: keyOf(hubot.userId) }));
   assert.ok(s.identities.liveFor(asHubot), "the click built hubot's context");
   assert.deepEqual(reachRequestsAs(s.gh, hubot.login), [
     "/user/orgs",
@@ -507,7 +523,7 @@ void test("removing a stored identity drops its reach record while two or more i
     fetch(`${s.origin}/api/auth/identities/remove`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
-      body: JSON.stringify({ userId }),
+      body: JSON.stringify({ identityKey: keyOf(userId) }),
     });
 
   assert.equal((await remove(mona.userId)).status, 200);
@@ -543,7 +559,7 @@ void test("removing a stored identity drops its reach record while two or more i
   const removed = await fetch(`${lone.origin}/api/auth/identities/remove`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": lone.gh.account.revision() },
-    body: JSON.stringify({ userId: hubot.userId }),
+    body: JSON.stringify({ identityKey: keyOf(hubot.userId) }),
   });
   assert.equal(removed.status, 200, await removed.clone().text());
   assert.deepEqual(lone.reachFsCalls, []);
@@ -596,7 +612,7 @@ void test("GraphQL 200 SAML FORBIDDEN answers 403 sso-required with /orgs/<owner
   assert.equal((await fetch(`${single.pr}/session`)).status, 200);
   readyPr2(root, head.oid);
   gh.respondAlways("query PurrPullRequest(", SAML_FORBIDDEN);
-  const alone = await fetch(single.pr.replace(/\/1$/, "/2") + "/session");
+  const alone = await fetch(`${siblingPrUrl(single.pr, 2)}/session`);
   const aloneBody = await errorBodyOf(alone);
   assert.equal(alone.status, 500);
   assert.equal(aloneBody.code, undefined);
@@ -678,7 +694,7 @@ void test("persisted reach from an earlier server: a non-live owner binds silent
   answerRoutingAs(silent.gh, octocat.login, "not-visible");
   assert.equal(silent.identities.liveFor(asHubot), null);
   const acting = await bodyOf<PrActingPayload>(await fetch(`${silent.pr}/acting`));
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   assert.equal(acting.notice, null, "a confirmed exclusion is not a guess");
   assert.ok(silent.reachCalls.includes("repoReach"), "routing consulted the persisted reach");
   assert.ok(silent.identities.liveFor(asHubot), "bound: hubot's context is built now");
@@ -699,7 +715,7 @@ void test("persisted reach from an earlier server: a non-live owner binds silent
   });
   answerRoutingAs(guess.gh, octocat.login, { author: "author", visibility: "PRIVATE" });
   const guessed = await bodyOf<PrActingPayload>(await fetch(`${guess.pr}/acting`));
-  assert.equal(guessed.userId, octocat.userId);
+  assert.equal(guessed.identityKey, keyOf(octocat.userId));
   assert.equal(guessed.notice?.reason, "reach");
   assert.equal(guess.identities.liveFor(asHubot), null, "hubot was never built");
   assert.deepEqual(guess.gh.requestsAs(hubot.login), []);
@@ -737,7 +753,7 @@ void test("one identity: auth and acting answers carry no needsAuthorising and t
   const refreshed = await fetch(`${origin}/api/auth/identities/reach-refresh`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ userId: "U_octocat" }),
+    body: JSON.stringify({ identityKey: keyOf("U_octocat") }),
   });
   assert.equal(refreshed.status, 200);
   assert.deepEqual(s.reachCalls, []);

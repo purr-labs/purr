@@ -30,7 +30,11 @@ const pkgVersion: string = (() => {
  * Test files that cannot run inside a VM context and keep the ordinary
  * per-file worker: a real Vite/Rolldown production build.
  */
-const NEEDS_FULL_WORKER = ["src/test/Scratch.test.tsx", "src/multiIdentityChunk.test.ts"];
+const NEEDS_FULL_WORKER = [
+  "src/test/Scratch.test.tsx",
+  "src/multiIdentityChunk.test.ts",
+  "src/lib/mermaid.real.test.ts",
+];
 
 /**
  * How many workers this run will use, as far as the command line and

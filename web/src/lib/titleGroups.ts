@@ -1,13 +1,14 @@
 // Title-following tab auto-grouping rules.
 // Pure and tested: automatically groups open PR tabs that share the same title across repos.
 
-import type { PrIdentity, PrRefPayload } from "@purr/api-types";
-import { prRefKey } from "./prRef.ts";
+import type { PrIdentity } from "@purr/api-types";
+
 import type { TabGroupRecord } from "./tabGroups.ts";
 import { makeContiguous } from "./branchGroups.ts";
 
+import type { PrTab } from "./prRef.ts";
 export interface TitleRulesState {
-  tabs: readonly PrRefPayload[];
+  tabs: readonly PrTab[];
   identities: Readonly<Record<string, PrIdentity>>;
   tabGroups: readonly TabGroupRecord[];
   dismissedTitles?: readonly string[];
@@ -16,7 +17,7 @@ export interface TitleRulesState {
 
 export interface TitleRulesResult {
   tabGroups: readonly TabGroupRecord[];
-  tabs: readonly PrRefPayload[];
+  tabs: readonly PrTab[];
 }
 
 export const normalizeTitle = (title: string): string => title.trim().toLowerCase();
@@ -45,7 +46,7 @@ export const applyTitleRules = (state: TitleRulesState): TitleRulesResult => {
   const titleCandidates = new Map<string, { rawTitle: string; keys: string[] }>();
 
   for (const tab of tabs) {
-    const key = prRefKey(tab);
+    const key = tab.locator;
     if (customGroupKeys.has(key)) continue;
 
     const identity = identities[key];
@@ -83,7 +84,7 @@ export const applyTitleRules = (state: TitleRulesState): TitleRulesResult => {
         nextTabGroups = nextTabGroups.map((g) => (g.id === existingGroup.id ? updatedGroup : g));
         const anchor = Math.min(
           ...updatedGroup.keys
-            .map((k) => nextTabs.findIndex((t) => prRefKey(t) === k))
+            .map((k) => nextTabs.findIndex((t) => t.locator === k))
             .filter((idx) => idx !== -1),
         );
         if (anchor !== -1) {
@@ -106,7 +107,7 @@ export const applyTitleRules = (state: TitleRulesState): TitleRulesResult => {
         nextTabGroups.push(newGroup);
         const anchor = Math.min(
           ...candidateKeys
-            .map((k) => nextTabs.findIndex((t) => prRefKey(t) === k))
+            .map((k) => nextTabs.findIndex((t) => t.locator === k))
             .filter((idx) => idx !== -1),
         );
         if (anchor !== -1) {

@@ -7,6 +7,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { initRepo, commitFile, startPrServer } from "./helpers/prServer.ts";
+import { builtIdentityKey } from "./helpers/builtKeys.ts";
 
 void test("mutation admission: switch source to B, advance TTL, POST reaction with A revision -> 409 and zero remote writes", async (t) => {
   const gh = fakeGitHub(t);
@@ -92,6 +93,7 @@ void test("mutation admission: account switch discovered between read and write 
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: { nodes: [{ id: "PRR_1", body: "" }] },
           },
         },
@@ -190,7 +192,7 @@ void test("mutation admission: an unconfirmed identity's mutation is refused 409
   const confirmed = await fetch(`${new URL(s.pr).origin}/api/auth/confirm`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
-    body: JSON.stringify({ userId: "U_octocat" }),
+    body: JSON.stringify({ identityKey: builtIdentityKey("github.com", "U_octocat") }),
   });
   assert.equal(confirmed.status, 200, await confirmed.text());
 
@@ -219,7 +221,9 @@ void test("default-bound responses keep the default revision", async (t) => {
   const confirmed = await fetch(`${s.pr}/acting`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ userId: gh.account.storedUserId() }),
+    body: JSON.stringify({
+      identityKey: builtIdentityKey("github.com", gh.account.storedUserId()!),
+    }),
   });
   assert.equal(confirmed.status, 200, await confirmed.text());
 
@@ -262,9 +266,11 @@ void test("source-scan discipline: mutation handlers in server.ts do not referen
     "server.ts must name root client unadmittedRootGithub",
   );
 
-  // Extract the prRoutes block
-  const prRoutesStart = serverTs.indexOf("const prRoutes: Record<string, PrRouteHandler> = {");
-  assert.ok(prRoutesStart !== -1, "prRoutes table must exist");
+  // Extract the change route table
+  const prRoutesStart = serverTs.indexOf(
+    "const changeRoutes: Readonly<Record<string, ChangeRouteEntry>> = {",
+  );
+  assert.ok(prRoutesStart !== -1, "the change route table must exist");
   const prRoutesEnd = serverTs.indexOf(
     "const routes: Record<string, RouteHandler> = {",
     prRoutesStart,
@@ -306,7 +312,7 @@ void test("source-scan discipline: mutation handlers in server.ts do not referen
 
   for (const key of mutationRouteKeys) {
     const keyIdx = prRoutesCode.indexOf(`"${key}":`);
-    assert.ok(keyIdx !== -1, `mutation route ${key} must exist in prRoutes`);
+    assert.ok(keyIdx !== -1, `mutation route ${key} must exist in the change route table`);
     const nextKeyIdx = prRoutesCode.indexOf('":', keyIdx + key.length + 3);
     const handlerBody = prRoutesCode.slice(keyIdx, nextKeyIdx !== -1 ? nextKeyIdx : undefined);
     assert.ok(

@@ -82,9 +82,10 @@ const renderChip = (seed: DependencyInsightPayload | null) => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   clients.push(client);
-  if (seed) client.setQueryData(dependencyInsightKey(lookup, item.previousLookup), seed);
+  if (seed)
+    client.setQueryData(dependencyInsightKey(fixtureRef, lookup, item.previousLookup), seed);
   else
-    client.setQueryDefaults(dependencyInsightKey(lookup, item.previousLookup), {
+    client.setQueryDefaults(dependencyInsightKey(fixtureRef, lookup, item.previousLookup), {
       queryFn: () => new Promise<never>(() => {}),
     });
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -139,6 +140,58 @@ describe("DependencyChip", () => {
     expect(cardLine).not.toBeNull();
     expect(cardLine!.textContent).toContain("No published version matches");
   });
+  it("labels a recorded sample and links nowhere: its package and advisory have no public page", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    const advisory = {
+      id: "PURR-DEMO-2026-0001",
+      aliases: [],
+      severity: "MODERATE" as const,
+      cvssScore: 4.8,
+      summary: "Fictional advisory recorded for the Purr demo",
+      url: null,
+    };
+    renderChip({
+      ...insight,
+      sample: true,
+      links: [],
+      repo: null,
+      advisories: [{ ...advisory, fixedIn: "1.0.1", malicious: false, introduced: false }],
+      fixedByChange: [advisory],
+    });
+    act(() => screen.getByRole("button", { name: /Deprecated/ }).focus());
+
+    const card = document.querySelector("[data-dep-footer]")?.parentElement;
+    expect(card).toBeTruthy();
+    expect(card!.querySelector("[data-dep-sample]")?.textContent).toBe("Sample");
+    expect(card!.querySelectorAll("a")).toHaveLength(0);
+    expect(screen.getAllByText("PURR-DEMO-2026-0001")).toHaveLength(2);
+    expect(card!.querySelector("[data-dep-footer]")?.textContent).toBe(
+      "Recorded for the demo: a fictional package and advisory, with no public page",
+    );
+  });
+
+  it("names no sample and links each advisory to the page the server gave", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    renderChip({
+      ...insight,
+      fixedByChange: [
+        {
+          id: "GHSA-x",
+          aliases: [],
+          severity: "LOW",
+          cvssScore: null,
+          summary: "s",
+          url: "https://osv.dev/vulnerability/GHSA-x",
+        },
+      ],
+    });
+    act(() => screen.getByRole("button", { name: /Deprecated/ }).focus());
+    expect(document.querySelector("[data-dep-sample]")).toBeNull();
+    expect(screen.getByRole("link", { name: "GHSA-x" }).getAttribute("href")).toBe(
+      "https://osv.dev/vulnerability/GHSA-x",
+    );
+  });
+
   it("renders a good chip with fixes-vulnerabilities signal and Fixed by this change section with both ids", () => {
     resetUi({ pr: fixtureRef, showDependencyInsights: true });
     const fixedInsight: DependencyInsightPayload = {
@@ -158,6 +211,7 @@ describe("DependencyChip", () => {
           severity: "HIGH",
           cvssScore: 7.5,
           summary: "Command Injection in lodash",
+          url: "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm",
         },
         {
           id: "GHSA-29mw-wpgm-hmr9",
@@ -165,6 +219,7 @@ describe("DependencyChip", () => {
           severity: "MODERATE",
           cvssScore: 5.3,
           summary: "ReDoS in lodash",
+          url: "https://osv.dev/vulnerability/GHSA-29mw-wpgm-hmr9",
         },
       ],
     };
@@ -182,6 +237,11 @@ describe("DependencyChip", () => {
     resetUi({ pr: fixtureRef, showDependencyInsights: true });
     const advisoryInsight: DependencyInsightPayload = {
       ...insight,
+      // The server names the advisory database's listing among the links once there are advisories.
+      links: [
+        ...insight.links,
+        { label: "OSV", url: "https://osv.dev/list?ecosystem=npm&q=left-pad" },
+      ],
       advisories: [
         {
           id: "GHSA-a",
@@ -241,7 +301,7 @@ describe("DependencyChip", () => {
     expect(screen.queryByText(/OSV \(/)).toBeNull();
   });
 
-  it("renders 'Upgrading to X or later fixes all of these' when every advisory has fixedIn, else omits it", () => {
+  it("renders 'Upgrading to X or later fixes all of these' when the server names a version, else omits it", () => {
     resetUi({ pr: fixtureRef, showDependencyInsights: true });
     const fixedInInsight: DependencyInsightPayload = {
       ...insight,
@@ -269,6 +329,7 @@ describe("DependencyChip", () => {
           introduced: false,
         },
       ],
+      upgradeTo: "4.17.23",
     };
     const { unmount } = renderChip(fixedInInsight);
     const chip1 = screen.getByRole("button", { name: /Deprecated/ });
@@ -288,6 +349,7 @@ describe("DependencyChip", () => {
           fixedIn: null,
         },
       ],
+      upgradeTo: null,
     };
     renderChip(partialFixInsight);
     const chip2 = screen.getByRole("button", { name: /Deprecated/ });
@@ -321,7 +383,7 @@ describe("DependencyChip", () => {
     });
     clients.push(client);
     client.setQueryData(
-      dependencyInsightKey(lodashItem.lookup!, lodashItem.previousLookup),
+      dependencyInsightKey(fixtureRef, lodashItem.lookup!, lodashItem.previousLookup),
       lodashInsight,
     );
     const wrapper = ({ children }: { children: ReactNode }) => (
@@ -412,7 +474,7 @@ describe("DependencyChip", () => {
     });
     clients.push(client);
     client.setQueryData(
-      dependencyInsightKey(dockerItem.lookup!, dockerItem.previousLookup),
+      dependencyInsightKey(fixtureRef, dockerItem.lookup!, dockerItem.previousLookup),
       dockerCardInsight,
     );
     const wrapper = ({ children }: { children: ReactNode }) => (
@@ -485,7 +547,7 @@ describe("DependencyChip", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     clients.push(client1);
-    client1.setQueryData(dependencyInsightKey(lockedItem.lookup!, null), lockedInsight);
+    client1.setQueryData(dependencyInsightKey(fixtureRef, lockedItem.lookup!, null), lockedInsight);
     const { unmount: unmount1 } = render(
       <QueryClientProvider client={client1}>
         <DependencyChip item={lockedItem} />
@@ -525,7 +587,7 @@ describe("DependencyChip", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     clients.push(client2);
-    client2.setQueryData(dependencyInsightKey(rangeItem.lookup!, null), rangeInsight);
+    client2.setQueryData(dependencyInsightKey(fixtureRef, rangeItem.lookup!, null), rangeInsight);
     const { unmount: unmount2 } = render(
       <QueryClientProvider client={client2}>
         <DependencyChip item={rangeItem} />
@@ -564,7 +626,7 @@ describe("DependencyChip", () => {
     });
     clients.push(client3);
     client3.setQueryData(
-      dependencyInsightKey(olderMajorRangeItem.lookup!, null),
+      dependencyInsightKey(fixtureRef, olderMajorRangeItem.lookup!, null),
       olderMajorInsight,
     );
     render(

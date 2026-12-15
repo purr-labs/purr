@@ -5,26 +5,25 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { MergeOperationView } from "@purr/api-types";
 import { tmpDir } from "./helpers/tmp.ts";
 import { T0, claim, accepted } from "./helpers/mergeOpFixtures.ts";
-import { createMergeOpStore, MergeOpStoreError } from "../src/mergeOps.ts";
-import { createMergeOpReconciler } from "../src/mergeOpReconciler.ts";
-import type { AsyncMergeResponse } from "../src/github.ts";
+import { createMergeOpStore, MergeOpStoreError, type MergeOperationRead } from "../src/mergeOps.ts";
+import { createMergeOpReconciler, type MergeResultRead } from "../src/mergeOpReconciler.ts";
+import { wireMergeOp } from "../src/providers/github/wireKeys.ts";
 import { GitHubTimeoutError } from "../src/githubErrors.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";
 
 const watched = () => [{ owner: "o", repo: "r", number: 1 }];
 const make = (root: string, over: Partial<Parameters<typeof createMergeOpReconciler>[0]> = {}) => {
-  const published: MergeOperationView[] = [];
+  const published: MergeOperationRead[] = [];
   let now = T0;
   const account = over.account ?? fakeAccount();
   const scope = over.scope ?? createDisposerScope();
   const recon = createMergeOpReconciler({
     store: createMergeOpStore(root),
     watched,
-    getResult: async () => ({ httpStatus: 200, status: "pending" }),
+    getResult: async () => ({ kind: "status", status: "pending" }),
     refreshLayers: async () => [],
     publish: (v) => published.push(v),
     account,
@@ -52,6 +51,22 @@ void test("discovers another process's op and emits it without any file event", 
   assert.deepEqual([published.at(-1)?.opId, published.at(-1)?.state], [opId, "submitting"]);
 });
 
+void test("every view keeps its prKey and goes out with its PR's locator in place of it, read and published alike", async (t) => {
+  const root = tmpDir(t, "purr-merge-ops-");
+  const writer = createMergeOpStore(root);
+  const { recon, published } = make(root);
+  await writer.writeClaim("O/R#1", writer.newOpId(), claim());
+  await recon.publishChanged("O/R#1");
+  const [read] = await recon.viewsFor("O/R#1");
+  for (const view of [published.at(-1), read]) {
+    assert.ok(view, "a view");
+    assert.equal(view.prKey, "O/R#1");
+    const wire = wireMergeOp("GHE.example:8443", view);
+    assert.deepEqual([wire?.locator, wire?.number], ["github:ghe.example:8443:o/r#1", 1]);
+    assert.ok(wire !== undefined && !("prKey" in wire), "the wire names no prKey");
+  }
+});
+
 void test("a creator that dies before submitted.json becomes outcome_unknown after the deadline", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
   const writer = createMergeOpStore(root);
@@ -66,12 +81,12 @@ void test("a creator that dies before submitted.json becomes outcome_unknown aft
 void test("pending → transport error → pending records the recovery", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
   const writer = createMergeOpStore(root);
-  const answers: (() => Promise<AsyncMergeResponse>)[] = [
-    async () => ({ httpStatus: 200, status: "pending" }),
+  const answers: (() => Promise<MergeResultRead>)[] = [
+    async () => ({ kind: "status", status: "pending" }),
     async () => {
       throw new GitHubTimeoutError("x");
     },
-    async () => ({ httpStatus: 200, status: "pending" }),
+    async () => ({ kind: "status", status: "pending" }),
   ];
   const { recon, published, setNow } = make(root, { getResult: () => answers.shift()!() });
   const opId = writer.newOpId();
@@ -93,7 +108,7 @@ void test("the terminal fact is published before enrichment, then the enriched r
     releaseLayers = resolve;
   });
   const { recon, published } = make(root, {
-    getResult: async () => ({ httpStatus: 200, status: "merged", sha: "c".repeat(40) }),
+    getResult: async () => ({ kind: "status", status: "merged", sha: "c".repeat(40) }),
     refreshLayers: async () => {
       await gate;
       return [{ number: 1, outcome: "merged" }];
@@ -120,7 +135,7 @@ void test("result and layer reads name the PR they observe", async (t) => {
   const { recon } = make(root, {
     getResult: async (prKey) => {
       reads.push(`result ${prKey}`);
-      return { httpStatus: 200, status: "merged" };
+      return { kind: "status", status: "merged" };
     },
     refreshLayers: async (prKey) => {
       reads.push(`layers ${prKey}`);
@@ -139,7 +154,7 @@ void test("a bottom-layer stack op (merge set of one) is enriched too", async (t
   const writer = createMergeOpStore(root);
   let called = 0;
   const { recon } = make(root, {
-    getResult: async () => ({ httpStatus: 200, status: "merged" }),
+    getResult: async () => ({ kind: "status", status: "merged" }),
     refreshLayers: async () => {
       called++;
       return [{ number: 1, outcome: "merged" }];
@@ -160,7 +175,7 @@ void test("a failing layer refresh is retried on the next run", async (t) => {
     () => Promise.resolve([{ number: 1, outcome: "merged" as const }]),
   ];
   const { recon, published } = make(root, {
-    getResult: async () => ({ httpStatus: 200, status: "merged" }),
+    getResult: async () => ({ kind: "status", status: "merged" }),
     refreshLayers: () => results.shift()!(),
   });
   const opId = writer.newOpId();
@@ -177,8 +192,8 @@ void test("an unknown outcome is not enriched; a later definitive merge is", asy
   const writer = createMergeOpStore(root);
   const layerReads: string[] = [];
   const answers = [
-    async (): Promise<AsyncMergeResponse> => ({ httpStatus: 404, status: null }),
-    async (): Promise<AsyncMergeResponse> => ({ httpStatus: 200, status: "merged" }),
+    async (): Promise<MergeResultRead> => ({ kind: "not_found" }),
+    async (): Promise<MergeResultRead> => ({ kind: "status", status: "merged" }),
   ];
   const { recon, published, setNow } = make(root, {
     getResult: () => answers.shift()!(),
@@ -213,7 +228,7 @@ void test("observe() is single-flighted per op", async (t) => {
     getResult: async () => {
       calls++;
       await gate;
-      return { httpStatus: 200, status: "pending" };
+      return { kind: "status", status: "pending" };
     },
   });
   const opId = writer.newOpId();
@@ -243,7 +258,7 @@ void test("two reconcilers on one state dir see each other's observations", asyn
   const root = tmpDir(t, "purr-merge-ops-");
   const writer = createMergeOpStore(root);
   const a = make(root, {
-    getResult: async () => ({ httpStatus: 200, status: "merged", sha: "c".repeat(40) }),
+    getResult: async () => ({ kind: "status", status: "merged", sha: "c".repeat(40) }),
   });
   const b = make(root);
   const opId = writer.newOpId();
@@ -268,7 +283,7 @@ void test("layer results missing a merge-set layer stay unavailable and are retr
       ]),
   ];
   const { recon, published } = make(root, {
-    getResult: async () => ({ httpStatus: 200, status: "merged" }),
+    getResult: async () => ({ kind: "status", status: "merged" }),
     refreshLayers: () => results.shift()!(),
   });
   const opId = writer.newOpId();
@@ -327,7 +342,7 @@ void test("merge reconciler re-arms periodic scheduling across account reset", a
     watched: () => [{ owner: "o", repo: "r", number: 1 }],
     getResult: async () => {
       tickCount++;
-      return { httpStatus: 200, status: "pending" };
+      return { kind: "status", status: "pending" };
     },
     refreshLayers: async () => [],
     publish: () => {},
@@ -367,4 +382,28 @@ void test("merge reconciler re-arms periodic scheduling across account reset", a
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.ok(tickCount > beforeReset, "reconciler must continue ticking after reset");
   recon.stop();
+});
+
+void test("a merge read by another identity: not found stays pending, unless the change is gone", async (t) => {
+  for (const gone of [false, true]) {
+    const root = tmpDir(t, "purr-merge-ops-");
+    const writer = createMergeOpStore(root);
+    const { recon } = make(root, {
+      getResult: async () => ({
+        kind: "not_found",
+        notByStarter: true,
+        ...(gone ? { gone: true as const } : {}),
+      }),
+    });
+    const opId = writer.newOpId();
+    await writer.writeClaim("o/r#1", opId, claim());
+    await writer.writeSubmitted("o/r#1", opId, accepted);
+    await recon.observe("o/r#1", opId, 10_000);
+    const [files] = await writer.list("o/r#1");
+    assert.deepEqual(
+      files?.observations.map((o) => (o.kind === "error" ? o.error : o.status)),
+      gone ? ["not_found"] : [],
+      gone ? "a gone change's merge is not found" : "another identity's not-found waits",
+    );
+  }
 });

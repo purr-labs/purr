@@ -118,7 +118,7 @@ export const groupByRepo = (rows: readonly BrowsePrRow[]): [string, BrowsePrRow[
   const order: string[] = [];
   const groups = new Map<string, BrowsePrRow[]>();
   for (const row of rows) {
-    const key = `${row.owner}/${row.repo}`;
+    const key = row.repoPath;
     const existing = groups.get(key);
     if (existing) {
       existing.push(row);

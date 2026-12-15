@@ -343,9 +343,10 @@ export interface DiffFile {
   leftCommit?: string;
   /**
    * How the whitespace toggle treated this file, when it was on: `hidden`
-   * (every whitespace change hidden, `git diff -w`) or `indentation` (a file
-   * where indentation is syntax, such as Python or YAML: only trailing
-   * whitespace hidden, so indentation changes still show). Absent when
+   * (lines the shown diff changed only in whitespace hidden, within each change
+   * block; src/hideWhitespace.ts) or `indentation` (a file where indentation is
+   * syntax, such as Python or YAML: only trailing whitespace hidden, so
+   * indentation changes still show). Absent when
    * whitespace is shown.
    */
   whitespace?: "hidden" | "indentation";
@@ -799,7 +800,12 @@ export interface PrInfo {
   number: number;
   title: string;
   body: string;
-  url: string;
+  /**
+   * Where the PR opens outside purr, as its provider answers: its page, or null when the
+   * provider has none. With null nothing links out to the PR or its repository, and no link
+   * is built on the host's origin in its place.
+   */
+  url: string | null;
   author?: string;
   /** Whether the PR's author is a GitHub App (e.g. a Dependabot-opened PR) or a person, from GitHub's own actor type — see `ReviewCommentPayload.authorIsBot`'s own doc for why this can never be guessed from the login string. Absent while unknown. */
   authorIsBot?: boolean;
@@ -1014,8 +1020,8 @@ export interface LineNavigation {
 
 /** An arbitrary commit reference for repository-level commit inspection. */
 export interface CommitRefPayload {
-  owner: string;
-  repo: string;
+  /** The repo as `owner/name`: what repo keys and routes take, used whole (never split). */
+  repoPath: string;
   oid: string;
   /** Optional file path being inspected in this commit. */
   path?: string;
@@ -1294,8 +1300,124 @@ export const stampSchema: z.ZodType<Stamp> = z.object({
   revision: z.number().int().nonnegative(),
 });
 
+/**
+ * The provider features purr can offer, by name. Each provider declares every one, true or
+ * false; an absent feature has no surface at all: no read, write or background work on the
+ * server, and no query, component, command or shortcut on the client. Verdicts are not one of
+ * them. Names describe the feature, not any one provider's word for it.
+ */
+export const PROVIDER_CAPABILITY_NAMES = [
+  /** Per-file "reviewed" marks kept by the provider; purr's progress follows them both ways. */
+  "reviewedFiles",
+  /** Merging the change through the provider: the merge box and the merge it starts. */
+  "merge",
+  /** Review comments held unpublished and submitted together, with a body and a verdict. */
+  "batchedReview",
+  /** A merge queue: enqueue and dequeue. */
+  "mergeQueue",
+  /** Auto-merge: enable and disable. */
+  "autoMerge",
+  /** The provider's own stacked pull requests: stack merge, "Rebase stack", stack grouping. */
+  "nativeStacks",
+  /** CI results pinned to lines, shown on the diff. */
+  "ciAnnotations",
+  /** Emoji reactions on comments. */
+  "reactions",
+  /** The provider brings the base's changes into the head on request. */
+  "updateFromBase",
+  /** A change can be marked draft and later ready for review (the draft filter). */
+  "draftState",
+  /** File and image uploads into comments. */
+  "attachments",
+  /** Asking people to review the change, asking again, and withdrawing the request. */
+  "reviewRequests",
+  /** Assigning people to the change and unassigning them. */
+  "assignees",
+  /** Editing the body of a review once it is submitted. */
+  "reviewEdits",
+  /** CI results per commit, beside each commit in the commit list. */
+  "commitChecks",
+  /** The provider's people: who can be @-mentioned, and the profile a name's hovercard shows. */
+  "people",
+] as const;
+
+export type ProviderCapability = (typeof PROVIDER_CAPABILITY_NAMES)[number];
+
+/**
+ * What a provider supports: its column, looked up on the server by host. Sent per PR on
+ * `SessionPayload` and per host on `AuthPayload`; the client never infers it.
+ *
+ * Adapter contract: a provider adapter sends no data for a capability its column declares
+ * false. No field, event, count or state that belongs to an absent feature reaches purr from
+ * its reads, so nothing downstream can show or act on it. The server's narrowing of raw reads
+ * is a safety net behind this contract, not the guarantee.
+ */
+export type ProviderCapabilities = Readonly<Record<ProviderCapability, boolean>>;
+
+/** The `code` a route answers (404) for a feature its PR's provider does not offer. */
+export const UNSUPPORTED_CODE = "unsupported";
+
+/** The `code` a route answers (503) when a local provider cannot be reached: its error names it. */
+export const PROVIDER_UNREACHABLE_CODE = "provider-unreachable";
+
+/**
+ * The headers a scoped read's answer carries: the identity key of the user its PR's binding
+ * serves, and that binding's incarnation. An answer whose incarnation is not the tab's current
+ * one is from a binding that has ended, and is discarded.
+ */
+export const SERVED_IDENTITY_HEADER = "X-Purr-Served-Identity";
+export const BINDING_INCARNATION_HEADER = "X-Purr-Incarnation";
+
+/** The most asset URLs one `POST /api/pr/<change>/asset-urls` mints. */
+export const MAX_ASSET_URLS = 100;
+
+/**
+ * `POST /api/pr/<change>/asset-urls`: the asset URLs in content read under the PR's binding
+ * incarnation `incarnation` (its answer's `BINDING_INCARNATION_HEADER`).
+ */
+export interface AssetUrlsBody {
+  /** Opaque: compared whole, never parsed. */
+  incarnation: string;
+  urls: string[];
+}
+
+/**
+ * One URL's disposition from `POST /api/pr/<change>/asset-urls`:
+ * - `minted`: an asset purr reads as the PR's identity, through `url`;
+ * - `direct`: an `http(s)` URL on another origin that is no asset; the browser loads it as written;
+ * - `blocked`: unparsable, non-`http(s)`, or on purr's own origin (never loaded).
+ */
+export type AssetUrlDisposition =
+  | { kind: "minted"; url: string }
+  | { kind: "direct" }
+  | { kind: "blocked" };
+
+/**
+ * Its answer: for each asked URL, in order, its disposition.
+ */
+export interface AssetUrlsPayload {
+  urls: AssetUrlDisposition[];
+}
+
+/**
+ * `POST /api/asset-urls`: the image URLs in content on a surface that reads for no change (a
+ * commit tab opened with no PR, browse). Judged with no account and never minted: an asset purr
+ * reads only through an account is `blocked`, so only a URL any change would load as written,
+ * with no token, is `direct`. Answered as `AssetUrlsPayload`; at most `MAX_ASSET_URLS`.
+ */
+export interface GlobalAssetUrlsBody {
+  urls: string[];
+}
+
+/** `GlobalAssetUrlsBody`'s route. It takes no account: the client names none on it. */
+export const GLOBAL_ASSET_URLS_ROUTE = "/api/asset-urls";
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
+  /** The PR this session is: a tab opened by its locator alone takes its details from here. */
+  ref: PrRefPayload;
+  /** What a local change's provider adds to its session, under the provider's name. */
+  provider?: Readonly<Record<string, unknown>>;
   /** The poller's current checks answer, included on a successful refresh when available. */
   refreshedChecks?: PrChecksPayload;
   snapshotId?: string;
@@ -1336,6 +1458,20 @@ export interface SessionPayload {
   complete: boolean;
   undoTop: UndoTop | null;
   mode: WhitespaceMode;
+  /** What the PR's provider supports (host, then repo). */
+  capabilities: ProviderCapabilities;
+  /**
+   * The connection the change is read and written through, whose outage the offline chip, the
+   * outbox and its sync wording describe: GitHub's for a GitHub PR. Null for a change a local
+   * provider serves: GitHub being unreachable does not take it offline, and its own failures
+   * name its provider.
+   */
+  connection: "github" | null;
+  /**
+   * Whether the server polls the change for what moved outside purr, and so answers its
+   * `GET status`. A change it does not poll hears of every change through events alone.
+   */
+  statusPolled: boolean;
 }
 
 /**
@@ -1390,6 +1526,11 @@ export interface ReviewCommentPayload {
   local?: boolean;
   /** Set when replaying this local comment failed with a real API error (not offline). */
   syncError?: string;
+  /**
+   * True when an outbox replay may have reached GitHub and ended ambiguously; never replayed
+   * automatically until the user chooses Post again or Discard.
+   */
+  indeterminate?: boolean;
   /**
    * On a local comment another signed-in identity than this tab's owns: the login it posts
    * as when its replay lands (spec §8.3). Absent on the tab's own local comments.
@@ -1490,6 +1631,8 @@ export interface ConversationCommentPayload {
   local?: boolean;
   /** Set when replaying this local comment failed with a real API error (not offline). */
   syncError?: string;
+  /** See `ReviewCommentPayload.indeterminate`. */
+  indeterminate?: boolean;
   /** See `ReviewCommentPayload.ownerLogin`. */
   ownerLogin?: string;
 }
@@ -1662,10 +1805,13 @@ export interface ReviewPayload {
    * a write acknowledgement includes it. Epochs are compared only for equality.
    */
   stamp?: ProcessStamp;
-  /** The server sequence allocated after an accepted write. */
-  ackStamp?: ProcessStamp;
-  /** This response is the server's merged result of an outbox write. */
-  outboxWrite?: boolean;
+  /**
+   * The latest write queued to the outbox that this answer's merged outbox includes: a queued
+   * write is shown in it at or below this stamp, whatever GitHub data `stamp` names.
+   */
+  outboxStamp?: ProcessStamp;
+  /** A write's answer: what it committed (an outbox write's is `queued`). */
+  receipt?: WriteReceipt;
   /** GitHub accepted the write, but its follow-up review read failed. */
   writeUnconfirmed?: boolean;
   pending: PendingReviewPayload | null;
@@ -1823,7 +1969,7 @@ export interface SyncStatusPayload {
 
 /** The POST /api/pr/.../review/submit response. */
 export interface SubmitResult {
-  stamp?: ProcessStamp;
+  receipt?: WriteReceipt;
   url?: string;
   state?: string;
   ok?: boolean;
@@ -1856,29 +2002,119 @@ export interface DescriptionConflictPayload {
   current: string;
 }
 
-/** A fully-qualified PR reference, the scope key of every /api/pr route. */
+/**
+ * A pull request as the wire names it: its opaque `locator`, plus `repoPath` (`owner/repo` as the
+ * provider spells it), `repoName` and `number` for display only. The client never builds, splits
+ * or parses any of them: it compares locators and shows the other two.
+ */
 export interface PrRefPayload {
-  owner: string;
-  repo: string;
+  /** `owner/repo` for display; never split or compared as an identity. */
+  repoPath: string;
+  /** The repo's own name (`repo` of `owner/repo`), for short labels such as a tab's `repo#n`. */
+  repoName: string;
+  /**
+   * The repo's owner as the provider spells it (`owner` of `owner/repo`): with `repoName`, what
+   * the finder narrows its search to, so the client never splits `repoPath`.
+   */
+  repoOwner: string;
+  /** The PR's number, for display (`#n`). */
   number: number;
+  /**
+   * The PR's opaque name, `provider:host:…` (`prApiPath` routes by it): compare it with
+   * `===` (case-sensitively), never parse or build it. Set on every ref the server sends; the
+   * client holds a PR only by a ref the server gave it.
+   */
+  locator: string;
+  /**
+   * Whether opening the change needs a GitHub account: true for a GitHub PR, false for a change
+   * a local provider serves. Set on every ref the server sends.
+   */
+  needsAccount?: boolean;
+  /**
+   * The `AuthPayload.subjects` entry that says who counts as "you" on this change (a reviewer
+   * requested, an assignee): its provider's. Set on every ref the server sends.
+   */
+  subjectsKey?: string;
+  /**
+   * Whether the provider has external web pages on the configured host (true for a GitHub PR, false
+   * for a change a local provider serves). Set on every ref the server sends.
+   */
+  webLinks?: boolean;
+  /**
+   * What the change's provider offers on it: the same answer its session carries
+   * (`SessionPayload.capabilities`), so a tab whose session is still loading, or failed, asks
+   * only what it is served. Set on a ref the server sends for one change (an open, a resolve, a
+   * session, boot's); a list row leaves it out, and a tab holding such a ref learns it by
+   * resolving its locator (`POST /api/prs/resolve`), as it learns `needsAccount`.
+   */
+  capabilities?: ProviderCapabilities;
+  /**
+   * The change's provider as the user reads it ("GitHub", "Demo"): what the client's copy names
+   * it by. Set where `capabilities` is.
+   */
+  providerName?: string;
 }
 
-/** The path prefix every PR-scoped API route lives under: `/api/pr/:owner/:repo/:number`. */
-export const prApiPath = ({ owner, repo, number }: PrRefPayload): string =>
-  `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}`;
+/**
+ * The header every request of the web client carries, naming the wire protocol it speaks
+ * (`CLIENT_PROTOCOL`). A write without it comes from a page loaded before the protocol changed:
+ * the server refuses it with 409 `CLIENT_OUTDATED` before anything is stored, so an outdated page
+ * never writes the old shapes.
+ */
+export const CLIENT_PROTOCOL_HEADER = "X-Purr-Client";
 
-const PR_API_PATH = /^\/api\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)\/(.+)$/;
+/** The protocol this build's client speaks: PRs named by locator, identities by identity key. */
+export const CLIENT_PROTOCOL = "2";
+
+/** The error code of a write refused because the page speaks an older protocol (reload it). */
+export const CLIENT_OUTDATED = "client-outdated";
 
 /**
- * A PR-scoped route's PR and the tail after its prefix, or null for any other
- * path. Takes a pathname (no query). The one parser of the format: the web
- * client scopes its requests with it and the server routes with it. Segments
- * are returned as written; the server validates and lowercases them.
+ * The path prefix of a PR's routes: `/api/pr/<locator>`, the ref's locator encoded as one
+ * segment. The server reads what the locator names; the client only puts it in the path.
  */
-export const parsePrApiPath = (path: string): { ref: PrRefPayload; tail: string } | null => {
+/** What names a PR to the client: its locator, the one thing keys and routes are built from. */
+export type PrLocated = Pick<PrRefPayload, "locator">;
+
+export const prApiPath = ({ locator }: Pick<PrRefPayload, "locator">): string =>
+  `/api/pr/${encodeURIComponent(locator)}`;
+
+/**
+ * A review write's operation id (`?op=`): the time it was issued, in base-36 milliseconds, and a
+ * random part. The server fences an id it may have forgotten by when it was issued, never by
+ * remembering every id it saw.
+ */
+export const newOperationId = (now: number = Date.now()): string =>
+  `${now.toString(36)}.${crypto.randomUUID()}`;
+
+/** When operation `id` was issued (`newOperationId`); 0 for an id that does not say. */
+export const operationIssuedAt = (id: string): number => {
+  const issued = /^([0-9a-z]{1,11})\./.exec(id)?.[1];
+  if (issued === undefined) return 0;
+  const at = Number.parseInt(issued, 36);
+  return Number.isSafeInteger(at) ? at : 0;
+};
+
+const PR_API_PATH = /^\/api\/pr\/([^/]+)\/(.+)$/;
+
+/**
+ * A PR route's locator, decoded but not validated, and the tail after its prefix; null for any
+ * other path (`/api/pr/open` has no tail). Takes a pathname (no query). A segment that does not
+ * decode is returned undecoded, so the server refuses it as a locator rather than as an unknown
+ * route. The server tells the retired `/api/pr/:owner/:repo/:number/…` shape apart before it
+ * asks; what the locator names is the server's to decide, and the client reads only which
+ * locator it sent.
+ */
+export const parsePrApiPath = (path: string): { locator: string; tail: string } | null => {
   const match = PR_API_PATH.exec(path);
-  if (!match?.[1] || !match[2] || !match[3] || !match[4]) return null;
-  return { ref: { owner: match[1], repo: match[2], number: Number(match[3]) }, tail: match[4] };
+  if (!match?.[1] || !match[2]) return null;
+  let locator: string;
+  try {
+    locator = decodeURIComponent(match[1]);
+  } catch {
+    locator = match[1];
+  }
+  return { locator, tail: match[2] };
 };
 
 /**
@@ -1889,16 +2125,23 @@ export const parsePrApiPath = (path: string): { ref: PrRefPayload; tail: string 
 export type PrSource = "open" | "session" | "yours" | "scope" | "search";
 
 /** One entry of GET /api/prs/recent: a saved session or an open PR of the cwd repo. */
-export interface RecentPr extends PrRefPayload {
+/** A recents entry's fields beside its ref (`RecentPr`). */
+export interface RecentPrFields {
   title?: string;
   branch?: string;
   updatedAt?: string;
   source: Exclude<PrSource, "scope" | "search">;
 }
 
+/**
+ * One entry of GET /api/prs/recent. `R` is the ref: the wire's `PrRefPayload`, or the server's
+ * own owner/repo ref before its answer is put on the wire.
+ */
+export type RecentPr<R = PrRefPayload> = R & RecentPrFields;
+
 /** The GET /api/prs/recent response. */
-export interface RecentPrsPayload {
-  prs: RecentPr[];
+export interface RecentPrsPayload<R = PrRefPayload> {
+  prs: RecentPr<R>[];
 }
 
 /**
@@ -1909,7 +2152,8 @@ export interface RecentPrsPayload {
  * Remote hits now carry `branch` too: GraphQL search exposes `headRefName`,
  * which the REST search API did not.
  */
-export interface SearchResultPr extends PrRefPayload {
+/** A selector candidate's fields beside its ref (`SearchResultPr`). */
+export interface SearchResultFields {
   title?: string;
   branch?: string;
   updatedAt?: string;
@@ -1922,17 +2166,24 @@ export interface SearchResultPr extends PrRefPayload {
   searchRank?: number;
 }
 
+/** One PR-selector candidate (see `SearchResultFields`); `R` as in `RecentPr`. */
+export type SearchResultPr<R = PrRefPayload> = R & SearchResultFields;
+
 /**
- * Recents/tabs first, then remote hits, deduplicated case-insensitively by
- * canonical `owner/repo#number` ref. A duplicate still contributes fields the
+ * Recents/tabs first, then remote hits, deduplicated by `keyOf` (each side passes
+ * its own owner of the PR key: the server's lowercased legacy key, the client's
+ * canonical tab key), so duplicates that differ only in case collapse. A duplicate still contributes fields the
  * kept entry lacks — a saved session carries no title, an open tab carries
  * neither title nor branch, and an overlapping text-search hit contributes its
  * `searchRank` (keeping the smallest defined rank).
  */
-export const mergeSearchPrs = <T extends SearchResultPr>(...lists: T[][]): T[] => {
+export const mergeSearchPrs = <T extends SearchResultFields>(
+  keyOf: (pr: T) => string,
+  ...lists: T[][]
+): T[] => {
   const byKey = new Map<string, T>();
   for (const pr of lists.flat()) {
-    const key = `${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase();
+    const key = keyOf(pr);
     const existing = byKey.get(key);
     if (!existing) {
       byKey.set(key, { ...pr });
@@ -1953,9 +2204,6 @@ export const mergeSearchPrs = <T extends SearchResultPr>(...lists: T[][]): T[] =
   return [...byKey.values()];
 };
 
-/** The key `mergeBrowsePages` merges by: `owner/repo#number` exactly as spelled (`prRefKey`). */
-const browseRowKey = (row: BrowsePrRow): string => `${row.owner}/${row.repo}#${row.number}`;
-
 const sameMembers = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((entry) => b.includes(entry));
 
@@ -1963,19 +2211,19 @@ const sameMembers = (a: readonly string[], b: readonly string[]): boolean =>
  * Whether a copy of a row on `page` was read now: one of the identities that brought it
  * answered "ok" on that page (a degraded source's copy is its last good page, read earlier).
  */
-const answeredNow = (row: BrowsePrRow, page: BrowsePage): boolean =>
-  (row.as ?? []).some((userId) =>
-    page.sources?.some((source) => source.userId === userId && source.status === "ok"),
+const answeredNow = <R, S>(row: BrowsePrRow<R, S>, page: BrowsePage<R, S>): boolean =>
+  (row.as ?? []).some((key) =>
+    page.sources?.some((source) => source.identityKey === key && source.status === "ok"),
   );
 
 /**
  * When a copy of a row on `page` was read: the latest `readAt` among the identities that brought
  * it and answered "ok" (NaN when none says).
  */
-const readTime = (row: BrowsePrRow, page: BrowsePage): number => {
-  const times = (row.as ?? []).flatMap((userId) =>
+const readTime = <R, S>(row: BrowsePrRow<R, S>, page: BrowsePage<R, S>): number => {
+  const times = (row.as ?? []).flatMap((key) =>
     (page.sources ?? []).flatMap((source) =>
-      source.userId === userId && source.status === "ok" && source.readAt !== undefined
+      source.identityKey === key && source.status === "ok" && source.readAt !== undefined
         ? [Date.parse(source.readAt)]
         : [],
     ),
@@ -1984,13 +2232,13 @@ const readTime = (row: BrowsePrRow, page: BrowsePage): number => {
 };
 
 /** One copy of a row, whether it was read now, and when (NaN when unknown). */
-interface BrowseCopy {
-  row: BrowsePrRow;
+interface BrowseCopy<R, S> {
+  row: BrowsePrRow<R, S>;
   now: boolean;
   readAt: number;
 }
 
-const copyOf = (row: BrowsePrRow, page: BrowsePage): BrowseCopy => ({
+const copyOf = <R, S>(row: BrowsePrRow<R, S>, page: BrowsePage<R, S>): BrowseCopy<R, S> => ({
   row,
   now: answeredNow(row, page),
   readAt: readTime(row, page),
@@ -2001,7 +2249,7 @@ const copyOf = (row: BrowsePrRow, page: BrowsePage): BrowseCopy => ({
  * later (checks and review state move without the PR's `updatedAt`); then the later `updatedAt`.
  * A tie keeps `kept`.
  */
-const isFresher = (other: BrowseCopy, kept: BrowseCopy): boolean => {
+const isFresher = <R, S>(other: BrowseCopy<R, S>, kept: BrowseCopy<R, S>): boolean => {
   if (other.now !== kept.now) return other.now;
   if (Number.isFinite(other.readAt) && Number.isFinite(kept.readAt) && other.readAt !== kept.readAt)
     return other.readAt > kept.readAt;
@@ -2014,9 +2262,12 @@ const isFresher = (other: BrowseCopy, kept: BrowseCopy): boolean => {
  * The copies of one row as one: the fresher copy's fields, `as` unioned in first-seen order,
  * the smallest rank, and `kept`'s `via` only while it still equals the merged `as`.
  */
-const mergeBrowseRow = (kept: BrowseCopy, other: BrowseCopy): BrowseCopy => {
+const mergeBrowseRow = <R, S>(
+  kept: BrowseCopy<R, S>,
+  other: BrowseCopy<R, S>,
+): BrowseCopy<R, S> => {
   const keptAs = kept.row.as ?? [];
-  const added = (other.row.as ?? []).filter((userId) => !keptAs.includes(userId));
+  const added = (other.row.as ?? []).filter((key) => !keptAs.includes(key));
   const rank =
     other.row.searchRank !== undefined &&
     (kept.row.searchRank === undefined || other.row.searchRank < kept.row.searchRank)
@@ -2026,14 +2277,13 @@ const mergeBrowseRow = (kept: BrowseCopy, other: BrowseCopy): BrowseCopy => {
   if (!fresher && added.length === 0 && rank === kept.row.searchRank) return kept;
   const as = [...keptAs, ...added];
   const { via } = kept.row;
-  const { via: _otherVia, ...fields } = fresher ? other.row : kept.row;
+  const row: BrowsePrRow<R, S> = { ...(fresher ? other.row : kept.row), as };
+  delete row.via;
+  if (rank === undefined) delete row.searchRank;
+  else row.searchRank = rank;
+  if (via !== undefined && sameMembers(via, as)) row.via = via;
   return {
-    row: {
-      ...fields,
-      as,
-      ...(rank === undefined ? {} : { searchRank: rank }),
-      ...(via !== undefined && sameMembers(via, as) ? { via } : {}),
-    },
+    row,
     now: kept.now || other.now,
     // The read time of the copy whose fields were kept: a copy that adds only `as` or a rank
     // (a degraded source's last good copy has no read time) never moves it.
@@ -2043,9 +2293,9 @@ const mergeBrowseRow = (kept: BrowseCopy, other: BrowseCopy): BrowseCopy => {
 
 /**
  * The one browse-row merge (server per answer, client across Load-more pages).
- * - Rows are keyed by `owner/repo#number` exactly as spelled, the rule the browse table has always used
- *   (`prRefKey`, `web/src/lib/prRef.ts:31`). GitHub returns one spelling, so one identity is
- *   unchanged.
+ * - Rows are keyed by `keyOf`, which each side passes: the server merges one answer's pages by
+ *   `owner/repo#number` exactly as spelled (`legacyKeyAsGiven`; GitHub returns one spelling, so
+ *   one PR keeps one key), the client merges Load-more pages by each row's locator.
  * - A row's fields come from its freshest copy: one an identity answered "ok" with on its page
  *   beats a degraded identity's last good copy; between equals, the source read later
  *   (`sources[].readAt`); then the later `updatedAt`; a tie keeps the first. Its position stays where its first copy was.
@@ -2056,12 +2306,15 @@ const mergeBrowseRow = (kept: BrowseCopy, other: BrowseCopy): BrowseCopy => {
  * - Pages without `sources` (one identity) dedupe by that key: a later copy
  *   is dropped.
  */
-export const mergeBrowsePages = (pages: readonly BrowsePage[]): BrowsePrRow[] => {
-  const merged: BrowseCopy[] = [];
+export const mergeBrowsePages = <R, S>(
+  pages: readonly BrowsePage<R, S>[],
+  keyOf: (row: BrowsePrRow<R, S>) => string,
+): BrowsePrRow<R, S>[] => {
+  const merged: BrowseCopy<R, S>[] = [];
   const at = new Map<string, number>();
   for (const page of pages) {
     for (const row of page.rows) {
-      const key = browseRowKey(row);
+      const key = keyOf(row);
       const index = at.get(key);
       if (index === undefined) {
         at.set(key, merged.length);
@@ -2198,8 +2451,8 @@ export interface RemoteSearchState {
  * (including "we spent nothing" — the good case). `remoteError` is kept as a
  * mirror of `remote.message` so an older client still degrades gracefully.
  */
-export interface SearchPrsPayload {
-  prs: SearchResultPr[];
+export interface SearchPrsPayload<R = PrRefPayload> {
+  prs: SearchResultPr<R>[];
   remote: RemoteSearchState;
   remoteError?: string;
 }
@@ -2213,6 +2466,8 @@ export interface PrStackLayer {
   state: PrGithubState;
   isDraft: boolean;
   headRefName: string;
+  /** The layer's locator (`PrRefPayload.locator`): a layer is a PR in its stack's repo. */
+  locator: string;
 }
 
 /**
@@ -2222,11 +2477,7 @@ export interface PrStackLayer {
  * true size (design §2.1, §3). `layers` is sorted ascending by `position`,
  * never trusted from GitHub's own entry order.
  */
-export interface PrStack {
-  number: number;
-  size: number;
-  position: number;
-  baseRefName: string;
+export interface PrStack extends PrStackSummary {
   layers: PrStackLayer[];
 }
 
@@ -2246,6 +2497,22 @@ export interface PrStackSummary {
   size: number;
   position: number;
   baseRefName: string;
+  /**
+   * The stack's opaque name (`provider:host:…`): what the client groups a stack's tabs and rows
+   * by, and remembers a collapsed stack under. Compare with `===`; never build or parse it.
+   */
+  key: string;
+}
+
+/**
+ * A stack as the server reads it, before its answer names it on the wire: `PrStackSummary`
+ * without `key`, its layers without `locator`. The server adds both where an answer leaves it.
+ */
+export type PrStackSummaryRead = Omit<PrStackSummary, "key">;
+
+/** `PrStack` as the server reads it (see `PrStackSummaryRead`). */
+export interface PrStackRead extends PrStackSummaryRead {
+  layers: Omit<PrStackLayer, "locator">[];
 }
 
 /**
@@ -2256,7 +2523,7 @@ export interface PrStackSummary {
  * knows a PR wins: a saved review-state file knows the title and nothing
  * else; the batched GraphQL call and a built session know everything.
  */
-export interface PrIdentity {
+export interface PrIdentity<Stack = PrStack> {
   title: string;
   /** Null for a deleted/ghost account (GraphQL `author: null`); absent when
    * the source does not know. */
@@ -2276,7 +2543,7 @@ export interface PrIdentity {
    * Never overwrite a known value with `undefined` — the field-wise
    * newest-wins merge in `web/src/lib/tabIdentity.ts` already keeps this rule.
    */
-  stack?: PrStack | null;
+  stack?: Stack | null;
   /** GitHub's own `updatedAt` for the PR. */
   updatedAt?: string;
   /** Diff size scalars from GitHub's `PullRequest` node (`additions`, `deletions`, `changedFiles`). */
@@ -2293,14 +2560,17 @@ export interface PrIdentity {
   asOf: string;
   /** ISO 8601 — when this identity record was observed by the poller. */
   observedAt?: string;
+  /** The change this identity is of, as the server names it (`PrRefPayload`). */
+  ref?: PrRefPayload;
 }
 
 /** The GET /api/prs/identity response. */
-export interface PrIdentitiesPayload {
-  /** Keyed by `owner/repo#number` (the same key `?prs=` was given). A key
+export interface PrIdentitiesPayload<Stack = PrStack> {
+  /** Keyed as the request named each PR: its locator (`?prs=`), or a text
+   * reference as sent (`?refs=`, `owner/repo#number` read from a PR body). A key
    * GitHub could not answer (a deleted PR, a repo the viewer cannot see) is
    * simply ABSENT — the client keeps whatever snapshot it already had. */
-  identities: Record<string, PrIdentity>;
+  identities: Record<string, PrIdentity<Stack>>;
   /**
    * The remote call's outcome, same vocabulary as search/browse. `ok` even
    * when some keys are absent; `offline`/`rate-limited`/`budget`/`error`
@@ -2322,7 +2592,8 @@ export interface PrIdentitiesPayload {
  * 1-point call. `reviewRequests`/`latestReviews`/`lastCommitAt` are the
  * `courtOf` inputs; `checks` is the head commit's rollup state.
  */
-export interface BrowsePrRow extends SearchResultPr {
+/** A dashboard row's fields beside its ref (`BrowsePrRow`). */
+export interface BrowseRowFields<Summary = PrStackSummary> extends SearchResultFields {
   createdAt: string;
   updatedAt: string;
   isDraft: boolean;
@@ -2360,7 +2631,7 @@ export interface BrowsePrRow extends SearchResultPr {
   baseRefName: string;
   commentsCount: number;
   labels: { name: string; color: string }[];
-  /** Logins/teams currently asked to review; a team request has no login. */
+  /** Logins/teams currently asked to review; a team request has no login and names its team in full (`org/slug`). */
   reviewRequests: { login?: string; team?: string; asCodeOwner: boolean }[];
   /** One per reviewer: their most recent review's state and time. */
   latestReviews: { author: string; state: string; submittedAt: string }[];
@@ -2382,7 +2653,7 @@ export interface BrowsePrRow extends SearchResultPr {
    * this PR is not in a stack, an object otherwise. No `layers` (see
    * `PrStackSummary`) — a search page's rows never fetch `stack{entries}`.
    */
-  stack?: PrStackSummary | null;
+  stack?: Summary | null;
   /** Diff size scalars from GitHub's `PullRequest` node. */
   additions?: number;
   deletions?: number;
@@ -2412,7 +2683,8 @@ export interface BrowsePrRow extends SearchResultPr {
  *   to search remotely).
  */
 export interface BrowseSource {
-  userId: string;
+  /** The identity's key (`provider:host:…`): compare with `===`, never build or parse it. */
+  identityKey: string;
   status: RemoteSearchStatus | "unselected" | "loading" | "not-live" | "signed-out";
   /** When this source's page was read from GitHub (its cache entry's read time, not the answer's). */
   readAt?: string;
@@ -2434,9 +2706,12 @@ export interface BrowseSource {
   hint?: string;
 }
 
+/** One dashboard row (see `BrowseRowFields`); `R` as in `RecentPr`. */
+export type BrowsePrRow<R = PrRefPayload, Summary = PrStackSummary> = R & BrowseRowFields<Summary>;
+
 /** One answer page as the client keeps it (first page, Load-more pages, the last good page). */
-export interface BrowsePage {
-  rows: readonly BrowsePrRow[];
+export interface BrowsePage<R = PrRefPayload, Summary = PrStackSummary> {
+  rows: readonly BrowsePrRow<R, Summary>[];
   sources?: readonly BrowseSource[];
 }
 
@@ -2471,7 +2746,8 @@ export interface NeedsAuthorisingOrgPayload {
 
 /** An acting candidate whose reach records the PR's owner as needing SAML authorising. */
 export interface ActingNeedsAuthorisingPayload {
-  userId: string;
+  /** The identity's key (`provider:host:…`): compare with `===`, never build or parse it. */
+  identityKey: string;
   login: string;
   org: string;
   /** `${HostProfile.web}/orgs/<org>/sso`, or null if `org` failed GitHub org-login validation. */
@@ -2496,7 +2772,8 @@ export const isIdentityTone = (value: unknown): value is IdentityTone =>
 
 /** One stored identity as Settings lists it. */
 export interface IdentityPayload {
-  userId: string;
+  /** The identity's key (`provider:host:…`): compare with `===`, never build or parse it. */
+  identityKey: string;
   login: string;
   source: "gh" | "app" | "token";
   /**
@@ -2540,7 +2817,11 @@ export type TabNoticeReason =
 export interface TabNoticePayload {
   reason: TabNoticeReason;
   /** The identity the tab was moved off (removed or not usable, spec §7); null for a new tab's guess. */
-  from: { userId: string; login: string | null } | null;
+  from: {
+    /** The identity's key (`provider:host:…`): compare with `===`, never build or parse it. */
+    identityKey: string;
+    login: string | null;
+  } | null;
 }
 
 /** How far a remembered identity choice reaches: one repo, or every repo under its owner. */
@@ -2559,7 +2840,8 @@ export const isHeaderSafeId = (value: unknown): value is string =>
 
 /** A stored identity a tab may switch to. */
 export interface ActingChoice {
-  userId: string;
+  /** The identity's key (`provider:host:…`): compare with `===`, never build or parse it. */
+  identityKey: string;
   login: string;
   color?: IdentityTone;
   label?: string | null;
@@ -2568,7 +2850,8 @@ export interface ActingChoice {
 /** The identity remembered for a PR's repo or owner (spec §7), as the acting answer shows it. */
 export interface RememberedPayload {
   scope: RememberScope;
-  userId: string;
+  /** The identity's key (`provider:host:…`): compare with `===`, never build or parse it. */
+  identityKey: string;
   login: string;
 }
 
@@ -2577,12 +2860,21 @@ export interface RememberedPayload {
  * `PUT …/acting` (`PrActingBody`; the bound id is Keep) and `DELETE …/acting/remembered`
  * (forgets the choice remembered for the PR's repo): the identity a PR's tab acts as.
  */
+/**
+ * A remember scope as the server names it for one PR: `key` identifies it, `label` is what
+ * people read (the repo as `owner/name`, or the owner). The client never derives either from a PR.
+ */
+export interface ScopeLabel {
+  key: string;
+  label: string;
+}
+
 export interface PrActingPayload {
   /**
    * The bound identity; null while the PR is unbound (no identity is known yet, e.g. a legacy
    * install offline): the default serves it, and the tab names no identity on its requests.
    */
-  userId: string | null;
+  identityKey: string | null;
   login: string | null;
   /** The bound identity's configured label, or null when unset/unbound. */
   label?: string | null;
@@ -2599,6 +2891,8 @@ export interface PrActingPayload {
    * before choices existed, and reads no choices file (spec §12).
    */
   remembered?: RememberedPayload | null;
+  /** The scopes a choice for this PR can be remembered under, named by the server. */
+  scopes: Record<RememberScope, ScopeLabel>;
   /**
    * Only on the PUT answer: the scope asked for could not be written. A newer or unreadable
    * choices file (never overwritten) answers `remembered: null`; a write that failed answers the
@@ -2629,13 +2923,15 @@ export interface PrActingPayload {
  */
 export interface PrForgetRememberedBody {
   scope: RememberScope;
-  userId: string;
+  /** The remembered identity's key (`RememberedPayload.identityKey`). */
+  identityKey: string;
 }
 
 /** `PUT /api/pr/:owner/:repo/:n/acting`'s body. */
 export interface PrActingBody {
-  userId: string;
-  /** Also remember `userId` for the PR's repo or owner (spec §7). */
+  /** The chosen identity's key (`ActingChoice.identityKey`, or the bound one's to Keep). */
+  identityKey: string;
+  /** Also remember the identity for the PR's repo or owner. */
   remember?: RememberScope;
 }
 
@@ -2659,7 +2955,7 @@ export interface AuthPayload {
   source: "gh" | "app" | "token" | null;
   /**
    * The configured host as spelled (`ghe.example:443` stays as is): what storage, the keychain,
-   * accounts and the asset proxy key on. Never a link's origin: see `webOrigin`.
+   * accounts and asset reads key on. Never a link's origin: see `webOrigin`.
    */
   host: string;
   /**
@@ -2673,6 +2969,8 @@ export interface AuthPayload {
   device: DeviceAuthPayload | null;
   appAvailable: boolean;
   identities: IdentityPayload[];
+  /** What the host's provider supports: the surfaces with no PR of their own (browse, inbox). */
+  capabilities: ProviderCapabilities;
   /** The active identity's source is confirmed (spec §13); true when signed out. */
   confirmed: boolean;
   /**
@@ -2681,6 +2979,14 @@ export interface AuthPayload {
    * single-identity payload is unchanged.
    */
   you?: string[];
+  /**
+   * Who counts as "you", per provider (`PrRefPayload.subjectsKey`), so a row is classified before
+   * its change's session opens. GitHub's: `you` as it stands, or with one identity stored, its
+   * login. A local provider's: the viewer it declares, or none. Who a tab acts as is a separate
+   * answer (`acting`). Absent with one identity stored and no local provider: then `login` is
+   * GitHub's, and nothing else is served.
+   */
+  subjects?: Record<string, string[]>;
   /**
    * Whether some stored identity can act now (the server's acting candidates, the answer routing
    * and browse use). Present only while two or more identities are stored; absent otherwise, so
@@ -2707,8 +3013,88 @@ export interface GhAccountsPayload {
   accounts: { name: string; active: boolean }[];
 }
 
+/**
+ * A change a local provider offers to open, as the landing page lists it: opened by its ref.
+ * `tour`: the change comes with a guided tour.
+ */
+export interface LocalChangeOfferPayload {
+  ref: PrRefPayload;
+  title: string;
+  tour: boolean;
+  /** The demo scenario the offer opens; absent for other providers' offers. */
+  scenario?: DemoScenarioPayload;
+}
+
+/**
+ * A demo scenario as the server identifies it. `id` is stable and opaque: compare it with `===`,
+ * never parse it. A reset keeps it; only the change's locator changes.
+ */
+export interface DemoScenarioPayload {
+  id: string;
+  /** The language's display name ("TypeScript", "Python", …). */
+  language: string;
+}
+
+/** A place in the demo's change the tour points at. */
+export interface DemoTourPlace {
+  path: string;
+  line: number;
+}
+
+/** The demo's provider: its session fields (under `provider.demo`) carry the tour. */
+export const DEMO_PROVIDER = "demo";
+
+/** The operations the demo's provider declares, each run as `POST …/demo/<name>`. */
+export const DEMO_OPERATIONS = ["push", "merge", "reset"] as const;
+
+export type DemoOperation = (typeof DEMO_OPERATIONS)[number];
+
+/** Why the demo refuses the author's push in its present state: merged, or pushed already. */
+export type DemoPushRefusal = "merged" | "pushed";
+
+/**
+ * What the demo's session carries under `provider.demo`: its scenario, which version it shows,
+ * and where the tour points. Lines are 1-based on the RIGHT side; columns 0-based.
+ */
+export interface DemoTourPayload {
+  /** The scenario the change belongs to. */
+  scenario: DemoScenarioPayload;
+  /** Whether the author pushed the new version. */
+  pushed: boolean;
+  /** Whether the change was merged (after a push or not). */
+  merged: boolean;
+  /** Why the provider refuses a push now, or null when it takes one. */
+  pushRefusal: DemoPushRefusal | null;
+  targets: {
+    /** The moved function before the move. */
+    movedSource: DemoTourPlace;
+    /** The moved function in its new file: lines `line`..`endLine`, named `symbol`. */
+    movedTarget: DemoTourPlace & { symbol: string; endLine: number };
+    valueFlow: DemoTourPlace & { column: number; symbol: string };
+    /** The open review threads the tour asks the reviewer to resolve or answer. */
+    inboxThreads: readonly string[];
+    /** The real behaviour change inside the moved function: lines `line`..`endLine`. */
+    behaviorChange: DemoTourPlace & { endLine: number };
+    /** A line of the documentation the change edits. */
+    docs: DemoTourPlace;
+    /** The manifest line that adds the change's dependency. */
+    dependency: DemoTourPlace;
+    /** Where the author's push lands its fix, at the pushed head (whether or not pushed yet). */
+    fix: DemoTourPlace;
+    /** A call site whose definition is worth a peek, or null when the scenario offers none. */
+    definition: (DemoTourPlace & { column: number; symbol: string }) | null;
+  };
+  /**
+   * The scenario's own names for the tour's shared prompts, by key: `movedFunction` always,
+   * `flowValue` when given, and any others the scenario names.
+   */
+  names: Readonly<Record<string, string>>;
+}
+
 export interface BootPayload extends Partial<AuthPayload> {
   initialPr: PrRefPayload | null;
+  /** The changes the server's local providers offer to open, in registration order. */
+  localChanges: LocalChangeOfferPayload[];
   launchError?: { target: string; message: string } | null;
   currentRepo: string | null;
   viewer: string | null;
@@ -2730,8 +3116,8 @@ export interface BootPayload extends Partial<AuthPayload> {
  * `viewer` rides along so the client's `courtOf` never needs a separate
  * lookup.
  */
-export interface BrowsePayload {
-  rows: BrowsePrRow[];
+export interface BrowsePayload<R = PrRefPayload, Summary = PrStackSummary> {
+  rows: BrowsePrRow<R, Summary>[];
   total: number;
   cursor?: string;
   viewer: string | null;
@@ -2753,6 +3139,28 @@ export interface BrowsePayload {
 export interface OpenPrResult {
   ref: PrRefPayload;
 }
+
+/** `POST /api/prs/resolve`'s body: text naming a PR, as a person pasted or typed it. */
+export interface PrResolveBody {
+  text: string;
+}
+
+/**
+ * Why `POST /api/prs/resolve` named no PR: nothing given; a bare number with no repo to scope it
+ * to; a link that is not a PR on the served host; or text that names no PR purr can find.
+ */
+export type PrResolveRefusal = "empty" | "needs-repo" | "not-on-host" | "unresolved";
+
+/**
+ * `POST /api/prs/resolve`'s answer: the PR the text names (its ref carries `locator`), or why
+ * there is none. It accepts what the finder takes (a PR URL on the served host, `owner/repo#N`, a
+ * bare number scoped to the server's repo), a location hash (`#pr=<locator>&…`, or the legacy
+ * `#pr=owner/repo/N&…`), and a command-line argument (a branch of the server's repo too). Nothing
+ * is fetched from a host the text names.
+ */
+export type PrResolveResult =
+  | { ref: PrRefPayload }
+  | { ref: null; refusal: PrResolveRefusal; reason: string };
 
 /**
  * One bucket of durable UI state. Values are OPAQUE on the wire — the schema
@@ -3054,7 +3462,7 @@ export type PrActivityEvent =
   | { type: "state"; at: string; from: string; to: string; observedAt?: string } // "OPEN"→"MERGED", "draft"→"ready"; observedAt: first observation of a held transition
   | { type: "retarget"; at: string; from: string; to: string } // baseRefName changed — a cascade rebase after a lower stack layer merged
   | { type: "queue"; at: string; from: PrQueueSummary; to: PrQueueSummary } // merge-queue entry or auto-merge changed (async-merge §3.10)
-  | { type: "stack"; at: string; from: PrStackSummary | null; to: PrStackSummary | null }
+  | { type: "stack"; at: string; from: PrStackSummaryRead | null; to: PrStackSummaryRead | null }
   | { type: "activity"; at: string };
 
 /**
@@ -3065,7 +3473,7 @@ export type PrActivityEvent =
  * does: empty rollup, no events, rather than an error — a tab the poller has
  * never observed (or has evicted for idling) is simply quiet, not broken.
  */
-export interface PrActivityPayload {
+export interface PrActivityPayload<Summary = PrStackSummary, Stack = PrStack> {
   updatedAt: string;
   headOid: string;
   prState?: PrGithubState;
@@ -3082,12 +3490,14 @@ export interface PrActivityPayload {
   /** Newest first. */
   events: PrActivityEvent[];
   inaccessible?: boolean;
-  stack?: PrStackSummary | PrStack | null;
+  stack?: Summary | Stack | null;
   /**
    * Server-derived ready-to-merge verdict (`src/readyToMerge.ts`), computed
    * across both status and identity poller tiers.
    */
   readyToMerge?: boolean;
+  /** The change this activity is of, as the server names it (`PrRefPayload`). */
+  ref?: PrRefPayload;
 }
 
 /** The result of the most recent completed outbox replay, for the "Synced N" snackbar. */
@@ -3641,8 +4051,15 @@ export interface MergeLayerOutcome {
  */
 export interface MergeOperationView {
   opId: string;
-  /** `owner/repo#n`. */
-  prKey: string;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
+  /** The PR's number (`PrRefPayload.number`), for display. */
+  number: number;
+  /**
+   * The PR's page, as GitHub gave it when the merge started, so the operation can link to it
+   * with no session to read it from. Absent on operations recorded before it was kept.
+   */
+  url?: string;
   /** Changes whenever the derived view changes, clock-only transitions included. */
   revision: string;
   /** The submitting window's token; identifies "my" merge, never a permission. */
@@ -4248,26 +4665,27 @@ export type PurrEventName =
 
 /** Payload of `formatting-updated`: which file's formatting-only classification settled. */
 export interface FormattingUpdatedEvent {
-  owner: string;
-  repo: string;
-  number: number;
+  /** The PR's locator (`PrRefPayload.locator`); null for a commit's scope, which is the repo's. */
+  locator: string | null;
+  /** The repo's `owner/repo` (`PrRefPayload.repoPath`): what a commit tab's scope is matched by. */
+  repoPath: string;
   scope: string;
   path: string;
 }
 
 export const formattingUpdatedEventSchema: z.ZodType<FormattingUpdatedEvent> = z.object({
-  owner: z.string(),
-  repo: z.string(),
-  number: z.number(),
+  locator: z.string().nullable(),
+  repoPath: z.string(),
   scope: z.string(),
   path: z.string(),
 });
 
 /** Payload of `move-index-updated`: which scope's move index changed. */
 export interface MoveIndexUpdatedEvent {
-  owner: string;
-  repo: string;
-  number: number;
+  /** The PR's locator (`PrRefPayload.locator`); null for a commit's index, which is the repo's. */
+  locator: string | null;
+  /** The repo's `owner/repo` (`PrRefPayload.repoPath`): what a commit tab's index is matched by. */
+  repoPath: string;
   /**
    * The scope string the requester asked for, normalized: "head" for the whole
    * pull request, a commit oid, a range, or a since-review scope. Clients match
@@ -4294,9 +4712,8 @@ export interface MoveIndexUpdatedEvent {
  * holds no fingerprint of its own and simply refetches the PR's annotations.
  */
 export interface CheckAnnotationsUpdatedEvent {
-  owner: string;
-  repo: string;
-  number: number;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
   /** The commit whose check runs changed. */
   commit: string;
 }
@@ -4308,26 +4725,21 @@ export interface CheckAnnotationsUpdatedEvent {
  * refetches the session and the views it shows.
  */
 export interface ReviewRecordsUpdatedEvent {
-  owner: string;
-  repo: string;
-  number: number;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
 }
 
 /** Runtime zod schema validating untrusted `check-annotations-updated` event payloads. */
 export const checkAnnotationsUpdatedEventSchema: z.ZodType<CheckAnnotationsUpdatedEvent> = z.object(
   {
-    owner: z.string(),
-    repo: z.string(),
-    number: z.number(),
+    locator: z.string(),
     commit: z.string(),
   },
 );
 
 /** Runtime zod schema validating untrusted `review-records-updated` event payloads. */
 export const reviewRecordsUpdatedEventSchema: z.ZodType<ReviewRecordsUpdatedEvent> = z.object({
-  owner: z.string(),
-  repo: z.string(),
-  number: z.number(),
+  locator: z.string(),
 });
 
 /** Whether whitespace changes are shown or hidden (spec 2026-10-07). Server-owned. */
@@ -4350,9 +4762,8 @@ export const whitespaceModeChangedEventSchema: z.ZodType<WhitespaceModeChangedEv
 
 /** Payload of `scope-baseline-changed`: a since, range, or commit scope was re-resolved. */
 export interface ScopeBaselineChangedEvent {
-  owner: string;
-  repo: string;
-  number: number;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
   /** The scope string (since, range, or commit). */
   scope: string;
   /** The new left side (baseline T or resolved left side), for logging. */
@@ -4362,9 +4773,7 @@ export interface ScopeBaselineChangedEvent {
 }
 
 export const scopeBaselineChangedEventSchema: z.ZodType<ScopeBaselineChangedEvent> = z.object({
-  owner: z.string(),
-  repo: z.string(),
-  number: z.number(),
+  locator: z.string(),
   scope: z.string(),
   from: z.string(),
   resolution: z.string(),
@@ -4372,23 +4781,85 @@ export const scopeBaselineChangedEventSchema: z.ZodType<ScopeBaselineChangedEven
 
 /** Payload of `review-published`: a review change was published to the PR's ledger. */
 export interface ReviewPublishedEvent {
-  owner: string;
-  repo: string;
-  number: number;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
   stamp: LedgerStamp;
 }
 
 export const reviewPublishedEventSchema: z.ZodType<ReviewPublishedEvent> = z.object({
-  owner: z.string(),
-  repo: z.string(),
-  number: z.number(),
+  locator: z.string(),
   stamp: stampSchema,
 });
 
-export type OperationLookup =
-  | { status: "pending" | "refused" }
-  | { status: "committed"; committed: number }
-  | { status: "unknown-owner" };
+/**
+ * What a committed write recorded of itself, kept for a lookup after its answer was lost: the
+ * change's ledger revision it committed at (`committed`), the review read stamp its answer
+ * acknowledged (`ack`, in the review's process domain, never the ledger's), and whether it was
+ * queued to the outbox rather than sent (`queued`), or changed the outbox alone with nothing
+ * queued to be sent (`outbox`, a discard). A review whose merged outbox is at or past `ack`
+ * (`ReviewPayload.outboxStamp`) includes a write of either kind. A write answered with a review
+ * carries it.
+ */
+export interface WriteReceipt {
+  committed: number;
+  /**
+   * The change the write made in its own change's place (a provider's declared operation), after
+   * which that change is no longer served: opened by this ref.
+   */
+  replacedBy?: PrRefPayload;
+  ack?: ProcessStamp;
+  queued?: true;
+  outbox?: true;
+}
+
+/** A provider's declared operation's answer: the change it made in its own change's place, if any. */
+export interface DeclaredOperationAnswer {
+  ok: true;
+  replacedBy?: PrRefPayload;
+}
+
+/**
+ * How a write operation stands, as `GET …/review/ops/<id>?epoch=<n>` answers it (and a duplicate
+ * send of a committed id, with `duplicate: true`). `unknown` and `unknown-owner` are not knowing,
+ * never "did not run"; `recovery-required` waits on the change being recovered.
+ */
+export type OperationStatus =
+  | { status: "pending" }
+  | { status: "committed"; receipt: WriteReceipt }
+  | { status: "refused" }
+  | { status: "unknown" }
+  | { status: "unknown-owner" }
+  | { status: "recovery-required" };
+
+/**
+ * The codes a write sent under an operation id is refused with, before or instead of its answer:
+ * the id is still being saved (`pending`) or was refused (`refused`); it was issued ahead of the
+ * server's clock and nothing was registered (`op_issued_ahead`); it may or may not have run
+ * (`outcome-unknown`); the change has another owner (`stale_epoch`, `owner_changed`); its state
+ * awaits recovery (`change_needs_recovery`) or moved while it was read (`change_stale`); its PR
+ * no longer acts as the binding it was sent under (`rebound`, `REBOUND_TEXT`).
+ */
+export const WRITE_REFUSAL_CODES = [
+  "pending",
+  "refused",
+  "op_issued_ahead",
+  "outcome-unknown",
+  "stale_epoch",
+  "owner_changed",
+  "change_needs_recovery",
+  "change_stale",
+  "rebound",
+] as const;
+export type WriteRefusalCode = (typeof WRITE_REFUSAL_CODES)[number];
+
+export const isWriteRefusalCode = (code: unknown): code is WriteRefusalCode =>
+  WRITE_REFUSAL_CODES.some((known) => known === code);
+
+/**
+ * What a write refused as `rebound` says: its PR acts as another binding (`X-Purr-Account`,
+ * `X-Purr-Incarnation`) than the one its gesture started under. Nothing was sent as it.
+ */
+export const REBOUND_TEXT = "This change now acts as another account; send it again";
 
 /**
  * Payload of `last-review-changed`: the viewer's last review moved (purr
@@ -4396,17 +4867,14 @@ export type OperationLookup =
  * one), so the session's "since my review" entry did.
  */
 export interface LastReviewChangedEvent {
-  owner: string;
-  repo: string;
-  number: number;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
   /** The new entry's `LastReviewPayload.anchor`, or null when there is none. */
   anchor: string | null;
 }
 
 export const lastReviewChangedEventSchema: z.ZodType<LastReviewChangedEvent> = z.object({
-  owner: z.string(),
-  repo: z.string(),
-  number: z.number(),
+  locator: z.string(),
   anchor: z.string().nullable(),
 });
 
@@ -4416,15 +4884,12 @@ export const lastReviewChangedEventSchema: z.ZodType<LastReviewChangedEvent> = z
  * refetch their review query.
  */
 export interface ReviewChangedEvent {
-  owner: string;
-  repo: string;
-  number: number;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
 }
 
 export const reviewChangedEventSchema: z.ZodType<ReviewChangedEvent> = z.object({
-  owner: z.string(),
-  repo: z.string(),
-  number: z.number(),
+  locator: z.string(),
 });
 
 /**
@@ -4433,22 +4898,18 @@ export const reviewChangedEventSchema: z.ZodType<ReviewChangedEvent> = z.object(
  * viewing the PR refetch their status query.
  */
 export interface StatusChangedEvent {
-  owner: string;
-  repo: string;
-  number: number;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
 }
 
 export const statusChangedEventSchema: z.ZodType<StatusChangedEvent> = z.object({
-  owner: z.string(),
-  repo: z.string(),
-  number: z.number(),
+  locator: z.string(),
 });
 
 /** Runtime zod schema validating untrusted `move-index-updated` event payloads. */
 export const moveIndexUpdatedEventSchema: z.ZodType<MoveIndexUpdatedEvent> = z.object({
-  owner: z.string(),
-  repo: z.string(),
-  number: z.number(),
+  locator: z.string().nullable(),
+  repoPath: z.string(),
   scope: z.string(),
   base: z.string(),
   head: z.string(),
@@ -4507,16 +4968,13 @@ type _CheckReviewPublishedEvent = _AssertEqual<
 
 /** Payload of `snapshot-changed`: the PR session snapshot has been rebuilt. */
 export interface SnapshotChangedEvent {
-  owner: string;
-  repo: string;
-  number: number;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
   snapshotId: string;
 }
 
 export const snapshotChangedEventSchema: z.ZodType<SnapshotChangedEvent> = z.object({
-  owner: z.string(),
-  repo: z.string(),
-  number: z.number(),
+  locator: z.string(),
   snapshotId: z.string(),
 });
 
@@ -4533,15 +4991,12 @@ type _CheckSnapshotChangedEvent = _AssertEqual<
  * migration, a notice answered). Clients showing the PR refetch `GET …/acting`.
  */
 export interface PrActingEvent {
-  owner: string;
-  repo: string;
-  number: number;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. */
+  locator: string;
 }
 
 export const prActingEventSchema: z.ZodType<PrActingEvent> = z.object({
-  owner: z.string(),
-  repo: z.string(),
-  number: z.number(),
+  locator: z.string(),
 });
 
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars
@@ -4650,9 +5105,10 @@ export interface Mark {
   // (spec §2 "Association"). Kept across cuts and unchanged records; absent on records
   // that predate name observations.
   nameId?: string;
-  // Set when the tick was made while whitespace was hidden, on a line the
-  // whitespace-sensitive diff did not change (spec 2026-10-07 §4.3). It
-  // counts only while whitespace is hidden. Part of the record's match class.
+  // Legacy: set by purr before design 2026-12-09 on a tick made while
+  // whitespace was hidden, on a line the whitespace-sensitive diff did not
+  // change. Hidden-only marks are retired: a record carrying it is dropped
+  // where records are loaded (src/state.ts `load`), and none is written.
   hiddenOnly?: true;
 }
 
@@ -4793,9 +5249,9 @@ export interface PresenceBody {
   window: string;
   /** Increases with every update from this window; an older one is ignored. */
   seq: number;
-  /** Lowercased `owner/repo#n` keys of every PR the window shows a tab for. */
+  /** The locator of every PR the window shows a tab for. */
   prs: string[];
-  /** `owner/repo#n` (a key of `prs`) → the tab's identity; sent only once the window has a choice. */
+  /** A locator of `prs` → the tab's identity key; sent only once the window has a choice. */
   acting?: Record<string, string>;
 }
 
@@ -4880,11 +5336,12 @@ export interface AdvisorySummary {
   severity: Severity | null;
   cvssScore: number | null;
   summary: string;
+  /** The advisory's page; null when it has none (a recorded sample's fictional advisory). */
+  url: string | null;
 }
 
 export interface Advisory extends AdvisorySummary {
   fixedIn: string | null;
-  url: string;
   malicious: boolean;
   introduced: boolean;
 }
@@ -4930,8 +5387,11 @@ export interface DependencyInsightPayload {
     scorecard: { score: number; maintained: number | null; date: string } | null;
   } | null;
   advisories: Advisory[];
+  /** The lowest version that fixes every advisory, when each names a valid fix; else absent or null. */
+  upgradeTo?: string | null;
   fixedByChange: AdvisorySummary[];
   endOfLife: EolFact[];
+  /** Every page the card links to, in order: the client builds no link of its own. */
   links: { label: string; url: string }[];
   details: InsightDetails;
   signals: DependencySignal[]; // ordered
@@ -4939,6 +5399,11 @@ export interface DependencyInsightPayload {
   notFound: boolean;
   versionNotFound: boolean; // the package exists but the assessed version does not (unpublished); a 404 is an answer, cached like one
   noMatchingVersion: boolean; // the range matches no published version
+  /**
+   * The facts are a recorded sample a local provider ships (the demo's fictional package), not a
+   * public source's answer: no public page exists for them, so they carry no links.
+   */
+  sample?: boolean;
 }
 
 export interface DependencyScreen {

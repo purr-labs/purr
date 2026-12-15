@@ -24,7 +24,9 @@ import { resolveShallowScopes, startServer } from "../src/server.ts";
 import { defaultConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { commitShapes, warmMergeCommits } from "../src/review.ts";
 import type { Deepener } from "../src/deepen.ts";
-import type { ScopeBaselineChangedEvent } from "@purr/api-types";
+import { prApiPath, type ScopeBaselineChangedEvent } from "@purr/api-types";
+import type { PrEventOf } from "../src/events.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 
 const sh = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();
@@ -42,7 +44,7 @@ void test("completing a clone's history re-resolves its shallow baselines and pu
   assert.equal(before.reason, "shallow");
 
   sh(clone, "git fetch -q --unshallow origin");
-  const events: ScopeBaselineChangedEvent[] = [];
+  const events: PrEventOf<ScopeBaselineChangedEvent>[] = [];
   await resolveShallowScopes([session], clone, (event) => events.push(event));
 
   const after = await resolvedScope(session, `since:${s2.reviewed}`);
@@ -81,7 +83,7 @@ void test("completing a clone's history re-resolves its shallow PR-relative base
   assert.equal(mergeShapeBefore?.baseline, "approximate"); // from "shallow" baseline
 
   sh(clone, "git fetch -q --unshallow origin");
-  const events: ScopeBaselineChangedEvent[] = [];
+  const events: PrEventOf<ScopeBaselineChangedEvent>[] = [];
   await resolveShallowScopes([session], clone, (event) => events.push(event));
 
   const afterMerge = await resolvedScope(session, p2.merge);
@@ -196,7 +198,7 @@ void test("a rejecting re-resolution during onComplete never becomes an unhandle
   // Populate the session's since-cache with a "shallow" resolution the same
   // way any request does: `ensureScopesForRequest` runs before every PR route.
   const seeded = await fetch(
-    `${base}/api/pr/${fixture.owner}/${fixture.repo}/${fixture.number}/session?since=${reviewed}`,
+    `${base}${prApiPath({ locator: builtLocator("github.com", fixture) })}/session?since=${reviewed}`,
   );
   assert.equal(seeded.status, 200, await seeded.text());
 
@@ -223,7 +225,7 @@ void test("a rejecting re-resolution during onComplete never becomes an unhandle
 
 void test("a completed history updates the merge commit rows the session serves", async (t) => {
   const { fixture, clone, hook, base } = await startShallowServer(t);
-  const url = `${base}/api/pr/${fixture.owner}/${fixture.repo}/${fixture.number}/session`;
+  const url = `${base}${prApiPath({ locator: builtLocator("github.com", fixture) })}/session`;
   const mergeRow = async () => {
     const res = await fetch(url);
     assert.equal(res.status, 200);

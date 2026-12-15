@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { PrGithubState, PrRefPayload } from "@purr/api-types";
 
 import {
+  capabilitiesWithout,
   clientOnOrigin,
   emptyReview,
   fixtureRef,
@@ -27,6 +28,7 @@ import {
   resetUi,
   unchangedStatus,
   withTruncatedElements,
+  testRef,
 } from "../test/fixtures.tsx";
 import {
   authKey,
@@ -223,9 +225,16 @@ describe("Toolbar", () => {
   it("shows the stack chip when the active tab's identity carries a stack, and opens details on click", () => {
     resetUi({
       identities: {
-        "octo/purr#7": {
+        L1: {
           title: "Add widgets",
-          stack: { number: 131, size: 25, position: 23, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S131",
+            number: 131,
+            size: 25,
+            position: 23,
+            baseRefName: "main",
+            layers: [],
+          },
           asOf: new Date().toISOString(),
         },
       },
@@ -248,7 +257,7 @@ describe("Toolbar", () => {
   it("a plain click on an already-open stack layer switches the active tab to it", () => {
     const spy = vi.spyOn(actions, "openPr");
     try {
-      const otherRef: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+      const otherRef: PrRefPayload = testRef(129);
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
@@ -263,15 +272,17 @@ describe("Toolbar", () => {
       resetUi({
         tabs: [fixtureRef, otherRef],
         identities: {
-          "octo/purr#7": {
+          L1: {
             title: "Add widgets",
             stack: {
+              key: "S131",
               number: 131,
               size: 2,
               position: 23,
               baseRefName: "main",
               layers: [
                 {
+                  locator: fixtureRef.locator,
                   number: 7,
                   position: 23,
                   title: "Add widgets",
@@ -280,6 +291,7 @@ describe("Toolbar", () => {
                   headRefName: "widgets",
                 },
                 {
+                  locator: otherRef.locator,
                   number: 129,
                   position: 24,
                   title: "fix(web): browse polish",
@@ -553,6 +565,36 @@ describe("Toolbar — checks chip and review pill", () => {
     expect(reviewerPopover.querySelector("[data-person-picker-input]")).toBeNull();
   });
 
+  for (const [off, lockedPopover, openPopover] of [
+    ["reviewRequests", "reviewer", "assignee"],
+    ["assignees", "assignee", "reviewer"],
+  ] as const) {
+    it(`locks ${lockedPopover} management where the provider does not serve ${off}, and only it`, () => {
+      const session = makeSession({
+        viewerLogin: "octouser",
+        capabilities: capabilitiesWithout(off),
+        pr: {
+          ...makeSession().pr,
+          state: "OPEN",
+          review: makeReviewState({
+            decision: "approved",
+            approvedBy: ["alice"],
+            reviewers: [makeReviewer({ login: "alice", state: "APPROVED" })],
+          }),
+          assignees: [{ login: "bob" }],
+        },
+      });
+      renderWithData(<Toolbar />, { session });
+      openDetails();
+      const pickerIn = (kind: string): Element | null => {
+        fireEvent.focus(document.querySelector<HTMLElement>(`[data-${kind}-pill]`)!);
+        return document.querySelector(`[data-${kind}-popover] [data-person-picker-input]`);
+      };
+      expect(pickerIn(lockedPopover)).toBeNull();
+      expect(pickerIn(openPopover)).not.toBeNull();
+    });
+  }
+
   it("does NOT lock a normal OPEN PR with a known viewer", () => {
     const session = makeSession({
       viewerLogin: "octouser",
@@ -730,9 +772,16 @@ describe("Toolbar — status chip tooltip (#9)", () => {
   it("shows the stack's trunk, not the layer's own base, for a merged stacked PR", () => {
     resetUi({
       identities: {
-        "octo/purr#7": {
+        L1: {
           title: "Add widgets",
-          stack: { number: 131, size: 25, position: 23, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S131",
+            number: 131,
+            size: 25,
+            position: 23,
+            baseRefName: "main",
+            layers: [],
+          },
           asOf: new Date().toISOString(),
         },
       },
@@ -863,7 +912,7 @@ describe("Toolbar — court counts every identity (spec §4)", () => {
 });
 
 describe("headMoved toast", () => {
-  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+  const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
   beforeEach(() => resetUi());
 
@@ -1245,6 +1294,21 @@ describe("Toolbar — activity capsule summary and stable PR details", () => {
     );
   });
 
+  it("shows no offline chip on a tab whose session says no connection reaches its change", () => {
+    const offlinePayload = {
+      online: false,
+      since: "2026-09-01T00:00:00Z",
+      outboxCount: 0,
+      lastSync: null,
+    };
+    renderWithData(<Toolbar />, {
+      session: makeSession({ connection: null }),
+      connectivity: offlinePayload,
+    });
+    expect(screen.getByRole("button", { name: "PR details" })).toBeTruthy();
+    expect(document.querySelector("[data-offline-chip]")).toBeNull();
+  });
+
   it("open details → open picker → details still open; Escape closes picker first", async () => {
     resetDismissStackForTests();
     renderWithData(<Toolbar />, {
@@ -1321,8 +1385,7 @@ describe("Toolbar in Browse mode", () => {
       pr: null,
       tabs: [],
       activeCommit: {
-        owner: "octo",
-        repo: "purr",
+        repoPath: "octo/purr",
         oid: "abcdef1234567890abcdef1234567890abcdef12",
         tab: "tab-1",
       },
@@ -1361,7 +1424,7 @@ describe("Toolbar in Browse mode", () => {
       pr: null,
       tabs: [fixtureRef],
       lastReviewRef: fixtureRef,
-      identities: { "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" } },
+      identities: { L1: { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" } },
     });
     renderWithData(<Toolbar />);
     const returnBtn = screen.getByRole("button", {
@@ -1382,7 +1445,7 @@ describe("Toolbar in Browse mode", () => {
     // lastReviewRef closed/not in tabs
     resetUi({
       pr: null,
-      tabs: [{ owner: "octo", repo: "other", number: 1 }],
+      tabs: [testRef(1, { repoPath: "octo/other", locator: "L-other-1" })],
       lastReviewRef: fixtureRef,
     });
     renderWithData(<Toolbar />);
@@ -1513,8 +1576,8 @@ describe("always-visible files-reviewed progress", () => {
 });
 
 describe("Sessions dropdown in Toolbar", () => {
-  const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-  const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+  const prA: PrRefPayload = testRef(7);
+  const prB: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
   it("renders trigger with aria-label count in review mode and browse mode", () => {
     resetUi({ pr: prA, tabs: [prA, prB], sessionsMenuOpen: false });
@@ -1599,15 +1662,13 @@ describe("Sessions dropdown in Toolbar", () => {
       tabs: [fixtureRef],
       lastReviewRef: fixtureRef,
       activeCommit: {
-        owner: "octo",
-        repo: "purr",
+        repoPath: "octo/purr",
         oid: "abcdef1234567890abcdef1234567890abcdef12",
         tab: "tab-1",
       },
       commitTabs: [
         {
-          owner: "octo",
-          repo: "purr",
+          repoPath: "octo/purr",
           oid: "abcdef1234567890abcdef1234567890abcdef12",
           tab: "tab-1",
         },
@@ -1620,8 +1681,7 @@ describe("Sessions dropdown in Toolbar", () => {
         status: 200,
         ok: true,
         json: async () => ({
-          owner: "octo",
-          repo: "purr",
+          repoPath: "octo/purr",
           oid: "abcdef1234567890abcdef1234567890abcdef12",
           short: "abcdef1",
           subject: "commit inspection test subject",
@@ -1692,8 +1752,7 @@ describe("Sessions dropdown in Toolbar", () => {
       resetUi({
         pr: null,
         activeCommit: {
-          owner: "octo",
-          repo: "purr",
+          repoPath: "octo/purr",
           oid: "abcdef1234567890abcdef1234567890abcdef12",
           tab: "tab-1",
         },
@@ -1835,7 +1894,7 @@ describe("Toolbar acting identity", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     const singleActing = {
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-1",
       previousRevision: null,

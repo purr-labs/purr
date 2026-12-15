@@ -1,17 +1,18 @@
 import {
   type ActingAnswer,
+  needsAccountOf,
   removeResetMutations,
   rereadActingWhere,
   resetScopedViewerQueries,
   usePrRevisions,
 } from "./queries/acting.ts";
 import { projectSession } from "./queries/sessionMutations.ts";
-import { useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
+import { useQueries, type QueryClient } from "@tanstack/react-query";
 import type {
   CommitChecksPayload,
   DiffFile,
   DiffResponse,
-  PrRefPayload,
+  PrLocated,
   RangeViewPayload,
   SessionPayload,
 } from "@purr/api-types";
@@ -19,15 +20,13 @@ import { prApiPath } from "@purr/api-types";
 
 import { useCallback, useContext, useEffect, useMemo } from "react";
 
-import { assetProxyEntry } from "@purr/github-refs";
-
 import { api } from "./api.ts";
 import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { MentionParticipantsContext } from "./queries/participants.ts";
 import { DiffSurfaceContext } from "./lib/diffSurface.ts";
-import { prRefKey } from "./lib/prRef.ts";
+
 import type { SessionWithRanges } from "./lib/scope.ts";
 import { identityFromSession } from "./lib/tabIdentity.ts";
 import { closeTabFullPrefetch } from "./lib/fullPrefetch.ts";
@@ -177,13 +176,7 @@ import {
   CLONE_POLL_INTERVAL_MS,
 } from "./queries/clone.ts";
 import { storageQuery, useStorage } from "./queries/storage.ts";
-import {
-  authQuery,
-  CachedAuthContext,
-  useAuth,
-  useWebUrl,
-  WebOriginContext,
-} from "./queries/auth.ts";
+import { authQuery, useAuth, useWebUrl, WebOriginContext } from "./queries/auth.ts";
 import { bootQuery } from "./queries/boot.ts";
 
 export {
@@ -325,7 +318,7 @@ export * from "./queries/recentPrs.ts";
 export * from "./queries/prSearch.ts";
 export * from "./queries/browsePrs.ts";
 
-export const fetchCommitChecks = (ref: PrRefPayload): Promise<CommitChecksPayload> =>
+export const fetchCommitChecks = (ref: PrLocated): Promise<CommitChecksPayload> =>
   api<CommitChecksPayload>(`${prApiPath(ref)}/commit-checks`);
 
 /** One side's blob, as the diff names it, and where the server finds it. */
@@ -369,8 +362,7 @@ export const highlightSides = (
  * synchronously — so starting one for a PR that `purr <pr>` is about to override
  * blocked the server's event loop cloning the wrong repository.
  */
-const useRoutedPr = (): PrRefPayload | null =>
-  useUi((state) => (state.routeSettled ? state.pr : null));
+const useRoutedPr = (): PrTab | null => useUi((state) => (state.routeSettled ? state.pr : null));
 
 /**
  * The repository a comment body's `#123` references resolve against, or
@@ -381,13 +373,7 @@ const useRoutedPr = (): PrRefPayload | null =>
  * a guessed repository. Returning `undefined` (not a placeholder) is what makes
  * that fallback reachable — see `lib/githubPipeline.ts`.
  */
-export const useCommentRepo = (): { owner: string; repo: string } | undefined => {
-  const pr = useRoutedPr();
-  return useMemo(
-    () => (pr ? { owner: pr.owner, repo: pr.repo } : undefined),
-    [pr?.owner, pr?.repo],
-  );
-};
+export const useCommentRepo = (): string | undefined => useRoutedPr()?.repoPath;
 
 export const useCommentLinkContext = (): CommentLinkContext => {
   const repo = useCommentRepo();
@@ -423,12 +409,13 @@ import {
   useRangeViewFailed,
 } from "./queries/range.ts";
 
+import type { PrTab } from "./lib/prRef.ts";
 export { fetchRangeView, rangeViewQuery, rangeViewFailed, useRangeViewFailed };
 
 /** Every view of `ref` the cache holds data for, by scope string. */
 export const cachedRangeViews = (
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   session?: SessionPayload,
 ): Record<string, RangeViewPayload> => {
   const sess = session ?? client.getQueryData(sessionQuery(ref).queryKey);
@@ -490,7 +477,7 @@ export const sessionQueryOptions = sessionQuery;
 /** `ref`'s session as readers see it, from the cache: the stored payload, its cached views, and its pending review writes. */
 export const cachedSession = (
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
 ): SessionWithRanges | undefined => {
   const session = client.getQueryData(sessionQuery(ref).queryKey);
   if (!session) return undefined;
@@ -504,7 +491,7 @@ export const cachedSession = (
 /** `ref`'s session as the server has it: the stored payload and its cached views, without pending review writes. */
 export const serverCachedSession = (
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
 ): SessionWithRanges | undefined => {
   const session = client.getQueryData(sessionQuery(ref).queryKey);
   if (!session) return undefined;
@@ -583,7 +570,16 @@ const servedByDefault = (previousRevision: string | null): ((pr: string) => bool
     )
       elsewhere.add(pr);
   }
-  return (pr) => !elsewhere.has(pr);
+  // Asked once per query by every pass of the reset: each PR is decided once, as it is taken.
+  const owned = new Map<string, boolean>();
+  return (pr) => {
+    let owns = owned.get(pr);
+    if (owns === undefined) {
+      owns = needsAccountOf(pr) !== false && !elsewhere.has(pr);
+      owned.set(pr, owns);
+    }
+    return owns;
+  };
 };
 
 export const closeTab = (pr: string): void => {
@@ -644,52 +640,6 @@ export const handleAccountRevisionChange = async (): Promise<void> => {
 };
 
 /**
- * Resolves an image URL: absolute URLs pass through; relative URLs are resolved
- * to the PR-scoped raw blob endpoint.
- */
-/** A transparent pixel: an image whose snapshot is not known yet requests nothing. */
-const PENDING_IMAGE_URL =
-  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-
-export const useImageUrlResolver = (): ((url: string) => string) => {
-  const pr = useRoutedPr();
-  const boot = useQuery({ ...bootQuery(), enabled: false });
-  // The app root's auth answer (no observer of its own here).
-  const auth = useContext(CachedAuthContext);
-  // The configured host as spelled (`AuthPayload.host`), never the navigation origin: the
-  // proxy's eligibility is decided by host. From the auth answer, else boot (which extends
-  // it); with neither nothing is guessed: github.com and user-content attachments stay
-  // eligible, a tenant's waits for its host.
-  const accountHost = auth?.host ?? boot.data?.host ?? "";
-  const snapshotId = useSnapshotId(pr, { enabled: false });
-  return useCallback(
-    (url: string) => {
-      const proxied = (() => {
-        try {
-          return assetProxyEntry(new URL(url), accountHost) !== null;
-        } catch {
-          return false;
-        }
-      })();
-      if (proxied) {
-        const prParam = pr ? `&pr=${encodeURIComponent(prKey(pr))}` : "";
-        return `/api/asset-proxy?url=${encodeURIComponent(url)}${prParam}`;
-      }
-      if (/^https?:\/\//i.test(url)) return url;
-      if (!pr) return url;
-      // The raw route is snapshot-bound: before the session pin is known there
-      // is no snapshot to ask for, so the image waits rather than fetching head.
-      if (snapshotId === undefined) return PENDING_IMAGE_URL;
-      const cleanPath = url.replace(/^\.?\//, "");
-      const snapshotParam =
-        snapshotId && snapshotId !== "unbound" ? `&snapshot=${encodeURIComponent(snapshotId)}` : "";
-      return `${prApiPath(pr)}/raw?path=${encodeURIComponent(cleanPath)}&rev=head${snapshotParam}`;
-    },
-    [pr, accountHost, snapshotId],
-  );
-};
-
-/**
  * Projected line-level coverage for the current scope.
  */
 export {
@@ -722,7 +672,7 @@ const dataSignature = (results: readonly { dataUpdatedAt: number }[]): string =>
  * that tab was active. The merge is newest-wins and no-ops by reference, so a
  * tab whose snapshot already says the same thing costs nothing.
  */
-export const useSessionIdentities = (tabs: readonly PrRefPayload[]): void => {
+export const useSessionIdentities = (tabs: readonly PrTab[]): void => {
   const account = usePrRevisions(tabs);
   const sessionQueries = useMemo(
     () => tabs.map((tab) => ({ ...sessionQuery(tab), enabled: false })),
@@ -755,7 +705,7 @@ export const useSessionIdentities = (tabs: readonly PrRefPayload[]): void => {
  * `review-requested` before this layer.
  */
 export const useStripViewerLogin = (
-  tabs: readonly PrRefPayload[],
+  tabs: readonly PrTab[],
   activeKey: string | null,
 ): string | null => {
   const account = usePrRevisions(tabs);
@@ -808,7 +758,7 @@ export const useStripViewerLogin = (
  * initiate no fetches of their own.
  */
 export const useOpenTabCourtVerdicts = (
-  refs: readonly PrRefPayload[],
+  refs: readonly PrTab[],
   /** The logins that count as you (`useYou`): the same stable array across renders. */
   you: readonly string[],
 ): ReadonlyMap<string, CourtVerdict> => {
@@ -830,7 +780,7 @@ export const useOpenTabCourtVerdicts = (
       const review = reviews[index]?.data;
       if (!session || !review) return;
       verdicts.set(
-        prRefKey(ref),
+        ref.locator,
         deriveCourt({
           review: session.pr.review,
           prState: session.pr.state,

@@ -258,7 +258,10 @@ export interface PrDetailsPopoverProps {
   viewerLogin: string | null;
   /** The logins that count as you (`youOf`): the court. */
   you: readonly string[];
-  reviewManagementLocked: boolean;
+  /** Reviewers are shown but not requested, re-requested or removed. */
+  reviewersLocked: boolean;
+  /** Assignees are shown but not assigned or unassigned. */
+  assigneesLocked: boolean;
   reviewRequiredApplies: boolean;
   stateChip: { kind: string; label: string } | null;
   stateChipTooltip?: ReactNode | null;
@@ -324,7 +327,8 @@ export const PrDetailsPopover = ({
   checks,
   viewerLogin,
   you,
-  reviewManagementLocked,
+  reviewersLocked,
+  assigneesLocked,
   reviewRequiredApplies,
   stateChip,
   progressLabel,
@@ -414,7 +418,7 @@ export const PrDetailsPopover = ({
                 <div className={detailsHeaderClass}>
                   <a
                     className={detailsTitleLinkClass}
-                    href={pr.url}
+                    href={pr.url ?? undefined}
                     target="_blank"
                     rel="noreferrer"
                     aria-label={`${repoLabel ? `${repoLabel} ` : ""}#${pr.number}: ${pr.title}`}
@@ -500,7 +504,7 @@ export const PrDetailsPopover = ({
                         review={checks?.review ?? pr.review}
                         viewerLogin={viewerLogin}
                         authorLogin={pr.author ?? null}
-                        locked={reviewManagementLocked}
+                        locked={reviewersLocked}
                         reviewRequiredApplies={reviewRequiredApplies}
                         portal
                       />
@@ -519,7 +523,7 @@ export const PrDetailsPopover = ({
                     <dd className={detailsValueClass}>
                       <AssigneeStrip
                         assignees={checks?.assignees ?? pr.assignees}
-                        locked={reviewManagementLocked}
+                        locked={assigneesLocked}
                         portal
                       />
                     </dd>

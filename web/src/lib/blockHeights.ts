@@ -26,6 +26,7 @@ export interface LayoutPrefs {
   showDependencyInsights: boolean;
   markdownDiffMode: RenderedDiffViewMode;
   svgDiffMode: RenderedDiffViewMode;
+  mermaidDiffMode: RenderedDiffViewMode;
   imageZoom: ImageZoomMode;
   blameGutterOpen: boolean;
   /** The split divider's ratio (0-100). A folder section that has never rendered assumes 50. */
@@ -49,6 +50,7 @@ export const prefsKey = (prefs: Omit<LayoutPrefs, "width">): string =>
     prefs.showDependencyInsights,
     prefs.markdownDiffMode,
     prefs.svgDiffMode,
+    prefs.mermaidDiffMode,
     prefs.imageZoom,
     prefs.blameGutterOpen,
     prefs.splitRatio,

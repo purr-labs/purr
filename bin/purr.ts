@@ -17,8 +17,8 @@ import { urlInput } from "@purr/github-refs";
 import type { Account } from "../src/account/account.ts";
 import { defaultGitRunner, describeGitFailure, GitError, insideRepo } from "../src/git.ts";
 import { defaultSshHostOf, resolveBaseRepo } from "../src/repoResolve.ts";
-import { cacheDir, type PrRef } from "../src/sessions.ts";
-import { resolveLaunchTarget } from "../src/launchTarget.ts";
+import { cacheDir } from "../src/sessions.ts";
+import { launchIntent } from "../src/launchTarget.ts";
 import { createShutdown, launchWeb } from "../src/launch.ts";
 import type { Server } from "node:http";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
@@ -27,6 +27,7 @@ import type { Session } from "../src/review.ts";
 import { currentWhitespaceMode, loadWhitespaceMode } from "../src/whitespaceMode.ts";
 import { terminalSafe } from "../src/terminalText.ts";
 import { VERSION } from "../src/version.ts";
+import { providerCapabilities } from "../src/providers/capabilities.ts";
 import {
   DISCLOSURE_VERSION,
   TERMINAL_NOTICE,
@@ -194,6 +195,16 @@ const main = async () => {
     console.error("purr: the PR URL given is not usable: pass an http(s) link without credentials");
     process.exit(1);
   }
+  // A terminal command naming a local provider's change is decided before anything reads an
+  // account (the sign-in gate, the host): the command line serves no local provider.
+  if (command === "status" || command === "sync") {
+    const refusal = review.terminalLocatorRefusal(target);
+    if (refusal !== null) {
+      console.error(`purr: ${terminalSafe(refusal)}`);
+      process.exit(1);
+    }
+  }
+
   const hostSelection = selectHost({
     env: process.env,
     prUrl: targetLink?.kind === "web" ? target : undefined,
@@ -244,7 +255,8 @@ const main = async () => {
     }
 
     if (command === "list") {
-      for (const pr of await context.github.listPullRequests()) {
+      const capabilities = providerCapabilities(context.account.host().host);
+      for (const pr of await context.github.listPullRequests(capabilities)) {
         console.log(formatListLine(pr));
       }
       const sessions = listSessions(context.account.host().host);
@@ -292,15 +304,16 @@ const main = async () => {
     }
 
     // The terminal commands act as the one signed-in identity: no "you" set.
-    const reviewDeps: review.ReviewDeps = { ...context, youLogins: () => undefined };
+    // Each PR is opened with its provider's real column (`providerCapabilities`).
+    const reviewDeps = { ...context, youLogins: () => undefined };
     switch (command) {
       case "status":
         return await withOwners(context.account.host().host, (owners) =>
-          review.openSession(target, owners, reviewDeps).then(printStatus),
+          review.openSession(target, owners, reviewDeps, providerCapabilities).then(printStatus),
         );
       case "sync": {
-        const result = await withOwners(context.account.host().host, async (owners) =>
-          review.syncViewed(await review.openSession(target, owners, reviewDeps), reviewDeps),
+        const result = await withOwners(context.account.host().host, (owners) =>
+          review.syncCommand(target, owners, reviewDeps, providerCapabilities),
         );
         return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
       }
@@ -323,20 +336,11 @@ const main = async () => {
           }
           process.env.PURR_HISTORY = options.history;
         }
-        let initial: PrRef | null = null;
-        let launchTarget: string | null = null;
-        const acctState = context.account.state();
-        if (acctState.kind === "signed-in") {
-          // Signed in at startup: resolve immediately via resolveLaunchTarget.
-          // If target was passed and resolution fails, it throws, aborting startup with non-zero exit!
-          initial = await resolveLaunchTarget(context.github, target, {
-            origin: context.account.host().web,
-          });
-        } else {
-          // Not signed in at startup (signed-out OR unverified):
-          // Keep raw target as pending launch intent; do NOT attempt resolution yet.
-          launchTarget = target !== undefined ? target : (await insideRepo()) ? "" : null;
-        }
+        const { initial, launchTarget } = await launchIntent(target, {
+          account: context.account,
+          github: context.github,
+          capabilities: providerCapabilities,
+        });
 
         const { server, stopBackground } = await launchWeb({
           initial,

@@ -38,6 +38,7 @@ import {
   MERGE_UUID,
 } from "./helpers/mergeRouteFixture.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 
 /* ------------------------------------------------------ step 6: the mutation */
 
@@ -600,7 +601,9 @@ void test("the merge's own OPEN→MERGED observation lands without logging a sta
   assert.equal((await postJson(`${pr}/merge`, mergeBody(headOid))).status, 200);
   const base = pr.slice(0, pr.indexOf("/api/"));
   const activity = await json<Record<string, PrActivityPayload>>(
-    await fetch(`${base}/api/activity?prs=octo/smoke%231`),
+    await fetch(
+      `${base}/api/activity?prs=${encodeURIComponent(builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }))}`,
+    ),
   );
   const entries = Object.values(activity);
   assert.equal(entries.length, 1);

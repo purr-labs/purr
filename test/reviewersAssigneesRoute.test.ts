@@ -15,6 +15,8 @@ import type { Server } from "node:http";
 
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { pollerOf, startServer } from "../src/server.ts";
 import {
@@ -130,7 +132,7 @@ const openFixture = async (t: import("node:test").TestContext): Promise<Fixture>
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   gh.respondWhen("PurrPullRequest", prJson(headOid));
   assert.equal((await fetch(`${pr}/session`)).status, 200);

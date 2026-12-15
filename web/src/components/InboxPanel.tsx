@@ -49,6 +49,7 @@ import {
 import type { SessionWithRanges } from "../lib/scope.ts";
 import {
   excerptAround,
+  inboxFilterInForce,
   inboxItems,
   inboxProgress,
   inboxShowsDrafts,
@@ -62,6 +63,7 @@ import { isTypingTarget } from "../lib/keyTarget.ts";
 import { matchesShortcut, withShortcut } from "../lib/shortcuts.ts";
 import { commentSnippet, isLocalThread, threadLocationLabel } from "../lib/threads.ts";
 import { type Placement } from "../lib/threadPlacement.ts";
+import { useCapability, useProviderName } from "../queries/session.ts";
 import { useExcerptDiff, useReview, useSession } from "../queries.ts";
 import {
   editDraftKey,
@@ -88,6 +90,8 @@ import {
 } from "./DiffPane.tsx";
 import { DraftSurfaceEditor } from "./DraftSurfaceEditor.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
+import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
+import { ReadScopeProvider } from "../lib/readScope.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useThreadsWithActiveReply } from "../lib/useThreadsWithActiveReply.ts";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
@@ -549,10 +553,8 @@ const InboxReplyBox = ({
       return;
     }
     draft.submitting(body);
-    if (await replyToThreadFromInbox(thread, body, { resolve })) {
-      draft.sent();
-      onClose();
-    }
+    const outcome = await replyToThreadFromInbox(thread, body, { resolve });
+    if (outcome.posted && outcome.closes) onClose();
   };
   const hasSavedDraft = draft.initial !== "";
   const copyLiveDraft = (): void => {
@@ -603,24 +605,26 @@ const InboxReplyBox = ({
           </HStack>
         </header>
       )}
-      <MarkdownEditor
-        placeholder="Reply…"
-        editorSize="compact"
-        autoFocus
-        readOnly={busy}
-        defaultValue={draft.initial}
-        onBlur={draft.onBlur}
-        mentionRef={setTextareaNode}
-        after={mention.popup}
-        {...attach.handlers}
-        attachFiles={attach.attachFiles}
-        onSubmit={() => {
-          if (!busy && !deleted) void send(false);
-        }}
-        onCancel={() => {
-          if (!busy) cancel();
-        }}
-      />
+      <ReadScopeProvider scope={pr ? prReadScope(pr) : GLOBAL_READ_SCOPE}>
+        <MarkdownEditor
+          placeholder="Reply…"
+          editorSize="compact"
+          autoFocus
+          readOnly={busy}
+          defaultValue={draft.initial}
+          onBlur={draft.onBlur}
+          mentionRef={setTextareaNode}
+          after={mention.popup}
+          {...attach.handlers}
+          attachFiles={attach.attachFiles}
+          onSubmit={() => {
+            if (!busy && !deleted) void send(false);
+          }}
+          onCancel={() => {
+            if (!busy) cancel();
+          }}
+        />
+      </ReadScopeProvider>
       <Wrap gap="4" justify="end" align="center">
         <ActingAs pr={pr} />
         {deleted && <Button onClick={copyLiveDraft}>Copy reply</Button>}
@@ -1028,12 +1032,17 @@ export const InboxPanel = ({
 } = {}): ReactNode => {
   const storeOpen = useUi((state) => state.inboxOpen);
   const open = openProp ?? storeOpen;
-  const filter = useUi((state) => state.inboxFilter);
+  const pendingOffered = useCapability("batchedReview");
+  const filter = inboxFilterInForce(
+    useUi((state) => state.inboxFilter),
+    pendingOffered,
+  );
   const cursor = useUi((state) => state.inboxCursor);
   const drafts = useUi((state) => state.drafts);
   const draftMeta = useUi((state) => state.draftMeta);
   const scope = useUi((state) => state.scope);
   const query = useReview();
+  const providerName = useProviderName();
   const session = useSession().data;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const handleClose = onClose ?? close;
@@ -1087,7 +1096,7 @@ export const InboxPanel = ({
         {query.isError ? (
           <EmptyState compact>
             <span>
-              Couldn't load review data from GitHub
+              Couldn't load review data{providerName === null ? "" : ` from ${providerName}`}
               {query.error instanceof Error ? ` — ${query.error.message}` : ""}.
             </span>
             <Button onClick={() => void query.refetch()}>Retry</Button>
@@ -1237,17 +1246,19 @@ export const InboxPanel = ({
             : `${progress.resolved} of ${progress.total} resolved · ${progress.unresolved} to go`}
       </div>
       <div className={panelClasses.filters} role="radiogroup" aria-label="Thread filter">
-        {INBOX_FILTERS.filter((value) => value !== "drafts" || resolvedDrafts.length > 0).map(
-          (value) => (
-            <Toggle
-              key={value}
-              pressed={filter === value}
-              onPressedChange={() => setInboxFilter(value)}
-            >
-              {value === "drafts" ? `Drafts (${resolvedDrafts.length})` : FILTER_LABELS[value]}
-            </Toggle>
-          ),
-        )}
+        {INBOX_FILTERS.filter(
+          (value) =>
+            (value !== "drafts" || resolvedDrafts.length > 0) &&
+            (value !== "pending" || pendingOffered),
+        ).map((value) => (
+          <Toggle
+            key={value}
+            pressed={filter === value}
+            onPressedChange={() => setInboxFilter(value)}
+          >
+            {value === "drafts" ? `Drafts (${resolvedDrafts.length})` : FILTER_LABELS[value]}
+          </Toggle>
+        ))}
       </div>
       <div className={panelClasses.list}>
         {visibleDrafts.length > 0 && (

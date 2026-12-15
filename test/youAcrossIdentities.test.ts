@@ -8,6 +8,7 @@
 //   - a blocked self-review submit on a session bound to a pinned identity re-checks as that
 //     identity, never as the default.
 
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { LastReviewPayload } from "@purr/api-types";
@@ -19,7 +20,7 @@ import { fileIdentityReach, IDENTITY_REACH_FILE } from "../src/reach.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { adoptLastReview, attachLastReview, rereadLastReview } from "../src/review.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { reconcileScopes } from "../src/server.ts";
 import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -28,6 +29,7 @@ import { commitTree } from "./helpers/reviewScenario.ts";
 import { initRepo, sessionFor } from "./helpers/prServer.ts";
 import { emptyReviewState } from "./helpers/ledger.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtIdentityKey } from "./helpers/builtKeys.ts";
 import {
   answerBuildAs,
   asHubot,
@@ -133,7 +135,7 @@ const openPr2AsHubot = async (
   return session;
 };
 
-const servedPr2 = (s: Started): Session => {
+const servedPr2 = (s: Started): GitHubSession => {
   const session = s.sessions.peek(ref2);
   assert.ok(session, "PR 2 is served");
   return session;
@@ -313,11 +315,12 @@ void test("by survives a same-principal rebuild (lookup false), a failed lookup,
     commitTree(root, { "a.ts": "1\n2\n3\n" }, "c2"),
   ];
   const gh = fakeGitHub(t);
-  const withDeps = (session: Session): Session => {
+  const withDeps = (session: GitHubSession): GitHubSession => {
     session.account = gh.account;
     session.owner = { scope: gh.scope, account: gh.account };
     session.deps = {
       ...session.deps,
+      capabilities: PROVIDER_COLUMNS.github,
       github: gh.github,
       connectivity: gh.connectivity,
       account: gh.account,
@@ -454,6 +457,10 @@ void test("after octocat's outbox replay on a PR served as hubot, the re-read ba
   await openPr2AsHubot(s);
   assert.equal(pr2Baseline(s), undefined);
   s.gh.respondAlways(
+    "ReviewThreadPullRequest(",
+    JSON.stringify({ data: { node: { pullRequest: { id: "PR_smoke2" } } } }),
+  );
+  s.gh.respondAlways(
     "addPullRequestReviewThreadReply(",
     JSON.stringify({ data: { addPullRequestReviewThreadReply: { comment: { id: "C" } } } }),
   );
@@ -544,7 +551,7 @@ void test("removing the identity whose review was the baseline re-reads every op
   const removed = await fetch(`${origin}/api/auth/identities/remove`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
-    body: JSON.stringify({ userId: hubot.userId }),
+    body: JSON.stringify({ identityKey: builtIdentityKey("github.com", hubot.userId) }),
   });
   assert.equal(removed.status, 200, await removed.clone().text());
   // The removal marked the session stale: a re-read with the remaining set is owed. Waiting
@@ -588,7 +595,7 @@ void test("removing an identity while a baseline re-read with the old set is in 
     const res = await fetch(`${origin}/api/auth/identities/remove`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
-      body: JSON.stringify({ userId }),
+      body: JSON.stringify({ identityKey: builtIdentityKey("github.com", userId) }),
     });
     assert.equal(res.status, 200, await res.clone().text());
   };

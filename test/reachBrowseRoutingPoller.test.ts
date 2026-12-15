@@ -1,5 +1,6 @@
 // Regression tests for Group 2d-2f: Reach/SAML, Merged Browse/Routing, Poller/Reconcile/Deepen/CLI launch.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fingerprint } from "../src/account/fingerprints.ts";
@@ -19,7 +20,8 @@ import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import { answerRoutingAs, asHubot, hubot, startWith } from "./helpers/multiAccountServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import type { Session } from "../src/review.ts";
+import { builtIdentityKey } from "./helpers/builtKeys.ts";
+import type { GitHubSession } from "../src/review.ts";
 import type { PullRequest } from "../src/github.ts";
 
 /* -------------------------------------------------------------------- 2d */
@@ -128,7 +130,7 @@ void test("2e: GET /api/prs/browse with filter=all and a single selected identit
   );
 
   const res = await fetch(
-    `${origin}/api/prs/browse?filter=all&scope=repo:octo/smoke&identities=${encodeURIComponent(hubot.userId)}`,
+    `${origin}/api/prs/browse?filter=all&scope=repo:octo/smoke&identities=${encodeURIComponent(builtIdentityKey("github.com", hubot.userId))}`,
   );
   assert.equal(res.status, 200, await res.text());
   await gh.idle();
@@ -218,7 +220,7 @@ void test("2f: per-context resetReconciles does not abort another identity's in-
   const acctB = fakeAccount({ login: "bob", userId: "U_bob" });
   await Promise.all([acctA.ready, acctB.ready]);
 
-  const makeSession = (acct: typeof acctA): Session => {
+  const makeSession = (acct: typeof acctA): GitHubSession => {
     const pr: PullRequest = {
       id: "PR_1",
       number: 1,
@@ -248,10 +250,10 @@ void test("2f: per-context resetReconciles does not abort another identity's in-
     };
     const state = emptyReviewState();
     const ledger = testLedger(state);
-    const s: Session = {
+    const s: GitHubSession = {
       snapshotId: "s-1",
       repo: "octo/smoke",
-      pr,
+      ...sessionChangeOf(pr),
       head: "a".repeat(40),
       base: "b".repeat(40),
       dir,
@@ -290,9 +292,21 @@ void test("2f: per-context resetReconciles does not abort another identity's in-
 void test("2f: startServer with initial PR in multi-identity mode does not crash when default cannot see it", async (t) => {
   const gh = fakeGitHub(t, { others: [hubot] });
   await gh.account.ready;
-  gh.respondAlways("query PurrPullRequest(", JSON.stringify({ data: { repository: null } }), {
-    as: "octocat",
-  });
+  // GitHub's answer for a repository the identity cannot see.
+  gh.respondAlways(
+    "query PurrPullRequest(",
+    JSON.stringify({
+      data: { repository: null },
+      errors: [
+        {
+          type: "NOT_FOUND",
+          path: ["repository"],
+          message: "Could not resolve to a Repository with the name 'acme/private'.",
+        },
+      ],
+    }),
+    { as: "octocat" },
+  );
 
   const server = await startServer({
     initial: { owner: "acme", repo: "private", number: 42 },

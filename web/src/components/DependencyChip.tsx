@@ -7,7 +7,6 @@
 // known security advisories.
 
 import { useId, type ReactNode } from "react";
-import semver from "semver";
 import { Copy } from "lucide-react";
 import type { DependencyChangeItem, DependencyInsightPayload } from "@purr/api-types";
 import { css, cva, sva } from "styled-system/css";
@@ -22,6 +21,7 @@ import { exactTime, relativeTime } from "../lib/time.ts";
 import { retryDependencyInsight, useDependencyInsight } from "../queries.ts";
 import { useDependencyScreenFor } from "./FileAnnotations.tsx";
 import { useUi } from "../store.ts";
+import { Badge } from "@/ui";
 import { Button } from "../ui/Button/Button.tsx";
 import { HoverSurface, useHoverIntent } from "./Hovercard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -372,19 +372,9 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
     return a.id.localeCompare(b.id);
   });
 
-  const allHaveFixedIn =
-    sortedAdvisories.length > 0 &&
-    sortedAdvisories.every(
-      (a) => typeof a.fixedIn === "string" && semver.valid(a.fixedIn) !== null,
-    );
-
-  let upgradeHint = "";
-  if (allHaveFixedIn) {
-    const sortedFixes = sortedAdvisories
-      .map((a) => a.fixedIn!)
-      .toSorted((v1, v2) => semver.rcompare(v1, v2));
-    upgradeHint = `Upgrading to ${sortedFixes[0]} or later fixes all of these`;
-  }
+  const upgradeHint = insight?.upgradeTo
+    ? `Upgrading to ${insight.upgradeTo} or later fixes all of these`
+    : "";
 
   return (
     <div className={depCardClasses.card}>
@@ -393,6 +383,11 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
           <span className={depCardClasses.name}>{item.displayName}</span>
           <span className={depCardClasses.version}>{versionDisplay}</span>
           {chosenReason && <span className={depCardClasses.mutedCaption}>({chosenReason})</span>}
+          {insight?.sample && (
+            <Badge tone="neutral" size="sm" data-dep-sample="">
+              Sample
+            </Badge>
+          )}
         </div>
         <div className={depCardClasses.mutedCaption}>{changeText}</div>
       </div>
@@ -663,9 +658,13 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
             return (
               <div key={a.id} className={depCardClasses.advisory}>
                 <div className={depCardClasses.advisoryHeader} data-advisory-header="">
-                  <a href={a.url} target="_blank" rel="noreferrer">
-                    {title}
-                  </a>
+                  {a.url ? (
+                    <a href={a.url} target="_blank" rel="noreferrer">
+                      {title}
+                    </a>
+                  ) : (
+                    <span>{title}</span>
+                  )}
                   <span className={depCardClasses.severityBadge}>
                     {advisoryBadgeText(a.severity, a.cvssScore)}
                   </span>
@@ -687,9 +686,13 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
           {insight.fixedByChange.map((a) => (
             <div key={a.id} className={depCardClasses.advisory}>
               <div className={depCardClasses.advisoryHeader} data-advisory-header="">
-                <a href={`https://osv.dev/vulnerability/${a.id}`} target="_blank" rel="noreferrer">
-                  {a.id}
-                </a>
+                {a.url ? (
+                  <a href={a.url} target="_blank" rel="noreferrer">
+                    {a.id}
+                  </a>
+                ) : (
+                  <span>{a.id}</span>
+                )}
                 {a.aliases.length > 0 && <span>({a.aliases.join(", ")})</span>}
                 {a.severity && <span>· {a.severity}</span>}
               </div>
@@ -712,25 +715,23 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
         </div>
       )}
 
-      {insight && (
+      {insight?.sample ? (
         <div className={depCardClasses.footer} data-dep-footer="">
-          {insight.links?.map((link) => (
-            <a key={link.label} href={link.url} target="_blank" rel="noreferrer">
-              {link.label}
-            </a>
-          ))}
-          {insight.details.kind === "npm" &&
-            insight.advisories &&
-            insight.advisories.length > 0 && (
-              <a
-                href={`https://osv.dev/list?ecosystem=npm&q=${encodeURIComponent(item.name)}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                OSV
-              </a>
-            )}
+          <span className={depCardClasses.mutedCaption}>
+            Recorded for the demo: a fictional package and advisory, with no public page
+          </span>
         </div>
+      ) : (
+        insight &&
+        insight.links.length > 0 && (
+          <div className={depCardClasses.footer} data-dep-footer="">
+            {insight.links.map((link) => (
+              <a key={link.label} href={link.url} target="_blank" rel="noreferrer">
+                {link.label}
+              </a>
+            ))}
+          </div>
+        )
       )}
     </div>
   );

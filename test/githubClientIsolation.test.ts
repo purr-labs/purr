@@ -18,6 +18,8 @@ import {
 } from "../src/server.ts";
 import { addEntry, replayAllOutboxes, lastSyncResult, resetReplayForTests } from "../src/outbox.ts";
 import type { ConnectivityPayload, OutboxSyncResult, ReviewPayload } from "@purr/api-types";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 void test("isolation: repository-id cache and eviction are scoped to each client", async (t) => {
   const fakeA = fakeGitHub(t);
@@ -107,8 +109,8 @@ void test("isolation: in-flight search deduplication does not bleed across clien
 
   const req = { scope: { kind: "repo", owner: "org", repo: "repo" } as const };
 
-  const promiseA = fakeA.github.searchPrs(req);
-  const promiseB = fakeB.github.searchPrs(req);
+  const promiseA = fakeA.github.searchPrs(req, PROVIDER_COLUMNS.github);
+  const promiseB = fakeB.github.searchPrs(req, PROVIDER_COLUMNS.github);
 
   await gateA.reached();
   await gateB.reached();
@@ -251,7 +253,7 @@ void test("isolation: viewed dispatch queues and stop() are isolated between two
   // Queue changes on same PR key in both contexts
   void dispatchA.viewedSync.queueViewedChanges(
     "octo/repo#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "a.ts", reviewed: true }],
     {
       admit: () => () => {},
@@ -263,7 +265,7 @@ void test("isolation: viewed dispatch queues and stop() are isolated between two
 
   void dispatchB.viewedSync.queueViewedChanges(
     "octo/repo#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "b.ts", reviewed: true }],
     {
       admit: () => () => {},

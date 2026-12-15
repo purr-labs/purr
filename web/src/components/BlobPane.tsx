@@ -12,8 +12,10 @@ import {
 import type { BlameLine } from "@purr/api-types";
 import { ArrowLeft, ArrowRight, FileCode, GitCommit, History, Pin, Undo2, X } from "lucide-react";
 import { css, cva, sva } from "styled-system/css";
-import { Badge, Button, EmptyState, HStack, Notice, Popover, Text, Tooltip } from "@/ui";
+import { Badge, Button, EmptyState, HStack, Notice, Popover, Segmented, Text, Tooltip } from "@/ui";
 
+import { isMermaidFilename } from "../lib/diff.ts";
+import { findController } from "../lib/findController.ts";
 import { LINE_BEFORE_NONE_TEXT, retryText } from "../lib/lineHistory.ts";
 import { cellMarksKey, renderMarkedCellHtml, hasOccurrenceMark } from "../lib/findMarks.ts";
 import { useRegisteredFindSurface } from "../lib/findSources.ts";
@@ -33,10 +35,11 @@ import {
   useSession,
 } from "../queries.ts";
 import { isSnapshotChangedError } from "../api.ts";
+import { useReadScope } from "../lib/readScope.tsx";
+import { isRepoMismatchError, REPO_MISMATCH_MESSAGE } from "../queries/repoRead.ts";
 import { SnapshotNoticeContent, SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import {
   closePanelById,
-  prTabKey,
   pushBlobVisit,
   registerBlobBlame,
   setActivePanel,
@@ -44,11 +47,14 @@ import {
   setHoveredBlameOid,
   stepBlobVisit,
   useUi,
+  type RenderedDiffViewMode,
 } from "../store.ts";
 import { registerPane } from "../navRegistry.ts";
 import { activateBlamedCommit, openOrFocusCommit } from "../actions.ts";
 import { blamePopoverClass, HistoryPopoverContent } from "./BlamePanel.tsx";
 import { useDefinitionPeek } from "./DefinitionPeek.tsx";
+import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
+import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import { HistoryIcon } from "./icons.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 
@@ -586,6 +592,10 @@ const BlobRow = memo(function BlobRow({
   );
 });
 
+const mermaidBlobWrapClass = css({
+  padding: "5",
+});
+
 export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   const panel = useUi((state) =>
     state.activeCommit !== null
@@ -605,10 +615,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
 
   useEffect(() => registerBlobBlame(panelId, () => setBlameOn((v) => !v)), [panelId]);
 
-  const owner = activeCommit
-    ? activeCommit.owner
-    : (pr?.owner ?? session?.repo.split("/")[0] ?? "");
-  const repo = activeCommit ? activeCommit.repo : (pr?.repo ?? session?.repo.split("/")[1] ?? "");
+  const repoPath = activeCommit ? activeCommit.repoPath : (pr?.repoPath ?? session?.repo ?? "");
 
   const blobHistory = useMemo(() => {
     const activeVisit = panel?.blobHistory?.stack[panel.blobHistory.at];
@@ -649,7 +656,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     line: number | null;
   } | null>(null);
   liveBlobRef.current = path && rev ? { key: visitKey, path, rev, line: targetLine } : null;
-  const memoryKey = pr && activeCommit === null ? `${prTabKey(pr)}|${panelId}` : null;
+  const memoryKey = pr && activeCommit === null ? `${pr.locator}|${panelId}` : null;
   useEffect(() => {
     if (!memoryKey) return undefined;
     return registerPane(memoryKey, {
@@ -684,7 +691,8 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     });
   }, [memoryKey, panelId]);
 
-  const blame = useRepoFileBlame(owner, repo, path, rev, blameOn, !showIgnored);
+  const readScope = useReadScope();
+  const blame = useRepoFileBlame(repoPath, path, rev, blameOn, !showIgnored);
   const blameByLine = useMemo(
     () => new Map((blame.data?.lines ?? []).map((line) => [line.line, line])),
     [blame.data],
@@ -697,28 +705,28 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   const history = blame.data?.history ?? "full";
   const askFor = useCallback(
     (line: BlameLine): LineBeforeAsk => ({
-      owner,
-      repo,
+      scope: readScope,
+      repoPath,
       rev: line.oid,
       path: line.pathAtCommit ?? path ?? "",
       line: line.originalLine ?? line.line,
       history,
     }),
-    [owner, repo, path, history],
+    [readScope, repoPath, path, history],
   );
   const openBlamedCommit = useCallback(
     (line: BlameLine, event: ReactMouseEvent<HTMLButtonElement>): void => {
-      if (!owner || !repo) return;
+      if (!repoPath) return;
       const atPath = line.pathAtCommit ?? path ?? "";
       const atLine = line.originalLine ?? line.line;
-      activateBlamedCommit(owner, repo, line.oid, atPath, {
+      activateBlamedCommit(repoPath, line.oid, atPath, {
         ...(line.previous ? { parent: line.previous.oid } : {}),
         focus: { path: atPath, line: atLine },
         standalone: event.metaKey || event.ctrlKey || event.altKey,
         fromBlob: true,
       });
     },
-    [owner, repo, path],
+    [repoPath, path],
   );
   const blameAtCommit = useCallback(
     (line: BlameLine): void => {
@@ -771,7 +779,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     [askFor, panelId, visitKey],
   );
 
-  const query = useBlob(owner, repo, path, rev, Boolean(path && rev && owner && repo));
+  const query = useBlob(repoPath, path, rev, Boolean(path && rev && repoPath));
   const paneRef = useRef<HTMLDivElement | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const active = useUi((s) =>
@@ -781,7 +789,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   );
   const definitionPeek = useDefinitionPeek(paneRef, active);
   const findOpen = useUi((s) => !!s.find[panelId]?.open);
-  const findDoc = path && rev ? `blob:${owner}/${repo}@${rev}:${path}` : null;
+  const findDoc = path && rev ? `blob:${repoPath}@${rev}:${path}` : null;
   const surface = useMemo(
     () => ({
       docId: () => findDoc,
@@ -810,34 +818,32 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   );
   useRegisteredFindSurface(panelId, surface);
   useSurfaceFindReveal(panelId, scroller, findDoc, Boolean(panel && path && rev && place));
+  const repoRef = useMemo(() => (repoPath ? { repoPath } : null), [repoPath]);
   const highlightSide = useMemo(
-    () => (path && rev && owner && repo && !query.data?.binary ? { blob: "", rev, path } : null),
-    [path, rev, owner, repo, query.data?.binary],
+    () => (path && rev && repoPath && !query.data?.binary ? { blob: "", rev, path } : null),
+    [path, rev, repoPath, query.data?.binary],
   );
-  const repoRef = useMemo(() => (owner && repo ? { owner, repo } : null), [owner, repo]);
   const highlightedLines = useBlobHighlight(highlightSide, repoRef);
   const resolvedOid = query.data?.oid ?? rev ?? "";
   const revMatchesActiveCommit = Boolean(
     activeCommit &&
-    activeCommit.owner === owner &&
-    activeCommit.repo === repo &&
+    activeCommit.repoPath === repoPath &&
     (activeCommit.oid === resolvedOid || activeCommit.oid === rev),
   );
   const diffParent = revMatchesActiveCommit ? activeCommit?.parent : undefined;
-  const diffQuery = useCommitDiff(owner, repo, rev, {
+  const diffQuery = useCommitDiff(repoPath, rev, {
     path: path ?? undefined,
     parent: diffParent,
-    enabled: Boolean(path && rev && owner && repo),
+    enabled: Boolean(path && rev && repoPath),
   });
   const diffFiles = Array.isArray(diffQuery.data?.files) ? diffQuery.data.files : null;
   const needHistory =
     historyOpen || revMatchesActiveCommit || (diffFiles !== null && diffFiles.length === 0);
   const historyQuery = useRepoHistory(
-    owner,
-    repo,
+    repoPath,
     path,
     rev,
-    Boolean(path && rev && owner && repo && needHistory),
+    Boolean(path && rev && repoPath && needHistory),
   );
 
   const commitAddedLines = useMemo(() => {
@@ -857,11 +863,31 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     return set;
   }, [diffQuery.data, path]);
 
+  const isMermaidFile = isMermaidFilename(path);
+  const [mermaidMode, setMermaidMode] = useState<RenderedDiffViewMode>(() =>
+    targetLine !== null ? "raw" : "rendered",
+  );
+  const mermaidText = useMemo(
+    () => (isMermaidFile && query.data && !query.data.binary ? query.data.lines.join("\n") : null),
+    [isMermaidFile, query.data],
+  );
+  // Reveal Raw automatically when source-line interactions (blame, Find) are active.
+  const showRenderedMermaid =
+    isMermaidFile && mermaidMode === "rendered" && mermaidText !== null && !blameOn && !findOpen;
+
+  // When a jump explicitly targets a line on a Mermaid blob, switch to Raw so
+  // the target row mounts and scrolls into view.
   useEffect(() => {
-    if (targetLineRef.current) {
+    if (isMermaidFile && targetLine !== null) {
+      setMermaidMode("raw");
+    }
+  }, [isMermaidFile, targetLine, panel?.jumpSeq]);
+
+  useEffect(() => {
+    if (!showRenderedMermaid && targetLineRef.current) {
       targetLineRef.current.scrollIntoView({ block: "center", behavior: "smooth" });
     }
-  }, [query.data, targetLine, panel?.jumpSeq]);
+  }, [query.data, targetLine, panel?.jumpSeq, showRenderedMermaid]);
 
   if (!panel || !path || !rev || !place) {
     return (
@@ -886,12 +912,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     !revTouchedFile || revMatchesActiveCommit
       ? (historyCommits?.find(
           (c) =>
-            !(
-              activeCommit &&
-              activeCommit.owner === owner &&
-              activeCommit.repo === repo &&
-              c.oid === activeCommit.oid
-            ),
+            !(activeCommit && activeCommit.repoPath === repoPath && c.oid === activeCommit.oid),
         ) ?? null)
       : null;
   const isPreviousChange = revTouchedFile && revMatchesActiveCommit;
@@ -903,10 +924,9 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     historyQuery.data?.history === "shallow";
 
   const handleOpenCommit = (): void => {
-    if (owner && repo && rev) {
+    if (repoPath && rev) {
       openOrFocusCommit(
-        owner,
-        repo,
+        repoPath,
         resolvedOid || rev,
         path,
         targetLine !== null ? { focus: { path, line: targetLine } } : {},
@@ -915,10 +935,9 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   };
 
   const handleOpenLastCommit = (): void => {
-    if (owner && repo && lastTouchingCommit) {
+    if (repoPath && lastTouchingCommit) {
       openOrFocusCommit(
-        owner,
-        repo,
+        repoPath,
         lastTouchingCommit.oid,
         lastTouchingCommit.path,
         lastTouchingCommit.parent ? { parent: lastTouchingCommit.parent } : {},
@@ -962,6 +981,23 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
           )}
         </HStack>
         <HStack gap="2" className={headerActionsClass}>
+          {isMermaidFile && query.data && !query.data.binary && (
+            <Segmented<RenderedDiffViewMode>
+              value={showRenderedMermaid ? "rendered" : "raw"}
+              onValueChange={(next) => {
+                setMermaidMode(next);
+                if (next === "rendered" && blameOn) {
+                  setBlameOn(false);
+                }
+                if (next === "rendered" && findOpen) {
+                  findController(panelId).close();
+                }
+              }}
+              options={RENDERED_VIEW_OPTIONS}
+              size="mini"
+              aria-label="Mermaid blob view"
+            />
+          )}
           {blobHistory.stack.length > 1 && (
             <span
               className={blobClasses.visitStepper}
@@ -1032,7 +1068,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                     <HistoryPopoverContent
                       path={path}
                       rev={rev}
-                      repo={owner && repo ? `${owner}/${repo}` : undefined}
+                      repo={repoPath || undefined}
                       onSelectSnapshot={(snapPath, snapRev) => {
                         askedRef.current = null;
                         pushBlobVisit(panelId, { path: snapPath, rev: snapRev, line: null });
@@ -1162,7 +1198,9 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
             <EmptyState>
               {isSnapshotChangedError(query.error)
                 ? SNAPSHOT_CHANGED_NOTICE
-                : `Failed to load file at ${shortRev}: ${query.error.message}`}
+                : isRepoMismatchError(query.error)
+                  ? REPO_MISMATCH_MESSAGE
+                  : `Failed to load file at ${shortRev}: ${query.error.message}`}
             </EmptyState>
           )}
           {query.data && query.data.binary && (
@@ -1170,11 +1208,20 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
           )}
           {(!query.isError || isSnapshotChangedError(query.error)) &&
             query.data &&
-            !query.data.binary && (
+            !query.data.binary &&
+            (showRenderedMermaid ? (
+              <div className={mermaidBlobWrapClass} data-blob-mermaid="">
+                <MermaidDiagram
+                  source={mermaidText}
+                  title={path}
+                  spacing="flush"
+                  showSourceToggle={false}
+                />
+              </div>
+            ) : (
               <table
                 className={blobClasses.table}
-                data-owner={owner}
-                data-repo={repo}
+                data-repo={repoPath}
                 data-panel-id={panelId}
                 data-path={path}
                 data-rev={rev}
@@ -1210,7 +1257,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                   })}
                 </tbody>
               </table>
-            )}
+            ))}
         </div>
       </div>
       {definitionPeek}

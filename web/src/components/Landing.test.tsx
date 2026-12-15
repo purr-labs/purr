@@ -4,7 +4,7 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import type { RecentPrsPayload } from "@purr/api-types";
 
 import { bootKey, browseKey, recentPrsKey } from "../queries.ts";
-import { fixtureRef, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, resetUi, testRef } from "../test/fixtures.tsx";
 import { Landing, landingRecipe } from "./Landing.tsx";
 
 /**
@@ -17,7 +17,12 @@ const renderLanding = (payload: RecentPrsPayload, scope = "all"): void => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(recentPrsKey(), payload);
-  client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: null });
+  client.setQueryData(bootKey(), {
+    initialPr: null,
+    localChanges: [],
+    currentRepo: null,
+    viewer: null,
+  });
   client.setQueryData(
     browseKey({
       scope,
@@ -67,7 +72,7 @@ describe("Landing", () => {
 
   it("shows exactly ONE scope chip — the dashboard's own, shared via landingScope", () => {
     renderLanding(
-      { prs: [{ owner: "o", repo: "r", number: 1, title: "first", source: "open" }] },
+      { prs: [{ ...testRef(1, { repoPath: "o/r" }), title: "first", source: "open" }] },
       "repo:o/r",
     );
     expect(screen.getAllByLabelText("Scope: o/r. Change scope")).toHaveLength(1);

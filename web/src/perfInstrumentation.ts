@@ -1,3 +1,5 @@
+import { parsePrApiPath } from "@purr/api-types";
+
 export interface PerfRequest {
   seq: number;
   method: string;
@@ -6,35 +8,25 @@ export interface PerfRequest {
   at: number;
 }
 
-export const parsePrFromPath = (rawPath: string): string | null => {
-  let pathname = rawPath;
+const pathnameOf = (rawPath: string): string => {
   try {
-    pathname = new URL(rawPath, "http://localhost").pathname;
+    return new URL(rawPath, "http://localhost").pathname;
   } catch {
-    pathname = rawPath.split("?")[0] ?? rawPath;
+    return rawPath.split("?")[0] ?? rawPath;
   }
-  const clean = pathname.replace(/^\/api\//, "").replace(/^\//, "");
-  const m = clean.match(/^pr\/([^/]+)\/([^/]+)\/(\d+)(?:\/|$)/);
-  if (m) {
-    return `${m[1]}/${m[2]}#${m[3]}`;
-  }
-  return null;
 };
 
+/** The locator a PR route names (`/api/pr/<locator>/…`), or null for any other route. */
+export const parsePrFromPath = (rawPath: string): string | null =>
+  parsePrApiPath(pathnameOf(rawPath))?.locator ?? null;
+
 export const normalizeRoute = (rawPath: string): string => {
-  let pathname = rawPath;
-  try {
-    pathname = new URL(rawPath, "http://localhost").pathname;
-  } catch {
-    pathname = rawPath.split("?")[0] ?? rawPath;
-  }
+  const pathname = pathnameOf(rawPath);
+  const pr = parsePrApiPath(pathname.replace(/\/$/, ""));
+  if (pr) return pr.tail;
   const clean = pathname.replace(/^\/api\//, "").replace(/\/$/, "");
   const parts = clean.split("/");
   if (parts[0] === "prs" && parts[1] === "activity") return "activity";
-  if (parts[0] === "pr" && parts.length >= 4) {
-    const route = parts.slice(4).join("/");
-    return route || "session";
-  }
   return clean || pathname;
 };
 

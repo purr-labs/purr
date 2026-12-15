@@ -22,9 +22,11 @@ import type {
   Mark,
   NameObservation,
   PrIdentity,
+  PrStackRead,
   Side,
 } from "@purr/api-types";
 import { storageRoot, stateDir } from "./hostStorage.ts";
+import { isStateFileName, lockFile, ownerFile, stateFile } from "./prFiles.ts";
 export { stateDir } from "./hostStorage.ts";
 export type { FileAck, Mark, NameObservation } from "@purr/api-types";
 
@@ -34,7 +36,7 @@ export const ABSENT_BLOB = "absent";
  * A purr-local named note on one diff line, blob+line-keyed exactly like
  * reviewed state: a note anchors to a specific blob's line, so it survives
  * a rebase that leaves the file untouched and silently stops resolving once
- * a later commit rewrites that blob (see `review.resolveNotes`).
+ * a later commit rewrites that blob (see `review.noteLocator`).
  */
 export interface Note {
   id: string;
@@ -49,6 +51,23 @@ export interface Note {
  * Per-PR persisted review progress. Reviewed state is the ONLY review data
  * purr stores itself — comments and reviews live natively on GitHub.
  */
+/** A write operation's receipt in the review state (`ReviewState.recentOps`). */
+export interface RecentOp {
+  id: string;
+  committed: number;
+}
+
+/** How many receipts `ReviewState.recentOps` keeps. */
+export const RECENT_OPS_LIMIT = 256;
+
+/** `recentOps` with `id`'s receipt at `committed` last, bounded to `RECENT_OPS_LIMIT`. */
+export const withRecentOp = (
+  recentOps: readonly RecentOp[],
+  id: string,
+  committed: number,
+): RecentOp[] =>
+  [...recentOps.filter((op) => op.id !== id), { id, committed }].slice(-RECENT_OPS_LIMIT);
+
 export interface ReviewState {
   collapsed: string[];
   /** Purr-local named notes on diff lines (feature 7 of the v2 design). */
@@ -106,6 +125,12 @@ export interface ReviewState {
    * §2.5): answers carry it, so a client can tell one owner from the next.
    */
   epoch?: number;
+  /**
+   * The last `RECENT_OPS_LIMIT` write operations this state recorded, oldest first: each id with
+   * the revision its write committed at, written in the same file write as its effect. A lookup
+   * whose answer was lost reads its receipt here, at any epoch; an id no longer here is unknown.
+   */
+  recentOps?: RecentOp[];
   /** Canonical "owner/repo" slug identifying the repository this review belongs to. */
   repo?: string;
   /** Pull request number this review belongs to. */
@@ -153,24 +178,18 @@ export const normalizeRepo = (target: RepoTarget): string => {
   return target;
 };
 
-// GitHub repo names are case-insensitive, so the filename is lowercased —
-// otherwise case-variant refs would split one PR's history across two files.
-const baseFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
-  join(
-    storageRoot("state", host),
-    `${normalizeRepo(repo).toLowerCase().replace("/", "__")}__${pr}`,
-  );
-
+// The files are named by `prFiles.ts`, lowercased: GitHub repo names are case-insensitive,
+// and case-variant refs must not split one PR's history across two files.
 export const fileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
-  `${baseFor(repo, pr, host)}.json`;
+  stateFile(host, normalizeRepo(repo), pr);
 
 /** The PR's ownership lock (`prLock.ts`), next to its state file. */
 export const lockFileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
-  `${baseFor(repo, pr, host)}.lock`;
+  lockFile(host, normalizeRepo(repo), pr);
 
 /** Who owns the PR now (`prOwners.ts`): read by a process the lock refused. */
 export const ownerFileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
-  `${baseFor(repo, pr, host)}.owner.json`;
+  ownerFile(host, normalizeRepo(repo), pr);
 
 const EMPTY: ReviewState = { collapsed: [], notes: [], marks: [], acks: [], names: [] };
 
@@ -254,6 +273,10 @@ export interface CarryOverLogEntry extends CarryOverEntry {
 const isStringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((v) => typeof v === "string");
 
+/** Structurally validates one operation receipt read from disk. */
+const isRecentOpLike = (value: unknown): value is RecentOp =>
+  isRecord(value) && typeof value.id === "string" && typeof value.committed === "number";
+
 /** Structurally validates one carry-over log entry read from disk. */
 export const isCarryOverLogEntryLike = (value: unknown): value is CarryOverLogEntry =>
   isRecord(value) &&
@@ -305,8 +328,11 @@ export const currentInteractionStamp = (
   }
 };
 
-export const load = (repo: RepoTarget, pr: number, host = "github.com"): ReviewState => {
-  const path = fileFor(repo, pr, host);
+export const load = (repo: RepoTarget, pr: number, host = "github.com"): ReviewState =>
+  loadFile(fileFor(repo, pr, host));
+
+/** The review state in the state file at `path`: empty when there is none. */
+export const loadFile = (path: string): ReviewState => {
   if (!existsSync(path))
     return { ...EMPTY, collapsed: [], notes: [], marks: [], acks: [], names: [] };
   // Unknown keys (e.g. a pre-native-reviews `drafts` array) ride along in the
@@ -326,7 +352,9 @@ export const load = (repo: RepoTarget, pr: number, host = "github.com"): ReviewS
   if (!Array.isArray(state.marks)) {
     state.marks = [];
   } else {
-    state.marks = state.marks.filter(isMarkLike);
+    // Hidden-only marks are retired (design 2026-12-09 §7): a legacy record
+    // is dropped here, so no consumer sees it, and the next save omits it.
+    state.marks = state.marks.filter((m) => isMarkLike(m) && m.hiddenOnly !== true);
     for (const m of state.marks) {
       Reflect.deleteProperty(m, "incarnation");
     }
@@ -353,6 +381,10 @@ export const load = (repo: RepoTarget, pr: number, host = "github.com"): ReviewS
   } else {
     state.names = state.names.filter(isNameObservationLike);
   }
+  // A file written before receipts were kept has none (an absent list is an empty one): no
+  // operation it saved is known by id.
+  if (Array.isArray(state.recentOps)) state.recentOps = state.recentOps.filter(isRecentOpLike);
+  else delete state.recentOps;
   delete state.labels;
   // Whole-file blob approvals are retired (spec §3.5): a legacy `approved`
   // key is ignored, and stripped so `save()` never writes it back.
@@ -374,10 +406,13 @@ export const save = (
   const repoSlug = normalizeRepo(repo);
   state.repo = repoSlug;
   state.pr = pr;
+  mkdirSync(storageRoot("state", host), { recursive: true });
+  saveFile(fileFor(repo, pr, host), state);
+};
+
+/** Writes `state` whole to the state file at `file`, in a directory that exists, as `save` does. */
+export const saveFile = (file: string, state: ReviewState): void => {
   const text = JSON.stringify(state, null, 2);
-  const dir = storageRoot("state", host);
-  mkdirSync(dir, { recursive: true });
-  const file = fileFor(repo, pr, host);
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temp, text);
@@ -387,19 +422,6 @@ export const save = (
     throw error;
   }
 };
-
-/**
- * The exact filename `fileFor` writes: `owner__repo__<number>.json`. The scan
- * below filters on this prefix rather than on ".json", because the state dir is a
- * SHARED directory — purr also keeps `<pr>.outbox.json` files there, and used to
- * keep `ui-state.json`.
- *
- * A shared directory needs a POSITIVE filter: anything new dropped in here is
- * then ignored by default instead of becoming a phantom PR. Identity is NEVER
- * reverse-parsed from the filename (which is ambiguous when repo names contain "__");
- * it is read directly from the file contents.
- */
-export const SESSION_FILE = /^[\w.-]+__[\w.-]+__\d+\.json$/;
 
 /**
  * Saved sessions, most recently used first. Recency is each file's explicit
@@ -423,7 +445,10 @@ const scanSessionDir = (
 }> => {
   if (!existsSync(dir)) return [];
   try {
-    const names = readdirSync(dir).filter((name) => SESSION_FILE.test(name));
+    // The state dir is SHARED (outboxes, owed records, locks, settings), so the filter is
+    // positive: anything new dropped in here is ignored instead of becoming a phantom PR.
+    // Identity is never parsed from the name; it is read from the file's contents.
+    const names = readdirSync(dir).filter(isStateFileName);
     const entries: Array<{
       repo: string;
       pr: number;
@@ -547,7 +572,7 @@ export const listAllSessions = (): SessionSummary[] => {
  * reports: the card's footer then says `as of 3d ago` instead of implying the
  * title was confirmed now. An accepted imprecision (design §11).
  */
-export const savedIdentity = (repo: RepoTarget, pr: number): PrIdentity | null => {
+export const savedIdentity = (repo: RepoTarget, pr: number): PrIdentity<PrStackRead> | null => {
   const path = fileFor(repo, pr);
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));

@@ -545,10 +545,8 @@ export const removedFromQueueToast = (input: { number: number }): string =>
 export const mergeTargetLine = (input: {
   headRefName: string | null;
   baseRefName: string;
-  owner: string;
-  repo: string;
-}): string =>
-  `${input.headRefName ?? "this branch"} → ${input.baseRefName} in ${input.owner}/${input.repo}`;
+  repoPath: string;
+}): string => `${input.headRefName ?? "this branch"} → ${input.baseRefName} in ${input.repoPath}`;
 
 /** The editor's two field labels — a commit message, not Markdown (§1.2). */
 export const COMMIT_TITLE_LABEL = "Commit title";

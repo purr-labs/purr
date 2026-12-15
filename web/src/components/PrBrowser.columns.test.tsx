@@ -57,8 +57,10 @@ const stubViewportWidth = (width: number): void => {
 };
 
 const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
-  owner: "octo",
-  repo: "purr",
+  locator: `L${overrides.number ?? 1}`,
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
   number: 1,
   source: "search",
   title: "Fix the bug",
@@ -316,9 +318,19 @@ describe("PrBrowser column model", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const identities = [
-    { userId: "u-octo", login: "octocat", source: "gh" as const, status: "active" as const },
-    { userId: "u-hubot", login: "hubot", source: "token" as const, status: "available" as const },
-    { userId: "u-carol", login: "carol", source: "token" as const, status: "available" as const },
+    { identityKey: "u-octo", login: "octocat", source: "gh" as const, status: "active" as const },
+    {
+      identityKey: "u-hubot",
+      login: "hubot",
+      source: "token" as const,
+      status: "available" as const,
+    },
+    {
+      identityKey: "u-carol",
+      login: "carol",
+      source: "token" as const,
+      status: "available" as const,
+    },
   ].map((identity) => ({ ...identity, confirmed: true }));
 
   it("merged answer: the As column shows octocat and hubot tags on a shared row; column count agrees in colgroup, thead and cells", async () => {
@@ -329,7 +341,10 @@ describe("PrBrowser column model", () => {
         row({ number: 3, title: "Plain" }),
         row({ number: 4, title: "Three", as: ["u-octo", "u-hubot", "u-carol"] }),
       ]),
-      sources: identities.map((identity) => ({ userId: identity.userId, status: "ok" as const })),
+      sources: identities.map((identity) => ({
+        identityKey: identity.identityKey,
+        status: "ok" as const,
+      })),
     });
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -381,7 +396,10 @@ describe("PrBrowser column model", () => {
     stubViewportWidth(1024);
     stubFetch({
       ...okPayload([row({ number: 4, title: "Three", as: ["u-octo", "u-hubot", "u-carol"] })]),
-      sources: identities.map((identity) => ({ userId: identity.userId, status: "ok" as const })),
+      sources: identities.map((identity) => ({
+        identityKey: identity.identityKey,
+        status: "ok" as const,
+      })),
     });
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -479,8 +497,14 @@ describe("PrBrowser column model", () => {
 
   it("the group header's colSpan is the visible column count, not a hand-written number", async () => {
     const { container } = renderBrowser([
-      row({ repo: "one" }),
-      row({ number: 2, repo: "two", title: "Another" }),
+      row({ repoPath: "octo/one", repoName: "one", repoOwner: "octo" }),
+      row({
+        number: 2,
+        repoPath: "octo/two",
+        repoName: "two",
+        repoOwner: "octo",
+        title: "Another",
+      }),
     ]);
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Group by repo" }));

@@ -43,7 +43,8 @@ const isPrStackLayer = (value: unknown): value is PrStackLayer =>
   typeof value.state === "string" &&
   isPrGithubState(value.state) &&
   typeof value.isDraft === "boolean" &&
-  typeof value.headRefName === "string";
+  typeof value.headRefName === "string" &&
+  typeof value.locator === "string";
 
 /** A persisted `stack` field, "invalid = absent" like every other optional
  * `PrIdentity` field: a malformed layer drops from `layers` rather than
@@ -52,8 +53,9 @@ const isPrStackLayer = (value: unknown): value is PrStackLayer =>
 const asPrStack = (value: unknown): PrStack | null | undefined => {
   if (value === null) return null;
   if (!isRecord(value)) return undefined;
-  const { number, size, position, baseRefName, layers } = value;
+  const { number, size, position, baseRefName, layers, key } = value;
   if (
+    typeof key !== "string" ||
     typeof number !== "number" ||
     typeof size !== "number" ||
     typeof position !== "number" ||
@@ -62,7 +64,7 @@ const asPrStack = (value: unknown): PrStack | null | undefined => {
   ) {
     return undefined;
   }
-  return { number, size, position, baseRefName, layers: layers.filter(isPrStackLayer) };
+  return { number, size, position, baseRefName, key, layers: layers.filter(isPrStackLayer) };
 };
 
 /**

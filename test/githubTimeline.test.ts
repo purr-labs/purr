@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 /** Wraps pages of `timelineItems.nodes` in the wire shapes returned over HTTP. */
 const timelinePages = (...pagesOfNodes: unknown[][]): string[] =>
@@ -28,7 +29,7 @@ const timelinePages = (...pagesOfNodes: unknown[][]): string[] =>
 void test("listTimeline sends the paginated query with every item type and pageInfo before nodes", async (t) => {
   const gh = fakeGitHub(t);
   gh.respond(...timelinePages([]));
-  await gh.github.listTimeline("octo/widgets", 7);
+  await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   const requests = gh.requests();
   assert.equal(requests.length, 1, "exactly one GraphQL request");
   const req = requests[0]!;
@@ -85,7 +86,7 @@ void test("listTimeline flattens multiple --slurp pages in order", async (t) => 
       ],
     ),
   );
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(
     events.map((event) => event.id),
     ["E1", "E2"],
@@ -108,7 +109,7 @@ void test("listTimeline maps a submitted PullRequestReview with its comment coun
       },
     ]),
   );
-  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(event, {
     type: "review",
     id: "PRR_1",
@@ -142,7 +143,7 @@ void test("listTimeline tags a Bot reviewer's actorIsBot/actorUrl from its real 
       },
     ]),
   );
-  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   if (event?.type !== "review") throw new Error("expected a review event");
   assert.equal(event.actorIsBot, true);
   assert.equal(event.actorUrl, "https://github.com/apps/copilot-pull-request-reviewer");
@@ -175,7 +176,7 @@ void test("listTimeline tags a Bot force-push and title-change actor from its re
       },
     ]),
   );
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   // The query asks for the actor's type: without it a Bot reads as unknown.
   const query = JSON.stringify(gh.requests()[0]?.body ?? "");
   assert.match(query, /HeadRefForcePushedEvent\{[^}]*actor\{login __typename url\}/);
@@ -203,7 +204,7 @@ void test("listTimeline sanitizes a review's url to the github.com trust boundar
       },
     ]),
   );
-  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   if (event?.type !== "review") throw new Error("expected a review event");
   assert.equal(event.url, null);
 });
@@ -228,7 +229,7 @@ void test("listTimeline keeps a review permalink on an Enterprise origin and dro
         },
       ]),
     );
-    const [event] = await gh.github.listTimeline("octo/widgets", 7);
+    const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
     if (event?.type !== "review") throw new Error("expected a review event");
     assert.equal(event.url, kept ? url : null, url);
   }
@@ -247,7 +248,7 @@ void test("listTimeline maps ReviewDismissedEvent", async (t) => {
       },
     ]),
   );
-  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(event, {
     type: "review_dismissed",
     id: "RDE_1",
@@ -278,7 +279,7 @@ void test("listTimeline maps ReviewRequestedEvent for a user and a team", async 
       },
     ]),
   );
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(events, [
     {
       type: "review_requested",
@@ -312,7 +313,7 @@ void test("listTimeline maps ReviewRequestRemovedEvent", async (t) => {
       },
     ]),
   );
-  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(event, {
     type: "review_request_removed",
     id: "RRR_1",
@@ -347,7 +348,7 @@ void test("listTimeline groups a run of consecutive PullRequestCommit nodes into
     commitNode(`c${index}`, `2026-01-04T00:${String(index).padStart(2, "0")}:00Z`),
   );
   gh.respond(...timelinePages(commits));
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.equal(events.length, 1, "thirty pushed commits collapse to one row");
   const event = events[0]!;
   assert.equal(event.type, "commits_pushed");
@@ -383,7 +384,7 @@ void test("listTimeline breaks a commit run at a non-commit event, then starts a
       commitNode("b1", "2026-01-05T00:03:00Z"),
     ]),
   );
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.equal(events.length, 3);
   assert.equal(events[0]!.type, "commits_pushed");
   assert.equal(events[1]!.type, "closed");
@@ -416,7 +417,7 @@ void test("two runs headed by the same commit get distinct ids (React keys can't
       commitNode("same", "2026-01-05T00:03:00Z"),
     ]),
   );
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   const ids = events.filter((event) => event.type === "commits_pushed").map((event) => event.id);
   assert.equal(ids.length, 2);
   assert.notEqual(ids[0], ids[1]);
@@ -444,7 +445,7 @@ void test("a run's author-controlled committedDate is clamped to its neighbours"
       },
     ]),
   );
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.equal(events[1]!.at, "2026-01-05T00:05:00Z", "clamped to the next event");
   // And a backdated run can't jump behind the event it followed.
   gh.respond(
@@ -458,7 +459,7 @@ void test("a run's author-controlled committedDate is clamped to its neighbours"
       commitNode("backdated", "1970-01-01T00:00:00Z"),
     ]),
   );
-  const backdated = await gh.github.listTimeline("octo/widgets", 7);
+  const backdated = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.equal(backdated[1]!.at, "2026-01-05T00:00:00Z", "clamped to the previous event");
 });
 
@@ -479,7 +480,7 @@ void test("listTimeline falls back to the commit author's name when there's no l
       },
     ]),
   );
-  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   if (event!.type !== "commits_pushed") throw new Error("unreachable");
   assert.equal(event.commits[0]!.author, "External Committer");
 });
@@ -498,7 +499,7 @@ void test("listTimeline maps a force-push with before/after commits", async (t) 
       },
     ]),
   );
-  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(event, {
     type: "force_pushed",
     id: "HRFP_1",
@@ -524,7 +525,7 @@ void test("listTimeline tolerates a force-push with a null beforeCommit (first p
       },
     ]),
   );
-  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   if (event!.type !== "force_pushed") throw new Error("unreachable");
   assert.equal(event.beforeCommit, null);
 });
@@ -537,7 +538,7 @@ void test("listTimeline maps ReadyForReviewEvent and ConvertToDraftEvent", async
       { __typename: "ConvertToDraftEvent", id: "CTDE_1", createdAt: "t2", actor: { login: "a" } },
     ]),
   );
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(events, [
     { type: "ready_for_review", id: "R4RE_1", at: "t1", actor: "a", actorIsBot: false },
     { type: "convert_to_draft", id: "CTDE_1", at: "t2", actor: "a", actorIsBot: false },
@@ -560,7 +561,7 @@ void test("listTimeline maps MergedEvent (with its merge commit), ClosedEvent, R
       { __typename: "ReopenedEvent", id: "ROE_1", createdAt: "t3", actor: { login: "a" } },
     ]),
   );
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(events, [
     {
       type: "merged",
@@ -589,7 +590,7 @@ void test("listTimeline maps a MergedEvent with no commit (edge case) to commit:
       },
     ]),
   );
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(events, [
     {
       type: "merged",
@@ -625,7 +626,7 @@ void test("listTimeline tags a bot MergedEvent actor's actorIsBot/actorUrl too, 
       },
     ]),
   );
-  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   if (event?.type !== "merged") throw new Error("expected a merged event");
   assert.equal(event.actorIsBot, true);
   assert.equal(event.actorUrl, "https://github.com/apps/merge-queue-bot");
@@ -645,7 +646,7 @@ void test("listTimeline maps RenamedTitleEvent", async (t) => {
       },
     ]),
   );
-  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(event, {
     type: "renamed_title",
     id: "RTE_1",
@@ -665,7 +666,7 @@ void test("listTimeline skips an unrecognized __typename rather than throwing", 
       { __typename: "ClosedEvent", id: "CE_2", createdAt: "t2", actor: { login: "a" } },
     ]),
   );
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(
     events.map((event) => event.id),
     ["CE_2"],
@@ -716,7 +717,7 @@ void test("listTimeline paginates 2 pages in order over HTTP", async (t) => {
     }),
   );
 
-  const events = await gh.github.listTimeline("octo/widgets", 7);
+  const events = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   assert.deepEqual(
     events.map((event) => event.id),
     ["E1", "E2"],
@@ -751,7 +752,7 @@ void test("listTimeline requests and maps viewerCanUpdate on PullRequestReview",
       },
     ]),
   );
-  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  const [event] = await gh.github.listTimeline("octo/widgets", 7, PROVIDER_COLUMNS.github);
   if (event?.type !== "review") throw new Error("expected a review event");
   assert.equal(event.viewerCanUpdate, true);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion

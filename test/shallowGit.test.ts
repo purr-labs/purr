@@ -663,7 +663,7 @@ void test("gitEnv closes every interactive prompt, and every git spawn in the mo
     const call = source.slice(at, launchAt[index + 1] ?? at + 600).slice(0, 200);
     assert.match(
       call,
-      /\{ env[ ,}]|env: gitEnv\(\)/,
+      /\{\s*env[\s,}]|env: gitEnv\(\)/,
       `a git launch that does not use the shared env can block on a prompt:\n${call}`,
     );
   }
@@ -673,11 +673,12 @@ void test("gitEnv closes every interactive prompt, and every git spawn in the mo
     ...source.matchAll(/\b(?:spawn|execFileAsync|execFile|execFileSync|spawnSync)\("git"/g),
   ];
   assert.equal(direct.length, 2, "git must be launched only through the launcher");
-  // An env a caller passes in place of the default must still start from it.
+  // An env a caller passes in place of the default must still start from it, or, for the local
+  // policy's launches, from its allowlisted environment (which closes the prompt too).
   for (const match of source.matchAll(/(?:const env = |env: )(\{[^}]*)/g)) {
     assert.match(
       match[1] ?? "",
-      /\.\.\.gitEnv\(\)/,
+      /\.\.\.(?:gitEnv|localGitEnv)\(\)/,
       `an env override drops gitEnv():\n${match[0]}`,
     );
   }

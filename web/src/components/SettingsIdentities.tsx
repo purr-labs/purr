@@ -17,6 +17,8 @@ import {
   Stack,
   Text,
 } from "@/ui";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
+import { ReadScopeProvider } from "../lib/readScope.tsx";
 import { post } from "../api.ts";
 import { useAuth } from "../queries.ts";
 import { useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
@@ -171,16 +173,16 @@ const CustomizeIdentityPopover = ({
 
 const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => {
   const activate = useAuthMutation(
-    () => post<AuthPayload>("/api/auth/identities/activate", { userId: identity.userId }),
+    () => post<AuthPayload>("/api/auth/identities/activate", { identityKey: identity.identityKey }),
     (_previous, data) => data,
   );
   const client = useQueryClient();
   const remove = useAuthMutation(
-    () => post<AuthPayload>("/api/auth/identities/remove", { userId: identity.userId }),
+    () => post<AuthPayload>("/api/auth/identities/remove", { identityKey: identity.identityKey }),
     (_previous, data) => data,
   );
-  const activateKey = authIdentityKey("activate", identity.userId);
-  const removeKey = authIdentityKey("remove", identity.userId);
+  const activateKey = authIdentityKey("activate", identity.identityKey);
+  const removeKey = authIdentityKey("remove", identity.identityKey);
   const activateBusy = useInflight(activateKey);
   const removeBusy = useInflight(removeKey);
   const [error, setError] = useState<string | null>(null);
@@ -300,69 +302,71 @@ export const SettingsIdentities = (): ReactNode => {
   const identities = auth?.identities ?? [];
 
   return (
-    <section className={sectionClass} aria-label="GitHub identities">
-      <div role="heading" aria-level={3} className={sectionTitleClass}>
-        GitHub identities
-      </div>
+    <ReadScopeProvider scope={GLOBAL_READ_SCOPE}>
+      <section className={sectionClass} aria-label="GitHub identities">
+        <div role="heading" aria-level={3} className={sectionTitleClass}>
+          GitHub identities
+        </div>
 
-      {identities.length === 0 && (
-        <Text as="div" size="caption" tone="muted">
-          Not signed in to GitHub.
-        </Text>
-      )}
-
-      {auth?.warning && (
-        <>
-          <Text as="div" size="caption" tone="muted" role="status">
-            {auth.warning}
-          </Text>
-          {auth.keychainRetry && (
-            <HStack gap="4">
-              <Button
-                aria-busy={keychainBusy || undefined}
-                onClick={() => void handleRetryKeychain()}
-              >
-                <ButtonProgress
-                  busy={keychainBusy}
-                  idleLabel="Try again"
-                  busyLabel="Waiting for the keychain…"
-                />
-              </Button>
-            </HStack>
-          )}
-          {keychainError && (
-            <Text as="div" size="caption" tone="danger" role="alert">
-              {keychainError}
-            </Text>
-          )}
-        </>
-      )}
-
-      {auth?.credentialStorage === "file" && (
-        <Text as="div" size="caption" tone="muted">
-          Credential stored in a file (system keychain unavailable).
-        </Text>
-      )}
-
-      {identities.map((identity) => (
-        <IdentityRow key={identity.userId} identity={identity} />
-      ))}
-
-      {identities.length > 0 && (
-        <HStack gap="4">
-          <Button variant="ghost" onClick={() => setAdding(!adding)}>
-            {adding ? "Hide options" : "Add identity"}
-          </Button>
-        </HStack>
-      )}
-      {(adding || identities.length === 0) && (
-        <Stack gap="4">
+        {identities.length === 0 && (
           <Text as="div" size="caption" tone="muted">
-            The identity you add becomes the active one.
+            Not signed in to GitHub.
           </Text>
-          <SignInOptions variant="settings" onSuccess={() => setAdding(false)} />
-        </Stack>
-      )}
-    </section>
+        )}
+
+        {auth?.warning && (
+          <>
+            <Text as="div" size="caption" tone="muted" role="status">
+              {auth.warning}
+            </Text>
+            {auth.keychainRetry && (
+              <HStack gap="4">
+                <Button
+                  aria-busy={keychainBusy || undefined}
+                  onClick={() => void handleRetryKeychain()}
+                >
+                  <ButtonProgress
+                    busy={keychainBusy}
+                    idleLabel="Try again"
+                    busyLabel="Waiting for the keychain…"
+                  />
+                </Button>
+              </HStack>
+            )}
+            {keychainError && (
+              <Text as="div" size="caption" tone="danger" role="alert">
+                {keychainError}
+              </Text>
+            )}
+          </>
+        )}
+
+        {auth?.credentialStorage === "file" && (
+          <Text as="div" size="caption" tone="muted">
+            Credential stored in a file (system keychain unavailable).
+          </Text>
+        )}
+
+        {identities.map((identity) => (
+          <IdentityRow key={identity.identityKey} identity={identity} />
+        ))}
+
+        {identities.length > 0 && (
+          <HStack gap="4">
+            <Button variant="ghost" onClick={() => setAdding(!adding)}>
+              {adding ? "Hide options" : "Add identity"}
+            </Button>
+          </HStack>
+        )}
+        {(adding || identities.length === 0) && (
+          <Stack gap="4">
+            <Text as="div" size="caption" tone="muted">
+              The identity you add becomes the active one.
+            </Text>
+            <SignInOptions variant="settings" onSuccess={() => setAdding(false)} />
+          </Stack>
+        )}
+      </section>
+    </ReadScopeProvider>
   );
 };

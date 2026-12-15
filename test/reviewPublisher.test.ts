@@ -8,7 +8,10 @@ import assert from "node:assert/strict";
 
 import { createReviewPublisher } from "../src/reviewPublisher.ts";
 import type { Session } from "../src/review.ts";
-import type { LastReviewChangedEvent } from "@purr/api-types";
+import type { PurrEventPayloadMap } from "../src/events.ts";
+
+/** A last-review event as the server publishes it (the PR's ref; the broker adds the locator). */
+type LastReviewChangedEvent = PurrEventPayloadMap["last-review-changed"];
 
 const ref = { owner: "octo", repo: "purr", number: 7 };
 

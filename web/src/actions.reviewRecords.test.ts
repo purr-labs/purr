@@ -18,7 +18,7 @@ import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
 import { seeEpoch } from "./lib/reviewOwners.ts";
 import { resetReviewDemandForTests } from "./lib/reviewDemand.ts";
-import { fixtureRef, makeMarks, makeSession, resetUi } from "./test/fixtures.tsx";
+import { fixtureRef, makeMarks, makeSession, resetUi, testRef } from "./test/fixtures.tsx";
 
 const CARRIED: CarryOverEntry = {
   oldTips: ["a".repeat(40)],
@@ -178,7 +178,7 @@ describe("the server rewrote the review records (review-records-updated)", () =>
   });
 
   it("a background tab's carry-over is re-read but not toasted", async () => {
-    const other: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };
+    const other: PrRefPayload = testRef(8);
     seeEpoch(other, 1);
     queryClient.setQueryData(sessionKey(other), withCarryOver(null));
     stubFetch({ "/session": withCarryOver(CARRIED) });
@@ -188,7 +188,7 @@ describe("the server rewrote the review records (review-records-updated)", () =>
   });
 
   it("a PR with no session cached reads nothing: its first read is fresh", async () => {
-    const other: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };
+    const other: PrRefPayload = testRef(8);
     const spy = stubFetch({ "/session": withCarryOver(CARRIED) });
     await reviewRecordsUpdated(other);
     await vi.advanceTimersByTimeAsync(1100);
@@ -268,7 +268,7 @@ describe("after the event stream reconnects (recheckReviewRecords)", () => {
   });
 
   it("a PR with no session cached reads nothing", async () => {
-    const other: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };
+    const other: PrRefPayload = testRef(8);
     const spy = stubFetch({ "/session": withCarryOver(CARRIED) });
     await recheckReviewRecords(other);
     await vi.advanceTimersByTimeAsync(1100);

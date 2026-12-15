@@ -1,3 +1,4 @@
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 // The `GET /api/pr/.../status` route: wiring a session's PR fields into the
 // poller's baseline, the same way `server.ts`'s request dispatch does for
 // every PR-scoped route (`statusBaseline` + `poller.track`), and the refresh
@@ -6,20 +7,24 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import type { PullRequest } from "../src/github.ts";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 
-import { statusBaseline, pollObservationFrom } from "../src/server.ts";
-import type { Session } from "../src/review.ts";
+import { statusBaseline } from "../src/server.ts";
+import { pollObservationFrom } from "../src/providers/github/status.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { createPoller } from "../src/poller.ts";
 import type { PrRef } from "../src/sessions.ts";
 
 const REF: PrRef = { owner: "o", repo: "r", number: 1 };
 
 /** A session double carrying only the `pr` fields `statusBaseline` reads. */
-const fakeSession = (headRefOid: string, updatedAt: string): Session =>
+const fakeSession = (headRefOid: string, updatedAt: string): GitHubSession =>
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double, only the fields above are read
   ({
     repo: "o/r",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double, partial pull request
+    ...sessionChangeOf({
       number: 1,
       headRefOid,
       updatedAt,
@@ -35,12 +40,12 @@ const fakeSession = (headRefOid: string, updatedAt: string): Session =>
       mergedBy: null,
       mergeCommit: null,
       closedAt: null,
-    },
+    } as unknown as PullRequest),
     head: headRefOid,
     base: "base",
     state: { collapsed: [], notes: [] },
     dir: "/tmp/does-not-matter",
-  }) as unknown as Session;
+  }) as unknown as GitHubSession;
 
 const EMPTY_CHECKS_BASELINE = {
   checks: { overall: "none", checks: [] },
@@ -82,8 +87,7 @@ void test("statusBaseline seeds the poller's title from the session, and omits i
   const session = fakeSession("abc123", "2026-01-01T00:00:00Z");
   assert.equal("title" in statusBaseline(session), false);
   const titled = fakeSession("abc123", "2026-01-01T00:00:00Z");
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the same `Session` test double the helper above builds
-  (titled as unknown as { pr: { title: string } }).pr.title = "Add widgets";
+  titled.pr.title = "Add widgets";
   assert.equal(statusBaseline(titled).title, "Add widgets");
 });
 
@@ -124,7 +128,7 @@ void test("POST refresh's re-track with the rebuilt session resets the baseline"
 
 /**
  * The production path end to end: `statusBaseline` seeds the poller from a
- * built `Session`, and a real poll tick's `PullRequestStatus` is mapped
+ * built `GitHubSession`, and a real poll tick's `PullRequestStatus` is mapped
  * through `pollObservationFrom` — the same two functions `server.ts`'s
  * request dispatch and poll loop actually call. Task 201/202 only ever
  * verified the poller's own `baseMoved`/`retarget` diff against hand-built
@@ -134,8 +138,7 @@ void test("POST refresh's re-track with the rebuilt session resets the baseline"
  */
 void test("statusBaseline + pollObservationFrom wire a real retarget through the poller", async (t: TestContext) => {
   const session = fakeSession("abc123", "2026-01-01T00:00:00Z");
-  // oxlint-disable-next-line no-unsafe-type-assertion -- same test double `fakeSession` builds
-  (session as unknown as { pr: { baseRefName: string } }).pr.baseRefName = "feat-1";
+  session.pr.baseBranch = "feat-1";
 
   const status = {
     headRefOid: "abc123",
@@ -158,7 +161,7 @@ void test("statusBaseline + pollObservationFrom wire a real retarget through the
 
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
   const poller = createPoller({
-    fetchStatus: async () => pollObservationFrom(status),
+    fetchStatus: async () => pollObservationFrom(status, PROVIDER_COLUMNS.github),
     intervalMs: 1000,
   });
   t.after(() => poller.stop());
@@ -188,8 +191,7 @@ void test("statusBaseline + pollObservationFrom wire a real retarget through the
  */
 void test("an empty baseRefName is omitted, never diffed into a phantom retarget", async (t: TestContext) => {
   const session = fakeSession("abc123", "2026-01-01T00:00:00Z");
-  // oxlint-disable-next-line no-unsafe-type-assertion -- same test double `fakeSession` builds
-  (session as unknown as { pr: { baseRefName: string } }).pr.baseRefName = "";
+  session.pr.baseBranch = "";
   assert.equal("baseRefName" in statusBaseline(session), false);
 
   const status = {
@@ -211,11 +213,14 @@ void test("an empty baseRefName is omitted, never diffed into a phantom retarget
     mergeable: null,
   };
   // And the poll side omits it just the same when GitHub answers nothing.
-  assert.equal("baseRefName" in pollObservationFrom({ ...status, baseRefName: "" }), false);
+  assert.equal(
+    "baseRefName" in pollObservationFrom({ ...status, baseRefName: "" }, PROVIDER_COLUMNS.github),
+    false,
+  );
 
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
   const poller = createPoller({
-    fetchStatus: async () => pollObservationFrom(status),
+    fetchStatus: async () => pollObservationFrom(status, PROVIDER_COLUMNS.github),
     intervalMs: 1000,
   });
   t.after(() => poller.stop());
@@ -235,23 +240,24 @@ void test("an empty baseRefName is omitted, never diffed into a phantom retarget
  * A session whose `pr.assignees` is entirely ABSENT — not `[]`, missing.
  * This is narrowly about `statusBaseline` (and `prInfo`/the poller's
  * `fetchStatus`/`acknowledgeOwnUpdate` wiring in server.ts, all of which map
- * over `assignees` too): a `Session` built directly, as this test double
- * does, bypasses `src/github.ts`'s `pullRequestFor`/`pullRequestStatusFor` —
+ * over `assignees` too): a `GitHubSession` built directly, as this test double
+ * does, bypasses `src/github.ts`'s `pullRequestLocated`/`pullRequestStatusFor` —
  * the ONE place a real `gh` response is normalized (every array-shaped field
  * defaulted to `[]` if absent; see `normalizePullRequest`/
  * `normalizePullRequestStatus` and their own dedicated, per-field coverage
  * in `test/github.test.ts`). This fixture is exactly what exposed a real
  * 500 (`Cannot read properties of undefined (reading 'map')`) when the
  * reviewers/assignees layer landed ahead of a test fixture that predated
- * it — kept here as a defense-in-depth backstop for a `Session` double built
+ * it — kept here as a defense-in-depth backstop for a `GitHubSession` double built
  * the same way, NOT a claim that every array-shaped field is exercised (only
  * `assignees` is; the github.ts boundary is what actually covers the rest).
  */
-const fakeSessionMissingAssignees = (headRefOid: string, updatedAt: string): Session =>
+const fakeSessionMissingAssignees = (headRefOid: string, updatedAt: string): GitHubSession =>
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double, deliberately omitting `assignees`
   ({
     repo: "o/r",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double, partial pull request
+    ...sessionChangeOf({
       number: 1,
       headRefOid,
       updatedAt,
@@ -264,7 +270,7 @@ const fakeSessionMissingAssignees = (headRefOid: string, updatedAt: string): Ses
       // actually guards these for a real session; this double only means
       // to exercise `statusBaseline`'s own narrow `assignees` backstop, not
       // to also test `deriveReviewState`/`deriveLifecycle` against fields
-      // no real `Session.pr` reaches this function without.
+      // no real `GitHubSession.pr` reaches this function without.
       reviewDecision: null,
       baseRefName: "main",
       mergedAt: null,
@@ -272,12 +278,12 @@ const fakeSessionMissingAssignees = (headRefOid: string, updatedAt: string): Ses
       mergeCommit: null,
       closedAt: null,
       // `assignees` intentionally absent.
-    },
+    } as unknown as PullRequest),
     head: headRefOid,
     base: "base",
     state: { collapsed: [], notes: [] },
     dir: "/tmp/does-not-matter",
-  }) as unknown as Session;
+  }) as unknown as GitHubSession;
 
 void test("statusBaseline tolerates a session missing pr.assignees, defaulting to []", () => {
   assert.doesNotThrow(() => statusBaseline(fakeSessionMissingAssignees("abc123", "t0")));

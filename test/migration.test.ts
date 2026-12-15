@@ -2,6 +2,8 @@
 // runs on session open, succeeds by clearing the legacy keys, and keeps them
 // (without failing the open) when GitHub is unreachable.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -9,7 +11,7 @@ import { writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { migrateLocalDrafts } from "../src/review.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { load, legacyLocalDrafts, clearLegacyLocalDrafts, stateDir } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -46,14 +48,16 @@ const writeLegacyState = (): void => {
   writeFileSync(join(stateDir(), "octo__widgets__7.json"), JSON.stringify(LEGACY_STATE));
 };
 
-const sessionFor = (state: ReviewState, fake?: FakeGitHub): Session => {
+const sessionFor = (state: ReviewState, fake?: FakeGitHub): GitHubSession => {
   const scope = createDisposerScope();
   const account = fake?.account ?? fakeAccount();
   return {
     snapshotId: "snapshot-test",
     repo: "octo/widgets",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double; only id/number are read
-    pr: { id: "PR_node", number: 7 } as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "PR_node", number: 7 } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head: "head-sha",
     base: "base-sha",
     state,
@@ -67,6 +71,7 @@ const sessionFor = (state: ReviewState, fake?: FakeGitHub): Session => {
             github: fake.github,
             connectivity: fake.connectivity,
             youLogins: () => undefined,
+            capabilities: PROVIDER_COLUMNS.github,
           },
         }
       : {}),
@@ -97,7 +102,9 @@ void test("migration posts body + all drafts in ONE atomic mutation when no pend
   const gh = fakeGitHub(t);
   gh.respond(
     // getPendingReview → none yet
-    JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+    JSON.stringify({
+      data: { repository: { pullRequest: { id: "PR_node", reviews: { nodes: [] } } } },
+    }),
     // one atomic addPullRequestReview carrying body + threads
     JSON.stringify({
       data: {
@@ -144,7 +151,7 @@ void test("two sessions of one PR migrate its drafts once", async (t) => {
   writeLegacyState();
   const gh = fakeGitHub(t);
   const none = JSON.stringify({
-    data: { repository: { pullRequest: { reviews: { nodes: [] } } } },
+    data: { repository: { pullRequest: { id: "PR_node", reviews: { nodes: [] } } } },
   });
   gh.respondAlways("reviews(states:[PENDING]", none);
   gh.respondAlways(
@@ -158,7 +165,7 @@ void test("two sessions of one PR migrate its drafts once", async (t) => {
   const state = load("octo/widgets", 7);
   const first = sessionFor(state, gh);
   // Another session of the same PR: same ledger and state, another session object.
-  const second: Session = { ...first, snapshotId: "snapshot-other" };
+  const second: GitHubSession = { ...first, snapshotId: "snapshot-other" };
 
   const firstMigration = migrateLocalDrafts(first);
   await held.reached();
@@ -190,7 +197,7 @@ void test("a superseded queued migration on an unconfirmed account does not hold
   const healthy = fakeGitHub(t, { login: "monalisa" });
   await Promise.all([gh.account.ready, healthy.account.ready]);
   const none = JSON.stringify({
-    data: { repository: { pullRequest: { reviews: { nodes: [] } } } },
+    data: { repository: { pullRequest: { id: "PR_node", reviews: { nodes: [] } } } },
   });
   gh.respondAlways("reviews(states:[PENDING]", none);
   healthy.respondAlways("reviews(states:[PENDING]", none);
@@ -206,13 +213,14 @@ void test("a superseded queued migration on an unconfirmed account does not hold
   let bound = true;
   first.deps = { ...first.deps!, stillBound: () => bound };
   // A second open as the same identity queues behind the first.
-  const queued: Session = { ...first, snapshotId: "snapshot-queued" };
-  const later: Session = {
+  const queued: GitHubSession = { ...first, snapshotId: "snapshot-queued" };
+  const later: GitHubSession = {
     ...first,
     snapshotId: "snapshot-later",
     account: healthy.account,
     owner: { scope: healthy.scope, account: healthy.account },
     deps: {
+      capabilities: PROVIDER_COLUMNS.github,
       github: healthy.github,
       connectivity: healthy.connectivity,
       youLogins: () => undefined,
@@ -247,7 +255,11 @@ void test("migration joins an existing pending review instead of creating a seco
   const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_live", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_node", reviews: { nodes: [{ id: "PRR_live", body: "" }] } },
+        },
+      },
     }),
     // The saved reviewBody is carried onto the existing pending review FIRST…
     "{}",
@@ -275,7 +287,11 @@ void test("a body-edit failure on an existing pending review is non-fatal — th
   const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_live", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_node", reviews: { nodes: [{ id: "PRR_live", body: "" }] } },
+        },
+      },
     }),
     // GitHub's quirk: a bodyless pending review permanently rejects body edits.
     "!error:Could not edit a review with a missing body",
@@ -293,7 +309,9 @@ void test("a failed atomic creation posts nothing and keeps every draft — retr
   writeLegacyState();
   const gh = fakeGitHub(t);
   gh.respond(
-    JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+    JSON.stringify({
+      data: { repository: { pullRequest: { id: "PR_node", reviews: { nodes: [] } } } },
+    }),
     // The single atomic mutation fails: GitHub created nothing.
     "!error",
   );
@@ -313,7 +331,11 @@ void test("a mid-loop failure while joining an existing review keeps ONLY the un
   const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_live", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_node", reviews: { nodes: [{ id: "PRR_live", body: "" }] } },
+        },
+      },
     }),
     // body carry ok
     "{}",
@@ -375,7 +397,9 @@ void test("an account change during a body-only migration keeps the saved review
     "reviews(states:[PENDING]",
     JSON.stringify({
       data: {
-        repository: { pullRequest: { reviews: { nodes: [{ id: "REVIEW_A", body: "x" }] } } },
+        repository: {
+          pullRequest: { id: "PR_node", reviews: { nodes: [{ id: "REVIEW_A", body: "x" }] } },
+        },
       },
     }),
   );

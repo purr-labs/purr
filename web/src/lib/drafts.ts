@@ -801,7 +801,8 @@ export interface DraftInstanceHandlers {
   readonly isFocused: () => boolean;
   readonly shouldFlush: () => boolean;
   readonly flush: () => void;
-  readonly clearDom: () => void;
+  /** Clears the textarea; given `sent`, only while it holds that text (or nothing). */
+  readonly clearDom: (sent?: string) => void;
   readonly restoreDom: (text: string) => void;
 }
 
@@ -847,20 +848,21 @@ export const flushActiveDrafts = (): void => {
 /**
  * Marks `done` and wipes `textarea.value` across EVERY mounted surface for
  * `(prTab, key)` so saving/cancelling/discarding in one surface never gets
- * resurrected when a sibling surface unmounts.
+ * resurrected when a sibling surface unmounts. Given `sent`, a write gesture's cleanup, a
+ * surface whose text was written over since is left as it is.
  */
-export const clearMountedDraftDom = (key: string, prTab?: string | null): void => {
+export const clearMountedDraftDom = (key: string, prTab?: string | null, sent?: string): void => {
   if (prTab !== undefined) {
     const set = activeInstances.get(instanceSlotKey(prTab, key));
     if (set) {
-      for (const instance of set) instance.clearDom();
+      for (const instance of set) instance.clearDom(sent);
     }
     return;
   }
   const suffix = `\0${key}`;
   for (const [slot, set] of activeInstances) {
     if (slot.endsWith(suffix)) {
-      for (const instance of set) instance.clearDom();
+      for (const instance of set) instance.clearDom(sent);
     }
   }
 };
@@ -985,7 +987,7 @@ export const findEditableCommentTarget = (
 
 /** What `draftUpkeep` found for the reply and edit drafts. */
 export interface DraftUpkeep {
-  /** Drafts of the acting identity whose target is gone (or no longer editable) for it. */
+  /** Drafts of the acting identity whose target is gone for it. */
   readonly orphaned: readonly string[];
   /** Drafts with no recorded identity whose target the acting identity can reach. */
   readonly unowned: readonly string[];
@@ -995,7 +997,7 @@ const NO_UPKEEP: DraftUpkeep = Object.freeze({ orphaned: [], unowned: [] });
 
 /**
  * Checks `reply|<threadId>` and `edit|<commentId>` drafts against a settled
- * `ReviewPayload` read as `actingUserId`, so a comment, review or thread deleted
+ * `ReviewPayload` read as `actingIdentityKey`, so a comment, review or thread deleted
  * on GitHub never leaves a permanent ghost draft blocking review submission.
  *
  * Which comments are editable and which threads exist differ per identity
@@ -1010,9 +1012,9 @@ export const draftUpkeep = (
   drafts: Readonly<Record<string, string>>,
   draftMeta: Readonly<Record<string, DraftMeta>>,
   review: ReviewPayload | undefined,
-  actingUserId: string | null,
+  actingIdentityKey: string | null,
 ): DraftUpkeep => {
-  if (actingUserId === null || !review || review.offline || review.writeUnconfirmed) {
+  if (actingIdentityKey === null || !review || review.offline || review.writeUnconfirmed) {
     return NO_UPKEEP;
   }
   const idx = draftIndex(drafts);
@@ -1020,20 +1022,24 @@ export const draftUpkeep = (
   const threadIds = new Set(review.threads.map((t) => t.id));
   const orphaned: string[] = [];
   const unowned: string[] = [];
-  const judge = (key: string, reachable: boolean): void => {
+  /** `actionable`: the acting identity can act on the target; `gone`: the target no longer exists. */
+  const judge = (key: string, actionable: boolean, gone: boolean): void => {
     const owner = draftMeta[key]?.owner;
     if (owner === undefined) {
-      if (reachable) unowned.push(key);
-    } else if (owner === actingUserId && !reachable) {
+      if (actionable) unowned.push(key);
+    } else if (owner === actingIdentityKey && gone) {
       orphaned.push(key);
     }
   };
   for (const [threadId, entry] of idx.replyByThreadId) {
-    judge(entry.key, threadIds.has(threadId));
+    const exists = threadIds.has(threadId);
+    judge(entry.key, exists, !exists);
   }
   for (const [commentId, entry] of idx.editByCommentId) {
+    // A comment the viewer can no longer edit still stands: its draft is kept, locked, to copy or
+    // discard (its editor saves nothing). Only a gone target orphans it.
     const target = findEditableCommentTarget(commentId, review, undefined, "head");
-    judge(entry.key, target !== null && target.viewerCanUpdate);
+    judge(entry.key, target !== null && target.viewerCanUpdate, target === null);
   }
   return orphaned.length === 0 && unowned.length === 0 ? NO_UPKEEP : { orphaned, unowned };
 };
@@ -1117,7 +1123,9 @@ export const resolveDrafts = (
         const target = review
           ? findEditableCommentTarget(entry.commentId, review, session, scope)
           : null;
-        if (canValidateAgainstReview && (!target || !target.viewerCanUpdate)) break;
+        // A target gone is dropped; one the viewer can no longer edit keeps its draft to copy or
+        // discard, and its editor saves nothing.
+        if (canValidateAgainstReview && !target) break;
         const foundThreadPath = target?.kind === "thread" ? target.scopePath : null;
         const foundLine = target?.kind === "thread" ? target.line : null;
         const foundSide: Side = target?.kind === "thread" ? target.side : "RIGHT";

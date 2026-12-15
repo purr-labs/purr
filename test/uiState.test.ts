@@ -1,6 +1,6 @@
 // The durable UI-state store and its three routes (src/uiState.ts,
 // `GET /api/ui-state`, `PUT /api/ui-state/global`,
-// `PUT /api/ui-state/pr/:owner/:repo/:number`).
+// `PUT /api/ui-state/pr/<locator>`).
 //
 // What matters here, in order of how badly getting it wrong would hurt:
 //
@@ -26,7 +26,10 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { writeStateFile } from "./helpers/stateFile.ts";
 
+import { prApiPath } from "@purr/api-types";
+
 import { startServer } from "../src/server.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { isSubjectMissingError } from "../src/server.ts";
@@ -34,6 +37,17 @@ import { GitHubApiError, SubjectNotFoundError } from "../src/githubErrors.ts";
 import { setGitLauncherForTests, GitError } from "../src/git.ts";
 import * as store from "../src/state.ts";
 import * as uiState from "../src/uiState.ts";
+
+/** The fixture PRs' locators, as the server builds them. */
+const L7 = "github:github.com:octo/purr#7";
+const SMOKE = (number: number): string => `github:github.com:octo/smoke#${number}`;
+
+/** The per-PR ui-state route for `locator` (one encoded segment). */
+const uiPr = (locator: string): string => `/api/ui-state/pr/${encodeURIComponent(locator)}`;
+
+/** A PR route on `base`, named by locator. */
+const prRoute = (base: string, locator: string, tail: string): string =>
+  `${base}${prApiPath({ locator })}/${tail}`;
 
 /** A throwaway `PURR_STATE_DIR`, restored after the test. */
 const useTempStateDir = (t: TestContext): string => {
@@ -151,29 +165,23 @@ void test("unknown top-level keys pass through untouched — the schema can grow
   // Exactly the shape the two parallel workstreams need: a remembered location
   // per (PR x scope), and `lastSeen` watermarks. Neither is known here.
   const rememberedLocations = { head: { path: "src/a.ts", dir: null }, c1oid: { path: "b.ts" } };
-  assert.equal(
-    (await putJson(base, "/api/ui-state/pr/octo/purr/7", { rememberedLocations })).status,
-    200,
-  );
-  assert.equal(
-    (await putJson(base, "/api/ui-state/pr/octo/purr/7", { lastSeen: 1_700_000_000_000 })).status,
-    200,
-  );
+  assert.equal((await putJson(base, uiPr(L7), { rememberedLocations })).status, 200);
+  assert.equal((await putJson(base, uiPr(L7), { lastSeen: 1_700_000_000_000 })).status, 200);
 
   const { prs } = await getState(base);
-  assert.deepEqual(prs["octo/purr#7"], { rememberedLocations, lastSeen: 1_700_000_000_000 });
+  assert.deepEqual(prs[L7], { rememberedLocations, lastSeen: 1_700_000_000_000 });
 });
 
-void test("PUT pr keys buckets by canonical lowercase ref, so case-variant URLs share one bucket", async (t) => {
+void test("PUT pr keys buckets by locator, so two writes to one PR share one bucket", async (t) => {
   useTempStateDir(t);
   const base = await startTestServer(t);
 
-  await putJson(base, "/api/ui-state/pr/Octo/Purr/7", { scope: "head" });
-  await putJson(base, "/api/ui-state/pr/octo/purr/7", { path: "src/a.ts" });
+  await putJson(base, uiPr(L7), { scope: "head" });
+  await putJson(base, uiPr(L7), { path: "src/a.ts" });
 
   const { prs } = await getState(base);
-  assert.deepEqual(Object.keys(prs), ["octo/purr#7"]);
-  assert.deepEqual(prs["octo/purr#7"], { scope: "head", path: "src/a.ts" });
+  assert.deepEqual(Object.keys(prs), [L7]);
+  assert.deepEqual(prs[L7], { scope: "head", path: "src/a.ts" });
 });
 
 void test("the per-PR PUT never opens a session — gh is never invoked", async (t) => {
@@ -181,7 +189,7 @@ void test("the per-PR PUT never opens a session — gh is never invoked", async 
   const gh = denyGh(t);
   const base = await startTestServer(t, { gh });
 
-  const response = await putJson(base, "/api/ui-state/pr/octo/purr/7", { scope: "head" });
+  const response = await putJson(base, uiPr(L7), { scope: "head" });
   assert.equal(response.status, 200);
   assert.deepEqual(
     gh.requests(),
@@ -244,10 +252,10 @@ void test("a 50-entry tabIdentities map is stored whole, in one PUT, with no gh 
 void test("the server's own bookkeeping stays out of the API payload", async (t) => {
   const dir = useTempStateDir(t);
   const base = await startTestServer(t);
-  await putJson(base, "/api/ui-state/pr/octo/purr/7", { scope: "head" });
+  await putJson(base, uiPr(L7), { scope: "head" });
 
   // `touched` (the eviction clock) is in the FILE...
-  const stored: unknown = JSON.parse(readFileSync(join(dir, "ui", "ui-state.json"), "utf8"));
+  const stored: unknown = JSON.parse(readFileSync(join(dir, "ui", "ui-state.v2.json"), "utf8"));
   assert.ok(
     typeof stored === "object" && stored !== null && "touched" in stored,
     "the file records when each PR bucket was last written",
@@ -255,7 +263,7 @@ void test("the server's own bookkeeping stays out of the API payload", async (t)
   // ...but never in the bucket the client sees, so every key in a per-PR bucket
   // belongs to the client's own schema.
   const { prs } = await getState(base);
-  assert.deepEqual(Object.keys(prs["octo/purr#7"] ?? {}), ["scope"]);
+  assert.deepEqual(Object.keys(prs[L7] ?? {}), ["scope"]);
 });
 
 void test("state survives a server restart — the point of the whole store", async (t) => {
@@ -263,7 +271,7 @@ void test("state survives a server restart — the point of the whole store", as
   const first = await startTestServer(t);
   await putJson(first, "/api/ui-state/global", { view: "split" });
   await putJson(first, "/api/ui-state/session", { activeTab: "octo/purr#7" });
-  await putJson(first, "/api/ui-state/pr/octo/purr/7", { path: "src/a.ts" });
+  await putJson(first, uiPr(L7), { path: "src/a.ts" });
 
   // A second server on a DIFFERENT port — the relaunch that loses localStorage.
   const second = await startTestServer(t);
@@ -271,7 +279,7 @@ void test("state survives a server restart — the point of the whole store", as
   const state = await getState(second);
   assert.deepEqual(state.global, { view: "split" });
   assert.deepEqual(state.session, { activeTab: "octo/purr#7" });
-  assert.deepEqual(state.prs["octo/purr#7"], { path: "src/a.ts" });
+  assert.deepEqual(state.prs[L7], { path: "src/a.ts" });
 });
 
 /* --------------------------------------------------------------- validation */
@@ -309,7 +317,7 @@ void test("an oversized value is refused WITHOUT taking its siblings down", asyn
   const base = await startTestServer(t);
   const huge = "x".repeat(uiState.MAX_VALUE_BYTES + 1);
 
-  const response = await putJson(base, "/api/ui-state/pr/octo/purr/7", {
+  const response = await putJson(base, uiPr(L7), {
     path: "src/a.ts",
     scope: "c1oid",
     layout: huge,
@@ -317,7 +325,7 @@ void test("an oversized value is refused WITHOUT taking its siblings down", asyn
   assert.equal(response.status, 200);
 
   // The good keys are stored...
-  assert.deepEqual((await getState(base)).prs["octo/purr#7"], {
+  assert.deepEqual((await getState(base)).prs[L7], {
     path: "src/a.ts",
     scope: "c1oid",
   });
@@ -390,15 +398,16 @@ void test("a bucket cannot grow past its key cap across many small patches", asy
   assert.equal(Object.keys((await getState(base)).global).length, uiState.MAX_BUCKET_KEYS);
 });
 
-void test("PUT pr rejects a repo segment that isn't a valid name", async (t) => {
+void test("PUT pr refuses a locator purr does not build", async (t) => {
   useTempStateDir(t);
   const base = await startTestServer(t);
-  // A leading dash is the one invalid form that survives URL normalisation and
-  // still matches the route's own path pattern, so it is what actually reaches
-  // `isValidRepoSegment` (`..` is collapsed away by the URL parser long before).
-  const response = await putJson(base, "/api/ui-state/pr/-evil/purr/7", { scope: "head" });
-  assert.equal(response.status, 400);
-  assert.deepEqual(await response.json(), { error: "invalid repo: -evil/purr" });
+  // An invalid repo name, a bare token, and the client's legacy owner/repo#n spelling: none is
+  // a key the server mints, so none may split a PR's state into a second bucket.
+  for (const named of ["github:github.com:-evil/purr#7", "L1", "octo/purr#7"]) {
+    const response = await putJson(base, uiPr(named), { scope: "head" });
+    assert.equal(response.status, 400, named);
+    assert.deepEqual(await response.json(), { error: "invalid PR locator" }, named);
+  }
   assert.deepEqual((await getState(base)).prs, {});
 });
 
@@ -435,9 +444,9 @@ void test("save leaves no temp file behind, and the file is always complete JSON
     await putJson(base, "/api/ui-state/global", { [`key${index}`]: index });
   }
   const files = readdirSync(join(dir, "ui"));
-  assert.deepEqual(files, ["ui-state.json"], "temp files are renamed, never left behind");
+  assert.deepEqual(files, ["ui-state.v2.json"], "temp files are renamed, never left behind");
   // Complete and parseable — a torn write would fail here.
-  const parsed: unknown = JSON.parse(readFileSync(join(dir, "ui", "ui-state.json"), "utf8"));
+  const parsed: unknown = JSON.parse(readFileSync(join(dir, "ui", "ui-state.v2.json"), "utf8"));
   assert.ok(typeof parsed === "object" && parsed !== null && "global" in parsed);
 });
 
@@ -445,7 +454,7 @@ void test("a torn/foreign file in place of the store degrades to empty rather th
   const dir = useTempStateDir(t);
   mkdirSync(dir, { recursive: true });
   mkdirSync(join(dir, "ui"), { recursive: true });
-  writeFileSync(join(dir, "ui", "ui-state.json"), '{"global":{"view":"spl');
+  writeFileSync(join(dir, "ui", "ui-state.v2.json"), '{"global":{"view":"spl');
   const base = await startTestServer(t);
 
   assert.deepEqual(await getState(base), { global: {}, prs: {}, session: {} });
@@ -459,13 +468,16 @@ void test("a well-formed file with garbage buckets keeps only what is shaped rig
   mkdirSync(dir, { recursive: true });
   mkdirSync(join(dir, "ui"), { recursive: true });
   writeFileSync(
-    join(dir, "ui", "ui-state.json"),
-    JSON.stringify({ global: [1, 2], prs: { "o/r#1": "nope", "o/r#2": { scope: "head" } } }),
+    join(dir, "ui", "ui-state.v2.json"),
+    JSON.stringify({
+      global: [1, 2],
+      prs: { "github:github.com:o/r#1": "nope", "github:github.com:o/r#2": { scope: "head" } },
+    }),
   );
   const base = await startTestServer(t);
   assert.deepEqual(await getState(base), {
     global: {},
-    prs: { "o/r#2": { scope: "head" } },
+    prs: { "github:github.com:o/r#2": { scope: "head" } },
     session: {},
   });
 });
@@ -588,7 +600,15 @@ void test("a tab strip saved by the earlier desktop app at / is adopted as the d
   const base = await startTestServer(t, "desktop");
   const state = await getState(base);
   assert.deepEqual(state.session, {
-    tabs: [{ owner: "o", repo: "r", number: 1 }],
+    tabs: [
+      {
+        locator: "github:github.com:o/r#1",
+        repoPath: "o/r",
+        repoName: "r",
+        repoOwner: "o",
+        number: 1,
+      },
+    ],
   });
 });
 
@@ -631,7 +651,15 @@ void test("when both / and desktop exist, the desktop server returns the desktop
   const base = await startTestServer(t, "desktop");
   const state = await getState(base);
   assert.deepEqual(state.session, {
-    tabs: [{ owner: "o", repo: "current", number: 2 }],
+    tabs: [
+      {
+        locator: "github:github.com:o/current#2",
+        repoPath: "o/current",
+        repoName: "current",
+        repoOwner: "o",
+        number: 2,
+      },
+    ],
   });
 });
 
@@ -669,8 +697,16 @@ void test("a pre-per-instance file's global tabs are adopted as this instance's 
     const state = await getState(base);
     // The strip survives the upgrade, as this instance's own...
     assert.deepEqual(state.session, {
-      tabs: [{ owner: "o", repo: "r", number: 1 }],
-      activeTab: "o/r#1",
+      tabs: [
+        {
+          locator: "github:github.com:o/r#1",
+          repoPath: "o/r",
+          repoName: "r",
+          repoOwner: "o",
+          number: 1,
+        },
+      ],
+      activeTab: "github:github.com:o/r#1",
     });
     // ...and is gone from the shared bucket, so the two cannot disagree.
     assert.deepEqual(state.global, { view: "split" });
@@ -684,10 +720,12 @@ void test("eviction never drops a PR bucket belonging to an OPEN tab", (t) => {
   const state = uiState.load("/work/repo");
   // One PR is open in a tab but has NOT been written this session — exactly the
   // state a tab restored into the strip at boot and not yet clicked is in.
-  const openKey = "o/r#1";
+  const openKey = "github:github.com:o/r#1";
   uiState.patchPr(state, openKey, { path: "kept.ts" });
   state.touched[openKey] = 1; // the oldest thing in the store
-  uiState.patchSession(state, "/work/repo", { tabs: [{ owner: "o", repo: "r", number: 1 }] });
+  uiState.patchSession(state, "/work/repo", {
+    tabs: [{ locator: openKey, repoPath: "o/r", number: 1 }],
+  });
 
   for (let index = 0; index < uiState.MAX_PR_ENTRIES + 5; index++) {
     uiState.patchPr(state, `o/r#${1000 + index}`, { scope: "head" });
@@ -699,6 +737,24 @@ void test("eviction never drops a PR bucket belonging to an OPEN tab", (t) => {
     openKey in state.prs,
     "an open tab's file and split layout must survive, however old its bucket",
   );
+  assert.deepEqual(state.prs[openKey], { path: "kept.ts" });
+});
+
+void test("eviction never drops the bucket of a local change's OPEN tab", (t) => {
+  useTempStateDir(t);
+  const state = uiState.load("/work/repo");
+  // Shown as GitHub's `o/r#1`, keyed by its own locator.
+  const openKey = "testlocal:local:sandbox#1";
+  uiState.patchPr(state, openKey, { path: "kept.ts" });
+  state.touched[openKey] = 1;
+  uiState.patchSession(state, "/work/repo", {
+    tabs: [{ owner: "o", repo: "r", number: 1, locator: openKey }],
+  });
+  for (let index = 0; index < uiState.MAX_PR_ENTRIES + 5; index++) {
+    uiState.patchPr(state, `o/r#${1000 + index}`, { scope: "head" });
+    state.touched[`o/r#${1000 + index}`] = 2000 + index;
+  }
+  uiState.patchPr(state, "o/r#9999", { scope: "head" });
   assert.deepEqual(state.prs[openKey], { path: "kept.ts" });
 });
 
@@ -725,7 +781,7 @@ void test("the UI-state file never becomes a phantom PR in the recents list", as
   // is rewritten on every flush and so always has the newest mtime.
   store.save("octo/purr", 7, { collapsed: [], notes: [], marks: [], acks: [] });
   await putJson(base, "/api/ui-state/global", { view: "split" });
-  await putJson(base, "/api/ui-state/pr/octo/purr/7", { path: "a.ts" });
+  await putJson(base, uiPr(L7), { path: "a.ts" });
 
   assert.deepEqual(
     store.listSessions().map((entry) => `${entry.repo}#${entry.pr}`),
@@ -734,7 +790,7 @@ void test("the UI-state file never becomes a phantom PR in the recents list", as
   );
   // ...and it really did write something, so this is not vacuous.
   assert.deepEqual((await getState(base)).global, { view: "split" });
-  assert.ok(existsSync(join(dir, "ui", "ui-state.json")), "UI state lives under ui/");
+  assert.ok(existsSync(join(dir, "ui", "ui-state.v2.json")), "UI state lives under ui/");
   assert.ok(!existsSync(join(dir, "ui-state.json")), "and not in the session namespace");
 });
 
@@ -772,7 +828,7 @@ void test("only owner__repo__N.json is treated as a session file", (t) => {
   );
 });
 
-void test("state saved by the pre-move version is migrated out of the session namespace", async (t) => {
+void test("state saved by the pre-move version is imported, and its file is left for a downgrade", async (t) => {
   const dir = useTempStateDir(t);
   mkdirSync(dir, { recursive: true });
   // Exactly what the earlier version wrote, in the old place.
@@ -787,15 +843,17 @@ void test("state saved by the pre-move version is migrated out of the session na
   );
   const base = await startTestServer(t);
 
-  // Read straight through from the legacy path — no state is lost on upgrade.
+  // Imported from the legacy path — no state is lost on upgrade.
   const before = await getState(base);
   assert.deepEqual(before.global, { view: "split" });
-  assert.deepEqual(before.prs["octo/purr#7"], { path: "a.ts" });
+  assert.deepEqual(before.prs["github:github.com:octo/purr#7"], { path: "a.ts" });
 
-  // The first write migrates it and removes the old file.
+  // Writes go to v2; the old file stays, for the older purr that reads it.
+  const legacy = readFileSync(join(dir, "ui-state.json"), "utf8");
   await putJson(base, "/api/ui-state/global", { wrap: false });
-  assert.ok(existsSync(join(dir, "ui", "ui-state.json")));
-  assert.ok(!existsSync(join(dir, "ui-state.json")), "the legacy copy is removed, not left behind");
+  assert.ok(existsSync(join(dir, "ui", "ui-state.v2.json")));
+  assert.ok(!existsSync(join(dir, "ui", "ui-state.json")), "no v1 file is written");
+  assert.equal(readFileSync(join(dir, "ui-state.json"), "utf8"), legacy, "the legacy copy is kept");
   assert.deepEqual((await getState(base)).global, { view: "split", wrap: false });
   assert.deepEqual(store.listSessions(), [], "and it never showed up as a session");
 });
@@ -805,21 +863,24 @@ void test("save reaps temp files a killed earlier save left behind", async (t) =
   const uiPath = join(dir, "ui");
   mkdirSync(uiPath, { recursive: true });
   writeFileSync(join(uiPath, ".ui-state.999.abc.tmp"), "{ half-written");
+  writeFileSync(join(uiPath, ".ui-state.import.999.abc.tmp"), "{ half-written");
   const base = await startTestServer(t);
   await putJson(base, "/api/ui-state/global", { view: "split" });
-  assert.deepEqual(readdirSync(uiPath), ["ui-state.json"]);
+  assert.deepEqual(readdirSync(uiPath), ["ui-state.v2.json"]);
 });
 
 void test("the per-PR route bounds the PR number rather than minting a bucket per digit run", async (t) => {
   useTempStateDir(t);
   const base = await startTestServer(t);
   for (const number of ["0", "0000", "1234567890", "1".repeat(40)]) {
-    const response = await putJson(base, `/api/ui-state/pr/octo/purr/${number}`, { path: "a.ts" });
+    const response = await putJson(base, uiPr(`github:github.com:octo/purr#${number}`), {
+      path: "a.ts",
+    });
     assert.notEqual(response.status, 200, `#${number} must not mint a bucket`);
   }
   assert.deepEqual((await getState(base)).prs, {});
   // A real number still works.
-  assert.equal((await putJson(base, "/api/ui-state/pr/octo/purr/7", { path: "a.ts" })).status, 200);
+  assert.equal((await putJson(base, uiPr(L7), { path: "a.ts" })).status, 200);
 });
 
 /* ------------------------------------- "this PR is gone" is not "GitHub is down" */
@@ -907,6 +968,8 @@ void test("a network-shaped failure still wins over the missing-subject check", 
 void test("a session build that fails on a missing ref answers 404 through the route", async (t) => {
   useTempStateDir(t);
   const gh = fakeGitHub(t);
+  // The PR is read first; the clone that follows is what fails.
+  gh.respondAlways("PurrPullRequest", rawPrResponse({ number: 7 }));
   t.after(
     setGitLauncherForTests(() => ({
       spawn: (_args) => {
@@ -931,7 +994,7 @@ void test("a session build that fails on a missing ref answers 404 through the r
   );
   const base = await startTestServer(t, { gh });
 
-  const response = await fetch(`${base}/api/pr/octo/smoke/7/session`);
+  const response = await fetch(prRoute(base, SMOKE(7), "session"));
   assert.equal(response.status, 404, "a gone PR is a verdict on the PR, not a server fault");
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const payload = (await response.json()) as { error?: string; detail?: string };
@@ -942,6 +1005,8 @@ void test("a session build that fails on a missing ref answers 404 through the r
 void test("a session build that fails on an unreachable GitHub still answers 503", async (t) => {
   useTempStateDir(t);
   const gh = fakeGitHub(t);
+  // The PR is read first; the clone that follows is what fails.
+  gh.respondAlways("PurrPullRequest", rawPrResponse({ number: 7 }));
   t.after(
     setGitLauncherForTests(() => ({
       spawn: (_args) => {
@@ -972,7 +1037,7 @@ void test("a session build that fails on an unreachable GitHub still answers 503
   );
   const base = await startTestServer(t, { gh });
 
-  const response = await fetch(`${base}/api/pr/octo/smoke/7/session`);
+  const response = await fetch(prRoute(base, SMOKE(7), "session"));
   assert.equal(
     response.status,
     503,
@@ -989,7 +1054,7 @@ void test("a systemic gh failure is still a 500, so the client reads it as trans
   gh.respond("!error:gh: Bad credentials (HTTP 401)");
   const base = await startTestServer(t, { gh });
 
-  const response = await fetch(`${base}/api/pr/octo/smoke/7/session`);
+  const response = await fetch(prRoute(base, SMOKE(7), "session"));
   assert.equal(response.status, 500, "an expired token is not a verdict on the PR");
 });
 
@@ -1010,7 +1075,7 @@ void test("a route fails with 404 when an unknown branch target is requested", a
       ...gh,
       github: {
         ...gh.github,
-        pullRequestFor: () =>
+        pullRequestLocated: () =>
           Promise.reject(
             new SubjectNotFoundError('no pull requests found for branch "missing-branch"'),
           ),
@@ -1018,7 +1083,7 @@ void test("a route fails with 404 when an unknown branch target is requested", a
     },
   });
 
-  const response = await fetch(`${base}/api/pr/octo/smoke/1/session`);
+  const response = await fetch(prRoute(base, SMOKE(1), "session"));
   assert.equal(response.status, 404);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const payload = (await response.json()) as { error?: string };
@@ -1031,7 +1096,7 @@ void test("GET .../merge reports an unresolvable PR as a boxError, keeping opera
   gh.respondWhen("MergeBox", JSON.stringify({ data: { repository: { pullRequest: null } } }));
   const base = await startTestServer(t, { gh });
 
-  const response = await fetch(`${base}/api/pr/octo/smoke/1/merge`);
+  const response = await fetch(prRoute(base, SMOKE(1), "merge"));
   assert.equal(response.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const payload = (await response.json()) as {
@@ -1042,4 +1107,24 @@ void test("GET .../merge reports an unresolvable PR as a boxError, keeping opera
   assert.equal(payload.box, null);
   assert.match(payload.boxError?.error ?? "", /could not resolve to a PullRequest: octo\/smoke#1/);
   assert.ok(Array.isArray(payload.operations));
+});
+
+void test("the PR ui-state route bounds the number for GitHub's PRs and local changes alike", async (t) => {
+  useTempStateDir(t);
+  const base = await startTestServer(t);
+  const route = (locator: string): string => `/api/ui-state/pr/${encodeURIComponent(locator)}`;
+  for (const locator of ["github:github.com:octo/purr#7", "testlocal:local:purr#8"]) {
+    assert.equal((await putJson(base, route(locator), { path: "a.ts" })).status, 200, locator);
+  }
+  for (const locator of [
+    "github:github.com:octo/purr#1234567890",
+    "testlocal:local:purr#1234567890",
+  ]) {
+    assert.notEqual((await putJson(base, route(locator), { path: "a.ts" })).status, 200, locator);
+  }
+  const { prs } = await getState(base);
+  assert.deepEqual(Object.keys(prs).toSorted(), [
+    "github:github.com:octo/purr#7",
+    "testlocal:local:purr#8",
+  ]);
 });

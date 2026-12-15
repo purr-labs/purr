@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { PrActingPayload } from "@purr/api-types";
+import { prApiPath, type PrActingPayload } from "@purr/api-types";
 
 import {
   dequeueFromMergeQueue,
@@ -16,21 +16,29 @@ import { actingKey, installPrScope } from "../queries/acting.ts";
 import { authKey, prKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { setIdentityMenuOpenFor, useUi } from "../store.ts";
-import { fixtureRef, makeAuth, resetUi } from "../test/fixtures.tsx";
+import { makeAuth, resetUi, testRef } from "../test/fixtures.tsx";
 import { IdentityChip } from "./IdentityChip.tsx";
 import { IdentityWriteQuestion } from "./IdentityWriteQuestion.tsx";
 import { OpenAsChoices, TabIdentityNotice } from "./TabIdentityNotice.tsx";
 
-const PR = "/api/pr/octo/purr/7";
+// PR scoping reads a provider-named locator (one holding a colon) from the path.
+const ref = testRef(7, { locator: "test:L7" });
+const PR = prApiPath(ref);
+
+const scopes: PrActingPayload["scopes"] = {
+  repo: { key: "octo/purr", label: "octo/purr" },
+  owner: { key: "octo", label: "octo" },
+};
 
 configure({ asyncUtilTimeout: 5000 });
 
 const twoIdentities: PrActingPayload = {
-  userId: "u-hubot",
+  identityKey: "u-hubot",
+  scopes,
   login: "hubot",
   revision: "rev-hubot",
   notice: null,
-  choices: [{ userId: "u-octo", login: "octocat" }],
+  choices: [{ identityKey: "u-octo", login: "octocat" }],
 };
 
 const json = (status: number, body: unknown, rev: string | null): Response =>
@@ -43,7 +51,7 @@ const json = (status: number, body: unknown, rev: string | null): Response =>
   });
 
 const seedActing = (payload: PrActingPayload): void => {
-  queryClient.setQueryData(actingKey(fixtureRef), {
+  queryClient.setQueryData(actingKey(ref), {
     ...payload,
     previousRevision: null,
   });
@@ -52,7 +60,7 @@ const seedActing = (payload: PrActingPayload): void => {
 const renderChip = () =>
   render(
     <QueryClientProvider client={queryClient}>
-      <IdentityChip pr={fixtureRef} />
+      <IdentityChip pr={ref} />
     </QueryClientProvider>,
   );
 
@@ -62,7 +70,7 @@ const findChip = () => screen.findByRole("button", { name: "This tab acts as @hu
 let uninstall: (() => void) | undefined;
 
 beforeEach(() => {
-  resetUi({ pr: fixtureRef, tabs: [fixtureRef], identityMenuOpenFor: null });
+  resetUi({ pr: ref, tabs: [ref], identityMenuOpenFor: null });
   resetDismissStackForTests();
   queryClient.clear();
   uninstall = installPrScope();
@@ -75,8 +83,8 @@ afterEach(() => {
   resetAccountRevisionForTests();
 });
 
-const identity = (userId: string, login: string) => ({
-  userId,
+const identity = (identityKey: string, login: string) => ({
+  identityKey,
   login,
   source: "token" as const,
   status: "available" as const,
@@ -146,11 +154,12 @@ describe("IdentityChip", () => {
 
   it("choosing another identity in the chip menu switches this tab", async () => {
     const switched: PrActingPayload = {
-      userId: "u-octo",
+      identityKey: "u-octo",
+      scopes,
       login: "octocat",
       revision: "rev-octo",
       notice: null,
-      choices: [{ userId: "u-hubot", login: "hubot" }],
+      choices: [{ identityKey: "u-hubot", login: "hubot" }],
     };
     const putBodies: Array<{ url: string; method: string; body: unknown }> = [];
     vi.stubGlobal(
@@ -186,7 +195,7 @@ describe("IdentityChip", () => {
 
     await waitFor(() => {
       expect(putBodies).toEqual([
-        { url: `${PR}/acting`, method: "PUT", body: { userId: "u-octo" } },
+        { url: `${PR}/acting`, method: "PUT", body: { identityKey: "u-octo" } },
       ]);
     });
     await waitFor(() => {
@@ -222,7 +231,7 @@ describe("IdentityChip", () => {
 
     let finishWrite!: () => void;
     const pendingMutation = queryClient.getMutationCache().build(queryClient, {
-      mutationKey: ["pr", prKey(fixtureRef), "comment"],
+      mutationKey: ["pr", prKey(ref), "comment"],
       mutationFn: () =>
         new Promise<void>((resolve) => {
           finishWrite = resolve;
@@ -350,12 +359,12 @@ describe("IdentityChip", () => {
     const { unmount } = renderChip();
     await findChip();
 
-    act(() => setIdentityMenuOpenFor(prKey(fixtureRef)));
+    act(() => setIdentityMenuOpenFor(prKey(ref)));
     expect(await screen.findByRole("menu")).toBeTruthy();
 
     let finishWrite!: () => void;
     const pendingMutation = queryClient.getMutationCache().build(queryClient, {
-      mutationKey: ["pr", prKey(fixtureRef), "comment"],
+      mutationKey: ["pr", prKey(ref), "comment"],
       mutationFn: () =>
         new Promise<void>((resolve) => {
           finishWrite = resolve;
@@ -373,7 +382,7 @@ describe("IdentityChip", () => {
       await run;
     });
 
-    act(() => setIdentityMenuOpenFor(prKey(fixtureRef)));
+    act(() => setIdentityMenuOpenFor(prKey(ref)));
     expect(await screen.findByRole("menu")).toBeTruthy();
     unmount();
     expect(useUi.getState().identityMenuOpenFor).toBeNull();
@@ -430,7 +439,7 @@ describe("IdentityChip", () => {
   });
 
   it("Forget for a repo choice shows only the repo name with owner/repo as title", async () => {
-    const remembered = { scope: "repo" as const, userId: "u-hubot", login: "hubot" };
+    const remembered = { scope: "repo" as const, identityKey: "u-hubot", login: "hubot" };
     const deletes: unknown[] = [];
     vi.stubGlobal(
       "fetch",
@@ -453,11 +462,11 @@ describe("IdentityChip", () => {
     expect(forget.querySelector("[title]")?.getAttribute("title")).toBe("octo/purr");
     fireEvent.click(forget);
 
-    await waitFor(() => expect(deletes).toEqual([{ scope: "repo", userId: "u-hubot" }]));
+    await waitFor(() => expect(deletes).toEqual([{ scope: "repo", identityKey: "u-hubot" }]));
   });
 
   it("Forget forgets an owner-scoped remembered choice", async () => {
-    const remembered = { scope: "owner" as const, userId: "u-hubot", login: "hubot" };
+    const remembered = { scope: "owner" as const, identityKey: "u-hubot", login: "hubot" };
     const deletes: unknown[] = [];
     vi.stubGlobal(
       "fetch",
@@ -484,16 +493,14 @@ describe("IdentityChip", () => {
     );
     fireEvent.click(forget);
 
-    await waitFor(() => expect(deletes).toEqual([{ scope: "owner", userId: "u-hubot" }]));
+    await waitFor(() => expect(deletes).toEqual([{ scope: "owner", identityKey: "u-hubot" }]));
     await waitFor(() =>
-      expect(
-        queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.remembered,
-      ).toBeNull(),
+      expect(queryClient.getQueryData<PrActingPayload>(actingKey(ref))?.remembered).toBeNull(),
     );
   });
 
   it("disables Forget alongside the radio items when a write starts while the menu is still mounted", async () => {
-    const remembered = { scope: "repo" as const, userId: "u-hubot", login: "hubot" };
+    const remembered = { scope: "repo" as const, identityKey: "u-hubot", login: "hubot" };
     const deletes: unknown[] = [];
     vi.stubGlobal(
       "fetch",
@@ -521,7 +528,7 @@ describe("IdentityChip", () => {
 
     let finishWrite!: () => void;
     const pendingMutation = queryClient.getMutationCache().build(queryClient, {
-      mutationKey: ["pr", prKey(fixtureRef), "comment"],
+      mutationKey: ["pr", prKey(ref), "comment"],
       mutationFn: () =>
         new Promise<void>((resolve) => {
           finishWrite = resolve;
@@ -556,7 +563,7 @@ describe("IdentityChip", () => {
   });
 
   it("the chip offers Forget only when a choice is remembered", async () => {
-    const remembered = { scope: "repo" as const, userId: "u-hubot", login: "hubot" };
+    const remembered = { scope: "repo" as const, identityKey: "u-hubot", login: "hubot" };
     const deletes: unknown[] = [];
     vi.stubGlobal(
       "fetch",
@@ -596,7 +603,7 @@ describe("IdentityChip", () => {
     expect(forget.querySelector("[title]")?.getAttribute("title")).toBe("octo/purr");
 
     fireEvent.click(forget);
-    await waitFor(() => expect(deletes).toEqual([{ scope: "repo", userId: "u-hubot" }]));
+    await waitFor(() => expect(deletes).toEqual([{ scope: "repo", identityKey: "u-hubot" }]));
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
     fireEvent.click(chip());
@@ -608,7 +615,8 @@ describe("IdentityChip", () => {
 
   it("with one identity none of the routing UI renders", () => {
     const singleIdentity: PrActingPayload = {
-      userId: "u-octo",
+      identityKey: "u-octo",
+      scopes,
       login: "octocat",
       revision: "rev-octo",
       notice: null,
@@ -616,9 +624,9 @@ describe("IdentityChip", () => {
     };
     const surface = (
       <QueryClientProvider client={queryClient}>
-        <IdentityChip pr={fixtureRef} />
+        <IdentityChip pr={ref} />
         <TabIdentityNotice openAsShown={false} />
-        <OpenAsChoices pr={fixtureRef} offer={true}>
+        <OpenAsChoices pr={ref} offer={true}>
           <button type="button">Try again</button>
         </OpenAsChoices>
         <IdentityWriteQuestion />
@@ -643,10 +651,10 @@ describe("IdentityChip", () => {
     seedActing({
       ...singleIdentity,
       notice: { reason: "default", from: null },
-      remembered: { scope: "repo", userId: "u-octo", login: "octocat" },
+      remembered: { scope: "repo", identityKey: "u-octo", login: "octocat" },
     });
     rerender(surface);
-    act(() => setIdentityMenuOpenFor(prKey(fixtureRef)));
+    act(() => setIdentityMenuOpenFor(prKey(ref)));
 
     expect(container.querySelector("[data-identity-chip]")).toBeNull();
     expect(container.querySelector("[data-identity-sep]")).toBeNull();
@@ -659,18 +667,19 @@ describe("IdentityChip", () => {
 
   it("uses persisted identity color and custom label on the chip and switcher menu", async () => {
     const labeled: PrActingPayload = {
-      userId: "u-mona",
+      identityKey: "u-mona",
+      scopes,
       login: "mona",
       label: "Work",
       color: "coral",
       revision: "rev-mona",
       notice: null,
-      choices: [{ userId: "u-octo", login: "octocat", color: "amber", label: "Personal" }],
+      choices: [{ identityKey: "u-octo", login: "octocat", color: "amber", label: "Personal" }],
     };
     seedActing(labeled);
     render(
       <QueryClientProvider client={queryClient}>
-        <IdentityChip pr={fixtureRef} />
+        <IdentityChip pr={ref} />
       </QueryClientProvider>,
     );
 

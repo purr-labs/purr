@@ -63,6 +63,7 @@ import {
 import { checkAnnotationsQuery, useCheckAnnotations } from "./checkAnnotations.ts";
 import { searchQuery, useSearch } from "./search.ts";
 import { mentionableQuery } from "./mentions.ts";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { userProfileQuery } from "./userProfile.ts";
 import { bootQuery } from "./boot.ts";
 import { recentPrsQuery } from "./recentPrs.ts";
@@ -81,7 +82,6 @@ import {
   mentionableKey,
   mergeBoxKey,
   mergeOperationsKey,
-  prKey,
   prSearchKey,
   rangeViewKey,
   recentPrsKey,
@@ -101,7 +101,6 @@ import {
   jumpToAnnotation,
   refreshPr,
 } from "../actions.ts";
-import { useImageUrlResolver } from "../queries.ts";
 import { useUi } from "../store.ts";
 
 const pr: PrRefPayload = fixtureRef;
@@ -116,7 +115,8 @@ const createWrapper = (client: QueryClient) => {
 
 const makeMergeOp = (overrides?: Partial<MergeOperationView>): MergeOperationView => ({
   opId: "op-1",
-  prKey: `${pr.owner}/${pr.repo}#${pr.number}`,
+  locator: pr.locator,
+  number: pr.number,
   revision: "r1",
   clientToken: "tok-1",
   state: "merged",
@@ -506,7 +506,8 @@ describe("merge, dependencies, search, browse, and global queries", () => {
     it("merge-operation reader settles into its rendering client", async () => {
       const op = {
         opId: "review-op",
-        prKey: prKey(pr),
+        locator: pr.locator,
+        number: pr.number,
         revision: "r1",
         clientToken: "t",
         state: "merged" as const,
@@ -621,7 +622,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
     it("a commit tab searches its commit through the repository route, keeping the previous results while the next query loads", async () => {
       queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
       useUi.setState({
-        activeCommit: { owner: "octo", repo: "other", oid: "c0ffee", parent: "p2", tab: "t1" },
+        activeCommit: { repoPath: "octo/other", oid: "c0ffee", parent: "p2", tab: "t1" },
       });
       const urls: string[] = [];
       let release: (() => void) | null = null;
@@ -676,7 +677,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
     it("a commit tab on its first parent sends no parent; leaving it returns to the PR route", async () => {
       queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
       useUi.setState({
-        activeCommit: { owner: "octo", repo: "purr", oid: "c0ffee", tab: "t1" },
+        activeCommit: { repoPath: "octo/purr", oid: "c0ffee", tab: "t1" },
       });
       const urls: string[] = [];
       vi.stubGlobal(
@@ -702,12 +703,10 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       await act(async () => {
         useUi.setState({ activeCommit: null });
       });
-      await waitFor(() =>
-        expect(urls.some((u) => u.startsWith("/api/pr/octo/purr/7/search"))).toBe(true),
-      );
+      await waitFor(() => expect(urls.some((u) => u.startsWith("/api/pr/L1/search"))).toBe(true));
     });
 
-    it("definition lookups take the PR route in the PR's repository and the repository route elsewhere", async () => {
+    it("definition lookups take the PR route in the PR's repository, the PR's repo read for another, and the repository route in a global commit tab", async () => {
       queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
       const urls: string[] = [];
       vi.stubGlobal(
@@ -725,19 +724,22 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       const base = { commit: "c1", scope: "head", path: "a.ts", line: 2, column: 4 };
       const r = renderHook(({ p }) => useDefinition(p), {
         wrapper: createWrapper(queryClient),
-        initialProps: { p: { ...base, owner: "octo", repo: "purr" } as typeof base },
+        initialProps: { p: { ...base, repoPath: "octo/purr" } as typeof base },
       });
       await waitFor(() => expect(r.result.current.isSuccess).toBe(true));
-      expect(urls.at(-1)).toMatch(/^\/api\/pr\/octo\/purr\/7\/definition\?/);
+      expect(urls.at(-1)).toMatch(/^\/api\/pr\/L1\/definition\?/);
 
-      // A file of another repository, opened beside the PR.
-      r.rerender({ p: { ...base, owner: "octo", repo: "lib" } as typeof base });
-      await waitFor(() => expect(urls.at(-1)).toMatch(/^\/api\/repos\/octo\/lib\/definition\?/));
+      // A file of another repository, opened beside the PR: still read as the PR (the server
+      // answers repo-mismatch), never globally.
+      r.rerender({ p: { ...base, repoPath: "octo/lib" } as typeof base });
+      await waitFor(() =>
+        expect(urls.at(-1)).toMatch(/^\/api\/pr\/L1\/repo\/octo\/lib\/definition\?/),
+      );
 
       // A commit tab: its repository, with the diff's commit and parent.
       await act(async () => {
         useUi.setState({
-          activeCommit: { owner: "octo", repo: "purr", oid: "c0ffee", parent: "p2", tab: "t1" },
+          activeCommit: { repoPath: "octo/purr", oid: "c0ffee", parent: "p2", tab: "t1" },
         });
       });
       r.rerender({
@@ -806,7 +808,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         wrapper: createWrapper(queryClient),
       });
 
-      const def = dependencyInsightQuery(item.lookup!, item.previousLookup, { ref: pr });
+      const def = dependencyInsightQuery(pr, item.lookup!, item.previousLookup);
       const q = queryClient.getQueryCache().find({ queryKey: def.queryKey });
       expect(q?.meta).toMatchObject({ class: "on-demand", account: "github" });
     });
@@ -911,44 +913,6 @@ describe("merge, dependencies, search, browse, and global queries", () => {
 
       await waitFor(() => expect(r.result.current.data?.head).toBe("B"));
     });
-
-    it("relative PR image URLs carry the pinned snapshot on the raw route", () => {
-      queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
-      const r = renderHook(() => useImageUrlResolver(), { wrapper: createWrapper(queryClient) });
-      const url = new URL(r.result.current("./image.png"), "http://localhost");
-      expect(url.searchParams.get("snapshot")).toBe("A");
-    });
-
-    it("boot-host image resolver observes updates without bootstrapping", async () => {
-      const fetchMock = vi.fn(() => new Promise(() => {}));
-      vi.stubGlobal("fetch", fetchMock);
-
-      queryClient.setQueryData(bootQuery().queryKey, {
-        host: "github.com",
-        initialPr: null,
-        currentRepo: null,
-        viewer: "octocat",
-        historyPolicy: "eager",
-      });
-      const r = renderHook(() => useImageUrlResolver(), { wrapper: createWrapper(queryClient) });
-
-      const asset = "https://acme.ghe.com/user-attachments/assets/id";
-      expect(r.result.current(asset)).toBe(asset);
-
-      await act(async () => {
-        queryClient.setQueryData(bootQuery().queryKey, {
-          host: "acme.ghe.com",
-          initialPr: null,
-          currentRepo: null,
-          viewer: "octocat",
-          historyPolicy: "eager",
-        });
-        await new Promise((res) => setTimeout(res, 0));
-      });
-
-      expect(r.result.current(asset)).toContain("/api/asset-proxy?");
-      expect(fetchMock).not.toHaveBeenCalled();
-    });
   });
 
   describe("Search: session adoption and resolution reaction", () => {
@@ -982,7 +946,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       expect(client.getQueryState(key)?.isInvalidated).toBe(false);
 
       act(() => {
-        refreshMovedScope(`${pr.owner}/${pr.repo}#${pr.number}`, "head", "snap-1");
+        refreshMovedScope(pr.locator, "head", "snap-1");
       });
 
       expect(client.getQueryState(key)?.isInvalidated).toBe(true);
@@ -1171,15 +1135,17 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       expect(browsePrsQuery(bParams).queryKey).toEqual(browseKey(bParams));
       expect(browsePrsQuery(bParams).meta.class).toBe("on-demand");
 
-      expect(userProfileQuery("Octocat").queryKey).toEqual(userProfileKey("Octocat"));
-      expect(userProfileQuery("Octocat").meta.class).toBe("on-demand");
+      expect(userProfileQuery(GLOBAL_READ_SCOPE, "Octocat").queryKey).toEqual(
+        userProfileKey(GLOBAL_READ_SCOPE, "Octocat"),
+      );
+      expect(userProfileQuery(GLOBAL_READ_SCOPE, "Octocat").meta.class).toBe("on-demand");
 
       expect(mentionableQuery(pr, "dev").queryKey).toEqual(mentionableKey(pr, "dev"));
       expect(mentionableQuery(pr, "dev").meta.class).toBe("on-demand");
 
       const lookup = { ecosystem: "npm", name: "foo", version: "1.0.0", range: "^1.0.0" };
-      expect(dependencyInsightQuery(lookup).queryKey).toEqual(dependencyInsightKey(lookup));
-      expect(dependencyInsightQuery(lookup).meta.class).toBe("on-demand");
+      expect(dependencyInsightQuery(pr, lookup).queryKey).toEqual(dependencyInsightKey(pr, lookup));
+      expect(dependencyInsightQuery(pr, lookup).meta.class).toBe("on-demand");
     });
   });
 });

@@ -78,9 +78,7 @@ export type CourtInputs = Pick<
   | "reviewRequests"
   | "latestReviews"
   | "lastCommitAt"
-> & {
-  owner?: string;
-};
+>;
 
 const REVIEW_STATES = ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"] as const;
 
@@ -102,7 +100,7 @@ const isStale = (submittedAt: string, lastCommitAt: string | null): boolean =>
  */
 /**
  * A team-only request (`team`, no `login`) as a synthetic pseudo-login,
- * `"team:<slug>"` — GAP #3 (see the module doc): §3.6 promises a team
+ * `"team:<org>/<slug>"` — GAP #3 (see the module doc): §3.6 promises a team
  * request counts as "you" under the Review-requested filter specifically
  * (GitHub already resolved membership server-side for THAT query), but this
  * pure adapter has no active filter to consult and no team-membership
@@ -113,8 +111,7 @@ const isStale = (submittedAt: string, lastCommitAt: string | null): boolean =>
  * silently falling through to R11 ("no reviewers requested yet"), which is
  * a wrong verdict, not just an imprecise one.
  */
-const teamPseudoLogin = (slug: string, owner?: string): string =>
-  owner && !slug.includes("/") ? `team:${owner}/${slug}` : `team:${slug}`;
+const teamPseudoLogin = (team: string): string => `team:${team}`;
 
 /**
  * Mirrors `src/reviewState.ts`'s own `LATEST_REVIEW_STATES` (fixed there for
@@ -134,7 +131,7 @@ const LATEST_REVIEW_STATES = new Set<ReviewerState>(["APPROVED", "CHANGES_REQUES
 const toReviewState = (pr: CourtInputs): ReviewStatePayload => {
   const requestedLogins = pr.reviewRequests.flatMap((request) => {
     if (request.login) return [request.login];
-    if (request.team) return [teamPseudoLogin(request.team, pr.owner)];
+    if (request.team) return [teamPseudoLogin(request.team)];
     return [];
   });
 

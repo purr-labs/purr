@@ -9,14 +9,14 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { MentionablePayload, PrRefPayload } from "@purr/api-types";
+import type { MentionablePayload, PrLocated } from "@purr/api-types";
 import { api } from "../api.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { mentionableDisabledKey, mentionableKey } from "./keys.ts";
-import { useRoutedPr } from "./session.ts";
+import { useCapabilityRefused, useRoutedPr } from "./session.ts";
 
 export const mentionableQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   query: string,
   revision?: string | null,
 ): QueryDef<MentionablePayload, DefaultError, ReturnType<typeof mentionableKey>> =>
@@ -45,15 +45,17 @@ export const useMentionable = (
   const pr = useRoutedPr();
   const client = useQueryClient();
   const account = useActivePrRevision(pr);
+  // Not asked where the provider is known to have no people to mention.
+  const peopleRefused = useCapabilityRefused("people");
   const options = useMemo(() => {
     if (!pr) return mentionableDisabledQueryOptions(query);
     const q = mentionableQuery(pr, query, account);
     return {
       ...q,
       placeholderData: () => previousGithubData<MentionablePayload>(client, q.queryKey),
-      enabled: enabled && account !== undefined,
+      enabled: enabled && account !== undefined && !peopleRefused,
     };
-  }, [enabled, pr, query, client, account]);
+  }, [enabled, pr, query, client, account, peopleRefused]);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<MentionablePayload>);

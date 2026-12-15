@@ -1,4 +1,6 @@
 import { test, type TestContext } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,22 +12,28 @@ import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { SessionPayload } from "@purr/api-types";
 import { testOwners, testLedger, emptyReviewState } from "./helpers/ledger.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import type { PrRef } from "../src/sessions.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's route prefix on github.com, named by its locator as the client names it. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 const fakeSession = (
   ref: PrRef,
   ledger = testLedger(emptyReviewState()),
   scope = createDisposerScope(),
-): Session => {
+): GitHubSession => {
   const account = fakeAccount();
   return {
     snapshotId: "snapshot-test",
     repo: `${ref.owner}/${ref.repo}`,
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       number: ref.number,
       commits: [],
       statusCheckRollup: [],
@@ -33,7 +41,7 @@ const fakeSession = (
       latestReviews: [],
       assignees: [],
       files: [],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     head: "head",
     base: "base",
     state: ledger.state,
@@ -41,7 +49,7 @@ const fakeSession = (
     dir: "/tmp/fake",
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 };
 
@@ -77,7 +85,11 @@ void test("isGone is checked before any cache hit", async () => {
       },
     },
     testOwners(),
-    { youLogins: () => undefined, scope: createDisposerScope() },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      scope: createDisposerScope(),
+    },
   );
 
   // 1. Open succeeds and caches in memory
@@ -172,7 +184,7 @@ void test("restart with a saved session whose clone is gone: local-copy-gone, on
   t.after(() => restartedOnline.close());
   const addr = restartedOnline.address();
   assert.ok(addr && typeof addr !== "string");
-  const prUrl = `http://127.0.0.1:${addr.port}/api/pr/octo/smoke/1`;
+  const prUrl = `http://127.0.0.1:${addr.port}${prRoute("octo", "smoke", 1)}`;
 
   // Online: local-copy-gone, no rebuild
   const onlineCallsBefore = prServer.gh.requests().length;
@@ -227,7 +239,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
     t.after(() => restarted.close());
     const addr = restarted.address();
     assert.ok(addr && typeof addr !== "string");
-    const res = await fetch(`http://127.0.0.1:${addr.port}/api/pr/octo/smoke/1/session`);
+    const res = await fetch(`http://127.0.0.1:${addr.port}${prRoute("octo", "smoke", 1)}/session`);
     assert.equal(res.status, 503);
     const body = await json<{ code: string }>(res);
     assert.equal(body.code, "local-copy-gone");
@@ -268,7 +280,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
     t.after(() => restarted.close());
     const addr = restarted.address();
     assert.ok(addr && typeof addr !== "string");
-    const res = await fetch(`http://127.0.0.1:${addr.port}/api/pr/octo/smoke/1/session`);
+    const res = await fetch(`http://127.0.0.1:${addr.port}${prRoute("octo", "smoke", 1)}/session`);
     assert.equal(res.status, 503);
     const body = await json<{ code: string }>(res);
     assert.equal(body.code, "local-copy-gone");
@@ -306,7 +318,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
     t.after(() => restarted.close());
     const addr = restarted.address();
     assert.ok(addr && typeof addr !== "string");
-    const res = await fetch(`http://127.0.0.1:${addr.port}/api/pr/octo/smoke/1/session`);
+    const res = await fetch(`http://127.0.0.1:${addr.port}${prRoute("octo", "smoke", 1)}/session`);
     assert.equal(res.status, 503);
     const body = await json<{ code: string }>(res);
     assert.equal(body.code, "local-copy-gone");
@@ -355,7 +367,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
     t.after(() => restarted.close());
     const addr = restarted.address();
     assert.ok(addr && typeof addr !== "string");
-    const res = await fetch(`http://127.0.0.1:${addr.port}/api/pr/octo/smoke/1/session`);
+    const res = await fetch(`http://127.0.0.1:${addr.port}${prRoute("octo", "smoke", 1)}/session`);
     assert.equal(res.status, 503);
     const body = await json<{ code: string }>(res);
     assert.equal(body.code, "local-copy-gone");
@@ -365,7 +377,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
   // 5. Merge commits cannot be warmed
   {
     const ref = { owner: "octo", repo: "smoke", number: 1 };
-    const dummySession: Session = fakeSession(ref);
+    const dummySession: GitHubSession = fakeSession(ref);
     let openCount = 0;
     const manager = createSessionManager(
       async (_r, ledger) => {
@@ -383,6 +395,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
       },
       testOwners(),
       {
+        capabilities: PROVIDER_COLUMNS.github,
         youLogins: () => undefined,
         scope: createDisposerScope(),
         warmMergeCommits: () => {
@@ -420,6 +433,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
       },
       testOwners(),
       {
+        capabilities: PROVIDER_COLUMNS.github,
         youLogins: () => undefined,
         scope,
         warmMergeCommits: async () => {
@@ -500,7 +514,7 @@ void test("a principal mismatch still behaves exactly as today in this commit", 
   assert.ok(addr && typeof addr !== "string");
 
   // Principal mismatch restores the saved session with viewerStale: true, without a fresh build!
-  const res = await fetch(`http://127.0.0.1:${addr.port}/api/pr/octo/smoke/1/session`);
+  const res = await fetch(`http://127.0.0.1:${addr.port}${prRoute("octo", "smoke", 1)}/session`);
   assert.equal(res.status, 200, "principal mismatch restores without asking");
   assert.equal(
     freshBuilds,
@@ -560,7 +574,7 @@ void test("mismatch with missing clone marks gone and preserves old file", async
       },
     },
     testOwners(),
-    { youLogins: () => undefined, github: gh.github, scope },
+    { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, github: gh.github, scope },
   );
   await assert.rejects(manager.open(ref), LocalCopyGoneError);
   assert.equal(builds, 0);
@@ -633,7 +647,7 @@ void test("gone Refresh does not rebuild while known offline", async (t) => {
   gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
   const addr = server.address();
   assert.ok(addr && typeof addr !== "string");
-  const res = await fetch(`http://127.0.0.1:${addr.port}/api/pr/octo/smoke/1/refresh`, {
+  const res = await fetch(`http://127.0.0.1:${addr.port}${prRoute("octo", "smoke", 1)}/refresh`, {
     method: "POST",
   });
   assert.equal(res.status, 503);
@@ -684,7 +698,7 @@ void test("startup with an explicit lost-copy PR must still serve the Refresh UI
   assert.ok(server.listening);
   const addr = server.address();
   assert.ok(addr && typeof addr !== "string");
-  const res = await fetch(`http://127.0.0.1:${addr.port}/api/pr/octo/smoke/1/session`);
+  const res = await fetch(`http://127.0.0.1:${addr.port}${prRoute("octo", "smoke", 1)}/session`);
   assert.equal(res.status, 503);
   const body: unknown = await res.json();
   assert.ok(body && typeof body === "object" && "code" in body);

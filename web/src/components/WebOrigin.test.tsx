@@ -5,9 +5,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { PrRevisionProvider } from "./PrRevisionProvider.tsx";
 import { resetAccountRevisionForTests } from "../api.ts";
-import { authQuery, useAuth, WebOriginContext } from "../queries/auth.ts";
+import { authQuery, useAuth, useWebUrl, WebOriginContext } from "../queries/auth.ts";
 import { useBoot } from "../queries/boot.ts";
-import { makeAuth } from "../test/fixtures.tsx";
+import { makeAuth, resetUi } from "../test/fixtures.tsx";
 
 const ENTERPRISE = "https://ghe.example:8443";
 
@@ -32,6 +32,7 @@ describe("WebOriginContext", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     resetAccountRevisionForTests();
+    resetUi({ pr: null, tabs: [] });
   });
 
   it("at the root, is the cached auth answer's origin, undefined while nothing is cached", async () => {
@@ -80,5 +81,42 @@ describe("WebOriginContext", () => {
     await waitFor(() => expect(origin()).toBe(ENTERPRISE));
     expect(booted).toBe(false);
     expect(fetchSpy.mock.calls.some(([url]) => url.endsWith("/api/boot"))).toBe(true);
+  });
+
+  it("useWebUrl suppresses links when the active PR ref has webLinks: false", () => {
+    const client = new QueryClient();
+    client.setQueryData(authQuery().queryKey, makeAuth({ webOrigin: "https://github.com" }));
+    const Builder = (): ReactNode => {
+      const build = useWebUrl();
+      return <output aria-label="built">{build ? build("/acme/api/pull/10") : "none"}</output>;
+    };
+    const built = () => screen.getByRole("status", { name: "built" }).textContent;
+    const baseRef = {
+      locator: "test:acme/api#10",
+      repoPath: "acme/api",
+      repoName: "api",
+      repoOwner: "acme",
+      number: 10,
+    };
+
+    resetUi({ pr: { ...baseRef, webLinks: false }, tabs: [{ ...baseRef, webLinks: false }] });
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <PrRevisionProvider>
+          <Builder />
+        </PrRevisionProvider>
+      </QueryClientProvider>,
+    );
+    expect(built()).toBe("none");
+
+    resetUi({ pr: { ...baseRef, webLinks: true }, tabs: [{ ...baseRef, webLinks: true }] });
+    rerender(
+      <QueryClientProvider client={client}>
+        <PrRevisionProvider>
+          <Builder />
+        </PrRevisionProvider>
+      </QueryClientProvider>,
+    );
+    expect(built()).toBe("https://github.com/acme/api/pull/10");
   });
 });

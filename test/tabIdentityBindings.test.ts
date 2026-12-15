@@ -13,7 +13,6 @@ import {
   type IdentityContext,
   type SessionIdentity,
 } from "../src/identityContexts.ts";
-import { refKey } from "../src/processStamps.ts";
 import { pollerOf } from "../src/server.ts";
 import type { PrRef } from "../src/sessions.ts";
 import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./helpers/fakeGitHub.ts";
@@ -38,6 +37,11 @@ import {
   type SingleIdentity,
 } from "./helpers/multiAccountServer.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
+import { siblingPrUrl } from "./helpers/prServer.ts";
+
+/** `userId`'s identity key on github.com, spelled out as the wire names it. */
+const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
 
 const asOctocat: SessionIdentity = { userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
@@ -54,7 +58,7 @@ const codeOf = async (response: Response): Promise<unknown> => {
 
 /** Seeds one of each per-PR controller key a test can set for `ref`. */
 const seedKeys = (controllers: ReturnType<typeof hooksOf>["controllers"], ref: PrRef): void => {
-  const key = refKey(ref);
+  const key = legacyKey(ref);
   controllers.boundedAckTokens.set(key, "token");
   controllers.lastCompletedFingerprints.set(`${key}@abc`, "fingerprint");
   controllers.reviewRefreshFailing.add(key);
@@ -63,7 +67,7 @@ const seedKeys = (controllers: ReturnType<typeof hooksOf>["controllers"], ref: P
 
 /** The per-PR controller maps still holding a key of `ref`. */
 const keysLeft = (controllers: ReturnType<typeof hooksOf>["controllers"], ref: PrRef): string[] => {
-  const key = refKey(ref);
+  const key = legacyKey(ref);
   const ofRef = (k: string): boolean => k === key || k.startsWith(`${key}@`);
   return [
     ...([...controllers.boundedAckTokens.keys()].some(ofRef) ? ["boundedAckTokens"] : []),
@@ -105,7 +109,7 @@ const signOut = async (s: SingleIdentity): Promise<void> => {
 
 const prRef = (number: number): PrRef => ({ owner: "octo", repo: "smoke", number });
 
-const named = (userId: string): RequestInit => ({ headers: { "x-purr-identity": userId } });
+const named = (userId: string): RequestInit => ({ headers: { "x-purr-identity": keyOf(userId) } });
 
 const viewerReviewsOf = (gh: FakeGitHub, ctx: IdentityContext) =>
   getOrCreateAppDispatch(ctx.github, gh.connectivity, { owns: () => true }).viewerReviews;
@@ -155,8 +159,8 @@ void test("one identity, token rejected: PR routes answer signed-out and no pinn
   await eventually(() => s.gh.account.state().kind === "signed-out", "signed out");
   const reads = s.gh.account.secretReads();
   // The default's reset cleared PR 1's keys (its next opens seed fresh fingerprints).
-  assert.equal(controllers.boundedAckTokens.has(refKey(s.ref)), false);
-  assert.equal(controllers.lastCompletedFingerprints.has(`${refKey(s.ref)}@abc`), false);
+  assert.equal(controllers.boundedAckTokens.has(legacyKey(s.ref)), false);
+  assert.equal(controllers.lastCompletedFingerprints.has(`${legacyKey(s.ref)}@abc`), false);
 
   for (const init of [undefined, named("U_octocat")]) {
     const res = await fetch(`${s.pr}/review?refresh=1`, init);
@@ -268,9 +272,9 @@ void test("a provisional binding is moved silently by the first request naming a
   assert.equal((await fetch(`${s.pr}/session`)).status, 200);
   readyPr2(s.root, s.head.oid);
   answerBuildAs(s.gh, 2, s.head.oid, "octocat");
-  // An <img> raw read names no identity.
-  const raw = await fetch(`${s.pr2}/raw?path=file.txt&rev=${s.head.oid}`);
-  assert.equal(raw.status, 200, await raw.clone().text());
+  // A read naming no identity binds it provisionally.
+  const read = await fetch(`${s.pr2}/session`);
+  assert.equal(read.status, 200, await read.clone().text());
   assert.deepEqual(s.hook.identityOf(ref2), asOctocat);
 
   answerBuildAs(s.gh, 2, s.head.oid, hubot.login);
@@ -363,8 +367,8 @@ void test("one identity signed out: a restored tab naming the default user answe
 
   // PRs 2 and 3 were never opened in this process: a restored tab's first request names
   // the default user (PR 2); one restored from an old file names none (PR 3, today).
-  const pr2 = s.pr.replace(/\/1$/, "/2");
-  const pr3 = s.pr.replace(/\/1$/, "/3");
+  const pr2 = siblingPrUrl(s.pr, 2);
+  const pr3 = siblingPrUrl(s.pr, 3);
   const acting = await fetch(`${pr2}/acting`, named("U_octocat"));
   const unnamed = await fetch(`${pr3}/acting`);
   assert.equal(acting.status, unnamed.status, await acting.clone().text());
@@ -384,7 +388,7 @@ void test("one identity replaced by another: a restored tab naming the old user 
   // Restored before the change: PR 1's first read names octocat, as remembered.
   const first = await fetch(`${s.pr}/acting`, named("U_octocat"));
   assert.equal(first.status, 200, await first.clone().text());
-  assert.equal((await actingOf(first)).userId, "U_octocat");
+  assert.equal((await actingOf(first)).identityKey, keyOf("U_octocat"));
   assert.equal(hook.servedBy(s.ref), s.identities.default);
 
   s.knowToken("token_hubot", { id: "U_hubot", login: "hubot" });
@@ -394,17 +398,17 @@ void test("one identity replaced by another: a restored tab naming the old user 
   const reread = await fetch(`${s.pr}/acting`, named("U_octocat"));
   assert.equal(reread.status, 200, await reread.clone().text());
   const answer = await actingOf(reread);
-  assert.equal(answer.userId, "U_hubot", "followed in place");
+  assert.equal(answer.identityKey, keyOf("U_hubot"), "followed in place");
   assert.equal(answer.notice, null, "no notice");
   assert.deepEqual(answer.choices, []);
   assert.equal(hook.servedBy(s.ref), s.identities.default);
 
   // Restored after the change: PR 2 remembers octocat, who is no longer stored.
-  const pr2 = s.pr.replace(/\/1$/, "/2");
+  const pr2 = siblingPrUrl(s.pr, 2);
   const restored = await fetch(`${pr2}/acting`, named("U_octocat"));
   assert.equal(restored.status, 200, await restored.clone().text());
   const restoredAnswer = await actingOf(restored);
-  assert.equal(restoredAnswer.userId, "U_hubot");
+  assert.equal(restoredAnswer.identityKey, keyOf("U_hubot"));
   assert.equal(restoredAnswer.notice, null, "no notice");
   assert.equal(hook.notice(prRef(2)), null);
   assert.equal(s.identities.live().length, 1, "no pinned context exists");
@@ -452,12 +456,12 @@ void test("a migrated PR keeps no state captured from the default account", asyn
   const s = await startTwoIdentities(t, "purr-tab-migrated-state-");
   const entry1 = s.sessions.peekEntry(s.ref1);
   assert.ok(entry1);
-  assert.ok(viewerReviewsOf(s.gh, s.identities.default).peek(refKey(s.ref1)));
+  assert.ok(viewerReviewsOf(s.gh, s.identities.default).peek(legacyKey(s.ref1)));
   seedKeys(s.controllers, s.ref1);
   // Commit checks tagged with the default's generation, which a fresh pinned account repeats.
   const sentinel = "f".repeat(40);
   entry1.session.commitChecks = new Map([
-    [sentinel, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
+    [sentinel, [{ kind: "run", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
   ]);
   entry1.session.commitChecksGeneration = s.gh.account.generation();
 
@@ -465,7 +469,7 @@ void test("a migrated PR keeps no state captured from the default account", asyn
 
   assert.deepEqual(keysLeft(s.controllers, s.ref1), [], "no per-PR key survives");
   assert.equal(s.sessions.peekEntry(s.ref1), undefined, "its session left memory");
-  assert.equal(viewerReviewsOf(s.gh, s.identities.default).peek(refKey(s.ref1)), undefined);
+  assert.equal(viewerReviewsOf(s.gh, s.identities.default).peek(legacyKey(s.ref1)), undefined);
   assert.equal(s.hook.servedBy(s.ref1), null);
 
   answerBuildAs(s.gh, 1, s.head.oid, "octocat");
@@ -692,11 +696,11 @@ void test("a key made while a PR is bound but unrecorded is reset by the context
   // A background acknowledgement builds octocat's context and takes a token for PR 1.
   const pinnedOctocat = s.identities.contextFor(asOctocat);
   await pinnedOctocat.account.ready;
-  s.controllers.boundedAckTokens.set(refKey(s.ref1), "token");
+  s.controllers.boundedAckTokens.set(legacyKey(s.ref1), "token");
 
   const lease = await pinnedOctocat.account.lease();
   await pinnedOctocat.account.reportUnauthorized(lease, fingerprint("token_octocat"));
-  assert.equal(s.controllers.boundedAckTokens.has(refKey(s.ref1)), false);
+  assert.equal(s.controllers.boundedAckTokens.has(legacyKey(s.ref1)), false);
 });
 
 void test("a re-route with no other usable identity sets no notice", async (t) => {
@@ -723,7 +727,7 @@ void test("a re-route with no other usable identity sets no notice", async (t) =
 
 void test("a PR the default's change moves off it loses what the default held for it", async (t) => {
   const s = await startTwoIdentities(t, "purr-tab-owned-once-");
-  const key = refKey(s.ref1);
+  const key = legacyKey(s.ref1);
   s.server.mergesInFlight.set(key, { writer: s.gh.account });
   s.controllers.boundedAckTokens.set(key, "token");
   const poller = pollerOf(s.server);
@@ -787,7 +791,7 @@ void test("a PR bound to a signed-out non-active identity answers identity-signe
 
 void test("a stale session dropped by a current open leaves the old identity no viewer slice or per-PR keys", async (t) => {
   const s = await startTwoIdentities(t, "purr-tab-stale-drop-");
-  assert.ok(viewerReviewsOf(s.gh, s.hubotCtx).peek(refKey(ref2)), "hubot holds PR 2's slice");
+  assert.ok(viewerReviewsOf(s.gh, s.hubotCtx).peek(legacyKey(ref2)), "hubot holds PR 2's slice");
   seedKeys(s.controllers, ref2);
   // A resolution that raced this test moved PR 2 to octocat; hubot's session is still open.
   s.hook.bind(ref2, asOctocat);
@@ -795,10 +799,10 @@ void test("a stale session dropped by a current open leaves the old identity no 
   const res = await fetch(`${s.pr2}/review`, named("U_octocat"));
   assert.equal(res.status, 200, await res.clone().text());
   assert.equal(s.sessions.peekEntry(ref2)?.session.account, s.gh.account);
-  assert.equal(viewerReviewsOf(s.gh, s.hubotCtx).peek(refKey(ref2)), undefined);
-  assert.equal(s.controllers.boundedAckTokens.has(refKey(ref2)), false);
-  assert.equal(s.controllers.reviewRefreshFailing.has(refKey(ref2)), false);
-  assert.equal(s.controllers.rollupRefreshFailing.has(refKey(ref2)), false);
+  assert.equal(viewerReviewsOf(s.gh, s.hubotCtx).peek(legacyKey(ref2)), undefined);
+  assert.equal(s.controllers.boundedAckTokens.has(legacyKey(ref2)), false);
+  assert.equal(s.controllers.reviewRefreshFailing.has(legacyKey(ref2)), false);
+  assert.equal(s.controllers.rollupRefreshFailing.has(legacyKey(ref2)), false);
 });
 
 // The resolution rule and bindings, without a server ----------------------------------------
@@ -856,7 +860,7 @@ void test("migrateDefault has a signed-out default's PRs follow its new user in 
   await gh.account.ready;
   const left: string[] = [];
   const bindings = createSessionBindings(gh.identities, {
-    leave: (ref) => left.push(refKey(ref)),
+    leave: (ref) => left.push(legacyKey(ref)),
   });
   await bindings.resolve(prRef(1));
   await gh.account.activateIdentity(hubot.userId);
@@ -871,7 +875,7 @@ void test("resolve has a signed-out default's PR follow its new user in place be
   await gh.account.ready;
   const left: string[] = [];
   const bindings = createSessionBindings(gh.identities, {
-    leave: (ref) => left.push(refKey(ref)),
+    leave: (ref) => left.push(legacyKey(ref)),
   });
   await bindings.resolve(prRef(1));
   const lease = await gh.account.lease();
@@ -890,7 +894,7 @@ void test("resolve moves a PR off a record that no longer serves its user, witho
   await gh.account.ready;
   const left: [string, IdentityContext | null][] = [];
   const bindings = createSessionBindings(gh.identities, {
-    leave: (ref, from) => left.push([refKey(ref), from]),
+    leave: (ref, from) => left.push([legacyKey(ref), from]),
   });
   const ref = { owner: "octo", repo: "smoke", number: 1 };
   assert.equal(await bindings.resolve(ref), gh.identities.default);
@@ -900,7 +904,7 @@ void test("resolve moves a PR off a record that no longer serves its user, witho
   gh.account.identities();
   const ctx = await bindings.resolve(ref);
   assert.deepEqual(ctx.kind, { pinned: "U_octocat" });
-  assert.deepEqual(left, [[refKey(ref), gh.identities.default]]);
+  assert.deepEqual(left, [[legacyKey(ref), gh.identities.default]]);
   assert.equal(bindings.servedBy(ref), ctx);
   assert.deepEqual(bindings.servedRefs(gh.identities.default), []);
 });
@@ -910,7 +914,7 @@ void test("migrateDefault moves only PRs whose user is still stored and no longe
   await gh.account.ready;
   const left: string[] = [];
   const bindings = createSessionBindings(gh.identities, {
-    leave: (ref) => left.push(refKey(ref)),
+    leave: (ref) => left.push(legacyKey(ref)),
   });
   await bindings.resolve(prRef(1));
   await bindings.resolve(prRef(2), asHubot);
@@ -919,7 +923,7 @@ void test("migrateDefault moves only PRs whose user is still stored and no longe
 
   await gh.account.activateIdentity(carol.userId);
   // Carol's record is pinned, so only PR 1 (octocat, recorded on the default) moves.
-  assert.deepEqual(bindings.migrateDefault("U_octocat").map(refKey), [refKey(prRef(1))]);
-  assert.deepEqual(left, [refKey(prRef(1))]);
+  assert.deepEqual(bindings.migrateDefault("U_octocat").map(legacyKey), [legacyKey(prRef(1))]);
+  assert.deepEqual(left, [legacyKey(prRef(1))]);
   assert.deepEqual(bindings.migrateDefault("U_octocat"), [], "idempotent");
 });

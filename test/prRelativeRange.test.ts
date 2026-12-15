@@ -17,6 +17,8 @@ import { requireKnownRev } from "../src/server.ts";
 import * as git from "../src/git.ts";
 import * as marks from "../src/marks.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 
 void test("prRelative range", async (t) => {
   const root = tmpDir(t, "purr-range-");
@@ -258,7 +260,7 @@ void test("HTTP route for replayed range", async (t) => {
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const baseUrl = `http://127.0.0.1:${address.port}`;
-  const pr = `${baseUrl}/api/pr/octo/prrel/1`;
+  const pr = `${baseUrl}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "prrel", number: 1 }) })}`;
 
   gh.respond(
     rawPrResponse({
