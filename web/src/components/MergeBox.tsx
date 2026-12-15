@@ -36,6 +36,7 @@ import {
   mergePullRequest,
   rebaseStack,
   refresh,
+  setPrDraft,
   updateBranch,
 } from "../actions.ts";
 import { ApiError } from "../api.ts";
@@ -44,6 +45,7 @@ import { newClientToken } from "../lib/mergeOperations.ts";
 import {
   autoMergeKey,
   deleteBranchKey,
+  prDraftStateKey,
   dequeueKey,
   mergeKey,
   rebaseStackKey,
@@ -99,6 +101,7 @@ import { hasDetails, prPagePath } from "../lib/prRef.ts";
 const mergeBoxRecipe = sva({
   slots: [
     "box",
+    "toDraft",
     "note",
     "stale",
     "staleRow",
@@ -164,6 +167,13 @@ const mergeBoxRecipe = sva({
       gap: "3",
     },
     explainer: {
+      fontSize: "caption",
+      color: "text.muted",
+    },
+    toDraft: {
+      display: "flex",
+      alignItems: "center",
+      gap: "3",
       fontSize: "caption",
       color: "text.muted",
     },
@@ -952,6 +962,7 @@ export const MergeBox = (): ReactNode => {
   const updateBusy = useInflight(pr ? updateBranchKey(pr) : null);
   const rebaseBusy = useInflight(pr ? rebaseStackKey(pr) : null);
   const refreshing = useInflight(pr ? refreshKey(pr) : null);
+  const draftBusy = useInflight(pr ? prDraftStateKey(pr) : null);
   const branchWriteBusy = mergeBusy || autoMergeBusy || updateBusy || rebaseBusy || refreshing;
   const [updateMethod, setUpdateMethod] = useState<UpdateBranchMethod>("MERGE");
 
@@ -1157,6 +1168,17 @@ export const MergeBox = (): ReactNode => {
   const bypassShown =
     !view.startHidden && view.bypass.offered && (view.kind === "merge" || view.kind === "queue");
   const presentation = view.presentation;
+  // Draft/ready is offered to whoever can write here, on an open PR only. The checks read
+  // carries an in-flight draft change at once; the box's own read catches up after.
+  const isDraft = checks?.isDraft ?? payload.isDraft;
+  const draftOffer: "ready" | "draft" | null =
+    !payload.writeAccess || payload.prState !== "OPEN"
+      ? null
+      : isDraft
+        ? "ready"
+        : view.kind === "merge"
+          ? "draft"
+          : null;
 
   return (
     <section data-merge-box="" className={mergeClasses.box} aria-label={`Merge #${pr.number}`}>
@@ -1172,6 +1194,32 @@ export const MergeBox = (): ReactNode => {
           <span className={mergeStripDetailClass}>{view.strip.detail}</span>
         )}
       </div>
+
+      {draftOffer === "ready" && (
+        <div className={mergeClasses.actions}>
+          <Button variant="primary" disabled={draftBusy} onClick={() => void setPrDraft(false)}>
+            <ButtonProgress
+              busy={draftBusy}
+              idleLabel="Ready for review"
+              busyLabel="Marking ready…"
+            />
+          </Button>
+        </div>
+      )}
+
+      {draftOffer === "draft" && (
+        <div className={mergeClasses.toDraft}>
+          <span>Still in progress?</span>
+          <Button
+            variant="quiet"
+            size="sm"
+            disabled={draftBusy || branchWriteBusy}
+            onClick={() => void setPrDraft(true)}
+          >
+            <ButtonProgress busy={draftBusy} idleLabel="Convert to draft" busyLabel="Converting…" />
+          </Button>
+        </div>
+      )}
 
       {view.autoMergeNotice !== null && (
         <div className={cx(mergeClasses.note, mergeClasses.autoMerge)}>

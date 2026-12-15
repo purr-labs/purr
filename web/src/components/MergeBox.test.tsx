@@ -2054,3 +2054,42 @@ describe("merge confirm row names the identity", () => {
     expect(screen.queryByText(/^as @/)).toBeNull();
   });
 });
+
+describe("draft and ready", () => {
+  const draftCalls = (): Parameters<StubbedFetch>[] =>
+    fetchSpy.mock.calls.filter(([url]) => url.endsWith("/review/draft"));
+  const bodyOf = (call: Parameters<StubbedFetch> | undefined): unknown => {
+    const body = call?.[1]?.body;
+    if (typeof body !== "string") throw new Error("expected a JSON string body");
+    return JSON.parse(body);
+  };
+
+  it("offers Ready for review on a draft and marks it ready", async () => {
+    renderBox(makeMergeBox({ isDraft: true, gate: "draft", canMerge: false }));
+    expect(screen.queryByRole("button", { name: "Convert to draft" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Ready for review" }));
+    await waitFor(() => expect(draftCalls()).toHaveLength(1));
+    expect(bodyOf(draftCalls()[0])).toEqual({ draft: false });
+  });
+
+  it("offers Convert to draft on an open PR and converts it", async () => {
+    renderBox();
+    expect(screen.queryByRole("button", { name: "Ready for review" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Convert to draft" }));
+    await waitFor(() => expect(draftCalls()).toHaveLength(1));
+    expect(bodyOf(draftCalls()[0])).toEqual({ draft: true });
+  });
+
+  it("offers neither without write access", () => {
+    renderBox(makeMergeBox({ writeAccess: false }));
+    expect(screen.queryByRole("button", { name: "Convert to draft" })).toBeNull();
+    renderBox(makeMergeBox({ writeAccess: false, isDraft: true, gate: "draft" }));
+    expect(screen.queryByRole("button", { name: "Ready for review" })).toBeNull();
+  });
+
+  it("offers neither once merged", () => {
+    renderBox(makeMergeBox({ prState: "MERGED", gate: "merged", canMerge: false }));
+    expect(screen.queryByRole("button", { name: "Convert to draft" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ready for review" })).toBeNull();
+  });
+});

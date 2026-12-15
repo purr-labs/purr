@@ -113,6 +113,7 @@ import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { inboxFilterInForce, inboxItems, matchesFilter, nextUnresolvedAfter } from "./lib/inbox.ts";
 import {
   assigneeKey,
+  prDraftStateKey,
   autoMergeKey,
   dequeueKey,
   deleteBranchKey,
@@ -3982,6 +3983,27 @@ const removeAssigneeOn = async (pr: PrLocated, login: string): Promise<void> => 
   } catch (error) {
     failureToast("Unassign failed", error);
   }
+};
+
+const setPrDraftOn = async (pr: PrLocated, draft: boolean): Promise<void> => {
+  try {
+    await runChecksMutation(
+      queryClient,
+      pr,
+      { kind: "draft", draft },
+      (binding) => post<PrChecksPayload>(prUrl(pr, "/review/draft"), { draft }, binding),
+      "draft",
+    );
+    toast(draft ? "Converted to draft" : "Marked ready for review");
+  } catch (error) {
+    failureToast("Couldn't change draft state", error);
+  }
+};
+
+/** Marks the active PR ready for review (`false`) or converts it to a draft (`true`). */
+export const setPrDraft = (draft: boolean): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(prDraftStateKey(pr), () => setPrDraftOn(pr, draft));
 };
 
 /** Unassigns `login` from the PR — the assignees popover's "×" row. */

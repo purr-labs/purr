@@ -331,3 +331,42 @@ it.each([false, true])(
     vi.unstubAllGlobals();
   },
 );
+
+it("shows a pending draft edit at once and drops it once a stamped read confirms it", async () => {
+  const client = queryClient;
+  client.clear();
+  client.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "s" }));
+  const base = { ...makeChecksPayload(), stamp: { epoch: 1, revision: 1 }, isDraft: true };
+  client.setQueryData(checksQuery(fixtureRef).queryKey, base);
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const { result, rerender, unmount } = renderHook(
+    ({ data }) => useChecksProjection(fixtureRef, data),
+    { wrapper, initialProps: { data: base } },
+  );
+  const answer = Promise.withResolvers<
+    typeof base & { ackStamp: { epoch: number; revision: number } }
+  >();
+  let write: Promise<unknown>;
+  act(() => {
+    write = runChecksMutation(
+      client,
+      fixtureRef,
+      { kind: "draft", draft: false },
+      () => answer.promise,
+    );
+  });
+  await waitFor(() => expect(result.current.isDraft).toBe(false));
+  await act(async () => {
+    answer.resolve({ ...base, ackStamp: { epoch: 1, revision: 2 } });
+    await write;
+  });
+  expect(result.current.isDraft).toBe(false);
+  const confirmed = { ...base, stamp: { epoch: 1, revision: 2 }, isDraft: false };
+  client.setQueryData(checksQuery(fixtureRef).queryKey, confirmed);
+  rerender({ data: confirmed });
+  await waitFor(() => expect(client.getMutationCache().getAll()).toHaveLength(0));
+  expect(result.current.isDraft).toBe(false);
+  unmount();
+  client.clear();
+});
