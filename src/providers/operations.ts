@@ -480,6 +480,8 @@ export interface ChangeOperations {
    * comment. Refused where the column has no `reactions`.
    */
   react(commentId: string, content: ReactionContent, on: boolean): Promise<void>;
+  /** The current body of a review comment, conversation comment or review, by id. */
+  commentBody(id: string): Promise<string>;
   /** Edits a conversation comment to `body`. */
   editConversationComment(commentId: string, body: string): Promise<void>;
   /** Deletes a conversation comment. */

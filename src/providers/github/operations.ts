@@ -113,6 +113,7 @@ export type GitHubOperationsClient = Pick<
   | "updateIssueComment"
   | "deleteIssueComment"
   | "getPullRequestBody"
+  | "commentBody"
   | "updatePullRequestBody"
   | "markPullRequestReadyForReview"
   | "convertPullRequestToDraft"
@@ -494,6 +495,7 @@ export const githubChangeOperations = (
       requireCapability(capabilities, "reactions");
       await (on ? gh.addReaction(commentId, content) : gh.removeReaction(commentId, content));
     },
+    commentBody: (id) => gh.commentBody(id),
     editConversationComment: (commentId, body) => gh.updateIssueComment(commentId, body),
     deleteConversationComment: (commentId) => gh.deleteIssueComment(commentId),
     description: async () => gh.getPullRequestBody((await target()).pullRequestId),

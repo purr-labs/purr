@@ -1507,11 +1507,20 @@ export const asReviewCommentBody = (body: unknown): ReviewCommentBody => {
 export interface CommentEditBody {
   id: string;
   body: string;
+  /** The body the edit was made from; a comment that has changed since is refused. */
+  base?: string;
 }
 
 export const asCommentEditBody = (body: unknown): CommentEditBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
-  return { id: requireString(body.id, "id"), body: requireString(body.body, "body") };
+  if (body.base !== undefined && typeof body.base !== "string") {
+    throw new BadRequest("expected string property 'base'");
+  }
+  return {
+    id: requireString(body.id, "id"),
+    body: requireString(body.body, "body"),
+    ...(body.base !== undefined ? { base: body.base } : {}),
+  };
 };
 
 export type DescriptionBody = DescriptionPatchBody;
@@ -1539,6 +1548,30 @@ export class DescriptionConflictError extends Error {
 }
 
 export const normalizeLineEndings = (s: string): string => s.replace(/\r\n/g, "\n");
+
+/** A comment or review-body edit made from a body that has changed since (409 `comment-changed`). */
+export class CommentConflictError extends Error {
+  readonly current: string;
+  readonly code = "comment-changed";
+  constructor(current: string) {
+    super("This comment changed since it was loaded");
+    this.name = "CommentConflictError";
+    this.current = current;
+  }
+}
+
+/** Refuses an edit of comment `id` made from `base` when its body is no longer `base`. */
+const refuseStaleComment = async (
+  change: Pick<ChangeOperations, "commentBody">,
+  id: string,
+  base: string | undefined,
+): Promise<void> => {
+  if (base === undefined) return;
+  const current = await change.commentBody(id);
+  if (normalizeLineEndings(current) !== normalizeLineEndings(base)) {
+    throw new CommentConflictError(current);
+  }
+};
 
 /** DELETE review/comments — delete one comment by node id. */
 export interface CommentDeleteBody {
@@ -11199,20 +11232,22 @@ export const startServer = async ({
         session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
           settleOperation(op, entry, carriedReceipt, async () => {
             const session = entry.session;
-            const { id, body: text } = asCommentEditBody(body);
+            const { id, body: text, base } = asCommentEditBody(body);
             // A local (unsynced) comment's edit is an outbox write — no GitHub
             // round-trip, so it works offline AND online (a kept syncError entry).
             if (outbox.isLocalId(id)) {
               return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text });
             }
             requireOnline();
+            const change = changeOperationsOf(session, gh!, hostCapabilities());
+            await refuseStaleComment(change, id, base);
             // Works on pending AND published comments (verified live) — GitHub
             // itself rejects edits the viewer isn't allowed, and that rejection is
             // surfaced as the error response; purr can't know the viewer better
             // than gh's own auth does. Editing a published comment bumps the PR's
             // `updatedAt` (a pending one doesn't), so acknowledge best-effort.
             await withOwnMutation(ref, async () => {
-              await changeOperationsOf(session, gh!, hostCapabilities()).editComment(id, text);
+              await change.editComment(id, text);
               await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
             });
             return acknowledgeAndReadReview(entry, ref, lease!);
@@ -11220,8 +11255,12 @@ export const startServer = async ({
       },
       local: {
         write: async (session, body) => {
-          const { id, body: text } = asCommentEditBody(body);
-          await localSessions.write(session, () => session.source.operations.editComment(id, text));
+          const { id, body: text, base } = asCommentEditBody(body);
+          const ops = session.source.operations;
+          await localSessions.write(session, async () => {
+            await refuseStaleComment(ops, id, base);
+            await ops.editComment(id, text);
+          });
           return acknowledgeLocalWrite(session);
         },
       },
@@ -11683,21 +11722,20 @@ export const startServer = async ({
         session: async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
           settleOperation(op, entry, carriedReceipt, async () => {
             const session = entry.session;
-            const { id, body: text } = asCommentEditBody(body);
+            const { id, body: text, base } = asCommentEditBody(body);
             // Local (unsynced) conversation comments edit in the outbox, same as
             // local review comments do in PATCH review/comments above.
             if (outbox.isLocalId(id)) {
               return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text });
             }
             requireOnline();
+            const change = changeOperationsOf(session, gh!, hostCapabilities());
+            await refuseStaleComment(change, id, base);
             // Same trust model as PATCH review/comments: GitHub enforces who may
             // edit (mirrored client-side by `viewerCanUpdate`); its rejection is
             // the error surface.
             await withOwnMutation(ref, async () => {
-              await changeOperationsOf(session, gh!, hostCapabilities()).editConversationComment(
-                id,
-                text,
-              );
+              await change.editConversationComment(id, text);
               await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
             });
             return acknowledgeAndReadReview(entry, ref, lease!);
@@ -11705,10 +11743,12 @@ export const startServer = async ({
       },
       local: {
         write: async (session, body) => {
-          const { id, body: text } = asCommentEditBody(body);
-          await localSessions.write(session, () =>
-            session.source.operations.editConversationComment(id, text),
-          );
+          const { id, body: text, base } = asCommentEditBody(body);
+          const ops = session.source.operations;
+          await localSessions.write(session, async () => {
+            await refuseStaleComment(ops, id, base);
+            await ops.editConversationComment(id, text);
+          });
           return acknowledgeLocalWrite(session);
         },
       },
@@ -11753,13 +11793,12 @@ export const startServer = async ({
       github: {
         session: async (entry, ref, _url, body, _scopes, op, _req, gh, lease) =>
           settleOperation(op, entry, carriedReceipt, async () => {
-            const { id, body: text } = asCommentEditBody(body);
+            const { id, body: text, base } = asCommentEditBody(body);
             requireOnline();
+            const change = changeOperationsOf(entry.session, gh!, hostCapabilities());
+            await refuseStaleComment(change, id, base);
             await withOwnMutation(ref, async () => {
-              await changeOperationsOf(entry.session, gh!, hostCapabilities()).setReviewBody(
-                id,
-                text,
-              );
+              await change.setReviewBody(id, text);
               await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
             });
             return acknowledgeAndReadReview(entry, ref, lease!);
@@ -12653,8 +12692,11 @@ export const startServer = async ({
     },
 
     /** Marks the PR ready for review (`{ draft: false }`) or converts it to draft (`{ draft: true }`). */
+    // Offered from the merge box only, so it needs `merge`. Not `draftState` here: a route
+    // without a local handler takes its `needs` away from local changes, and a local change
+    // still shows draft state. `setDraft` refuses without `draftState` before any request.
     "POST review/draft": {
-      needs: ["draftState"],
+      needs: ["merge"],
       mutation: "github",
       github: {
         session: async (
@@ -14799,6 +14841,9 @@ export const startServer = async ({
       }
       if (error instanceof BusyError) {
         return sendJson(res, 409, { error: message, code: "busy" });
+      }
+      if (error instanceof CommentConflictError) {
+        return sendJson(res, 409, { error: message, code: error.code, current: error.current });
       }
       if (error instanceof DescriptionConflictError) {
         return sendJson(res, 409, {

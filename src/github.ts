@@ -5548,6 +5548,33 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       return body;
     };
 
+    /** The current body of a conversation comment, review comment or review, by node id. */
+    const commentBody = async (id: string): Promise<string> => {
+      const lease = await getLease();
+      const response = await graphql<{ node?: { body?: string } | null }>(
+        lease,
+        `
+          query PurrCommentBody($id: ID!) {
+            node(id: $id) {
+              ... on IssueComment {
+                body
+              }
+              ... on PullRequestReviewComment {
+                body
+              }
+              ... on PullRequestReview {
+                body
+              }
+            }
+          }
+        `,
+        { id },
+      );
+      const body = response.data?.node?.body;
+      if (typeof body !== "string") throw new Error(`Comment ${id} has no readable body`);
+      return body;
+    };
+
     /**
      * Updates the pull request's body description.
      */
@@ -6991,6 +7018,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       resolveReviewThread,
       unresolveReviewThread,
       getPullRequestBody,
+      commentBody,
       updatePullRequestBody,
       markPullRequestReadyForReview,
       convertPullRequestToDraft,
