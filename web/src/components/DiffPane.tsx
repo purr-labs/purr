@@ -3419,7 +3419,9 @@ const useSettledBlobLines = (
   const oldBlob = oldSide?.blob ?? null;
   const oldWhitespace = oldSide?.whitespace;
   const oldRequests = useMemo(() => {
-    if (oldHunks === undefined || oldWhitespace === undefined) return null;
+    if (oldHunks === undefined || oldWhitespace === undefined || lineRequests.length === 0) {
+      return null;
+    }
     const spans = hunkNewSpans(oldHunks);
     return lineRequests.map((request) => oldSideRequest(spans, request, oldBlob, oldWhitespace));
   }, [lineRequests, oldHunks, oldBlob, oldWhitespace]);

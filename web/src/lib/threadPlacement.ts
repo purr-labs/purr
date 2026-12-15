@@ -1115,12 +1115,15 @@ export interface HunkNewSpan {
 /** `hunkNewSpans` once per hunks array: every region's `oldSideRequest` reads it. */
 export const hunkNewSpans = (hunks: readonly DiffHunk[]): HunkNewSpan[] =>
   hunks.map((hunk) => {
-    const span = hunkSpan(hunk);
+    // One walk of the hunk's rows (`hunkSpan`/`hunkStart` would each take one).
+    const len = hunkLengths(hunk);
+    const endOld = len.old === 0 ? hunk.oldStart : hunk.oldStart + len.old - 1;
+    const endNew = len.new === 0 ? hunk.newStart : hunk.newStart + len.new - 1;
     return {
-      hasNew: hunkLengths(hunk).new > 0,
-      startNew: hunkStart(hunk).startNew,
-      endNew: span.endNew,
-      delta: span.nextNew - span.nextOld,
+      hasNew: len.new > 0,
+      startNew: len.new === 0 ? hunk.newStart + 1 : hunk.newStart,
+      endNew,
+      delta: endNew + 1 - (endOld + 1),
     };
   });
 
