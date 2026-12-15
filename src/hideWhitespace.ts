@@ -218,6 +218,12 @@ export const hideWhitespace = (
   for (const hunk of hunks) {
     for (const row of hunk.lines) if (row.newNumber !== null) oldTexts.delete(row.newNumber);
   }
+  const plainModification =
+    shown.status === "modified" &&
+    shown.oldPath === shown.path &&
+    shown.oldMode === shown.newMode &&
+    !shown.binary;
+  if (hunks.length === 0 && plainModification) return { file: null, outcome: "emptied" };
   const file: DiffFile = {
     ...shown,
     hunks,
@@ -226,11 +232,5 @@ export const hideWhitespace = (
     whitespace,
     ...(oldTexts.size === 0 ? {} : { pairedOldText: Object.fromEntries(oldTexts) }),
   };
-  if (hunks.length > 0) return { file, outcome: "reduced" };
-  const plainModification =
-    shown.status === "modified" &&
-    shown.oldPath === shown.path &&
-    shown.oldMode === shown.newMode &&
-    !shown.binary;
-  return { file: plainModification ? null : file, outcome: "emptied" };
+  return { file, outcome: hunks.length > 0 ? "reduced" : "emptied" };
 };

@@ -37,6 +37,10 @@ export const whitespaceMarks = (file: Pick<DiffFile, "whitespace">): WhitespaceM
       ? "except-trailing"
       : "all";
 
+/** A row's text as `side` shows it: a context row's old side may differ (`DiffLine.oldText`). */
+export const lineTextOn = (line: Pick<DiffLine, "text" | "oldText">, side: Side): string =>
+  side === "LEFT" ? (line.oldText ?? line.text) : line.text;
+
 /**
  * Per lines array and whitespace setting, with the length the array had:
  * thread placement builds merged hunks by pushing onto a fresh array, so a
@@ -55,10 +59,6 @@ const layouts: Record<
  * this one answer, and the cache hands every re-render the same pair and
  * marks references (the rows' memo props must stay stable).
  */
-/** A row's text as `side` shows it: a context row's old side may differ (`DiffLine.oldText`). */
-export const lineTextOn = (line: Pick<DiffLine, "text" | "oldText">, side: Side): string =>
-  side === "LEFT" ? (line.oldText ?? line.text) : line.text;
-
 export const hunkLayout = (
   lines: readonly DiffLine[],
   whitespace: WhitespaceMarks = "all",
