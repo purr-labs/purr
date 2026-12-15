@@ -24,15 +24,7 @@ import type {
 } from "@purr/api-types";
 
 import { identityKey } from "./identityKeys.ts";
-import { normalizeHost } from "../../account/hostProfile.ts";
-import {
-  legacyKey,
-  locator,
-  refFromLegacyKey,
-  refFromLocator,
-  stackKey,
-  type PrKeyRef,
-} from "./prKeys.ts";
+import { legacyKey, locator, refFromLegacyKey, stackKey, type PrKeyRef } from "./prKeys.ts";
 
 /** A server value carrying a ref, as the wire carries it: `PrRefPayload` in place of the ref. */
 export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & PrRefPayload;
@@ -42,7 +34,7 @@ export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & 
  * every other field kept. Undefined when no locator names it (`locator`): an answer leaves such
  * a ref out rather than send a PR the client could not address or compare.
  */
-export const wireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<T> | undefined => {
+export const githubWireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<T> | undefined => {
   const located = locator(host, ref);
   if (located === undefined) return undefined;
   const { owner, repo, number, ...rest } = ref;
@@ -54,13 +46,15 @@ export const wireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<T> | u
     repoOwner: owner,
     number,
     ...rest,
+    // A GitHub PR is opened as a GitHub account.
+    needsAccount: true,
   };
 };
 
-/** Each of `refs` on the wire (`wireRef`), in order, leaving out any no locator names. */
-export const wireRefs = <T extends PrKeyRef>(host: string, refs: readonly T[]): WireOf<T>[] =>
+/** Each of `refs` on the wire (`githubWireRef`), in order, leaving out any no locator names. */
+export const githubWireRefs = <T extends PrKeyRef>(host: string, refs: readonly T[]): WireOf<T>[] =>
   refs.flatMap((ref) => {
-    const wired = wireRef(host, ref);
+    const wired = githubWireRef(host, ref);
     return wired === undefined ? [] : [wired];
   });
 
@@ -120,15 +114,20 @@ export const wireIdentities = (
   asked: readonly AskedPr[],
   payload: PrIdentitiesPayload<PrStackRead>,
 ): PrIdentitiesPayload => {
-  const byKey = new Map(asked.map((pr) => [legacyKey(pr.ref), pr]));
+  // Every spelling asked for one PR (a locator, a text reference, a case variant) gets its answer.
+  const byKey = new Map<string, AskedPr[]>();
+  for (const pr of asked) {
+    const key = legacyKey(pr.ref);
+    byKey.set(key, [...(byKey.get(key) ?? []), pr]);
+  }
   const identities: Record<string, PrIdentity> = {};
   for (const [key, identity] of Object.entries(payload.identities)) {
-    const pr = byKey.get(key);
-    if (pr)
+    for (const pr of byKey.get(key) ?? []) {
       identities[pr.locator] = withWireStack<PrIdentity<PrStackRead>, PrStackRead, PrStack>(
         identity,
         (stack) => wireStack(host, pr.ref, stack),
       );
+    }
   }
   const { inaccessible, ...rest } = payload;
   return {
@@ -137,10 +136,9 @@ export const wireIdentities = (
     ...(inaccessible === undefined
       ? {}
       : {
-          inaccessible: inaccessible.flatMap((key) => {
-            const pr = byKey.get(key);
-            return pr ? [pr.locator] : [];
-          }),
+          inaccessible: inaccessible.flatMap((key) =>
+            (byKey.get(key) ?? []).map((pr) => pr.locator),
+          ),
         }),
   };
 };
@@ -221,7 +219,7 @@ export const browseWithKeys = (
 ): BrowsePayload => ({
   ...payload,
   rows: payload.rows.flatMap((row) => {
-    const wired = wireRef(host, row);
+    const wired = githubWireRef(host, row);
     return wired === undefined
       ? []
       : [
@@ -303,13 +301,4 @@ export const wireMergeOp = <T extends { prKey: string }>(
   return ref === null || located === undefined
     ? undefined
     : { locator: located, number: ref.number, ...rest };
-};
-
-/**
- * What a request names by a locator, on the server serving `host`: the PR, or null for a locator
- * that is invalid or names another host. The one way a locator from the client becomes a ref.
- */
-export const refOfLocator = (host: string, value: string): PrKeyRef | null => {
-  const located = refFromLocator(value);
-  return located !== null && located.host === normalizeHost(host) ? located.ref : null;
 };

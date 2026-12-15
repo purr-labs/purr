@@ -21,7 +21,7 @@ import { mapBounded } from "./mapBounded.ts";
 import * as marks from "./marks.ts";
 import type { DiffFileInput } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
-import type { Session } from "./review.ts";
+import { isGitHubSession, type Session } from "./review.ts";
 import { pathOf } from "./reviewWrites.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
 import { ABSENT_BLOB } from "./state.ts";
@@ -273,10 +273,15 @@ export const planCarryOver = async (
   let unreachable = false;
   if (absent.size > 0 && env.online && !env.shallow) {
     for (const oid of absent) {
-      const outcome = await git.fetchOidOutcome(oid, dir, {
-        account: session.account,
-        scope: session.owner?.scope,
-      });
+      // A change its own provider serves asks that provider, holding no identity.
+      const outcome = isGitHubSession(session)
+        ? await git.fetchOidOutcome(oid, dir, {
+            account: session.account,
+            scope: session.owner.scope,
+          })
+        : (await session.source.fetchCommit(dir, oid))
+          ? "fetched"
+          : "failed";
       if (outcome === "fetched") absent.delete(oid);
       if (outcome === "unreachable") {
         unreachable = true;

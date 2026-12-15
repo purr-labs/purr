@@ -47,6 +47,7 @@ import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
+import { changeKey } from "./providers/dispatch.ts";
 import type { RecordFields } from "./ledger.ts";
 import {
   prepareTransaction,
@@ -116,9 +117,15 @@ export interface ReviewWriteResult {
   committed: number;
 }
 
-/** The key Undo transactions are held under: one per PR, stable across session rebuilds. */
+/**
+ * The key Undo transactions and the write lane are held under: one per change, stable across
+ * session rebuilds, and the key its ledger publishes Undo under (`changeKey`), so a local change
+ * and a GitHub PR showing the same owner, repo and number never share one.
+ */
 export const reviewKey = (session: Session): string =>
-  legacyKeyOfSlug(session.repo, session.pr.number);
+  review.isGitHubSession(session)
+    ? legacyKeyOfSlug(session.repo, session.pr.number)
+    : changeKey(session.change);
 
 type Shape = { status: FileStatus; path: string; oldPath?: string | null };
 
@@ -500,7 +507,13 @@ const writeChains = new Map<string, Promise<unknown>>();
 /** Writers waiting or running, per PR. */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: review write chain depth counters
 const writeDepth = new Map<string, number>();
-const serialized = <T>(session: Session, run: () => Promise<T>): Promise<T> => {
+/**
+ * Runs `run` in the change's write lane: once every writer queued ahead of it settled. A review
+ * write enters it through `applyReviewWrite`; a local change's provider writes (its threads, its
+ * pending review, its declared operations) enter it here, exactly once each, never around
+ * `applyReviewWrite` (which would wait on itself).
+ */
+export const serialized = <T>(session: Session, run: () => Promise<T>): Promise<T> => {
   const key = reviewKey(session);
   writeDepth.set(key, (writeDepth.get(key) ?? 0) + 1);
   const next = (writeChains.get(key) ?? Promise.resolve()).then(run, run);
@@ -526,12 +539,18 @@ export const queuedReviewWrites = (session: Session): number =>
  * Applies one review write. Throws `BadRequest` (nothing written) for a
  * malformed scope, stale revisions, or a path outside the scope's diff.
  * Serialized with the PR's other review writers; the stale-revision check runs
- * once the write holds its turn.
+ * once the write holds its turn, after `first` (what must hold before it: a local change's
+ * session made current).
  */
 export const applyReviewWrite = (
   session: Session,
   write: ReviewWrite,
-): Promise<ReviewWriteResult> => serialized(session, () => applyReviewWriteNow(session, write));
+  first?: () => Promise<unknown>,
+): Promise<ReviewWriteResult> =>
+  serialized(session, async () => {
+    await first?.();
+    return applyReviewWriteNow(session, write);
+  });
 
 /**
  * A write decided once it holds its turn: `decide` sees the records every

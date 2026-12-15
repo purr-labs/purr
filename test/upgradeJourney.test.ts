@@ -89,8 +89,11 @@ type Pr = { owner: string; repo: string; number: number };
 // builders (`builtKeys`); what it expects back is spelled out on its own (`wireKeys`), so the
 // journey pins the spelling too. The recordings' own helpers speak the recorded builds' shapes.
 const HOST = "github.com";
-/** A tab as this build stores and serves it. */
-const tabOf = (pr: Pr, host = HOST) => located(pr, host);
+/** A tab as this build stores and serves it: the ref's wire fields, without `needsAccount`. */
+const tabOf = (pr: Pr, host = HOST) => {
+  const { locator, repoPath, repoName, repoOwner, number } = located(pr, host);
+  return { locator, repoPath, repoName, repoOwner, number };
+};
 /** `userId`'s identity key as an answer names it. */
 const keyOf = (userId: string, host = HOST): string => keyed({ userId }, host).identityKey;
 /** `userId`'s identity key as a request names it. */

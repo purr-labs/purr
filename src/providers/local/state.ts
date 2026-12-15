@@ -1,0 +1,400 @@
+// A local provider's durable state of one change, in the change's own state directory: one metadata
+// file is the authority, holding the provider's data and the refs it says its origin's refs stand
+// at. A change number holds refs only under its own prefix in the origin its name shares
+// (`localChangeRefPrefix`), each holding a complete object id in the origin's format and moved
+// itself, never through a symbolic ref; every ref move names where the ref must stand first, so a
+// ref something else moved fails the move instead of being overwritten. An operation records its
+// intent (the whole state it moves to) first, then moves the refs in one `update-ref` transaction,
+// then writes the data and clears the intent. A process stopped in between leaves the intent
+// behind; `recover`, run on the next acquisition before the change is served, finishes it once
+// every ref stands where the metadata or the intent says, and puts every ref back where the
+// metadata says.
+//
+// Operations run in the change's write lane, under its ownership, so one process at a time
+// writes here and its writes never interleave.
+
+import { randomUUID } from "node:crypto";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { gitOrNull, gitText } from "../../git.ts";
+import {
+  ensureLocalChangeDir,
+  localChangeDir,
+  localChangeFiles,
+  localChangeRefPrefix,
+  localOriginDir,
+  requireCanonical,
+} from "./namespace.ts";
+
+/** What may follow a change's ref prefix: plain path components. */
+const OWN_REF_TAIL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
+
+/** The provider's data and its refs (full ref name → oid) at one moment. */
+export interface LocalStateSnapshot<T> {
+  readonly data: T;
+  readonly refs: Readonly<Record<string, string>>;
+}
+
+/** The metadata file: the state, and the one it is moving to while an operation runs. */
+interface Meta<T> extends LocalStateSnapshot<T> {
+  readonly intent?: LocalStateSnapshot<T>;
+}
+
+/** Whether `value` is a state's shape: its data and refs naming oids. */
+const isSnapshot = (value: unknown): value is LocalStateSnapshot<unknown> =>
+  typeof value === "object" &&
+  value !== null &&
+  "data" in value &&
+  "refs" in value &&
+  typeof value.refs === "object" &&
+  value.refs !== null &&
+  Object.values(value.refs).every((oid) => typeof oid === "string");
+
+/** Whether `value` is the metadata file's shape: a state, and maybe the intent it moves to. */
+const isMeta = (value: unknown): value is Meta<unknown> =>
+  isSnapshot(value) &&
+  (!("intent" in value) || value.intent === undefined || isSnapshot(value.intent));
+
+/** Whether two refs maps name the same refs at the same oids. */
+const sameRefs = (
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean =>
+  Object.keys(a).length === Object.keys(b).length &&
+  Object.entries(a).every(([ref, oid]) => b[ref] === oid);
+
+/** Whether two states hold the same data (as the metadata file stores it) and refs. */
+const sameState = (a: LocalStateSnapshot<unknown>, b: LocalStateSnapshot<unknown>): boolean =>
+  JSON.stringify(a.data) === JSON.stringify(b.data) && sameRefs(a.refs, b.refs);
+
+/**
+ * An operation failed, and what is on disk shows it committed: the metadata at its state, or its
+ * intent standing with every ref already moved, for recovery to finish. What failed is `cause`.
+ */
+export class LocalStateCommittedError extends Error {
+  override readonly cause: unknown;
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "LocalStateCommittedError";
+    this.cause = cause;
+  }
+}
+
+/**
+ * An operation failed, and what is on disk shows it neither committed nor refused: its intent
+ * stands, its refs are not where it moves them, and it could be neither rolled back nor finished.
+ * What first failed is `cause`; what failed resolving it is `failures`.
+ */
+export class LocalStateUnresolvedError extends Error {
+  override readonly cause: unknown;
+  readonly failures: readonly unknown[];
+  constructor(cause: unknown, failures: readonly unknown[]) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "LocalStateUnresolvedError";
+    this.cause = cause;
+    this.failures = failures;
+  }
+}
+
+/** Whether `error`, or an error it was raised for (its `cause`s), is a committed operation's. */
+export const committedInLocalState = (error: unknown): boolean => {
+  for (let at: unknown = error; at instanceof Error; at = at.cause) {
+    if (at instanceof LocalStateCommittedError) return true;
+  }
+  return false;
+};
+
+/** Whether `error`, or an error it was raised for (its `cause`s), is an unresolved operation's. */
+export const unresolvedInLocalState = (error: unknown): boolean => {
+  for (let at: unknown = error; at instanceof Error; at = at.cause) {
+    if (at instanceof LocalStateUnresolvedError) return true;
+  }
+  return false;
+};
+
+/** Hooks a test parks or stops an operation at. */
+export interface LocalStateHooks {
+  /** Runs once an operation's intent is recorded, before any ref moves. */
+  afterIntent?: () => Promise<void>;
+  /** Runs once an operation's refs moved, before its data is written and its intent cleared. */
+  afterRefs?: () => Promise<void>;
+  /**
+   * Runs as a failed operation's metadata is rolled back, before its intent is removed: failing,
+   * it stands for that rollback's write failing.
+   */
+  beforeRollback?: () => Promise<void>;
+}
+
+export interface LocalChangeState<T> {
+  /** The state as the metadata holds it now (an unfinished intent not included). */
+  read(): LocalStateSnapshot<T>;
+  /**
+   * Moves the state to what `next` answers for the current one: intent, refs, data, in that
+   * order. An unfinished intent is finished first. Answers the new state. A failure is resolved
+   * from what is then on disk: refused (rethrown) once the operation is rolled back, intent and
+   * all; `LocalStateCommittedError` once it is finished, or its refs moved; otherwise
+   * `LocalStateUnresolvedError`.
+   */
+  transact(
+    next: (current: LocalStateSnapshot<T>) => LocalStateSnapshot<T>,
+  ): Promise<LocalStateSnapshot<T>>;
+  /** Finishes an unfinished intent, then puts every ref the metadata names where it says. */
+  recover(): Promise<void>;
+}
+
+/**
+ * Change `number` of `provider`'s `name`: its durable state, in its namespace's state directory,
+ * with refs in the provider's origin for `name` (`localOriginDir`). `initial` is the state before
+ * anything was stored.
+ */
+export const openLocalChangeState = <T>(
+  provider: string,
+  name: string,
+  number: number,
+  initial: () => LocalStateSnapshot<T>,
+  hooks: LocalStateHooks = {},
+): LocalChangeState<T> => {
+  const file = localChangeFiles(provider, name, number).provider;
+  const origin = localOriginDir(provider, name);
+  const prefix = localChangeRefPrefix(number);
+
+  /**
+   * The metadata file's text; null only when it does not exist (`ENOENT`). Any other failure to
+   * read it (an inaccessible directory among them) is thrown, never taken for "nothing stored".
+   */
+  const readStored = (): string | null => {
+    requireCanonical(file);
+    try {
+      return readFileSync(file, "utf8");
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+      throw error;
+    }
+  };
+
+  const readMeta = (): Meta<T> => {
+    const stored = readStored();
+    if (stored === null) return initial();
+    const parsed: unknown = JSON.parse(stored);
+    if (!isMeta(parsed)) throw new Error(`${file} does not hold a local change's state`);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- shape checked; its data is written by this provider's own `writeMeta` alone
+    return parsed as Meta<T>;
+  };
+
+  const writeMeta = (meta: Meta<T>): void => {
+    // Checked before the directory is made, so nothing is written where a link would lead.
+    requireCanonical(localChangeDir("state", provider, name, number));
+    requireCanonical(file);
+    ensureLocalChangeDir("state", provider, name, number);
+    const temp = `${file}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temp, JSON.stringify(meta));
+      renameSync(temp, file);
+    } catch (error) {
+      rmSync(temp, { force: true });
+      throw error;
+    }
+  };
+
+  /** The origin's object ids: their length (its object format's), read once. */
+  let oidLength: number | undefined;
+  const objectIdLength = async (): Promise<number> => {
+    if (oidLength !== undefined) return oidLength;
+    requireCanonical(origin);
+    const format = (await gitText(["-C", origin, "rev-parse", "--show-object-format"])).trim();
+    if (format !== "sha1" && format !== "sha256") {
+      throw new Error(`${origin} stores objects as ${format}, which purr does not read`);
+    }
+    oidLength = format === "sha1" ? 40 : 64;
+    return oidLength;
+  };
+
+  /**
+   * Throws unless every ref `refs` names is this change number's own (`localChangeRefPrefix`)
+   * and names a complete object id in the origin's format, never the all-zero one (a ref is
+   * deleted by leaving it out): nothing else reaches an intent or an `update-ref` line.
+   */
+  const requireOwnRefs = async (refs: Readonly<Record<string, string>>): Promise<void> => {
+    const entries = Object.entries(refs);
+    if (entries.length === 0) return;
+    const oid = new RegExp(`^[0-9a-f]{${String(await objectIdLength())}}$`);
+    for (const [ref, value] of entries) {
+      const rest = ref.startsWith(prefix) ? ref.slice(prefix.length) : "";
+      if (!OWN_REF_TAIL.test(rest)) {
+        throw new Error(`${ref} is not change ${String(number)}'s ref (${prefix}…)`);
+      }
+      if (!oid.test(value) || /^0+$/.test(value)) {
+        throw new Error(`${ref} names no complete object id`);
+      }
+    }
+  };
+
+  /**
+   * Where `ref` stands in the origin now, as stored (never peeled or followed); null only once
+   * git confirms it does not exist. A symbolic ref at the change's own name leads elsewhere, and
+   * is refused.
+   */
+  const refAt = async (ref: string): Promise<string | null> => {
+    requireCanonical(origin);
+    if ((await gitOrNull("-C", origin, "symbolic-ref", "-q", ref)) !== null) {
+      throw new Error(`${ref} is a symbolic ref: it is not the change's own`);
+    }
+    const oid = (await gitOrNull("-C", origin, "rev-parse", "-q", "--verify", ref))?.trim();
+    if (oid) return oid;
+    // A ref git could not read reads as none, too: it is absent only once a transaction that
+    // locks it confirms so, and any other failure (an unreadable ref among them) is thrown.
+    const none = "0".repeat(await objectIdLength());
+    await gitText(
+      ["-C", origin, "update-ref", "--no-deref", "--stdin"],
+      `start\nverify ${ref} ${none}\ncommit\n`,
+    );
+    return null;
+  };
+
+  /** Where every ref `refs` names stands now (absent refs left out). */
+  const actualRefs = async (
+    refs: Readonly<Record<string, string>>,
+  ): Promise<Record<string, string>> => {
+    const actual: Record<string, string> = {};
+    for (const ref of Object.keys(refs)) {
+      const oid = await refAt(ref);
+      if (oid !== null) actual[ref] = oid;
+    }
+    return actual;
+  };
+
+  /**
+   * Moves the origin's refs from `expected` (where each must stand now; absent: must not exist)
+   * to `to`, in one transaction: every move, or none. A ref something else moved fails it.
+   */
+  const moveRefs = async (
+    expected: Readonly<Record<string, string>>,
+    to: Readonly<Record<string, string>>,
+  ): Promise<void> => {
+    await requireOwnRefs(expected);
+    await requireOwnRefs(to);
+    // No object: an update's "must not exist yet".
+    const none = "0".repeat(await objectIdLength());
+    const commands: string[] = [];
+    for (const [ref, oid] of Object.entries(to)) {
+      if (expected[ref] !== oid) commands.push(`update ${ref} ${oid} ${expected[ref] ?? none}`);
+    }
+    for (const [ref, oid] of Object.entries(expected)) {
+      if (!(ref in to)) commands.push(`delete ${ref} ${oid}`);
+    }
+    if (commands.length === 0) return;
+    // A ref moved is the ref itself, never one a symbolic ref there leads to.
+    for (const ref of new Set([...Object.keys(expected), ...Object.keys(to)])) await refAt(ref);
+    await gitText(
+      ["-C", origin, "update-ref", "--no-deref", "--stdin"],
+      `${["start", ...commands, "commit"].join("\n")}\n`,
+    );
+  };
+
+  /**
+   * Finishes `meta`'s intent, or with none puts its refs back where it says: each ref is moved
+   * from where it stands now. With an intent, a ref must stand where the metadata or the intent
+   * says; anywhere else, something else moved it, and nothing is touched.
+   */
+  const finish = async (meta: Meta<T>): Promise<LocalStateSnapshot<T>> => {
+    const target = meta.intent ?? { data: meta.data, refs: meta.refs };
+    await requireOwnRefs(meta.refs);
+    await requireOwnRefs(target.refs);
+    const now = await actualRefs({ ...meta.refs, ...target.refs });
+    if (meta.intent) {
+      for (const ref of Object.keys({ ...meta.refs, ...target.refs })) {
+        const at = now[ref];
+        if (at !== meta.refs[ref] && at !== target.refs[ref]) {
+          throw new Error(`${ref} moved outside the change's operation — refusing to recover it`);
+        }
+      }
+    }
+    await moveRefs(now, target.refs);
+    const done = { data: target.data, refs: target.refs };
+    writeMeta(done);
+    return done;
+  };
+
+  /**
+   * Settles an operation from `current` to `target` that failed with `error`, from what is on
+   * disk, while the change is still owned. Its intent is rolled back while its refs have not
+   * `moved` (their one move never landed), and the operation is refused once that write
+   * succeeded. An intent still standing is finished, as recovery would. The operation is then
+   * committed when the metadata stands at `target`, or its intent does with every ref there
+   * already; refused when the metadata stands at `current`, intent and all; unresolved otherwise.
+   */
+  const resolve = async (
+    error: unknown,
+    current: LocalStateSnapshot<T>,
+    target: LocalStateSnapshot<T> | undefined,
+    moved: boolean,
+  ): Promise<never> => {
+    const failures: unknown[] = [];
+    try {
+      const names = { ...current.refs, ...target?.refs };
+      const atTarget = async (): Promise<boolean> =>
+        target !== undefined && sameRefs(await actualRefs(names), target.refs);
+      let meta = readMeta();
+      if (meta.intent && !moved) {
+        let rolledBack = false;
+        try {
+          await hooks.beforeRollback?.();
+          writeMeta({ data: current.data, refs: current.refs });
+          rolledBack = true;
+        } catch (rollbackFailure) {
+          failures.push(rollbackFailure);
+        }
+        // Refused only once the intent is known to be gone.
+        if (rolledBack) throw error;
+        meta = readMeta();
+      }
+      if (meta.intent) {
+        try {
+          await finish(meta);
+        } catch (finishFailure) {
+          failures.push(finishFailure);
+        }
+        meta = readMeta();
+      }
+      if (target !== undefined && sameState(meta.intent ?? meta, target) && (await atTarget())) {
+        throw new LocalStateCommittedError(error);
+      }
+      if (meta.intent === undefined && sameState(meta, current)) throw error;
+    } catch (settled) {
+      if (settled === error || settled instanceof LocalStateCommittedError) throw settled;
+      failures.push(settled);
+    }
+    throw new LocalStateUnresolvedError(error, failures);
+  };
+
+  return {
+    read: () => {
+      const { data, refs } = readMeta();
+      return { data, refs };
+    },
+    transact: async (next) => {
+      const meta = readMeta();
+      const current = meta.intent ? await finish(meta) : meta;
+      let target: LocalStateSnapshot<T> | undefined;
+      let moved = false;
+      try {
+        target = next({ data: current.data, refs: current.refs });
+        await requireOwnRefs(target.refs);
+        writeMeta({ data: current.data, refs: current.refs, intent: target });
+        await hooks.afterIntent?.();
+        // From where the metadata says each ref stands: one moved meanwhile fails the move.
+        await moveRefs(current.refs, target.refs);
+        moved = true;
+        await hooks.afterRefs?.();
+        const done = { data: target.data, refs: target.refs };
+        writeMeta(done);
+        return done;
+      } catch (error) {
+        return resolve(error, current, target, moved);
+      }
+    },
+    recover: async () => {
+      if (readStored() === null) return;
+      await finish(readMeta());
+    },
+  };
+};

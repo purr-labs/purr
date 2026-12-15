@@ -16,14 +16,21 @@ import {
 } from "@purr/github-refs";
 
 import { notAPullRequestOn } from "./github.ts";
-import { refOfLocator, wireRef, type WireOf } from "./providers/github/wireKeys.ts";
+import {
+  wireRef,
+  type ChangeRefusal,
+  type Resolution,
+  type WireRef,
+} from "./providers/dispatch.ts";
+import { githubWireRef, type WireOf } from "./providers/github/wireKeys.ts";
+import { locatorProvider } from "./providers/localLocator.ts";
 import type { PrRef } from "./sessions.ts";
 
 export interface PrResolveDeps {
-  /** The served host, as `HostProfile.host`. */
-  host: string;
-  /** The served host's web origin: the only origin whose PR URLs name a PR. */
-  origin: string;
+  /** The served host, as `HostProfile.host`: read only for text naming a GitHub PR. */
+  host: () => string;
+  /** The served host's web origin, the only origin whose PR URLs name a PR: read as `host` is. */
+  origin: () => string;
   /**
    * The server's repo (`owner/name`), what a bare number scopes to; null outside a clone. Read
    * only for a bare number.
@@ -31,6 +38,8 @@ export interface PrResolveDeps {
   currentRepo: () => Promise<string | null>;
   /** A command-line argument's PR (`resolveLaunchTarget`): throws why when there is none. */
   resolveArgument: (text: string) => Promise<PrRef>;
+  /** The change a locator names (the server's dispatcher): GitHub's on this host, or a local one. */
+  resolveLocator: (locator: string) => Promise<Resolution>;
 }
 
 const refused = (refusal: PrResolveRefusal, reason: string): PrResolveResult => ({
@@ -52,7 +61,7 @@ export type PrTextRead =
  */
 export const parsePrText = async (
   text: string,
-  deps: Pick<PrResolveDeps, "origin" | "currentRepo">,
+  deps: { readonly origin: string; readonly currentRepo: PrResolveDeps["currentRepo"] },
 ): Promise<PrTextRead | undefined> => {
   const parsed = parsePrRef(text, { origin: deps.origin });
   if (parsed) return { ref: parsed };
@@ -74,25 +83,36 @@ export const wiredPrText = (
   host: string,
   ref: PrRef,
 ): { ref: WireOf<PrRef> } | { reason: string } => {
-  const wired = wireRef(host, ref);
+  const wired = githubWireRef(host, ref);
   return wired === undefined
     ? { reason: `no pull request has the number ${ref.number}` }
     : { ref: wired };
 };
 
 /**
- * The `pr` param of a location hash: a locator on the served host (`#pr=<locator>&…`), or the
- * legacy `owner/repo/N`; null when it names neither, undefined for text that is no such hash.
+ * What `input` names a change by, as `resolvePrText` reads it: a location hash's decoded `pr`
+ * param (`#pr=<locator>&…`, or the legacy `owner/repo/N`; `fromHash`), or the trimmed text
+ * itself. The server classifies a resolve's change from this too, so a local change named either
+ * way is answered without the account.
  */
-const hashPr = (text: string, host: string): PrRef | null | undefined => {
-  if (!text.startsWith("#")) return undefined;
-  const params = new URLSearchParams(text.slice(1));
-  const value = params.get("pr");
-  if (value === null) return undefined;
-  const located = refOfLocator(host, value);
-  if (located !== null) return located;
-  const pr = parsePrParam(value);
-  return pr && canonicalPrRef(pr);
+export const prTextSubject = (input: string): { subject: string; fromHash: boolean } => {
+  const text = input.trim();
+  const param = text.startsWith("#") ? new URLSearchParams(text.slice(1)).get("pr") : null;
+  return param === null ? { subject: text, fromHash: false } : { subject: param, fromHash: true };
+};
+
+/**
+ * The change locator-shaped `text` names, as the dispatcher resolves it (`resolveLocator`), with
+ * its ref, or why none; undefined for text of no locator's shape. A locator is the dispatcher's,
+ * before anything reads it as GitHub's: a local change's needs no repository lookup or account.
+ */
+export const locatedPrText = async (
+  text: string,
+  resolveLocator: PrResolveDeps["resolveLocator"],
+): Promise<{ ref: WireRef } | { refused: ChangeRefusal } | undefined> => {
+  if (locatorProvider(text) === null) return undefined;
+  const resolution = await resolveLocator(text);
+  return "refused" in resolution ? resolution : { ref: wireRef(resolution.id) };
 };
 
 /**
@@ -105,15 +125,27 @@ export const resolvePrText = async (
   const text = input.trim();
   if (!text) return refused("empty", "nothing to resolve");
   const found = (ref: PrRef): PrResolveResult => {
-    const wired = wiredPrText(deps.host, ref);
+    const wired = wiredPrText(deps.host(), ref);
     return "ref" in wired ? wired : refused("unresolved", wired.reason);
   };
 
-  const fromHash = hashPr(text, deps.host);
-  if (fromHash) return found(fromHash);
-  if (fromHash === null) return refused("unresolved", "the location names no pull request");
+  // A local change's locator never reaches a GitHub argument lookup. A location hash's `pr` is a
+  // locator first, whichever provider it names; only then the legacy `owner/repo/N`.
+  const { subject, fromHash } = prTextSubject(text);
+  const located = await locatedPrText(subject, deps.resolveLocator);
+  if (located !== undefined && "refused" in located) {
+    const { code, error } = located.refused;
+    return refused(code === "unserved-host" ? "not-on-host" : "unresolved", error);
+  }
+  if (located !== undefined) return located;
+  if (fromHash) {
+    const param = parsePrParam(subject);
+    const legacy = param && canonicalPrRef(param);
+    if (legacy) return found(legacy);
+    return refused("unresolved", "the location names no pull request");
+  }
 
-  const read = await parsePrText(text, deps);
+  const read = await parsePrText(text, { origin: deps.origin(), currentRepo: deps.currentRepo });
   if (read !== undefined)
     return "ref" in read ? found(read.ref) : refused(read.refusal, read.reason);
   try {

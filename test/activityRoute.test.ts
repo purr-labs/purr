@@ -5,6 +5,7 @@
 // them so it accumulates an event, then read the aggregated route for both
 // keys plus a malformed one.
 
+import { located } from "./helpers/wireKeys.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -188,6 +189,7 @@ void test("GET /api/activity aggregates two tracked PRs and ignores a never-trac
       headOid: "",
       checksOverall: "none",
       events: [],
+      ref: located({ owner: "octo", repo: "smoke", number: 99 }),
     });
   });
 });
@@ -216,6 +218,15 @@ void test("GET /api/activity 400s on a malformed key", async (t) => {
       `${base}/api/activity?prs=${encodeURIComponent("not-a-valid-key")}`,
     );
     assert.equal(activity.status, 400);
+  });
+});
+
+void test("GET /api/activity 400s on a PR spelled as text: prs takes locators only", async (t) => {
+  await withServer(t, async (base) => {
+    for (const text of ["octo/smoke#1", "https://github.com/octo/smoke/pull/1"]) {
+      const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(text)}`);
+      assert.equal(activity.status, 400, text);
+    }
   });
 });
 
@@ -249,6 +260,7 @@ void test("GET /api/activity handles 50 distinct (never-tracked) keys in one req
         headOid: "",
         checksOverall: "none",
         events: [],
+        ref: located({ owner: "octo", repo: "smoke", number: Number(key.split("#")[1]) }),
       });
     }
   });

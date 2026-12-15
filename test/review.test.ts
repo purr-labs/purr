@@ -31,7 +31,7 @@ import {
 } from "../src/reviewWrites.ts";
 import { fileReviewedAt } from "../src/coverage.ts";
 import { resetForTests as resetUndo, stackDepth, topTransactionId } from "../src/reviewUndo.ts";
-import type { ReviewDeps, Session } from "../src/review.ts";
+import type { ReviewDeps, GitHubSession } from "../src/review.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import type { CommitCheck } from "../src/providers/operations.ts";
 import { setWhitespaceMode } from "../src/whitespaceMode.ts";
@@ -67,7 +67,7 @@ import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import type { SessionPayload } from "@purr/api-types";
 import { viewedTarget } from "./helpers/viewedTarget.ts";
 
-const dummySession = (state: ReviewState): Session => {
+const dummySession = (state: ReviewState): GitHubSession => {
   const scope = createDisposerScope();
   const account = fakeAccount();
   return {
@@ -149,7 +149,7 @@ const fakeSession = (
   base: string,
   head: string,
   deps?: Partial<ReviewDeps>,
-): Session => {
+): GitHubSession => {
   const scope = deps?.scope ?? createDisposerScope();
   const account = deps?.github?.account ?? deps?.account ?? fakeAccount();
   return {
@@ -184,7 +184,7 @@ const fakeSessionWithCommits = (
   head: string,
   commits: { oid: string }[],
   deps?: Partial<ReviewDeps>,
-): Session => ({
+): GitHubSession => ({
   ...fakeSession(root, base, head, deps),
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   ...sessionChangeOf({ id: "PR_kwDO_fake", number: 1, commits } as unknown as Parameters<
@@ -199,7 +199,7 @@ const isolateState = (t: TestContext): void => {
 
 /** Checks or unchecks one file at `commit` (or head) through the one review write path. */
 const check = async (
-  session: Session,
+  session: GitHubSession,
   path: string,
   reviewed: boolean,
   commit?: string,
@@ -298,7 +298,7 @@ void test("a bulk-style loop over several paths reports headChanged independentl
  * none of that depends on reviewed state — only the review records do. A
  * review write replaces `session.state`'s records, so a naive per-call
  * rebuild paid that full cost on every single toggle. The fix caches the
- * reviewed-independent shape per `Session` object; these tests
+ * reviewed-independent shape per `GitHubSession` object; these tests
  * pin that behavior by identity rather than by timing (which would be
  * flaky): a churn payload that survives a reviewed-state change unchanged,
  * by reference, proves it was reused rather than recomputed.
@@ -605,7 +605,7 @@ void test("attachCommitChecks is a no-op while offline, carrying the previous ma
   t.after(() => connectivity.resetForTests());
   const { root, base, second } = buildCommitChurnFixture(t);
   const session = fakeSession(root, base, second);
-  const previous = new Map([["abc", null]]) as Session["commitChecks"];
+  const previous = new Map([["abc", null]]) as GitHubSession["commitChecks"];
   await attachCommitChecks(session, previous);
   assert.equal(session.commitChecks, previous);
 });
@@ -1029,7 +1029,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
   commit("rename and extract");
   const head = shell(root, "git rev-parse HEAD").trim();
 
-  const session: Session = {
+  const session: GitHubSession = {
     snapshotId: "snapshot-test",
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
@@ -1104,7 +1104,7 @@ void test("diffFor names each side's blob oid, null for a side that is absent", 
   shell(root, "git mv moved.ts renamed.ts");
   commit("head");
   const head = shell(root, "git rev-parse HEAD").trim();
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     ...sessionChangeOf({ id: "PR_1", number: 1, commits: [{ oid: head }] } as unknown as Parameters<
@@ -1787,7 +1787,7 @@ const stableViewed = JSON.stringify({
  */
 const importWhile = async (
   gh: FakeGitHub,
-  session: Session,
+  session: GitHubSession,
   during: () => Promise<void>,
 ): Promise<void> => {
   const gate = gh.respondWhenGated("viewerViewedState", stableViewed);
@@ -2411,7 +2411,7 @@ void test("resolveDiffPaths caches a span's lookup per session", async (t) => {
     encoding: "utf8",
   }).trim();
 
-  const session: Session = {
+  const session: GitHubSession = {
     snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
@@ -2546,7 +2546,7 @@ void test("migrateLocalDrafts: account switch during initial pending-review read
       connectivity: gh.connectivity,
       capabilities: PROVIDER_COLUMNS.github,
     },
-  } as unknown as Session;
+  } as unknown as GitHubSession;
 
   const gate = gh.respondWhenGated(
     "reviews(states:[PENDING]",

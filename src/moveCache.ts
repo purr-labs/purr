@@ -10,6 +10,8 @@ import {
   type DiskCacheDeps,
 } from "./diskCache.ts";
 import * as movedCode from "./movedCode.ts";
+import { canonicalPath } from "./canonicalPath.ts";
+import { PROVIDERS_DIR, requireCanonical } from "./providers/local/namespace.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
 
 const detectorVersionCandidate: unknown =
@@ -36,11 +38,18 @@ export const normalizeRepoKey = (repo: string): string => {
 };
 
 /**
+ * Whose moves an entry holds: GitHub's `owner/repo` (or a clone's name), under the move cache's
+ * root; or a local change's own cache directory, in its provider's namespace.
+ */
+export type MoveCacheKey = string | { readonly dir: string };
+
+/**
  * Resolves the cache file path:
- * PURR_CACHE_DIR/moves/<repo>/<base>-<head>-<detectorVersion>[-<outlineVersion>][-ws-hidden].json
+ * PURR_CACHE_DIR/moves/<repo>/<base>-<head>-<detectorVersion>[-<outlineVersion>][-ws-hidden].json,
+ * or <dir>/moves/<base>-<head>-… for a local change's own directory
  */
 export const getMoveCacheFilePath = (
-  repo: string,
+  repo: MoveCacheKey,
   baseRev: string,
   headRev: string,
   detectorVersion: string = DETECTOR_VERSION,
@@ -48,15 +57,17 @@ export const getMoveCacheFilePath = (
   outlineVersion?: string,
   whitespaceMode: WhitespaceMode = "shown",
 ): string => {
-  const repoSegments = normalizeRepoKey(repo).split(/[/\\]+/);
   const versionKey = outlineVersion ? `${detectorVersion}-${outlineVersion}` : detectorVersion;
   const modeSuffix = whitespaceMode === "hidden" ? "-ws-hidden" : "";
-  return join(
-    deps.cacheDir(),
-    "moves",
-    ...repoSegments,
-    `${baseRev}-${headRev}-${versionKey}${modeSuffix}.json`,
-  );
+  const file = `${baseRev}-${headRev}-${versionKey}${modeSuffix}.json`;
+  if (typeof repo !== "string") {
+    // A local change's own directory is used only where it really leads: a planted link fails
+    // the read or write as a miss.
+    const path = join(repo.dir, "moves", file);
+    requireCanonical(path);
+    return path;
+  }
+  return join(deps.cacheDir(), "moves", ...normalizeRepoKey(repo).split(/[/\\]+/), file);
 };
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -73,6 +84,16 @@ export const isMovesResponse = (value: unknown): value is MovesResponse => {
     typeof value.skippedFiles === "number" &&
     Array.isArray(value.skippedPaths)
   );
+};
+
+/** Whether `dir` is where its path says, no link on the way: the only moves a sweep may evict. */
+const leadsWhereNamed = (dir: string): boolean => {
+  try {
+    requireCanonical(dir);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 export type MoveCacheSweepResult = CacheSweepResult;
@@ -105,7 +126,7 @@ export class MoveCache {
    * A corrupt, truncated, or unreadable entry is a MISS (returns null), never a crash.
    */
   read(
-    repo: string,
+    repo: MoveCacheKey,
     baseRev: string,
     headRev: string,
     detectorVersion: string = DETECTOR_VERSION,
@@ -151,7 +172,7 @@ export class MoveCache {
    * Does not crash on disk errors.
    */
   write(
-    repo: string,
+    repo: MoveCacheKey,
     baseRev: string,
     headRev: string,
     detectorVersion: string = DETECTOR_VERSION,
@@ -204,10 +225,37 @@ export class MoveCache {
   }
 
   /**
-   * Size-capped LRU eviction sweep across PURR_CACHE_DIR/moves.
+   * Size-capped LRU eviction sweep across PURR_CACHE_DIR/moves and every local change's own
+   * moves (`<cacheDir>/@providers/<provider>/<name>/<number>/cache/moves`), one budget for all.
    * Evicts oldest entries by mtime until total size is within maxBytes.
    */
   sweep(maxBytes: number = this.maxBytes): MoveCacheSweepResult {
-    return sweepCacheDir(join(this.deps.cacheDir(), "moves"), maxBytes, this.deps);
+    return sweepCacheDir(
+      [join(this.deps.cacheDir(), "moves"), ...this.localMoveDirs()],
+      maxBytes,
+      this.deps,
+    );
+  }
+
+  /**
+   * Every local change's moves directory: only those, never the rest of a change's cache or its
+   * repository, which the sweep's empty-directory removal must not walk.
+   */
+  private localMoveDirs(): string[] {
+    const subdirs = (dir: string): string[] => {
+      try {
+        return this.deps
+          .readdirSync(dir, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => join(dir, entry.name));
+      } catch {
+        return [];
+      }
+    };
+    return subdirs(canonicalPath(join(this.deps.cacheDir(), PROVIDERS_DIR)))
+      .flatMap(subdirs)
+      .flatMap(subdirs)
+      .map((change) => join(change, "cache", "moves"))
+      .filter((dir) => this.deps.existsSync(dir) && leadsWhereNamed(dir));
   }
 }

@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { isHeaderSafeId, parsePrApiPath, prApiPath } from "@purr/api-types";
 
 import { parsePrPath } from "../src/server.ts";
+import { createChangeDispatch, githubChangeId } from "../src/providers/dispatch.ts";
 import { identityFromKey, identityKey, userIdOfKey } from "../src/providers/github/identityKeys.ts";
 import { locator } from "../src/providers/github/prKeys.ts";
 import { isRecord } from "../src/moveService.ts";
@@ -77,25 +78,30 @@ void test("prApiPath and parsePrApiPath round-trip one encoded segment", () => {
   });
 });
 
-void test("parsePrPath routes a locator and refuses the retired owner-named shape", () => {
+/** The server's dispatcher on `host`, with no local provider. */
+const dispatchOn = (host: string) =>
+  createChangeDispatch({ providers: new Map(), host: () => host, origin: () => `https://${host}` });
+
+void test("parsePrPath routes a locator and refuses the retired owner-named shape", async () => {
+  const github = dispatchOn("github.com");
   const named = parsePrPath(
     `${prApiPath({ locator: builtLocator("github.com", REF) })}/session`,
-    "github.com",
+    github,
   );
-  assert.deepEqual(named, { ref: REF, tail: "session" });
-  const retired = parsePrPath("/api/pr/Octo/Smoke/1/session", "github.com");
+  assert.deepEqual(named, { id: githubChangeId("github.com", REF), tail: "session" });
+  const retired = parsePrPath("/api/pr/Octo/Smoke/1/session", github);
   assert.ok(retired && "refused" in retired);
   assert.equal(retired.refused.code, "client-outdated");
   // A port is part of the host: the served host must match it exactly.
   const ghe = `${prApiPath({ locator: builtLocator("ghe.example:8443", REF) })}/session`;
-  assert.deepEqual(parsePrPath(ghe, "GHE.example:8443"), { ref: REF, tail: "session" });
-  const refused = parsePrPath(ghe, "ghe.example");
+  assert.deepEqual(parsePrPath(ghe, dispatchOn("GHE.example:8443")), {
+    id: githubChangeId("ghe.example:8443", REF),
+    tail: "session",
+  });
+  const refused = parsePrPath(ghe, dispatchOn("ghe.example"));
   assert.ok(refused && "refused" in refused);
   assert.equal(refused.refused.code, "unserved-host");
-  const invalid = parsePrPath(
-    "/api/pr/github%3Agithub.com%3AOcto%2Fsmoke%231/session",
-    "github.com",
-  );
+  const invalid = parsePrPath("/api/pr/github%3Agithub.com%3AOcto%2Fsmoke%231/session", github);
   assert.ok(invalid && "refused" in invalid);
   assert.equal(invalid.refused.code, "invalid-locator");
 });
@@ -205,7 +211,7 @@ void test("X-Purr-Identity names a stored user id that starts like a key by its 
   assert.notEqual(await actingAs(nobody), nobody, "an unknown identity falls back");
 });
 
-void test("every key a builder answers is accepted by the route that reads it", () => {
+void test("every key a builder answers is accepted by the route that reads it", async () => {
   const hosts = ["github.com", "GitHub.com", "ghe.example:8443", "GHE.Example", "x.y.z:1"];
   const names = ["octo", "Octo", "a.b", "a-b_c", "..", ".x", "-x", "a b", "", "x".repeat(101)];
   const numbers = [-1, 0, 1, 7, 1.5, 999999999, 1000000000, 1234567890, Number.NaN];
@@ -217,11 +223,15 @@ void test("every key a builder answers is accepted by the route that reads it", 
           const value = locator(host, { owner, repo, number });
           if (value === undefined) continue;
           located += 1;
-          const routed = parsePrPath(`${prApiPath({ locator: value })}/session`, host);
+          const routed = parsePrPath(`${prApiPath({ locator: value })}/session`, dispatchOn(host));
           assert.deepEqual(
             routed,
             {
-              ref: { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number },
+              id: githubChangeId(host, {
+                owner: owner.toLowerCase(),
+                repo: repo.toLowerCase(),
+                number,
+              }),
               tail: "session",
             },
             value,

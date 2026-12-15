@@ -177,7 +177,7 @@ void test("openSession on a GHES host scopes the ledger and state files to the G
     providerCapabilities,
   );
 
-  assert.equal(session.account.host().host, ghesHost);
+  assert.equal(session.account?.host().host, ghesHost);
   assert.equal(session.ledger.key, `octo/smoke#1`);
   const ghesStateFile = join(stateDir, ghesHost, "octo__smoke__1.json");
   assert.equal(existsSync(ghesStateFile), true, "state file written under GHES host folder");
