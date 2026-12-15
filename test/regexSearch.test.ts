@@ -182,6 +182,26 @@ for (const [kind, q, files] of [
   });
 }
 
+void test("a repo search abandoned while its matches' files load stops with the signal's reason", async (t) => {
+  const { root, base, head } = buildFixture(t, 3);
+  const sources = gitSources(base, head, root);
+  const controller = new AbortController();
+  const reason = new Error("the user typed on");
+  const response = runSearch(
+    {
+      ...sources,
+      blobsAtRight: async () => {
+        controller.abort(reason); // abandoned while the files loaded
+        return {};
+      },
+    },
+    { q: "aaa", mode: "repo", ctx: null, path: null },
+    controller.signal,
+    service(t, 60_000),
+  );
+  await assert.rejects(response, (error) => error === reason);
+});
+
 void test("the service answers the next search after ending a worker past its deadline", async (t) => {
   const regex = service(t, 300);
   const slow = regex.open(SLOW);

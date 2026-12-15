@@ -534,6 +534,8 @@ export const runSearch = async (
                 .blobsAt(sources.right, uniquePaths, sources.dir)
                 .catch((): Record<string, string> => ({}))
             : {};
+    // The blob lookup is the last read: a search abandoned during it answers nothing.
+    signal?.throwIfAborted();
     return {
       results: results.map((r) => {
         const blob = blobs[r.path];
