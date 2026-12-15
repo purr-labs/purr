@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.7.0](https://github.com/purr-labs/purr/compare/v0.6.0...v0.7.0) (2026-12-15)
+
+
+### Features
+
+* **demo:** an interactive demo change served by a local provider ([#62](https://github.com/purr-labs/purr/issues/62)) ([569c785](https://github.com/purr-labs/purr/commit/569c7850628386495d835a72cd24c44dde5a4c83))
+* **diff:** derive the hide-whitespace view from the shown diff ([#51](https://github.com/purr-labs/purr/issues/51)) ([c52ba4c](https://github.com/purr-labs/purr/commit/c52ba4c26786539519b6a5b340796d63f701702d))
+* **diff:** render standalone .mmd/.mermaid files in DiffPane and BlobPane ([9d14e99](https://github.com/purr-labs/purr/commit/9d14e9957e8a0b75946043633348a9f38b0b8a78))
+* **markdown-diff:** render inline Mermaid diagrams in MarkdownDiffView ([af9a8c0](https://github.com/purr-labs/purr/commit/af9a8c00320b5cd11ef1e95d6eb0bca7c0c1619b))
+* **markdown:** render Mermaid diagrams across prose surfaces ([d4fbcf4](https://github.com/purr-labs/purr/commit/d4fbcf4adaadc03c6f6f4ec3cca821d0064f005c))
+* **mermaid:** add click-node-to-source-line and semantic diff highlighting ([6429a76](https://github.com/purr-labs/purr/commit/6429a7686ccb7ba40a4cdd8a8293ed4c9e86623b))
+* **mermaid:** add interactive pan/zoom, synced 2-up view, and SVG download ([ab6f895](https://github.com/purr-labs/purr/commit/ab6f8959b3c2399423203b161d637b63f52d7fcb))
+* **moves:** join moves across reflowed calls after every pass ([#53](https://github.com/purr-labs/purr/issues/53)) ([cd1f695](https://github.com/purr-labs/purr/commit/cd1f695a96ac613295479ed90e6ed937cf426d87))
+* **providers:** one operation interface for every provider ([#40](https://github.com/purr-labs/purr/issues/40)) ([eff0168](https://github.com/purr-labs/purr/commit/eff01688c122d9f1e4b1ef04d5eb0645c48936ab))
+* **providers:** per-provider capabilities ([#38](https://github.com/purr-labs/purr/issues/38)) ([fb674b0](https://github.com/purr-labs/purr/commit/fb674b00ae2a0d9c95e1e71483a242f9f51a1897))
+* **providers:** serve local changes through one change entry ([#61](https://github.com/purr-labs/purr/issues/61)) ([da87652](https://github.com/purr-labs/purr/commit/da876525a38edd81b0cab9a87875b38b68d00d5a))
+* **providers:** serve local changes without an account ([#46](https://github.com/purr-labs/purr/issues/46)) ([6585737](https://github.com/purr-labs/purr/commit/6585737c7ef3e18bf4c458ff3316ce1ac4bc0f38))
+* **server:** PR locators and identity keys on the wire ([#31](https://github.com/purr-labs/purr/issues/31)) ([b8620c4](https://github.com/purr-labs/purr/commit/b8620c45039d1a887b16f183f2a1693b6818ced7))
+* **server:** serve a PR's reads on routes scoped to its binding ([#47](https://github.com/purr-labs/purr/issues/47)) ([e942476](https://github.com/purr-labs/purr/commit/e942476e5017c6e503778be57168d6194423b820))
+* **theme:** replace Purrcelain with Purrsian ([#74](https://github.com/purr-labs/purr/issues/74)) ([0a225f3](https://github.com/purr-labs/purr/commit/0a225f30b0db96da560baae61037d38ab009ee4a))
+* **web:** every change through its provider; durable writes ([#60](https://github.com/purr-labs/purr/issues/60)) ([ebe1145](https://github.com/purr-labs/purr/commit/ebe1145c300c8e0cc5e702c3c90e754fe218b15f))
+* **web:** name PRs and identities only by key ([#39](https://github.com/purr-labs/purr/issues/39)) ([f4b23a1](https://github.com/purr-labs/purr/commit/f4b23a1b9ab1d3f795418ec79a19d43877f01474))
+
+
+### Bug Fixes
+
+* base-side blame in the heatmap gutter; re-indented lines' old side under Ignore Whitespace; lightbox under macOS traffic lights ([#73](https://github.com/purr-labs/purr/issues/73)) ([9966fa4](https://github.com/purr-labs/purr/commit/9966fa43e7692b3ad7ef266465eba8972fa42aaa))
+* **git:** canonical diffs — pinned git configuration and a context floor of 1 ([#50](https://github.com/purr-labs/purr/issues/50)) ([365f15e](https://github.com/purr-labs/purr/commit/365f15e0729420a2dce2ce29d316de59a7343339))
+* **merge:** no target-changed notice under a merged PR ([#27](https://github.com/purr-labs/purr/issues/27)) ([0cb2a7a](https://github.com/purr-labs/purr/commit/0cb2a7aa499c679f054443e3e60c3a20fb636441))
+* **mermaid:** harden inline SVG sanitization and confine &lt;style&gt; rules ([f0f5d32](https://github.com/purr-labs/purr/commit/f0f5d32e1d80d35a38757931759f299c154f1321))
+* **moves:** keep a move whole when another file shares one of its fragments ([#52](https://github.com/purr-labs/purr/issues/52)) ([de4c8ad](https://github.com/purr-labs/purr/commit/de4c8ad3083fc4c5f8e285915e2fa75c94e51b7a))
+* **moves:** mark code git splits around an unchanged row as moved ([#59](https://github.com/purr-labs/purr/issues/59)) ([48c1e75](https://github.com/purr-labs/purr/commit/48c1e75de22decaafa8941ccb3c1fa10d16b46c2))
+* **moves:** seed a lightly edited match only from a line that names something ([#56](https://github.com/purr-labs/purr/issues/56)) ([357e8dc](https://github.com/purr-labs/purr/commit/357e8dc852800a78c499c844db5707566618dfc4))
+* **perf:** build a --base checkout the way this one is built ([#42](https://github.com/purr-labs/purr/issues/42)) ([7832f47](https://github.com/purr-labs/purr/commit/7832f471e39d1d3f8a25ca980417554c8ede415b))
+* **search:** match a regex query in a worker, against a deadline ([#45](https://github.com/purr-labs/purr/issues/45)) ([fbaaaa1](https://github.com/purr-labs/purr/commit/fbaaaa144b9a0e68849d00b3432b8317840ed791))
+* **server:** bind an asset read's token to the first hop's URL and a current lease ([#43](https://github.com/purr-labs/purr/issues/43)) ([7ccec15](https://github.com/purr-labs/purr/commit/7ccec151e525a76f5ea8eec0187e6cc5b127cd85))
+
+
+### Performance Improvements
+
+* **moves:** bridge long edited moves by their fragments' pairs ([#57](https://github.com/purr-labs/purr/issues/57)) ([d4c0f73](https://github.com/purr-labs/purr/commit/d4c0f73cbed872b691b6bd2cfc7a3d75c33b2c46))
+
 ## [0.6.0](https://github.com/purr-labs/purr/compare/v0.5.0...v0.6.0) (2026-12-06)
 
 
