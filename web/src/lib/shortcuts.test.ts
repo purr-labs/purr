@@ -204,6 +204,13 @@ describe("shortcut registry & collision infrastructure", () => {
     expect(shortcutText("browse.selectRange", "MacIntel")).toBe("⇧X");
     expect(shortcutText("browse.selectRange", "Win32")).toBe("Shift+X");
 
+    // Beside x (diff context) and r (file reviewed), a bare X or R would read as those keys.
+    expect(shortcutText("pr.toggleHunkSymbol", "MacIntel")).toBe("⇧X");
+    expect(shortcutText("pr.toggleHunkSymbol", "Win32")).toBe("Shift+X");
+    expect(shortcutText("pr.toggleHunkSymbol", "Linux x86_64")).toBe("Shift+X");
+    expect(shortcutText("pr.toggleHunkReviewed", "MacIntel")).toBe("⇧R");
+    expect(shortcutText("pr.toggleHunkReviewed", "Win32")).toBe("Shift+R");
+
     expect(shortcutText("pr.changedSymbols", "MacIntel")).toBe("⇧⌘O");
     expect(shortcutText("pr.changedSymbols", "Linux x86_64")).toBe("Ctrl+Shift+O");
 
@@ -213,7 +220,7 @@ describe("shortcut registry & collision infrastructure", () => {
     expect(formatChord({ alt: true, shift: true, key: "ArrowUp" }, "MacIntel")).toBe("⌥⇧↑");
     expect(formatChord({ alt: true, shift: true, key: "ArrowUp" }, "Win32")).toBe("Alt+Shift+↑");
 
-    const pcHelp = buildHelpSections("Linux x86_64");
+    const pcHelp = buildHelpSections(undefined, "Linux x86_64");
     const globalKeys = pcHelp.find((s) => s.title === "Global")?.keys.map(([k]) => k) ?? [];
     expect(globalKeys).toContain("Ctrl+K");
     expect(globalKeys).toContain("Ctrl+\\");
@@ -418,7 +425,7 @@ describe("shortcut registry & collision infrastructure", () => {
       keys: ["r"],
       label: "Mark file",
       subId: "pr.toggleHunkReviewed",
-      subKey: "R",
+      subKey: "⇧R",
       subLabel: "hunk",
     });
     expect(keybarItems("browse", "Linux x86_64").find((i) => i.id === "global.commands")).toEqual({

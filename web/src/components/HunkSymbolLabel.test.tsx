@@ -711,8 +711,8 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
     act(() => {
       handleMoveIndexUpdated(
         JSON.stringify({
-          owner: fixtureRef.owner,
-          repo: fixtureRef.repo,
+          locator: fixtureRef.locator,
+          repoPath: fixtureRef.repoPath,
           number: fixtureRef.number,
           scope: "head",
           base: session.base,
@@ -896,7 +896,7 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
       expect(sig.textContent).toBe("private run(\n  job: Job,");
       // run spans 53..70 (18 lines), hunk has 60, 61, 62 (3 lines) -> 15 more lines
       expect(screen.getByText("Show all of run() · 15 more lines")).toBeTruthy();
-      expect(screen.getByText("X")).toBeTruthy();
+      expect(screen.getByText("⇧X")).toBeTruthy();
 
       // Clicking `run` expands it, lights the segment, and shows "context expanded to run()"
       fireEvent.click(runBtn);
@@ -1026,7 +1026,7 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
       expect(screen.getByTestId("hunk-symbol-hovercard-sig")).toBeTruthy();
       expect(screen.getByTestId("hunk-symbol-hovercard-status").textContent).toBe("Shown in full");
       expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
-      expect(screen.queryByText("X")).toBeNull();
+      expect(screen.queryByText("⇧X")).toBeNull();
 
       fireEvent.mouseLeave(retrySpan);
       act(() => {
@@ -1379,8 +1379,8 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
     act(() => {
       handleFormattingUpdated(
         JSON.stringify({
-          owner: fixtureRef.owner,
-          repo: fixtureRef.repo,
+          locator: fixtureRef.locator,
+          repoPath: fixtureRef.repoPath,
           number: fixtureRef.number,
           scope: "head",
           path: "src/review/scheduler.ts",

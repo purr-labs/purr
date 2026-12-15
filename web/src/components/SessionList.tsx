@@ -15,7 +15,6 @@ import {
   closeMergedAndClosed,
   closeTab,
   createTabGroup,
-  prTabKey,
   sortTabs,
   useUi,
 } from "../store.ts";
@@ -112,10 +111,10 @@ export const SessionList = (): ReactNode => {
     () =>
       groupTabs(tabs, identities, tabGroups, collapsedStackKeys)
         .flatMap((group) => (group.collapsed ? [] : group.tabs))
-        .map(prTabKey),
+        .map((ref) => ref.locator),
     [tabs, identities, tabGroups, collapsedStackKeys],
   );
-  const openKeys = useMemo(() => new Set(tabs.map(prTabKey)), [tabs]);
+  const openKeys = useMemo(() => new Set(tabs.map((ref) => ref.locator)), [tabs]);
   const {
     selectedKeys: activeSelectedKeys,
     toggleSelect,
@@ -135,7 +134,7 @@ export const SessionList = (): ReactNode => {
 
   const handleCloseSelected = (): void => {
     if (activeSelectedKeys.size === 0) return;
-    for (const tab of tabs.filter((t) => activeSelectedKeys.has(prTabKey(t)))) {
+    for (const tab of tabs.filter((t) => activeSelectedKeys.has(t.locator))) {
       closeTab(tab);
     }
     clearSelection();

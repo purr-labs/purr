@@ -22,7 +22,8 @@ import {
 import { queryClient } from "../queryClient.ts";
 import { reviewKey, sessionKey } from "../queries.ts";
 import { authKey } from "../queries/keys.ts";
-import { useUi } from "../store.ts";
+import { adoptPrDetails, conversationDraftKey, lineDraftKey, useUi } from "../store.ts";
+import { editDraftKey } from "../lib/drafts.ts";
 import * as actions from "../actions.ts";
 import { ReviewBar, reviewBarRecipe } from "./ReviewBar.tsx";
 import { ReviewContext } from "../queries/review.ts";
@@ -124,14 +125,18 @@ const pendingReview = () =>
 configureTestingLibrary({ asyncUtilTimeout: 10_000 });
 vi.setConfig({ testTimeout: 30_000 });
 
-/** An acting answer naming `userId`, at its own revision. */
-const answer = (userId: string) => ({
-  userId,
-  login: userId,
-  revision: `rev-${userId}`,
+/** An acting answer naming `identityKey`, at its own revision. */
+const answer = (identityKey: string) => ({
+  identityKey,
+  login: identityKey,
+  revision: `rev-${identityKey}`,
   notice: null,
   choices: [],
   previousRevision: null,
+  scopes: {
+    repo: { key: "octo/purr", label: "octo/purr" },
+    owner: { key: "octo", label: "octo" },
+  },
 });
 
 /** The drawer rendered against one identity's review view. */
@@ -145,7 +150,7 @@ const bodyServer = (actingNow: () => ReturnType<typeof answer>) => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/review/body") && init?.method === "POST") {
+      if (url.split("?")[0]!.endsWith("/review/body") && init?.method === "POST") {
         writes.push({
           body: typeof init.body === "string" ? JSON.parse(init.body).body : "",
           revision: new Headers(init.headers).get("x-purr-account"),
@@ -405,20 +410,30 @@ describe("ReviewBar", () => {
     }
   });
 
-  it("a failed review load shows the error and disables submission entirely", async () => {
-    // Submitting against unknown pending state could split a real pending
-    // review — the bar must refuse, not degrade to an empty payload.
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("gh exploded")));
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={client}>
-        <ReviewBar />
-      </QueryClientProvider>,
-    );
-    await waitFor(() => expect(screen.getByText(/Couldn't load review data/)).toBeTruthy());
-    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-  });
+  it.each(["GitHub", "Demo"])(
+    "a failed review load on a %s change names its provider and disables submission entirely",
+    async (providerName) => {
+      // Submitting against unknown pending state could split a real pending
+      // review — the bar must refuse, not degrade to an empty payload.
+      resetUi({ drawerOpen: true, pr: { ...fixtureRef, providerName } });
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("gh exploded")));
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      // The PR's session is loaded (its provider offers the bar); only the review read fails.
+      client.setQueryData(sessionKey(fixtureRef), makeSession());
+      render(
+        <QueryClientProvider client={client}>
+          <ReviewBar />
+        </QueryClientProvider>,
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByText(new RegExp(`Couldn't load review data from ${providerName}`)),
+        ).toBeTruthy(),
+      );
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    },
+  );
 
   it("a failed submit surfaces a toast and re-enables the buttons", async () => {
     vi.stubGlobal(
@@ -676,7 +691,7 @@ describe("ReviewBar", () => {
         method === "PATCH"
           ? {
               ...review,
-              outboxWrite: true,
+              receipt: { committed: 1, queued: true },
               threads: review.threads.map((thread) => ({
                 ...thread,
                 comments: thread.comments.map((comment) => ({
@@ -686,7 +701,7 @@ describe("ReviewBar", () => {
               })),
             }
           : method === "DELETE"
-            ? { ...makeReview(), outboxWrite: true }
+            ? { ...makeReview(), receipt: { committed: 1, queued: true } }
             : (queryClient.getQueryData(reviewKey(fixtureRef)) ?? review);
       return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
     });
@@ -883,6 +898,172 @@ describe("ReviewBar", () => {
     }
   });
 
+  /** The drawer on a tab a link opened by its locator alone, its PR's pending review cached. */
+  const renderOpening = (): ReturnType<typeof stubReviewFetch> => {
+    const fetchSpy = stubReviewFetch();
+    resetUi({
+      drawerOpen: true,
+      pr: { locator: fixtureRef.locator },
+      tabs: [{ locator: fixtureRef.locator }],
+    });
+    queryClient.setQueryData(reviewKey(fixtureRef), pendingReview());
+    // The provider's column is known (the bar exists only where it offers pending reviews)
+    // while the tab's own details are still to come.
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ReviewBar />
+      </QueryClientProvider>,
+    );
+    return fetchSpy;
+  };
+  const writesOf = (fetchSpy: ReturnType<typeof stubReviewFetch>) =>
+    fetchSpy.mock.calls.filter(([, init]) => (init?.method ?? "GET") !== "GET");
+
+  it("while the tab is opening, shows the saved overall comment read-only, and writes nothing", () => {
+    const fetchSpy = renderOpening();
+    expect(bodyComposer().value).toBe("so far so good");
+    expect(bodyComposer().readOnly).toBe(true);
+    expect(bodyComposer().getAttribute("aria-label")).toBe("Overall comment (Loading…)");
+    expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "Discard pending review" }).hasAttribute("disabled"),
+    ).toBe(true);
+    fireEvent.blur(bodyComposer());
+    expect(writesOf(fetchSpy)).toEqual([]);
+  });
+
+  it("while the tab is opening, a restored draft can be edited but not sent", async () => {
+    const fetchSpy = stubReviewFetch();
+    const convoKey = conversationDraftKey();
+    const lineKey = lineDraftKey("src/widget.ts", "RIGHT", 8);
+    resetUi({
+      drawerOpen: true,
+      pr: { locator: fixtureRef.locator },
+      tabs: [{ locator: fixtureRef.locator }],
+      drafts: { [convoKey]: "Unposted conversation comment", [lineKey]: "Unposted line comment" },
+    });
+    queryClient.setQueryData(reviewKey(fixtureRef), pendingReview());
+    // The provider's column is known (the bar exists only where it offers pending reviews)
+    // while the tab's own details are still to come.
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ReviewBar />
+      </QueryClientProvider>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Review" });
+    const editButtons = within(dialog).getAllByRole("button", { name: /^Edit draft on / });
+    expect(editButtons).toHaveLength(2);
+    for (const edit of editButtons) {
+      fireEvent.click(edit);
+      const card = dialog.querySelector<HTMLElement>(
+        '[data-draft-editor], [data-comment-card][data-draft="true"]',
+      )!;
+      const editor = card.querySelector("textarea")!;
+      expect(editor.readOnly).toBe(false);
+      const send = within(card).getByRole("button", {
+        name: /^(Comment|Add review comment|Start a review)$/,
+      });
+      expect(send.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(send);
+      fireEvent.keyDown(editor, { key: "Enter", metaKey: true });
+      fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    }
+    expect(fetchSpy.mock.calls.filter(([, init]) => (init?.method ?? "GET") !== "GET")).toEqual([]);
+    expect(useUi.getState().drafts[convoKey]).toBe("Unposted conversation comment");
+    expect(useUi.getState().drafts[lineKey]).toBe("Unposted line comment");
+  });
+
+  it("a restored edit of a review the viewer cannot edit is kept to copy or discard, and saves nothing", async () => {
+    const fetchSpy = stubReviewFetch();
+    const key = editDraftKey("PRR_locked");
+    resetUi({ drawerOpen: true, drafts: { [key]: "A revised summary" } });
+    // The review is on the timeline, but its provider edits no submitted review.
+    queryClient.setQueryData(reviewKey(fixtureRef), {
+      ...pendingReview(),
+      timeline: [
+        {
+          type: "review",
+          id: "PRR_locked",
+          at: "2026-12-01T00:00:00Z",
+          actor: "octocat",
+          state: "COMMENTED",
+          body: "The summary",
+          url: null,
+          commentCount: 0,
+          viewerCanUpdate: false,
+        },
+      ],
+    });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ReviewBar />
+      </QueryClientProvider>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Review" });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Edit draft on / }));
+    const card = dialog.querySelector<HTMLElement>("[data-draft-editor]")!;
+    expect(card.querySelector("textarea")?.value).toBe("A revised summary");
+    expect(card.querySelector("[data-draft-locked]")).not.toBeNull();
+    const save = within(card).getByRole("button", { name: "Save" });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    fireEvent.keyDown(card.querySelector("textarea")!, { key: "Enter", metaKey: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchSpy.mock.calls.filter(([, init]) => (init?.method ?? "GET") !== "GET")).toEqual([]);
+    expect(useUi.getState().drafts[key]).toBe("A revised summary");
+  });
+
+  it("while the tab is opening, the submit shortcut keeps a restored edit draft whose comment is not in the review", async () => {
+    const fetchSpy = stubReviewFetch();
+    const key = editDraftKey("PRRC_gone");
+    resetUi({
+      drawerOpen: true,
+      pr: { locator: fixtureRef.locator },
+      tabs: [{ locator: fixtureRef.locator }],
+      drafts: { [key]: "An edit to a comment this review does not hold" },
+    });
+    // Offline, so the draft is listed though the review cannot vouch for its comment.
+    queryClient.setQueryData(reviewKey(fixtureRef), { ...pendingReview(), offline: true });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ReviewBar />
+      </QueryClientProvider>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Review" });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Edit draft on / }));
+    const editor = () => dialog.querySelector<HTMLTextAreaElement>("[data-draft-editor] textarea");
+    expect(editor()?.value).toBe("An edit to a comment this review does not hold");
+    fireEvent.keyDown(editor()!, { key: "Enter", metaKey: true });
+    fireEvent.keyDown(editor()!, { key: "Enter", ctrlKey: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(editor()).not.toBeNull();
+    expect(useUi.getState().drafts[key]).toBe("An edit to a comment this review does not hold");
+    expect(fetchSpy.mock.calls.filter(([, init]) => (init?.method ?? "GET") !== "GET")).toEqual([]);
+  });
+
+  it("once the PR is described, the overall comment is editable, and clearing it saves an empty body", async () => {
+    const fetchSpy = renderOpening();
+    act(() => {
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+      adoptPrDetails(fixtureRef);
+    });
+    expect(bodyComposer().readOnly).toBe(false);
+    expect(bodyComposer().value).toBe("so far so good");
+    fireEvent.change(bodyComposer(), { target: { value: "" } });
+    fireEvent.blur(bodyComposer());
+    await waitFor(() =>
+      expect(writesOf(fetchSpy).map(([url]) => url)).toEqual([
+        expect.stringMatching(/\/review\/body\?op=/),
+      ]),
+    );
+    expect(JSON.parse(String(writesOf(fetchSpy)[0]?.[1]?.body))).toEqual({ body: "" });
+  });
+
   /**
    * The overall comment persists on blur, and that blur is SKIPPED while an
    * attachment is uploading (saving then would persist a literal
@@ -894,7 +1075,7 @@ describe("ReviewBar", () => {
     it("saves the swapped body even if the drawer closes mid-upload", async () => {
       const pending = deferredUpload();
       vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
       renderWithData(<ReviewBar />, { review: pendingReview() });
 
       bodyComposer().value = "look at this ";
@@ -914,29 +1095,28 @@ describe("ReviewBar", () => {
         expect(setBody).toHaveBeenCalledWith(
           "look at this ![s.png](https://x.test/a.png)",
           expect.anything(),
-          null,
+          // The binding the paste began.
+          expect.objectContaining({ pr: fixtureRef.locator }),
         );
       });
     });
 
     it("pins the save to the PR the body was written for", async () => {
       vi.spyOn(actions, "uploadAttachment").mockResolvedValue("https://x.test/a.png");
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
       renderWithData(<ReviewBar />, { review: pendingReview() });
       pastePngIntoBody();
       await waitFor(() => expect(setBody).toHaveBeenCalled());
       // An explicit ref, not a late `activePr()` lookup that could have moved on.
       expect(setBody.mock.calls[0]?.[1]).toMatchObject({
-        owner: fixtureRef.owner,
-        repo: fixtureRef.repo,
-        number: fixtureRef.number,
+        locator: fixtureRef.locator,
       });
     });
 
     it("does not persist an in-flight placeholder", async () => {
       const pending = deferredUpload();
       vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
       renderWithData(<ReviewBar />, { review: pendingReview() });
       pastePngIntoBody();
       // Cleared here so a still-settling upload from an earlier test (uploads
@@ -957,13 +1137,16 @@ describe("ReviewBar", () => {
     let uninstall: (() => void) | undefined;
     afterEach(() => uninstall?.());
 
-    /** Seeds `userId` as the PR's acting identity. */
-    const actAs = (userId: string): void => {
-      queryClient.setQueryData(actingKey(fixtureRef), answer(userId));
+    /** Seeds `identityKey` as the PR's acting identity. */
+    const actAs = (identityKey: string): void => {
+      queryClient.setQueryData(actingKey(fixtureRef), answer(identityKey));
     };
-    const switchTo = async (userId: string): Promise<void> => {
+    const switchTo = async (identityKey: string): Promise<void> => {
       await act(async () => {
-        queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, answer(userId)));
+        queryClient.setQueryData(
+          actingKey(fixtureRef),
+          adoptActing(fixtureRef, answer(identityKey)),
+        );
       });
     };
 
@@ -1026,6 +1209,32 @@ describe("ReviewBar", () => {
       await act(async () => {});
       expect(useUi.getState().drafts["edit|c1"]).toBe("older correction");
       expect(useUi.getState().draftMeta["edit|c1"]).toBeUndefined();
+    });
+
+    it("keeps the acting identity's own edit draft once its comment can no longer be edited, to copy or discard", async () => {
+      resetUi({
+        pr: fixtureRef,
+        drawerOpen: true,
+        routeSettled: true,
+        drafts: { "edit|c1": "my unsent correction" },
+        draftMeta: { "edit|c1": { owner: "A" } },
+      });
+      uninstall = installPrScope();
+      actAs("A");
+      renderWithData(
+        withReview(
+          makeReview({
+            threads: [
+              makeThread({ comments: [makeComment({ id: "c1", viewerCanUpdate: false })] }),
+            ],
+          }),
+        ),
+        { client: queryClient },
+      );
+      const list = await screen.findByRole("list", { name: "Unsent draft list" });
+      expect(within(list).getByText(/my unsent correction/)).toBeTruthy();
+      await act(async () => {});
+      expect(useUi.getState().drafts["edit|c1"]).toBe("my unsent correction");
     });
 
     it("still drops the acting identity's drafts once their comment and thread are deleted", async () => {
@@ -1102,7 +1311,7 @@ describe("ReviewBar", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string, init?: RequestInit) => {
-          if (url.endsWith("/review/body") && init?.method === "POST") {
+          if (url.split("?")[0]!.endsWith("/review/body") && init?.method === "POST") {
             writes.push({
               ...(typeof init.body === "string" ? JSON.parse(init.body) : {}),
               revision: new Headers(init.headers).get("x-purr-account"),
@@ -1134,7 +1343,7 @@ describe("ReviewBar", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string, init?: RequestInit) => {
-          if (url.endsWith("/review/body") && init?.method === "POST") {
+          if (url.split("?")[0]!.endsWith("/review/body") && init?.method === "POST") {
             writes.push(typeof init.body === "string" ? JSON.parse(init.body) : init.body);
           }
           const payload = url.includes("/acting")
@@ -1168,7 +1377,7 @@ describe("ReviewBar", () => {
       expect(writes).toEqual([]);
     });
 
-    it("saves the body under the new revision when the same user reauthenticates mid-upload", async () => {
+    it("keeps the body as its user's unsaved body when that user reauthenticates mid-upload", async () => {
       resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
       uninstall = installPrScope();
       let current = answer("A");
@@ -1176,10 +1385,8 @@ describe("ReviewBar", () => {
       const pending = Promise.withResolvers<string>();
       vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
       const writes = bodyServer(() => current);
-      renderWithData(<ReviewBar />, {
-        client: queryClient,
-        review: makeReview({ pending: { id: "review-A", body: "previously saved" } }),
-      });
+      const review = makeReview({ pending: { id: "review-A", body: "previously saved" } });
+      const view = renderWithData(withReview(review), { client: queryClient });
       await typePasteAndClose("newly typed analysis");
       current = { ...answer("A"), revision: "rev-A-reauthenticated" };
       await act(async () => {
@@ -1193,7 +1400,11 @@ describe("ReviewBar", () => {
       await act(async () => {
         await settled.mock.results[0]?.value;
       });
-      expect(writes).toEqual([{ body: "newly typed analysis", revision: "rev-A-reauthenticated" }]);
+      // Re-authenticating ends the binding the paste began: nothing is sent under it.
+      expect(writes).toEqual([]);
+      await act(async () => view.rerender(withReview(review)));
+      act(() => useUi.setState({ drawerOpen: true }));
+      expect(bodyComposer().value).toBe("newly typed analysis");
     });
 
     it("keeps the body for its own user when another user acts as the upload settles", async () => {

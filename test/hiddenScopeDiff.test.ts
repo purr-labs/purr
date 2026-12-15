@@ -2,10 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scenario } from "./helpers/reviewScenario.ts";
 import { sessionFor } from "./helpers/prServer.ts";
-import { changedLinesOf, overlayHidden, scopeDiffLoad, scopeRevs } from "../src/marks.ts";
+import { changedLinesOf, scopeDiffLoad, scopeRevs } from "../src/marks.ts";
 import { flakyGit } from "./helpers/flakyGit.ts";
-import { diffFor } from "../src/review.ts";
+import { diffFor, shapeFor } from "../src/review.ts";
 import { resolvedScope } from "../src/scopeResolver.ts";
+import { searchSourcesFor } from "../src/diffSearch.ts";
+import { installGitCallSpy } from "./helpers/gitSpy.ts";
+import { EXTRACTION_AFTER, EXTRACTION_BEFORE, text } from "./helpers/extractionFixture.ts";
 
 const empty = () => ({ collapsed: [], notes: [], marks: [], acks: [] });
 
@@ -72,49 +75,99 @@ void test("a rename crossing whitespace-significance sides pairs without error",
   assert.equal(hiddenRenamed?.hunks.length, 0); // trailing space only
 });
 
-void test("overlayHidden throws when a hidden file has no real counterpart", () => {
-  assert.throws(
-    () =>
-      overlayHidden(
-        [],
-        [
-          {
-            path: "missing.ts",
-            oldPath: null,
-            displayPath: "missing.ts",
-            status: "added",
-            binary: false,
-            oldBlob: null,
-            newBlob: "1234567890123456789012345678901234567890",
-            oldMode: null,
-            newMode: "100644",
-            hunks: [],
-            additions: 0,
-            deletions: 0,
-          },
-        ],
-      ),
-    /no whitespace-sensitive diff for missing\.ts/,
-  );
+void test("a cold hidden scope load runs git diff once", async (t) => {
+  const s = await scenario(t, [{ "a.ts": "a\n  b\n" }, { "a.ts": "a\n    b\nc\n" }]);
+  const session = sessionFor(s.root, s.oids, empty());
+  const revs = await scopeRevs(session, "head");
+  const diffs = installGitCallSpy(t, `*" diff "*`);
+  const hidden = await scopeDiffLoad(session, revs, "hidden");
+  assert.equal(hidden.cached, true);
+  assert.equal(diffs.count(), 1);
+  // The shown load it derived from is the cached one.
+  assert.equal((await scopeDiffLoad(session, revs, "shown")).cached, true);
+  assert.equal(diffs.count(), 1);
 });
 
-void test("a failed hidden diff falls back to real files but does not cache, without breaking shown diffs", async (t) => {
-  const s = await scenario(t, [{ "a.ts": "a\n" }, { "a.ts": "a \n" }]);
-  const gits = flakyGit(t, "diff", undefined, { glob: `*"diff"*"-w"*` });
-  gits.fail();
-
+void test("a failed shown load leaves the hidden overlay uncached and fails hidden search alike", async (t) => {
+  const s = await scenario(t, [{ "a.ts": "a\n" }, { "a.ts": "a \nb\n" }]);
   const session = sessionFor(s.root, s.oids, empty());
   const revs = await scopeRevs(session, "head");
   const scope = await resolvedScope(session, "head");
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  gits.fail();
 
-  // Display diff with whitespace shown is unaffected.
-  const display = await diffFor(session, { scope, ignoreWhitespace: false });
-  assert.equal(display.files.length, 1);
-  assert.equal(display.files[0]!.hunks.length, 1);
-
-  // Hidden scope diff fails, falls back to real files, and does not cache.
-  const real = await scopeDiffLoad(session, revs, "shown");
   const hidden = await scopeDiffLoad(session, revs, "hidden");
   assert.equal(hidden.cached, false);
-  assert.deepEqual(hidden.files, real.files);
+  assert.deepEqual(hidden.files, []);
+  for (const ws of [false, true]) {
+    await assert.rejects(searchSourcesFor(session, scope, ws).changedFiles(), /git diff failed/);
+  }
+
+  gits.heal();
+  const recovered = await scopeDiffLoad(session, revs, "hidden");
+  assert.equal(recovered.cached, true);
+  assert.deepEqual([...changedLinesOf(recovered.files[0]!).add], [2]);
+});
+
+/** Each file's changed lines, keyed by path. */
+const changedByPath = (files: readonly Parameters<typeof changedLinesOf>[0][]) =>
+  Object.fromEntries(
+    files.map((f) => {
+      const { add, del } = changedLinesOf(f);
+      return [f.path ?? f.oldPath, { add: [...add], del: [...del] }];
+    }),
+  );
+
+void test("the hidden overlay changes the lines the hidden pane shows at context 3", async (t) => {
+  const s = await scenario(t, [
+    { "x.txt": "x\n".repeat(512), "run.ts": text(EXTRACTION_BEFORE) },
+    { "x.txt": "x\n".repeat(513), "run.ts": text(EXTRACTION_AFTER) },
+  ]);
+  const session = sessionFor(s.root, s.oids, empty());
+  const revs = await scopeRevs(session, "head");
+  const scope = await resolvedScope(session, "head");
+  const overlay = await scopeDiffLoad(session, revs, "hidden");
+  const pane = await diffFor(session, { scope, context: 3, ignoreWhitespace: true });
+  assert.deepEqual(changedByPath(overlay.files), changedByPath(pane.files));
+  assert.deepEqual(changedByPath(overlay.files)["x.txt"], { add: [513], del: [] });
+});
+
+void test("the hidden overlay, the shown load and both shapes of a cold scope share one git diff", async (t) => {
+  const s = await scenario(t, [{ "a.ts": "a\n  b\n" }, { "a.ts": "a\n    b\nc\n" }]);
+  const session = sessionFor(s.root, s.oids, empty());
+  const revs = await scopeRevs(session, "head");
+  const scope = await resolvedScope(session, "head");
+  const diffs = installGitCallSpy(t, `*" diff "*`);
+  // Concurrent cold reads join one load.
+  const [shown, hidden] = await Promise.all([
+    scopeDiffLoad(session, revs, "shown"),
+    scopeDiffLoad(session, revs, "hidden"),
+  ]);
+  assert.equal(shown.cached && hidden.cached, true);
+  const shapes = await Promise.all([
+    shapeFor(session, { scope, ignoreWhitespace: true }),
+    shapeFor(session, { scope, ignoreWhitespace: false }),
+  ]);
+  assert.deepEqual(
+    shapes.map((sh) => sh.files.map((f) => f.regions)),
+    [[[2, 0, 3, 1]], [[2, 1, 2, 2]]],
+  );
+  assert.equal(diffs.count(), 1);
+});
+
+void test("the overlay marks the files the hidden pane leaves out", async (t) => {
+  const s = await scenario(t, [
+    { "ws.ts": "a\n  b\n", "real.ts": "one\n" },
+    { "ws.ts": "a\n    b\n", "real.ts": "two\n" },
+  ]);
+  const session = sessionFor(s.root, s.oids, empty());
+  const revs = await scopeRevs(session, "head");
+  const overlay = await scopeDiffLoad(session, revs, "hidden");
+  assert.deepEqual(
+    overlay.files.map((f) => [f.path, f.suppressed === true]),
+    [
+      ["real.ts", false],
+      ["ws.ts", true],
+    ],
+  );
 });

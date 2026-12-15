@@ -502,11 +502,7 @@ describe("MarkdownEditor suggest-a-change", () => {
       resetUi();
 
       queryClient.setQueryData(
-        highlightSnippetKey(
-          "/api/pr/octo/purr/7/highlight/snippets",
-          "typescript",
-          "const cached = 1;\n",
-        ),
+        highlightSnippetKey("/api/pr/L1/highlight/snippets", "typescript", "const cached = 1;\n"),
         {
           status: "ok",
           lines: ['<span class="hl-keyword">const</span> cached = 1;'],

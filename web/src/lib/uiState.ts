@@ -45,7 +45,8 @@
 import type {
   PrIdentity,
   PrInvolvement,
-  PrRefPayload,
+  PrLocated,
+  ProviderCapabilities,
   RabbitHolePlacement,
   SearchMode,
   UiStatePayload,
@@ -56,6 +57,7 @@ import type { LastSeenMark } from "./activity.ts";
 import { asDraftMetaMap, asDrafts, flushActiveDrafts, type DraftMeta } from "./drafts.ts";
 import { isColorVisionPref, type ColorVisionPref } from "./colorVision.ts";
 import { isDiscoveryHintId, type DiscoveryHintId } from "./discovery.ts";
+import { isTourStepId, type TourProgress, type TourStepId } from "./demoTour.ts";
 import { isIntralineStylePref, type IntralineStylePref } from "./intralineStyle.ts";
 import { isFileSortMode, isSortDirection, type FileSortMode, type SortDirection } from "./files.ts";
 import { isViewMode, type ViewMode } from "./hash.ts";
@@ -69,9 +71,11 @@ import {
   type RefinementId,
   type StaleDays,
 } from "./prFilters.ts";
-import { isHeaderSafeId, isPrInvolvement } from "@purr/api-types";
+import { isHeaderSafeId, isPrInvolvement, PROVIDER_CAPABILITY_NAMES } from "@purr/api-types";
+
+import { clientFetch } from "./clientFetch.ts";
 import { normalizeGitHubLogins } from "@purr/github-refs";
-import { parsePrRefKey, prRefKey } from "./prRef.ts";
+
 import { asPrIdentity } from "./tabIdentity.ts";
 import { isSortField, type SortField } from "./prSort.ts";
 import { parseLocations, type ScopeLocation } from "./scopeMemory.ts";
@@ -85,6 +89,7 @@ import {
   type LightFamilyId,
 } from "./themeFamilies.ts";
 
+import type { PrTab } from "./prRef.ts";
 /* ------------------------------------------------------------- the schema */
 
 export type ProgressMode = "files" | "size" | "size-excl-generated";
@@ -186,6 +191,7 @@ export interface GlobalUiState {
   showDependencyInsights?: boolean;
   markdownDiffMode?: RenderedDiffViewMode;
   svgDiffMode?: RenderedDiffViewMode;
+  mermaidDiffMode?: RenderedDiffViewMode;
   imageDiffMode?: ImageDiffMode;
   imageZoom?: ImageZoomMode;
   showKeybar?: boolean;
@@ -193,6 +199,10 @@ export interface GlobalUiState {
   dismissedHints?: DiscoveryHintId[];
   guideSeen?: boolean;
   seenReleaseIds?: string[] | null;
+  /** The demo tour's steps the user has done, per demo scenario, in the order they did them. */
+  tourSteps?: TourProgress;
+  /** Whether the landing's offer of the demo was dismissed. */
+  tourOfferDismissed?: boolean;
   /** Preferred surface placement for Down the Rabbit Hole ("dock" | "peek" | "inspector"). */
   rabbitHolePlacement?: RabbitHolePlacement;
   /** Height in pixels of the docked bottom Rabbit Hole drawer (default 280). */
@@ -218,8 +228,8 @@ export interface GlobalUiState {
  */
 export interface SessionUiState {
   /** Every open PR tab, in strip order — restored at boot. */
-  tabs: readonly PrRefPayload[];
-  /** `prRefKey` of the tab that was active, or null (the landing). */
+  tabs: readonly PrTab[];
+  /** The locator of the tab that was active, or null (the landing). */
   activeTab: string | null;
   /**
    * The PR finder's remembered scope chip, per selector variant (`inline` is the
@@ -245,7 +255,7 @@ export interface SessionUiState {
   finderScope: Partial<Record<"inline" | "dialog", string>>;
   /**
    * Every OPEN tab's identity snapshot (title, author, state, branches), keyed
-   * by `prRefKey` — what lets a restored strip paint `purr#7  Add widgets to
+   * by the locator — what lets a restored strip paint `purr#7  Add widgets to
    * the settings modal` on the FIRST paint, online or offline, with zero
    * requests. Written together with `tabs` by the store's persistence
    * subscription and pruned to `tabs` on every write, so it cannot outgrow the
@@ -264,7 +274,7 @@ export interface SessionUiState {
   tabIdentities: Readonly<Record<string, PrIdentity>>;
   /**
    * The identity id each open tab is served as (from its acting answer), by
-   * `prRefKey`. Sent back as `X-Purr-Identity` on a restored tab's first
+   * the locator. Sent back as `X-Purr-Identity` on a restored tab's first
    * acting request, so the tab names its identity before the server has
    * bound it (a relaunch, a server restart). Written only by `adoptActing`
    * (`queries/acting.ts`) through the store, and persisted beside `tabs` by
@@ -287,7 +297,7 @@ export interface SessionUiState {
 }
 
 /**
- * Per-PR persisted state, keyed by `prRefKey`. Extensible by design: a new key
+ * Per-PR persisted state, keyed by the locator. Extensible by design: a new key
  * is declared here and needs no server change (see the header). Work in flight
  * that will land here should add its own key rather than widening an
  * existing one (that is how `locations` and `lastSeen` arrived).
@@ -393,24 +403,61 @@ const asInspector = (value: unknown): InspectorState | undefined => {
   return { open, tab };
 };
 
-const asPrRef = (value: unknown): PrRefPayload | undefined => {
-  if (typeof value !== "object" || value === null) return undefined;
-  if (!("owner" in value) || !("repo" in value) || !("number" in value)) return undefined;
-  const { owner, repo, number } = value;
-  if (typeof owner !== "string" || typeof repo !== "string") return undefined;
-  if (typeof number !== "number" || !Number.isInteger(number) || number <= 0) return undefined;
-  return { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number };
+/**
+ * Whether a saved tab's capabilities name every capability, each true or false. A column saved
+ * before a capability existed is dropped, and the tab asks as one that holds none.
+ */
+const isCapabilities = (value: unknown): value is ProviderCapabilities =>
+  isRecord(value) && PROVIDER_CAPABILITY_NAMES.every((name) => typeof value[name] === "boolean");
+
+/**
+ * A saved tab: the PR's locator (never parsed), with its repo path, name, owner and number
+ * (display and the finder's scope only) when the server had said them, what its provider offers
+ * on it, and the provider's name. A tab a link opened and closed before its session answered is
+ * saved by its locator alone, and loads like any other.
+ */
+const asPrRef = (value: unknown): PrTab | undefined => {
+  if (!isRecord(value)) return undefined;
+  const {
+    locator,
+    repoPath,
+    repoName,
+    repoOwner,
+    number,
+    needsAccount,
+    subjectsKey,
+    webLinks,
+    capabilities,
+    providerName,
+  } = value;
+  if (typeof locator !== "string" || locator === "") return undefined;
+  const described =
+    typeof repoPath === "string" &&
+    typeof repoName === "string" &&
+    typeof repoOwner === "string" &&
+    typeof number === "number" &&
+    Number.isInteger(number) &&
+    number > 0;
+  return {
+    locator,
+    ...(described ? { repoPath, repoName, repoOwner, number } : {}),
+    ...(typeof needsAccount === "boolean" ? { needsAccount } : {}),
+    ...(typeof subjectsKey === "string" && subjectsKey !== "" ? { subjectsKey } : {}),
+    ...(typeof webLinks === "boolean" ? { webLinks } : {}),
+    ...(isCapabilities(capabilities) ? { capabilities } : {}),
+    ...(typeof providerName === "string" && providerName !== "" ? { providerName } : {}),
+  };
 };
 
-const asTabs = (value: unknown): readonly PrRefPayload[] | undefined => {
+const asTabs = (value: unknown): readonly PrTab[] | undefined => {
   if (!Array.isArray(value)) return undefined;
-  const refs = value.map(asPrRef).filter((ref): ref is PrRefPayload => ref !== undefined);
+  const refs = value.map(asPrRef).filter((ref): ref is PrTab => ref !== undefined);
   // Deduplicated by key: two tabs for one PR would render two strip entries
   // fighting over the same stash slot.
   const seen = new Set<string>();
   return refs
     .filter((ref) => {
-      const key = prRefKey(ref);
+      const key = ref.locator;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -432,10 +479,10 @@ const asTabs = (value: unknown): readonly PrRefPayload[] | undefined => {
  */
 const asTabIdentities = (
   value: unknown,
-  tabs: readonly PrRefPayload[] | undefined,
+  tabs: readonly PrTab[] | undefined,
 ): Readonly<Record<string, PrIdentity>> | undefined => {
   if (!isRecord(value)) return undefined;
-  const open = new Set((tabs ?? []).map(prRefKey));
+  const open = new Set((tabs ?? []).map((ref) => ref.locator));
   const out: Record<string, PrIdentity> = {};
   for (const [key, raw] of Object.entries(value)) {
     if (!open.has(key)) continue;
@@ -452,14 +499,14 @@ const asTabIdentities = (
  */
 const asTabActing = (
   value: unknown,
-  tabs: readonly PrRefPayload[] | undefined,
+  tabs: readonly PrTab[] | undefined,
 ): Readonly<Record<string, string>> | undefined => {
   if (!isRecord(value)) return undefined;
-  const open = new Set((tabs ?? []).map(prRefKey));
+  const open = new Set((tabs ?? []).map((ref) => ref.locator));
   const out: Record<string, string> = {};
-  for (const [key, userId] of Object.entries(value)) {
-    if (open.has(key) && isHeaderSafeId(userId)) {
-      out[key] = userId;
+  for (const [key, identityKey] of Object.entries(value)) {
+    if (open.has(key) && isHeaderSafeId(identityKey)) {
+      out[key] = identityKey;
     }
   }
   return out;
@@ -467,10 +514,10 @@ const asTabActing = (
 
 export const asTabGroups = (
   value: unknown,
-  tabs: readonly PrRefPayload[] | undefined,
+  tabs: readonly PrTab[] | undefined,
 ): readonly TabGroupRecord[] | undefined => {
   if (!Array.isArray(value)) return undefined;
-  const validKeys = new Set((tabs ?? []).map(prRefKey));
+  const validKeys = new Set((tabs ?? []).map((ref) => ref.locator));
   const seenKeys = new Set<string>();
   const out: TabGroupRecord[] = [];
 
@@ -591,6 +638,44 @@ const asDismissedHints = (value: unknown): DiscoveryHintId[] | undefined => {
   return Array.from(seen);
 };
 
+/**
+ * Progress per demo scenario, each on the change it was made on. Anything else an older purr
+ * kept (a single list, or lists not tied to a change) reads as absent, and the tour starts over.
+ */
+const asTourSteps = (value: unknown): TourProgress | undefined => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  // fromEntries defines own properties, so no scenario id reaches the record's prototype.
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([scenario, progress]: [string, unknown]) => {
+      if (typeof progress !== "object" || progress === null) return [];
+      const change = "change" in progress ? progress.change : undefined;
+      const steps = "steps" in progress ? progress.steps : undefined;
+      if (typeof change !== "string" || !Array.isArray(steps)) return [];
+      const said = "evidence" in progress ? progress.evidence : undefined;
+      const evidence =
+        typeof said === "object" && said !== null
+          ? Object.fromEntries(
+              Object.entries(said).filter(
+                (entry): entry is [TourStepId, string] =>
+                  isTourStepId(entry[0]) && typeof entry[1] === "string",
+              ),
+            )
+          : {};
+      const kept = "reviewedBeforePush" in progress ? progress.reviewedBeforePush : undefined;
+      const blobs =
+        typeof kept === "object" && kept !== null && !Array.isArray(kept)
+          ? Object.fromEntries(
+              Object.entries(kept).filter(
+                (entry): entry is [string, string] => typeof entry[1] === "string",
+              ),
+            )
+          : undefined;
+      const read = { change, steps: Array.from(new Set(steps.filter(isTourStepId))), evidence };
+      return [[scenario, blobs === undefined ? read : { ...read, reviewedBeforePush: blobs }]];
+    }),
+  );
+};
+
 const asSeenReleaseIds = (value: unknown): string[] | null | undefined => {
   if (value === null) return null;
   if (!Array.isArray(value)) return undefined;
@@ -660,6 +745,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "showDependencyInsights", asBoolean(raw.showDependencyInsights));
   set(out, "markdownDiffMode", asGuarded(raw.markdownDiffMode, isRenderedDiffViewMode));
   set(out, "svgDiffMode", asGuarded(raw.svgDiffMode, isRenderedDiffViewMode));
+  set(out, "mermaidDiffMode", asGuarded(raw.mermaidDiffMode, isRenderedDiffViewMode));
   set(out, "imageDiffMode", asGuarded(raw.imageDiffMode, isImageDiffMode));
   set(out, "imageZoom", asGuarded(raw.imageZoom, isImageZoomMode));
   set(out, "showKeybar", asBoolean(raw.showKeybar));
@@ -667,6 +753,8 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "dismissedHints", asDismissedHints(raw.dismissedHints));
   set(out, "guideSeen", asBoolean(raw.guideSeen));
   set(out, "seenReleaseIds", asSeenReleaseIds(raw.seenReleaseIds));
+  set(out, "tourSteps", asTourSteps(raw.tourSteps));
+  set(out, "tourOfferDismissed", asBoolean(raw.tourOfferDismissed));
   set(out, "rabbitHolePlacement", asGuarded(raw.rabbitHolePlacement, isRabbitHolePlacement));
   set(out, "rabbitHoleDockHeight", asFiniteNumber(raw.rabbitHoleDockHeight));
   set(out, "rabbitHolePeekWidth", asFiniteNumber(raw.rabbitHolePeekWidth));
@@ -693,7 +781,7 @@ export const readSession = (): Partial<SessionUiState> => {
   return out;
 };
 
-/** The validated state for one PR, keyed by `prRefKey`. */
+/** The validated state for one PR, keyed by the locator. */
 /** All three fields are plain strings on a real `LastSeenMark`; an entry
  * missing (or mistyping) any of them is simply absent — the tab's dot then
  * reads as "never seen", not a thrown error. */
@@ -784,7 +872,7 @@ export type UiStateTransport = (
 ) => Promise<Response>;
 
 const fetchTransport: UiStateTransport = (path, body, keepalive) =>
-  fetch(path, {
+  clientFetch(path, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body,
@@ -940,10 +1028,8 @@ const drainPending = (): QueuedPut[] => {
     });
   }
   for (const [key, patch] of pendingPrs) {
-    const ref = parsePrRefKey(key);
-    if (!ref) continue;
     queued.push({
-      path: `/api/ui-state/pr/${ref.owner}/${ref.repo}/${ref.number}`,
+      path: `/api/ui-state/pr/${encodeURIComponent(key)}`,
       patch,
       requeue: () => {
         pendingPrs.set(key, { ...patch, ...pendingPrs.get(key) });
@@ -1052,8 +1138,8 @@ export const persistSession = (patch: Partial<SessionUiState>): void => {
 };
 
 /** Records a patch for one PR's state. Debounced and coalesced like `persistGlobal`. */
-export const persistPr = (ref: PrRefPayload, patch: Partial<PrUiState>): void => {
-  const key = prRefKey(ref);
+export const persistPr = (ref: PrLocated, patch: Partial<PrUiState>): void => {
+  const key = ref.locator;
   const changed = changedOnly(cache.prs[key] ?? {}, patch);
   if (Object.keys(changed).length === 0) return;
   cache = { ...cache, prs: { ...cache.prs, [key]: { ...cache.prs[key], ...changed } } };
@@ -1065,27 +1151,19 @@ export const persistPr = (ref: PrRefPayload, patch: Partial<PrUiState>): void =>
  *
  * Everything below existed in localStorage before this store did. On the first
  * boot with an empty server store, whatever the browser still has is imported
- * once — a user upgrading purr keeps their prefs and their layouts, provided
- * they reopen on the SAME port they last used (on a new port there is nothing
- * to find, which is the whole reason this store exists). The legacy keys are
- * left in place: harmless, and a downgrade keeps working.
+ * once — a user upgrading purr keeps their prefs, provided they reopen on the
+ * SAME port they last used (on a new port there is nothing to find, which is
+ * the whole reason this store exists). The legacy keys are
+ * left in place: harmless, and a downgrade keeps working. The per-PR layouts
+ * (`purr.layout.*`) were imported the same way by every build from v0.3.0 on,
+ * and are no longer read.
  */
-
-const LEGACY_LAYOUT_PREFIX = "purr.layout.";
 
 const legacyItem = (key: string): string | null => {
   try {
     return localStorage.getItem(key);
   } catch {
     return null;
-  }
-};
-
-const legacyKeys = (): string[] => {
-  try {
-    return Object.keys(localStorage);
-  } catch {
-    return [];
   }
 };
 
@@ -1129,25 +1207,6 @@ const legacyGlobal = (): Partial<GlobalUiState> => {
   return out;
 };
 
-/** The pre-store per-PR Dockview layouts, keyed by `prRefKey`. */
-const legacyLayouts = (): Map<string, SavedLayout> => {
-  const found = new Map<string, SavedLayout>();
-  for (const key of legacyKeys()) {
-    if (!key.startsWith(LEGACY_LAYOUT_PREFIX)) continue;
-    const prKey = key.slice(LEGACY_LAYOUT_PREFIX.length);
-    if (!parsePrRefKey(prKey)) continue;
-    const raw = legacyItem(key);
-    if (raw === null) continue;
-    try {
-      const layout = parseSavedLayout(JSON.parse(raw));
-      if (layout) found.set(prKey, layout);
-    } catch {
-      // An unparseable legacy layout is simply not imported.
-    }
-  }
-  return found;
-};
-
 /**
  * Imports the legacy localStorage state when the server store is empty.
  *
@@ -1172,12 +1231,7 @@ const importLegacyState = (): void => {
     // Ignore localStorage exceptions
   }
   const global = legacyGlobal();
-  const layouts = legacyLayouts();
   if (Object.keys(global).length > 0) persistGlobal(global);
-  for (const [key, layout] of layouts) {
-    const ref = parsePrRefKey(key);
-    if (ref) persistPr(ref, { layout });
-  }
 };
 
 /* -------------------------------------------------------------- the boot */
@@ -1258,10 +1312,10 @@ export const loadUiState = async (): Promise<void> => {
     // indefinitely with no way out. Past the deadline we paint defaults, which is
     // what a store with nothing saved does anyway.
     const [uiResponse, wsResponse] = await Promise.all([
-      fetch("/api/ui-state", {
+      clientFetch("/api/ui-state", {
         signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
       }).catch(() => null),
-      fetch("/api/whitespace-mode", {
+      clientFetch("/api/whitespace-mode", {
         signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
       }).catch(() => null),
     ]);
@@ -1300,8 +1354,7 @@ export const loadUiState = async (): Promise<void> => {
             const open = Boolean(bucket.conversationOpen);
             const inspector: InspectorState = { open, tab: "convo" };
             bucket.inspector = inspector;
-            const ref = parsePrRefKey(key);
-            if (ref) persistPr(ref, { inspector });
+            persistPr({ locator: key }, { inspector });
           }
         }
         // 3. browseRefinements review ids -> browseReview
@@ -1345,7 +1398,7 @@ export const loadUiState = async (): Promise<void> => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("whitespace") === "1") {
       try {
-        const putRes = await fetch("/api/whitespace-mode", {
+        const putRes = await clientFetch("/api/whitespace-mode", {
           method: "PUT",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ mode: "hidden" }),

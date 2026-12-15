@@ -15,7 +15,7 @@ const markdown = (
   text: string,
   resolveUrl?: (login: string) => string | undefined,
   resolveImageUrl?: (url: string) => string,
-  repo?: { owner: string; repo: string },
+  repo?: string,
 ) => renderMarkdown(text, resolveUrl, resolveImageUrl, repo, GITHUB);
 
 /** Every anchor's `href` in rendered HTML, in order. */
@@ -56,9 +56,10 @@ describe("escapeHtml", () => {
   });
 });
 
-const proxyResolver = (url: string): string => {
+/** Stands in for a minted asset URL: the attachment's own, read through its change. */
+const mintedResolver = (url: string): string => {
   if (url.startsWith("https://github.com/user-attachments/assets/")) {
-    return `/api/asset-proxy?url=${encodeURIComponent(url)}`;
+    return `/api/pr/L1/asset/${encodeURIComponent(url.slice(url.lastIndexOf("/") + 1))}`;
   }
   return url;
 };
@@ -364,15 +365,13 @@ describe("markdown", () => {
       expect(rendered).toContain('src="https://custom.test/docs/icon.png"');
     });
 
-    it("rewrites user-attachments URLs to /api/asset-proxy when resolveImageUrl proxies them", () => {
+    it("rewrites user-attachments URLs to their minted URL when resolveImageUrl mints them", () => {
       const rendered = markdown(
         '<img src="https://github.com/user-attachments/assets/df3559e8-27fe-4c6d-b65a-34050d30b873" alt="image" />',
         undefined,
-        proxyResolver,
+        mintedResolver,
       ).html;
-      expect(rendered).toContain(
-        'src="/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fdf3559e8-27fe-4c6d-b65a-34050d30b873"',
-      );
+      expect(rendered).toContain('src="/api/pr/L1/asset/df3559e8-27fe-4c6d-b65a-34050d30b873"');
     });
 
     it("renders HTML <a> links wrapping <img> tags without escaping to &lt;a", () => {
@@ -752,8 +751,16 @@ describe("markdown", () => {
 
       const prevHash = window.location.hash;
       const prevPr = useUi.getState().pr;
-      window.history.replaceState(null, "", "#pr=faux-org/demo/42");
-      useUi.setState({ pr: { owner: "faux-org", repo: "demo", number: 42 } });
+      window.history.replaceState(null, "", "#pr=L42");
+      useUi.setState({
+        pr: {
+          locator: "L42",
+          repoPath: "faux-org/demo",
+          repoName: "demo",
+          repoOwner: "faux-org",
+          number: 42,
+        },
+      });
 
       let hashChangeCount = 0;
       const onHashChange = (): void => {
@@ -775,8 +782,14 @@ describe("markdown", () => {
         anchor.click();
         await new Promise((resolve) => setTimeout(resolve, 10));
         expect(hashChangeCount).toBe(0);
-        expect(window.location.hash).toBe("#pr=faux-org/demo/42");
-        expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 42 });
+        expect(window.location.hash).toBe("#pr=L42");
+        expect(useUi.getState().pr).toEqual({
+          locator: "L42",
+          repoPath: "faux-org/demo",
+          repoName: "demo",
+          repoOwner: "faux-org",
+          number: 42,
+        });
       } finally {
         window.removeEventListener("hashchange", onHashChange);
         host.remove();
@@ -838,7 +851,7 @@ describe("markdown", () => {
 
   describe("the host's web origin", () => {
     const body = "@octocat fixed #187 (cli/cli#9) via [docs](https://x.test/a), see [top](#top)";
-    const repo = { owner: "o", repo: "r" };
+    const repo = "o/r";
 
     it("builds generated links on an Enterprise origin", () => {
       expect(hrefs(renderMarkdown(body, undefined, undefined, repo, ENTERPRISE).html)).toEqual([

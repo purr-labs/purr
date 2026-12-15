@@ -13,7 +13,8 @@ import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { createHash } from "node:crypto";
 import { publishOn, type Ledger } from "./ledger.ts";
 import type { Account, Lease } from "./account/account.ts";
-import { captureCurrency, maybeOwnerOf, type DisposerScope, type SessionOwner } from "./cache.ts";
+import type { LocalSource } from "./providers/operations.ts";
+import { captureCurrency, maybeOwnerOf, type CacheOwner, type DisposerScope } from "./cache.ts";
 
 import * as git from "./git.ts";
 import {
@@ -39,9 +40,33 @@ export interface ScopeSession extends PrRelativeSession {
   pr: { commits: readonly { oid: string }[] };
   reviewCommits?: readonly string[];
   ledger?: Ledger;
-  owner: SessionOwner;
-  account: Account;
+  owner: CacheOwner;
+  /** The account a GitHub change is served as; none for a change a local provider serves. */
+  account?: Account;
+  /** The provider serving the change. One that serves it with no identity fetches on its own. */
+  source?: { readonly provider: "github" } | Pick<LocalSource, "provider" | "fetchCommit">;
 }
+
+/**
+ * How a commit missing from the session's clone is fetched, and whether it can be now: a change
+ * its own provider serves fetches from that provider, holding no identity and needing no
+ * network; any other through `deps`, as the serving account, while online. `fetch` is
+ * undefined when nothing fetches.
+ */
+const commitFetchOf = (
+  session: ScopeSession,
+  deps: ScopeDeps | undefined,
+): { online: boolean; fetch: ((oid: string) => Promise<boolean>) | undefined } => {
+  const source = session.source;
+  if (source?.provider === "local") {
+    return { online: true, fetch: (oid) => source.fetchCommit(session.dir, oid) };
+  }
+  const fetchOid = deps?.fetchOid;
+  return {
+    online: deps ? deps.isOnline() : connectivity.isOnline(),
+    fetch: fetchOid && ((oid) => fetchOid(oid, session.dir)),
+  };
+};
 
 export interface ResolvedScope {
   scope: Scope;
@@ -114,14 +139,16 @@ export interface ScopeDeps {
   /** The clock for `FETCH_RETRY_MS`; `Date.now` when absent. */
   now?: () => number;
   reviewCommits?: readonly string[];
-  account: Account;
+  /** The account a GitHub change is resolved as; none for a change a local provider serves. */
+  account?: Account;
   scope: DisposerScope;
   resolver?: ScopeResolver;
 }
 
 export const createScopeDeps = (options: {
   connectivity?: connectivity.Connectivity;
-  account: Account;
+  /** None for a change a local provider serves: it fetches through its provider, never here. */
+  account?: Account;
   scope: DisposerScope;
   resolver?: ScopeResolver;
 }): ScopeDeps => {
@@ -134,14 +161,16 @@ export const createScopeDeps = (options: {
   return {
     mergeTree: defaultPrRelativeDeps.mergeTree,
     fetchOid: async (oid: string, dir: string) => {
+      const account = options.account;
+      if (!account) return false;
       let lease: Lease | null = null;
       try {
-        lease = await options.account.lease();
+        lease = await account.lease();
       } catch {
         lease = null;
       }
       return git.fetchOid(oid, dir, {
-        account: options.account,
+        account,
         lease,
         scope: options.scope,
       });
@@ -215,10 +244,10 @@ export const recoverReviewed = async (
 
   if (await git.depthLimited(session.dir)) return { fetched: false, offline: false };
   if (!stillCurrent()) return { fetched: false, offline: false };
-  const online = deps ? deps.isOnline() : connectivity.isOnline();
-  if (!online) return { fetched: false, offline: true };
+  const fetcher = commitFetchOf(session, deps);
+  if (!fetcher.online) return { fetched: false, offline: true };
 
-  const fetched = deps?.fetchOid ? await deps.fetchOid(reviewed, session.dir) : false;
+  const fetched = fetcher.fetch ? await fetcher.fetch(reviewed) : false;
   if (!stillCurrent()) return { fetched: false, offline: false };
 
   if (fetched) {
@@ -318,10 +347,10 @@ const landed = (value: ResolvedScope, stamp: Stamp): EntryState =>
  * `degraded` one lost while offline, once back online, or after an account
  * change. A running retry is never due.
  */
-const isDue = (entry: Entry, deps?: ScopeDeps): boolean => {
+const isDue = (session: ScopeSession, entry: Entry, deps?: ScopeDeps): boolean => {
   const state = entry.state;
-  const online = deps ? deps.isOnline() : connectivity.isOnline();
-  if (!online) return false;
+  // Reachable as the fetch would reach it: a change its own provider serves needs no network.
+  if (!commitFetchOf(session, deps).online) return false;
   if (state.kind === "degraded") return state.offline || accountChangedSince(state, deps);
   if (state.kind !== "settled" || state.value.baseline !== "unavailable") return false;
   if (state.value.reason === "offline") return true;
@@ -342,10 +371,11 @@ export interface ScopeResolver {
 }
 
 // oxlint-disable-next-line purr/no-adhoc-state -- index: scope resolvers by scope
-const resolversByScope = new WeakMap<DisposerScope, Map<Account, ScopeResolver>>();
+const resolversByScope = new WeakMap<DisposerScope, Map<Account | undefined, ScopeResolver>>();
 
 export const createScopeResolver = (options: {
-  account: Account;
+  /** The account it resolves for; none for a change a local provider serves. */
+  account?: Account;
   scope: DisposerScope;
 }): ScopeResolver => {
   let byAccount = resolversByScope.get(options.scope);
@@ -451,7 +481,7 @@ export const dueScopes = (session: ScopeSession, deps?: ScopeDeps): Scope[] => {
   const resolver = resolverOf(session, deps);
   if (resolver.isDisposed()) return [];
   return [...(resolver.entries.get(session)?.values() ?? [])]
-    .filter((entry) => isDue(entry, deps))
+    .filter((entry) => isDue(session, entry, deps))
     .map((entry) => entry.scope);
 };
 
@@ -460,7 +490,7 @@ export const isSettledScope = (session: ScopeSession, scope: Scope, deps?: Scope
   const resolver = resolverOf(session, deps);
   if (resolver.isDisposed()) return false;
   const entry = resolver.entries.get(session)?.get(formatScope(scope));
-  return entry !== undefined && valueOf(entry) !== undefined && !isDue(entry, deps);
+  return entry !== undefined && valueOf(entry) !== undefined && !isDue(session, entry, deps);
 };
 
 /** A scope's state, for tests and diagnostics; undefined when nothing is cached. */
@@ -623,9 +653,9 @@ const sinceRecord = async (
   const reviewed = scope.oid;
   const shallow = await git.depthLimited(session.dir);
   let present = await git.hasCommit(reviewed, session.dir);
-  const online = deps ? deps.isOnline() : connectivity.isOnline();
-  if (!present && !shallow && online && deps?.fetchOid) {
-    present = await deps.fetchOid(reviewed, session.dir);
+  const fetcher = commitFetchOf(session, deps);
+  if (!present && !shallow && fetcher.online && fetcher.fetch) {
+    present = await fetcher.fetch(reviewed);
     const currency = resolver ? captureCurrency(resolver) : undefined;
     const stillCurrent = () => (currency ? currency.check() : true);
     if (present && stillCurrent()) {
@@ -639,7 +669,7 @@ const sinceRecord = async (
     }
   }
   if (!present) {
-    const reason: ScopeBaselineReason = shallow ? "shallow" : online ? "fetch" : "offline";
+    const reason: ScopeBaselineReason = shallow ? "shallow" : fetcher.online ? "fetch" : "offline";
     const u = await unavailableSince(session, reviewed, reason);
     return {
       scope,
@@ -830,7 +860,7 @@ const ensureWith = (
   const existing = map.get(key);
   if (!existing) return begin(session, map, key, scope, x, y, deps, resolver);
   const previous = valueOf(existing);
-  if (previous !== undefined && isDue(existing, deps)) {
+  if (previous !== undefined && isDue(session, existing, deps)) {
     return beginRetry(session, map, key, existing, previous, deps, resolver);
   }
   return promiseOf(existing);

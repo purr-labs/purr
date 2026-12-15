@@ -19,8 +19,9 @@ import {
   resetForTests as resetConnectivity,
   isOnline,
 } from "../src/connectivity.ts";
-import type { ReviewPayload } from "@purr/api-types";
+import { prApiPath, type ReviewPayload } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -199,7 +200,9 @@ void test("a failed timeline fetch degrades to [] and keeps the rest of /review"
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const base = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+  const base = `http://127.0.0.1:${address.port}${prApiPath({
+    locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }),
+  })}`;
 
   const response = await fetch(`${base}/review`);
   assert.equal(response.status, 200, "the whole read must not fail with it");

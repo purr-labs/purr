@@ -9,6 +9,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, readdir, rename, rm, unlink } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 
+import { mergeOpDir } from "./prFiles.ts";
+import { refFromLegacyKey, type PrKeyRef } from "./providers/github/prKeys.ts";
+
 import type {
   MergeErrorCode,
   MergeLayerOutcome,
@@ -42,6 +45,8 @@ export interface MergeOpClaim {
   };
   /** The identity that started the merge; absent on records from older builds. */
   startedBy?: MergeStarter;
+  /** The PR's page, as GitHub gave it when the merge started; absent on records from older builds. */
+  prUrl?: string;
 }
 /** Who started a merge: its observations read as this identity while it is stored. */
 export interface MergeStarter {
@@ -66,7 +71,7 @@ export type MergeOpObservation =
   | {
       kind: "status";
       status: "pending" | "merged" | "enqueued" | "failed";
-      details: { message?: string; sha?: string };
+      details: { message?: string; sha?: string; code?: MergeErrorCode };
       observedAt: string;
     }
   | { kind: "error"; error: "transport" | "not_found"; observedAt: string };
@@ -106,17 +111,13 @@ const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 const isEnoent = (error: unknown): boolean => hasCode(error, "ENOENT");
 
-export const prKeyOf = (ref: { owner: string; repo: string; number: number }): string =>
-  `${ref.owner}/${ref.repo}#${ref.number}`;
-export const refOfPrKey = (prKey: string): { owner: string; repo: string; number: number } => {
-  const match = /^([^/]+)\/([^#]+)#(\d+)$/.exec(prKey);
-  if (!match) throw new Error(`bad prKey ${prKey}`);
-  return { owner: match[1]!, repo: match[2]!, number: Number(match[3]) };
+export const refOfPrKey = (prKey: string): PrKeyRef => {
+  const ref = refFromLegacyKey(prKey);
+  if (!ref) throw new Error(`bad prKey ${prKey}`);
+  return ref;
 };
-const dirName = (prKey: string): string => {
-  const { owner, repo, number } = refOfPrKey(prKey);
-  return `${owner}__${repo}__${number}`;
-};
+/** The op directory under `root` keeps the key's spelling (`prFiles.mergeOpDir`). */
+const prDir = (root: string, prKey: string): string => mergeOpDir(root, refOfPrKey(prKey));
 
 const OP_ID_PATTERN = /^[0-9a-f]{32}$/;
 
@@ -153,7 +154,7 @@ export const createMergeOpStore = (
   // process, or a reused pid after a restart, never pick the same file name.
   const writer = `${process.pid}-${randomBytes(4).toString("hex")}`;
   let seq = 0;
-  const opDir = (prKey: string, opId: string) => join(root, dirName(prKey), opId);
+  const opDir = (prKey: string, opId: string) => join(prDir(root, prKey), opId);
 
   const publish = async (dir: string, name: string, value: unknown): Promise<void> => {
     await mkdir(dir, { recursive: true });
@@ -237,7 +238,7 @@ export const createMergeOpStore = (
   };
 
   const list = async (prKey: string): Promise<MergeOpFiles[]> => {
-    const base = join(root, dirName(prKey));
+    const base = prDir(root, prKey);
     const opIds = (await readDir(base)).filter((name) => !name.startsWith(".trash-"));
     const ops = await Promise.all(opIds.map((opId) => readOp(prKey, base, opId)));
     return ops.filter((op): op is MergeOpFiles => op !== null);
@@ -263,7 +264,7 @@ export const createMergeOpStore = (
     list,
     cleanup: async (prKey, now) => {
       const canonicalRoot = resolve(root);
-      const base = join(root, dirName(prKey));
+      const base = prDir(root, prKey);
       const canonicalBase = resolve(base);
       if (!canonicalBase.startsWith(canonicalRoot + sep)) return;
       const expired = (await list(prKey)).filter(
@@ -344,7 +345,8 @@ const isClaim = (v: unknown): v is MergeOpClaim =>
   typeof v.requested.bypass === "boolean" &&
   typeof v.requested.deleteBranch === "boolean" &&
   (v.startedBy === undefined ||
-    (isObject(v.startedBy) && isStr(v.startedBy.host) && isStr(v.startedBy.userId)));
+    (isObject(v.startedBy) && isStr(v.startedBy.host) && isStr(v.startedBy.userId))) &&
+  (v.prUrl === undefined || isStr(v.prUrl));
 const isSubmitted = (v: unknown): v is MergeOpSubmitted =>
   isObject(v) &&
   oneOf(v.outcome, ["accepted", "already", "rejected", "indeterminate"]) &&
@@ -377,18 +379,40 @@ const TERMINAL = new Set(["merged", "enqueued", "failed"]);
 type StatusObservation = Extract<MergeOpObservation, { kind: "status" }>;
 const at = (o: { observedAt: string }) => Date.parse(o.observedAt);
 
-export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationView => {
-  const { claim, submitted } = files;
-  const startedAt = Date.parse(claim.startedAt);
-  const terminal = files.observations
+/**
+ * A merge operation as the server derives it: the wire's `MergeOperationView` with the op's PR
+ * key (`legacyKeyAsGiven`, as on disk) in place of the locator the answer names it by.
+ */
+export type MergeOperationRead = Omit<MergeOperationView, "locator" | "number"> & { prKey: string };
+
+/** The first terminal status observed for an op, if any. */
+const terminalOf = (files: MergeOpFiles): StatusObservation | undefined =>
+  files.observations
     .filter((o): o is StatusObservation => o.kind === "status" && TERMINAL.has(o.status))
     .toSorted((a, b) => at(a) - at(b))[0];
+
+/**
+ * The named code of an op's failure, as its observer or submitter kept it; undefined when none
+ * was named (a record from before codes were kept, say). The terminal status's code stays off
+ * the wire: only the merge service reads it, to refuse by code.
+ */
+export const failureCodeOf = (files: MergeOpFiles): MergeErrorCode | undefined => {
+  const terminal = terminalOf(files);
+  if (terminal !== undefined)
+    return terminal.status === "failed" ? terminal.details.code : undefined;
+  return files.submitted?.outcome === "rejected" ? files.submitted.details?.code : undefined;
+};
+
+export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationRead => {
+  const { claim, submitted } = files;
+  const startedAt = Date.parse(claim.startedAt);
+  const terminal = terminalOf(files);
   const latestNonTerminal = files.observations
     .filter((o) => !(o.kind === "status" && TERMINAL.has(o.status)))
     .toSorted((a, b) => at(a) - at(b))
     .at(-1);
 
-  let state: MergeOperationView["state"];
+  let state: MergeOperationRead["state"];
   let result: MergeOperationView["result"];
   let observation: MergeOperationView["observation"];
   if (terminal) {
@@ -429,13 +453,14 @@ export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationV
   // Layers describe a definitive outcome only; an unknown outcome is never enriched.
   const layersUnavailable = claim.stacked && TERMINAL.has(state) && goodLayers === undefined;
 
-  const view: Omit<MergeOperationView, "revision"> = {
+  const view: Omit<MergeOperationRead, "revision"> = {
     opId: files.opId,
     prKey: files.prKey,
     clientToken: claim.clientToken,
     state,
     origin: submitted?.origin ?? "ours",
     startedAt: claim.startedAt,
+    ...(claim.prUrl !== undefined && { url: claim.prUrl }),
     ...(submitted?.origin === "adopted" && { detectedAt: submitted.detectedAt }),
     requested: {
       action: claim.requested.action,
@@ -464,7 +489,7 @@ export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationV
 };
 
 export const isBlockingForAdmission = (
-  view: MergeOperationView,
+  view: MergeOperationRead,
 ): "in_flight" | "outcome_unknown" | null => {
   if (view.state === "submitting" || view.state === "pending") return "in_flight";
   if (view.state === "outcome_unknown" && !view.acked) return "outcome_unknown";

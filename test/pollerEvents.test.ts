@@ -5,10 +5,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createPoller, diffStatus, type PrStatus, type QueueObservation } from "../src/poller.ts";
-import { pollObservationFrom } from "../src/server.ts";
+import { pollObservationFrom } from "../src/providers/github/status.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { PrRef } from "../src/sessions.ts";
-import type { PrIdentity, PrStackSummary } from "@purr/api-types";
+import type { PrIdentity, PrStackSummaryRead } from "@purr/api-types";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const refA: PrRef = { owner: "octo", repo: "purr", number: 1 };
 
@@ -170,7 +171,7 @@ void test("joining, leaving and moving within a stack emit stack events", async 
   assert.equal(poller.activity(refA).events.length, 0);
 
   // 1. Joining a stack: null -> { number: 42, size: 3, position: 1, baseRefName: "main" }
-  const stack1: PrStackSummary = { number: 42, size: 3, position: 1, baseRefName: "main" };
+  const stack1: PrStackSummaryRead = { number: 42, size: 3, position: 1, baseRefName: "main" };
   statusToReturn = {
     ...statusToReturn,
     stack: stack1,
@@ -187,7 +188,7 @@ void test("joining, leaving and moving within a stack emit stack events", async 
   }
 
   // 2. Moving within a stack: position 1 -> position 2
-  const stack2: PrStackSummary = { number: 42, size: 3, position: 2, baseRefName: "main" };
+  const stack2: PrStackSummaryRead = { number: 42, size: 3, position: 2, baseRefName: "main" };
   statusToReturn = {
     ...statusToReturn,
     stack: stack2,
@@ -250,7 +251,7 @@ void test("absent stack keys emit nothing", async (t) => {
   assert.equal(poller.activity(refA).events.filter((e) => e.type === "stack").length, 0);
 
   // 3. Poll joining a stack
-  const stackInfo: PrStackSummary = { number: 42, size: 2, position: 1, baseRefName: "main" };
+  const stackInfo: PrStackSummaryRead = { number: 42, size: 2, position: 1, baseRefName: "main" };
   statusToReturn = {
     ...statusToReturn,
     stack: stackInfo,
@@ -380,11 +381,13 @@ void test("status parser stack survives the server poll mapper", async (t) => {
       },
     }),
   );
-  const status = await gh.github.pullRequestStatusFor("o/r", 1);
+  const status = await gh.github.pullRequestStatusFor("o/r", 1, {
+    capabilities: PROVIDER_COLUMNS.github,
+  });
   const expected = { number: 42, size: 2, position: 1, baseRefName: "main" };
   assert.deepEqual(status.stack, expected);
   assert.deepEqual(
-    pollObservationFrom(status).stack,
+    pollObservationFrom(status, PROVIDER_COLUMNS.github).stack,
     expected,
     "real poll mapping must preserve the parsed field",
   );

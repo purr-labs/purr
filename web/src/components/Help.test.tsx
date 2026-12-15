@@ -17,6 +17,7 @@ import { publishReviewModel } from "../lib/reviewModels.ts";
 import { NO_COVERAGE } from "../lib/reviewProgress.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   BootPayload,
@@ -30,11 +31,13 @@ import type {
 } from "@purr/api-types";
 
 import {
+  capabilitiesWith,
   emptyChurn,
   emptyNotes,
   emptyReview,
   fixtureRef,
   makeComment,
+  makeAuth,
   makeFile,
   makeMarks,
   makeReview,
@@ -42,6 +45,7 @@ import {
   makeThread,
   renderWithData,
   resetUi,
+  testRef,
 } from "../test/fixtures.tsx";
 import {
   bootKey,
@@ -59,8 +63,7 @@ import { actingKey, installPrScope } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
 import { DISCOVERY_HINTS, GUIDE_CARDS, RELEASES, visibleReleases } from "../lib/discovery.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
-import { shortcutText } from "../lib/shortcuts.ts";
-import { openExclusiveModal, openHelpTab, prTabKey, setActivePanelPath, useUi } from "../store.ts";
+import { openExclusiveModal, openHelpTab, setActivePanelPath, useUi } from "../store.ts";
 import { App } from "../App.tsx";
 import { CommitRail } from "./CommitRail.tsx";
 import { DiffPane } from "./DiffPane.tsx";
@@ -68,8 +71,31 @@ import { InboxPanel } from "./InboxPanel.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { PrSelector } from "./PrSelector.tsx";
-import { Help, RULES, SECTIONS } from "./Help.tsx";
-import { WebOriginContext } from "../queries/auth.ts";
+import { Help, RULES } from "./Help.tsx";
+import { CachedAuthContext, WebOriginContext } from "../queries/auth.ts";
+import {
+  buildHelpSections,
+  SHORTCUTS,
+  shortcutText,
+  type ShortcutDefinition,
+} from "../lib/shortcuts.ts";
+
+/** Every capability some shortcut's Help entry depends on, declared true: every row shows. */
+const HELP_CAPABILITIES = capabilitiesWith(
+  ...Object.values<ShortcutDefinition>(SHORTCUTS).flatMap((def) =>
+    "aliasOf" in def.help
+      ? []
+      : [def.help.requires, def.help.without?.capability].filter((name) => name !== undefined),
+  ),
+);
+/** What Help documents with `HELP_CAPABILITIES`: every key the tests below must cover. */
+const SECTIONS = buildHelpSections(HELP_CAPABILITIES);
+/** Help as the app root renders it: under the cached auth answer, the host's column. */
+const HelpWithAuth = (): ReactElement => (
+  <CachedAuthContext.Provider value={makeAuth({ capabilities: HELP_CAPABILITIES })}>
+    <Help />
+  </CachedAuthContext.Provider>
+);
 
 const emptyChurnPayload: ChurnPayload = emptyChurn;
 
@@ -145,7 +171,8 @@ const makeCommit = (oid: string, subject: string): CommitView => ({
  * (that file doesn't export it) so this file has no coupling to it beyond
  * the shared builders in `test/fixtures.tsx`. */
 const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy"> & Partial<BootPayload>,
+  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy" | "localChanges"> &
+    Partial<BootPayload>,
   session = makeSession({
     headFiles: [makeFile("a.ts"), makeFile("b.ts", { reviewed: true })],
   }),
@@ -157,6 +184,7 @@ const renderApp = (
   });
   client.setQueryData(bootKey(), {
     currentRepo: null,
+    localChanges: [],
     viewer: null,
     historyPolicy: "eager",
     ...boot,
@@ -200,7 +228,7 @@ describe("Help content", () => {
 
   it("renders every section as its own titled group, in order", () => {
     useUi.setState({ activeModal: "help" });
-    render(<Help />);
+    render(<HelpWithAuth />);
     expect(
       screen.getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent),
     ).toEqual(SECTIONS.map((section) => section.title));
@@ -208,7 +236,7 @@ describe("Help content", () => {
 
   it("renders every documented key and its description", () => {
     useUi.setState({ activeModal: "help" });
-    render(<Help />);
+    render(<HelpWithAuth />);
     for (const section of SECTIONS) {
       for (const [key, description] of section.keys) {
         expect(screen.getByText(key)).toBeTruthy();
@@ -526,7 +554,7 @@ describe("Navigation bindings", () => {
 
   it("↑ / ↓ in the sessions menu walks between sessions and footer", async () => {
     covers("↑ / ↓ in the sessions menu");
-    const other = { owner: "octo", repo: "widgets", number: 3 };
+    const other = testRef(3, { repoPath: "octo/widgets" });
     resetUi({ pr: fixtureRef, tabs: [fixtureRef, other], sessionsMenuOpen: true });
     renderWithData(<App />);
     const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
@@ -543,7 +571,7 @@ describe("Navigation bindings", () => {
 
   it("⌥⇧↑ / ⌥⇧↓ moves the focused session up / down in the sessions menu", async () => {
     covers("⌥⇧↑ / ⌥⇧↓");
-    const other = { owner: "octo", repo: "widgets", number: 3 };
+    const other = testRef(3, { repoPath: "octo/widgets" });
     resetUi({ pr: fixtureRef, tabs: [fixtureRef, other], sessionsMenuOpen: true });
     renderWithData(<App />);
     const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
@@ -560,11 +588,11 @@ describe("Navigation bindings", () => {
 
   it("⌥⇧← removes the focused session from its group in the sessions menu", async () => {
     covers("⌥⇧←");
-    const other = { owner: "octo", repo: "widgets", number: 3 };
+    const other = testRef(3, { repoPath: "octo/widgets" });
     resetUi({
       pr: fixtureRef,
       tabs: [fixtureRef, other],
-      tabGroups: [{ id: "g1", name: "G1", keys: [prTabKey(fixtureRef), prTabKey(other)] }],
+      tabGroups: [{ id: "g1", name: "G1", keys: [fixtureRef.locator, other.locator] }],
       sessionsMenuOpen: true,
     });
     renderWithData(<App />);
@@ -574,16 +602,16 @@ describe("Navigation bindings", () => {
     first.focus();
 
     fireEvent.keyDown(popup, { key: "ArrowLeft", altKey: true, shiftKey: true });
-    expect(useUi.getState().tabGroups[0]?.keys).toEqual([prTabKey(other)]);
+    expect(useUi.getState().tabGroups[0]?.keys).toEqual([other.locator]);
   });
 
   it("⌥⇧→ joins the focused session to the group above in the sessions menu", async () => {
     covers("⌥⇧→");
-    const other = { owner: "octo", repo: "widgets", number: 3 };
+    const other = testRef(3, { repoPath: "octo/widgets" });
     resetUi({
       pr: fixtureRef,
       tabs: [other, fixtureRef],
-      tabGroups: [{ id: "g1", name: "G1", keys: [prTabKey(other)] }],
+      tabGroups: [{ id: "g1", name: "G1", keys: [other.locator] }],
       sessionsMenuOpen: true,
     });
     renderWithData(<App />);
@@ -594,7 +622,7 @@ describe("Navigation bindings", () => {
     second.focus();
 
     fireEvent.keyDown(popup, { key: "ArrowRight", altKey: true, shiftKey: true });
-    expect(useUi.getState().tabGroups[0]?.keys).toContain(prTabKey(fixtureRef));
+    expect(useUi.getState().tabGroups[0]?.keys).toContain(fixtureRef.locator);
   });
 });
 
@@ -629,8 +657,8 @@ describe("Files & diff bindings", () => {
     expect(fetchSpy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(false);
   });
 
-  it("R toggles hunk or line marks reviewed", async () => {
-    covers("R");
+  it("⇧R toggles hunk or line marks reviewed", async () => {
+    covers("⇧R");
     await bootApp();
     useUi.setState({
       scope: "head",
@@ -729,8 +757,8 @@ describe("Files & diff bindings", () => {
     expect(useUi.getState().context).not.toBe(before);
   });
 
-  it("X expands and collapses the focused hunk's symbol", async () => {
-    covers("X");
+  it("⇧X expands and collapses the focused hunk's symbol", async () => {
+    covers("⇧X");
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string) => {
@@ -895,7 +923,7 @@ describe("Files & diff bindings", () => {
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     client.setQueryData(
-      diffKey("octo/purr#7", "unbound", "head", "src/widget.ts", 3, true),
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
       RANGE_DIFF,
     );
     render(
@@ -926,7 +954,7 @@ describe("Files & diff bindings", () => {
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     client.setQueryData(
-      diffKey("octo/purr#7", "unbound", "head", "src/widget.ts", 3, true),
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
       RANGE_DIFF,
     );
     render(
@@ -953,7 +981,7 @@ describe("Files & diff bindings", () => {
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     client.setQueryData(
-      diffKey("octo/purr#7", "unbound", "head", "src/widget.ts", 3, true),
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
       RANGE_DIFF,
     );
     render(
@@ -1152,8 +1180,24 @@ describe("Inbox bindings", () => {
  * another repo for Tab to narrow to once the chip is widened).
  */
 const finderRecents: RecentPr[] = [
-  { owner: "faux-org", repo: "demo", number: 42, title: "Theme switcher", source: "open" },
-  { owner: "other", repo: "tools", number: 5, title: "Fix flaky tests", source: "session" },
+  {
+    locator: "L42",
+    repoPath: "faux-org/demo",
+    repoName: "demo",
+    repoOwner: "faux-org",
+    number: 42,
+    title: "Theme switcher",
+    source: "open",
+  },
+  {
+    locator: "L5",
+    repoPath: "other/tools",
+    repoName: "tools",
+    repoOwner: "other",
+    number: 5,
+    title: "Fix flaky tests",
+    source: "session",
+  },
 ];
 
 const renderFinder = (): void => {
@@ -1203,8 +1247,10 @@ describe("Finder bindings", () => {
  * imported from there (that file doesn't export it), same reasoning as
  * `renderApp` above. */
 const browserRow = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
-  owner: "octo",
-  repo: "purr",
+  locator: `L${overrides.number ?? 1}`,
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
   number: 1,
   source: "search",
   title: "Fix the bug",
@@ -1320,8 +1366,14 @@ describe("PR dashboard bindings", () => {
   it("g r toggles group by repo", async () => {
     covers("g r");
     stubBrowseFetch([
-      browserRow({ owner: "a", repo: "one", title: "In repo one" }),
-      browserRow({ number: 2, owner: "b", repo: "two", title: "In repo two" }),
+      browserRow({ repoPath: "a/one", repoName: "one", repoOwner: "a", title: "In repo one" }),
+      browserRow({
+        number: 2,
+        repoPath: "b/two",
+        repoName: "two",
+        repoOwner: "b",
+        title: "In repo two",
+      }),
     ]);
     const { container } = renderBrowser();
     await waitFor(() => expect(screen.getByText("In repo one")).toBeDefined());
@@ -1352,7 +1404,13 @@ describe("PR dashboard bindings", () => {
     const { container } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
     fireEvent.keyDown(dashboardOf(container), { key: "Enter" });
-    expect(useUi.getState().pr).toEqual({ owner: "octo", repo: "purr", number: 1 });
+    expect(useUi.getState().pr).toEqual({
+      locator: "L1",
+      repoPath: "octo/purr",
+      repoName: "purr",
+      repoOwner: "octo",
+      number: 1,
+    });
   });
 });
 
@@ -1523,7 +1581,7 @@ describe("Help Guide, Shortcuts, and What's new tabs", () => {
     const uninstall = installPrScope();
     let appClient!: QueryClient;
     const single = {
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-octo",
       previousRevision: null,
@@ -1532,7 +1590,7 @@ describe("Help Guide, Shortcuts, and What's new tabs", () => {
     };
     const two = {
       ...single,
-      choices: [{ userId: "u-hubot", login: "hubot" }],
+      choices: [{ identityKey: "u-hubot", login: "hubot" }],
     };
 
     try {

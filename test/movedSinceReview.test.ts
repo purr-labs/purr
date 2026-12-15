@@ -762,3 +762,42 @@ void test("12. More than four anchors: incomplete: true, four newest analysed; f
   assert.equal(pFailing.incomplete, true, "failing detection must report incomplete");
   assert.equal(pFailing.pending, false, "failing detection must not report pending");
 });
+
+void test("every move read and request names the session's own change", async (t) => {
+  isolateMoveCache(t);
+  const repo = initRepo(t, "repo-change-");
+  const asked: { call: string; prRef: unknown }[] = [];
+  class RecordingMoveService extends MoveService {
+    override peek(...args: Parameters<BaseMoveService["peek"]>) {
+      asked.push({ call: "peek", prRef: args[0].prRef });
+      return super.peek(...args);
+    }
+    override historicalStatus(...args: Parameters<BaseMoveService["historicalStatus"]>) {
+      asked.push({ call: "status", prRef: args[0].prRef });
+      return super.historicalStatus(...args);
+    }
+  }
+  const moveService = new RecordingMoveService();
+  t.after(() => moveService.terminate());
+  const filler =
+    Array.from({ length: 25 }, (_, i) => `export const val_${i + 1} = ${i + 1};`).join("\n") + "\n";
+  const func =
+    "export function f(): number {\n  const a = 1;\n  const b = 2;\n  return a + b;\n}\n";
+  const { oid: baseOid } = commitFiles(repo, { "a.ts": filler }, "base");
+  const { oid: c1Oid } = commitFiles(repo, { "a.ts": func + "\n" + filler }, "c1");
+  const { oid: c2Oid } = commitFiles(repo, { "a.ts": filler + "\n" + func }, "c2");
+  const mark = makeMark("a.ts", c1Oid, "absent", blobAt(repo, c1Oid, "a.ts"), [1, 5]);
+  const session = sessionFor(repo, [baseOid, c1Oid, c2Oid], makeState([mark]));
+
+  await movedSinceReview(session, moveService);
+  await moveService.historicalIdle();
+  await movedSinceReview(session, moveService);
+  assert.ok(asked.some(({ call }) => call === "peek"));
+  for (const { call, prRef } of asked) {
+    assert.deepEqual(
+      prRef,
+      { kind: "github", ref: { owner: "octo", repo: "smoke", number: 1 } },
+      call,
+    );
+  }
+});

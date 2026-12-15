@@ -60,6 +60,14 @@ const RESOLVE_SELECTOR_JS = `
   }
 `;
 
+// Keys `["key", name]` presses with no text: menus and lists move by them.
+const NAMED_KEYS = {
+  ArrowDown: { code: "ArrowDown", windowsVirtualKeyCode: 40 },
+  ArrowUp: { code: "ArrowUp", windowsVirtualKeyCode: 38 },
+  Home: { code: "Home", windowsVirtualKeyCode: 36 },
+  End: { code: "End", windowsVirtualKeyCode: 35 },
+};
+
 // ------------------------------------------------------------------- Utilities
 
 /** Safely read JSON from disk with an optional validation guard. */
@@ -542,6 +550,22 @@ class TargetSession {
         windowsVirtualKeyCode: 75,
         modifiers: 2,
       });
+    } else if (/^Shift\+[A-Z]$/.test(keyString)) {
+      // A capital letter as a person types it: with Shift held.
+      const letter = keyString.slice(-1);
+      const event = {
+        key: letter,
+        code: `Key${letter}`,
+        windowsVirtualKeyCode: letter.charCodeAt(0),
+        modifiers: 8,
+      };
+      await this.send("Input.dispatchKeyEvent", { type: "keyDown", ...event, text: letter });
+      await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+    } else if (Object.hasOwn(NAMED_KEYS, keyString)) {
+      const { code, windowsVirtualKeyCode } = NAMED_KEYS[keyString];
+      const event = { key: keyString, code, windowsVirtualKeyCode };
+      await this.send("Input.dispatchKeyEvent", { type: "keyDown", ...event });
+      await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
     } else {
       // Single character
       await this.send("Input.dispatchKeyEvent", {
@@ -563,6 +587,36 @@ class TargetSession {
       await this.send("Input.dispatchKeyEvent", { type: "keyUp", key: char });
     }
     await this.settle();
+  }
+
+  /**
+   * Answers the page's requests to each URL prefix in `routes` here, before they leave Chrome:
+   * `"hang"` never answers (an image still loading), `"fail"` fails it as a network error, and
+   * `{ svg }` answers that SVG. Every other request goes on as before.
+   */
+  async routeRequests(routes) {
+    const prefixes = Object.keys(routes);
+    this.client.eventListeners.add((msg) => {
+      if (msg.sessionId !== this.sessionId || msg.method !== "Fetch.requestPaused") return;
+      const { requestId, request } = msg.params;
+      const route = routes[prefixes.find((prefix) => request.url.startsWith(prefix)) ?? ""];
+      if (route === "hang") return;
+      if (route === "fail") {
+        void this.send("Fetch.failRequest", { requestId, errorReason: "ConnectionRefused" });
+      } else if (route?.svg !== undefined) {
+        void this.send("Fetch.fulfillRequest", {
+          requestId,
+          responseCode: 200,
+          responseHeaders: [{ name: "Content-Type", value: "image/svg+xml" }],
+          body: Buffer.from(route.svg).toString("base64"),
+        });
+      } else {
+        void this.send("Fetch.continueRequest", { requestId });
+      }
+    });
+    await this.send("Fetch.enable", {
+      patterns: prefixes.map((prefix) => ({ urlPattern: `${prefix}*` })),
+    });
   }
 
   async assertOpen(selector, timeoutMs = 3000) {
@@ -866,14 +920,18 @@ async function runCapture(options) {
         let shotIndex = 1;
 
         try {
+          if (scenario.routes) await session.routeRequests(scenario.routes);
+          // `matchColorScheme`: the system's colour scheme is the theme's mode, as on a machine
+          // whose appearance matches purr's (`<picture>` sources follow the system's).
+          if (scenario.matchColorScheme) {
+            await session.send("Emulation.setEmulatedMedia", {
+              features: [{ name: "prefers-color-scheme", value: variant.theme }],
+            });
+          }
           await session.initialize(themeConfig, port, scenario.path ?? "");
 
-          for (let stepIdx = 0; stepIdx < scenario.steps.length; stepIdx++) {
-            const step = scenario.steps[stepIdx];
-            const [op, ...args] = step;
-            const opStr = typeof op === "string" ? op : JSON.stringify(op);
-            console.log(`    step ${stepIdx}: ${opStr} ${JSON.stringify(args)}`);
-
+          // One step: its op with its arguments; a `record` step's value to add to the behavior log.
+          const runOp = async (op, args) => {
             let extraRecord = null;
             if (op === "click") {
               await session.click(args[0]);
@@ -894,7 +952,7 @@ async function runCapture(options) {
             } else if (op === "settle") {
               await session.settle();
             } else if (op === "assertOpen") {
-              await session.assertOpen(args[0]);
+              await session.assertOpen(args[0], args[1]);
             } else if (op === "assertClosed") {
               await session.assertClosed(args[0]);
             } else if (op === "assertReviewed") {
@@ -939,6 +997,26 @@ async function runCapture(options) {
                   `${name}: ${JSON.stringify(lines)}, expected ${JSON.stringify(want)}`,
                 );
               }
+            } else if (op === "until") {
+              // ["until", done, steps, rounds, report]: runs `steps` until the page's `done`
+              // expression holds, at most `rounds` times (required, small); then fails with the
+              // page's `report` expression.
+              const [done, body, rounds, report = "document.title"] = args;
+              if (!Number.isInteger(rounds) || rounds < 1 || rounds > 10) {
+                throw new Error(`until: name a bound of 1 to 10 rounds, not ${rounds}`);
+              }
+              for (let round = 0; !(await session.evaluate(done)); round++) {
+                if (round === rounds) {
+                  const shows = await session.evaluate(report);
+                  throw new Error(
+                    `until: ${done} still fails after ${rounds} rounds; the page shows ${shows}`,
+                  );
+                }
+                for (const [subOp, ...subArgs] of body) {
+                  console.log(`      ${subOp} ${JSON.stringify(subArgs)}`);
+                  await runOp(subOp, subArgs);
+                }
+              }
             } else if (op === "record") {
               const value = await session.evaluate(args[1]);
               extraRecord = { [args[0]]: value };
@@ -954,6 +1032,16 @@ async function runCapture(options) {
                 styleSnapshots[filename] = await session.getStyleSnapshot();
               }
             }
+            return extraRecord;
+          };
+
+          for (let stepIdx = 0; stepIdx < scenario.steps.length; stepIdx++) {
+            const step = scenario.steps[stepIdx];
+            const [op, ...args] = step;
+            const opStr = typeof op === "string" ? op : JSON.stringify(op);
+            console.log(`    step ${stepIdx}: ${opStr} ${JSON.stringify(args)}`);
+
+            const extraRecord = await runOp(op, args);
 
             const record = await session.getBehaviorRecord(stepIdx, { op, args });
             if (extraRecord !== null) Object.assign(record, extraRecord);

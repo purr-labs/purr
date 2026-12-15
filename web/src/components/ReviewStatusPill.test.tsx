@@ -1,5 +1,6 @@
 import type { ReactElement } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { prReadScope } from "../lib/prRef.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -11,7 +12,13 @@ import {
 } from "@testing-library/react";
 import type { PrChecksPayload, ReviewerStatusPayload, ReviewStatePayload } from "@purr/api-types";
 
-import { emptyChecksPayload, fixtureRef, makeReviewState, resetUi } from "../test/fixtures.tsx";
+import {
+  emptyChecksPayload,
+  fixtureRef,
+  makeReviewState,
+  resetUi,
+  testRef,
+} from "../test/fixtures.tsx";
 import * as actions from "../actions.ts";
 import { exactTime } from "../lib/time.ts";
 import { checksKey, mentionableKey } from "../queries.ts";
@@ -441,10 +448,13 @@ describe("ReviewStatusPill", () => {
     });
 
     it("shows a GitHub App reviewer's own avatar, looked up by its [bot] login", () => {
-      queryClient.setQueryData(userProfileKey("copilot-pull-request-reviewer[bot]"), {
-        login: "Copilot",
-        avatarUrl: "https://avatars.githubusercontent.com/in/946600?v=4",
-      });
+      queryClient.setQueryData(
+        userProfileKey(prReadScope(fixtureRef), "copilot-pull-request-reviewer[bot]"),
+        {
+          login: "Copilot",
+          avatarUrl: "https://avatars.githubusercontent.com/in/946600?v=4",
+        },
+      );
       const { container } = render(
         <ReviewStatusPill
           review={reviewWith([
@@ -618,7 +628,7 @@ describe("ReviewStatusPill", () => {
       fireEvent.click(requestButton(container));
       await waitFor(() => expect(requestButton(container).disabled).toBe(true));
       // Same reviewer, different PR: a login can be requested on several at once.
-      useUi.setState({ pr: { owner: "octo", repo: "purr", number: 8 } });
+      useUi.setState({ pr: testRef(8) });
       await waitFor(() => expect(requestButton(container).disabled).toBe(false));
       fireEvent.click(requestButton(container));
       await waitFor(() => expect(posts()).toBe(2));

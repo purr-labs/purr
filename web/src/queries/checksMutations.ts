@@ -1,4 +1,4 @@
-import { observeMutationQuery } from "./mutationLifetime.ts";
+import { observeMutationQuery, runPrWriteMutation } from "./mutationLifetime.ts";
 import { useEffect, useMemo } from "react";
 import {
   useMutationState,
@@ -6,8 +6,13 @@ import {
   type Mutation,
   type QueryClient,
 } from "@tanstack/react-query";
-import type { PrChecksPayload, PrRefPayload } from "@purr/api-types";
-import { DiscardedResponseError, revisionOfPr } from "../api.ts";
+import type { PrChecksPayload, PrLocated } from "@purr/api-types";
+import {
+  DiscardedResponseError,
+  captureWriteBinding,
+  revisionOfPr,
+  type WriteBinding,
+} from "../api.ts";
 import { includesAcknowledgement, isNewerStamp } from "../lib/stamp.ts";
 import { withPatchedReviewers } from "../lib/reviewBuckets.ts";
 import { checksKey, prKey } from "./keys.ts";
@@ -21,7 +26,7 @@ interface Variables {
   closed: boolean;
   dispose: () => void;
 }
-const key = (ref: PrRefPayload) => [...checksKey(ref), "write"] as const;
+const key = (ref: PrLocated) => [...checksKey(ref), "write"] as const;
 const select = (mutation: Mutation) => ({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to checks mutations
   variables: mutation.state.variables as Variables | undefined,
@@ -122,24 +127,24 @@ function fallback(
   return answer;
 }
 
-const hasErrored = (client: QueryClient, ref: PrRefPayload): boolean => {
+const hasErrored = (client: QueryClient, ref: PrLocated): boolean => {
   const state = client.getQueryState(checksKey(ref));
   return state?.status === "error" || (state?.errorUpdateCount ?? 0) > 0;
 };
 
 export function projectChecks(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: PrChecksPayload,
 ): PrChecksPayload;
 export function projectChecks(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: PrChecksPayload | undefined,
 ): PrChecksPayload | undefined;
 export function projectChecks(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: PrChecksPayload | undefined,
 ): PrChecksPayload | undefined {
   const states = client
@@ -151,13 +156,13 @@ export function projectChecks(
   return base && project(base, states, account);
 }
 
-export function useChecksProjection(ref: PrRefPayload, data: PrChecksPayload): PrChecksPayload;
+export function useChecksProjection(ref: PrLocated, data: PrChecksPayload): PrChecksPayload;
 export function useChecksProjection(
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: PrChecksPayload | undefined,
 ): PrChecksPayload | undefined;
 export function useChecksProjection(
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: PrChecksPayload | undefined,
 ): PrChecksPayload | undefined {
   const client = useQueryClient();
@@ -175,39 +180,32 @@ export function useChecksProjection(
         client.getMutationCache().remove(mutation);
       }
     }
-  }, [client, data, ref.owner, ref.repo, ref.number, states]);
+  }, [client, data, ref.locator, states]);
   return useMemo(() => {
     const base = data ?? (hasErrored(client, ref) ? undefined : fallback(states, account));
     return base && project(base, states, account);
-  }, [client, data, ref.owner, ref.repo, ref.number, states, account]);
+  }, [client, data, ref.locator, states, account]);
 }
 export function runChecksMutation(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   edit: ChecksEdit | undefined,
-  fn: () => Promise<PrChecksPayload>,
+  fn: (binding: WriteBinding) => Promise<PrChecksPayload>,
   scopeId?: string,
 ): Promise<PrChecksPayload> {
-  const account = revisionOfPr(prKey(ref));
+  const binding = captureWriteBinding(prKey(ref));
+  const account = binding.revision;
   const before = client.getQueryData<PrChecksPayload>(checksKey(ref));
   const variables: Variables = { edit, account, closed: false, dispose: () => {} };
   const current = () => !variables.closed && account === revisionOfPr(prKey(ref));
-  let close = () => {
-    variables.closed = true;
-  };
-  const lifetime = observeMutationQuery(client, ref, checksQuery(ref), () => close());
-  const mutation = client.getMutationCache().build(client, {
+  return runPrWriteMutation(client, ref, checksQuery(ref), variables, current, {
     mutationKey: key(ref),
     meta: { checksWrite: true },
-    gcTime: Infinity,
     ...(scopeId ? { scope: { id: JSON.stringify([...key(ref), scopeId]) } } : {}),
-    onMutate: async () => {
-      await client.cancelQueries({ queryKey: checksKey(ref), exact: true });
-    },
     mutationFn: async () => {
-      if (!current())
-        throw new DiscardedResponseError("Checks write no longer matches its account");
-      const result = await fn();
+      // Sent under its gesture's binding, which the server holds it to.
+      if (variables.closed) throw new DiscardedResponseError("Checks write was closed");
+      const result = await fn(binding);
       if (!current())
         throw new DiscardedResponseError("Checks response no longer matches its account");
       if (before) {
@@ -227,57 +225,12 @@ export function runChecksMutation(
       }
       return result;
     },
-    onSettled: () => {
-      if (!current()) return;
-      const last = client.isMutating({ mutationKey: key(ref), exact: true }) === 1;
-      void client
-        .invalidateQueries({ queryKey: checksKey(ref), exact: true, refetchType: "none" })
-        .then(async () => {
-          if (last && current() && lifetime.canPublish()) {
-            try {
-              await client.fetchQuery(checksQuery(ref));
-            } catch {
-              /* later polls can reconcile */
-            }
-          }
-        });
-    },
   });
-  const remove = () => {
-    variables.closed = true;
-    client.getMutationCache().remove(mutation);
-    variables.dispose();
-  };
-  close = remove;
-  const offCache = client.getMutationCache().subscribe((event) => {
-    if (event.type === "removed" && event.mutation === mutation) {
-      variables.closed = true;
-      variables.dispose();
-    }
-  });
-  variables.dispose = () => {
-    lifetime.dispose();
-    offCache();
-  };
-  if (lifetime.closed) {
-    remove();
-    return Promise.reject(new DiscardedResponseError("Write was closed during setup"));
-  }
-  return mutation
-    .execute(variables)
-    .then((result) => {
-      if (!current()) remove();
-      return result;
-    })
-    .catch((error: unknown) => {
-      remove();
-      throw error;
-    });
 }
 
 export async function adoptRefreshChecks(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   checks: PrChecksPayload,
 ): Promise<void> {
   const stamp = checks.stamp;

@@ -1,4 +1,7 @@
 import { test } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { ChangeReplacedError } from "../src/providers/operations.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -28,9 +31,9 @@ import {
 } from "../src/reviewWrites.ts";
 import { fileReviewedAt } from "../src/coverage.ts";
 import { resetForTests as resetUndo, stackDepth, topTransactionId } from "../src/reviewUndo.ts";
-import type { ReviewDeps, Session } from "../src/review.ts";
+import type { ReviewDeps, GitHubSession } from "../src/review.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
-import type { StatusCheckRollupItem } from "../src/github.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
 import { setWhitespaceMode } from "../src/whitespaceMode.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
@@ -62,15 +65,18 @@ import { pollerOf, sessionsOf } from "../src/server.ts";
 import { startPrServer, boundOf } from "./helpers/prServer.ts";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import type { SessionPayload } from "@purr/api-types";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
-const dummySession = (state: ReviewState): Session => {
+const dummySession = (state: ReviewState): GitHubSession => {
   const scope = createDisposerScope();
   const account = fakeAccount();
   return {
     snapshotId: "snapshot-test",
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "pr_1", number: 1, commits: [] } as unknown as Session["pr"],
+    ...sessionChangeOf({ id: "pr_1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "base_sha",
     head: "head_sha",
     state,
@@ -78,7 +84,7 @@ const dummySession = (state: ReviewState): Session => {
     dir: "",
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 };
 
@@ -143,7 +149,7 @@ const fakeSession = (
   base: string,
   head: string,
   deps?: Partial<ReviewDeps>,
-): Session => {
+): GitHubSession => {
   const scope = deps?.scope ?? createDisposerScope();
   const account = deps?.github?.account ?? deps?.account ?? fakeAccount();
   return {
@@ -151,14 +157,16 @@ const fakeSession = (
     // Only `.id` is read (for the GitHub Viewed push); the rest of the real
     // shape is irrelevant to a head-scope review write.
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_kwDO_fake", number: 1, commits: [] } as unknown as Session["pr"],
+    ...sessionChangeOf({ id: "PR_kwDO_fake", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head,
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, ...deps, scope },
+    deps: { youLogins: () => undefined, capabilities: PROVIDER_COLUMNS.github, ...deps, scope },
   };
 };
 
@@ -176,10 +184,12 @@ const fakeSessionWithCommits = (
   head: string,
   commits: { oid: string }[],
   deps?: Partial<ReviewDeps>,
-): Session => ({
+): GitHubSession => ({
   ...fakeSession(root, base, head, deps),
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
+  ...sessionChangeOf({ id: "PR_kwDO_fake", number: 1, commits } as unknown as Parameters<
+    typeof sessionChangeOf
+  >[0]),
 });
 
 /** Isolates every test's `persist()` call from the real state dir. */
@@ -189,7 +199,7 @@ const isolateState = (t: TestContext): void => {
 
 /** Checks or unchecks one file at `commit` (or head) through the one review write path. */
 const check = async (
-  session: Session,
+  session: GitHubSession,
   path: string,
   reviewed: boolean,
   commit?: string,
@@ -288,7 +298,7 @@ void test("a bulk-style loop over several paths reports headChanged independentl
  * none of that depends on reviewed state — only the review records do. A
  * review write replaces `session.state`'s records, so a naive per-call
  * rebuild paid that full cost on every single toggle. The fix caches the
- * reviewed-independent shape per `Session` object; these tests
+ * reviewed-independent shape per `GitHubSession` object; these tests
  * pin that behavior by identity rather than by timing (which would be
  * flaky): a churn payload that survives a reviewed-state change unchanged,
  * by reference, proves it was reused rather than recomputed.
@@ -529,20 +539,20 @@ void test("commitViews' checks normalizes a mixed-state commit through the SAME 
   isolateState(t);
   const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
-  const mixed: StatusCheckRollupItem[] = [
+  const mixed: CommitCheck[] = [
     {
-      __typename: "CheckRun",
+      kind: "run",
       name: "lint",
       status: "COMPLETED",
       conclusion: "FAILURE",
       detailsUrl: "https://github.com/o/r/actions/runs/1",
     },
     {
-      __typename: "CheckRun",
+      kind: "run",
       name: "build",
       status: "IN_PROGRESS",
     },
-    { __typename: "StatusContext", context: "ci/legacy", state: "SUCCESS" },
+    { kind: "status", context: "ci/legacy", state: "SUCCESS" },
   ];
   session.commitChecks = new Map([
     [first, mixed],
@@ -571,8 +581,8 @@ void test("commitViews' checks carries every context it's given, honestly — no
   // Simulates the query's own cap already having been applied upstream
   // (`first:100`) — this many distinct contexts must all still show up; the
   // mapping layer must never clip further on its own.
-  const many: StatusCheckRollupItem[] = Array.from({ length: 100 }, (_, i) => ({
-    __typename: "CheckRun",
+  const many: CommitCheck[] = Array.from({ length: 100 }, (_, i) => ({
+    kind: "run",
     name: `check-${i}`,
     status: "COMPLETED",
     conclusion: "SUCCESS",
@@ -595,7 +605,7 @@ void test("attachCommitChecks is a no-op while offline, carrying the previous ma
   t.after(() => connectivity.resetForTests());
   const { root, base, second } = buildCommitChurnFixture(t);
   const session = fakeSession(root, base, second);
-  const previous = new Map([["abc", null]]) as Session["commitChecks"];
+  const previous = new Map([["abc", null]]) as GitHubSession["commitChecks"];
   await attachCommitChecks(session, previous);
   assert.equal(session.commitChecks, previous);
 });
@@ -687,6 +697,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
 
   gh.respond(prJson("Original title"));
   await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
@@ -718,6 +729,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
   // upstream between two opens. Metadata updates; recents order must not.
   gh.respond(prJson("Renamed upstream"));
   await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
@@ -797,6 +809,7 @@ void test("openSessionFor shares one review state across sessions of the PR", as
   const ledger = await testOwners().acquire("octo/smoke", 1);
   gh.respond(prJson);
   const a = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
@@ -806,6 +819,7 @@ void test("openSessionFor shares one review state across sessions of the PR", as
   });
   gh.respond(prJson);
   const b = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
@@ -893,6 +907,7 @@ void test("openSessionFor lists all 300 commits from the local clone when GitHub
 
   gh.respond(prJson);
   const session = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",
     number: 1,
     dir: cloneDir,
@@ -1014,11 +1029,13 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
   commit("rename and extract");
   const head = shell(root, "git rev-parse HEAD").trim();
 
-  const session: Session = {
+  const session: GitHubSession = {
     snapshotId: "snapshot-test",
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_1", number: 1, commits: [{ oid: head }] } as Session["pr"],
+    ...sessionChangeOf({ id: "PR_1", number: 1, commits: [{ oid: head }] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head,
     base,
     state: { collapsed: [], notes: [], marks: [], acks: [] },
@@ -1087,10 +1104,12 @@ void test("diffFor names each side's blob oid, null for a side that is absent", 
   shell(root, "git mv moved.ts renamed.ts");
   commit("head");
   const head = shell(root, "git rev-parse HEAD").trim();
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_1", number: 1, commits: [{ oid: head }] } as Session["pr"],
+    ...sessionChangeOf({ id: "PR_1", number: 1, commits: [{ oid: head }] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head,
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -1451,7 +1470,12 @@ void test("importViewedStates checks files marked VIEWED on GitHub in All change
   assert.ok(persisted.marks.every((m) => m.path === "stable.ts" && m.context === "all"));
 });
 
-void test("importViewedStates does not import a file finished only in hidden mode when whitespace is shown", async (t) => {
+// The upgrade case of design 2026-12-09 §7: records an earlier purr wrote
+// finished hidden.ts under `-w`'s hidden set, which put `b` at old 2 and
+// new 4. They are hidden-only, so they are dropped where records load; the
+// file reads reviewed in neither mode, and GitHub's Viewed checks it in the
+// current mode.
+void test("importViewedStates checks, in the current mode, a file legacy hidden-only records had finished", async (t) => {
   isolateState(t);
   const gh = fakeGitHub(t);
   t.after(async () => {
@@ -1463,12 +1487,13 @@ void test("importViewedStates does not import a file finished only in hidden mod
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
 
   shell(root, "git init -q -b main");
-  writeFileSync(join(root, "hidden.ts"), "x\nb\n  c\n  d\n");
+  // `e`'s re-indent is hidden but shown, so the two modes differ on this file.
+  writeFileSync(join(root, "hidden.ts"), "x\nb\n  c\n  d\nm\n  e\n");
   writeFileSync(join(root, "plain.ts"), "export const plain = 1;\n");
   commit("base");
   const base = shell(root, "git rev-parse HEAD").trim();
 
-  writeFileSync(join(root, "hidden.ts"), "x\nc\nd\nb\n");
+  writeFileSync(join(root, "hidden.ts"), "x\nc\nd\nb\nm\n    e\n");
   writeFileSync(join(root, "plain.ts"), "export const plain = 2;\n");
   commit("head");
   const head = shell(root, "git rev-parse HEAD").trim();
@@ -1477,29 +1502,24 @@ void test("importViewedStates does not import a file finished only in hidden mod
     github: gh.github,
     connectivity: gh.connectivity,
   });
-
-  // Finish hidden.ts ONLY in hidden mode with hidden-only ticks covering every hidden changed line
-  await setWhitespaceMode("hidden");
-  await applyReviewWrite(session, {
-    scope: "head",
-    expectedHead: head,
-    mode: "hidden",
-    changes: [
-      { path: "hidden.ts", side: "LEFT", start: 2, end: 2, on: true },
-      { path: "hidden.ts", side: "RIGHT", start: 4, end: 4, on: true },
+  const legacy = {
+    oldBlob: shell(root, `git rev-parse ${base}:hidden.ts`).trim(),
+    newBlob: shell(root, `git rev-parse ${head}:hidden.ts`).trim(),
+    markedAt: head,
+    identityAt: head,
+    path: "hidden.ts",
+    context: "head",
+    hiddenOnly: true as const,
+  };
+  save(session.repo, session.pr.number, {
+    ...session.state,
+    marks: [
+      { ...legacy, id: "legacy-left", oldRange: [2, 2], newRange: null },
+      { ...legacy, id: "legacy-right", oldRange: null, newRange: [4, 4] },
     ],
   });
 
-  assert.equal(await fileReviewedAt(session, undefined, "hidden.ts", "hidden"), true);
-  assert.equal(await fileReviewedAt(session, undefined, "hidden.ts", "shown"), false);
-  const hiddenMarksBefore = session.state.marks.filter((m) => m.path === "hidden.ts");
-  assert.equal(hiddenMarksBefore.length, 2);
-  assert.ok(hiddenMarksBefore.every((m) => m.hiddenOnly));
-  assert.equal(session.state.acks.length, 0);
-
-  // Whitespace is SHOWN when the session reopens / the import runs
-  await setWhitespaceMode("shown");
-
+  await setWhitespaceMode("hidden");
   gh.respondWhen(
     "viewerViewedState",
     JSON.stringify({
@@ -1526,27 +1546,22 @@ void test("importViewedStates does not import a file finished only in hidden mod
       number: session.pr.number,
     }),
   };
+  assert.equal(reopened.state.marks.length, 0, "legacy records are dropped where they load");
+  assert.equal(await fileReviewedAt(reopened, undefined, "hidden.ts", "hidden"), false);
 
   await importViewedStates(reopened);
 
-  // hidden.ts: import makes no write (no new mark records, no ack), and reads unreviewed in shown mode
-  const hiddenMarksAfter = reopened.state.marks.filter((m) => m.path === "hidden.ts");
-  assert.deepEqual(hiddenMarksAfter, hiddenMarksBefore, "no new mark records for hidden.ts");
-  assert.equal(reopened.state.acks.length, 0, "no ack records created");
-  assert.equal(
-    await fileReviewedAt(reopened, undefined, "hidden.ts", "shown"),
-    false,
-    "hidden.ts reads unreviewed in shown mode",
-  );
-
-  // Plain case still imports: a file reviewed in neither mode with GitHub VIEWED -> imported
-  assert.equal(
-    await fileReviewedAt(reopened, undefined, "plain.ts", "shown"),
-    true,
-    "plain.ts is imported",
-  );
-  assert.ok(reopened.state.marks.some((m) => m.path === "plain.ts"));
-  assert.equal((await summary(reopened, "shown")).reviewed, 1);
+  for (const path of ["hidden.ts", "plain.ts"]) {
+    assert.equal(await fileReviewedAt(reopened, undefined, path, "hidden"), true, path);
+    assert.ok(
+      reopened.state.marks.some((m) => m.path === path),
+      path,
+    );
+  }
+  assert.ok(reopened.state.marks.every((m) => m.hiddenOnly === undefined));
+  // Checked in the current (hidden) mode: the shown-only re-indent stays open.
+  assert.equal(await fileReviewedAt(reopened, undefined, "hidden.ts", "shown"), false);
+  assert.equal((await summary(reopened, "hidden")).reviewed, 2);
 });
 
 void test("importViewedStates is a background write: it leaves the reviewer's Undo in place", async (t) => {
@@ -1709,13 +1724,18 @@ void test("importViewedStates does not resurrect a file with a pending unmark in
 
   // Buffer a pending unmark for stable.ts via viewedSync
   const sessionKey = `${session.repo}#${session.pr.number}`.toLowerCase();
-  void queueViewedChanges(sessionKey, session.pr.id, [{ path: "stable.ts", reviewed: false }], {
-    admit: () => () => {},
-    sessionHeadOid: head,
-    fetchHeadOid: async () => head,
-    push: async () => {},
-    debounceMs: 5000,
-  });
+  void queueViewedChanges(
+    sessionKey,
+    viewedTarget(session.pr.id),
+    [{ path: "stable.ts", reviewed: false }],
+    {
+      admit: () => () => {},
+      sessionHeadOid: head,
+      fetchHeadOid: async () => head,
+      push: async () => {},
+      debounceMs: 5000,
+    },
+  );
 
   // GitHub still returns VIEWED because the unmark hasn't settled yet
   gh.respondWhen(
@@ -1767,7 +1787,7 @@ const stableViewed = JSON.stringify({
  */
 const importWhile = async (
   gh: FakeGitHub,
-  session: Session,
+  session: GitHubSession,
   during: () => Promise<void>,
 ): Promise<void> => {
   const gate = gh.respondWhenGated("viewerViewedState", stableViewed);
@@ -2117,6 +2137,90 @@ void test("syncViewed pushes local unreviewed state to GitHub even when remote i
   assert.ok(mutationReq, "syncViewed must push unmark to GitHub when local file is unreviewed");
 });
 
+void test("syncViewed where the address now names another PR reads nothing as its flags and pushes nothing", async (t) => {
+  isolateState(t);
+  const gh = fakeGitHub(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  // The number was reused: the address answers for another PR, whose file is Viewed.
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            id: `${session.pr.id}_replacement`,
+            files: {
+              nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "unmarkFileAsViewed",
+    JSON.stringify({ data: { unmarkFileAsViewed: { clientMutationId: null } } }),
+  );
+
+  await assert.rejects(syncViewed(session), ChangeReplacedError);
+  const mutations = gh.requests().filter(
+    (r) =>
+      r.endpoint === "graphql" &&
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      /FileAsViewed/.test((r.body as { query?: string } | undefined)?.query ?? ""),
+  );
+  assert.deepEqual(mutations, [], "no Viewed flag is pushed against the bound PR");
+});
+
+void test("syncViewed where the address names another PR from its second page reads nothing and pushes nothing", async (t) => {
+  isolateState(t);
+  const gh = fakeGitHub(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  const page = (id: string, viewed: string, next: string | null) =>
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            id,
+            files: {
+              nodes: [{ path: "stable.ts", viewerViewedState: viewed }],
+              pageInfo: { hasNextPage: next !== null, endCursor: next },
+            },
+          },
+        },
+      },
+    });
+  // The first page answers for the PR under review; the number is reused before the second.
+  gh.respondWhen("viewerViewedState", page(session.pr.id, "VIEWED", "c1"));
+  gh.respondWhen("viewerViewedState", page(`${session.pr.id}_replacement`, "UNVIEWED", null));
+  gh.respondWhen(
+    "unmarkFileAsViewed",
+    JSON.stringify({ data: { unmarkFileAsViewed: { clientMutationId: null } } }),
+  );
+  gh.respondWhen(
+    "markFileAsViewed",
+    JSON.stringify({ data: { markFileAsViewed: { clientMutationId: null } } }),
+  );
+
+  await assert.rejects(syncViewed(session), ChangeReplacedError);
+  const mutations = gh.requests().filter(
+    (r) =>
+      r.endpoint === "graphql" &&
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      /FileAsViewed/.test((r.body as { query?: string } | undefined)?.query ?? ""),
+  );
+  assert.deepEqual(mutations, [], "no Viewed flag is pushed against the bound PR");
+});
+
 void test("syncViewed: account switch between remote read and writes sends no writes as B", async (t) => {
   isolateState(t);
   const gh = fakeGitHub(t);
@@ -2307,18 +2411,18 @@ void test("resolveDiffPaths caches a span's lookup per session", async (t) => {
     encoding: "utf8",
   }).trim();
 
-  const session: Session = {
+  const session: GitHubSession = {
     snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [
         { oid: c1Oid, messageHeadline: "c1" },
         { oid: headOid, messageHeadline: "c2" },
       ],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseOid,
     head: headOid,
     state: { collapsed: [], notes: [], marks: [], acks: [] },
@@ -2430,14 +2534,19 @@ void test("migrateLocalDrafts: account switch during initial pending-review read
   const session = {
     repo: "octo/widgets",
     pr: { id: "PR", number: 7 },
+    source: { provider: "github" },
     head: "h",
     base: "b",
     dir: "/tmp",
     state,
     ledger: testLedger(state, { repo: "octo/widgets", number: 7 }),
     account: gh.account,
-    deps: { github: gh.github, connectivity: gh.connectivity },
-  } as unknown as Session;
+    deps: {
+      github: gh.github,
+      connectivity: gh.connectivity,
+      capabilities: PROVIDER_COLUMNS.github,
+    },
+  } as unknown as GitHubSession;
 
   const gate = gh.respondWhenGated(
     "reviews(states:[PENDING]",
@@ -2698,6 +2807,47 @@ void test("commits background paging: serves first 100 commits immediately with 
   );
 });
 
+void test("commits background paging: a cursor wins over a commit count that says the first page is all", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-count-");
+  const pageGate = gh.respondWhenGated(
+    "COMMITS_CUR_1",
+    commitsFollowUpPage(order.slice(100, 117), null),
+  );
+  t.after(() => pageGate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    // The count disagrees with the cursor: more commits remain.
+    totalCommits: 100,
+    commitsEndCursor: "COMMITS_CUR_1",
+  });
+  const sse = await openEvents(new URL(server.pr).origin);
+  t.after(() => sse.close());
+
+  const initialRes = await fetch(`${server.pr}/session`);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const initialBody = (await initialRes.json()) as SessionPayload;
+  assert.equal(initialBody.commitsLoading, true);
+
+  await pageGate.reached();
+  sse.events.length = 0;
+  pageGate.release();
+  await waitForEvent(sse.events, "review-published");
+  const finalRes = await fetch(`${server.pr}/session`);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const finalBody = (await finalRes.json()) as SessionPayload;
+  assert.equal(finalBody.commitsLoading, false);
+  assert.deepEqual(
+    finalBody.commits.map((c) => c.oid),
+    order,
+  );
+});
+
 void test("commits background paging: a refresh over a saved first-page list without a cursor pages again", async (t) => {
   const gh = fakeGitHub(t);
   const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-legacy-");
@@ -2725,7 +2875,7 @@ void test("commits background paging: a refresh over a saved first-page list wit
   saved.pr = {
     ...saved.pr,
     commits: order.slice(0, 100).map((oid) => ({ oid })),
-    commitsEndCursor: undefined,
+    commitsCursor: undefined,
     totalCommits: undefined,
   };
   saved.commitsPaging = undefined;

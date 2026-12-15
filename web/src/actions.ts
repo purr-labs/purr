@@ -5,6 +5,8 @@ import { diffPrefix, identityPrefix } from "./queries/keys.ts";
 // the zustand store, so these are plain functions rather than hooks.
 
 import type {
+  DeclaredOperationAnswer,
+  ProviderCapability,
   AttachmentPayload,
   CheckAnnotationPayload,
   CommentMode,
@@ -29,7 +31,7 @@ import type {
   PrActivityPayload,
   PrChecksPayload,
   PrIdentity,
-  PrRefPayload,
+  PrLocated,
   RangeViewPayload,
   ReactionContent,
   ReviewPayload,
@@ -42,6 +44,7 @@ import type {
   Side,
   SubmitEvent,
   SubmitResult,
+  WriteReceipt,
   SyncStatusPayload,
   UndoLocation,
   UndoResult,
@@ -62,11 +65,21 @@ import type {
   DescriptionPatchResult,
   DescriptionPayload,
   DefinitionCandidate,
+  PrRefPayload,
 } from "@purr/api-types";
 import { commentModes, stampSchema, prApiPath } from "@purr/api-types";
 
 import { isCancelledError } from "@tanstack/react-query";
-import { ApiError, api, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
+import {
+  ApiError,
+  api,
+  captureWriteBinding,
+  isCloneBusyError,
+  isOfflineError,
+  post,
+  send,
+  type WriteBinding,
+} from "./api.ts";
 import { encodeBase64 } from "./lib/attachments.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { onNewCarryOver } from "./lib/carryOver.ts";
@@ -97,7 +110,7 @@ import {
   visibleFiles,
 } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
-import { inboxItems, matchesFilter, nextUnresolvedAfter } from "./lib/inbox.ts";
+import { inboxFilterInForce, inboxItems, matchesFilter, nextUnresolvedAfter } from "./lib/inbox.ts";
 import {
   assigneeKey,
   autoMergeKey,
@@ -193,15 +206,21 @@ import { LINE_BEFORE_NONE_TEXT, retryText } from "./lib/lineHistory.ts";
 import { sessionQuery } from "./queries/session.ts";
 import {
   actingOf,
+  beginWriteGesture,
   ensureActing,
   hasActingAnswer,
-  needsActing,
-  prRevisionOf,
   runPrWrite,
+  type GestureStart,
 } from "./queries/acting.ts";
 import { runDescriptionMutation, runSessionRefresh } from "./queries/sessionMutations.ts";
 import { reviewQuery } from "./queries/review.ts";
-import { projectReview, runReviewMutation } from "./queries/reviewMutations.ts";
+import {
+  projectReview,
+  reviewOfWrite,
+  runReviewMutation,
+  type ReviewWriteAck,
+  type ReviewWriteResult,
+} from "./queries/reviewMutations.ts";
 import type { ReviewEdit } from "./lib/reviewEdits.ts";
 import { marksQuery } from "./queries/marks.ts";
 import { mutateNotesQuery } from "./queries/notes.ts";
@@ -229,8 +248,19 @@ import {
   type PendingReview,
 } from "./lib/pendingReview.ts";
 import { need, needAll } from "./lib/reviewDemand.ts";
-import { busy, enqueue, setWaitingForServer } from "./lib/reviewQueue.ts";
-import { epochOf } from "./lib/reviewOwners.ts";
+import {
+  busy,
+  CHANGE_STALE_TEXT,
+  enqueue,
+  REOPENED_TEXT,
+  sendReviewWrite,
+  setWaitingForServer,
+  withOperation,
+  WriteNotSettledError,
+  type LandedOutcome,
+  type Operation,
+} from "./lib/reviewQueue.ts";
+import { epochOf, seeEpoch } from "./lib/reviewOwners.ts";
 import {
   acknowledgeMergeOperation,
   rememberSubmitted,
@@ -277,7 +307,6 @@ import {
 import {
   adoptPanelLayout,
   beginLineSelection,
-  clearDraft,
   clearDrafts,
   clearLineSelection,
   closeNoteForm,
@@ -294,13 +323,15 @@ import {
   loadLargeDiff,
   markSeen,
   onTabClose,
+  closeFileComposer,
   openFileComposer,
   openSinceNotice,
   openSplitPanel,
   openTab,
   openTabBackground,
-  prTabKey,
   replyDraftKey,
+  draftOf,
+  saveDraft,
   saveDraftFor,
   setActivePanelLocation,
   setActivePanelPath,
@@ -326,6 +357,16 @@ import { COMMIT_MAIN_PANEL_ID, panelModelPath } from "./lib/reviewModels.ts";
 import { pickFocusedHunkSymbolId } from "./lib/symbolExpand.ts";
 import { commitDetailQuery, repoCommitDetailQuery } from "./queries/commits.ts";
 import { cachedActiveFileSymbols } from "./queries/symbols.ts";
+import {
+  GLOBAL_READ_SCOPE,
+  hasDetails,
+  isPrRepo,
+  prReadScope,
+  sameReadScope,
+  type PrTab,
+  type ReadScope,
+} from "./lib/prRef.ts";
+import { commitTabScope } from "./lib/readScope.tsx";
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
@@ -336,11 +377,31 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
  * flight, and a continuation must never write the old PR's data under the
  * new PR's key.
  */
-const activePr = (): PrRefPayload => {
+const activeTab = (): PrTab => {
   const pr = useUi.getState().pr;
   if (!pr) throw new Error("no PR open");
   return pr;
 };
+
+/**
+ * The one check every PR write passes, on the PR it is handed or the active
+ * one alike: a PR the server has described. A tab a link opened by its locator
+ * alone is still opening, and nothing is written to a PR the reader has not yet
+ * been shown. The write's parameters ask for a described PR, so a caller holding
+ * a tab narrows it when the gesture begins; this check holds at run time too.
+ */
+const writablePr = (pr: PrTab | null | undefined): PrRefPayload | null =>
+  pr !== null && pr !== undefined && hasDetails(pr) ? pr : null;
+
+/** `writablePr`, for an action that throws at its call site when there is none. */
+const writableTarget = (pr: PrTab | null | undefined): PrRefPayload => {
+  const writable = writablePr(pr);
+  if (writable !== null) return writable;
+  throw new Error(pr === null || pr === undefined ? "no PR open" : "the PR is still opening");
+};
+
+/** The active PR, for a write: `writableTarget` of the tab on screen. */
+const activePr = (): PrRefPayload => writableTarget(useUi.getState().pr);
 
 /**
  * Every state-changing action below is single-flighted through the registry in
@@ -369,12 +430,12 @@ const activePr = (): PrRefPayload => {
  * per-PR UI state (path, composer, drawer…) belong to whichever tab is active
  * NOW, so continuations must check this before touching it.
  */
-const isActive = (ref: PrRefPayload): boolean => {
+const isActive = (ref: PrLocated): boolean => {
   const pr = useUi.getState().pr;
-  return pr !== null && prTabKey(pr) === prTabKey(ref);
+  return pr !== null && pr.locator === ref.locator;
 };
 
-const prUrl = (ref: PrRefPayload, tail: string): string => `${prApiPath(ref)}${tail}`;
+const prUrl = (ref: PrLocated, tail: string): string => `${prApiPath(ref)}${tail}`;
 
 /** The human-readable text of a failed request, for error toasts. */
 const message = (error: unknown): string =>
@@ -393,7 +454,11 @@ export const SAVED_OFFLINE_TOAST = "Saved locally — will sync when back online
  */
 /** What `failureToast` says for `error` — also shown inline by a composer that keeps its draft. */
 export const failureText = (prefix: string, error: unknown): string =>
-  isOfflineError(error) ? OFFLINE_TOAST : `${prefix}: ${message(error)}`;
+  isOfflineError(error)
+    ? OFFLINE_TOAST
+    : error instanceof WriteNotSettledError
+      ? error.message
+      : `${prefix}: ${message(error)}`;
 
 export const failureToast = (prefix: string, error: unknown, action?: ToastAction): void => {
   toast(failureText(prefix, error), action);
@@ -406,25 +471,20 @@ const isOutboxSending = (error: unknown): boolean =>
   error instanceof ApiError && error.code === "outbox-sending";
 
 /**
- * An edit of comment `id` the server answered: saved, its refused-while-posting draft is done;
- * refused because the comment is being posted, the text moves from the comment's editor
- * (which the posted comment's refresh will unmount) to a `posting-edit` draft in the
- * unsent-drafts list. Answers whether the refusal was that one.
+ * An edit of comment `id` the server answered: saved, its edit draft (while it still holds `body`)
+ * and its refused-while-posting draft are done; refused because the comment is being posted, the
+ * text moves from the comment's editor (which the posted comment's refresh will unmount) to a
+ * `posting-edit` draft in the unsent-drafts list. Answers whether the refusal was that one.
  */
-const settleCommentEdit = (
-  pr: PrRefPayload,
-  id: string,
-  body: string,
-  error?: unknown,
-): boolean => {
+const settleCommentEdit = (pr: PrLocated, id: string, body: string, error?: unknown): boolean => {
   if (error === undefined) {
+    clearSentDraft(pr, editDraftKey(id), body);
     saveDraftFor(pr, postingEditDraftKey(id), "");
     return false;
   }
   if (!isOutboxSending(error)) return false;
   saveDraftFor(pr, postingEditDraftKey(id), body);
-  clearMountedDraftDom(editDraftKey(id), prTabKey(pr));
-  saveDraftFor(pr, editDraftKey(id), "");
+  clearEditDraft(pr, id);
   toast(OUTBOX_SENDING_TOAST);
   return true;
 };
@@ -433,12 +493,11 @@ const settleCommentEdit = (
  * Uploads one pasted/dropped attachment, returning its hosted URL. A PR write
  * (spec §8.3): posted to `…/attachments` of `pr` (the open PR by default),
  * whose repo GitHub requires for a user-attachment upload, as that PR's tab
- * identity at its revision. Bound to the identity the tab acts as when the
- * file was pasted or dropped: the write is registered at once (so no switch
- * starts while the file waits in `schedule` or is read), and when the tab's
- * revision moved meanwhile anyway (a re-route) the upload is refused as
- * `account-changed`, as a write is that waited for an acting answer that
- * moved, rather than sent as the new identity. `schedule` runs the reading
+ * identity at its revision. Sent under the binding the tab acts as when the
+ * file was pasted or dropped (`gesture`, its paste's, else begun now): the write is registered at
+ * once (so no switch starts while the file waits in `schedule` or is read), and
+ * when the tab was rebound meanwhile anyway (a re-route) the server refuses it
+ * rather than upload it as the new identity. `schedule` runs the reading
  * and the post (the caller's upload queue). Throws — the caller
  * (useAttachmentPaste) owns the placeholder cleanup and the toast, since it
  * must undo its own text edit.
@@ -447,25 +506,23 @@ export const uploadAttachment = (
   file: File,
   pr?: PrRefPayload | null,
   schedule: <T>(task: () => Promise<T>) => Promise<T> = (task) => task(),
+  pasted?: GestureStart,
 ): Promise<string> => {
-  const target = pr ?? useUi.getState().pr;
-  if (!target) return Promise.reject(new Error("no pull request is open"));
-  const revision = prRevisionOf(target);
+  let target: PrRefPayload;
+  try {
+    target = writableTarget(pr ?? useUi.getState().pr);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  const gesture = pasted ?? beginWriteGesture(target);
   return runPrWrite(target, () =>
     schedule(async () => {
       const data = encodeBase64(await file.arrayBuffer());
-      if (revision !== null && prRevisionOf(target) !== revision) {
-        throw new ApiError(
-          "The tab's account changed before this was sent",
-          409,
-          "account-changed",
-        );
-      }
-      return post<AttachmentPayload>(`${prApiPath(target)}/attachments`, {
-        name: file.name,
-        contentType: file.type,
-        data,
-      });
+      return post<AttachmentPayload>(
+        `${prApiPath(target)}/attachments`,
+        { name: file.name, contentType: file.type, data },
+        await gesture,
+      );
     }),
   ).then((payload) => payload.url);
 };
@@ -493,22 +550,43 @@ export const updatePrDescription = async (
   const pr = activePr();
   try {
     const payload: DescriptionPatchBody = { body, ...(base !== undefined ? { base } : {}) };
-    const result = await runDescriptionMutation(queryClient, pr, body, async () => {
-      try {
-        return await send<DescriptionPatchResult>(
-          "PATCH",
-          prUrl(pr, "/review/description"),
-          payload,
-        );
-      } catch (error) {
-        if (error instanceof ApiError && error.code === "description-changed") {
-          const current = typeof error.payload?.current === "string" ? error.payload.current : "";
-          const parsed = stampSchema.safeParse(error.payload?.stamp);
-          return { ok: false, body: current, ...(parsed.success ? { stamp: parsed.data } : {}) };
+    // One gesture: sent, and settled, as the binding it started under, whatever the PR is bound
+    // to once it answers.
+    const binding = await beginWriteGesture(pr);
+    const result = await runDescriptionMutation(
+      queryClient,
+      pr,
+      body,
+      async () => {
+        try {
+          return await settledReviewWrite(
+            pr,
+            (operation) =>
+              send<DescriptionPatchResult>(
+                "PATCH",
+                withOperation(prUrl(pr, "/review/description"), operation),
+                payload,
+                operation.binding,
+              ),
+            // Committed with its answer lost: what it wrote is what GitHub now has.
+            () => ({ ok: true, body }),
+            binding,
+          );
+        } catch (error) {
+          if (error instanceof ApiError && error.code === "description-changed") {
+            const current = typeof error.payload?.current === "string" ? error.payload.current : "";
+            const parsed = stampSchema.safeParse(error.payload?.stamp);
+            return {
+              ok: false,
+              body: current,
+              ...(parsed.success ? { stamp: parsed.data } : {}),
+            };
+          }
+          throw error;
         }
-        throw error;
-      }
-    });
+      },
+      binding,
+    );
     if (!result.ok) return { ok: false, conflict: result.body };
     toast("PR description updated");
     return { ok: true };
@@ -519,7 +597,7 @@ export const updatePrDescription = async (
 };
 
 /** The session as readers see it: the stored payload plus its cached views (never stored together). */
-const getSessionFor = (ref: PrRefPayload): SessionWithRanges | undefined =>
+const getSessionFor = (ref: PrLocated): SessionWithRanges | undefined =>
   cachedSession(queryClient, ref);
 
 const getSession = (): SessionWithRanges | undefined => {
@@ -530,18 +608,119 @@ const getSession = (): SessionWithRanges | undefined => {
 /** The open PR's composed session (payload plus loaded views), as read now. */
 export const getSessionNow = getSession;
 
-/** Runs a review write and projects its pending edit over server data. */
-const mutateReview = async (
-  pr: PrRefPayload,
-  fn: () => Promise<ReviewPayload>,
+/**
+ * Whether the open PR's provider offers `capability`, from its session as cached now: what a
+ * command or shortcut outside React asks (components use `useCapability`).
+ */
+export const sessionOffers = (capability: ProviderCapability): boolean =>
+  getSession()?.capabilities[capability] === true;
+
+/** A comment-ish write that may have been posted, and nothing can tell: the user decides. */
+const MAY_NOT_BE_POSTED_TEXT =
+  "May not have been posted. Your text is kept: check the review, then post it again or discard it.";
+/** A review-state write (a mark, a check, an Undo) that may have been saved, and nothing can tell. */
+const MAY_NOT_BE_SAVED_TEXT = "May not have been saved. Check the review, then send it again.";
+
+/** A write's outcome its lookup (or a duplicate's answer) proved committed. */
+type CommittedOutcome = Extract<LandedOutcome<unknown>, { kind: "committed" }>;
+
+/**
+ * A review write its lookup confirmed committed, its own answer lost: acknowledged at the review
+ * read stamp its answer carried (the review's process domain, never the ownership's epoch), and
+ * queued when it went to the outbox. Its edit shows until a review read includes it; with no
+ * stamp known, nothing projects it and the review read again shows it.
+ */
+const acknowledgedReview = ({ receipt }: CommittedOutcome): ReviewWriteAck => ({
+  reviewless: true,
+  receipt,
+});
+
+/**
+ * Opens `pr`'s session for a write, which acquires the PR, and sees the epoch it names: from
+ * the cache when it has one, or read again (`again`) when the PR's owner was not this process.
+ */
+const openForWrite = async (pr: PrLocated, again: boolean): Promise<void> => {
+  if (again) {
+    await queryClient.invalidateQueries({
+      queryKey: sessionQuery(pr).queryKey,
+      exact: true,
+      refetchType: "none",
+    });
+  }
+  const session = again
+    ? await queryClient.fetchQuery(sessionQuery(pr))
+    : await queryClient.ensureQueryData(sessionQuery(pr));
+  seeEpoch(pr, session.stamp.epoch, session.stamp.revision);
+};
+
+/**
+ * Sends a review write under its operation id (`sendReviewWrite`) and answers what it settled
+ * as: its answer, or, committed with its answer lost, `committed(outcome)` (never sent
+ * again): a write its outcome confirmed committed succeeds, with nothing read for it. A refusal
+ * throws the server's own error; a write that may have run, or that another owner took over,
+ * throws `WriteNotSettledError` (`unknownText` when nothing can tell whether it ran) and is
+ * offered again by its caller, which keeps the draft.
+ */
+const settledReviewWrite = async <R, C>(
+  pr: PrLocated,
+  request: (operation: Operation) => Promise<R>,
+  committed: (outcome: CommittedOutcome) => C,
+  binding: WriteBinding,
+  unknownText: string = MAY_NOT_BE_POSTED_TEXT,
+): Promise<R | C> => {
+  const outcome = await sendReviewWrite(pr, request, (again) => openForWrite(pr, again), binding);
+  if (outcome.kind === "answered") return outcome.answer;
+  if (outcome.kind === "committed") return committed(outcome);
+  if (outcome.kind === "refused") {
+    if (outcome.error !== undefined) throw outcome.error;
+    throw new WriteNotSettledError(outcome.reason);
+  }
+  if (outcome.kind === "owner") {
+    if (outcome.epoch !== null) seeEpoch(pr, outcome.epoch);
+    needAll(pr, "fresh");
+    throw new WriteNotSettledError(REOPENED_TEXT);
+  }
+  throw new WriteNotSettledError(unknownText);
+};
+
+/**
+ * Runs a review write (`fn`, sent as `operation`) and projects its pending edit over server
+ * data. Its outcome is settled by `settledReviewWrite`, under `binding`, its gesture's (a
+ * gesture of its own by default).
+ */
+const mutateReview = (
+  pr: PrLocated,
+  fn: (operation: Operation) => Promise<ReviewPayload>,
   edit?: ReviewEdit,
   scopeId?: string,
   temporary?: ReviewEdit,
-): Promise<ReviewPayload> => {
+  binding?: GestureStart,
+): Promise<ReviewWriteResult> =>
+  projectReviewWrite(
+    pr,
+    (sentAs) => settledReviewWrite(pr, fn, acknowledgedReview, sentAs),
+    edit,
+    scopeId,
+    temporary,
+    binding,
+  );
+
+/**
+ * Runs `fn`, a review write settled under the binding it is given (`binding`, its gesture's, or
+ * one begun now), and projects its pending edit over server data.
+ */
+const projectReviewWrite = async (
+  pr: PrLocated,
+  fn: (binding: WriteBinding) => Promise<ReviewWriteResult>,
+  edit?: ReviewEdit,
+  scopeId?: string,
+  temporary?: ReviewEdit,
+  gesture?: GestureStart,
+): Promise<ReviewWriteResult> => {
   const client = queryClient;
-  // The write's keys and its account check go under the PR's revision. Only a
-  // PR with no acting answer yet waits: a write on an open tab starts at once.
-  if (needsActing(pr)) await ensureActing(pr);
+  const started = gesture ?? beginWriteGesture(pr);
+  // Awaited only when it waits: a write on an open tab projects its edit at once.
+  const binding = started instanceof Promise ? await started : started;
   const before = client.getQueryData(reviewQuery(pr).queryKey);
   const review = await runReviewMutation(
     client,
@@ -550,8 +729,10 @@ const mutateReview = async (
     fn,
     temporary || scopeId?.startsWith("comment:") ? "outbox-capable" : scopeId,
     temporary,
+    binding,
   );
-  if (before) expandCreatedThreads(pr, before, review);
+  const answered = reviewOfWrite(review);
+  if (before && answered) expandCreatedThreads(pr, before, answered);
   return review;
 };
 
@@ -562,7 +743,7 @@ const mutateReview = async (
  * Collapse state is the ACTIVE tab's, so only its own posts count.
  */
 const expandCreatedThreads = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   before: ReviewPayload | undefined,
   after: ReviewPayload,
 ): void => {
@@ -585,7 +766,7 @@ export const resetActionLatches = (): void => {
   clearFlashTimer();
 };
 
-const getReviewFor = (ref: PrRefPayload): ReviewPayload | undefined => {
+const getReviewFor = (ref: PrLocated): ReviewPayload | undefined => {
   const client = queryClient;
   const review = client.getQueryData(reviewQuery(ref).queryKey);
   return review && projectReview(client, ref, review);
@@ -751,11 +932,7 @@ const currentCommit = (): string => useUi.getState().scope;
  * batch. Merged newest-wins, so passing a thin one can never regress a
  * richer snapshot.
  */
-export const openPr = (
-  ref: PrRefPayload,
-  identity?: PrIdentity,
-  via?: readonly string[] | null,
-): void => {
+export const openPr = (ref: PrTab, identity?: PrIdentity, via?: readonly string[] | null): void => {
   openTab(ref, identity, hasActingAnswer(ref) ? undefined : via);
 };
 
@@ -766,7 +943,7 @@ export const openPr = (
  * most for: a background tab has no session and may never get one.
  */
 export const openPrBackground = (
-  ref: PrRefPayload,
+  ref: PrTab,
   identity?: PrIdentity,
   via?: readonly string[] | null,
 ): void => {
@@ -784,10 +961,14 @@ export const openPrBackground = (
  * tab, the same escape every unopenable PR takes. Still single-flighted per
  * text so a double Enter parses once; `openTab` itself dedupes the tab.
  */
-export const openPrFromText = (text: string): Promise<void> =>
+export const openPrFromText = (
+  text: string,
+  { background = false }: { background?: boolean } = {},
+): Promise<void> =>
   runExclusive(openPrKey(text), async () => {
     const result = await post<OpenPrResult>("/api/pr/open", { ref: text });
-    openPr(result.ref);
+    if (background) openPrBackground(result.ref);
+    else openPr(result.ref);
   });
 
 /**
@@ -825,38 +1006,46 @@ export const viewFileAtCommit = (path: string, rev: string, line?: number | null
 };
 
 const cachedCommitDetail = (
-  owner: string,
-  repo: string,
+  scope: ReadScope,
+  repoPath: string,
   oid: string,
   parent: string = "first",
 ): CommitDetailPayload | undefined => {
-  const pr = useUi.getState().pr;
-  if (pr && pr.owner === owner && pr.repo === repo) {
-    const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+  const fromScope = queryClient.getQueryData(
+    repoCommitDetailQuery(scope, repoPath, oid, parent).queryKey,
+  );
+  if (fromScope) return fromScope;
+  if (scope.kind === "pr") {
+    const session = queryClient.getQueryData(sessionQuery(scope.pr).queryKey);
     if (session?.snapshotId) {
-      const prData = queryClient.getQueryData(
-        commitDetailQuery(pr, session.snapshotId, oid, parent).queryKey,
+      return queryClient.getQueryData(
+        commitDetailQuery(scope.pr, session.snapshotId, oid, parent).queryKey,
       );
-      if (prData) return prData;
     }
   }
-  return queryClient.getQueryData(repoCommitDetailQuery(owner, repo, oid, parent).queryKey);
+  return undefined;
 };
 
 /** Canonicalizes explicit first-parent OIDs to `undefined` so omitted `"first"` and `parents[0]` match. */
-const normalizedCommitParent = (c: CommitRefPayload): string | undefined => {
+const normalizedCommitParent = (
+  c: CommitRefPayload & { scope?: ReadScope },
+): string | undefined => {
   if (!c.parent) return undefined;
+  const scope = commitTabScope(c);
   const detail =
-    cachedCommitDetail(c.owner, c.repo, c.oid, c.parent) ??
-    cachedCommitDetail(c.owner, c.repo, c.oid, "first");
+    cachedCommitDetail(scope, c.repoPath, c.oid, c.parent) ??
+    cachedCommitDetail(scope, c.repoPath, c.oid, "first");
   if (detail && detail.parents[0] && c.parent === detail.parents[0]) return undefined;
   return c.parent;
 };
 
-/** The same view: one commit compared with one parent. */
-const sameCommitView = (a: CommitRefPayload, b: CommitRefPayload): boolean =>
-  a.owner === b.owner &&
-  a.repo === b.repo &&
+/** The same view: one commit compared with one parent under one read scope. */
+const sameCommitView = (
+  a: CommitRefPayload & { scope?: ReadScope },
+  b: CommitRefPayload & { scope?: ReadScope },
+): boolean =>
+  sameReadScope(commitTabScope(a), commitTabScope(b)) &&
+  isPrRepo(a, b.repoPath) &&
   a.oid === b.oid &&
   normalizedCommitParent(a) === normalizedCommitParent(b);
 
@@ -868,24 +1057,33 @@ const newTabId = (): string => `commit-tab-${Date.now().toString(36)}-${++tabsMa
  * given parent, focused on a line, and placed in a line's history (`nav`).
  */
 export const openCommitSession = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string,
   path?: string,
-  extra: Pick<CommitRefPayload, "parent" | "focus" | "nav"> = {},
+  extra: Pick<CommitRefPayload, "parent" | "focus" | "nav"> & { scope?: ReadScope } = {},
 ): void => {
   flushActiveDrafts();
-  const currentPr = useUi.getState().pr;
-  const targetPath = extra.focus?.path ?? path ?? useUi.getState().path ?? undefined;
-  const currentCommits = useUi.getState().commitTabs ?? [];
-  // A tab already showing this view takes it again, in place.
-  const existing = currentCommits.find((c) => sameCommitView(c, { owner, repo, oid, ...extra }));
+  const current = useUi.getState();
+  const currentPr = current.pr;
+  const scope: ReadScope =
+    extra.scope ??
+    (current.activeCommit !== null
+      ? commitTabScope(current.activeCommit)
+      : currentPr !== null
+        ? prReadScope(currentPr)
+        : GLOBAL_READ_SCOPE);
+  const targetPath = extra.focus?.path ?? path ?? current.path ?? undefined;
+  const currentCommits = current.commitTabs ?? [];
+  // A tab already showing this view (under the same scope) takes it again, in place.
+  const existing = currentCommits.find((c) =>
+    sameCommitView(c, { repoPath, oid, ...extra, scope }),
+  );
   const commitRef: CommitTab = {
-    owner,
-    repo,
+    repoPath,
     oid,
     path: targetPath,
     ...extra,
+    scope,
     tab: existing ? existing.tab : newTabId(),
   };
   const nextCommits = existing
@@ -911,8 +1109,7 @@ export const openCommitSession = (
  * - Otherwise opens or focuses `oid` in `CommitViewer`.
  */
 export const activateBlamedCommit = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string,
   path?: string,
   extra: Pick<CommitRefPayload, "parent" | "focus" | "nav"> & {
@@ -921,14 +1118,7 @@ export const activateBlamedCommit = (
   } = {},
 ): void => {
   const { pr, activeCommit } = useUi.getState();
-  if (
-    !extra.standalone &&
-    !extra.nav &&
-    activeCommit === null &&
-    pr !== null &&
-    pr.owner === owner &&
-    pr.repo === repo
-  ) {
+  if (!extra.standalone && !extra.nav && activeCommit === null && isPrRepo(pr, repoPath)) {
     const session = getSession();
     if (session?.commits.some((commit) => commit.oid === oid)) {
       useUi.setState({ blamePanelOpen: false, hoveredBlameOid: null });
@@ -956,17 +1146,16 @@ export const activateBlamedCommit = (
     }
   }
   const { standalone: _s, fromBlob: _b, ...commitExtra } = extra;
-  openOrFocusCommit(owner, repo, oid, path, commitExtra);
+  openOrFocusCommit(repoPath, oid, path, commitExtra);
 };
 
 /**
  * Opens `oid` in a commit tab, or when `activeCommit` already shows the same
- * `(owner, repo, oid, parent)` view, focuses `(path, line)` in place without
+ * `(repoPath, oid, parent)` view, focuses `(path, line)` in place without
  * discarding an open snapshot sidebar.
  */
 export const openOrFocusCommit = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   oid: string,
   path?: string,
   extra: Pick<CommitRefPayload, "parent" | "focus" | "nav"> = {},
@@ -975,14 +1164,19 @@ export const openOrFocusCommit = (
   if (
     current &&
     sameCommitView(current, {
-      owner,
-      repo,
+      repoPath,
       oid,
+      scope: commitTabScope(current),
       ...(extra.parent ? { parent: extra.parent } : {}),
     })
   ) {
     const targetPath = extra.focus?.path ?? path;
-    const detail = cachedCommitDetail(owner, repo, current.oid, current.parent ?? "first");
+    const detail = cachedCommitDetail(
+      commitTabScope(current),
+      repoPath,
+      current.oid,
+      current.parent ?? "first",
+    );
     if (extra.focus) {
       const inCommit = detail
         ? detail.files.find((f) => f.path === extra.focus!.path || f.oldPath === extra.focus!.path)
@@ -1008,7 +1202,7 @@ export const openOrFocusCommit = (
     useUi.setState({ blamePanelOpen: false, hoveredBlameOid: null });
     return;
   }
-  openCommitSession(owner, repo, oid, path, extra);
+  openCommitSession(repoPath, oid, path, extra);
 };
 
 /**
@@ -1049,12 +1243,13 @@ export const openLineBeforeSnapshot = (ask: LineBeforeAsk): void => {
  * Shows `next` in the active commit tab, in place (a step through a line's
  * history). Only that tab changes, whatever the other tabs show.
  */
-const replaceActiveCommit = (next: CommitRefPayload): void => {
+const replaceActiveCommit = (next: CommitRefPayload & { scope?: ReadScope }): void => {
   useUi.setState((state) => {
     const current = state.activeCommit;
     const tabs = state.commitTabs ?? [];
     const tab = current ? current.tab : newTabId();
-    const shown: CommitTab = { ...next, tab };
+    const scope = next.scope ?? current?.scope;
+    const shown: CommitTab = { ...next, ...(scope !== undefined ? { scope } : {}), tab };
     return {
       activeCommit: shown,
       commitBlobPanelId: null,
@@ -1129,8 +1324,8 @@ export const selectCommitParent = (parent: string): void => {
   const current = useUi.getState().activeCommit;
   if (!current) return;
   const detail = cachedCommitDetail(
-    current.owner,
-    current.repo,
+    commitTabScope(current),
+    current.repoPath,
     current.oid,
     current.parent ?? "first",
   );
@@ -1188,8 +1383,7 @@ export const stepToCommit = (
   const trackedPath =
     mode === "clear" ? undefined : mode === "replace" ? path : (current.desiredPath ?? path);
   replaceActiveCommit({
-    owner: current.owner,
-    repo: current.repo,
+    repoPath: current.repoPath,
     oid,
     ...(trackedPath === undefined ? {} : { path: trackedPath, desiredPath: trackedPath }),
   });
@@ -1242,8 +1436,7 @@ export const closeCommitSession = (tab: CommitTab): void => {
 export const returnToPrReview = (): void => {
   const state = useUi.getState();
   const target =
-    state.lastReviewRef &&
-    state.tabs.some((tab) => prTabKey(tab) === prTabKey(state.lastReviewRef!))
+    state.lastReviewRef && state.tabs.some((tab) => tab.locator === state.lastReviewRef!.locator)
       ? state.lastReviewRef
       : (state.tabs[0] ?? null);
   useUi.setState({
@@ -1255,7 +1448,7 @@ export const returnToPrReview = (): void => {
     ...(target ? {} : { pr: null }),
   });
   if (target) {
-    openTab(target, state.identities[prTabKey(target)]);
+    openTab(target, state.identities[target.locator]);
   }
 };
 
@@ -1437,7 +1630,7 @@ export const switchScope = (
     useUi.setState({ scope, ...clearedByScopeSwitch(state) });
     return;
   }
-  const prKey = state.pr ? prTabKey(state.pr) : null;
+  const prKey = state.pr ? state.pr.locator : null;
   // A scope we are leaving with its own resolve still pending never got its
   // files: the panels still hold the PREVIOUS scope's, so recording them would
   // overwrite that scope's real memory with a file it never showed. Every
@@ -1480,7 +1673,7 @@ export const selectCommit = (oid: string, extend = false): void => {
  * The next `ensureRangeView` asks again.
  */
 export const supersedeRangeFetches = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   matches: (scope: string) => boolean,
 ): void => {
   const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
@@ -1523,8 +1716,8 @@ export const supersedeRangeFetches = (
  * is remembered in `pendingResolve`; its ABSENCE means a plain load of a scope
  * the user is already in, where the current selection must survive.
  */
-const viewLanded = (ref: PrRefPayload, scope: string, _payload: RangeViewPayload): void => {
-  const pending = takePendingResolve(prTabKey(ref), scope);
+const viewLanded = (ref: PrLocated, scope: string, _payload: RangeViewPayload): void => {
+  const pending = takePendingResolve(ref.locator, scope);
   if (isActive(ref) && useUi.getState().scope === scope && useUi.getState().booted) {
     applyScopeMemory(pending?.prefer ?? "current", {
       keepActivePanel: pending?.keepActivePanel === true || currentNav() !== null,
@@ -1545,7 +1738,7 @@ const viewLanded = (ref: PrRefPayload, scope: string, _payload: RangeViewPayload
  * either: the view query's error state is the record, and the rail entry
  * renders its own retry affordance. `retryScopeView` is that retry.
  */
-export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
+export const ensureRangeView = (ref: PrLocated, scope: string): void => {
   if (fetchedScopeQuery(scope) === null) return;
   const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
   if (!session) return;
@@ -1573,7 +1766,7 @@ export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
       // over: a later refetch of this same scope must read as a plain refetch,
       // not as a switch into it (which would yank the selection back to
       // wherever the scope was last left).
-      takePendingResolve(prTabKey(ref), scope);
+      takePendingResolve(ref.locator, scope);
       if (isActive(ref) && useUi.getState().scope === scope) {
         toast(`Could not load commit range: ${message(error)}`);
         switchScope("head");
@@ -1582,7 +1775,7 @@ export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
 };
 
 /** Clears a fetched scope's recorded failure and asks for it again. */
-export const retryScopeView = (ref: PrRefPayload, scope: string): void => {
+export const retryScopeView = (ref: PrLocated, scope: string): void => {
   const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
   const snapshotId = session?.snapshotId ?? "unbound";
   const ws = session?.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
@@ -1601,17 +1794,7 @@ export const moveFile = (delta: number): void => {
   if (state.activeCommit) {
     const c = state.activeCommit;
     const parent = c.parent ?? "first";
-    const session =
-      state.pr && state.pr.owner === c.owner && state.pr.repo === c.repo
-        ? queryClient.getQueryData(sessionQuery(state.pr).queryKey)
-        : undefined;
-    const detail =
-      (state.pr && state.pr.owner === c.owner && state.pr.repo === c.repo && session
-        ? queryClient.getQueryData(
-            commitDetailQuery(state.pr, session.snapshotId ?? "unbound", c.oid, parent).queryKey,
-          )
-        : undefined) ??
-      queryClient.getQueryData(repoCommitDetailQuery(c.owner, c.repo, c.oid, parent).queryKey);
+    const detail = cachedCommitDetail(commitTabScope(c), c.repoPath, c.oid, parent);
     if (!detail || detail.files.length === 0) return;
     const sorted = detail.files.toSorted((a, b) => a.path.localeCompare(b.path));
     const currentPath = panelModelPath(COMMIT_MAIN_PANEL_ID) ?? c.path ?? sorted[0]!.path;
@@ -1681,7 +1864,7 @@ export const goToFileLine = (path: string, line: number | null): void => {
 export const openFolderView = (dir: string): void => {
   flushOpenDiffDrafts();
   const { path: current, focusLine, pr, panels } = useUi.getState();
-  const prKey = pr ? prTabKey(pr) : "none";
+  const prKey = pr ? pr.locator : "none";
   const currentPanelId = panels.active;
   const saved = panelAnchors.get(`${prKey}|${currentPanelId}`) ?? panelAnchors.get(`${prKey}|main`);
 
@@ -1709,7 +1892,7 @@ export const openFolderView = (dir: string): void => {
 export const closeFolderView = (): void => {
   flushOpenDiffDrafts();
   const { path, dir, focusLine, pr, panels } = useUi.getState();
-  const prKey = pr ? prTabKey(pr) : "none";
+  const prKey = pr ? pr.locator : "none";
   const currentPanelId = panels.active;
   const saved = panelAnchors.get(`${prKey}|${currentPanelId}`) ?? panelAnchors.get(`${prKey}|main`);
 
@@ -1829,7 +2012,7 @@ const payloadHeadIdentity = (value: unknown): string | undefined => {
  * removes the optimism, and rejects.
  */
 const checkFamilyBSnapshot = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   entry: PendingReview,
   responseSnapshotId?: string,
 ): boolean => {
@@ -1846,6 +2029,78 @@ const checkFamilyBSnapshot = (
   return true;
 };
 
+/** Whether a queued write's outcome is offered again (`landQueuedReviewWrite`) rather than failed. */
+const offeredAgain = (outcome: { kind: string; code?: string }): boolean =>
+  outcome.kind === "indeterminate" ||
+  outcome.kind === "owner" ||
+  (outcome.kind === "refused" && outcome.code === "change_stale");
+
+type RefusedOutcome = Extract<LandedOutcome<unknown>, { kind: "refused" }>;
+
+/** A queued mark or check refused: stale marks are read again, any other refusal is named. */
+const markFailed = ({ code, reason }: RefusedOutcome): void => {
+  if (code !== "stale_mode" && code !== "stale_revisions") failureToast("Mark failed", reason);
+};
+
+/**
+ * Lands a queued review write's outcome other than its answer (`entry` its optimism, `identities`
+ * what it was drawn against). Committed with its answer lost, it is acknowledged at its receipt.
+ * Otherwise its optimism is dropped. Refused, stale marks are read again and `refused` tells why.
+ * Any other outcome is the user's to decide: it may have been saved (`indeterminate`), its change
+ * could not be read again (`change_stale`), or another owner reopened the change before it was
+ * registered (`owner`). The review is read again and `again` sends it anew, by the user's choice
+ * only; with no `again`, the outcome is named (unless `quiet`).
+ * A write outside the queue whose change was reopened is sent once more by itself, as nothing of
+ * it ran and it adds to the review; a queued one never is: it toggles review state the user saw
+ * before the change was reopened, which its new owner may have moved since.
+ */
+const landQueuedReviewWrite = (
+  pr: PrLocated,
+  entry: PendingReview,
+  outcome: Exclude<LandedOutcome<unknown>, { kind: "answered" }>,
+  identities: Record<string, string>,
+  {
+    again,
+    quiet = false,
+    refused,
+  }: {
+    again?: () => Promise<unknown>;
+    quiet?: boolean;
+    refused: (outcome: RefusedOutcome) => void;
+  },
+): void => {
+  if (outcome.kind === "committed") {
+    acknowledge(pr, entry, { at: outcome.receipt.committed, epoch: outcome.epoch, identities });
+    needAll(pr, outcome.epoch !== epochOf(pr) ? "fresh" : outcome.receipt.committed);
+    toast("Saved");
+    return;
+  }
+  removePending(pr, entry);
+  if (outcome.kind === "refused" && !offeredAgain(outcome)) {
+    if (outcome.code === "stale_mode" || outcome.code === "stale_revisions") {
+      invalidateMarks(pr);
+      needAll(pr, "fresh");
+    }
+    refused(outcome);
+    return;
+  }
+  needAll(pr, "fresh");
+  const text =
+    outcome.kind === "indeterminate"
+      ? MAY_NOT_BE_SAVED_TEXT
+      : outcome.kind === "owner"
+        ? REOPENED_TEXT
+        : CHANGE_STALE_TEXT;
+  if (again) {
+    toast(text, {
+      label: outcome.kind === "refused" ? "Try again" : "Send again",
+      run: () => void again().catch(() => {}),
+    });
+  } else if (!quiet) {
+    toast(text);
+  }
+};
+
 const queueCheck = <
   R extends {
     views: readonly FileViewUpdate[];
@@ -1859,11 +2114,11 @@ const queueCheck = <
     snapshotId?: string;
   },
 >(
-  pr: PrRefPayload,
+  pr: PrLocated,
   cached: SessionWithRanges,
   scope: string,
   verdicts: ReadonlyMap<string, boolean>,
-  request: (expectedHead: string, op: string, epoch: number) => Promise<R>,
+  request: (expectedHead: string, operation: Operation) => Promise<R>,
   landed: (result: R, writeToken: number) => void,
 ): Promise<void> => {
   const identities = captureIdentities(cached, scope);
@@ -1876,13 +2131,13 @@ const queueCheck = <
     requestedPin: getNormalizedPin(pr),
   };
   const writeToken = bumpUndoIntentToken();
-  const stackEntry = pushServerUndoWrite(prTabKey(pr), writeToken);
+  const stackEntry = pushServerUndoWrite(pr.locator, writeToken);
   addPending(pr, entry);
   const expectedHead = expectedHeadFor(cached, scope);
 
   return enqueue<R>(pr, {
     intent: entry,
-    send: (op, epoch) => request(expectedHead, op, epoch),
+    send: (operation) => request(expectedHead, operation),
     landed: (outcome) => {
       reviewWriteLanded(pr, writeToken);
       if (outcome.kind === "answered") {
@@ -1923,46 +2178,23 @@ const queueCheck = <
           }
         }
         landed(answer, writeToken);
-      } else if (outcome.kind === "committed") {
-        acknowledge(pr, entry, {
-          at: outcome.committed,
-          epoch: outcome.epoch,
-          identities,
+      } else {
+        if (outcome.kind !== "committed") settleServerUndoWrite(stackEntry, null);
+        landQueuedReviewWrite(pr, entry, outcome, identities, {
+          again: () =>
+            queueCheck(pr, getSessionFor(pr) ?? cached, scope, verdicts, request, landed),
+          refused: markFailed,
         });
-        if (outcome.epoch !== epochOf(pr)) {
-          needAll(pr, "fresh");
-        } else {
-          needAll(pr, outcome.committed);
-        }
-        toast("Saved");
-      } else if (outcome.kind === "refused") {
-        settleServerUndoWrite(stackEntry, null);
-        removePending(pr, entry);
-        if (outcome.code === "stale_mode" || outcome.code === "stale_revisions") {
-          invalidateMarks(pr);
-          needAll(pr, "fresh");
-        } else {
-          failureToast("Mark failed", outcome.reason);
-        }
-      } else if (outcome.kind === "owner") {
-        settleServerUndoWrite(stackEntry, null);
-        removePending(pr, entry);
-        needAll(pr, "fresh");
-        toast("Your change wasn't saved: purr restarted. Try again.");
       }
     },
   }).then((outcome) => {
-    if (outcome.kind === "refused") {
-      throw new Error(outcome.reason);
-    }
-    if (outcome.kind === "owner") {
-      throw new Error("purr restarted");
-    }
+    // Offered again by its toast: not a failure.
+    if (outcome.kind === "refused" && !offeredAgain(outcome)) throw new Error(outcome.reason);
   });
 };
 
 const setReviewedFor = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   path: string,
   reviewed: boolean,
   advance: boolean,
@@ -1986,9 +2218,9 @@ const setReviewedFor = (
     cached,
     scope,
     new Map([[path, reviewed]]),
-    (expectedHead, op, epoch) =>
+    (expectedHead, operation) =>
       post<ReviewedResult>(
-        `${prUrl(pr, "/reviewed")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
+        withOperation(prUrl(pr, "/reviewed"), operation),
         {
           path,
           commit: scope,
@@ -1996,6 +2228,7 @@ const setReviewedFor = (
           expectedHead,
           mode: modeOf(useUi.getState()),
         },
+        operation.binding,
       ),
     (result, writeToken) => {
       landedReviewed(pr, path, reviewed, result, syncStatusUrl, writeToken);
@@ -2071,7 +2304,7 @@ const standingDetail = (summary: ReviewSummary, path: string): string => {
  * offers no Undo.
  */
 const landedCheck = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   marked: string,
   remainder: string,
   blocked: readonly string[],
@@ -2100,7 +2333,7 @@ const landedCheck = (
 
 /** What one file check's answer tells the reviewer once it has been applied. */
 const landedReviewed = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   path: string,
   reviewed: boolean,
   result: ReviewedResult,
@@ -2137,28 +2370,28 @@ export interface OfferedUndoInfo {
  * `transactionId` / `maxToken`, only when matching (a late answer for an
  * older write or Undo must not take down a newer one).
  */
-const withdrawUndo = (pr: PrRefPayload, transactionId?: string, maxToken?: number): void => {
-  withdrawOfferedUndo(prTabKey(pr), { transactionId, maxToken });
+const withdrawUndo = (pr: PrLocated, transactionId?: string, maxToken?: number): void => {
+  withdrawOfferedUndo(pr.locator, { transactionId, maxToken });
 };
 
 onNewCarryOver((pr, _before, _after, readToken) => {
-  clearServerUndosOnCarryOver(prTabKey(pr), readToken);
+  clearServerUndosOnCarryOver(pr.locator, readToken);
 });
 
 onTabClose((closedPr) => {
-  clearPrUndos(prTabKey(closedPr));
+  clearPrUndos(closedPr.locator);
 });
 
 export const bumpReviewWriteGenForTests = (): number => bumpUndoIntentToken();
 
 /** What every successful review write does first: newer than any range answer in flight, and the end of the previous write's Undo. */
-const reviewWriteLanded = (pr: PrRefPayload, maxToken?: number): void => {
+const reviewWriteLanded = (pr: PrLocated, maxToken?: number): void => {
   withdrawUndo(pr, undefined, maxToken);
 };
 
 /** Toasts `text` with an Undo of `transactionId` (none when the write recorded no transaction). */
 export const offerUndo = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   text: string,
   transactionId: string,
   info?: OfferedUndoInfo,
@@ -2169,7 +2402,7 @@ export const offerUndo = (
   }
   const token = info?.token ?? getUndoIntentToken();
   offerServerUndoToast({
-    prKey: prTabKey(pr),
+    prKey: pr.locator,
     text,
     transactionId,
     token,
@@ -2190,10 +2423,10 @@ export const offerUndo = (
  * cleared the PR's undo stack, so the Undo on screen goes, and every marks
  * view and the session are re-read.
  */
-export const reviewRecordsUpdated = async (pr: PrRefPayload): Promise<void> => {
+export const reviewRecordsUpdated = async (pr: PrLocated): Promise<void> => {
   const cached = queryClient.getQueryData(sessionQuery(pr).queryKey);
   if (!cached) return;
-  clearServerUndosOnCarryOver(prTabKey(pr));
+  clearServerUndosOnCarryOver(pr.locator);
   needAll(pr, "fresh");
 };
 
@@ -2201,16 +2434,16 @@ export const reviewRecordsUpdated = async (pr: PrRefPayload): Promise<void> => {
  * After the event stream reconnects: a carry-over may have been announced
  * while it was down. Raises fresh needs for the session.
  */
-export const recheckReviewRecords = async (pr: PrRefPayload): Promise<void> => {
+export const recheckReviewRecords = async (pr: PrLocated): Promise<void> => {
   needAll(pr, "fresh");
 };
 
 const canInstantUndo = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   offered: ReturnType<typeof getOfferedServerUndo<OfferedUndoInfo>>,
   transactionId?: string,
 ): boolean => {
-  if (!offered || offered.prKey !== prTabKey(pr)) {
+  if (!offered || offered.prKey !== pr.locator) {
     return false;
   }
   if (transactionId !== undefined && offered.transactionId !== transactionId) {
@@ -2272,7 +2505,7 @@ const canInstantUndo = (
   return true;
 };
 
-const getUndoTopState = (pr: PrRefPayload) => {
+const getUndoTopState = (pr: PrLocated) => {
   const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
   const sessionEpoch = session?.stamp?.epoch ?? 1;
   const currentEpoch = epochOf(pr) || sessionEpoch;
@@ -2307,8 +2540,8 @@ const getUndoTopState = (pr: PrRefPayload) => {
   };
 };
 
-const waitForUndoTop = (pr: PrRefPayload, intent: PendingReview): Promise<boolean> => {
-  const isTabOpen = useUi.getState().tabs.some((t) => prTabKey(t) === prTabKey(pr));
+const waitForUndoTop = (pr: PrLocated, intent: PendingReview): Promise<boolean> => {
+  const isTabOpen = useUi.getState().tabs.some((t) => t.locator === pr.locator);
   if (!isTabOpen) {
     removePending(pr, intent);
     toast("Undo cancelled");
@@ -2363,7 +2596,7 @@ const waitForUndoTop = (pr: PrRefPayload, intent: PendingReview): Promise<boolea
     });
 
     const unsubTabClose = onTabClose((closedPr) => {
-      if (prTabKey(closedPr) === prTabKey(pr)) {
+      if (closedPr.locator === pr.locator) {
         cleanup();
         removePending(pr, intent);
         toast("Undo cancelled");
@@ -2382,9 +2615,11 @@ const waitForUndoTop = (pr: PrRefPayload, intent: PendingReview): Promise<boolea
  */
 export const undoLastReview = async (
   transactionId?: string,
-  pr: PrRefPayload = activePr(),
+  // An Undo names the PR its write went to, which the server had described.
+  ref?: PrLocated,
 ): Promise<void> => {
-  const key = prTabKey(pr);
+  const pr = ref === undefined ? activePr() : writableTarget(ref);
+  const key = pr.locator;
   const currentServerOffered = getOfferedServerUndo<OfferedUndoInfo>(key, transactionId);
 
   let poppedServer: ReturnType<typeof removeServerUndoFromStack>;
@@ -2428,7 +2663,7 @@ export const undoLastReview = async (
 
   await enqueue<UndoResult>(pr, {
     intent,
-    send: async (op, epoch) => {
+    send: async (operation) => {
       let targetId = targetTransactionId;
       if (targetId === undefined) {
         const ok = await waitForUndoTop(pr, intent);
@@ -2442,10 +2677,11 @@ export const undoLastReview = async (
         }
       }
       return post<UndoResult>(
-        `${prUrl(pr, "/review/undo")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
+        withOperation(prUrl(pr, "/review/undo"), operation),
         targetId !== undefined
           ? { transactionId: targetId, mode: modeOf(useUi.getState()) }
           : { mode: modeOf(useUi.getState()) },
+        operation.binding,
       );
     },
     landed: (out) => {
@@ -2496,38 +2732,26 @@ export const undoLastReview = async (
             jumpToUndoLocation(pr, answer.location);
           }
         }
-      } else if (out.kind === "committed") {
-        acknowledge(pr, intent, {
-          at: out.committed,
-          epoch: out.epoch,
-          identities: captureIdentities(cached, "head"),
+      } else {
+        landQueuedReviewWrite(pr, intent, out, captureIdentities(cached, "head"), {
+          // An Undo with no transaction of its own would undo whatever is on top now: it is
+          // offered again only when it names its transaction.
+          ...(targetTransactionId === undefined
+            ? {}
+            : { again: () => undoLastReview(targetTransactionId, pr) }),
+          quiet,
+          refused: ({ reason }) => {
+            if (quiet || reason === "Undo cancelled") return;
+            if (targetTransactionId === undefined) {
+              if (poppedServer) restoreServerUndoEntry(poppedServer);
+              failureToast("Undo failed", reason);
+            } else {
+              offerUndo(pr, failureText("Undo failed", reason), targetTransactionId, {
+                token: myToken,
+              });
+            }
+          },
         });
-        if (out.epoch !== epochOf(pr)) {
-          needAll(pr, "fresh");
-        } else {
-          needAll(pr, out.committed);
-        }
-        toast("Saved");
-      } else if (out.kind === "refused") {
-        removePending(pr, intent);
-        if (out.code === "stale_mode" || out.code === "stale_revisions") {
-          invalidateMarks(pr);
-          needAll(pr, "fresh");
-        }
-        if (!quiet && out.reason !== "Undo cancelled") {
-          if (targetTransactionId === undefined) {
-            if (poppedServer) restoreServerUndoEntry(poppedServer);
-            failureToast("Undo failed", out.reason);
-          } else {
-            offerUndo(pr, failureText("Undo failed", out.reason), targetTransactionId, {
-              token: myToken,
-            });
-          }
-        }
-      } else if (out.kind === "owner") {
-        removePending(pr, intent);
-        needAll(pr, "fresh");
-        toast("Your change wasn't saved: purr restarted. Try again.");
       }
     },
   });
@@ -2567,11 +2791,7 @@ export const toggleReviewed = (): void => {
  * Applies changes optimistically, and replaces with the server response.
  * Either direction offers Undo.
  */
-const bulkSetReviewedFor = (
-  pr: PrRefPayload,
-  paths: string[],
-  reviewed: boolean,
-): Promise<void> => {
+const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): Promise<void> => {
   const syncStatusUrl = prUrl(pr, "/sync-status");
   const cached = getSessionFor(pr);
   if (!cached) {
@@ -2584,9 +2804,9 @@ const bulkSetReviewedFor = (
     cached,
     scope,
     new Map(paths.map((path) => [path, reviewed])),
-    (expectedHead, op, epoch) =>
+    (expectedHead, operation) =>
       post<ReviewedBulkResult>(
-        `${prUrl(pr, "/reviewed/bulk")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
+        withOperation(prUrl(pr, "/reviewed/bulk"), operation),
         {
           paths,
           commit: scope,
@@ -2594,6 +2814,7 @@ const bulkSetReviewedFor = (
           expectedHead,
           mode: modeOf(useUi.getState()),
         },
+        operation.binding,
       ),
     (result, writeToken) => {
       const undoInfo: OfferedUndoInfo = {
@@ -2661,7 +2882,7 @@ const temporaryComment = (
 });
 
 const addCommentTo = async (
-  pr: PrRefPayload,
+  pr: PrTab,
   path: string | null,
   {
     side,
@@ -2673,6 +2894,7 @@ const addCommentTo = async (
     commit,
     scope = "head",
     target,
+    gesture,
   }: {
     side: Side;
     line: number;
@@ -2680,6 +2902,8 @@ const addCommentTo = async (
     startSide?: Side;
     body: string;
     mode?: CommentMode;
+    /** The binding of the gesture it posts for, captured at its click. */
+    gesture?: GestureStart;
     /** An earlier PR commit to anchor at — see `CommentAnchor.commit`. */
     commit?: string;
     scope?: string;
@@ -2707,16 +2931,20 @@ const addCommentTo = async (
   try {
     const review = await mutateReview(
       pr,
-      () =>
-        post<ReviewPayload>(prUrl(pr, "/review/comments"), {
-          path,
-          side,
-          line,
-          ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
-          body,
-          mode,
-          ...(commit === undefined ? {} : { commit }),
-        }),
+      (operation) =>
+        post<ReviewPayload>(
+          withOperation(prUrl(pr, "/review/comments"), operation),
+          {
+            path,
+            side,
+            line,
+            ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
+            body,
+            mode,
+            ...(commit === undefined ? {} : { commit }),
+          },
+          operation.binding,
+        ),
       undefined,
       undefined,
       temporaryComment(body, {
@@ -2728,32 +2956,25 @@ const addCommentTo = async (
         commit: commit ?? null,
         pending: mode !== "single",
       }),
+      gesture,
     );
-    // Clear any mounted or saved draft for this anchor across all surfaces
-    // (e.g. when posted from ReviewBar or InboxPanel while DiffPane is mounted).
-    clearMountedDraftDom(targetKey, prTabKey(pr));
-    saveDraftFor(pr, targetKey, "");
-    // Only success closes the composer — a failure keeps the text in place.
-    // Closes only the composer that posted, leaving another composer open if the user opened one meanwhile.
-    if (isActive(pr)) {
+    // Only the composer that posted closes, leaving one opened on another anchor meanwhile.
+    const closes = settleSentDraft(pr, targetKey, body, () =>
       useUi.setState((state) => {
         const c = state.composer;
-        if (
-          c &&
+        return c &&
           (c.draftKey ?? lineDraftKey(c.path, c.side, c.line, c.startLine, c.startSide)) ===
             targetKey
-        ) {
-          return { composer: null, lineSelection: null };
-        }
-        return {};
-      });
-    }
+          ? { composer: null, lineSelection: null }
+          : {};
+      }),
+    );
     dismissToastFor(targetKey);
     // Accepted into the server's offline outbox rather than posted: it
     // renders with the pending-sync chip and syncs on reconnect — say so.
-    if (review.outboxWrite) toast(SAVED_OFFLINE_TOAST);
+    if (review.receipt?.queued === true) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
-    return POSTED;
+    return { posted: true, closes };
   } catch (error) {
     const failedPath = target ? (target.path ?? "") : (path ?? "");
     const failedSide = target ? target.side : side;
@@ -2781,16 +3002,15 @@ const addCommentTo = async (
 };
 
 /**
- * Whether a composer's comment went up — and, when it didn't (a refusal, or
- * a failed post), why, so the composer can keep the draft and say so where
- * the text is rather than only in a passing toast.
+ * Whether a composer's comment (a line or file comment, a reply) went up — and, when it didn't (a
+ * refusal, or a failed post), why, so the composer can keep the draft and say so where the text
+ * is rather than only in a passing toast. Posted, `closes` says whether the composer it was
+ * written in closes (`settleSentDraft`).
  */
-export type CommentOutcome = { posted: true } | { posted: false; reason: string };
-
-const POSTED: CommentOutcome = { posted: true };
+export type CommentOutcome = { posted: true; closes: boolean } | { posted: false; reason: string };
 
 /** Refuses a post before it is sent: the toast, and the outcome the composer keeps the draft on. */
-const refuse = (reason: string): Promise<CommentOutcome> => {
+const refuse = (reason: string): Promise<Extract<CommentOutcome, { posted: false }>> => {
   toast(reason);
   return Promise.resolve({ posted: false, reason });
 };
@@ -2861,7 +3081,7 @@ export const NOT_AT_HEAD_TOAST =
   "This line isn't in the PR's current diff — comment on it from All changes";
 
 /** Whether the viewer has a pending review open on `pr` (what "Add review comment" joins). */
-const hasPendingReview = (pr: PrRefPayload): boolean => getReviewFor(pr)?.pending != null;
+const hasPendingReview = (pr: PrLocated): boolean => getReviewFor(pr)?.pending != null;
 
 /**
  * Why posting at `anchor` in `mode` is refused, or null when it can post:
@@ -2925,6 +3145,8 @@ export const addCommentAt = (
   const targetPath = target.path ?? file?.displayPath ?? file?.path ?? path ?? "";
   const anchorFile = file ?? { path: targetPath, oldPath: targetPath, displayPath: targetPath };
   return runExclusive(commentKey(pr, targetPath, target.side, target.line), () => {
+    // The binding it posts under is the one at the click, before any anchor is resolved.
+    const gesture = beginWriteGesture(pr);
     const postAt = (anchor: CommentAnchor | null): Promise<CommentOutcome> => {
       const refusal = commentRefusal(anchor, mode, hasPendingReview(pr));
       if (refusal !== null || anchor === null) return refuse(refusal ?? NOT_AT_HEAD_TOAST);
@@ -2937,6 +3159,7 @@ export const addCommentAt = (
         mode,
         ...(anchor.commit === undefined ? {} : { commit: anchor.commit }),
         scope,
+        gesture,
         target: {
           path: targetPath,
           side: target.side,
@@ -3016,23 +3239,29 @@ export const addCommentAt = (
 };
 
 const addFileCommentTo = async (
-  pr: PrRefPayload,
+  pr: PrTab,
   path: string,
   body: string,
   mode: CommentMode,
-  draftKeyOverride?: string,
+  draftKeyOverride: string | undefined,
+  /** The path of the composer it was written in. */
+  composerPath: string,
 ): Promise<CommentOutcome> => {
   const targetKey = draftKeyOverride ?? fileDraftKey(path);
   try {
     const review = await mutateReview(
       pr,
-      () =>
-        post<ReviewPayload>(prUrl(pr, "/review/comments"), {
-          path,
-          subjectType: "FILE",
-          body,
-          mode,
-        }),
+      (operation) =>
+        post<ReviewPayload>(
+          withOperation(prUrl(pr, "/review/comments"), operation),
+          {
+            path,
+            subjectType: "FILE",
+            body,
+            mode,
+          },
+          operation.binding,
+        ),
       undefined,
       undefined,
       temporaryComment(body, {
@@ -3045,17 +3274,12 @@ const addFileCommentTo = async (
         pending: mode !== "single",
       }),
     );
-    clearMountedDraftDom(targetKey, prTabKey(pr));
-    saveDraftFor(pr, targetKey, "");
-    if (isActive(pr)) {
-      useUi.setState((state) =>
-        state.fileComposerPath !== null ? { fileComposerPath: null } : {},
-      );
-    }
+    // Only the composer it was written in closes: one opened on another file since stays open.
+    const closes = settleSentDraft(pr, targetKey, body, () => closeFileComposer(composerPath));
     dismissToastFor(targetKey);
-    if (review.outboxWrite) toast(SAVED_OFFLINE_TOAST);
+    if (review.receipt?.queued === true) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
-    return POSTED;
+    return { posted: true, closes };
   } catch (error) {
     failureToast("Comment failed", error, {
       label: "Show",
@@ -3098,7 +3322,7 @@ export const addFileComment = (
       pendingReview: hasPendingReview(pr),
     })[mode];
     if (refusal !== null) return refuse(refusal);
-    return addFileCommentTo(pr, headPath, body, mode, draftKeyOverride);
+    return addFileCommentTo(pr, headPath, body, mode, draftKeyOverride, path);
   });
 };
 
@@ -3115,11 +3339,7 @@ export const NOT_AT_HEAD_FILE_TOAST =
  * would fail, so the composer refuses instead of posting into "Comment
  * failed". Same session-missing rule as `resolveCommentAnchor`.
  */
-const fileHeadPath = (
-  pr: PrRefPayload,
-  scopePath: string,
-  scopeOverride?: string,
-): string | null => {
+const fileHeadPath = (pr: PrLocated, scopePath: string, scopeOverride?: string): string | null => {
   const scope = scopeOverride ?? useUi.getState().scope;
   if (scope === "head") return scopePath;
   const session = getSessionFor(pr);
@@ -3143,7 +3363,16 @@ export const updateComment = (id: string, body: string): Promise<boolean> => {
     try {
       await mutateReview(
         pr,
-        () => send<ReviewPayload>("PATCH", prUrl(pr, "/review/comments"), { id, body }),
+        (operation) =>
+          send<ReviewPayload>(
+            "PATCH",
+            withOperation(prUrl(pr, "/review/comments"), operation),
+            {
+              id,
+              body,
+            },
+            operation.binding,
+          ),
         undefined,
         `comment:${id}`,
         { kind: "comment-change", id, body },
@@ -3163,13 +3392,20 @@ export const deleteComment = (id: string): Promise<void> => {
     try {
       await mutateReview(
         pr,
-        () => send<ReviewPayload>("DELETE", prUrl(pr, "/review/comments"), { id }),
+        (operation) =>
+          send<ReviewPayload>(
+            "DELETE",
+            withOperation(prUrl(pr, "/review/comments"), operation),
+            {
+              id,
+            },
+            operation.binding,
+          ),
         undefined,
         `comment:${id}`,
         { kind: "comment-change", id },
       );
-      clearMountedDraftDom(editDraftKey(id), prTabKey(pr));
-      saveDraftFor(pr, editDraftKey(id), "");
+      clearEditDraft(pr, id);
     } catch (error) {
       if (isOutboxSending(error)) toast(OUTBOX_SENDING_TOAST);
       else failureToast("Delete failed", error);
@@ -3180,12 +3416,15 @@ export const deleteComment = (id: string): Promise<void> => {
 export const adoptOutbox = async (
   entryIds: string[],
   targetPr?: PrRefPayload,
-): Promise<ReviewPayload | null> => {
-  const pr = targetPr ?? activePr();
-  if (!pr) return null;
+): Promise<ReviewWriteResult | null> => {
+  const pr = targetPr === undefined ? activePr() : writableTarget(targetPr);
   try {
-    const review = await mutateReview(pr, () =>
-      post<ReviewPayload>(prUrl(pr, "/outbox/adopt"), { entryIds }),
+    const review = await mutateReview(pr, (operation) =>
+      post<ReviewPayload>(
+        withOperation(prUrl(pr, "/outbox/adopt"), operation),
+        { entryIds },
+        operation.binding,
+      ),
     );
     return review;
   } catch (error) {
@@ -3197,12 +3436,15 @@ export const adoptOutbox = async (
 export const discardOutbox = async (
   entryIds: string[],
   targetPr?: PrRefPayload,
-): Promise<ReviewPayload | null> => {
-  const pr = targetPr ?? activePr();
-  if (!pr) return null;
+): Promise<ReviewWriteResult | null> => {
+  const pr = targetPr === undefined ? activePr() : writableTarget(targetPr);
   try {
-    const review = await mutateReview(pr, () =>
-      post<ReviewPayload>(prUrl(pr, "/outbox/discard"), { entryIds }),
+    const review = await mutateReview(pr, (operation) =>
+      post<ReviewPayload>(
+        withOperation(prUrl(pr, "/outbox/discard"), operation),
+        { entryIds },
+        operation.binding,
+      ),
     );
     return review;
   } catch (error) {
@@ -3212,22 +3454,94 @@ export const discardOutbox = async (
 };
 
 /**
+ * Post again: outbox entries whose replay may have reached GitHub go back to the queue and are
+ * replayed at once, by the user's choice alone.
+ */
+export const requeueOutbox = async (entryIds: string[]): Promise<ReviewWriteResult | null> => {
+  const pr = activePr();
+  try {
+    return await mutateReview(pr, (operation) =>
+      post<ReviewPayload>(
+        withOperation(prUrl(pr, "/outbox/requeue"), operation),
+        { entryIds },
+        operation.binding,
+      ),
+    );
+  } catch (error) {
+    failureToast("Post again failed", error);
+    return null;
+  }
+};
+
+/**
+ * A write gesture's draft cleanup: clears the draft `key` it sent, `sent`, across every surface,
+ * and only while that draft still holds the text sent (answers whether it did). A draft written
+ * there while the write was out (another reply to the same thread, the same key under another
+ * account) is kept.
+ */
+const clearSentDraft = (pr: PrLocated, key: string, sent: string): boolean => {
+  if (!forgetSentDraft(pr, key, sent)) return false;
+  clearMountedDraftDom(key, pr.locator, sent);
+  return true;
+};
+
+/**
+ * `clearSentDraft`'s stored half: forgets draft `key` while it holds `sent` (or `alsoIf`, a copy
+ * the write made moot); whether it did.
+ */
+const forgetSentDraft = (pr: PrLocated, key: string, sent: string, alsoIf?: string): boolean => {
+  const stored = draftOf(pr, key);
+  if (stored !== undefined && stored !== alsoIf && stored.trim() !== sent.trim()) return false;
+  saveDraftFor(pr, key, "");
+  return true;
+};
+
+/**
+ * A posted comment's one cleanup, for every composer: clears the draft `key` it sent
+ * (`clearSentDraft`) and closes its composer (`close`) only when that draft was still there and
+ * its PR is still the active one. A composer on another PR since, or one that holds other text
+ * (another account's, say), stays open. Answers whether it closed.
+ */
+const settleSentDraft = (pr: PrLocated, key: string, sent: string, close: () => void): boolean => {
+  const closes = clearSentDraft(pr, key, sent) && isActive(pr);
+  if (closes) close();
+  return closes;
+};
+
+/** Drops comment `id`'s edit draft on every surface. */
+const clearEditDraft = (pr: PrLocated, id: string): void => {
+  clearMountedDraftDom(editDraftKey(id), pr.locator);
+  saveDraftFor(pr, editDraftKey(id), "");
+};
+
+/**
  * Replies to a thread. GitHub's semantics: the reply joins an open pending
  * review, or posts immediately when there is none — the refetched payload
- * tells which happened. Returns the refetched payload on success (the inbox
- * gates its reply-and-resolve on it) and null on failure.
+ * tells which happened. Posted, `queued` says it landed in the server's
+ * offline outbox (the inbox's reply-and-resolve skips the resolve then).
  */
 const replyToThreadOn = async (
-  pr: PrRefPayload,
+  pr: PrLocated,
   threadId: string,
   body: string,
   show: () => void,
-): Promise<ReviewPayload | null> => {
+  binding?: WriteBinding,
+): Promise<
+  { posted: true; closes: boolean; queued: boolean } | { posted: false; reason: string }
+> => {
   const targetKey = replyDraftKey(threadId);
   try {
     const review = await mutateReview(
       pr,
-      () => post<ReviewPayload>(prUrl(pr, "/review/replies"), { threadId, body }),
+      (operation) =>
+        post<ReviewPayload>(
+          withOperation(prUrl(pr, "/review/replies"), operation),
+          {
+            threadId,
+            body,
+          },
+          operation.binding,
+        ),
       undefined,
       undefined,
       temporaryComment(body, {
@@ -3235,24 +3549,21 @@ const replyToThreadOn = async (
         threadId,
         pending: Boolean(getReviewFor(pr)?.pending),
       }),
+      binding,
     );
-    // Clear any mounted or saved reply draft for this thread across all surfaces
-    // (including when canned "Done" or an Inbox reply succeeded while DiffPane's
-    // ReplyBox was open) BEFORE closing `replyTo`, so unmount never resurrects it.
-    clearMountedDraftDom(targetKey, prTabKey(pr));
-    saveDraftFor(pr, targetKey, "");
-    // Only success closes the reply box — a failure keeps the text in place.
-    // Closes only the reply box that posted, leaving another reply open if the user opened one meanwhile.
-    if (isActive(pr)) {
-      useUi.setState((state) => (state.replyTo === threadId ? { replyTo: null } : {}));
-    }
+    // Also on every other surface (a canned "Done" or an Inbox reply while DiffPane's ReplyBox
+    // was open), and before `replyTo` closes, so unmount never resurrects it.
+    const closes = settleSentDraft(pr, targetKey, body, () =>
+      useUi.setState((state) => (state.replyTo === threadId ? { replyTo: null } : {})),
+    );
     dismissToastFor(targetKey);
-    if (review.outboxWrite) toast(SAVED_OFFLINE_TOAST);
-    else toast(review.pending ? "Reply added to pending review" : "Reply posted");
-    return review;
+    const queued = review.receipt?.queued === true;
+    if (queued) toast(SAVED_OFFLINE_TOAST);
+    else toast(reviewOfWrite(review)?.pending ? "Reply added to pending review" : "Reply posted");
+    return { posted: true, closes, queued };
   } catch (error) {
     failureToast("Reply failed", error, { label: "Show", key: targetKey, run: show });
-    return null;
+    return { posted: false, reason: failureText("Reply failed", error) };
   }
 };
 
@@ -3275,10 +3586,11 @@ const threadFallbackLocation = (
  * Shared reply(+optional resolve) sequence for both the diff view and the
  * inbox: posts the reply first, skips the resolve with one honest toast when
  * the reply landed in the offline outbox (resolving requires GitHub), and
- * otherwise runs `resolveStep`.
+ * otherwise runs `resolveStep`. One gesture: the reply and the resolve both go under the binding
+ * it started under, so a resolve after the PR was bound otherwise is refused, never sent as it.
  */
 const replyWithOptionalResolveOn = async (
-  pr: PrRefPayload,
+  pr: PrLocated,
   thread: ReviewThreadPayload,
   body: string,
   options: {
@@ -3286,19 +3598,22 @@ const replyWithOptionalResolveOn = async (
     onBeforeReply?: () => void;
     showFailedReply: () => void;
     offlineAction?: ToastAction;
-    resolveStep: () => Promise<void>;
+    resolveStep: (binding: WriteBinding) => Promise<void>;
   },
-): Promise<boolean> => {
+): Promise<CommentOutcome> => {
   if (options.resolve) options.onBeforeReply?.();
-  const review = await replyToThreadOn(pr, thread.id, body, options.showFailedReply);
-  if (!review) return false;
-  if (!options.resolve) return true;
-  if (review.offline) {
+  const started = beginWriteGesture(pr);
+  const binding = started instanceof Promise ? await started : started;
+  const outcome = await replyToThreadOn(pr, thread.id, body, options.showFailedReply, binding);
+  if (!outcome.posted || !options.resolve) return outcome;
+  // Queued to the outbox (its answer, or its receipt once the answer was lost, says so): the
+  // resolve needs GitHub, so it is skipped.
+  if (outcome.queued) {
     toast("Reply saved locally — resolve skipped, it needs GitHub", options.offlineAction);
-    return true;
+    return outcome;
   }
-  await options.resolveStep();
-  return true;
+  await options.resolveStep(binding);
+  return outcome;
 };
 
 /**
@@ -3307,7 +3622,7 @@ const replyWithOptionalResolveOn = async (
  * at a time — which is exactly the duplicate the user hit ("I clicked Done,
  * nothing happened, I clicked again, I got two Done comments").
  */
-export const replyToThread = (threadId: string, body: string): Promise<ReviewPayload | null> => {
+export const replyToThread = (threadId: string, body: string): Promise<CommentOutcome> => {
   const pr = activePr();
   const fallback = threadFallbackLocation(getReviewFor(pr)?.threads.find((t) => t.id === threadId));
   return runExclusive(replyKey(threadId), () =>
@@ -3323,14 +3638,15 @@ export const replyToThread = (threadId: string, body: string): Promise<ReviewPay
 export const replyAndResolveThread = (
   thread: ReviewThreadPayload,
   body = "Done",
-): Promise<boolean> => {
+): Promise<CommentOutcome> => {
   const pr = activePr();
   const fallback = threadFallbackLocation(thread);
   return runExclusive(replyKey(thread.id), () =>
     replyWithOptionalResolveOn(pr, thread, body, {
       resolve: true,
       showFailedReply: () => void jumpToFailedReply(pr, thread.id, fallback),
-      resolveStep: () => resolveThreadWithUndo(pr, thread.id, { fallbackPath: thread.path }),
+      resolveStep: (binding) =>
+        resolveThreadWithUndo(pr, thread.id, { fallbackPath: thread.path, binding }),
     }),
   );
 };
@@ -3343,22 +3659,32 @@ export const replyAndResolveThread = (
  * GitHub round-trip; a failure flips it back and toasts.
  */
 const setThreadResolvedFor = async (
-  ref: PrRefPayload,
+  ref: PrLocated,
   threadId: string,
   resolved: boolean,
   failureAction?: ToastAction,
   options?: {
     suppressFailureToast?: () => boolean;
     onBeforeFailureToast?: () => void;
+    /** The binding of the gesture it is a step of (a reply's), else one begun now. */
+    binding?: WriteBinding;
   },
-): Promise<ReviewPayload | null> => {
+): Promise<ReviewWriteResult | null> => {
   const tail = resolved ? "/review/resolve" : "/review/unresolve";
   try {
-    return await mutateReview(ref, () => post<ReviewPayload>(prUrl(ref, tail), { threadId }), {
-      kind: "resolve",
-      threadId,
-      resolved,
-    });
+    return await mutateReview(
+      ref,
+      (operation) =>
+        post<ReviewPayload>(
+          withOperation(prUrl(ref, tail), operation),
+          { threadId },
+          operation.binding,
+        ),
+      { kind: "resolve", threadId, resolved },
+      undefined,
+      undefined,
+      options?.binding,
+    );
   } catch (error) {
     if (!options?.suppressFailureToast?.()) {
       options?.onBeforeFailureToast?.();
@@ -3383,9 +3709,9 @@ const SKIP_UNRESOLVE = Symbol("skip-unresolve");
  *    cleanly after `/review/resolve` finishes (or skips it if `/review/resolve` failed).
  */
 const resolveThreadWithUndo = (
-  pr: PrRefPayload,
+  pr: PrTab,
   threadId: string,
-  options?: { inboxThread?: ReviewThreadPayload; fallbackPath?: string },
+  options?: { inboxThread?: ReviewThreadPayload; fallbackPath?: string; binding?: WriteBinding },
 ): Promise<void> =>
   runExclusive(resolveKey(threadId), async () => {
     const inboxThread = options?.inboxThread;
@@ -3406,21 +3732,39 @@ const resolveThreadWithUndo = (
     const runUndo = async (): Promise<void> => {
       undoTriggered = true;
       const myUndoToken = bumpUndoIntentToken();
+      // Captured at the Undo, not once the resolve ahead of it settles: it is sent only as the
+      // identity it was asked as.
+      const binding = captureWriteBinding(pr.locator);
       const queuedUnresolve = runQueued(resolveKey(threadId), async () => {
         const didResolveOnServer = await resolveSettled;
         if (!didResolveOnServer) throw SKIP_UNRESOLVE;
-        return post<ReviewPayload>(prUrl(pr, "/review/unresolve"), { threadId });
+        return settledReviewWrite(
+          pr,
+          (operation) =>
+            post<ReviewPayload>(
+              withOperation(prUrl(pr, "/review/unresolve"), operation),
+              {
+                threadId,
+              },
+              operation.binding,
+            ),
+          acknowledgedReview,
+          binding,
+        );
       });
       queuedUnresolve.catch(() => undefined);
 
       // Start the optimistic `{ resolved: false }` mutation BEFORE restoring
       // Inbox/Diff focus so `getReviewFor(pr)` already reads `isResolved: false`
       // (keeping `inboxFilter: "unresolved"` intact).
-      const mutationPromise = mutateReview(pr, () => queuedUnresolve, {
-        kind: "resolve",
-        threadId,
-        resolved: false,
-      });
+      const mutationPromise = projectReviewWrite(
+        pr,
+        () => queuedUnresolve,
+        { kind: "resolve", threadId, resolved: false },
+        undefined,
+        undefined,
+        binding,
+      );
 
       if (inboxThread) {
         showInInbox(pr, threadId);
@@ -3445,7 +3789,7 @@ const resolveThreadWithUndo = (
         }
         if (getUndoIntentToken() === myUndoToken) {
           offerClientUndoToast({
-            prKey: prTabKey(pr),
+            prKey: pr.locator,
             text: failureText("Undo failed", error),
             token: myUndoToken,
             targetKey: resolveKey(threadId),
@@ -3456,7 +3800,7 @@ const resolveThreadWithUndo = (
     };
 
     const undoEntry = offerClientUndoToast({
-      prKey: prTabKey(pr),
+      prKey: pr.locator,
       text: "Thread resolved",
       token: resolveToken,
       targetKey: resolveKey(threadId),
@@ -3470,7 +3814,8 @@ const resolveThreadWithUndo = (
       inboxThread ? showInInboxAction(pr, threadId) : undefined,
       {
         suppressFailureToast: () => undoTriggered,
-        onBeforeFailureToast: () => withdrawClientUndo(prTabKey(pr), undoEntry.id),
+        onBeforeFailureToast: () => withdrawClientUndo(pr.locator, undoEntry.id),
+        binding: options?.binding,
       },
     );
     if (resolved !== null) {
@@ -3478,7 +3823,7 @@ const resolveThreadWithUndo = (
     } else {
       markResolveSettled(false);
       if (!undoTriggered) {
-        withdrawClientUndo(prTabKey(pr), undoEntry.id);
+        withdrawClientUndo(pr.locator, undoEntry.id);
       }
     }
   });
@@ -3488,19 +3833,20 @@ export const setThreadResolved = (threadId: string, resolved: boolean): Promise<
   if (resolved) {
     return resolveThreadWithUndo(pr, threadId);
   }
-  dropClientUndosByTarget(prTabKey(pr), resolveKey(threadId));
+  dropClientUndosByTarget(pr.locator, resolveKey(threadId));
   return runExclusive(resolveKey(threadId), async () => {
     await setThreadResolvedFor(pr, threadId, false);
   });
 };
 
-const requestReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => {
+const requestReviewerOn = async (pr: PrLocated, login: string): Promise<void> => {
   try {
     await runChecksMutation(
       queryClient,
       pr,
       undefined,
-      () => post<PrChecksPayload>(prUrl(pr, "/review/reviewers/request"), { login }),
+      (binding) =>
+        post<PrChecksPayload>(prUrl(pr, "/review/reviewers/request"), { login }, binding),
       `reviewer:${login}`,
     );
     toast(`Review re-requested from ${login}`);
@@ -3547,13 +3893,13 @@ export const requestReviewerAgain = (login: string): Promise<void> => {
  * optimistic patches included, not just adopted server responses — goes
  * through `setChecksFor`, so this counts them all, same as `reviewWrites`.
  */
-const addReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => {
+const addReviewerOn = async (pr: PrLocated, login: string): Promise<void> => {
   try {
     await runChecksMutation(
       queryClient,
       pr,
       { kind: "reviewer", login, active: true },
-      () => post<PrChecksPayload>(prUrl(pr, "/review/reviewers"), { login }),
+      (binding) => post<PrChecksPayload>(prUrl(pr, "/review/reviewers"), { login }, binding),
       `reviewer:${login}`,
     );
     toast(`Requested a review from ${login}`);
@@ -3574,13 +3920,14 @@ export const addReviewer = (login: string): Promise<void> => {
   return runExclusive(reviewerAddKey(pr, login), () => addReviewerOn(pr, login));
 };
 
-const removeReviewerOn = async (pr: PrRefPayload, login: string): Promise<void> => {
+const removeReviewerOn = async (pr: PrLocated, login: string): Promise<void> => {
   try {
     await runChecksMutation(
       queryClient,
       pr,
       { kind: "reviewer", login, active: false },
-      () => send<PrChecksPayload>("DELETE", prUrl(pr, "/review/reviewers"), { login }),
+      (binding) =>
+        send<PrChecksPayload>("DELETE", prUrl(pr, "/review/reviewers"), { login }, binding),
       `reviewer:${login}`,
     );
     toast(`Removed the review request for ${login}`);
@@ -3600,13 +3947,13 @@ export const removeReviewer = (login: string): Promise<void> => {
   return runExclusive(reviewerAddKey(pr, login), () => removeReviewerOn(pr, login));
 };
 
-const addAssigneeOn = async (pr: PrRefPayload, login: string): Promise<void> => {
+const addAssigneeOn = async (pr: PrLocated, login: string): Promise<void> => {
   try {
     await runChecksMutation(
       queryClient,
       pr,
       { kind: "assignee", login, active: true },
-      () => post<PrChecksPayload>(prUrl(pr, "/review/assignees"), { login }),
+      (binding) => post<PrChecksPayload>(prUrl(pr, "/review/assignees"), { login }, binding),
       `assignee:${login}`,
     );
     toast(`Assigned ${login}`);
@@ -3621,13 +3968,14 @@ export const addAssignee = (login: string): Promise<void> => {
   return runExclusive(assigneeKey(pr, login), () => addAssigneeOn(pr, login));
 };
 
-const removeAssigneeOn = async (pr: PrRefPayload, login: string): Promise<void> => {
+const removeAssigneeOn = async (pr: PrLocated, login: string): Promise<void> => {
   try {
     await runChecksMutation(
       queryClient,
       pr,
       { kind: "assignee", login, active: false },
-      () => send<PrChecksPayload>("DELETE", prUrl(pr, "/review/assignees"), { login }),
+      (binding) =>
+        send<PrChecksPayload>("DELETE", prUrl(pr, "/review/assignees"), { login }, binding),
       `assignee:${login}`,
     );
     toast(`Unassigned ${login}`);
@@ -3669,7 +4017,7 @@ export const removeAssignee = (login: string): Promise<void> => {
  * not report failure because its timeline refresh did not.
  */
 const mergePullRequestOn = async (
-  pr: PrRefPayload,
+  pr: PrLocated,
   input: MergeRequestBody,
 ): Promise<MergeResultPayload> => {
   // Remembered BEFORE the request: the SSE event for this operation can arrive
@@ -3681,8 +4029,8 @@ const mergePullRequestOn = async (
       queryClient,
       pr,
       undefined,
-      async () => {
-        result = await post<MergeResultPayload>(prUrl(pr, "/merge"), input);
+      async (binding) => {
+        result = await post<MergeResultPayload>(prUrl(pr, "/merge"), input, binding);
         return result.checks;
       },
       "merge",
@@ -3743,6 +4091,49 @@ const operationIn = (payload: Record<string, unknown>): MergeOperationView | nul
     : null;
 };
 
+/**
+ * Sends operation `name` that the change's provider declares (`POST <change>/<provider>/<name>`)
+ * as every local write is settled (`settledReviewWrite`): under its operation id, so an answer
+ * lost on the way is looked up (`…/review/ops/<id>`) and an operation that ran succeeds, never
+ * reported failed nor run again. Answers the change it made in this one's place, if it made one.
+ */
+export const sendProviderOperation = async (
+  pr: PrTab,
+  provider: string,
+  name: string,
+): Promise<DeclaredOperationAnswer> => {
+  const binding = await beginWriteGesture(pr);
+  return await settledReviewWrite(
+    pr,
+    (operation) =>
+      post<DeclaredOperationAnswer>(
+        withOperation(prUrl(pr, `/${provider}/${name}`), operation),
+        undefined,
+        operation.binding,
+      ),
+    // Settled from its lookup: what its receipt names.
+    ({ receipt }): DeclaredOperationAnswer => ({
+      ok: true,
+      ...(receipt.replacedBy === undefined ? {} : { replacedBy: receipt.replacedBy }),
+    }),
+    binding,
+    MAY_NOT_BE_SAVED_TEXT,
+  );
+};
+
+/**
+ * `sendProviderOperation`, then the change refreshed as Refresh refreshes it: the operation may
+ * move the change or its state.
+ */
+export const runProviderOperation = async (
+  pr: PrTab,
+  provider: string,
+  name: string,
+): Promise<void> => {
+  await sendProviderOperation(pr, provider, name);
+  await refreshPr(pr, true, { quiet: true });
+};
+
 export const mergePullRequest = (input: MergeRequestBody): Promise<MergeResultPayload> => {
   const pr = activePr();
   return runExclusive(mergeKey(pr), () => mergePullRequestOn(pr, input));
@@ -3754,15 +4145,19 @@ export const mergePullRequest = (input: MergeRequestBody): Promise<MergeResultPa
  * failed during the merge (or was never opted into). Its own single-flight key, so
  * it never contends with `mergeKey`.
  */
-const deleteHeadBranchOn = async (pr: PrRefPayload): Promise<void> => {
+const deleteHeadBranchOn = async (pr: PrLocated): Promise<void> => {
   try {
     let result!: DeleteBranchResultPayload;
     await runChecksMutation(
       queryClient,
       pr,
       undefined,
-      async () => {
-        result = await post<DeleteBranchResultPayload>(prUrl(pr, "/merge/delete-branch"), {});
+      async (binding) => {
+        result = await post<DeleteBranchResultPayload>(
+          prUrl(pr, "/merge/delete-branch"),
+          {},
+          binding,
+        );
         return result.checks;
       },
       "merge",
@@ -3863,7 +4258,7 @@ export const dequeueFromMergeQueue = (): Promise<DequeueResultPayload> => {
 };
 
 const runBranchWrite = async <T>(input: {
-  pr: PrRefPayload;
+  pr: PrTab;
   url: string;
   body: unknown;
   failurePrefix: string;
@@ -4014,7 +4409,7 @@ export const rebaseStack = (
  * flips immediately, the request follows, and a failure refetches the truth.
  */
 const toggleReactionOn = async (
-  pr: PrRefPayload,
+  pr: PrLocated,
   subjectId: string,
   content: ReactionContent,
 ): Promise<void> => {
@@ -4032,13 +4427,20 @@ const toggleReactionOn = async (
       queryClient,
       pr,
       { kind: "reaction", subjectId, content, active: !remove },
-      async () => {
-        const ack = await post<{ stamp: NonNullable<ReviewPayload["stamp"]> }>(
-          prUrl(pr, "/review/reactions"),
-          { subjectId, content, remove },
-        );
-        return { ...base, stamp: ack.stamp };
-      },
+      (binding) =>
+        settledReviewWrite(
+          pr,
+          async (operation) => {
+            const { receipt } = await post<{ receipt: WriteReceipt }>(
+              withOperation(prUrl(pr, "/review/reactions"), operation),
+              { subjectId, content, remove },
+              operation.binding,
+            );
+            return { ...base, receipt };
+          },
+          acknowledgedReview,
+          binding,
+        ),
       `reaction:${subjectId}:${content}`,
     );
   } catch (error) {
@@ -4081,13 +4483,21 @@ export const addConversationComment = (body: string): Promise<boolean> => {
     try {
       const review = await mutateReview(
         pr,
-        () => post<ReviewPayload>(prUrl(pr, "/review/conversation"), { body }),
+        (operation) =>
+          post<ReviewPayload>(
+            withOperation(prUrl(pr, "/review/conversation"), operation),
+            {
+              body,
+            },
+            operation.binding,
+          ),
         undefined,
         undefined,
         temporaryComment(body, { type: "conversation" }),
       );
+      clearSentDraft(pr, conversationDraftKey(), body);
       dismissToastFor(conversationDraftKey());
-      toast(review.outboxWrite ? SAVED_OFFLINE_TOAST : "Comment posted");
+      toast(review.receipt?.queued === true ? SAVED_OFFLINE_TOAST : "Comment posted");
       return true;
     } catch (error) {
       failureToast("Comment failed", error, {
@@ -4110,7 +4520,13 @@ export const updateConversationComment = (id: string, body: string): Promise<boo
     try {
       await mutateReview(
         pr,
-        () => send<ReviewPayload>("PATCH", prUrl(pr, "/review/conversation"), { id, body }),
+        (operation) =>
+          send<ReviewPayload>(
+            "PATCH",
+            withOperation(prUrl(pr, "/review/conversation"), operation),
+            { id, body },
+            operation.binding,
+          ),
         undefined,
         `comment:${id}`,
         { kind: "comment-change", id, body },
@@ -4131,11 +4547,21 @@ export const updateSubmittedReview = (id: string, body: string): Promise<boolean
     try {
       await mutateReview(
         pr,
-        () => send<ReviewPayload>("PATCH", prUrl(pr, "/review/reviews"), { id, body }),
+        (operation) =>
+          send<ReviewPayload>(
+            "PATCH",
+            withOperation(prUrl(pr, "/review/reviews"), operation),
+            {
+              id,
+              body,
+            },
+            operation.binding,
+          ),
         undefined,
         `review:${id}`,
         { kind: "comment-change", id, body },
       );
+      clearSentDraft(pr, editDraftKey(id), body);
       return true;
     } catch (error) {
       failureToast("Edit failed", error);
@@ -4151,13 +4577,18 @@ export const deleteConversationComment = (id: string): Promise<void> => {
     try {
       await mutateReview(
         pr,
-        () => send<ReviewPayload>("DELETE", prUrl(pr, "/review/conversation"), { id }),
+        (operation) =>
+          send<ReviewPayload>(
+            "DELETE",
+            withOperation(prUrl(pr, "/review/conversation"), operation),
+            { id },
+            operation.binding,
+          ),
         undefined,
         `comment:${id}`,
         { kind: "comment-change", id },
       );
-      clearMountedDraftDom(editDraftKey(id), prTabKey(pr));
-      saveDraftFor(pr, editDraftKey(id), "");
+      clearEditDraft(pr, id);
     } catch (error) {
       if (isOutboxSending(error)) toast(OUTBOX_SENDING_TOAST);
       else failureToast("Delete failed", error);
@@ -4168,7 +4599,7 @@ export const deleteConversationComment = (id: string): Promise<void> => {
 /* ---------------------------------------------------------------- notes */
 
 const mutateNotes = async (
-  pr: PrRefPayload,
+  pr: PrLocated,
   fn: (urlSuffix: string) => Promise<NotesPayload>,
 ): Promise<NotesPayload | null> => {
   const client = queryClient;
@@ -4276,7 +4707,7 @@ export const batchSetMarks = async (
     names?: { path: string }[];
   },
 ): Promise<MarkBatchResponse | undefined> => {
-  const pr = useUi.getState().pr;
+  const pr = writablePr(useUi.getState().pr);
   if (!pr || (changes.length === 0 && (!options?.names || options.names.length === 0))) {
     return undefined;
   }
@@ -4324,14 +4755,14 @@ export const batchSetMarks = async (
     requestedPin: getNormalizedPin(pr),
   };
   const writeToken = bumpUndoIntentToken();
-  const stackEntry = pushServerUndoWrite(prTabKey(pr), writeToken);
+  const stackEntry = pushServerUndoWrite(pr.locator, writeToken);
   addPending(pr, entry);
 
   const outcome = await enqueue<MarkBatchResponse>(pr, {
     intent: entry,
-    send: (op, epoch) =>
+    send: (operation) =>
       post<MarkBatchResponse>(
-        `${prUrl(pr, "/marks/batch")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
+        withOperation(prUrl(pr, "/marks/batch"), operation),
         {
           scope,
           expectedBase,
@@ -4340,6 +4771,7 @@ export const batchSetMarks = async (
           mode: modeOf(useUi.getState()),
           ...(options?.names ? { names: options.names } : {}),
         },
+        operation.binding,
       ),
     landed: (out) => {
       reviewWriteLanded(pr, writeToken);
@@ -4385,42 +4817,19 @@ export const batchSetMarks = async (
             needAll(pr, at);
           }
         }
-      } else if (out.kind === "committed") {
-        acknowledge(pr, entry, {
-          at: out.committed,
-          epoch: out.epoch,
-          identities,
+      } else {
+        if (out.kind !== "committed") settleServerUndoWrite(stackEntry, null);
+        landQueuedReviewWrite(pr, entry, out, identities, {
+          // Sent again only to the PR it was written to, while it is the one on screen.
+          again: () => (isActive(pr) ? batchSetMarks(changes, options) : Promise.resolve()),
+          refused: markFailed,
         });
-        if (out.epoch !== epochOf(pr)) {
-          needAll(pr, "fresh");
-        } else {
-          needAll(pr, out.committed);
-        }
-        toast("Saved");
-      } else if (out.kind === "refused") {
-        settleServerUndoWrite(stackEntry, null);
-        removePending(pr, entry);
-        if (out.code === "stale_mode" || out.code === "stale_revisions") {
-          invalidateMarks(pr);
-          needAll(pr, "fresh");
-        } else {
-          failureToast("Mark failed", out.reason);
-        }
-      } else if (out.kind === "owner") {
-        settleServerUndoWrite(stackEntry, null);
-        removePending(pr, entry);
-        needAll(pr, "fresh");
-        toast("Your change wasn't saved: purr restarted. Try again.");
       }
     },
   });
 
-  if (outcome.kind === "refused") {
-    throw new Error(outcome.reason);
-  }
-  if (outcome.kind === "owner") {
-    throw new Error("purr restarted");
-  }
+  // Offered again by its toast: not a failure.
+  if (outcome.kind === "refused" && !offeredAgain(outcome)) throw new Error(outcome.reason);
 
   return outcome.kind === "answered" ? outcome.answer : undefined;
 };
@@ -4644,7 +5053,7 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
  * once the action's own scope no longer holds the file, the line re-mapped
  * and left out once it is gone — so this only goes there, through `jump()`.
  */
-const jumpToUndoLocation = (pr: PrRefPayload, location: UndoLocation): void => {
+const jumpToUndoLocation = (pr: PrLocated, location: UndoLocation): void => {
   if (!isActive(pr)) return;
   void jump(() => ({
     kind: "diff",
@@ -4966,7 +5375,7 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
   const previousText = state.drafts[key];
   const previousMeta = state.draftMeta[key];
   const pr = state.pr;
-  const prTab = pr ? prTabKey(pr) : null;
+  const prTab = pr ? pr.locator : null;
   const parsed = parseDraftKey(key);
   const closedComposer =
     parsed?.kind === "line" &&
@@ -4989,7 +5398,7 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
     parsed?.kind === "reply" && state.inboxReplyTo === parsed.threadId ? state.inboxReplyTo : null;
 
   clearMountedDraftDom(key, prTab);
-  clearDraft(key);
+  saveDraft(key, "");
   if (parsed) {
     useUi.setState((current) => {
       if (parsed.kind === "line") {
@@ -5015,7 +5424,7 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
   if (previousText && !options?.silent) {
     if (pr) {
       offerClientUndoToast({
-        prKey: prTabKey(pr),
+        prKey: pr.locator,
         text: "Draft discarded",
         token: bumpUndoIntentToken(),
         targetKey: `draft:${key}`,
@@ -5340,7 +5749,7 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
  * Jumps to the anchor of a failed line comment and reopens its composer with the kept draft.
  */
 export const jumpToFailedLineComment = async (
-  pr: PrRefPayload,
+  pr: PrTab,
   scope: string,
   path: string,
   side: Side,
@@ -5421,7 +5830,7 @@ export const jumpToFailedLineComment = async (
 /**
  * Jumps to the file of a failed file comment and reopens its file composer with the kept draft.
  */
-export const jumpToFailedFileComment = (pr: PrRefPayload, path: string): void => {
+export const jumpToFailedFileComment = (pr: PrTab, path: string): void => {
   const wasActive = isActive(pr);
   if (!wasActive) openTab(pr);
   void jump(
@@ -5526,8 +5935,8 @@ export const jumpToDefinition = (
     if (activeCommit !== null) {
       const at = rev ?? activeCommit.oid;
       const detail = cachedCommitDetail(
-        activeCommit.owner,
-        activeCommit.repo,
+        commitTabScope(activeCommit),
+        activeCommit.repoPath,
         activeCommit.oid,
         activeCommit.parent ?? "first",
       );
@@ -5685,7 +6094,7 @@ export const jumpToOriginalCommit = (
  * Jumps to the thread of a failed reply and reopens the reply box with the kept draft.
  */
 export const jumpToFailedReply = async (
-  pr: PrRefPayload,
+  pr: PrTab,
   threadId: string,
   fallback?: { path: string; side?: Side; line?: number },
 ): Promise<void> => {
@@ -5729,7 +6138,7 @@ export const jumpToFailedReply = async (
 /**
  * Opens the conversation pane for a failed conversation comment and focuses its composer.
  */
-export const jumpToFailedConversationComment = (pr: PrRefPayload): void => {
+export const jumpToFailedConversationComment = (pr: PrTab): void => {
   if (!isActive(pr)) openTab(pr);
   focusConversationReply();
 };
@@ -5742,26 +6151,28 @@ export const jumpToFailedConversationComment = (pr: PrRefPayload): void => {
  * thread they went to meanwhile. Only moves a cursor still on `thread`, on
  * the PR it belongs to, so a reader who already left is never moved.
  */
-const advanceInboxPast = (pr: PrRefPayload, thread: ReviewThreadPayload): void => {
+const advanceInboxPast = (pr: PrLocated, thread: ReviewThreadPayload): void => {
   if (!isActive(pr)) return;
   const { inboxCursor, inboxFilter } = useUi.getState();
   if (inboxCursor !== thread.id) return;
   const threads = getReviewFor(pr)?.threads;
-  setInboxCursor(nextUnresolvedAfter(inboxItems(threads, inboxFilter), thread));
+  const filter = inboxFilterInForce(inboxFilter, sessionOffers("batchedReview"));
+  setInboxCursor(nextUnresolvedAfter(inboxItems(threads, filter), thread));
 };
 
 /** A failed inbox gesture's Show: back to the thread in the inbox, on its PR's tab, with a filter that lists it. */
-const showInInbox = (pr: PrRefPayload, threadId: string): void => {
+const showInInbox = (pr: PrTab, threadId: string): void => {
   if (!isActive(pr)) openTab(pr);
   setInspectorTab("inbox");
   // A thread the cache no longer holds can't be checked against the
   // filter, so "all" — the one filter certain to list it.
   const thread = getReviewFor(pr)?.threads.find((entry) => entry.id === threadId);
-  if (!thread || !matchesFilter(thread, useUi.getState().inboxFilter)) setInboxFilter("all");
+  const filter = inboxFilterInForce(useUi.getState().inboxFilter, sessionOffers("batchedReview"));
+  if (!thread || !matchesFilter(thread, filter)) setInboxFilter("all");
   setInboxCursor(threadId);
 };
 
-const showInInboxAction = (pr: PrRefPayload, threadId: string): ToastAction => ({
+const showInInboxAction = (pr: PrTab, threadId: string): ToastAction => ({
   label: "Show",
   run: () => showInInbox(pr, threadId),
 });
@@ -5775,8 +6186,11 @@ const showInInboxAction = (pr: PrRefPayload, threadId: string): ToastAction => (
  * that key is held (a resolve or unresolve of this thread still in flight)
  * nothing is sent AND the cursor stays, since `runExclusive` skips the body.
  */
-const sendInboxResolve = (pr: PrRefPayload, thread: ReviewThreadPayload): Promise<void> =>
-  resolveThreadWithUndo(pr, thread.id, { inboxThread: thread });
+const sendInboxResolve = (
+  pr: PrTab,
+  thread: ReviewThreadPayload,
+  binding?: WriteBinding,
+): Promise<void> => resolveThreadWithUndo(pr, thread.id, { inboxThread: thread, binding });
 
 /** Resolves a thread from the inbox, moving the cursor to the next unresolved thread at once. */
 export const resolveThreadFromInbox = (thread: ReviewThreadPayload): Promise<void> =>
@@ -5787,7 +6201,7 @@ export const resolveThreadFromInbox = (thread: ReviewThreadPayload): Promise<voi
  * composer reopened on the kept text. "Done" types nothing, so there is no
  * draft to reopen and only the thread comes back.
  */
-const showFailedReplyInInbox = (pr: PrRefPayload, threadId: string): void => {
+const showFailedReplyInInbox = (pr: PrTab, threadId: string): void => {
   showInInbox(pr, threadId);
   if (useUi.getState().drafts[replyDraftKey(threadId)]) setInboxReplyOpen(threadId, true);
 };
@@ -5802,21 +6216,20 @@ const showFailedReplyInInbox = (pr: PrRefPayload, threadId: string): void => {
  * composer reopened on it. Offline, the reply lands in the server's outbox but
  * resolving needs GitHub (no outbox) — it is SKIPPED with one honest toast
  * rather than letting the 503's offline toast stomp the "saved locally" one,
- * which would read as the reply having failed. Returns whether the REPLY
- * succeeded.
+ * which would read as the reply having failed. Answers the REPLY's outcome.
  */
 const replyFromInboxOn = (
-  pr: PrRefPayload,
+  pr: PrTab,
   thread: ReviewThreadPayload,
   body: string,
   options: { resolve?: boolean },
-): Promise<boolean> =>
+): Promise<CommentOutcome> =>
   replyWithOptionalResolveOn(pr, thread, body, {
     resolve: options.resolve,
     onBeforeReply: () => advanceInboxPast(pr, thread),
     showFailedReply: () => showFailedReplyInInbox(pr, thread.id),
     offlineAction: showInInboxAction(pr, thread.id),
-    resolveStep: () => sendInboxResolve(pr, thread),
+    resolveStep: (binding) => sendInboxResolve(pr, thread, binding),
   });
 
 /**
@@ -5830,7 +6243,7 @@ export const replyToThreadFromInbox = (
   thread: ReviewThreadPayload,
   body: string,
   options: { resolve?: boolean } = {},
-): Promise<boolean> => {
+): Promise<CommentOutcome> => {
   // Captured at entry (house origin-PR pattern): by the time the reply has
   // been awaited the user may have switched tabs, and the follow-up resolve
   // must still target the PR this gesture started on.
@@ -5880,7 +6293,7 @@ const waitOutFinisher = async (repo: string): Promise<boolean> => {
 const REFRESHING_TOAST = "Refreshing…";
 
 export const refreshPr = async (
-  pr: PrRefPayload,
+  pr: PrTab,
   retryWhenBusy = true,
   options?: { quiet?: boolean },
 ): Promise<void> => {
@@ -5899,7 +6312,9 @@ export const refreshPr = async (
     // happening, and run it then, once.
     if (isCloneBusyError(error) && retryWhenBusy) {
       if (!options?.quiet) toast(CLONE_BUSY_REFRESH_TOAST);
-      if (await waitOutFinisher(`${pr.owner}/${pr.repo}`)) return refreshPr(pr, false, options);
+      if (pr.repoPath !== undefined && (await waitOutFinisher(pr.repoPath))) {
+        return refreshPr(pr, false, options);
+      }
       if (!options?.quiet) toast(CLONE_BUSY_GAVE_UP_TOAST);
       return;
     }
@@ -5984,9 +6399,9 @@ export const refreshPr = async (
  * through `SessionPayload` just for this one comparison. Best-effort: a
  * failure here just leaves the previous mark, worth at most one stale dot.
  */
-const markRefreshSeen = async (pr: PrRefPayload): Promise<void> => {
+const markRefreshSeen = async (pr: PrLocated): Promise<void> => {
   try {
-    const key = prTabKey(pr);
+    const key = pr.locator;
     const activity = await api<Record<string, PrActivityPayload>>(
       `/api/activity?prs=${encodeURIComponent(key)}`,
     );
@@ -6009,8 +6424,8 @@ const markRefreshSeen = async (pr: PrRefPayload): Promise<void> => {
 /** A whole-PR rebuild: one at a time per PR (the header button stays disabled
  * meanwhile), and a second click can't kick off a competing rebuild. Accepts
  * an optional pinned `target` from components that already hold their `pr`. */
-export const refresh = (target?: PrRefPayload): Promise<void> => {
-  const pr = target ?? activePr();
+export const refresh = (target?: PrTab): Promise<void> => {
+  const pr = target ?? activeTab();
   return runExclusive(refreshKey(pr), () => refreshPr(pr, true));
 };
 
@@ -6036,6 +6451,14 @@ export const retryThreadPlacement = (): Promise<void> => {
 };
 
 /**
+ * The latest review-body save asked for each PR writer (`<pr>\0<draft key>`), until it settles:
+ * the same text asked again shares its request, whose outcome is that text's; a failed save keeps
+ * its text as the writer's unsaved body only while it is still the latest asked.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: the latest body save per PR writer
+const latestBodySave = new Map<string, { body: string; promise: Promise<void> }>();
+
+/**
  * Saves the pending review's overall body (creating the review if needed).
  *
  * `ref` pins the target PR for callers that decided WHICH review they were
@@ -6045,44 +6468,60 @@ export const retryThreadPlacement = (): Promise<void> => {
  * key is derived from that same resolved PR, so a pinned save and a live one
  * only share a key when they really are the same review.
  *
- * `author` binds such a deferred save to the user who acted for the PR when
- * the decision was made (`actingOf(pr).userId` then; undefined for a live save,
- * null when nobody was known to act): the body is written only while that same
- * user still acts for the PR — under the PR's current revision, like any other
- * write, so reauthenticating as the same user does not stop it — and withheld
- * while another user, or nobody, acts. A withheld or failed save keeps the body
- * as that user's unsaved review body for the PR (`reviewBodyDraftKey`), which
- * the review drawer shows when that user acts again; a save that lands drops
- * the writer's copy. Resolves whether the save was attempted.
+ * `binding` sends such a deferred save under the binding its decision was made
+ * under (an attachment's paste: `AttachmentOrigin.binding`), as every write of
+ * that gesture went; a live save begins its own. Rebound since (another user
+ * acting, or the same user re-authenticated: either ends the binding), it is
+ * not sent, and the server refuses it as `rebound` if it was. A refused or
+ * failed save keeps the body as its user's unsaved review body for the PR
+ * (`reviewBodyDraftKey`), which the review drawer shows when that user acts
+ * again; a save that lands drops the writer's copy.
  */
 export const setReviewBody = (
   body: string,
   ref?: PrRefPayload,
-  author?: string | null,
-): Promise<boolean> => {
-  const pr = ref ?? activePr();
-  return runExclusive(reviewBodyKey(pr), async () => {
-    const actingNow = actingOf(pr)?.userId ?? null;
-    if (author !== undefined && author !== null && actingNow !== author) {
-      saveDraftFor(pr, reviewBodyDraftKey(author), body);
-      return false;
-    }
-    const writer = author ?? actingNow;
+  binding?: WriteBinding,
+): Promise<void> => {
+  const pr = ref === undefined ? activePr() : writableTarget(ref);
+  // Everything about the save is fixed when it is asked for, never once a save ahead of it
+  // settles: who it is saved as, the binding it is sent under, the unsaved copy it owns.
+  const writer = binding === undefined ? (actingOf(pr)?.identityKey ?? null) : binding.identityKey;
+  const draftKey = reviewBodyDraftKey(writer);
+  const saveKey = `${pr.locator}\0${draftKey}`;
+  const latest = latestBodySave.get(saveKey);
+  if (latest?.body === body) return latest.promise;
+  const gesture = binding ?? beginWriteGesture(pr);
+  // The unsaved copy as the save is asked (one restored from storage, or one an earlier failure
+  // left): once this save lands, it is moot. Text stored after this is newer, and stays.
+  const unsavedWhenAsked = draftOf(pr, draftKey);
+  const promise = runQueued(reviewBodyKey(pr), async () => {
     try {
       await mutateReview(
         pr,
-        () => post<ReviewPayload>(prUrl(pr, "/review/body"), { body }),
+        (operation) =>
+          post<ReviewPayload>(
+            withOperation(prUrl(pr, "/review/body"), operation),
+            { body },
+            operation.binding,
+          ),
         undefined,
         undefined,
         { kind: "pending-body", id: `temporary-review:${crypto.randomUUID()}`, body },
+        gesture,
       );
-      saveDraftFor(pr, reviewBodyDraftKey(writer), "");
+      forgetSentDraft(pr, draftKey, body, unsavedWhenAsked);
     } catch (error) {
-      saveDraftFor(pr, reviewBodyDraftKey(writer), body);
+      if (latestBodySave.get(saveKey)?.body === body) saveDraftFor(pr, draftKey, body);
       failureToast("Saving the review body failed", error);
     }
-    return true;
   });
+  const entry = { body, promise };
+  latestBodySave.set(saveKey, entry);
+  const forget = (): void => {
+    if (latestBodySave.get(saveKey) === entry) latestBodySave.delete(saveKey);
+  };
+  void promise.then(forget, forget);
+  return promise;
 };
 
 /**
@@ -6102,43 +6541,69 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
       timeline: [],
     };
     let result: SubmitResult = {};
-    const submittedAs = actingOf(pr)?.userId ?? null;
+    const submittedAs = actingOf(pr)?.identityKey ?? null;
     await runReviewMutation(
       client,
       pr,
       { kind: "finish-review", discard: false },
-      async () => {
-        result = await post<SubmitResult>(prUrl(pr, "/review/submit"), { event, body });
-        return { ...base, stamp: result.stamp };
-      },
+      (binding) =>
+        settledReviewWrite(
+          pr,
+          async (operation) => {
+            result = await post<SubmitResult>(
+              withOperation(prUrl(pr, "/review/submit"), operation),
+              { event, body },
+              operation.binding,
+            );
+            return { ...base, ...(result.receipt ? { receipt: result.receipt } : {}) };
+          },
+          acknowledgedReview,
+          binding,
+        ),
       "review:submit",
     );
-    saveDraftFor(pr, reviewBodyDraftKey(submittedAs), "");
+    // Only the body it submitted: one written meanwhile (or another account's) is kept.
+    forgetSentDraft(pr, reviewBodyDraftKey(submittedAs), body);
     toast(`Review submitted (${result.state?.toLowerCase() ?? "ok"})`);
     if (isActive(pr)) useUi.setState({ drawerOpen: false });
     await runExclusive(refreshKey(pr), () => refreshPr(pr, true, { quiet: true }));
   });
 };
 
-/** Discards the pending review — every unsubmitted comment with it. */
-export const discardReview = (): Promise<void> => {
+/**
+ * Discards the pending review — every unsubmitted comment with it. `body` is the overall comment
+ * shown as it was discarded: only that unsaved body is dropped, never one written meanwhile.
+ */
+export const discardReview = (body = ""): Promise<void> => {
   const pr = activePr();
   return runExclusive(discardKey(pr), async () => {
     // The discard answers the review as the identity it was sent as; drafts are
     // only judged against it while that identity still acts for the PR.
-    const sentAs = actingOf(pr)?.userId ?? null;
+    const sentAs = actingOf(pr)?.identityKey ?? null;
     const review = await mutateReview(
       pr,
-      () => send<ReviewPayload>("DELETE", prUrl(pr, "/review")),
+      (operation) =>
+        send<ReviewPayload>(
+          "DELETE",
+          withOperation(prUrl(pr, "/review"), operation),
+          undefined,
+          operation.binding,
+        ),
       undefined,
       undefined,
       { kind: "finish-review", discard: true },
     );
-    saveDraftFor(pr, reviewBodyDraftKey(sentAs), "");
-    if (isActive(pr) && sentAs === (actingOf(pr)?.userId ?? null)) {
+    forgetSentDraft(pr, reviewBodyDraftKey(sentAs), body);
+    if (isActive(pr) && sentAs === (actingOf(pr)?.identityKey ?? null)) {
       const { drafts, draftMeta } = useUi.getState();
-      const orphans = draftUpkeep(drafts, draftMeta, review, sentAs).orphaned;
-      for (const key of orphans) clearMountedDraftDom(key, prTabKey(pr));
+      // Acknowledged with no review, nothing judges the drafts here: the review read next does.
+      const orphans = draftUpkeep(
+        drafts,
+        draftMeta,
+        reviewOfWrite(review) ?? undefined,
+        sentAs,
+      ).orphaned;
+      for (const key of orphans) clearMountedDraftDom(key, pr.locator);
       if (orphans.length > 0) clearDrafts(orphans);
     }
     toast("Pending review discarded");

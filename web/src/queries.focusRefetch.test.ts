@@ -10,11 +10,17 @@ import { createElement } from "react";
 import type { ReactElement, ReactNode } from "react";
 import type { PrRefPayload } from "@purr/api-types";
 
-import { resetUi } from "./test/fixtures.tsx";
+import { makeSession, resetUi, seedSession } from "./test/fixtures.tsx";
 import { useActivity, useStatus } from "./queries.ts";
 import { queryClient as appClient } from "./queryClient.ts";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 105 };
+const prA: PrRefPayload = {
+  locator: "L105",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 105,
+};
 
 const requests = (fetchMock: { mock: { calls: unknown[][] } }, prefix: string): number =>
   fetchMock.mock.calls.filter((call) => typeof call[0] === "string" && call[0].startsWith(prefix))
@@ -28,13 +34,16 @@ const refocus = (): void => {
 describe("focus refetch", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
   let wrapper: (props: { children: ReactNode }) => ReactElement;
+  let client: QueryClient;
 
   beforeEach(() => {
     resetUi({ pr: prA, tabs: [prA] });
     fetchMock = vi.fn(() => Promise.resolve(new Response("{}")));
     vi.stubGlobal("fetch", fetchMock);
     // The app's own defaults: the bug was a query inheriting them.
-    const client = new QueryClient({ defaultOptions: appClient.getDefaultOptions() });
+    client = new QueryClient({ defaultOptions: appClient.getDefaultOptions() });
+    // The session the status poll follows: one the server polls.
+    seedSession(client, prA, makeSession({ ref: prA }));
     wrapper = ({ children }) => createElement(QueryClientProvider, { client }, children);
   });
 
@@ -47,10 +56,19 @@ describe("focus refetch", () => {
   it("useStatus re-asks when the window regains focus", async () => {
     const { result } = renderHook(() => useStatus(), { wrapper });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(requests(fetchMock, "/api/pr/octo/purr/105/status")).toBe(1);
+    expect(requests(fetchMock, "/api/pr/L105/status")).toBe(1);
 
     refocus();
-    await waitFor(() => expect(requests(fetchMock, "/api/pr/octo/purr/105/status")).toBe(2));
+    await waitFor(() => expect(requests(fetchMock, "/api/pr/L105/status")).toBe(2));
+  });
+
+  it("useStatus never asks for the status of a change its session says is not polled", async () => {
+    seedSession(client, prA, makeSession({ ref: prA, statusPolled: false }));
+    const { result } = renderHook(() => useStatus(), { wrapper });
+    refocus();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(result.current.data).toBeUndefined();
+    expect(requests(fetchMock, "/api/pr/L105/status")).toBe(0);
   });
 
   it("useActivity re-asks when the window regains focus", async () => {

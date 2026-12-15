@@ -9,7 +9,7 @@
 // long-lived server never spends `gh` calls on abandoned tabs, however many
 // PRs it has ever opened.
 
-import type { PrActivityEvent, PrIdentity } from "@purr/api-types";
+import type { PrActivityEvent, PrIdentity, PrStackRead } from "@purr/api-types";
 import { AccountChangedError, type Account } from "./account/account.ts";
 import {
   captureCurrency,
@@ -47,8 +47,9 @@ import {
   type PrStatus,
   type TrackedPr,
 } from "./poller/types.ts";
-import { refKey, type PrRef } from "./sessions.ts";
+import type { PrRef } from "./sessions.ts";
 import { terminalSafe } from "./terminalText.ts";
+import { legacyKey } from "./providers/github/prKeys.ts";
 
 export {
   defaultIntervalMs,
@@ -189,7 +190,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
    */
   const currencyAs = (ref: PrRef, account: Account | null | undefined): CurrencyCheck => {
     const served = captureCurrency(baseController, account);
-    const own = captureCurrency(epochController(refKey(ref)));
+    const own = captureCurrency(epochController(legacyKey(ref)));
     return {
       resetEpoch: own.resetEpoch,
       accountGeneration: served.accountGeneration,
@@ -248,7 +249,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
   };
 
   const isHot = (ref: PrRef): boolean => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const current = now();
     sweepHeat(current);
 
@@ -265,7 +266,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
   };
 
   const isOpen = (ref: PrRef): boolean => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const current = now();
     sweepHeat(current);
     const entry = openEntries.get(key);
@@ -298,7 +299,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     const timestamp = now();
     let hasNew = false;
     for (const ref of refs) {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const existing = openEntries.get(key);
       if (existing) {
         existing.lastListedAt = timestamp;
@@ -315,7 +316,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
 
   const classifyMerge = (
     ref: PrRef,
-    status: PrStatus | (PrIdentity & { headRefOid?: string }),
+    status: PrStatus | (PrIdentity<PrStackRead> & { headRefOid?: string }),
     events: PrActivityEvent[],
     own: OwnMergeState | null,
   ): MergeClassification => {
@@ -328,7 +329,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       }
 
       if (own === null) {
-        if (deps.ownMergeState === undefined && deps.mergesInFlight?.has(refKey(ref))) {
+        if (deps.ownMergeState === undefined && deps.mergesInFlight?.has(legacyKey(ref))) {
           ownMergeDropped = true;
         } else {
           const statusForMerge =
@@ -586,7 +587,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     lastActiveParameterSeenAt = current;
     if (active === null) return;
 
-    const key = refKey(active);
+    const key = legacyKey(active);
     const wasHot = isHot(active);
     activeEntries.set(key, current);
 
@@ -636,7 +637,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
 
   return {
     track: (ref, baseline) => {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const existing = tracked.get(key);
       const isFreshBaseline =
         !existing ||
@@ -651,7 +652,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     },
 
     touch: (ref, baseline) => {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const existing = tracked.get(key);
       if (existing) {
         existing.lastAccess = now();
@@ -668,7 +669,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     },
 
     forgetAccountState: (refs) => {
-      const keys = new Set(refs.map(refKey));
+      const keys = new Set(refs.map(legacyKey));
       cleanupAccountState(new AccountChangedError("account changed"), (key) => keys.has(key), keys);
     },
 
@@ -676,7 +677,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
 
     settled: (ref) => {
       if (skips(ref)) return Promise.resolve();
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const state = tracked.get(key);
       if (!state) return Promise.resolve();
       // A PR nothing has checked for an interval (a background tab is never
@@ -697,10 +698,10 @@ export const createPoller = (deps: PollerDeps): Poller => {
       });
     },
 
-    pollNow: (ref) => pollOnce(ref, refKey(ref), true),
+    pollNow: (ref) => pollOnce(ref, legacyKey(ref), true),
 
     beginOwnMutation: (ref) => {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const state = tracked.get(key);
       if (!state) return;
       if (state.mutating === 0) {
@@ -713,7 +714,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     },
 
     endOwnMutation: (ref) => {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const state = tracked.get(key);
       if (!state || state.mutating === 0) return;
       state.mutating -= 1;
@@ -740,7 +741,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       const fullStatus = value;
       const headProvided = fullStatus.headOid !== "";
 
-      const key = refKey(handle.ref);
+      const key = legacyKey(handle.ref);
       const state = tracked.get(key);
       const genericDriftBefore = state?.genericDriftBeforeMutation ?? false;
       const at = new Date(now()).toISOString();
@@ -791,7 +792,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     },
 
     currentHeadOid: async (ref) => {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const state = tracked.get(key);
       const currentRec = store.statusRecord(ref);
       if (skips(ref)) return currentRec?.value.headOid ?? state?.baseline.headOid ?? "";
@@ -830,7 +831,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     },
 
     status: (ref) => {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const rec = store.statusRecord(ref);
       const state = tracked.get(key);
       if (!rec || !state)

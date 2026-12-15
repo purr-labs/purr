@@ -7,10 +7,9 @@ import {
   type RefObject,
 } from "react";
 
-import type { PrRefPayload } from "@purr/api-types";
-
 import { failureToast, uploadAttachment } from "../actions.ts";
-import { actingOf } from "../queries/acting.ts";
+import { beginWriteGesture } from "../queries/acting.ts";
+import { useCapability } from "../queries/session.ts";
 import { toast, useUi } from "../store.ts";
 import {
   attachmentMarkdown,
@@ -23,6 +22,9 @@ import {
   uploadingPlaceholder,
 } from "./attachments.ts";
 
+import type { PrRefPayload } from "@purr/api-types";
+import type { WriteBinding } from "../api.ts";
+import { hasDetails } from "./prRef.ts";
 /**
  * Paste/drag-drop file attachments for a comment textarea.
  *
@@ -57,10 +59,25 @@ export interface UseAttachmentPasteResult {
    */
   noteValue: (value: string) => void;
   /**
-   * Manually attach files (e.g. from an explicit file picker / file input).
+   * Manually attach files (e.g. from an explicit file picker / file input). Absent where the
+   * PR's provider takes no uploads, and the composer then offers no attach button.
    */
-  attachFiles: (files: File[] | FileList) => void;
+  attachFiles?: (files: File[] | FileList) => void;
 }
+
+/**
+ * Where the PR's provider takes no uploads: a paste is the textarea's own, and a dropped file
+ * is refused rather than left to the browser, which would navigate to it.
+ */
+const NO_ATTACHMENT_HANDLERS: UseAttachmentPasteResult["handlers"] = {
+  onPaste: () => {},
+  onDrop: (event) => {
+    if (filesFromTransfer(event.dataTransfer).length > 0) event.preventDefault();
+  },
+  onDragOver: (event) => {
+    if (Array.from(event.dataTransfer?.types ?? []).includes("Files")) event.preventDefault();
+  },
+};
 
 export interface UseAttachmentPasteOptions {
   /**
@@ -79,20 +96,22 @@ export interface UseAttachmentPasteOptions {
 }
 
 /**
- * Where a settled upload was pasted or dropped: the tab's PR then and the user
- * acting for that PR then (`actingOf(pr).userId`, null with no acting answer).
- * A composer that writes on settle binds its write to that same user rather
- * than to whoever acts for the PR when the upload ends.
+ * Where a settled upload was pasted or dropped: the tab's PR then and the binding its paste
+ * began (`beginWriteGesture`; null when it could not begin), which the upload was sent under. A
+ * composer that writes on settle sends its write under that same binding rather than whatever
+ * the PR is bound to when the upload ends.
  */
 export interface AttachmentOrigin {
   readonly pr: PrRefPayload | null;
-  readonly userId: string | null;
+  readonly binding: WriteBinding | null;
 }
 
 export const useAttachmentPaste = (
   textareaRef: RefObject<HTMLTextAreaElement | null>,
   { onSettled }: UseAttachmentPasteOptions = {},
 ): UseAttachmentPasteResult => {
+  // Uploads go to the routed PR (`handleFiles`), so its provider decides whether there are any.
+  const offered = useCapability("attachments");
   const [inFlight, setInFlight] = useState(0);
   // Ref-counted so concurrent uploads (a multi-file drop) settle to 0 exactly
   // once, without each completion racing a stale state value.
@@ -148,11 +167,14 @@ export const useAttachmentPaste = (
     (files: File[]) => {
       const node = textareaRef.current;
       if (!node || files.length === 0) return;
-      const activePr = useUi.getState().pr;
-      const origin: AttachmentOrigin = {
+      // A tab still opening has no PR to attach to: its upload fails with that reason.
+      const tab = useUi.getState().pr;
+      const activePr = tab !== null && hasDetails(tab) ? tab : null;
+      const gesture = activePr ? beginWriteGesture(activePr) : null;
+      const origin = async (): Promise<AttachmentOrigin> => ({
         pr: activePr,
-        userId: activePr ? (actingOf(activePr)?.userId ?? null) : null,
-      };
+        binding: await Promise.resolve(gesture).catch(() => null),
+      });
       for (const file of files) {
         const rejection = attachmentRejection(file);
         if (rejection) {
@@ -180,12 +202,12 @@ export const useAttachmentPaste = (
             // concurrent POSTs (each spawning gh child processes).
             // Bound to the tab's identity now, at the paste or drop: the
             // queue waits inside the upload's PR write.
-            const url = await uploadAttachment(file, activePr, enqueueUpload);
-            settle(placeholder, attachmentMarkdown(name, url, file.type), origin);
+            const url = await uploadAttachment(file, activePr, enqueueUpload, gesture ?? undefined);
+            settle(placeholder, attachmentMarkdown(name, url, file.type), await origin());
           } catch (error) {
             // Failure removes the placeholder: leaving `![Uploading …]()` in
             // the body would post as a broken image.
-            settle(placeholder, "", origin);
+            settle(placeholder, "", await origin());
             failureToast(`Couldn't attach ${name}`, error);
           } finally {
             bump(-1);
@@ -231,6 +253,7 @@ export const useAttachmentPaste = (
     [handleFiles],
   );
 
+  if (!offered) return { handlers: NO_ATTACHMENT_HANDLERS, uploading: inFlight > 0, noteValue };
   return {
     handlers: { onPaste, onDrop, onDragOver },
     uploading: inFlight > 0,

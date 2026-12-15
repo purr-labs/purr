@@ -5,7 +5,6 @@
 // a file is done is the query cache's to say, so an entry the cache dropped,
 // or one invalidated after a push, is fetched again when the file is next in
 // view. Every pane of a PR tab shares one queue.
-import type { PrRefPayload } from "@purr/api-types";
 
 import {
   DIFF_PREFETCH_STALE_MS,
@@ -21,8 +20,9 @@ import { FULL_CONTEXT } from "./diff.ts";
 import { createPrefetchQueue, type PrefetchItem, type PrefetchQueue } from "./prefetch.ts";
 import type { AnchorSession } from "./threadPlacement.ts";
 
+import type { PrTab } from "./prRef.ts";
 export interface FullPrefetchItem extends PrefetchItem {
-  pr: PrRefPayload;
+  pr: PrTab;
   snapshotId: string;
   scope: string;
   path: string;
@@ -32,7 +32,7 @@ export interface FullPrefetchItem extends PrefetchItem {
 }
 
 export const fullPrefetchItem = (
-  pr: PrRefPayload,
+  pr: PrTab,
   session: AnchorSession,
   scope: string,
   path: string,

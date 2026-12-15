@@ -2,6 +2,8 @@
 // attachLastReview, adoptLastReview, older-review paging, scope resolution landings,
 // and history generation advances.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Scope } from "@purr/scope";
@@ -23,6 +25,7 @@ const makeSessionDeps = (gh: ReturnType<typeof fakeGitHub>) => {
     scope: gh.scope,
   });
   return {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
@@ -116,11 +119,11 @@ void test("attachLastReview on an unattached (building) session assigns fields w
     snapshotId: "snapshot-test",
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [{ oid: oids[1]!, messageHeadline: "c1" }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: oids[0]!,
     head: oids[1]!,
     state,

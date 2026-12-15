@@ -18,6 +18,7 @@ const base: DisplayPrefs = {
   showDependencyInsights: true,
   markdownDiffMode: "rendered",
   svgDiffMode: "rendered",
+  mermaidDiffMode: "rendered",
   imageZoom: "fit",
 };
 
@@ -42,6 +43,8 @@ const flipped = (name: keyof DisplayPrefs): DisplayPrefs => {
       return { ...base, markdownDiffMode: "raw" };
     case "svgDiffMode":
       return { ...base, svgDiffMode: "raw" };
+    case "mermaidDiffMode":
+      return { ...base, mermaidDiffMode: "raw" };
     case "imageZoom":
       return { ...base, imageZoom: "2x" };
     default: {
@@ -86,6 +89,7 @@ describe("display preferences", () => {
       "commentsMode",
       "markdownDiffMode",
       "svgDiffMode",
+      "mermaidDiffMode",
       "imageZoom",
     ] as const) {
       expect(displayPrefsChange(base, flipped(name))).toEqual({

@@ -23,14 +23,14 @@ import {
 import type { WhitespaceMode } from "@purr/api-types";
 import { resetForTests as resetUndo, undoTop } from "../src/reviewUndo.ts";
 import { ensureScope } from "../src/scopeResolver.ts";
-import { warmMergeCommits, type Session } from "../src/review.ts";
+import { warmMergeCommits, type GitHubSession } from "../src/review.ts";
 import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import { BadRequest } from "../src/scope.ts";
 import type { CarryOverPlan } from "../src/carryOver.ts";
 import * as store from "../src/state.ts";
 
 const applyReviewWrite = (
-  session: Session,
+  session: GitHubSession,
   write: Omit<ReviewWrite, "mode"> & { mode?: WhitespaceMode },
 ) => applyReviewWriteRaw(session, { mode: write.mode ?? "shown", ...write });
 

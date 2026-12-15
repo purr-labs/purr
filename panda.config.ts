@@ -141,6 +141,18 @@ export const buttonRecipe = defineRecipe({
       pill: {
         borderRadius: "full",
       },
+      // A split button: the action (`joinStart`) and its caret (`joinEnd`) side by side, sharing
+      // one edge; the caret's own left border is the seam between them.
+      joinStart: {
+        borderTopRightRadius: "none",
+        borderBottomRightRadius: "none",
+      },
+      joinEnd: {
+        borderTopLeftRadius: "none",
+        borderBottomLeftRadius: "none",
+        borderLeftWidth: "0",
+        paddingInline: "3",
+      },
     },
     icon: {
       true: {
@@ -152,6 +164,18 @@ export const buttonRecipe = defineRecipe({
     },
   },
   compoundVariants: [
+    {
+      // A filled action carries no border, so its caret draws the seam in its own ink.
+      variant: "primary",
+      shape: "joinEnd",
+      css: {
+        borderLeftWidth: "1px",
+        borderLeftColor: "[color-mix(in srgb, {colors.primary.fg} 22%, transparent)]",
+        "&:hover:not(:disabled)": {
+          borderLeftColor: "[color-mix(in srgb, {colors.primary.fg} 22%, transparent)]",
+        },
+      },
+    },
     {
       size: "sm",
       icon: true,

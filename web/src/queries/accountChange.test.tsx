@@ -45,8 +45,26 @@ import { resetReviewDemandForTests } from "../lib/reviewDemand.ts";
 
 describe("account changes, query cache invalidation, and tab survival", () => {
   let harness: ProductionHarness;
-  const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-  const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 12 };
+  const prA: PrRefPayload = {
+    locator: "L1",
+    repoPath: "octo/purr",
+    repoName: "purr",
+    repoOwner: "octo",
+    number: 7,
+    needsAccount: true,
+    subjectsKey: "github",
+    webLinks: true,
+  };
+  const prB: PrRefPayload = {
+    locator: "L12",
+    repoPath: "octo/widgets",
+    repoName: "widgets",
+    repoOwner: "octo",
+    number: 12,
+    needsAccount: true,
+    subjectsKey: "github",
+    webLinks: true,
+  };
 
   beforeEach(async () => {
     resetUi();
@@ -150,12 +168,13 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     // A. Tabs survive and tab identities are not wiped
     expect(useUi.getState().tabs).toHaveLength(2);
     expect(Object.keys(useUi.getState().identities)).toHaveLength(2);
-    expect(useUi.getState().identities["octo/purr#7"]?.title).toBe("PR A Title");
-    expect(useUi.getState().identities["octo/widgets#12"]?.title).toBe("PR B Title");
+    expect(useUi.getState().identities[prA.locator]?.title).toBe("PR A Title");
+    expect(useUi.getState().identities[prB.locator]?.title).toBe("PR B Title");
 
-    // B. An old-account result is inert after revision.
+    // B. An old-account write answered after the revision settles by its own answer.
     response.resolve({ body: "draft" });
-    await expect(write).rejects.toThrow();
+    // The write's own answer is its outcome; only its content, the old binding's, is dropped.
+    await expect(write).resolves.toEqual({ body: "draft" });
 
     // D. Viewer queries are removed/reset immediately
     expect(client.getQueryData(reviewDef.queryKey)).toBeUndefined();
@@ -312,8 +331,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
 
   it("identity observer refreshes store while retaining tabs on revision", async () => {
     openPr(prA, { title: "old title", state: "OPEN", asOf: "2026-01-01T00:00:00Z" });
-    const key = `${prA.owner}/${prA.repo}#${prA.number}`;
-    seed(identityQuery(key), {
+    const key = prA.locator;
+    seed(identityQuery("prs", key), {
       identities: { [key]: { title: "old title", state: "OPEN", asOf: "2026-01-01T00:00:00Z" } },
       nextAttemptAt: null,
     });
@@ -365,7 +384,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     const { unmount } = render(<Toolbar />, { wrapper: harness.wrapper });
     const href = screen.getByRole("link", { name: /Enterprise PR/ }).getAttribute("href");
     unmount();
-    expect(href).toBe(`https://ghe.example:8443/${prA.owner}/${prA.repo}/pull/${prA.number}`);
+    expect(href).toBe(`https://ghe.example:8443/${prA.repoPath}/pull/${prA.number}`);
   });
 
   it("identity-only header links nowhere while the web origin is unknown", () => {
@@ -376,6 +395,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
       initialPr: null,
       currentRepo: null,
       historyPolicy: "eager" as const,
+      localChanges: [],
     });
     openPr(prA, { title: "Enterprise PR", state: "OPEN", asOf: "2026-01-01T00:00:00Z" });
     const { unmount } = render(<Toolbar />, { wrapper: harness.wrapper });
@@ -462,7 +482,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     });
   });
 
-  it("an old description mutation is inert after a revision", async () => {
+  it("an old description write answered after a revision succeeds, and adopts nothing", async () => {
     const client = harness.client;
     const def = sessionQuery(prA);
     const old = makeSession();
@@ -474,7 +494,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     await setAccountRevision("rev-B");
     await handleAccountRevisionChange();
     response.resolve({ body: "draft" });
-    await expect(write).rejects.toThrow();
+    // The write's own answer is its outcome; only its content, the old binding's, is dropped.
+    await expect(write).resolves.toEqual({ body: "draft" });
     expect(client.getQueryData(def.queryKey)).toEqual(old);
   });
 
@@ -548,8 +569,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
 
     expect(useUi.getState().tabs).toHaveLength(2);
     expect(Object.keys(useUi.getState().identities)).toHaveLength(2);
-    expect(useUi.getState().identities["octo/purr#7"]?.title).toBe("Title A");
-    expect(useUi.getState().identities["octo/widgets#12"]?.title).toBe("Title B");
+    expect(useUi.getState().identities[prA.locator]?.title).toBe("Title A");
+    expect(useUi.getState().identities[prB.locator]?.title).toBe("Title B");
   });
 
   it("same-revision error keeps data and error identity", () => {

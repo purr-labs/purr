@@ -10,10 +10,10 @@ import * as fs from "node:fs";
 
 import {
   addEntry,
-  clearSendingMarks,
+  settleAbandonedSending,
   loadOutbox,
   OutboxSendingError,
-  removeEntry,
+  removeEntries,
   replayAllOutboxes,
   replayOutbox,
   resetReplayForTests,
@@ -75,7 +75,7 @@ const deps = (
     addReviewComment: async () => {},
     addSingleComment: async () => {},
     replyToThread: async () => {},
-    addConversationComment: async (_subject, body) => {
+    addConversationComment: async (_target, body) => {
       sent.push(body);
       await hold(body);
     },
@@ -93,7 +93,16 @@ void test("an edit of a queued entry during another entry's dispatch is sent as 
     OWNER,
   );
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(updateEntryBody(REPO, PR, second.id, "corrected second", undefined, OWNER), true);
+  assert.equal(
+    updateEntryBody(
+      { repo: REPO, number: PR, changeId: PR_ID },
+      second.id,
+      "corrected second",
+      undefined,
+      OWNER,
+    ),
+    true,
+  );
   gate.resolve();
   const outcome = await run;
   assert.deepEqual(outcome, { synced: 2, failed: 0, aborted: false });
@@ -108,7 +117,13 @@ void test("the edited text is what GitHub receives", async (t) => {
   const recorder = deps((body) => (body === "first" ? gate.promise : Promise.resolve()));
   const run = replayOutbox(loadOutbox(REPO, PR)!, recorder, OWNER);
   await new Promise((resolve) => setImmediate(resolve));
-  updateEntryBody(REPO, PR, second.id, "corrected second", undefined, OWNER);
+  updateEntryBody(
+    { repo: REPO, number: PR, changeId: PR_ID },
+    second.id,
+    "corrected second",
+    undefined,
+    OWNER,
+  );
   gate.resolve();
   await run;
   assert.deepEqual(recorder.sent, ["first", "corrected second"]);
@@ -122,7 +137,10 @@ void test("a queued entry deleted during another entry's dispatch is never sent"
   const recorder = deps((body) => (body === "first" ? gate.promise : Promise.resolve()));
   const run = replayOutbox(loadOutbox(REPO, PR)!, recorder, OWNER);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(removeEntry(REPO, PR, second.id, undefined, OWNER), true);
+  assert.equal(
+    removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [second.id], undefined, OWNER),
+    1,
+  );
   gate.resolve();
   const outcome = await run;
   assert.deepEqual(recorder.sent, ["first"]);
@@ -139,12 +157,22 @@ void test("the entry in flight is marked sending on disk and refuses edits and d
     OWNER,
   );
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(entryOf(only.id)?.sending, true);
+  assert.equal(entryOf(only.id)?.dispatch, "maybe-sent");
   assert.throws(
-    () => updateEntryBody(REPO, PR, only.id, "too late", undefined, OWNER),
+    () =>
+      updateEntryBody(
+        { repo: REPO, number: PR, changeId: PR_ID },
+        only.id,
+        "too late",
+        undefined,
+        OWNER,
+      ),
     OutboxSendingError,
   );
-  assert.throws(() => removeEntry(REPO, PR, only.id, undefined, OWNER), OutboxSendingError);
+  assert.throws(
+    () => removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [only.id], undefined, OWNER),
+    OutboxSendingError,
+  );
   assert.deepEqual(bodies(), ["posting"], "the refused edit left the entry intact");
   gate.resolve();
   await run;
@@ -169,7 +197,7 @@ void test("after a post, an entry whose body changed since the re-read is kept, 
   gate.resolve();
   await run;
   assert.deepEqual(bodies(), ["changed meanwhile"]);
-  assert.equal(entryOf(only.id)?.sending, undefined);
+  assert.equal(entryOf(only.id)?.dispatch, "queued");
 });
 
 const settles: [string, () => Error, { failed: number; aborted: boolean }][] = [
@@ -196,8 +224,17 @@ for (const [name, error, expected] of settles) {
       OWNER,
     );
     assert.deepEqual(outcome, { synced: 0, ...expected });
-    assert.equal(entryOf(only.id)?.sending, undefined);
-    assert.equal(updateEntryBody(REPO, PR, only.id, "edited after", undefined, OWNER), true);
+    assert.equal(entryOf(only.id)?.dispatch, "queued");
+    assert.equal(
+      updateEntryBody(
+        { repo: REPO, number: PR, changeId: PR_ID },
+        only.id,
+        "edited after",
+        undefined,
+        OWNER,
+      ),
+      true,
+    );
     assert.deepEqual(bodies(), ["edited after"]);
   });
 }
@@ -209,20 +246,23 @@ void test("an owner that can no longer send stays held: nothing sent, nothing ma
   const outcome = await replayOutbox(loadOutbox(REPO, PR)!, recorder, OWNER);
   assert.deepEqual(outcome, { synced: 0, failed: 0, aborted: true });
   assert.deepEqual(recorder.sent, []);
-  assert.equal(entryOf(only.id)?.sending, undefined);
+  assert.equal(entryOf(only.id)?.dispatch, "queued");
   assert.deepEqual(entryOf(only.id)?.owner, OWNER, "never reassigned");
 });
 
-void test("clearSendingMarks clears a crashed process's leftover marks", (t) => {
+void test("settleAbandonedSending turns a crashed process's maybe-sent into indeterminate", (t) => {
   useStore(t);
   const only = queue("stuck");
   const outbox = loadOutbox(REPO, PR)!;
-  outbox.entries[0]!.sending = true;
+  outbox.entries[0]!.dispatch = "maybe-sent";
   saveOutbox(outbox);
-  assert.throws(() => removeEntry(REPO, PR, only.id), OutboxSendingError);
-  clearSendingMarks(REPO, PR);
-  assert.equal(entryOf(only.id)?.sending, undefined);
-  assert.equal(removeEntry(REPO, PR, only.id), true);
+  assert.throws(
+    () => removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [only.id]),
+    OutboxSendingError,
+  );
+  settleAbandonedSending(REPO, PR);
+  assert.equal(entryOf(only.id)?.dispatch, "indeterminate");
+  assert.equal(removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [only.id]), 1);
 });
 
 void test("a PR whose ownership can't be claimed is not replayed", async (t) => {

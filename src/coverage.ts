@@ -71,18 +71,13 @@ export const ackRelates = (inc: Incarnations, ack: FileAck, target: RelationTarg
     target,
   );
 
-/** The rule scopeCoverage uses to set `nothingToReview` (what countsForReview reads), and that prepareReviewWrite applies directly to diff files. */
-export const nothingToReviewWhileHidden = (
-  file: DiffFileInput,
-  real: DiffFileInput | undefined,
-): boolean => {
-  if (!isLineless(file)) return false;
-  const realTouched = (real?.additions ?? 0) + (real?.deletions ?? 0) > 0;
-  const keepsAChange =
-    (file.oldPath ?? null) !== (file.path ?? null) ||
-    (file.oldMode ?? null) !== (file.newMode ?? null);
-  return realTouched && !keepsAChange;
-};
+/**
+ * The rule scopeCoverage uses to set `nothingToReview` (what countsForReview
+ * reads), and that prepareReviewWrite applies directly to diff files: the
+ * hidden overlay's file is one the hidden pane leaves out (`overlayFilesOf`).
+ */
+export const nothingToReviewWhileHidden = (file: DiffFileInput): boolean =>
+  file.suppressed === true;
 
 /** Whether a file asks something of the reader: everything but a file with nothing to review in this mode. The one predicate for counting. */
 export const countsForReview = (cov: FileCoverage | undefined): boolean =>
@@ -168,19 +163,12 @@ const recordCoverage = async (
   const projected = markList.length > 0 ? await marks.projectMarks(session, scope, mode) : null;
   let inc: Incarnations | null = null;
 
-  const realFiles =
-    mode === "hidden" ? (await marks.scopeDiffLoad(session, revs, "shown")).files : null;
-  const realByKey = realFiles ? new Map(realFiles.map((f) => [marks.fileKeyOf(f), f])) : null;
-
   for (const file of files) {
     const path = pathOf(file);
     const outstanding = signal?.outstanding.get(path) ?? 0;
     const renamed = signal?.renamed.has(path) ?? false;
 
-    if (
-      mode === "hidden" &&
-      nothingToReviewWhileHidden(file, realByKey?.get(marks.fileKeyOf(file)))
-    ) {
+    if (nothingToReviewWhileHidden(file)) {
       out.set(path, {
         path,
         covered: 0,

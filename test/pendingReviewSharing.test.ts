@@ -24,7 +24,9 @@ void test("concurrent A/B FILE comments: B does its own pending-review lookup an
     "reviews(states:[PENDING]",
     JSON.stringify({
       data: {
-        repository: { pullRequest: { reviews: { nodes: [{ id: "REVIEW_OF_A", body: "" }] } } },
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "REVIEW_OF_A", body: "" }] } },
+        },
       },
     }),
   );
@@ -51,7 +53,9 @@ void test("concurrent A/B FILE comments: B does its own pending-review lookup an
     "reviews(states:[PENDING]",
     JSON.stringify({
       data: {
-        repository: { pullRequest: { reviews: { nodes: [{ id: "REVIEW_OF_B", body: "" }] } } },
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "REVIEW_OF_B", body: "" }] } },
+        },
       },
     }),
   );
@@ -100,7 +104,9 @@ void test("concurrent A/B review submission: B does its own pending-review looku
     "reviews(states:[PENDING]",
     JSON.stringify({
       data: {
-        repository: { pullRequest: { reviews: { nodes: [{ id: "REVIEW_OF_A", body: "" }] } } },
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "REVIEW_OF_A", body: "" }] } },
+        },
       },
     }),
   );
@@ -126,7 +132,9 @@ void test("concurrent A/B review submission: B does its own pending-review looku
     "reviews(states:[PENDING]",
     JSON.stringify({
       data: {
-        repository: { pullRequest: { reviews: { nodes: [{ id: "REVIEW_OF_B", body: "" }] } } },
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "REVIEW_OF_B", body: "" }] } },
+        },
       },
     }),
   );
@@ -145,7 +153,7 @@ void test("concurrent A/B review submission: B does its own pending-review looku
   assert.equal(resA.status, 409);
   assert.equal(resB.status, 200);
   const submitted = await resB.json();
-  assert.equal(typeof submitted.stamp?.revision, "number");
+  assert.equal(typeof submitted.receipt?.ack?.revision, "number");
 
   const submitMutations = gh
     .requests()
@@ -178,7 +186,9 @@ void test("parked pendingReviewLocks waiters are rejected with AccountChangedErr
     "reviews(states:[PENDING]",
     JSON.stringify({
       data: {
-        repository: { pullRequest: { reviews: { nodes: [{ id: "REVIEW_OF_A", body: "" }] } } },
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "REVIEW_OF_A", body: "" }] } },
+        },
       },
     }),
   );

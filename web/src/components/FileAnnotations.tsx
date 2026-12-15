@@ -84,11 +84,13 @@ export const FileAnnotationsProvider = ({
   /* oxlint-disable @tanstack/query/exhaustive-deps */
   const manifestQueries = useMemo(
     () =>
-      manifestItems.map((item) => ({
-        ...dependencyInsightQuery(item.lookup!, item.previousLookup, { ref: pr }),
-        enabled: showDependencyInsights && pr !== null,
-      })),
-    [manifestItems, showDependencyInsights, pr?.owner, pr?.repo, pr?.number],
+      pr === null
+        ? []
+        : manifestItems.map((item) => ({
+            ...dependencyInsightQuery(pr, item.lookup!, item.previousLookup),
+            enabled: showDependencyInsights,
+          })),
+    [manifestItems, showDependencyInsights, pr?.locator],
   );
   const combineManifestInsights = useCallback(
     (results: readonly { data: DependencyInsightPayload | undefined }[]) => {

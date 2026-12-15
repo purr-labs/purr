@@ -98,7 +98,7 @@ describe("NotesPanel", () => {
     // `jumpToNote` (actions.ts) reads the session off the actions module's
     // own query-client singleton for `expandAncestors`, independently of the
     // per-test client `renderWithData` seeds for the render tree.
-    queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
+    queryClient.setQueryData(sessionKey({ locator: "L1" }), session);
     const note = makeNote({
       name: "old spot",
       side: "LEFT",
@@ -120,7 +120,7 @@ describe("NotesPanel", () => {
     const session = makeSession({
       headFiles: [makeFile("src/widget.ts", { blob: "head-blob" }), makeFile("src/other.ts")],
     });
-    queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
+    queryClient.setQueryData(sessionKey({ locator: "L1" }), session);
     resetUi({
       scope: "head",
       path: "src/other.ts",
@@ -151,7 +151,7 @@ describe("NotesPanel", () => {
     const session = makeSession({
       headFiles: [makeFile("src/widget.ts", { blob: "head-blob" }), makeFile("src/other.ts")],
     });
-    queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
+    queryClient.setQueryData(sessionKey({ locator: "L1" }), session);
     resetUi({
       scope: "head",
       path: "src/other.ts",
@@ -182,7 +182,7 @@ describe("NotesPanel", () => {
     const session = makeSession({
       headFiles: [makeFile("src/widget.ts", { blob: "head-blob" }), makeFile("src/other.ts")],
     });
-    queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
+    queryClient.setQueryData(sessionKey({ locator: "L1" }), session);
     resetUi({ scope: "head", path: "src/other.ts", booted: true, notesPanelOpen: true });
     const note = makeNote({
       name: "context menu target",
@@ -228,7 +228,7 @@ describe("NotesPanel", () => {
         },
       ],
     });
-    queryClient.setQueryData(sessionKey({ owner: "octo", repo: "purr", number: 7 }), session);
+    queryClient.setQueryData(sessionKey({ locator: "L1" }), session);
     resetUi({ scope: "c1oid", path: "src/widget.ts", booted: true, notesPanelOpen: true });
     const note = makeNote({
       name: "shared spot",

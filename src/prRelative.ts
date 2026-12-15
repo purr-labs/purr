@@ -14,7 +14,7 @@ import {
   ownerOf,
   type DisposerScope,
   type PartitionedCache,
-  type SessionOwner,
+  type CacheOwner,
 } from "./cache.ts";
 
 export type PrRelativeBaseline = "exact" | "replayed" | "approximate";
@@ -232,7 +232,7 @@ export interface PrRelativeSession {
   dir: string;
   base: string;
   pr?: { commits: readonly { oid: string }[] };
-  owner: SessionOwner;
+  owner: CacheOwner;
 }
 
 const leftCommitsFor = async (

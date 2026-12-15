@@ -76,7 +76,9 @@ import {
 } from "../lib/inflight.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { useReview, useSession } from "../queries.ts";
-import { conversationDraftKey, prTabKey, toggleConversation, useUi } from "../store.ts";
+import { useReviewIncarnation } from "../queries/review.ts";
+import { useCapability, useProviderName, useSessionIncarnation } from "../queries/session.ts";
+import { conversationDraftKey, toggleConversation, useUi } from "../store.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
 
 const conversationRecipe = sva({
@@ -395,6 +397,7 @@ const ConversationComment = ({
   comment: ConversationCommentPayload;
   onQuoteReply: (body: string) => void;
 }): ReactNode => {
+  const incarnation = useReviewIncarnation();
   const [editing, setEditing] = useEditing(comment.id);
   const showEditor = editing && comment.viewerCanUpdate;
   const saving = useInflight(editCommentKey(comment.id));
@@ -459,7 +462,7 @@ const ConversationComment = ({
           />
         ) : (
           <>
-            <CommentBody text={comment.body} url={comment.url} />
+            <CommentBody text={comment.body} incarnation={incarnation} url={comment.url} />
             {/* A local comment has no GitHub node id to react to yet. */}
             {!comment.local && !isTemporaryReviewComment(comment.id) && (
               <Reactions subjectId={comment.id} reactions={comment.reactions} />
@@ -629,10 +632,13 @@ const TimelineReview = ({
   event: TimelineEventPayload & { type: "review" };
   onQuoteReply: (body: string) => void;
 }): ReactNode => {
+  const incarnation = useReviewIncarnation();
   const [editing, setEditing] = useEditing(event.id);
   const saving = useInflight(editCommentKey(event.id));
   const prAuthor = useSession().data?.pr.author;
-  const canEdit = Boolean(event.body) && event.viewerCanUpdate === true;
+  // A submitted review's body is edited only where the provider serves it.
+  const reviewEditsOffered = useCapability("reviewEdits");
+  const canEdit = Boolean(event.body) && event.viewerCanUpdate === true && reviewEditsOffered;
   const showEditor = editing && canEdit;
   const save = async (body: string): Promise<boolean> => {
     if (!body || body === event.body) {
@@ -695,7 +701,7 @@ const TimelineReview = ({
       ) : (
         event.body && (
           <div className={convoClasses.timelineBodyIndent}>
-            <CommentBody text={event.body} />
+            <CommentBody text={event.body} incarnation={incarnation} />
           </div>
         )
       )}
@@ -807,7 +813,7 @@ const TimelineCommitRow = ({
 }): ReactNode => {
   const session = useSession().data;
   const inPr = session?.commits.some((entry) => entry.oid === commit.oid) ?? false;
-  const repoUrl = session?.pr.url.replace(/\/pull\/\d+.*$/, "") ?? null;
+  const repoUrl = session?.pr.url?.replace(/\/pull\/\d+.*$/, "") ?? null;
   // A commit the PR still has is a scope to select; one it doesn't is a link out
   // to GitHub — unless the repo URL is unknown, when all that is left is an inert
   // row saying why.
@@ -1206,16 +1212,18 @@ const ConversationReply = ({
 const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void }): ReactNode => {
   const session = useSession().data;
   const pr = useUi((state) => state.pr);
+  const bodyIncarnation = useSessionIncarnation(pr);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [baseBody, setBaseBody] = useState("");
   const [conflict, setConflict] = useState<string | null>(null);
+  const providerName = useProviderName();
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
 
   if (!session) return null;
 
-  const descId = `pr-description:${pr ? prTabKey(pr) : session.pr.number}`;
+  const descId = `pr-description:${pr ? pr.locator : session.pr.number}`;
 
   const startEditing = (): Promise<void> =>
     runExclusive(editCommentKey(descId), async () => {
@@ -1299,7 +1307,10 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
           />
           {conflict !== null && (
             <div className={convoClasses.composerError} role="alert">
-              <div>The description changed on GitHub since you started editing.</div>
+              <div>
+                The description changed{providerName === null ? "" : ` on ${providerName}`} since
+                you started editing.
+              </div>
               <Wrap gap="2" justify="start" align="center">
                 <Button size="sm" disabled={busy} onClick={() => void save(conflict)}>
                   Overwrite
@@ -1318,7 +1329,9 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
                     setConflict(null);
                   }}
                 >
-                  Use GitHub&apos;s version
+                  {providerName === null
+                    ? "Use the current version"
+                    : `Use ${providerName}'s version`}
                 </Button>
               </Wrap>
             </div>
@@ -1348,7 +1361,7 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
           </Wrap>
         </div>
       ) : (
-        <CommentBody text={session.pr.body ?? ""} />
+        <CommentBody text={session.pr.body ?? ""} incarnation={bodyIncarnation} />
       )}
     </div>
   );
@@ -1424,7 +1437,9 @@ export const ConversationPane = ({
   inInspector?: boolean;
 } = {}): ReactNode => {
   const pr = useUi((state) => state.pr);
-  const key = pr ? prTabKey(pr) : "none";
+  const key = pr ? pr.locator : "none";
+  // The box shows only for a change its provider merges: the session's one answer.
+  const mergeOffered = useCapability("merge");
   const own = useRef<HTMLElement | null>(null);
   const paneClasses = conversationRecipe({ inInspector });
   // One element, two consumers: this component restores its scroll, and App's
@@ -1476,7 +1491,7 @@ export const ConversationPane = ({
           Keying here rather than on the whole pane deliberately: the pane owns
           per-PR scroll memory and a comment draft that a remount would discard.
       */}
-      <MergeBox key={key} />
+      {mergeOffered && <MergeBox key={key} />}
     </aside>
   );
 };

@@ -2,6 +2,7 @@
 // resolution (head vs an older known commit vs genuinely stale), and the
 // legacy `labels` → `notes` on-disk migration.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { addNote, load, removeNote, save, stateDir, updateNote } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { asNoteCreateBody, asNotePatchBody } from "../src/server.ts";
-import { commitViews, resolveNotes } from "../src/review.ts";
+import { commitViews, noteLocator } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 import { testLedger } from "./helpers/ledger.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
@@ -224,11 +225,11 @@ const fakeSession = (
     snapshotId: "snapshot-test",
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "PR_kwDO_fake",
       number: 1,
       commits: [{ oid: first }, { oid: head }],
-    } as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     head,
     base,
     state,
@@ -242,7 +243,7 @@ const fakeSession = (
 const blobAt = (root: string, rev: string, path: string): string =>
   shell(root, `git rev-parse ${rev}:${path}`).trim();
 
-void test("resolveNotes resolves a note whose blob is still the head blob", async (t) => {
+void test("noteLocator resolves a note whose blob is still the head blob", async (t) => {
   isolateState(t);
   const { root, base, first, head } = buildFixture(t);
   const state = freshState();
@@ -256,12 +257,12 @@ void test("resolveNotes resolves a note whose blob is still the head blob", asyn
     name: "keep",
   });
   const session = fakeSession(root, base, first, head, state);
-  const [resolved] = await resolveNotes(session, await commitViews(session, "shown"));
+  const [resolved] = (await noteLocator(session, await commitViews(session, "shown")))(state.notes);
   assert.equal(resolved?.id, note.id);
   assert.deepEqual(resolved?.resolved, { scope: "head", path: "churn.ts" });
 });
 
-void test("resolveNotes falls back to the commit where a since-rewritten blob still lives", async (t) => {
+void test("noteLocator falls back to the commit where a since-rewritten blob still lives", async (t) => {
   isolateState(t);
   const { root, base, first, head } = buildFixture(t);
   const state = freshState();
@@ -272,11 +273,11 @@ void test("resolveNotes falls back to the commit where a since-rewritten blob st
     name: "old churn",
   });
   const session = fakeSession(root, base, first, head, state);
-  const [resolved] = await resolveNotes(session, await commitViews(session, "shown"));
+  const [resolved] = (await noteLocator(session, await commitViews(session, "shown")))(state.notes);
   assert.deepEqual(resolved?.resolved, { scope: first, path: "churn.ts" });
 });
 
-void test("resolveNotes marks a note stale when its blob matches no known commit", async (t) => {
+void test("noteLocator marks a note stale when its blob matches no known commit", async (t) => {
   isolateState(t);
   const { root, base, first, head } = buildFixture(t);
   const state = freshState();
@@ -287,7 +288,7 @@ void test("resolveNotes marks a note stale when its blob matches no known commit
     name: "gone",
   });
   const session = fakeSession(root, base, first, head, state);
-  const [resolved] = await resolveNotes(session, await commitViews(session, "shown"));
+  const [resolved] = (await noteLocator(session, await commitViews(session, "shown")))(state.notes);
   assert.equal(resolved?.resolved, null);
 });
 

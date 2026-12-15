@@ -18,7 +18,7 @@ it("keeps ledger and process stamp comparisons separate", () => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- compile-time-only payload probe
     const review = {} as ReviewPayload;
     // @ts-expect-error Session answers carry ledger stamps, not process stamps.
-    includesAcknowledgement(session.stamp, review.ackStamp);
+    includesAcknowledgement(session.stamp, review.receipt?.ack);
     // @ts-expect-error Review answers carry process stamps, not ledger stamps.
     includesLedgerRevision(review.stamp, session.stamp);
   }

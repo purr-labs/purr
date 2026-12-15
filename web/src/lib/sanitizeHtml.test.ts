@@ -151,10 +151,10 @@ describe("sanitizeHtml", () => {
       }
     });
 
-    it("keeps purr's own proxied relative URLs", () => {
-      // `useImageUrlResolver` rewrites attachments to these; dropping them would
-      // silently break every pasted screenshot.
-      const src = "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2F1";
+    it("keeps purr's own minted relative URLs", () => {
+      // Attachments are rendered through these; dropping them would silently
+      // break every pasted screenshot.
+      const src = "/api/pr/L1/asset/token-1";
       expect(parse(`<img src="${src}">`).querySelector("img")?.getAttribute("src")).toBe(src);
     });
   });

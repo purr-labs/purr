@@ -17,12 +17,22 @@
 //    with no lookup. On github.com it is public. On an Enterprise server in
 //    private mode it answers only a signed-in browser session, which purr's
 //    webview lacks, so the initial shows there.
+//
+// The routed change, when its session's `people` capability is refused (its
+// actors are its provider's own, not the host's), has no pictures: the
+// initial shows and nothing is asked of any server.
 
 import { useContext, useState, type ReactNode } from "react";
 import { css, cx } from "styled-system/css";
 
 import { formatGitHubAuthor, isBotLogin, isValidLogin, webUrl } from "@purr/github-refs";
+import { ReadScopeContext, ReadScopeProvider, useReadScope } from "../lib/readScope.tsx";
 import { useCachedAuth, WebOriginContext } from "../queries/auth.ts";
+import {
+  PeopleRefusedContext,
+  peopleRefusedIn,
+  usePeopleRefusedLocator,
+} from "../queries/session.ts";
 import { useUserProfile } from "../queries/userProfile.ts";
 
 const avatarClass = css({
@@ -82,16 +92,23 @@ const givenAvatarUrl = (avatarUrl: string, size: number): string | undefined => 
 };
 
 export const Avatar = (props: AvatarProps): ReactNode => {
-  // The app root's web origin, from the auth answer observed once there (a row adds no
-  // observer); `null` outside the root's provider.
+  // What a row needs of the routed change and the host, observed once at the app's root (a row
+  // adds no observer): whether the routed change has people, the read scope, and the host's web
+  // origin (`null` outside the root's provider). Outside the root's providers the first is
+  // `undefined`, and a standalone avatar observes the routed session itself.
+  const refusedLocator = useContext(PeopleRefusedContext);
+  const scope = useContext(ReadScopeContext);
   const shared = useContext(WebOriginContext);
+  if (refusedLocator === undefined) return <StandalonePeopleAvatar {...props} />;
+  const noPeople = scope !== null && peopleRefusedIn(scope, refusedLocator);
   const view: ViewProps = {
     login: props.login,
     size: props.size ?? DEFAULT_SIZE,
     className: props.className,
   };
-  // A login that did not come from GitHub never reaches a URL.
-  if (!isValidLogin(view.login)) return <AvatarImage {...view} src={undefined} />;
+  // A login that did not come from GitHub, or an actor of a change with no people, never
+  // reaches a URL.
+  if (noPeople || !isValidLogin(view.login)) return <AvatarImage {...view} src={undefined} />;
   if (props.avatarUrl !== undefined) {
     return <AvatarImage {...view} src={givenAvatarUrl(props.avatarUrl, view.size)} />;
   }
@@ -99,6 +116,18 @@ export const Avatar = (props: AvatarProps): ReactNode => {
   if (shared === null) return <StandaloneAvatar {...view} />;
   return <AvatarImage {...view} src={hostAvatarUrl(shared, view.login, view.size)} />;
 };
+
+/**
+ * Outside the app root's providers: the routed session and read scope observed by this avatar
+ * itself, then shown as inside them.
+ */
+const StandalonePeopleAvatar = (props: AvatarProps): ReactNode => (
+  <ReadScopeProvider scope={useReadScope()}>
+    <PeopleRefusedContext.Provider value={usePeopleRefusedLocator()}>
+      <Avatar {...props} />
+    </PeopleRefusedContext.Provider>
+  </ReadScopeProvider>
+);
 
 /** Outside the app root's provider: a cache-only read of the auth answer, never a fetch. */
 const StandaloneAvatar = (view: ViewProps): ReactNode => (

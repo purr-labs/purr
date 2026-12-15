@@ -13,7 +13,8 @@ import type {
 } from "@purr/api-types";
 
 import { checkKeyOf, computeChecksRollup, normalizeCheck, sanitizeCheckUrl } from "./checks.ts";
-import type { CheckRunAnnotationsWire, CheckSuiteWire, StatusCheckRollupItem } from "./github.ts";
+import type { CheckRunAnnotationsWire, CheckSuiteWire } from "./github.ts";
+import type { CommitCheck } from "./providers/operations.ts";
 import {
   createCache,
   registerAccountScoped,
@@ -21,8 +22,8 @@ import {
   type CacheAccount,
   type DisposerScope,
 } from "./cache.ts";
-import { refKey } from "./processStamps.ts";
 import type { PrRef } from "./sessions.ts";
+import { legacyKey } from "./providers/github/prKeys.ts";
 
 const isAnnotationLevel = (level: string): level is CheckAnnotationLevel =>
   level === "NOTICE" || level === "WARNING" || level === "FAILURE";
@@ -478,7 +479,7 @@ export class AnnotationsCache {
     ref: PrRef | string,
     { stillCurrent, checksForCommit, fetcher, onSettled }: RetryAnnotationsOptions,
   ): Promise<void> {
-    const sessionKey = typeof ref === "string" ? ref : refKey(ref);
+    const sessionKey = typeof ref === "string" ? ref : legacyKey(ref);
     const pending = Object.entries(this.annotationsPaging).filter(
       ([, entry]) => entry.sessionKey === sessionKey && entry.paging === "failed",
     );
@@ -530,7 +531,7 @@ export class AnnotationsCache {
   }
 
   forget(ref: PrRef | string): void {
-    const sessionKey = typeof ref === "string" ? ref : refKey(ref);
+    const sessionKey = typeof ref === "string" ? ref : legacyKey(ref);
     for (const [commitKey, entry] of Object.entries(this.annotationsPaging)) {
       if (entry.sessionKey === sessionKey) {
         delete this.annotationsPaging[commitKey];
@@ -608,15 +609,17 @@ export const annotationRollupFor = (
   sources: {
     polled: Pick<PrChecksPayload, "checks" | "headOid">;
     isHead: boolean;
-    ownRollup: StatusCheckRollupItem[] | null | undefined;
-    sessionHeadRollup: StatusCheckRollupItem[];
+    ownRollup: CommitCheck[] | null | undefined;
+    /** The checks the session was built with, at its head. */
+    sessionHeadChecks: CheckStatusPayload[];
   },
 ): CheckStatusPayload[] => {
-  const { polled, isHead, ownRollup, sessionHeadRollup } = sources;
+  const { polled, isHead, ownRollup, sessionHeadChecks } = sources;
   if (isHead && polled.headOid === commit && polled.checks.checks.length > 0) {
     return polled.checks.checks;
   }
-  return computeChecksRollup((isHead ? (ownRollup ?? sessionHeadRollup) : ownRollup) ?? []).checks;
+  if (isHead && !ownRollup) return sessionHeadChecks;
+  return computeChecksRollup(ownRollup ?? []).checks;
 };
 
 /**
@@ -627,12 +630,11 @@ export const annotationRollupFor = (
  * server re-reading every commit's rollup on every poll, forever.
  */
 export const hasPendingCheckRun = (
-  commitChecks: ReadonlyMap<string, readonly StatusCheckRollupItem[] | null>,
+  commitChecks: ReadonlyMap<string, readonly CommitCheck[] | null>,
 ): boolean => {
   for (const items of commitChecks.values()) {
     for (const item of items ?? []) {
-      // oxlint-disable-next-line no-underscore-dangle -- GitHub's own GraphQL discriminant field name
-      if (item.__typename === "StatusContext") continue;
+      if (item.kind === "status") continue;
       if (normalizeCheck(item).status !== "COMPLETED") return true;
     }
   }

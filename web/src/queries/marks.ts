@@ -1,7 +1,7 @@
 import { prApiPath } from "@purr/api-types";
 import { useQuery, type DefaultError, type NotifyOnChangeProps } from "@tanstack/react-query";
 import { useContext, useMemo, useRef } from "react";
-import type { MarksPayload, PrRefPayload, SessionPayload, WhitespaceMode } from "@purr/api-types";
+import type { MarksPayload, PrLocated, SessionPayload, WhitespaceMode } from "@purr/api-types";
 import type { PendingReview } from "../lib/pendingReview.ts";
 import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { SupersededAnswer, adopts } from "../lib/adoption.ts";
@@ -35,7 +35,7 @@ import {
 
 /* oxlint-disable @tanstack/query/exhaustive-deps -- marksKey normalizes scope */
 export const marksQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   scope: string,
   ws: WhitespaceMode = "shown",
@@ -80,10 +80,7 @@ export const marksQuery = (
 export const marksQueryOptions = marksQuery;
 
 /** `scope`'s pending line writes, the same array while they are the same entries. */
-export const useLineWritesIn = (
-  ref: PrRefPayload | null,
-  scope: string,
-): readonly PendingReview[] => {
+export const useLineWritesIn = (ref: PrLocated | null, scope: string): readonly PendingReview[] => {
   const pending = usePendingReview(ref);
   const last = useRef<readonly PendingReview[]>(NO_PENDING);
   const writes = lineWritesIn(pending, scope);
@@ -123,7 +120,7 @@ export const useMarks = (
             queryKey: marksDisabledKey(normalizedScope),
             queryFn: (): Promise<MarksPayload> => Promise.reject(new Error("no PR open")),
           },
-    [pr?.owner, pr?.repo, pr?.number, snapshotId, normalizedScope, mode],
+    [pr?.locator, snapshotId, normalizedScope, mode],
   );
   const isQueryEnabled = pr !== null && snapshotId !== undefined && (options?.enabled ?? true);
   const queryOptions = useMemo(
@@ -145,7 +142,7 @@ export const useMarks = (
   return { data };
 };
 
-export const composedMarks = (ref: PrRefPayload, scope: string): MarksPayload | undefined => {
+export const composedMarks = (ref: PrLocated, scope: string): MarksPayload | undefined => {
   const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
   const snapshotId = session?.snapshotId ?? "unbound";
   const ws = session?.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
@@ -156,7 +153,7 @@ export const composedMarks = (ref: PrRefPayload, scope: string): MarksPayload | 
   );
 };
 
-export const invalidateMarks = (ref: PrRefPayload): void => {
+export const invalidateMarks = (ref: PrLocated): void => {
   const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
   const sid = session?.snapshotId;
   void queryClient.invalidateQueries({ queryKey: marksPrefix(ref, sid) });

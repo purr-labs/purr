@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, PenLine } from "lucide-react";
-import type { PrIdentity, PrLifecyclePayload, PrRefPayload } from "@purr/api-types";
+import type { PrIdentity, PrLifecyclePayload } from "@purr/api-types";
 import { css, cva, sva } from "styled-system/css";
 
 import { refresh, openPr, openPrBackground, returnToPrReview } from "../actions.ts";
 import { deriveCourt } from "../lib/court.ts";
-import { youOf } from "../lib/you.ts";
+import { subjectsFor } from "../lib/you.ts";
 import { flushActiveDrafts, resolveDrafts } from "../lib/drafts.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { samePrRef } from "../lib/hash.ts";
@@ -25,9 +25,9 @@ import {
   useSession,
   useStatus,
 } from "../queries.ts";
+import { useCapability, useServedWithoutConnection } from "../queries/session.ts";
 import {
   openExclusiveModal,
-  prTabKey,
   setProgressMode,
   setSessionsMenuOpen,
   setView,
@@ -64,7 +64,7 @@ import { useActingLogin, useSignInScreen, useWebUrl } from "../queries/auth.ts";
 import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { isMacDesktopShell } from "../lib/shell.ts";
-import { prPagePath } from "../lib/prRef.ts";
+import { hasDetails, prLabel, prPagePath, PR_LOADING_LABEL, type PrTab } from "../lib/prRef.ts";
 
 const stateBadgeTone = (kind: string): BadgeTone => {
   switch (kind) {
@@ -690,11 +690,7 @@ export const lifecycleTooltip = (
   return null;
 };
 
-const handleOpenLayer = (
-  layerTargetRef: PrRefPayload,
-  identity: PrIdentity,
-  activate: boolean,
-): void => {
+const handleOpenLayer = (layerTargetRef: PrTab, identity: PrIdentity, activate: boolean): void => {
   if (activate) openPr(layerTargetRef, identity);
   else openPrBackground(layerTargetRef, identity);
 };
@@ -704,6 +700,7 @@ export interface ToolbarProps {}
 export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const sessionQuery = useSession();
   const session = sessionQuery.data;
+  const reviewOffered = session?.capabilities.batchedReview === true;
   const checkAnnotations = useCheckAnnotations("head").data;
   const review = useReview().data;
   const status = useStatus().data;
@@ -769,7 +766,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const notifiedDrift = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!activeRef || syncingOwnHead || (!status?.headMoved && !status?.baseMoved)) return;
-    const key = `${prTabKey(activeRef)}:${status.updatedAt}`;
+    const key = `${activeRef.locator}:${status.updatedAt}`;
     if (notifiedDrift.current.has(key)) return;
     notifiedDrift.current.add(key);
     toast(status.headMoved ? "New commits on this PR — refresh" : "PR retargeted — refresh");
@@ -779,29 +776,38 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const actingLogin = useActingLogin(activeRef);
   const signInScreen = useSignInScreen(auth, sessionQuery.error);
   const webUrl = useWebUrl();
-  const activeIdentity = activeRef ? identities[prTabKey(activeRef)] : undefined;
+  const activeIdentity = activeRef ? identities[activeRef.locator] : undefined;
   const effectivePrState = checks?.prState ?? activeIdentity?.state ?? pr?.state ?? null;
   const effectiveIsDraft = checks?.isDraft ?? activeIdentity?.isDraft ?? pr?.isDraft ?? false;
   const effectiveTitle = activeIdentity?.title ?? pr?.title ?? null;
-  const repoLabel = session?.repo ?? (activeRef ? `${activeRef.owner}/${activeRef.repo}` : "");
+  // A tab still opening by its locator alone has no repo to name or link yet.
+  const describedRef = activeRef && hasDetails(activeRef) ? activeRef : null;
+  const repoLabel = session?.repo ?? (activeRef ? (activeRef.repoPath ?? PR_LOADING_LABEL) : "");
   // GitHub's own PR URL first (a non-empty one); built on the host's web origin otherwise;
   // null while unknown.
-  const suppliedPrUrl = pr?.url || undefined;
+  const suppliedPrUrl = activeRef?.webLinks === false ? undefined : pr?.url || undefined;
   const repoUrl =
     suppliedPrUrl?.replace(/\/pull\/\d+.*$/, "") ??
-    (activeRef ? webUrl?.(`/${activeRef.owner}/${activeRef.repo}`) : undefined) ??
+    (describedRef ? webUrl?.(`/${describedRef.repoPath}`) : undefined) ??
     null;
-  const prUrl = suppliedPrUrl ?? (activeRef ? webUrl?.(prPagePath(activeRef)) : undefined) ?? null;
+  const prUrl =
+    suppliedPrUrl ?? (describedRef ? webUrl?.(prPagePath(describedRef)) : undefined) ?? null;
   const displayNumber = pr?.number ?? (effectiveTitle ? activeRef?.number : null);
 
   const stateChip = effectivePrState ? prStatusChip(effectivePrState, effectiveIsDraft) : null;
 
   const viewerLogin = session?.viewerLogin ?? null;
+  const reviewRequestsOffered = useCapability("reviewRequests");
+  const assigneesOffered = useCapability("assignees");
+  const servedWithoutConnection = useServedWithoutConnection();
   // Court counts every identity (spec §4); review management, the pill's
   // "(you)" and the self-review block stay on `viewerLogin`, the tab's own.
-  const you = youOf(auth, viewerLogin);
+  const you = subjectsFor(auth, activeRef, viewerLogin);
   const reviewManagementLocked =
     viewerLogin === null || effectivePrState === "MERGED" || effectivePrState === "CLOSED";
+  // Who reviews and who is assigned are managed only where the provider serves it.
+  const reviewersLocked = reviewManagementLocked || !reviewRequestsOffered;
+  const assigneesLocked = reviewManagementLocked || !assigneesOffered;
   const reviewRequiredApplies =
     effectivePrState !== "MERGED" && effectivePrState !== "CLOSED" && !effectiveIsDraft;
   const refreshLabel = refreshing ? "Refreshing…" : "Refresh";
@@ -819,7 +825,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       : null;
 
   const stack = activeIdentity?.stack;
-  const openKeys = useMemo(() => new Set(tabs.map(prTabKey)), [tabs]);
+  const openKeys = useMemo(() => new Set(tabs.map((ref) => ref.locator)), [tabs]);
 
   const courtVerdict = useMemo(() => {
     if (!pr || !review) return null;
@@ -875,8 +881,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
 
   const activeCommit = useUi((state) => state.activeCommit);
   const commitDetail = useCommitDetail(
-    activeCommit?.owner ?? "",
-    activeCommit?.repo ?? "",
+    activeCommit?.repoPath ?? "",
     activeCommit?.oid ?? null,
     activeCommit !== null,
   );
@@ -901,17 +906,16 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       lastReviewRef && tabs.some((tab) => samePrRef(tab, lastReviewRef))
         ? lastReviewRef
         : (tabs[0] ?? null);
-    const returnIdentity = returnTarget ? identities[prTabKey(returnTarget)] : undefined;
+    const returnIdentity = returnTarget ? identities[returnTarget.locator] : undefined;
     const returnTitle = returnIdentity?.title;
-    const returnTargetName = returnTarget
-      ? `${returnTarget.owner}/${returnTarget.repo}#${returnTarget.number}`
-      : "";
+    const returnTargetName = returnTarget ? prLabel(returnTarget) : "";
     const returnTooltip = returnTarget
       ? returnTitle
         ? `${returnTargetName} — ${returnTitle}`
         : returnTargetName
       : "";
-    const returnLabel = returnTarget ? `Return to PR #${returnTarget.number}` : "Return to PR";
+    const returnLabel =
+      returnTarget?.number !== undefined ? `Return to PR #${returnTarget.number}` : "Return to PR";
 
     return (
       <header className={toolbarClass} data-toolbar="" {...macDragToolbar} aria-label="Toolbar">
@@ -1018,11 +1022,9 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   if (activeRef === null) {
     const returnTarget =
       lastReviewRef && tabs.some((tab) => samePrRef(tab, lastReviewRef)) ? lastReviewRef : null;
-    const returnIdentity = returnTarget ? identities[prTabKey(returnTarget)] : undefined;
+    const returnIdentity = returnTarget ? identities[returnTarget.locator] : undefined;
     const returnTitle = returnIdentity?.title;
-    const returnTargetName = returnTarget
-      ? `${returnTarget.owner}/${returnTarget.repo}#${returnTarget.number}`
-      : "";
+    const returnTargetName = returnTarget ? prLabel(returnTarget) : "";
     const returnTooltip = returnTarget
       ? returnTitle
         ? `${returnTargetName} — ${returnTitle}`
@@ -1120,7 +1122,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       {/* Centre Activity Capsule */}
       <div data-centre="" className={centreClass}>
         <div data-capsule="" className={capsuleRecipe()}>
-          {activeRef && <IdentityChip key={prTabKey(activeRef)} pr={activeRef} />}
+          {activeRef && <IdentityChip key={activeRef.locator} pr={activeRef} />}
           {pr && (
             <PrDetailsPopover
               open={detailsOpen}
@@ -1133,7 +1135,8 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               checks={checks}
               viewerLogin={viewerLogin}
               you={you}
-              reviewManagementLocked={reviewManagementLocked}
+              reviewersLocked={reviewersLocked}
+              assigneesLocked={assigneesLocked}
               reviewRequiredApplies={reviewRequiredApplies}
               stateChip={stateChip}
               stateChipTooltip={stateChipTooltip}
@@ -1141,7 +1144,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               progressTooltip={progressTooltip}
               progressPercent={progressPercent}
               cycleProgressMode={cycleProgressMode}
-              activeRef={activeRef ?? undefined}
+              activeRef={describedRef ?? undefined}
               stack={stack}
               stackAsOf={activeIdentity?.asOf}
               openKeys={openKeys}
@@ -1196,9 +1199,11 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
                         {repoLabel}{" "}
                       </span>
                     ) : null}
-                    <span data-pr-number="" className={prNumberClass}>
-                      #{displayNumber}
-                    </span>
+                    {displayNumber != null && (
+                      <span data-pr-number="" className={prNumberClass}>
+                        #{displayNumber}
+                      </span>
+                    )}
                     <span data-pr-title-text="" className={prTitleTextClass}>
                       {effectiveTitle}
                     </span>
@@ -1272,7 +1277,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
 
           {pr && (
             <div data-capsule-meta="" className={capsuleMetaClass} {...macNoDrag}>
-              <OfflineIndicator />
+              <OfflineIndicator servedWithoutConnection={servedWithoutConnection} />
               {session?.churn && <ChurnIndicator churn={session.churn} />}
               <ChecksIndicator
                 rollup={checks?.checks ?? pr.checks}
@@ -1372,43 +1377,46 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           </button>
         </Tooltip>
 
-        {/* Review primary + pending pill (⌘↵) */}
-        <Tooltip
-          content={withShortcut(
-            actingLogin === null ? "Submit review" : `Submit review as @${actingLogin}`,
-            "pr.openReviewBar",
-          )}
-        >
-          <button
-            type="button"
-            className={toolbarBtnRecipe({ primary: true })}
-            onClick={() => {
-              flushActiveDrafts();
-              useUi.setState({ drawerOpen: true });
-            }}
+        {/* Review primary + pending pill (⌘↵): it submits a pending review, so it is absent
+            where the provider has none. */}
+        {reviewOffered && (
+          <Tooltip
+            content={withShortcut(
+              actingLogin === null ? "Submit review" : `Submit review as @${actingLogin}`,
+              "pr.openReviewBar",
+            )}
           >
-            Review
-            {actingLogin !== null && (
-              <>
-                {" "}
-                <span className={reviewAsClass}>as @{actingLogin}</span>
-              </>
-            )}
-            {pendingCount > 0 && (
-              <Tooltip content="Unsubmitted pending comments">
-                <Pill count={pendingCount} />
-              </Tooltip>
-            )}
-            {draftCount > 0 && (
-              <Tooltip content={`${draftCount} unsent ${draftCount === 1 ? "draft" : "drafts"}`}>
-                <span className={draftPillClass} data-draft-pill="">
-                  <PenLine size={10} aria-hidden="true" />
-                  {draftCount}
-                </span>
-              </Tooltip>
-            )}
-          </button>
-        </Tooltip>
+            <button
+              type="button"
+              className={toolbarBtnRecipe({ primary: true })}
+              onClick={() => {
+                flushActiveDrafts();
+                useUi.setState({ drawerOpen: true });
+              }}
+            >
+              Review
+              {actingLogin !== null && (
+                <>
+                  {" "}
+                  <span className={reviewAsClass}>as @{actingLogin}</span>
+                </>
+              )}
+              {pendingCount > 0 && (
+                <Tooltip content="Unsubmitted pending comments">
+                  <Pill count={pendingCount} />
+                </Tooltip>
+              )}
+              {draftCount > 0 && (
+                <Tooltip content={`${draftCount} unsent ${draftCount === 1 ? "draft" : "drafts"}`}>
+                  <span className={draftPillClass} data-draft-pill="">
+                    <PenLine size={10} aria-hidden="true" />
+                    {draftCount}
+                  </span>
+                </Tooltip>
+              )}
+            </button>
+          </Tooltip>
+        )}
 
         {/* Settings gear (⌘,) */}
         <HeaderSettingsSlot />

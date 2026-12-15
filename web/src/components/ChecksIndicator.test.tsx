@@ -12,7 +12,7 @@ import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { sessionQuery } from "../queries/session.ts";
-import { makeSession } from "../test/fixtures.tsx";
+import { makeSession, testRef } from "../test/fixtures.tsx";
 import { iconText } from "../test/iconText.ts";
 
 const render = (ui: ReactElement) =>
@@ -190,13 +190,11 @@ describe("ChecksIndicator", () => {
     textarea.remove();
   });
 
-  it("resolves relative images in check summary via useImageUrlResolver rather than hitting /api directly", () => {
-    useUi.setState({ pr: { owner: "o", repo: "r", number: 1 }, routeSettled: true });
+  it("never loads a rooted /api image in a check summary as written", () => {
+    const ref = testRef(1, { repoPath: "o/r" });
+    useUi.setState({ pr: ref, routeSettled: true });
     // The raw route is snapshot-bound, so the resolver needs the loaded pin.
-    queryClient.setQueryData(
-      sessionQuery({ owner: "o", repo: "r", number: 1 }).queryKey,
-      makeSession({ snapshotId: "snap-1" }),
-    );
+    queryClient.setQueryData(sessionQuery(ref).queryKey, makeSession({ snapshotId: "snap-1" }));
     const checkItem = check({ name: "test-run", checkKey: "test-run" });
     const rollup: ChecksRollupPayload = { overall: "failure", checks: [checkItem] };
     const annotationsData: CheckAnnotationsPayload = {
@@ -227,10 +225,7 @@ describe("ChecksIndicator", () => {
     const img = container.querySelector<HTMLImageElement>("img");
     expect(img).not.toBeNull();
     const src = img?.getAttribute("src");
-    expect(src).not.toBe("/api/pr/o/r/1/history?path=x");
-    expect(src).not.toContain("/api/pr/o/r/1/history");
-    expect(src).toContain(
-      "/api/pr/o/r/1/raw?path=api%2Fpr%2Fo%2Fr%2F1%2Fhistory%3Fpath%3Dx&rev=head&snapshot=snap-1",
-    );
+    // A rooted URL is the server's to judge (purr's own origin: blocked), never loaded as written.
+    expect(src).toBeNull();
   });
 });

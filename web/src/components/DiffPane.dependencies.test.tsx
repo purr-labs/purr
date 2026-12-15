@@ -258,7 +258,7 @@ describe("collapsed generated file", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryDefaults(dependencyInsightKey(item.lookup!, item.previousLookup), {
+    client.setQueryDefaults(dependencyInsightKey(fixtureRef, item.lookup!, item.previousLookup), {
       queryFn: () => pendingPromise,
     });
 

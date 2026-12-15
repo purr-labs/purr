@@ -24,12 +24,23 @@ import {
 } from "./account/secrets.ts";
 import { accountSettingsPath, fileSettingsStore, type SettingsStore } from "./account/settings.ts";
 import { storageRoot, userStateDir } from "./hostStorage.ts";
+import type {
+  BaseChange,
+  CommitChecksCursor,
+  LastOwnReview,
+  OlderReviewCommitsPage,
+  ReviewHistory,
+  ViewedFileStates,
+} from "./providers/operations.ts";
 import { createIdentityContexts, type IdentityContexts } from "./identityContexts.ts";
 import {
+  currentMutationAttempt,
   fetchGitHubTransport,
   type GitHubTransport,
   type GitHubRequest,
   type GitHubResponse,
+  type MutationPhase,
+  mutationNotApplied,
 } from "./githubTransport.ts";
 import {
   apiErrorFrom,
@@ -72,7 +83,14 @@ export {
 } from "./githubErrors.ts";
 import type { GitHubBucket } from "./githubBudget.ts";
 import type { QueueObservation } from "./poller.ts";
-import { isOnOrigin, isUrlShaped, parsePrRef, splitRepoName } from "@purr/github-refs";
+import {
+  isBareNumber,
+  isOnOrigin,
+  isUrlShaped,
+  parsePrRef,
+  splitRepoName,
+  type PrRef,
+} from "@purr/github-refs";
 import { asMergeStateStatus } from "./mergeBox.ts";
 import {
   graphqlRollupToChecksOverall,
@@ -81,6 +99,11 @@ import {
   type StackLayerMergeFacts,
 } from "./readyToMerge.ts";
 import { defaultGitRunner } from "./git.ts";
+import { legacyKey, legacyKeyAsGiven, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
+import { narrowProviderData } from "./providers/narrow.ts";
+import { LineOutsideDiffError } from "./providers/operations.ts";
+import { pollObservationFrom } from "./providers/github/status.ts";
+import type { PrStatus } from "./poller/types.ts";
 import {
   resolveBaseRepo,
   findPullRequest,
@@ -120,10 +143,9 @@ import type {
   PrGithubState,
   PrIdentity,
   PrInvolvement,
-  PrRefPayload,
-  PrStack,
-  PrStackLayer,
-  PrStackSummary,
+  PrStackRead,
+  PrStackSummaryRead,
+  ProviderCapabilities,
   ReactionContent,
   ReactionGroup,
   ReviewCommentPayload,
@@ -171,31 +193,6 @@ export interface GhUser {
 
 export interface PullRequestCommit {
   oid: string;
-}
-
-export interface StatusCheckRollupItem {
-  __typename?: string;
-  name?: string;
-  /** A check run's Actions workflow, flat — as `gh pr view` reports it (see `flattenRollupItem`). */
-  workflowName?: string | null;
-  /** The same, nested, as a raw GraphQL rollup context reports it before `flattenRollupItem`. */
-  checkSuite?: { workflowRun?: { workflow?: { name?: string | null } | null } | null } | null;
-  context?: string;
-  state?: string;
-  conclusion?: string;
-  status?: string;
-  [key: string]: unknown;
-}
-
-export interface CommitChecksCursor {
-  commitsEndCursor: string | null;
-  pendingContexts: { oid: string; commitId: string; endCursor: string }[];
-}
-
-export interface CommitChecksFirstPage {
-  checks: Map<string, StatusCheckRollupItem[] | null>;
-  /** Present when either `commits` or any commit's `contexts` has another page. */
-  cursor: CommitChecksCursor | null;
 }
 
 /** One entry of `gh pr view --json reviewRequests` — a user or a team asked to review. */
@@ -258,7 +255,7 @@ export interface PullRequest {
   totalCommits?: number;
   commitsEndCursor?: string;
   reviewDecision: string | null;
-  statusCheckRollup: StatusCheckRollupItem[];
+  statusCheckRollup: GhRollupItem[];
   reviewRequests: GhReviewRequest[];
   latestReviews: GhLatestReview[];
   /** Who's assigned (GitHub's Assignees, distinct from reviewers). */
@@ -284,7 +281,7 @@ export interface PullRequest {
 export interface PullRequestStatus {
   headRefOid: string;
   updatedAt: string;
-  statusCheckRollup: StatusCheckRollupItem[];
+  statusCheckRollup: GhRollupItem[];
   reviewRequests: GhReviewRequest[];
   latestReviews: GhLatestReview[];
   /** OPEN/MERGED/CLOSED — polled so the header's status chip can notice a
@@ -322,7 +319,7 @@ export interface PullRequestStatus {
    */
   mergeStateStatus: MergeStateStatus | null;
   mergeable: MergeableState | null;
-  stack?: PrStackSummary | null;
+  stack?: PrStackSummaryRead | null;
   inMergeQueue?: boolean;
   autoMergeEnabled?: boolean;
   stackLayers?: StackLayerMergeFacts[];
@@ -340,12 +337,21 @@ export interface PullRequestListItem {
   changedFiles: number;
 }
 
-export type ViewedStatesMap = Record<string, string>;
+/**
+ * The viewer's Viewed flags on a PR's files, and the ids of the PRs the address named, one per
+ * distinct answer across the read's pages: more than one, or another than expected, means the
+ * address named another PR partway.
+ */
+export interface ViewedStatesRead {
+  pullRequestIds: readonly string[];
+  states: ViewedFileStates;
+}
 
 interface ViewedStatesPage {
   data: {
     repository: {
       pullRequest: {
+        id?: string;
         files: {
           nodes: { path: string; viewerViewedState: string }[];
           pageInfo: { hasNextPage: boolean; endCursor: string | null };
@@ -455,7 +461,7 @@ export type WithRawReviews<T> = Omit<
   T,
   "statusCheckRollup" | "reviewDecision" | "mergeStateStatus" | "mergeable"
 > & {
-  statusCheckRollup?: StatusCheckRollupItem[] | null;
+  statusCheckRollup?: GhRollupItem[] | null;
   reviewDecision?: string | null;
   mergeStateStatus?: MergeStateStatus | "" | null;
   mergeable?: MergeableState | "" | null;
@@ -570,7 +576,9 @@ export interface PrSearchRequest {
   withUnresolvedThreads?: boolean;
 }
 
-export interface PrSearchResult<Row extends SearchResultPr = BrowsePrRow> {
+export interface PrSearchResult<
+  Row extends SearchResultPr<PrRef> = BrowsePrRow<PrRef, PrStackSummaryRead>,
+> {
   rows: Row[];
   /** GitHub's `issueCount` — the FULL match count, not `rows.length`. */
   total: number;
@@ -738,7 +746,7 @@ interface WireSearchNode {
  */
 const finderNodeToRow = (
   node: WireSearchNode | null,
-): (SearchResultPr & { updatedAt: string; isDraft: boolean }) | null => {
+): (SearchResultPr<PrRef> & { updatedAt: string; isDraft: boolean }) | null => {
   // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field, not our naming choice
   if (!node || node.__typename !== "PullRequest") return null;
   if (typeof node.number !== "number") return null;
@@ -767,7 +775,7 @@ const finderNodeToRow = (
  * needs the header. Same three-state rule as `PrIdentity.stack` — see
  * `stackHeaderFromNode`.
  */
-const stackSummaryFromNode = (node: unknown): PrStackSummary | null | undefined =>
+const stackSummaryFromNode = (node: unknown): PrStackSummaryRead | null | undefined =>
   stackHeaderFromNode(node);
 
 /**
@@ -940,9 +948,20 @@ const permissionInBody = (body: unknown): RepoPermission =>
 const visibilityInBody = (body: unknown): RepoVisibility =>
   repoVisibilityOf(repositoryInBody(body)?.visibility);
 
+/** The distinct ids of the PRs the Viewed read's pages answered for, in page order. */
+const viewedStatesPullRequestIds = (
+  result: ViewedStatesPage | ViewedStatesPage[] | undefined | null,
+): string[] => {
+  const pages = Array.isArray(result) ? result : [result];
+  const ids = pages
+    .map((page) => page?.data?.repository?.pullRequest?.id)
+    .filter((id): id is string => typeof id === "string");
+  return [...new Set(ids)];
+};
+
 const flattenViewedStates = (
   result: ViewedStatesPage | ViewedStatesPage[] | undefined | null,
-): ViewedStatesMap => {
+): ViewedFileStates => {
   if (!result || typeof result !== "object") return {};
   const pages = Array.isArray(result) ? result : [result];
   return Object.fromEntries(
@@ -1058,7 +1077,7 @@ const PR_IDENTITY_FRAGMENT =
  * alone (it also skips any document that already `includes("rateLimit")`, so
  * the two compose).
  */
-export const prIdentitiesQuery = (refs: readonly PrRefPayload[]): string => {
+export const prIdentitiesQuery = (refs: readonly PrRef[]): string => {
   const aliases = refs
     .map(
       (ref, index) =>
@@ -1074,7 +1093,7 @@ export const prIdentitiesQuery = (refs: readonly PrRefPayload[]): string => {
 export type DetailedIdentityOutcome =
   | {
       kind: "ok";
-      identity: PrIdentity & {
+      identity: PrIdentity<PrStackRead> & {
         headRefOid: string;
         selfReady?: boolean;
         stackLayers?: StackLayerMergeFacts[];
@@ -1199,7 +1218,7 @@ interface WireStackNode {
  * can't see it) is skipped, not fatal; layers sort ascending by position,
  * GitHub's own order untrusted.
  */
-export const stackFromAlias = (node: unknown): PrStack | null | undefined => {
+export const stackFromAlias = (node: unknown): PrStackRead | null | undefined => {
   const header = stackHeaderFromNode(node);
   if (header === null || header === undefined) return header;
   const { number, size, baseRefName, position } = header;
@@ -1211,7 +1230,7 @@ export const stackFromAlias = (node: unknown): PrStack | null | undefined => {
     isRecord(stackNode.entries) && Array.isArray(stackNode.entries.nodes)
       ? stackNode.entries.nodes
       : [];
-  const layers: PrStackLayer[] = [];
+  const layers: PrStackRead["layers"] = [];
   for (const raw of nodes) {
     if (!isRecord(raw)) continue;
     const pr = raw.pullRequest;
@@ -1375,50 +1394,6 @@ const clampPushDates = (events: TimelineEventPayload[]): TimelineEventPayload[] 
     return at === event.at ? event : { ...event, at };
   });
 
-export interface OlderReviewCommitsPage {
-  /** Every node's commit oid on this page (deduplicated), same filter as `reviewCommits`. */
-  commits: string[];
-  /** The next `before` cursor to page further back, or `null` when this page reached the start. */
-  before: string | null;
-}
-
-export interface ViewerReview {
-  /** The commit the review was submitted against. */
-  oid: string;
-  submittedAt: string;
-  state: string;
-  /** The author's login, only when another of the user's logins wrote it (not the viewer). */
-  by?: string;
-}
-
-/** `viewerLastReview`'s full answer: the authenticated login (the query's
- * `viewer{login}`, which rides along anyway) plus the review, so the one
- * call that already resolves who the viewer IS can also feed the header's
- * reviewer pill — no second gh call, and nothing memoized (see the query's
- * doc above for why caching the login across `gh auth switch` was wrong). */
-export type BaseChange =
-  | { kind: "force-push"; at: string; before: string | null }
-  | { kind: "retarget"; at: string; previousRefName: string };
-
-export interface ViewerReviewLookup {
-  login: string;
-  review: ViewerReview | null;
-  /** Every submitted review's commit, any author — the since links' candidates (design §7). */
-  reviewCommits: string[];
-  /**
-   * The cursor to page older reviews with (`olderReviewCommits`), or `null`
-   * when this page already reached the start — a `since:` oid that still
-   * misses is unresolvable (design §7). `pageInfo` absent (older fixtures,
-   * or a gh version that omits it) reads as `null` too: there's nothing to
-   * page with, so paging is skipped rather than attempted with a bad cursor.
-   */
-  reviewCommitsBefore: string | null;
-  /** The PR's base-change events, oldest first (design 2026-09-28 §8). */
-  baseChanges: BaseChange[];
-  /** The base branch's current tip, or null when GitHub didn't say. */
-  baseTip: string | null;
-}
-
 export interface DraftReviewThreadInput {
   path: string;
   line: number;
@@ -1428,15 +1403,46 @@ export interface DraftReviewThreadInput {
   body: string;
 }
 
-export class LineOutsideDiffError extends Error {
-  constructor(input: { side: Side; line: number }) {
-    const line = `${input.side === "LEFT" ? "L" : "R"}${input.line}`;
+/**
+ * A pending review at a pull request's address belongs to another pull request now there: the
+ * one written on has moved or was replaced. Nothing is joined to it.
+ */
+export class PendingReviewElsewhereError extends Error {
+  constructor(repo: string, number: number) {
     super(
-      `GitHub's public API doesn't support comments on ${line}: it only allows them on changed lines and up to 3 lines above or below a change. To comment on it, use github.com — or pick another line here.`,
+      `${legacyKeyAsGivenOfSlug(repo, number)} is now another pull request, so nothing was added to its pending review.`,
     );
-    this.name = "LineOutsideDiffError";
+    this.name = "PendingReviewElsewhereError";
   }
 }
+
+const lineName = (input: { side: Side; line: number }): string =>
+  `${input.side === "LEFT" ? "L" : "R"}${input.line}`;
+
+const OUTSIDE_DIFF_RULE =
+  "it only allows them on changed lines and up to 3 lines above or below a change. To comment on it, use github.com — or pick another line here.";
+
+/** GitHub's refusal of a comment on `input`'s line, which its diff does not show. */
+const lineOutsideDiff = (input: { side: Side; line: number }): LineOutsideDiffError =>
+  new LineOutsideDiffError(
+    input,
+    `GitHub's public API doesn't support comments on ${lineName(input)}: ${OUTSIDE_DIFF_RULE}`,
+  );
+
+/**
+ * GitHub's refusal of a batch of line comments, one of which is on a line its diff does not
+ * show. GitHub does not say which: the error names every line of the batch and is anchored
+ * at the first.
+ */
+export const lineOutsideDiffAmong = (
+  lines: readonly [{ side: Side; line: number }, ...{ side: Side; line: number }[]],
+): LineOutsideDiffError =>
+  lines.length === 1
+    ? lineOutsideDiff(lines[0])
+    : new LineOutsideDiffError(
+        lines[0],
+        `GitHub's public API doesn't support comments on one of ${lines.map(lineName).join(", ")}: ${OUTSIDE_DIFF_RULE}`,
+      );
 
 export type AddReviewThreadInput =
   | { path: string; subjectType: "FILE"; body: string }
@@ -1472,7 +1478,33 @@ const restLineComment = (input: CreateSingleCommentInput & { subjectType: "LINE"
     : { start_line: input.startLine, start_side: input.startSide ?? input.side }),
 });
 
-export const flattenRollupItem = (item: StatusCheckRollupItem): StatusCheckRollupItem => {
+/**
+ * One context of GitHub's `statusCheckRollup`, as `gh pr view` reports it: a `CheckRun` or a
+ * `StatusContext`, told apart by `__typename`. GitHub's own shape: the adapter maps it to a
+ * `CommitCheck`.
+ */
+export interface GhRollupItem {
+  __typename?: string;
+  name?: string;
+  /** A check run's Actions workflow, flat, as `gh pr view` reports it (see `flattenRollupItem`). */
+  workflowName?: string | null;
+  /** The same, nested, as a raw GraphQL rollup context reports it before `flattenRollupItem`. */
+  checkSuite?: { workflowRun?: { workflow?: { name?: string | null } | null } | null } | null;
+  context?: string;
+  state?: string;
+  conclusion?: string;
+  status?: string;
+  [key: string]: unknown;
+}
+
+/** A PR's per-commit rollups, first page, in GitHub's shape. */
+export interface GhCommitChecksFirstPage {
+  checks: Map<string, GhRollupItem[] | null>;
+  /** Present when either `commits` or any commit's `contexts` has another page. */
+  cursor: CommitChecksCursor | null;
+}
+
+export const flattenRollupItem = (item: GhRollupItem): GhRollupItem => {
   if (item.checkSuite === undefined) return item;
   const { checkSuite, ...rest } = item;
   return { ...rest, workflowName: checkSuite?.workflowRun?.workflow?.name ?? null };
@@ -1754,7 +1786,7 @@ const QUEUE_STATUS_FIELDS =
  * number are inlined as literals for the reason `prIdentitiesQuery` gives —
  * every ref has passed `makePrRef`'s validation, so none can escape a literal.
  */
-export const mergeQueueStatusQuery = (refs: readonly PrRefPayload[]): string => {
+export const mergeQueueStatusQuery = (refs: readonly PrRef[]): string => {
   const aliases = refs
     .map(
       (ref, index) =>
@@ -2028,10 +2060,18 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     () => "",
   );
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight search deduplication
-  const inflightSearches = new Map<
-    string,
-    Promise<PrSearchResult | PrSearchResult<SearchResultPr>>
+  const inflightSearches = new WeakMap<
+    ProviderCapabilities,
+    Map<string, Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>>>
   >();
+  const inflightSearchesOf = (capabilities: ProviderCapabilities) => {
+    let inflight = inflightSearches.get(capabilities);
+    if (!inflight) {
+      inflight = new Map();
+      inflightSearches.set(capabilities, inflight);
+    }
+    return inflight;
+  };
 
   const trackedHttp = async (lease: Lease, req: GitHubRequest): Promise<GitHubResponse> => {
     let res: GitHubResponse;
@@ -2084,27 +2124,63 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     return { apiError, rateClass, refusedUntil: budget.snapshot(resource).exhaustedUntil };
   };
 
+  /**
+   * Whether a GraphQL error may have come after the mutation ran: GitHub's internal errors and
+   * timeouts ("Something went wrong while executing your query…"), and any error resolving a
+   * field of the mutation's result (its `path` goes past the mutation's own field, as
+   * `addComment.commentEdge.node.id` does): the mutation ran before its result was read, and a
+   * null result says nothing more. Its other errors are the resolver's own refusals, often with
+   * no `type` (verified live), and nothing was applied.
+   */
+  const mayHaveRun = (err: {
+    type?: string;
+    message: string;
+    path?: (string | number)[];
+  }): boolean =>
+    (err.path?.length ?? 0) > 1 ||
+    err.type === "INTERNAL" ||
+    err.type === "SERVICE_UNAVAILABLE" ||
+    err.type === "TIMEOUT" ||
+    err.type === "SOMETHING_WENT_WRONG" ||
+    /something went wrong|internal error|timed?\s*out|service unavailable/i.test(err.message);
+
+  /** Whether a mutation's 200 answer says it was not applied: errors only, each a refusal. */
+  const mutationRefused = (data: unknown, errors: GitHubApiError["errors"]): boolean =>
+    !hasMutationPayload(data) && errors.length > 0 && errors.every((e) => !mayHaveRun(e));
+
+  const hasMutationPayload = (data: unknown): boolean =>
+    isRecord(data) &&
+    Object.entries(data).some(
+      ([key, value]) => key !== "rateLimit" && value !== null && value !== undefined,
+    );
+
   // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- generic REST response json
   const rest = async <T>(
     lease: Lease,
     request: GitHubRequest,
     o?: { answers?: "ok" | "all"; bucket?: GitHubBucket },
   ): Promise<{ status: number; headers: Headers; json: T }> => {
+    const isWrite = request.write ?? request.method !== "GET";
+    const onPhase = isWrite ? (request.onPhase ?? currentMutationAttempt()?.set) : undefined;
     const req: GitHubRequest = {
       method: request.method,
       endpoint: request.endpoint ?? "rest",
       path: request.path,
-      write: request.write ?? request.method !== "GET",
+      write: isWrite,
       viewerOnly: request.viewerOnly,
       query: request.query,
       headers: request.headers,
       body: request.body,
       signal: request.signal,
       timeoutMs: request.timeoutMs,
+      ...(onPhase ? { onPhase } : {}),
     };
 
     const res = await trackedHttp(lease, req);
     const { apiError, rateClass, refusedUntil } = await settle(res, lease, o?.bucket ?? "core");
+    if (res.status >= 300 && res.status < 500) {
+      onPhase?.("refused");
+    }
     if (rateClass && o?.answers !== "all") {
       throw toRateLimitedError(apiError, rateClass, refusedUntil);
     }
@@ -2129,6 +2205,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       throw apiError;
     }
 
+    onPhase?.("accepted");
     return { status: res.status, headers: res.headers, json };
   };
 
@@ -2170,17 +2247,21 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       timeoutMs?: number;
       viewerOnly?: boolean;
       write?: boolean;
+      onPhase?: (phase: MutationPhase) => void;
     },
   ): Promise<{ data: T; errors?: GitHubApiError["errors"] }> => {
+    const isWrite = o?.write ?? false;
+    const onPhase = isWrite ? (o?.onPhase ?? currentMutationAttempt()?.set) : undefined;
     const queryWithLimit = withRateLimit(query);
     const res = await trackedHttp(lease, {
       method: "POST",
       endpoint: "graphql",
       path: "",
-      write: o?.write ?? false,
+      write: isWrite,
       viewerOnly: o?.viewerOnly,
       signal: o?.signal,
       timeoutMs: o?.timeoutMs,
+      ...(onPhase ? { onPhase } : {}),
       headers: {
         "content-type": "application/json",
       },
@@ -2190,11 +2271,14 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     });
 
     const { apiError, rateClass, refusedUntil } = await settle(res, lease, "graphql");
-    if (rateClass) {
-      throw toRateLimitedError(apiError, rateClass, refusedUntil);
+    if (res.status >= 300 && res.status < 500) {
+      onPhase?.("refused");
     }
 
     if (res.status < 200 || res.status >= 300) {
+      if (rateClass) {
+        throw toRateLimitedError(apiError, rateClass, refusedUntil);
+      }
       throw apiError;
     }
 
@@ -2206,7 +2290,15 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     try {
       parsed = JSON.parse(res.body);
     } catch {
+      if (rateClass) {
+        throw toRateLimitedError(apiError, rateClass, refusedUntil);
+      }
       throw apiError;
+    }
+
+    if (rateClass) {
+      if (isWrite && mutationRefused(parsed.data, apiError.errors)) onPhase?.("refused");
+      throw toRateLimitedError(apiError, rateClass, refusedUntil);
     }
 
     // In-band rateLimit
@@ -2230,6 +2322,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     };
 
     if (apiError.errors.length > 0) {
+      // A mutation's 200 with errors is never its acceptance; it is refused only when GitHub
+      // says it was not applied, and otherwise stays maybe sent.
+      if (isWrite) {
+        if (mutationRefused(parsed.data, apiError.errors)) onPhase?.("refused");
+        throw apiError;
+      }
       if (o?.usable && o.usable(envelope)) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- caller-approved partial recovery
         const data = envelope.data as unknown as T;
@@ -2245,6 +2343,15 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       throw new Error(o?.emptyMessage ?? "GraphQL returned no usable data", { cause: apiError });
     }
 
+    // Under a mutation attempt (a review write, an outbox replay) acceptance is the mutation's
+    // own payload: a 200 without one is not GitHub's acceptance.
+    if (onPhase !== undefined && !hasMutationPayload(parsed.data)) {
+      throw new Error(o?.emptyMessage ?? "GraphQL mutation returned no payload", {
+        cause: apiError,
+      });
+    }
+
+    onPhase?.("accepted");
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- successful graphql data
     const data = envelope.data as unknown as T;
     return { data };
@@ -2846,12 +2953,15 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
     /** `value` if it's already an array, else `[]` — the one guard every array-shaped field below applies. */
 
-    /** A PR by explicit repo and number — over HTTP GraphQL with gh parity. */
-    const pullRequestFor = async (
+    /**
+     * A PR by explicit repo and number — over HTTP GraphQL with gh parity — with the repo it was
+     * found in: with `expectedPrId`, a PR whose repository moved is found at its new location.
+     */
+    const pullRequestLocated = async (
       repo: string,
       number: number,
-      opts?: { expectedPrId?: string },
-    ): Promise<PullRequest> => {
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
+    ): Promise<{ repo: string; pr: PullRequest }> => {
       const parsed = splitRepoName(repo);
       const owner = parsed?.owner ?? repo.split("/")[0]!;
       const repoName = parsed?.repo ?? repo.split("/")[1]!;
@@ -2863,11 +2973,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         number,
       });
 
-      const pr = unwrapPr(res);
+      // As the PR's provider supports it, before anything derives from it.
+      const pr = narrowProviderData(unwrapPr(res), opts.capabilities);
       if (!pr) {
         throw new Error(`Pull request ${repo}#${number} not found`);
       }
-      if (opts?.expectedPrId && pr.id !== opts.expectedPrId) {
+      if (opts.expectedPrId && pr.id !== opts.expectedPrId) {
         const loc = await resolvePrLocation(lease, opts.expectedPrId);
         const retryParsed = splitRepoName(loc.repo);
         const retryRes = await graphql<RawPullRequestData>(lease, PR_QUERY, {
@@ -2875,7 +2986,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           repo: retryParsed?.repo ?? loc.repo.split("/")[1]!,
           number: loc.number,
         });
-        const retryPr = unwrapPr(retryRes);
+        const retryPr = narrowProviderData(unwrapPr(retryRes), opts.capabilities);
         if (!retryPr || retryPr.id !== opts.expectedPrId) {
           throw new RepositoryMovedError("repository moved");
         }
@@ -2884,7 +2995,10 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           typeof retryRes.data?.repository?.isPrivate === "boolean"
             ? { isPrivate: retryRes.data.repository.isPrivate }
             : {};
-        return { ...normalizePullRequest(mapGhPullRequestFromNode(retryPr)), ...retryPrivacy };
+        return {
+          repo: loc.repo,
+          pr: { ...normalizePullRequest(mapGhPullRequestFromNode(retryPr)), ...retryPrivacy },
+        };
       }
 
       await drainFollowUpPages((query, variables) => graphql(lease, query, variables), pr);
@@ -2892,7 +3006,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         typeof res.data?.repository?.isPrivate === "boolean"
           ? { isPrivate: res.data.repository.isPrivate }
           : {};
-      return { ...normalizePullRequest(mapGhPullRequestFromNode(pr)), ...privacy };
+      return { repo, pr: { ...normalizePullRequest(mapGhPullRequestFromNode(pr)), ...privacy } };
     };
 
     /**
@@ -2927,12 +3041,14 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     /**
      * The refresh-indicator poller's call: over HTTP GraphQL with gh parity.
      * Async so a slow/offline gh never blocks the request path that schedules it.
+     * `answer` turns the status into what the caller takes, inside this one async body.
      */
-    const pullRequestStatusFor = async (
+    const readPullRequestStatus = async <T>(
       repo: string,
       number: number,
-      opts?: { expectedPrId?: string },
-    ): Promise<PullRequestStatus> => {
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
+      answer: (status: PullRequestStatus) => T,
+    ): Promise<T> => {
       const parsed = splitRepoName(repo);
       const owner = parsed?.owner ?? repo.split("/")[0]!;
       const repoName = parsed?.repo ?? repo.split("/")[1]!;
@@ -2944,11 +3060,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         number,
       });
 
-      const pr = unwrapPr(res);
+      // As the PR's provider supports it, before anything derives from it.
+      const pr = narrowProviderData(unwrapPr(res), opts.capabilities);
       if (!pr) {
         throw new Error(`Pull request status ${repo}#${number} not found`);
       }
-      if (opts?.expectedPrId && pr.id !== opts.expectedPrId) {
+      if (opts.expectedPrId && pr.id !== opts.expectedPrId) {
         const loc = await resolvePrLocation(lease, opts.expectedPrId);
         const retryParsed = splitRepoName(loc.repo);
         const retryRes = await graphql<RawPullRequestData>(lease, PR_STATUS_QUERY, {
@@ -2956,28 +3073,55 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           repo: retryParsed?.repo ?? loc.repo.split("/")[1]!,
           number: loc.number,
         });
-        const retryPr = unwrapPr(retryRes);
+        const retryPr = narrowProviderData(unwrapPr(retryRes), opts.capabilities);
         if (!retryPr || retryPr.id !== opts.expectedPrId) {
           throw new RepositoryMovedError("repository moved");
         }
         await drainFollowUpPages((query, variables) => graphql(lease, query, variables), retryPr);
         const retryStatus = normalizePullRequestStatus(mapGhPullRequestStatusFromNode(retryPr));
         enrichStatusWithStack(retryStatus, retryPr);
-        return retryStatus;
+        return answer(retryStatus);
       }
 
       await drainFollowUpPages((query, variables) => graphql(lease, query, variables), pr);
       const status = normalizePullRequestStatus(mapGhPullRequestStatusFromNode(pr));
       enrichStatusWithStack(status, pr);
-      return status;
+      return answer(status);
     };
+
+    /** A PR's status as GitHub answers it. */
+    const pullRequestStatusFor = (
+      repo: string,
+      number: number,
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
+    ): Promise<PullRequestStatus> => readPullRequestStatus(repo, number, opts, (status) => status);
+
+    /**
+     * A PR's status in the poller's shape. Mapped inside the read itself, not in a step after
+     * it: the answer settles exactly when the bare status read does, so the reads a write
+     * starts after its status read (its own review reread) keep their place ahead of the
+     * background reads already waiting, as they do on the rate limit.
+     */
+    const pullRequestObservationFor = (
+      repo: string,
+      number: number,
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
+    ): Promise<PrStatus> =>
+      readPullRequestStatus(repo, number, opts, (status) =>
+        pollObservationFrom(status, opts.capabilities),
+      );
 
     /**
      * Pull request resolution for bare numbers, URLs, branches, owner:branch, or no-target (current branch).
      * URLs and numbers are parsed locally; branches, owner:branch, and current branch use findPullRequest.
-     * All PR fetching goes over HTTP GraphQL via pullRequestFor.
+     * All PR fetching goes over HTTP GraphQL via pullRequestLocated. Answers the PR with the
+     * repo (`owner/repo`) it was read from.
      */
-    const pullRequest = async (target?: string): Promise<PullRequest> => {
+    const pullRequest = async (
+      target: string | undefined,
+      opts: { capabilities: ProviderCapabilities },
+    ): Promise<{ repo: string; pr: PullRequest }> => {
+      const read = (repo: string, number: number) => pullRequestLocated(repo, number, opts);
       const trimmed = target?.trim();
       if (!trimmed) {
         const repo = await currentRepo();
@@ -3002,17 +3146,17 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         if (!found) {
           throw new SubjectNotFoundError(`no pull requests found for branch "${qualifiedHeadRef}"`);
         }
-        return pullRequestFor(repo, found.number);
+        return read(repo, found.number);
       }
 
       const origin = account.host().web;
       let parsed = parsePrRef(trimmed, { origin });
-      if (!parsed && /^#?\d+$/.test(trimmed)) {
+      if (!parsed && isBareNumber(trimmed)) {
         const repo = await currentRepo();
         parsed = parsePrRef(trimmed, { origin, currentRepo: repo });
       }
       if (parsed) {
-        return pullRequestFor(`${parsed.owner}/${parsed.repo}`, parsed.number);
+        return read(`${parsed.owner}/${parsed.repo}`, parsed.number);
       }
       // A link that is not a PR on this host is never a branch name: split at its scheme's
       // colon it would be looked up as `owner:branch`.
@@ -3051,7 +3195,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       if (!found) {
         throw new SubjectNotFoundError(`no pull requests found for branch "${trimmed}"`);
       }
-      return pullRequestFor(repo, found.number);
+      return read(repo, found.number);
     };
 
     /* --------------------------------------------------------------- PR search
@@ -3162,7 +3306,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
     const searchNodeToEntry = (
       node: WireSearchNode | null,
-    ): { row: BrowsePrRow; singleReady: boolean } | null => {
+    ): { row: BrowsePrRow<PrRef, PrStackSummaryRead>; singleReady: boolean } | null => {
       const base = finderNodeToRow(node);
       if (!base || !node) return null;
       const headCommit = node.commits?.nodes?.[0]?.commit;
@@ -3183,7 +3327,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           if (!reviewer) return [];
           const asCodeOwner = request?.asCodeOwner === true;
           if (reviewer.login) return [{ login: reviewer.login, asCodeOwner }];
-          return reviewer.slug ? [{ team: reviewer.slug, asCodeOwner }] : [];
+          // A team requested on a PR belongs to the repo's owner: name it in full
+          // (`org/slug`), so no reader has to take the owner apart from a repo path.
+          return reviewer.slug ? [{ team: `${base.owner}/${reviewer.slug}`, asCodeOwner }] : [];
         },
       );
       const latestReviews = (node.latestReviews?.nodes ?? []).flatMap((entry) =>
@@ -3220,7 +3366,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         hasChangesRequestedReview,
         checks: graphqlRollupToChecksOverall(checks),
       });
-      const row: BrowsePrRow = {
+      const row: BrowsePrRow<PrRef, PrStackSummaryRead> = {
         ...base,
         source: "scope",
         createdAt: node.createdAt ?? "",
@@ -3298,7 +3444,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const runSearch = async (
       lease: Lease,
       request: PrSearchRequest,
-    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr>> => {
+      capabilities: ProviderCapabilities,
+    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>> => {
       const selection = request.selection ?? "browse";
       const first = Math.min(Math.max(request.first ?? 25, 1), MAX_SEARCH_PAGE);
       const query =
@@ -3321,6 +3468,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       );
       const search = data?.search;
       if (!search) throw new Error("GraphQL returned no search results");
+      // Each row as the provider supports it, before anything derives from it.
+      const nodes = (search.nodes ?? []).map((node) => narrowProviderData(node, capabilities));
       const pageInfo = search.pageInfo;
       const rawRate = data?.rateLimit;
       const rateLimit =
@@ -3336,14 +3485,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       };
       if (selection === "finder") {
         return {
-          rows: (search.nodes ?? []).flatMap((node) => finderNodeToRow(node) ?? []),
+          rows: nodes.flatMap((node) => finderNodeToRow(node) ?? []),
           ...tail,
         };
       }
       return {
-        rows: resolveBrowseStackReadiness(
-          (search.nodes ?? []).flatMap((node) => searchNodeToEntry(node) ?? []),
-        ),
+        rows: resolveBrowseStackReadiness(nodes.flatMap((node) => searchNodeToEntry(node) ?? [])),
         ...tail,
       };
     };
@@ -3382,28 +3529,37 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
     function searchPrs(
       request: PrSearchRequest & { selection: "finder" },
-    ): Promise<PrSearchResult<SearchResultPr>>;
+      capabilities: ProviderCapabilities,
+    ): Promise<PrSearchResult<SearchResultPr<PrRef>>>;
     function searchPrs(
       request: PrSearchRequest & { selection?: "browse" },
+      capabilities: ProviderCapabilities,
     ): Promise<PrSearchResult>;
     function searchPrs(
       request: PrSearchRequest,
-    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr>>;
+      capabilities: ProviderCapabilities,
+    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>>;
     async function searchPrs(
       request: PrSearchRequest,
-    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr>> {
+      capabilities: ProviderCapabilities,
+    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>> {
       const lease = await getLease();
       const key = `${lease.generation}:${searchKey(request)}`;
-      const pending = inflightSearches.get(key);
+      // Shared only between askers reading with the same column.
+      const inflight = inflightSearchesOf(capabilities);
+      const pending = inflight.get(key);
       if (pending) return pending;
-      const promise = runSearch(lease, request).finally(() => {
-        if (inflightSearches.get(key) === promise) inflightSearches.delete(key);
+      const promise = runSearch(lease, request, capabilities).finally(() => {
+        if (inflight.get(key) === promise) inflight.delete(key);
       });
-      inflightSearches.set(key, promise);
+      inflight.set(key, promise);
       return promise;
     }
 
-    const listPullRequests = async (limit = 30): Promise<PullRequestListItem[]> => {
+    const listPullRequests = async (
+      capabilities: ProviderCapabilities,
+      limit = 30,
+    ): Promise<PullRequestListItem[]> => {
       const repo = await currentRepo();
       const parsed = splitRepoName(repo);
       const owner = parsed?.owner ?? repo.split("/")[0]!;
@@ -3427,7 +3583,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         for (const rawNode of nodes) {
           if (!rawNode || seen.has(rawNode.number)) continue;
           seen.add(rawNode.number);
-          results.push(mapGhPullRequestListItem(rawNode));
+          results.push(mapGhPullRequestListItem(narrowProviderData(rawNode, capabilities)));
           if (results.length === limit) break;
         }
 
@@ -3474,11 +3630,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           pageInfo{hasNextPage endCursor}
           nodes{path viewerViewedState}
         }
+        id
       }
     }
   }`;
 
-    const viewedStates = async (repo: string, number: number): Promise<ViewedStatesMap> => {
+    const viewedStates = async (repo: string, number: number): Promise<ViewedStatesRead> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const pages = await graphqlPages<ViewedStatesPage["data"]>(lease, VIEWED_STATES_QUERY, {
@@ -3486,7 +3643,10 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         name,
         number,
       });
-      return flattenViewedStates(pages);
+      return {
+        pullRequestIds: viewedStatesPullRequestIds(pages),
+        states: flattenViewedStates(pages),
+      };
     };
 
     /* --------------------------------------------------- native review support
@@ -3647,7 +3807,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       value: unknown,
       asOf: string,
     ):
-      | (PrIdentity & {
+      | (PrIdentity<PrStackRead> & {
           headRefOid: string;
           selfReady?: boolean;
           stackLayers?: StackLayerMergeFacts[];
@@ -3696,7 +3856,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * Detailed identity outcomes per ref, mapping aliases and classifying NOT_FOUND vs other errors.
      */
     const pullRequestIdentitiesDetailed = async (
-      refs: readonly PrRefPayload[],
+      refs: readonly PrRef[],
+      capabilities: ProviderCapabilities,
     ): Promise<DetailedIdentitiesResult> => {
       if (refs.length === 0) return { byKey: {} };
       if (refs.length > MAX_IDENTITY_ALIASES) {
@@ -3720,10 +3881,14 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
       refs.forEach((ref, index) => {
         const aliasKey = `p${index}`;
-        const key = `${ref.owner}/${ref.repo}#${ref.number}`;
+        const key = legacyKeyAsGiven(ref);
         const aliasErrors = errors.filter((e) => e.path?.[0] === aliasKey);
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- identity alias mapping
-        const alias = dataRecord[aliasKey] as WireIdentityAlias | undefined;
+        // Each alias as the provider supports it, before anything derives from it.
+        const alias = narrowProviderData(
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- identity alias mapping
+          dataRecord[aliasKey] as WireIdentityAlias | undefined,
+          capabilities,
+        );
 
         if (aliasErrors.length > 0) {
           const isNodeNull =
@@ -3927,6 +4092,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const drainThreadComments = async (
       lease: Lease,
       thread: WireReviewThread,
+      capabilities: ProviderCapabilities,
     ): Promise<DrainedComments> => {
       const comments = [...thread.comments.nodes];
       // Older fixtures/responses without pageInfo mean "one page" — `?.` keeps them whole.
@@ -3944,7 +4110,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
             threadId: thread.id,
             endCursor: pageInfo.endCursor,
           });
-          const connection = page.data?.node?.comments;
+          const connection = narrowProviderData(page.data?.node?.comments, capabilities);
           if (!connection) {
             // node(id:) answered but not with a review thread — deleted mid-drain
             // or an API oddity; either way the remainder is unreachable.
@@ -3969,14 +4135,15 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const listReviewThreads = async (
       repo: string,
       number: number,
+      capabilities: ProviderCapabilities,
     ): Promise<ReviewThreadPayload[]> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
-      const pages = await graphqlPages<ThreadsPage["data"]>(lease, THREADS_QUERY, {
-        owner,
-        name,
-        number,
-      });
+      // As the PR's provider supports it, before anything derives from it.
+      const pages = narrowProviderData(
+        await graphqlPages<ThreadsPage["data"]>(lease, THREADS_QUERY, { owner, name, number }),
+        capabilities,
+      );
       const threads = pages.flatMap(
         (page) => page.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [],
       );
@@ -3984,7 +4151,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       // Serial on purpose: overflowing threads are rare, and one request at a
       // time is the politest way to drain the odd 100+-comment monster.
       for (const thread of threads) {
-        const drained = await drainThreadComments(lease, thread);
+        const drained = await drainThreadComments(lease, thread, capabilities);
         // The ROOT comment carries the thread's own anchor provenance: the commit
         // it was written against and GitHub's snippet of that diff. Replies share
         // the anchor, so the first comment is the thread's.
@@ -4038,14 +4205,19 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const listConversationComments = async (
       repo: string,
       number: number,
+      capabilities: ProviderCapabilities,
     ): Promise<ConversationCommentPayload[]> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
-      const pages = await graphqlPages<ConversationPage["data"]>(lease, CONVERSATION_QUERY, {
-        owner,
-        name,
-        number,
-      });
+      // As the PR's provider supports it, before anything derives from it.
+      const pages = narrowProviderData(
+        await graphqlPages<ConversationPage["data"]>(lease, CONVERSATION_QUERY, {
+          owner,
+          name,
+          number,
+        }),
+        capabilities,
+      );
       return pages
         .flatMap((page) => page.data?.repository?.pullRequest?.comments?.nodes ?? [])
         .map((comment) => {
@@ -4384,14 +4556,22 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
 
     /** Every timeline event on the PR (see `TimelineEventPayload`), oldest first. */
-    const listTimeline = async (repo: string, number: number): Promise<TimelineEventPayload[]> => {
+    const listTimeline = async (
+      repo: string,
+      number: number,
+      capabilities: ProviderCapabilities,
+    ): Promise<TimelineEventPayload[]> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
-      const pages = await graphqlPages<WireTimelinePage["data"]>(lease, TIMELINE_QUERY, {
-        owner,
-        name,
-        number,
-      });
+      // As the PR's provider supports it, before anything derives from it.
+      const pages = narrowProviderData(
+        await graphqlPages<WireTimelinePage["data"]>(lease, TIMELINE_QUERY, {
+          owner,
+          name,
+          number,
+        }),
+        capabilities,
+      );
       const nodes = pages.flatMap(
         (page) => page.data?.repository?.pullRequest?.timelineItems?.nodes ?? [],
       );
@@ -4402,6 +4582,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
       reviews(states:[PENDING],first:1){nodes{id body}}
+      id
     }
   }
 }`;
@@ -4409,7 +4590,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     interface PendingPage {
       data: {
         repository: {
-          pullRequest: { reviews: { nodes: { id: string; body: string }[] } };
+          pullRequest: { id?: string; reviews: { nodes: { id: string; body: string }[] } };
         };
       };
     }
@@ -4510,8 +4691,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const newestViewerReview = (
       nodes: readonly ViewerReviewNode[],
       others: readonly string[],
-    ): ViewerReview | null => {
-      let review: ViewerReview | null = null;
+    ): LastOwnReview | null => {
+      let review: LastOwnReview | null = null;
       for (const node of nodes) {
         const author = node.author?.login;
         const by = node.viewerDidAuthor
@@ -4624,7 +4805,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repo: string,
       number: number,
       requested: readonly string[] = [],
-    ): Promise<ViewerReviewLookup> => {
+    ): Promise<ReviewHistory> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const page = await graphql<ViewerReviewsPage["data"]>(lease, VIEWER_REVIEWS_QUERY, {
@@ -4709,9 +4890,16 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * The viewer's PENDING review, or null. Pending reviews are only visible to
      * their author, so `reviews(states:[PENDING])` can only ever return ours.
      */
+    /**
+     * The viewer's pending review on pull request `changeId`, read at its address
+     * `repo`/`number`. A pending review there is answered only when the pull request at that
+     * address is `changeId`: one on another pull request now at the address is never joined
+     * (`PendingReviewElsewhereError`).
+     */
     const getPendingReview = async (
       repo: string,
       number: number,
+      changeId: string,
     ): Promise<PendingReviewPayload | null> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
@@ -4720,7 +4908,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         name,
         number,
       });
-      return page.data.repository.pullRequest.reviews.nodes[0] ?? null;
+      const atAddress = page.data.repository.pullRequest;
+      const pending = atAddress.reviews.nodes[0] ?? null;
+      if (pending && atAddress.id !== changeId) {
+        throw new PendingReviewElsewhereError(repo, number);
+      }
+      return pending;
     };
 
     /**
@@ -4878,29 +5071,30 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const refusingOutsideDiff =
       (input: { side: Side; line: number }) =>
       (error: unknown): never => {
-        throw isLineUnresolvedError(error) ? new LineOutsideDiffError(input) : error;
+        throw isLineUnresolvedError(error) ? lineOutsideDiff(input) : error;
       };
 
     /**
-     * Starts the viewer's pending review WITH its first LINE thread, in one
-     * mutation: a line GitHub refuses then leaves no empty pending review behind
-     * (which would also withhold "Add single comment" until discarded). Returns
-     * the review's id.
+     * Starts the viewer's pending review WITH its first LINE thread (and its
+     * overall `body`, when given), in one mutation: a line GitHub refuses then
+     * leaves no empty pending review behind (which would also withhold "Add
+     * single comment" until discarded). Returns the review's id.
      */
     const createPendingReviewWithThread = async (
       pullRequestId: string,
       input: AddReviewThreadInput & { subjectType: "LINE" },
+      body = "",
     ): Promise<string> => {
-      const { path, line, side, startLine, startSide, body } = input;
+      const { path, line, side, startLine, startSide } = input;
       const thread: DraftReviewThreadInput = {
         path,
         line,
         side,
         ...(startLine !== undefined ? { startLine } : {}),
         ...(startSide !== undefined ? { startSide } : {}),
-        body,
+        body: input.body,
       };
-      const review = await createPendingReviewWithThreads(pullRequestId, "", [thread]).catch(
+      const review = await createPendingReviewWithThreads(pullRequestId, body, [thread]).catch(
         refusingOutsideDiff(input),
       );
       return review.id;
@@ -4982,7 +5176,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       }
       const thread = result.data.addPullRequestReviewThread.thread;
       if (thread === null) {
-        if (input.subjectType === "LINE") throw new LineOutsideDiffError(input);
+        mutationNotApplied();
+        if (input.subjectType === "LINE") throw lineOutsideDiff(input);
         throw new Error(
           `GitHub didn't accept a comment on ${path}: it isn't one of this pull request's files.`,
         );
@@ -5304,6 +5499,29 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     /**
      * Reads the pull request's current body description.
      */
+    /** The node id of the pull request review thread `threadId` is on; null when it names none. */
+    const reviewThreadPullRequest = async (threadId: string): Promise<string | null> => {
+      const lease = await getLease();
+      const response = await graphql<{
+        node?: { pullRequest?: { id?: string } | null } | null;
+      }>(
+        lease,
+        `
+          query ReviewThreadPullRequest($id: ID!) {
+            node(id: $id) {
+              ... on PullRequestReviewThread {
+                pullRequest {
+                  id
+                }
+              }
+            }
+          }
+        `,
+        { id: threadId },
+      );
+      return response.data?.node?.pullRequest?.id ?? null;
+    };
+
     const getPullRequestBody = async (pullRequestId: string): Promise<string> => {
       const lease = await getLease();
       const response = await graphql<{
@@ -5444,7 +5662,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
     /**
      * One PR commit's raw check-rollup contexts, exactly the same wire shape
-     * `statusCheckRollup` already uses (see `StatusCheckRollupItem`) — so
+     * `statusCheckRollup` already uses (see `GhRollupItem`) — so
      * `checks.computeChecksRollup` normalizes a commit's own checks with the
      * IDENTICAL logic already tested for the header's chip, no second
      * "what counts as failing" decision to keep in sync.
@@ -5454,7 +5672,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
                   ... on StatusContext{ context state targetUrl createdAt }`;
 
     interface CommitChecksContextConnection {
-      nodes: StatusCheckRollupItem[];
+      nodes: GhRollupItem[];
       pageInfo?: WirePageInfo;
     }
 
@@ -5494,7 +5712,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * the commit's node `id` — see `github.commitChecksRollups`'s doc. GitHub's
      * `... on CheckRun`/`... on StatusContext` fragments land on the exact same
      * field names `statusCheckRollup`'s flattened `gh pr view --json` shape
-     * already uses, so `StatusCheckRollupItem`/`normalizeCheck` need no
+     * already uses, so `GhRollupItem`/`normalizeCheck` need no
      * per-commit variant.
      */
     const COMMIT_CHECKS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
@@ -5549,11 +5767,11 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const drainCommitChecksRollups = async (
       repo: string,
       number: number,
-      firstPage: ReadonlyMap<string, StatusCheckRollupItem[] | null>,
+      firstPage: ReadonlyMap<string, readonly GhRollupItem[] | null>,
       cursor: CommitChecksCursor,
-    ): Promise<Map<string, StatusCheckRollupItem[] | null>> => {
+    ): Promise<Map<string, GhRollupItem[] | null>> => {
       const { owner, name } = splitRepo(repo);
-      const merged = new Map<string, StatusCheckRollupItem[] | null>();
+      const merged = new Map<string, GhRollupItem[] | null>();
       for (const [oid, items] of firstPage) {
         merged.set(oid, items ? [...items] : null);
       }
@@ -5611,17 +5829,17 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repo: string,
       number: number,
       options: { firstPageOnly: true },
-    ): Promise<CommitChecksFirstPage>;
+    ): Promise<GhCommitChecksFirstPage>;
     function commitChecksRollups(
       repo: string,
       number: number,
       options?: { firstPageOnly?: false },
-    ): Promise<Map<string, StatusCheckRollupItem[] | null>>;
+    ): Promise<Map<string, GhRollupItem[] | null>>;
     async function commitChecksRollups(
       repo: string,
       number: number,
       options?: { firstPageOnly?: boolean },
-    ): Promise<CommitChecksFirstPage | Map<string, StatusCheckRollupItem[] | null>> {
+    ): Promise<GhCommitChecksFirstPage | Map<string, GhRollupItem[] | null>> {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const firstPage = await graphql<CommitChecksPage["data"]>(lease, COMMIT_CHECKS_QUERY, {
@@ -5631,7 +5849,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       });
       const commitsConn = firstPage.data?.repository?.pullRequest?.commits;
       const firstNodes = commitsConn?.nodes ?? [];
-      const map = new Map<string, StatusCheckRollupItem[] | null>();
+      const map = new Map<string, GhRollupItem[] | null>();
       const pendingContexts: { oid: string; commitId: string; endCursor: string }[] = [];
       for (const node of firstNodes) {
         const rollup = node.commit.statusCheckRollup;
@@ -6157,18 +6375,20 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repo: string,
       number: number,
       base: string,
-      opts?: { expectedPrId?: string },
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
     ): Promise<MergeBoxWire> => {
       const lease = await getLease();
 
       const fetchBox = async (owner: string, name: string, num: number): Promise<MergeBoxWire> => {
+        const capabilities = opts.capabilities;
         const response = await graphql<MergeBoxWire>(lease, MERGE_BOX_QUERY, {
           owner,
           name,
           number: num,
           base,
         });
-        const data = response.data;
+        // As the PR's provider supports it, before the stack is paged or a target chosen.
+        const data = narrowProviderData(response.data, capabilities);
         const pr = data?.repository?.pullRequest;
         if (!data?.repository || !pr) {
           throw new SubjectNotFoundError(
@@ -6191,7 +6411,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
               number: num,
               after: pageInfo.endCursor,
             });
-            const more = next.data?.repository?.pullRequest?.stack?.entries;
+            // Every page's layers as the provider supports them, like the first page's.
+            const more = narrowProviderData(next.data, capabilities)?.repository?.pullRequest?.stack
+              ?.entries;
             entries.nodes = [...(entries.nodes ?? []), ...(more?.nodes ?? [])];
             pageInfo = more?.pageInfo ?? null;
           }
@@ -6201,7 +6423,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         // asked about the caller's guess; a stacked PR's trunk (or a retargeted base)
         // takes a second, targeted read (§3.1).
         const effectiveTarget = pr.stack?.baseRefName ?? pr.baseRefName;
-        if (effectiveTarget !== base) {
+        if (capabilities.mergeQueue && effectiveTarget !== base) {
           const queue = await graphql<{
             repository?: { mergeQueue: { id: string } | null } | null;
           }>(lease, MERGE_BOX_QUEUE_QUERY, { owner, name, branch: effectiveTarget });
@@ -6212,7 +6434,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
       const { owner, name } = splitRepo(repo);
       const wire = await fetchBox(owner, name, number);
-      if (opts?.expectedPrId && wire.repository?.pullRequest?.id !== opts.expectedPrId) {
+      if (opts.expectedPrId && wire.repository?.pullRequest?.id !== opts.expectedPrId) {
         const loc = await resolvePrLocation(lease, opts.expectedPrId);
         const retryLoc = splitRepo(loc.repo);
         const retryWire = await fetchBox(retryLoc.owner, retryLoc.name, loc.number);
@@ -6409,12 +6631,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
     /**
      * Every ref's queue status from ONE `gh api graphql` call, keyed by
-     * `owner/repo#number` lowercased (the poller's `refKey`). A PR GitHub could not
+     * `owner/repo#number` lowercased (the poller's `legacyKey`). A PR GitHub could not
      * answer is absent; the poller keeps its last observation for it.
      */
     const mergeQueueStatusFor = async (
-      refs: readonly PrRefPayload[],
-      options: { signal?: AbortSignal } = {},
+      refs: readonly PrRef[],
+      options: { signal?: AbortSignal; capabilities: ProviderCapabilities },
     ): Promise<Map<string, QueueStatus>> => {
       const statuses = new Map<string, QueueStatus>();
       if (refs.length === 0) return statuses;
@@ -6433,9 +6655,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       );
       const data = response.data ?? {};
       refs.forEach((ref, index) => {
-        const pr = data[`q${index}`]?.pullRequest;
-        if (pr)
-          statuses.set(`${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase(), queueStatusOf(pr));
+        // Each alias as the provider supports it, before anything derives from it.
+        const pr = narrowProviderData(data[`q${index}`]?.pullRequest, options.capabilities);
+        if (pr) statuses.set(legacyKey(ref), queueStatusOf(pr));
       });
       return statuses;
     };
@@ -6700,9 +6922,10 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       reachRead,
       repoInvolvement,
       pullRequest,
-      pullRequestFor,
+      pullRequestLocated,
       drainPullRequestCommits,
       pullRequestStatusFor,
+      pullRequestObservationFor,
       searchPrs,
       listPullRequests,
       setViewed,
@@ -6730,6 +6953,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       updateReviewComment,
       deleteReviewComment,
       replyToThread,
+      reviewThreadPullRequest,
       resolveReviewThread,
       unresolveReviewThread,
       getPullRequestBody,
@@ -6797,25 +7021,56 @@ export interface GitHubContext {
   identities: IdentityContexts;
 }
 
+export interface AccountStores {
+  fingerprints: FingerprintStore;
+  settings: SettingsStore;
+  secrets: SecretStore;
+  /** Prior state on disk: whether the state dir holds `fingerprints.json`. */
+  hasPriorState: () => boolean;
+}
+
+/**
+ * Where `host`'s account keeps its settings, fingerprints and credentials: files under
+ * its state dir, credentials in `keychain` (default the OS keychain through
+ * `Bun.secrets`; `null`, the credentials file). Each of `overrides` replaces its store.
+ */
+export const accountStores = (
+  host: string,
+  overrides: Partial<AccountStores> & { keychain?: BunSecrets | null } = {},
+): AccountStores => {
+  const stateRoot = storageRoot("state", host);
+  const fingerprintsPath = join(stateRoot, "fingerprints.json");
+  return {
+    fingerprints: overrides.fingerprints ?? fileFingerprintStore(fingerprintsPath),
+    settings: overrides.settings ?? fileSettingsStore(accountSettingsPath(host)),
+    secrets:
+      overrides.secrets ??
+      createSecretStore({
+        secrets:
+          overrides.keychain !== undefined
+            ? overrides.keychain
+            : // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+              ((globalThis as Record<string, unknown>).Bun as { secrets: BunSecrets })?.secrets,
+        fallbackPath: join(stateRoot, "credentials.json"),
+        keychainLockPath: join(userStateDir(), "credentials.lock"),
+        isServiceUnavailable: defaultIsServiceUnavailable,
+      }),
+    hasPriorState: overrides.hasPriorState ?? (() => existsSync(fingerprintsPath)),
+  };
+};
+
 export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHubContext => {
   const host = options?.host ?? "github.com";
   const connectivity = options?.connectivity ?? createConnectivity();
   const scope = options?.scope ? options.scope : createDisposerScope();
-  const fingerprintsPath = join(storageRoot("state", host), "fingerprints.json");
-  const fingerprints = options?.fingerprints ?? fileFingerprintStore(fingerprintsPath);
-  const settings = options?.settings ?? fileSettingsStore(accountSettingsPath(host));
-  const secrets =
-    options?.secrets ??
-    createSecretStore({
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-      secrets: ((globalThis as Record<string, unknown>).Bun as { secrets: BunSecrets })?.secrets,
-      fallbackPath: join(storageRoot("state", host), "credentials.json"),
-      keychainLockPath: join(userStateDir(), "credentials.lock"),
-      isServiceUnavailable: defaultIsServiceUnavailable,
-    });
+  const { fingerprints, settings, secrets, hasPriorState } = accountStores(host, {
+    ...(options?.fingerprints ? { fingerprints: options.fingerprints } : {}),
+    ...(options?.settings ? { settings: options.settings } : {}),
+    ...(options?.secrets ? { secrets: options.secrets } : {}),
+    ...(options?.hasPriorState ? { hasPriorState: options.hasPriorState } : {}),
+  });
   const readToken = options?.readGhToken ?? readGhToken;
   const ghAccounts = options?.listGhAccounts ?? listGhAccounts;
-  const hasPriorState = options?.hasPriorState ?? (() => existsSync(fingerprintsPath));
   const viewerTimeoutMs = options?.viewerTimeoutMs ?? 10_000;
 
   /**

@@ -4,6 +4,8 @@
 // range assembly — the file list must equal `git diff <reviewedOid>..<head>`,
 // with blobs (and so reviewed state) resolved at head.
 
+import { editSessionPr, sessionChangeOf } from "./helpers/sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -36,7 +38,7 @@ import {
   rangeView,
 } from "../src/review.ts";
 import { applyReviewWrite } from "../src/reviewWrites.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { requireCommit, requireSince } from "../src/scope.ts";
 import {
   createScopeDeps,
@@ -66,7 +68,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners, revie
     owners ?? testOwners(),
     typeof reviewDeps === "function"
       ? (ref) => ({ scope, ...reviewDeps(ref) })
-      : { scope, youLogins: () => undefined, ...reviewDeps },
+      : { scope, youLogins: () => undefined, capabilities: PROVIDER_COLUMNS.github, ...reviewDeps },
   );
 };
 
@@ -136,25 +138,28 @@ const fakeSession = (
   base: string,
   head: string,
   commits: { oid: string }[],
-): Session => {
+): GitHubSession => {
   const scope = createDisposerScope();
   const account = fakeAccount();
   return {
     repo: "o/r",
     // Only `.commits` and `.id` are read off the PR here.
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
+    ...sessionChangeOf({ id: "PR_kwDO_fake", number: 1, commits } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head,
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 };
 
 const sessionDeps = (gh: FakeGitHub) => ({
+  capabilities: PROVIDER_COLUMNS.github,
   github: gh.github,
   connectivity: gh.connectivity,
   baseChangeDeps: createBaseChangeDeps({
@@ -302,7 +307,12 @@ void test("attachLastReview diffs from the reviewed commit when the strip lists 
   t.after(resetConnectivity);
   const { root, base, c1, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
-  session.pr.latestReviews = [latestReview("octocat", "CHANGES_REQUESTED", "2026-08-31T10:00:00Z")];
+  editSessionPr(session, {
+    reviewRequests: [],
+    latestReviews: [latestReview("octocat", "CHANGES_REQUESTED", "2026-08-31T10:00:00Z")],
+    headRefOid: c3,
+    reviewDecision: null,
+  });
   const gh = fakeGitHub(t);
   session.deps = sessionDeps(gh);
   gh.respondWhen(
@@ -327,7 +337,12 @@ void test("attachLastReview anchors on the query's newest review, never the revi
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
   // The strip still lists the older review (it lags a fresh submission); the
   // anchor reads only the query, so it moves to c3 regardless.
-  session.pr.latestReviews = [latestReview("octocat")];
+  editSessionPr(session, {
+    reviewRequests: [],
+    latestReviews: [latestReview("octocat")],
+    headRefOid: c3,
+    reviewDecision: null,
+  });
   const gh = fakeGitHub(t);
   session.deps = sessionDeps(gh);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c3 } })]));

@@ -1,0 +1,5 @@
+{
+  "author": "maya-lin",
+  "at": "2026-11-04T09:15:00Z",
+  "message": "feat(auth): bootstrap bearer token guard and claim schema"
+}

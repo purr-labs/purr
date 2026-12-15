@@ -6,25 +6,39 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { PrActingPayload } from "@purr/api-types";
+import { prApiPath, type PrActingPayload, type PrRefPayload } from "@purr/api-types";
 
 import { DiscardedResponseError, post, resetAccountRevisionForTests, send } from "../api.ts";
 import { actingKey, ensureActing, installPrScope } from "../queries/acting.ts";
+import { resolvePrKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { settleIdentityAnswer, useUi } from "../store.ts";
-import { fixtureRef } from "../test/fixtures.tsx";
+import { testRef } from "../test/fixtures.tsx";
 import { IdentityWriteQuestion } from "./IdentityWriteQuestion.tsx";
 
-const PR = "/api/pr/octo/purr/7";
+// PR scoping reads a provider-named locator (one holding a colon) from the path.
+const ref = { ...testRef(7, { locator: "test:L7" }), needsAccount: true };
+
+/** The server has read `ref`'s locator: the change is opened as an account. */
+const resolvedRef = (resolved: PrRefPayload): void => {
+  queryClient.setQueryData(resolvePrKey("locator", resolved.locator), { ref: resolved });
+};
+const PR = prApiPath(ref);
+
+const scopes: PrActingPayload["scopes"] = {
+  repo: { key: "octo/purr", label: "octo/purr" },
+  owner: { key: "octo", label: "octo" },
+};
 
 configure({ asyncUtilTimeout: 5000 });
 
 const unanswered: PrActingPayload = {
-  userId: "u-octo",
+  identityKey: "u-octo",
   login: "octocat",
   revision: "rev-octo",
-  notice: { reason: "default", from: { userId: "u-hubot", login: "hubot" } },
-  choices: [{ userId: "u-mona", login: "mona" }],
+  scopes,
+  notice: { reason: "default", from: { identityKey: "u-hubot", login: "hubot" } },
+  choices: [{ identityKey: "u-mona", login: "mona" }],
 };
 
 const json = (status: number, body: unknown, rev: string | null): Response =>
@@ -77,10 +91,17 @@ const stubFetch = (write: (call: Call) => Response, answer: PrActingPayload = un
         return Promise.resolve(json(200, answer, answer.revision));
       if (url === `${PR}/acting` && call.method === "PUT") {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
-        const { userId } = call.body as { userId: string };
+        const { identityKey } = call.body as { identityKey: string };
         const switched: PrActingPayload =
-          userId === "u-mona"
-            ? { userId, login: "mona", revision: "rev-mona", notice: null, choices: [] }
+          identityKey === "u-mona"
+            ? {
+                identityKey,
+                login: "mona",
+                revision: "rev-mona",
+                notice: null,
+                choices: [],
+                scopes,
+              }
             : { ...answer, notice: null };
         return Promise.resolve(json(200, switched, switched.revision));
       }
@@ -103,8 +124,9 @@ const callsTo = (url: string): Call[] => calls.filter((call) => call.url === url
 /** The tab's answer becomes an unanswered guess, as a routed tab's first answer is. */
 const asGuess = async (): Promise<void> => {
   queryClient.clear();
+  resolvedRef(ref);
   stubFetch(refusedFirst(), guess);
-  await ensureActing(fixtureRef);
+  await ensureActing(ref);
 };
 
 const mount = (): void => {
@@ -118,9 +140,10 @@ const mount = (): void => {
 beforeEach(async () => {
   calls = [];
   useUi.setState({ pendingIdentityQuestion: null });
+  resolvedRef(ref);
   uninstall = installPrScope();
   stubFetch(refusedFirst());
-  await ensureActing(fixtureRef);
+  await ensureActing(ref);
 });
 
 afterEach(() => {
@@ -155,7 +178,7 @@ describe("the identity write question", () => {
 
     await expect(write).resolves.toEqual({ url: `${PR}/review/comments` });
     const puts = callsTo(`${PR}/acting`).filter((call) => call.method === "PUT");
-    expect(puts.map((call) => call.body)).toEqual([{ userId: "u-octo" }]);
+    expect(puts.map((call) => call.body)).toEqual([{ identityKey: "u-octo" }]);
     const sent = callsTo(`${PR}/review/comments`);
     expect(sent).toHaveLength(2);
     expect(sent.map((call) => call.revision)).toEqual(["rev-octo", "rev-octo"]);
@@ -190,9 +213,7 @@ describe("the identity write question", () => {
     // Never re-routed: the write went out once, as the identity it named.
     expect(callsTo(`${PR}/review/comments`)).toHaveLength(1);
     await waitFor(() =>
-      expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.userId).toBe(
-        "u-mona",
-      ),
+      expect(queryClient.getQueryData<PrActingPayload>(actingKey(ref))?.identityKey).toBe("u-mona"),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
@@ -209,8 +230,9 @@ describe("the identity write question", () => {
   });
 
   it("a late Post as resolution after Cancel does not settle a second queued PR's question", async () => {
-    const PR2 = "/api/pr/octo/purr/8";
-    const ref2 = { ...fixtureRef, number: 8 };
+    const ref2 = testRef(8, { locator: "test:L8" });
+    const PR2 = prApiPath(ref2);
+    resolvedRef(ref2);
     let resolveFirstPut!: () => void;
     const firstPut = new Promise<void>((resolve) => {
       resolveFirstPut = resolve;
@@ -258,12 +280,14 @@ describe("the identity write question", () => {
     await expect(first).rejects.toBeInstanceOf(DiscardedResponseError);
 
     // PR 8's queued question opens next.
-    await waitFor(() => expect(useUi.getState().pendingIdentityQuestion?.pr.number).toBe(8));
+    await waitFor(() =>
+      expect(useUi.getState().pendingIdentityQuestion?.pr.locator).toBe(ref2.locator),
+    );
 
     // PR 7's late PUT resolves: it must NOT settle PR 8's open question.
     resolveFirstPut();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(useUi.getState().pendingIdentityQuestion?.pr.number).toBe(8);
+    expect(useUi.getState().pendingIdentityQuestion?.pr.locator).toBe(ref2.locator);
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(callsTo(`${PR2}/review/comments`)).toHaveLength(1);
 
@@ -289,7 +313,7 @@ describe("the identity write question", () => {
     await expect(first).resolves.toEqual({ url: `${PR}/review/comments` });
     await expect(second).resolves.toEqual({ url: `${PR}/review/conversation` });
     const puts = callsTo(`${PR}/acting`).filter((call) => call.method === "PUT");
-    expect(puts.map((call) => call.body)).toEqual([{ userId: "u-octo" }]);
+    expect(puts.map((call) => call.body)).toEqual([{ identityKey: "u-octo" }]);
     expect(callsTo(`${PR}/review/comments`)).toHaveLength(2);
     expect(callsTo(`${PR}/review/conversation`)).toHaveLength(2);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -304,14 +328,14 @@ describe("the identity write question", () => {
     expect(
       within(scope).getByRole("radio", { name: "This tab" }).getAttribute("aria-checked"),
     ).toBe("true");
-    const repoRadio = within(scope).getByRole("radio", { name: "purr" });
+    const repoRadio = within(scope).getByRole("radio", { name: "octo/purr" });
     expect(repoRadio.getAttribute("title")).toBe("octo/purr");
     fireEvent.click(repoRadio);
     fireEvent.click(within(sheet).getByRole("button", { name: "Post as @octocat" }));
 
     await expect(write).resolves.toEqual({ url: `${PR}/review/comments` });
     const puts = callsTo(`${PR}/acting`).filter((call) => call.method === "PUT");
-    expect(puts.map((call) => call.body)).toEqual([{ userId: "u-octo", remember: "repo" }]);
+    expect(puts.map((call) => call.body)).toEqual([{ identityKey: "u-octo", remember: "repo" }]);
     const sent = callsTo(`${PR}/review/comments`);
     expect(sent.map((call) => call.revision)).toEqual(["rev-octo", "rev-octo"]);
   });
@@ -328,7 +352,7 @@ describe("the identity write question", () => {
 
     await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
     const puts = callsTo(`${PR}/acting`).filter((call) => call.method === "PUT");
-    expect(puts.map((call) => call.body)).toEqual([{ userId: "u-mona", remember: "owner" }]);
+    expect(puts.map((call) => call.body)).toEqual([{ identityKey: "u-mona", remember: "owner" }]);
     expect(callsTo(`${PR}/review/comments`)).toHaveLength(1);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
@@ -336,8 +360,9 @@ describe("the identity write question", () => {
   it("truncates long logins in the question title and Post button with full @login in title/aria-label and uses explicit scope labels", async () => {
     const longLogin = "the-octocat-has-a-remarkably-long-login";
     queryClient.clear();
+    resolvedRef(ref);
     stubFetch(refusedFirst(), { ...guess, login: longLogin });
-    await ensureActing(fixtureRef);
+    await ensureActing(ref);
     mount();
 
     const write = post(`${PR}/review/comments`, { body: "hi" });
@@ -362,8 +387,9 @@ describe("the identity write question", () => {
 
   it("IdentityWriteQuestion renders repo-involvement", async () => {
     queryClient.clear();
+    resolvedRef(ref);
     stubFetch(refusedFirst(), { ...guess, notice: { reason: "repo-involvement", from: null } });
-    await ensureActing(fixtureRef);
+    await ensureActing(ref);
     mount();
 
     const write = post(`${PR}/review/comments`, { body: "hi" });
@@ -385,6 +411,7 @@ describe("the identity write question", () => {
     const installGuess = async (): Promise<void> => {
       calls = [];
       queryClient.clear();
+      resolvedRef(ref);
       const refused = refusedFirst();
       vi.stubGlobal(
         "fetch",
@@ -401,22 +428,25 @@ describe("the identity write question", () => {
           }
           if (url === `${PR}/acting` && call.method === "PUT") {
             // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
-            const { userId, remember } = call.body as {
-              userId: string;
+            const { identityKey, remember } = call.body as {
+              identityKey: string;
               remember?: "repo" | "owner";
             };
-            const isMona = userId === "u-mona";
+            const isMona = identityKey === "u-mona";
             const login = isMona ? "mona" : "octocat";
             const revision = isMona ? "rev-mona" : "rev-octo";
             const answered: PrActingPayload = {
-              userId,
+              identityKey,
               login,
               revision,
+              scopes,
               notice: null,
-              choices: isMona ? [{ userId: "u-octo", login: "octocat" }] : writeAccessGuess.choices,
+              choices: isMona
+                ? [{ identityKey: "u-octo", login: "octocat" }]
+                : writeAccessGuess.choices,
               remembered:
                 remember !== undefined && !refuseRemember
-                  ? { scope: remember, userId, login }
+                  ? { scope: remember, identityKey, login }
                   : null,
               ...(refuseRemember && remember !== undefined ? { rememberRefused: true } : {}),
             };
@@ -425,7 +455,7 @@ describe("the identity write question", () => {
           return Promise.resolve(refused(call));
         }),
       );
-      await ensureActing(fixtureRef);
+      await ensureActing(ref);
     };
 
     useUi.setState({ toast: null });
@@ -440,7 +470,7 @@ describe("the identity write question", () => {
     expect(
       within(scopeGroup).getByRole("radio", { name: "This tab" }).getAttribute("aria-checked"),
     ).toBe("true");
-    const repoRadio = within(scopeGroup).getByRole("radio", { name: "purr" });
+    const repoRadio = within(scopeGroup).getByRole("radio", { name: "octo/purr" });
     expect(repoRadio.getAttribute("title")).toBe("octo/purr");
     fireEvent.click(repoRadio);
     expect(repoRadio.getAttribute("aria-checked")).toBe("true");
@@ -451,10 +481,10 @@ describe("the identity write question", () => {
       callsTo(`${PR}/acting`)
         .filter((call) => call.method === "PUT")
         .map((call) => call.body),
-    ).toEqual([{ userId: "u-octo", remember: "repo" }]);
-    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.remembered).toEqual({
+    ).toEqual([{ identityKey: "u-octo", remember: "repo" }]);
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(ref))?.remembered).toEqual({
       scope: "repo",
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
     });
     expect(useUi.getState().toast).toBeNull();
@@ -478,10 +508,10 @@ describe("the identity write question", () => {
       callsTo(`${PR}/acting`)
         .filter((call) => call.method === "PUT")
         .map((call) => call.body),
-    ).toEqual([{ userId: "u-mona", remember: "owner" }]);
-    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.remembered).toEqual({
+    ).toEqual([{ identityKey: "u-mona", remember: "owner" }]);
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(ref))?.remembered).toEqual({
       scope: "owner",
-      userId: "u-mona",
+      identityKey: "u-mona",
       login: "mona",
     });
     expect(callsTo(`${PR}/review/comments`)).toHaveLength(1);
@@ -493,7 +523,7 @@ describe("the identity write question", () => {
     const refusedRememberWrite = post(`${PR}/review/comments`, { body: "refused-remember" });
     sheet = await screen.findByRole("dialog");
     scopeGroup = within(sheet).getByRole("group", { name: "Remember" });
-    fireEvent.click(within(scopeGroup).getByRole("radio", { name: "purr" }));
+    fireEvent.click(within(scopeGroup).getByRole("radio", { name: "octo/purr" }));
     fireEvent.click(within(sheet).getByRole("button", { name: "Post as @octocat" }));
 
     await expect(refusedRememberWrite).resolves.toEqual({ url: `${PR}/review/comments` });

@@ -13,7 +13,7 @@ import type {
   DiffResponse,
   DiffShapeFile,
   DiffShapePayload,
-  PrRefPayload,
+  PrLocated,
   RangeViewPayload,
   SessionPayload,
 } from "@purr/api-types";
@@ -61,7 +61,7 @@ const diffRetry = (failures: number, error: unknown): boolean =>
   failures < 5;
 
 export const diffUrl = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   scope: string,
   path: string | null,
   context: number,
@@ -75,7 +75,7 @@ export const diffUrl = (
 };
 
 export const diffQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   scope: string,
   path: string,
@@ -124,7 +124,7 @@ export const diffQuery = (
 export const diffQueryOptions = diffQuery;
 
 export const diffSnippetQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   scope: string,
   path: string,
@@ -143,7 +143,7 @@ export const shapesByPath = (data: DiffShapePayload): ReadonlyMap<string, DiffSh
 };
 
 export const diffShapeQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   scope: string,
   head: string,
@@ -165,7 +165,7 @@ export const diffShapeQuery = (
   });
 
 export const bulkDiffQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   scope: string,
   context: number,
@@ -220,7 +220,7 @@ export const extractFileDiff = (
 };
 
 export const diffBulkQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   scope: string,
   paths: readonly string[],
@@ -265,7 +265,7 @@ export const diffBulkQuery = (
   });
 
 export const prefetchDiffs = async (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   scope: string,
   paths: readonly string[],
@@ -289,7 +289,7 @@ export const prefetchDiffs = async (
 };
 
 export const fetchBulkDiff = async (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   scope: string,
   context: number,
@@ -354,7 +354,7 @@ export const useDiff = (
             enabled: false,
             placeholderData: keepPreviousData,
           },
-    [pr?.owner, pr?.repo, pr?.number, snapshotId, scope, path, context, hideWhitespace, isEnabled],
+    [pr?.locator, snapshotId, scope, path, context, hideWhitespace, isEnabled],
   );
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -365,7 +365,7 @@ export const useDiff = (
  * Counts diffs landing in the cache for this snapshot, by any route (bulk
  * seed or single GET), so a folder can re-read its off-screen estimates.
  */
-export const useDiffArrivals = (pr: PrRefPayload | null, snapshotId: string): number => {
+export const useDiffArrivals = (pr: PrLocated | null, snapshotId: string): number => {
   const client = useQueryClient();
   const [arrivals, setArrivals] = useState(0);
   const prefix = pr ? prKey(pr) : null;
@@ -402,7 +402,7 @@ export const useScopeDiff = (scope: string, path: string): UseQueryResult<DiffRe
             queryFn: (): Promise<DiffResponse> => Promise.reject(new Error("no PR open")),
             enabled: false,
           },
-    [pr?.owner, pr?.repo, pr?.number, snapshotId, scope, path, isEnabled],
+    [pr?.locator, snapshotId, scope, path, isEnabled],
   );
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -443,17 +443,7 @@ export const useDiffShapes = (
             enabled: false,
             select: shapesByPath,
           },
-    [
-      pr?.owner,
-      pr?.repo,
-      pr?.number,
-      snapshotId,
-      scope,
-      head,
-      hideWhitespace,
-      enabled,
-      hasIdentity,
-    ],
+    [pr?.locator, snapshotId, scope, head, hideWhitespace, enabled, hasIdentity],
   );
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -485,7 +475,7 @@ export const cachedDiffRowCount = (
 };
 
 export const prefetchDiff = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   scope: string,
   path: string,
@@ -498,7 +488,7 @@ export const prefetchDiff = (
   });
 
 export const prefetchFullDiff = (
-  pr: PrRefPayload | null,
+  pr: PrLocated | null,
   snapshotId: string,
   scope: string,
   path: string | null,
@@ -521,7 +511,7 @@ export const cachedFresh = (target: BaseQueryDef<any, any, any, any>, staleMs: n
 };
 
 export const excerptQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   path: string,
 ): QueryDef<DiffResponse, DefaultError, ReturnType<typeof excerptKey>> =>
@@ -557,7 +547,7 @@ export const useExcerptDiff = (
             queryFn: (): Promise<DiffResponse> => Promise.reject(new Error("no excerpt")),
             enabled: false,
           },
-    [pr?.owner, pr?.repo, pr?.number, snapshotId, path, enabled, hasIdentity],
+    [pr?.locator, snapshotId, path, enabled, hasIdentity],
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as any);

@@ -305,8 +305,20 @@ describe("through MarkdownEditor", () => {
   // The editor mirrors the textarea into state for Preview, and re-reads the
   // live node when Preview opens (the mention hook writes `value` directly
   // too) — so an attachment inserted by direct mutation must still preview.
-  it("previews an inserted attachment", async () => {
+  it("previews an inserted attachment once the server lets it load", async () => {
     vi.spyOn(actions, "uploadAttachment").mockResolvedValue("https://x.test/p.png");
+    const asked: string[][] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
+      const { urls } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+        urls: string[];
+      };
+      asked.push(urls);
+      const text = JSON.stringify({ urls: urls.map(() => ({ kind: "direct" })) });
+      const response = new Response(text, { headers: { "content-type": "application/json" } });
+      response.json = () => Promise.resolve(JSON.parse(text));
+      return Promise.resolve(response);
+    });
     renderWithData(<EditorHarness />);
     fireEvent.paste(editorTextarea(), { clipboardData: transfer(png()) });
     await waitFor(() => {
@@ -318,6 +330,7 @@ describe("through MarkdownEditor", () => {
         "https://x.test/p.png",
       );
     });
+    expect(asked).toEqual([["https://x.test/p.png"]]);
   });
 });
 

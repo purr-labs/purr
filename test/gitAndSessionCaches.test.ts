@@ -1,4 +1,6 @@
 /* oxlint-disable typescript/no-unsafe-type-assertion */
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -19,7 +21,7 @@ import { cacheCloneAt, createSessionManager, type ResolveDeps } from "../src/ses
 import { parentMapOf } from "../src/parentMap.ts";
 import { advanceHistoryGeneration } from "../src/historyGeneration.ts";
 import { prCommitRefsOf } from "../src/server.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 
 const recordLaunches = (t: TestContext): string[] => {
   const launches: string[] = [];
@@ -316,20 +318,21 @@ void test("commitViews memo: caches views per whitespace mode; invalidates on le
   t.after(() => scope.dispose());
 
   const ledgerObj = withLedger({ collapsed: [], notes: [], marks: [], acks: [] });
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "owner/repo",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "p1",
       number: 1,
       commits: [{ oid: c1.oid }, { oid: c2.oid }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: c1.oid,
     head: c2.oid,
     ...ledgerObj,
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const owners1 = testOwners();
@@ -337,7 +340,7 @@ void test("commitViews memo: caches views per whitespace mode; invalidates on le
     async (_ref, ledger) => ({ ...session, ledger, state: ledger.state }),
     undefined,
     owners1,
-    { youLogins: () => undefined, scope },
+    { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   );
 
   const entry = await mgr.open({ owner: "owner", repo: "repo-memo", number: 1 });
@@ -384,12 +387,13 @@ void test("session commit-view cache does not retain dropped session in owner sc
           owner: { scope, account },
           account,
           deps: { scope },
+          source: { provider: "github" },
           ledger,
           state: ledger.state,
-        }) as unknown as Session,
+        }) as unknown as GitHubSession,
       undefined,
       testOwners(),
-      { youLogins: () => undefined, scope },
+      { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
     );
     const pr = { owner: "owner", repo: "repo-gc-test", number: 1 };
     const entry = await mgr.open(pr);
@@ -457,20 +461,21 @@ void test("prCommitRefs: caches PrCommitRef[] per parent map reference", async (
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
 
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "owner/repo",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "p1",
       number: 1,
       commits: [{ oid: c1.oid }, { oid: c2.oid }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const refs1 = await prCommitRefsOf(session);

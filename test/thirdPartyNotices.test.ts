@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import {
   CSS_IMPORTED_PACKAGES,
+  applyMissingLicenseOverrides,
   buildGrammarSection,
   checkJsLicenses,
   collectServerLicenses,
@@ -33,6 +34,30 @@ void describe("JS license allowlist check", () => {
       () => checkJsLicenses([{ name: "bare-pkg", version: "1.0.0", identifier: "MIT" }]),
       /Package bare-pkg@1\.0\.0 has no license text/,
     );
+  });
+
+  test("checkJsLicenses accepts Apache-2.0 and dual-licensed EPL-2.0 OR GPL-3.0-or-later", () => {
+    checkJsLicenses([
+      { name: "chevrotain", version: "13.2.0", identifier: "Apache-2.0", text: "Apache 2.0" },
+      {
+        name: "elkjs",
+        version: "0.12.2",
+        identifier: "EPL-2.0 OR GPL-3.0-or-later",
+        text: "Eclipse Public License 2.0",
+      },
+    ]);
+  });
+
+  test("applyMissingLicenseOverrides fills pinned missing identifiers without clobbering explicit ones", () => {
+    const entries: LicenseEntry[] = [
+      { name: "khroma", version: "2.1.0", text: "The MIT License (MIT)" },
+      { name: "khroma", version: "2.2.0", text: "The MIT License (MIT)" },
+      { name: "khroma", version: "2.1.0", identifier: "GPL-3.0-only", text: "GPL" },
+    ];
+    const result = applyMissingLicenseOverrides(entries);
+    assert.equal(result[0]?.identifier, "MIT");
+    assert.equal(result[1]?.identifier, undefined);
+    assert.equal(result[2]?.identifier, "GPL-3.0-only");
   });
 });
 

@@ -303,6 +303,41 @@ describe("MoveComparison", () => {
     expect(screen.getAllByText(/danger/).length).toBeGreaterThan(0);
   });
 
+  it("names its change as the one whose comparison is open while it is shown, read already or not", () => {
+    const comparison: MoveComparisonResponse = {
+      base: "base1",
+      head: "head1",
+      move: exactMove,
+      sourceLines: ["a"],
+      targetLines: ["a"],
+    };
+    // Its comparison is already read: opening it asks for nothing.
+    renderComparison(exactMove, comparison);
+    expect(useUi.getState().moveComparisonOpen).toEqual({
+      change: fixtureRef.locator,
+      commit: null,
+    });
+    cleanup();
+    expect(useUi.getState().moveComparisonOpen).toBeNull();
+  });
+
+  it("opened in a commit tab over the change, names that commit as what it compares", () => {
+    const comparison: MoveComparisonResponse = {
+      base: "base1",
+      head: "head1",
+      move: exactMove,
+      sourceLines: ["a"],
+      targetLines: ["a"],
+    };
+    const oid = "c".repeat(40);
+    useUi.setState({ activeCommit: { repoPath: "octo/purr", oid, tab: "commit-1" } });
+    renderComparison(exactMove, comparison);
+    expect(useUi.getState().moveComparisonOpen).toEqual({
+      change: fixtureRef.locator,
+      commit: oid,
+    });
+  });
+
   it("closes on close button click and restores focus to opener", () => {
     const comparison: MoveComparisonResponse = {
       base: "base1",

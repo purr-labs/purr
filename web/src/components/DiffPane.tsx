@@ -774,6 +774,7 @@ import {
   deleteComment,
   deleteNote,
   discardDraft,
+  discardOutbox,
   jumpToChangesSince,
   jumpToOriginalCommit,
   jumpToAnnotation,
@@ -782,11 +783,11 @@ import {
   openBlame,
   openLineBeforeSnapshot,
   goToFileLine,
-  openPr,
-  openPrBackground,
+  openPrFromText,
   renameNote,
   replyAndResolveThread,
   replyToThread,
+  requeueOutbox,
   resumeLineDraft,
   retryThreadPlacement,
   setThreadResolved,
@@ -802,6 +803,8 @@ import { DEFAULT_DIFF_SURFACE, DiffSurfaceContext } from "../lib/diffSurface.ts"
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
 import { useRepoFileBlame } from "../queries/blame.ts";
+import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
+import type { ReadScope } from "../lib/prRef.ts";
 import { RowRevsContext } from "../lib/rowRevs.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
@@ -844,7 +847,10 @@ import {
   SnapshotNoticeContent,
   SnapshotRefreshButton,
 } from "./SnapshotChangedNotice.tsx";
+import { useShallow } from "zustand/react/shallow";
 import { ImageDiffView, RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
+import { MermaidDiffView } from "./MermaidDiffView.tsx";
+import { jumpToMermaidSourceLine } from "../lib/useMermaidSemanticDiff.ts";
 import { Segmented } from "../ui/Segmented/Segmented.tsx";
 import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
@@ -873,6 +879,7 @@ import {
   splitPairs,
   effectiveView,
   isImageFilename,
+  isMermaidFilename,
   isOneSided,
   isSvgFilename,
   type OneSided,
@@ -1038,7 +1045,6 @@ import {
   useLineMaps,
   useCommentLinkContext,
   useCommentRepo,
-  useImageUrlResolver,
   useMentionUrlResolver,
   useMarks,
   useMoves,
@@ -1054,6 +1060,9 @@ import {
   diffQuery,
   prKey,
 } from "../queries.ts";
+import { useCapability } from "../queries/session.ts";
+import { useMintedRender } from "../queries/assetUrls.ts";
+import { useReviewIncarnation } from "../queries/review.ts";
 import { paneApi } from "../navRegistry.ts";
 import { prefetchable } from "../lib/prefetch.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
@@ -1105,15 +1114,16 @@ import {
   openFileComposer,
   openNoteForm,
   openLightbox,
-  prTabKey,
   pruneThreadCollapse,
   registerEditing,
   replyDraftKey,
   saveDraft,
   saveDraftFor,
+  selectDescribedPr,
   setActivePanel,
   setHoveredBlameOid,
   setMarkdownMode,
+  setMermaidMode,
   setSvgMode,
   setThreadCollapsed,
   toast,
@@ -1167,8 +1177,11 @@ const handleCommentLinkClick = (
 
   if (target.kind === "pr") {
     event.preventDefault();
-    if (wantsNewTab) openPrBackground(target.ref);
-    else openPr(target.ref);
+    openPrFromText(target.text, { background: wantsNewTab }).catch((error: unknown) => {
+      toast(
+        `Couldn't open that pull request: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
     return;
   }
 
@@ -1295,20 +1308,25 @@ const provenanceTitles = (
  */
 const RenderedMarkdown = ({
   text,
+  incarnation,
   containerRef,
   ...rest
 }: {
   text: string;
+  /** The binding incarnation `text` was read under (`ContentIncarnation`). */
+  incarnation: string | null | undefined;
   containerRef: MentionHovercards["containerRef"];
 } & Omit<ComponentPropsWithoutRef<"div">, "ref" | "dangerouslySetInnerHTML">): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
-  const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
   const webUrl = useWebUrl();
-  const rendered = useMemo(
-    () => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
-    [text, resolveMentionUrl, resolveImageUrl, repo, webUrl],
+  const { rendered, retryImage } = useMintedRender(
+    (resolveImageUrl) => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
+    [text, resolveMentionUrl, repo, webUrl],
+    incarnation,
   );
+  const retryImageRef = useRef(retryImage);
+  retryImageRef.current = retryImage;
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const localRef = useRef<HTMLDivElement | null>(null);
   const fenceHighlighters = useFenceHighlight(localRef, rendered.fences, html);
@@ -1319,6 +1337,8 @@ const RenderedMarkdown = ({
     const handleError = (e: Event): void => {
       const target = e.target;
       if (target instanceof HTMLImageElement && target.classList.contains("comment-image")) {
+        // A minted image is asked for once more before it shows as failed.
+        if (retryImageRef.current(target.getAttribute("src") ?? "")) return;
         if (!target.dataset.hasError) {
           target.dataset.hasError = "true";
           const altText = target.alt ? ` "${target.alt}"` : "";
@@ -1394,9 +1414,12 @@ const RenderedMarkdown = ({
  */
 export const CommentBody = ({
   text,
+  incarnation,
   url = null,
 }: {
   text: string;
+  /** The binding incarnation `text` was read under (`ContentIncarnation`). */
+  incarnation: string | null | undefined;
   url?: string | null;
 }): ReactNode => {
   const { containerRef, hovercard } = useMentionHovercards();
@@ -1410,14 +1433,25 @@ export const CommentBody = ({
   if (suggested && anchor !== null) {
     return (
       <>
-        <SuggestionBody text={text} anchor={anchor} url={url} containerRef={containerRef} />
+        <SuggestionBody
+          text={text}
+          incarnation={incarnation}
+          anchor={anchor}
+          url={url}
+          containerRef={containerRef}
+        />
         {hovercard}
       </>
     );
   }
   return (
     <>
-      <RenderedMarkdown text={text} containerRef={containerRef} className="comment-body" />
+      <RenderedMarkdown
+        text={text}
+        incarnation={incarnation}
+        containerRef={containerRef}
+        className="comment-body"
+      />
       {hovercard}
     </>
   );
@@ -1497,7 +1531,9 @@ export const Reactions = ({
   subjectId: string;
   reactions: ReactionGroup[];
 }): ReactNode => {
+  const offered = useCapability("reactions");
   const [pickerOpen, setPickerOpen] = useState(false);
+  if (!offered) return null;
   const visible = reactions.filter((group) => group.count > 0 || group.viewerHasReacted);
   return (
     <div data-reactions="" className={reactionsClass}>
@@ -1675,9 +1711,7 @@ export const CommentEditor = ({
   const save = (): void => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     draft.submitting(body);
-    void onSave(body).then((saved) => {
-      if (saved) draft.sent();
-    });
+    void onSave(body);
   };
   const cancel = (): void => {
     draft.discard();
@@ -1737,18 +1771,30 @@ export const CommentEditor = ({
   );
 };
 
+/** What an outbox comment's id (`local:<entry>`) names: its outbox entry. */
+const outboxEntryOf = (id: string): string => id.slice("local:".length);
+
 /**
  * The offline-outbox marker on a comment that only exists locally so far: a
  * cloud-off "pending sync" chip, or — when its replay failed with a real API
  * error — a "sync failed" chip carrying the error (the comment stays
- * editable and deletable, both of which operate on the outbox). An entry
- * another signed-in identity than the tab's owns also names who it posts as
- * (spec §8.3): its owner's replay posts it, not this tab's identity.
+ * editable and deletable, both of which operate on the outbox). A replay that
+ * may have reached GitHub and ended ambiguously reads "may not have been
+ * posted", and only the user sends it again (Post again) or drops it
+ * (Discard): nothing replays it on its own. An entry another signed-in
+ * identity than the tab's owns also names who it posts as: its owner's
+ * replay posts it, not this tab's identity.
  */
 export const LocalCommentChip = ({
   comment,
 }: {
-  comment: { local?: boolean; syncError?: string; ownerLogin?: string };
+  comment: {
+    id: string;
+    local?: boolean;
+    syncError?: string;
+    indeterminate?: boolean;
+    ownerLogin?: string;
+  };
 }): ReactNode => {
   if (!comment.local) return null;
   const owner =
@@ -1763,6 +1809,25 @@ export const LocalCommentChip = ({
         as @{comment.ownerLogin}
       </Text>
     );
+  if (comment.indeterminate) {
+    const entryIds = [outboxEntryOf(comment.id)];
+    return (
+      <>
+        <Tooltip content="Its sync may have reached GitHub — check the conversation, then post it again or discard it">
+          <Chip data-local-chip="" data-indeterminate="" tone="warning">
+            <CloudOffIcon /> may not have been posted
+          </Chip>
+        </Tooltip>
+        <Button size="sm" variant="ghost" onClick={() => void requeueOutbox(entryIds)}>
+          Post again
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => void discardOutbox(entryIds)}>
+          Discard
+        </Button>
+        {owner}
+      </>
+    );
+  }
   if (comment.syncError) {
     return (
       <>
@@ -1800,6 +1865,7 @@ export const ThreadComment = ({
   onQuoteReply?: (body: string) => void;
   copyLinkShortcut?: string;
 }): ReactNode => {
+  const incarnation = useReviewIncarnation();
   const [editing, setEditing] = useEditing(comment.id);
   const showEditor = editing && comment.viewerCanUpdate;
   // The SAME pending comment can be mid-edit from this row's own editor AND
@@ -1886,7 +1952,11 @@ export const ThreadComment = ({
           {/* A pending comment's `url` resolves to nothing until the review is
               submitted (see `CommentTime`), so no "Apply on GitHub" link
               for it — and a local (outbox) comment has no URL at all. */}
-          <CommentBody text={comment.body} url={comment.pending ? null : comment.url} />
+          <CommentBody
+            text={comment.body}
+            incarnation={incarnation}
+            url={comment.pending ? null : comment.url}
+          />
           {/* GitHub rejects reactions on pending comments, and a local
               (outbox) comment has no GitHub node id to react to — queued
               REPLIES synthesize pending: false, so both must be checked. */}
@@ -1953,7 +2023,7 @@ const ReplyBox = ({
       return;
     }
     draft.submitting(body);
-    if (await replyToThread(threadId, body)) draft.sent();
+    await replyToThread(threadId, body);
   };
   const hasSavedDraft = draft.initial !== "";
   const copyLiveDraft = (): void => {
@@ -2429,6 +2499,10 @@ export const useComposerDraft = (
   onSettled: (value: string) => void;
   bindUpload: (upload: { uploading: boolean; noteValue: (value: string) => void }) => void;
   submitting: (body: string) => void;
+  /**
+   * Its post went up and the action cleared the draft it sent: a composer that stays open saves
+   * what is typed next.
+   */
   sent: () => void;
   cancel: () => void;
   discard: () => void;
@@ -2450,7 +2524,7 @@ export const useComposerDraft = (
   const pinVisit = Boolean(options?.pinVisit);
   const uploadRef = useRef<{ uploading: boolean; noteValue: (value: string) => void } | null>(null);
   const done = useRef(false);
-  const prTab = prRef.current ? prTabKey(prRef.current) : null;
+  const prTab = prRef.current ? prRef.current.locator : null;
 
   useLayoutEffect(() => {
     if (pinVisit && prRef.current) {
@@ -2487,7 +2561,7 @@ export const useComposerDraft = (
       return;
     }
     const activePr = useUi.getState().pr;
-    if (pinVisit && prRef.current && activePr && prTabKey(activePr) === prTab) {
+    if (pinVisit && prRef.current && activePr && activePr.locator === prTab) {
       const livePlace = captureDraftPlace(key);
       if (!draftPlaceRef.current || (livePlace && sameDocument(draftPlaceRef.current, livePlace))) {
         draftPlaceRef.current = livePlace;
@@ -2515,9 +2589,18 @@ export const useComposerDraft = (
         );
       },
       flush: () => saveRef.current(),
-      clearDom: () => {
-        done.current = true;
+      clearDom: (sent?: string) => {
         const textarea = textareaRef.current;
+        // Written over since it was sent: what it holds now is another draft, kept.
+        if (
+          sent !== undefined &&
+          textarea &&
+          textarea.value.trim() !== "" &&
+          textarea.value.trim() !== sent.trim()
+        ) {
+          return;
+        }
+        done.current = true;
         if (textarea) {
           textarea.value = "";
           mountedValueRef.current = "";
@@ -2556,7 +2639,7 @@ export const useComposerDraft = (
     done.current = true;
     // Mark all mounted sibling surfaces for `(prTab, key)` done BEFORE deleting
     // `state.drafts[key]`, so unmounting a sibling surface never resurrects it.
-    clearMountedDraftDom(key, prRef.current ? prTabKey(prRef.current) : null);
+    clearMountedDraftDom(key, prRef.current ? prRef.current.locator : null);
     saveText("");
     if (textareaRef.current) {
       textareaRef.current.value = "";
@@ -2596,7 +2679,9 @@ export const useComposerDraft = (
       textareaRef.current?.blur();
       saveText(body);
     },
-    sent: finish,
+    sent: () => {
+      done.current = false;
+    },
     cancel,
     discard: finish,
   };
@@ -2817,8 +2902,13 @@ export const Composer = ({
     [diffFile, path, effectiveOldPath],
   );
   const commentAnchor = useCommentAnchor(pr, scope, anchorFile, anchored);
+  // "Start a review" joins a pending review: where the provider has none, a comment posts
+  // single, and ⌘↵ (with the note saying why it can't) is about that single comment.
+  const reviewOffered = useCapability("batchedReview");
   const reviewRefusal = commentRefusal(commentAnchor, "review", hasPendingReview);
   const singleRefusal = commentRefusal(commentAnchor, "single", hasPendingReview);
+  const submitMode: CommentMode = reviewOffered ? "review" : "single";
+  const submitRefusal = reviewOffered ? reviewRefusal : singleRefusal;
   /** Why the last submit didn't post — shown where the text is, until the next try. */
   const [failure, setFailure] = useState<string | null>(null);
   const draftKey =
@@ -2839,8 +2929,12 @@ export const Composer = ({
   // An in-flight image upload blocks submission too: the body still holds the
   // upload's `![Uploading …]()` placeholder until it settles.
   const busy = posting || attach.uploading;
+  // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
+  const writable = useUi(selectDescribedPr) !== null;
   const finishClose = onDone ?? closeComposer;
   const save = async (chosen: CommentMode): Promise<void> => {
+    // First: a tab still opening sends nothing and leaves the draft exactly as it is.
+    if (!writable) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
@@ -2856,12 +2950,9 @@ export const Composer = ({
     try {
       draft.submitting(body);
       const outcome = await addCommentAt(anchorFile, anchored, body, chosen, scope);
-      if (outcome.posted) {
-        draft.sent();
-        onDone?.();
-      } else {
-        setFailure(outcome.reason);
-      }
+      // The action closes the composer it was written in when its own draft was still here.
+      if (!outcome.posted) setFailure(outcome.reason);
+      else if (outcome.closes) onDone?.();
     } finally {
       setMode(null);
     }
@@ -2958,7 +3049,7 @@ export const Composer = ({
           {...attach.handlers}
           attachFiles={attach.attachFiles}
           onSubmit={() => {
-            if (!busy && reviewRefusal === null) void save("review");
+            if (!busy && submitRefusal === null) void save(submitMode);
           }}
           onCancel={() => {
             if (!busy) cancelComposer();
@@ -2971,7 +3062,7 @@ export const Composer = ({
           it — a suggestion replaces every line of the range, including the ones off screen.
         </div>
       )}
-      {reviewRefusal !== null && <div className={composerNoteClass}>{reviewRefusal}</div>}
+      {submitRefusal !== null && <div className={composerNoteClass}>{submitRefusal}</div>}
       {failure !== null && (
         <div className={composerErrorClass} role="alert">
           {failure} Your comment is still here as a draft.
@@ -2984,8 +3075,9 @@ export const Composer = ({
         </Button>
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
           <Button
+            variant={reviewOffered ? "default" : "primary"}
             onClick={() => void save("single")}
-            disabled={busy || singleRefusal !== null}
+            disabled={busy || singleRefusal !== null || !writable}
             aria-busy={busy || undefined}
           >
             <ButtonProgress
@@ -2995,20 +3087,22 @@ export const Composer = ({
             />
           </Button>
         </Tooltip>
-        <Tooltip content={shortcutText("editor.submit")}>
-          <Button
-            variant="primary"
-            onClick={() => void save("review")}
-            disabled={busy || reviewRefusal !== null}
-            aria-busy={busy || undefined}
-          >
-            <ButtonProgress
-              busy={mode === "review"}
-              idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
-              busyLabel="Posting…"
-            />
-          </Button>
-        </Tooltip>
+        {reviewOffered && (
+          <Tooltip content={shortcutText("editor.submit")}>
+            <Button
+              variant="primary"
+              onClick={() => void save("review")}
+              disabled={busy || reviewRefusal !== null || !writable}
+              aria-busy={busy || undefined}
+            >
+              <ButtonProgress
+                busy={mode === "review"}
+                idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
+                busyLabel="Posting…"
+              />
+            </Button>
+          </Tooltip>
+        )}
       </HStack>
     </div>
   );
@@ -3066,6 +3160,8 @@ export const FileComposer = ({
   draft.bindUpload(attach);
   // An in-flight upload blocks submission: the body still holds its placeholder.
   const busy = posting || attach.uploading;
+  // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
+  const writable = useUi(selectDescribedPr) !== null;
   // A whole-file comment is always at head, on no range: only the
   // pending-review rule can refuse it.
   const singleRefusal = commentModes({
@@ -3073,10 +3169,14 @@ export const FileComposer = ({
     range: false,
     pendingReview: hasPendingReview,
   }).single;
+  // As in `Composer`: where the provider has no pending review, ⌘↵ posts a single comment.
+  const reviewOffered = useCapability("batchedReview");
   /** Why the last submit didn't post — see `ComposerRow`. */
   const [failure, setFailure] = useState<string | null>(null);
   const finishClose = onDone ?? (() => closeFileComposer(path));
   const save = async (chosen: CommentMode): Promise<void> => {
+    // First: a tab still opening sends nothing and leaves the draft exactly as it is.
+    if (!writable) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
@@ -3091,12 +3191,9 @@ export const FileComposer = ({
     try {
       draft.submitting(body);
       const outcome = await addFileComment(path, body, chosen, effectiveDraftKey, scope);
-      if (outcome.posted) {
-        draft.sent();
-        finishClose();
-      } else {
-        setFailure(outcome.reason);
-      }
+      // The action closes the composer it was written in when its own draft was still here.
+      if (!outcome.posted) setFailure(outcome.reason);
+      else if (outcome.closes) onDone?.();
     } finally {
       setMode(null);
     }
@@ -3175,7 +3272,9 @@ export const FileComposer = ({
         after={mention.popup}
         {...attach.handlers}
         onSubmit={() => {
-          if (!busy) void save("review");
+          if (busy) return;
+          if (reviewOffered) void save("review");
+          else if (singleRefusal === null) void save("single");
         }}
         onCancel={() => {
           if (!busy) cancelFileComposer();
@@ -3193,8 +3292,9 @@ export const FileComposer = ({
         </Button>
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
           <Button
+            variant={reviewOffered ? "default" : "primary"}
             onClick={() => void save("single")}
-            disabled={busy || singleRefusal !== null}
+            disabled={busy || singleRefusal !== null || !writable}
             aria-busy={busy || undefined}
           >
             <ButtonProgress
@@ -3204,20 +3304,22 @@ export const FileComposer = ({
             />
           </Button>
         </Tooltip>
-        <Tooltip content={shortcutText("editor.submit")}>
-          <Button
-            variant="primary"
-            onClick={() => void save("review")}
-            disabled={busy}
-            aria-busy={busy || undefined}
-          >
-            <ButtonProgress
-              busy={mode === "review"}
-              idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
-              busyLabel="Posting…"
-            />
-          </Button>
-        </Tooltip>
+        {reviewOffered && (
+          <Tooltip content={shortcutText("editor.submit")}>
+            <Button
+              variant="primary"
+              onClick={() => void save("review")}
+              disabled={busy || !writable}
+              aria-busy={busy || undefined}
+            >
+              <ButtonProgress
+                busy={mode === "review"}
+                idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
+                busyLabel="Posting…"
+              />
+            </Button>
+          </Tooltip>
+        )}
       </HStack>
     </div>
   );
@@ -5248,8 +5350,8 @@ const BLAME_FILE_BEFORE_ICON = <Undo2 size={11} aria-hidden="true" />;
 export interface BlameGutterState {
   blameMap: Map<number, BlameLine> | null;
   active: boolean;
-  owner?: string;
-  repo?: string;
+  /** The repo blamed (`owner/name`, used whole). */
+  repoPath?: string;
   history?: CloneHistoryScope;
 }
 
@@ -5265,28 +5367,27 @@ export const BlameGutterContext = createContext<BlameGutterState>(DEFAULT_BLAME_
  * hook subscriptions or button DOM nodes across large diffs.
  */
 const BlameGutterHoverActions = ({
-  owner,
-  repo,
+  repoPath,
   path,
   blameLine,
   line,
   history,
 }: {
-  owner: string;
-  repo: string;
+  repoPath: string;
   path: string;
   blameLine: BlameLine;
   line: number;
   history: CloneHistoryScope;
 }): ReactNode => {
+  const readScope = useReadScope();
   const atPath = blameLine.pathAtCommit ?? path;
   const atLine = blameLine.originalLine ?? line;
   const ask = useMemo(
     () =>
-      owner && repo
-        ? { owner, repo, rev: blameLine.oid, path: atPath, line: atLine, history }
+      repoPath
+        ? { scope: readScope, repoPath, rev: blameLine.oid, path: atPath, line: atLine, history }
         : null,
-    [owner, repo, blameLine.oid, atPath, atLine, history],
+    [readScope, repoPath, blameLine.oid, atPath, atLine, history],
   );
   const kept = useCachedLineBefore(ask);
   const why =
@@ -5340,8 +5441,7 @@ export const BlameGutterCell = ({
   const {
     blameMap,
     active: blameGutterOpen,
-    owner = "",
-    repo = "",
+    repoPath = "",
     history = "full",
   } = useContext(BlameGutterContext);
   const hoveredBlameOid = useUi((state) => state.hoveredBlameOid);
@@ -5407,14 +5507,14 @@ export const BlameGutterCell = ({
           {!showActions && (
             <span className="blame-col-date">{relativeTime(blameLine.authorTime)}</span>
           )}
-          {owner && repo ? (
+          {repoPath ? (
             <button
               type="button"
               className="blame-col-sha"
               title={`Open commit ${blameLine.short}: ${blameLine.summary}`}
               onClick={(event) => {
                 event.stopPropagation();
-                activateBlamedCommit(owner, repo, blameLine.oid, atPath, {
+                activateBlamedCommit(repoPath, blameLine.oid, atPath, {
                   ...(blameLine.previous ? { parent: blameLine.previous.oid } : {}),
                   focus: { path: atPath, line: atLine },
                   standalone: event.metaKey || event.ctrlKey || event.altKey,
@@ -5428,8 +5528,7 @@ export const BlameGutterCell = ({
           )}
           {showActions && (
             <BlameGutterHoverActions
-              owner={owner}
-              repo={repo}
+              repoPath={repoPath}
               path={path}
               blameLine={blameLine}
               line={line}
@@ -6210,6 +6309,7 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
   const markdownDiffMode = useUi((state) => state.markdownDiffMode);
   const svgDiffMode = useUi((state) => state.svgDiffMode);
+  const mermaidDiffMode = useUi((state) => state.mermaidDiffMode);
   const imageZoom = useUi((state) => state.imageZoom);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   return prefsKey({
@@ -6222,6 +6322,7 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
     showDependencyInsights,
     markdownDiffMode,
     svgDiffMode,
+    mermaidDiffMode,
     imageZoom,
     blameGutterOpen,
     splitRatio,
@@ -6486,12 +6587,11 @@ const UnifiedRows = memo(function UnifiedRows({
   const highlightRepo = useMemo(
     () =>
       surface.kind === "commit"
-        ? { owner: surface.owner, repo: surface.repo, generated: surface.generated }
+        ? { repoPath: surface.repoPath, generated: surface.generated }
         : undefined,
     [
       surface.kind,
-      surface.kind === "commit" ? surface.owner : "",
-      surface.kind === "commit" ? surface.repo : "",
+      surface.kind === "commit" ? surface.repoPath : "",
       surface.kind === "commit" ? surface.generated : false,
     ],
   );
@@ -6991,12 +7091,11 @@ const SplitRows = memo(function SplitRows({
   const highlightRepo = useMemo(
     () =>
       surface.kind === "commit"
-        ? { owner: surface.owner, repo: surface.repo, generated: surface.generated }
+        ? { repoPath: surface.repoPath, generated: surface.generated }
         : undefined,
     [
       surface.kind,
-      surface.kind === "commit" ? surface.owner : "",
-      surface.kind === "commit" ? surface.repo : "",
+      surface.kind === "commit" ? surface.repoPath : "",
       surface.kind === "commit" ? surface.generated : false,
     ],
   );
@@ -8068,11 +8167,127 @@ const useDiffTableGeometry = ({
 
 interface DiffTableDataAttrs {
   "data-panel-id"?: string;
-  "data-owner"?: string;
   "data-repo"?: string;
   "data-commit"?: string;
   "data-parent"?: string;
 }
+
+/**
+ * For standalone `.mmd`/`.mermaid` files in Rendered mode, renders
+ * `<MermaidDiffView>` and automatically reveals the underlying raw diff table
+ * beneath it whenever line-level feedback (placed threads, drafts, notes, CI
+ * annotations) or source-line navigation/Find/selection targets this file —
+ * without mutating the user's persisted `mermaidDiffMode`.
+ */
+const MermaidRenderedWithFeedback = ({
+  path,
+  file,
+  revs,
+  canToggleRaw,
+  noteGroups,
+  targetAnchor,
+  children,
+}: {
+  path: string;
+  file: DiffFile;
+  revs: DiffResponse["revs"];
+  canToggleRaw: boolean;
+  noteGroups: Map<string, NotePayload[]>;
+  targetAnchor?: string | null;
+  children: ReactNode;
+}): ReactNode => {
+  const surface = useContext(DiffSurfaceContext);
+  const isCommit = surface.kind === "commit";
+  const panelId = useContext(PanelIdContext);
+  const pane = panelId ?? "main";
+  const placements = useContext(PlacementsContext);
+  const draftPlacements = useContext(DraftPlacementsContext);
+  const annotationPlacements = useContext(AnnotationsContext);
+
+  const docKey = `${pane}\0${path}\0${revs.left}\0${revs.right}`;
+  const [retainedRestoreDoc, setRetainedRestoreDoc] = useState<string | null>(null);
+
+  const { needsSourceUi, hasRestoreTarget } = useUi(
+    useShallow((state) => {
+      const isActivePane = isCommit
+        ? state.activeCommit !== null && state.commitActiveSurface === "diff"
+        : panelId
+          ? state.panels.active === panelId
+          : true;
+      const isTargetPath =
+        state.dir === null ||
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path;
+      const restoreMatch =
+        isActivePane &&
+        !isCommit &&
+        ((state.restorePin !== null &&
+          state.restorePin.panelId === pane &&
+          state.restorePin.path === path) ||
+          (state.revealRequest !== null &&
+            state.revealRequest.panelId === pane &&
+            state.revealRequest.path === path &&
+            state.revealRequest.target !== undefined));
+      if (restoreMatch) return { needsSourceUi: true, hasRestoreTarget: true };
+      if (state.find[pane]?.open) return { needsSourceUi: true, hasRestoreTarget: false };
+      if (state.lineSelection?.path === path) {
+        return { needsSourceUi: true, hasRestoreTarget: false };
+      }
+      if (isActivePane && isTargetPath) {
+        if (state.focusLine || state.flashLine || state.noteForm) {
+          return { needsSourceUi: true, hasRestoreTarget: false };
+        }
+        if (
+          state.composer &&
+          (state.composer.path === null ||
+            state.composer.path === undefined ||
+            state.composer.path === path)
+        ) {
+          return { needsSourceUi: true, hasRestoreTarget: false };
+        }
+      }
+      return { needsSourceUi: false, hasRestoreTarget: false };
+    }),
+  );
+
+  // Retain source visibility for this document after Purr clears the transient
+  // restorePin/revealRequest on successful navigation acknowledgment.
+  useEffect(() => {
+    if (hasRestoreTarget) {
+      setRetainedRestoreDoc(docKey);
+    }
+  }, [hasRestoreTarget, docKey]);
+
+  const hasLineFeedback =
+    placements.groups.size > 0 ||
+    draftPlacements.groups.size > 0 ||
+    annotationPlacements.groups.size > 0 ||
+    annotationPlacements.ranges.size > 0 ||
+    noteGroups.size > 0;
+
+  const showSourceBelow =
+    hasLineFeedback || Boolean(targetAnchor) || needsSourceUi || retainedRestoreDoc === docKey;
+
+  const handleSelectSourceLine = useCallback(
+    (side: Side, line: number) => {
+      setRetainedRestoreDoc(docKey);
+      void jumpToMermaidSourceLine(file, path, side, line);
+    },
+    [docKey, file, path],
+  );
+
+  return (
+    <>
+      <MermaidDiffView
+        file={file}
+        revs={revs}
+        mermaidMode="rendered"
+        onMermaidModeChange={canToggleRaw ? setMermaidMode : undefined}
+        onSelectSourceLine={handleSelectSourceLine}
+      />
+      {showSourceBelow && children}
+    </>
+  );
+};
 
 const DiffFileContent = ({
   path,
@@ -8090,6 +8305,7 @@ const DiffFileContent = ({
   blameGutterOpen,
   markdownMode,
   svgMode,
+  mermaidMode,
   isPlaceholderData,
   targetAnchor,
   loading,
@@ -8119,6 +8335,7 @@ const DiffFileContent = ({
   blameGutterOpen: boolean;
   markdownMode: RenderedDiffViewMode;
   svgMode: RenderedDiffViewMode;
+  mermaidMode: RenderedDiffViewMode;
   isPlaceholderData: boolean;
   targetAnchor?: string | null;
   loading: ReactNode;
@@ -8153,7 +8370,15 @@ const DiffFileContent = ({
   const filePath = activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath;
   const isSvg = isSvgFilename(filePath);
   const isMarkdown = isMarkdownFilename(filePath) && !activeFile.binary;
-  const canToggleRaw = (isSvg || isMarkdown) && (!activeFile.binary || activeFile.hunks.length > 0);
+  const isMermaid = isMermaidFilename(filePath) && !activeFile.binary;
+  const canToggleRaw =
+    (isSvg || isMarkdown || isMermaid) && (!activeFile.binary || activeFile.hunks.length > 0);
+  const rawToggleOnChange = isMarkdown ? setMarkdownMode : isMermaid ? setMermaidMode : setSvgMode;
+  const rawToggleLabel = isMarkdown
+    ? "Markdown diff view"
+    : isMermaid
+      ? "Mermaid diff view"
+      : "SVG diff view";
   const hasModeChange = Boolean(
     activeFile.oldMode && activeFile.newMode && activeFile.oldMode !== activeFile.newMode,
   );
@@ -8192,6 +8417,22 @@ const DiffFileContent = ({
         </BlameGutterContext.Provider>
       );
     }
+    if (isMermaid && mermaidMode === "rendered") {
+      return (
+        <PlacementsProvider file={activeFile} revs={diffRevs}>
+          {banner}
+          {modeChangedNote}
+          {moveStatusBanner}
+          {fileThreads}
+          <MermaidDiffView
+            file={activeFile}
+            revs={diffRevs}
+            mermaidMode="rendered"
+            onMermaidModeChange={canToggleRaw ? setMermaidMode : undefined}
+          />
+        </PlacementsProvider>
+      );
+    }
     if (isSvg && svgMode === "rendered") {
       return (
         <PlacementsProvider file={activeFile} revs={diffRevs}>
@@ -8216,14 +8457,14 @@ const DiffFileContent = ({
         {modeChangedNote}
         {moveStatusBanner}
         {fileThreads}
-        {(isSvg || isMarkdown) && canToggleRaw && (
+        {(isSvg || isMarkdown || isMermaid) && canToggleRaw && (
           <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
             <Segmented<RenderedDiffViewMode>
               value="raw"
-              onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
+              onValueChange={rawToggleOnChange}
               options={RENDERED_VIEW_OPTIONS}
               size="mini"
-              aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
+              aria-label={rawToggleLabel}
             />
           </div>
         )}
@@ -8314,173 +8555,189 @@ const DiffFileContent = ({
     <BlameGutterContext.Provider value={blameGutter}>
       <FilePathContext.Provider value={path}>
         <PlacementsProvider file={activeFile} revs={diffRevs} noteGroups={noteGroups}>
-          {(shown) => (
-            <DiffFileContext.Provider value={shown}>
-              <RowRevsContext.Provider value={rowIdentity}>
-                <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
-                <MoveUI.MoveContext.Provider value={moveContextValue}>
-                  {banner}
-                  {activeFile.whitespace === "indentation" && (
-                    <PlaceBlock>
-                      <IndentationKeptNote />
-                    </PlaceBlock>
-                  )}
-                  {modeChangedNote}
-                  {moveStatusBanner}
-                  {fileThreads}
-                  {(isSvg || isMarkdown) && canToggleRaw && (
-                    <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
-                      <Segmented<RenderedDiffViewMode>
-                        value="raw"
-                        onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
-                        options={RENDERED_VIEW_OPTIONS}
-                        size="mini"
-                        aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
+          {(shown) => {
+            const diffTableWrap = (
+              <div
+                className="diff-table-wrap"
+                ref={setCombinedWrapRef}
+                onWheel={(event) => {
+                  if (effective !== "split" || wrap) return;
+                  if (Math.abs(event.deltaX) === 0) return;
+                  const target = event.target instanceof HTMLElement ? event.target : null;
+                  const cell = target?.closest("td[data-side]");
+                  const side =
+                    cell?.getAttribute("data-side") ??
+                    (event.clientX <
+                    (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
+                      ? "LEFT"
+                      : "RIGHT");
+                  if (side === "LEFT" && leftScrollbarRef.current) {
+                    leftScrollbarRef.current.scrollLeft += event.deltaX;
+                  } else if (side === "RIGHT" && rightScrollbarRef.current) {
+                    rightScrollbarRef.current.scrollLeft += event.deltaX;
+                  }
+                }}
+              >
+                <DiffTableWithMarks
+                  shown={shown}
+                  scope={scope}
+                  tablePath={path}
+                  revs={rowIdentity ?? undefined}
+                  source={diffSource}
+                  marksPayload={marksPayload}
+                >
+                  <table
+                    ref={splitTableRef}
+                    className={`diff-table${wrap ? "" : " nowrap"}${effective === "split" ? " split" : ""}`}
+                    data-one-sided={view === "split" && oneSided ? oneSided : undefined}
+                    data-path={path}
+                    data-old-path={activeFile.oldPath ?? path}
+                    data-rev-left={diffRevs.left}
+                    data-rev-right={diffRevs.right}
+                    data-left-commit={leftCommit ?? undefined}
+                    {...tableDataAttrs}
+                  >
+                    {effective === "split" ? (
+                      <SplitColgroup
+                        ratio={splitRatio}
+                        tableWidthPx={tableWidthPx}
+                        blameOpen={blameGutterOpen}
+                        colgroupRef={colgroupRef}
+                      />
+                    ) : (
+                      <UnifiedColgroup
+                        blameOpen={blameGutterOpen}
+                        oneSided={view === "split" ? oneSided : null}
+                      />
+                    )}
+                    <WrapCharsContext.Provider value={wrapChars}>
+                      {effective === "split" ? (
+                        <SplitRows
+                          file={shown}
+                          targetAnchor={targetAnchor}
+                          placeholder={isPlaceholderData}
+                          splitRatio={splitRatio}
+                          noteGroups={noteGroups}
+                          narrow={isNarrowHunkWidth(tableWidthPx)}
+                        />
+                      ) : (
+                        <UnifiedRows
+                          file={shown}
+                          targetAnchor={targetAnchor}
+                          placeholder={isPlaceholderData}
+                          noteGroups={noteGroups}
+                          oneSided={view === "split" ? oneSided : null}
+                          narrow={isNarrowHunkWidth(tableWidthPx)}
+                        />
+                      )}
+                    </WrapCharsContext.Provider>
+                  </table>
+                </DiffTableWithMarks>
+                {effective === "split" && (
+                  <SplitResizeHandle
+                    ratio={splitRatio}
+                    onLiveRatio={paintSplitRatio}
+                    onChange={commitSplitRatio}
+                    onReset={() => commitSplitRatio(50)}
+                  />
+                )}
+                {effective === "split" && !wrap && (
+                  <div
+                    data-split-strip
+                    ref={noteSplitStripRef}
+                    className="split-scrollbars"
+                    data-testid="split-scrollbars"
+                  >
+                    <div
+                      className="split-scrollbar left"
+                      data-testid="split-scrollbar-left"
+                      data-split-scrollbar="left"
+                      ref={leftScrollbarRef}
+                      style={{ width: leftColWidth }}
+                      onScroll={(e) => {
+                        wrapContainerRef.current?.style.setProperty(
+                          "--split-scroll-left",
+                          `${e.currentTarget.scrollLeft}px`,
+                        );
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
+                          height: 1,
+                        }}
                       />
                     </div>
-                  )}
-                  <div
-                    className="diff-table-wrap"
-                    ref={setCombinedWrapRef}
-                    onWheel={(event) => {
-                      if (effective !== "split" || wrap) return;
-                      if (Math.abs(event.deltaX) === 0) return;
-                      const target = event.target instanceof HTMLElement ? event.target : null;
-                      const cell = target?.closest("td[data-side]");
-                      const side =
-                        cell?.getAttribute("data-side") ??
-                        (event.clientX <
-                        (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
-                          ? "LEFT"
-                          : "RIGHT");
-                      if (side === "LEFT" && leftScrollbarRef.current) {
-                        leftScrollbarRef.current.scrollLeft += event.deltaX;
-                      } else if (side === "RIGHT" && rightScrollbarRef.current) {
-                        rightScrollbarRef.current.scrollLeft += event.deltaX;
-                      }
-                    }}
-                  >
-                    <DiffTableWithMarks
-                      shown={shown}
-                      scope={scope}
-                      tablePath={path}
-                      revs={rowIdentity ?? undefined}
-                      source={diffSource}
-                      marksPayload={marksPayload}
+                    <div
+                      className="split-scrollbar right"
+                      data-testid="split-scrollbar-right"
+                      data-split-scrollbar="right"
+                      ref={rightScrollbarRef}
+                      style={{ width: rightColWidth }}
+                      onScroll={(e) => {
+                        wrapContainerRef.current?.style.setProperty(
+                          "--split-scroll-right",
+                          `${e.currentTarget.scrollLeft}px`,
+                        );
+                      }}
                     >
-                      <table
-                        ref={splitTableRef}
-                        className={`diff-table${wrap ? "" : " nowrap"}${effective === "split" ? " split" : ""}`}
-                        data-one-sided={view === "split" && oneSided ? oneSided : undefined}
-                        data-path={path}
-                        data-old-path={activeFile.oldPath ?? path}
-                        data-rev-left={diffRevs.left}
-                        data-rev-right={diffRevs.right}
-                        data-left-commit={leftCommit ?? undefined}
-                        {...tableDataAttrs}
-                      >
-                        {effective === "split" ? (
-                          <SplitColgroup
-                            ratio={splitRatio}
-                            tableWidthPx={tableWidthPx}
-                            blameOpen={blameGutterOpen}
-                            colgroupRef={colgroupRef}
-                          />
-                        ) : (
-                          <UnifiedColgroup
-                            blameOpen={blameGutterOpen}
-                            oneSided={view === "split" ? oneSided : null}
-                          />
-                        )}
-                        <WrapCharsContext.Provider value={wrapChars}>
-                          {effective === "split" ? (
-                            <SplitRows
-                              file={shown}
-                              targetAnchor={targetAnchor}
-                              placeholder={isPlaceholderData}
-                              splitRatio={splitRatio}
-                              noteGroups={noteGroups}
-                              narrow={isNarrowHunkWidth(tableWidthPx)}
-                            />
-                          ) : (
-                            <UnifiedRows
-                              file={shown}
-                              targetAnchor={targetAnchor}
-                              placeholder={isPlaceholderData}
-                              noteGroups={noteGroups}
-                              oneSided={view === "split" ? oneSided : null}
-                              narrow={isNarrowHunkWidth(tableWidthPx)}
-                            />
-                          )}
-                        </WrapCharsContext.Provider>
-                      </table>
-                    </DiffTableWithMarks>
-                    {effective === "split" && (
-                      <SplitResizeHandle
-                        ratio={splitRatio}
-                        onLiveRatio={paintSplitRatio}
-                        onChange={commitSplitRatio}
-                        onReset={() => commitSplitRatio(50)}
-                      />
-                    )}
-                    {effective === "split" && !wrap && (
                       <div
-                        data-split-strip
-                        ref={noteSplitStripRef}
-                        className="split-scrollbars"
-                        data-testid="split-scrollbars"
-                      >
-                        <div
-                          className="split-scrollbar left"
-                          data-testid="split-scrollbar-left"
-                          data-split-scrollbar="left"
-                          ref={leftScrollbarRef}
-                          style={{ width: leftColWidth }}
-                          onScroll={(e) => {
-                            wrapContainerRef.current?.style.setProperty(
-                              "--split-scroll-left",
-                              `${e.currentTarget.scrollLeft}px`,
-                            );
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
-                              height: 1,
-                            }}
-                          />
-                        </div>
-                        <div
-                          className="split-scrollbar right"
-                          data-testid="split-scrollbar-right"
-                          data-split-scrollbar="right"
-                          ref={rightScrollbarRef}
-                          style={{ width: rightColWidth }}
-                          onScroll={(e) => {
-                            wrapContainerRef.current?.style.setProperty(
-                              "--split-scroll-right",
-                              `${e.currentTarget.scrollLeft}px`,
-                            );
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: Math.max(
-                                rightColWidth,
-                                GUTTER_WIDTH + splitContentWidths.right,
-                              ),
-                              height: 1,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )}
+                        style={{
+                          width: Math.max(rightColWidth, GUTTER_WIDTH + splitContentWidths.right),
+                          height: 1,
+                        }}
+                      />
+                    </div>
                   </div>
-                  {afterTable}
-                </MoveUI.MoveContext.Provider>
-              </RowRevsContext.Provider>
-            </DiffFileContext.Provider>
-          )}
+                )}
+              </div>
+            );
+            return (
+              <DiffFileContext.Provider value={shown}>
+                <RowRevsContext.Provider value={rowIdentity}>
+                  <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
+                  <MoveUI.MoveContext.Provider value={moveContextValue}>
+                    {banner}
+                    {activeFile.whitespace === "indentation" && (
+                      <PlaceBlock>
+                        <IndentationKeptNote />
+                      </PlaceBlock>
+                    )}
+                    {modeChangedNote}
+                    {moveStatusBanner}
+                    {fileThreads}
+                    {(isSvg || isMarkdown || (isMermaid && mermaidMode !== "rendered")) &&
+                      canToggleRaw && (
+                        <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
+                          <Segmented<RenderedDiffViewMode>
+                            value="raw"
+                            onValueChange={rawToggleOnChange}
+                            options={RENDERED_VIEW_OPTIONS}
+                            size="mini"
+                            aria-label={rawToggleLabel}
+                          />
+                        </div>
+                      )}
+                    {isMermaid && mermaidMode === "rendered" ? (
+                      <MermaidRenderedWithFeedback
+                        path={path}
+                        file={activeFile}
+                        revs={diffRevs}
+                        canToggleRaw={canToggleRaw}
+                        noteGroups={noteGroups}
+                        targetAnchor={targetAnchor}
+                      >
+                        {diffTableWrap}
+                      </MermaidRenderedWithFeedback>
+                    ) : (
+                      diffTableWrap
+                    )}
+                    {afterTable}
+                  </MoveUI.MoveContext.Provider>
+                </RowRevsContext.Provider>
+              </DiffFileContext.Provider>
+            );
+          }}
         </PlacementsProvider>
       </FilePathContext.Provider>
     </BlameGutterContext.Provider>
@@ -8495,8 +8752,7 @@ const DiffFileContent = ({
  * `FileDiffBody`, without PR review marks or comment composers.
  */
 export const CommitFileDiffBody = memo(function CommitFileDiffBody({
-  owner,
-  repo,
+  repoPath,
   oid,
   parent,
   path,
@@ -8506,8 +8762,7 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
   isPlaceholderData = false,
   panelId,
 }: {
-  owner: string;
-  repo: string;
+  repoPath: string;
   oid: string;
   parent?: string | null;
   path: string;
@@ -8521,6 +8776,7 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
   const wrap = useUi((state) => state.wrap);
   const markdownMode = useUi((state) => state.markdownDiffMode);
   const svgMode = useUi((state) => state.svgDiffMode);
+  const mermaidMode = useUi((state) => state.mermaidDiffMode);
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
   const oneSided = isOneSided(file);
   const effective = effectiveView(view, file);
@@ -8647,25 +8903,24 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
       />
     ) : null;
 
-  const fileBlame = useRepoFileBlame(owner, repo, path, oid, blameGutterOpen);
+  const fileBlame = useRepoFileBlame(repoPath, path, oid, blameGutterOpen);
   const blameMap = useMemo(() => {
     if (!fileBlame.data?.lines) return null;
     return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
   }, [fileBlame.data]);
   const blameHistory = fileBlame.data?.history ?? "full";
   const blameGutter = useMemo(
-    () => ({ blameMap, active: blameGutterOpen, owner, repo, history: blameHistory }),
-    [blameMap, blameGutterOpen, owner, repo, blameHistory],
+    () => ({ blameMap, active: blameGutterOpen, repoPath, history: blameHistory }),
+    [blameMap, blameGutterOpen, repoPath, blameHistory],
   );
   const tableDataAttrs = useMemo(
     (): DiffTableDataAttrs => ({
       "data-panel-id": panelId,
-      "data-owner": owner,
-      "data-repo": repo,
+      "data-repo": repoPath,
       "data-commit": oid,
       "data-parent": parent ?? "",
     }),
-    [panelId, owner, repo, oid, parent],
+    [panelId, repoPath, oid, parent],
   );
 
   return (
@@ -8685,6 +8940,7 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
       blameGutterOpen={blameGutterOpen}
       markdownMode={markdownMode}
       svgMode={svgMode}
+      mermaidMode={mermaidMode}
       isPlaceholderData={isPlaceholderData}
       targetAnchor={targetAnchor}
       loading={DEFAULT_DIFF_LOADING}
@@ -8734,6 +8990,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   const wrap = useUi((state) => state.wrap);
   const markdownMode = useUi((state) => state.markdownDiffMode);
   const svgMode = useUi((state) => state.svgDiffMode);
+  const mermaidMode = useUi((state) => state.mermaidDiffMode);
   const pr = useUi((state) => state.pr);
   const session = useConsumerSession(pr);
   // A gated (collapsed) file never even fetches its diff — the fetch, parse,
@@ -8784,9 +9041,7 @@ export const FileDiffBody = memo(function FileDiffBody({
     if (!fileBlame.data?.lines) return null;
     return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
   }, [fileBlame.data]);
-  const [sessionOwner = "", sessionRepo = ""] = (session?.repo ?? "").split("/");
-  const blameOwner = pr?.owner ?? sessionOwner;
-  const blameRepo = pr?.repo ?? sessionRepo;
+  const blameRepoPath = pr?.repoPath ?? session?.repo ?? "";
   const blameHistory = fileBlame.data?.history ?? "full";
   // Every mounted row and cell reads this context: a fresh object per render
   // re-rendered all of them whenever this body rendered for any reason (a
@@ -8795,11 +9050,10 @@ export const FileDiffBody = memo(function FileDiffBody({
     () => ({
       blameMap,
       active: blameGutterOpen,
-      owner: blameOwner,
-      repo: blameRepo,
+      repoPath: blameRepoPath,
       history: blameHistory,
     }),
-    [blameMap, blameGutterOpen, blameOwner, blameRepo, blameHistory],
+    [blameMap, blameGutterOpen, blameRepoPath, blameHistory],
   );
 
   const isHeadScope = !scope || scope === "head";
@@ -9256,6 +9510,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       blameGutterOpen={blameGutterOpen}
       markdownMode={markdownMode}
       svgMode={svgMode}
+      mermaidMode={mermaidMode}
       isPlaceholderData={diff.isPlaceholderData}
       targetAnchor={targetAnchor}
       loading={loading}
@@ -9273,7 +9528,7 @@ export const FileDiffBody = memo(function FileDiffBody({
 });
 
 /**
- * Diff scroll positions keyed `<prTabKey>|<panelId>|<contentKey>` — so a tab
+ * Diff scroll positions keyed `<locator>|<panelId>|<contentKey>` — so a tab
  * switch (which unmounts the whole PR view) comes back where it left off, AND
  * so does a scope switch: coming back to a commit restores not just the file
  * that scope was left on (`lib/scopeMemory.ts`) but the place in it. The
@@ -10138,12 +10393,12 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const movesContextValue = useMovesContextProjection(movesQuery, movedSinceReviewQuery);
   const sessionContextValue = useMemo(
     () => (session.data && pr ? { prKey: prKey(pr), session: session.data } : undefined),
-    [session.data, pr?.owner, pr?.repo, pr?.number],
+    [session.data, pr?.locator],
   );
   // One queue for every pane of this PR tab (lib/fullPrefetch.ts); this pane
   // contributes its in-view files as one owner, and takes them back on unmount.
   const prefetchOwner = useId();
-  const prefetchQueue = useMemo(() => (pr ? fullPrefetchQueueFor(prTabKey(pr)) : null), [pr]);
+  const prefetchQueue = useMemo(() => (pr ? fullPrefetchQueueFor(pr.locator) : null), [pr]);
   useEffect(() => () => prefetchQueue?.release(prefetchOwner), [prefetchQueue, prefetchOwner]);
   const queryClient = useQueryClient();
   const prefetchFiles = useCallback(
@@ -10180,7 +10435,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     prefetchFiles(file ? [file] : []);
   }, [path, scope, hideWhitespace, dir, prefetchFiles, session.data]);
 
-  const memoryKey = `${pr ? prTabKey(pr) : "none"}|${pane}`;
+  const memoryKey = `${pr ? pr.locator : "none"}|${pane}`;
   // Same mismatched-placeholder guard as FileDiffBody: keepPreviousData holds
   // the previous file's payload while a new file loads.
   const file =
@@ -10316,7 +10571,7 @@ export const useCommitDiffSource = ({
   fullContext = false,
   panelId,
 }: {
-  commit: CommitRefPayload;
+  commit: CommitRefPayload & { scope?: ReadScope };
   path: string | null;
   detailFiles?: readonly FileView[];
   fullContext?: boolean;
@@ -10341,11 +10596,12 @@ export const useCommitDiffSource = ({
   }, [commit.focus, path, detailFiles]);
 
   const gate = useLargeDiffGate(path, undefined, detailFiles);
-  const commitDiff = useCommitDiff(commit.owner, commit.repo, commit.oid, {
+  const commitDiff = useCommitDiff(commit.repoPath, commit.oid, {
     path: !gate.collapsed ? (path ?? undefined) : undefined,
     context: activeContext === 3 ? undefined : activeContext,
     ws: hideWhitespace,
     enabled: Boolean(path && !gate.collapsed),
+    scope: commitTabScope(commit),
     ...(commit.parent ? { parent: commit.parent } : {}),
   });
 
@@ -10366,7 +10622,7 @@ export const useCommitDiffSource = ({
   );
 
   const fileView = currentFile ? effectiveView(view, currentFile) : view;
-  const findDoc = `commit:${commit.owner}/${commit.repo}@${commit.oid}^${commit.parent ?? ""}:${path ?? ""}`;
+  const findDoc = `commit:${commit.repoPath}@${commit.oid}^${commit.parent ?? ""}:${path ?? ""}`;
   const findReady = (currentFile !== undefined && !commitDiff.isPlaceholderData) || gate.collapsed;
 
   const findSurface = useMemo(
@@ -10468,7 +10724,7 @@ export const CommitDiffPane = ({
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- once per focused line arrival
   }, [focus?.line, focus?.path, focus?.seq, focusSide, focusShown, view]);
 
-  const memoryKey = `commit:${commit.owner}/${commit.repo}@${commit.oid}^${commit.parent ?? ""}|${pane}`;
+  const memoryKey = `commit:${commit.repoPath}@${commit.oid}^${commit.parent ?? ""}|${pane}`;
   const navKey = `commit:${commit.oid} ${path ?? ""}`;
   const hasContent = currentFile !== undefined || gate.collapsed;
 
@@ -10532,8 +10788,7 @@ export const CommitDiffPane = ({
           ) : commitDiff.data ? (
             currentFile ? (
               <CommitFileDiffBody
-                owner={commit.owner}
-                repo={commit.repo}
+                repoPath={commit.repoPath}
                 oid={commit.oid}
                 parent={parent}
                 path={currentFilePath}
@@ -10839,7 +11094,8 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     !file.present &&
     path !== "" &&
     !isMarkdownFilename(path) &&
-    !isSvgFilename(path),
+    !isSvgFilename(path) &&
+    !isMermaidFilename(path),
   );
   const stateKey = useUi((state) => {
     const baseScope = scopeOverride ?? (isCommit ? scopeKey : state.scope);
@@ -11486,7 +11742,7 @@ export const DiffRowsSlice = ({
   const path = slicedFile.displayPath ?? slicedFile.path ?? slicedFile.oldPath ?? "";
   const session = useSession().data;
   const sessionContextValue = useMemo(
-    () => (pr && session ? { prKey: prKey(pr), session } : session),
+    () => (pr && session ? { prKey: prKey(pr), session } : undefined),
     [pr, session],
   );
   const noteGroups = useNoteGroups(

@@ -2,7 +2,10 @@ import { isUrlShaped } from "@purr/github-refs";
 
 import { insideRepo } from "./git.ts";
 import { notAPullRequestOn, type GitHub } from "./github.ts";
+import type { ProviderCapabilities } from "@purr/api-types";
 import { parsePrRef, type PrRef } from "./sessions.ts";
+import type { Account } from "./account/account.ts";
+import { locatorProvider } from "./providers/localLocator.ts";
 
 /** The repo the cwd's branch belongs to, split into a PR ref with `number`. */
 export const refInCwdRepo = async (number: number, github: GitHub): Promise<PrRef> => {
@@ -31,23 +34,23 @@ export const refInCwdRepo = async (number: number, github: GitHub): Promise<PrRe
 export async function resolveLaunchTarget(
   github: GitHub,
   target: string,
-  host: { origin: string },
+  host: { origin: string; capabilities: ProviderCapabilities },
 ): Promise<PrRef>;
 export async function resolveLaunchTarget(
   github: GitHub,
   target: string | null | undefined,
-  host: { origin: string },
+  host: { origin: string; capabilities: ProviderCapabilities },
 ): Promise<PrRef | null>;
 export async function resolveLaunchTarget(
   github: GitHub,
   target: string | null | undefined,
-  { origin }: { origin: string },
+  { origin, capabilities }: { origin: string; capabilities: ProviderCapabilities },
 ): Promise<PrRef | null> {
   const trimmed = target?.trim();
   if (!trimmed) {
     if (!(await insideRepo())) return null;
     try {
-      const pr = await github.pullRequest();
+      const { pr } = await github.pullRequest(undefined, { capabilities });
       return await refInCwdRepo(pr.number, github);
     } catch {
       return null;
@@ -66,6 +69,43 @@ export async function resolveLaunchTarget(
     );
   }
 
-  const pr = await github.pullRequest(trimmed);
+  const { pr } = await github.pullRequest(trimmed, { capabilities });
   return await refInCwdRepo(pr.number, github);
 }
+
+/**
+ * How the web UI launches on the command line's `target`: the PR to pre-open now (`initial`), or
+ * the target the server resolves once it can (`launchTarget`). A locator is always the server's
+ * dispatcher's to resolve, with no account read and no GitHub lookup here; anything else is
+ * resolved now when signed in, and kept as the launch intent otherwise.
+ */
+export const launchIntent = async (
+  target: string | undefined,
+  {
+    account,
+    github,
+    capabilities,
+  }: {
+    account: Account;
+    github: GitHub;
+    capabilities: (host: string) => ProviderCapabilities;
+  },
+): Promise<{ initial: PrRef | null; launchTarget: string | null }> => {
+  if (target !== undefined && locatorProvider(target.trim()) !== null) {
+    return { initial: null, launchTarget: target };
+  }
+  if (account.state().kind === "signed-in") {
+    // Signed in at startup: a target that does not resolve fails the launch.
+    const initial = await resolveLaunchTarget(github, target, {
+      origin: account.host().web,
+      capabilities: capabilities(account.host().host),
+    });
+    return { initial, launchTarget: null };
+  }
+  // Not signed in at startup (signed out or unverified): the raw target is the pending launch
+  // intent, resolved once signed in.
+  return {
+    initial: null,
+    launchTarget: target !== undefined ? target : (await insideRepo()) ? "" : null,
+  };
+};

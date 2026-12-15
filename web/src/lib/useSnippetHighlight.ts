@@ -9,10 +9,13 @@ import {
   type HighlightSnippetsTarget,
 } from "../queries/highlightSnippets.ts";
 import { useUi } from "../store.ts";
+import { hasDetails, isPrRepo } from "./prRef.ts";
+import { commitTabScope, useReadScope } from "./readScope.tsx";
 
 export interface UseSnippetHighlightOptions {
   delayMs?: number;
-  repo?: { owner: string; repo: string };
+  /** The repo snippets are read in (`owner/name`), when not the routed PR's. */
+  repoPath?: string;
 }
 
 const NO_NOTIFY_PROPS: NotifyOnChangeProps = [];
@@ -45,31 +48,26 @@ export const useSnippetSettled = (value: unknown, delayMs = 0): boolean => {
   return delayMs <= 0 || settled === value;
 };
 
-export const useHighlightSnippetsTarget = (repo?: {
-  owner: string;
-  repo: string;
-}): HighlightSnippetsTarget | null => {
+export const useHighlightSnippetsTarget = (repoPath?: string): HighlightSnippetsTarget | null => {
+  const ctxScope = useReadScope();
   const pr = useUi((state) => (state.routeSettled ? state.pr : null));
   const activeCommit = useUi((state) => state.activeCommit);
   const commentRepo = useCommentRepo();
 
   return useMemo((): HighlightSnippetsTarget | null => {
     if (
+      activeCommit === null &&
       pr !== null &&
+      hasDetails(pr) &&
       pr.number > 0 &&
-      (activeCommit === null ||
-        (activeCommit.owner === pr.owner && activeCommit.repo === pr.repo)) &&
-      (!repo || (repo.owner === pr.owner && repo.repo === pr.repo))
+      (!repoPath || isPrRepo(pr, repoPath))
     ) {
       return { kind: "pr", pr };
     }
-    const owner = repo?.owner ?? activeCommit?.owner ?? commentRepo?.owner ?? pr?.owner;
-    const repoName = repo?.repo ?? activeCommit?.repo ?? commentRepo?.repo ?? pr?.repo;
-    if (owner && repoName) {
-      return { kind: "repo", owner, repo: repoName };
-    }
-    return null;
-  }, [pr, activeCommit, repo, commentRepo?.owner, commentRepo?.repo]);
+    const scope = activeCommit !== null ? commitTabScope(activeCommit) : ctxScope;
+    const repo = repoPath ?? activeCommit?.repoPath ?? commentRepo ?? pr?.repoPath;
+    return repo ? { kind: "repo", scope, repoPath: repo } : null;
+  }, [ctxScope, pr, activeCommit, repoPath, commentRepo]);
 };
 
 export const useSnippetHighlight = (
@@ -77,7 +75,7 @@ export const useSnippetHighlight = (
   text: string,
   options?: UseSnippetHighlightOptions,
 ): readonly string[] | null => {
-  const target = useHighlightSnippetsTarget(options?.repo);
+  const target = useHighlightSnippetsTarget(options?.repoPath);
   const settled = useSnippetSettled(text, options?.delayMs);
   const valid = target !== null && isHighlightableSnippet(language, text);
   const enabled = valid && settled;

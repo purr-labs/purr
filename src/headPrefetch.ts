@@ -1,5 +1,6 @@
 import type { Session } from "./review.ts";
-import { refKey, type PrRef } from "./sessions.ts";
+import type { PrRef } from "./sessions.ts";
+import { legacyKey } from "./providers/github/prKeys.ts";
 
 interface Flight {
   session: Session;
@@ -31,7 +32,7 @@ export const createHeadPrefetch = (deps: {
     )
       return;
     const gen = deps.generation(session);
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const previous = flights.get(session);
     if (previous && previous.session === session && previous.generation === gen) {
       if (previous.head === head) {

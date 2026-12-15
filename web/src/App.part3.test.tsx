@@ -2,21 +2,23 @@ import { configure } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type {
-  AuthPayload,
-  BootPayload,
-  NotesPayload,
-  MergeBoxPayload,
-  PrActingPayload,
-  PrIdentity,
-  PrRefPayload,
-  ReviewPayload,
+import {
+  prApiPath,
+  type AuthPayload,
+  type BootPayload,
+  type NotesPayload,
+  type MergeBoxPayload,
+  type PrActingPayload,
+  type PrIdentity,
+  type PrRefPayload,
+  type ReviewPayload,
 } from "@purr/api-types";
 
 import { openPr, openPrBackground } from "./actions.ts";
 import {
   emptyReview,
   fixtureRef,
+  GITHUB_CAPABILITIES,
   makeAuth,
   makeChecksPayload,
   makeComment,
@@ -27,6 +29,7 @@ import {
   mergeRead,
   onlineConnectivity,
   resetUi,
+  testRef,
   unchangedStatus,
 } from "./test/fixtures.tsx";
 
@@ -47,6 +50,7 @@ import {
   notesKey,
   mergeBoxKey,
   recentPrsKey,
+  resolvePrKey,
   reviewKey,
   sessionKey,
   statusKey,
@@ -57,10 +61,11 @@ import { openComposer } from "./components/DiffPane.tsx";
 import { App } from "./App.tsx";
 
 /** A second PR (with its own seeded session) for multi-tab scenarios. */
-const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
 const renderApp = (
-  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy"> & Partial<BootPayload>,
+  boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy" | "localChanges"> &
+    Partial<BootPayload>,
   /** The fixture PR's review — a case that needs threads (the inbox) passes its own. */
   review: ReviewPayload = emptyReview,
   /** Seeds `GET .../merge` for the fixture PR — omit and the merge box (the
@@ -72,6 +77,7 @@ const renderApp = (
   });
   client.setQueryData(bootKey(), {
     currentRepo: null,
+    localChanges: [],
     viewer: null,
     historyPolicy: "eager",
     ...boot,
@@ -108,6 +114,7 @@ const renderAppNoSessions = (
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
+    localChanges: [],
   } satisfies BootPayload);
   client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(connectivityKey, onlineConnectivity);
@@ -282,6 +289,7 @@ const renderAppColdCache = (): void => {
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
+    localChanges: [],
   } satisfies BootPayload);
   client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(connectivityKey, onlineConnectivity);
@@ -327,17 +335,15 @@ describe("a restored tab never costs a PR-scoped request", () => {
       pr: otherRef,
       tabs: [fixtureRef, otherRef],
       identities: {
-        "octo/purr#7": identityFor("Add widgets to the settings modal"),
-        "octo/widgets#3": identityFor("Rework the gadget rail"),
+        L1: identityFor("Add widgets to the settings modal"),
+        L3: identityFor("Rework the gadget rail"),
       },
     });
     renderAppNoSessions();
 
     // Both titles are restored synchronously off the snapshots, with no session anywhere.
-    expect(useUi.getState().identities["octo/purr#7"]?.title).toBe(
-      "Add widgets to the settings modal",
-    );
-    expect(useUi.getState().identities["octo/widgets#3"]?.title).toBe("Rework the gadget rail");
+    expect(useUi.getState().identities["L1"]?.title).toBe("Add widgets to the settings modal");
+    expect(useUi.getState().identities["L3"]?.title).toBe("Rework the gadget rail");
 
     fireEvent.keyDown(document.body, { key: "t" });
     const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
@@ -350,7 +356,7 @@ describe("a restored tab never costs a PR-scoped request", () => {
     // Hovering the INACTIVE tab via sessions menu must not change that (the tooltip design's own
     // rule, still true now that the card has more to show).
     const inactive = popup.querySelector<HTMLElement>(
-      '[data-session-key="octo/purr#7"] [data-sessions-part="row-main"]',
+      '[data-session-key="L1"] [data-sessions-part="row-main"]',
     )!;
     act(() => {
       fireEvent.mouseEnter(inactive);
@@ -359,12 +365,10 @@ describe("a restored tab never costs a PR-scoped request", () => {
       await new Promise((resolve) => setTimeout(resolve, 450));
     });
 
-    const prScoped = requests.filter((line) => line.includes("/api/pr/octo/purr/7/"));
+    const prScoped = requests.filter((line) => line.includes("/api/pr/L1/"));
     expect(prScoped).toEqual([]);
     // …while the ACTIVE tab's own session is fetched exactly as before.
-    expect(requests.filter((line) => line === "GET /api/pr/octo/widgets/3/session")).toHaveLength(
-      1,
-    );
+    expect(requests.filter((line) => line === "GET /api/pr/L3/session")).toHaveLength(1);
     // One identity call for the whole strip, not one per tab.
     expect(requests.filter((line) => line.includes("/api/prs/identity"))).toHaveLength(1);
   });
@@ -388,8 +392,8 @@ describe("a restored tab never costs a PR-scoped request", () => {
       tabs: [fixtureRef, otherRef],
       booted: false,
       identities: {
-        "octo/purr#7": { ...identityFor("Add widgets to the settings modal"), asOf: twoHoursAgo },
-        "octo/widgets#3": { ...identityFor("Rework the gadget rail"), asOf: twoHoursAgo },
+        L1: { ...identityFor("Add widgets to the settings modal"), asOf: twoHoursAgo },
+        L3: { ...identityFor("Rework the gadget rail"), asOf: twoHoursAgo },
       },
     });
     renderAppColdCache();
@@ -403,7 +407,7 @@ describe("a restored tab never costs a PR-scoped request", () => {
     expect(screen.getByText("Add widgets to the settings modal")).toBeDefined();
 
     const inactive = popup.querySelector<HTMLElement>(
-      '[data-session-key="octo/purr#7"] [data-sessions-part="row-main"]',
+      '[data-session-key="L1"] [data-sessions-part="row-main"]',
     )!;
     act(() => {
       fireEvent.mouseEnter(inactive);
@@ -441,8 +445,8 @@ describe("a restored tab never costs a PR-scoped request", () => {
             new Response(
               JSON.stringify({
                 identities: {
-                  "octo/purr#7": identityFor("Add widgets to the settings modal"),
-                  "octo/widgets#3": identityFor("Rework the gadget rail"),
+                  L1: identityFor("Add widgets to the settings modal"),
+                  L3: identityFor("Rework the gadget rail"),
                 },
                 remote: { status: "ok" },
               }),
@@ -472,9 +476,7 @@ describe("a restored tab never costs a PR-scoped request", () => {
       expect(screen.queryByText("Add widgets to the settings modal")).toBeNull();
       // …and the batched call is what fills the INACTIVE tab's snapshot in.
       await waitFor(() =>
-        expect(useUi.getState().identities["octo/purr#7"]?.title).toBe(
-          "Add widgets to the settings modal",
-        ),
+        expect(useUi.getState().identities["L1"]?.title).toBe("Add widgets to the settings modal"),
       );
       fireEvent.keyDown(document.body, { key: "t" });
       const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
@@ -486,10 +488,7 @@ describe("a restored tab never costs a PR-scoped request", () => {
       });
       const withIdentities = patches.filter((patch) => "tabIdentities" in patch);
       expect(withIdentities).toHaveLength(1);
-      expect(Object.keys(withIdentities[0]?.tabIdentities ?? {}).toSorted()).toEqual([
-        "octo/purr#7",
-        "octo/widgets#3",
-      ]);
+      expect(Object.keys(withIdentities[0]?.tabIdentities ?? {}).toSorted()).toEqual(["L1", "L3"]);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -526,6 +525,7 @@ describe("Global session navigation and Return to review integration", () => {
       currentRepo: null,
       viewer: null,
       historyPolicy: "eager",
+      localChanges: [],
     } satisfies BootPayload);
     client.setQueryData(sessionKey(fixtureRef), undefined);
     queryClient.setQueryData(sessionKey(fixtureRef), undefined);
@@ -632,7 +632,7 @@ describe("Global session navigation and Return to review integration", () => {
     fireEvent.keyDown(document.body, { key: "t" });
     const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
     const tabB = popup.querySelector<HTMLElement>(
-      '[data-session-key="octo/widgets#3"] [data-sessions-part="row-main"]',
+      '[data-session-key="L3"] [data-sessions-part="row-main"]',
     )!;
     fireEvent.click(tabB);
     await waitFor(() => expect(useUi.getState().pr).toEqual(otherRef));
@@ -751,6 +751,7 @@ describe("Global session navigation and Return to review integration", () => {
       currentRepo: null,
       viewer: null,
       historyPolicy: "eager",
+      localChanges: [],
     } satisfies BootPayload);
     client.setQueryData(sessionKey(fixtureRef), undefined);
     queryClient.setQueryData(sessionKey(fixtureRef), undefined);
@@ -799,9 +800,7 @@ describe("Global session navigation and Return to review integration", () => {
 
     const panel = document.querySelector("#active-pr-panel");
     expect(panel).not.toBeNull();
-    expect(panel?.getAttribute("aria-label")).toBe(
-      `${fixtureRef.owner}/${fixtureRef.repo}#${fixtureRef.number}`,
-    );
+    expect(panel?.getAttribute("aria-label")).toBe(`${fixtureRef.repoPath}#${fixtureRef.number}`);
     expect(panel?.getAttribute("aria-labelledby")).toBeNull();
   });
 });
@@ -884,7 +883,7 @@ describe("a commit scope a force-push dropped", () => {
   });
 
   it("boots into All changes on the restored file, and says why", async () => {
-    history.replaceState(null, "", "#pr=octo/purr/7");
+    history.replaceState(null, "", "#pr=L1");
     // README.md is already reviewed, so a boot that lost the restored file
     // would pick src/widget.ts (the first unreviewed one) instead.
     resetUi({ pr: fixtureRef, booted: false, scope: "deadbeef00", path: "README.md" });
@@ -902,7 +901,7 @@ describe("a commit scope a force-push dropped", () => {
   });
 
   it("leaves it on a booted tab too, keeping the file", async () => {
-    history.replaceState(null, "", "#pr=octo/purr/7");
+    history.replaceState(null, "", "#pr=L1");
     // A background tab keeps its scope and `booted` across a force-push.
     resetUi({ pr: fixtureRef, booted: true, scope: "deadbeef00", path: "README.md" });
     renderApp({ initialPr: null });
@@ -1035,9 +1034,47 @@ describe("composer submit keyboard flow", () => {
 });
 
 describe("a persisted merge outcome without a usable session (async-merge §3.6)", () => {
+  it.each([
+    ["loading", () => new Promise<Response>(() => {})],
+    ["failed", () => Promise.resolve(offlineResponse())],
+  ] as const)(
+    "a %s tab asks no merge operations when its ref says its provider does not merge",
+    async (_state, sessionAnswer) => {
+      const asked = async (merge: boolean): Promise<boolean> => {
+        cleanup();
+        const fetchMock = vi.fn((path: string, options?: RequestInit) => {
+          if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
+          if (path.includes("/merge/operations")) {
+            return Promise.resolve(new Response(JSON.stringify({ operations: [] })));
+          }
+          return sessionAnswer();
+        });
+        vi.stubGlobal("fetch", fetchMock);
+        // A local change as the server names it: no account, and its provider's column.
+        const local = {
+          ...fixtureRef,
+          needsAccount: false,
+          capabilities: { ...GITHUB_CAPABILITIES, merge },
+        };
+        resetUi({ pr: local, tabs: [local], booted: false });
+        renderAppNoSessions();
+        await waitFor(() =>
+          expect(fetchMock.mock.calls.some(([p]) => p.endsWith("/session"))).toBe(true),
+        );
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 50));
+        });
+        return fetchMock.mock.calls.some(([p]) => p.includes("/merge/operations"));
+      };
+      expect(await asked(false)).toBe(false);
+      // The same tab, its provider merging: the outcome it may have kept is read.
+      expect(await asked(true)).toBe(true);
+    },
+  );
+
   it("still shows the unknown outcome, its link and Dismiss while the PR can't open", async () => {
     const fetchMock = vi.fn((path: string, options?: RequestInit) => {
-      if (options?.method === undefined && path.endsWith("/api/pr/octo/purr/7/merge/operations")) {
+      if (options?.method === undefined && path.endsWith("/api/pr/L1/merge/operations")) {
         return Promise.resolve(
           new Response(
             JSON.stringify({
@@ -1067,18 +1104,71 @@ describe("a persisted merge outcome without a usable session (async-merge §3.6)
     expect(screen.getByRole("link", { name: "Open on GitHub" }).getAttribute("href")).toBe(
       "https://ghe.example:8443/octo/purr/pull/7",
     );
-    const fullMergeReads = fetchMock.mock.calls.filter(([p]) =>
-      p.endsWith("/api/pr/octo/purr/7/merge"),
-    );
+    const fullMergeReads = fetchMock.mock.calls.filter(([p]) => p.endsWith("/api/pr/L1/merge"));
     expect(fullMergeReads).toHaveLength(0);
   });
+
+  const PAGE = "https://ghe.example:8443/octo/purr/pull/7";
+  const unknownOutcome = makeMergeOperation({ state: "outcome_unknown", result: undefined });
+  it.each([
+    ["recorded with the PR's page", [{ ...unknownOutcome, url: PAGE }], PAGE],
+    ["recorded before the page was kept", [unknownOutcome], null],
+    [
+      "after an older, dismissed one recorded without it",
+      [
+        makeMergeOperation({
+          opId: "op-0",
+          state: "outcome_unknown",
+          result: undefined,
+          acked: true,
+          startedAt: "2026-09-01T00:00:00Z",
+        }),
+        { ...unknownOutcome, url: PAGE },
+      ],
+      PAGE,
+    ],
+  ])(
+    "still shows the unknown outcome and Dismiss on a tab a link opened by its locator alone, %s",
+    async (_name, operations, url) => {
+      const fetchMock = vi.fn((path: string, options?: RequestInit) => {
+        if (options?.method === undefined && path.endsWith("/api/pr/L1/merge/operations")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ operations }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }
+        if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
+        return Promise.resolve(offlineResponse());
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      resetUi({ pr: { locator: "L1" }, tabs: [{ locator: "L1" }], booted: false });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(authKey(), makeAuth({ webOrigin: "https://ghe.example:8443" }));
+      renderAppNoSessions(client);
+      await waitFor(() =>
+        expect(
+          screen.getByText("Couldn't confirm whether #7 merged — check on GitHub"),
+        ).toBeDefined(),
+      );
+      expect(screen.getByRole("region", { name: "Merge #7" })).toBeDefined();
+      expect(screen.getByRole("button", { name: "Dismiss" })).toBeDefined();
+      // Never built from the locator: the server's page, or no link at all.
+      expect(
+        screen.queryByRole("link", { name: "Open on GitHub" })?.getAttribute("href") ?? null,
+      ).toBe(url);
+    },
+  );
 
   it("Dismiss in the standalone view removes the notice", async () => {
     queryClient.clear();
     resetMergeOperationsForTests();
     let acked = false;
     const fetchMock = vi.fn((path: string, options?: RequestInit) => {
-      if (options?.method === undefined && path.endsWith("/api/pr/octo/purr/7/merge/operations")) {
+      if (options?.method === undefined && path.endsWith("/api/pr/L1/merge/operations")) {
         return Promise.resolve(
           new Response(
             JSON.stringify({
@@ -1090,7 +1180,7 @@ describe("a persisted merge outcome without a usable session (async-merge §3.6)
           ),
         );
       }
-      if (options?.method === "POST" && path.endsWith("/api/pr/octo/purr/7/merge/ack")) {
+      if (options?.method === "POST" && path.endsWith("/api/pr/L1/merge/ack")) {
         acked = true;
         settleMergeOperation(
           makeMergeOperation({ state: "outcome_unknown", acked: true, revision: "rev-2" }),
@@ -1123,14 +1213,22 @@ describe("a persisted merge outcome without a usable session (async-merge §3.6)
  * none on its first acting read, the server routes again, and the first write
  * still asks who posts.
  */
-const GUESSED_PR = "/api/pr/octo/purr/7";
+// PR scoping reads a provider-named locator (one holding a colon) from the path.
+const guessedRef = testRef(7, { locator: "test:L7" });
+const GUESSED_PR = prApiPath(guessedRef);
+
+const actingScopes: PrActingPayload["scopes"] = {
+  repo: { key: "octo/purr", label: "octo/purr" },
+  owner: { key: "octo", label: "octo" },
+};
 
 const guessedActing: PrActingPayload = {
-  userId: "u-octo",
+  identityKey: "u-octo",
+  scopes: actingScopes,
   login: "octocat",
   revision: "rev-octo",
   notice: { reason: "default", from: null },
-  choices: [{ userId: "u-hubot", login: "hubot" }],
+  choices: [{ identityKey: "u-hubot", login: "hubot" }],
   remembered: null,
 };
 
@@ -1150,6 +1248,7 @@ const launchOnSharedClient = (): void => {
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
+    localChanges: [],
   } satisfies BootPayload);
   queryClient.setQueryData(recentPrsKey(), { prs: [] });
   queryClient.setQueryData(connectivityKey, onlineConnectivity);
@@ -1189,11 +1288,11 @@ describe("a guessed tab across a relaunch", () => {
     );
     uninstall = installPrScope();
 
-    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
+    resetUi({ pr: guessedRef, tabs: [guessedRef], booted: true });
     launchOnSharedClient();
     await waitFor(() => expect(actingReads).toHaveLength(1));
     await waitFor(() =>
-      expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.notice).toEqual(
+      expect(queryClient.getQueryData<PrActingPayload>(actingKey(guessedRef))?.notice).toEqual(
         guessedActing.notice,
       ),
     );
@@ -1205,8 +1304,8 @@ describe("a guessed tab across a relaunch", () => {
     settleIdentityAnswer(false);
     queryClient.clear();
     resetUi({
-      pr: fixtureRef,
-      tabs: [fixtureRef],
+      pr: guessedRef,
+      tabs: [guessedRef],
       booted: true,
       tabActing: readSession().tabActing ?? {},
     });
@@ -1238,7 +1337,7 @@ describe("a signed-out default account", () => {
   });
 
   const hubotIdentity = {
-    userId: "u-hubot",
+    identityKey: "u-hubot",
     login: "hubot",
     source: "app",
     status: "available",
@@ -1268,7 +1367,7 @@ describe("a signed-out default account", () => {
       appAvailable: true,
       identities: [
         {
-          userId: "u-octo",
+          identityKey: "u-octo",
           login: "octocat",
           source: "app",
           status: "needs-sign-in",
@@ -1276,6 +1375,7 @@ describe("a signed-out default account", () => {
         },
         ...(alone ? [] : [hubotIdentity]),
       ],
+      capabilities: GITHUB_CAPABILITIES,
       confirmed: true,
       ...(anyCanAct === undefined ? {} : { anyCanAct }),
     });
@@ -1288,14 +1388,16 @@ describe("a signed-out default account", () => {
   };
 
   const hubotServes: PrActingPayload = {
-    userId: "u-hubot",
+    identityKey: "u-hubot",
+    scopes: actingScopes,
     login: "hubot",
     revision: "rev-hubot",
     notice: null,
-    choices: [{ userId: "u-octo", login: "octocat" }],
+    choices: [{ identityKey: "u-octo", login: "octocat" }],
   };
   const octocatServes: PrActingPayload = {
-    userId: "u-octo",
+    identityKey: "u-octo",
+    scopes: actingScopes,
     login: "octocat",
     revision: "rev-default",
     notice: null,
@@ -1369,6 +1471,51 @@ describe("a signed-out default account", () => {
       "purr's default account @octocat is signed out. This tab keeps working as @hubot.",
     );
     expect(screen.getByRole("button", { name: "PR details" })).toBeTruthy();
+  });
+
+  it("asks no sign-in of a restored tab while it opens, nor of the local change it turns out to be", async () => {
+    const answered = Promise.withResolvers<PrRefPayload>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) =>
+        input === "/api/prs/resolve"
+          ? answered.promise.then(
+              (ref) =>
+                new Response(JSON.stringify({ ref }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+            )
+          : Promise.resolve(offlineResponse()),
+      ),
+    );
+    uninstall = installPrScope();
+    await setAccountRevision("rev-default");
+    const local: PrRefPayload = {
+      ...testRef(11, { repoPath: "octo/purr" }),
+      locator: "testlocal:octo/purr#11",
+      needsAccount: false,
+    };
+    // Restored with its locator alone: nothing says yet whether it needs an account.
+    const bare = { locator: local.locator };
+    resetUi({ pr: bare, tabs: [bare], booted: true });
+    queryClient.setQueryData(
+      authKey(),
+      makeAuth({ state: "signed-out", login: null, anyCanAct: true }),
+    );
+    launchOnSharedClient();
+    await waitFor(() => expect(document.querySelector("main[data-pr-loading]")).not.toBeNull());
+    expect(document.querySelector("[data-default-sign-in]")).toBeNull();
+    expect(document.querySelector("main[data-signin]")).toBeNull();
+
+    answered.resolve(local);
+    await waitFor(() =>
+      expect(queryClient.getQueryState(resolvePrKey("locator", local.locator))?.status).toBe(
+        "success",
+      ),
+    );
+    expect(document.querySelector("[data-default-sign-in]")).toBeNull();
+    expect(document.querySelector("main[data-signin]")).toBeNull();
   });
 
   it("shows the Sign in screen when no identity can act, with a PR or without", async () => {

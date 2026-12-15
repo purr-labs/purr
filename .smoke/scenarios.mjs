@@ -4,6 +4,8 @@
 // SELECTOR RULE: only `role`, `aria-*`, `data-*`, `id`, or tag name.
 // Class selectors (.class) are strictly forbidden because CSS Modules rename classes.
 
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+
 // Explicit full-matrix variants: a theme family in its mode, colour vision
 // ("default" | "colorblind") and the viewport width.
 const variant = (family, mode, { colorVision = "default", width = 1440 } = {}) => ({
@@ -60,6 +62,330 @@ const PR_77 = "octo/smoke#77";
 // The chip hint already dismissed: the sheets of the scenarios about the chip
 // itself show it without the one-time tip (`tab-identity-hint` shows the tip).
 const NO_CHIP_HINT = ["tab-identity"];
+
+// The client sheets of changes from more than one provider: purr light, dark, and colour-blind dark.
+const CLIENT_VARIANTS = [
+  variant("purr-light", "light"),
+  variant("purr-dark", "dark"),
+  variant("purr-dark", "dark", { colorVision: "colorblind" }),
+];
+// The test double's local change (`local` fixture, `.smoke/run.sh`), shown as local/sandbox.
+const LOCAL_SANDBOX = {
+  name: "sandbox",
+  viewer: "octocat",
+  display: { owner: "local", repo: "sandbox" },
+};
+const LOCAL_LOCATOR = "testlocal:local:sandbox#1";
+
+// The demo's scenarios, as a user meets them in the offer's language menu: the languages of
+// demo/*/metadata.json, in the order the server offers them (declared order, then directory).
+// The scenarios pick a demo by the language the menu says, never by the server's opaque id.
+const DEMO_ROOT = new URL("../demo/", import.meta.url);
+const DEMO_LANGUAGES = existsSync(DEMO_ROOT)
+  ? readdirSync(DEMO_ROOT, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => new URL(`${entry.name}/metadata.json`, DEMO_ROOT))
+      .filter((file) => existsSync(file))
+      .map((file) => ({ dir: file.pathname, ...JSON.parse(readFileSync(file, "utf8")) }))
+      .toSorted((a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.dir < b.dir ? -1 : 1))
+      .map((metadata) => metadata.language)
+  : [];
+const DEMO_STEP_COUNT = 9;
+// Light and dark, at full width and at the workspace's narrowest (960 px, the #root minimum).
+const DEMO_VARIANTS = [
+  variant("purr-light", "light"),
+  variant("purr-dark", "dark"),
+  variant("purr-light", "light", { width: 960 }),
+  variant("purr-dark", "dark", { width: 960 }),
+];
+// The sign-in screen has no workspace minimum: light and dark at full width and at 720 px.
+const DEMO_SIGNIN_VARIANTS = [
+  variant("purr-light", "light"),
+  variant("purr-dark", "dark"),
+  variant("purr-light", "light", { width: 720 }),
+  variant("purr-dark", "dark", { width: 720 }),
+];
+// The server's JSON at `path`, each read bounded on its own (3 s), so a check's poll never hangs.
+const DEMO_JSON = `((path) => fetch(path, { signal: AbortSignal.timeout(3000) }).then((response) => {
+  if (!response.ok) throw new Error(path + ": " + response.status);
+  return response.json();
+}))`;
+const DEMO_PR = `new URLSearchParams(location.hash.slice(1)).get("pr")`;
+// The change the tab shows, as the server serves it: its session, whose tour carries the targets.
+const DEMO_SESSION = `${DEMO_JSON}("/api/pr/" + encodeURIComponent(${DEMO_PR}) + "/session")`;
+// What the page shows of the demo, said when a check fails.
+const DEMO_STATE = `JSON.stringify({
+  badge: document.querySelector("[data-demo-tour] [data-demo-language]")?.textContent?.trim(),
+  tour: document.querySelector("[data-demo-checklist-toggle]")?.textContent?.trim(),
+  next: document.querySelector("[data-demo-next], [data-demo-done]")?.textContent?.trim(),
+  menu: [...document.querySelectorAll('[role="menu"] [data-demo-language]')].map((item) => item.textContent?.trim()),
+  hash: decodeURIComponent(location.hash),
+  toasts: [...document.querySelectorAll('body > [role="status"], [data-sonner-toast]')].map((t) => t.textContent?.trim()).filter(Boolean),
+  fix: sessionStorage.getItem("smoke-fix-function") ?? undefined,
+})`;
+// A functional check: polls `predicate` (an expression in the page) until it holds, and fails
+// with `what` and what the demo shows after `timeoutMs`. (The page's Date is frozen.)
+const demoCheck = (what, predicate, timeoutMs = 8000) => [
+  "eval",
+  `new Promise((resolve, reject) => {
+    const started = performance.now();
+    const poll = async () => {
+      let held = false;
+      try { held = Boolean(await (${predicate})); } catch {}
+      if (held) return resolve(true);
+      if (performance.now() - started > ${timeoutMs}) {
+        return reject(new Error(${JSON.stringify(what)} + " — the page shows " + ${DEMO_STATE}));
+      }
+      setTimeout(poll, 100);
+    };
+    poll();
+  })`,
+];
+// Brings a checklist control into view, as a user scrolls the checklist to it.
+const demoReveal = (selector) => [
+  "eval",
+  `document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: "nearest" })`,
+];
+// The tour bar's badge names the language, and its count says how many steps the review shows done.
+const demoTourShows = (language, done) =>
+  demoCheck(
+    `the ${language} tour with ${done} of ${DEMO_STEP_COUNT} steps done`,
+    `document.querySelector("[data-demo-tour] [data-demo-language]")?.textContent?.trim() === ${JSON.stringify(`${language} demo`)} &&
+     document.querySelector("[data-demo-checklist-toggle]")?.textContent?.includes(${JSON.stringify(`${done} / ${DEMO_STEP_COUNT}`)})`,
+    20000,
+  );
+// The tab shows the change the server offers now for `language`'s demo, read from the landing
+// data as the offer reads it: a locator is never kept or built here (a reset or new content may
+// serve another).
+const demoFollowsOffer = (language) =>
+  demoCheck(
+    `the tab shows the change the server offers for ${language}`,
+    `${DEMO_JSON}("/api/boot").then(({ localChanges }) =>
+      localChanges.find((offer) => offer.scenario?.language === ${JSON.stringify(language)})?.ref.locator ===
+        ${DEMO_PR})`,
+  );
+// The workspace's narrowest supported width (#root's minimum); the sign-in screen goes narrower.
+const WORKSPACE_MIN_WIDTH = 960;
+// Every control of `selector` lies inside the viewport, none cut short or overlapping another,
+// and the region scrolls nothing sideways: the rendered layout, at whatever width the variant has.
+// `{ workspace: true }`: asserted only at a width the workspace supports (it scrolls below).
+const demoFits = (selector, { workspace = false } = {}) => [
+  "eval",
+  `(() => {
+    if (${workspace} && innerWidth < ${WORKSPACE_MIN_WIDTH}) return "below the workspace minimum";
+    const region = document.querySelector(${JSON.stringify(selector)});
+    if (!region) throw new Error("no ${selector.replaceAll('"', "'")}");
+    const problems = [];
+    const box = region.getBoundingClientRect();
+    if (box.left < -0.5 || box.right > innerWidth + 0.5) problems.push("region " + Math.round(box.left) + ".." + Math.round(box.right) + " of " + innerWidth);
+    if (region.scrollWidth > region.clientWidth + 1) problems.push("region scrolls sideways " + region.scrollWidth + " > " + region.clientWidth);
+    const controls = [...region.querySelectorAll("button, [role=button]")].filter((el) => el.getClientRects().length > 0);
+    const rects = controls.map((el) => [el, el.getBoundingClientRect()]);
+    for (const [el, r] of rects) {
+      const name = el.getAttribute("aria-label") ?? el.textContent?.trim();
+      if (r.left < box.left - 0.5 || r.right > box.right + 0.5) problems.push(name + " outside the region");
+      if (el.scrollWidth > el.clientWidth + 1) problems.push(name + " cut short");
+    }
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const [a, ra] = rects[i];
+        const [b, rb] = rects[j];
+        if (a.contains(b) || b.contains(a)) continue;
+        const overlap = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left) > 0.5 &&
+          Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top) > 0.5;
+        if (overlap) problems.push((a.textContent?.trim() || a.getAttribute("aria-label")) + " overlaps " + (b.textContent?.trim() || b.getAttribute("aria-label")));
+      }
+    }
+    if (problems.length > 0) throw new Error(${JSON.stringify(selector)} + ": " + problems.join("; "));
+    return true;
+  })()`,
+];
+// The tour's guided actions, step by step: `id` is done once the strip's Next has moved past it.
+const demoPast = (id) => `document.querySelector('[data-demo-next-run="${id}"]') === null`;
+// Runs `steps` until step `id` is done, at most `rounds` times, saying what the demo shows if not.
+const demoUntil = (id, steps, rounds) => ["until", demoPast(id), steps, rounds, DEMO_STATE];
+// The strip's Next for step `id`, once the write it starts has settled.
+const demoNext = (id) => [["click", `[data-demo-next-run="${id}"]`], ["settle"]];
+// Marks the file shown reviewed with its shortcut, and waits for the mark to be acknowledged.
+const DEMO_MARK = [["key", "r"], ["settle"]];
+// The row of the change's `place` (a target of the session's tour: the server's, never this
+// file's), scrolled into view and tagged `data-smoke-target` for the next hover and click.
+const demoTagRow = (place) => [
+  "eval",
+  `(async () => {
+    const session = await ${DEMO_SESSION};
+    const target = session.provider?.demo?.targets?.${place};
+    if (!target) throw new Error("the session names no ${place}");
+    const file = new URLSearchParams(location.hash.slice(1)).get("file");
+    if (file !== target.path) throw new Error("the tour shows " + file + ", not ${place} " + target.path);
+    const selector = 'tr[data-right-key="RIGHT:' + target.line + '"]';
+    for (let tries = 0; tries < 50; tries++) {
+      const row = document.querySelector(selector);
+      if (row) {
+        row.scrollIntoView({ block: "center" });
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        for (const old of document.querySelectorAll("[data-smoke-target]")) old.removeAttribute("data-smoke-target");
+        document.querySelector(selector).setAttribute("data-smoke-target", "");
+        return target.line;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("no row " + selector + " in " + file);
+  })()`,
+];
+// The recap: every step done, each with the review's own evidence, and no claim of time saved.
+const DEMO_RECAP = demoCheck(
+  "the recap shows every step done, with evidence, claiming no time saved",
+  `document.querySelectorAll('[data-demo-step-done="true"]').length === ${DEMO_STEP_COUNT} &&
+   document.querySelectorAll("[data-demo-step-evidence]").length === ${DEMO_STEP_COUNT} &&
+   !/\\b(faster|time saved|saved you|minutes)\\b/i.test(document.querySelector("[data-demo-checklist]").textContent)`,
+);
+// The menu item the keyboard is on: focused and highlighted, and the only one highlighted.
+const demoMenuAt = (language) =>
+  demoCheck(
+    `the keyboard is on ${language}, focused and highlighted alone`,
+    `document.activeElement?.matches('[role="menu"] [data-demo-language][data-highlighted]') &&
+     document.activeElement.textContent.trim().startsWith(${JSON.stringify(language)}) &&
+     document.querySelectorAll('[role="menu"] [data-highlighted]').length === 1`,
+  );
+// The landing's offer, read through its language menu with the keyboard: ArrowDown on the caret
+// opens it on the first language, every offered language listed in order, and the arrows reach
+// `language` (at `index` in the offer's order). Enter then opens it.
+const demoMenuOpen = (language, index) => [
+  ["tabTo", "[data-demo-languages=landing]"],
+  ["key", "ArrowDown"],
+  ["assertOpen", '[role="menu"]'],
+  demoCheck(
+    `the language menu lists ${DEMO_LANGUAGES.join(", ")}`,
+    `${JSON.stringify(DEMO_LANGUAGES)}.every((language, at) =>
+      document.querySelectorAll('[role="menu"] [data-demo-language]')[at]?.textContent?.trim().startsWith(language))`,
+  ),
+  demoMenuAt(DEMO_LANGUAGES[0]),
+  ...Array.from({ length: index }, () => ["key", "ArrowDown"]),
+  demoMenuAt(language),
+];
+// The files reviewed at head, path to blob, kept in the page's session storage as `key`.
+const demoRememberReviewed = (key) => [
+  "eval",
+  `${DEMO_SESSION}.then(({ headFiles }) => {
+    const reviewed = Object.fromEntries(headFiles.filter((file) => file.reviewed).map((file) => [file.path, file.blob]));
+    if (Object.keys(reviewed).length === 0) throw new Error("no file reviewed to keep");
+    sessionStorage.setItem(${JSON.stringify(key)}, JSON.stringify(reviewed));
+    return reviewed;
+  })`,
+];
+// Every file remembered as `key` whose bytes the push left alone is still reviewed, and at least
+// one such file is: marks stay with the code that was read.
+const demoKeptReviewed = (key) =>
+  demoCheck(
+    "the files the push left alone keep their marks",
+    `${DEMO_SESSION}.then(({ headFiles }) => {
+      const before = JSON.parse(sessionStorage.getItem(${JSON.stringify(key)}));
+      const same = headFiles.filter((file) => before[file.path] !== undefined && before[file.path] === file.blob);
+      return same.length > 0 && same.every((file) => file.reviewed);
+    })`,
+  );
+// The open scope is Since my review, showing `place` of the tour when given: the real since range.
+const demoInSince = (place) =>
+  demoCheck(
+    `Since my review is the open scope${place ? `, on the tour's ${place}` : ""}`,
+    `${DEMO_SESSION}.then(({ provider }) => {
+      const params = new URLSearchParams(location.hash.slice(1));
+      if (!params.get("commit")?.startsWith("since:")) return false;
+      ${place ? `return params.get("file") === provider.demo.targets.${place}.path;` : "return true;"}
+    })`,
+  );
+// The tour's fix, as the diff shows it now: its row centred, and the first line of the function
+// around it, read from the fix hunk's own label (its innermost new-side symbol at or above the
+// fix), whose segment is tagged `data-smoke-symbol` for a click. Resolves to
+// `{ start, fix, hunkStart, shown, startShown, expanded }` (`shown`: how many of the lines
+// start..fix the diff renders), or `{ problem }`; the last reading is kept for a failing check.
+const DEMO_FIX_FUNCTION = `(async () => {
+  const note = (reading) => (sessionStorage.setItem("smoke-fix-function", JSON.stringify(reading)), reading);
+  const { provider } = await ${DEMO_SESSION};
+  const fix = provider.demo.targets.fix.line;
+  const row = (line) => document.querySelector('tr[data-right-key="RIGHT:' + line + '"]');
+  row(fix)?.scrollIntoView({ block: "center" });
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (!row(fix)) return note({ problem: "no row for the fix's line " + fix });
+  const segment = [...document.querySelectorAll('[data-symbol-clickable="true"][data-symbol-side="RIGHT"]')]
+    .filter((seg) => Number(seg.getAttribute("data-symbol-line")) <= fix)
+    .toSorted((a, b) => Number(b.getAttribute("data-symbol-line")) - Number(a.getAttribute("data-symbol-line")))[0];
+  if (!segment) return note({ problem: "the fix's hunk names no function around line " + fix });
+  for (const old of document.querySelectorAll("[data-smoke-symbol]")) old.removeAttribute("data-smoke-symbol");
+  segment.setAttribute("data-smoke-symbol", "");
+  const start = Number(segment.getAttribute("data-symbol-line"));
+  const shown = Array.from({ length: fix - start + 1 }, (_, at) => start + at).filter((line) => row(line));
+  // The first line of the unbroken run of lines the diff shows down to the fix: after a leftover
+  // full context (an earlier widened jump), it reaches the function's first line or above.
+  let hunkStart = fix;
+  while (row(hunkStart - 1)) hunkStart -= 1;
+  return note({ start, fix, hunkStart, shown: shown.length, startShown: Boolean(row(start)), expanded: segment.getAttribute("data-expanded") === "true" });
+})()`;
+// The fix's function folded to the diff's default context (its first line hidden) or expanded
+// (every line from its first to the fix shown, its label saying so), and the strip's key
+// instruction offering the other, whole and inside the viewport, its key shown with its Shift
+// (`⇧X` or `Shift+X`; a bare `X` reads as x).
+const demoFixFunction = (expanded) =>
+  demoCheck(
+    expanded
+      ? "the fix's whole function shows, from its first line to the fix, and the strip offers ⇧X to fold it"
+      : "the fix shows at the default context, its function's first line folded away, and the strip offers ⇧X to expand it",
+    `${DEMO_FIX_FUNCTION}.then(({ problem, start, fix, hunkStart, shown, startShown, expanded }) => {
+      const key = document.querySelector('[data-demo-tour] [data-demo-key="pr.toggleHunkSymbol"]');
+      const box = key?.getBoundingClientRect();
+      return problem === undefined &&
+        key?.getAttribute("data-demo-key-state") === ${JSON.stringify(expanded ? "collapse" : "expand")} &&
+        ["⇧X", "Shift+X"].includes(key.querySelector("kbd")?.innerText.replaceAll(/\\s/g, "")) &&
+        key.scrollWidth <= key.clientWidth + 1 &&
+        box.left >= 0 && box.right <= innerWidth &&
+        (${expanded} ? expanded && shown === fix - start + 1 : !expanded && start < hunkStart && hunkStart <= fix && !startShown);
+    })`,
+  );
+// The fix in Since my review, as the tour lands on it: at the default context, Shift+X shows the
+// function around it and folds it again, and so does a click on the function's name in the label.
+const DEMO_FIX_CONTEXT = [
+  demoFixFunction(false),
+  demoFits("[data-demo-tour]"),
+  ["park"],
+  ["shot", "since-fix"],
+  ["key", "Shift+X"],
+  demoFixFunction(true),
+  demoFits("[data-demo-tour]"),
+  ["park"],
+  ["shot", "since-fix-function"],
+  ["key", "Shift+X"],
+  demoFixFunction(false),
+  ["click", "[data-smoke-symbol]"],
+  demoFixFunction(true),
+  ["click", "[data-smoke-symbol]"],
+  demoFixFunction(false),
+];
+// On the moved code's change, as the tour lands there: the cursor on a line of the changed
+// behaviour, its comment shortcut, and the comment drafted as the start of a review.
+const DEMO_COMMENT_BEHAVIOR = [
+  demoTagRow("behaviorChange"),
+  // The cursor on that line, then its comment shortcut.
+  ["click", "[data-smoke-target] td[data-code-cell]"],
+  ["key", "c"],
+  demoCheck(
+    "the composer opens on a line of the changed behaviour",
+    `${DEMO_SESSION}.then(({ provider }) => {
+      const { line, endLine } = provider.demo.targets.behaviorChange;
+      const at = Number(/New comment on line R(\\d+)/.exec(document.body.textContent)?.[1]);
+      return at >= line && at <= endLine && document.activeElement?.tagName === "TEXTAREA";
+    })`,
+  ),
+  ["type", "This now returns a field the old function did not."],
+  ["eval", `document.activeElement.scrollIntoView({ block: "center" })`],
+  ["click", "button:text(Start a review)"],
+  ["settle"],
+];
+// A host the server answers direct; the scenario routes each of its images (`routes`).
+const IMAGES = "https://images.example.test";
+// An image that names itself, in its own colours.
+const swatch = (fill, ink, label) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="64"><rect width="240" height="64" fill="${fill}"/><text x="16" y="40" font-family="DejaVu Sans" font-size="20" fill="${ink}">${label}</text></svg>`;
 
 const COMMENT_ON_LINE_2 = [
   ["hover", '[data-action-host][data-action-line="2"]'],
@@ -2640,6 +2966,495 @@ export const scenarios = [
       ],
       ["shot", "palette-switch"],
       ["key", "Escape"],
+    ],
+  },
+  // Provider-neutral client sheets: one light, one dark and the colour-blind dark.
+  {
+    name: "outbox-offline",
+    themes: ["github-light", "github-dark"],
+    variants: CLIENT_VARIANTS,
+    fixture: {},
+    steps: [
+      ["park"],
+      // GitHub goes away; the next poll finds it unreachable.
+      ["fakeState", { offline: true }],
+      ["assertOpen", "[data-offline-chip]", 120000],
+      ["hover", '[data-action-host][data-action-line="2"]'],
+      ["wait", 150],
+      ["click", 'button[aria-label="Comment on this line"]'],
+      ["assertOpen", 'textarea[placeholder="Leave a comment…"]'],
+      ["type", "Fix this typo before merge"],
+      ["key", "Ctrl+Enter"],
+      ["assertOpen", '[role="dialog"][aria-modal="true"] button:text(Keep)'],
+      ["click", '[role="dialog"][aria-modal="true"] button:text(Keep)'],
+      ["assertOpen", "[data-local-chip]"],
+      ["park"],
+      ["shot", "saved-locally", { inFlight: true }],
+      // Back online, the replay's post is lost after it left: it may have been posted.
+      ["fakeState", { offline: false, dropMutations: true }],
+      ["assertOpen", "[data-local-chip][data-indeterminate]", 120000],
+      ["park"],
+      ["shot", "may-not-have-been-posted"],
+    ],
+  },
+  {
+    name: "local-tab",
+    themes: ["github-light", "github-dark"],
+    variants: CLIENT_VARIANTS,
+    fixture: { local: LOCAL_SANDBOX },
+    steps: [
+      ["eval", `location.hash = "pr=${encodeURIComponent(LOCAL_LOCATOR)}"`],
+      ["wait", 1500],
+      ["park"],
+      ["shot", "local-tab"],
+      ["key", "t"],
+      ["assertOpen", "[data-session-key]"],
+      ["shot", "tabs-local-and-github"],
+      ["key", "Escape"],
+    ],
+  },
+  // The demo the server offers, in TypeScript: one click from the dashboard opens it, its tour and
+  // checklist, the author's push and the merge each ticked off by what the review shows, and a
+  // reset that starts the same TypeScript change and its tour over. Its change lives in the run's
+  // own state directory.
+  {
+    name: "demo-tour",
+    themes: ["github-light", "github-dark"],
+    variants: DEMO_VARIANTS,
+    fixture: {},
+    steps: [
+      ["click", 'button[aria-label="Browse"]'],
+      ["assertOpen", "[data-demo-offer]", 5000],
+      demoFits("[data-demo-offer]"),
+      ["park"],
+      ["shot", "demo-offer"],
+      ["click", "[data-open-demo=landing]"],
+      ["assertOpen", "[data-demo-tour]", 20000],
+      demoTourShows("TypeScript", 0),
+      demoCheck(
+        "the tour starts at its first step",
+        `document.querySelector("[data-demo-next]")?.getAttribute("data-demo-next") === "generated"`,
+      ),
+      demoFits("[data-demo-tour]"),
+      ["wait", 1500],
+      ["park"],
+      ["shot", "demo-tour"],
+      ["click", "[data-demo-checklist-toggle]"],
+      ["assertOpen", "[data-demo-checklist]"],
+      demoCheck(
+        `the checklist lists ${DEMO_STEP_COUNT} steps, none done`,
+        `document.querySelectorAll("[data-demo-step]").length === ${DEMO_STEP_COUNT} &&
+         document.querySelectorAll('[data-demo-step-done="true"]').length === 0`,
+      ),
+      ["park"],
+      ["shot", "demo-checklist"],
+      demoReveal("[data-demo-step-run=push]"),
+      ["click", "[data-demo-step-run=push]"],
+      ["assertClosed", "[data-demo-checklist]"],
+      demoTourShows("TypeScript", 1),
+      demoFollowsOffer("TypeScript"),
+      ["park"],
+      ["shot", "demo-pushed"],
+      ["click", "[data-demo-checklist-toggle]"],
+      ["assertOpen", "[data-demo-step-evidence=push]"],
+      demoReveal("[data-demo-step-run=merge]"),
+      ["click", "[data-demo-step-run=merge]"],
+      demoTourShows("TypeScript", 2),
+      ["key", "Escape"],
+      ["assertClosed", "[data-demo-checklist]"],
+      ["park"],
+      ["shot", "demo-merged"],
+      [
+        "eval",
+        `[...document.querySelectorAll("[data-timeline-event]")].at(-1)?.scrollIntoView({ block: "center" })`,
+      ],
+      ["wait", 300],
+      ["park"],
+      ["shot", "demo-merged-timeline"],
+      ["click", "[data-demo-reset]"],
+      demoTourShows("TypeScript", 0),
+      demoFollowsOffer("TypeScript"),
+      demoCheck(
+        "the reset tour starts at its first step",
+        `document.querySelector("[data-demo-next]")?.getAttribute("data-demo-next") === "generated"`,
+      ),
+      demoFits("[data-demo-tour]"),
+      ["park"],
+      ["shot", "demo-reset"],
+    ],
+  },
+  // Each other language, chosen from the dashboard's menu with the keyboard: its tour keeps its own
+  // progress (TypeScript's stays untouched, and the menu says which has some), and a reset starts
+  // that same language over, not TypeScript.
+  ...DEMO_LANGUAGES.slice(1).map((language, at) => ({
+    name: `demo-language-${language.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}`,
+    themes: ["github-light", "github-dark"],
+    variants: DEMO_VARIANTS,
+    fixture: {},
+    steps: [
+      ["click", 'button[aria-label="Browse"]'],
+      ["assertOpen", "[data-demo-offer]", 5000],
+      demoCheck(
+        "the offer names every language",
+        `${JSON.stringify(DEMO_LANGUAGES)}.every((language) => document.querySelector("[data-demo-offer]").textContent.includes(language))`,
+      ),
+      ...demoMenuOpen(language, at + 1),
+      ["park"],
+      ["shot", "language-menu"],
+      ["key", "Enter"],
+      ["assertOpen", "[data-demo-tour]", 20000],
+      demoTourShows(language, 0),
+      demoFits("[data-demo-tour]"),
+      ["park"],
+      ["shot", "tour"],
+      ["click", "[data-demo-checklist-toggle]"],
+      demoReveal("[data-demo-step-run=push]"),
+      ["click", "[data-demo-step-run=push]"],
+      ["assertClosed", "[data-demo-checklist]"],
+      demoTourShows(language, 1),
+      demoFollowsOffer(language),
+      // The dashboard says which language has progress; TypeScript's tour is its own.
+      ["click", 'button[aria-label="Browse"]'],
+      ["assertOpen", "[data-demo-offer]", 5000],
+      ...demoMenuOpen(language, at + 1),
+      demoCheck(
+        `the menu shows ${language}'s progress and no other's`,
+        `[...document.querySelectorAll('[role="menu"] [data-demo-language]')].every((item) =>
+          item.textContent.trim().startsWith(${JSON.stringify(language)})
+            ? item.getAttribute("aria-label") === ${JSON.stringify(`${language}, 1 of ${DEMO_STEP_COUNT} tour steps done`)}
+            : !item.hasAttribute("aria-label"))`,
+      ),
+      ["park"],
+      ["shot", "language-menu-progress"],
+      ["key", "Escape"],
+      ["assertClosed", '[role="menu"]'],
+      ["click", "[data-open-demo=landing]"],
+      demoTourShows("TypeScript", 0),
+      // Back to the chosen language, whose push and progress stayed; its reset keeps the language.
+      ["click", 'button[aria-label="Browse"]'],
+      ["assertOpen", "[data-demo-offer]", 5000],
+      ...demoMenuOpen(language, at + 1),
+      ["key", "Enter"],
+      demoTourShows(language, 1),
+      demoFollowsOffer(language),
+      ["click", "[data-demo-reset]"],
+      demoTourShows(language, 0),
+      demoFollowsOffer(language),
+      demoCheck(
+        "the reset tour starts at its first step",
+        `document.querySelector("[data-demo-next]")?.getAttribute("data-demo-next") === "generated"`,
+      ),
+      demoFits("[data-demo-tour]"),
+      ["park"],
+      ["shot", "reset"],
+      // TypeScript's own change is still open, as it was.
+      ["click", 'button[aria-label="Browse"]'],
+      ["assertOpen", "[data-demo-offer]", 5000],
+      ["click", "[data-open-demo=landing]"],
+      demoTourShows("TypeScript", 0),
+      demoFollowsOffer("TypeScript"),
+    ],
+  })),
+  // Each language's whole tour, from a fresh offer to its recap, through the tour's own guided
+  // actions and what a reviewer does with them: marks, a comment on the moved code's change, a
+  // resolved thread, a submitted review, the author's push, the fix reviewed since, the merge.
+  // Then a reset starts the same language over.
+  ...DEMO_LANGUAGES.map((language, at) => ({
+    name: `demo-walkthrough-${language.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}`,
+    themes: ["github-light", "github-dark"],
+    variants: DEMO_VARIANTS,
+    fixture: {},
+    steps: [
+      ["click", 'button[aria-label="Browse"]'],
+      ["assertOpen", "[data-demo-offer]", 5000],
+      ...(at === 0
+        ? [["click", "[data-open-demo=landing]"]]
+        : [...demoMenuOpen(language, at), ["key", "Enter"]]),
+      ["assertOpen", "[data-demo-tour]", 20000],
+      demoTourShows(language, 0),
+      demoFollowsOffer(language),
+      demoUntil("generated", [...demoNext("generated"), ...DEMO_MARK], 6),
+      demoUntil("commit", [...demoNext("commit"), ...DEMO_MARK], 8),
+      ...demoNext("moved"),
+      ...DEMO_COMMENT_BEHAVIOR,
+      demoCheck("a comment in the changed lines ticks the moved step", demoPast("moved")),
+      ["park"],
+      ["shot", "moved-commented"],
+      ...demoNext("threads"),
+      demoUntil("threads", [["key", "n"], ["key", "e"], ["settle"]], 4),
+      demoUntil("context", [...demoNext("context"), ...DEMO_MARK], 4),
+      ...demoNext("submit"),
+      ["assertOpen", '[role="dialog"][aria-label="Review"]'],
+      ["park"],
+      ["shot", "review-bar"],
+      ["click", '[role="dialog"][aria-label="Review"] button:text(Comment)'],
+      ["settle"],
+      demoCheck("the submitted review ticks the submit step", demoPast("submit")),
+      demoRememberReviewed("before-push"),
+      ...demoNext("push"),
+      demoCheck("the author's push ticks the push step", demoPast("push")),
+      demoFollowsOffer(language),
+      demoKeptReviewed("before-push"),
+      // A wider saved context (x until the diff's context control says 12 in the second
+      // language, Full in the fourth) still lands on the fix at 3 lines, where ⇧X has a function.
+      ...(at % 2 === 1
+        ? [
+            [
+              "until",
+              `document.querySelector('[aria-label="Diff context"] [aria-pressed="true"]')?.textContent.trim() === ${JSON.stringify(at === 1 ? "12" : "Full")}`,
+              [["key", "x"]],
+              3,
+              DEMO_STATE,
+            ],
+          ]
+        : []),
+      ...demoNext("since"),
+      demoInSince("fix"),
+      ...DEMO_FIX_CONTEXT,
+      // On the fix, the strip's own button marks it in every other language; `r` in the rest.
+      ...(at % 2 === 1
+        ? [
+            demoCheck(
+              "the strip offers Mark file reviewed on the fix",
+              `document.querySelector('[data-demo-next-run="since"]')?.textContent.trim() === "Mark file reviewed"`,
+            ),
+            ...demoNext("since"),
+          ]
+        : DEMO_MARK),
+      demoCheck("the fix reviewed in Since my review ticks the since step", demoPast("since")),
+      ...demoNext("merge"),
+      demoCheck(
+        "the merge ends the tour",
+        `document.querySelector("[data-demo-done]") !== null &&
+         document.querySelector("[data-demo-checklist-toggle]")?.textContent?.includes("Recap")`,
+      ),
+      demoFits("[data-demo-tour]"),
+      ["park"],
+      ["shot", "done"],
+      ["click", "[data-demo-checklist-toggle]"],
+      ["assertOpen", "[data-demo-checklist]"],
+      DEMO_RECAP,
+      ["park"],
+      ["shot", "recap"],
+      // Go deeper replays the fix in Since my review, where ⇧X works as before, even right after
+      // a deeper jump that widened the diff to the whole file.
+      demoReveal("[data-demo-deeper-run=definition]"),
+      ["click", "[data-demo-deeper-run=definition]"],
+      ["settle"],
+      ["click", "[data-demo-checklist-toggle]"],
+      ["assertOpen", "[data-demo-checklist]"],
+      demoReveal("[data-demo-deeper-run=fold]"),
+      ["click", "[data-demo-deeper-run=fold]"],
+      ["settle"],
+      demoInSince("fix"),
+      demoFixFunction(false),
+      ["key", "Shift+X"],
+      demoFixFunction(true),
+      ["key", "Shift+X"],
+      demoFixFunction(false),
+      ["click", "[data-demo-reset]"],
+      demoTourShows(language, 0),
+      demoFollowsOffer(language),
+      demoCheck(
+        "the reset tour starts at its first step",
+        `document.querySelector("[data-demo-next]")?.getAttribute("data-demo-next") === "generated"`,
+      ),
+    ],
+  })),
+  // The draft path, in TypeScript: a comment still drafted when the author pushes stays pending,
+  // the tour asks for the review first, and then shows the fix.
+  {
+    name: "demo-draft-push",
+    themes: ["github-light", "github-dark"],
+    variants: DEMO_VARIANTS,
+    fixture: {},
+    steps: [
+      ["click", 'button[aria-label="Browse"]'],
+      ["assertOpen", "[data-demo-offer]", 5000],
+      ["click", "[data-open-demo=landing]"],
+      ["assertOpen", "[data-demo-tour]", 20000],
+      demoTourShows("TypeScript", 0),
+      ["click", "[data-demo-checklist-toggle]"],
+      demoReveal("[data-demo-step-run=moved]"),
+      ["click", "[data-demo-step-run=moved]"],
+      ["assertClosed", "[data-demo-checklist]"],
+      ["settle"],
+      ...DEMO_COMMENT_BEHAVIOR,
+      ["click", "[data-demo-checklist-toggle]"],
+      demoReveal("[data-demo-step-run=push]"),
+      ["click", "[data-demo-step-run=push]"],
+      ["assertClosed", "[data-demo-checklist]"],
+      demoTourShows("TypeScript", 2),
+      ["click", "[data-demo-checklist-toggle]"],
+      ["assertOpen", "[data-demo-checklist]"],
+      demoCheck(
+        "the push is done and the draft still waits to be sent",
+        `document.querySelector('[data-demo-step="push"][data-demo-step-done="true"]') !== null &&
+         document.querySelector('[data-demo-step="submit"]')?.textContent.includes("1 comment waits as a draft")`,
+      ),
+      demoReveal("[data-demo-step-run=submit]"),
+      ["park"],
+      ["shot", "pushed-with-draft"],
+      ["click", "[data-demo-step-run=submit]"],
+      ["assertOpen", '[role="dialog"][aria-label="Review"]'],
+      ["click", '[role="dialog"][aria-label="Review"] button:text(Comment)'],
+      ["settle"],
+      demoTourShows("TypeScript", 3),
+      ["click", "[data-demo-checklist-toggle]"],
+      demoReveal("[data-demo-step-run=since]"),
+      ["click", "[data-demo-step-run=since]"],
+      ["settle"],
+      // Sent after the push, the review leaves no range since it: the fix shows at head, its file
+      // added whole, with nothing for ⇧X to expand and no replay offered.
+      demoCheck(
+        "the fix shows at head, with no ⇧X instruction",
+        `${DEMO_SESSION}.then(({ provider }) => {
+          const params = new URLSearchParams(location.hash.slice(1));
+          return params.get("file") === provider.demo.targets.fix.path && !params.has("commit") &&
+            document.querySelector('[data-demo-key="pr.toggleHunkSymbol"]') === null;
+        })`,
+      ),
+      demoFits("[data-demo-tour]"),
+      ["park"],
+      ["shot", "draft-fix-at-head"],
+      ["click", "[data-demo-checklist-toggle]"],
+      ["assertOpen", "[data-demo-checklist]"],
+      demoCheck(
+        "Go deeper lists its ways in, with no replay in Since my review",
+        `document.querySelector("[data-demo-checklist] [data-demo-deeper]") !== null &&
+         document.querySelector("[data-demo-checklist] [data-demo-deeper=fold]") === null`,
+      ),
+      ["key", "Escape"],
+      ["assertClosed", "[data-demo-checklist]"],
+      ...DEMO_MARK,
+      ["click", "[data-demo-checklist-toggle]"],
+      ["assertOpen", "[data-demo-checklist]"],
+      demoCheck(
+        "the fix reviewed at head ticks the since step",
+        `document.querySelector('[data-demo-checklist] [data-demo-step="since"][data-demo-step-done="true"]') !== null`,
+      ),
+    ],
+  },
+  // The sign-in screen offers the demo, which needs no account: one click opens TypeScript's.
+  {
+    name: "demo-signin",
+    themes: ["github-light", "github-dark"],
+    variants: DEMO_SIGNIN_VARIANTS,
+    fixture: { identities: [{ ...OCTOCAT, signedIn: false }] },
+    steps: [
+      ["assertOpen", "[data-signin-demo]", 8000],
+      demoCheck(
+        DEMO_LANGUAGES.length > 1
+          ? "the footer names every language and offers the menu"
+          : "the footer offers the demo",
+        DEMO_LANGUAGES.length > 1
+          ? `${JSON.stringify(DEMO_LANGUAGES)}.every((language) => document.querySelector("[data-signin-demo]").textContent.includes(language)) &&
+             document.querySelector("[data-demo-languages=signin]") !== null`
+          : `document.querySelector("[data-open-demo=signin]") !== null`,
+      ),
+      demoFits("[data-signin-demo]"),
+      ["park"],
+      ["shot", "signin-offer"],
+      ["click", "[data-open-demo=signin]"],
+      ["assertOpen", "[data-demo-tour]", 20000],
+      demoTourShows("TypeScript", 0),
+      demoFits("[data-demo-tour]", { workspace: true }),
+      ["park"],
+      ["shot", "signin-tour"],
+    ],
+  },
+  {
+    name: "sign-in-needs-account",
+    themes: ["github-light", "github-dark"],
+    variants: CLIENT_VARIANTS,
+    fixture: {
+      identities: [{ ...OCTOCAT, signedIn: false }, HUBOT],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+      local: LOCAL_SANDBOX,
+    },
+    steps: [
+      ["assertOpen", "[data-default-sign-in]"],
+      ["park"],
+      ["shot", "github-tab-notice"],
+      ["eval", `location.hash = "pr=${encodeURIComponent(LOCAL_LOCATOR)}"`],
+      ["wait", 1500],
+      ["assertClosed", "[data-default-sign-in]"],
+      ["park"],
+      ["shot", "local-tab-no-notice"],
+    ],
+  },
+  {
+    name: "content-images",
+    themes: ["github-light", "github-dark"],
+    variants: CLIENT_VARIANTS,
+    matchColorScheme: true,
+    routes: {
+      [`${IMAGES}/slow`]: "hang",
+      [`${IMAGES}/missing`]: "fail",
+      [`${IMAGES}/light`]: { svg: swatch("#f5f0e6", "#1f2328", "light source") },
+      [`${IMAGES}/dark`]: { svg: swatch("#1f2328", "#f5f0e6", "dark source") },
+    },
+    fixture: {
+      reviewThreads: [
+        {
+          id: "RT_images_1",
+          isResolved: false,
+          isOutdated: false,
+          path: "widget.txt",
+          subjectType: "LINE",
+          line: 2,
+          originalLine: 2,
+          diffSide: "RIGHT",
+          viewerCanResolve: true,
+          viewerCanUnresolve: false,
+          comments: {
+            nodes: [
+              {
+                id: "PRRC_images_1",
+                databaseId: 501,
+                body: [
+                  "Still loading:",
+                  "",
+                  `![loading](${IMAGES}/slow.png)`,
+                  "",
+                  "Refused:",
+                  "",
+                  `![missing](${IMAGES}/missing.png)`,
+                  "",
+                  "Themed:",
+                  "",
+                  "<picture>",
+                  `  <source media="(prefers-color-scheme: dark)" srcset="${IMAGES}/dark.svg">`,
+                  `  <img alt="themed" src="${IMAGES}/light.svg">`,
+                  "</picture>",
+                ].join("\n"),
+                createdAt: "2026-09-01T10:00:00Z",
+                url: "https://github.com/octo/smoke/pull/42#discussion_r501",
+                state: "SUBMITTED",
+                viewerCanUpdate: true,
+                viewerCanDelete: true,
+                author: {
+                  login: "reviewer1",
+                  __typename: "User",
+                  url: "https://github.com/reviewer1",
+                },
+                originalCommit: { oid: "HEAD" },
+                commit: { oid: "HEAD" },
+                diffHunk: "@@ -1,2 +1,3 @@\n the widget sits\n+the widget purrs",
+                reactionGroups: [],
+              },
+            ],
+            pageInfo: {},
+          },
+        },
+      ],
+    },
+    steps: [
+      ["assertOpen", 'img[alt="themed"]', 10000],
+      ["wait", 1500],
+      ["park"],
+      ["shot", "images", { inFlight: true }],
     ],
   },
   {

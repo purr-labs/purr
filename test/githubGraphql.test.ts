@@ -5,6 +5,7 @@ import type { BrowsePayload } from "@purr/api-types";
 import { RateLimitedError } from "../src/github.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 void test("graphql resolves partial data when usable returns true", async (t) => {
   const gh = fakeGitHub(t);
@@ -138,7 +139,7 @@ void test("searchPrs dedupe map is keyed by generation so a call under g+1 is no
   });
 
   const g1Lease = await gh.account.lease();
-  const searchPromiseG1 = gh.github.searchPrs(request);
+  const searchPromiseG1 = gh.github.searchPrs(request, PROVIDER_COLUMNS.github);
   await gate.reached();
 
   // Switch account / advance generation
@@ -170,7 +171,7 @@ void test("searchPrs dedupe map is keyed by generation so a call under g+1 is no
   });
 
   // Start search under generation 2
-  const searchPromiseG2 = gh.github.searchPrs(request);
+  const searchPromiseG2 = gh.github.searchPrs(request, PROVIDER_COLUMNS.github);
 
   // Release gate for g1
   gate.release();

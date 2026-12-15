@@ -10,6 +10,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { tryLock } from "../src/prLock.ts";
 import { ledgerForCli, openSessionFor } from "../src/review.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const owned = async (t: import("node:test").TestContext) => {
   const repo = initRepo(t, "purr-cli-own-");
@@ -66,6 +67,7 @@ void test("opening a PR a window owns from the CLI reads it and saves nothing", 
   );
   const ledger = await ledgerForCli(createPrOwners({ tryLock }), "octo/smoke", 1);
   const session = await openSessionFor({
+    capabilities: PROVIDER_COLUMNS.github,
     repo: "octo/smoke",
     number: 1,
     dir: repo,

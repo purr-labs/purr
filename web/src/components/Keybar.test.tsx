@@ -11,12 +11,13 @@ import { resetUndoStack } from "../lib/undoStack.ts";
 import { resetUndoIntentToken } from "../lib/undoToken.ts";
 import { authKey } from "../queries.ts";
 import { useUi } from "../store.ts";
-import { fixtureRef, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, resetUi, GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 import { Keybar } from "./Keybar.tsx";
 import { Toast } from "./Toast.tsx";
 
 const SIGNED_IN_AUTH: AuthPayload = {
   revision: "rev-1",
+  capabilities: GITHUB_CAPABILITIES,
   state: "signed-in",
   reason: null,
   source: "app",
@@ -32,6 +33,7 @@ const SIGNED_IN_AUTH: AuthPayload = {
 
 const SIGNED_OUT_AUTH: AuthPayload = {
   revision: "rev-1",
+  capabilities: GITHUB_CAPABILITIES,
   state: "signed-out",
   reason: "none",
   source: null,
@@ -180,7 +182,7 @@ describe("Keybar", () => {
   it("renders Commit items when activeCommit is set", () => {
     resetUi({
       pr: fixtureRef,
-      activeCommit: { owner: "octo", repo: "purr", oid: "abc1234", tab: "tab-1" },
+      activeCommit: { repoPath: "octo/purr", oid: "abc1234", tab: "tab-1" },
       activeModal: null,
       showKeybar: true,
     });

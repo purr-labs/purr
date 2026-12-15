@@ -2,17 +2,20 @@
 // its caller resolved, once, and installs only while that identity still serves the PR. A
 // caller resolved before a binding moved is refused before it touches any entry.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
+import { CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER } from "@purr/api-types";
 import { AccountChangedError, type Account } from "../src/account/account.ts";
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import type { DisposerScope } from "../src/cache.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import type { Ledger } from "../src/ledger.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { createScopeDeps } from "../src/scopeResolver.ts";
 import { identitiesOf, sessionIdentitiesOf, sessionsOf } from "../src/server.ts";
 import { createSessionManager, type BoundDeps, type PrRef } from "../src/sessions.ts";
@@ -34,7 +37,13 @@ import {
   ref2,
   startTwoIdentities,
 } from "./helpers/multiAccountServer.ts";
-import { commitFile, initRepo, requestReached, startPrServer } from "./helpers/prServer.ts";
+import {
+  commitFile,
+  initRepo,
+  requestReached,
+  siblingPrUrl,
+  startPrServer,
+} from "./helpers/prServer.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -87,7 +96,7 @@ const readyPr2 = async (s: Awaited<ReturnType<typeof start>>): Promise<string> =
     marks: [],
     repoPath: s.root,
   });
-  return s.pr.replace(/\/1$/, "/2");
+  return siblingPrUrl(s.pr, 2);
 };
 
 /** Answers one build of PR `number` as `login`, holding its PR read until released. */
@@ -327,6 +336,7 @@ const postHeld = (url: string, revision: string, body: unknown) => {
       "Content-Type": "application/json",
       "Content-Length": Buffer.byteLength(payload),
       "X-Purr-Account": revision,
+      [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL,
     },
   });
   const answer = new Promise<{ status: number; code: unknown }>((resolve, reject) => {
@@ -399,12 +409,14 @@ const fakeSession = (
   ledger: Ledger,
   account: Account,
   scope: DisposerScope,
-): Session => ({
+): GitHubSession => ({
   snapshotId: "snapshot-test",
   repo: `${ref.owner}/${ref.repo}`,
   // Only identity matters to the manager; the PR body is never read here.
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: { number: ref.number, commits: [] } as unknown as Session["pr"],
+  ...sessionChangeOf({ number: ref.number, commits: [] } as unknown as Parameters<
+    typeof sessionChangeOf
+  >[0]),
   head: "head",
   base: "base",
   state: ledger.state,
@@ -412,7 +424,7 @@ const fakeSession = (
   dir: "/tmp/fake",
   owner: { scope, account },
   account,
-  deps: { youLogins: () => undefined, scope },
+  deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
 });
 
 /**
@@ -427,13 +439,14 @@ const fencedManager = (
     build,
   }: {
     save?: () => Promise<void>;
-    build?: (previous: Session | undefined) => void | Promise<void>;
+    build?: (previous: GitHubSession | undefined) => void | Promise<void>;
   } = {},
 ) => {
   const gh = fakeGitHub(t);
   gh.respondAlways("viewerViewedState", "!error");
   const dispatch = getOrCreateAppDispatch(gh.github, gh.connectivity, { owns: () => true });
   const bound: BoundDeps = {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     account: gh.account,
     github: gh.github,
@@ -454,7 +467,12 @@ const fencedManager = (
     },
     save ? { save } : undefined,
     testOwners(),
-    { youLogins: () => undefined, connectivity: gh.connectivity, scope: gh.scope },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      connectivity: gh.connectivity,
+      scope: gh.scope,
+    },
     undefined,
     { stillBound: (_ref, account) => account === binding.account },
   );
@@ -540,7 +558,7 @@ void test("an open that outlives a rebind and back installs nothing into the new
 });
 
 void test("a rebuild does not carry over another account's serving session", async (t) => {
-  const previous: Array<Session | undefined> = [];
+  const previous: Array<GitHubSession | undefined> = [];
   const { manager, bound, other, binding } = fencedManager(t, {
     build: (handed) => {
       previous.push(handed);

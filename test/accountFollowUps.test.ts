@@ -48,11 +48,14 @@ const unconfirm = (settings: SettingsStore, userId: string): void => {
 const confirmedOf = (settings: SettingsStore, userId: string): boolean | undefined =>
   settings.get().identities?.find((identity) => identity.userId === userId)?.confirmed;
 
+/** `userId`'s identity key, as the wire names an identity. */
+const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
+
 const confirm = (origin: string, userId: string, revision: string): Promise<Response> =>
   fetch(`${origin}/api/auth/confirm`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": revision },
-    body: JSON.stringify({ userId }),
+    body: JSON.stringify({ identityKey: keyOf(userId) }),
   });
 
 const postComment = (pr: string, userId: string, revision: string): Promise<Response> =>
@@ -61,7 +64,7 @@ const postComment = (pr: string, userId: string, revision: string): Promise<Resp
     headers: {
       "content-type": "application/json",
       "x-purr-account": revision,
-      "x-purr-identity": userId,
+      "x-purr-identity": keyOf(userId),
     },
     body: JSON.stringify({ body: "hello" }),
   });
@@ -208,9 +211,12 @@ void test("a keychain refusal for a pinned identity alone offers Try again in th
 
 const carol = { login: "carol", userId: "U_carol" };
 
-/** The PR number an event's data names, if any. */
-const numberOf = (data: unknown): unknown =>
-  typeof data === "object" && data !== null && "number" in data ? data.number : undefined;
+/** The number of the octo/smoke PR an event's data names by locator, if any. */
+const numberOf = (data: unknown): unknown => {
+  if (typeof data !== "object" || data === null || !("locator" in data)) return undefined;
+  const match = /^github:github\.com:octo\/smoke#(\d+)$/.exec(String(data.locator));
+  return match ? Number(match[1]) : undefined;
+};
 
 /** The PR numbers of the pr-acting events in `events`, PR 1 and 2 only (barriers excluded). */
 const prActingNumbers = (events: { name: string; data: unknown }[]): unknown[] =>
@@ -415,7 +421,7 @@ void test("auth mutations preserve a pinned identity's keychain warning in their
     await fetch(`${origin}/api/auth/identities/activate`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
-      body: JSON.stringify({ userId: dave.userId }),
+      body: JSON.stringify({ identityKey: keyOf(dave.userId) }),
     }),
     "POST /api/auth/identities/activate",
   );
@@ -439,7 +445,7 @@ void test("auth mutations preserve a pinned identity's keychain warning in their
     await fetch(`${origin}/api/auth/identities/remove`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
-      body: JSON.stringify({ userId: "U_octocat" }),
+      body: JSON.stringify({ identityKey: keyOf("U_octocat") }),
     }),
     "POST /api/auth/identities/remove",
   );

@@ -1,9 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { TriangleAlert, X } from "lucide-react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { Download, RotateCcw, TriangleAlert, X, ZoomIn, ZoomOut } from "lucide-react";
 import { css, cva, cx } from "styled-system/css";
 import { button } from "styled-system/recipes";
 import { IconButton, Segmented, type SegmentedOption } from "@/ui";
 import { pushDismissible } from "../lib/dismissStack.ts";
+import { sanitizeMermaidSvg, scopeSvgIds } from "../lib/mermaid.ts";
+import { downloadSvgFile, usePanZoom } from "../lib/usePanZoom.ts";
 import { closeLightbox, useUi } from "../store.ts";
 import { Spinner } from "./Spinner.tsx";
 
@@ -140,6 +142,58 @@ const lightboxImageRecipe = cva({
   },
 });
 
+const lightboxSvgViewportClass = css({
+  width: "full",
+  height: "full",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  overflow: "hidden",
+  touchAction: "none",
+  userSelect: "none",
+  '&[data-pan-state="grab"]': {
+    cursor: "grab",
+  },
+  '&[data-pan-state="grabbing"]': {
+    cursor: "grabbing",
+  },
+});
+
+const lightboxSvgStageClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  background: "bg",
+  borderRadius: "md",
+  padding: "6",
+  boxShadow: "pop",
+  transformOrigin: "center",
+  willChange: "transform",
+  maxWidth: "full",
+  maxHeight: "full",
+  "& svg": {
+    display: "block",
+    maxWidth: "full",
+    maxHeight: "[calc(100vh - 140px)]",
+    height: "auto",
+  },
+});
+
+const svgZoomControlsClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "1",
+});
+
+const svgZoomReadoutClass = css({
+  fontFamily: "mono",
+  fontSize: "small",
+  color: "text.muted",
+  minWidth: "[40px]",
+  textAlign: "center",
+  userSelect: "none",
+});
+
 const statusBoxRecipe = cva({
   base: {
     // oxlint-disable-next-line @pandacss/no-margin-properties -- centers loading/error message in flex viewport
@@ -178,6 +232,24 @@ export const ImageLightbox = (): ReactNode => {
   const [error, setError] = useState(false);
   const [dims, setDims] = useState<{ width: number; height: number } | null>(null);
 
+  const lightboxId = useId();
+  const sanitizedSvgHtml = useMemo(
+    () =>
+      image?.svgHtml ? scopeSvgIds(sanitizeMermaidSvg(image.svgHtml), `lb-${lightboxId}`) : null,
+    [image?.svgHtml, lightboxId],
+  );
+  const sanitizedSvg = useMemo(
+    () => (sanitizedSvgHtml ? { __html: sanitizedSvgHtml } : null),
+    [sanitizedSvgHtml],
+  );
+
+  const svgPanZoom = usePanZoom({
+    enabled: sanitizedSvg !== null,
+    wheelMode: "direct",
+    panWhenUnzoomed: true,
+    resetKey: image?.svgHtml ?? "",
+  });
+
   // Close on Escape via the shared dismiss stack so tooltips inside the
   // lightbox peel off first rather than racing a second capture listener.
   useEffect(() => {
@@ -185,9 +257,21 @@ export const ImageLightbox = (): ReactNode => {
     return pushDismissible(closeLightbox);
   }, [image]);
 
+  useEffect(() => {
+    setZoom("fit");
+    setLoaded(false);
+    setError(false);
+    setDims(null);
+  }, [image]);
+
   if (!image) return null;
 
-  const displayName = image.title || image.alt || image.url.split("/").pop() || "Image";
+  const isInlineSvg = sanitizedSvg !== null;
+  const displayName =
+    image.title ||
+    image.alt ||
+    (image.url ? image.url.split("/").pop() : undefined) ||
+    (isInlineSvg ? "Mermaid diagram" : "Image");
 
   return (
     <div
@@ -211,24 +295,64 @@ export const ImageLightbox = (): ReactNode => {
           )}
         </div>
         <div className={actionsClass}>
-          {loaded && !error && (
-            <Segmented<"fit" | "actual">
-              value={zoom}
-              onValueChange={setZoom}
-              options={ZOOM_OPTIONS}
-              size="mini"
-              aria-label="Zoom mode"
-            />
+          {isInlineSvg ? (
+            <div className={svgZoomControlsClass}>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                onClick={svgPanZoom.zoomOut}
+                aria-label="Zoom out"
+                icon={<ZoomOut size={14} aria-hidden="true" />}
+              />
+              <span data-lightbox-zoom="" className={svgZoomReadoutClass}>
+                {svgPanZoom.zoomPercent}%
+              </span>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                onClick={svgPanZoom.zoomIn}
+                aria-label="Zoom in"
+                icon={<ZoomIn size={14} aria-hidden="true" />}
+              />
+              <IconButton
+                variant="ghost"
+                size="sm"
+                disabled={!svgPanZoom.isTransformed}
+                onClick={svgPanZoom.reset}
+                aria-label="Reset zoom"
+                icon={<RotateCcw size={14} aria-hidden="true" />}
+              />
+              <IconButton
+                variant="ghost"
+                size="sm"
+                onClick={() => downloadSvgFile(sanitizedSvgHtml ?? "", displayName)}
+                aria-label="Download SVG"
+                icon={<Download size={14} aria-hidden="true" />}
+              />
+            </div>
+          ) : (
+            loaded &&
+            !error && (
+              <Segmented<"fit" | "actual">
+                value={zoom}
+                onValueChange={setZoom}
+                options={ZOOM_OPTIONS}
+                size="mini"
+                aria-label="Zoom mode"
+              />
+            )
           )}
-          <a
-            href={image.url}
-            target="_blank"
-            rel="noreferrer"
-            className={cx(button({ variant: "ghost", size: "sm" }), openExternalLinkClass)}
-            aria-label="Open original image in new tab"
-          >
-            Open external
-          </a>
+          {image.url && (
+            <a
+              href={image.url}
+              target="_blank"
+              rel="noreferrer"
+              className={cx(button({ variant: "ghost", size: "sm" }), openExternalLinkClass)}
+              aria-label="Open original image in new tab"
+            >
+              Open external
+            </a>
+          )}
           <IconButton
             variant="ghost"
             size="sm"
@@ -245,14 +369,14 @@ export const ImageLightbox = (): ReactNode => {
           if (e.target === e.currentTarget) closeLightbox();
         }}
       >
-        {!loaded && !error && (
+        {!isInlineSvg && !loaded && !error && (
           <div className={statusBoxRecipe({ tone: "loading" })}>
             <Spinner size="lg" />
             <span>Loading image…</span>
           </div>
         )}
 
-        {error && (
+        {!isInlineSvg && error && (
           <div className={statusBoxRecipe({ tone: "error" })}>
             <span>
               <TriangleAlert size={14} className={warningIconClass} aria-hidden="true" />
@@ -261,32 +385,53 @@ export const ImageLightbox = (): ReactNode => {
           </div>
         )}
 
-        <div
-          className={imageContainerRecipe({ zoom })}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeLightbox();
-          }}
-        >
-          <img
-            src={image.url}
-            alt={image.alt ?? ""}
-            title={zoom === "fit" ? "Click to zoom to 100%" : "Click to fit to window"}
-            className={lightboxImageRecipe({ zoom })}
-            style={{
-              display: error ? "none" : "block",
-              opacity: loaded ? 1 : 0,
+        {isInlineSvg ? (
+          <div
+            ref={svgPanZoom.viewportRef}
+            data-lightbox-svg-viewport=""
+            data-pan-state="grab"
+            className={lightboxSvgViewportClass}
+            onPointerDown={svgPanZoom.onPointerDown}
+            onDoubleClick={svgPanZoom.onDoubleClick}
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !svgPanZoom.isTransformed) closeLightbox();
             }}
-            onClick={() => setZoom((z) => (z === "fit" ? "actual" : "fit"))}
-            onLoad={(e) => {
-              setLoaded(true);
-              setDims({
-                width: e.currentTarget.naturalWidth,
-                height: e.currentTarget.naturalHeight,
-              });
+          >
+            <div
+              ref={svgPanZoom.contentRef}
+              data-lightbox-svg=""
+              className={lightboxSvgStageClass}
+              dangerouslySetInnerHTML={sanitizedSvg}
+            />
+          </div>
+        ) : (
+          <div
+            className={imageContainerRecipe({ zoom })}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) closeLightbox();
             }}
-            onError={() => setError(true)}
-          />
-        </div>
+          >
+            <img
+              src={image.url}
+              alt={image.alt ?? ""}
+              title={zoom === "fit" ? "Click to zoom to 100%" : "Click to fit to window"}
+              className={lightboxImageRecipe({ zoom })}
+              style={{
+                display: error ? "none" : "block",
+                opacity: loaded ? 1 : 0,
+              }}
+              onClick={() => setZoom((z) => (z === "fit" ? "actual" : "fit"))}
+              onLoad={(e) => {
+                setLoaded(true);
+                setDims({
+                  width: e.currentTarget.naturalWidth,
+                  height: e.currentTarget.naturalHeight,
+                });
+              }}
+              onError={() => setError(true)}
+            />
+          </div>
+        )}
       </div>
     </div>
   );

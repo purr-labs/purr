@@ -174,19 +174,25 @@ export interface SessionOwner {
   account: Account;
 }
 
+/**
+ * What a session's caches are owned by: its scope, and the account it is served as when a GitHub
+ * account serves it. A change a local provider serves has none.
+ */
+export type CacheOwner = SessionOwner | { scope: DisposerScope; account?: undefined };
+
 export interface OwnedSession {
   owner: SessionOwner;
 }
 
-export function ownerOf(session: { owner: SessionOwner }): SessionOwner {
+export function ownerOf<O extends CacheOwner>(session: { owner: O }): O {
   return session.owner;
 }
 
-export function maybeOwnerOf(session: unknown): SessionOwner | undefined {
+export function maybeOwnerOf(session: unknown): CacheOwner | undefined {
   if (!session || typeof session !== "object") return undefined;
   if ("owner" in session && session.owner) {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- duck-typing optional owner
-    return session.owner as SessionOwner;
+    return session.owner as CacheOwner;
   }
   return undefined;
 }

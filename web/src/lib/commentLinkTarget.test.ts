@@ -15,7 +15,7 @@ import { resolveCommentLink, type CommentLinkContext } from "./commentLinkTarget
 
 const ctx = (overrides: Partial<CommentLinkContext> = {}): CommentLinkContext => ({
   origin: "https://github.com",
-  repo: { owner: "faux-org", repo: "demo" },
+  repo: "faux-org/demo",
   number: 194,
   revs: ["aaa1110000000000000000000000000000000000", "bbb2220000000000000000000000000000000000"],
   paths: ["src/a.ts", "web/src/b.tsx"],
@@ -36,12 +36,8 @@ const issue = (n: number, owner = "faux-org", repo = "demo"): string =>
 
 /** The href purr's real renderer produces for `body`, on github.com's web origin. */
 const hrefFor = (body: string): string => {
-  const { html } = markdown(
-    body,
-    undefined,
-    undefined,
-    { owner: "faux-org", repo: "demo" },
-    (path) => webUrl("https://github.com", path),
+  const { html } = markdown(body, undefined, undefined, "faux-org/demo", (path) =>
+    webUrl("https://github.com", path),
   );
   return /href="([^"]*)"/.exec(html)?.[1] ?? "";
 };
@@ -130,10 +126,7 @@ describe("resolveCommentLink", () => {
     });
 
     it("targets another PR in the same repository", () => {
-      expect(resolveCommentLink(url.pull(42), ctx())).toEqual({
-        kind: "pr",
-        ref: { owner: "faux-org", repo: "demo", number: 42 },
-      });
+      expect(resolveCommentLink(url.pull(42), ctx())).toEqual({ kind: "pr", text: url.pull(42) });
     });
 
     it("opens a PR in a DIFFERENT repository", () => {
@@ -143,7 +136,7 @@ describe("resolveCommentLink", () => {
       // restricting it to the current repo would be an arbitrary exception.
       expect(resolveCommentLink(url.pull(42, "other", "repo"), ctx())).toEqual({
         kind: "pr",
-        ref: { owner: "other", repo: "repo", number: 42 },
+        text: url.pull(42, "other", "repo"),
       });
     });
 
@@ -161,10 +154,7 @@ describe("resolveCommentLink", () => {
     // the link behaves like any other and goes to GitHub.
     it("opens a reference confirmed to be a pull request", () => {
       const context = ctx({ confirmedPulls: new Set(["faux-org/demo#1005"]) });
-      expect(resolveCommentLink(issue(1005), context)).toEqual({
-        kind: "pr",
-        ref: { owner: "faux-org", repo: "demo", number: 1005 },
-      });
+      expect(resolveCommentLink(issue(1005), context)).toEqual({ kind: "pr", text: issue(1005) });
     });
 
     it("leaves an unconfirmed reference alone — it may be an issue", () => {
@@ -183,7 +173,7 @@ describe("resolveCommentLink", () => {
       const context = ctx({ confirmedPulls: new Set(["other/repo#1005"]) });
       expect(resolveCommentLink(issue(1005, "other", "repo"), context)).toEqual({
         kind: "pr",
-        ref: { owner: "other", repo: "repo", number: 1005 },
+        text: issue(1005, "other", "repo"),
       });
     });
 
@@ -203,7 +193,7 @@ describe("resolveCommentLink", () => {
       expect(href).toBe("https://github.com/faux-org/demo/issues/1005");
       expect(
         resolveCommentLink(href, ctx({ confirmedPulls: new Set(["faux-org/demo#1005"]) })),
-      ).toEqual({ kind: "pr", ref: { owner: "faux-org", repo: "demo", number: 1005 } });
+      ).toEqual({ kind: "pr", text: href });
     });
 
     it("leaves that same reference alone while it is unconfirmed", () => {
@@ -219,7 +209,7 @@ describe("resolveCommentLink", () => {
     it("opens an origin PR link in purr", () => {
       expect(resolveCommentLink(`${ENTERPRISE}/faux-org/demo/pull/12`, onEnterprise())).toEqual({
         kind: "pr",
-        ref: { owner: "faux-org", repo: "demo", number: 12 },
+        text: `${ENTERPRISE}/faux-org/demo/pull/12`,
       });
       expect(
         resolveCommentLink(`${ENTERPRISE}/faux-org/demo/blob/aaa1110/src/a.ts#L3`, onEnterprise()),

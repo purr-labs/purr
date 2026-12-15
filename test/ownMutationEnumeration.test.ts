@@ -75,7 +75,26 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST review/body", "a PENDING review's body — private to its author, no `updatedAt` bump"],
   ["DELETE review", "discards a PENDING review — same privacy, same absence of a bump"],
   ["POST refresh", "a rebuild, not a mutation; it re-seeds the poller via `track` directly"],
+  [
+    "POST recover",
+    "a local change's own session: releases and reopens it; touches no GitHub state",
+  ],
+  ["POST asset-urls", "a read: classifies attachment URLs; mutates nothing"],
+  ["POST repo/:owner/:repo/*", "a read of the change's repository (highlighting); mutates nothing"],
+  ["PATCH notes/:id", "purr-local notes; never leaves the machine"],
+  ["DELETE notes/:id", "purr-local notes; never leaves the machine"],
+  ["DELETE acting/remembered", "forgets a locally remembered identity choice; no GitHub state"],
+  [
+    "POST attachments",
+    "uploads a file to the attachment store; the PR changes only once a comment embedding it posts",
+  ],
+  ["POST merge/ack", "acknowledges a persisted merge outcome in purr's own state"],
+  [
+    "POST :provider/:operation",
+    "a local provider's declared operation; reaches no GitHub PR the poller watches",
+  ],
   ["POST /api/pr/open", "opens a session; touches no GitHub state"],
+  ["POST /api/prs/resolve", "a read: parses text to a PR ref; mutates nothing"],
   ["POST /api/storage/gc", "local clone cache only"],
   ["POST /api/usage/notice", "usage telemetry notice dismissal; local state only"],
   ["POST /api/storage/import", "local storage copy only; touches no GitHub state"],
@@ -85,6 +104,7 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST dependency-screen", "a read: many dependency screens in one body; mutates nothing"],
   ["POST outbox/adopt", "purr-local outbox state; the replay is its own off-path sync"],
   ["POST outbox/discard", "purr-local outbox state; drops local queued writes"],
+  ["POST outbox/requeue", "purr-local outbox state; the replay is its own off-path sync"],
   ["POST /api/auth/device", "starts OAuth device flow; touches no PR state"],
   ["DELETE /api/auth/device", "cancels active device flow; touches no PR state"],
   ["POST /api/auth/gh", "selects gh source; touches no PR state"],
@@ -317,20 +337,20 @@ void test("every GitHub-mutating call in mergeService.ts is wrapped in withOwnMu
 
   const mutatingCalls: { name: string; node: AstNode | undefined }[] = [
     {
-      name: "github.mergeAsync",
-      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("mergeAsync")),
+      name: "the change's merge",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".merge")),
     },
     {
-      name: "enablePullRequestAutoMerge",
-      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("enablePullRequestAutoMerge")),
+      name: "enableAutoMerge",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".enableAutoMerge")),
     },
     {
-      name: "disablePullRequestAutoMerge",
-      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("disablePullRequestAutoMerge")),
+      name: "disableAutoMerge",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".disableAutoMerge")),
     },
     {
-      name: "dequeuePullRequest",
-      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("dequeuePullRequest")),
+      name: "dequeue",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".dequeue")),
     },
     {
       name: "the cancel row's deleteHeadRef",
@@ -349,8 +369,12 @@ void test("every GitHub-mutating call in mergeService.ts is wrapped in withOwnMu
       node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("deleteMergedHeadRef")),
     },
     {
-      name: "updatePullRequestBranch",
-      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("updatePullRequestBranch")),
+      name: "rebaseStackLayer",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".rebaseStackLayer")),
+    },
+    {
+      name: "updateBranch",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".updateBranch")),
     },
   ];
 

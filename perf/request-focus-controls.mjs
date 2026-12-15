@@ -171,12 +171,12 @@ try {
               expression.includes("let unwantedRenders = 0")
             ) {
               const injectedVal = await ctx.evaluate(`(() => {
-                const el = document.querySelector('[data-panel-id="panel-1"] [data-right-key="RIGHT:52"]');
+                const el = document.querySelector('[data-panel-id="' + window.__P1 + '"] [data-right-key="RIGHT:52"]');
                 if (!el) throw new Error("Element not found: line 52");
                 if (el) el.click();
-                return "row:panel-1:src/engine/engine.ts:RIGHT:52";
+                return "row:" + window.__P1 + ":src/engine/engine.ts:RIGHT:52";
               })()`);
-              if (injectedVal === "row:panel-1:src/engine/engine.ts:RIGHT:52") {
+              if (/^row:panel-\d+:src\/engine\/engine\.ts:RIGHT:52$/.test(injectedVal)) {
                 injected = true;
               }
             }
@@ -289,11 +289,14 @@ try {
         memoryBase.run({
           ...ctx,
           evaluate: async (expr) => {
-            if (!injected && expr.includes('location.hash = "#pr=octo%2Fsmoke%2F101"')) {
+            if (
+              !injected &&
+              expr.includes('location.hash = "#pr=github%3Agithub.com%3Aocto%2Fsmoke%23101"')
+            ) {
               injected = true;
               expr = expr.replace(
-                'location.hash = "#pr=octo%2Fsmoke%2F101"',
-                'location.hash = "#pr=octo%2Fsmoke%2F107"; await wait(500); location.hash = "#pr=octo%2Fsmoke%2F101"',
+                'location.hash = "#pr=github%3Agithub.com%3Aocto%2Fsmoke%23101"',
+                'location.hash = "#pr=github%3Agithub.com%3Aocto%2Fsmoke%23107"; await wait(500); location.hash = "#pr=github%3Agithub.com%3Aocto%2Fsmoke%23101"',
               );
             }
             return ctx.evaluate(expr);
