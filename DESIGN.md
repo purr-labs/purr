@@ -6,16 +6,16 @@ colors:
   primary-foreground: "#ffffff"
   accent-interactive: "#3b47c9"
   accent-foreground: "#ffffff"
-  verdict-green: "#1a7f37"
+  verdict-green: "#15672d"
   verdict-foreground: "#ffffff"
-  signal-danger: "#cf222e"
-  signal-warning: "#946200"
-  signal-merged: "#7c3aed"
+  signal-danger: "#ae1d27"
+  signal-warning: "#7b5100"
+  signal-merged: "#6d33d1"
   canvas-base: "#fbfcfe"
   canvas-sunken: "#f1f3f9"
   canvas-raised: "#ffffff"
   ink-primary: "#181b22"
-  ink-muted: "#565e6d"
+  ink-muted: "#4c5361"
   border-standard: "#d2d7e3"
   border-muted: "#e5e8f1"
 typography:
@@ -119,6 +119,8 @@ Purr ships 17 theme families with two color-vision settings each. Purr Dark and 
 ## Colors
 
 purr uses a restrained semantic token architecture resolved before first paint via `data-theme`, `data-theme-family`, and `data-color-vision` attributes on `<html>`, with translucent control fills and diff washes derived dynamically through `color-mix(in srgb, ...)`.
+
+Mode defaults live in `web/src/styles/tokens.css` and each family's values in `web/src/styles/families.css`; the frontmatter colors are the default `purr-light` family's.
 
 ### Primary
 
