@@ -12,7 +12,6 @@ import {
   editDraftKey,
   fileDraftKey,
   lineDraftKey,
-  prTabKey,
   replyDraftKey,
   useUi,
 } from "../store.ts";
@@ -353,20 +352,20 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
     });
 
     expect(useUi.getState().drafts[key]).toBe("Typed right before page reload without blurring");
-    expect(readPr(prTabKey(fixtureRef)).drafts).toEqual({
+    expect(readPr(fixtureRef.locator).drafts).toEqual({
       [key]: "Typed right before page reload without blurring",
     });
 
     unmount();
 
     // Simulate fresh boot reading persisted PrUiState
-    const saved = readPr(prTabKey(fixtureRef));
+    const saved = readPr(fixtureRef.locator);
     resetUiState({
       prs: {
-        [prTabKey(fixtureRef)]: saved,
+        [fixtureRef.locator]: saved,
       },
     });
-    expect(readPr(prTabKey(fixtureRef)).drafts?.[key]).toBe(
+    expect(readPr(fixtureRef.locator).drafts?.[key]).toBe(
       "Typed right before page reload without blurring",
     );
   });
@@ -665,7 +664,7 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string, init?: RequestInit) => {
-        if (url.endsWith("/review/comments") && init?.method === "POST") {
+        if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
           const rawBody = typeof init.body === "string" ? init.body : "{}";
           const parsed: unknown = JSON.parse(rawBody);
           const bodyVal =

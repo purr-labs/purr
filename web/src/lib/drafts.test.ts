@@ -262,7 +262,7 @@ describe("drafts key parsing, metadata, rename chains, blob placement, and orpha
     expect(resolved).toMatchObject({ key, posted: true, locationLabel: "Edit · posted comment" });
   });
 
-  it("resolves timeline review edits, ignores non-editable comments, and identifies orphaned reply/edit keys", () => {
+  it("resolves timeline review edits, keeps non-editable ones to copy or discard, and identifies orphaned reply/edit keys", () => {
     const session = makeSession();
     const review = makeReview({
       threads: [
@@ -305,7 +305,7 @@ describe("drafts key parsing, metadata, rename chains, blob placement, and orpha
     const mine = { owner: "U_me" };
     const ownedByMe = Object.fromEntries(Object.keys(drafts).map((key) => [key, mine]));
     expect(draftUpkeep(drafts, ownedByMe, review, "U_me").orphaned.toSorted()).toEqual(
-      [editDraftKey("C_deleted"), editDraftKey("C_other"), replyDraftKey("T_deleted")].toSorted(),
+      [editDraftKey("C_deleted"), replyDraftKey("T_deleted")].toSorted(),
     );
     // Another identity's view never judges these drafts.
     expect(draftUpkeep(drafts, ownedByMe, review, "U_other")).toEqual({
@@ -320,15 +320,18 @@ describe("drafts key parsing, metadata, rename chains, blob placement, and orpha
     // The recorded identity survives a reload of persisted metadata.
     expect(asDraftMetaMap(ownedByMe, drafts)?.[editDraftKey("C_mine")]).toEqual(mine);
 
+    // Drafts on gone targets are dropped; one on a comment the viewer cannot edit stays, to copy
+    // or discard (its editor saves nothing).
     const resolved = resolveDrafts(drafts, review, session, "head");
-    expect(resolved.map((r) => r.locationLabel)).toEqual([
-      "Reply · src/widget.ts:8",
-      "Edit · src/widget.ts:8",
-      "Edit · Conversation",
+    expect(resolved.map((r) => [r.key, r.locationLabel])).toEqual([
+      [replyDraftKey("T_live"), "Reply · src/widget.ts:8"],
+      [editDraftKey("C_mine"), "Edit · src/widget.ts:8"],
+      [editDraftKey("C_other"), "Edit · src/widget.ts:8"],
+      [editDraftKey("PRR_submitted"), "Edit · Conversation"],
     ]);
 
     const grouped = groupResolvedDraftsByPath(resolved);
-    expect(grouped.get("src/widget.ts")).toHaveLength(2);
+    expect(grouped.get("src/widget.ts")).toHaveLength(3);
     expect(draftIndex(drafts).count).toBe(6);
   });
 });

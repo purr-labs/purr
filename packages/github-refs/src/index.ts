@@ -305,6 +305,24 @@ export const writtenAuthority = (raw: string): string | null => {
 export const isUrlShaped = (text: string): boolean => urlInput(text).kind !== "text";
 
 /**
+ * The `pr` param of purr's location hash (`#pr=owner/repo/number&…`): `owner/repo/number`.
+ * Case-insensitive, like GitHub. Segments are not validated here (`canonicalPrRef` does that):
+ * the web client reads its own hash with it, and the server reads a pasted one.
+ */
+export const parsePrParam = (value: string | null): PrRef | null => {
+  if (!value) return null;
+  const match = /^([^/]+)\/([^/]+)\/(\d+)$/.exec(value);
+  if (!match?.[1] || !match[2] || !match[3]) return null;
+  return { owner: match[1].toLowerCase(), repo: match[2].toLowerCase(), number: Number(match[3]) };
+};
+
+/**
+ * Whether `text` (trimmed) is a bare PR number, `42` or `#42`: the one form `parsePrRef` reads
+ * against `currentRepo`, so the one a caller looks the current repo up for.
+ */
+export const isBareNumber = (text: string): boolean => /^#?\d+$/.test(text.trim());
+
+/**
  * Parses a PR reference: a bare number or `#N` (resolved against
  * `currentRepo`, when known), `owner/repo#N`, or a PR URL on `origin` (the
  * configured host's web origin). A URL on any other host, or with no origin
@@ -315,7 +333,7 @@ export const parsePrRef = (
   options: { origin?: string | null; currentRepo?: string | null } = {},
 ): PrRef | null => {
   const text = input.trim();
-  if (/^#?\d+$/.test(text)) {
+  if (isBareNumber(text)) {
     const currentRepo = options.currentRepo;
     if (!currentRepo) return null;
     const [owner, repo] = currentRepo.split("/");
@@ -503,7 +521,7 @@ export const isPlainHttps = (url: URL): boolean =>
  * A GitHub Enterprise Cloud tenant host: exactly one label before ghe.com
  * (acme.ghe.com). Purr's deliberate tightening of gh's suffix check: a
  * multi-label .ghe.com host is never a tenant. The one definition, used by
- * the account's host profiles and the asset proxy.
+ * the account's host profiles and asset reads.
  */
 export const isTenantHost = (host: string): boolean => {
   const parts = host.toLowerCase().split(".");
@@ -511,13 +529,13 @@ export const isTenantHost = (host: string): boolean => {
 };
 
 /**
- * The URLs `/api/asset-proxy` starts from: comment attachments on github.com
+ * The URLs an asset read starts from: comment attachments on github.com
  * or tenant ghe.com (which need the user's token when matching accountHost) and
  * GitHub's user-content hosts. Everything else on github.com or the tenant host,
- * api endpoints included, is refused, so the proxy is never a GitHub API client
+ * api endpoints included, is refused, so an asset read is never a GitHub API client
  * for whatever script runs in purr's page.
  */
-export const assetProxyEntry = (url: URL, accountHost: string): { sendToken: boolean } | null => {
+export const assetEntry = (url: URL, accountHost: string): { sendToken: boolean } | null => {
   if (!isPlainHttps(url)) return null;
   const normalizedAccountHost = accountHost.trim().toLowerCase();
   const host = url.hostname.toLowerCase();

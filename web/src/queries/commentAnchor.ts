@@ -4,7 +4,7 @@ import { useQuery, type DefaultError, type UseQueryOptions } from "@tanstack/rea
 import type {
   DiffFile,
   DiffHunk,
-  PrRefPayload,
+  PrLocated,
   RangeViewPayload,
   SessionPayload,
   Side,
@@ -119,7 +119,7 @@ const buildRightOnlyRange = (
   rightStart < rightEnd ? { startLine: rightStart, startSide: "RIGHT" } : {};
 
 export const resolveCommentAnchor = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   session: SessionWithRanges | undefined,
   scope: string,
   file: CommentAnchorFile,
@@ -286,7 +286,7 @@ export const resolveCommentAnchor = (
 };
 
 export const commentAnchorQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   session: SessionWithRanges,
   scope: string,
   file: CommentAnchorFile,
@@ -345,7 +345,7 @@ const rangeDisabledQueryOptions = {
 };
 
 export const useCommentAnchor = (
-  pr: PrRefPayload | null,
+  pr: PrLocated | null,
   scope: string,
   file: CommentAnchorFile,
   target: CommentAnchorTarget,

@@ -1,3 +1,4 @@
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 // The merge routes (GET/POST .../merge, POST .../merge/delete-branch) — a real
 // server against a recording fake `gh`, same scratch-origin shape as
 // reviewersAssigneesRoute.test.ts.
@@ -17,7 +18,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { pollObservationFrom, pollerOf } from "../src/server.ts";
+import { pollerOf } from "../src/server.ts";
+import { pollObservationFrom } from "../src/providers/github/status.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { reportGitHubFailure } from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
@@ -74,17 +76,18 @@ void test("GET .../merge derives the box from one GraphQL read", async (t) => {
   assert.equal(box.stack, null, "a non-stacked PR carries no stack");
 });
 
-void test("mergeService routes all mergeBox reads through a single readBox seam", () => {
+void test("mergeService routes all merge-gate reads through a single readGate seam", () => {
   const source = readFileSync(new URL("../src/mergeService.ts", import.meta.url).pathname, "utf-8");
-  const matches = [...source.matchAll(/\.mergeBoxFor\(/g)];
+  const matches = [...source.matchAll(/\.mergeGate\(/g)];
   assert.equal(
     matches.length,
     1,
-    `mergeBoxFor must only be called once in mergeService.ts (inside readBox), found ${matches.length}`,
+    `mergeGate must only be called once in mergeService.ts (inside readGate), found ${matches.length}`,
   );
+  assert.doesNotMatch(source, /\.mergeBoxFor\(/);
   assert.match(
     source,
-    /const readBox = async \(\s*ref: PrRef,\s*repo: string,\s*number: number,\s*base: string,/,
+    /const readGate = async \(\s*ref: PrRef,\s*change: ChangeOperations,\s*base: string,[^]*?change\.mergeGate\(base\)/,
   );
 });
 
@@ -324,14 +327,20 @@ void test("pollObservationFrom carries mergeability, and omits it when gh answer
     mergeCommit: null,
     closedAt: null,
   };
-  const present = pollObservationFrom({
-    ...base,
-    mergeStateStatus: "UNSTABLE",
-    mergeable: "MERGEABLE",
-  });
+  const present = pollObservationFrom(
+    {
+      ...base,
+      mergeStateStatus: "UNSTABLE",
+      mergeable: "MERGEABLE",
+    },
+    PROVIDER_COLUMNS.github,
+  );
   assert.equal(present.mergeStateStatus, "UNSTABLE");
   assert.equal(present.mergeable, "MERGEABLE");
-  const absent = pollObservationFrom({ ...base, mergeStateStatus: null, mergeable: null });
+  const absent = pollObservationFrom(
+    { ...base, mergeStateStatus: null, mergeable: null },
+    PROVIDER_COLUMNS.github,
+  );
   assert.ok(!("mergeStateStatus" in absent), "a null must be absent, not null");
   assert.ok(!("mergeable" in absent));
 });

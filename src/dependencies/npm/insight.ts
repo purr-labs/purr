@@ -18,7 +18,12 @@ import {
   npmDownloadsUrl,
 } from "./registry.ts";
 import { advisoriesFor, installScriptsFor, versionFactsFor, type AdvisoriesFact } from "./facts.ts";
-import { computeFixedByChange, markIntroducedAdvisories, mergeAdvisories } from "../advisories.ts";
+import {
+  computeFixedByChange,
+  markIntroducedAdvisories,
+  mergeAdvisories,
+  upgradeFixingAll,
+} from "../advisories.ts";
 import type { EcosystemInsight, InsightDeps } from "../ecosystems.ts";
 import type { InsightQuery } from "../insight.ts";
 
@@ -672,6 +677,12 @@ export const npmInsight = async (
   if (repo) {
     links.push({ label: "Repository", url: repo.url });
   }
+  if (advisories.length > 0) {
+    links.push({
+      label: "OSV",
+      url: `https://osv.dev/list?ecosystem=npm&q=${encodeURIComponent(query.name)}`,
+    });
+  }
 
   const unavailable = Array.from(unavailableSet);
 
@@ -687,6 +698,7 @@ export const npmInsight = async (
     license,
     repo,
     advisories,
+    upgradeTo: upgradeFixingAll(advisories),
     fixedByChange,
     endOfLife: [],
     links,

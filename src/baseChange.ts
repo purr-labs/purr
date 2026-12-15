@@ -7,7 +7,8 @@
 
 import * as connectivity from "./connectivity.ts";
 import * as git from "./git.ts";
-import type { BaseChange, GitHub } from "./github.ts";
+import type { GitHub } from "./github.ts";
+import type { BaseChange } from "./providers/operations.ts";
 import type { Account, Lease } from "./account/account.ts";
 import {
   createCache,
@@ -174,6 +175,12 @@ export interface BaseChangedSinceResult {
   isCurrent(): boolean;
 }
 
+/** The base changes after a review submitted at `submittedAt`: each may have moved its base. */
+export const baseChangesAfter = (
+  changes: readonly BaseChange[],
+  submittedAt: string,
+): BaseChange[] => changes.filter((change) => Date.parse(change.at) > Date.parse(submittedAt));
+
 export const baseChangedSince = async (
   session: { repo: string; dir: string },
   reviewed: string,
@@ -187,7 +194,7 @@ export const baseChangedSince = async (
   const liveIsCurrent = (): boolean =>
     deps.account.generation() === producingGen && replayAnswers.every((a) => a.isCurrent());
 
-  const after = changes.filter((change) => Date.parse(change.at) > Date.parse(submittedAt));
+  const after = baseChangesAfter(changes, submittedAt);
   if (after.length === 0) return { changed: false, isCurrent: liveIsCurrent };
   if (baseTip === null) return { changed: true, isCurrent: liveIsCurrent };
   for (const change of after) {

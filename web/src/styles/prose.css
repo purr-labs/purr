@@ -167,6 +167,12 @@
   overflow-x: auto;
 }
 
+.comment-body [data-mermaid-fence-host] + pre:not([hidden]) {
+  margin-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
 .comment-body code {
   font-family: var(--mono);
   font-size: var(--fs-code);

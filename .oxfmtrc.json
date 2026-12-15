@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "ignorePatterns": [
+    "demo/*/commits/",
     ".smoke/run",
     "desktop/about.hbs",
     ".claude/helpers/graft-*.cjs",

@@ -1,0 +1,12 @@
+{
+  "70499e2f3723348608c3863da788a88d3d76066abc929b2b067f10d1e6d46db9": {
+    "host": "github.com",
+    "userId": "U_octocat",
+    "login": "octocat"
+  },
+  "afa8531c581824626b32ba1ce498d581f47aab63b1ab1adde1bca0779ca38ed0": {
+    "host": "github.com",
+    "userId": "U_hubot",
+    "login": "hubot"
+  }
+}

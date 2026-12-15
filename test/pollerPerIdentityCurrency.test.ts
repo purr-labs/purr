@@ -19,15 +19,16 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 import { pollerOf } from "../src/server.ts";
 import { createPoller, type PrStatus, type QueueObservation } from "../src/poller.ts";
 import { AccountChangedError, type Account } from "../src/account/account.ts";
 import type { DetailedIdentitiesResult } from "../src/github.ts";
 import { createGitHubBudget } from "../src/githubBudget.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
-import { refKey } from "../src/processStamps.ts";
 import type { PrIdentitiesPayload } from "@purr/api-types";
 import type { PrRef } from "../src/sessions.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 const ref1: PrRef = { owner: "octo", repo: "smoke", number: 1 };
 const LATER = "2026-09-02T00:00:00Z";
@@ -70,10 +71,13 @@ const identitiesAnswer = (numbers: number[], headOid: string): string =>
     },
   });
 
+const smokeLocator = (number: number): string =>
+  builtLocator("github.com", { owner: "octo", repo: "smoke", number });
+
 const identityBatch = (s: { pr1: string }, numbers: number[]): Promise<Response> =>
   fetch(
     `${new URL(s.pr1).origin}/api/prs/identity?prs=${encodeURIComponent(
-      numbers.map((n) => `octo/smoke#${n}`).join(","),
+      numbers.map((n) => smokeLocator(n)).join(","),
     )}`,
   );
 
@@ -99,7 +103,7 @@ const base: PrStatus = {
 const identitiesOf = (batch: readonly PrRef[]): DetailedIdentitiesResult => ({
   byKey: Object.fromEntries(
     batch.map((ref) => [
-      refKey(ref),
+      legacyKey(ref),
       {
         kind: "ok" as const,
         identity: {
@@ -118,7 +122,7 @@ const identitiesOf = (batch: readonly PrRef[]): DetailedIdentitiesResult => ({
 const queueAnswersOf = (refs: readonly PrRef[]): Map<string, QueueObservation> =>
   new Map(
     refs.map((ref) => [
-      refKey(ref),
+      legacyKey(ref),
       { baseRefName: "main", stackBaseRefName: null, queue: null, autoMerge: null },
     ]),
   );
@@ -158,8 +162,8 @@ const twoAccounts = async (t: Parameters<typeof fakeGitHub>[0]) => {
   const other = fakeGitHub(t, { login: "hubot" });
   await Promise.all([defaultGh.account.ready, other.account.ready]);
   const served = new Map<string, Account>([
-    [refKey(ref1), defaultGh.account],
-    [refKey(ref2), other.account],
+    [legacyKey(ref1), defaultGh.account],
+    [legacyKey(ref2), other.account],
   ]);
   return { defaultGh, other, served };
 };
@@ -188,7 +192,7 @@ void test("a default switch does not drop hubot's identity batch or queue observ
   const queueRead = heldRead();
   const poller = createPoller({
     account: defaultGh.account,
-    accountOf: (ref) => served.get(refKey(ref)) ?? null,
+    accountOf: (ref) => served.get(legacyKey(ref)) ?? null,
     ownedAtReset: () => (key) => served.get(key) === defaultGh.account,
     fetchStatus: async () => base,
     fetchIdentitiesDetailed: async (batch, account) => {
@@ -226,19 +230,19 @@ void test("a pinned account's change clears the attempts of its own PRs, not ano
   let failPinned = false;
   const poller = createPoller({
     account: defaultGh.account,
-    accountOf: (ref) => served.get(refKey(ref)) ?? null,
+    accountOf: (ref) => served.get(legacyKey(ref)) ?? null,
     ownedAtReset: () => (key) => served.get(key) === defaultGh.account,
     ownedAtPinnedReset: (account) => (key) => served.get(key) === account,
     fetchStatus: async () => base,
     fetchIdentitiesDetailed: async (batch) => {
-      reads.push(...batch.map(refKey));
-      if (failPinned) return { byKey: { [refKey(ref2)]: { kind: "error" } } };
+      reads.push(...batch.map(legacyKey));
+      if (failPinned) return { byKey: { [legacyKey(ref2)]: { kind: "error" } } };
       return identitiesOf(batch);
     },
   });
   t.after(() => poller.stop());
   await poller.identityTier.ensure([ref1, ref2], "scheduled");
-  assert.deepEqual(reads.toSorted(), [refKey(ref1), refKey(ref2)].toSorted());
+  assert.deepEqual(reads.toSorted(), [legacyKey(ref1), legacyKey(ref2)].toSorted());
   reads.length = 0;
   await poller.identityTier.ensure([ref1, ref2], "scheduled");
   assert.deepEqual(reads, [], "both are cooling down");
@@ -246,7 +250,7 @@ void test("a pinned account's change clears the attempts of its own PRs, not ano
   failPinned = true;
   await other.account.switchUser("token_monalisa", { id: "U_monalisa", login: "monalisa" });
   await poller.identityTier.ensure([ref1, ref2], "scheduled");
-  assert.deepEqual(reads, [refKey(ref2)], "only the pinned account's PR reads again");
+  assert.deepEqual(reads, [legacyKey(ref2)], "only the pinned account's PR reads again");
   assert.equal(poller.identityTier.lastAttempt(ref2)?.kind, "error");
 
   // The same user repairs the credential: a new generation, the same principal. The failed
@@ -263,7 +267,7 @@ void test("a pinned account's change clears the attempts of its own PRs, not ano
   });
   assert.ok(other.account.generation() > generation, "the repair is a new generation");
   await poller.identityTier.ensure([ref2], "refresh");
-  assert.deepEqual(reads, [refKey(ref2)], "the repaired PR reads at once");
+  assert.deepEqual(reads, [legacyKey(ref2)], "the repaired PR reads at once");
   assert.equal(poller.identityRecord(ref1), defaultObservation, "the default's is untouched");
 });
 
@@ -375,7 +379,7 @@ void test("GET /api/prs/identity in flight while the active tab's first bind for
   const res = await strip;
   assert.equal(res.status, 200, await res.clone().text());
   const body = await jsonOf<PrIdentitiesPayload>(res);
-  assert.equal(body.identities["octo/smoke#2"]?.title, "PR 2");
+  assert.equal(body.identities[smokeLocator(2)]?.title, "PR 2");
   assert.equal(poller.identityRecord(ref1), null, "what octocat read for PR 1 was dropped");
 });
 
@@ -388,7 +392,7 @@ void test("forgetting PR 1 leaves PR 2's merge-queue observation in the same bat
     account: gh.account,
     fetchStatus: async () => base,
     fetchQueueStatus: async (refs) => {
-      asked = refs.map(refKey);
+      asked = refs.map(legacyKey);
       await queueRead.hold();
       return queueAnswersOf(refs);
     },
@@ -397,7 +401,7 @@ void test("forgetting PR 1 leaves PR 2's merge-queue observation in the same bat
   poller.track(ref1, base);
   poller.touch(ref2, base);
   await queueRead.reached;
-  assert.deepEqual(asked.toSorted(), [refKey(ref1), refKey(ref2)], "one batch for both PRs");
+  assert.deepEqual(asked.toSorted(), [legacyKey(ref1), legacyKey(ref2)], "one batch for both PRs");
   poller.forgetAccountState([ref1]);
   queueRead.release();
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -411,7 +415,7 @@ void test("a pinned generation move during onPoll drops that PR's commit through
   const { defaultGh, other, served } = await twoAccounts(t);
   const poller = createPoller({
     account: defaultGh.account,
-    accountOf: (ref) => served.get(refKey(ref)) ?? null,
+    accountOf: (ref) => served.get(legacyKey(ref)) ?? null,
     fetchStatus: async () => ({ ...base, updatedAt: "t1" }),
     onPoll: async () => {
       // hubot's generation moves after the read returned and before it is stored.
@@ -434,7 +438,7 @@ void test("with the default signed out, GET /api/prs/identity reads PRs bound to
   const res = await identityBatch(s, [1, 2]);
   assert.equal(res.status, 200, await res.clone().text());
   const body = await jsonOf<PrIdentitiesPayload>(res);
-  assert.equal(body.identities["octo/smoke#2"]?.title, "PR 2", "hubot's PR was read");
+  assert.equal(body.identities[smokeLocator(2)]?.title, "PR 2", "hubot's PR was read");
   assert.equal(body.remote.status, "ok");
   assert.deepEqual(
     s.gh
@@ -457,8 +461,8 @@ void test("characterization: a rate-limited default identity batch does not dela
   const readAs: (Account | null | undefined)[] = [];
   const poller = createPoller({
     account: defaultGh.account,
-    accountOf: (ref) => served.get(refKey(ref)) ?? null,
-    budgetOf: (ref) => (served.get(refKey(ref)) === other.account ? fresh : spent),
+    accountOf: (ref) => served.get(legacyKey(ref)) ?? null,
+    budgetOf: (ref) => (served.get(legacyKey(ref)) === other.account ? fresh : spent),
     fetchStatus: async () => base,
     fetchIdentitiesDetailed: async (batch, account) => {
       readAs.push(account);

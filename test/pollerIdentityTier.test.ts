@@ -9,6 +9,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { createGitHubBudget } from "../src/githubBudget.ts";
 import type { PrRef } from "../src/sessions.ts";
 import type { PrIdentity } from "@purr/api-types";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const refA: PrRef = { owner: "octo", repo: "purr", number: 1 };
 const refB: PrRef = { owner: "octo", repo: "purr", number: 2 };
@@ -55,11 +56,31 @@ void test("transport: all-NOT_FOUND batch is a valid answer", async (t) => {
     }),
   );
 
-  const result = await gh.github.pullRequestIdentitiesDetailed([refA, refB]);
+  const result = await gh.github.pullRequestIdentitiesDetailed(
+    [refA, refB],
+    PROVIDER_COLUMNS.github,
+  );
   assert.deepEqual(result.byKey, {
     "octo/purr#1": { kind: "not-found" },
     "octo/purr#2": { kind: "not-found" },
   });
+});
+
+void test("transport: the batch answers each ref under its key as spelled", async (t) => {
+  // The identity batch never folded case: a mixed-case ref is answered under its own spelling.
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.respondWhen(
+    "PrIdentityFields",
+    JSON.stringify({
+      data: { p0: null, rateLimit: { cost: 1, remaining: 4999, resetAt: "2026-01-01T01:00:00Z" } },
+      errors: [{ path: ["p0"], type: "NOT_FOUND", message: "Could not resolve to a PullRequest" }],
+    }),
+  );
+  const result = await gh.github.pullRequestIdentitiesDetailed(
+    [{ owner: "Octo", repo: "Purr", number: 1 }],
+    PROVIDER_COLUMNS.github,
+  );
+  assert.deepEqual(result.byKey, { "Octo/Purr#1": { kind: "not-found" } });
 });
 
 void test("transport: mixed ok / NOT_FOUND / other error / null-without-error map per alias", async (t) => {
@@ -91,7 +112,10 @@ void test("transport: mixed ok / NOT_FOUND / other error / null-without-error ma
     }),
   );
 
-  const result = await gh.github.pullRequestIdentitiesDetailed([refA, refB, refC, refD]);
+  const result = await gh.github.pullRequestIdentitiesDetailed(
+    [refA, refB, refC, refD],
+    PROVIDER_COLUMNS.github,
+  );
   assert.equal(result.byKey["octo/purr#1"]?.kind, "ok");
   if (result.byKey["octo/purr#1"]?.kind === "ok") {
     assert.equal(result.byKey["octo/purr#1"].identity.title, "PR 1");
@@ -118,7 +142,7 @@ void test("transport: RATE_LIMITED throws RateLimitedError", async (t) => {
   );
 
   await assert.rejects(
-    () => gh.github.pullRequestIdentitiesDetailed([refA]),
+    () => gh.github.pullRequestIdentitiesDetailed([refA], PROVIDER_COLUMNS.github),
     (err: unknown) => err instanceof RateLimitedError,
   );
 });
@@ -746,7 +770,7 @@ void test("transport: mixed NOT_FOUND and FORBIDDEN with no successful alias rem
       ],
     }),
   );
-  const out = await gh.github.pullRequestIdentitiesDetailed([refA, refB]);
+  const out = await gh.github.pullRequestIdentitiesDetailed([refA, refB], PROVIDER_COLUMNS.github);
   assert.deepEqual(out.byKey, {
     "octo/purr#1": { kind: "not-found" },
     "octo/purr#2": { kind: "error" },
@@ -771,7 +795,7 @@ void test("transport: per-alias error must override partially populated identity
       errors: [{ path: ["p0", "pullRequest", "stack"], type: "FORBIDDEN", message: "denied" }],
     }),
   );
-  const out = await gh.github.pullRequestIdentitiesDetailed([refA]);
+  const out = await gh.github.pullRequestIdentitiesDetailed([refA], PROVIDER_COLUMNS.github);
   assert.deepEqual(out.byKey["octo/purr#1"], { kind: "error" });
 });
 

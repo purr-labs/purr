@@ -35,13 +35,15 @@ import type {
   StorageRepoStatus,
 } from "@purr/api-types";
 
-import { cacheDir, protectedCacheDirs, isPurrBareClone, isEmptyDir } from "./sessions.ts";
+import { cacheDir, protectedCacheDirs, isEmptyDir } from "./sessions.ts";
 import type { SessionManager } from "./sessions.ts";
 import { stateDir, listAllSessions } from "./state.ts";
 import type { SessionSummary } from "./state.ts";
-import { hasLegacyData } from "./hostStorage.ts";
+import { hasLegacyData, isPurrBareClone } from "./hostStorage.ts";
 import { createCache, type DisposerScope } from "./cache.ts";
 import { tryLock } from "./prLock.ts";
+import { isStateFileName, OUTBOX_SUFFIX, siblingsOfViewedFile } from "./prFiles.ts";
+import { PROVIDERS_DIR } from "./providers/local/namespace.ts";
 
 /** The wire shape (see `@purr/api-types`) IS the policy shape — no server-only fields to add. */
 export type { StoragePolicy };
@@ -900,23 +902,23 @@ const defaultScanStateDeps: ScanStateDeps = {
   fileSize: fileSizeSafe,
 };
 
-/** `state.ts#fileFor`'s exact filename shape — the review-state file count, not the outbox's. */
-const SESSION_FILE_PATTERN = /^[\w.-]+__[\w.-]+__\d+\.json$/;
-const OUTBOX_SUFFIX = ".outbox.json";
-
 /**
  * Byte/file counts under the state dir, for Settings → Storage's "Review
  * state: N PRs · X KB — kept forever" line (design §5). Read-only, and
  * NEVER a decision input for a deletion — the janitor's one state-dir
- * deletion is `sweepOrphanViewedRecords`'s; this is display only.
+ * deletion is `sweepOrphanViewedRecords`'s; this is display only. Local providers'
+ * changes (`<stateDir>/@providers`) are not counted.
  */
 export const scanState = (deps: ScanStateDeps = defaultScanStateDeps): StateStats => {
   let files = 0;
   let bytes = 0;
   let outboxFiles = 0;
+  const root = deps.stateDir();
   const walk = (dir: string): void => {
     for (const entry of deps.readdir(dir)) {
       const path = join(dir, entry.name);
+      // Local providers' changes are no GitHub PR's review state.
+      if (dir === root && entry.name === PROVIDERS_DIR) continue;
       if (entry.isDirectory() && !entry.isSymbolicLink()) {
         walk(path);
         continue;
@@ -924,14 +926,12 @@ export const scanState = (deps: ScanStateDeps = defaultScanStateDeps): StateStat
       if (!entry.isFile()) continue;
       bytes += deps.fileSize(path);
       if (entry.name.endsWith(OUTBOX_SUFFIX)) outboxFiles += 1;
-      else if (SESSION_FILE_PATTERN.test(entry.name)) files += 1;
+      else if (isStateFileName(entry.name)) files += 1;
     }
   };
-  walk(deps.stateDir());
+  walk(root);
   return { files, bytes, outboxFiles };
 };
-
-const OWED_VIEWED_SUFFIX = ".viewed.json";
 
 /**
  * Removes owed-Viewed records (`<pr>.viewed.json`, `viewedSync.ts`) whose PR state file is
@@ -948,20 +948,22 @@ export const sweepOrphanViewedRecords = async (): Promise<number> => {
     root,
     ...readdirSafe(root)
       .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+      // Local providers' changes keep no owed-Viewed records: Viewed sync is GitHub's alone.
+      .filter((entry) => entry.name !== PROVIDERS_DIR)
       .map((entry) => join(root, entry.name)),
   ];
   let removed = 0;
   for (const dir of dirs) {
     for (const entry of readdirSafe(dir)) {
-      if (!entry.isFile() || !entry.name.endsWith(OWED_VIEWED_SUFFIX)) continue;
-      const base = join(dir, entry.name.slice(0, -OWED_VIEWED_SUFFIX.length));
-      if (existsSync(`${base}.json`)) continue;
+      const siblings = entry.isFile() ? siblingsOfViewedFile(dir, entry.name) : null;
+      if (!siblings) continue;
+      if (existsSync(siblings.state)) continue;
       try {
-        const lock = await tryLock(`${base}.lock`);
+        const lock = await tryLock(siblings.lock);
         if (!lock) continue;
         try {
           // Checked again under the lock: an owner acquiring the PR writes its state file first.
-          if (existsSync(`${base}.json`)) continue;
+          if (existsSync(siblings.state)) continue;
           rmSync(join(dir, entry.name), { force: true });
           removed += 1;
         } finally {

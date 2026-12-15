@@ -3,10 +3,12 @@
 // hook. `startSingleIdentity` is the one-identity server: octocat
 // signed in through purr's OAuth app, with sign-ins, refreshes and the keychain faked.
 
+import type { CapabilitySource } from "../../src/providers/capabilities.ts";
+import type { StartServerOptions } from "../../src/server.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { commitFile, initRepo, startPrServer } from "./prServer.ts";
+import { commitFile, initRepo, siblingPrUrl, startPrServer } from "./prServer.ts";
 import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./fakeGitHubEngine.ts";
 import { rawPrResponse } from "./rawPrFixture.ts";
@@ -344,6 +346,8 @@ export const startWith = async (
     wrapChoices?: (choices: IdentityChoices) => IdentityChoices;
     reachRefresh?: boolean;
     owners?: PrOwners;
+    capabilities?: CapabilitySource;
+    local?: Pick<StartServerOptions, "providers">;
   } = {},
 ) => {
   const root = initRepo(t, prefix);
@@ -360,10 +364,12 @@ export const startWith = async (
     ...(server.wrapChoices ? { wrapChoices: server.wrapChoices } : {}),
     ...(server.reachRefresh !== undefined ? { reachRefresh: server.reachRefresh } : {}),
     ...(server.owners ? { owners: server.owners } : {}),
+    ...(server.capabilities ? { capabilities: server.capabilities } : {}),
+    ...(server.local ? { local: server.local } : {}),
   });
   answerReviews(gh);
   answerRoutingByDefault(gh);
-  const pr2 = started.pr.replace(/\/1$/, "/2");
+  const pr2 = siblingPrUrl(started.pr, 2);
   return { ...started, ...hooksOf(started.server), root, base, head, pr2 };
 };
 
@@ -388,7 +394,7 @@ export const startTwoIdentities = async (t: TestContext, prefix: string) => {
   const controllers = serverControllersOf(started.server);
   assert.ok(hook && identities && sessions && controllers, "the server registers its test hooks");
   const pr1 = started.pr;
-  const pr2 = pr1.replace(/\/1$/, "/2");
+  const pr2 = siblingPrUrl(pr1, 2);
   assert.equal((await fetch(`${pr1}/session`)).status, 200);
   assert.equal((await fetch(`${pr1}/review`)).status, 200);
   await gh.idle();

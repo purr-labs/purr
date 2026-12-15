@@ -8,28 +8,34 @@ import { actingKey, installPrScope } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
-import { fixtureRef, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, resetUi, testRef } from "../test/fixtures.tsx";
 import { rememberScopeLabel, toastIfRememberRefused } from "./multiIdentityUi.tsx";
 import * as tabIdentityNoticeExports from "./TabIdentityNotice.tsx";
 import { OpenAsChoices, TabIdentityNotice } from "./TabIdentityNotice.tsx";
 
-const PR = "/api/pr/octo/purr/7";
+const PR = "/api/pr/L1";
+
+const scopes: PrActingPayload["scopes"] = {
+  repo: { key: "octo/purr", label: "octo/purr" },
+  owner: { key: "octo", label: "octo" },
+};
 
 configure({ asyncUtilTimeout: 5000 });
 
 const movedOneChoice: PrActingPayload = {
-  userId: "u-octo",
+  identityKey: "u-octo",
   login: "octocat",
   revision: "rev-octo",
-  notice: { reason: "default", from: { userId: "u-hubot", login: "hubot" } },
-  choices: [{ userId: "u-mona", login: "mona" }],
+  scopes,
+  notice: { reason: "default", from: { identityKey: "u-hubot", login: "hubot" } },
+  choices: [{ identityKey: "u-mona", login: "mona" }],
 };
 
 const movedTwoChoices: PrActingPayload = {
   ...movedOneChoice,
   choices: [
-    { userId: "u-mona", login: "mona" },
-    { userId: "u-work", login: "work-user" },
+    { identityKey: "u-mona", login: "mona" },
+    { identityKey: "u-work", login: "work-user" },
   ],
 };
 
@@ -98,11 +104,11 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       "TabIdentityNotice",
       "offersOpenAs",
     ]);
-    expect(rememberScopeLabel(fixtureRef, "repo")).toBe("octo/purr");
-    expect(rememberScopeLabel(fixtureRef, "owner")).toBe("everything under octo");
+    expect(rememberScopeLabel(scopes, "repo")).toBe("octo/purr");
+    expect(rememberScopeLabel(scopes, "owner")).toBe("everything under octo");
 
     useUi.setState({ toast: null });
-    toastIfRememberRefused(fixtureRef, { ...movedOneChoice, rememberRefused: true }, "owner");
+    toastIfRememberRefused({ ...movedOneChoice, rememberRefused: true }, "owner");
     expect(useUi.getState().toast?.message).toBe(
       "Couldn't remember @octocat for everything under octo. Only this tab acts as @octocat.",
     );
@@ -174,7 +180,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
 
     await waitFor(() => {
       expect(putBodies).toEqual([
-        { url: `${PR}/acting`, method: "PUT", body: { userId: "u-octo" } },
+        { url: `${PR}/acting`, method: "PUT", body: { identityKey: "u-octo" } },
       ]);
     });
     await waitFor(() => {
@@ -186,11 +192,12 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
 
   it("the chip hint is not shown while Open as is offered, nor after it", async () => {
     const twoIdentities: PrActingPayload = {
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-octo",
+      scopes,
       notice: null,
-      choices: [{ userId: "u-hubot", login: "hubot" }],
+      choices: [{ identityKey: "u-hubot", login: "hubot" }],
     };
     seedActing(twoIdentities);
     const { rerender, unmount } = render(notice(true));
@@ -213,18 +220,20 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
   it("a not-found PR offers to open it as another identity", async () => {
     const putBodies: Array<{ url: string; method: string; body: unknown }> = [];
     const notFoundActing: PrActingPayload = {
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-octo",
+      scopes,
       notice: null,
-      choices: [{ userId: "u-hubot", login: "hubot" }],
+      choices: [{ identityKey: "u-hubot", login: "hubot" }],
     };
     const switched: PrActingPayload = {
-      userId: "u-hubot",
+      identityKey: "u-hubot",
       login: "hubot",
       revision: "rev-hubot",
+      scopes,
       notice: null,
-      choices: [{ userId: "u-octo", login: "octocat" }],
+      choices: [{ identityKey: "u-octo", login: "octocat" }],
     };
     vi.stubGlobal(
       "fetch",
@@ -255,7 +264,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     fireEvent.click(openAs);
     await waitFor(() => {
       expect(putBodies).toEqual([
-        { url: `${PR}/acting`, method: "PUT", body: { userId: "u-hubot" } },
+        { url: `${PR}/acting`, method: "PUT", body: { identityKey: "u-hubot" } },
       ]);
     });
   });
@@ -269,11 +278,12 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
           const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
           putBodies.push(body);
           const next: PrActingPayload = {
-            userId: "u-work",
+            identityKey: "u-work",
             login: "work-user",
             revision: "rev-work",
+            scopes,
             notice: null,
-            choices: [{ userId: "u-octo", login: "octocat" }],
+            choices: [{ identityKey: "u-octo", login: "octocat" }],
           };
           return Promise.resolve(json(200, next, next.revision));
         }
@@ -294,16 +304,17 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     fireEvent.click(within(menu).getByRole("menuitem", { name: "@work-user" }));
 
     await waitFor(() => {
-      expect(putBodies).toEqual([{ userId: "u-work" }]);
+      expect(putBodies).toEqual([{ identityKey: "u-work" }]);
     });
   });
 
   it("with one identity renders neither notice nor OpenAs buttons, and offer=false renders children alone", () => {
     const single: PrActingPayload = {
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-octo",
-      notice: { reason: "default", from: { userId: "u-hubot", login: "hubot" } },
+      scopes,
+      notice: { reason: "default", from: { identityKey: "u-hubot", login: "hubot" } },
       choices: [],
     };
     seedActing(single);
@@ -359,7 +370,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     expect(repoItem.querySelector("[title]")?.getAttribute("title")).toBe("octo/purr");
     fireEvent.click(repoItem);
 
-    await waitFor(() => expect(puts).toEqual([{ userId: "u-octo", remember: "repo" }]));
+    await waitFor(() => expect(puts).toEqual([{ identityKey: "u-octo", remember: "repo" }]));
     await waitFor(() =>
       expect(useUi.getState().toast?.message).toBe(
         "Couldn't remember @octocat for octo/purr. Only this tab acts as @octocat.",
@@ -413,8 +424,8 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
   ] as const)("the %s notice (moved from %s) says why", async (reason, from, text) => {
     seedActing({
       ...movedOneChoice,
-      notice: { reason, from: from === null ? null : { userId: `u-${from}`, login: from } },
-      remembered: { scope: "owner", userId: "u-octo", login: "octocat" },
+      notice: { reason, from: from === null ? null : { identityKey: `u-${from}`, login: from } },
+      remembered: { scope: "owner", identityKey: "u-octo", login: "octocat" },
     });
     render(notice(false));
     const status = await screen.findByRole("status");
@@ -424,8 +435,8 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
   it("hides Always use when notice.reason is remembered", async () => {
     seedActing({
       ...movedOneChoice,
-      notice: { reason: "remembered", from: { userId: "u-hubot", login: "hubot" } },
-      remembered: { scope: "repo", userId: "u-octo", login: "octocat" },
+      notice: { reason: "remembered", from: { identityKey: "u-hubot", login: "hubot" } },
+      remembered: { scope: "repo", identityKey: "u-octo", login: "octocat" },
     });
     render(notice(false));
     await screen.findByRole("status");
@@ -436,8 +447,8 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
   it("Always use does not offer the scope that already remembers the tab's identity", async () => {
     seedActing({
       ...movedOneChoice,
-      notice: { reason: "involved", from: { userId: "u-hubot", login: "hubot" } },
-      remembered: { scope: "repo", userId: "u-octo", login: "octocat" },
+      notice: { reason: "involved", from: { identityKey: "u-hubot", login: "hubot" } },
+      remembered: { scope: "repo", identityKey: "u-octo", login: "octocat" },
     });
     render(notice(false));
     fireEvent.click(await screen.findByRole("button", { name: "Always use" }));
@@ -510,7 +521,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       ...movedOneChoice,
       notice: { reason: "default", from: null },
       remembered: null,
-      needsAuthorising: [{ userId: "u-mona", login: "mona", org: "octo", url: OCTO_SSO }],
+      needsAuthorising: [{ identityKey: "u-mona", login: "mona", org: "octo", url: OCTO_SSO }],
     };
     const monaCleared: PrActingPayload = { ...monaNeeds, needsAuthorising: [] };
 
@@ -572,12 +583,12 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       seedActing({
         ...monaNeeds,
         choices: [
-          { userId: "u-mona", login: "mona" },
-          { userId: "u-work", login: "work-user" },
+          { identityKey: "u-mona", login: "mona" },
+          { identityKey: "u-work", login: "work-user" },
         ],
         needsAuthorising: [
-          { userId: "u-mona", login: "mona", org: "octo", url: null },
-          { userId: "u-work", login: "work-user", org: "octo", url: OCTO_SSO },
+          { identityKey: "u-mona", login: "mona", org: "octo", url: null },
+          { identityKey: "u-work", login: "work-user", org: "octo", url: OCTO_SSO },
         ],
       });
       render(notice(false));
@@ -609,7 +620,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       );
       expect(
         calls.filter((call) => call.method === "POST").map(({ url, body }) => ({ url, body })),
-      ).toEqual([{ url: "/api/auth/identities/reach-refresh", body: { userId: "u-mona" } }]);
+      ).toEqual([{ url: "/api/auth/identities/reach-refresh", body: { identityKey: "u-mona" } }]);
       expect(calls.some((call) => call.url === `${PR}/acting` && call.method === "GET")).toBe(true);
       // No inline caption or error line: the banner keeps its text (and height).
       expect(status.textContent).toBe(before);
@@ -660,11 +671,12 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     const REFUSED_AGAIN =
       "The system keychain refused again, so purr still can't open the saved GitHub sign-in for @hubot. Unlock it and choose Try again.";
     const refused: PrActingPayload = {
-      userId: "u-hubot",
+      identityKey: "u-hubot",
       login: "hubot",
       revision: "rev-hubot-out",
+      scopes,
       notice: null,
-      choices: [{ userId: "u-octo", login: "octocat" }],
+      choices: [{ identityKey: "u-octo", login: "octocat" }],
       keychainRefused: REFUSED,
     };
     const ROW = "[data-tab-identity-keychain]";
@@ -862,11 +874,11 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
 
     it("the error view of another PR names its own refused identity, not the copy the previous PR showed", async () => {
       const REFUSED_MONA = REFUSED.replace("@hubot", "@mona");
-      const other = { ...fixtureRef, number: 8 };
+      const other = testRef(8);
       seedActing(refused);
       queryClient.setQueryData(actingKey(other), {
         ...refused,
-        userId: "u-mona",
+        identityKey: "u-mona",
         login: "mona",
         keychainRefused: REFUSED_MONA,
         previousRevision: null,
@@ -913,13 +925,14 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     const sixteen = "abcdefghijklmnop";
     const seventeen = "abcdefghijklmnopq";
     seedActing({
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-octo",
+      scopes,
       notice: null,
       choices: [
-        { userId: "u-16", login: sixteen },
-        { userId: "u-17", login: seventeen },
+        { identityKey: "u-16", login: sixteen },
+        { identityKey: "u-17", login: seventeen },
       ],
     });
     render(
@@ -938,7 +951,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
   });
 
   it("Always use for this repo remembers and clears the notice", async () => {
-    const remembered = { scope: "repo" as const, userId: "u-octo", login: "octocat" };
+    const remembered = { scope: "repo" as const, identityKey: "u-octo", login: "octocat" };
     const puts: unknown[] = [];
     vi.stubGlobal(
       "fetch",
@@ -969,7 +982,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     expect(within(menu).getByRole("menuitem", { name: "for everything under octo" })).toBeTruthy();
     fireEvent.click(repoItem);
 
-    await waitFor(() => expect(puts).toEqual([{ userId: "u-octo", remember: "repo" }]));
+    await waitFor(() => expect(puts).toEqual([{ identityKey: "u-octo", remember: "repo" }]));
     await waitFor(() => expect(document.querySelector("[data-tab-identity-notice]")).toBeNull());
     expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
     expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.remembered).toEqual(

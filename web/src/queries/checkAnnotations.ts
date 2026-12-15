@@ -9,14 +9,14 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { CheckAnnotationsPayload, PrRefPayload } from "@purr/api-types";
+import type { CheckAnnotationsPayload, PrLocated } from "@purr/api-types";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { checkAnnotationsDisabledKey, checkAnnotationsKey } from "./keys.ts";
 import { useRoutedPr, useSession, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 
 export const fetchCheckAnnotations = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   scope: string = "head",
   snapshotId?: string,
 ): Promise<CheckAnnotationsPayload> =>
@@ -27,7 +27,7 @@ export const fetchCheckAnnotations = (
   );
 
 export const checkAnnotationsQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   scope: string = "head",
 ): QueryDef<CheckAnnotationsPayload, DefaultError, ReturnType<typeof checkAnnotationsKey>> => {
@@ -70,18 +70,20 @@ export const useCheckAnnotations = (
   const snapshotId = options?.snapshotId ?? session?.snapshotId ?? snapshotIdFromHook;
   const targetScope = scope || "head";
   const hasIdentity = pr !== null && snapshotId !== undefined && session !== undefined;
+  // A provider without check annotations has no query to run (TanStack's `enabled: false`).
+  const offered = session?.capabilities.ciAnnotations === true;
 
   const client = useQueryClient();
   const account = useActivePrRevision(pr);
   const queryOptions = useMemo(() => {
-    if (!hasIdentity) return checkAnnotationsDisabledQueryOptions(targetScope);
+    if (!hasIdentity || !offered) return checkAnnotationsDisabledQueryOptions(targetScope);
     const query = checkAnnotationsQuery(pr, snapshotId, targetScope);
     return {
       ...query,
       placeholderData: () => previousGithubData<CheckAnnotationsPayload>(client, query.queryKey),
       enabled: account !== undefined,
     };
-  }, [hasIdentity, pr, snapshotId, targetScope, client, account]);
+  }, [hasIdentity, offered, pr, snapshotId, targetScope, client, account]);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(queryOptions as UseQueryOptions<CheckAnnotationsPayload>);

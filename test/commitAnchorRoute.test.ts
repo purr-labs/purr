@@ -19,7 +19,12 @@ import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeGh } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
-import { MULTI_LINE_AT_COMMIT_REFUSAL, SINGLE_WHILE_PENDING_REFUSAL } from "@purr/api-types";
+import {
+  MULTI_LINE_AT_COMMIT_REFUSAL,
+  prApiPath,
+  SINGLE_WHILE_PENDING_REFUSAL,
+} from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
 import { startServer } from "../src/server.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
@@ -107,7 +112,9 @@ const prJson = (repo: Repo): string =>
 const pendingAnswer = (id: string | null): string =>
   JSON.stringify({
     data: {
-      repository: { pullRequest: { reviews: { nodes: id === null ? [] : [{ id, body: "" }] } } },
+      repository: {
+        pullRequest: { id: "PR_smoke1", reviews: { nodes: id === null ? [] : [{ id, body: "" }] } },
+      },
     },
   });
 
@@ -152,7 +159,8 @@ const setup = async (
   gh: FakeGitHub;
   repo: Repo;
   prUrl: string;
-  post: (body: object) => Promise<Response>;
+  post: (body: object, op?: string) => Promise<Response>;
+  lookup: (op: string) => Promise<unknown>;
 }> => {
   const root = tmpDir(t, "purr-commit-anchor-");
   const stateDir = join(root, "state");
@@ -181,22 +189,26 @@ const setup = async (
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+  const pr = `http://127.0.0.1:${address.port}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
   gh.respondWhen("PurrPullRequest", prJson(repo));
   const opened = await fetch(`${pr}/session`);
   assert.equal(opened.status, 200, await opened.clone().text());
+  const { stamp } = await json<{ stamp: { epoch: number } }>(opened.clone());
   gh.reset();
   gh.respondAlways(
     "node(id:",
     JSON.stringify({ data: { node: { number: 1, repository: { nameWithOwner: "octo/smoke" } } } }),
   );
-  const post = (body: object): Promise<Response> =>
-    fetch(`${pr}/review/comments`, {
+  const post = (body: object, op?: string): Promise<Response> =>
+    fetch(`${pr}/review/comments${op === undefined ? "" : `?op=${op}&epoch=${stamp.epoch}`}`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
       body: JSON.stringify(body),
     });
-  return { gh, repo, prUrl: pr, post };
+  const lookup = async (op: string): Promise<unknown> =>
+    (await json<{ status: string }>(await fetch(`${pr}/review/ops/${op}?epoch=${stamp.epoch}`)))
+      .status;
+  return { gh, repo, prUrl: pr, post, lookup };
 };
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
@@ -356,7 +368,10 @@ void test("a hunk that does not end on the intended line: the comment is withdra
       },
     }),
   );
-  gh.respondWhen("deletePullRequestReviewComment", JSON.stringify({ data: {} }));
+  gh.respondWhen(
+    "deletePullRequestReviewComment",
+    JSON.stringify({ data: { deletePullRequestReviewComment: { clientMutationId: null } } }),
+  );
   const response = await post({
     path: "f.txt",
     line: 6,
@@ -365,7 +380,12 @@ void test("a hunk that does not end on the intended line: the comment is withdra
     commit: repo.c1,
   });
   assert.equal(response.status, 500);
-  assert.match(await response.text(), /different line/);
+  const text = await response.text();
+  assert.match(text, /different line/);
+  // Taken back, nothing of it stands: never answered as committed.
+  const answered: unknown = JSON.parse(text);
+  assert.ok(typeof answered === "object" && answered !== null);
+  assert.equal("committed" in answered ? answered.committed : undefined, undefined);
   assert.ok(callMatching(gh, "deletePullRequestReviewComment")?.args.includes("commentId=PRRC_9"));
 });
 
@@ -429,7 +449,10 @@ void test("the same text on a different line (per the hunk's own numbering) is w
     "addPullRequestReviewComment",
     commentAnswer("@@ -3,6 +3,7 @@ line 2\n line 3\n line 4\n+added-in-c1"),
   );
-  gh.respondWhen("deletePullRequestReviewComment", JSON.stringify({ data: {} }));
+  gh.respondWhen(
+    "deletePullRequestReviewComment",
+    JSON.stringify({ data: { deletePullRequestReviewComment: { clientMutationId: null } } }),
+  );
   const response = await post({
     path: "f.txt",
     line: 6,
@@ -441,20 +464,21 @@ void test("the same text on a different line (per the hunk's own numbering) is w
   assert.ok(callMatching(gh, "deletePullRequestReviewComment"));
 });
 
-void test("a withdrawal that itself fails says the misplaced comment is still in the review", async (t) => {
-  const { gh, repo, post } = await setup(t);
+void test("a withdrawal GitHub refuses leaves the write unknown, never refused, and says the comment is still in the review", async (t) => {
+  const { gh, repo, post, lookup } = await setup(t);
   gh.respondWhen("reviews(states:[PENDING]", pendingAnswer("PRR_1"));
   gh.respondWhen("addPullRequestReviewComment", commentAnswer("@@ -3,6 +3,7 @@ line 2\n line 3"));
   gh.respondWhen("deletePullRequestReviewComment", "!error:gh: something broke");
-  const response = await post({
-    path: "f.txt",
-    line: 6,
-    side: "RIGHT",
-    body: "x",
-    commit: repo.c1,
-  });
-  assert.equal(response.status, 500);
-  assert.match(await response.text(), /couldn't take it back/);
+  const response = await post(
+    { path: "f.txt", line: 6, side: "RIGHT", body: "x", commit: repo.c1 },
+    "op-misplaced",
+  );
+  assert.equal(response.status, 502);
+  const answer = await json<{ code?: string; error?: string }>(response);
+  assert.equal(answer.code, "outcome-unknown");
+  assert.match(answer.error ?? "", /couldn't take it back/);
+  // The posted comment stands, so the write is not a refusal.
+  assert.equal(await lookup("op-misplaced"), "unknown");
 });
 
 void test("a review started elsewhere in the meantime: the create's 422 falls back to joining it", async (t) => {
@@ -484,6 +508,28 @@ void test("a review started elsewhere in the meantime: the create's 422 falls ba
   assert.ok(callMatching(gh, "addPullRequestReviewComment")?.args.includes("reviewId=PRR_other"));
 });
 
+void test("a review create refused as already pending, with none to join: GitHub's 422 in its words", async (t) => {
+  const { gh, repo, post } = await setup(t);
+  gh.respondWhen("reviews(states:[PENDING]", pendingAnswer(null));
+  gh.respondWhen("pulls/1/reviews", {
+    status: 422,
+    body: {
+      message: "Validation Failed",
+      errors: [{ message: "user_id can only have one pending review per pull request" }],
+    },
+  });
+  gh.respondWhen("reviews(states:[PENDING]", pendingAnswer(null));
+  const response = await post({
+    path: "f.txt",
+    line: 6,
+    side: "RIGHT",
+    body: "x",
+    commit: repo.c1,
+  });
+  assert.equal(response.status, 422);
+  assert.match(await response.text(), /one pending review per pull request/);
+});
+
 const ONE_PENDING = JSON.stringify({
   data: null,
   errors: [{ message: "user_id can only have one pending review per pull request" }],
@@ -509,7 +555,10 @@ void test("a review body saved while another client starts the review sets the b
   gh.respondWhen("reviews(states:[PENDING]", pendingAnswer(null));
   gh.respondWhen("addPullRequestReview(input", ONE_PENDING);
   gh.respondWhen("reviews(states:[PENDING]", pendingAnswer("PRR_won"));
-  gh.respondWhen("updatePullRequestReview(input", JSON.stringify({ data: {} }));
+  gh.respondWhen(
+    "updatePullRequestReview(input",
+    JSON.stringify({ data: { updatePullRequestReview: { pullRequestReview: { id: "PRR_won" } } } }),
+  );
   answerReviewRead(gh, "PRR_won");
   const response = await fetch(`${prUrl}/review/body`, {
     method: "POST",
@@ -518,6 +567,44 @@ void test("a review body saved while another client starts the review sets the b
   });
   assert.equal(response.status, 200, await response.clone().text());
   assert.ok(callMatching(gh, "updatePullRequestReview(input")?.args.includes("reviewId=PRR_won"));
+});
+
+void test("a review body GitHub refuses on a review started without one is left to the submit", async (t) => {
+  const { gh, prUrl } = await setup(t);
+  gh.respondWhen("reviews(states:[PENDING]", pendingAnswer("PRR_bodyless"));
+  gh.respondWhen(
+    "updatePullRequestReview(input",
+    JSON.stringify({
+      data: null,
+      errors: [{ message: "Could not edit a review with a missing body" }],
+    }),
+  );
+  answerReviewRead(gh, "PRR_bodyless");
+  const response = await fetch(`${prUrl}/review/body`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+    body: JSON.stringify({ body: "overall" }),
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.ok(callMatching(gh, "updatePullRequestReview(input"));
+});
+
+void test("a submitted review's body GitHub refuses as missing answers GitHub's error as it stands", async (t) => {
+  const { gh, prUrl } = await setup(t);
+  gh.respondWhen(
+    "updatePullRequestReview(input",
+    JSON.stringify({
+      data: null,
+      errors: [{ message: "Could not edit a review with a missing body" }],
+    }),
+  );
+  const response = await fetch(`${prUrl}/review/reviews`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+    body: JSON.stringify({ id: "PRR_sub", body: "edited" }),
+  });
+  assert.equal(response.status, 500);
+  assert.match(await response.text(), /Could not edit a review with a missing body/);
 });
 
 void test("a single comment GitHub refuses because a review is pending says so in the shared words", async (t) => {

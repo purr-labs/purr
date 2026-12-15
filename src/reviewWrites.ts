@@ -47,6 +47,7 @@ import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
+import { changeKey } from "./providers/dispatch.ts";
 import type { RecordFields } from "./ledger.ts";
 import {
   prepareTransaction,
@@ -58,8 +59,10 @@ import {
   type RecordSet,
   type TransactionMeta,
 } from "./reviewUndo.ts";
+import { legacyKeyOfSlug } from "./providers/github/prKeys.ts";
 import { BadRequest } from "./scope.ts";
 import * as store from "./state.ts";
+import { runningOperation } from "./operations.ts";
 import { viewContextOf } from "./viewContext.ts";
 import { modeFlipChanges, verdictChanges, type Verdicts } from "./viewedPolicy.ts";
 import type { ViewedChange } from "./viewedSync.ts";
@@ -115,9 +118,15 @@ export interface ReviewWriteResult {
   committed: number;
 }
 
-/** The key Undo transactions are held under: one per PR, stable across session rebuilds. */
+/**
+ * The key Undo transactions and the write lane are held under: one per change, stable across
+ * session rebuilds, and the key its ledger publishes Undo under (`changeKey`), so a local change
+ * and a GitHub PR showing the same owner, repo and number never share one.
+ */
 export const reviewKey = (session: Session): string =>
-  `${session.repo}#${session.pr.number}`.toLowerCase();
+  review.isGitHubSession(session)
+    ? legacyKeyOfSlug(session.repo, session.pr.number)
+    : changeKey(session.change);
 
 type Shape = { status: FileStatus; path: string; oldPath?: string | null };
 
@@ -140,7 +149,6 @@ interface Endpoint {
   identityAt: string;
   lines: { add: Set<number>; del: Set<number> };
   sideChanges: SideChange[];
-  hiddenOnlyChanges: SideChange[];
 }
 
 /**
@@ -351,10 +359,6 @@ const transactionMeta = (
       lines += ch.end - ch.start + 1;
       first ??= { ep, side: ch.side, line: ch.start };
     }
-    for (const ch of ep.hiddenOnlyChanges) {
-      lines += ch.end - ch.start + 1;
-      first ??= { ep, side: ch.side, line: ch.start };
-    }
   }
   if (lines > 0) {
     const verb = write.changes[0]?.on === false ? "unreviewed" : "reviewed";
@@ -468,7 +472,6 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
           markedAt: revs.head,
           identityAt: identityRevOf(file, revs),
           context,
-          ...(mode === "hidden" ? { hiddenOnly: true as const } : {}),
         });
       }
     }
@@ -505,7 +508,13 @@ const writeChains = new Map<string, Promise<unknown>>();
 /** Writers waiting or running, per PR. */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: review write chain depth counters
 const writeDepth = new Map<string, number>();
-const serialized = <T>(session: Session, run: () => Promise<T>): Promise<T> => {
+/**
+ * Runs `run` in the change's write lane: once every writer queued ahead of it settled. A review
+ * write enters it through `applyReviewWrite`; a local change's provider writes (its threads, its
+ * pending review, its declared operations) enter it here, exactly once each, never around
+ * `applyReviewWrite` (which would wait on itself).
+ */
+export const serialized = <T>(session: Session, run: () => Promise<T>): Promise<T> => {
   const key = reviewKey(session);
   writeDepth.set(key, (writeDepth.get(key) ?? 0) + 1);
   const next = (writeChains.get(key) ?? Promise.resolve()).then(run, run);
@@ -531,12 +540,21 @@ export const queuedReviewWrites = (session: Session): number =>
  * Applies one review write. Throws `BadRequest` (nothing written) for a
  * malformed scope, stale revisions, or a path outside the scope's diff.
  * Serialized with the PR's other review writers; the stale-revision check runs
- * once the write holds its turn.
+ * once the write holds its turn, after `first` (what must hold before it: a local change's
+ * session made current).
  */
 export const applyReviewWrite = (
   session: Session,
   write: ReviewWrite,
-): Promise<ReviewWriteResult> => serialized(session, () => applyReviewWriteNow(session, write));
+  first?: () => Promise<unknown>,
+): Promise<ReviewWriteResult> => {
+  // The gesture's operation, taken now: its publish records the receipt, and nothing else does.
+  const op = runningOperation();
+  return serialized(session, async () => {
+    await first?.();
+    return applyReviewWriteNow(session, write, op);
+  });
+};
 
 /**
  * A write decided once it holds its turn: `decide` sees the records every
@@ -636,11 +654,6 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
   }
 
   const diffFiles = await checkedDiff(session, revs, "scope", mode);
-  const realDiffFiles =
-    mode === "hidden" ? await checkedDiff(session, revs, "scope", "shown") : null;
-  const realByKey = realDiffFiles
-    ? new Map(realDiffFiles.map((f) => [marks.fileKeyOf(f), f]))
-    : null;
   const claimed = claimedPaths(diffFiles);
   const inc = await sessionIncarnations(session);
   const headRevs = await marks.scopeRevs(session, undefined);
@@ -797,13 +810,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     for (const entry of write.files ?? []) {
       const file = findFile(diffFiles, entry.path);
       if (!file) throw new BadRequest(`unknown path in scope: ${entry.path}`);
-      if (
-        entry.reviewed &&
-        mode === "hidden" &&
-        nothingToReviewWhileHidden(file, realByKey?.get(marks.fileKeyOf(file)))
-      ) {
-        continue;
-      }
+      if (entry.reviewed && nothingToReviewWhileHidden(file)) continue;
       const { target, identityAt } = await touch(file);
       if (!entry.reviewed && scope.kind === "head") forgotten.push(target);
       const path = pathOf(file);
@@ -867,11 +874,6 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       }
     }
 
-    const realLinesOf = (file: DiffFileInput): { add: Set<number>; del: Set<number> } => {
-      const real = realByKey?.get(marks.fileKeyOf(file));
-      return marks.changedLinesOf(real ?? file);
-    };
-
     const endpoints = new Map<string, Endpoint>();
     for (const ch of lineChanges) {
       const file = findFile(diffFiles, ch.path);
@@ -891,26 +893,12 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
           identityAt,
           lines: marks.changedLinesOf(file),
           sideChanges: [],
-          hiddenOnlyChanges: [],
         };
         endpoints.set(key, ep);
       }
-      const clipped = marks.clipToChangedLines(ch, ep.lines.add, ep.lines.del);
-      if (mode === "shown" || !ch.on) {
-        ep.sideChanges.push(...clipped);
-      } else {
-        const real = realLinesOf(file);
-        for (const piece of clipped) {
-          const set = piece.side === "RIGHT" ? real.add : real.del;
-          const inReal: number[] = [];
-          const notReal: number[] = [];
-          for (let l = piece.start; l <= piece.end; l++) (set.has(l) ? inReal : notReal).push(l);
-          for (const [start, end] of marks.setToIntervals(inReal))
-            ep.sideChanges.push({ ...piece, start, end });
-          for (const [start, end] of marks.setToIntervals(notReal))
-            ep.hiddenOnlyChanges.push({ ...piece, start, end });
-        }
-      }
+      // The hidden set lies inside the real one (design 2026-12-09 §7): a
+      // hidden-mode write clips to it and writes ordinary marks.
+      ep.sideChanges.push(...marks.clipToChangedLines(ch, ep.lines.add, ep.lines.del));
     }
 
     // The records are rewritten on a draft, and replace the state's in one
@@ -919,47 +907,24 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     const draft: store.ReviewState = { ...state };
     for (const ep of endpoints.values()) {
       // A gesture that clips to nothing (context lines only) changes no record.
-      if (ep.sideChanges.length === 0 && ep.hiddenOnlyChanges.length === 0) continue;
+      if (ep.sideChanges.length === 0) continue;
       const file = findFile(diffFiles, ep.path)!;
-      let nameId: string | null = null;
-      if (ep.sideChanges.some((c) => c.on) || ep.hiddenOnlyChanges.some((c) => c.on)) {
-        nameId = getFileObs(file).id;
-      }
-      if (ep.sideChanges.length > 0) {
-        await marks.updateMarksForBlobPair(
-          draft,
-          {
-            oldBlob: ep.oldBlob,
-            newBlob: ep.newBlob,
-            changes: ep.sideChanges,
-            markedAt: revs.head,
-            path: ep.path,
-            context,
-            target: ep.target,
-            identityAt: ep.identityAt,
-            nameId,
-          },
-          session,
-        );
-      }
-      if (ep.hiddenOnlyChanges.length > 0) {
-        await marks.updateMarksForBlobPair(
-          draft,
-          {
-            oldBlob: ep.oldBlob,
-            newBlob: ep.newBlob,
-            changes: ep.hiddenOnlyChanges,
-            markedAt: revs.head,
-            path: ep.path,
-            context,
-            target: ep.target,
-            identityAt: ep.identityAt,
-            nameId,
-            hiddenOnly: true,
-          },
-          session,
-        );
-      }
+      const nameId = ep.sideChanges.some((c) => c.on) ? getFileObs(file).id : null;
+      await marks.updateMarksForBlobPair(
+        draft,
+        {
+          oldBlob: ep.oldBlob,
+          newBlob: ep.newBlob,
+          changes: ep.sideChanges,
+          markedAt: revs.head,
+          path: ep.path,
+          context,
+          target: ep.target,
+          identityAt: ep.identityAt,
+          nameId,
+        },
+        session,
+      );
     }
     if (forgotten.length > 0) {
       const relatesToForgotten = (record: {
@@ -1118,6 +1083,7 @@ const asVerdicts = (m: ReadonlyMap<string, boolean>): Verdicts =>
 const applyReviewWriteNow = async (
   requested: Session,
   write: ReviewWrite,
+  op?: string,
 ): Promise<ReviewWriteResult> => {
   for (let attempt = 0; ; attempt += 1) {
     // #252: a write validates and projects against the PR's current session,
@@ -1135,6 +1101,7 @@ const applyReviewWriteNow = async (
       expectRevision: attemptRevision,
       expectCurrent: session,
       ...(write.stillCurrent !== undefined ? { stillCurrent: write.stillCurrent } : {}),
+      ...(op === undefined ? {} : { op }),
       ...(prepared.transaction && Object.keys(prepared.fields).length > 0
         ? { undo: { kind: "push" as const, entry: prepared.transaction } }
         : {}),
@@ -1354,13 +1321,20 @@ export const undoReviewWrite = (
   session: Session,
   transactionId: string | undefined,
   mode: WhitespaceMode,
-): Promise<UndoOutcome> =>
-  serialized(session, () => undoReviewWriteNow(session, transactionId, mode));
+  first?: () => Promise<unknown>,
+): Promise<UndoOutcome> => {
+  const op = runningOperation();
+  return serialized(session, async () => {
+    await first?.();
+    return undoReviewWriteNow(session, transactionId, mode, op);
+  });
+};
 
 const undoReviewWriteNow = async (
   requested: Session,
   transactionId: string | undefined,
   mode: WhitespaceMode,
+  op: string | undefined,
 ): Promise<UndoOutcome> => {
   if (mode !== currentWhitespaceMode()) {
     throw new BadRequest(
@@ -1379,7 +1353,10 @@ const undoReviewWriteNow = async (
   let before: ReadonlyMap<string, { reviewed: boolean }> = new Map();
 
   if (prepared.kind === "unsafe") {
-    const outcome = await session.ledger.publish({ undo: { kind: "clear" } });
+    const outcome = await session.ledger.publish({
+      undo: { kind: "clear" },
+      ...(op === undefined ? {} : { op }),
+    });
     committed = outcome.revision;
     published = true;
   } else if (prepared.kind === "ok") {
@@ -1397,8 +1374,13 @@ const undoReviewWriteNow = async (
         names: prepared.restored.names ?? [],
       },
       undo: { kind: "pop", id: prepared.id },
+      ...(op === undefined ? {} : { op }),
     });
     committed = outcome.revision;
+    published = true;
+  } else if (op !== undefined) {
+    // Nothing to undo: the operation is done all the same, and its receipt says so.
+    committed = (await session.ledger.publish({ op })).revision;
     published = true;
   }
 
@@ -1588,7 +1570,6 @@ const applyCarryOverNow = async (
           piece.path,
           piece.markedAt,
           piece.nameId ?? "",
-          piece.hiddenOnly ? "hiddenOnly" : "",
         ].join("\x1f");
         let group = groups.get(key);
         if (!group) {
@@ -1619,7 +1600,6 @@ const applyCarryOverNow = async (
             target: piece.target,
             identityAt: piece.identityAt,
             nameId: piece.nameId,
-            ...(piece.hiddenOnly ? { hiddenOnly: true } : {}),
           },
           session,
         );

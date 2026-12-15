@@ -4,6 +4,8 @@
 // pointing at the clone. Extracted from `marks.test.ts`'s batch-route test,
 // which several other `*Route.test.ts` files duplicate the shape of.
 
+import { sessionChangeOf } from "./sessionChange.ts";
+import { PROVIDER_COLUMNS, type CapabilitySource } from "../../src/providers/capabilities.ts";
 import type { TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -25,10 +27,15 @@ import {
 } from "../../src/reach.ts";
 import type { JsonFileSystem } from "../../src/jsonFileStore.ts";
 import type { Server } from "node:http";
-import { sessionIdentitiesOf, startServer, type PurrServer } from "../../src/server.ts";
+import {
+  sessionIdentitiesOf,
+  startServer,
+  type PurrServer,
+  type StartServerOptions,
+} from "../../src/server.ts";
 import { resetForTests as resetConnectivity } from "../../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../../src/viewedSync.ts";
-import type { Session } from "../../src/review.ts";
+import type { GitHubSession } from "../../src/review.ts";
 import type { ReviewState } from "../../src/state.ts";
 import type { PrOwners } from "../../src/prOwners.ts";
 import type { BoundDeps, PrRef } from "../../src/sessions.ts";
@@ -40,6 +47,8 @@ import { testLedger } from "./ledger.ts";
 import { createScopeDeps } from "../../src/scopeResolver.ts";
 import { createDisposerScope } from "../../src/cache.ts";
 import { builderGitInit, builderGitQuiet } from "./fixtureGit.ts";
+import { builtLocator } from "./builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 import { rawPrResponse } from "./rawPrFixture.ts";
 
 /** Whether a file-system call names the remembered-choices file (the `choicesFsCalls` spy). */
@@ -124,20 +133,20 @@ export const commitFile = (
 export const blobAt = (root: string, oid: string, path: string): string =>
   git(root, "rev-parse", `${oid}:${path}`);
 
-/** A Session over a scratch repo; `oids` is [base, c1, c2, …]. */
-export const sessionFor = (root: string, oids: string[], state: ReviewState): Session => {
+/** A GitHubSession over a scratch repo; `oids` is [base, c1, c2, …]. */
+export const sessionFor = (root: string, oids: string[], state: ReviewState): GitHubSession => {
   const account = fakeAccount();
   const scope = createDisposerScope();
   const scopeDeps = createScopeDeps({ account, scope });
-  const session: Session = {
+  const session: GitHubSession = {
     snapshotId: randomUUID(),
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: oids.slice(1).map((oid) => ({ oid, messageHeadline: oid.slice(0, 7) })),
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: oids[0]!,
     head: oids.at(-1)!,
     state,
@@ -145,7 +154,13 @@ export const sessionFor = (root: string, oids: string[], state: ReviewState): Se
     dir: root,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, account, scope, scopeDeps },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      account,
+      scope,
+      scopeDeps,
+    },
   };
   session.ledger.replace(session);
   return session;
@@ -201,6 +216,10 @@ export const startPrServer = async (
     reachRefresh?: boolean;
     /** Runs after the PR state file is seeded in `stateDirectory`, before `startServer` boots. */
     beforeStart?: (stateDirectory: string) => void;
+    /** Where the server reads its providers' capabilities from (the providers' own by default). */
+    capabilities?: CapabilitySource;
+    /** Local providers registered beside GitHub, with where their changes keep directories. */
+    local?: Pick<StartServerOptions, "providers">;
   },
 ): Promise<{
   pr: string;
@@ -220,6 +239,8 @@ export const startPrServer = async (
   reachCalls: string[];
   /** Every fs call naming `IDENTITY_REACH_FILE` through the injected `JsonFileSystem`. */
   reachFsCalls: string[];
+  /** The server's address: `http://127.0.0.1:<port>`. */
+  base: string;
 }> => {
   // Push the base branch and the PR head ref for real: the session build's
   // `fetchPullRequestFull` fetches both from `origin` before any diff runs.
@@ -512,6 +533,8 @@ export const startPrServer = async (
     identityReach,
     reachRefresh: opts.reachRefresh ?? false,
     jsonFs,
+    ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
+    ...opts.local,
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no server address");
@@ -520,7 +543,12 @@ export const startPrServer = async (
   t.after(() => {
     lastPrServerAccount = null;
   });
-  const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+  // The PR's routes, named by its locator on the served host, as the client names them.
+  const servedHost = (opts.account ?? gh.account).host().host;
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}${prApiPath({
+    locator: builtLocator(servedHost, { owner: "octo", repo: "smoke", number: 1 }),
+  })}`;
   /**
    * A push the running server learns of by Refresh: the PR head moves to
    * `headOid` in the same process, so what the server keeps in memory (the
@@ -552,7 +580,20 @@ export const startPrServer = async (
     choicesFsCalls,
     reachCalls,
     reachFsCalls,
+    base,
   };
+};
+
+/**
+ * The URL of another PR in the same repo as `prUrl` (a `startPrServer` `pr`, named by locator):
+ * the locator's number is its last part (`…%23<n>`).
+ */
+export const siblingPrUrl = (prUrl: string, number: number): string => {
+  const sibling = prUrl.replace(/%23\d+$/, `%23${number}`);
+  if (sibling === prUrl && !prUrl.endsWith(`%23${number}`)) {
+    throw new Error(`not a locator-named PR URL: ${prUrl}`);
+  }
+  return sibling;
 };
 
 export let lastPrServerAccount: Account | null = null;

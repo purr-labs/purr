@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { computeChecksRollup } from "../src/checks.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -33,6 +34,8 @@ import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { SignedOutError } from "../src/account/account.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { eventually } from "./helpers/multiAccountServer.ts";
 
@@ -928,7 +931,7 @@ void test("Route GET annotations: end-to-end with fake gh harness", async (t) =>
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   // 1. Open session with 1 completed check run
   queueNext(
@@ -1054,7 +1057,7 @@ void test("Route GET annotations: returns empty without calling gh when no compl
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   // 1. Open session with IN_PROGRESS check run only
   queueNext(
@@ -1320,7 +1323,7 @@ void test("Route GET annotations: ?commit= parameter (PR commit, unknown oid, he
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   // Respond to COMMIT_CHECKS_QUERY
   const commitChecksPayload = JSON.stringify({
@@ -1614,7 +1617,7 @@ void test("AnnotationsCache: a request made after a check completed never joins 
 void test("annotationRollupFor: after a push, the new head's running checks never fingerprint the session head", () => {
   const settled = [
     {
-      __typename: "CheckRun",
+      kind: "run" as const,
       name: "lint",
       status: "COMPLETED",
       conclusion: "FAILURE",
@@ -1632,7 +1635,7 @@ void test("annotationRollupFor: after a push, the new head's running checks neve
     polled: newHeadRunning,
     isHead: true,
     ownRollup: undefined,
-    sessionHeadRollup: settled,
+    sessionHeadChecks: computeChecksRollup(settled).checks,
   });
   assert.deepEqual(
     forA.map((check) => [check.name, check.status]),
@@ -1643,7 +1646,7 @@ void test("annotationRollupFor: after a push, the new head's running checks neve
     polled: { ...newHeadRunning, headOid: "A" },
     isHead: true,
     ownRollup: undefined,
-    sessionHeadRollup: settled,
+    sessionHeadChecks: computeChecksRollup(settled).checks,
   });
   assert.equal(polledOnA[0]!.status, "IN_PROGRESS");
 });
@@ -1680,7 +1683,7 @@ void test("mapCheckSuites: two workflows' same-named jobs keep distinct identiti
 });
 
 const pendingRun = (status: string) => ({
-  __typename: "CheckRun",
+  kind: "run" as const,
   name: "build",
   status,
   completedAt: null,
@@ -1689,7 +1692,7 @@ const pendingRun = (status: string) => ({
 void test("hasPendingCheckRun: only an unfinished check RUN counts; a never-reporting legacy status does not", () => {
   // A required status that never reports ("Expected — waiting for status"):
   // counting it would re-read every commit's rollup on every poll, forever.
-  const expected = { __typename: "StatusContext", context: "ci/required", state: "EXPECTED" };
+  const expected = { kind: "status" as const, context: "ci/required", state: "EXPECTED" };
   assert.equal(hasPendingCheckRun(new Map([["c1", [expected]]])), false);
   assert.equal(
     hasPendingCheckRun(
@@ -2125,7 +2128,7 @@ void test("Route GET annotations: answers first page at once with loading:true, 
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   const sseClient = await connectAnnotationsSse(base);
   t.after(() => sseClient.close());
@@ -2240,12 +2243,7 @@ void test("Route GET annotations: answers first page at once with loading:true, 
     (data) =>
       typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
   );
-  assert.deepEqual(event, {
-    owner: "octo",
-    repo: "smoke",
-    number: 1,
-    commit: headOid,
-  });
+  assert.deepEqual(event, { locator: "github:github.com:octo/smoke#1", commit: headOid });
 
   // 3. Subsequent GET /annotations answers from cache with all 3 runs and annotations, loading:false
   const callsAfterDrain = countAnnotationGraphqlCalls();
@@ -2328,7 +2326,7 @@ void test("Route GET annotations: failed follow-up logs once, keeps first-page d
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   const sseClient = await connectAnnotationsSse(base);
   t.after(() => sseClient.close());
@@ -2521,7 +2519,7 @@ void test("Route GET annotations: session refresh mid-drain completes the drain 
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   const sseClient = await connectAnnotationsSse(base);
   t.after(() => sseClient.close());
@@ -2661,7 +2659,7 @@ void test("Route GET annotations: drain abandoned when session is dropped delete
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   const sseClient = await connectAnnotationsSse(base);
   t.after(() => sseClient.close());
@@ -2857,7 +2855,7 @@ void test("Poller-driven retry: failed drain retries on next poller tick without
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   const sseClient = await connectAnnotationsSse(base);
   t.after(() => sseClient.close());
@@ -3035,7 +3033,7 @@ void test("Poller-driven retry: session drop or account generation change clears
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
   const ref = { owner: "octo", repo: "smoke", number: 1 };
 
   const sseClient = await connectAnnotationsSse(base);

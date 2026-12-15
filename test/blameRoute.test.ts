@@ -4,6 +4,7 @@
 // offlineRefresh.test.ts's fixture, since blame/history need real commit
 // history rather than the one-file-one-commit PR fakeGh normally sets up.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -15,6 +16,8 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
 import { startServer, requireKnownRev, requireKnownPath, requireLineRange } from "../src/server.ts";
@@ -30,7 +33,7 @@ import type {
   HistoryPayload,
 } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import type { SessionEntry } from "../src/sessions.ts";
 import { withLedger } from "./helpers/ledger.ts";
 
@@ -58,10 +61,12 @@ void test("requireLineRange: rejects exponential-notation garbage before it reac
 void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects", async () => {
   const scope = createDisposerScope();
   const account = fakeAccount();
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { commits: [{ oid: "commit-oid" }] } as Session["pr"],
+    ...sessionChangeOf({ commits: [{ oid: "commit-oid" }] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "base-oid",
     head: "head-oid",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
@@ -82,10 +87,13 @@ void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects
 void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blame's parent rev)", async () => {
   const scope = createDisposerScope();
   const account = fakeAccount();
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_kwDO_fake", commits: [{ oid: "commit-oid" }] } as Session["pr"],
+    ...sessionChangeOf({
+      id: "PR_kwDO_fake",
+      commits: [{ oid: "commit-oid" }],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: "base-oid",
     head: "head-oid",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
@@ -141,10 +149,13 @@ void test("requireKnownPath: rejects a path this PR never touched", async () => 
   const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const scope = createDisposerScope();
   const account = fakeAccount();
-  const session: Session = {
+  const session: GitHubSession = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_kwDO_fake", commits: [] as { oid: string }[] } as Session["pr"],
+    ...sessionChangeOf({
+      id: "PR_kwDO_fake",
+      commits: [] as { oid: string }[],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: head,
     head,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
@@ -283,7 +294,7 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/blamesmoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "blamesmoke", number: 1 }) })}`;
 
   gh.respond(prJson(midOid, headOid));
   const opened = await fetch(`${pr}/session`);

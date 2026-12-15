@@ -6,10 +6,10 @@ import type {
   MoveComparisonResponse,
   MovedSinceReviewPayload,
   MovesResponse,
-  PrRefPayload,
+  PrLocated,
   WhitespaceMode,
 } from "@purr/api-types";
-import { api, DiscardedResponseError, isOwnerChanged } from "../api.ts";
+import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { formatScope, parseScope } from "../lib/scope.ts";
 import { nextMovesRequestSeq, tagMovesResponse } from "../lib/moveContext.ts";
@@ -31,7 +31,9 @@ import {
 } from "./keys.ts";
 import { sessionQuery, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
-
+import { scopedRepoApi } from "./repoRead.ts";
+import { readScopeKey, type PrTab, type ReadScope } from "../lib/prRef.ts";
+import { commitTabScope } from "../lib/readScope.tsx";
 const movesRetry = (failures: number, error: unknown): boolean =>
   (isOwnerChanged(error) ||
     error instanceof SupersededAnswer ||
@@ -50,7 +52,7 @@ const setCommitScope = (params: URLSearchParams, scope: string): void => {
 
 /* oxlint-disable @tanstack/query/exhaustive-deps -- movesKey canonicalizes scope */
 export const movesQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   scope: string,
   ws: WhitespaceMode = "shown",
@@ -82,7 +84,7 @@ export const movesQuery = (
 };
 
 export const moveComparisonQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   id: string,
   scope: string,
@@ -114,7 +116,7 @@ export const moveComparisonQuery = (
 };
 
 export const movedSinceReviewQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
 ): QueryDef<MovedSinceReviewPayload, DefaultError, ReturnType<typeof movedSinceReviewKey>> =>
   defineQuery({
@@ -129,7 +131,7 @@ export const movedSinceReviewQuery = (
   });
 
 export const movedSinceReviewComparisonQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   id: string,
 ): QueryDef<
@@ -153,7 +155,7 @@ export const movedSinceReviewComparisonQuery = (
       ),
   });
 
-export const invalidateMovedSinceReview = (ref: PrRefPayload, snapshotId?: string): void => {
+export const invalidateMovedSinceReview = (ref: PrLocated, snapshotId?: string): void => {
   const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
   const sid = snapshotId ?? session?.snapshotId ?? (session ? "unbound" : undefined);
   if (!sid) return;
@@ -164,8 +166,8 @@ export const invalidateMovedSinceReview = (ref: PrRefPayload, snapshotId?: strin
 };
 
 export const repoMovesQuery = (
-  owner: string,
-  repo: string,
+  scope: ReadScope,
+  repoPath: string,
   oid: string,
   parent = "first",
   ws: WhitespaceMode = "shown",
@@ -174,7 +176,7 @@ export const repoMovesQuery = (
   return defineQuery({
     class: "resolution",
     account: "local",
-    queryKey: repoMovesKey(owner, repo, oid, parent, mode),
+    queryKey: repoMovesKey(scope, repoPath, oid, parent, mode),
     staleTime: 5 * 60_000,
     // Phase A returns `complete: false` while Phase B finishes in the background worker;
     // SSE `move-index-updated` pushes completion immediately, and this short interval
@@ -187,10 +189,12 @@ export const repoMovesQuery = (
       if (parent && parent !== "first") params.set("parent", parent);
       if (mode === "hidden") params.set("ws", "hide");
       const qs = params.toString();
-      const scopeKey = `commit:${owner}/${repo}@${oid}^${parent}\0${mode}`;
+      const scopeKey = `commit:${readScopeKey(scope)}:${repoPath}@${oid}^${parent}\0${mode}`;
       const seq = nextMovesRequestSeq(scopeKey);
-      const res = await api<MovesResponse>(
-        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(oid)}/moves${qs ? `?${qs}` : ""}`,
+      const res = await scopedRepoApi<MovesResponse>(
+        scope,
+        repoPath,
+        `/commits/${encodeURIComponent(oid)}/moves${qs ? `?${qs}` : ""}`,
       );
       return tagMovesResponse(res, seq);
     },
@@ -198,8 +202,8 @@ export const repoMovesQuery = (
 };
 
 export const repoMoveComparisonQuery = (
-  owner: string,
-  repo: string,
+  scope: ReadScope,
+  repoPath: string,
   oid: string,
   id: string,
   base: string,
@@ -211,15 +215,17 @@ export const repoMoveComparisonQuery = (
   return defineQuery({
     class: "resolution",
     account: "local",
-    queryKey: repoMoveComparisonKey(owner, repo, oid, id, base, head, parent, mode),
+    queryKey: repoMoveComparisonKey(scope, repoPath, oid, id, base, head, parent, mode),
     staleTime: 5 * 60_000,
     retry: false,
     queryFn: (): Promise<MoveComparisonResponse> => {
       const params = new URLSearchParams({ id, base, head });
       if (parent && parent !== "first") params.set("parent", parent);
       if (mode === "hidden") params.set("ws", "hide");
-      return api<MoveComparisonResponse>(
-        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(oid)}/moves/compare?${params}`,
+      return scopedRepoApi<MoveComparisonResponse>(
+        scope,
+        repoPath,
+        `/commits/${encodeURIComponent(oid)}/moves/compare?${params}`,
       );
     },
   });
@@ -242,21 +248,18 @@ export const useMoves = (options: { enabled?: boolean } = {}): UseQueryResult<Mo
   const snapshotId = useSnapshotId(pr, snapshotOptions);
 
   const hasCommitIdentity =
-    commitTarget !== null &&
-    commitTarget.owner !== "" &&
-    commitTarget.repo !== "" &&
-    commitTarget.oid !== "";
+    commitTarget !== null && commitTarget.repoPath !== "" && commitTarget.oid !== "";
   const hasPrIdentity = commitTarget === null && pr !== null && booted && snapshotId !== undefined;
 
-  const commitOwner = commitTarget?.owner ?? "";
-  const commitRepo = commitTarget?.repo ?? "";
+  const commitRepoPath = commitTarget?.repoPath ?? "";
   const commitOid = commitTarget?.oid ?? "";
   const commitParent = commitTarget?.parent ?? "first";
+  const commitScope = commitTabScope(commitTarget);
 
   const optionsResult = useMemo(() => {
     if (hasCommitIdentity) {
       return {
-        ...repoMovesQuery(commitOwner, commitRepo, commitOid, commitParent, ws),
+        ...repoMovesQuery(commitScope, commitRepoPath, commitOid, commitParent, ws),
         enabled: isEnabled,
       };
     }
@@ -273,14 +276,12 @@ export const useMoves = (options: { enabled?: boolean } = {}): UseQueryResult<Mo
     };
   }, [
     hasCommitIdentity,
-    commitOwner,
-    commitRepo,
+    commitScope,
+    commitRepoPath,
     commitOid,
     commitParent,
     hasPrIdentity,
-    pr?.owner,
-    pr?.repo,
-    pr?.number,
+    pr?.locator,
     snapshotId,
     scope,
     ws,
@@ -310,8 +311,7 @@ export const useMoveComparison = (
 
   const hasCommitInputs =
     commitTarget !== null &&
-    commitTarget.owner !== "" &&
-    commitTarget.repo !== "" &&
+    commitTarget.repoPath !== "" &&
     commitTarget.oid !== "" &&
     Boolean(id && base && head);
   const isPrEnabled =
@@ -321,17 +321,17 @@ export const useMoveComparison = (
     Boolean(id && base && head) &&
     snapshotId !== undefined;
 
-  const commitOwner = commitTarget?.owner ?? "";
-  const commitRepo = commitTarget?.repo ?? "";
+  const commitRepoPath = commitTarget?.repoPath ?? "";
   const commitOid = commitTarget?.oid ?? "";
   const commitParent = commitTarget?.parent ?? "first";
+  const commitScope = commitTabScope(commitTarget);
 
   const optionsResult = useMemo(() => {
     if (hasCommitInputs && id && base && head) {
       return {
         ...repoMoveComparisonQuery(
-          commitOwner,
-          commitRepo,
+          commitScope,
+          commitRepoPath,
           commitOid,
           id,
           base,
@@ -355,14 +355,12 @@ export const useMoveComparison = (
     };
   }, [
     hasCommitInputs,
-    commitOwner,
-    commitRepo,
+    commitScope,
+    commitRepoPath,
     commitOid,
     commitParent,
     isPrEnabled,
-    pr?.owner,
-    pr?.repo,
-    pr?.number,
+    pr?.locator,
     snapshotId,
     id,
     scope,
@@ -375,7 +373,7 @@ export const useMoveComparison = (
 };
 
 export const useMovedSinceReview = (
-  ref?: PrRefPayload | null,
+  ref?: PrTab | null,
   options: { enabled?: boolean } = {},
 ): UseQueryResult<MovedSinceReviewPayload> => {
   const currentPr = useUi((state) => state.pr);
@@ -399,7 +397,7 @@ export const useMovedSinceReview = (
               Promise.reject(new Error("no since-review query")),
             enabled: false,
           },
-    [pr?.owner, pr?.repo, pr?.number, snapshotId, isEnabled, hasIdentity],
+    [pr?.locator, snapshotId, isEnabled, hasIdentity],
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(optionsResult as any);
@@ -426,7 +424,7 @@ export const useMovedSinceReviewComparison = (
               Promise.reject(new Error("no comparison")),
             enabled: false,
           },
-    [pr?.owner, pr?.repo, pr?.number, snapshotId, id, isEnabled],
+    [pr?.locator, snapshotId, id, isEnabled],
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(optionsResult as any);

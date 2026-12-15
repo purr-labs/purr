@@ -26,7 +26,7 @@ void test("GET /diff when git diff fails answers 500 error, not 200 with empty f
   assert.match(body.error, /git diff failed/i);
 });
 
-// Guards hiddenScopeFiles' existing strictness.
+// The hidden pane derives from the shown diff and keeps its strictness.
 void test("GET /diff?ws=hide when git diff fails answers 500 error, not 200 with empty files", async (t: TestContext) => {
   const repo = initRepo(t, "purr-diff-fail-ws-");
   const base = commitFile(repo, "f.ts", "const a = 1;\n", "base");
@@ -119,8 +119,7 @@ void test("GET /shape when git diff fails answers 500 error", async (t: TestCont
   assert.match(body.error, /git diff failed/i);
 });
 
-// Guards hiddenScopeFiles' existing strictness.
-void test("GET /shape?ws=hide when git diff fails answers 500 error", async (t: TestContext) => {
+void test("GET /shape?ws=hide when git diff fails answers 500 error, then recovers and caches", async (t: TestContext) => {
   const repo = initRepo(t, "purr-diff-fail-shape-ws-");
   const base = commitFile(repo, "f.ts", "const a = 1;\n", "base");
   const head = commitFile(repo, "f.ts", "const a = 2;\n", "change");
@@ -139,6 +138,19 @@ void test("GET /shape?ws=hide when git diff fails answers 500 error", async (t: 
   // oxlint-disable-next-line no-unsafe-type-assertion -- error payload
   const body = (await res.json()) as { error: string };
   assert.match(body.error, /git diff failed/i);
+
+  gits.heal();
+  const recovered = await fetch(`${server.pr}/shape?ws=hide`);
+  assert.equal(recovered.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- shape payload
+  const shape = (await recovered.json()) as { files: { path: string; regions: number[] }[] };
+  assert.deepEqual(
+    shape.files.map((f) => [f.path, f.regions]),
+    [["f.ts", [1, 1, 1, 1]]],
+  );
+  const calls = gits.calls();
+  assert.equal((await fetch(`${server.pr}/shape?ws=hide`)).status, 200);
+  assert.equal(gits.calls(), calls, "the recovered shape is cached");
 });
 
 void test("GET /search?q=foo&mode=diff when git diff fails answers 500 error", async (t: TestContext) => {

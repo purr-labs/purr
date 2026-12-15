@@ -438,6 +438,7 @@ const FolderDiffInner = ({
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
   const markdownDiffMode = useUi((state) => state.markdownDiffMode);
   const svgDiffMode = useUi((state) => state.svgDiffMode);
+  const mermaidDiffMode = useUi((state) => state.mermaidDiffMode);
   const imageZoom = useUi((state) => state.imageZoom);
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
 
@@ -453,6 +454,7 @@ const FolderDiffInner = ({
     showDependencyInsights,
     markdownDiffMode,
     svgDiffMode,
+    mermaidDiffMode,
     imageZoom,
     blameGutterOpen,
     splitRatio: 50,
@@ -467,6 +469,7 @@ const FolderDiffInner = ({
     showDependencyInsights,
     markdownDiffMode,
     svgDiffMode,
+    mermaidDiffMode,
     imageZoom,
     blameGutterOpen,
     splitRatio: 0,
@@ -664,7 +667,7 @@ const FolderDiffInner = ({
       return contextValue;
     }
     return session && pr ? { prKey: prKey(pr), session } : undefined;
-  }, [contextValue, session, pr?.owner, pr?.repo, pr?.number]);
+  }, [contextValue, session, pr?.locator]);
 
   if (files.length === 0) {
     // Same "in flight, not actually empty" check `FilePane` makes: a fetched

@@ -4,13 +4,15 @@
 // shell's stdin and signals). Everything BOTH need to start a real server is here, once.
 
 import type { Server } from "node:http";
-import type { ThemePref } from "@purr/api-types";
+import { DEMO_PROVIDER, type ThemePref } from "@purr/api-types";
 
 import type { GitHub } from "./github.ts";
 import type { Account } from "./account/account.ts";
 import type { Connectivity } from "./connectivity.ts";
 import type { IdentityContexts } from "./identityContexts.ts";
+import type { LocalProviders } from "./providers/dispatch.ts";
 import { createDeepener } from "./deepen.ts";
+import { demoRegistration } from "./providers/demo/provider.ts";
 import { HighlightService } from "./highlightService.ts";
 import { startServer } from "./server.ts";
 import type { PrRef } from "./sessions.ts";
@@ -35,7 +37,16 @@ export interface LaunchWebOptions {
   connectivity: Connectivity;
   account?: Account;
   identities?: IdentityContexts;
+  /**
+   * The local providers, registered with the server (`StartServerOptions.providers`): the ones
+   * purr ships (`builtInProviders`) when not given.
+   */
+  providers?: LocalProviders;
 }
+
+/** The local providers purr ships: the demo, whose one change the landing page offers. */
+export const builtInProviders = (): LocalProviders =>
+  new Map([[DEMO_PROVIDER, demoRegistration()]]);
 
 export interface LaunchedWeb {
   server: Server;
@@ -100,6 +111,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     connectivity,
     account: options.account,
     identities: options.identities,
+    providers: options.providers ?? builtInProviders(),
   });
   server.on("close", () => {
     serverScope.dispose();

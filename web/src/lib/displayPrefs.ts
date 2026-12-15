@@ -36,6 +36,8 @@ export interface DisplayPrefs {
   readonly markdownDiffMode: RenderedDiffViewMode;
   /** Rendered vs Raw mode for SVG files. */
   readonly svgDiffMode: RenderedDiffViewMode;
+  /** Rendered vs Raw mode for standalone Mermaid (.mmd/.mermaid) files. */
+  readonly mermaidDiffMode: RenderedDiffViewMode;
   /** Zoom mode for image diffs (resizes rendered image blocks). */
   readonly imageZoom: ImageZoomMode;
 }
@@ -63,6 +65,7 @@ const SETTLING: {
   showDependencyInsights: (_prev, next) => (next.showDependencyInsights ? "arrives" : "relayout"),
   markdownDiffMode: () => "relayout",
   svgDiffMode: () => "relayout",
+  mermaidDiffMode: () => "relayout",
   imageZoom: () => "relayout",
 };
 
@@ -76,6 +79,7 @@ const NAMES = [
   "showDependencyInsights",
   "markdownDiffMode",
   "svgDiffMode",
+  "mermaidDiffMode",
   "imageZoom",
 ] as const satisfies readonly (keyof DisplayPrefs)[];
 type Unlisted = Exclude<keyof DisplayPrefs, (typeof NAMES)[number]>;
@@ -95,6 +99,7 @@ export const selectDisplayPrefs = (state: UiState): DisplayPrefs => ({
   showDependencyInsights: state.showDependencyInsights,
   markdownDiffMode: state.markdownDiffMode,
   svgDiffMode: state.svgDiffMode,
+  mermaidDiffMode: state.mermaidDiffMode,
   imageZoom: state.imageZoom,
 });
 

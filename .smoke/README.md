@@ -7,6 +7,7 @@ Zero-dependency visual regression and behavior driver for purr.
 - `fakeGitHubFetch.ts`: In-process fake GitHub fetch answering GraphQL and REST calls for testing without external network access. Its PR search answers `repo:octo/smoke is:pr` queries and the default token's `@me` involvement queries (the Browse landing) with #42 plus a fixture's `extraPrs`; `perf:check`'s fixture asks only `repo:` queries.
 - `run.sh`: Boots the purr server with a throwaway git repository and isolated state directory.
 - `shots.mjs`: Driver for headless Chrome over raw Chrome DevTools Protocol (CDP), capturing PNG screenshots, behavior logs, and running ImageMagick `compare`.
+- `imageRequests.mjs`: The content-image network test. Renders a review comment (an attachment, an external image, a multi-candidate `<picture>`, authored legacy proxy URLs), a changed Markdown file and the review inbox's thread and reply preview, records every request the page makes over CDP, and fails on a legacy proxy request, a global repository or profile route, an attachment loaded as written, or an image that was neither minted, read through the PR's raw route with its incarnation, nor answered direct. Nothing leaves loopback. `--table` prints the observed requests per surface; `--remounts` counts the requests a remounted image makes. Run `bun run build:web` first. A fixture's `headFiles` (`{ path: text }`, read by `run.sh`) are added by the PR's head commit.
 - `scenarios.mjs`: Declarative scenarios specifying steps (nav, key, type, click, hover, park, tabTo, focus, wait, settle, shot, assertOpen, assertClosed, assertActive, record, eval, fakeState, resetLog, assertLog). `fakeState` merges an object into the fake GitHub's per-run state (`.smoke/run/state.json`, read on every request), so a scenario can change what GitHub answers mid-run. Its `keychain: "refuse" | "allow"` instead creates or removes `.smoke/run/keychain-refused` (see below).
 
 ## Single-identity landing
@@ -24,6 +25,10 @@ A fixture's `browse` (`{ [login]: number[] }`, PR numbers) makes the fake answer
 The fake appends every per-viewer search as `search:<login>[ after=<cursor>]` and every routing read as `routing:<login>:<number>` to `.smoke/run/requests.log`. A scenario empties it with `["resetLog", "requests.log"]` and checks it with `["assertLog", "requests.log", [lines], { prefix?, unordered? }]`. The list is cached for a minute on the server, so a second search of one list needs a wait past that.
 
 `identity-proof-*` are the browser proofs (no screenshots): `-routing` (a complete one-tag row opens with no routing read; two-tag, incomplete one-tag and Load-more rows are routed by involvement), `-refused` (hubot refused: octocat refreshes, hubot's last good rows stay), `-load` (Load reads one keychain credential, no reload; hubot-only sends one search, as hubot). `landing-identit*` and `sessions-menu-identities` are the design sheet.
+
+## Offline, local changes and routed images
+
+A fixture (or a `fakeState` step) with `offline: true` fails every GitHub request as fetch fails with no network; `dropMutations: true` fails each GraphQL mutation once handed over, so purr cannot tell whether GitHub got it (a replayed comment then may not have been posted). A fixture's `local` (`{ name, viewer, display: { owner, repo } }`) registers the test double's local change beside #42 (`perf/serve.ts` reads `.smoke/run/local.json`); its tab opens at `#pr=testlocal:local:<name>%231`. A scenario's `routes` (`{ urlPrefix: "hang" | "fail" | { svg } }`) answers those requests in Chrome: still loading, failed, or that SVG. `matchColorScheme: true` sets the system colour scheme to the theme's mode, which `<picture>` sources follow. `["assertOpen", selector, ms]` waits up to `ms`.
 
 ## Usage
 

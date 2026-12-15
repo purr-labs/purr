@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { githubChangeRef, type ChangeRef } from "../src/providers/dispatch.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -32,7 +33,17 @@ import type {
   ServerBlobOutline,
   ServerOutlineSymbol,
 } from "../src/symbols/extract.ts";
-import type { DiffFile, MoveIndexUpdatedEvent, MovesResponse } from "@purr/api-types";
+import type { DiffFile, MovesResponse } from "@purr/api-types";
+import { changeDisplay, type ChangeEventBody, type PurrEventPayloadMap } from "../src/events.ts";
+
+/** A move-index event as the service publishes it (the PR's ref; the broker adds the locator). */
+type MoveIndexUpdatedEvent = PurrEventPayloadMap["move-index-updated"];
+
+/** A published move-index body with its change's owner, repo and number beside it. */
+const withDisplay = (
+  body: ChangeEventBody<"move-index-updated">,
+  change: ChangeRef,
+): MoveIndexUpdatedEvent => ({ ...body, ...changeDisplay(change) });
 
 /** Phase B starts synchronously inside getMoves; wait (bounded) until it has finished. */
 const waitForPhaseBIdle = async (service: MoveService, timeoutMs = 10_000): Promise<void> => {
@@ -981,7 +992,12 @@ export function dispatchBatch(queue: string[], limit: number): number {
   });
   t.after(() => failingService.terminate());
 
-  const failPhaseA = await failingService.getMoves({ repoDir, baseRev, headRev, prRef });
+  const failPhaseA = await failingService.getMoves({
+    repoDir,
+    baseRev,
+    headRev,
+    prRef: githubChangeRef(prRef),
+  });
   assert.equal(failPhaseA.complete, false);
   await waitForPhaseBIdle(failingService);
   const diskAfterFailure = failingCache.read(
@@ -1080,7 +1096,12 @@ export function dispatchBatch(queue: string[], limit: number): number {
   });
   t.after(() => timeoutService.terminate());
 
-  const timeoutPhaseA = await timeoutService.getMoves({ repoDir, baseRev, headRev, prRef });
+  const timeoutPhaseA = await timeoutService.getMoves({
+    repoDir,
+    baseRev,
+    headRev,
+    prRef: githubChangeRef(prRef),
+  });
   assert.equal(timeoutPhaseA.complete, false);
   await firstFileStarted.promise;
 
@@ -1121,7 +1142,12 @@ export function dispatchBatch(queue: string[], limit: number): number {
   // Next trigger retries Phase B, reuses scheduler.ts's already-cached outline, and succeeds
   // while outlines keep completing across multiple steps without firing the inactivity timer.
   stallSecondFile = false;
-  const retryTriggerRes = await timeoutService.getMoves({ repoDir, baseRev, headRev, prRef });
+  const retryTriggerRes = await timeoutService.getMoves({
+    repoDir,
+    baseRev,
+    headRev,
+    prRef: githubChangeRef(prRef),
+  });
   assert.equal(retryTriggerRes.complete, false);
   await retryPhaseBPromise;
   assert.equal(
@@ -1181,7 +1207,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef,
+    prRef: githubChangeRef(prRef),
     generation: 7,
   });
   await histStalledStarted.promise;
@@ -1208,7 +1234,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef,
+    prRef: githubChangeRef(prRef),
     generation: 7,
   });
   await histTimeoutService.historicalIdle();
@@ -1236,7 +1262,12 @@ export function dispatchBatch(queue: string[], limit: number): number {
   });
   t.after(() => nameStatusFailService.terminate());
 
-  const nsFailPhaseA = await nameStatusFailService.getMoves({ repoDir, baseRev, headRev, prRef });
+  const nsFailPhaseA = await nameStatusFailService.getMoves({
+    repoDir,
+    baseRev,
+    headRev,
+    prRef: githubChangeRef(prRef),
+  });
   assert.equal(nsFailPhaseA.complete, false);
   await waitForPhaseBIdle(nameStatusFailService);
   const diskAfterNsFailure = nameStatusFailCache.read(
@@ -1252,7 +1283,12 @@ export function dispatchBatch(queue: string[], limit: number): number {
   );
 
   // Historical path for nameStatus returning null:
-  await nameStatusFailService.enqueueHistorical({ repoDir, baseRev, headRev, prRef });
+  await nameStatusFailService.enqueueHistorical({
+    repoDir,
+    baseRev,
+    headRev,
+    prRef: githubChangeRef(prRef),
+  });
   await nameStatusFailService.historicalIdle();
   const diskAfterHistNsFailure = nameStatusFailCache.read(
     `${prRef.owner}/${prRef.repo}`,
@@ -1282,7 +1318,12 @@ export function dispatchBatch(queue: string[], limit: number): number {
   });
   t.after(() => catFileFailService.terminate());
 
-  const catFileFailPhaseA = await catFileFailService.getMoves({ repoDir, baseRev, headRev, prRef });
+  const catFileFailPhaseA = await catFileFailService.getMoves({
+    repoDir,
+    baseRev,
+    headRev,
+    prRef: githubChangeRef(prRef),
+  });
   assert.equal(catFileFailPhaseA.complete, false);
   await waitForPhaseBIdle(catFileFailService);
   const diskAfterCatFileFailure = catFileFailCache.read(
@@ -1298,7 +1339,12 @@ export function dispatchBatch(queue: string[], limit: number): number {
   );
 
   // Historical path for cat-file failure:
-  await catFileFailService.enqueueHistorical({ repoDir, baseRev, headRev, prRef });
+  await catFileFailService.enqueueHistorical({
+    repoDir,
+    baseRev,
+    headRev,
+    prRef: githubChangeRef(prRef),
+  });
   await catFileFailService.historicalIdle();
   const diskAfterHistCatFileFailure = catFileFailCache.read(
     `${prRef.owner}/${prRef.repo}`,
@@ -1350,7 +1396,12 @@ export function dispatchBatch(queue: string[], limit: number): number {
   });
   t.after(() => upgradeService.terminate());
 
-  const upgradePhaseA = await upgradeService.getMoves({ repoDir, baseRev, headRev, prRef });
+  const upgradePhaseA = await upgradeService.getMoves({
+    repoDir,
+    baseRev,
+    headRev,
+    prRef: githubChangeRef(prRef),
+  });
   assert.equal(upgradePhaseA.complete, false, "Phase A ignores stale v4 cache entry");
   await upgradePhaseBPromise;
 
@@ -1393,7 +1444,8 @@ export function dispatchBatch(queue: string[], limit: number): number {
       assert.equal(head, headRev);
       return outlinesMap;
     },
-    publish: (ev) => {
+    publish: (body, change) => {
+      const ev = withDisplay(body, change);
       events.push(ev);
       if (
         moveCache.read(`${prRef.owner}/${prRef.repo}`, baseRev, headRev, DETECTOR_VERSION)?.complete
@@ -1408,7 +1460,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.equal(phaseARes.complete, false);
   assert.equal(
@@ -1424,7 +1476,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.equal(phaseBRes.complete, true);
   assert.equal(phaseBRes.moves.length, 1);
@@ -1485,7 +1537,7 @@ export function dispatchBatch(queue: string[], limit: number): number {
     repoDir,
     baseRev,
     headRev,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   await serviceHistorical.historicalIdle();
 

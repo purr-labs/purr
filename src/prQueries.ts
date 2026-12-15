@@ -32,12 +32,12 @@ import type {
   MergeableState,
   MergeStateStatus,
   PrGithubState,
-  PrStackSummary,
+  PrStackSummaryRead,
 } from "@purr/api-types";
 import type {
   PullRequest,
   PullRequestStatus,
-  StatusCheckRollupItem,
+  GhRollupItem,
   GhReviewRequest,
   GhLatestReview,
   PullRequestCommit,
@@ -61,7 +61,7 @@ export interface GhRawReview {
 
 export type GhPullRequestJson = Omit<PullRequest, "statusCheckRollup" | "reviewDecision"> & {
   reviewDecision: string;
-  statusCheckRollup: StatusCheckRollupItem[] | null;
+  statusCheckRollup: GhRollupItem[] | null;
   reviews?: GhRawReview[];
 };
 
@@ -72,7 +72,7 @@ export type GhPullRequestStatusJson = Omit<
   reviewDecision: string;
   mergeStateStatus: MergeStateStatus | null;
   mergeable: MergeableState | null;
-  statusCheckRollup: StatusCheckRollupItem[] | null;
+  statusCheckRollup: GhRollupItem[] | null;
   reviews?: GhRawReview[];
 };
 
@@ -793,7 +793,7 @@ const mapGhCommits = (commitsNode: RawPullRequest["commits"] | undefined): PullR
 const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
 
 /**
- * Flattens commits(last: 1).commit.statusCheckRollup.contexts.nodes into StatusCheckRollupItem[].
+ * Flattens commits(last: 1).commit.statusCheckRollup.contexts.nodes into GhRollupItem[].
  * cli/cli api/export_pr.go:76-107:
  * - When statusCheckRollup has no nodes: returns null
  * - CheckRun: name, workflowName, status, conclusion, startedAt, completedAt, detailsUrl
@@ -802,7 +802,7 @@ const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
  */
 const mapGhStatusCheckRollup = (
   rollup: RawPullRequest["statusCheckRollup"] | undefined,
-): StatusCheckRollupItem[] | null => {
+): GhRollupItem[] | null => {
   if (!rollup?.nodes || rollup.nodes.length === 0) return null;
   const firstCommit = rollup.nodes[0]?.commit;
   if (!firstCommit?.statusCheckRollup) return [];
@@ -1070,7 +1070,7 @@ export const mapGhPullRequest = (raw: unknown): GhPullRequestJson =>
  * `null` when either key is present and null,
  * the header fields otherwise.
  */
-export const stackHeaderFromNode = (node: unknown): PrStackSummary | null | undefined => {
+export const stackHeaderFromNode = (node: unknown): PrStackSummaryRead | null | undefined => {
   if (!isRecord(node) || !("stack" in node) || !("stackEntry" in node)) return undefined;
   const { stack, stackEntry } = node;
   if (stack === null || stackEntry === null) return null;

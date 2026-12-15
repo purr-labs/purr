@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { CommitDetailPayload, HighlightPayload, SessionPayload } from "@purr/api-types";
+import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 
 import {
-  commitDetailKey,
   highlightKey,
   repoCommitDetailKey,
   repoHighlightKey,
@@ -27,6 +27,7 @@ import {
   makeSearchResult,
   makeSession,
   resetUi,
+  testRef,
 } from "../test/fixtures.tsx";
 import { openFindUses, openSearchSheet, useUi } from "../store.ts";
 import { resultLineHtml, SearchPanel, searchResultRecipe } from "./SearchPanel.tsx";
@@ -1334,7 +1335,7 @@ describe("SearchPanel", () => {
 
   it("after a PR switch, opening follows the view again (c)", () => {
     const prA = fixtureRef;
-    const prB = { owner: "octo", repo: "purr", number: 42 };
+    const prB = testRef(42);
     resetUi({
       pr: prA,
       searchPanelOpen: true,
@@ -2141,7 +2142,7 @@ describe("SearchPanel", () => {
       });
 
       expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([
-        "/api/pr/octo/purr/7/highlight?rev=right-rev&path=src%2Fvisible.ts&priority=background",
+        "/api/pr/L1/highlight?rev=right-rev&path=src%2Fvisible.ts&priority=background",
       ]);
 
       // Now scroll src/offscreen.ts into view
@@ -2150,8 +2151,8 @@ describe("SearchPanel", () => {
       });
 
       expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([
-        "/api/pr/octo/purr/7/highlight?rev=right-rev&path=src%2Fvisible.ts&priority=background",
-        "/api/pr/octo/purr/7/highlight?rev=right-rev&path=src%2Foffscreen.ts&priority=background",
+        "/api/pr/L1/highlight?rev=right-rev&path=src%2Fvisible.ts&priority=background",
+        "/api/pr/L1/highlight?rev=right-rev&path=src%2Foffscreen.ts&priority=background",
       ]);
 
       // Refreshed result set retaining the SAME path (moved below new groups, with a different blob):
@@ -2199,7 +2200,7 @@ describe("SearchPanel", () => {
         triggerIntersect(refreshedVisibleEl, true);
       });
       expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([
-        "/api/pr/octo/purr/7/highlight?rev=right-rev&path=src%2Fvisible.ts&priority=background",
+        "/api/pr/L1/highlight?rev=right-rev&path=src%2Fvisible.ts&priority=background",
       ]);
 
       // Disappear / reappear off-screen:
@@ -2267,7 +2268,7 @@ describe("SearchPanel", () => {
         triggerIntersect(reappearedEl, true);
       });
       expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([
-        "/api/pr/octo/purr/7/highlight?rev=right-rev-2&path=src%2Fvisible.ts&priority=background",
+        "/api/pr/L1/highlight?rev=right-rev-2&path=src%2Fvisible.ts&priority=background",
       ]);
 
       requestedUrls.length = 0;
@@ -2497,7 +2498,7 @@ describe("SearchPanel", () => {
 
   describe("in a commit tab", () => {
     const OID = "c0ffee1234567890";
-    const tab = { owner: "octo", repo: "lib", oid: OID, parent: "p2", tab: "t1" };
+    const tab = { repoPath: "octo/lib", oid: OID, parent: "p2", tab: "t1" };
     const detail = (owner: string, repo: string): CommitDetailPayload => ({
       owner,
       repo,
@@ -2565,10 +2566,16 @@ describe("SearchPanel", () => {
       });
       const client = renderPanel();
       act(() => {
-        client.setQueryData(repoCommitDetailKey("octo", "lib", OID, "p2"), detail("octo", "lib"));
-        client.setQueryData(repoSearchKey("octo", "lib", OID, "p2", params), repoResults);
         client.setQueryData(
-          repoHighlightKey("octo", "lib", "a-blob", OID, "src/app/a.ts"),
+          repoCommitDetailKey(GLOBAL_READ_SCOPE, "octo/lib", OID, "p2"),
+          detail("octo", "lib"),
+        );
+        client.setQueryData(
+          repoSearchKey(GLOBAL_READ_SCOPE, "octo/lib", OID, "p2", params),
+          repoResults,
+        );
+        client.setQueryData(
+          repoHighlightKey(GLOBAL_READ_SCOPE, "octo/lib", "a-blob", OID, "src/app/a.ts"),
           highlight,
         );
       });
@@ -2619,7 +2626,13 @@ describe("SearchPanel", () => {
     });
 
     it("with the PR open behind it: searches the commit, not the PR, and a PR's picks don't carry over", () => {
-      const sameRepoTab = { ...tab, repo: "purr", path: "src/app/a.ts" };
+      // Opened from the PR: the tab reads as the PR.
+      const sameRepoTab = {
+        ...tab,
+        repoPath: "octo/purr",
+        path: "src/app/a.ts",
+        scope: prReadScope(fixtureRef),
+      };
       resetUi({
         pr: fixtureRef,
         activeCommit: sameRepoTab,
@@ -2632,11 +2645,14 @@ describe("SearchPanel", () => {
       const client = renderPanel(makeSession({ headFiles: [makeFile("src/widget.ts")] }));
       act(() => {
         client.setQueryData(
-          commitDetailKey(fixtureRef, "unbound", OID, "p2"),
+          repoCommitDetailKey(prReadScope(fixtureRef), "octo/purr", OID, "p2"),
           detail("octo", "purr"),
         );
         client.setQueryData(
-          repoSearchKey("octo", "purr", OID, "p2", { ...params, path: "src/app/a.ts" }),
+          repoSearchKey(prReadScope(fixtureRef), "octo/purr", OID, "p2", {
+            ...params,
+            path: "src/app/a.ts",
+          }),
           repoResults,
         );
         client.setQueryData(
@@ -2645,7 +2661,10 @@ describe("SearchPanel", () => {
             makeSearchResult({ text: "from the PR", matchStart: 0, matchEnd: 4 }),
           ]),
         );
-        client.setQueryData(highlightKey(fixtureRef, "a-blob", OID, "src/app/a.ts"), highlight);
+        client.setQueryData(
+          repoHighlightKey(prReadScope(fixtureRef), "octo/purr", "a-blob", OID, "src/app/a.ts"),
+          highlight,
+        );
       });
       // The commit tab's own file is the default path, not the PR view's.
       expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(

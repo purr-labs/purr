@@ -41,10 +41,10 @@ declare module "@purr/api-types" {
  *
  * If the change is cosmetic, update DETECTOR_SOURCE_HASH alone.
  */
-export const DETECTOR_VERSION = "v19";
+export const DETECTOR_VERSION = "v25";
 
 /**
- * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, and `src/outlinesForMoves.ts`).
+ * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, `src/outlinesForMoves.ts`, and `src/gitPins.ts`).
  *
  * GUARD:
  * A guard test in `test/detectorVersion.test.ts` validates that the actual source hash matches
@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v19";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "3c7c2c5377324a6137e650a453102e8675c71a3854fd509556858323426d62c9";
+  "7cb5a8ffc13125cd9c607534c103bed5a49fc345987d4dc652c8c1c461ec47b3";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -225,6 +225,9 @@ interface HunkSegment {
   fileId: number;
   dels: IndexedLine[];
   adds: IndexedLine[];
+  /** The change block of each line in `dels` / `adds` (see `LineRun.blockId`); -1 for context. */
+  delBlocks: number[];
+  addBlocks: number[];
   alignment?: SegmentAlignment;
 }
 
@@ -235,6 +238,12 @@ interface LineRun {
   hunkId: number;
   segment: HunkSegment;
   segmentOffset: number;
+  /**
+   * The change block the run sits in: the removed and added lines between two unchanged rows of
+   * the diff as shown. Lines in one block are shown together; an unchanged row between two
+   * blocks keeps them apart.
+   */
+  blockId: number;
   hunkOldStart: number;
   hunkNewStart: number;
   lines: IndexedLine[];
@@ -250,7 +259,6 @@ interface MatchCandidate {
   addEnd: number;
   length: number;
   kind: "exact" | "edited";
-  text: string;
   score: number;
 }
 
@@ -324,15 +332,37 @@ export function isGroupMove(move: CodeMove): boolean {
   return getMoveGroup(move) !== null;
 }
 
+const COMMENT_LINE = /^(\/\/.*|\/\*.*\*\/|\*.*|#.*|--.*)$/;
+
+// Keywords that name nothing in the code. Alone on a line (but for a trailing `;` or `:`), one
+// is not substantive.
+const NAMELESS_KEYWORDS = "break|continue|return|else|default|pass|nil|null";
+const LONE_KEYWORD_LINE = new RegExp(`^(?:${NAMELESS_KEYWORDS})[;:]?$`);
+
+// A line of only nameless or block keywords, brackets, `:` and `;`, such as `} else {`,
+// `return (` or `default: {`. It still counts within an identical run, where braces on their own
+// lines can leave `try` or `catch` alone, but cannot seed a lightly edited match.
+const KEYWORD_LINE = new RegExp(
+  `^[\\s{}()[\\]:;]*(?:(?:${NAMELESS_KEYWORDS}|try|catch|finally|do)\\b[\\s{}()[\\]:;]*)+$`,
+);
+
 function isSubstantive(trimmed: string): boolean {
   if (trimmed.length < 2) return false;
   // Punctuation and brackets only
   if (/^[{}()[\];,.<>:=+\-*/%&|^!~?]+$/.test(trimmed)) return false;
-  // Pure control or comment keywords with optional trailing punctuation
-  if (/^(break|continue|return|else|default|pass|nil|null)[;:]?$/.test(trimmed)) return false;
-  if (/^(\/\/.*|\/\*.*\*\/|\*.*|#.*|--.*)$/.test(trimmed)) return false;
+  if (LONE_KEYWORD_LINE.test(trimmed)) return false;
+  if (COMMENT_LINE.test(trimmed)) return false;
   // Must contain some identifier / alphanumeric chars
   return /[a-zA-Z0-9_]{2,}/.test(trimmed);
+}
+
+/**
+ * A substantive line that is more than nameless keywords and brackets. A lightly edited match
+ * grows from one exact line by similar ones, so that seed line is its only exact evidence and
+ * must identify the code; a run of exact lines is evidence as a whole and needs no such line.
+ */
+function isIdentifyingLine(trimmed: string): boolean {
+  return isSubstantive(trimmed) && !KEYWORD_LINE.test(trimmed);
 }
 
 function hasMeaningfulContent(lines: IndexedLine[]): boolean {
@@ -353,9 +383,14 @@ function hasMeaningfulContent(lines: IndexedLine[]): boolean {
  * Counts distinct identifier tokens in the given lines, excluding stoplisted keywords.
  */
 export function countDistinctIdentifiers(lines: IndexedLine[]): number {
+  return identifiersIn(lines.map((line) => line.text)).size;
+}
+
+/** Distinct identifier tokens in the given texts, excluding stoplisted keywords. */
+function identifiersIn(texts: string[]): Set<string> {
   const distinct = new Set<string>();
-  for (const line of lines) {
-    const tokens = line.text.match(/[a-zA-Z_$][a-zA-Z0-9_$]*/g);
+  for (const text of texts) {
+    const tokens = text.match(/[a-zA-Z_$][a-zA-Z0-9_$]*/g);
     if (tokens) {
       for (const token of tokens) {
         if (!IDENTIFIER_STOPLIST.has(token)) {
@@ -364,7 +399,7 @@ export function countDistinctIdentifiers(lines: IndexedLine[]): number {
       }
     }
   }
-  return distinct.size;
+  return distinct;
 }
 
 /**
@@ -565,8 +600,10 @@ export function qualifiesBoundaryAffix(
 
 function claimCandidateWithBoundaries(
   dRun: LineRun,
-  cand: MatchCandidate,
+  cand: Pick<MatchCandidate, "delStart" | "delEnd" | "addStart" | "addEnd" | "kind">,
   aRun: LineRun,
+  /** Whether the boundary lines at these run indices may be absorbed (all by default). */
+  mayAbsorb: (delIdx: number, addIdx: number) => boolean = () => true,
 ): CodeMove {
   for (let i = cand.delStart; i <= cand.delEnd; i++) dRun.claimed[i] = true;
   for (let j = cand.addStart; j <= cand.addEnd; j++) aRun.claimed[j] = true;
@@ -586,7 +623,8 @@ function claimCandidateWithBoundaries(
     cand.delStart > 0 &&
     cand.addStart > 0 &&
     !dRun.claimed[cand.delStart - 1] &&
-    !aRun.claimed[cand.addStart - 1]
+    !aRun.claimed[cand.addStart - 1] &&
+    mayAbsorb(cand.delStart - 1, cand.addStart - 1)
   ) {
     const delPrev = dRun.lines[cand.delStart - 1]!.text;
     const addPrev = aRun.lines[cand.addStart - 1]!.text;
@@ -614,7 +652,8 @@ function claimCandidateWithBoundaries(
     cand.delEnd + 1 < dRun.lines.length &&
     cand.addEnd + 1 < aRun.lines.length &&
     !dRun.claimed[cand.delEnd + 1] &&
-    !aRun.claimed[cand.addEnd + 1]
+    !aRun.claimed[cand.addEnd + 1] &&
+    mayAbsorb(cand.delEnd + 1, cand.addEnd + 1)
   ) {
     const delNext = dRun.lines[cand.delEnd + 1]!.text;
     const addNext = aRun.lines[cand.addEnd + 1]!.text;
@@ -1052,7 +1091,7 @@ function isSliceRetainedInPlace(
   segStart: number,
   segEnd: number,
   isDelSide: boolean,
-  candidateExact: number,
+  candidateExact: () => number,
   minLines: number,
   minSimilarity: number,
 ): boolean {
@@ -1078,7 +1117,7 @@ function isSliceRetainedInPlace(
   // as strong as the remote candidate's verbatim matches.
   const span = maxOther - minOther + 1;
   if ((2 * len) / (len + span) < minSimilarity) return false;
-  if (inPlaceExact / len < minSimilarity || inPlaceExact < candidateExact) return false;
+  if (inPlaceExact / len < minSimilarity || inPlaceExact < candidateExact()) return false;
 
   return !hasSymmetricSwapPartner(
     seg,
@@ -1112,10 +1151,14 @@ function isSameHunkReplacement(
     if (delRun.segment.adds.length === 0 && addRun.segment.dels.length === 0) {
       return false;
     }
-    const candidateExact = countExactTrimStartOverlap(
-      delRun.lines.slice(delStart, delEnd + 1),
-      addRun.lines.slice(addStart, addEnd + 1),
-    );
+    // Aligning the candidate costs its length, so it waits until a side could have stayed in
+    // place: most fail on their first line that has no in-place partner.
+    let exactOverlap: number | undefined;
+    const candidateExact = (): number =>
+      (exactOverlap ??= countExactTrimStartOverlap(
+        delRun.lines.slice(delStart, delEnd + 1),
+        addRun.lines.slice(addStart, addEnd + 1),
+      ));
     const delSeg = delRun.segment;
     const delAlign = delSeg.adds.length > 0 ? getSegmentAlignment(delSeg) : null;
     if (
@@ -1165,18 +1208,58 @@ function isSameHunkReplacement(
   const segAddStart = addRun.segmentOffset + addStart;
   const segAddEnd = addRun.segmentOffset + addEnd;
 
+  const sameBlock = delRun.blockId === addRun.blockId;
   let selfPaired = 0;
   let otherPairedDel = 0;
+  let otherExactDel = 0;
   for (let i = segDelStart; i <= segDelEnd; i++) {
     const mapped = align.dToA[i]!;
     if (mapped >= segAddStart && mapped <= segAddEnd) selfPaired++;
-    else if (mapped !== -1) otherPairedDel++;
+    else if (mapped !== -1) {
+      otherPairedDel++;
+      if (
+        seg.addBlocks[mapped] === delRun.blockId &&
+        seg.dels[i]!.trimStarted === seg.adds[mapped]!.trimStarted
+      ) {
+        otherExactDel++;
+      }
+    }
   }
 
   let otherPairedAdd = 0;
+  let otherExactAdd = 0;
   for (let j = segAddStart; j <= segAddEnd; j++) {
     const mapped = align.aToD[j]!;
-    if (mapped !== -1 && (mapped < segDelStart || mapped > segDelEnd)) otherPairedAdd++;
+    if (mapped !== -1 && (mapped < segDelStart || mapped > segDelEnd)) {
+      otherPairedAdd++;
+      if (
+        seg.delBlocks[mapped] === addRun.blockId &&
+        seg.adds[j]!.trimStarted === seg.dels[mapped]!.trimStarted
+      ) {
+        otherExactAdd++;
+      }
+    }
+  }
+
+  // In place only as the reviewer sees it. An unchanged row of the shown diff between the two
+  // sides (git can anchor on a line as bare as `);`) puts the removed copy above it and the added
+  // copy below, and nothing on screen pairs them, so the added side would read as new code: the
+  // candidate is a move unless a side visibly survives where it stood, verbatim but for
+  // indentation in its own change block, at least as faithfully as the candidate keeps it (as
+  // `isSliceRetainedInPlace` asks of a copy in another file). A similar block there, the side's
+  // lines scattered over other blocks, or a few of its lines kept around a block moved whole, are
+  // not that side.
+  if (!sameBlock) {
+    const delKept = otherExactDel * 2 >= delLen;
+    const addKept = otherExactAdd * 2 >= addLen;
+    if (!delKept && !addKept) return false;
+    const candidateExact = countExactTrimStartOverlap(
+      delRun.lines.slice(delStart, delEnd + 1),
+      addRun.lines.slice(addStart, addEnd + 1),
+    );
+    return (
+      (delKept && otherExactDel >= candidateExact) || (addKept && otherExactAdd >= candidateExact)
+    );
   }
 
   // 1. Suppress cross-matches where either side already survived in place elsewhere
@@ -1869,6 +1952,140 @@ function expandOutwardSimilar(
   return { dStart, dEnd, aStart, aEnd };
 }
 
+/** One side of a match: its run and its inclusive line range in that run. */
+interface MatchSide {
+  run: (c: MatchCandidate) => number;
+  start: (c: MatchCandidate) => number;
+  end: (c: MatchCandidate) => number;
+}
+
+const ADDED_SIDE: MatchSide = {
+  run: (c) => c.addRunIdx,
+  start: (c) => c.addStart,
+  end: (c) => c.addEnd,
+};
+const DELETED_SIDE: MatchSide = {
+  run: (c) => c.delRunIdx,
+  start: (c) => c.delStart,
+  end: (c) => c.delEnd,
+};
+
+/** Candidates of one run pair, sorted three ways, each with a running bound on side `s`. */
+interface PairCandidates {
+  /** By start on side `s`, with the largest end on side `s` so far. */
+  bySStart: MatchCandidate[];
+  maxSEndBySStart: number[];
+  /** By end on side `t`, with the largest end on side `s` so far. */
+  byTEnd: MatchCandidate[];
+  maxSEndByTEnd: number[];
+  /** By start on side `t`, with the smallest start on side `s` from there on. */
+  byTStart: MatchCandidate[];
+  minSStartByTStart: number[];
+}
+
+/** Last index in `sorted` whose `key` is at most `bound`, or -1. */
+function lastAtMost(
+  sorted: MatchCandidate[],
+  key: (c: MatchCandidate) => number,
+  bound: number,
+): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (key(sorted[mid]!) <= bound) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
+}
+
+/**
+ * Finds the candidates that compete with a match on side `s`: they overlap it there and come
+ * from another run on side `t`, or from a range of the same run on `t` that does not overlap it.
+ * `visit` sees each competitor and returns true to stop; the search returns whether it stopped.
+ * Sorted per run pair with running bounds, a search looks only at candidates near the match on
+ * both sides, so the many chains one long edited move offers do not each scan all the others.
+ */
+function competitorSearch(
+  candidates: MatchCandidate[],
+  s: MatchSide,
+  t: MatchSide,
+): (exp: MatchCandidate, visit: (other: MatchCandidate) => boolean) => boolean {
+  const byRunPair = new Map<number, Map<number, MatchCandidate[]>>();
+  for (const cand of candidates) {
+    let byTRun = byRunPair.get(s.run(cand));
+    if (!byTRun) {
+      byTRun = new Map();
+      byRunPair.set(s.run(cand), byTRun);
+    }
+    const list = byTRun.get(t.run(cand));
+    if (list) list.push(cand);
+    else byTRun.set(t.run(cand), [cand]);
+  }
+  const indexed = new Map<MatchCandidate[], PairCandidates>();
+  const indexOf = (list: MatchCandidate[]): PairCandidates => {
+    let pair = indexed.get(list);
+    if (pair) return pair;
+    const runningMax = (sorted: MatchCandidate[]): number[] => {
+      let max = -1;
+      return sorted.map((c) => (max = Math.max(max, s.end(c))));
+    };
+    const bySStart = list.toSorted((x, y) => s.start(x) - s.start(y));
+    const byTEnd = list.toSorted((x, y) => t.end(x) - t.end(y));
+    const byTStart = list.toSorted((x, y) => t.start(x) - t.start(y));
+    const minSStartByTStart = byTStart.map((c) => s.start(c));
+    for (let i = minSStartByTStart.length - 2; i >= 0; i--) {
+      minSStartByTStart[i] = Math.min(minSStartByTStart[i]!, minSStartByTStart[i + 1]!);
+    }
+    pair = {
+      bySStart,
+      maxSEndBySStart: runningMax(bySStart),
+      byTEnd,
+      maxSEndByTEnd: runningMax(byTEnd),
+      byTStart,
+      minSStartByTStart,
+    };
+    indexed.set(list, pair);
+    return pair;
+  };
+
+  return (exp, visit) => {
+    const byTRun = byRunPair.get(s.run(exp));
+    if (!byTRun) return false;
+    const sStart = s.start(exp);
+    const sEnd = s.end(exp);
+    const overlaps = (c: MatchCandidate): boolean => s.start(c) <= sEnd && sStart <= s.end(c);
+    for (const [tRun, list] of byTRun) {
+      const pair = indexOf(list);
+      if (tRun !== t.run(exp)) {
+        // Another run on side `t`: every candidate overlapping on `s` competes.
+        for (let i = lastAtMost(pair.bySStart, s.start, sEnd); i >= 0; i--) {
+          if (pair.maxSEndBySStart[i]! < sStart) break;
+          const other = pair.bySStart[i]!;
+          if (overlaps(other) && visit(other)) return true;
+        }
+        continue;
+      }
+      // The same run pair: only candidates wholly before or after `exp` on side `t` compete.
+      for (let i = lastAtMost(pair.byTEnd, t.end, t.start(exp) - 1); i >= 0; i--) {
+        if (pair.maxSEndByTEnd[i]! < sStart) break;
+        const other = pair.byTEnd[i]!;
+        if (overlaps(other) && visit(other)) return true;
+      }
+      for (
+        let i = lastAtMost(pair.byTStart, t.start, t.end(exp)) + 1;
+        i < pair.byTStart.length;
+        i++
+      ) {
+        if (pair.minSStartByTStart[i]! > sEnd) break;
+        const other = pair.byTStart[i]!;
+        if (overlaps(other) && visit(other)) return true;
+      }
+    }
+    return false;
+  };
+}
+
 function expandSingleGroupsWithInternalEdits(
   baseCandidates: MatchCandidate[],
   baseGroups: CandidateGroup[],
@@ -1878,6 +2095,7 @@ function expandSingleGroupsWithInternalEdits(
   baseWeight: number,
   minLines: number,
   minSimilarity: number,
+  inTime: () => boolean,
 ): CandidateGroup[] {
   const singleSeeds: MatchCandidate[] = [];
   for (const group of baseGroups) {
@@ -1891,8 +2109,14 @@ function expandSingleGroupsWithInternalEdits(
 
   const expandedCandidates: MatchCandidate[] = [];
   const seenExpanded = new Set<string>();
+  // Paired lines of each expansion this function emits, for the bridge below.
+  const pairedLines = new Map<MatchCandidate, number>();
+  // Seeds of one long edited move often widen to the same extent, and everything decided below
+  // depends on the extent alone, so each extent is weighed once.
+  const triedExtents = new Set<string>();
 
   for (const seed of singleSeeds) {
+    if (!inTime()) break;
     const dRun = delRuns[seed.delRunIdx]!;
     const aRun = addRuns[seed.addRunIdx]!;
     const withGaps = extendInternalGaps(
@@ -1905,6 +2129,10 @@ function expandSingleGroupsWithInternalEdits(
       getKey,
     );
     if (!withGaps.hasInternalGap) continue;
+
+    const gapKey = `${seed.delRunIdx}:${withGaps.dStart}-${withGaps.dEnd}->${seed.addRunIdx}:${withGaps.aStart}-${withGaps.aEnd}`;
+    if (triedExtents.has(gapKey)) continue;
+    triedExtents.add(gapKey);
 
     const subD = dRun.lines.slice(withGaps.dStart, withGaps.dEnd + 1);
     const subA = aRun.lines.slice(withGaps.aStart, withGaps.aEnd + 1);
@@ -1930,27 +2158,30 @@ function expandSingleGroupsWithInternalEdits(
     const lcs = computeLcs(subD, subA);
     const sim = (2 * lcs) / (dLen + aLen);
     if (sim < minSimilarity) continue;
-
-    const gapKey = `${seed.delRunIdx}:${withGaps.dStart}-${withGaps.dEnd}->${seed.addRunIdx}:${withGaps.aStart}-${withGaps.aEnd}`;
-    if (seenExpanded.has(gapKey)) continue;
     seenExpanded.add(gapKey);
 
-    const gLen = Math.max(dLen, aLen);
-    expandedCandidates.push({
+    const expansion: MatchCandidate = {
       delRunIdx: seed.delRunIdx,
       delStart: withGaps.dStart,
       delEnd: withGaps.dEnd,
       addRunIdx: seed.addRunIdx,
       addStart: withGaps.aStart,
       addEnd: withGaps.aEnd,
-      length: gLen,
+      length: Math.max(dLen, aLen),
       kind: "edited",
-      text: subD.map(getKey).join("\n"),
       score: Math.max(seed.score + 1, lcs * baseWeight - 1),
-    });
+    };
+    expandedCandidates.push(expansion);
+    pairedLines.set(expansion, lcs);
   }
 
-  // Bridge adjacent 1->1 fragments in the same (delRun, addRun) separated by <= 2 edited/inserted/deleted lines.
+  // Bridge adjacent 1->1 fragments in the same (delRun, addRun) separated by <= 2
+  // edited/inserted/deleted lines. A chain keeps its fragments paired to each other, so its paired
+  // lines are the fragments' own plus those of the gaps between them, and adding a fragment costs
+  // only its gap rather than aligning the whole chain again. Aligning it again could also pair a
+  // line with a copy far down the chain, or find no line unique in it, and miss pairs the
+  // fragments already hold. Every chain that stays similar enough is a candidate: when a longer
+  // one loses to a competing match, a shorter one remains.
   const pairBuckets = new Map<string, MatchCandidate[]>();
   for (const cand of singleSeeds) {
     const pairKey = `${cand.delRunIdx}:${cand.addRunIdx}`;
@@ -1965,13 +2196,25 @@ function expandSingleGroupsWithInternalEdits(
     const pairKey = `${cand.delRunIdx}:${cand.addRunIdx}`;
     pairBuckets.get(pairKey)?.push(cand);
   }
+  const pairedLinesOf = (cand: MatchCandidate): number => {
+    let paired = pairedLines.get(cand);
+    if (paired === undefined) {
+      paired = computeLcs(
+        delRuns[cand.delRunIdx]!.lines.slice(cand.delStart, cand.delEnd + 1),
+        addRuns[cand.addRunIdx]!.lines.slice(cand.addStart, cand.addEnd + 1),
+      );
+      pairedLines.set(cand, paired);
+    }
+    return paired;
+  };
 
-  for (const bucket of pairBuckets.values()) {
+  bridging: for (const bucket of pairBuckets.values()) {
     if (bucket.length < 2) continue;
     bucket.sort((a, b) => a.delStart - b.delStart || a.addStart - b.addStart);
     const count = bucket.length;
 
     for (let i = 0; i < count; i++) {
+      if (!inTime()) break bridging;
       const start = bucket[i]!;
       const dRun = delRuns[start.delRunIdx]!;
       const aRun = addRuns[start.addRunIdx]!;
@@ -1979,6 +2222,7 @@ function expandSingleGroupsWithInternalEdits(
       const aStart = start.addStart;
       let curEndD = start.delEnd;
       let curEndA = start.addEnd;
+      let paired = pairedLinesOf(start);
       let maxSeedScore = start.score;
 
       for (let k = i + 1; k < count; k++) {
@@ -2006,16 +2250,19 @@ function expandSingleGroupsWithInternalEdits(
           continue;
         }
 
-        const dSlice = dRun.lines.slice(dStart, dEnd + 1);
-        const aSlice = aRun.lines.slice(aStart, aEnd + 1);
-        const dLen = dSlice.length;
-        const aLen = aSlice.length;
-        const lcs = computeLcs(dSlice, aSlice);
-        const sim = (2 * lcs) / (dLen + aLen);
+        const chainPaired =
+          paired +
+          computeLcs(
+            dRun.lines.slice(curEndD + 1, next.delStart),
+            aRun.lines.slice(curEndA + 1, next.addStart),
+          ) +
+          pairedLinesOf(next);
+        const sim = (2 * chainPaired) / (dEnd - dStart + 1 + aEnd - aStart + 1);
         if (sim < minSimilarity) continue;
 
         curEndD = dEnd;
         curEndA = aEnd;
+        paired = chainPaired;
         if (next.score > maxSeedScore) maxSeedScore = next.score;
 
         const bridgeKey = `${start.delRunIdx}:${dStart}-${dEnd}->${start.addRunIdx}:${aStart}-${aEnd}`;
@@ -2029,10 +2276,9 @@ function expandSingleGroupsWithInternalEdits(
           addRunIdx: start.addRunIdx,
           addStart: aStart,
           addEnd: aEnd,
-          length: Math.max(dLen, aLen),
+          length: Math.max(dEnd - dStart + 1, aEnd - aStart + 1),
           kind: "edited",
-          text: dSlice.map(getKey).join("\n"),
-          score: Math.max(maxSeedScore + 1, lcs * baseWeight - 1),
+          score: Math.max(maxSeedScore + 1, chainPaired * baseWeight - 1),
         });
       }
     }
@@ -2044,62 +2290,79 @@ function expandSingleGroupsWithInternalEdits(
 
   // Edited expansions stay strictly 1 -> 1: reject any expansion whose source or target
   // overlaps a candidate from a competing run (or a disjoint competing region in the same run).
-  const byAddRun = new Map<number, MatchCandidate[]>();
-  const byDelRun = new Map<number, MatchCandidate[]>();
-  const indexCandidate = (cand: MatchCandidate): void => {
-    let aList = byAddRun.get(cand.addRunIdx);
-    if (!aList) {
-      aList = [];
-      byAddRun.set(cand.addRunIdx, aList);
-    }
-    aList.push(cand);
+  const allCandidates = [...baseCandidates, ...expandedCandidates];
+  const competitorsOnTarget = competitorSearch(allCandidates, ADDED_SIDE, DELETED_SIDE);
+  const competitorsOnSource = competitorSearch(allCandidates, DELETED_SIDE, ADDED_SIDE);
 
-    let dList = byDelRun.get(cand.delRunIdx);
-    if (!dList) {
-      dList = [];
-      byDelRun.set(cand.delRunIdx, dList);
-    }
-    dList.push(cand);
+  // A candidate from another run does not compete with an expansion for a block the expansion
+  // already matches from its own side: another candidate for the same target block (or from the
+  // same source block) lies wholly inside the expansion, which is that match with context of its
+  // own around it. Without this, a short block that another file also deleted (fan-in) or also
+  // gained (fan-out) splits a longer 1 -> 1 move. The blocks waived this way must together be at
+  // most half of the expansion, counting the share of its target that waived target blocks cover
+  // plus the share of its source that waived source blocks cover; when shared blocks are most of
+  // it, they stay consolidations or copies, since the expansion's own context is the lesser part.
+  const byTargetBlock = new Map<string, MatchCandidate[]>();
+  const bySourceBlock = new Map<string, MatchCandidate[]>();
+  const targetBlockKey = (c: MatchCandidate): string => `${c.addRunIdx}:${c.addStart}-${c.addEnd}`;
+  const sourceBlockKey = (c: MatchCandidate): string => `${c.delRunIdx}:${c.delStart}-${c.delEnd}`;
+  const addToBlock = (index: Map<string, MatchCandidate[]>, key: string, cand: MatchCandidate) => {
+    const list = index.get(key);
+    if (list) list.push(cand);
+    else index.set(key, [cand]);
   };
-
-  for (const cand of baseCandidates) indexCandidate(cand);
-  for (const cand of expandedCandidates) indexCandidate(cand);
+  for (const cand of baseCandidates) {
+    addToBlock(byTargetBlock, targetBlockKey(cand), cand);
+    addToBlock(bySourceBlock, sourceBlockKey(cand), cand);
+  }
+  const liesInside = (inner: MatchCandidate, outer: MatchCandidate): boolean =>
+    inner.delRunIdx === outer.delRunIdx &&
+    inner.addRunIdx === outer.addRunIdx &&
+    outer.delStart <= inner.delStart &&
+    inner.delEnd <= outer.delEnd &&
+    outer.addStart <= inner.addStart &&
+    inner.addEnd <= outer.addEnd;
+  const matchedInside = (
+    peers: MatchCandidate[] | undefined,
+    other: MatchCandidate,
+    exp: MatchCandidate,
+  ): boolean => peers?.some((peer) => peer !== other && liesInside(peer, exp)) ?? false;
+  /** Lines covered by the union of the inclusive ranges. */
+  const unionLines = (ranges: Array<readonly [number, number]>): number => {
+    let total = 0;
+    let reach = -1;
+    for (const [start, end] of ranges.toSorted((x, y) => x[0] - y[0])) {
+      if (end <= reach) continue;
+      total += end - Math.max(start, reach + 1) + 1;
+      reach = end;
+    }
+    return total;
+  };
 
   const combinedGroups = baseGroups.slice();
   for (const exp of expandedCandidates) {
-    let ambiguous = false;
+    const waivedTargets: Array<readonly [number, number]> = [];
+    const waivedSources: Array<readonly [number, number]> = [];
 
-    const sameAdd = byAddRun.get(exp.addRunIdx) ?? [];
-    for (const other of sameAdd) {
-      if (other === exp) continue;
-      if (exp.addStart <= other.addEnd && other.addStart <= exp.addEnd) {
-        if (other.delRunIdx !== exp.delRunIdx) {
-          ambiguous = true;
-          break;
-        }
-        if (other.delEnd < exp.delStart || exp.delEnd < other.delStart) {
-          ambiguous = true;
-          break;
-        }
-      }
+    if (
+      competitorsOnTarget(exp, (other) => {
+        if (!matchedInside(byTargetBlock.get(targetBlockKey(other)), other, exp)) return true;
+        waivedTargets.push([other.addStart, other.addEnd]);
+        return false;
+      }) ||
+      competitorsOnSource(exp, (other) => {
+        if (!matchedInside(bySourceBlock.get(sourceBlockKey(other)), other, exp)) return true;
+        waivedSources.push([other.delStart, other.delEnd]);
+        return false;
+      })
+    ) {
+      continue;
     }
-    if (ambiguous) continue;
 
-    const sameDel = byDelRun.get(exp.delRunIdx) ?? [];
-    for (const other of sameDel) {
-      if (other === exp) continue;
-      if (exp.delStart <= other.delEnd && other.delStart <= exp.delEnd) {
-        if (other.addRunIdx !== exp.addRunIdx) {
-          ambiguous = true;
-          break;
-        }
-        if (other.addEnd < exp.addStart || exp.addEnd < other.addStart) {
-          ambiguous = true;
-          break;
-        }
-      }
-    }
-    if (ambiguous) continue;
+    const sharedShare =
+      unionLines(waivedTargets) / (exp.addEnd - exp.addStart + 1) +
+      unionLines(waivedSources) / (exp.delEnd - exp.delStart + 1);
+    if (2 * sharedShare > 1) continue;
 
     combinedGroups.push({
       type: "single",
@@ -2116,6 +2379,677 @@ function expandSingleGroupsWithInternalEdits(
 
   combinedGroups.sort((a, b) => b.score - a.score);
   return combinedGroups;
+}
+
+// -------------------------------------------------------------
+// Joining moves across reflowed code
+// -------------------------------------------------------------
+
+/** Most lines on either side of a gap that a join can still cross as a reflow (`isReflowGap`). */
+const MAX_REFLOW_GAP_LINES = 4;
+
+/**
+ * The steps a join's walk takes from an edge, tried in order: across a 1-line insertion,
+ * deletion or replacement, then across a gap of up to `MAX_REFLOW_GAP_LINES`
+ * lines on each side, more than one on at least one, which must be a reflow, smallest first.
+ * Each is the distance to the nearest line beyond the gap in the deleted and in the added run,
+ * and whether the gap must be a reflow.
+ */
+const JOIN_STEPS: ReadonlyArray<readonly [number, number, boolean]> = (() => {
+  const reflows: Array<readonly [number, number, boolean]> = [];
+  for (let dGap = 1; dGap <= MAX_REFLOW_GAP_LINES; dGap++) {
+    for (let aGap = 1; aGap <= MAX_REFLOW_GAP_LINES; aGap++) {
+      if (dGap === 1 && aGap === 1) continue;
+      reflows.push([dGap + 1, aGap + 1, true]);
+    }
+  }
+  reflows.sort((a, b) => a[0] + a[1] - (b[0] + b[1]) || a[0] - b[0]);
+  return [...INTERNAL_GAP_STEPS.map(([d, a]) => [d, a, false] as const), ...reflows];
+})();
+
+/**
+ * The line without its trailing line and block comments, in one pass. Quoted strings are skipped,
+ * so a `//` or `/*` inside one (a URL, a pattern) is not taken for a comment, and so is an escaped
+ * character outside one (the `\\/` of a regex literal).
+ */
+function withoutTrailingComment(text: string): string {
+  let quote = "";
+  // The end of the last code (not comment or whitespace) seen
+  let codeEnd = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === "\\") {
+      i++;
+      codeEnd = Math.min(i + 1, text.length);
+    } else if (quote) {
+      if (ch === quote) quote = "";
+      codeEnd = i + 1;
+    } else if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      codeEnd = i + 1;
+    } else if (ch === "/" && text[i + 1] === "/") {
+      break;
+    } else if (ch === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2);
+      if (close === -1) return text;
+      i = close + 1;
+    } else if (ch !== " " && ch !== "\t") {
+      codeEnd = i + 1;
+    }
+  }
+  return text.slice(0, codeEnd);
+}
+
+/**
+ * Whether a gap of more than one line inside a moved block is the same code re-wrapped, such as
+ * a call joined onto one line or split across several. Comments are ignored (comment-only
+ * lines and trailing comments); what remains must be on both sides, end the same number of
+ * `;` statements, and every identifier on the side with fewer of them (at least two) must be
+ * on the other side. Unrelated code removed and added between two matching stretches fails,
+ * so they stay separate moves.
+ */
+function isReflowGap(dGapLines: IndexedLine[], aGapLines: IndexedLine[]): boolean {
+  const codeOf = (lines: IndexedLine[]): string[] =>
+    lines
+      .filter((l) => !COMMENT_LINE.test(l.trimmed))
+      .map((l) => withoutTrailingComment(l.trimmed));
+  const dGap = codeOf(dGapLines);
+  const aGap = codeOf(aGapLines);
+  if (dGap.length === 0 || aGap.length === 0) return false;
+  const statementEnds = (code: string[]) => code.filter((c) => c.endsWith(";")).length;
+  if (statementEnds(dGap) !== statementEnds(aGap)) return false;
+  const dIds = identifiersIn(dGap);
+  const aIds = identifiersIn(aGap);
+  const [fewer, more] = dIds.size <= aIds.size ? [dIds, aIds] : [aIds, dIds];
+  if (fewer.size < 2) return false;
+  for (const id of fewer) {
+    if (!more.has(id)) return false;
+  }
+  return true;
+}
+
+/**
+ * When a walk that crossed reflows falls short of `minSimilarity` as a whole, the farthest
+ * extent that does not is searched for within this many steps past its first reflow on each
+ * side, so each move in a long reflowed chain searches only its own neighbourhood.
+ */
+const MAX_FALLBACK_REFLOW_STEPS = 16;
+
+/** A move a join may take whole: a plain 1 -> 1 move, as the run lines its whole lines span. */
+interface JoinUnit {
+  dStart: number;
+  dEnd: number;
+  aStart: number;
+  aEnd: number;
+  exact: boolean;
+}
+
+/** One step of a join's walk: a gap crossed, and the move or island of matching lines beyond it. */
+interface JoinStep {
+  dStart: number;
+  dEnd: number;
+  aStart: number;
+  aEnd: number;
+  /** Line pairs the step aligns: those of what lies beyond the gap, plus the gap's LCS. */
+  aligned: number;
+  /** Whether the gap was crossed as a reflow. */
+  reflow: boolean;
+}
+
+/** Where a join's walk goes from an edge in one direction, in total. */
+interface WalkSummary {
+  /** The edge it ends at: the first lines of the farthest step going back, the last going forward. */
+  endD: number;
+  endA: number;
+  steps: number;
+  /** Line pairs its steps align, together. */
+  aligned: number;
+  /** The index of its first reflow step, or -1. */
+  firstReflow: number;
+  /** The edge its first reflow step starts from (its end when it has none). */
+  preD: number;
+  preA: number;
+  /** Line pairs its steps before the first reflow align. */
+  preAligned: number;
+}
+
+/** Whether a join between one pair of runs may take a deleted or an added line, by its text. */
+interface JoinTakes {
+  deleted: (text: string) => boolean;
+  added: (text: string) => boolean;
+}
+
+/** An extent a join would take: run line indices, and the line pairs it aligns. */
+interface JoinExtent {
+  dStart: number;
+  dEnd: number;
+  aStart: number;
+  aEnd: number;
+  aligned: number;
+}
+
+/**
+ * The extents joins could take between one deleted and one added run, walking from each of the
+ * moves between them (see `joinAcrossReflows`), or null when time runs out. Every gap and island
+ * line a join takes must be one the run pair `mayTake`.
+ */
+function proposeJoins(
+  dRun: LineRun,
+  aRun: LineRun,
+  units: JoinUnit[],
+  mayTake: JoinTakes,
+  minSimilarity: number,
+  inTime: () => boolean,
+): JoinExtent[] | null {
+  const proposals: JoinExtent[] = [];
+  const proposed = new Set<string>();
+  const stride = aRun.lines.length + 1;
+  const at = (d: number, a: number): number => d * stride + a;
+  const startsAt = new Map<number, JoinUnit>();
+  const endsAt = new Map<number, JoinUnit>();
+  for (const unit of units) {
+    startsAt.set(at(unit.dStart, unit.aStart), unit);
+    endsAt.set(at(unit.dEnd, unit.aEnd), unit);
+  }
+  /** Line pairs a move aligns, computed once per move. */
+  const alignedByUnit = new Map<JoinUnit, number>();
+  const unitAligned = (unit: JoinUnit): number => {
+    let aligned = alignedByUnit.get(unit);
+    if (aligned === undefined) {
+      aligned = unit.exact
+        ? unit.dEnd - unit.dStart + 1
+        : computeLcs(
+            dRun.lines.slice(unit.dStart, unit.dEnd + 1),
+            aRun.lines.slice(unit.aStart, unit.aEnd + 1),
+          );
+      alignedByUnit.set(unit, aligned);
+    }
+    return aligned;
+  };
+
+  /** The step outward from an edge (`dir` -1 from first lines, 1 from last), or null. */
+  const findStep = (edgeD: number, edgeA: number, dir: 1 | -1): JoinStep | null => {
+    for (const [dStep, aStep, reflow] of JOIN_STEPS) {
+      // The nearest line beyond the gap
+      const nd = edgeD + dir * dStep;
+      const na = edgeA + dir * aStep;
+      if (nd < 0 || na < 0 || nd >= dRun.lines.length || na >= aRun.lines.length) continue;
+      const [gapD0, gapD1] = dir === 1 ? [edgeD + 1, nd] : [nd + 1, edgeD];
+      const [gapA0, gapA1] = dir === 1 ? [edgeA + 1, na] : [na + 1, edgeA];
+      if (
+        !isRangeUnclaimed(dRun.claimed, gapD0, gapD1 - 1) ||
+        !isRangeUnclaimed(aRun.claimed, gapA0, gapA1 - 1)
+      ) {
+        continue;
+      }
+      const gapD = dRun.lines.slice(gapD0, gapD1);
+      const gapA = aRun.lines.slice(gapA0, gapA1);
+      if (
+        !gapD.every((l) => mayTake.deleted(l.trimmed)) ||
+        !gapA.every((l) => mayTake.added(l.trimmed))
+      ) {
+        continue;
+      }
+      const unit = (dir === 1 ? startsAt : endsAt).get(at(nd, na));
+      if (unit) {
+        if (reflow && !isReflowGap(gapD, gapA)) continue;
+        return { ...unit, aligned: unitAligned(unit) + computeLcs(gapD, gapA), reflow };
+      }
+      // Otherwise an island of matching lines no move holds, with a substantive line
+      const pairs = (d: number, a: number): boolean => {
+        const text = dRun.lines[d]!.trimmed;
+        return (
+          !dRun.claimed[d] &&
+          !aRun.claimed[a] &&
+          text === aRun.lines[a]!.trimmed &&
+          mayTake.deleted(text) &&
+          mayTake.added(text)
+        );
+      };
+      if (!pairs(nd, na)) continue;
+      if (reflow && !isReflowGap(gapD, gapA)) continue;
+      let fd = nd;
+      let fa = na;
+      while (
+        fd + dir >= 0 &&
+        fa + dir >= 0 &&
+        fd + dir < dRun.lines.length &&
+        fa + dir < aRun.lines.length &&
+        pairs(fd + dir, fa + dir)
+      ) {
+        fd += dir;
+        fa += dir;
+      }
+      const dStart = Math.min(nd, fd);
+      const dEnd = Math.max(nd, fd);
+      if (!hasSubstantiveLine(dRun.lines, dStart, dEnd)) continue;
+      return {
+        dStart,
+        dEnd,
+        aStart: Math.min(na, fa),
+        aEnd: Math.max(na, fa),
+        aligned: dEnd - dStart + 1 + computeLcs(gapD, gapA),
+        reflow,
+      };
+    }
+    return null;
+  };
+
+  // Moves in one chain walk the same steps. Each step, and where a walk goes from each edge in
+  // total, is computed once per edge, so a long chain is walked once rather than once per move.
+  const steps = new Map<number, JoinStep | null>();
+  const summaries = new Map<number, WalkSummary>();
+  const edgeKey = (d: number, a: number, dir: 1 | -1): number => at(d, a) * 2 + (dir === 1 ? 1 : 0);
+  const step = (d: number, a: number, dir: 1 | -1): JoinStep | null => {
+    const key = edgeKey(d, a, dir);
+    let cached = steps.get(key);
+    if (cached === undefined) {
+      cached = findStep(d, a, dir);
+      steps.set(key, cached);
+    }
+    return cached;
+  };
+  const nextEdge = (s: JoinStep, dir: 1 | -1): [number, number] =>
+    dir === 1 ? [s.dEnd, s.aEnd] : [s.dStart, s.aStart];
+  const summarize = (edgeD: number, edgeA: number, dir: 1 | -1): WalkSummary => {
+    const path: Array<[number, number, JoinStep]> = [];
+    let d = edgeD;
+    let a = edgeA;
+    let tail: WalkSummary;
+    while (true) {
+      const cached = summaries.get(edgeKey(d, a, dir));
+      if (cached) {
+        tail = cached;
+        break;
+      }
+      const s = step(d, a, dir);
+      if (!s) {
+        tail = {
+          endD: d,
+          endA: a,
+          steps: 0,
+          aligned: 0,
+          firstReflow: -1,
+          preD: d,
+          preA: a,
+          preAligned: 0,
+        };
+        summaries.set(edgeKey(d, a, dir), tail);
+        break;
+      }
+      path.push([d, a, s]);
+      [d, a] = nextEdge(s, dir);
+    }
+    for (let i = path.length - 1; i >= 0; i--) {
+      const [pd, pa, s] = path[i]!;
+      tail = {
+        endD: tail.endD,
+        endA: tail.endA,
+        steps: tail.steps + 1,
+        aligned: tail.aligned + s.aligned,
+        firstReflow: s.reflow ? 0 : tail.firstReflow === -1 ? -1 : tail.firstReflow + 1,
+        preD: s.reflow ? pd : tail.preD,
+        preA: s.reflow ? pa : tail.preA,
+        preAligned: s.reflow ? 0 : tail.preAligned + s.aligned,
+      };
+      summaries.set(edgeKey(pd, pa, dir), tail);
+    }
+    return tail;
+  };
+  const walkSteps = (edgeD: number, edgeA: number, dir: 1 | -1, count: number): JoinStep[] => {
+    const out: JoinStep[] = [];
+    let d = edgeD;
+    let a = edgeA;
+    while (out.length < count) {
+      const s = step(d, a, dir)!;
+      out.push(s);
+      [d, a] = nextEdge(s, dir);
+    }
+    return out;
+  };
+  const passes = (e: JoinExtent): boolean =>
+    2 * e.aligned >= minSimilarity * (e.dEnd - e.dStart + 1 + (e.aEnd - e.aStart + 1));
+
+  for (const seed of units) {
+    if (!inTime()) return null;
+    const backward = summarize(seed.dStart, seed.aStart, -1);
+    const forward = summarize(seed.dEnd, seed.aEnd, 1);
+    if (backward.firstReflow === -1 && forward.firstReflow === -1) continue;
+
+    let extent: JoinExtent = {
+      dStart: backward.endD,
+      dEnd: forward.endD,
+      aStart: backward.endA,
+      aEnd: forward.endA,
+      aligned: unitAligned(seed) + backward.aligned + forward.aligned,
+    };
+    if (!passes(extent)) {
+      // The farthest extent past the first reflows that passes, from the part of the walk
+      // before them, which the summary gives without walking it
+      const bPre = backward.firstReflow === -1 ? backward.steps : backward.firstReflow;
+      const fPre = forward.firstReflow === -1 ? forward.steps : forward.firstReflow;
+      const back = walkSteps(
+        backward.preD,
+        backward.preA,
+        -1,
+        Math.min(backward.steps - bPre, MAX_FALLBACK_REFLOW_STEPS),
+      );
+      const fwd = walkSteps(
+        forward.preD,
+        forward.preA,
+        1,
+        Math.min(forward.steps - fPre, MAX_FALLBACK_REFLOW_STEPS),
+      );
+      const backAligned = [0];
+      for (const s of back) backAligned.push(backAligned.at(-1)! + s.aligned);
+      const fwdAligned = [0];
+      for (const s of fwd) fwdAligned.push(fwdAligned.at(-1)! + s.aligned);
+      const preAligned = unitAligned(seed) + backward.preAligned + forward.preAligned;
+      // The extent after `b` steps back and `f` forward past the first reflows
+      const at2 = (b: number, f: number): JoinExtent => ({
+        dStart: b > 0 ? back[b - 1]!.dStart : backward.preD,
+        dEnd: f > 0 ? fwd[f - 1]!.dEnd : forward.preD,
+        aStart: b > 0 ? back[b - 1]!.aStart : backward.preA,
+        aEnd: f > 0 ? fwd[f - 1]!.aEnd : forward.preA,
+        aligned: preAligned + backAligned[b]! + fwdAligned[f]!,
+      });
+      let b = back.length;
+      let f = fwd.length;
+      while (b > 0 && !passes(at2(b, 0))) b--;
+      while (f > 0 && !passes(at2(b, f))) f--;
+      if (b === 0 && f === 0) continue;
+      extent = at2(b, f);
+    }
+    const key = `${extent.dStart}-${extent.dEnd}:${extent.aStart}-${extent.aEnd}`;
+    if (proposed.has(key)) continue;
+    proposed.add(key);
+    proposals.push(extent);
+  }
+  return proposals;
+}
+
+/**
+ * Joins moves across reflowed code, after every pass. A call joined onto one line or split
+ * across several (`isReflowGap`) ends a move in every pass, so a block moved with one shows as
+ * several moves. From each plain 1 -> 1 move, a walk crosses such gaps and 1-line edits, taking
+ * whole each move between the same two runs it reaches and each island of matching lines no
+ * move holds. An extent that crossed a reflow and whose line pairs are `minSimilarity` of it
+ * becomes one move in place of the moves inside it; when the whole walk falls short, the
+ * farthest extent within `MAX_FALLBACK_REFLOW_STEPS` steps of its first reflow that does not.
+ *
+ * Joins only ever join or extend moves: one that would shorten any move, by as little as part of
+ * a line, or take a line another move holds, is not applied, so every line the passes found
+ * moved stays moved.
+ */
+function joinAcrossReflows(
+  moves: CodeMove[],
+  delRuns: LineRun[],
+  addRuns: LineRun[],
+  shortRunDels: IndexedLine[],
+  shortRunAdds: IndexedLine[],
+  minSimilarity: number,
+  inTime: () => boolean,
+): void {
+  if (moves.length === 0) return;
+  // Where each changed line sits in the runs, per file, so a move finds its lines directly
+  type Slots = Map<string, Map<number, Array<{ runIdx: number; idx: number }>>>;
+  const slotsOf = (runs: LineRun[]): Slots => {
+    const byPath: Slots = new Map();
+    runs.forEach((run, runIdx) => {
+      let byLine = byPath.get(run.path);
+      if (!byLine) {
+        byLine = new Map();
+        byPath.set(run.path, byLine);
+      }
+      for (let idx = 0; idx < run.lines.length; idx++) {
+        const line = run.lines[idx]!.lineNumber;
+        const slots = byLine.get(line);
+        if (slots) slots.push({ runIdx, idx });
+        else byLine.set(line, [{ runIdx, idx }]);
+      }
+    });
+    return byPath;
+  };
+  const delSlots = slotsOf(delRuns);
+  const addSlots = slotsOf(addRuns);
+  /** Sets `claimed` for a location's lines in the runs of its file. */
+  const setClaimed = (runs: LineRun[], slots: Slots, loc: MoveLocation, value: boolean): void => {
+    const byLine = slots.get(loc.path);
+    if (!byLine) return;
+    for (let line = loc.startLine; line <= loc.endLine; line++) {
+      for (const { runIdx, idx } of byLine.get(line) ?? []) runs[runIdx]!.claimed[idx] = value;
+    }
+  };
+  // Every line a move holds counts as claimed, including those of moves found outside the runs
+  // (the symbol post-pass)
+  const claimMoves = (): void => {
+    for (const move of moves) {
+      setClaimed(delRuns, delSlots, move.source, true);
+      setClaimed(addRuns, addSlots, move.target, true);
+    }
+  };
+  claimMoves();
+
+  /** The run and indices of a file's lines `first` to `last`, when they lie in one run. */
+  const spanOf = (runs: LineRun[], slots: Slots, path: string, first: number, last: number) => {
+    if (first > last) return null;
+    for (const { runIdx, idx } of slots.get(path)?.get(first) ?? []) {
+      const end = idx + (last - first);
+      if (runs[runIdx]!.lines[end]?.lineNumber === last) return { runIdx, start: idx, end };
+    }
+    return null;
+  };
+  const release = (runs: LineRun[], slots: Slots, path: string, line: number): void =>
+    setClaimed(runs, slots, { path, startLine: line, endLine: line }, false);
+
+  // The moves a join may take whole, per pair of runs. A boundary line a move takes only part of,
+  // on either side, is to a walk part of the gap beside the move on both sides: a reflowed call's
+  // last piece is often absorbed onto the next move's first line. A join that crosses it takes the
+  // whole line; one that would leave part of a move behind is not applied (below).
+  const unitsByPair = new Map<string, { dRunIdx: number; aRunIdx: number; units: JoinUnit[] }>();
+  for (const move of moves) {
+    if (isGroupMove(move) || move.symbol) continue;
+    const { source, target } = move;
+    const cutStart = source.startColumn !== undefined || target.startColumn !== undefined;
+    const cutEnd = source.endColumn !== undefined || target.endColumn !== undefined;
+    const first = (loc: MoveLocation) => loc.startLine + (cutStart ? 1 : 0);
+    const last = (loc: MoveLocation) => loc.endLine - (cutEnd ? 1 : 0);
+    const src = spanOf(delRuns, delSlots, source.path, first(source), last(source));
+    const tgt = spanOf(addRuns, addSlots, target.path, first(target), last(target));
+    if (!src || !tgt) continue;
+    const pairKey = `${src.runIdx}:${tgt.runIdx}`;
+    let pair = unitsByPair.get(pairKey);
+    if (!pair) {
+      pair = { dRunIdx: src.runIdx, aRunIdx: tgt.runIdx, units: [] };
+      unitsByPair.set(pairKey, pair);
+    }
+    pair.units.push({
+      dStart: src.start,
+      dEnd: src.end,
+      aStart: tgt.start,
+      aEnd: tgt.end,
+      exact: move.kind === "exact",
+    });
+    if (cutStart) {
+      release(delRuns, delSlots, source.path, source.startLine);
+      release(addRuns, addSlots, target.path, target.startLine);
+    }
+    if (cutEnd) {
+      release(delRuns, delSlots, source.path, source.endLine);
+      release(addRuns, addSlots, target.path, target.endLine);
+    }
+  }
+
+  // A join takes a deleted line only if no unclaimed added line outside its pair of runs matches
+  // it, and an added line only if no unclaimed deleted line outside the pair does. Lines the passes
+  // left unclaimed because they also match elsewhere (code that stayed in its file, re-indented, or
+  // a block two files deleted) are not attributed by position alone. A line in a run too short to
+  // be a move is always such a place.
+  const runOfText = (runs: LineRun[], shortRunLines: IndexedLine[]): Map<string, number> => {
+    const runOf = new Map<string, number>();
+    runs.forEach((run, runIdx) => {
+      run.lines.forEach((line, i) => {
+        if (run.claimed[i]) return;
+        const seen = runOf.get(line.trimmed);
+        runOf.set(line.trimmed, seen === undefined || seen === runIdx ? runIdx : -1);
+      });
+    });
+    for (const line of shortRunLines) runOf.set(line.trimmed, -1);
+    return runOf;
+  };
+  const delRunOfText = runOfText(delRuns, shortRunDels);
+  const addRunOfText = runOfText(addRuns, shortRunAdds);
+
+  const inPair = (runOf: number | undefined, runIdx: number) =>
+    runOf === undefined || runOf === runIdx;
+  const takesFor = (dRunIdx: number, aRunIdx: number): JoinTakes => ({
+    deleted: (text) => inPair(addRunOfText.get(text), aRunIdx),
+    added: (text) => inPair(delRunOfText.get(text), dRunIdx),
+  });
+
+  const proposals: Array<JoinExtent & { dRunIdx: number; aRunIdx: number }> = [];
+  for (const { dRunIdx, aRunIdx, units } of unitsByPair.values()) {
+    const found = proposeJoins(
+      delRuns[dRunIdx]!,
+      addRuns[aRunIdx]!,
+      units,
+      takesFor(dRunIdx, aRunIdx),
+      minSimilarity,
+      inTime,
+    );
+    if (!found) return;
+    for (const extent of found) proposals.push({ ...extent, dRunIdx, aRunIdx });
+  }
+  if (proposals.length === 0) return;
+  claimMoves();
+
+  // The moves holding each line, per file and side, so a join looks only at its own lines
+  type Owners = Map<string, Map<number, Set<CodeMove>>>;
+  const oldOwners: Owners = new Map();
+  const newOwners: Owners = new Map();
+  const own = (owners: Owners, loc: MoveLocation, move: CodeMove, holds: boolean): void => {
+    let byLine = owners.get(loc.path);
+    if (!byLine) {
+      byLine = new Map();
+      owners.set(loc.path, byLine);
+    }
+    for (let line = loc.startLine; line <= loc.endLine; line++) {
+      let held = byLine.get(line);
+      if (!held) {
+        held = new Set();
+        byLine.set(line, held);
+      }
+      if (holds) held.add(move);
+      else held.delete(move);
+    }
+  };
+  const ownersOf = (owners: Owners, path: string, from: number, to: number, out: Set<CodeMove>) => {
+    const byLine = owners.get(path);
+    if (!byLine) return;
+    for (let line = from; line <= to; line++) {
+      for (const move of byLine.get(line) ?? []) out.add(move);
+    }
+  };
+  for (const move of moves) {
+    own(oldOwners, move.source, move, true);
+    own(newOwners, move.target, move, true);
+  }
+  /** Whether `outer` holds every character of `inner` (same path), partial lines included. */
+  const covers = (outer: MoveLocation, inner: MoveLocation): boolean =>
+    (outer.startLine < inner.startLine ||
+      (outer.startLine === inner.startLine &&
+        (outer.startColumn ?? 1) <= (inner.startColumn ?? 1))) &&
+    (outer.endLine > inner.endLine ||
+      (outer.endLine === inner.endLine &&
+        (outer.endColumn === undefined ||
+          (inner.endColumn !== undefined && outer.endColumn >= inner.endColumn))));
+
+  // Where extents overlap, the one starting last first: that fits the most joins into a chain,
+  // and an extent wholly containing an applied join still replaces it
+  proposals.sort(
+    (a, b) =>
+      b.dRunIdx - a.dRunIdx || b.dStart - a.dStart || b.aRunIdx - a.aRunIdx || b.aStart - a.aStart,
+  );
+  const removed = new Set<CodeMove>();
+  for (const cand of proposals) {
+    const dRun = delRuns[cand.dRunIdx]!;
+    const aRun = addRuns[cand.aRunIdx]!;
+    const srcStart = dRun.lines[cand.dStart]!.lineNumber;
+    const srcEnd = dRun.lines[cand.dEnd]!.lineNumber;
+    const tgtStart = aRun.lines[cand.aStart]!.lineNumber;
+    const tgtEnd = aRun.lines[cand.aEnd]!.lineNumber;
+
+    // It replaces every move it overlaps (some may be earlier joins), so each must be a plain
+    // move between the same two files that the joined move covers, to the character
+    const overlapping = new Set<CodeMove>();
+    ownersOf(oldOwners, dRun.path, srcStart, srcEnd, overlapping);
+    ownersOf(newOwners, aRun.path, tgtStart, tgtEnd, overlapping);
+    const inside = [...overlapping];
+    const replaceable = inside.every(
+      (move) =>
+        !isGroupMove(move) &&
+        !move.symbol &&
+        move.source.path === dRun.path &&
+        move.target.path === aRun.path,
+    );
+    if (!replaceable) continue;
+
+    for (const move of inside) {
+      setClaimed(delRuns, delSlots, move.source, false);
+      setClaimed(addRuns, addSlots, move.target, false);
+    }
+    // A boundary line it absorbs is taken by the same rule as the walk's lines, unless a move it
+    // replaces already held it
+    const mayTake = takesFor(cand.dRunIdx, cand.aRunIdx);
+    const heldInside = (line: number, side: "source" | "target"): boolean =>
+      inside.some((move) => move[side].startLine <= line && line <= move[side].endLine);
+    const mayAbsorb = (delIdx: number, addIdx: number): boolean => {
+      const del = dRun.lines[delIdx]!;
+      const add = aRun.lines[addIdx]!;
+      return (
+        (heldInside(del.lineNumber, "source") || mayTake.deleted(del.trimmed)) &&
+        (heldInside(add.lineNumber, "target") || mayTake.added(add.trimmed))
+      );
+    };
+    const joined = claimCandidateWithBoundaries(
+      dRun,
+      {
+        delStart: cand.dStart,
+        delEnd: cand.dEnd,
+        addStart: cand.aStart,
+        addEnd: cand.aEnd,
+        kind: "edited",
+      },
+      aRun,
+      mayAbsorb,
+    );
+    if (
+      !inside.every(
+        (move) => covers(joined.source, move.source) && covers(joined.target, move.target),
+      )
+    ) {
+      setClaimed(delRuns, delSlots, joined.source, false);
+      setClaimed(addRuns, addSlots, joined.target, false);
+      for (const move of inside) {
+        setClaimed(delRuns, delSlots, move.source, true);
+        setClaimed(addRuns, addSlots, move.target, true);
+      }
+      continue;
+    }
+    for (const move of inside) {
+      own(oldOwners, move.source, move, false);
+      own(newOwners, move.target, move, false);
+      removed.add(move);
+    }
+    own(oldOwners, joined.source, joined, true);
+    own(newOwners, joined.target, joined, true);
+    moves.push(joined);
+  }
+  if (removed.size > 0) {
+    const kept = moves.filter((move) => !removed.has(move));
+    moves.length = 0;
+    moves.push(...kept);
+  }
 }
 
 export function detectMoves(
@@ -2155,12 +3089,16 @@ export function detectMoves(
 
   const delRuns: LineRun[] = [];
   const addRuns: LineRun[] = [];
+  // Changed lines in runs too short to be moves: places a line could also come from or go to
+  const shortRunDels: IndexedLine[] = [];
+  const shortRunAdds: IndexedLine[] = [];
   const contextRuns: string[][] = [];
   const fileChanges: FileChangedLines[] = [];
 
   let fileCounter = 0;
   let hunkCounter = 0;
   let segmentCounter = 0;
+  let blockCounter = 0;
   let runCounter = 0;
 
   let activeFiles = files;
@@ -2214,10 +3152,13 @@ export function detectMoves(
         fileId,
         dels: [],
         adds: [],
+        delBlocks: [],
+        addBlocks: [],
       };
       let currentDel: IndexedLine[] = [];
       let currentAdd: IndexedLine[] = [];
       let currentContext: string[] = [];
+      let blockId = ++blockCounter;
 
       const flushContext = () => {
         if (currentContext.length > 0) {
@@ -2228,7 +3169,10 @@ export function detectMoves(
 
       const flushDel = () => {
         const segmentOffset = hunkSegment.dels.length;
-        for (const l of currentDel) hunkSegment.dels.push(l);
+        for (const l of currentDel) {
+          hunkSegment.dels.push(l);
+          hunkSegment.delBlocks.push(blockId);
+        }
         if (currentDel.length >= minLines) {
           delRuns.push({
             runId: ++runCounter,
@@ -2237,18 +3181,24 @@ export function detectMoves(
             hunkId,
             segment: hunkSegment,
             segmentOffset,
+            blockId,
             hunkOldStart: hunk.oldStart,
             hunkNewStart: hunk.newStart,
             lines: currentDel,
             claimed: Array.from({ length: currentDel.length }, () => false),
           });
+        } else {
+          shortRunDels.push(...currentDel);
         }
         currentDel = [];
       };
 
       const flushAdd = () => {
         const segmentOffset = hunkSegment.adds.length;
-        for (const l of currentAdd) hunkSegment.adds.push(l);
+        for (const l of currentAdd) {
+          hunkSegment.adds.push(l);
+          hunkSegment.addBlocks.push(blockId);
+        }
         if (currentAdd.length >= minLines) {
           addRuns.push({
             runId: ++runCounter,
@@ -2257,11 +3207,14 @@ export function detectMoves(
             hunkId,
             segment: hunkSegment,
             segmentOffset,
+            blockId,
             hunkOldStart: hunk.oldStart,
             hunkNewStart: hunk.newStart,
             lines: currentAdd,
             claimed: Array.from({ length: currentAdd.length }, () => false),
           });
+        } else {
+          shortRunAdds.push(...currentAdd);
         }
         currentAdd = [];
       };
@@ -2303,6 +3256,7 @@ export function detectMoves(
         } else {
           flushDel();
           flushAdd();
+          blockId = ++blockCounter;
           if (line.type === "context") {
             const trimmed = line.text.trim();
             const trimStarted = line.text.trimStart();
@@ -2310,6 +3264,7 @@ export function detectMoves(
             const bothNull = line.oldNumber == null && line.newNumber == null;
             if (line.oldNumber != null || bothNull) {
               const oldNum = line.oldNumber ?? oldLine;
+              hunkSegment.delBlocks.push(-1);
               hunkSegment.dels.push({
                 lineNumber: oldNum,
                 text: line.text,
@@ -2321,6 +3276,7 @@ export function detectMoves(
             }
             if (line.newNumber != null || bothNull) {
               const newNum = line.newNumber ?? newLine;
+              hunkSegment.addBlocks.push(-1);
               hunkSegment.adds.push({
                 lineNumber: newNum,
                 text: line.text,
@@ -2549,7 +3505,6 @@ export function detectMoves(
             addEnd: aEnd,
             length: matchLen,
             kind: baseKind,
-            text: subLines.map(getKey).join("\n"),
             score: matchLen * baseWeight,
           });
         }
@@ -2571,6 +3526,7 @@ export function detectMoves(
       baseWeight,
       minLines,
       minSimilarity,
+      checkWallClock,
     );
   };
 
@@ -2625,11 +3581,13 @@ export function detectMoves(
         if (!checkBudget()) break pass3;
         const aRun = addRuns[ar]!;
 
-        // Fast skip for same hunk segment when fewer than `minLines` lines on either
-        // side remain unpaired in the monotonic in-place alignment.
+        // Fast skip for one change block when fewer than `minLines` lines on either side remain
+        // unpaired in the monotonic in-place alignment. Across an unchanged row the pairing is not
+        // shown, so the runs still compete (see `isSameHunkReplacement`).
         if (
           (dRun.fileId === aRun.fileId || dRun.path === aRun.path) &&
-          dRun.segment.segmentId === aRun.segment.segmentId
+          dRun.segment.segmentId === aRun.segment.segmentId &&
+          dRun.blockId === aRun.blockId
         ) {
           const seg = dRun.segment;
           const align = getSegmentAlignment(seg);
@@ -2646,7 +3604,7 @@ export function detectMoves(
           if ((di & 127) === 0 && !checkBudget()) break pass3;
           if (dRun.claimed[di]) continue;
           const dLine = dRun.lines[di]!;
-          if (!isSubstantive(dLine.trimmed)) continue;
+          if (!isIdentifyingLine(dLine.trimmed)) continue;
 
           for (let ai = 0; ai < aRun.lines.length; ai++) {
             if (aRun.claimed[ai]) continue;
@@ -2690,7 +3648,6 @@ export function detectMoves(
                 addEnd: aEnd,
                 length: Math.max(dLen, aLen),
                 kind: "edited",
-                text: dSlice.map((l) => l.trimmed).join("\n"),
                 score: Math.round(sim * Math.max(dLen, aLen) * 6),
               });
             }
@@ -2837,6 +3794,18 @@ export function detectMoves(
 
       moves.push(move);
     }
+  }
+
+  if (checkWallClock()) {
+    joinAcrossReflows(
+      moves,
+      delRuns,
+      addRuns,
+      shortRunDels,
+      shortRunAdds,
+      minSimilarity,
+      checkWallClock,
+    );
   }
 
   // Deterministic ordering of moves

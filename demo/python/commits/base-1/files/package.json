@@ -1,0 +1,7 @@
+{
+  "name": "auth-gateway-docs",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Documentation tooling for the auth gateway; not part of the gateway itself.",
+  "type": "module"
+}

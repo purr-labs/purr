@@ -1,6 +1,8 @@
 // Line-level review marks: state CRUD, interval algebra, request validation,
 // pure projection with hand-built line maps, and batch route execution.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -39,6 +41,8 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import { commitFile, initRepo, postJson, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { testLedger, withLedger } from "./helpers/ledger.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 
 /* ------------------------------------------------------------- state / isolation */
 
@@ -544,7 +548,9 @@ const dummySession = (state: ReviewState): Session => {
     snapshotId: "snapshot-test",
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "pr_1", number: 1, commits: [] } as unknown as Session["pr"],
+    ...sessionChangeOf({ id: "pr_1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "base_sha",
     head: "head_sha",
     state,
@@ -552,7 +558,7 @@ const dummySession = (state: ReviewState): Session => {
     dir: "",
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 };
 
@@ -1400,7 +1406,7 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/renamesmoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "renamesmoke", number: 1 }) })}`;
 
   gh.respondWhen(
     "viewer { id login }",
@@ -1600,11 +1606,11 @@ void test("a file removed by a first commit whose parent is not the session base
   const session: Session = {
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [{ oid: c1, messageHeadline: "c1" }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseTip,
     head: c1,
     ...withLedger(freshState(), { repo: "octo/repo", number: 1 }),
@@ -1656,11 +1662,11 @@ void test("an incarnation-less mark does not cover a byte-identical file or fall
     snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [{ oid: c1, messageHeadline: "c1" }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseOid,
     head: c1,
     state,
@@ -1738,11 +1744,11 @@ void test("unplacedReviewCount places a review on a file removed at head by the 
     snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [{ oid: headOid, messageHeadline: "remove" }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseOid,
     head: headOid,
     state,
@@ -1803,14 +1809,14 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
     snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [
         { oid: c1Oid, messageHeadline: "c1" },
         { oid: c2Oid, messageHeadline: "c2" },
       ],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseOid,
     head: c2Oid,
     state,

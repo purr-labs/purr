@@ -1,8 +1,10 @@
 import test from "node:test";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { CommitChecksPayload } from "@purr/api-types";
 import { validCommitChecks, attachCommitChecks, type Session } from "../src/review.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
 import { pollerOf, sessionsOf } from "../src/server.ts";
 import { commitFile, initRepo, startPrServer, boundOf } from "./helpers/prServer.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -47,7 +49,7 @@ void test("GET commit-checks answers each commit's rollup; assigning session.com
 
   // Assign session.commitChecks with a passing check on c1
   session.commitChecks = new Map([
-    [c1, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
+    [c1, [{ kind: "run", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
   ]);
 
   const afterRes1 = await fetch(`${server.pr}/commit-checks`);
@@ -61,8 +63,8 @@ void test("GET commit-checks answers each commit's rollup; assigning session.com
 
   // Re-assign session.commitChecks with failure on c1 and success on c2
   session.commitChecks = new Map([
-    [c1, [{ name: "ci", status: "COMPLETED", conclusion: "FAILURE" }]],
-    [c2, [{ name: "lint", status: "COMPLETED", conclusion: "SUCCESS" }]],
+    [c1, [{ kind: "run", name: "ci", status: "COMPLETED", conclusion: "FAILURE" }]],
+    [c2, [{ kind: "run", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" }]],
   ]);
 
   const afterRes2 = await fetch(`${server.pr}/commit-checks`);
@@ -97,7 +99,7 @@ void test("commitChecks from G1 are not served after a switch to G2", async (t) 
 
   // Under G1, assign commitChecks with passing check
   session.commitChecks = new Map([
-    [c1, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
+    [c1, [{ kind: "run", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
   ]);
   session.commitChecksGeneration = gh.account.generation();
 
@@ -165,6 +167,7 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   const session = {
     repo: "owner/repo",
     pr: { number: 1 },
+    source: { provider: "github" },
     commitChecks: undefined,
     commitChecksGeneration: undefined,
   } as unknown as Session;
@@ -174,7 +177,12 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   await attachCommitChecks(
     session,
     prevMap,
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
     5,
   );
   assert.equal(session.commitChecksGeneration, gh.account.generation());
@@ -186,7 +194,12 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   await attachCommitChecks(
     session,
     prevMap,
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
     5,
   );
   assert.equal(session.commitChecks, prevMap);
@@ -197,6 +210,7 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
     session,
     prevMap,
     {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: { ...gh.connectivity, isOnline: () => false },
@@ -216,7 +230,12 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   await attachCommitChecks(
     session,
     prevMap,
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
     5,
   );
   assert.equal(session.commitChecks, prevMap);
@@ -239,7 +258,9 @@ void test("poller refills commitChecks across generation change or when untagged
   let rollupsCalls = 0;
   gh.github.commitChecksRollups = mockRollups(async () => {
     rollupsCalls++;
-    return new Map([[c1, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]]]);
+    return new Map([
+      [c1, [{ kind: "run" as const, name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
+    ]);
   });
 
   const statusPayload = JSON.stringify({
@@ -285,7 +306,7 @@ void test("poller refills commitChecks across generation change or when untagged
 
   // Initial populate with settled checks
   session.commitChecks = new Map([
-    [c1, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
+    [c1, [{ kind: "run", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
   ]);
   session.commitChecksGeneration = gh.account.generation();
 
@@ -310,7 +331,7 @@ void test("poller refills commitChecks across generation change or when untagged
 
   // Untagged checks (e.g. restored from disk without generation) must also trigger refill
   session.commitChecks = new Map([
-    [c1, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
+    [c1, [{ kind: "run", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
   ]);
   session.commitChecksGeneration = undefined;
   rollupsCalls = 0;
@@ -346,7 +367,7 @@ void test("untagged restored checks are not considered current by GET commit-che
   await fetch(`${s.pr}/session`);
   const session = sessionsOf(s.server)!.peek(s.ref)!;
   session.commitChecks = new Map([
-    [head, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
+    [head, [{ kind: "run", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
   ]);
   session.commitChecksGeneration = undefined;
   const res = await fetch(`${s.pr}/commit-checks`);
@@ -399,7 +420,7 @@ void test("checks are fetched again after generation invalidation via pollNow", 
   await fetch(`${s.pr}/session`);
   const session = sessionsOf(s.server)!.peek(s.ref)!;
   session.commitChecks = new Map([
-    [head, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
+    [head, [{ kind: "run", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
   ]);
   session.commitChecksGeneration = gh.account.generation();
 
@@ -410,7 +431,9 @@ void test("checks are fetched again after generation invalidation via pollNow", 
   let calls = 0;
   gh.github.commitChecksRollups = mockRollups(async () => {
     calls++;
-    return new Map([[head, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]]]);
+    return new Map([
+      [head, [{ kind: "run", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
+    ]);
   });
 
   await pollerOf(s.server)!.pollNow(s.ref);
@@ -435,7 +458,9 @@ void test("failed fetch does not relabel unknown-generation previous checks", as
   });
   await fetch(`${s.pr}/session`);
   const session = sessionsOf(s.server)!.peek(s.ref)!;
-  const old = new Map([[head, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]]]);
+  const old = new Map<string, CommitCheck[] | null>([
+    [head, [{ kind: "run", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]],
+  ]);
 
   await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
@@ -445,6 +470,7 @@ void test("failed fetch does not relabel unknown-generation previous checks", as
     throw new Error("offline");
   };
   await attachCommitChecks(session, old, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     github: gh.github,
     connectivity: gh.connectivity,

@@ -137,6 +137,17 @@ void test("rangeDiffPairs pairs a commit whose message and patch both changed", 
     ]),
   );
   assert.equal(await git.rangeDiffPairs(b, "f".repeat(40), b, n2, dir), null);
+
+  // range-diff runs its own log, which reads diff.orderFile: a missing file
+  // there must not fail it (design 2026-12-09 §6).
+  run(dir, "config", "diff.orderFile", join(dir, "no-such-order-file"));
+  assert.deepEqual(
+    await git.rangeDiffPairs(b, o2, b, n2, dir),
+    new Map([
+      [o1, n1],
+      [o2, n2],
+    ]),
+  );
 });
 
 void test("rangeDiffPairs pairs a commit whose message is empty", async (t) => {

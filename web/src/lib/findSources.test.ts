@@ -303,7 +303,7 @@ it("compares blob sources by identity and validates RIGHT cells from their lines
 });
 
 it("routes commit and blob surfaces and withdraws only the matching registration", () => {
-  resetUi({ pr: null, activeCommit: { owner: "octo", repo: "purr", oid: "abc", tab: "commit" } });
+  resetUi({ pr: null, activeCommit: { repoPath: "octo/purr", oid: "abc", tab: "commit" } });
   let changes = 0;
   const unsub = subscribeFindSurfaces(() => {
     changes++;

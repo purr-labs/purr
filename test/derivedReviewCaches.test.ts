@@ -1,4 +1,6 @@
 /* oxlint-disable typescript/no-unsafe-type-assertion */
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -131,18 +133,19 @@ void test("incarnations: caches Incarnations graph; invalidates on history gener
 
   const session: Session = {
     repo: "owner/repo",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "p1",
       number: 1,
       commits: [{ oid: c1.oid }, { oid: c2.oid }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const launches = recordLaunches(t);
@@ -176,18 +179,19 @@ void test("changedSinceReview: caches result payload; invalidates on mark or led
 
   const session: Session = {
     repo: "owner/repo",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "p1",
       number: 1,
       commits: [{ oid: c1.oid }, { oid: c2.oid }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   // With no marks/acks, returns NONE immediately and caches it
@@ -253,11 +257,12 @@ void test("movedSinceReview: caches payload; returns identical instance while in
 
   const session: Session = {
     repo: "owner/repo",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "p1",
       number: 1,
       commits: [{ oid: baseCommit.oid }, { oid: c1Commit.oid }, { oid: c2Commit.oid }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseCommit.oid,
     head: c2Commit.oid,
     ...withLedger({
@@ -281,7 +286,7 @@ void test("movedSinceReview: caches payload; returns identical instance while in
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const initial = await movedSinceReview(session, moveService);
@@ -314,11 +319,12 @@ void test("scopeCoverage: caches coverage map per mode & revision; invalidates o
 
   const session: Session = {
     repo: "owner/repo",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "p1",
       number: 1,
       commits: [{ oid: c1.oid }, { oid: c2.oid }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({
@@ -341,7 +347,7 @@ void test("scopeCoverage: caches coverage map per mode & revision; invalidates o
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 
   const cov1 = await scopeCoverage(session, { kind: "head" }, "shown");

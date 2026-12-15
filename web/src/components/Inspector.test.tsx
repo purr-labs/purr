@@ -15,6 +15,7 @@ import {
   makeThread,
   renderWithData,
   resetUi,
+  testRef,
 } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
 import { bootKey, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
@@ -64,6 +65,17 @@ describe("Inspector", () => {
     expect(convoTab.textContent).toContain("2");
     expect(inboxTab.textContent).toContain("1");
     expect(notesTab.textContent).toContain("3");
+  });
+
+  it("shows no merge box for a change whose session does not offer merging", () => {
+    const session = makeSession();
+    const { container } = renderWithData(<Inspector width={320} />, {
+      review: emptyReview,
+      session: { ...session, capabilities: { ...session.capabilities, merge: false } },
+      mergeBox: makeMergeBox(),
+    });
+    expect(container.querySelector("[data-conversation-pane]")).not.toBeNull();
+    expect(container.querySelector("[data-merge-box]")).toBeNull();
   });
 
   it("switches tabs on tab button click and renders corresponding panels", () => {
@@ -209,8 +221,8 @@ describe("Inspector Escape rule in App", () => {
 });
 
 describe("Inspector per-PR state and seeding", () => {
-  const prA = { owner: "octo", repo: "purr", number: 7 };
-  const prB = { owner: "octo", repo: "purr", number: 8 };
+  const prA = testRef(7);
+  const prB = testRef(8);
 
   beforeEach(() => {
     resetUi({ pr: prA, tabs: [prA, prB], booted: true });
@@ -245,7 +257,7 @@ describe("Inspector per-PR state and seeding", () => {
     setInspectorTab("inbox");
     expect(readGlobal().inspectorDefault).toEqual({ open: true, tab: "inbox" });
 
-    const prC = { owner: "octo", repo: "purr", number: 9 };
+    const prC = testRef(9);
     openPr(prC);
 
     // Seeded from last value (inbox)

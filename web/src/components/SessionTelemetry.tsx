@@ -12,7 +12,7 @@ import {
   useStripViewerLogin,
   useTabIdentities,
 } from "../queries.ts";
-import { markSeen, prTabKey, toast, upsertTabIdentity, useUi } from "../store.ts";
+import { adoptPrDetails, markSeen, toast, upsertTabIdentity, useUi } from "../store.ts";
 
 /** How long the window must stay focused before an active tab's poll-driven
  * advance resumes — design §4.3's "coming back to the window" guard. */
@@ -37,19 +37,19 @@ export const SessionTelemetry = (): ReactNode => {
   const activity = activityQuery.data;
   const activityFetchedAt = activityQuery.dataUpdatedAt;
   const settled = useFocusGrace(FOCUS_GRACE_MS);
-  const activeKey = pr ? prTabKey(pr) : null;
+  const activeKey = pr ? pr.locator : null;
   useStripViewerLogin(tabs, activeKey);
 
   // Activity-ring events use class-filtered invalidate. A `stack` event invalidates identity.
   const activityEventCursor = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     if (!activity) return;
-    const tabKeys = new Set(tabs.map(prTabKey));
+    const tabKeys = new Set(tabs.map((ref) => ref.locator));
     for (const key of activityEventCursor.current.keys()) {
       if (!tabKeys.has(key)) activityEventCursor.current.delete(key);
     }
     for (const tab of tabs) {
-      const key = prTabKey(tab);
+      const key = tab.locator;
       const payload = activity[key];
       if (!payload) continue;
       const seen = activityEventCursor.current.get(key);
@@ -113,8 +113,10 @@ export const SessionTelemetry = (): ReactNode => {
   useEffect(() => {
     if (!activity) return;
     for (const tab of tabs) {
-      const key = prTabKey(tab);
-      const next = identityFromActivity(activity[key], activityFetchedAt);
+      const key = tab.locator;
+      const payload = activity[key];
+      if (payload?.ref) adoptPrDetails(payload.ref);
+      const next = identityFromActivity(payload, activityFetchedAt);
       if (!next) continue;
       if (identityAddsNothing(useUi.getState().identities[key], next)) continue;
       upsertTabIdentity(tab, next);
@@ -133,7 +135,7 @@ export const SessionTelemetry = (): ReactNode => {
   const toastCursor = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     if (!activeKey || !activity) return;
-    const tabKeys = new Set(tabs.map(prTabKey));
+    const tabKeys = new Set(tabs.map((ref) => ref.locator));
     for (const key of toastCursor.current.keys()) {
       if (!tabKeys.has(key)) toastCursor.current.delete(key);
     }

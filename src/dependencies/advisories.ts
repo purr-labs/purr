@@ -99,6 +99,19 @@ export const markIntroducedAdvisories = (
   }
 };
 
+/** The version that fixes all of `advisories`: the highest of their fixes, when each has a valid one. */
+export const upgradeFixingAll = (
+  advisories: DependencyInsightPayload["advisories"],
+): string | null => {
+  if (advisories.length === 0) return null;
+  const fixes: string[] = [];
+  for (const advisory of advisories) {
+    if (advisory.fixedIn === null || semver.valid(advisory.fixedIn) === null) return null;
+    fixes.push(advisory.fixedIn);
+  }
+  return fixes.toSorted(semver.rcompare)[0] ?? null;
+};
+
 export const computeFixedByChange = (
   currentAdvisories: DependencyInsightPayload["advisories"],
   prevAdvisories: DependencyInsightPayload["advisories"],
@@ -115,6 +128,7 @@ export const computeFixedByChange = (
         severity: prev.severity,
         cvssScore: prev.cvssScore,
         summary: prev.summary,
+        url: prev.url,
       });
     }
   }

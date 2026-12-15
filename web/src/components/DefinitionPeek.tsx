@@ -503,8 +503,7 @@ interface CellLocation {
   side: Side;
   line: number;
   commit: string;
-  owner?: string;
-  repo?: string;
+  repoPath?: string;
   diffOid?: string;
   parent?: string;
 }
@@ -521,10 +520,8 @@ const positiveLine = (raw: string | null): number | null => {
   return raw !== null && Number.isInteger(line) && line >= 1 ? line : null;
 };
 
-const repoOfTable = (table: HTMLElement): { owner?: string; repo?: string } => ({
-  ...(table.dataset.owner ? { owner: table.dataset.owner } : {}),
-  ...(table.dataset.repo ? { repo: table.dataset.repo } : {}),
-});
+const repoOfTable = (table: HTMLElement): { repoPath?: string } =>
+  table.dataset.repo ? { repoPath: table.dataset.repo } : {};
 
 const cellLocationOf = (cell: HTMLElement): CellLocation | null => {
   if (cell.classList.contains("md-prose-cell")) return null;
@@ -870,7 +867,7 @@ export const PrStatusBadge = ({
  * `""`, so `useBlobHighlight` never mismatches it (F7).
  */
 export const useCandidateFileLines = (
-  target: Pick<DefinitionPeekTarget, "commit" | "side" | "surface" | "owner" | "repo">,
+  target: Pick<DefinitionPeekTarget, "commit" | "side" | "surface" | "repoPath">,
   path: string,
   enabled = true,
   explicitBlob?: string | null,
@@ -880,9 +877,8 @@ export const useCandidateFileLines = (
   const activeCommit = useUi((state) => state.activeCommit);
   const scope = useUi((state) => state.scope);
   const session = useConsumerSession();
-  const owner = target.owner || activeCommit?.owner || pr?.owner || "";
-  const repo = target.repo || activeCommit?.repo || pr?.repo || "";
-  const repoRef = useMemo(() => (owner && repo ? { owner, repo } : undefined), [owner, repo]);
+  const repoPath = target.repoPath || activeCommit?.repoPath || pr?.repoPath || "";
+  const repoRef = useMemo(() => (repoPath ? { repoPath } : undefined), [repoPath]);
 
   const scopeFile = useMemo(
     () =>
@@ -902,7 +898,7 @@ export const useCandidateFileLines = (
   );
   const htmlLines = useBlobHighlight(highlightSide, repoRef, BACKGROUND_HIGHLIGHT);
 
-  const blob = useBlob(owner, repo, path, commit, enabled && htmlLines === null);
+  const blob = useBlob(repoPath, path, commit, enabled && htmlLines === null);
 
   return {
     htmlLines,
@@ -1049,8 +1045,7 @@ export const DefinitionPeekCard = ({
       column: target.column,
       side: target.side,
       surface: target.surface,
-      ...(target.owner ? { owner: target.owner } : {}),
-      ...(target.repo ? { repo: target.repo } : {}),
+      ...(target.repoPath ? { repoPath: target.repoPath } : {}),
       ...(target.diffOid ? { diffOid: target.diffOid } : {}),
       ...(target.parent ? { parent: target.parent } : {}),
       ...(effectiveName ? { symbolHint: effectiveName } : {}),
@@ -1730,8 +1725,7 @@ export const useDefinitionPeek = (
         line: token.line,
         column: token.ident.start,
         name: token.ident.name,
-        ...(token.owner ? { owner: token.owner } : {}),
-        ...(token.repo ? { repo: token.repo } : {}),
+        ...(token.repoPath ? { repoPath: token.repoPath } : {}),
         ...(token.diffOid ? { diffOid: token.diffOid } : {}),
         ...(token.parent ? { parent: token.parent } : {}),
         position,
@@ -1771,8 +1765,7 @@ export const useDefinitionPeek = (
         column: token.ident.start,
         side: token.side,
         surface: token.surface,
-        ...(token.owner ? { owner: token.owner } : {}),
-        ...(token.repo ? { repo: token.repo } : {}),
+        ...(token.repoPath ? { repoPath: token.repoPath } : {}),
         ...(token.diffOid ? { diffOid: token.diffOid } : {}),
         ...(token.parent ? { parent: token.parent } : {}),
         symbolHint: token.ident.name,

@@ -1,4 +1,6 @@
 import { test, type TestContext } from "node:test";
+import { editSessionPr, sessionChangeOf } from "./helpers/sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -20,7 +22,7 @@ import type {
 import { createPoller } from "../src/poller.ts";
 import type { PullRequest } from "../src/github.ts";
 import * as review from "../src/review.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import * as sessionCache from "../src/sessionCache.ts";
 import type {
   SessionCacheDeps,
@@ -58,7 +60,7 @@ import { initRepo, commitFile, startPrServer, boundOf } from "./helpers/prServer
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { splitReviewPayload, type SharedReview, type ViewerReview } from "../src/prLayers.ts";
-import { refKey } from "../src/processStamps.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
 
 const fakePullRequest = (repo: string, number: number): PullRequest => ({
   id: "PR_kwDOtest",
@@ -156,13 +158,13 @@ const makeFakeSession = (
   number: number,
   dir: string,
   account: ReturnType<typeof fakeAccount>,
-  extra?: Partial<Session>,
-): Session => {
+  extra?: Partial<GitHubSession>,
+): GitHubSession => {
   const scope = extra?.owner?.scope ?? createDisposerScope();
   const owner = extra?.owner ?? { scope, account };
   return {
     repo,
-    pr: fakePullRequest(repo, number),
+    ...sessionChangeOf(fakePullRequest(repo, number)),
     head: "1111111111111111111111111111111111111111",
     base: "0000000000000000000000000000000000000000",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -199,7 +201,7 @@ const assertNoViewerData = (sharedFile: string): void => {
   }
 };
 
-/* ------------------------------------------------------------- Session Cache Tests */
+/* ------------------------------------------------------------- GitHubSession Cache Tests */
 
 void test("restore under another principal keeps the commit list and files, drops every viewer field (session principal, viewer login, last review, review commits, review payload, pending review), and marks viewerStale", async (t) => {
   const cache = tmpDir(t, "purr-id-cache-");
@@ -554,6 +556,7 @@ void test("the file is rewritten under the new principal only after refreshViewe
   t.after(() => testScope.dispose());
 
   const outcome = await refreshViewerState(ref, entry, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     account: accountUser2,
     connectivity: defaultConnectivity,
@@ -672,6 +675,7 @@ void test("a viewer refresh whose read began before an own write's re-read does 
   };
 
   const outcome = await refreshViewerState(ref, entry, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     account: accountUser2,
     connectivity: defaultConnectivity,
@@ -733,6 +737,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
     });
 
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
@@ -781,6 +786,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       timeline: [],
     };
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
@@ -829,6 +835,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       timeline: [],
     };
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
@@ -901,6 +908,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       };
     };
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => you,
       account,
       connectivity: defaultConnectivity,
@@ -922,6 +930,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
     // The last-review read itself answers failed: every path that reads it shares the fence.
     you = ["bob", "carol", "dave"];
     const read = await review.readLastReview(entry.session, {
+      capabilities: PROVIDER_COLUMNS.github,
       github: gh.github,
       connectivity: defaultConnectivity,
       youLogins: () => you,
@@ -944,6 +953,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       baseTip: null,
     });
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => you,
       account,
       connectivity: defaultConnectivity,
@@ -979,6 +989,7 @@ void test("refreshViewerState: a read that finishes after the you set changed ke
       baseTip: null,
     });
     const outcome = await refreshViewerState(ref, entry, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => you,
       account,
       connectivity: defaultConnectivity,
@@ -1061,6 +1072,7 @@ void test("found last review + failing payload read -> outcome 'failed', viewerS
 
   let payloadRead = false;
   const outcome = await refreshViewerState(ref, entry, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     account,
     connectivity: defaultConnectivity,
@@ -1158,6 +1170,7 @@ void test("refreshViewerState: a generation change between the reads and the pub
   };
 
   const refreshPromise = refreshViewerState(ref, entry, {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     account,
     connectivity: defaultConnectivity,
@@ -1241,6 +1254,7 @@ void test("switch during the viewer read -> 'stale', no unhandled rejection", as
   // Start refresh through triggerViewerRefresh (background flight)
   triggerViewerRefresh(ref, entry, account, (r, e) =>
     refreshViewerState(r, e, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
@@ -1291,9 +1305,13 @@ void test("Viewed import: positive control imports eligible file; generation swi
     sessionControl.ledger.attach(sessionControl);
     const ghControl = fakeGitHub(t);
     ghControl.account = account;
-    ghControl.github.viewedStates = async () => ({ "file.txt": "VIEWED" });
+    ghControl.github.viewedStates = async () => ({
+      pullRequestIds: [sessionControl.pr.id],
+      states: { "file.txt": "VIEWED" },
+    });
 
     await review.importViewedStates(sessionControl, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: ghControl.github,
       connectivity: defaultConnectivity,
@@ -1323,10 +1341,11 @@ void test("Viewed import: positive control imports eligible file; generation swi
     ghGuarded.github.viewedStates = async () => {
       readBlocked.resolve();
       await allowRead.promise;
-      return { "file.txt": "VIEWED" };
+      return { pullRequestIds: [sessionGuarded.pr.id], states: { "file.txt": "VIEWED" } };
     };
 
     const importPromise = review.importViewedStates(sessionGuarded, {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: ghGuarded.github,
       connectivity: defaultConnectivity,
@@ -1365,7 +1384,7 @@ void test("openTracked retry: a viewerStale entry starts one refresh per generat
 
   const entry: SessionEntry = {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    session: {} as Session,
+    session: {} as GitHubSession,
     commitViews: async () => [],
     viewerStale: true,
     reviewStaleGen: 0,
@@ -1454,7 +1473,7 @@ void test("the existing GET session viewer-refresh path no longer clears viewerS
     viewerLogin: "alice",
     principal: { host: "github.com", userId: "U_alice", login: "alice" },
   });
-  aliceSession.pr.commits = [{ oid: headOid }];
+  editSessionPr(aliceSession, { commits: [{ oid: headOid }] });
 
   const fileDeps: sessionCache.SessionFileOps = {
     cacheDir: () => cacheDir,
@@ -1575,8 +1594,7 @@ void test("a description save (and every other writer) right after a mismatched 
     viewerLogin: "alice",
     principal: { host: "github.com", userId: "U_alice", login: "alice" },
   });
-  aliceSession.pr.body = "Original PR description";
-  aliceSession.pr.commits = [{ oid: headOid }];
+  editSessionPr(aliceSession, { body: "Original PR description", commits: [{ oid: headOid }] });
 
   const fileDeps: sessionCache.SessionFileOps = {
     cacheDir: () => cacheDir,
@@ -1994,7 +2012,12 @@ void test("attachLastReview in flight across a different-user switch publishes n
     undefined,
     {
       lookup: true,
-      reviewDeps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+      reviewDeps: {
+        capabilities: PROVIDER_COLUMNS.github,
+        youLogins: () => undefined,
+        github: gh.github,
+        connectivity: gh.connectivity,
+      },
     },
   );
 
@@ -2024,7 +2047,7 @@ void test("attachLastReview in flight across a different-user switch publishes n
 
 /* ------------------------------------------------------------- M1 & M2 Tests */
 
-function adopt(session: Session, ledger: import("../src/ledger.ts").Ledger): Session {
+function adopt(session: GitHubSession, ledger: import("../src/ledger.ts").Ledger): GitHubSession {
   if (session.ledger !== ledger) {
     Object.assign(ledger.state, session.state);
     session.state = ledger.state;
@@ -2066,6 +2089,7 @@ void test("M1: an open blocked in warmMergeCommits drops viewer state and sets v
     },
     undefined,
     {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: gh.github,
       connectivity: gh.connectivity,
@@ -2198,7 +2222,7 @@ void test("M3: different-user switch through real server subscriber drops browse
     JSON.stringify({
       data: {
         viewer: { login: "octocat" },
-        repository: { pullRequest: { reviews: { nodes: [] } } },
+        repository: { pullRequest: { id: "PR_smoke1", reviews: { nodes: [] } } },
       },
     }),
   );
@@ -2224,6 +2248,7 @@ void test("M3: different-user switch through real server subscriber drops browse
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: { nodes: [] },
           },
         },
@@ -2432,7 +2457,7 @@ void test("rotation keeps caches and session viewer state", async (t) => {
     "a rotation keeps browse and search yours caches (spec §6)",
   );
 
-  // Session viewer state is preserved across rotation
+  // GitHubSession viewer state is preserved across rotation
   const entryAfter = sessions.peekEntry(ref);
   assert.ok(entryAfter);
   assert.equal(entryAfter.session.viewerLogin, "octocat");
@@ -2553,6 +2578,7 @@ void test("after a different-user change the next payload's review commits come 
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: { nodes: [] },
           },
         },
@@ -2781,7 +2807,11 @@ void test("after a principal change the review route serves no previous viewer f
   gh.respondAlways(
     "reviews(states:[PENDING]",
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "PRR_1", body: "" }] } },
+        },
+      },
     }),
   );
   gh.respondAlways("comments(first:100,after:$endCursor)", reviewPage("comments", []));
@@ -2875,6 +2905,7 @@ void test("review caches: generation fence discards payload if account generatio
   gh.github.listTimeline = async () => [];
 
   await reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: gh.identities.signedIn,
@@ -2916,6 +2947,7 @@ void test("review caches: two successive successful reads then offline fallback 
 
   // First read: empty comments
   const first = await reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: gh.identities.signedIn,
@@ -2928,6 +2960,7 @@ void test("review caches: two successive successful reads then offline fallback 
   // Second read: contains a new comment (must overwrite!)
   comments = [conversationComment("IC_123", "new comment")];
   const second = await reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: gh.identities.signedIn,
@@ -2941,7 +2974,12 @@ void test("review caches: two successive successful reads then offline fallback 
   );
 
   // Now offline fallback returns the second read's payload
-  const offline = offlineReviewPayload(session, gh.identities.signedIn, reviews);
+  const offline = offlineReviewPayload(
+    session,
+    gh.identities.signedIn,
+    PROVIDER_COLUMNS.github,
+    reviews,
+  );
   assert.equal(offline.offline, true);
   assert.deepEqual(
     offline.conversation,
@@ -2970,6 +3008,7 @@ void test("review caches: a generation change keeps the shared part, clears the 
   gh.github.listTimeline = async () => [];
 
   const adopted = await reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: gh.identities.signedIn,
@@ -2977,7 +3016,8 @@ void test("review caches: a generation change keeps the shared part, clears the 
   });
   putReview(reviews, "octo/smoke#1", adopted);
   assert.equal(
-    offlineReviewPayload(session, gh.identities.signedIn, reviews).conversation.length,
+    offlineReviewPayload(session, gh.identities.signedIn, PROVIDER_COLUMNS.github, reviews)
+      .conversation.length,
     1,
   );
 
@@ -2993,7 +3033,8 @@ void test("review caches: a generation change keeps the shared part, clears the 
     "generation reset must clear the viewer part",
   );
   assert.deepEqual(
-    offlineReviewPayload(session, gh.identities.signedIn, reviews).conversation,
+    offlineReviewPayload(session, gh.identities.signedIn, PROVIDER_COLUMNS.github, reviews)
+      .conversation,
     [],
     "with one part missing nothing stored is served",
   );
@@ -3022,6 +3063,7 @@ void test("review caches: close during an outstanding read does not store or thr
   gh.github.listTimeline = async () => [];
 
   await reviewPayload(session, false, {
+    capabilities: PROVIDER_COLUMNS.github,
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: gh.identities.signedIn,
@@ -3095,7 +3137,12 @@ void test("pageOlderReviews: generation fence discards older commits if account 
 
   const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
   session.account = gh.account;
-  session.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
+  session.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  };
 
   gh.respondWhen(
     "reviews(last:100,before:",
@@ -3198,6 +3245,7 @@ void test("openOn build path: principal change drops viewer state, and GET sessi
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: { nodes: [] },
           },
         },
@@ -3235,13 +3283,13 @@ void test("openOn build path: principal change drops viewer state, and GET sessi
     }),
   );
 
-  // Hook pullRequestFor (which runs during openFn in the build path) to switch account to bob
-  const origPullRequestFor = gh.github.pullRequestFor.bind(gh.github);
-  gh.github.pullRequestFor = async (repo, number, opts) => {
+  // Hook pullRequestLocated (which runs during openFn in the build path) to switch account to bob
+  const origPullRequestLocated = gh.github.pullRequestLocated.bind(gh.github);
+  gh.github.pullRequestLocated = async (repo, number, opts) => {
     await gh.account.replaceUser("token_bob", { id: "U_bob", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
-    return origPullRequestFor(repo, number, opts);
+    return origPullRequestLocated(repo, number, opts);
   };
 
   const { server, answerOpen, pr, ref } = await startPrServer(t, {
@@ -3334,7 +3382,12 @@ void test("review: last-review publisher rechecks account after ledger gate", as
     undefined,
     {
       lookup: true,
-      reviewDeps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+      reviewDeps: {
+        capabilities: PROVIDER_COLUMNS.github,
+        youLogins: () => undefined,
+        github: gh.github,
+        connectivity: gh.connectivity,
+      },
     },
   );
   await waiting.promise;
@@ -3376,7 +3429,12 @@ void test("Refresh provenance: switch while merge warming is pending drops viewe
       },
     },
     testOwners(),
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
   );
   await manager.open(ref);
   building = true;
@@ -3421,7 +3479,12 @@ void test("Refresh provenance: switch while swap waits at ledger gate drops view
       },
     },
     testOwners(),
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
   );
 
   const initialEntry = await manager.open(ref);
@@ -3541,7 +3604,12 @@ const crossingHarness = async (t: TestContext) => {
         ),
     },
     testOwners(),
-    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: gh.connectivity,
+    },
   );
   const hold = () => {
     held = { entered: Promise.withResolvers<void>(), released: Promise.withResolvers<void>() };
@@ -3649,7 +3717,7 @@ void test("per-ref controller state of a dropped PR is cleared by a default gene
   const controllers = serverControllersOf(server);
   const sessions = sessionsOf(server);
   assert.ok(controllers && sessions);
-  const key = refKey(ref);
+  const key = legacyKey(ref);
   controllers.boundedAckTokens.set(key, "token");
   controllers.lastCompletedFingerprints.set(`${key}@${headOid}`, "fingerprint");
   controllers.reviewRefreshFailing.add(key);

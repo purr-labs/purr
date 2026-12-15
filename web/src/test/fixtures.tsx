@@ -1,4 +1,9 @@
 import { EMPTY_VISITS } from "../lib/visitList.ts";
+import {
+  PROVIDER_CAPABILITY_NAMES,
+  type ProviderCapabilities,
+  type ProviderCapability,
+} from "@purr/api-types";
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
@@ -40,7 +45,9 @@ import type {
   TimelineEventPayload,
   DiffResponse,
   DependencyChangesPayload,
+  PrLocated,
 } from "@purr/api-types";
+import { parsePrApiPath } from "@purr/api-types";
 
 import { defaultSortDirection, EMPTY_FILE_FILTER } from "../lib/files.ts";
 import { scopeRevs, sinceScopeOf } from "../lib/scope.ts";
@@ -71,6 +78,7 @@ import {
 import { rangeViewQuery, registerRequestedRangeScope } from "../queries/range.ts";
 import { authKey } from "../queries/keys.ts";
 import { useUi, type UiState } from "../store.ts";
+import type { PrTab } from "../lib/prRef.ts";
 
 export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => {
   const additions = overrides.additions ?? 0;
@@ -251,6 +259,44 @@ export const makeRangeView = (overrides: Partial<RangeViewPayload> = {}): RangeV
   };
 };
 
+/** What the server sends for a GitHub host: GitHub's column, as the server declares it. */
+export const GITHUB_CAPABILITIES: ProviderCapabilities = {
+  reviewedFiles: true,
+  merge: true,
+  batchedReview: true,
+  mergeQueue: true,
+  autoMerge: true,
+  nativeStacks: true,
+  ciAnnotations: true,
+  reactions: true,
+  updateFromBase: true,
+  draftState: true,
+  attachments: true,
+  reviewRequests: true,
+  assignees: true,
+  reviewEdits: true,
+  commitChecks: true,
+  people: true,
+};
+
+/**
+ * A test column declaring only `on` true: a positive control that does not depend on what any
+ * provider's own column declares.
+ */
+export const capabilitiesWith = (...on: ProviderCapability[]): ProviderCapabilities => {
+  const column: Record<ProviderCapability, boolean> = {
+    ...capabilitiesWithout(...PROVIDER_CAPABILITY_NAMES),
+  };
+  for (const name of on) column[name] = true;
+  return column;
+};
+
+/** GitHub's column with `off` declared false. */
+export const capabilitiesWithout = (...off: ProviderCapability[]): ProviderCapabilities => ({
+  ...GITHUB_CAPABILITIES,
+  ...Object.fromEntries(off.map((name) => [name, false])),
+});
+
 /** A signed-in GitHub identity whose credential source is confirmed: what `GET /api/auth` answers once set up. */
 export const makeAuth = (overrides: Partial<AuthPayload> = {}): AuthPayload => ({
   revision: "rev.1",
@@ -263,7 +309,10 @@ export const makeAuth = (overrides: Partial<AuthPayload> = {}): AuthPayload => (
   credentialStorage: null,
   device: null,
   appAvailable: true,
-  identities: [{ userId: "1", login: "octocat", source: "gh", status: "active", confirmed: true }],
+  identities: [
+    { identityKey: "1", login: "octocat", source: "gh", status: "active", confirmed: true },
+  ],
+  capabilities: GITHUB_CAPABILITIES,
   confirmed: true,
   ...overrides,
 });
@@ -271,6 +320,7 @@ export const makeAuth = (overrides: Partial<AuthPayload> = {}): AuthPayload => (
 export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPayload => {
   const commits = overrides.commits ?? [makeCommit()];
   return {
+    ref: fixtureRef,
     repo: "octo/purr",
     base: "base-sha",
     head: "head-sha",
@@ -292,6 +342,9 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
       assignees: [],
     },
     commits,
+    capabilities: GITHUB_CAPABILITIES,
+    connection: "github",
+    statusPolled: true,
     commitsLoading: overrides.commitsLoading ?? false,
     commitsTotal: overrides.commitsTotal ?? commits.length,
     headFiles: [makeFile("src/widget.ts"), makeFile("README.md", { reviewed: true })],
@@ -388,7 +441,7 @@ export const linearCommits = <
  */
 export const seedRangeView = (
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrTab,
   scope: string,
   view: RangeViewPayload,
   snapshotId?: string,
@@ -409,7 +462,7 @@ export const seedRangeView = (
  */
 export const seedSession = (
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrTab,
   session: SessionPayload & { ranges?: Record<string, RangeViewPayload> },
 ): void => {
   if (!("ranges" in session)) {
@@ -693,7 +746,8 @@ const fixtureCancelActions = (box: MergeBoxPayload): MergeBoxPayload["cancelActi
 /** A merge operation as the server reports it (async-merge spec §5); `merged`/`ours` by default. */
 export const makeMergeOperation = (over: Partial<MergeOperationView> = {}): MergeOperationView => ({
   opId: "op-1",
-  prKey: "octo/purr#7",
+  locator: "L1",
+  number: 7,
   revision: "rev-1",
   clientToken: "tok-1",
   state: "merged",
@@ -725,10 +779,37 @@ export const restingMergeUi = (overrides: Partial<MergeBoxUi> = {}): MergeBoxUi 
 });
 
 /** The session facts the view-model needs alongside the payload. */
-export const mergePrContext = { owner: "octo", repo: "purr", number: 7, commitCount: 1 };
+export const mergePrContext = { locator: "L1", repoPath: "octo/purr", number: 7, commitCount: 1 };
 
-/** The ref matching `makeSession()`'s repo and PR number. */
-export const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+/**
+ * The ref matching `makeSession()`'s repo and PR number. Its locator is an arbitrary token: the
+ * client never reads anything out of a locator, so tests never spell a real one.
+ */
+export const fixtureRef: PrRefPayload = {
+  locator: "L1",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+  needsAccount: true,
+  subjectsKey: "github",
+  webLinks: true,
+};
+
+/** A ref for tests: locator `L<number>` unless given, in `octo/purr` unless given. */
+export const testRef = (
+  number: number,
+  { repoPath = "octo/purr", locator = `L${number}` }: { repoPath?: string; locator?: string } = {},
+): PrRefPayload => ({
+  locator,
+  repoPath,
+  repoName: repoPath.slice(repoPath.indexOf("/") + 1),
+  repoOwner: repoPath.slice(0, repoPath.indexOf("/")),
+  number,
+  needsAccount: true,
+  subjectsKey: "github",
+  webLinks: true,
+});
 
 const initialUi = (): Partial<UiState> => ({
   pr: fixtureRef,
@@ -804,6 +885,7 @@ const initialUi = (): Partial<UiState> => ({
   showDependencyInsights: true,
   markdownDiffMode: "rendered",
   svgDiffMode: "rendered",
+  mermaidDiffMode: "rendered",
   imageDiffMode: "2-up",
   imageZoom: "fit",
   showKeybar: true,
@@ -811,6 +893,9 @@ const initialUi = (): Partial<UiState> => ({
   dismissedHints: [],
   guideSeen: false,
   seenReleaseIds: null,
+  tourSteps: {},
+  tourOfferDismissed: false,
+  tourFollowed: [],
   hideWhitespace: false,
   wrap: true,
   sidebarOpen: true,
@@ -843,6 +928,7 @@ const initialUi = (): Partial<UiState> => ({
   collapsedStackKeys: [],
   autoGroupByBranch: true,
   rabbitHole: null,
+  moveComparisonOpen: null,
   rabbitHoleHistory: [],
   rabbitHolePlacement: "dock",
   rabbitHoleDockHeight: 280,
@@ -930,38 +1016,29 @@ export const makeConnectivity = (
 // oxlint-disable-next-line purr/no-adhoc-state -- test fixture: seeded review registry across renderWithData and test fetch routers
 const seededReviews = new Map<string, ReviewPayload>();
 
-export const prRefKey = (pr: PrRefPayload): string => `${pr.owner}/${pr.repo}/${pr.number}`;
-
-export const setSeededReview = (pr: PrRefPayload, review: ReviewPayload): void => {
-  seededReviews.set(prRefKey(pr), review);
+export const setSeededReview = (pr: PrLocated, review: ReviewPayload): void => {
+  seededReviews.set(pr.locator, review);
 };
 
-export const getSeededReview = (pr: PrRefPayload): ReviewPayload | undefined => {
-  return seededReviews.get(prRefKey(pr));
+export const getSeededReview = (pr: PrLocated): ReviewPayload | undefined => {
+  return seededReviews.get(pr.locator);
 };
 
 export const clearSeededReviews = (): void => {
   seededReviews.clear();
 };
 
-const REVIEW_PATH = /^\/api\/pr\/([^/]+)\/([^/]+)\/([1-9][0-9]*)\/review$/;
-
-/** The canonical review route's PR, matched against the whole parsed pathname. */
-const reviewRouteOf = (input: RequestInfo | URL): PrRefPayload | null => {
+/** The review route's PR (`/api/pr/<locator>/review`), matched against the parsed pathname. */
+const reviewRouteOf = (input: RequestInfo | URL): PrLocated | null => {
   const raw =
     typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-  const match = new URL(raw, "http://test.invalid").pathname.match(REVIEW_PATH);
-  if (!match) return null;
-  return {
-    owner: decodeURIComponent(match[1]!),
-    repo: decodeURIComponent(match[2]!),
-    number: Number(match[3]!),
-  };
+  const route = parsePrApiPath(new URL(raw, "http://test.invalid").pathname);
+  return route?.tail === "review" ? { locator: route.locator } : null;
 };
 
 export const isReviewUrl = (input: RequestInfo | URL): boolean => reviewRouteOf(input) !== null;
 
-export const parsePrFromReviewUrl = (input: RequestInfo | URL): PrRefPayload | null =>
+export const parsePrFromReviewUrl = (input: RequestInfo | URL): PrLocated | null =>
   reviewRouteOf(input);
 
 export const makeReviewResponse = (review: ReviewPayload = emptyReview): Response => {

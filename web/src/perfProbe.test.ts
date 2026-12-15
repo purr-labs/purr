@@ -35,7 +35,7 @@ describe("perfProbe", () => {
     const p = createPerfProbe(new QueryClient());
     for (let i = 0; i < 500; i++) recordRequest("GET", "/api/activity");
     const cp = p.requests().length;
-    recordRequest("GET", "/api/pr/octo/smoke/42/session");
+    recordRequest("GET", "/api/pr/S42/session");
     expect(
       p
         .requests()
@@ -46,7 +46,7 @@ describe("perfProbe", () => {
 
   it("returned request records cannot mutate the log", () => {
     const p = createPerfProbe(new QueryClient());
-    recordRequest("GET", "/api/pr/octo/smoke/42/session");
+    recordRequest("GET", "/api/pr/S42/session");
     p.requests().at(-1)!.route = "activity";
     expect(p.requests().at(-1)!.route).toBe("session");
   });
@@ -57,7 +57,7 @@ describe("perfProbe", () => {
     const cp = p.requests().at(-1)?.seq ?? 0;
     installPerfProbe(c);
     installPerfProbe(c);
-    recordRequest("GET", "/api/pr/octo/smoke/42/session");
+    recordRequest("GET", "/api/pr/S42/session");
     expect(p.requests(cp).filter((r) => r.route === "session")).toHaveLength(1);
   });
 
@@ -74,7 +74,7 @@ describe("perfProbe", () => {
   it("normalizes real production session requests for forbidden-count assertions", () => {
     const c = new QueryClient();
     const p = createPerfProbe(c);
-    recordRequest("GET", "/api/pr/octo/smoke/42/session?snapshot=A");
+    recordRequest("GET", "/api/pr/S42/session?snapshot=A");
     expect(p.requests().some((r) => r.route === "session")).toBe(true);
     c.clear();
   });
@@ -83,15 +83,13 @@ describe("perfProbe", () => {
     const c = new QueryClient();
     const p = createPerfProbe(c);
     const cp = p.requests().at(-1)?.seq ?? 0;
-    recordRequest("GET", "/api/pr/octo/smoke/107/session");
+    recordRequest("GET", "/api/pr/S107/session");
     const requests = p.requests(cp);
     const bgRequests = requests.filter(
-      (r) =>
-        (r.route === "session" || r.route === "diff") &&
-        (r.pr === "octo/smoke#107" || r.pr === "octo/smoke#108"),
+      (r) => (r.route === "session" || r.route === "diff") && (r.pr === "S107" || r.pr === "S108"),
     );
     expect(bgRequests).toHaveLength(1);
-    expect(bgRequests[0]?.pr).toBe("octo/smoke#107");
+    expect(bgRequests[0]?.pr).toBe("S107");
     expect(bgRequests[0]?.route).toBe("session");
     c.clear();
   });
@@ -175,12 +173,12 @@ describe("perfProbe", () => {
   });
 
   it("normalizes real production API paths into canonical route names", () => {
-    expect(normalizeRoute("/api/pr/octo/smoke/42/session?snapshot=A")).toBe("session");
-    expect(normalizeRoute("/api/pr/octo/smoke/42/diff?scope=head&path=a.ts")).toBe("diff");
-    expect(normalizeRoute("/api/pr/octo/smoke/42/diff/bulk")).toBe("diff/bulk");
-    expect(normalizeRoute("/api/pr/octo/smoke/42/status")).toBe("status");
-    expect(normalizeRoute("/api/pr/octo/smoke/42/checks")).toBe("checks");
-    expect(normalizeRoute("/api/pr/octo/smoke/42/annotations")).toBe("annotations");
+    expect(normalizeRoute("/api/pr/S42/session?snapshot=A")).toBe("session");
+    expect(normalizeRoute("/api/pr/S42/diff?scope=head&path=a.ts")).toBe("diff");
+    expect(normalizeRoute("/api/pr/S42/diff/bulk")).toBe("diff/bulk");
+    expect(normalizeRoute("/api/pr/S42/status")).toBe("status");
+    expect(normalizeRoute("/api/pr/S42/checks")).toBe("checks");
+    expect(normalizeRoute("/api/pr/S42/annotations")).toBe("annotations");
     expect(normalizeRoute("/api/activity?prs=octo%2Fsmoke%2342")).toBe("activity");
     expect(normalizeRoute("/api/connectivity")).toBe("connectivity");
     expect(normalizeRoute("/api/boot")).toBe("boot");
@@ -191,15 +189,15 @@ describe("perfProbe", () => {
     expect(
       isForbidden({
         method: "GET",
-        route: normalizeRoute("/api/pr/octo/smoke/42/session?snapshot=A"),
+        route: normalizeRoute("/api/pr/S42/session?snapshot=A"),
       }),
     ).toBe(true);
     expect(
-      isForbidden({ method: "GET", route: normalizeRoute("/api/pr/octo/smoke/42/diff?path=a.ts") }),
+      isForbidden({ method: "GET", route: normalizeRoute("/api/pr/S42/diff?path=a.ts") }),
     ).toBe(true);
-    expect(
-      isForbidden({ method: "POST", route: normalizeRoute("/api/pr/octo/smoke/42/diff/bulk") }),
-    ).toBe(true);
+    expect(isForbidden({ method: "POST", route: normalizeRoute("/api/pr/S42/diff/bulk") })).toBe(
+      true,
+    );
     expect(isForbidden({ method: "GET", route: normalizeRoute("/api/activity?prs=...") })).toBe(
       false,
     );

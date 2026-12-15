@@ -24,6 +24,7 @@ import type {
   SearchResult,
   UndoResult,
 } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
 
 import {
   uploadAttachment,
@@ -140,6 +141,7 @@ const adoptServerSession = (_client: unknown, pr: PrRefPayload, payload: Session
   queryClient.setQueryData(def.queryKey, payload);
 };
 import { queryClient } from "./queryClient.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { actingKey, hasPendingWrites, installPrScope } from "./queries/acting.ts";
 import { resetMergeOperationsForTests } from "./lib/mergeOperations.ts";
 import {
@@ -167,6 +169,8 @@ import {
   resetUi,
   seedRangeView,
   seedSession,
+  testRef,
+  capabilitiesWith,
 } from "./test/fixtures.tsx";
 import { scopeRevs, type SessionWithRanges } from "./lib/scope.ts";
 import { acknowledge, addPending, pendingFor } from "./lib/pendingReview.ts";
@@ -182,7 +186,6 @@ import {
   lineDraftKey,
   openSplitPanel,
   openTab,
-  prTabKey,
   replyDraftKey,
   saveDraft,
   setActivePanel,
@@ -635,7 +638,7 @@ const cloneBusyResponse = (): { ok: boolean; json: () => Promise<unknown> } => (
 
 /** `GET /api/storage/clone/:owner/:repo`, mid-finisher or done. */
 const cloneStatePayload = (finishing: boolean): unknown => ({
-  repo: `${fixtureRef.owner}/${fixtureRef.repo}`,
+  repo: fixtureRef.repoPath,
   state: finishing ? "deepening" : "full",
   progress: null,
   error: null,
@@ -4932,6 +4935,64 @@ describe("file checks apply the server's per-view updates", () => {
       }
     });
 
+    it("a keyboard Undo waiting for the top it undoes is sent under the account it was pressed under", async () => {
+      unmountReader?.();
+      unmountReader = undefined;
+      const seeded = cachedSession()!;
+      await setAccountRevision("before");
+      adoptServerSession(queryClient, fixtureRef, seeded);
+      vi.useFakeTimers();
+      try {
+        const spy = routedFetch([
+          ["/review/undo", () => okJson({ undone: true, summary, remaining: 0 })],
+          [
+            "/session",
+            () =>
+              okJson({
+                ...sessionWithViews(),
+                stamp: { epoch: 1, revision: 5 },
+                undoTop: { id: "tx-other", label: "Another account's mark" },
+              }),
+          ],
+        ]);
+        vi.stubGlobal("fetch", spy);
+
+        const entry = {
+          scope: "head",
+          revs: scopeRevs(cachedSession()!, "head"),
+          headRevs: scopeRevs(cachedSession()!, "head"),
+          change: { kind: "check" as const, verdicts: new Map([["src/widget.ts", true]]) },
+          seq: 1,
+        };
+        addPending(fixtureRef, entry);
+        acknowledge(fixtureRef, entry, {
+          at: 5,
+          epoch: 1,
+          identities: { head: "head-identity" },
+        });
+
+        // Pressed now; it waits for the top it undoes.
+        const undoing = undoLastReview();
+        await vi.advanceTimersByTimeAsync(10);
+        // The tab is bound to another account while it waits.
+        await setAccountRevision("after");
+        unmountReader = renderHook(() => useSession(), {
+          wrapper: ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client: queryClient }, children),
+        }).unmount;
+        await vi.advanceTimersByTimeAsync(1100);
+        await undoing;
+
+        // The server holds it to that account: it refuses it, never undoes as "after".
+        expect(
+          undoPosts(spy).map(([, init]) => new Headers(init?.headers).get("X-Purr-Account")),
+        ).toEqual(["before"]);
+      } finally {
+        vi.useRealTimers();
+        resetAccountRevisionForTests();
+      }
+    });
+
     it("off-screen PR → no busy spin (no timers firing every 20 ms) and the wait resolves when the read lands after switching back", async () => {
       unmountReader?.();
       unmountReader = undefined;
@@ -4968,7 +5029,7 @@ describe("file checks apply the server's per-view updates", () => {
           identities: { head: "head-identity" },
         });
 
-        const otherPr: PrRefPayload = { owner: "other", repo: "repo", number: 99 };
+        const otherPr: PrRefPayload = testRef(99, { repoPath: "other/repo" });
         useUi.setState({ pr: otherPr, tabs: [fixtureRef, otherPr] });
 
         const undoing = undoLastReview(undefined, fixtureRef);
@@ -5013,7 +5074,7 @@ describe("file checks apply the server's per-view updates", () => {
           identities: { head: "head-identity" },
         });
 
-        const otherPr: PrRefPayload = { owner: "other", repo: "repo", number: 99 };
+        const otherPr: PrRefPayload = testRef(99, { repoPath: "other/repo" });
         useUi.setState({ pr: otherPr, tabs: [fixtureRef, otherPr] });
 
         const undoing = undoLastReview(undefined, fixtureRef);
@@ -5176,7 +5237,7 @@ const deferredFetch = (body: unknown): (() => void) => {
 };
 
 describe("mid-flight tab switch", () => {
-  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+  const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
   beforeEach(() => {
     localStorage.clear();
@@ -5295,7 +5356,7 @@ describe("mid-flight tab switch", () => {
 });
 
 describe("mutation failure surfacing", () => {
-  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+  const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
   beforeEach(() => {
     resetUi({ path: "src/widget.ts", composer: { path: "src/widget.ts", side: "RIGHT", line: 3 } });
@@ -6440,6 +6501,18 @@ describe("review inbox actions", () => {
     expect(useUi.getState().inboxCursor).toBe("T_c");
   });
 
+  it("a saved Pending filter advances as Unresolved where the provider has no pending reviews", async () => {
+    seedSession(queryClient, fixtureRef, makeSession({ capabilities: capabilitiesWith() }));
+    useUi.setState({ inboxFilter: "pending" });
+    const resolvedB = { ...threadB, isResolved: true };
+    stubFetch({
+      "/review/resolve": makeReview({ threads: [threadA, resolvedB, threadC] }),
+    });
+    await resolveThreadFromInbox(threadB);
+    expect(useUi.getState().inboxCursor).toBe("T_c");
+    expect(useUi.getState().inboxFilter).toBe("pending");
+  });
+
   it("auto-advance wraps to the first unresolved thread", async () => {
     const resolvedC = { ...threadC, isResolved: true };
     useUi.setState({ inboxCursor: "T_c" });
@@ -6538,7 +6611,7 @@ describe("review inbox actions", () => {
     );
     useUi.setState({ drafts: { [replyDraftKey("T_b")]: "fixed in abc123" } });
     const ok = await replyToThreadFromInbox(threadB, "fixed in abc123", { resolve: true });
-    expect(ok).toBe(false);
+    expect(ok.posted).toBe(false);
     expect(useUi.getState().inboxCursor).toBe("T_c");
     expect(useUi.getState().toast?.message).toMatch(/^Reply failed/);
     useUi.setState({ inboxOpen: false });
@@ -6605,7 +6678,7 @@ describe("review inbox actions", () => {
     });
     vi.stubGlobal("fetch", spy);
     const ok = await replyToThreadFromInbox(threadB, "fixed in abc123", { resolve: true });
-    expect(ok).toBe(true);
+    expect(ok.posted).toBe(true);
     const urls = spy.mock.calls.map(([url]) => url);
     expect(urls.some((url) => url.includes("/review/replies"))).toBe(true);
     expect(urls.some((url) => url.includes("/review/resolve"))).toBe(true);
@@ -6614,11 +6687,16 @@ describe("review inbox actions", () => {
 
   it("Done while offline saves the reply but SKIPS the resolve, with one honest toast", async () => {
     const spy = fakeFetchSpy({
-      "/review/replies": { ...makeReview({ threads: [threadA, threadB, threadC] }), offline: true },
+      // The server's outbox answer: queued, and merged offline.
+      "/review/replies": {
+        ...makeReview({ threads: [threadA, threadB, threadC] }),
+        offline: true,
+        receipt: { committed: 1, queued: true },
+      },
     });
     vi.stubGlobal("fetch", spy);
     const ok = await replyToThreadFromInbox(threadB, "Done", { resolve: true });
-    expect(ok).toBe(true);
+    expect(ok.posted).toBe(true);
     const urls = spy.mock.calls.map(([url]) => url);
     expect(urls.some((url) => url.includes("/review/resolve"))).toBe(false);
     expect(useUi.getState().toast?.message).toMatch(/resolve skipped/i);
@@ -6629,7 +6707,7 @@ describe("review inbox actions", () => {
   });
 
   it("reply & resolve targets the ORIGIN PR even when tabs switch mid-flight", async () => {
-    const otherRef: PrRefPayload = { owner: "acme", repo: "elsewhere", number: 9 };
+    const otherRef: PrRefPayload = testRef(9, { repoPath: "acme/elsewhere" });
     const resolvedB = { ...threadB, isResolved: true };
     const spy = vi.fn<FakeFetch>((url) => {
       // The reply's round-trip is when the user switches tabs.
@@ -6650,7 +6728,7 @@ describe("review inbox actions", () => {
       .map(([url]) => url)
       .find((url) => url.includes("/review/resolve"));
     // Origin-PR keyed: the resolve posts to octo/purr#7, not the new tab.
-    expect(resolveUrl).toContain("/pr/octo/purr/7/");
+    expect(resolveUrl).toContain(`${prApiPath(fixtureRef)}/`);
     // And the cursor auto-advance never touches the OTHER tab's state.
     expect(useUi.getState().inboxCursor).toBeNull();
   });
@@ -6711,6 +6789,54 @@ describe("review inbox actions", () => {
     expect(postUrls.filter((u) => u.includes("/review/unresolve"))).toHaveLength(1);
     expect(cachedReview()?.threads.find((t) => t.id === "T_b")?.isResolved).toBe(false);
     expect(useUi.getState().toast?.message).toBe("Undone: thread resolved");
+  });
+
+  it("an Undo pressed while the resolve is out is sent only as the account it was pressed under", async () => {
+    let releaseResolve!: () => void;
+    const resolveHeld = new Promise<void>((resolve) => {
+      releaseResolve = resolve;
+    });
+    const resolvedB = { ...threadB, isResolved: true };
+    const spy = vi.fn<FakeFetch>((url) => {
+      if (url.includes("/review/resolve")) {
+        return resolveHeld.then(() => ({
+          ok: true,
+          json: () => Promise.resolve(makeReview({ threads: [threadA, resolvedB, threadC] })),
+        }));
+      }
+      // The resolve's answer, read under the old binding, is dropped: its lookup says it ran.
+      if (url.includes("/review/ops/")) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ status: "committed", receipt: { committed: 2 } }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve(makeReview({ threads: [threadA, threadB, threadC] })),
+      });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    try {
+      const resolving = resolveThreadFromInbox(threadB);
+      const undoing = undoLastReview();
+      await vi.waitFor(() =>
+        expect(spy.mock.calls.some(([url]) => url.includes("/review/resolve"))).toBe(true),
+      );
+      // The tab is bound to another account before the resolve ahead of the Undo lands.
+      await setAccountRevision("after");
+      releaseResolve();
+      await Promise.allSettled([resolving, undoing]);
+
+      const posts = spy.mock.calls
+        .filter(([, init]) => (init?.method ?? "GET") === "POST")
+        .map(([url]) => url);
+      expect(posts.filter((u) => u.includes("/review/resolve"))).toHaveLength(1);
+      expect(posts.filter((u) => u.includes("/review/unresolve"))).toHaveLength(0);
+    } finally {
+      resetAccountRevisionForTests();
+    }
   });
 
   it("skips /review/unresolve cleanly if an in-flight /review/resolve fails after the user already pressed `u`", async () => {
@@ -6972,7 +7098,7 @@ describe("review inbox actions", () => {
     const spy = fakeFetchSpy({});
     vi.stubGlobal("fetch", spy);
     const ok = await replyToThreadFromInbox(threadB, "nope", { resolve: true });
-    expect(ok).toBe(false);
+    expect(ok.posted).toBe(false);
     const urls = spy.mock.calls.map(([url]) => url);
     expect(urls.some((url) => url.includes("/review/resolve"))).toBe(false);
   });
@@ -7431,7 +7557,11 @@ describe("offline behavior", () => {
   });
 
   it("an outboxed comment adopts the offline payload and toasts 'saved locally'", async () => {
-    const offlineReview = { ...emptyReview, offline: true, outboxWrite: true };
+    const offlineReview = {
+      ...emptyReview,
+      offline: true,
+      receipt: { committed: 1, queued: true },
+    };
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -8463,7 +8593,7 @@ const collectToasts = (): { toasts: string[]; stop: () => void } => {
 };
 
 describe("mergePullRequest — the one irreversible action", () => {
-  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+  const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
   /**
    * Defers the `POST .../merge` response while answering the review re-fetch the
@@ -8554,7 +8684,7 @@ describe("mergePullRequest — the one irreversible action", () => {
     release();
     await pending;
     const [url, init] = spy.mock.calls[0]!;
-    expect(url).toBe("/api/pr/octo/purr/7/merge");
+    expect(url).toBe("/api/pr/L1/merge");
     expect(init?.method).toBe("POST");
     if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
     expect(JSON.parse(init.body)).toEqual({
@@ -8855,7 +8985,7 @@ describe("deleteHeadBranch", () => {
     expect(isInflight(mergeKey(fixtureRef))).toBe(false);
     gate.resolve();
     await pending;
-    expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/delete-branch");
+    expect(spy.mock.calls[0]![0]).toBe("/api/pr/L1/merge/delete-branch");
     expect(useUi.getState().toast?.message).toBe("Branch deleted");
   });
 
@@ -8920,7 +9050,7 @@ describe("enableAutoMerge and disableAutoMerge", () => {
     release();
     await Promise.all([first, second]);
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/enable-auto");
+    expect(spy.mock.calls[0]![0]).toBe("/api/pr/L1/merge/enable-auto");
     expect(useUi.getState().toast?.message).toContain("Auto-merge enabled for #7 (squash)");
   });
 
@@ -8960,7 +9090,7 @@ describe("enableAutoMerge and disableAutoMerge", () => {
     );
     vi.stubGlobal("fetch", spy);
     await disableAutoMerge();
-    expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/disable-auto");
+    expect(spy.mock.calls[0]![0]).toBe("/api/pr/L1/merge/disable-auto");
     expect(useUi.getState().toast?.message).toContain("Auto-merge disabled for #7");
   });
 });
@@ -10219,7 +10349,7 @@ describe("marks actions", () => {
         path: "README.md",
         scope: "head",
         booted: true,
-        sinceNotice: { prKey: prTabKey(fixtureRef), only: null },
+        sinceNotice: { prKey: fixtureRef.locator, only: null },
       });
 
       openChangedSince(entry.groups[0]!);
@@ -10282,7 +10412,7 @@ describe("marks actions", () => {
         path: "README.md",
         scope: "c1oid",
         booted: true,
-        sinceNotice: { prKey: prTabKey(fixtureRef), only: null },
+        sinceNotice: { prKey: fixtureRef.locator, only: null },
       });
 
       openChangedSinceHead("src/widget.ts");
@@ -10376,7 +10506,7 @@ describe("checking a file changed since review (spec §3.3)", () => {
     await setReviewed("src/widget.ts", true);
     expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(true);
     expect(useUi.getState().sinceNotice).toEqual({
-      prKey: prTabKey(fixtureRef),
+      prKey: fixtureRef.locator,
       only: ["src/widget.ts"],
     });
     expect(useUi.getState().toast?.message).toBe("2 lines changed since your review");
@@ -10434,7 +10564,7 @@ describe("checking a file changed since review (spec §3.3)", () => {
     expect(shown?.message).toBe("Marked reviewed; 2 lines changed since your review");
     expect(shown?.action?.label).toBe("Undo");
     expect(useUi.getState().sinceNotice).toEqual({
-      prKey: prTabKey(fixtureRef),
+      prKey: fixtureRef.locator,
       only: ["src/widget.ts"],
     });
   });
@@ -11001,9 +11131,9 @@ describe("a comment drafted on rows from before a push", () => {
   });
 });
 
-const actingAnswerAs = (userId: string, revision: string) => ({
-  userId,
-  login: userId,
+const actingAnswerAs = (identityKey: string, revision: string) => ({
+  identityKey,
+  login: identityKey,
   revision,
   notice: null,
   choices: [],
@@ -11031,23 +11161,31 @@ describe("uploadAttachment", () => {
       }),
     );
     const file = new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" });
-    await expect(uploadAttachment(file, { owner: "octo", repo: "purr", number: 9 })).resolves.toBe(
-      "https://x.test/a.png",
-    );
+    await expect(uploadAttachment(file, testRef(9))).resolves.toBe("https://x.test/a.png");
     expect(calls).toEqual([
       {
-        url: "/api/pr/octo/purr/9/attachments",
+        url: "/api/pr/L9/attachments",
         body: { name: "a.png", contentType: "image/png", data: "AQID" },
       },
     ]);
   });
 
-  it("is bound to the tab's identity at the paste: registered at once, refused once it moves", async () => {
+  it("is bound to the tab's identity at the paste: registered at once, sent as it once it moves", async () => {
     const uninstall = installPrScope();
-    const ref = { owner: "octo", repo: "purr", number: 9 };
+    const ref = testRef(9);
+    const { tabs } = useUi.getState();
     try {
-      const posts = vi.fn(() => Promise.resolve(new Response("{}")));
+      // The server admits the upload only at the revision the tab acts as now.
+      const posts = vi.fn((_url: string, init?: RequestInit) =>
+        Promise.resolve(
+          new Headers(init?.headers).get("X-Purr-Account") === "rev-b"
+            ? new Response("{}")
+            : Response.json({ error: "account changed", code: "account-changed" }, { status: 409 }),
+        ),
+      );
       vi.stubGlobal("fetch", posts);
+      // An open tab: its ref says it is opened as an account.
+      useUi.setState({ tabs: [...tabs, ref] });
       queryClient.setQueryData(actingKey(ref), actingAnswerAs("u-a", "rev-a"));
       const read = Promise.withResolvers<ArrayBuffer>();
       const file = new File([new Uint8Array([1])], "a.png", { type: "image/png" });
@@ -11059,9 +11197,12 @@ describe("uploadAttachment", () => {
       queryClient.setQueryData(actingKey(ref), actingAnswerAs("u-b", "rev-b"));
       read.resolve(new Uint8Array([1]).buffer);
       await expect(upload).rejects.toMatchObject({ code: "account-changed" });
-      expect(posts).not.toHaveBeenCalled();
+      expect(
+        posts.mock.calls.map(([, init]) => new Headers(init?.headers).get("X-Purr-Account")),
+      ).toEqual(["rev-a"]);
     } finally {
       queryClient.removeQueries({ queryKey: actingKey(ref) });
+      useUi.setState({ tabs });
       uninstall();
     }
   });

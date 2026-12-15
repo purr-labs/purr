@@ -246,7 +246,7 @@ export const advisoriesFor = async (
   return result;
 };
 
-let pendingVersionBatch: {
+interface PendingVersionBatch {
   lookups: {
     name: string;
     version: string;
@@ -254,7 +254,15 @@ let pendingVersionBatch: {
   }[];
   fresh: boolean;
   scheduled: boolean;
-} | null = null;
+}
+
+/**
+ * The batch each outbound is filling this tick: lookups share a request only through the outbound
+ * they were asked through, so one service's lookups never ride another's (the demo's recorded
+ * sample never reaches deps.dev, and a live lookup is never answered from it).
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- index: one tick's pending batch per outbound
+const pendingVersionBatches = new WeakMap<InsightDeps["outbound"], PendingVersionBatch>();
 
 const scheduleVersionBatch = (
   name: string,
@@ -262,10 +270,12 @@ const scheduleVersionBatch = (
   deps: InsightDeps,
   fresh: boolean,
 ): Promise<Fetched<VersionFactPayload>> => {
-  if (!pendingVersionBatch) {
-    pendingVersionBatch = { lookups: [], fresh: false, scheduled: false };
-  }
-  const batch = pendingVersionBatch;
+  const batch = pendingVersionBatches.get(deps.outbound) ?? {
+    lookups: [],
+    fresh: false,
+    scheduled: false,
+  };
+  pendingVersionBatches.set(deps.outbound, batch);
   batch.fresh ||= fresh;
   const promise = new Promise<Fetched<VersionFactPayload>>((resolve) => {
     batch.lookups.push({ name, version, resolve });
@@ -275,7 +285,7 @@ const scheduleVersionBatch = (
     batch.scheduled = true;
     queueMicrotask(() => {
       void (async () => {
-        pendingVersionBatch = null;
+        pendingVersionBatches.delete(deps.outbound);
         const items = batch.lookups;
 
         for (let i = 0; i < items.length; i += 5000) {

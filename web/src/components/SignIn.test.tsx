@@ -6,6 +6,7 @@ import { SignIn } from "./SignIn.tsx";
 import { authKey } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { getAccountRevision, setAccountRevision } from "../api.ts";
+import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 
 describe("SignIn", () => {
   let queryClient: QueryClient;
@@ -31,6 +32,7 @@ describe("SignIn", () => {
   const renderSignIn = (authData: Partial<AuthPayload> = {}) => {
     const fullAuth: AuthPayload = {
       revision: "rev.1",
+      capabilities: GITHUB_CAPABILITIES,
       state: "signed-out",
       reason: "none",
       source: null,
@@ -114,7 +116,9 @@ describe("SignIn", () => {
         deleteCalled = true;
         return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
       }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      // The landing data: no local change offered.
+      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 
     renderSignIn();
@@ -196,7 +200,9 @@ describe("SignIn", () => {
           }),
         );
       }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      // The landing data: no local change offered.
+      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 
     renderSignIn();
@@ -266,7 +272,9 @@ describe("SignIn", () => {
           ),
         );
       }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      // The landing data: no local change offered.
+      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 
     renderSignIn();
@@ -283,6 +291,7 @@ describe("SignIn", () => {
     const newRevision = "bootNonce.42";
     const newAuthPayload: AuthPayload = {
       revision: newRevision,
+      capabilities: GITHUB_CAPABILITIES,
       state: "signed-in",
       reason: null,
       source: "token",
@@ -309,7 +318,9 @@ describe("SignIn", () => {
           }),
         );
       }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      // The landing data: no local change offered.
+      const fallback = url.includes("/api/boot") ? { initialPr: null, localChanges: [] } : {};
+      return Promise.resolve(new Response(JSON.stringify(fallback), { status: 200 }));
     });
 
     await setAccountRevision("bootNonce.1");

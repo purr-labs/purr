@@ -1,9 +1,9 @@
-import type { PrActivityEvent, PrIdentity } from "@purr/api-types";
+import type { PrActivityEvent, PrIdentity, PrStackRead } from "@purr/api-types";
 import { AccountChangedError, type Account } from "../account/account.ts";
 import { DisposedError, type CurrencyCheck } from "../cache.ts";
 import { RateLimitedError, type DetailedIdentitiesResult } from "../github.ts";
 import type { Connectivity } from "../connectivity.ts";
-import { refKey, type PrRef } from "../sessions.ts";
+import type { PrRef } from "../sessions.ts";
 import { diffSharedFields } from "./events.ts";
 import { startFlight, type Flight } from "./flights.ts";
 import type { ObservationStore } from "./store.ts";
@@ -21,6 +21,7 @@ import {
   type PrStatus,
   type TierAttemptRecord,
 } from "./types.ts";
+import { legacyKey } from "../providers/github/prKeys.ts";
 
 export interface IdentityTierDeps {
   /** A PR's own currency: its attempts are recorded only while it checks. */
@@ -47,7 +48,7 @@ export interface IdentityTierDeps {
   log: (message: string) => void;
   classifyMerge?: (
     ref: PrRef,
-    status: PrStatus | (PrIdentity & { headRefOid?: string }),
+    status: PrStatus | (PrIdentity<PrStackRead> & { headRefOid?: string }),
     events: PrActivityEvent[],
     own: OwnMergeState | null,
   ) => MergeClassification;
@@ -101,7 +102,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
     outcome: IdentityAttemptOutcome,
   ): boolean => {
     if (!currency.check()) return false;
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const current = outcome.at ?? Math.max(now(), lastAttemptClock + 1);
     lastAttemptClock = current;
     tierAttempts.set(key, toTierAttemptRecord(tierAttempts.get(key), outcome, current));
@@ -114,7 +115,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
   };
 
   const identityDueAt = (ref: PrRef, current: number): number => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const attempt = tierAttempts.get(key);
     if (attempt?.nextAttemptAt !== null && attempt?.nextAttemptAt !== undefined) {
       return attempt.nextAttemptAt;
@@ -209,7 +210,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
     const dueRefs: PrRef[] = [];
 
     for (const ref of refs) {
-      const key = refKey(ref);
+      const key = legacyKey(ref);
       const inFlight = identityFlights.get(key);
       if (inFlight) {
         const refInvalidatedSeq = invalidatedAt.get(key) ?? 0;
@@ -259,7 +260,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
         readable.push(ref);
         continue;
       }
-      tierAttempts.set(refKey(ref), {
+      tierAttempts.set(legacyKey(ref), {
         consecutiveErrors: 0,
         nextAttemptAt: null,
         lastAttempt: null,
@@ -323,11 +324,11 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
       const budget = deps.budgetOf(planned[0]!);
 
       const flightInvalidationSeq = invalidationSeq;
-      const batchKey = planned.map(refKey).join(",");
+      const batchKey = planned.map(legacyKey).join(",");
       // Each PR's own currency at planning: one forgotten while the batch waits is left out.
-      const plannedCurrency = new Map(planned.map((ref) => [refKey(ref), deps.currencyOf(ref)]));
+      const plannedCurrency = new Map(planned.map((ref) => [legacyKey(ref), deps.currencyOf(ref)]));
       const stillPlanned = (ref: PrRef): boolean =>
-        plannedCurrency.get(refKey(ref))?.check() ?? false;
+        plannedCurrency.get(legacyKey(ref))?.check() ?? false;
       const batchPromise = startFlight(
         identityFlights,
         batchKey,
@@ -360,7 +361,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
               const batchAttemptAt = Math.max(now(), lastAttemptClock + 1);
               lastAttemptClock = batchAttemptAt;
               for (const ref of batch) {
-                recordAttempt(plannedCurrency.get(refKey(ref))!, ref, {
+                recordAttempt(plannedCurrency.get(legacyKey(ref))!, ref, {
                   kind: "offline",
                   remaining: attemptRemaining,
                   at: batchAttemptAt,
@@ -380,7 +381,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
                 const batchAttemptAt = Math.max(now(), lastAttemptClock + 1);
                 lastAttemptClock = batchAttemptAt;
                 for (const ref of batch) {
-                  recordAttempt(plannedCurrency.get(refKey(ref))!, ref, {
+                  recordAttempt(plannedCurrency.get(legacyKey(ref))!, ref, {
                     kind,
                     resetAtMs: nextAttemptAt,
                     resetAt: reservation.resetAt ?? undefined,
@@ -394,7 +395,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
 
             const handles = new Map<string, ObservationHandle>();
             for (const ref of batch) {
-              handles.set(refKey(ref), store.beginObservation(ref));
+              handles.set(legacyKey(ref), store.beginObservation(ref));
             }
 
             let result: DetailedIdentitiesResult;
@@ -414,7 +415,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
                 const rateLimitResetAt =
                   error.resetAt ?? budget?.snapshot("graphql").resetAt ?? undefined;
                 for (const ref of batch) {
-                  const handle = handles.get(refKey(ref))!;
+                  const handle = handles.get(legacyKey(ref))!;
                   ingestAttempt(handle, {
                     kind: "rate-limited",
                     resetAtMs: nextAttemptAt,
@@ -426,7 +427,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
               } else if (deps.connectivity && !deps.connectivity.isOnline()) {
                 const offlineRemaining = budget?.snapshot("graphql").remaining ?? null;
                 for (const ref of batch) {
-                  const handle = handles.get(refKey(ref))!;
+                  const handle = handles.get(legacyKey(ref))!;
                   ingestAttempt(handle, {
                     kind: "offline",
                     remaining: offlineRemaining,
@@ -437,7 +438,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
                 const message = error instanceof Error ? error.message : String(error);
                 const errorRemaining = budget?.snapshot("graphql").remaining ?? null;
                 for (const ref of batch) {
-                  const handle = handles.get(refKey(ref))!;
+                  const handle = handles.get(legacyKey(ref))!;
                   ingestAttempt(handle, {
                     kind: "error",
                     message,
@@ -459,7 +460,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
             lastAttemptClock = batchAttemptAt;
 
             for (const ref of batch) {
-              const key = refKey(ref);
+              const key = legacyKey(ref);
               const handle = handles.get(key)!;
               const outcome = result.byKey[key];
               if (!outcome || outcome.kind === "error") {
@@ -545,9 +546,9 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
       flightInvalidationSeqs.set(batchPromise, flightInvalidationSeq);
       // Store flight per individual ref so concurrent ensure([ref]) joins it
       for (const ref of planned) {
-        const existing = identityFlights.get(refKey(ref));
+        const existing = identityFlights.get(legacyKey(ref));
         if (!existing) {
-          identityFlights.set(refKey(ref), {
+          identityFlights.set(legacyKey(ref), {
             promise: batchPromise,
             cancel: () => {},
             startedAt: current,
@@ -557,8 +558,8 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
       void batchPromise
         .finally(() => {
           for (const ref of planned) {
-            if (identityFlights.get(refKey(ref))?.promise === batchPromise) {
-              identityFlights.delete(refKey(ref));
+            if (identityFlights.get(legacyKey(ref))?.promise === batchPromise) {
+              identityFlights.delete(legacyKey(ref));
             }
           }
         })
@@ -575,13 +576,13 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
   };
 
   const identityTier: IdentityTier = {
-    nextAttemptAt: (ref) => tierAttempts.get(refKey(ref))?.nextAttemptAt ?? null,
-    lastAttempt: (ref) => tierAttempts.get(refKey(ref))?.lastAttempt ?? null,
-    reading: (ref) => identityFlights.has(refKey(ref)),
+    nextAttemptAt: (ref) => tierAttempts.get(legacyKey(ref))?.nextAttemptAt ?? null,
+    lastAttempt: (ref) => tierAttempts.get(legacyKey(ref))?.lastAttempt ?? null,
+    reading: (ref) => identityFlights.has(legacyKey(ref)),
     invalidate: (ref) => {
-      invalidatedAt.set(refKey(ref), ++invalidationSeq);
+      invalidatedAt.set(legacyKey(ref), ++invalidationSeq);
     },
-    isStale: (ref) => invalidatedAt.has(refKey(ref)),
+    isStale: (ref) => invalidatedAt.has(legacyKey(ref)),
     ensure,
   };
 

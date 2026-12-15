@@ -264,7 +264,13 @@ describe("per-PR isolation of the box's own gesture (round-2 finding 1)", () => 
    * Renders `ConversationPane` rather than `MergeBox` directly, because the `key`
    * that fixes it lives at that boundary — testing `MergeBox` alone cannot see it.
    */
-  const otherRef: PrRefPayload = { owner: "octo", repo: "purr", number: 3 };
+  const otherRef: PrRefPayload = {
+    locator: "L3",
+    repoPath: "octo/purr",
+    repoName: "purr",
+    repoOwner: "octo",
+    number: 3,
+  };
 
   const seedBoth = (client: QueryClient): void => {
     for (const [ref, head] of [
@@ -1069,6 +1075,21 @@ describe("offers, bypass consent and operation notices", () => {
     expect(screen.getByRole("link").getAttribute("href")).toBe(
       "https://ghe.example:8443/octo/purr/pull/7",
     );
+  });
+
+  it("a PR whose provider has no page links nowhere, not even on the web origin", () => {
+    const own = clientOnOrigin("https://ghe.example:8443");
+    own.setQueryData(mergeBoxKey(fixtureRef), {
+      box: null,
+      boxError: { error: "GitHub is unreachable", code: "offline" },
+      operations: [makeMergeOperation({ state: "outcome_unknown", result: undefined })],
+    });
+    renderWithData(<MergeBox />, {
+      client: own,
+      session: makeSession({ pr: { ...makeSession().pr, url: null } }),
+    });
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
   });
 
   it("on a queued target, checking bypass reveals the danger button and sends bypass_merge", async () => {

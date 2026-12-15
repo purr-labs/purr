@@ -10,11 +10,11 @@ import type {
   EnableAutoMergeRequestBody,
   EnableAutoMergeResultPayload,
   MergeBoxPayload,
-  MergeErrorPayload,
   MergeErrorCode,
+  MergeErrorPayload,
   MergeMethod,
-  MergeOperationView,
   MergeOperationsPayload,
+  MergeOperationView,
   MergeReadPayload,
   MergeRequestBody,
   MergeResultPayload,
@@ -27,42 +27,36 @@ import type {
   UpdateBranchRequestBody,
   UpdateBranchResultPayload,
 } from "@purr/api-types";
+import type { ProviderCapabilities } from "@purr/api-types";
 
 import type { GitHub } from "./github.ts";
-import type * as githubModule from "./github.ts";
+import { wireMergeOp } from "./providers/github/wireKeys.ts";
 import { AccountChangedError } from "./account/account.ts";
 import {
-  GitHubAbortError,
-  GitHubApiError,
-  GitHubNetworkError,
-  GitHubTimeoutError,
-} from "./githubErrors.ts";
-import {
-  deriveMergeBox,
-  headRefIdOf,
-  pullRequestIdOf,
-  stackRebaseCandidate,
-  unmergedStackLayers,
-} from "./mergeBox.ts";
-import {
-  classifyAsyncMergeResponse,
-  classifyGraphqlMergeError,
-  classifyMergeError,
-} from "./mergeErrors.ts";
+  mergeFailureOf,
+  MergeWriteRefusedError,
+  type ChangeOperations,
+  type MergeGateRead,
+  type MergeRequest,
+  type MergeSubmission,
+} from "./providers/operations.ts";
 import type { MergeHold } from "./appDispatch.ts";
 import type { MergeOpReconciler } from "./mergeOpReconciler.ts";
 import {
+  failureCodeOf,
   isBlockingForAdmission,
   MergeOpStoreError,
-  prKeyOf,
   type MergeOpStore,
   type MergeStarter,
+  type MergeOperationRead,
   type MergeOpSubmitted,
 } from "./mergeOps.ts";
 import type { OwnMergeState, Poller } from "./poller.ts";
 import type { Session } from "./review.ts";
 import { BadRequest } from "./scope.ts";
-import { refKey, type PrRef, type SessionManager } from "./sessions.ts";
+import type { PrRef, SessionManager } from "./sessions.ts";
+import { legacyKey, legacyKeyAsGiven } from "./providers/github/prKeys.ts";
+import { githubChangeOf, githubChangeOperations } from "./providers/github/operations.ts";
 
 export class MergeDisabledError extends Error {
   constructor() {
@@ -93,9 +87,13 @@ export class MergeRefused extends Error {
   }
 }
 
+/** The provider's HTTP status for a refused merge, where it answered one; else a conflict. */
+const httpStatusOf = (error: unknown): number =>
+  error instanceof MergeWriteRefusedError ? (error.httpStatus ?? 409) : 409;
+
 export const rethrowAsMergeRefusal = (error: unknown): never => {
   if (error instanceof AccountChangedError) throw error;
-  const classified = classifyGraphqlMergeError(error);
+  const classified = mergeFailureOf(error);
   if (classified.code === "offline") throw error;
   throw new MergeRefused(classified.code, classified.message);
 };
@@ -105,56 +103,14 @@ export const realDelay = (ms: number): Promise<void> =>
     setTimeout(resolve, ms).unref();
   });
 
-/** What GitHub's answer to the PUT means for the operation (async-merge spec §3.6). */
+/** A merge's submission as recorded at `detectedAt`; none (no answer at all) is indeterminate. */
 export const submittedRecord = (
-  response: githubModule.AsyncMergeResponse | null,
+  submission: MergeSubmission | null,
   detectedAt: string,
-): MergeOpSubmitted => {
-  if (response === null) return { outcome: "indeterminate", origin: "ours", detectedAt };
-  const { httpStatus } = response;
-  if (httpStatus === 202) {
-    return {
-      outcome: "accepted",
-      httpStatus,
-      ...(response.status !== null && { status: response.status }),
-      ...(response.uuid !== undefined && { uuid: response.uuid }),
-      origin: "ours",
-      detectedAt,
-    };
-  }
-  if (httpStatus === 200 && (response.status === "merged" || response.status === "enqueued")) {
-    return {
-      outcome: "already",
-      httpStatus,
-      status: response.status,
-      ...(response.sha !== undefined && { details: { sha: response.sha } }),
-      origin: "observed",
-      detectedAt,
-    };
-  }
-  if (httpStatus === 409 && response.uuid !== undefined) {
-    return {
-      outcome: "accepted",
-      httpStatus,
-      ...(response.status !== null && { status: response.status }),
-      uuid: response.uuid,
-      origin: "adopted",
-      ...(response.adopted !== undefined && { adopted: response.adopted }),
-      detectedAt,
-    };
-  }
-  if (httpStatus < 400 || httpStatus >= 500) {
-    return { outcome: "indeterminate", httpStatus, origin: "ours", detectedAt };
-  }
-  const classified = classifyAsyncMergeResponse(response);
-  return {
-    outcome: "rejected",
-    httpStatus,
-    details: { message: classified.message, code: classified.code },
-    origin: "ours",
-    detectedAt,
-  };
-};
+): MergeOpSubmitted =>
+  submission === null
+    ? { outcome: "indeterminate", origin: "ours", detectedAt }
+    : { ...submission, detectedAt };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
@@ -246,28 +202,6 @@ export const asUpdateBranchBody = (body: unknown): UpdateBranchRequestBody => {
   return { expectedHeadOid, method };
 };
 
-/**
- * Each unmerged layer's `behindBy` against its own base (rebase-stack design
- * §2), or null when any layer lacks the names to compare or the read fails:
- * a missing answer leaves the offer off, it never fails the box.
- */
-const readStackBehind = async (
-  wire: githubModule.MergeBoxWire,
-  repo: string,
-  gh: GitHub,
-): Promise<(number | null)[] | null> => {
-  const layers = unmergedStackLayers(wire).map((layer) => ({
-    headRefName: layer.pullRequest.headRefName ?? "",
-    baseRefName: layer.pullRequest.baseRefName ?? "",
-  }));
-  if (layers.length === 0 || layers.some((l) => !l.headRefName || !l.baseRefName)) return null;
-  try {
-    return await gh.stackLinearity(repo, layers);
-  } catch {
-    return null;
-  }
-};
-
 export const asRebaseStackBody = (body: unknown): RebaseStackRequestBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   const pin = requireString(body.pin, "pin");
@@ -328,35 +262,41 @@ interface BranchDeletion {
   error?: string;
 }
 
-const deleteHeadRef = async (github: GitHub, refId: string): Promise<BranchDeletion> => {
+const deleteHeadRef = async (change: ChangeOperations, branch: string): Promise<BranchDeletion> => {
   try {
-    await github.deleteRef(refId);
+    await change.deleteBranch(branch);
     return { deleted: true };
   } catch (error) {
-    return { deleted: false, error: classifyMergeError(error).message };
+    return { deleted: false, error: mergeFailureOf(error).message };
   }
 };
 
 export const deleteMergedHeadRef = async (
-  github: GitHub,
-  gate: { box: MergeBoxPayload; wire: githubModule.MergeBoxWire },
+  change: ChangeOperations,
+  gate: MergeGate,
   input: { deleteBranch: boolean; expectedHeadOid: string },
 ): Promise<BranchDeletion> => {
-  const refId = headRefIdOf(gate.wire);
-  if (!input.deleteBranch || !gate.box.branchDeletion.offered || refId === null) {
+  const branch = gate.read.headBranch;
+  if (!input.deleteBranch || !gate.box.branchDeletion.offered || branch === null) {
     return { deleted: false };
   }
   let oid: string | null;
   try {
-    oid = await github.headRefOidFor(refId);
+    oid = await change.branchHead(branch);
   } catch (error) {
-    return { deleted: false, error: classifyMergeError(error).message };
+    return { deleted: false, error: mergeFailureOf(error).message };
   }
   if (oid !== input.expectedHeadOid) {
     return { deleted: false, error: "the branch moved after the merge, so it was not deleted" };
   }
-  return deleteHeadRef(github, refId);
+  return deleteHeadRef(change, branch);
 };
+
+/** A merge write's gate: the read its checks ran on, and the box derived from it. */
+interface MergeGate {
+  box: MergeBoxPayload;
+  read: MergeGateRead;
+}
 
 const withStackTrunkLifecycle = (
   checksPayload: PrChecksPayload,
@@ -394,6 +334,8 @@ export interface MergeServiceTimeouts {
 }
 
 export interface MergeServiceDeps {
+  /** The served host, as `HostProfile.host`: what a merge operation's locator names it on. */
+  host: string;
   poller: Poller;
   sessions: SessionManager;
   mergeOpStore: MergeOpStore;
@@ -413,7 +355,8 @@ export interface MergeServiceDeps {
    */
   waitForRefMove: (
     session: Session,
-    refId: string,
+    layer: { number: number; changeId: string | null },
+    branch: string,
     fromOid: string,
     deadline: number,
   ) => Promise<string | null>;
@@ -426,6 +369,8 @@ export interface MergeServiceDeps {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   mergeDisabled: () => boolean;
+  /** What the provider supports: the box is read as its column allows. */
+  capabilities: ProviderCapabilities;
   mergesInFlight: Map<string, MergeHold>;
   timeouts?: MergeServiceTimeouts;
 }
@@ -483,7 +428,7 @@ export interface CancelContext {
   session: Session;
   ref: PrRef;
   box: MergeBoxPayload;
-  wire: githubModule.MergeBoxWire;
+  read: MergeGateRead;
   gate: MergeErrorPayload["gate"];
 }
 
@@ -495,8 +440,8 @@ export type CancelResult =
 export interface CancelHandler<T extends CancelResult = CancelResult> {
   refuse: (ctx: CancelContext) => MergeRefused | null;
   done: (ctx: CancelContext, deps: MergeServiceDeps) => T | null;
-  /** `gh` is the client the cancel was admitted with: the mutation goes through it only. */
-  act: (ctx: CancelContext, deps: MergeServiceDeps, gh: GitHub) => Promise<T>;
+  /** `change`: the change's operations through the client the cancel was admitted with. */
+  act: (ctx: CancelContext, deps: MergeServiceDeps, change: ChangeOperations) => Promise<T>;
 }
 
 export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = {
@@ -505,8 +450,7 @@ export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = 
       if (ctx.box.prState !== "MERGED") {
         return new MergeRefused("not_mergeable", "this pull request has not been merged", ctx.gate);
       }
-      const refId = headRefIdOf(ctx.wire);
-      if (refId !== null && !ctx.box.branchDeletion.offered) {
+      if (ctx.read.headBranch !== null && !ctx.box.branchDeletion.offered) {
         return new MergeRefused(
           "forbidden",
           ctx.box.branchDeletion.fork
@@ -522,15 +466,13 @@ export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = 
       return null;
     },
     done: (ctx, deps) => {
-      const refId = headRefIdOf(ctx.wire);
-      if (refId === null) {
+      if (ctx.read.headBranch === null) {
         return { checks: deps.poller.checks(ctx.ref), branchDeleted: true };
       }
       return null;
     },
-    act: async (ctx, deps, gh) => {
-      const refId = headRefIdOf(ctx.wire)!;
-      const outcome = await deleteHeadRef(gh, refId);
+    act: async (ctx, deps, change) => {
+      const outcome = await deleteHeadRef(change, ctx.read.headBranch!);
       return {
         checks: deps.poller.checks(ctx.ref),
         branchDeleted: outcome.deleted,
@@ -568,9 +510,8 @@ export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = 
       }
       return null;
     },
-    act: async (ctx, _deps, gh) => {
-      const pullRequestId = pullRequestIdOf(ctx.wire) ?? ctx.session.pr.id;
-      await gh.disablePullRequestAutoMerge({ pullRequestId }).catch(rethrowAsMergeRefusal);
+    act: async (_ctx, _deps, change) => {
+      await change.disableAutoMerge().catch(rethrowAsMergeRefusal);
       return { disabled: true };
     },
   },
@@ -593,12 +534,16 @@ export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = 
       }
       return null;
     },
-    act: async (ctx, _deps, gh) => {
-      const id = pullRequestIdOf(ctx.wire) ?? ctx.session.pr.id;
-      await gh.dequeuePullRequest({ id }).catch(rethrowAsMergeRefusal);
+    act: async (_ctx, _deps, change) => {
+      await change.dequeue().catch(rethrowAsMergeRefusal);
       return { dequeued: true };
     },
   },
+};
+
+/** A served PR's operation that no locator names: a request can only name a PR by its locator. */
+const unreachableUnlocated = (prKey: string): never => {
+  throw new Error(`no locator names the merge operation's PR ${prKey}`);
 };
 
 /** The identity a merge posts as: the account of the client it is submitted through. */
@@ -610,6 +555,16 @@ const startedByOf = (gh: GitHub): { startedBy?: MergeStarter } => {
 
 export const createMergeService = (deps: MergeServiceDeps): MergeService => {
   const mergesInFlight = deps.mergesInFlight;
+  /** The operations on change `number` of `repo` (bound to `id`, when known) through `gh`. */
+  const changeOn = (gh: GitHub, repo: string, number: number, id?: string): ChangeOperations =>
+    githubChangeOperations(
+      gh,
+      { repo, number, ...(id === undefined ? {} : { id }) },
+      deps.capabilities,
+    );
+  /** The operations on `session`'s change through `gh`. */
+  const sessionChange = (gh: GitHub, session: Session): ChangeOperations =>
+    githubChangeOperations(gh, githubChangeOf(session), deps.capabilities);
 
   const putTimeoutMs = deps.timeouts?.putTimeoutMs ?? 30_000;
   const submitDeadlineMs = deps.timeouts?.submitDeadlineMs ?? putTimeoutMs + 120_000;
@@ -618,7 +573,16 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
   const observeGetTimeoutMs = deps.timeouts?.observeGetTimeoutMs ?? 10_000;
   const stackEnrichTimeoutMs = deps.timeouts?.stackEnrichTimeoutMs ?? 5000;
 
-  const operationsOf = async (opsKey: string): Promise<MergeOperationView[]> => {
+  /** `view` as an answer carries it (`wireMergeOp`); left out for a PR no locator names. */
+  const wired = (view: MergeOperationRead): MergeOperationView | undefined =>
+    wireMergeOp(deps.host, view);
+  const wiredAll = (views: readonly MergeOperationRead[]): MergeOperationView[] =>
+    views.flatMap((view) => {
+      const one = wired(view);
+      return one === undefined ? [] : [one];
+    });
+
+  const operationsOf = async (opsKey: string): Promise<MergeOperationRead[]> => {
     try {
       return await deps.mergeOps.viewsFor(opsKey);
     } catch (error) {
@@ -641,9 +605,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
           "in_flight",
           "a merge of this pull request is already running",
           undefined,
-          {
-            operation: view,
-          },
+          { operation: wired(view) },
         );
       }
       if (blocking === "outcome_unknown") {
@@ -651,49 +613,31 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
           "outcome_unknown",
           "an earlier merge's outcome is unknown — check it on GitHub, then dismiss it",
           undefined,
-          { operation: view },
+          { operation: wired(view) },
         );
       }
     }
   };
 
-  const readBox = async (
+  const readGate = async (
     ref: PrRef,
-    repo: string,
-    number: number,
+    change: ChangeOperations,
     base: string,
-    gh: GitHub,
-    expectedPrId?: string,
-  ): Promise<githubModule.MergeBoxWire> => {
-    const wire = await gh.mergeBoxFor(
-      repo,
-      number,
-      base,
-      expectedPrId ? { expectedPrId } : undefined,
-    );
-    if (wire.repository !== null && wire.repository !== undefined) {
-      const targetBranch = wire.effectiveTarget ?? wire.repository.pullRequest?.baseRefName ?? base;
-      const exists = wire.repository.mergeQueue !== null;
-      deps.poller.recordQueueTarget(ref, targetBranch, exists);
-    }
-    return wire;
+  ): Promise<MergeGateRead> => {
+    const read = await change.mergeGate(base);
+    if (read.queue !== null)
+      deps.poller.recordQueueTarget(ref, read.queue.branch, read.queue.exists);
+    return read;
   };
 
   const readStartGate = async (
     session: Session,
     ref: PrRef,
     input: { action: MergeStartAction; pin: string; expectedHeadOid: string; method?: MergeMethod },
-    gh: GitHub,
-  ): Promise<{ box: MergeBoxPayload; wire: githubModule.MergeBoxWire }> => {
-    const wire = await readBox(
-      ref,
-      session.repo,
-      session.pr.number,
-      session.pr.baseRefName,
-      gh,
-      session.pr.id,
-    );
-    const box = deriveMergeBox(wire, deps.poller.checks(ref), { mergeDisabled: false });
+    change: ChangeOperations,
+  ): Promise<MergeGate> => {
+    const read = await readGate(ref, change, session.pr.baseBranch);
+    const box = read.boxFor(deps.poller.checks(ref), { mergeDisabled: false });
     const gate = { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState };
     if (box.prState !== "OPEN" || box.isDraft || box.gate === "dirty") {
       throw new MergeRefused(
@@ -732,10 +676,10 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         gate,
       );
     }
-    return { box, wire };
+    return { box, read };
   };
 
-  const operationView = async (opsKey: string, opId: string): Promise<MergeOperationView> => {
+  const operationView = async (opsKey: string, opId: string): Promise<MergeOperationRead> => {
     const view = (await deps.mergeOps.viewsFor(opsKey)).find(
       (candidate) => candidate.opId === opId,
     );
@@ -746,15 +690,16 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
   const submitMerge = async (
     session: Session,
     ref: PrRef,
-    gate: { box: MergeBoxPayload; wire: githubModule.MergeBoxWire },
+    gate: MergeGate,
     input: MergeRequestBody,
     gh: GitHub,
+    change: ChangeOperations,
   ): Promise<MergeResultPayload> => {
-    const opsKey = prKeyOf(ref);
+    const opsKey = legacyKeyAsGiven(ref);
     const opId = deps.mergeOpStore.newOpId();
     const startedAt = deps.now();
     const stacked = gate.box.stack !== null;
-    const pullRequestId = pullRequestIdOf(gate.wire) ?? session.pr.id;
+    const pullRequestId = gate.read.changeId ?? session.pr.id;
     const queued = input.action === "enqueue";
     const bypass = input.action === "bypass_merge";
     const text = {
@@ -767,7 +712,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       submitDeadline: new Date(startedAt + submitDeadlineMs).toISOString(),
       clientToken: input.clientToken,
       pin: input.pin,
-      target: gate.wire.effectiveTarget ?? gate.box.baseRefName,
+      target: gate.read.target ?? gate.box.baseRefName,
       stacked,
       mergeSet: gate.box.stack?.mergeSet ?? [
         { number: ref.number, nodeId: pullRequestId, headOid: input.expectedHeadOid },
@@ -781,10 +726,11 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         deleteBranch: input.deleteBranch,
       },
       ...startedByOf(gh),
+      ...(session.pr.url ? { prUrl: session.pr.url } : {}),
     });
     await deps.mergeOps.publishChanged(opsKey);
 
-    const request: githubModule.MergeAsyncInput =
+    const request: MergeRequest =
       queued || input.method === undefined
         ? { action: "merge_queue", sha: input.expectedHeadOid }
         : {
@@ -794,7 +740,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
             bypass,
             ...text,
           };
-    let response: githubModule.AsyncMergeResponse | null = null;
+    let submission: MergeSubmission | null = null;
     let recorded = false;
     const record = async (override?: MergeOpSubmitted): Promise<void> => {
       if (recorded) return;
@@ -802,7 +748,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       await deps.mergeOpStore.writeSubmitted(
         opsKey,
         opId,
-        override ?? submittedRecord(response, new Date(deps.now()).toISOString()),
+        override ?? submittedRecord(submission, new Date(deps.now()).toISOString()),
       );
     };
     const recordRejectedAccountChanged = async (err: AccountChangedError): Promise<never> => {
@@ -817,18 +763,16 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       throw err;
     };
 
-    let location: { repo: string; number: number };
     try {
-      const lease = await gh.lease();
-      location = await gh.resolvePrLocation(lease, pullRequestId);
+      await change.relocate();
     } catch (err) {
       if (err instanceof AccountChangedError) {
         return await recordRejectedAccountChanged(err);
       }
-      const classified = classifyMergeError(err);
+      const classified = mergeFailureOf(err);
       await record({
         outcome: "rejected",
-        httpStatus: err instanceof GitHubApiError ? err.status : 409,
+        httpStatus: httpStatusOf(err),
         details: { message: classified.message, code: classified.code },
         origin: "ours",
         detectedAt: new Date(deps.now()).toISOString(),
@@ -840,29 +784,19 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     try {
       await deps.withOwnMutation(ref, async () => {
         try {
-          response = await gh.mergeAsync(location, request, {
-            timeoutMs: putTimeoutMs,
-          });
+          submission = await change.merge(request, { timeoutMs: putTimeoutMs });
         } catch (err) {
           if (err instanceof AccountChangedError) throw err;
-          if (
-            err instanceof GitHubNetworkError ||
-            err instanceof GitHubTimeoutError ||
-            err instanceof GitHubAbortError
-          ) {
-            // No HTTP answer (timeout, network): recorded as indeterminate.
-          } else {
-            const classified = classifyMergeError(err);
-            await record({
-              outcome: "rejected",
-              httpStatus: err instanceof GitHubApiError ? err.status : 409,
-              details: { message: classified.message, code: classified.code },
-              origin: "ours",
-              detectedAt: new Date(deps.now()).toISOString(),
-            });
-            await deps.mergeOps.publishChanged(opsKey);
-            throw err;
-          }
+          const classified = mergeFailureOf(err);
+          await record({
+            outcome: "rejected",
+            httpStatus: httpStatusOf(err),
+            details: { message: classified.message, code: classified.code },
+            origin: "ours",
+            detectedAt: new Date(deps.now()).toISOString(),
+          });
+          await deps.mergeOps.publishChanged(opsKey);
+          throw err;
         }
         await record();
         await deps.acknowledgeOwnUpdateBounded(ref);
@@ -904,11 +838,13 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       view = await operationView(opsKey, opId);
     }
     if (view.state === "failed") {
-      const refusal =
-        view.result?.code !== undefined
-          ? { code: view.result.code, message: view.result.message ?? "the merge failed" }
-          : classifyMergeError(new Error(view.result?.message ?? "the merge failed"));
-      throw new MergeRefused(refusal.code, refusal.message, undefined, { operation: view });
+      const files = (await deps.mergeOpStore.list(opsKey)).find((op) => op.opId === opId);
+      throw new MergeRefused(
+        (files && failureCodeOf(files)) ?? "unknown",
+        view.result?.message ?? "the merge failed",
+        undefined,
+        { operation: wired(view) },
+      );
     }
 
     let deletion: BranchDeletion = { deleted: false };
@@ -916,7 +852,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       deletion = await deps.withOwnMutation(ref, async () => {
         const outcome =
           view.state === "merged" && view.origin === "ours" && !stacked
-            ? await deleteMergedHeadRef(gh, gate, input)
+            ? await deleteMergedHeadRef(change, gate, input)
             : { deleted: false };
         await deps.acknowledgeOwnUpdateBounded(ref);
         return outcome;
@@ -924,7 +860,8 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     }
     return {
       checks: withStackTrunkLifecycle(deps.poller.checks(ref), gate.box.stack),
-      operation: view,
+      // The request named this PR by its locator, so its operation has one.
+      operation: wired(view) ?? unreachableUnlocated(view.prKey),
       branchDeleted: deletion.deleted,
       ...(deletion.error !== undefined && { branchDeleteError: deletion.error }),
     };
@@ -942,7 +879,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     run: () => Promise<T>,
   ): Promise<T> => {
     const refList = Array.isArray(refs) ? refs : [refs];
-    const keys = [...new Set(refList.map(refKey))];
+    const keys = [...new Set(refList.map(legacyKey))];
     for (const key of keys) {
       if (mergesInFlight.has(key)) throw new MergeRefused("in_flight", inFlightMessage);
     }
@@ -954,7 +891,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     }
     try {
       for (const r of refList) {
-        await admitStart(prKeyOf(r));
+        await admitStart(legacyKeyAsGiven(r));
       }
       return await run();
     } finally {
@@ -968,10 +905,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     session: Session,
     ref: PrRef,
     input: B,
-    mutate: (
-      gate: { box: MergeBoxPayload; wire: githubModule.MergeBoxWire },
-      input: B,
-    ) => Promise<T>,
+    mutate: (gate: MergeGate, input: B) => Promise<T>,
     gh: GitHub,
   ): Promise<T> => {
     if (deps.mergeDisabled()) throw new MergeDisabledError();
@@ -981,35 +915,45 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       gh,
       "a merge of this pull request is already running",
       async () => {
-        const gate = await readStartGate(session, ref, input, gh);
+        const gate = await readStartGate(session, ref, input, sessionChange(gh, session));
         return await mutate(gate, input);
       },
     );
   };
 
-  /** One `updatePullRequestBranch` on one PR's branch, then the wait for its new head. */
+  /** One branch update of one PR, then the wait for its new head. */
   const updateLayer = async (input: {
-    gh: GitHub;
+    /** The layer's operations, through the client the write was admitted with. */
+    change: ChangeOperations;
     /** The PR whose box this is: its head is acknowledged into the poller. */
     ref: PrRef;
     /** `ref`'s session, which the write was admitted for: other layers' waits read as it. */
     session: Session;
-    /** `headRefId` is only read for layers other than `ref`, whose wait watches the branch tip. */
-    layer: { number: number; pullRequestId: string; headRefOid: string; headRefId: string | null };
-    method: UpdateBranchMethod;
+    /** `headBranch` is only read for layers other than `ref`, whose wait watches the branch tip. */
+    layer: {
+      number: number;
+      changeId: string | null;
+      headRefOid: string;
+      headBranch: string | null;
+    };
+    /** Brings the layer up to date by `method`, or rebases it as a layer of its stack. */
+    update: { method: UpdateBranchMethod } | "stack";
     deadline: number;
   }): Promise<
     { outcome: "landed"; headRefOid: string } | { outcome: "pending" } | { outcome: "up_to_date" }
   > => {
     try {
-      await input.gh.updatePullRequestBranch({
-        pullRequestId: input.layer.pullRequestId,
-        expectedHeadOid: input.layer.headRefOid,
-        updateMethod: input.method,
-      });
+      if (input.update === "stack") {
+        await input.change.rebaseStackLayer({ expectedHeadOid: input.layer.headRefOid });
+      } else {
+        await input.change.updateBranch({
+          expectedHeadOid: input.layer.headRefOid,
+          method: input.update.method,
+        });
+      }
     } catch (error) {
       if (error instanceof AccountChangedError) throw error;
-      const classified = classifyGraphqlMergeError(error);
+      const classified = mergeFailureOf(error);
       if (classified.code === "already_up_to_date") {
         return { outcome: "up_to_date" };
       }
@@ -1022,7 +966,8 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         ? await deps.acknowledgeHeadMove(input.ref, input.layer.headRefOid, input.deadline)
         : await deps.waitForRefMove(
             input.session,
-            input.layer.headRefId!,
+            { number: input.layer.number, changeId: input.layer.changeId },
+            input.layer.headBranch!,
             input.layer.headRefOid,
             input.deadline,
           );
@@ -1035,30 +980,29 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
 
   return {
     read: async (ref: PrRef, { reads, stillServes }: MergeReadAs): Promise<MergeReadPayload> => {
-      const opsKey = prKeyOf(ref);
+      const opsKey = legacyKeyAsGiven(ref);
       const operations = await operationsOf(opsKey);
       const session = deps.sessions.peek(ref);
-      const baseGuess = session?.pr.baseRefName ?? "main";
+      const baseGuess = session?.pr.baseBranch ?? "main";
       let box: MergeBoxPayload | null = null;
       let boxError: MergeErrorPayload | null = null;
       if (!deps.isOnline()) {
-        return { box, boxError: { error: "You're offline", code: "offline" }, operations };
+        return {
+          box,
+          boxError: { error: "You're offline", code: "offline" },
+          operations: wiredAll(operations),
+        };
       }
       if (!stillServes()) throw new AccountChangedError("binding moved");
       try {
-        const wire = await readBox(
+        const read = await readGate(
           ref,
-          `${ref.owner}/${ref.repo}`,
-          ref.number,
+          changeOn(reads, `${ref.owner}/${ref.repo}`, ref.number, session?.pr.id),
           baseGuess,
-          reads,
-          session?.pr.id,
         );
-        if (stackRebaseCandidate(wire, { mergeDisabled: deps.mergeDisabled() })) {
-          wire.stackBehind = await readStackBehind(wire, `${ref.owner}/${ref.repo}`, reads);
-        }
+        await read.readStackBehind({ mergeDisabled: deps.mergeDisabled() });
         const checks = deps.poller.checks(ref);
-        box = deriveMergeBox(wire, checks, {
+        box = read.boxFor(checks, {
           mergeDisabled: deps.mergeDisabled(),
         });
         const observedPrState = checks.prState;
@@ -1079,20 +1023,19 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
           };
         }
       } catch (error) {
-        const classified = classifyMergeError(error);
+        const classified = mergeFailureOf(error);
         boxError = { error: classified.message, code: classified.code };
       }
       if (!stillServes()) throw new AccountChangedError("binding moved");
       if (box !== null && operations.some((view) => isBlockingForAdmission(view) !== null)) {
         box = { ...box, startActions: [], updateBranchOffered: false, stackRebase: null };
       }
-      return { box, boxError, operations };
+      return { box, boxError, operations: wiredAll(operations) };
     },
 
     operations: async (ref: PrRef): Promise<MergeOperationsPayload> => {
-      const opsKey = prKeyOf(ref);
-      const operations = await operationsOf(opsKey);
-      return { operations };
+      const opsKey = legacyKeyAsGiven(ref);
+      return { operations: wiredAll(await operationsOf(opsKey)) };
     },
 
     startMerge: async (
@@ -1107,7 +1050,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         session,
         ref,
         input,
-        (gate, valid) => submitMerge(session, ref, gate, valid, gh),
+        (gate, valid) => submitMerge(session, ref, gate, valid, gh, sessionChange(gh, session)),
         gh,
       );
     },
@@ -1124,12 +1067,10 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         session,
         ref,
         input,
-        async (gate, valid) => {
-          const pullRequestId = pullRequestIdOf(gate.wire) ?? session.pr.id;
+        async (_gate, valid) => {
           const autoMerge = await deps.withOwnMutation(ref, async () => {
-            const result = await gh
-              .enablePullRequestAutoMerge({
-                pullRequestId,
+            const result = await sessionChange(gh, session)
+              .enableAutoMerge({
                 expectedHeadOid: valid.expectedHeadOid,
                 ...(valid.action === "enable_auto_merge" && {
                   mergeMethod: valid.method,
@@ -1158,20 +1099,13 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       if (deps.mergeDisabled()) throw new MergeDisabledError();
       deps.requireOnline();
 
-      const { gh } = options;
+      const change = sessionChange(options.gh, session);
 
-      const wire = await readBox(
-        ref,
-        session.repo,
-        session.pr.number,
-        session.pr.baseRefName,
-        gh,
-        session.pr.id,
-      );
-      const box = deriveMergeBox(wire, deps.poller.checks(ref), { mergeDisabled: false });
+      const read = await readGate(ref, change, session.pr.baseBranch);
+      const box = read.boxFor(deps.poller.checks(ref), { mergeDisabled: false });
       const gate = { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState };
       const handler = CANCELS[kind];
-      const ctx: CancelContext = { session, ref, box, wire, gate };
+      const ctx: CancelContext = { session, ref, box, read, gate };
 
       const refusal = handler.refuse(ctx);
       if (refusal !== null) throw refusal;
@@ -1180,7 +1114,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       if (done !== null) return done;
 
       return await deps.withOwnMutation(ref, async () => {
-        const result = await handler.act(ctx, deps, gh);
+        const result = await handler.act(ctx, deps, change);
         await deps.acknowledgeOwnUpdate(ref);
         return result;
       });
@@ -1201,16 +1135,9 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         options.gh,
         "an update or merge of this pull request is already running",
         async () => {
-          const { gh } = options;
-          const wire = await readBox(
-            ref,
-            session.repo,
-            session.pr.number,
-            session.pr.baseRefName,
-            gh,
-            session.pr.id,
-          );
-          const box = deriveMergeBox(wire, deps.poller.checks(ref), {
+          const change = sessionChange(options.gh, session);
+          const read = await readGate(ref, change, session.pr.baseBranch);
+          const box = read.boxFor(deps.poller.checks(ref), {
             mergeDisabled: false,
           });
           const gate = { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState };
@@ -1231,19 +1158,18 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
             );
           }
 
-          const pullRequestId = pullRequestIdOf(wire) ?? session.pr.id;
           const result = await deps.withOwnMutation(ref, async () => {
             return await updateLayer({
-              gh,
+              change,
               ref,
               session,
               layer: {
                 number: ref.number,
-                pullRequestId,
+                changeId: read.changeId,
                 headRefOid: input.expectedHeadOid,
-                headRefId: headRefIdOf(wire),
+                headBranch: read.headBranch,
               },
-              method: input.method,
+              update: { method: input.method },
               deadline: deps.now() + MERGE_ACK_TIMEOUT_MS,
             });
           });
@@ -1268,25 +1194,16 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       deps.requireOnline();
 
       const { gh } = options;
-      const wire = await readBox(
-        ref,
-        session.repo,
-        session.pr.number,
-        session.pr.baseRefName,
-        gh,
-        session.pr.id,
-      );
-      if (stackRebaseCandidate(wire, { mergeDisabled: false })) {
-        wire.stackBehind = await readStackBehind(wire, session.repo, gh);
-      }
+      const read = await readGate(ref, sessionChange(gh, session), session.pr.baseBranch);
+      await read.readStackBehind({ mergeDisabled: false });
 
-      const unmerged = unmergedStackLayers(wire);
+      const unmerged = read.stackLayers;
       const lockRefs =
         unmerged.length > 0
           ? unmerged.map((l) => ({
               owner: ref.owner,
               repo: ref.repo,
-              number: l.pullRequest.number,
+              number: l.number,
             }))
           : [ref];
 
@@ -1295,7 +1212,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         gh,
         "a rebase or merge of this pull request is already running",
         async () => {
-          const box = deriveMergeBox(wire, deps.poller.checks(ref), {
+          const box = read.boxFor(deps.poller.checks(ref), {
             mergeDisabled: false,
           });
           const gate = { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState };
@@ -1318,9 +1235,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
           }
 
           const lowestBehind = box.stackRebase.behind[0]!;
-          const startIndex = unmerged.findIndex(
-            (l) => l.pullRequest.number === lowestBehind.number,
-          );
+          const startIndex = unmerged.findIndex((l) => l.number === lowestBehind.number);
           const cascadeLayers = startIndex >= 0 ? unmerged.slice(startIndex) : unmerged;
 
           const rebased: number[] = [];
@@ -1331,20 +1246,20 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
             // Every wait below is capped by `cascadeDeadline`; a wait that runs
             // out stops the cascade at the layer it was waiting on.
             for (const layer of cascadeLayers) {
-              const layerNumber = layer.pullRequest.number;
+              const layerNumber = layer.number;
               let layerResult: Awaited<ReturnType<typeof updateLayer>>;
               try {
                 layerResult = await updateLayer({
-                  gh,
+                  change: changeOn(gh, session.repo, layerNumber, layer.changeId),
                   ref,
                   session,
                   layer: {
                     number: layerNumber,
-                    pullRequestId: layer.pullRequest.id!,
-                    headRefOid: layer.pullRequest.headRefOid!,
-                    headRefId: layer.pullRequest.headRef?.id ?? null,
+                    changeId: layer.changeId,
+                    headRefOid: layer.headOid,
+                    headBranch: layer.headBranch,
                   },
-                  method: "REBASE",
+                  update: "stack",
                   deadline: cascadeDeadline,
                 });
               } catch (error) {
@@ -1388,7 +1303,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       if (opId.length > 64 || revision.length > 64) {
         throw new BadRequest("opId and revision are short ids");
       }
-      const opsKey = prKeyOf(ref);
+      const opsKey = legacyKeyAsGiven(ref);
       const view = (await operationsOf(opsKey)).find((candidate) => candidate.opId === opId);
       const settled =
         view !== undefined &&
@@ -1402,7 +1317,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     },
 
     ownMergeState: async (ref: PrRef): Promise<OwnMergeState | null> => {
-      const views = await deps.mergeOps.viewsFor(prKeyOf(ref)).catch(() => []);
+      const views = await deps.mergeOps.viewsFor(legacyKeyAsGiven(ref)).catch(() => []);
       const active = views.find(
         (view) =>
           view.origin === "ours" && (view.state === "submitting" || view.state === "pending"),

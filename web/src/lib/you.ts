@@ -5,7 +5,7 @@
 // read exactly as before. Pure, so the activity dot (imported by the store)
 // can read it; the hook over the auth answer is `useYou` (`queries/auth.ts`).
 
-import type { AuthPayload } from "@purr/api-types";
+import type { AuthPayload, PrRefPayload } from "@purr/api-types";
 import { sameLogin } from "./author.ts";
 
 /** The empty set: nobody is you (no signed-in viewer). */
@@ -30,6 +30,23 @@ export const youOf = (auth: AuthPayload | undefined, viewer: string | null): rea
     ONE_LOGIN.set(viewer, one);
   }
   return one;
+};
+
+/**
+ * Who counts as "you" for `ref`: when `auth.subjects` and `ref.subjectsKey` are both present,
+ * the server's subject set for that provider (or `NO_ONE` when the provider declared none);
+ * otherwise `youOf(auth, viewer)`. Referentially stable across calls for equal inputs.
+ */
+export const subjectsFor = (
+  auth: AuthPayload | undefined,
+  ref: Pick<PrRefPayload, "subjectsKey"> | null | undefined,
+  viewer: string | null,
+): readonly string[] => {
+  const key = ref?.subjectsKey;
+  if (auth?.subjects !== undefined && key !== undefined) {
+    return auth.subjects[key] ?? NO_ONE;
+  }
+  return youOf(auth, viewer);
 };
 
 /** `sameLogin` against any login in the set; false for an empty set or a null login. */

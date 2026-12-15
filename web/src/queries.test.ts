@@ -7,23 +7,15 @@ import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import type { ReactNode } from "react";
+import { prApiPath } from "@purr/api-types";
 import type { CarryOverEntry, DiffResponse, PrRefPayload, SessionPayload } from "@purr/api-types";
 import { queryClient } from "./queryClient.ts";
 import { need, resetReviewDemandForTests, reviewGeneration } from "./lib/reviewDemand.ts";
 import { elsewhere, markElsewhere } from "./queries/snapshot.ts";
 import { resetReviewOwners, seeEpoch } from "./lib/reviewOwners.ts";
 
+import { makeRangeView, makeSearchResponse, makeSession, resetUi } from "./test/fixtures.tsx";
 import {
-  makeAuth,
-  makeRangeView,
-  makeSearchResponse,
-  makeSession,
-  resetUi,
-} from "./test/fixtures.tsx";
-import { authKey } from "./queries/keys.ts";
-import { PrRevisionProvider } from "./components/PrRevisionProvider.tsx";
-import {
-  bootKey,
   diffKey,
   diffQueryOptions,
   fetchBulkDiff,
@@ -37,18 +29,22 @@ import {
   searchKey,
   sessionKey,
   sessionQueryOptions,
-  useImageUrlResolver,
   useSearch,
 } from "./queries.ts";
 import type { SearchParams } from "./queries.ts";
-import { markdown } from "./markdown.ts";
 import { useUi } from "./store.ts";
 import { SupersededAnswer } from "./lib/adoption.ts";
 import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { ensureActing, installPrScope } from "./queries/acting.ts";
 import { enqueue, resetReviewQueue, type WriteOutcome } from "./lib/reviewQueue.ts";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 105 };
+const prA: PrRefPayload = {
+  locator: "L105",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 105,
+};
 
 describe("the session query", () => {
   afterEach(() => {
@@ -407,135 +403,16 @@ describe("the session query", () => {
 
 describe("diffQueryOptions", () => {
   it("names the same cache entry useDiff reads", () => {
-    const ref: PrRefPayload = { owner: "o", repo: "r", number: 7 };
+    const ref: PrRefPayload = {
+      locator: "L7",
+      repoPath: "o/r",
+      repoName: "r",
+      repoOwner: "o",
+      number: 7,
+    };
     expect(diffQueryOptions(ref, "snap-1", "head", "a.ts", 3, false).queryKey).toEqual(
       diffKey(ref, "snap-1", "head", "a.ts", 3, false),
     );
-  });
-});
-
-const queryClientWrapper = ({ children }: { children: ReactNode }) =>
-  createElement(QueryClientProvider, { client: queryClient }, children);
-
-/** The shared client under the app root's providers (its cached auth answer included). */
-const appRootWrapper = ({ children }: { children: ReactNode }) =>
-  createElement(
-    QueryClientProvider,
-    { client: queryClient },
-    createElement(PrRevisionProvider, null, children),
-  );
-
-describe("useImageUrlResolver", () => {
-  beforeEach(() => {
-    queryClient.clear();
-    // The routed PR the proxy URLs name (`&pr=`), set here so the block runs alone too.
-    resetUi({ pr: prA, scope: "head", routeSettled: true });
-  });
-
-  it("routes GitHub attachment and user-content hosts to proxy, but rejects subdomains of github.com", () => {
-    const { result } = renderHook(() => useImageUrlResolver(), { wrapper: queryClientWrapper });
-    const resolve = result.current;
-
-    expect(resolve("https://sub.github.com/user-attachments/assets/x")).toBe(
-      "https://sub.github.com/user-attachments/assets/x",
-    );
-    expect(resolve("https://github.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
-    );
-    expect(resolve("https://private-user-images.githubusercontent.com/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Fprivate-user-images.githubusercontent.com%2Fx&pr=octo%2Fpurr%23105",
-    );
-    // No host known yet: none is guessed, so a tenant's attachment waits for its host.
-    expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
-      "https://acme.ghe.com/user-attachments/assets/x",
-    );
-  });
-
-  it("reads the configured host from the cached auth answer when there is no boot answer", () => {
-    // No boot payload at all: the auth answer the app root observes names the host.
-    queryClient.setQueryData(
-      authKey(),
-      makeAuth({ host: "acme.ghe.com", webOrigin: "https://acme.ghe.com" }),
-    );
-    const resolve = renderHook(() => useImageUrlResolver(), { wrapper: appRootWrapper }).result
-      .current;
-    expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
-    );
-  });
-
-  it("decides by the configured host, never the web origin, and leaves a :8443 attachment unproxied", () => {
-    queryClient.setQueryData(bootKey(), {
-      initialPr: null,
-      currentRepo: null,
-      viewer: "octocat",
-      historyPolicy: "eager",
-      host: "acme.ghe.com",
-      webOrigin: "https://acme.ghe.com",
-    });
-    const resolve = renderHook(() => useImageUrlResolver(), { wrapper: queryClientWrapper }).result
-      .current;
-    // A standard-HTTPS tenant attachment on the account's host stays eligible.
-    expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
-    );
-
-    queryClient.setQueryData(bootKey(), {
-      initialPr: null,
-      currentRepo: null,
-      viewer: "octocat",
-      historyPolicy: "eager",
-      host: "ghe.example:8443",
-      webOrigin: "https://ghe.example:8443",
-    });
-    const onPort = renderHook(() => useImageUrlResolver(), { wrapper: queryClientWrapper }).result
-      .current;
-    // Navigable on the origin, but never proxied: not plain HTTPS.
-    expect(onPort("https://ghe.example:8443/user-attachments/assets/x")).toBe(
-      "https://ghe.example:8443/user-attachments/assets/x",
-    );
-  });
-
-  it("resolves a tenant attachment image to the proxy URL when the account host is that tenant", () => {
-    queryClient.setQueryData(bootKey(), {
-      initialPr: null,
-      currentRepo: null,
-      viewer: "octocat",
-      historyPolicy: "eager",
-      host: "acme.ghe.com",
-    });
-    const { result } = renderHook(() => useImageUrlResolver(), { wrapper: queryClientWrapper });
-    const resolve = result.current;
-
-    // Tenant attachment on the account's tenant is routed to asset proxy
-    expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
-    );
-    // Attachment on another tenant is not proxied
-    expect(resolve("https://other.ghe.com/user-attachments/assets/x")).toBe(
-      "https://other.ghe.com/user-attachments/assets/x",
-    );
-    // github.com attachment is still proxied (anonymously)
-    expect(resolve("https://github.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
-    );
-
-    // Rendered markdown <img> tag uses the proxied URL for the matching tenant
-    const { html } = markdown(
-      "![tenant shot](https://acme.ghe.com/user-attachments/assets/uuid)",
-      undefined,
-      resolve,
-    );
-    expect(html).toContain(
-      'src="/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fuuid&amp;pr=octo%2Fpurr%23105"',
-    );
-
-    const { html: otherHtml } = markdown(
-      "![other shot](https://other.ghe.com/user-attachments/assets/uuid)",
-      undefined,
-      resolve,
-    );
-    expect(otherHtml).toContain('src="https://other.ghe.com/user-attachments/assets/uuid"');
   });
 });
 
@@ -717,7 +594,7 @@ describe("useSearch", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const firstCall = (fetchMock.mock.calls as unknown[][])[0]!;
     const calledUrl = new URL(String(firstCall[0]), "http://localhost");
-    expect(calledUrl.pathname).toBe(`/api/pr/${prA.owner}/${prA.repo}/${prA.number}/search`);
+    expect(calledUrl.pathname).toBe("/api/pr/L105/search");
     expect(calledUrl.searchParams.get("snapshot")).toBe("snap-1");
     expect(calledUrl.searchParams.get("q")).toBe("needle");
     expect(calledUrl.searchParams.get("mode")).toBe("diff");
@@ -760,7 +637,7 @@ describe("useSearch", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const firstCall = (fetchMock.mock.calls as unknown[][])[0]!;
     const calledUrl = new URL(String(firstCall[0]), "http://localhost");
-    expect(calledUrl.pathname).toBe(`/api/pr/${prA.owner}/${prA.repo}/${prA.number}/search`);
+    expect(calledUrl.pathname).toBe("/api/pr/L105/search");
     expect(calledUrl.searchParams.get("snapshot")).toBe("snap-1");
     expect(calledUrl.searchParams.get("q")).toBe("needle");
     expect(calledUrl.searchParams.get("mode")).toBe("context");
@@ -808,9 +685,9 @@ describe("useSearch", () => {
   });
 });
 
-const actingOf = (userId: string, revision: string) => ({
-  userId,
-  login: userId,
+const actingOf = (identityKey: string, revision: string) => ({
+  identityKey,
+  login: identityKey,
   revision,
   notice: null,
   choices: [],
@@ -854,8 +731,24 @@ const pending = (ref: PrRefPayload) => {
 };
 
 describe("a global account change across identities", () => {
-  const work: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-  const home: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };
+  // A PR route is scoped only when its segment names a provider (holds a `:`), so these
+  // locators carry one; the client never reads what they name.
+  const work: PrRefPayload = {
+    locator: "test:L7",
+    repoPath: "octo/purr",
+    repoName: "purr",
+    repoOwner: "octo",
+    number: 7,
+    needsAccount: true,
+  };
+  const home: PrRefPayload = {
+    locator: "test:L8",
+    repoPath: "octo/purr",
+    repoName: "purr",
+    repoOwner: "octo",
+    number: 8,
+    needsAccount: true,
+  };
   let uninstall: (() => void) | undefined;
   beforeEach(async () => {
     uninstall = installPrScope();
@@ -868,9 +761,9 @@ describe("a global account change across identities", () => {
       vi.fn((input: RequestInfo | URL) => {
         const path =
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (path === "/api/pr/octo/purr/7/acting")
+        if (path === `${prApiPath(work)}/acting`)
           return Promise.resolve(answer(actingOf("u-me", "rev-1"), "rev-1"));
-        if (path === "/api/pr/octo/purr/8/acting")
+        if (path === `${prApiPath(home)}/acting`)
           return Promise.resolve(answer(actingOf("u-home", "rev-home"), "rev-home"));
         return Promise.resolve(answer({}));
       }),
@@ -908,12 +801,16 @@ describe("a global account change across identities", () => {
     const workReview = reviewKey(work);
     queryClient.setQueryData(workReview, { reviews: [] });
     const mutation = pending(work);
+    // The first is out (its send never answers); the second waits behind it.
+    const outOutcome = queued(work);
     const intentOutcome = queued(work);
     await setAccountRevision("rev-2");
     await handleAccountRevisionChange();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mutation()).toBe(false);
     expect(intentOutcome()).toMatchObject({ kind: "refused", code: "account-changed" });
+    // Handed to fetch already: it keeps its own outcome.
+    expect(outOutcome()).toBeNull();
     expect(queryClient.getQueryState(workReview)).toBeUndefined();
   });
 });

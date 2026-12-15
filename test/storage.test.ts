@@ -4,6 +4,8 @@
 // filesystem so `utimesSync` can backdate a fake clone's `FETCH_HEAD`
 // exactly like `test/core.test.ts` backdates a state file.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -58,7 +60,7 @@ const createStorageJanitorScoped = (options: Partial<StorageJanitorOptions> = {}
 import { save } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { createSessionManager as createManager } from "../src/sessions.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { withLedger, testOwners } from "./helpers/ledger.ts";
 
 /** The manager under test, on its own owner registry (a temp state directory, no file locks). */
@@ -77,7 +79,11 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
     },
     cache,
     owners ?? testOwners(),
-    { youLogins: () => undefined, scope: createDisposerScope() },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      scope: createDisposerScope(),
+    },
   );
 
 /** Not root: `chmod 555` actually restricts, so the permission-failure tests are meaningful. */
@@ -980,14 +986,14 @@ void test("N3: onCloneComplete logs one stderr line per failed eviction — its 
   );
 });
 
-const fakeSession = (dir: string, gh?: FakeGitHub): Session => {
+const fakeSession = (dir: string, gh?: FakeGitHub): GitHubSession => {
   const scope = createDisposerScope();
   const account = gh?.account ?? fakeAccount();
   return {
     repo: "o/r",
     // Only identity matters to the manager here; the PR body is never read.
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double, same convention as test/sessions.test.ts
-    pr: { number: 1 } as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ number: 1 } as unknown as Parameters<typeof sessionChangeOf>[0]),
     head: "head",
     base: "base",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
@@ -995,7 +1001,14 @@ const fakeSession = (dir: string, gh?: FakeGitHub): Session => {
     owner: { scope, account },
     account,
     ...(gh
-      ? { deps: { github: gh.github, connectivity: gh.connectivity, youLogins: () => undefined } }
+      ? {
+          deps: {
+            github: gh.github,
+            connectivity: gh.connectivity,
+            youLogins: () => undefined,
+            capabilities: PROVIDER_COLUMNS.github,
+          },
+        }
       : {}),
   };
 };
@@ -1041,8 +1054,8 @@ void test("createStorageJanitor protects GHES mid-clone sessions via account hos
 
   const ref = { owner: "o", repo: "ghes-repo", number: 1 };
 
-  let resolveOpen!: (s: Session) => void;
-  const openPromise = new Promise<Session>((resolve) => {
+  let resolveOpen!: (s: GitHubSession) => void;
+  const openPromise = new Promise<GitHubSession>((resolve) => {
     resolveOpen = resolve;
   });
 

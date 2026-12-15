@@ -1,14 +1,21 @@
 import { test, type TestContext } from "node:test";
+import { editSessionPr, sessionChangeOf } from "./helpers/sessionChange.ts";
+import { withoutCursor } from "../src/providers/operations.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { ensureLocalChangeDir } from "../src/providers/local/namespace.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
+import { recordGitLaunches } from "./helpers/gitSpawnLog.ts";
 import { join } from "node:path";
 
 import type {
@@ -18,8 +25,9 @@ import type {
   ReviewThreadPayload,
 } from "@purr/api-types";
 
-import type { PullRequest, StatusCheckRollupItem } from "../src/github.ts";
-import type { Session } from "../src/review.ts";
+import type { PullRequest } from "../src/github.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { splitReviewPayload } from "../src/prLayers.ts";
 import * as sessionCache from "../src/sessionCache.ts";
@@ -98,7 +106,7 @@ const writerDeps = (
 ): sessionCache.SessionWriterDeps => ({ ...deps, account });
 
 const testWriterContext = (
-  session: Session,
+  session: GitHubSession,
   viewerStale = false,
 ): sessionCache.SessionWriteContext => {
   const curState = session.account?.state();
@@ -114,15 +122,15 @@ const makeFakeSession = (
   repo: string,
   number: number,
   dir: string,
-  extra?: Partial<Session>,
-): Session => {
+  extra?: Partial<GitHubSession>,
+): GitHubSession => {
   const owner = extra?.owner ?? {
     scope: createDisposerScope(),
     account: extra?.account ?? defaultAccount,
   };
   return {
     repo,
-    pr: fakePullRequest(repo, number),
+    ...sessionChangeOf(fakePullRequest(repo, number)),
     head: "1111111111111111111111111111111111111111",
     base: "0000000000000000000000000000000000000000",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -196,10 +204,10 @@ void test("saveSession and loadSession round-trip session data and review payloa
   const cloneDir = tmpDir(t, "purr-repo-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
 
-  const fakeChecks = new Map<string, StatusCheckRollupItem[] | null>([
+  const fakeChecks = new Map<string, CommitCheck[] | null>([
     [
       "1111111111111111111111111111111111111111",
-      [{ __typename: "CheckRun", name: "ci", conclusion: "SUCCESS" }],
+      [{ kind: "run", name: "ci", conclusion: "SUCCESS" }],
     ],
   ]);
 
@@ -266,6 +274,88 @@ void test("saveSession and loadSession round-trip session data and review payloa
   assert.equal(restored.session.commitChecks.size, 1);
   assert.deepEqual(restored.session.state, savedState);
   assert.deepEqual(restored.reviewPayload, fakeReview);
+});
+
+void test("loadSession runs git where a stored alias really leads, from its first probe on", async (t) => {
+  const state = realpathSync(tmpDir(t, "purr-ns-state-"));
+  const cache = realpathSync(tmpDir(t, "purr-ns-cache-"));
+  withEnv(t, { PURR_STATE_DIR: state, PURR_CACHE_DIR: cache });
+  const repoDir = ensureLocalChangeDir("repos", "demo", "sandbox", 1);
+  builderGit("init", "-q", "--bare", repoDir);
+  const alias = join(realpathSync(tmpDir(t, "purr-alias-")), "alias");
+  symlinkSync(repoDir, alias);
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const session = makeFakeSession("octo/widget", 7, alias, {
+    clone: { managed: false, history: "full" },
+  });
+  const deps: SessionCacheDeps = {
+    ...sessionCache.defaultSessionCacheOps,
+    cacheDir: () => cache,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
+  };
+  sessionCache.saveSession(
+    ref,
+    session,
+    { pending: null, threads: [], conversation: [], timeline: [] },
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
+  const launches = recordGitLaunches(t);
+  await sessionCache.loadSession(ref, testLedger(emptyReviewState()), session.account, deps);
+  assert.ok(launches.length > 0);
+  assert.ok(launches[0]?.args.includes("protocol.allow=never"), launches[0]?.args.join(" "));
+});
+
+void test("loadSession reads a check stored before checks had a kind as GitHub reported it", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const oid = "1".repeat(40);
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    readdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
+  };
+  const session = makeFakeSession("octo/widget", 7, cloneDir, {
+    commitChecks: new Map([[oid, [{ kind: "status", context: "ci/legacy", state: "SUCCESS" }]]]),
+  });
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
+  // As an older purr wrote it: GitHub's own context, no kind.
+  const stored = readdirSync(cache, { recursive: true, encoding: "utf8" })
+    .map((name) => join(cache, name))
+    .filter(
+      (path) => path.endsWith(".json") && /"kind":\s*"status"/.test(readFileSync(path, "utf8")),
+    );
+  assert.equal(stored.length, 1);
+  writeFileSync(
+    stored[0]!,
+    readFileSync(stored[0]!, "utf8").replace(/"kind":\s*"status"/, '"__typename": "StatusContext"'),
+  );
+
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    session.account,
+    deps,
+  );
+  if (restored.outcome !== "restored") throw new Error("expected restored");
+  assert.equal(restored.session.commitChecks?.get(oid)?.[0]?.kind, "status");
 });
 
 void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a missing one (a cache written before this field existed) as unknown, may page", async (t) => {
@@ -520,7 +610,7 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     null,
   );
 
-  // Session itself still loads
+  // GitHubSession itself still loads
   const restored = await sessionCache.loadSession(
     ref,
     testLedger(emptyReviewState()),
@@ -580,7 +670,7 @@ void test("loadSession restores review state saved before or after disk cache cr
   // store.load directly loads the pre-existing state
   assert.deepEqual(store.load(ref, 7), preDiskCacheState);
 
-  // Case B: Session was cached by a build after disk caching landed
+  // Case B: GitHubSession was cached by a build after disk caching landed
   const session = makeFakeSession("octo/widget", 7, cloneDir);
   sessionCache.saveSession(
     ref,
@@ -707,8 +797,8 @@ const viewerFacingReview = (canEdit: boolean): ReviewPayload => ({
   ],
 });
 
-const layerChecks: [string, StatusCheckRollupItem[] | null][] = [
-  [HEAD, [{ __typename: "CheckRun", name: "ci", conclusion: "SUCCESS" }]],
+const layerChecks: [string, CommitCheck[] | null][] = [
+  [HEAD, [{ kind: "run", name: "ci", conclusion: "SUCCESS" }]],
 ];
 
 /** Today's (version 2) single-file format, as an older build wrote it. */
@@ -744,10 +834,10 @@ const restoredOrThrow = (result: sessionCache.SessionLoadResult): sessionCache.R
 const readJson = (path: string): Record<string, unknown> => JSON.parse(readFileSync(path, "utf8"));
 
 /** The fields a session file persists, for comparing a restore with what was saved. */
-const persistedFields = (s: Session) => ({
+const persistedFields = (s: GitHubSession) => ({
   snapshotId: s.snapshotId,
   repo: s.repo,
-  pr: s.pr,
+  source: s.source,
   head: s.head,
   base: s.base,
   dir: s.dir,
@@ -888,7 +978,9 @@ void test("v2 file for another principal migrates shared part only", async (t) =
     await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), bob, deps),
   );
   assert.equal(restored.viewerStale, true);
-  assert.deepEqual(restored.session.pr, fakePullRequest("octo/widget", 7));
+  const restoredSource = restored.session.source;
+  assert.ok(restoredSource.provider === "github");
+  assert.deepEqual(restoredSource.pr, fakePullRequest("octo/widget", 7));
   assert.equal(restored.session.head, HEAD);
   assert.deepEqual(restored.session.commitChecks, new Map(layerChecks));
   assert.equal(restored.session.principal, undefined);
@@ -1101,7 +1193,7 @@ void test("a viewer file written against another head or base is ignored", async
   const bob = fakeAccount({ login: "bob", userId: "U_bob" });
   await Promise.all([alice.ready, bob.ready]);
   const deps = layerDeps(cache, cloneDir, alice);
-  const sessionAs = (account: Account, extra: Partial<Session>) =>
+  const sessionAs = (account: Account, extra: Partial<GitHubSession>) =>
     makeFakeSession("octo/widget", 7, cloneDir, {
       account,
       owner: { scope: createDisposerScope(), account },
@@ -1191,7 +1283,7 @@ void test("loadReviewPayload reads only the principal's viewer file at the share
   const bob = fakeAccount({ login: "bob", userId: "U_bob" });
   await Promise.all([alice.ready, bob.ready]);
   const deps = layerDeps(cache, cloneDir, alice);
-  const sessionAs = (account: Account, extra: Partial<Session> = {}) =>
+  const sessionAs = (account: Account, extra: Partial<GitHubSession> = {}) =>
     makeFakeSession("octo/widget", 7, cloneDir, {
       account,
       owner: { scope: createDisposerScope(), account },
@@ -1566,7 +1658,7 @@ void test("a restored session drops a bot author URL that is not on the configur
   const owner = { scope: createDisposerScope(), account };
   const restoreWithAuthorUrl = async (url: string) => {
     const session = makeFakeSession("octo/widget", 7, cloneDir, { owner, account });
-    session.pr = { ...session.pr, author: { is_bot: true, login: "ci", url } };
+    editSessionPr(session, { author: { is_bot: true, login: "ci", url } });
     sessionCache.saveSession(
       ref,
       session,
@@ -1589,13 +1681,63 @@ void test("a restored session drops a bot author URL that is not on the configur
   // A legacy session saved with the synthetic github.com URL: the stale URL goes, and the
   // byline falls back to the configured origin.
   assert.deepEqual(await restoreWithAuthorUrl("https://github.com/apps/ci"), {
-    is_bot: true,
+    isBot: true,
     login: "ci",
   });
   // GitHub's own URL on the origin is kept exactly.
   assert.deepEqual(await restoreWithAuthorUrl("https://ghe.example:8443/apps/acme-ci"), {
-    is_bot: true,
+    isBot: true,
     login: "ci",
     url: "https://ghe.example:8443/apps/acme-ci",
   });
+});
+
+void test("a saved session keeps what it learned since GitHub answered: every commit, no page left, an edited description", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const account = fakeAccount();
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    readdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account },
+  };
+  const session = makeFakeSession("octo/widget", 7, cloneDir, {
+    owner: { scope: createDisposerScope(), account },
+    account,
+  });
+  // GitHub answered the first page, with a next one to read.
+  editSessionPr(session, {
+    body: "as opened",
+    commits: [{ oid: "a".repeat(40) }],
+    commitsEndCursor: "cursor-1",
+  });
+  // Since then: the rest of the commits were read, and the description was edited.
+  session.pr = {
+    ...withoutCursor(session.pr),
+    body: "edited",
+    commits: [{ oid: "a".repeat(40) }, { oid: "b".repeat(40) }],
+  };
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, account),
+    testWriterContext(session),
+  );
+
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the file this test just wrote
+  const saved = readJson(sessionCache.sessionCacheFile(ref, deps)).pr as Record<string, unknown>;
+  assert.equal(saved.body, "edited");
+  assert.deepEqual(saved.commits, [{ oid: "a".repeat(40) }, { oid: "b".repeat(40) }]);
+  assert.equal(saved.commitsEndCursor, undefined);
 });

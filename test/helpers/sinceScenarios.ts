@@ -4,11 +4,13 @@
 // patch lines are the ones GitHub showed (rows 1–2) and the replay produced
 // (rows 3–7), verified live on 2026-09-24.
 
+import { sessionChangeOf } from "./sessionChange.ts";
+import { PROVIDER_COLUMNS } from "../../src/providers/capabilities.ts";
 import { execFileSync } from "node:child_process";
 import { writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { Session } from "../../src/review.ts";
+import type { GitHubSession } from "../../src/review.ts";
 import { withLedger } from "./ledger.ts";
 import { fakeAccount } from "./fakeGitHubEngine.ts";
 
@@ -164,7 +166,7 @@ export const patchLines = (root: string, from: string, to: string): string[] =>
     .filter((line) => /^[+-]/.test(line) && !/^(\+\+\+|---) /.test(line));
 
 /**
- * A test double Session for a since-scenario repo: base and head with optional
+ * A test double GitHubSession for a since-scenario repo: base and head with optional
  * review commits to populate reviewCommits.
  */
 export const sessionFor = (
@@ -172,12 +174,16 @@ export const sessionFor = (
   s: { base: string; head: string },
   reviewCommits: string[],
   scope = createDisposerScope(),
-): Session => {
+): GitHubSession => {
   const account = fakeAccount();
   return {
     repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double: only commits/number/id are read
-    pr: { id: "PR_x", number: 1, commits: [{ oid: s.head }] } as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
+      id: "PR_x",
+      number: 1,
+      commits: [{ oid: s.head }],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     head: s.head,
     base: s.base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
@@ -185,6 +191,6 @@ export const sessionFor = (
     reviewCommits,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 };

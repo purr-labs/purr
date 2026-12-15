@@ -24,8 +24,14 @@ import { createDisposerScope, type DisposerScope } from "../src/cache.ts";
 import { AccountChangedError, SignedOutError, type Account } from "../src/account/account.ts";
 import { RateLimitedError } from "../src/github.ts";
 import { AccountNotWritableError } from "../src/githubTransport.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
+import type { PrRef } from "@purr/github-refs";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
-const result = (overrides: Partial<SearchResultPr> = {}): SearchResultPr => ({
+/** A search result as the server reads it, before the wire names it by locator. */
+type ResultRead = SearchResultPr<PrRef>;
+
+const result = (overrides: Partial<ResultRead> = {}): ResultRead => ({
   owner: "octo",
   repo: "purr",
   number: 1,
@@ -70,7 +76,7 @@ void test("mergeSearchPrs keeps earlier tiers first and dedupes case-insensitive
     result({ owner: "OCTO", repo: "PURR", number: 7 }),
     result({ owner: "other", repo: "repo", number: 2 }),
   ];
-  const merged = mergeSearchPrs(recents, remote);
+  const merged = mergeSearchPrs(legacyKey, recents, remote);
   assert.equal(merged.length, 2);
   assert.equal(merged[0]?.source, "open");
   assert.equal(merged[1]?.owner, "other");
@@ -84,7 +90,7 @@ void test("mergeSearchPrs backfills fields a kept duplicate lacks, including the
     result({ number: 7, title: "Fix the thing", updatedAt: "2026-08-30", searchRank: 3 }),
     result({ number: 7, searchRank: 1 }),
   ];
-  const [merged] = mergeSearchPrs(recents, remote);
+  const [merged] = mergeSearchPrs(legacyKey, recents, remote);
   assert.equal(merged?.source, "session");
   assert.equal(merged?.branch, "fix-thing");
   assert.equal(merged?.title, "Fix the thing");
@@ -157,16 +163,16 @@ const stubSearcher = ({
   rows = () => [result()],
   total = () => 1,
   budget = openBudget(now),
-  recents = [] as SearchResultPr[],
+  recents = [] as ResultRead[],
   account = fakeAccount(),
   scope = createDisposerScope(),
 }: {
   t?: import("node:test").TestContext;
   now?: () => number;
-  rows?: (request: RemoteSearchRequest) => SearchResultPr[];
+  rows?: (request: RemoteSearchRequest) => ResultRead[];
   total?: (request: RemoteSearchRequest) => number;
   budget?: ReturnType<typeof createGitHubBudget>;
-  recents?: SearchResultPr[];
+  recents?: ResultRead[];
   account?: Account;
   scope?: DisposerScope;
 } = {}) => {
@@ -1192,7 +1198,7 @@ const graphqlSearcher = (
     now,
     github: gh.github,
     remote: async (request) => {
-      const { rows, total } = await gh.github.searchPrs(request);
+      const { rows, total } = await gh.github.searchPrs(request, PROVIDER_COLUMNS.github);
       return { prs: rows, total };
     },
   });
@@ -1500,7 +1506,7 @@ void test("eviction-after-resetAt holds a repeated query on its own, with the ga
     now: () => clock,
     github: gh.github,
     remote: async (request) => {
-      const { rows, total } = await gh.github.searchPrs(request);
+      const { rows, total } = await gh.github.searchPrs(request, PROVIDER_COLUMNS.github);
       return { prs: rows, total };
     },
   });

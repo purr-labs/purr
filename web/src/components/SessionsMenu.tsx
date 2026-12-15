@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from "react";
 import { ArchiveX, ChevronDown, ChevronsUpDown, Layers, LayoutList, Search } from "lucide-react";
-import type { PrIdentity, PrRefPayload } from "@purr/api-types";
+import type { PrIdentity } from "@purr/api-types";
 import { useQuery } from "@tanstack/react-query";
 import { css, cva } from "styled-system/css";
 import { visuallyHidden } from "styled-system/patterns";
@@ -18,7 +18,8 @@ import { Kbd, Menu, Popover } from "@/ui";
 import { activateCommitTab, openPr } from "../actions.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
-import { sessionTitle, unseenSessionCount } from "../lib/sessionRow.ts";
+import { prLabel } from "../lib/prRef.ts";
+import { unseenSessionCount } from "../lib/sessionRow.ts";
 import { activityQuery } from "../queries/activity.ts";
 import {
   autoGroupNow,
@@ -35,6 +36,7 @@ import { SessionLedger, type SessionLedgerActions } from "./SessionLedger.tsx";
 import { SessionSubmenu } from "./SessionMenuItems.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
+import type { PrTab } from "../lib/prRef.ts";
 const inlineIconClass = css({
   display: "inline-block",
   flex: "none",
@@ -296,8 +298,8 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
   const [announceTick, setAnnounceTick] = useState(0);
   const pendingAnnouncementRef = useRef<string | null>(null);
 
-  const announceMove = useCallback((ref: PrRefPayload, to: number, total: number): void => {
-    pendingAnnouncementRef.current = `${sessionTitle(ref)} moved to position ${to + 1} of ${total}`;
+  const announceMove = useCallback((ref: PrTab, to: number, total: number): void => {
+    pendingAnnouncementRef.current = `${prLabel(ref)} moved to position ${to + 1} of ${total}`;
     setAnnouncement("");
     setAnnounceTick((tick) => tick + 1);
   }, []);
@@ -309,7 +311,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
     setAnnouncement(text);
   }, [announceTick]);
 
-  const handleActivatePr = useCallback((tab: PrRefPayload, identity: PrIdentity | undefined) => {
+  const handleActivatePr = useCallback((tab: PrTab, identity: PrIdentity | undefined) => {
     openPr(tab, identity);
     setSessionsMenuOpen(false);
   }, []);

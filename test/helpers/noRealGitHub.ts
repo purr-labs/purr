@@ -6,6 +6,7 @@
 import { writeFileSync, chmodSync, readFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, delimiter } from "node:path";
 import { processTmpDir } from "./tmp.ts";
+import { installCurrentClient } from "./currentClient.ts";
 
 // 0. Git exports its repository-location and config variables to hooks, and
 // `-C` does not override them: a suite run from a hook (pre-push runs
@@ -159,3 +160,7 @@ if (bunGlobal) {
     },
   };
 }
+
+// 6. A test's requests to a purr server on this machine come from the current client: they carry
+// the client protocol header, as the real web client's do (see `currentClient.ts`).
+installCurrentClient();

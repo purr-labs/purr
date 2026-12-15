@@ -1,13 +1,16 @@
 import { test, type TestContext } from "node:test";
+import { builtLocator } from "./helpers/builtKeys.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { startServer } from "../src/server.ts";
+import { terminalLocatorRefusal } from "../src/review.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const BIN_PATH = fileURLToPath(new URL("../bin/purr.ts", import.meta.url));
 
@@ -224,8 +227,11 @@ void test("signed-out start with target 123 -> after activate, boot/initialPr yi
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const initialPr = boot2.initialPr as Record<string, unknown>;
   assert.equal(initialPr.number, 123);
-  assert.equal(initialPr.owner, "octo");
-  assert.equal(initialPr.repo, "smoke");
+  assert.equal(initialPr.repoPath, "octo/smoke");
+  assert.equal(
+    initialPr.locator,
+    builtLocator("github.com", { owner: "octo", repo: "smoke", number: 123 }),
+  );
 });
 
 void test("signed-out start with PR URL target -> after useGh, boot/initialPr yields the PR", async (t) => {
@@ -270,8 +276,34 @@ void test("signed-out start with PR URL target -> after useGh, boot/initialPr yi
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const initialPr = boot2.initialPr as Record<string, unknown>;
   assert.equal(initialPr.number, 42);
-  assert.equal(initialPr.owner, "octo");
-  assert.equal(initialPr.repo, "smoke");
+  assert.equal(initialPr.repoPath, "octo/smoke");
+  assert.equal(
+    initialPr.locator,
+    builtLocator("github.com", { owner: "octo", repo: "smoke", number: 42 }),
+  );
+});
+
+void test("a launch target no locator names boots with no initial PR, as a link to it would", async (t) => {
+  const gh = fakeGitHub(t);
+  const server = await startServer({
+    initial: null,
+    // Past the largest number a locator names: the launch resolves it, but nothing routes it.
+    launchTarget: "octo/smoke#1234567890",
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+  });
+  t.after(() => void server.close());
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+
+  const res = await fetch(`http://127.0.0.1:${addr.port}/api/boot`);
+  assert.equal(res.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const boot = (await res.json()) as Record<string, unknown>;
+  assert.equal(boot.initialPr, null);
 });
 
 void test("purr list when unverified does NOT print the signed-out copy", (t) => {
@@ -335,9 +367,9 @@ void test("once-only target resolution across onChange, boot, and auth routes", 
 
   let prCalls = 0;
   const originalPullRequest = gh.github.pullRequest;
-  gh.github.pullRequest = (target?: string) => {
+  gh.github.pullRequest = (...args) => {
     prCalls++;
-    return originalPullRequest(target);
+    return originalPullRequest(...args);
   };
 
   gh.respondAlways(
@@ -525,9 +557,9 @@ void test("sign-out during slow target lookup keeps pending target, produces no 
   let pullRequestGate: Promise<void> | null = null;
   let releaseGate: (() => void) | null = null;
   const originalPullRequest = gh.github.pullRequest;
-  gh.github.pullRequest = async (target?: string) => {
+  gh.github.pullRequest = async (...args) => {
     if (pullRequestGate) await pullRequestGate;
-    return originalPullRequest(target);
+    return originalPullRequest(...args);
   };
 
   const server = await startServer({
@@ -611,9 +643,9 @@ void test("clearing pending target: target is cleared after resolution and does 
 
   let prCalls = 0;
   const originalPullRequest = gh.github.pullRequest;
-  gh.github.pullRequest = (target?: string) => {
+  gh.github.pullRequest = (...args) => {
     prCalls++;
-    return originalPullRequest(target);
+    return originalPullRequest(...args);
   };
 
   gh.respondAlways(
@@ -807,7 +839,18 @@ void test("an Enterprise PR URL on :8443 opens through the deferred launch, outs
   const { base } = await startEnterpriseServer(t, ENTERPRISE_PR_URL);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const boot = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.deepEqual(boot.initialPr, { owner: "o", repo: "r", number: 1 });
+  assert.deepEqual(boot.initialPr, {
+    repoPath: "o/r",
+    repoName: "r",
+    repoOwner: "o",
+    number: 1,
+    locator: "github:ghe.example:8443:o/r#1",
+    needsAccount: true,
+    subjectsKey: "github",
+    webLinks: true,
+    capabilities: PROVIDER_COLUMNS.github,
+    providerName: "GitHub",
+  });
   assert.equal(boot.launchError ?? null, null);
 });
 
@@ -821,7 +864,20 @@ void test("POST /api/pr/open opens an Enterprise PR URL on :8443 and refuses ano
     });
   const res = await open(ENTERPRISE_PR_URL);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { ref: { owner: "o", repo: "r", number: 1 } });
+  assert.deepEqual(await res.json(), {
+    ref: {
+      repoPath: "o/r",
+      repoName: "r",
+      repoOwner: "o",
+      number: 1,
+      locator: "github:ghe.example:8443:o/r#1",
+      needsAccount: true,
+      subjectsKey: "github",
+      webLinks: true,
+      capabilities: PROVIDER_COLUMNS.github,
+      providerName: "GitHub",
+    },
+  });
   for (const foreign of ["https://github.com/o/r/pull/1", "https://ghe.example/o/r/pull/1"]) {
     assert.equal((await open(foreign)).status, 400, foreign);
   }
@@ -904,4 +960,57 @@ void test("the deferred launch never echoes a refused target's credentials in /a
   const boot = JSON.parse(text) as { launchError?: { target: string; message: string } | null };
   assert.equal(boot.launchError?.target, "the PR URL given");
   assert.match(boot.launchError?.message ?? "", /is not a pull request on/);
+});
+
+for (const command of ["status", "sync"]) {
+  void test(`purr ${command} naming a local change nobody serves is refused as such, before the sign-in gate`, (t) => {
+    const root = tmpDir(t, `purr-cli-${command}-local-`);
+    const fakeBin = installNoTokenGh(root);
+    execFileSync("git", ["init", "-q", root]);
+    let error: { status?: number; stderr?: Buffer | string } | undefined;
+    try {
+      execFileSync(process.execPath, [BIN_PATH, command, "testlocal:local:sandbox#1"], {
+        cwd: root,
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          PURR_STATE_DIR: tmpDir(t, "purr-state-"),
+          PURR_CACHE_DIR: tmpDir(t, "purr-cache-"),
+          GH_HOST: "github.com",
+        },
+        stdio: "pipe",
+        timeout: 10_000,
+      });
+    } catch (err: unknown) {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      error = err as typeof error;
+    }
+    assert.ok(error, `purr ${command} should exit non-zero`);
+    assert.equal(error.status, 1);
+    assert.equal(String(error.stderr ?? "").trim(), "purr: invalid PR locator");
+    // No account was asked about: gh was never run for a token.
+    assert.equal(existsSync(join(root, "gh.log")), false);
+  });
+}
+
+void test("terminalLocatorRefusal decides a local locator with no GitHub host", () => {
+  assert.equal(terminalLocatorRefusal("testlocal:local:sandbox#1"), "invalid PR locator");
+  assert.equal(
+    terminalLocatorRefusal(
+      "testlocal:local:sandbox#1",
+      new Map([
+        [
+          "testlocal",
+          {
+            capabilities: PROVIDER_COLUMNS.github,
+            lookup: () => assert.fail("classifying looked the change up"),
+          },
+        ],
+      ]),
+    ),
+    null,
+  );
+  for (const text of ["github:github.com:octo/smoke#1", "octo/smoke#1", "feature/x", undefined]) {
+    assert.equal(terminalLocatorRefusal(text), null, text);
+  }
 });

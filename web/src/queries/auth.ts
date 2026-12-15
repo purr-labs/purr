@@ -8,19 +8,17 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { webUrl, type WebUrlBuilder } from "@purr/github-refs";
-import type {
-  AuthPayload,
-  GhAccountsPayload,
-  PrActingPayload,
-  PrRefPayload,
-} from "@purr/api-types";
+import type { AuthPayload, GhAccountsPayload, PrActingPayload } from "@purr/api-types";
 import { api, ApiError, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { youOf } from "../lib/you.ts";
+import { useUi, type UiState } from "../store.ts";
 import { ActivePrActingContext, actingOf, rereadActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
+import { useResolvedPr } from "./resolve.ts";
 import { authKey, ghAccountsKey, prKey, usageKey } from "./keys.ts";
 
+import { scopePr, type PrTab } from "../lib/prRef.ts";
 export const authQuery = (): QueryDef<AuthPayload, DefaultError, ReturnType<typeof authKey>> =>
   defineQuery({
     class: "live",
@@ -87,9 +85,13 @@ export const WebOriginContext = createContext<string | undefined | null>(null);
  */
 export const useWebUrl = (): WebUrlBuilder | undefined => {
   const origin = useContext(WebOriginContext) ?? undefined;
+  const webLinks = useUi((state) => state.pr?.webLinks);
   return useMemo(
-    () => (origin === undefined ? undefined : (path: string) => webUrl(origin, path)),
-    [origin],
+    () =>
+      origin === undefined || webLinks === false
+        ? undefined
+        : (path: string) => webUrl(origin, path),
+    [origin, webLinks],
   );
 };
 
@@ -101,7 +103,8 @@ export const useWebUrl = (): WebUrlBuilder | undefined => {
 export const servedByAnotherIdentity = (
   acting: PrActingPayload | undefined,
   globalRevision: string | null,
-): boolean => acting !== undefined && acting.userId !== null && acting.revision !== globalRevision;
+): boolean =>
+  acting !== undefined && acting.identityKey !== null && acting.revision !== globalRevision;
 
 /**
  * What write rows name as "as @login" when two or more identities are
@@ -115,10 +118,11 @@ export const servedByAnotherIdentity = (
  * per thread adds no observer. A PR other than the active one reads its
  * cached answer.
  */
-export const useActingLogin = (pr?: PrRefPayload | null): string | null => {
+export const useActingLogin = (pr?: PrTab | null): string | null => {
   const auth = useContext(CachedAuthContext) ?? undefined;
   const active = useContext(ActivePrActingContext);
   if (auth === undefined) return null;
+  if (pr?.needsAccount === false) return null;
   const acting =
     pr === undefined || pr === null
       ? undefined
@@ -133,8 +137,63 @@ export const useActingLogin = (pr?: PrRefPayload | null): string | null => {
 };
 
 /**
+ * What the change on screen asks of an account: an account (`needs-account`; with no change on
+ * screen too), none (`no-account`: a change a local provider serves), or nothing yet (`opening`:
+ * a tab restored with its locator alone, while the server reads what it names; a ref it does not
+ * resolve, or a read that failed, needs one as any other change). The change's own `needsAccount`
+ * decides, as the server sent it. Every notice about the default account stands on this value:
+ * none is shown over a change that needs no account.
+ */
+export type AccountRequirement = "needs-account" | "no-account" | "opening";
+
+/** The change on screen: the PR, or the one a commit view was opened from. */
+const screenChange = (state: UiState): PrTab | null =>
+  (state.activeCommit === null ? state.pr : scopePr(state.activeCommit.scope)) ?? null;
+
+/**
+ * Whether the change on screen needs no account, as its held ref says, with no read. False while
+ * a tab known by its locator alone opens: its own load brings the ref that says.
+ */
+export const useScreenNeedsNoAccount = (): boolean =>
+  useUi((state) => screenChange(state)?.needsAccount === false);
+
+/**
+ * `AccountRequirement` for the change on screen, as its held ref says, with no read: a tab known
+ * by its locator alone is `opening` until its own load brings the ref.
+ */
+const useHeldAccountRequirement = (): AccountRequirement => {
+  const noAccount = useScreenNeedsNoAccount();
+  const opening = useUi((state) => {
+    const change = screenChange(state);
+    return change !== null && change.needsAccount === undefined;
+  });
+  if (noAccount) return "no-account";
+  return opening ? "opening" : "needs-account";
+};
+
+/**
+ * `AccountRequirement` while the default account is signed out; null while it is not: nothing is
+ * read then. A tab known by its locator alone is resolved meanwhile, since the Sign in screen
+ * cannot wait for a load it stands in front of. The Sign in screen and the sign-in notice both
+ * stand on this one value.
+ */
+export const useSignedOutRequirement = (
+  auth: AuthPayload | undefined,
+): AccountRequirement | null => {
+  const signedOut = auth?.state === "signed-out";
+  const held = useHeldAccountRequirement();
+  const locator = useUi((state) => screenChange(state)?.locator ?? null);
+  const resolved = useResolvedPr("locator", signedOut && held === "opening" ? locator : null);
+  if (!signedOut) return null;
+  if (held !== "opening") return held;
+  if (resolved.isPending) return "opening";
+  return resolved.data?.ref?.needsAccount === false ? "no-account" : "needs-account";
+};
+
+/**
  * Whether the Sign in screen stands in for what is on screen: the default
- * account is signed out, and no other identity serves it. A PR the server
+ * account is signed out, what is on screen needs an account
+ * (`useSignedOutRequirement`), and no other identity serves it. A PR the server
  * serves as another identity (its acting answer, `servedByAnotherIdentity`)
  * stays open, with its toolbar and shortcuts, and the default's sign-in is a
  * notice instead; unless that identity is signed out too (its session refused
@@ -148,8 +207,9 @@ export const useActingLogin = (pr?: PrRefPayload | null): string | null => {
  */
 export const useSignInScreen = (auth: AuthPayload | undefined, sessionError: unknown): boolean => {
   const active = useContext(ActivePrActingContext);
+  const requirement = useSignedOutRequirement(auth);
   const globalRevision = useAccountRevision();
-  if (auth?.state !== "signed-out") return false;
+  if (auth?.state !== "signed-out" || requirement !== "needs-account") return false;
   if (auth.anyCanAct !== undefined) return !auth.anyCanAct;
   if (active?.pr == null || !servedByAnotherIdentity(active.acting, globalRevision)) return true;
   return sessionError instanceof ApiError && sessionError.code === "identity-signed-out";
@@ -219,8 +279,8 @@ export function useAuthMutation<T>(
  * multi-identity chunk: with one identity nothing needs authorizing.
  */
 export const useRefreshIdentityReach = (): {
-  refresh: (userId: string) => Promise<boolean>;
-  busyUserId: string | null;
+  refresh: (identityKey: string) => Promise<boolean>;
+  busyIdentityKey: string | null;
   error: string | null;
   clearResult: () => void;
 } => {
@@ -228,15 +288,15 @@ export const useRefreshIdentityReach = (): {
   const [error, setError] = useState<string | null>(null);
   const mutation = useMutation({
     mutationKey: ["identity-reach", "refresh"],
-    mutationFn: (userId: string) =>
-      post<AuthPayload>("/api/auth/identities/reach-refresh", { userId }),
+    mutationFn: (identityKey: string) =>
+      post<AuthPayload>("/api/auth/identities/reach-refresh", { identityKey }),
     onSuccess: () =>
       Promise.all([client.invalidateQueries({ queryKey: authKey() }), rereadActing()]),
   });
-  const refresh = async (userId: string): Promise<boolean> => {
+  const refresh = async (identityKey: string): Promise<boolean> => {
     setError(null);
     try {
-      await mutation.mutateAsync(userId);
+      await mutation.mutateAsync(identityKey);
       return true;
     } catch (err) {
       // An answer for an account that has since changed: nothing to show.
@@ -250,7 +310,7 @@ export const useRefreshIdentityReach = (): {
   const clearResult = useCallback(() => setError(null), []);
   return {
     refresh,
-    busyUserId: mutation.isPending ? (mutation.variables ?? null) : null,
+    busyIdentityKey: mutation.isPending ? (mutation.variables ?? null) : null,
     error,
     clearResult,
   };

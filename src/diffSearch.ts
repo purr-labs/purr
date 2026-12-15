@@ -346,7 +346,7 @@ export interface SearchSources {
   dir?: string;
   /** The scope's diff as the view renders it; its add/del rows are what `diff` mode reads. */
   changedFiles: () => Promise<DiffFile[]>;
-  /** The scope's diff at `-U<ctx>`, for `context` mode. */
+  /** The scope's diff at `-U<ctx>`, for `context` mode with a positive `ctx`. */
   contextFiles: (ctx: number) => Promise<DiffFile[]>;
   /** The paths of the scope's diff (each file's `path ?? oldPath`), for `inDiff`. */
   scopePaths: () => Promise<ReadonlySet<string>>;
@@ -390,13 +390,10 @@ export const searchSourcesFor = (
   ws: boolean,
 ): SearchSources => {
   const revs = { base: resolved.left, head: resolved.right };
-  // Loads the whole-scope diff for `mode`. An uncached load with an empty
-  // file list means git diff failed (a successful empty diff is cached, and an
-  // uncached load with files only means the blob lookup was incomplete, and
-  // those files are valid).
+  // Loads the whole-scope diff for `mode`, failing when git diff did.
   const load = async (mode: "shown" | "hidden") => {
     const l = await marks.scopeDiffLoad(session, revs, mode);
-    if (!l.cached && l.files.length === 0) throw new Error("git diff failed");
+    if (marks.scopeDiffFailed(l)) throw new Error("git diff failed");
     return l.files;
   };
   return {
@@ -553,8 +550,13 @@ export const runSearch = async (
     };
   }
 
+  // A zero radius needs exactly the changed rows: those of the changed-lines
+  // load (a positive context), never a `-U0` diff, whose edit script can
+  // place a change elsewhere (design 2026-12-09 §4.1).
   const files =
-    parsedMode === "context" ? await sources.contextFiles(parsedCtx) : await sources.changedFiles();
+    parsedMode === "context" && parsedCtx > 0
+      ? await sources.contextFiles(parsedCtx)
+      : await sources.changedFiles();
   const { results, total, timedOut } = await matched((matching) =>
     searchDiff(withinPath(files, at), matching, parsedMode, parsedCtx),
   );

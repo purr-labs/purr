@@ -7,14 +7,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
-import type { PrActingPayload } from "@purr/api-types";
+import {
+  CLIENT_PROTOCOL,
+  CLIENT_PROTOCOL_HEADER,
+  prApiPath,
+  type PrActingPayload,
+} from "@purr/api-types";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { createViewedSync } from "../src/viewedSync.ts";
 import { createSessionBindings, type IdentityContexts } from "../src/identityContexts.ts";
-import { refKey } from "../src/processStamps.ts";
 import { pollerOf } from "../src/server.ts";
 import type { PrRef } from "../src/sessions.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -27,14 +31,21 @@ import {
   queryOf,
   startWith,
 } from "./helpers/multiAccountServer.ts";
+import { legacyKey } from "../src/providers/github/prKeys.ts";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 type Started = Awaited<ReturnType<typeof startWith>>;
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const refOf = (number: number): PrRef => ({ owner: "octo", repo: "smoke", number });
 const keyOf = (ref: PrRef): string => `${ref.owner}/${ref.repo}#${ref.number}`;
-const prUrl = (s: Started, { owner, repo, number }: PrRef): string =>
-  `${new URL(s.pr).origin}/api/pr/${owner}/${repo}/${number}`;
+/** `ref`'s locator, spelled out as the wire names it. */
+const locatorOf = (ref: PrRef): string =>
+  `github:github.com:${ref.owner}/${ref.repo}#${ref.number}`;
+/** `userId`'s identity key on github.com, spelled out as the wire names it. */
+const identityKeyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
+const prUrl = (s: Started, ref: PrRef): string =>
+  `${new URL(s.pr).origin}${prApiPath({ locator: locatorOf(ref) })}`;
 
 const bodyOf = async <T>(response: Response): Promise<T> => {
   const text = await response.text();
@@ -46,7 +57,7 @@ const bodyOf = async <T>(response: Response): Promise<T> => {
 const getActing = (s: Started, ref: PrRef, userId?: string): Promise<Response> =>
   fetch(
     `${prUrl(s, ref)}/acting`,
-    userId === undefined ? {} : { headers: { "x-purr-identity": userId } },
+    userId === undefined ? {} : { headers: { "x-purr-identity": identityKeyOf(userId) } },
   );
 
 /** A window's presence: the PRs it shows a tab for. */
@@ -54,7 +65,7 @@ const show = async (s: Started, seq: number, refs: PrRef[], window = "w1"): Prom
   const res = await fetch(`${new URL(s.pr).origin}/api/presence`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ window, seq, prs: refs.map(keyOf) }),
+    body: JSON.stringify({ window, seq, prs: refs.map(locatorOf) }),
   });
   assert.equal(res.status, 200, await res.clone().text());
 };
@@ -80,7 +91,10 @@ void test("200 open/close cycles leave no binding for a PR with no presence and 
     const ref = refOf(n);
     await show(s, seq++, [ref]);
     // An acting-only tab: the tab strip's acting read binds it; no session is opened.
-    assert.equal((await bodyOf<PrActingPayload>(await getActing(s, ref))).userId, octocat.userId);
+    assert.equal(
+      (await bodyOf<PrActingPayload>(await getActing(s, ref))).identityKey,
+      identityKeyOf(octocat.userId),
+    );
     await show(s, seq++, []);
   }
   const sessions = withSession(s);
@@ -149,7 +163,7 @@ void test("an owed Viewed record survives eviction and reopen", async (t) => {
     // The server already created this dispatch; `owns` only matters on creation.
     { owns: () => true },
   ).viewedSync;
-  const key = refKey(s.ref);
+  const key = legacyKey(s.ref);
   const stateDir = process.env.PURR_STATE_DIR ?? "";
   const recordFile = join(stateDir, "octo__smoke__1.viewed.json");
   const onDisk = (): unknown => JSON.parse(readFileSync(recordFile, "utf8"));
@@ -158,8 +172,11 @@ void test("an owed Viewed record survives eviction and reopen", async (t) => {
   await show(s, 1, [s.ref]);
   await bodyOf<PrActingPayload>(await getActing(s, s.ref));
   await owners.acquire("octo/smoke", 1);
-  await viewedSync.pushViewedChanges(key, "PR_1", [{ path: "a.ts", reviewed: false }], () =>
-    Promise.reject(new Error("offline")),
+  await viewedSync.pushViewedChanges(
+    key,
+    viewedTarget("PR_1"),
+    [{ path: "a.ts", reviewed: false }],
+    () => Promise.reject(new Error("offline")),
   );
   viewedSync.markOwed(key, principal);
   const owed = { version: 2, owner: octocat.userId, paths: ["a.ts"] };
@@ -225,8 +242,8 @@ void test("a late poll result for an evicted PR lands as no one's: its binding s
   await s.identities.liveFor(asHubot)?.account.ready;
   await show(s, 1, [ref]);
   assert.equal(
-    (await bodyOf<PrActingPayload>(await getActing(s, ref, hubot.userId))).userId,
-    hubot.userId,
+    (await bodyOf<PrActingPayload>(await getActing(s, ref, hubot.userId))).identityKey,
+    identityKeyOf(hubot.userId),
   );
   assert.equal(s.hook.contextOf(ref), s.identities.liveFor(asHubot));
 
@@ -235,7 +252,7 @@ void test("a late poll result for an evicted PR lands as no one's: its binding s
     as: hubot.login,
   });
   const strip = fetch(
-    `${new URL(s.pr).origin}/api/prs/identity?prs=${encodeURIComponent(keyOf(ref))}`,
+    `${new URL(s.pr).origin}/api/prs/identity?prs=${encodeURIComponent(locatorOf(ref))}`,
   );
   await gate.reached();
   // The tab closes: PR 3 is evicted while hubot's read is in flight.
@@ -273,7 +290,13 @@ const slowWrite = (
 } => {
   const req = httpRequest(url, {
     method: "POST",
-    headers: { ...headers, "content-type": "application/json", "content-length": `${body.length}` },
+    // A raw request, not `fetch`: it names the client protocol itself, as the web client does.
+    headers: {
+      ...headers,
+      [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL,
+      "content-type": "application/json",
+      "content-length": `${body.length}`,
+    },
   });
   const response = new Promise<{ status: number; text: string }>((resolve, reject) => {
     req.on("response", (res) => {
@@ -289,7 +312,7 @@ const slowWrite = (
   return { send: () => req.end(body), abort: () => req.destroy(), response };
 };
 
-void test("an eviction racing a write's admission does not admit it under a dropped binding", async (t) => {
+void test("a write to a PR whose notice is unanswered is refused before its body arrives, so no eviction races its admission", async (t) => {
   const s = await startWith(t, "purr-evict-admission-", { others: [hubot] });
   // Routing guesses octocat (only octocat may write): a content write asks first.
   answerRoutingAs(s.gh, octocat.login, { requestedReviewers: [], permission: "WRITE" });
@@ -300,30 +323,22 @@ void test("an eviction racing a write's admission does not admit it under a drop
   await show(s, 1, [s.ref]);
   const write = slowWrite(
     `${s.pr}/review/conversation`,
-    { "x-purr-account": s.gh.account.revision(), "x-purr-identity": octocat.userId },
+    { "x-purr-account": s.gh.account.revision(), "x-purr-identity": identityKeyOf(octocat.userId) },
     JSON.stringify({ body: "hello" }),
   );
   write.response.catch(() => {});
-  // The write routed the PR: a guess, its notice unanswered. The body has not arrived yet.
-  await eventually(() => s.hook.notice(s.ref) !== null, "the write's routing guess");
-  // The tab closes meanwhile: a presence update with nothing shown, no session yet.
-  await show(s, 2, []);
-  const noticeAfterSweep = s.hook.notice(s.ref);
-  write.send();
-  // Admitted, the write would open the session and post: a refusal comes well within this.
+  // The write routed the PR: a guess, its notice unanswered. Its body is never sent: the
+  // refusal comes before it, so nothing is admitted while the tab closes.
   const { status, text } = await Promise.race([
     write.response,
     new Promise<{ status: number; text: string }>((resolve) =>
-      setTimeout(() => resolve({ status: 0, text: "no answer: the write was admitted" }), 3_000),
+      setTimeout(() => resolve({ status: 0, text: "no answer before the body" }), 3_000),
     ),
   ]);
+  // The tab closes meanwhile: a presence update with nothing shown, no session yet.
+  await show(s, 2, []);
   // Never left pending: the server closes at teardown.
   write.abort();
-  assert.deepEqual(
-    noticeAfterSweep,
-    { reason: "write-access", from: null },
-    "the request holds its binding and notice",
-  );
   assert.equal(status, 409, text);
   assert.match(text, /identity-unanswered/);
   await s.gh.idle();
@@ -412,7 +427,7 @@ void test("an unanswered guess is discarded with its binding: a reopen routes ag
     headers: {
       "content-type": "application/json",
       "x-purr-account": s.gh.account.revision(),
-      "x-purr-identity": octocat.userId,
+      "x-purr-identity": identityKeyOf(octocat.userId),
     },
     body: JSON.stringify({ body: "hello" }),
   });
