@@ -47,14 +47,9 @@ describe("sanitizeHtml", () => {
       expect(input?.hasAttribute("disabled")).toBe(true);
     });
 
-    it("keeps a numeric data-task-line on a checkbox, and only there", () => {
-      const host = parse(
-        '<input type="checkbox" disabled data-task-line="3"><input type="checkbox" data-task-line="1; x"><span data-task-line="2">s</span>',
-      );
-      const [kept, dropped] = [...host.querySelectorAll("input")];
-      expect(kept?.getAttribute("data-task-line")).toBe("3");
-      expect(dropped?.hasAttribute("data-task-line")).toBe(false);
-      expect(host.querySelector("span")?.hasAttribute("data-task-line")).toBe(false);
+    it("drops an authored data-task-line: only the renderer names a task's line", () => {
+      const host = parse('<input type="checkbox" disabled data-task-line="3">');
+      expect(host.querySelector("input")?.hasAttribute("data-task-line")).toBe(false);
     });
 
     it("keeps <del> for strikethrough", () => {

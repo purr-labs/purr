@@ -30,9 +30,17 @@ describe("toggleTaskLine", () => {
       ["> - [ ] q", "> - [x] q"],
       ["* [ ] s", "* [x] s"],
       ["+ [ ] p", "+ [x] p"],
+      ["- - [ ] m", "- - [x] m"],
+      ["1. - [ ] m", "1. - [x] m"],
+      ["> 1. > - [ ] m", "> 1. > - [x] m"],
     ] as const) {
       expect(toggleTaskLine(line, 0, true)).toBe(ticked);
     }
+  });
+
+  it("ticks an item whose box starts the line after its marker's", () => {
+    // `-\n  [ ] a` renders as a task whose paragraph starts on line 1.
+    expect(toggleTaskLine("-\n  [ ] a", 1, true)).toBe("-\n  [x] a");
   });
 
   it("refuses a line that is not a task, or out of range", () => {

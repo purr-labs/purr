@@ -1,8 +1,12 @@
 // GitHub task lists (`- [ ]` / `- [x]`): flipping one item in the source text. The renderer
 // (`markdown.ts`) tags each checkbox with its item's source line; a click hands that line here.
 
-/** A list item's marker and the `[ ]`/`[x]` after it, under any blockquote prefixes. */
-const TASK_ITEM = /^((?:[ \t]*>)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+)\[([ xX])\]/;
+/**
+ * The `[ ]`/`[x]` that starts a line's text, after any blockquote and list markers (nested ones
+ * included). The renderer names only a line whose task paragraph starts there, so the first box
+ * after the markers is that task's: a paragraph can begin on a line after its marker's.
+ */
+const TASK_ITEM = /^((?:[ \t]*(?:>|(?:[-*+]|\d+[.)])[ \t]))*[ \t]*)\[([ xX])\]/;
 
 /**
  * `body` with line `line`'s task ticked (`checked`) or unticked, or null when that line is not

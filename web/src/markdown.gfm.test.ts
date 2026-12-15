@@ -74,6 +74,26 @@ describe("markdown — GFM constructs", () => {
       expect(lines).toEqual(["2", "3", "8"]);
       expect(host.querySelectorAll('input[type="checkbox"]')).toHaveLength(3);
     });
+
+    it("names a nested marker's task, and one whose box starts the line after its marker", () => {
+      const host = parse("- - [ ] a\n\n1. - [x] b\n\n-\n  [ ] c");
+      const lines = [...host.querySelectorAll("input[data-task-line]")].map((i) =>
+        i.getAttribute("data-task-line"),
+      );
+      expect(lines).toEqual(["0", "2", "5"]);
+    });
+
+    it("keeps a source line only on the checkboxes it rendered, never on raw HTML's", () => {
+      // An authored `<input data-task-line>` would otherwise name any line (one inside a fence).
+      const host = parse(
+        '<input type="checkbox" data-task-line="3">\n\n- [ ] real\n\n```\n- [ ] in a fence\n```',
+      );
+      const lines = [...host.querySelectorAll("input[data-task-line]")].map((i) =>
+        i.getAttribute("data-task-line"),
+      );
+      expect(lines).toEqual(["2"]);
+      expect(host.querySelector("[data-purr-task]")).toBeNull();
+    });
   });
 
   describe("inline constructs the old pipeline lacked", () => {
