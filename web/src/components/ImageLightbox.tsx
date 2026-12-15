@@ -36,6 +36,15 @@ const headerClass = css({
   gap: "4",
   flex: "none",
   zIndex: "raised",
+  // On macOS the window's traffic lights float over the top band (see the
+  // `--toolbar-*` tokens): take the toolbar's height and inset so the title
+  // and the close button clear them as the app's own toolbar does.
+  "html[data-shell='desktop'][data-platform='macos'] &": {
+    minHeight: "[var(--toolbar-h)]",
+    paddingBlock: "0",
+    paddingInlineStart: "[var(--toolbar-pad-start)]",
+    paddingInlineEnd: "[var(--toolbar-pad-end)]",
+  },
 });
 
 const titleWrapClass = css({
