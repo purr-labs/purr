@@ -598,6 +598,38 @@ describe("spliced context under hidden whitespace", () => {
     expect(oldSideRequest(hunks, { from: 7, to: 9 }, null, "hidden")).toBeNull();
   });
 
+  it("bounds the old span by the rows no hunk covers, across an insertion-heavy hunk", () => {
+    // Old 1..3 / new 1..13: ten lines inserted. A region from inside the
+    // hunk (new 11) past it (17) splices new 14..17, old 4..7; a hunk's own
+    // rows number their old side before its delta applies.
+    const inserted = [
+      {
+        header: "",
+        oldStart: 1,
+        newStart: 1,
+        lines: [
+          { type: "context" as const, oldNumber: 1, newNumber: 1, text: "top" },
+          ...Array.from({ length: 10 }, (_, i) => ({
+            type: "add" as const,
+            oldNumber: null,
+            newNumber: i + 2,
+            text: `new ${i}`,
+          })),
+          { type: "context" as const, oldNumber: 2, newNumber: 12, text: "x" },
+          { type: "context" as const, oldNumber: 3, newNumber: 13, text: "y" },
+        ],
+      },
+    ];
+    expect(oldSideRequest(inserted, { from: 11, to: 17 }, oldBlob, "hidden")).toEqual({
+      rev: "base",
+      path: "a.ts",
+      from: 4,
+      to: 7,
+    });
+    // Nothing uncovered: nothing to ask for.
+    expect(oldSideRequest(inserted, { from: 5, to: 13 }, oldBlob, "hidden")).toBeNull();
+  });
+
   it("gives a spliced row its old side's text where it differs", () => {
     const shown = spliceContext({ hunks }, [
       { from: 7, lines: ["    x();", "same"], old: { from: 6, lines: ["  x();", "same"] } },

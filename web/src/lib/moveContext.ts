@@ -550,7 +550,7 @@ export const deriveContextStatus = (
   let hasError = false;
   for (const req of requests) {
     const st = linesFor(req);
-    if (st.status === "loading") isLoading = true;
+    if (st.status === "loading" || st.status === "paused") isLoading = true;
     else if (st.status === "failed") hasError = true;
   }
   return { isLoading, hasError };

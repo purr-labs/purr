@@ -27,9 +27,15 @@ export interface BlobLinesRequest {
 export type BlobLinesState =
   | { status: "loading" }
   | { status: "failed" }
+  /** Waiting on the network (offline): not failed, but not on its way either. */
+  | { status: "paused" }
   | { status: "loaded"; payload: BlobLinesPayload };
 
 const LINES_LOADING: BlobLinesState = { status: "loading" };
+
+/** Not here yet, whether on its way or waiting on the network: what most readers wait on. */
+export const isLinesPending = (state: BlobLinesState): boolean =>
+  state.status === "loading" || state.status === "paused";
 
 export const blobLinesQuery = (
   pr: PrLocated,
@@ -74,7 +80,7 @@ export const repoBlobLinesQuery = (
   });
 
 const SNAPSHOT_DISABLED_OPTIONS = { enabled: false } as const;
-const LINES_NOTIFY_PROPS: NotifyOnChangeProps = ["data", "isError"];
+const LINES_NOTIFY_PROPS: NotifyOnChangeProps = ["data", "isError", "fetchStatus"];
 const EMPTY_LINES_RECORD: Record<string, BlobLinesState> = {};
 
 const blobLinesDisabledQueryOptions = {
@@ -135,7 +141,9 @@ export const useBlobLines = (
           ? { status: "loaded", payload: result.data }
           : result?.isError
             ? { status: "failed" }
-            : null;
+            : result?.fetchStatus === "paused"
+              ? { status: "paused" }
+              : null;
         if (state) record[`${rev}\0${path}\0${from}\0${to}`] = state;
       });
       return record;

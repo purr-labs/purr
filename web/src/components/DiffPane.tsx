@@ -3440,12 +3440,13 @@ const useSettledBlobLines = (
         const region = { from: state.payload.from, lines: state.payload.lines };
         const oldRequest = oldRequests?.[i] ?? null;
         if (oldRequest === null) return [region];
-        // A region waits for its old side, so its rows never land with the
-        // new side's text on both sides first; an old side that failed
-        // leaves them as before.
+        // A region waits for its old side while it is on its way, so its rows
+        // never land with the new side's text on both sides first; an old
+        // side that failed or is waiting on the network (offline) leaves them
+        // as before, and re-splices them should it arrive.
         const oldState = linesFor(oldRequest);
         if (oldState.status === "loading") return [];
-        if (oldState.status === "failed") return [region];
+        if (oldState.status !== "loaded") return [region];
         return [{ ...region, old: { from: oldState.payload.from, lines: oldState.payload.lines } }];
       }),
     [lineRequests, oldRequests, linesFor],
@@ -3455,7 +3456,11 @@ const useSettledBlobLines = (
   // drag) wait until it ends: nothing is committed under a moving reader, and
   // the session that holds their place opens once the reader has stopped. A
   // splice from another blob (a new scope) is not held back.
-  const source = rightBlob ? `${rightBlob.rev}:${rightBlob.path}` : "";
+  // Both sides' blobs: two comparisons ending at one head (head, since my
+  // review) splice the same new rows over different old ones.
+  const source = `${rightBlob ? `${rightBlob.rev}:${rightBlob.path}` : ""}|${
+    oldRequests !== null && oldBlob ? `${oldBlob.rev}:${oldBlob.path}` : ""
+  }`;
   const loadedKey = `${source}|${loaded
     .map(
       (region) =>
@@ -3599,7 +3604,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
       // No region, or none requested: wider than the route serves at once.
       if (!request) return "expand-too-far";
       const state = linesFor(request);
-      if (state.status === "loading") return "pending";
+      if (state.status === "loading" || state.status === "paused") return "pending";
       if (state.status === "failed") return "lines-failed";
       // Loaded but not yet spliced in (`useSettledBlobLines` adopts rows in an
       // effect, after any gesture): still locating, not a verdict.

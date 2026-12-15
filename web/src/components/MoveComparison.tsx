@@ -60,6 +60,7 @@ import {
   diffQuery,
   invalidateMovedSinceReview,
   SNIPPET_CONTEXT,
+  isLinesPending,
   useBlobLines,
   useMarks,
   useMoveComparison,
@@ -1029,8 +1030,8 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
   }, [leadingRows, movedRows, trailingRows]);
 
   const isLeadingSettled =
-    (!endpoints.sourceLeading || linesFor(endpoints.sourceLeading).status !== "loading") &&
-    (!endpoints.targetLeading || linesFor(endpoints.targetLeading).status !== "loading");
+    (!endpoints.sourceLeading || !isLinesPending(linesFor(endpoints.sourceLeading))) &&
+    (!endpoints.targetLeading || !isLinesPending(linesFor(endpoints.targetLeading)));
 
   const handleSetContext = (newContextLines: number): void => {
     const nextGen = ++contextGenerationRef.current;

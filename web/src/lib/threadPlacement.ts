@@ -1117,10 +1117,26 @@ export const oldSideRequest = (
   maxSpan = MAX_CONTEXT_LINES,
 ): { rev: string; path: string; from: number; to: number } | null => {
   if (!oldBlob || whitespace === undefined) return null;
-  // Spliced rows number their old side `n - delta` (see `spliceContext`),
-  // which only grows with `n`: the region's ends bound the old span.
-  const from = Math.max(1, region.from - deltaAtNew(hunks, region.from));
-  const to = region.to - deltaAtNew(hunks, region.to);
+  // Only rows no hunk covers are spliced (see `spliceContext`), numbered on
+  // the old side `n - delta`: monotonic across those rows, though not across
+  // a hunk's own (its delta applies only after it). So the first and last
+  // uncovered rows bound the old span.
+  let first = region.from;
+  let last = region.to;
+  for (const hunk of hunks) {
+    if (hunkLengths(hunk).new === 0) continue;
+    const start = hunkStart(hunk).startNew;
+    if (first >= start && first <= hunkSpan(hunk).endNew) first = hunkSpan(hunk).nextNew;
+  }
+  for (const hunk of hunks.toReversed()) {
+    if (hunkLengths(hunk).new === 0) continue;
+    if (last >= hunkStart(hunk).startNew && last <= hunkSpan(hunk).endNew) {
+      last = hunkStart(hunk).startNew - 1;
+    }
+  }
+  if (first > last) return null;
+  const from = Math.max(1, first - deltaAtNew(hunks, first));
+  const to = last - deltaAtNew(hunks, last);
   if (to < from || to - from + 1 > maxSpan) return null;
   return { rev: oldBlob.rev, path: oldBlob.path, from, to };
 };
