@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-27T00:00:00.000Z",
+  "generatedAt": "2026-12-15T00:00:00.000Z",
   "title": "Design System: purr",
   "extensions": {
     "colorMeta": {
@@ -24,12 +24,12 @@
         "displayName": "Primary Foreground",
         "canonical": "#ffffff",
         "tonalRamp": [
-          "#17191e",
+          "#181b22",
           "#2d3240",
-          "#565d6b",
+          "#4c5361",
           "#7c8496",
           "#a9b1c2",
-          "#d4d8e3",
+          "#d2d7e3",
           "#edf0f7",
           "#ffffff"
         ]
@@ -54,12 +54,12 @@
         "displayName": "Accent Foreground",
         "canonical": "#ffffff",
         "tonalRamp": [
-          "#17191e",
+          "#181b22",
           "#2d3240",
-          "#565d6b",
+          "#4c5361",
           "#7c8496",
           "#a9b1c2",
-          "#d4d8e3",
+          "#d2d7e3",
           "#edf0f7",
           "#ffffff"
         ]
@@ -67,15 +67,15 @@
       "verdict-green": {
         "role": "secondary",
         "displayName": "Verdict & Positive Truth",
-        "canonical": "#1a7f37",
+        "canonical": "#15672d",
         "tonalRamp": [
           "#0a2e14",
-          "#104720",
-          "#15632b",
-          "#1a7f37",
-          "#2da44e",
-          "#56d364",
-          "#b4f0c6",
+          "#133f1f",
+          "#155326",
+          "#15672d",
+          "#31904a",
+          "#5fc56a",
+          "#b8eac7",
           "#e8fbed"
         ]
       },
@@ -84,12 +84,12 @@
         "displayName": "Verdict Foreground",
         "canonical": "#ffffff",
         "tonalRamp": [
-          "#17191e",
+          "#181b22",
           "#2d3240",
-          "#565d6b",
+          "#4c5361",
           "#7c8496",
           "#a9b1c2",
-          "#d4d8e3",
+          "#d2d7e3",
           "#edf0f7",
           "#ffffff"
         ]
@@ -97,45 +97,45 @@
       "signal-danger": {
         "role": "tertiary",
         "displayName": "Danger & Deletions",
-        "canonical": "#cf222e",
+        "canonical": "#ae1d27",
         "tonalRamp": [
           "#4c0b10",
-          "#761219",
-          "#a41923",
-          "#cf222e",
-          "#f85149",
-          "#ff8182",
-          "#ffc8c6",
+          "#69161a",
+          "#8d1920",
+          "#ae1d27",
+          "#dc4f47",
+          "#ea7d7e",
+          "#f6c6c4",
           "#ffeceb"
         ]
       },
       "signal-warning": {
         "role": "tertiary",
         "displayName": "Caution & Pending Sync",
-        "canonical": "#946200",
+        "canonical": "#7b5100",
         "tonalRamp": [
           "#3b2600",
-          "#5c3c00",
-          "#784e00",
-          "#946200",
-          "#e0a92b",
-          "#eac54f",
-          "#f7dd8a",
+          "#523607",
+          "#674304",
+          "#7b5100",
+          "#d0a13c",
+          "#debf5d",
+          "#f0da93",
           "#fff8c5"
         ]
       },
       "signal-merged": {
         "role": "tertiary",
         "displayName": "Merged State",
-        "canonical": "#7c3aed",
+        "canonical": "#6d33d1",
         "tonalRamp": [
           "#2d1666",
-          "#462499",
-          "#6038cc",
-          "#7c3aed",
-          "#b488ff",
-          "#cdb0ff",
-          "#e5d6ff",
+          "#41248b",
+          "#5633b6",
+          "#6d33d1",
+          "#aa83ed",
+          "#c6acf3",
+          "#e2d5fa",
           "#f6f0ff"
         ]
       },
@@ -147,7 +147,7 @@
           "#131720",
           "#1b202c",
           "#222836",
-          "#565e6d",
+          "#4c5361",
           "#949db0",
           "#d2d7e3",
           "#f1f3f9",
@@ -177,7 +177,7 @@
           "#1b202c",
           "#222836",
           "#303747",
-          "#565e6d",
+          "#4c5361",
           "#949db0",
           "#d2d7e3",
           "#f1f3f9",
@@ -192,7 +192,7 @@
           "#181b22",
           "#282d38",
           "#3d4454",
-          "#565e6d",
+          "#4c5361",
           "#767f91",
           "#949db0",
           "#d2d7e3",
@@ -202,14 +202,14 @@
       "ink-muted": {
         "role": "neutral",
         "displayName": "Muted Ink",
-        "canonical": "#565e6d",
+        "canonical": "#4c5361",
         "tonalRamp": [
           "#222836",
           "#3b4252",
-          "#565e6d",
-          "#707888",
-          "#949db0",
-          "#b3bac8",
+          "#4c5361",
+          "#686f7e",
+          "#8f97a9",
+          "#b0b6c3",
           "#d2d7e3",
           "#e5e8f1"
         ]
@@ -237,7 +237,7 @@
           "#1b202c",
           "#222836",
           "#303747",
-          "#565e6d",
+          "#4c5361",
           "#949db0",
           "#d2d7e3",
           "#e5e8f1",
@@ -308,7 +308,7 @@
       "refersTo": "button-primary",
       "description": "Single interactive CTA voice (--primary, Purr Indigo on Purr defaults) used for Review, Comment, Reply, and Save.",
       "html": "<button class=\"ds-btn-primary\">Add review comment</button>",
-      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: var(--r-control, 6px); border: 1px solid transparent; background: var(--primary, #4e58be); color: var(--primary-fg, #ffffff); font-size: 13px; font-weight: 590; box-shadow: var(--shadow-tb-primary, inset 0 0 0 0.5px rgba(0,0,0,0.12), 0 0.5px 1px rgba(0,0,0,0.18)); cursor: pointer; } .ds-btn-primary:hover { background: var(--primary-hover-bg, #454ea8); } .ds-btn-primary:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent, #4650b8) 40%, transparent); outline-offset: 1px; }"
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: var(--r-control, 6px); border: 1px solid transparent; background: var(--primary, #4e58be); color: var(--primary-fg, #ffffff); font-size: 13px; font-weight: 590; box-shadow: var(--shadow-tb-primary, inset 0 0 0 0.5px rgba(0,0,0,0.12), 0 0.5px 1px rgba(0,0,0,0.18)); cursor: pointer; } .ds-btn-primary:hover { background: var(--primary-hover-bg, #454da7); } .ds-btn-primary:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent, #3b47c9) 40%, transparent); outline-offset: 1px; }"
     },
     {
       "name": "Merge Verdict Split Button",
@@ -316,7 +316,7 @@
       "refersTo": "button-verdict",
       "description": "Semantic green fill reserved exclusively for the gated two-step GitHub Merge split button and Confirm action.",
       "html": "<div class=\"ds-merge-split\"><button class=\"ds-btn-verdict\">Squash and merge</button><button class=\"ds-btn-verdict-caret\" aria-label=\"Select merge method\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m6 9 6 6 6-6\"/></svg></button></div>",
-      "css": ".ds-merge-split { display: inline-flex; align-items: stretch; } .ds-btn-verdict, .ds-btn-verdict-caret { display: inline-flex; align-items: center; height: 28px; background: var(--green, #1a7f37); color: var(--green-fg, #ffffff); border: none; font-size: 13px; font-weight: 590; box-shadow: var(--shadow-tb-primary, inset 0 0 0 0.5px rgba(0,0,0,0.12), 0 0.5px 1px rgba(0,0,0,0.18)); cursor: pointer; } .ds-btn-verdict { padding: 0 12px; border-radius: var(--r-control, 6px) 0 0 var(--r-control, 6px); } .ds-btn-verdict-caret { padding: 0 7px; border-radius: 0 var(--r-control, 6px) var(--r-control, 6px) 0; border-left: 1px solid color-mix(in srgb, var(--green-fg, #ffffff) 22%, transparent); } .ds-btn-verdict:hover, .ds-btn-verdict-caret:hover { background: var(--verdict-hover-bg, #177231); }"
+      "css": ".ds-merge-split { display: inline-flex; align-items: stretch; } .ds-btn-verdict, .ds-btn-verdict-caret { display: inline-flex; align-items: center; height: 28px; background: var(--green, #15672d); color: var(--green-fg, #ffffff); border: none; font-size: 13px; font-weight: 590; box-shadow: var(--shadow-tb-primary, inset 0 0 0 0.5px rgba(0,0,0,0.12), 0 0.5px 1px rgba(0,0,0,0.18)); cursor: pointer; } .ds-btn-verdict { padding: 0 12px; border-radius: var(--r-control, 6px) 0 0 var(--r-control, 6px); } .ds-btn-verdict-caret { padding: 0 7px; border-radius: 0 var(--r-control, 6px) var(--r-control, 6px) 0; border-left: 1px solid color-mix(in srgb, var(--green-fg, #ffffff) 22%, transparent); } .ds-btn-verdict:hover, .ds-btn-verdict-caret:hover { background: var(--verdict-hover-bg, #125b28); }"
     },
     {
       "name": "Segmented Control",
@@ -324,7 +324,7 @@
       "refersTo": "segmented-item-active",
       "description": "Universal raised-thumb segmented control used across Toolbar, Navigator, JumpBar, Settings, and Composers.",
       "html": "<div class=\"ds-segmented\" role=\"group\"><button class=\"ds-seg-item\" aria-pressed=\"true\">Write</button><button class=\"ds-seg-item\" aria-pressed=\"false\">Preview</button></div>",
-      "css": ".ds-segmented { display: inline-flex; align-items: center; padding: 1px; gap: 1px; height: 24px; border-radius: var(--r-md, 7px); background: var(--control-bg, rgba(23,25,30,0.06)); } .ds-seg-item { height: 22px; padding: 0 7px; border: none; border-radius: var(--r-control, 6px); background: transparent; color: color-mix(in srgb, var(--text, #17191e) 78%, transparent); font-size: 12px; font-weight: 510; cursor: pointer; } .ds-seg-item:hover { color: var(--text, #17191e); } .ds-seg-item[aria-pressed=\"true\"] { background: var(--control-raised, #ffffff); color: var(--text, #17191e); box-shadow: var(--shadow-seg-active, 0 0.5px 2px rgba(0,0,0,0.18), 0 0 0 0.5px rgba(23,25,30,0.08)); }"
+      "css": ".ds-segmented { display: inline-flex; align-items: center; padding: 1px; gap: 1px; height: 24px; border-radius: var(--r-md, 7px); background: var(--control-bg, rgba(24,27,34,0.06)); } .ds-seg-item { height: 22px; padding: 0 7px; border: none; border-radius: var(--r-control, 6px); background: transparent; color: color-mix(in srgb, var(--text, #181b22) 78%, transparent); font-size: 12px; font-weight: 510; cursor: pointer; } .ds-seg-item:hover { color: var(--text, #181b22); } .ds-seg-item[aria-pressed=\"true\"] { background: var(--control-raised, #ffffff); color: var(--text, #181b22); box-shadow: var(--shadow-seg-active, 0 0.5px 2px rgba(0,0,0,0.18), 0 0 0 0.5px rgba(24,27,34,0.07)); }"
     },
     {
       "name": "Quiet Binary Toggle",
@@ -332,7 +332,7 @@
       "refersTo": "button-ghost",
       "description": "Standalone feature toggle (Wrap, Whitespace, Hide reviewed) using calm surface tint rather than solid accent fill.",
       "html": "<button class=\"ds-toggle\" aria-pressed=\"true\">Wrap</button>",
-      "css": ".ds-toggle { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: var(--r-control, 6px); border: 1px solid transparent; background: transparent; color: var(--text-muted, #565d6b); font-size: 12px; cursor: pointer; } .ds-toggle:hover { background: var(--control-bg, rgba(23,25,30,0.06)); color: var(--text, #17191e); } .ds-toggle[aria-pressed=\"true\"] { background: var(--control-bg, rgba(23,25,30,0.06)); border-color: var(--hairline, rgba(23,25,30,0.12)); color: var(--text, #17191e); font-weight: 510; }"
+      "css": ".ds-toggle { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: var(--r-control, 6px); border: 1px solid transparent; background: transparent; color: var(--text-muted, #4c5361); font-size: 12px; cursor: pointer; } .ds-toggle:hover { background: var(--control-bg, rgba(24,27,34,0.06)); color: var(--text, #181b22); } .ds-toggle[aria-pressed=\"true\"] { background: var(--control-bg, rgba(24,27,34,0.06)); border-color: var(--hairline, rgba(24,27,34,0.12)); color: var(--text, #181b22); font-weight: 510; }"
     },
     {
       "name": "PR State Chip",
@@ -340,14 +340,14 @@
       "refersTo": "chip-status",
       "description": "Compact 18px semantic pill carrying GitHub PR state (open, merged, closed, draft).",
       "html": "<span class=\"ds-chip-open\">open</span>",
-      "css": ".ds-chip-open { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px; background: color-mix(in srgb, var(--green, #1a7f37) 16%, transparent); color: var(--green, #1a7f37); font-size: 11px; font-weight: 590; }"
+      "css": ".ds-chip-open { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px; background: color-mix(in srgb, var(--green, #15672d) 16%, transparent); color: var(--green, #15672d); font-size: 11px; font-weight: 590; }"
     },
     {
       "name": "PR Finder Input",
       "kind": "input",
       "description": "Zero-diff command/finder field with crisp --accent focus halo.",
       "html": "<div class=\"ds-finder\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg><input class=\"ds-finder-input\" value=\"purr/purr #184\" aria-label=\"Find pull request\" /></div>",
-      "css": ".ds-finder { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: var(--r-control, 6px); border: 1px solid var(--border, #d4d8e3); background: var(--bg, #ffffff); color: var(--text-muted, #565d6b); } .ds-finder:focus-within { border-color: var(--accent, #4650b8); outline: 3px solid color-mix(in srgb, var(--accent, #4650b8) 40%, transparent); outline-offset: 0; } .ds-finder-input { border: none; outline: none; background: transparent; color: var(--text, #17191e); font-size: 12px; }"
+      "css": ".ds-finder { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: var(--r-control, 6px); border: 1px solid var(--border, #d2d7e3); background: var(--bg, #fbfcfe); color: var(--text-muted, #4c5361); } .ds-finder:focus-within { border-color: var(--accent, #3b47c9); outline: 3px solid color-mix(in srgb, var(--accent, #3b47c9) 40%, transparent); outline-offset: 0; } .ds-finder-input { border: none; outline: none; background: transparent; color: var(--text, #181b22); font-size: 12px; }"
     }
   ],
   "narrative": {
