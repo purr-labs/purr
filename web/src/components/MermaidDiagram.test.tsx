@@ -44,7 +44,7 @@ describe("MermaidDiagram & prose fence integration", () => {
     });
 
     const body = "Intro\n\n```mermaid\ngraph TD\n  A[Start] --> B[End]\n```\n\nOutro";
-    const { container } = renderWithData(<CommentBody text={body} />);
+    const { container } = renderWithData(<CommentBody incarnation={null} text={body} />);
 
     await waitFor(() => {
       const svgWrap = container.querySelector("[data-mermaid-svg]");
@@ -71,7 +71,7 @@ describe("MermaidDiagram & prose fence integration", () => {
     renderMock.mockRejectedValue(new Error("Parse error on line 1"));
 
     const { container } = renderWithData(
-      <CommentBody text={"```mermaid\nnot valid mermaid\n```"} />,
+      <CommentBody incarnation={null} text={"```mermaid\nnot valid mermaid\n```"} />,
     );
 
     await waitFor(() => {
