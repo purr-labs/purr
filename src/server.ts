@@ -519,6 +519,7 @@ import {
   ReviewBodyRefusedError,
   ThreadNotOnChangeError,
   type ChangeOperations,
+  type CommentKind,
   type ChangeReview,
   type ChangeState,
   type HostReviewDecision,
@@ -1560,14 +1561,19 @@ export class CommentConflictError extends Error {
   }
 }
 
-/** Refuses an edit of comment `id` made from `base` when its body is no longer `base`. */
+/**
+ * Refuses an edit of comment `id` made from `base` when its body is no longer `base`.
+ * Best-effort: an edit landing between this read and the write is still overwritten, as on
+ * GitHub's own page (no provider offers a conditional comment write).
+ */
 const refuseStaleComment = async (
   change: Pick<ChangeOperations, "commentBody">,
+  kind: CommentKind,
   id: string,
   base: string | undefined,
 ): Promise<void> => {
   if (base === undefined) return;
-  const current = await change.commentBody(id);
+  const current = await change.commentBody(kind, id);
   if (normalizeLineEndings(current) !== normalizeLineEndings(base)) {
     throw new CommentConflictError(current);
   }
@@ -9467,6 +9473,29 @@ export const startServer = async ({
     reconcile = false,
   ): Promise<ReviewPayload> => (await readAndAdoptReviewPayload(entry, ref, reconcile)).payload;
 
+  /**
+   * Refuses a comment edit made from a stale body (`refuseStaleComment`), rereading the review
+   * first: the one served was read before the comment changed, and the next edit starts from
+   * what it shows. Best-effort: a failed read leaves the refusal as it is.
+   */
+  const refuseStaleGithubComment = async (
+    entry: SessionEntry,
+    ref: PrRef,
+    change: Pick<ChangeOperations, "commentBody">,
+    kind: CommentKind,
+    id: string,
+    base: string | undefined,
+  ): Promise<void> => {
+    try {
+      await refuseStaleComment(change, kind, id, base);
+    } catch (error) {
+      if (error instanceof CommentConflictError) {
+        await updateReviewPayload(entry, ref).catch(() => undefined);
+      }
+      throw error;
+    }
+  };
+
   const acknowledgeAndReadReview = async (
     entry: SessionEntry,
     ref: PrRef,
@@ -9523,20 +9552,31 @@ export const startServer = async ({
     ref: PrRef,
     lease: Lease,
     id: string,
-    edit: { kind: "edit"; body: string } | { kind: "delete" },
+    edit: { kind: "edit"; body: string; base?: string | undefined } | { kind: "delete" },
   ): Promise<ReviewWriteAnswer> => {
     requireCurrent(entry, lease);
     const entryId = outbox.fromLocalId(id);
     const stateDirectory = hostStateDir(entry.session);
+    const updateBody = (body: string, base: string | undefined): boolean => {
+      try {
+        return outbox.updateEntryBody(
+          outboxChangeOf(entry.session),
+          entryId,
+          body,
+          stateDirectory,
+          lease.principal,
+          base,
+        );
+      } catch (error) {
+        if (error instanceof outbox.OutboxBodyChangedError) {
+          throw new CommentConflictError(error.current);
+        }
+        throw error;
+      }
+    };
     const changed =
       edit.kind === "edit"
-        ? outbox.updateEntryBody(
-            outboxChangeOf(entry.session),
-            entryId,
-            edit.body,
-            stateDirectory,
-            lease.principal,
-          )
+        ? updateBody(edit.body, edit.base)
         : outbox.removeEntries(
             outboxChangeOf(entry.session),
             [entryId],
@@ -11239,11 +11279,11 @@ export const startServer = async ({
             // A local (unsynced) comment's edit is an outbox write — no GitHub
             // round-trip, so it works offline AND online (a kept syncError entry).
             if (outbox.isLocalId(id)) {
-              return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text });
+              return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text, base });
             }
             requireOnline();
             const change = changeOperationsOf(session, gh!, hostCapabilities());
-            await refuseStaleComment(change, id, base);
+            await refuseStaleGithubComment(entry, ref, change, "review-comment", id, base);
             // Works on pending AND published comments (verified live) — GitHub
             // itself rejects edits the viewer isn't allowed, and that rejection is
             // surfaced as the error response; purr can't know the viewer better
@@ -11261,7 +11301,7 @@ export const startServer = async ({
           const { id, body: text, base } = asCommentEditBody(body);
           const ops = session.source.operations;
           await localSessions.write(session, async () => {
-            await refuseStaleComment(ops, id, base);
+            await refuseStaleComment(ops, "review-comment", id, base);
             await ops.editComment(id, text);
           });
           return acknowledgeLocalWrite(session);
@@ -11729,11 +11769,11 @@ export const startServer = async ({
             // Local (unsynced) conversation comments edit in the outbox, same as
             // local review comments do in PATCH review/comments above.
             if (outbox.isLocalId(id)) {
-              return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text });
+              return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text, base });
             }
             requireOnline();
             const change = changeOperationsOf(session, gh!, hostCapabilities());
-            await refuseStaleComment(change, id, base);
+            await refuseStaleGithubComment(entry, ref, change, "conversation", id, base);
             // Same trust model as PATCH review/comments: GitHub enforces who may
             // edit (mirrored client-side by `viewerCanUpdate`); its rejection is
             // the error surface.
@@ -11749,7 +11789,7 @@ export const startServer = async ({
           const { id, body: text, base } = asCommentEditBody(body);
           const ops = session.source.operations;
           await localSessions.write(session, async () => {
-            await refuseStaleComment(ops, id, base);
+            await refuseStaleComment(ops, "conversation", id, base);
             await ops.editConversationComment(id, text);
           });
           return acknowledgeLocalWrite(session);
@@ -11799,7 +11839,7 @@ export const startServer = async ({
             const { id, body: text, base } = asCommentEditBody(body);
             requireOnline();
             const change = changeOperationsOf(entry.session, gh!, hostCapabilities());
-            await refuseStaleComment(change, id, base);
+            await refuseStaleGithubComment(entry, ref, change, "review", id, base);
             await withOwnMutation(ref, async () => {
               await change.setReviewBody(id, text);
               await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });

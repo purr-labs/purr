@@ -828,16 +828,13 @@ export const createLocalProvider = ({
         target.reactions = on ? [...others, { content, count: 1, viewerHasReacted: true }] : others;
         touch();
       },
-      commentBody: async (nodeId) => {
-        const review = timeline.find(
+      commentBody: async (kind, nodeId) => {
+        if (kind === "conversation") return conversationComment(nodeId).body;
+        if (kind === "review-comment") return reviewComment(nodeId).body;
+        const published = timeline.find(
           (event): event is TimelineReviewEvent => event.type === "review" && event.id === nodeId,
         );
-        if (review) return review.body;
-        const convo = conversation.find((c) => c.id === nodeId);
-        if (convo) return convo.body;
-        const threadComment = threads.flatMap((t) => t.comments).find((c) => c.id === nodeId);
-        if (threadComment) return threadComment.body;
-        return pendingNamed(nodeId).body;
+        return published ? published.body : pendingNamed(nodeId).body;
       },
       editConversationComment: async (commentId, body) => {
         conversationComment(commentId).body = body;

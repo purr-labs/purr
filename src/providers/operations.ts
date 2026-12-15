@@ -90,6 +90,9 @@ export type BaseChange =
   | { kind: "force-push"; at: string; before: string | null }
   | { kind: "retarget"; at: string; previousRefName: string };
 
+/** Which kind of text a comment edit is of: each kind is its own store at some providers. */
+export type CommentKind = "conversation" | "review-comment" | "review";
+
 /**
  * A change's review history as the viewer reads it: who the viewer is, their own newest
  * review, every review's commit, and how the base moved.
@@ -482,8 +485,8 @@ export interface ChangeOperations {
    * comment. Refused where the column has no `reactions`.
    */
   react(commentId: string, content: ReactionContent, on: boolean): Promise<void>;
-  /** The current body of a review comment, conversation comment or review, by id. */
-  commentBody(id: string): Promise<string>;
+  /** The current body of a comment of `kind`, by id. */
+  commentBody(kind: CommentKind, id: string): Promise<string>;
   /** Edits a conversation comment to `body`. */
   editConversationComment(commentId: string, body: string): Promise<void>;
   /** Deletes a conversation comment. */

@@ -3733,3 +3733,14 @@ void test("per-ref controller state of a dropped PR is cleared by a default gene
   assert.equal(controllers.reviewRefreshFailing.size, 0);
   assert.equal(controllers.rollupRefreshFailing.size, 0);
 });
+
+void test("an account change drops the viewer's permission to edit the PR with the rest of its viewer state", () => {
+  const session = makeFakeSession("octo/widget", 7, "/tmp/fake-drop-can-update", fakeAccount());
+  editSessionPr(session, { viewerCanUpdate: true });
+  review.dropSessionViewerState(session);
+  assert.equal(session.pr.viewerCanUpdate, undefined);
+  assert.equal(session.viewerLogin, undefined);
+  // Not saved for the next account either.
+  assert.ok(session.source.provider === "github");
+  assert.equal(session.source.pr.viewerCanUpdate, undefined);
+});

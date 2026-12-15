@@ -65,3 +65,53 @@ for (const [tail, id, mutation] of [
     assert.equal(sent(s, mutation).length, 1);
   });
 }
+
+void test("a stale-base refusal rereads the review, so the next edit starts from the latest body", async (t) => {
+  const s = await start(t);
+  const conversation = (body: string): string =>
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: "IC_1",
+                  databaseId: 5,
+                  body,
+                  createdAt: "2026-09-01T00:00:00Z",
+                  url: "https://github.com/octo/widget/pull/7#issuecomment-5",
+                  viewerCanUpdate: true,
+                  viewerCanDelete: true,
+                  author: {
+                    login: "someone",
+                    __typename: "User",
+                    url: "https://github.com/someone",
+                  },
+                  reactionGroups: [],
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+  s.gh.respondAlways("comments(first:100,after:$endCursor)", conversation("- [ ] a"));
+  assert.equal((await fetch(`${s.pr}/review`)).status, 200);
+  await s.gh.idle();
+  // Someone else ticked the comment's box after purr last read the review.
+  answerBody(s, "- [x] a");
+  s.gh.respondAlways("comments(first:100,after:$endCursor)", conversation("- [x] a"));
+  const res = await patch(s, "review/conversation", {
+    id: "IC_1",
+    body: "- [x] b",
+    base: "- [ ] a",
+  });
+  assert.equal(res.status, 409, await res.clone().text());
+  const review: unknown = await (await fetch(`${s.pr}/review`)).json();
+  assert.ok(isRecord(review) && Array.isArray(review.conversation));
+  const [comment]: unknown[] = review.conversation;
+  assert.ok(isRecord(comment));
+  assert.equal(comment.body, "- [x] a");
+});

@@ -716,16 +716,13 @@ const openDemoChange = async (
           count > 0 ? [...others, { content, count, viewerHasReacted: on }] : others;
         touch();
       }),
-    commentBody: async (nodeId) => {
-      const review = state.timeline.find(
+    commentBody: async (kind, nodeId) => {
+      if (kind === "conversation") return conversationComment(nodeId).body;
+      if (kind === "review-comment") return reviewComment(nodeId).body;
+      const published = state.timeline.find(
         (event): event is TimelineReviewEvent => event.type === "review" && event.id === nodeId,
       );
-      if (review) return review.body;
-      const convo = state.conversation.find((c) => c.id === nodeId);
-      if (convo) return convo.body;
-      const threadComment = state.threads.flatMap((t) => t.comments).find((c) => c.id === nodeId);
-      if (threadComment) return threadComment.body;
-      return pendingNamed(nodeId).body;
+      return published ? published.body : pendingNamed(nodeId).body;
     },
     editConversationComment: (commentId, body) =>
       persisted(async () => {

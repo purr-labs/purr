@@ -1741,3 +1741,48 @@ void test("a saved session keeps what it learned since GitHub answered: every co
   assert.deepEqual(saved.commits, [{ oid: "a".repeat(40) }, { oid: "b".repeat(40) }]);
   assert.equal(saved.commitsEndCursor, undefined);
 });
+
+void test("the viewer's permission to edit the PR is not stored in the shared snapshot", async (t) => {
+  // The shared file is read by whichever account opens the PR next: one account's
+  // `viewerCanUpdate` must not become another's. A restored session leaves it unknown.
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    readdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
+  };
+  const session = makeFakeSession("octo/widget", 7, cloneDir);
+  editSessionPr(session, { viewerCanUpdate: true });
+  assert.equal(session.pr.viewerCanUpdate, true);
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
+  for (const file of readdirSync(cache, { recursive: true, encoding: "utf8" })) {
+    if (!file.endsWith(".json")) continue;
+    assert.ok(!readFileSync(join(cache, file), "utf8").includes("viewerCanUpdate"), file);
+  }
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    session.account,
+    deps,
+  );
+  assert.equal(restored.outcome, "restored");
+  if (restored.outcome !== "restored") throw new Error("expected restored");
+  assert.equal(restored.session.pr.viewerCanUpdate, undefined);
+});

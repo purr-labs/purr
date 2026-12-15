@@ -429,14 +429,18 @@ export const githubRestoredChange = (
 /**
  * The pull request to save for a session: GitHub's answer, with what the session learned since
  * (every commit, the paging left, an edited description), as the session cache has always
- * stored it.
+ * stored it. Without what only its viewer may do: the saved pull request is read by whichever
+ * account opens it next.
  */
-export const githubSavedPullRequest = (source: GitHubSource, change: Change): PullRequest => ({
-  ...source.pr,
-  body: change.body,
-  commits: change.commits,
-  commitsEndCursor: change.commitsCursor,
-});
+export const githubSavedPullRequest = (source: GitHubSource, change: Change): PullRequest => {
+  const { viewerCanUpdate: _viewers, ...pr } = source.pr;
+  return {
+    ...pr,
+    body: change.body,
+    commits: change.commits,
+    commitsEndCursor: change.commitsCursor,
+  };
+};
 
 /**
  * The operations on `change` through `gh`, a client bound to the identity serving it.
@@ -496,7 +500,8 @@ export const githubChangeOperations = (
       requireCapability(capabilities, "reactions");
       await (on ? gh.addReaction(commentId, content) : gh.removeReaction(commentId, content));
     },
-    commentBody: (id) => gh.commentBody(id),
+    // Node ids name the kind themselves.
+    commentBody: (_kind, id) => gh.commentBody(id),
     editConversationComment: (commentId, body) => gh.updateIssueComment(commentId, body),
     deleteConversationComment: (commentId) => gh.deleteIssueComment(commentId),
     description: async () => gh.getPullRequestBody((await target()).pullRequestId),
