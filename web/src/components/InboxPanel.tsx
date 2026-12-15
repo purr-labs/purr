@@ -83,6 +83,7 @@ import {
   DiffFileContext,
   DraftCard,
   RowRevsContext,
+  CommentSeverityBadge,
   ThreadComment,
   threadAnchor,
   useComposerDraft,
@@ -826,6 +827,7 @@ const InboxItem = ({
             </span>
           )}
           {locationLabel(thread)}
+          <CommentSeverityBadge severity={root?.severity} />
           {thread.isOutdated && (
             <Badge tone="neutral" variant="outline" size="sm">
               Outdated

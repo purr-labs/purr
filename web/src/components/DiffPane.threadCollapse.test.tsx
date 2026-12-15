@@ -122,6 +122,22 @@ describe("collapsible thread cards", () => {
     expect(summaryOf("T_OPEN")).toBeNull();
   });
 
+  it("a collapsed thread's summary carries its first comment's severity", async () => {
+    const flagged = makeThread({
+      ...settled,
+      id: "T_FLAGGED",
+      comments: [
+        makeComment({ id: "f1", author: "copilot", body: "Null deref.", severity: "medium" }),
+      ],
+    });
+    renderPane([flagged, settled]);
+    await waitFor(() => expect(summaryOf("T_FLAGGED")).not.toBeNull());
+    const label = summaryOf("T_FLAGGED")!.querySelector("[data-comment-severity]");
+    expect(label?.getAttribute("data-comment-severity")).toBe("medium");
+    expect(label?.textContent).toBe("Medium");
+    expect(summaryOf("T_DONE")!.querySelector("[data-comment-severity]")).toBeNull();
+  });
+
   it("collapses to one summary line: author, snippet, reply count and the location chip", async () => {
     renderPane([discussed]);
     await screen.findByText("Good catch, will do.");
