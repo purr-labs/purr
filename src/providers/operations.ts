@@ -262,6 +262,8 @@ export interface Change {
   updatedAt: string;
   /** Whether the change is marked draft. Present only where the provider declares `draftState`. */
   draft?: boolean;
+  /** Whether the viewer may edit the change (its description). Absent where the provider did not say. */
+  viewerCanUpdate?: boolean;
   /** Its CI checks at head. */
   checks: ChecksRollupPayload;
   /** Its reviewers and review verdict. */

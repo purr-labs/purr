@@ -829,6 +829,11 @@ export interface PrInfo {
   baseRefName: string;
   headRefName: string;
   isDraft: boolean;
+  /**
+   * Whether the viewer may edit the PR (its description and that description's task list), as
+   * the provider answers; absent where it did not say, and then the edit is offered.
+   */
+  viewerCanUpdate?: boolean;
   state: PrGithubState;
   additions: number;
   deletions: number;

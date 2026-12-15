@@ -247,6 +247,8 @@ export interface PullRequest {
   headRefName: string;
   headRefOid: string;
   isDraft: boolean;
+  /** Whether the viewer may edit the PR (its title, description, draft state). Absent when unread. */
+  viewerCanUpdate?: boolean;
   state: PrGithubState;
   additions: number;
   deletions: number;

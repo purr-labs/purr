@@ -110,6 +110,7 @@ export const rawPr = (
   if ("headRefName" in input) pr.headRefName = input.headRefName;
   if ("headRefOid" in input) pr.headRefOid = input.headRefOid;
   if ("isDraft" in input) pr.isDraft = input.isDraft;
+  if ("viewerCanUpdate" in input) pr.viewerCanUpdate = input.viewerCanUpdate;
   if ("state" in input) pr.state = input.state;
   if ("additions" in input) pr.additions = input.additions;
   if ("deletions" in input) pr.deletions = input.deletions;

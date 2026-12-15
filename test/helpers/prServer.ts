@@ -191,6 +191,8 @@ export const startPrServer = async (
     additions?: number;
     deletions?: number;
     changedFiles?: number;
+    /** GitHub's `PullRequest.viewerCanUpdate` in the PR read; omitted, the field is absent. */
+    viewerCanUpdate?: boolean;
     files?: { path: string; additions: number; deletions: number }[];
     /** The server's owner registry (budgets, clocks); its own by default. */
     owners?: PrOwners;
@@ -370,6 +372,7 @@ export const startPrServer = async (
         additions: opts.additions ?? 0,
         deletions: opts.deletions ?? 0,
         changedFiles: opts.changedFiles ?? 0,
+        ...(opts.viewerCanUpdate !== undefined ? { viewerCanUpdate: opts.viewerCanUpdate } : {}),
         commits: commits.map((c, i) => ({
           oid: c.oid,
           messageHeadline: c.headline,

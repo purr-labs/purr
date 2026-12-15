@@ -1655,6 +1655,20 @@ describe("ticking task checkboxes", () => {
     expect(useUi.getState().toast?.message ?? "").not.toMatch(/description updated/i);
   });
 
+  it("leaves the description's tasks and Edit alone where the viewer cannot edit the PR", async () => {
+    const session = makeSession({
+      pr: { ...makeSession().pr, body: "- [ ] tests", viewerCanUpdate: false },
+    });
+    renderPane(emptyReview, session);
+    await waitFor(() => expect(boxes()).toHaveLength(1));
+    // Give the enabling effect its chance to run; the box must stay disabled.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(boxes()[0]?.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Edit description" })).toBeNull();
+  });
+
   it("ticks the viewer's own conversation comment, and not someone else's", async () => {
     const review = makeReview({
       conversation: [

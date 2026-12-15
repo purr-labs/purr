@@ -2202,6 +2202,9 @@ export const prInfo = (session: Session): PrInfo => ({
   baseRefName: session.pr.baseBranch,
   headRefName: session.pr.headBranch,
   isDraft: session.pr.draft ?? false,
+  ...(session.pr.viewerCanUpdate === undefined
+    ? {}
+    : { viewerCanUpdate: session.pr.viewerCanUpdate }),
   state: WIRE_STATES[session.pr.state],
   additions: session.pr.additions,
   deletions: session.pr.deletions,

@@ -17,6 +17,11 @@ describe("toggleTaskLine", () => {
     expect(toggleTaskLine("- [ ] a\r\n- [ ] b\r\n", 0, true)).toBe("- [x] a\r\n- [ ] b\r\n");
   });
 
+  it("counts a bare CR as a line break, as the renderer does", () => {
+    // markdown-it numbers `a` as line 1 here; flipping by `\n` alone would tick `b`.
+    expect(toggleTaskLine("x\r- [ ] a\n- [ ] b", 1, true)).toBe("x\r- [x] a\n- [ ] b");
+  });
+
   it("handles nested, ordered, starred, plus and quoted items", () => {
     for (const [line, ticked] of [
       ["  - [ ] n", "  - [x] n"],

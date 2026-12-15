@@ -6,16 +6,19 @@ const TASK_ITEM = /^((?:[ \t]*>)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+)\[([ xX])\]/;
 
 /**
  * `body` with line `line`'s task ticked (`checked`) or unticked, or null when that line is not
- * a task item whose current state is the opposite. Line endings (`\n` or `\r\n`) are kept.
+ * a task item whose current state is the opposite. Lines are counted as the renderer counts
+ * them (`\r\n`, a bare `\r` and `\n` each end one), and every line ending is kept.
  */
 export const toggleTaskLine = (body: string, line: number, checked: boolean): string | null => {
-  const lines = body.split("\n");
-  const text = lines[line];
+  // Lines at even indices, the separators between them at odd ones.
+  const parts = body.split(/(\r\n|\r|\n)/);
+  const at = line * 2;
+  const text = line < 0 ? undefined : parts[at];
   if (text === undefined) return null;
   const match = TASK_ITEM.exec(text);
   if (!match) return null;
   const ticked = match[2] !== " ";
   if (ticked === checked) return null;
-  lines[line] = `${match[1]}[${checked ? "x" : " "}]${text.slice(match[0].length)}`;
-  return lines.join("\n");
+  parts[at] = `${match[1]}[${checked ? "x" : " "}]${text.slice(match[0].length)}`;
+  return parts.join("");
 };

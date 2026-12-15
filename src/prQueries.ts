@@ -95,6 +95,7 @@ export interface RawPullRequest {
   headRefName?: string;
   headRefOid?: string;
   isDraft?: boolean;
+  viewerCanUpdate?: boolean;
   state?: string;
   additions?: number;
   deletions?: number;
@@ -278,6 +279,7 @@ query PurrPullRequest($owner: String!, $repo: String!, $number: Int!) {
       headRefName
       headRefOid
       isDraft
+      viewerCanUpdate
       state
       additions
       deletions
@@ -1033,6 +1035,7 @@ export const mapGhPullRequestFromNode = (pr: RawPullRequest): GhPullRequestJson 
     headRefName: pr.headRefName ?? "",
     headRefOid: pr.headRefOid ?? "",
     isDraft: Boolean(pr.isDraft),
+    ...(typeof pr.viewerCanUpdate === "boolean" ? { viewerCanUpdate: pr.viewerCanUpdate } : {}),
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- GraphQL state string matches PrGithubState enum
     state: (pr.state ?? "OPEN") as PrGithubState,
     additions: pr.additions ?? 0,

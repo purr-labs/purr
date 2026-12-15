@@ -2072,6 +2072,19 @@ describe("draft and ready", () => {
     expect(bodyOf(draftCalls()[0])).toEqual({ draft: false });
   });
 
+  it("marks the box stale once the draft change lands, so its strip stops saying draft", async () => {
+    // The app's own client, which the action invalidates.
+    renderBox(makeMergeBox({ isDraft: true, gate: "draft", canMerge: false }), {
+      client: queryClient,
+    });
+    expect(queryClient.getQueryState(mergeBoxKey(fixtureRef))?.isInvalidated).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Ready for review" }));
+    await waitFor(() => expect(draftCalls()).toHaveLength(1));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(mergeBoxKey(fixtureRef))?.isInvalidated).toBe(true),
+    );
+  });
+
   it("offers Convert to draft on an open PR and converts it", async () => {
     renderBox();
     expect(screen.queryByRole("button", { name: "Ready for review" })).toBeNull();

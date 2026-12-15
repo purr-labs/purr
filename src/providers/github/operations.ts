@@ -374,6 +374,7 @@ export const changeOf = (pr: PullRequest, capabilities: ProviderCapabilities): C
   changedFiles: pr.changedFiles,
   updatedAt: pr.updatedAt,
   ...(capabilities.draftState ? { draft: pr.isDraft } : {}),
+  ...(pr.viewerCanUpdate === undefined ? {} : { viewerCanUpdate: pr.viewerCanUpdate }),
   // A saved answer from an older purr may lack a list: read as empty, as the client's own
   // boundary normalizes a live one.
   checks: computeChecksRollup((pr.statusCheckRollup ?? []).map(commitCheckOf)),

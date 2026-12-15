@@ -4006,6 +4006,8 @@ const setPrDraftOn = async (pr: PrLocated, draft: boolean): Promise<void> => {
       (binding) => post<PrChecksPayload>(prUrl(pr, "/review/draft"), { draft }, binding),
       "draft",
     );
+    // The merge box reads draftness on its own (its strip and gate): reread it now.
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
     toast(draft ? "Converted to draft" : "Marked ready for review");
   } catch (error) {
     failureToast("Couldn't change draft state", error);

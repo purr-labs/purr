@@ -1271,6 +1271,8 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
   };
 
   const busy = saving || attach.uploading;
+  // The provider's answer; where it gave none, the edit is offered and the provider decides.
+  const canEditDescription = session.pr.viewerCanUpdate !== false;
 
   // A task tick saves the whole description from the body it was ticked in; a description that
   // changed since is refused, and the session then shows the current one.
@@ -1302,7 +1304,7 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
           body={session.pr.body ?? ""}
           url={session.pr.url || null}
           editing={editing}
-          viewerCanUpdate
+          viewerCanUpdate={canEditDescription}
           editAriaLabel="Edit description"
           onEdit={() => void startEditing()}
           onQuoteReply={session.pr.body ? () => onQuoteReply(session.pr.body ?? "") : undefined}
@@ -1389,7 +1391,7 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
         <CommentBody
           text={session.pr.body ?? ""}
           incarnation={bodyIncarnation}
-          onToggleTask={tickTask}
+          onToggleTask={canEditDescription ? tickTask : undefined}
         />
       )}
     </div>
