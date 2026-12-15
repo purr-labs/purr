@@ -16,7 +16,8 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 
-import { sha256Hex, verifyGrammars } from "../grammars/verify.ts";
+import { distMatchesSources } from "../grammars/inputs.ts";
+import { verifyGrammars } from "../grammars/verify.ts";
 import { packageBuild, readPackageVersion } from "./package-desktop-release.ts";
 const execFileAsync = promisify(execFile);
 
@@ -110,35 +111,6 @@ const loadUpdaterSigningEnv = async (): Promise<{
   };
 };
 
-const GRAMMAR_INPUT_FILES = ["Dockerfile", "build.ts", "verify.ts", "manifest.json"] as const;
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-const distMatchesCurrentSources = async (root: string, distDir: string): Promise<boolean> => {
-  const buildInputsPath = join(distDir, "build-inputs.json");
-  if (!existsSync(join(distDir, "manifest.json")) || !existsSync(buildInputsPath)) {
-    return false;
-  }
-  try {
-    const raw: unknown = JSON.parse(await readFile(buildInputsPath, "utf8"));
-    if (!isRecord(raw) || typeof raw.manifestSha256 !== "string" || !isRecord(raw.files)) {
-      return false;
-    }
-    const grammarsDir = join(root, "grammars");
-    for (const file of GRAMMAR_INPUT_FILES) {
-      const srcPath = join(grammarsDir, file);
-      if (!existsSync(srcPath)) return false;
-      const expectedHash = sha256Hex(await readFile(srcPath));
-      if (raw.files[file] !== expectedHash) return false;
-      if (file === "manifest.json" && raw.manifestSha256 !== expectedHash) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 export interface EnsureGrammarsBuiltDeps {
   verify?: (outDir: string, options?: { quiet?: boolean }) => Promise<unknown>;
   build?: (root: string, distDir: string) => Promise<void>;
@@ -155,7 +127,7 @@ export const ensureGrammarsBuilt = async (
     ((cwd: string, outDir: string) =>
       runStreaming(process.execPath, ["grammars/build.ts", "--out", outDir], { cwd }));
 
-  if (await distMatchesCurrentSources(root, distDir)) {
+  if (distMatchesSources(root, distDir)) {
     try {
       await verify(distDir, { quiet: true });
       return;

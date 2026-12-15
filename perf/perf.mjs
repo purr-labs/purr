@@ -13,6 +13,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ChromeClient, getFreePort } from "../.smoke/cdp.mjs";
+import { distMatchesSources } from "../grammars/inputs.ts";
+import { verifyGrammars } from "../grammars/verify.ts";
 import { bootFixture, isolatedEnv } from "./fixture.mjs";
 import { HELPERS, POINTER_OVER_GUTTER, SCENARIOS } from "./scenarios.mjs";
 
@@ -195,6 +197,58 @@ const medians = (samples) =>
     ]),
   );
 
+/**
+ * What a base checkout needs before it can be measured like this one. Install
+ * runs with lifecycle scripts off, so the base's `prepare` neither rewrites
+ * the repo config nor builds twice; but `prepare` is also where Panda's
+ * `styled-system` is generated, which the web build imports, so `codegen` runs
+ * first when the base has it. The web build is `build:web:perf`, as for this
+ * checkout: only it installs the `__purrPerf` probe scenarios wait on, so a
+ * base without it can't be measured alike. `grammars/dist` is gitignored and
+ * built in Docker: when this checkout's dist was built from the base's grammar
+ * sources (`distMatchesSources`), the base gets a copy (the build is
+ * reproducible); otherwise it builds its own, and a base that can't is not
+ * measured: one side would highlight and the other not. Without grammars
+ * here, neither side has them.
+ */
+export const baseBuildSteps = ({ ref, scripts, headHasGrammars, headGrammarsFitBase }) => {
+  if (!scripts["build:web:perf"]) {
+    throw new Error(
+      `perf: ${ref} has no build:web:perf, so it can't be measured like this checkout`,
+    );
+  }
+  const grammars = !headHasGrammars
+    ? []
+    : headGrammarsFitBase
+      ? ["copy-grammars"]
+      : ["build:grammars"];
+  if (grammars[0] === "build:grammars" && !scripts["build:grammars"]) {
+    throw new Error(
+      `perf: ${ref} has no build:grammars and this checkout's grammars weren't built from its sources, so both sides can't be given matching grammars`,
+    );
+  }
+  return ["install", ...(scripts.codegen ? ["codegen"] : []), "build:web:perf", ...grammars];
+};
+
+/**
+ * Why this checkout's grammars can't stand in a `--base` comparison, or null.
+ * The base gets a copy of them when they were built from its sources, so a
+ * dist left over from another ref (gitignored, so a branch switch keeps it)
+ * would put the same old grammars on both sides and hide the branch's change.
+ * A dist that fails verification is as bad. No dist at all is fine: then
+ * neither side has one.
+ */
+export const headGrammarsProblem = ({ headHasGrammars, fitsHead, verified }) => {
+  if (!headHasGrammars) return null;
+  if (!fitsHead) {
+    return "perf: grammars/dist wasn't built from this checkout's grammar sources; run `bun run build:grammars` (or remove it) before comparing with --base";
+  }
+  if (!verified) {
+    return "perf: grammars/dist fails verification; run `bun run build:grammars` (or remove it) before comparing with --base";
+  }
+  return null;
+};
+
 /** A temporary worktree of `ref`, installed and built, removed afterwards. */
 const withBaseCheckout = async (ref, fn) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-base-"));
@@ -202,17 +256,30 @@ const withBaseCheckout = async (ref, fn) => {
     stdio: "ignore",
   });
   try {
-    // Bun has no offline flag: a warm install cache serves every tarball, and
-    // a base that predates bun.lock is migrated from its pnpm-lock.yaml (the
-    // frozen check holds for it too). Lifecycle scripts stay off, so the base's
-    // `prepare` neither rewrites the repo config nor builds twice. `--bun` runs
-    // the base's node-shebang tools (tsc, vite) under Bun even where the base
-    // has no bunfig.toml that says so.
-    cp.execFileSync(process.execPath, ["install", "--frozen-lockfile", "--ignore-scripts"], {
-      cwd: dir,
-      stdio: "ignore",
+    const headGrammars = path.join(ROOT, "grammars", "dist");
+    const steps = baseBuildSteps({
+      ref,
+      scripts: JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).scripts ?? {},
+      headHasGrammars: fs.existsSync(headGrammars),
+      headGrammarsFitBase: distMatchesSources(dir, headGrammars),
     });
-    cp.execFileSync(process.execPath, ["--bun", "run", "build:web"], { cwd: dir, stdio: "ignore" });
+    for (const step of steps) {
+      if (step === "install") {
+        // Bun has no offline flag: a warm install cache serves every tarball,
+        // and a base that predates bun.lock is migrated from its
+        // pnpm-lock.yaml (the frozen check holds for it too).
+        cp.execFileSync(process.execPath, ["install", "--frozen-lockfile", "--ignore-scripts"], {
+          cwd: dir,
+          stdio: "ignore",
+        });
+      } else if (step === "copy-grammars") {
+        fs.cpSync(headGrammars, path.join(dir, "grammars", "dist"), { recursive: true });
+      } else {
+        // `--bun` runs the base's node-shebang tools (tsc, vite, panda) under
+        // Bun even where the base has no bunfig.toml that says so.
+        cp.execFileSync(process.execPath, ["--bun", "run", step], { cwd: dir, stdio: "ignore" });
+      }
+    }
     return await fn(dir);
   } finally {
     cp.execFileSync("git", ["-C", ROOT, "worktree", "remove", "--force", dir], { stdio: "ignore" });
@@ -383,6 +450,25 @@ const main = async () => {
     return;
   }
   await takeMachineLock();
+  if (baseRef) {
+    // Under the lock: verification loads and parses with every grammar, which
+    // would load another run's timed samples. It runs only when the source
+    // hashes already say the dist is this checkout's.
+    const headGrammars = path.join(ROOT, "grammars", "dist");
+    const headHasGrammars = fs.existsSync(headGrammars);
+    const fitsHead = headHasGrammars && distMatchesSources(ROOT, headGrammars);
+    const problem = headGrammarsProblem({
+      headHasGrammars,
+      fitsHead,
+      verified:
+        fitsHead &&
+        (await verifyGrammars(headGrammars, { quiet: true }).then(
+          () => true,
+          () => false,
+        )),
+    });
+    if (problem) throw new Error(problem);
+  }
   if (command === "check")
     cp.execFileSync(process.execPath, ["--bun", "run", "build:web:perf"], {
       cwd: ROOT,
