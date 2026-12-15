@@ -32,8 +32,8 @@ vi.mock("mermaid", () => ({
 const makeBlobPayload = (path: string, rev: string, text: string): BlobPayload => {
   const lines = text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n");
   return {
-    owner: fixtureRef.owner,
-    repo: fixtureRef.repo,
+    owner: "octo",
+    repo: "purr",
     rev,
     oid: rev,
     path,

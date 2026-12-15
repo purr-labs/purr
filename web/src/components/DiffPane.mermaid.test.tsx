@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { BlobPayload, DiffResponse, SessionPayload } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
+import type { BlobPayload, DiffFile, DiffResponse, SessionPayload } from "@purr/api-types";
 import { isMermaidFilename } from "../lib/diff.ts";
+import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { clearMermaidCache } from "../lib/mermaid.ts";
 import { PLACEHOLDER_ATTRIBUTE } from "../lib/placeKeeper.ts";
 import { diffKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
@@ -22,6 +24,7 @@ import {
 } from "../test/fixtures.tsx";
 import { BlobPane } from "./BlobPane.tsx";
 import { DiffPane } from "./DiffPane.tsx";
+import { MermaidDiffView } from "./MermaidDiffView.tsx";
 
 const initializeMock = vi.fn();
 const renderMock = vi.fn();
@@ -36,8 +39,8 @@ vi.mock("mermaid", () => ({
 const makeBlobPayload = (path: string, rev: string, lines: string[]): BlobPayload => {
   const content = `${lines.join("\n")}\n`;
   return {
-    owner: fixtureRef.owner,
-    repo: fixtureRef.repo,
+    owner: "octo",
+    repo: "purr",
     rev,
     oid: rev,
     path,
@@ -488,7 +491,7 @@ describe("BlobPane standalone .mmd/.mermaid rendering", () => {
 
     const { container } = renderWithData(<BlobPane panelId={panelId} />, {
       session: makeSession({
-        repo: `${fixtureRef.owner}/${fixtureRef.repo}`,
+        repo: fixtureRef.repoPath,
         base: "base-sha",
         head: "head-sha",
       }),
@@ -522,7 +525,7 @@ describe("BlobPane standalone .mmd/.mermaid rendering", () => {
 
     const { container } = renderWithData(<BlobPane panelId={panelId} />, {
       session: makeSession({
-        repo: `${fixtureRef.owner}/${fixtureRef.repo}`,
+        repo: fixtureRef.repoPath,
         base: "base-sha",
         head: "head-sha",
       }),
@@ -532,5 +535,122 @@ describe("BlobPane standalone .mmd/.mermaid rendering", () => {
       expect(container.querySelector("[data-blob-mermaid]")).toBeNull();
       expect(container.textContent).toContain("A->>B: ping");
     });
+  });
+});
+
+describe("where a mermaid diff reads its two sides", () => {
+  const path = "docs/flow.mmd";
+  const file: DiffFile = {
+    oldPath: path,
+    oldBlob: null,
+    newBlob: null,
+    path,
+    displayPath: path,
+    status: "modified",
+    binary: false,
+    additions: 1,
+    deletions: 0,
+    hunks: [
+      {
+        header: "@@ -1,2 +1,3 @@",
+        oldStart: 1,
+        newStart: 1,
+        lines: [
+          { type: "context", oldNumber: 1, newNumber: 1, text: "graph TD" },
+          { type: "context", oldNumber: 2, newNumber: 2, text: "  A --> B" },
+          { type: "add", oldNumber: null, newNumber: 3, text: "  B --> C" },
+        ],
+      },
+    ],
+  };
+  const before = ["graph TD", "  A --> B"];
+  const after = ["graph TD", "  A --> B", "  B --> C"];
+
+  /** Answers a blob only at a URL starting with one of `routes`' keys; records every URL asked. */
+  const serveBlobsAt = (routes: Record<string, BlobPayload>): string[] => {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        asked.push(url);
+        const hit = Object.entries(routes).find(([route]) => url.startsWith(route));
+        return hit
+          ? new Response(JSON.stringify(hit[1]), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          : new Response(JSON.stringify({ error: `unexpected fetch: ${url}` }), {
+              status: 404,
+              headers: { "content-type": "application/json" },
+            });
+      }),
+    );
+    return asked;
+  };
+
+  const renderedSides = (container: HTMLElement): number =>
+    container.querySelectorAll("[data-mermaid-diff-side] [data-mermaid-svg]").length;
+
+  beforeEach(() => {
+    queryClient.clear();
+    clearMermaidCache();
+    renderMock.mockReset();
+    renderMock.mockResolvedValue({ svg: "<svg><text>Graph</text></svg>" });
+    setMermaidMode("rendered");
+  });
+
+  afterEach(() => {
+    cleanup();
+    queryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it("reads a PR's diff from that PR's own blob route", async () => {
+    const blobRoute = (rev: string): string =>
+      `${prApiPath(fixtureRef)}/blob?path=${encodeURIComponent(path)}&rev=${rev}`;
+    resetUi({ booted: true, pr: fixtureRef, path, scope: "head", mermaidDiffMode: "rendered" });
+    const asked = serveBlobsAt({
+      [blobRoute("base111")]: makeBlobPayload(path, "base111", before),
+      [blobRoute("head222")]: makeBlobPayload(path, "head222", after),
+    });
+
+    const { container } = renderDiffPane(
+      path,
+      { revs: { left: "base111", right: "head222" }, whitespaceOnly: false, files: [file] },
+      makeSession({
+        base: "base111",
+        head: "head222",
+        headFiles: [makeFile(path, { additions: 1, deletions: 0 })],
+      }),
+    );
+
+    await waitFor(() => expect(renderedSides(container)).toBe(2));
+    const blobReads = asked.filter((url) => url.includes("/blob?"));
+    expect(blobReads).toHaveLength(2);
+    expect(blobReads.every((url) => url.startsWith(`${prApiPath(fixtureRef)}/blob?`))).toBe(true);
+  });
+
+  it("reads a commit's diff from the commit's own repository, not the open PR's", async () => {
+    const blobRoute = (rev: string): string =>
+      `/api/repos/acme/lib/blob?path=${encodeURIComponent(path)}&rev=${rev}`;
+    resetUi({ booted: true, pr: fixtureRef });
+    const asked = serveBlobsAt({
+      [blobRoute("c1")]: { ...makeBlobPayload(path, "c1", before), owner: "acme", repo: "lib" },
+      [blobRoute("c2")]: { ...makeBlobPayload(path, "c2", after), owner: "acme", repo: "lib" },
+    });
+
+    const { container } = render(
+      <DiffSurfaceContext.Provider value={{ kind: "commit", repoPath: "acme/lib", oid: "c2" }}>
+        <MermaidDiffView file={file} revs={{ left: "c1", right: "c2" }} />
+      </DiffSurfaceContext.Provider>,
+      { wrapper },
+    );
+
+    await waitFor(() => expect(renderedSides(container)).toBe(2));
+    const blobReads = asked.filter((url) => url.includes("/blob?"));
+    expect(blobReads).toHaveLength(2);
+    expect(blobReads.every((url) => url.startsWith("/api/repos/acme/lib/blob?"))).toBe(true);
   });
 });
