@@ -8,6 +8,8 @@
 // no reactions without `reactions`, and no pending comments without `batchedReview`.
 
 import type {
+  ArtifactActor,
+  ArtifactFormat,
   AssigneePayload,
   ChecksRollupPayload,
   ConversationCommentPayload,
@@ -446,6 +448,43 @@ export const answeredError = (error: unknown): unknown =>
 /** `change` with no page of commits left to read. */
 export const withoutCursor = ({ commitsCursor: _read, ...change }: Change): Change => change;
 
+/** One artifact as the provider returned it for a selection: the version's content included. */
+export interface ProviderArtifact {
+  readonly id: string;
+  readonly number: number | null;
+  readonly format: ArtifactFormat;
+  readonly name: string;
+  readonly body: string;
+  readonly commitOid: string | null;
+  readonly creator: ArtifactActor | null;
+  readonly updatedBy: ArtifactActor | null;
+  readonly createdAt: string | null;
+  readonly updatedAt: string | null;
+  readonly webUrl: string | null;
+}
+
+/** One version from an artifact's history, newest first. */
+export interface ProviderArtifactVersion {
+  readonly version: number;
+  readonly name: string;
+  readonly body: string;
+  readonly commitOid: string | null;
+  readonly createdAt: string | null;
+  readonly author: ArtifactActor | null;
+}
+
+/** Which version of each artifact to read: the one for a commit, or each one's newest. */
+export type ArtifactSelection = { readonly commit: string } | "all";
+
+export type ArtifactsPageResult =
+  | {
+      kind: "page";
+      items: readonly ProviderArtifact[];
+      hasNext: boolean;
+      validator: string | null;
+    }
+  | { kind: "not-modified" };
+
 /** The review workflow's operations on one change, bound to it by the adapter's factory. */
 export interface ChangeOperations {
   /** The provider's column: which capabilities the answers below may carry data for. */
@@ -568,6 +607,20 @@ export interface ChangeOperations {
   viewedFiles(): Promise<ViewedFileStates>;
   /** Sets (or clears) the viewer's Viewed flag on `path`. Refused without `reviewedFiles`. */
   markViewed(path: string, viewed: boolean): Promise<void>;
+  /**
+   * One page of the change's artifacts with bodies; `validator` revalidates a page read before.
+   * Refused without `artifacts`.
+   */
+  artifactsPage(
+    selection: ArtifactSelection,
+    page: number,
+    validator: string | null,
+  ): Promise<ArtifactsPageResult>;
+  /** One page of an artifact's versions, newest first. Refused without `artifacts`. */
+  artifactHistoryPage(
+    artifactNumber: number,
+    page: number,
+  ): Promise<{ versions: readonly ProviderArtifactVersion[]; hasNext: boolean }>;
   /**
    * Reads the change's merge gate. `base` is the base branch purr last knew, for a provider
    * that reads its queue by name. A change bound to an id is checked to still be that change.

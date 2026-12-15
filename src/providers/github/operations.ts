@@ -51,6 +51,9 @@ import { mapCheckSuites } from "../../annotations.ts";
 import { deriveLifecycle } from "../../reviewState.ts";
 import { commitCheckOf, commitChecksOf, githubReviewState } from "./status.ts";
 import { requireCapability } from "../capabilities.ts";
+import { z } from "zod";
+import { ArtifactsUnavailableError } from "../../artifacts/errors.ts";
+import { mapArtifact, mapArtifactVersion } from "./artifacts.ts";
 import { legacyKeyAsGivenOfSlug } from "./prKeys.ts";
 import { narrowProviderData, narrowReviewThreads } from "../narrow.ts";
 import type {
@@ -156,6 +159,8 @@ export type GitHubOperationsClient = Pick<
   | "drainCommitChecksRollups"
   | "checkAnnotationsFor"
   | "getViewerLogin"
+  | "pullArtifactsPage"
+  | "pullArtifactHistoryPage"
 >;
 
 /**
@@ -648,6 +653,37 @@ export const githubChangeOperations = (
     markViewed: async (path, viewed) => {
       requireCapability(capabilities, "reviewedFiles");
       await gh.setViewed((await target()).pullRequestId, path, viewed);
+    },
+    artifactsPage: async (selection, page, validator) => {
+      requireCapability(capabilities, "artifacts");
+      const commitOid = selection === "all" ? "all" : selection.commit;
+      // Untrusted text never reaches a request: a commit is 40 hex digits or a programming error.
+      if (!/^[0-9a-f]{40}$/i.test(commitOid) && commitOid !== "all") {
+        throw new Error("artifact selection needs a full 40-hex commit oid");
+      }
+      const { repo, number } = bound;
+      const web = (await gh.lease()).profile.web;
+      const result = await gh.pullArtifactsPage(repo, number, commitOid, page, validator);
+      if (result.kind === "not-modified") return { kind: "not-modified" };
+      if (!Array.isArray(result.json)) throw new ArtifactsUnavailableError();
+      return {
+        kind: "page",
+        items: result.json.flatMap((raw) => mapArtifact(raw, web, repo, number) ?? []),
+        hasNext: result.hasNext === true,
+        validator: result.validator,
+      };
+    },
+    artifactHistoryPage: async (artifactNumber, page) => {
+      requireCapability(capabilities, "artifacts");
+      const json = await gh.pullArtifactHistoryPage(bound.repo, bound.number, artifactNumber, page);
+      const parsed = z
+        .object({ versions: z.array(z.unknown()), has_next_page: z.boolean().nullish() })
+        .safeParse(json);
+      if (!parsed.success) throw new ArtifactsUnavailableError();
+      return {
+        versions: parsed.data.versions.flatMap((raw) => mapArtifactVersion(raw) ?? []),
+        hasNext: parsed.data.has_next_page === true,
+      };
     },
     mergeGate: (base) =>
       namingRefusals(classifyMergeError, async () =>

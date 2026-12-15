@@ -858,6 +858,14 @@ const openDemoChange = async (
     markViewed: async () => {
       requireCapability(capabilities, "reviewedFiles");
     },
+    artifactsPage: async () => {
+      requireCapability(capabilities, "artifacts");
+      throw new Error("unreachable: the demo's artifacts arrive in a later task");
+    },
+    artifactHistoryPage: async () => {
+      requireCapability(capabilities, "artifacts");
+      throw new Error("unreachable: the demo's artifacts arrive in a later task");
+    },
     // The demo has no merge box: it merges through its own `merge` operation.
     mergeGate: async () => {
       requireCapability(capabilities, "merge");

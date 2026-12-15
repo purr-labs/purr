@@ -971,6 +971,14 @@ export const createLocalProvider = ({
         requireCapability(capabilities, "reviewedFiles");
         viewed[path] = on ? "VIEWED" : "UNVIEWED";
       },
+      artifactsPage: async () => {
+        requireCapability(capabilities, "artifacts");
+        return { kind: "page", items: [], hasNext: false, validator: null };
+      },
+      artifactHistoryPage: async () => {
+        requireCapability(capabilities, "artifacts");
+        return { versions: [], hasNext: false };
+      },
       requestReview: async (login) => {
         requested = toggled(requested, login, true);
         touch();

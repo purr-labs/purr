@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 
+import { ArtifactsUnavailableError } from "./artifacts/errors.ts";
 import { createConnectivity, type Connectivity } from "./connectivity.ts";
 import { createGitHubBudget, type RateLimitReport } from "./githubBudget.ts";
 import { createCache, createDisposerScope, type DisposerScope } from "./cache.ts";
@@ -6276,6 +6277,79 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       });
     };
 
+    /** The fixed path of a PR's artifacts (the number and repo are validated by `splitRepo`). */
+    const artifactsPath = (repo: string, number: number): string => {
+      const { owner, name } = splitRepo(repo);
+      return `/repos/${owner}/${name}/pulls/${number}/artifacts`;
+    };
+
+    /** An upstream 404/410 on the artifacts endpoints: the feature is not there for this read. */
+    const artifactsUnavailable = (error: unknown): unknown =>
+      error instanceof GitHubApiError && (error.status === 404 || error.status === 410)
+        ? new ArtifactsUnavailableError(undefined, { cause: error })
+        : error;
+
+    /**
+     * One page of a PR's artifacts (bodies included) for `selection` (`all` or a commit oid the
+     * caller validated), revalidated with `validator`. Paged by our own `page` number on the fixed
+     * path, never by a `Link` URL (AGENTS.md §6); a 304 carries no `Link`, so no `hasNext`.
+     */
+    const pullArtifactsPage = async (
+      repo: string,
+      number: number,
+      selection: string,
+      page: number,
+      validator: string | null,
+    ): Promise<ConditionalResult<unknown[]> & { hasNext?: boolean }> => {
+      const refused = discretionaryRefusal("core", true);
+      if (refused) throw refused;
+      const lease = await getLease();
+      try {
+        const result = await restConditional<unknown[]>(
+          lease,
+          {
+            method: "GET",
+            endpoint: "rest",
+            path: artifactsPath(repo, number),
+            query: { commit_oid: selection, per_page: 100, page },
+            write: false,
+          },
+          validator,
+        );
+        if (result.kind === "not-modified") return result;
+        return { ...result, hasNext: hasNextPageLink(result.headers.get("link")) };
+      } catch (error) {
+        throw artifactsUnavailable(error);
+      }
+    };
+
+    /** One page of an artifact's history: `{ artifact, versions, has_next_page }`, unvalidated. */
+    const pullArtifactHistoryPage = async (
+      repo: string,
+      number: number,
+      artifactNumber: number,
+      page: number,
+    ): Promise<unknown> => {
+      if (!Number.isSafeInteger(artifactNumber) || artifactNumber < 0) {
+        throw new Error("artifact number must be a non-negative integer");
+      }
+      const refused = discretionaryRefusal("core", true);
+      if (refused) throw refused;
+      const lease = await getLease();
+      try {
+        const res = await rest<unknown>(lease, {
+          method: "GET",
+          endpoint: "rest",
+          path: `${artifactsPath(repo, number)}/${artifactNumber}`,
+          query: { per_page: 100, page },
+          write: false,
+        });
+        return res.json;
+      } catch (error) {
+        throw artifactsUnavailable(error);
+      }
+    };
+
     /** A GitHub user's public profile, or null when no such login exists. */
     const getUserProfile = async (login: string): Promise<UserProfilePayload | null> => {
       // Gated like every other discretionary call: during a rate-limit cooldown
@@ -7031,6 +7105,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       routingRead,
       repoPermission,
       reachRead,
+      pullArtifactsPage,
+      pullArtifactHistoryPage,
       repoInvolvement,
       pullRequest,
       pullRequestLocated,
