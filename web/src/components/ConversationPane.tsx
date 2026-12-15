@@ -78,7 +78,7 @@ import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { useReview, useSession } from "../queries.ts";
 import { useReviewIncarnation } from "../queries/review.ts";
 import { useCapability, useProviderName, useSessionIncarnation } from "../queries/session.ts";
-import { conversationDraftKey, toggleConversation, useUi } from "../store.ts";
+import { conversationDraftKey, toast, toggleConversation, useUi } from "../store.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
 
 const conversationRecipe = sva({
@@ -462,7 +462,16 @@ const ConversationComment = ({
           />
         ) : (
           <>
-            <CommentBody text={comment.body} incarnation={incarnation} url={comment.url} />
+            <CommentBody
+              text={comment.body}
+              incarnation={incarnation}
+              url={comment.url}
+              onToggleTask={
+                comment.viewerCanUpdate
+                  ? (next) => updateConversationComment(comment.id, next, comment.body)
+                  : undefined
+              }
+            />
             {/* A local comment has no GitHub node id to react to yet. */}
             {!comment.local && !isTemporaryReviewComment(comment.id) && (
               <Reactions subjectId={comment.id} reactions={comment.reactions} />
@@ -701,7 +710,13 @@ const TimelineReview = ({
       ) : (
         event.body && (
           <div className={convoClasses.timelineBodyIndent}>
-            <CommentBody text={event.body} incarnation={incarnation} />
+            <CommentBody
+              text={event.body}
+              incarnation={incarnation}
+              onToggleTask={
+                canEdit ? (next) => updateSubmittedReview(event.id, next, event.body) : undefined
+              }
+            />
           </div>
         )
       )}
@@ -1257,6 +1272,16 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
 
   const busy = saving || attach.uploading;
 
+  // A task tick saves the whole description from the body it was ticked in; a description that
+  // changed since is refused, and the session then shows the current one.
+  const tickTask = async (next: string): Promise<boolean> => {
+    const res = await updatePrDescription(next, session.pr.body ?? "", { quiet: true });
+    if (!res.ok && res.conflict !== undefined) {
+      toast("The description changed since it was loaded — showing the latest");
+    }
+    return res.ok;
+  };
+
   return (
     <div className={convoClasses.overviewDescSection}>
       <div className={convoClasses.overviewDescHeader}>
@@ -1361,7 +1386,11 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
           </Wrap>
         </div>
       ) : (
-        <CommentBody text={session.pr.body ?? ""} incarnation={bodyIncarnation} />
+        <CommentBody
+          text={session.pr.body ?? ""}
+          incarnation={bodyIncarnation}
+          onToggleTask={tickTask}
+        />
       )}
     </div>
   );

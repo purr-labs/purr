@@ -1609,3 +1609,102 @@ describe("ConversationPane reply names the identity", () => {
     expect(screen.queryByText(/^as @/)).toBeNull();
   });
 });
+
+describe("ticking task checkboxes", () => {
+  const boxes = (): HTMLInputElement[] => [
+    ...document.querySelectorAll<HTMLInputElement>("input[data-task-line]"),
+  ];
+  const patched = (spy: ReturnType<typeof vi.fn>, path: string): unknown[] =>
+    spy.mock.calls.flatMap((call: unknown[]) => {
+      const [url, init] = call;
+      if (typeof url !== "string" || !url.includes(path)) return [];
+      if (typeof init !== "object" || init === null || !("method" in init) || !("body" in init)) {
+        return [];
+      }
+      return init.method === "PATCH" && typeof init.body === "string"
+        ? [JSON.parse(init.body)]
+        : [];
+    });
+
+  beforeEach(() => {
+    resetUi({ booted: true, pr: { ...fixtureRef, providerName: "GitHub" } });
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("ticks a description task with the body it was ticked in, quietly", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true, body: "- [x] tests" }),
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const session = makeSession({ pr: { ...makeSession().pr, body: "- [ ] tests" } });
+    renderPane(emptyReview, session);
+    await waitFor(() => expect(boxes()[0]?.disabled).toBe(false));
+    fireEvent.click(boxes()[0]!);
+    await waitFor(() =>
+      expect(patched(fetchSpy, "/review/description")).toEqual([
+        { body: "- [x] tests", base: "- [ ] tests" },
+      ]),
+    );
+    await waitFor(() => expect(boxes()[0]?.disabled).toBe(false));
+    expect(useUi.getState().toast?.message ?? "").not.toMatch(/description updated/i);
+  });
+
+  it("ticks the viewer's own conversation comment, and not someone else's", async () => {
+    const review = makeReview({
+      conversation: [
+        makeConversationComment({ id: "IC_mine", body: "- [ ] mine", viewerCanUpdate: true }),
+        makeConversationComment({ id: "IC_theirs", body: "- [ ] theirs" }),
+      ],
+    });
+    // Every read answers the same review, so the comments stay on screen.
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve(review) }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    renderPane(review);
+    await waitFor(() => expect(boxes()).toHaveLength(2));
+    await waitFor(() => expect(boxes()[0]?.disabled).toBe(false));
+    expect(boxes()[1]?.disabled).toBe(true);
+    fireEvent.click(boxes()[0]!);
+    await waitFor(() =>
+      expect(patched(fetchSpy, "/review/conversation")).toEqual([
+        { id: "IC_mine", body: "- [x] mine", base: "- [ ] mine" },
+      ]),
+    );
+  });
+
+  it("a comment changed elsewhere toasts, and the box comes back unticked and enabled", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: false,
+          status: 409,
+          json: () =>
+            Promise.resolve({
+              error: "This comment changed since it was loaded",
+              code: "comment-changed",
+              current: "- [ ] mine, edited",
+            }),
+        }),
+      ),
+    );
+    const review = makeReview({
+      conversation: [
+        makeConversationComment({ id: "IC_mine", body: "- [ ] mine", viewerCanUpdate: true }),
+      ],
+    });
+    renderPane(review);
+    await waitFor(() => expect(boxes()[0]?.disabled).toBe(false));
+    fireEvent.click(boxes()[0]!);
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/showing the latest/));
+    await waitFor(() => expect(boxes()[0]?.disabled).toBe(false));
+    expect(boxes()[0]?.checked).toBe(false);
+  });
+});

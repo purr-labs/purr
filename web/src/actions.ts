@@ -477,6 +477,18 @@ const isOutboxSending = (error: unknown): boolean =>
  * text moves from the comment's editor (which the posted comment's refresh will unmount) to a
  * `posting-edit` draft in the unsent-drafts list. Answers whether the refusal was that one.
  */
+/**
+ * A comment edit refused because the comment changed since it was loaded (`comment-changed`,
+ * sent only for an edit with a `base`: a task tick): toasts and rereads the review so the
+ * latest body shows. Answers whether `error` was that refusal.
+ */
+const settleStaleComment = (pr: PrLocated, error: unknown): boolean => {
+  if (!(error instanceof ApiError) || error.code !== "comment-changed") return false;
+  toast("This comment changed since it was loaded — showing the latest");
+  void queryClient.invalidateQueries({ queryKey: reviewQuery(pr).queryKey });
+  return true;
+};
+
 const settleCommentEdit = (pr: PrLocated, id: string, body: string, error?: unknown): boolean => {
   if (error === undefined) {
     clearSentDraft(pr, editDraftKey(id), body);
@@ -547,6 +559,7 @@ export type UpdatePrDescriptionResult = { ok: true } | { ok: false; conflict?: s
 export const updatePrDescription = async (
   body: string,
   base?: string,
+  options: { quiet?: boolean } = {},
 ): Promise<UpdatePrDescriptionResult> => {
   const pr = activePr();
   try {
@@ -589,7 +602,8 @@ export const updatePrDescription = async (
       binding,
     );
     if (!result.ok) return { ok: false, conflict: result.body };
-    toast("PR description updated");
+    // A task tick is quiet: the ticked box is its own confirmation.
+    if (options.quiet !== true) toast("PR description updated");
     return { ok: true };
   } catch (error) {
     failureToast("Couldn't update PR description", error);
@@ -3358,7 +3372,7 @@ const fileHeadPath = (pr: PrLocated, scopePath: string, scopeOverride?: string):
  * PATCH failed. A caller now only closes on `true` — see `ReplyBox`'s
  * `replyToThreadFromInbox` for the precedent.
  */
-export const updateComment = (id: string, body: string): Promise<boolean> => {
+export const updateComment = (id: string, body: string, base?: string): Promise<boolean> => {
   const pr = activePr();
   return runExclusive(editCommentKey(id), async () => {
     try {
@@ -3368,10 +3382,7 @@ export const updateComment = (id: string, body: string): Promise<boolean> => {
           send<ReviewPayload>(
             "PATCH",
             withOperation(prUrl(pr, "/review/comments"), operation),
-            {
-              id,
-              body,
-            },
+            { id, body, ...(base === undefined ? {} : { base }) },
             operation.binding,
           ),
         undefined,
@@ -3381,6 +3392,7 @@ export const updateComment = (id: string, body: string): Promise<boolean> => {
       settleCommentEdit(pr, id, body);
       return true;
     } catch (error) {
+      if (settleStaleComment(pr, error)) return false;
       if (!settleCommentEdit(pr, id, body, error)) failureToast("Edit failed", error);
       return false;
     }
@@ -4536,7 +4548,11 @@ export const addConversationComment = (body: string): Promise<boolean> => {
  * Same shape as `updateComment` and for the same reason: `ConversationComment`
  * used to close its editor unconditionally, discarding the revised body on a
  * failed PATCH. Returns whether it succeeded; the caller only closes on `true`. */
-export const updateConversationComment = (id: string, body: string): Promise<boolean> => {
+export const updateConversationComment = (
+  id: string,
+  body: string,
+  base?: string,
+): Promise<boolean> => {
   const pr = activePr();
   return runExclusive(editCommentKey(id), async () => {
     try {
@@ -4546,7 +4562,7 @@ export const updateConversationComment = (id: string, body: string): Promise<boo
           send<ReviewPayload>(
             "PATCH",
             withOperation(prUrl(pr, "/review/conversation"), operation),
-            { id, body },
+            { id, body, ...(base === undefined ? {} : { base }) },
             operation.binding,
           ),
         undefined,
@@ -4556,6 +4572,7 @@ export const updateConversationComment = (id: string, body: string): Promise<boo
       settleCommentEdit(pr, id, body);
       return true;
     } catch (error) {
+      if (settleStaleComment(pr, error)) return false;
       if (!settleCommentEdit(pr, id, body, error)) failureToast("Edit failed", error);
       return false;
     }
@@ -4563,7 +4580,11 @@ export const updateConversationComment = (id: string, body: string): Promise<boo
 };
 
 /** Edits a submitted PullRequestReview's body — offered only when `viewerCanUpdate` and `body` is non-empty. */
-export const updateSubmittedReview = (id: string, body: string): Promise<boolean> => {
+export const updateSubmittedReview = (
+  id: string,
+  body: string,
+  base?: string,
+): Promise<boolean> => {
   const pr = activePr();
   return runExclusive(editCommentKey(id), async () => {
     try {
@@ -4573,10 +4594,7 @@ export const updateSubmittedReview = (id: string, body: string): Promise<boolean
           send<ReviewPayload>(
             "PATCH",
             withOperation(prUrl(pr, "/review/reviews"), operation),
-            {
-              id,
-              body,
-            },
+            { id, body, ...(base === undefined ? {} : { base }) },
             operation.binding,
           ),
         undefined,
@@ -4586,7 +4604,7 @@ export const updateSubmittedReview = (id: string, body: string): Promise<boolean
       clearSentDraft(pr, editDraftKey(id), body);
       return true;
     } catch (error) {
-      failureToast("Edit failed", error);
+      if (!settleStaleComment(pr, error)) failureToast("Edit failed", error);
       return false;
     }
   });

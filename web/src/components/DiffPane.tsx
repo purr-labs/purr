@@ -2007,6 +2007,11 @@ export const ThreadComment = ({
             text={comment.body}
             incarnation={incarnation}
             url={comment.pending ? null : comment.url}
+            onToggleTask={
+              comment.viewerCanUpdate
+                ? (next) => updateComment(comment.id, next, comment.body)
+                : undefined
+            }
           />
           {/* GitHub rejects reactions on pending comments, and a local
               (outbox) comment has no GitHub node id to react to — queued
