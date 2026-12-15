@@ -66,7 +66,7 @@ export const changeKey = (id: ChangeRef): string =>
   id.kind === "github" ? legacyKey(id.ref) : id.locator;
 
 /** A ref as the server sends it: its locator, and whether opening it needs a GitHub account. */
-export type WireRef = PrRefPayload & { needsAccount: boolean };
+export type WireRef = PrRefPayload & { needsAccount: boolean; subjectsKey: string };
 
 /**
  * `id` as a ref payload. Every ref the server sends for a change goes out through here, so a
@@ -94,10 +94,10 @@ export const wireRefOrNull = (id: ChangeId): WireRef | null => {
       repoOwner: owner,
       number: id.number,
       needsAccount: false,
+      subjectsKey: id.provider,
     };
   }
-  const wired = githubWireRef(id.host, id.ref);
-  return wired === undefined ? null : { ...wired, needsAccount: true };
+  return githubWireRef(id.host, id.ref) ?? null;
 };
 
 /**
@@ -138,6 +138,11 @@ export interface LocalProviderRegistration {
   lookup(name: string, number: number): Promise<LocalChangeHandle | null>;
   /** The names of the operations the provider declares on its changes (`LocalSource.declared`). */
   readonly declares?: readonly string[];
+  /**
+   * Who acts in the provider's changes: what counts as "you" on its rows
+   * (`AuthPayload.subjects`), before any of them is opened. None: nothing does.
+   */
+  readonly viewer?: string;
 }
 
 /** The registered local providers, by name. */

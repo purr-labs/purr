@@ -24,7 +24,14 @@ import type {
 } from "@purr/api-types";
 
 import { identityKey } from "./identityKeys.ts";
-import { legacyKey, locator, refFromLegacyKey, stackKey, type PrKeyRef } from "./prKeys.ts";
+import {
+  GITHUB_PROVIDER,
+  legacyKey,
+  locator,
+  refFromLegacyKey,
+  stackKey,
+  type PrKeyRef,
+} from "./prKeys.ts";
 
 /** A server value carrying a ref, as the wire carries it: `PrRefPayload` in place of the ref. */
 export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & PrRefPayload;
@@ -34,7 +41,10 @@ export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & 
  * every other field kept. Undefined when no locator names it (`locator`): an answer leaves such
  * a ref out rather than send a PR the client could not address or compare.
  */
-export const githubWireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<T> | undefined => {
+export const githubWireRef = <T extends PrKeyRef>(
+  host: string,
+  ref: T,
+): (WireOf<T> & { needsAccount: true; subjectsKey: string }) | undefined => {
   const located = locator(host, ref);
   if (located === undefined) return undefined;
   const { owner, repo, number, ...rest } = ref;
@@ -46,8 +56,9 @@ export const githubWireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<
     repoOwner: owner,
     number,
     ...rest,
-    // A GitHub PR is opened as a GitHub account.
+    // A GitHub PR is opened as a GitHub account, and GitHub's subjects say who "you" are on it.
     needsAccount: true,
+    subjectsKey: GITHUB_PROVIDER,
   };
 };
 
