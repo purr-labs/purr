@@ -339,7 +339,7 @@ const darkColorblindBlock = parseProps(
 const rootProps = parseProps(rootBlock);
 const darkProps = parseProps(darkBlock);
 
-// The 13 shipped families (design doc §3.2) — imported from the same pure
+// The shipped families (design doc §3.2) — imported from the same pure
 // registry theme.ts/ThemePicker.tsx consume, rather than a hand-maintained
 // copy, so this file can't drift from what TypeScript actually ships.
 const allFamilies: { mode: ThemeMode; id: string }[] = [...LIGHT_FAMILIES, ...DARK_FAMILIES];
@@ -391,6 +391,8 @@ const palettes: Palette[] = allFamilies.flatMap((family) =>
     props: resolvePalette(family, vision),
   })),
 );
+
+const highlightContrastMin = (id: string) => (id === "purrsian" ? WCAG_AA_TEXT : WCAG_AA_LARGE);
 
 describe("theme families: registry shape", () => {
   it("declares all 17 known family ids, unique", () => {
@@ -687,7 +689,7 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
   });
 
   it("purr house families pin explicit diff washes and >= 55deg hue separation between --hl-fn, --hl-type, and --hl-attr", () => {
-    for (const id of ["purr-light", "purrcelain", "purr-dark", "purrgatory"]) {
+    for (const id of ["purr-light", "purrsian", "purr-dark", "purrgatory"]) {
       const block = familyBlocks.find((b) => b.id === id);
       expect(block).toBeTruthy();
       for (const tint of [
@@ -800,14 +802,16 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
   );
 
   it.each(palettes)(
-    "$name: every .hl-* role in syntax.css and --text clears 3:1 against --add-emph and --del-emph",
-    ({ props }) => {
+    "$name: every .hl-* role in syntax.css and --text meet the contrast target on --add-emph and --del-emph",
+    ({ id, props }) => {
       const fgs = [{ role: "--text", colorExpr: "var(--text)" }, ...roleColorRules];
       for (const emph of ["--add-emph", "--del-emph"] as const) {
         const bg = resolveRgb(props, emph);
         for (const { role, colorExpr } of fgs) {
           const ratio = contrastRatio(resolveCssColor(props, colorExpr), bg);
-          expect(ratio, `${role} (${colorExpr}) on ${emph}`).toBeGreaterThanOrEqual(WCAG_AA_LARGE);
+          expect(ratio, `${role} (${colorExpr}) on ${emph}`).toBeGreaterThanOrEqual(
+            highlightContrastMin(id),
+          );
         }
       }
     },
@@ -832,21 +836,25 @@ describe("find and occurrence marks stay readable on every surface", () => {
   });
 
   it.each(palettes)(
-    "$name: every .hl-* role and --text clear 3:1 on the occurrence and find-match fills; --text on the current match",
-    ({ props }) => {
+    "$name: every .hl-* role and --text meet the contrast target on occurrence and find-match fills; --text on the current match",
+    ({ id, props }) => {
       const fgs = [{ role: "--text", colorExpr: "var(--text)" }, ...roleColorRules];
       for (const fill of ["--occurrence-bg", "--find-match-bg"] as const) {
         const bg = resolveRgb(props, fill);
         for (const { role, colorExpr } of fgs) {
           const ratio = contrastRatio(resolveCssColor(props, colorExpr), bg);
-          expect(ratio, `${role} (${colorExpr}) on ${fill}`).toBeGreaterThanOrEqual(WCAG_AA_LARGE);
+          expect(ratio, `${role} (${colorExpr}) on ${fill}`).toBeGreaterThanOrEqual(
+            highlightContrastMin(id),
+          );
         }
       }
       const current = contrastRatio(
         resolveRgb(props, "--text"),
         resolveRgb(props, "--find-current-bg"),
       );
-      expect(current, "--text on --find-current-bg").toBeGreaterThanOrEqual(WCAG_AA_LARGE);
+      expect(current, "--text on --find-current-bg").toBeGreaterThanOrEqual(
+        highlightContrastMin(id),
+      );
     },
   );
 });

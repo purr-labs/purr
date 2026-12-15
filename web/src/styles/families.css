@@ -44,50 +44,45 @@
   --hl-tag: #0d6658;
 }
 
-/* Purrcelain (kiln-fired kaolin & celadon glaze): crisp glazed bone-china
-   canvas (`#fbfdfc`) with misty celadon stoneware rails (`#ebf2ef`) and
-   vitrified white raised sheets (`#ffffff`), Qinghua cobalt primary CTAs
-   (`#134ec2`) and vivid cobalt accents (`#1554cf`), pinned celadon/blush
-   diff washes, and high-chroma ceramic overglaze syntax hues (`--hl-fn` Qinghua
-   cobalt `#0e50c4`, `--hl-type` kintsugi ochre `#725200`, `--hl-attr` imperial
-   orchid `#7d22c2`, rouge-de-fer `--hl-keyword` `#c41e2e`, celadon-jade
-   `--hl-string` `#0b6c42`, kiln-terracotta `--hl-builtin` `#a62f00`, and
-   peacock-turquoise `--hl-tag` `#076678`). */
-[data-theme="light"][data-theme-family="purrcelain"] {
-  --bg: #fbfdfc;
-  --bg-sunken: #ebf2ef;
-  --bg-raised: #ffffff;
-  --border: #bfd0ca;
-  --border-muted: #d7e3df;
-  --text: #121b1e;
-  --text-muted: #4a5d63;
-  --accent: #1554cf;
+/* Purrsian: pale sand with deeper sandstone rails, turquoise controls,
+   and sage and terracotta washes for additions and deletions. */
+[data-theme="light"][data-theme-family="purrsian"] {
+  --bg: #f5eddb;
+  --bg-sunken: #efe5cf;
+  --bg-raised: #fff9ed;
+  --border: #cdbfa4;
+  --border-muted: #dfd3ba;
+  --text: #362e26;
+  --text-muted: #494339;
+  --accent: #006865;
   --accent-fg: #ffffff;
-  --primary: #134ec2;
+  --primary: #146864;
   --primary-fg: #ffffff;
   --primary-hover-mix: #000000;
   --comment-pin-bg: var(--primary);
   --comment-pin-fg: var(--primary-fg);
-  --green: #0e7750;
-  --red: #c82028;
-  --yellow: #855600;
-  --purple: #7c34b5;
+  --green: #366b42;
+  --red: #ac3f2c;
+  --yellow: #825800;
+  --purple: #814687;
   --green-fg: #ffffff;
   --red-fg: #ffffff;
-  --add-bg: #e7f9f0;
-  --add-gutter: #c8f0dc;
-  --add-emph: #b4e9cf;
-  --del-bg: #fdeced;
-  --del-gutter: #fad6d8;
-  --del-emph: #f8c6c9;
-  --hl-keyword: #c41e2e;
-  --hl-fn: #0e50c4;
-  --hl-type: #725200;
-  --hl-attr: #7d22c2;
-  --hl-string: #0b6c42;
-  --hl-builtin: #a62f00;
-  --hl-comment: #506268;
-  --hl-tag: #076678;
+  --add-bg: #e0ecd4;
+  --add-gutter: #c9dfbb;
+  --add-emph: #b3d4a6;
+  --del-bg: #f9e0d2;
+  --del-gutter: #f4c9b6;
+  --del-emph: #f4c0ae;
+  --find-match-bg: #b2d0bf;
+  --occurrence-bg: #d8c8a4;
+  --hl-keyword: #8b2916;
+  --hl-fn: #12447d;
+  --hl-type: #654500;
+  --hl-attr: #77316c;
+  --hl-string: #285120;
+  --hl-builtin: #872039;
+  --hl-comment: #51483d;
+  --hl-tag: #005249;
 }
 
 /* Tint-only: every other token in this family already resolves correctly
@@ -623,9 +618,24 @@
   --del-emph: color-mix(in srgb, var(--red) 32%, var(--bg));
 }
 
-/* Per-family colorblind emph overrides: three attribute selectors' worth of
+/* Per-family colorblind overrides: three attribute selectors' worth of
    specificity beats both the family block and the colorblind block above, so
    these always win when both attributes match, regardless of source order. */
+[data-theme="light"][data-theme-family="purrsian"][data-color-vision="colorblind"] {
+  --add-emph: #b3c8e5;
+  --del-emph: #e5c097;
+  --hl-keyword: #842047;
+  --hl-fn: #053e91;
+  --hl-type: #694400;
+  --hl-attr: #592466;
+  --hl-string: #004d46;
+  --hl-builtin: #7c2400;
+  --hl-comment: #494d53;
+  --hl-tag: #382654;
+  --hl-keyword-weight: 700;
+  --hl-tag-weight: 700;
+  --hl-type-style: italic;
+}
 [data-theme="light"][data-theme-family="frost"][data-color-vision="colorblind"] {
   --add-emph: color-mix(in srgb, var(--green) 37%, var(--bg));
 }
