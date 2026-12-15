@@ -3,6 +3,7 @@
 // `review.ts`'s per-session cache — all against a real scratch repo (blame
 // and history are pure local git; no fake gh needed).
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -395,7 +396,11 @@ const fakeSession = (
   return {
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_kwDO_fake", number: 1, commits: [] as { oid: string }[] } as Session["pr"],
+    ...sessionChangeOf({
+      id: "PR_kwDO_fake",
+      number: 1,
+      commits: [] as { oid: string }[],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     head,
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),

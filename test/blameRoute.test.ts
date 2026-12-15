@@ -4,6 +4,7 @@
 // offlineRefresh.test.ts's fixture, since blame/history need real commit
 // history rather than the one-file-one-commit PR fakeGh normally sets up.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -63,7 +64,9 @@ void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects
   const session: Session = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { commits: [{ oid: "commit-oid" }] } as Session["pr"],
+    ...sessionChangeOf({ commits: [{ oid: "commit-oid" }] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "base-oid",
     head: "head-oid",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
@@ -87,7 +90,10 @@ void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blam
   const session: Session = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_kwDO_fake", commits: [{ oid: "commit-oid" }] } as Session["pr"],
+    ...sessionChangeOf({
+      id: "PR_kwDO_fake",
+      commits: [{ oid: "commit-oid" }],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: "base-oid",
     head: "head-oid",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
@@ -146,7 +152,10 @@ void test("requireKnownPath: rejects a path this PR never touched", async () => 
   const session: Session = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_kwDO_fake", commits: [] as { oid: string }[] } as Session["pr"],
+    ...sessionChangeOf({
+      id: "PR_kwDO_fake",
+      commits: [] as { oid: string }[],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: head,
     head,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),

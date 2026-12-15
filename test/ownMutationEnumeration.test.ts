@@ -318,20 +318,20 @@ void test("every GitHub-mutating call in mergeService.ts is wrapped in withOwnMu
 
   const mutatingCalls: { name: string; node: AstNode | undefined }[] = [
     {
-      name: "github.mergeAsync",
-      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("mergeAsync")),
+      name: "the change's merge",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".merge")),
     },
     {
-      name: "enablePullRequestAutoMerge",
-      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("enablePullRequestAutoMerge")),
+      name: "enableAutoMerge",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".enableAutoMerge")),
     },
     {
-      name: "disablePullRequestAutoMerge",
-      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("disablePullRequestAutoMerge")),
+      name: "disableAutoMerge",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".disableAutoMerge")),
     },
     {
-      name: "dequeuePullRequest",
-      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("dequeuePullRequest")),
+      name: "dequeue",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".dequeue")),
     },
     {
       name: "the cancel row's deleteHeadRef",
@@ -350,8 +350,12 @@ void test("every GitHub-mutating call in mergeService.ts is wrapped in withOwnMu
       node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("deleteMergedHeadRef")),
     },
     {
-      name: "updatePullRequestBranch",
-      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("updatePullRequestBranch")),
+      name: "rebaseStackLayer",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".rebaseStackLayer")),
+    },
+    {
+      name: "updateBranch",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".updateBranch")),
     },
   ];
 

@@ -414,7 +414,7 @@ export const PrDetailsPopover = ({
                 <div className={detailsHeaderClass}>
                   <a
                     className={detailsTitleLinkClass}
-                    href={pr.url}
+                    href={pr.url ?? undefined}
                     target="_blank"
                     rel="noreferrer"
                     aria-label={`${repoLabel ? `${repoLabel} ` : ""}#${pr.number}: ${pr.title}`}

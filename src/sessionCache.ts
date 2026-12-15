@@ -30,12 +30,16 @@ import type { LastReviewPayload, ReviewPayload, SessionClonePayload } from "@pur
 import { isOnOrigin } from "@purr/github-refs";
 
 import * as git from "./git.ts";
-import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
+import type { GhRollupItem, PullRequest } from "./github.ts";
+import type { CommitCheck } from "./providers/operations.ts";
 import type { Session } from "./review.ts";
 import type { SessionOwner } from "./cache.ts";
 import { AccountChangedError, SignedOutError, type Account } from "./account/account.ts";
 import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
 import type { Ledger } from "./ledger.ts";
+import { NO_CAPABILITIES } from "./providers/capabilities.ts";
+import { githubSavedPullRequest, githubSessionChange } from "./providers/github/operations.ts";
+import { commitChecksOf } from "./providers/github/status.ts";
 import { isViewerSessionFileOf, sharedSessionFile, viewerSessionFile } from "./prFiles.ts";
 import {
   composeReviewPayload,
@@ -62,7 +66,8 @@ export interface CachedSharedFile {
   base: string;
   dir: string;
   clone?: SessionClonePayload;
-  commitChecks?: [string, StatusCheckRollupItem[] | null][];
+  /** Stored as written: a check written before checks had a `kind` is GitHub's raw context. */
+  commitChecks?: [string, (CommitCheck | GhRollupItem)[] | null][];
   review?: SharedReview;
   /** Pairs `review` with the one viewer `review` split from the same payload. */
   reviewId?: string;
@@ -113,7 +118,8 @@ interface CachedV2File {
   lastReview?: LastReviewPayload | null;
   reviewCommits?: string[];
   reviewCommitsBefore?: string | null;
-  commitChecks?: [string, StatusCheckRollupItem[] | null][];
+  /** Stored as written: a check written before checks had a `kind` is GitHub's raw context. */
+  commitChecks?: [string, (CommitCheck | GhRollupItem)[] | null][];
   reviewPayload?: ReviewPayload;
 }
 
@@ -152,6 +158,8 @@ export type SessionLoadResult = RestoredOutcome | UnrestorableOutcome | NoFileOu
 export type SessionWriteResult =
   | { outcome: "written" }
   | { outcome: "stale-aborted" }
+  /** The session's provider keeps no answer of its own, so there is nothing to store. */
+  | { outcome: "not-kept" }
   | { outcome: "disk-failed"; error: unknown };
 
 export interface SessionWriteContext {
@@ -821,8 +829,8 @@ export const loadSession = async (
     history: "full",
   };
 
-  const commitChecks: Map<string, StatusCheckRollupItem[] | null> | undefined = data.commitChecks
-    ? new Map(data.commitChecks)
+  const commitChecks: Map<string, CommitCheck[] | null> | undefined = data.commitChecks
+    ? commitChecksOf(new Map(data.commitChecks))
     : undefined;
 
   const snapshotId =
@@ -839,7 +847,8 @@ export const loadSession = async (
   const session: Session = {
     snapshotId,
     repo: data.repo,
-    pr: withAuthorUrlOnOrigin(data.pr, account.host().web),
+    // Mapped with no capabilities here: the owner maps it again with its provider's column.
+    ...githubSessionChange(withAuthorUrlOnOrigin(data.pr, account.host().web), NO_CAPABILITIES),
     head: data.head,
     base: data.base,
     ...(data.pr.commitsEndCursor ? { commitsPaging: "failed" } : {}),
@@ -889,13 +898,14 @@ export const saveSession = (
   if (deps.account.generation() !== context.generation) {
     return { outcome: "stale-aborted" };
   }
+  const { source } = session;
+  if (source.provider !== "github") return { outcome: "not-kept" };
 
   const normHost = normalizeHost(host);
   const read = readStored(ref, normHost, deps, context.principal);
   const existing = read.kind === "ok" ? read.stored : null;
-  const commitChecks: [string, StatusCheckRollupItem[] | null][] | undefined = session.commitChecks
-    ? [...session.commitChecks.entries()]
-    : existing?.shared.commitChecks;
+  const commitChecks: [string, (CommitCheck | GhRollupItem)[] | null][] | undefined =
+    session.commitChecks ? [...session.commitChecks.entries()] : existing?.shared.commitChecks;
 
   const layers = reviewPayload ? splitReviewPayload(reviewPayload) : null;
   const sharedReviewFields = layers
@@ -920,7 +930,8 @@ export const saveSession = (
   const shared: SharedPart = {
     snapshotId: session.snapshotId,
     repo: session.repo,
-    pr: session.pr,
+    // GitHub's answer with what the session learned since: what this file has always stored.
+    pr: githubSavedPullRequest(source, session.pr),
     head: session.head,
     base: session.base,
     dir: session.dir,

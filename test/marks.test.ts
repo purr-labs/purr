@@ -1,6 +1,7 @@
 // Line-level review marks: state CRUD, interval algebra, request validation,
 // pure projection with hand-built line maps, and batch route execution.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -547,7 +548,9 @@ const dummySession = (state: ReviewState): Session => {
     snapshotId: "snapshot-test",
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "pr_1", number: 1, commits: [] } as unknown as Session["pr"],
+    ...sessionChangeOf({ id: "pr_1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "base_sha",
     head: "head_sha",
     state,
@@ -1603,11 +1606,11 @@ void test("a file removed by a first commit whose parent is not the session base
   const session: Session = {
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [{ oid: c1, messageHeadline: "c1" }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseTip,
     head: c1,
     ...withLedger(freshState(), { repo: "octo/repo", number: 1 }),
@@ -1659,11 +1662,11 @@ void test("an incarnation-less mark does not cover a byte-identical file or fall
     snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [{ oid: c1, messageHeadline: "c1" }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseOid,
     head: c1,
     state,
@@ -1741,11 +1744,11 @@ void test("unplacedReviewCount places a review on a file removed at head by the 
     snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [{ oid: headOid, messageHeadline: "remove" }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseOid,
     head: headOid,
     state,
@@ -1806,14 +1809,14 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
     snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [
         { oid: c1Oid, messageHeadline: "c1" },
         { oid: c2Oid, messageHeadline: "c2" },
       ],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseOid,
     head: c2Oid,
     state,

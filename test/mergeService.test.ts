@@ -549,3 +549,52 @@ void test("a merge write never crosses a generation", async (t) => {
     );
   }
 });
+
+void test("a merge's result is read where its pull request now lives, found by its id", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  // The merge is sent from where the PR was; by the time its result is read, the repository
+  // has moved, and the PR's id finds it there.
+  gh.respondWhen(
+    "nameWithOwner",
+    JSON.stringify({ data: { node: { number: 1, repository: { nameWithOwner: "octo/smoke" } } } }),
+  );
+  gh.respondAlways(
+    "nameWithOwner",
+    JSON.stringify({ data: { node: { number: 7, repository: { nameWithOwner: "octo/moved" } } } }),
+  );
+  gh.respondWhen(
+    "--method PUT repos/octo/smoke/pulls/1/merge-async",
+    http("202 Accepted", { status: "pending", details: { uuid: MERGE_UUID } }),
+  );
+  gh.respondAlways(
+    `repos/octo/moved/pulls/7/merge-async/${MERGE_UUID}`,
+    http("200 OK", { status: "merged", details: { sha: "f".repeat(40) } }),
+  );
+  respondStatusRefetches(gh, headOid);
+
+  await postJson(`${pr}/merge`, mergeBody(headOid));
+  const reads = gh
+    .requests()
+    .filter((request) => request.method === "GET" && request.path.includes("/merge-async/"))
+    .map((request) => request.path.replace(/^\//, ""));
+  assert.ok(reads.length > 0, "the merge's result was read");
+  assert.deepEqual([...new Set(reads)], [`repos/octo/moved/pulls/7/merge-async/${MERGE_UUID}`]);
+});
+
+void test("a merge refused before it is sent records GitHub's own status and the named code", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  gh.respondWhen("nameWithOwner", {
+    status: 403,
+    body: { message: "Resource not accessible by integration" },
+  });
+  respondStatusRefetches(gh, headOid);
+
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(res.status, 403);
+  const [op] = await fixtureStore().list("octo/smoke#1");
+  assert.equal(op?.submitted?.outcome, "rejected");
+  assert.equal(op?.submitted?.httpStatus, 403);
+  assert.equal(op?.submitted?.details?.code, "forbidden");
+});

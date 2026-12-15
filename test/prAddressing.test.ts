@@ -16,6 +16,13 @@ import {
 import { GitHubApiError } from "../src/githubErrors.ts";
 import { addEntry, replayAllOutboxes, type OutboxCommentInput } from "../src/outbox.ts";
 import { openSessionFor } from "../src/review.ts";
+import { createOpenFn } from "../src/sessions.ts";
+import { withEnv } from "./helpers/env.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
+import { storageRoot } from "../src/hostStorage.ts";
+import { reviewPayload } from "../src/server.ts";
+import { serveGitHubChanges } from "./helpers/fakeGitHubChange.ts";
+import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { openFixture, mergeBody, boxJson } from "./helpers/mergeRouteFixture.ts";
 import { initRepo, commitFile } from "./helpers/prServer.ts";
@@ -285,11 +292,11 @@ void test("spec §5.3: open session on o/old#7, warm caches; rename o/old -> o/n
     },
   });
 
-  const readPr = await gh.github.pullRequestFor("o/old", 7, {
+  const read = await gh.github.pullRequestLocated("o/old", 7, {
     expectedPrId: session.pr.id,
     capabilities: PROVIDER_COLUMNS.github,
   });
-  assert.equal(readPr.id, "PR_node_old_pr");
+  assert.equal(read.pr.id, "PR_node_old_pr");
 });
 
 void test("spec §5.3 read mismatch: fails with RepositoryMovedError when node no longer resolves", async (t) => {
@@ -332,7 +339,7 @@ void test("spec §5.3 read mismatch: fails with RepositoryMovedError when node n
 
   await assert.rejects(
     () =>
-      gh.github.pullRequestFor("o/old", 7, {
+      gh.github.pullRequestLocated("o/old", 7, {
         expectedPrId: "PR_node_expected",
         capabilities: PROVIDER_COLUMNS.github,
       }),
@@ -656,9 +663,8 @@ void test("mergeOpReconciler: resolve failure records not_found observation, mis
   const reconciler2 = createMergeOpReconciler({
     store,
     watched: () => [{ owner: "octo", repo: "smoke", number: 1 }],
-    getResult: async () => {
-      throw new RepositoryMovedError("repository moved");
-    },
+    // A moved repository the id no longer finds: the adapter answers "not found, gone".
+    getResult: async () => ({ kind: "not_found", gone: true }),
     refreshLayers: async () => [],
     publish: () => {},
     account: fakeAccount(),
@@ -674,7 +680,7 @@ void test("mergeOpReconciler: resolve failure records not_found observation, mis
     assert.equal(
       opFiles2.observations[0].error,
       "not_found",
-      "RepositoryMovedError must record not_found, never transport",
+      "a gone pull request records not_found, never transport",
     );
   }
 });
@@ -713,4 +719,95 @@ void test("removeReviewRequest resolves moved repo and targets new location via 
   assert.equal(restReqs[0]!.path, "/repos/o/new/pulls/7/requested_reviewers");
   assert.deepEqual(restReqs[0]!.body, { reviewers: ["alice"] });
   assert.ok(!restReqs.some((r) => r.path.includes("o/old")), "o/old was never hit");
+});
+
+void test("a session rebuilt after its repository moved serves the new location: clone, fetch and reads", async (t) => {
+  withEnv(t, {
+    PURR_STATE_DIR: tmpDir(t, "purr-moved-state-"),
+    PURR_CACHE_DIR: tmpDir(t, "purr-moved-cache-"),
+  });
+  // One history, two origins: the old one's PR ref is stale, the new one has the moved head.
+  // Each has a clone of its own that purr finds for its repository (its saved repoPath).
+  const work = initRepo(t, "purr-moved-work-");
+  const { oid: base } = commitFile(work, "file.txt", "line1\n", "initial");
+  const { oid: first } = commitFile(work, "file.txt", "line1\nline2\n", "first");
+  const { oid: moved } = commitFile(
+    work,
+    "file.txt",
+    "line1\nline2\nline3\n",
+    "pushed after the move",
+  );
+  const root = tmpDir(t, "purr-moved-origins-");
+  for (const [name, head] of [
+    ["old", first],
+    ["new", moved],
+  ] as const) {
+    const origin = join(root, "github.com", "o", `${name}.git`);
+    mkdirSync(origin, { recursive: true });
+    gitExec(origin, "init", "-q", "--bare");
+    gitExec(work, "push", "-qf", origin, `${base}:refs/heads/main`, `${head}:refs/pull/7/head`);
+    const clone = join(root, `clone-${name}`);
+    execFileSync("git", ["clone", "-q", origin, clone], { stdio: "ignore" });
+    writeStateFile(storageRoot("state", "github.com"), `o/${name}`, 7, { repoPath: clone });
+  }
+
+  const gh = fakeGitHub(t);
+  gh.github.listTimeline = async () => [];
+  const capabilities = { ...PROVIDER_COLUMNS.github, batchedReview: false };
+  const pr = {
+    owner: "o",
+    name: "old",
+    number: 7,
+    id: "PR_moved",
+    title: "moved",
+    body: "",
+    author: "author1",
+    baseRefName: "main",
+    headRefName: "feature",
+    headRefOid: first,
+    commits: [first],
+    mergeBase: base,
+    isDraft: false,
+  };
+  serveGitHubChanges(gh, "viewer", [pr]);
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const openFn = createOpenFn({
+    capabilities,
+    github: gh.github,
+    historyPolicy: () => "eager",
+    scope,
+  });
+  const ref = { owner: "o", repo: "old", number: 7 };
+  const ledger = testLedger(emptyReviewState());
+  const opened = await openFn(ref, ledger);
+  assert.equal(opened.head, first);
+
+  // The repository moves, and the PR gets a push there.
+  serveGitHubChanges(gh, "viewer", [
+    {
+      ...pr,
+      name: "new",
+      headRefOid: moved,
+      commits: [first, moved],
+      movedFrom: { owner: "o", name: "old" },
+      seededThread: { path: "file.txt", line: 3, body: "on the new repo", pendingReply: "draft" },
+    },
+  ]);
+  const rebuilt = await openFn(ref, ledger, opened);
+  assert.equal(rebuilt.repo, "o/new");
+  // The diff is the moved head's, fetched from the new location.
+  assert.equal(rebuilt.pr.head, moved);
+  assert.equal(rebuilt.head, moved);
+
+  const payload = await reviewPayload(rebuilt, false, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+    signedIn: { has: () => true },
+    capabilities,
+  });
+  assert.deepEqual(
+    payload.threads.map((thread) => thread.comments.map((comment) => comment.body)),
+    [["on the new repo"]],
+  );
 });

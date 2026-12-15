@@ -223,7 +223,10 @@ void test("a rename keeps the account revision, the session, the outbox holding 
     { host: "github.com", userId: "U_monalisa", login: "monalisa" },
     stateDir,
   );
-  const pending = pullRequest({ reviews: { nodes: [{ id: "PRR_hubot", body: "" }] } });
+  const pending = pullRequest({
+    id: "PR_smoke2",
+    reviews: { nodes: [{ id: "PRR_hubot", body: "" }] },
+  });
   for (const as of [hubot.login, RENAMED_HUBOT]) {
     s.gh.respondAlways("reviews(states:[PENDING]", pending, { as });
   }

@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync, readFileSync } from "node:fs";
@@ -31,8 +32,8 @@ const fakeSession = (
   return {
     snapshotId: "snapshot-test",
     repo: `${ref.owner}/${ref.repo}`,
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       number: ref.number,
       commits: [],
       statusCheckRollup: [],
@@ -40,7 +41,7 @@ const fakeSession = (
       latestReviews: [],
       assignees: [],
       files: [],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     head: "head",
     base: "base",
     state: ledger.state,

@@ -68,7 +68,11 @@ void test("a PR read in another spelling hits the same mention cache entry", asy
 void test("two writes to one PR in two spellings take the same pending-review lock", async (t) => {
   const { gh, pr, mixed } = await start(t, "pr-keys-pending-lock-");
   const pending = JSON.stringify({
-    data: { repository: { pullRequest: { reviews: { nodes: [{ id: "REVIEW", body: "" }] } } } },
+    data: {
+      repository: {
+        pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "REVIEW", body: "" }] } },
+      },
+    },
   });
   const gate = gh.respondWhenGated("reviews(states:[PENDING]", pending);
   const lookups = (): number =>

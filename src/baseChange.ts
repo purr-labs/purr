@@ -7,7 +7,8 @@
 
 import * as connectivity from "./connectivity.ts";
 import * as git from "./git.ts";
-import type { BaseChange, GitHub } from "./github.ts";
+import type { GitHub } from "./github.ts";
+import type { BaseChange } from "./providers/operations.ts";
 import type { Account, Lease } from "./account/account.ts";
 import {
   createCache,

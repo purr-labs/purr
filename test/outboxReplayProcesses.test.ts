@@ -93,7 +93,7 @@ const setup = (t: TestContext) => {
     PURR_TEST_ROOT: root,
   };
   const queue = (body: string): void => {
-    addEntry("octo/smoke", 1, "PR_1", { kind: "conversation", body }, OCTOCAT, stateDir);
+    addEntry("octo/smoke", 1, "PR_smoke1", { kind: "conversation", body }, OCTOCAT, stateDir);
   };
   /** Every recorded post: who sent it (pid) and what. */
   const posts = (): { pid: number; body: string }[] => {

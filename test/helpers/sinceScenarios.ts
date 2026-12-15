@@ -4,6 +4,7 @@
 // patch lines are the ones GitHub showed (rows 1–2) and the replay produced
 // (rows 3–7), verified live on 2026-09-24.
 
+import { sessionChangeOf } from "./sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../../src/providers/capabilities.ts";
 import { execFileSync } from "node:child_process";
 import { writeFileSync, appendFileSync } from "node:fs";
@@ -177,8 +178,12 @@ export const sessionFor = (
   const account = fakeAccount();
   return {
     repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double: only commits/number/id are read
-    pr: { id: "PR_x", number: 1, commits: [{ oid: s.head }] } as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
+      id: "PR_x",
+      number: 1,
+      commits: [{ oid: s.head }],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     head: s.head,
     base: s.base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),

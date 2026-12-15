@@ -1077,6 +1077,21 @@ describe("offers, bypass consent and operation notices", () => {
     );
   });
 
+  it("a PR whose provider has no page links nowhere, not even on the web origin", () => {
+    const own = clientOnOrigin("https://ghe.example:8443");
+    own.setQueryData(mergeBoxKey(fixtureRef), {
+      box: null,
+      boxError: { error: "GitHub is unreachable", code: "offline" },
+      operations: [makeMergeOperation({ state: "outcome_unknown", result: undefined })],
+    });
+    renderWithData(<MergeBox />, {
+      client: own,
+      session: makeSession({ pr: { ...makeSession().pr, url: null } }),
+    });
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
   it("on a queued target, checking bypass reveals the danger button and sends bypass_merge", async () => {
     renderBox(
       makeMergeBox({

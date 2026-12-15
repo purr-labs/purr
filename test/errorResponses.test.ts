@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import assert from "node:assert/strict";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -10,6 +11,7 @@ import { startServer, type StartServerOptions } from "../src/server.ts";
 import type { PullRequest } from "../src/github.ts";
 import { describeGitFailure, GitError, setGitLauncherForTests } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { testLedger } from "./helpers/ledger.ts";
@@ -39,8 +41,14 @@ const createEnoentError = (binary = "git", args: string[] = []): Error => {
   return err;
 };
 
-const defaultTestServer = (t: TestContext, opts: Partial<StartServerOptions> = {}) => {
+const defaultTestServer = (
+  t: TestContext,
+  opts: Partial<StartServerOptions> = {},
+  { servePr = false }: { servePr?: boolean } = {},
+) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
+  // The PR is read before its clone is chosen: a test of the clone's failure needs the read.
+  if (servePr) gh.respondAlways("PurrPullRequest", rawPrResponse({ number: 1 }));
   return startServer({
     initial: null,
     port: 0,
@@ -273,7 +281,7 @@ void test("git clone process failure (missing binary ENOENT) reads git not found
     })),
   );
 
-  const server = await defaultTestServer(t);
+  const server = await defaultTestServer(t, {}, { servePr: true });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -333,7 +341,7 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
         snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        pr: {
+        ...sessionChangeOf({
           number: 1,
           title: "test pr",
           state: "OPEN",
@@ -353,7 +361,7 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
           reviewRequests: [],
           latestReviews: [],
           files: [],
-        } as unknown as import("../src/github.ts").PullRequest,
+        } as unknown as import("../src/github.ts").PullRequest),
         head: headOid,
         base: headOid,
         state: ledger?.state ?? state,
@@ -486,7 +494,7 @@ void test("git clone failure shapes error message without leaking paths, argv, o
     })),
   );
 
-  const server = await defaultTestServer(t);
+  const server = await defaultTestServer(t, {}, { servePr: true });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -625,7 +633,7 @@ void test("git clone process failure with string error code (EACCES) reads git e
     })),
   );
 
-  const server = await defaultTestServer(t);
+  const server = await defaultTestServer(t, {}, { servePr: true });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -1035,7 +1043,11 @@ void test("source token: 403 on a review write produces forbidden code and pull 
 
   gh.respondAlways("reviews", {
     status: 200,
-    body: { data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_123" }] } } } } },
+    body: {
+      data: {
+        repository: { pullRequest: { id: "PR_1", reviews: { nodes: [{ id: "PRR_123" }] } } },
+      },
+    },
   });
   gh.respondAlways("submitPullRequestReview", {
     status: 403,
@@ -1058,7 +1070,8 @@ void test("source token: 403 on a review write produces forbidden code and pull 
         snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        pr: {
+        ...sessionChangeOf({
+          id: "PR_1",
           number: 1,
           title: "test pr",
           url: "https://github.com/octo/sec/pull/1",
@@ -1078,7 +1091,7 @@ void test("source token: 403 on a review write produces forbidden code and pull 
           mergedBy: null,
           mergeCommit: null,
           closedAt: null,
-        } as unknown as PullRequest,
+        } as unknown as PullRequest),
         head: headOid,
         base: "main",
         dir: repoDir,
@@ -1170,7 +1183,7 @@ void test("source token: 403 on a merge produces forbidden code and contents wri
         snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        pr: {
+        ...sessionChangeOf({
           id: "PR_123",
           number: 1,
           title: "test pr",
@@ -1191,7 +1204,7 @@ void test("source token: 403 on a merge produces forbidden code and contents wri
           mergedBy: null,
           mergeCommit: null,
           closedAt: null,
-        } as unknown as PullRequest,
+        } as unknown as PullRequest),
         head: headOid,
         base: "main",
         dir: repoDir,

@@ -1,4 +1,5 @@
 /* oxlint-disable typescript/no-unsafe-type-assertion */
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -93,11 +94,12 @@ void test("commitShapes: product path caches by session, joins in flight, and in
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [{ oid: c1.oid }, { oid: c2.oid }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -150,7 +152,10 @@ void test("headShape: product path caches view shape between base and head", asy
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "pr_1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "pr_1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -192,8 +197,10 @@ void test("rereads: account switch abandons parked reread and starts fresh gener
   const s: Session = {
     snapshotId: "snapshot-test",
     repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion
-    pr: { number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "b",
     head: "h",
     dir: "",
@@ -266,8 +273,10 @@ void test("rereads: reset settles parked reread before preceding remote complete
   const s: Session = {
     snapshotId: "snapshot-test",
     repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion
-    pr: { number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "b",
     head: "h",
     dir: "",
@@ -349,8 +358,10 @@ void test("rereads: dispose settles parked reread before preceding remote comple
   const s: Session = {
     snapshotId: "snapshot-test",
     repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion
-    pr: { number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "b",
     head: "h",
     dir: "",
@@ -430,8 +441,10 @@ void test("rereads: disposing owner fences active reread publication", async (t)
   const s: Session = {
     snapshotId: "snapshot-test",
     repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion
-    pr: { number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "b",
     head: "h",
     dir: "",
@@ -507,8 +520,10 @@ void test("rereads: reuse after scope A disposed under scope B still serializes"
       }),
     },
     repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion
-    pr: { number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "b",
     head: "h",
     dir: "",
@@ -551,8 +566,10 @@ void test("rereads: new generation starts without waiting for hung old generatio
   const s: Session = {
     snapshotId: "snapshot-test",
     repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion
-    pr: { number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "b",
     head: "h",
     dir: "",
@@ -620,8 +637,10 @@ void test("rereads: releasing old generation drain does not disturb new queue or
   const s: Session = {
     snapshotId: "snapshot-test",
     repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion
-    pr: { number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "b",
     head: "h",
     dir: "",
@@ -736,8 +755,10 @@ void test("rereads: disposing owner while reread publication waits at ledger gat
   const s: Session = {
     snapshotId: "snapshot-test",
     repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion
-    pr: { number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "b",
     head: "h",
     dir: "",
@@ -812,7 +833,10 @@ void test("blameFor: product path caches by (history, path, rev, range)", async 
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c.oid,
     head: c.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -861,7 +885,10 @@ void test("lineMapFor: product path caches mapping, missing object is uncached",
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -959,7 +986,10 @@ void test("historyFor: product path caches file commit history", async (t) => {
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c.oid,
     head: c.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -1002,7 +1032,10 @@ void test("unlistedGenerated: product path caches attributes generated flag", as
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c.oid,
     head: c.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -1044,7 +1077,10 @@ void test("resolveDiffPaths: product path caches rename lookup", async (t) => {
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c1.oid,
     head: c2Oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -1085,7 +1121,10 @@ void test("the hidden scope load caches its files and does not cache failure", a
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -1132,7 +1171,10 @@ void test("shapeFor: product path caches diff change regions and joins in flight
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "o/r",
-    pr: { id: "p1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "p1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -1205,7 +1247,11 @@ void test("principal change keeps the shared review and drops the viewer review"
   gh.respondAlways(
     "reviews(states:[PENDING]",
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_1", reviews: { nodes: [{ id: "PRR_1", body: "" }] } },
+        },
+      },
     }),
   );
   gh.respondAlways("comments(first:100,after:$endCursor)", reviewWire("comments", []));
@@ -1248,7 +1294,10 @@ void test("principal change keeps the shared review and drops the viewer review"
   // oxlint-disable-next-line no-unsafe-type-assertion
   const session: Session = {
     repo: "octo/smoke",
-    pr: { id: "PR_1", number: 1, commits: [] } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "PR_1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "0".repeat(40),
     head: "1".repeat(40),
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
