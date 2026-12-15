@@ -5,7 +5,7 @@
 
 import type { DiffFile, DiffHunk, DiffLine, Side } from "@purr/api-types";
 import { matchSpans, parseSearchQuery, queryProblem, type SearchQuery } from "@purr/search-query";
-import { effectiveView, hunkLayout, whitespaceMarks } from "./diff.ts";
+import { effectiveView, hunkLayout, lineTextOn, whitespaceMarks } from "./diff.ts";
 import { createSegmentCache, EMPTY_SEGMENTS } from "./findMarks.ts";
 import type { Segment } from "./intraline.ts";
 import type { RenderedFindModel } from "./reviewModels.ts";
@@ -76,7 +76,7 @@ const rowsOf = (file: FindFile, view: "unified" | "split"): Cell[][] => {
         const left: DiffLine | null = pair.left;
         const right: DiffLine | null = pair.right;
         if (left && left.oldNumber !== null)
-          cells.push({ side: "LEFT", line: left.oldNumber, text: left.text });
+          cells.push({ side: "LEFT", line: left.oldNumber, text: lineTextOn(left, "LEFT") });
         if (right && right.newNumber !== null)
           cells.push({ side: "RIGHT", line: right.newNumber, text: right.text });
         rows.push(cells);

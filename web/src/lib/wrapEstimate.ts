@@ -5,6 +5,8 @@
 // but far closer than one line per row, which made a wrapped file's
 // never-rendered chunks a third to a half of their real height.
 
+import { lineTextOn } from "./diff.ts";
+
 /** `td.code`'s horizontal padding (diff.css: `padding: 0 10px 0 12px`). */
 export const CODE_PADDING_PX = 22;
 
@@ -64,12 +66,12 @@ export const unifiedRowLines = (line: { text: string }, chars: WrapChars | null)
 
 /** A split row's visual lines: its taller side's. */
 export const splitRowLines = (
-  pair: { left: { text: string } | null; right: { text: string } | null },
+  pair: { left: { text: string; oldText?: string } | null; right: { text: string } | null },
   chars: WrapChars | null,
 ): number =>
   chars
     ? Math.max(
-        pair.left ? wrappedLines(pair.left.text, chars.left, TAB_SIZE) : 1,
+        pair.left ? wrappedLines(lineTextOn(pair.left, "LEFT"), chars.left, TAB_SIZE) : 1,
         pair.right ? wrappedLines(pair.right.text, chars.right, TAB_SIZE) : 1,
       )
     : 1;

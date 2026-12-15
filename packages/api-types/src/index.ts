@@ -286,7 +286,14 @@ export interface DiffLine {
   type: DiffLineType;
   oldNumber: number | null;
   newNumber: number | null;
+  /** The line's text; a context row's is its new side's. */
   text: string;
+  /**
+   * A context row's old-side text, when it differs from `text`: a
+   * whitespace-only change the whitespace toggle shows as context (a
+   * re-indented line). The old side shows, finds and marks this text.
+   */
+  oldText?: string;
 }
 
 /** A contiguous run of diff lines sharing one `@@` header. */
@@ -350,6 +357,14 @@ export interface DiffFile {
    * whitespace is shown.
    */
   whitespace?: "hidden" | "indentation";
+  /**
+   * Under hidden whitespace, the old side's text of each line the view shows
+   * as unchanged though its old side reads differently (a re-indented line:
+   * see `DiffLine.oldText`) and that its hunks leave out, by new line number.
+   * A context row spliced in for such a line (expanded context) carries this
+   * as its `oldText`, as the view's own context rows do. Absent when none.
+   */
+  pairedOldText?: Record<number, string>;
   /**
    * This file's replay conflicted with the base, so its left side is the
    * scope's own version of it and it may show base changes the author merged

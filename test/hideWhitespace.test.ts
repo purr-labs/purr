@@ -127,6 +127,47 @@ void test("code wrapped in a new block reads as the new lines only", async (t) =
   assert.equal(hidden.file!.whitespace, "hidden");
 });
 
+void test("a re-indented line shown as context keeps its old side's own text", async (t) => {
+  const shown = await shownFile(
+    t,
+    lines(["function f() {", "  a();", "  b();", "}"]),
+    lines(["function f() {", "  if (x) {", "    a();", "    b();", "  }", "}"]),
+  );
+  const hidden = hide(shown);
+  const context = hidden.file!.hunks[0]!.lines.filter((l) => l.type === "context");
+  // The old side shows (and marks, finds, selects in) its own indentation.
+  assert.deepEqual(
+    context.map((l) => [l.text, l.oldText]),
+    [
+      ["function f() {", undefined],
+      ["    a();", "  a();"],
+      ["    b();", "  b();"],
+      ["}", undefined],
+    ],
+  );
+});
+
+void test("the re-indented lines a cut leaves out carry their old text on the file", async (t) => {
+  const old = Array.from({ length: 40 }, (_, i) => `  x${i + 1}`);
+  const next = old.map((l, i) => (i === 19 ? "    CHANGED" : `  ${l}`));
+  const hidden = hide(await shownFile(t, lines(old), lines(next)));
+  const shownNumbers = new Set(hidden.file!.hunks.flatMap((h) => h.lines.map((l) => l.newNumber)));
+  const paired = hidden.file!.pairedOldText!;
+  // Every re-indented line outside the cut (new 1..16 and 24..40), by its
+  // new number, with its old indentation; none the cut already shows.
+  const expected = Array.from({ length: 40 }, (_, i) => i + 1).filter(
+    (n) => n !== 20 && !shownNumbers.has(n),
+  );
+  assert.deepEqual(Object.keys(paired).map(Number), expected);
+  assert.equal(paired[1], "  x1");
+  assert.equal(paired[40], "  x40");
+});
+
+void test("a file with no re-indented line outside its hunks carries no old texts", async (t) => {
+  const hidden = hide(await shownFile(t, lines(["a", "b"]), lines(["a", "B"])));
+  assert.equal(hidden.file!.pairedOldText, undefined);
+});
+
 void test("a whitespace-only change the shown anchors split stays", async (t) => {
   const shown = await shownFile(t, lines(["x", " x"]), lines([" x", "  x"]));
   const hidden = hide(shown);

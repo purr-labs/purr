@@ -565,3 +565,31 @@ describe("the inbox excerpt agrees with the expanded row", () => {
     expect(paneRow.text).toBe("L20");
   });
 });
+
+// Hidden whitespace shows a re-indented line as unchanged: a row spliced in for
+// one the view left out reads differently on its old side, which the server
+// sends with the file (`pairedOldText`), as its own context rows carry it.
+describe("spliced context under hidden whitespace", () => {
+  it("gives a spliced row the old text the server paired with its line", () => {
+    const hunks = [
+      {
+        header: "",
+        oldStart: 2,
+        newStart: 2,
+        lines: [
+          { type: "context" as const, oldNumber: 2, newNumber: 2, text: "a" },
+          { type: "add" as const, oldNumber: null, newNumber: 3, text: "added" },
+          { type: "context" as const, oldNumber: 3, newNumber: 4, text: "b" },
+        ],
+      },
+    ];
+    const shown = spliceContext({ hunks, pairedOldText: { 7: "  x();" } }, [
+      { from: 7, lines: ["    x();", "same"] },
+    ]);
+    const spliced = shown.hunks.flatMap((h) => h.lines).filter((l) => (l.newNumber ?? 0) >= 7);
+    expect(spliced).toEqual([
+      { type: "context", oldNumber: 6, newNumber: 7, text: "    x();", oldText: "  x();" },
+      { type: "context", oldNumber: 7, newNumber: 8, text: "same" },
+    ]);
+  });
+});

@@ -1109,7 +1109,9 @@ export interface FilledRegion {
  * `expanded: true`, so its head can say so. Returns `file` itself when
  * nothing needed splicing.
  */
-export const spliceContext = <F extends Pick<DiffFile, "hunks">>(
+export const spliceContext = <
+  F extends Pick<DiffFile, "hunks"> & Pick<Partial<DiffFile>, "pairedOldText">,
+>(
   file: F,
   filled: readonly FilledRegion[],
 ): F => {
@@ -1127,11 +1129,15 @@ export const spliceContext = <F extends Pick<DiffFile, "hunks">>(
         return;
       }
       present.add(n);
+      // A re-indented line the hidden view left out reads differently on its
+      // old side: the server says how (`DiffFile.pairedOldText`).
+      const oldText = file.pairedOldText?.[n];
       const row: DiffLine = {
         type: "context",
         oldNumber: n - deltaAtNew(file.hunks, n),
         newNumber: n,
         text,
+        ...(oldText === undefined ? {} : { oldText }),
       };
       // Consecutive on BOTH sides, or a new hunk: with `-U0` hunks in play the
       // old numbers can jump between two adjacent new lines (the lines git

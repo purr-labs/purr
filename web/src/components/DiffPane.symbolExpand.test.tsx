@@ -364,6 +364,7 @@ const stubLines = (options?: {
 
 const openPane = async (opts?: {
   viewMode?: "unified" | "split";
+  diff?: unknown;
   readingLine?: number;
   review?: ReviewPayload;
   notes?: NotesPayload;
@@ -400,7 +401,7 @@ const openPane = async (opts?: {
     opts?.annotations ?? emptyAnnotations,
   );
   for (const ws of [true, false]) {
-    client.setQueryData(diffKey(fixtureRef, "unbound", "head", PATH, 3, ws), DIFF);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", PATH, 3, ws), opts?.diff ?? DIFF);
   }
   for (const mode of ["shown", "hidden"] as const) {
     client.setQueryData(
@@ -851,6 +852,43 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
       });
     },
   );
+
+  // A re-indented line the hidden view left out: the row symbol expansion
+  // splices in for it reads its old side's text from the file the server sent
+  // (`pairedOldText`), so the left copy of its fold marker sits at the old
+  // indentation, not the new.
+  it("under hidden whitespace, a spliced row's left side reads the server's old text (split)", async () => {
+    cleanup();
+    queryClient.clear();
+    await openPane({
+      viewMode: "split",
+      diff: {
+        ...DIFF,
+        files: [
+          {
+            ...DIFF.files[0]!,
+            whitespace: "hidden" as const,
+            pairedOldText: { 20: "    constructor(private readonly options: SchedulerOptions) {" },
+          },
+        ],
+      },
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "ReviewScheduler" })[0]!);
+    await waitFor(() => {
+      expect(pane.querySelector('tr[data-right-key="RIGHT:20"]')).toBeTruthy();
+    });
+    const row20 = pane.querySelector<HTMLElement>('tr[data-right-key="RIGHT:20"]')!;
+    const side = (s: "LEFT" | "RIGHT") =>
+      row20.querySelector<HTMLElement>(`[data-code-cell][data-side="${s}"]`)!;
+    expect(side("LEFT").textContent).toContain("    constructor(");
+    expect(side("RIGHT").textContent).not.toContain("    constructor(");
+    const indent = (s: "LEFT" | "RIGHT") =>
+      side(s)
+        .querySelector<HTMLElement>("[aria-expanded], [aria-hidden='true']")
+        ?.style.getPropertyValue("--fold-indent");
+    expect(indent("LEFT")).toBe("4");
+    expect(indent("RIGHT")).toBe("2");
+  });
 
   it("supports nested container fold, unfold, and refold via ▸ and ▾ markers", async () => {
     const innerTest1 = sym("test", "inner test 1", 21, 24, [], 21);

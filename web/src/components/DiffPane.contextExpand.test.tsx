@@ -290,6 +290,38 @@ describe("context expansion around a thread on an unchanged line", () => {
     });
   });
 
+  describe("with whitespace hidden (split)", () => {
+    beforeEach(() =>
+      resetUi({ scope: "head", path: PATH, hideWhitespace: true, booted: true, view: "split" }),
+    );
+
+    // A re-indented line the hidden view left out: a row spliced in for it
+    // shows the old side's own text, which the server sent with the file, so
+    // the old cell's marks and find match what it shows. No second fetch.
+    it("gives a spliced row's old side the text the server paired with its line", async () => {
+      const requested: string[] = [];
+      stubFetch(requested);
+      const diff = {
+        ...HEAD_DIFF,
+        files: [{ ...HEAD_DIFF.files[0]!, whitespace: "hidden", pairedOldText: { 20: "  L20" } }],
+      };
+      renderScope("head", diff, [makeThread({ id: "T", line: 20, side: "RIGHT" })]);
+      await waitFor(() => expect(threadUnder("RIGHT:20")).toContain("a comment"));
+      expect(requested).toEqual(["lines head-sha 17-23"]);
+      const cell = (side: "LEFT" | "RIGHT"): string | null =>
+        document.querySelector(
+          `tr[data-right-key="RIGHT:20"] [data-code-cell][data-side="${side}"]`,
+        )?.textContent ?? null;
+      expect(cell("LEFT")).toContain("  L20");
+      expect(cell("RIGHT")).not.toContain("  L20");
+      // Only that line: its neighbours read the same on both sides.
+      expect(
+        document.querySelector(`tr[data-right-key="RIGHT:19"] [data-code-cell][data-side="LEFT"]`)
+          ?.textContent,
+      ).not.toContain("  L19");
+    });
+  });
+
   describe("commit scope", () => {
     beforeEach(() =>
       resetUi({ scope: C1, path: PATH, hideWhitespace: true, booted: true, view: "unified" }),
