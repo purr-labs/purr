@@ -45,15 +45,16 @@
 }
 
 /* Purrsian: pale sand with deeper sandstone rails, turquoise controls,
-   and sage and terracotta washes for additions and deletions. */
+   and mint and coral washes for additions and deletions. */
 [data-theme="light"][data-theme-family="purrsian"] {
   --bg: #f5eddb;
   --bg-sunken: #efe5cf;
   --bg-raised: #fff9ed;
   --border: #cdbfa4;
   --border-muted: #dfd3ba;
-  --text: #362e26;
+  --text: #2b231c;
   --text-muted: #494339;
+  --line-number-color: var(--text-muted);
   --accent: #006865;
   --accent-fg: #ffffff;
   --primary: #146864;
@@ -67,22 +68,22 @@
   --purple: #814687;
   --green-fg: #ffffff;
   --red-fg: #ffffff;
-  --add-bg: #e0ecd4;
-  --add-gutter: #c9dfbb;
-  --add-emph: #b3d4a6;
-  --del-bg: #f9e0d2;
-  --del-gutter: #f4c9b6;
-  --del-emph: #f4c0ae;
-  --find-match-bg: #b2d0bf;
-  --occurrence-bg: #d8c8a4;
-  --hl-keyword: #8b2916;
-  --hl-fn: #12447d;
-  --hl-type: #654500;
-  --hl-attr: #77316c;
-  --hl-string: #285120;
-  --hl-builtin: #872039;
-  --hl-comment: #51483d;
-  --hl-tag: #005249;
+  --add-bg: #b5ebd0;
+  --add-gutter: #89d9af;
+  --add-emph: #77e0a5;
+  --del-bg: #ffd3cd;
+  --del-gutter: #ffaea3;
+  --del-emph: #ffbab1;
+  --find-match-bg: #d4c9fc;
+  --occurrence-bg: #f8d687;
+  --hl-keyword: #9f2105;
+  --hl-fn: #0043d3;
+  --hl-type: #734700;
+  --hl-attr: #8020a5;
+  --hl-string: #00602a;
+  --hl-builtin: #9e004e;
+  --hl-comment: #5b5045;
+  --hl-tag: #005b58;
 }
 
 /* Tint-only: every other token in this family already resolves correctly
@@ -622,16 +623,20 @@
    specificity beats both the family block and the colorblind block above, so
    these always win when both attributes match, regardless of source order. */
 [data-theme="light"][data-theme-family="purrsian"][data-color-vision="colorblind"] {
-  --add-emph: #b3c8e5;
-  --del-emph: #e5c097;
-  --hl-keyword: #842047;
-  --hl-fn: #053e91;
-  --hl-type: #694400;
-  --hl-attr: #592466;
-  --hl-string: #004d46;
-  --hl-builtin: #7c2400;
-  --hl-comment: #494d53;
-  --hl-tag: #382654;
+  --add-bg: #bfdfff;
+  --add-gutter: #8bc1f7;
+  --add-emph: #98ceff;
+  --del-bg: #ffd9ac;
+  --del-gutter: #f7b571;
+  --del-emph: #ffbf7c;
+  --find-match-bg: #cccec9;
+  --hl-keyword: #96114a;
+  --hl-type: #704500;
+  --hl-attr: #662392;
+  --hl-string: #00544c;
+  --hl-builtin: #8b3100;
+  --hl-comment: #4c515d;
+  --hl-tag: #39275d;
   --hl-keyword-weight: 700;
   --hl-tag-weight: 700;
   --hl-type-style: italic;

@@ -688,6 +688,36 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
     );
   });
 
+  // Purrsian design targets, separate from the WCAG text-on-background checks.
+  // Readable ink alone can still leave a row lost in the sand or a function
+  // indistinguishable from an adjacent identifier.
+  describe.each(palettes.filter(({ id }) => id === "purrsian"))("$name", ({ props }) => {
+    it.each(["add", "del"])("separates %s lines from the canvas and changed words", (kind) => {
+      const line = resolveToken(props, `--${kind}-bg`);
+      expect(contrastRatio(line, resolveToken(props, "--bg"))).toBeGreaterThanOrEqual(1.13);
+      expect(contrastRatio(line, resolveToken(props, `--${kind}-emph`))).toBeGreaterThanOrEqual(
+        1.12,
+      );
+    });
+
+    it("keeps function calls visibly blue and lighter than adjacent identifiers", () => {
+      const fn = resolveToken(props, "--hl-fn");
+      const [red, green, blue] = hexToRgb(fn);
+      expect(blue - Math.max(red, green)).toBeGreaterThanOrEqual(120);
+      expect(contrastRatio(fn, resolveToken(props, "--text"))).toBeGreaterThanOrEqual(1.9);
+    });
+
+    it("keeps line numbers readable on both gutters", () => {
+      expect(ruleBody(".diff-table td.num")).toContain("var(--line-number-color,");
+      const ink = resolveToken(props, "--line-number-color");
+      for (const gutter of ["--add-gutter", "--del-gutter"]) {
+        expect(contrastRatio(ink, resolveToken(props, gutter))).toBeGreaterThanOrEqual(
+          WCAG_AA_TEXT,
+        );
+      }
+    });
+  });
+
   it("purr house families pin explicit diff washes and >= 55deg hue separation between --hl-fn, --hl-type, and --hl-attr", () => {
     for (const id of ["purr-light", "purrsian", "purr-dark", "purrgatory"]) {
       const block = familyBlocks.find((b) => b.id === id);
