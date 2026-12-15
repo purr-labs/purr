@@ -9,6 +9,9 @@ import { addProseSanitizeHook, sanitizeHtml } from "./lib/sanitizeHtml.ts";
 
 const pendingOlStart = new WeakMap<Node, string>();
 const trustedParserImages = new WeakSet<Element>();
+/** The source line of each task checkbox the parser emitted, put back after sanitizing. */
+const pendingTaskLine = new WeakMap<Element, string>();
+/** The current render's nonce: marks the images and task checkboxes the parser itself emitted. */
 let activeParserImgNonce: string | null = null;
 let parserImgNonceSeq = 0;
 
@@ -26,10 +29,23 @@ addProseSanitizeHook("beforeSanitizeAttributes", (node) => {
     node.getAttribute("data-purr-img") === activeParserImgNonce
   ) {
     trustedParserImages.add(node);
+  } else if (
+    tag === "input" &&
+    activeParserImgNonce !== null &&
+    node.getAttribute("data-purr-task") === activeParserImgNonce
+  ) {
+    // The sanitizer drops both attributes: an authored line could name any line of the text.
+    const line = node.getAttribute("data-task-line");
+    if (line !== null && /^\d+$/.test(line)) pendingTaskLine.set(node, line);
   }
 });
 
 addProseSanitizeHook("afterSanitizeAttributes", (node) => {
+  const line = pendingTaskLine.get(node);
+  if (line !== undefined && node instanceof Element) {
+    node.setAttribute("data-task-line", line);
+    pendingTaskLine.delete(node);
+  }
   const start = pendingOlStart.get(node);
   if (start !== undefined && node instanceof Element && node.tagName.toLowerCase() === "ol") {
     node.setAttribute("start", start);
@@ -297,10 +313,16 @@ const taskListPlugin = (md: MarkdownItInstance): void => {
       firstChild.content = firstChild.content.slice(match[0].length);
 
       const isChecked = match[1]!.toLowerCase() === "x";
+      // The item's source line, so a click can flip exactly that `[ ]` (`toggleTaskLine`), with
+      // the render's nonce: the sanitizer keeps the line only on a checkbox carrying it.
+      const line = inlineToken.map?.[0];
+      const nonce = isRenderEnv(state.env) ? state.env.imgNonce : undefined;
+      const lineAttr =
+        line === undefined || !nonce ? "" : ` data-task-line="${line}" data-purr-task="${nonce}"`;
       const checkbox = new state.Token("html_inline", "", 0);
-      checkbox.content = isChecked
-        ? '<input class="task-list-item-checkbox" type="checkbox" disabled checked> '
-        : '<input class="task-list-item-checkbox" type="checkbox" disabled> ';
+      checkbox.content = `<input class="task-list-item-checkbox" type="checkbox" disabled${
+        isChecked ? " checked" : ""
+      }${lineAttr}> `;
 
       inlineToken.children.unshift(checkbox);
     }

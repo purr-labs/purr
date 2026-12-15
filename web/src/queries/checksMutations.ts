@@ -18,7 +18,9 @@ import { withPatchedReviewers } from "../lib/reviewBuckets.ts";
 import { checksKey, prKey } from "./keys.ts";
 import { checksQuery } from "./checks.ts";
 
-export type ChecksEdit = { kind: "reviewer" | "assignee"; login: string; active: boolean };
+export type ChecksEdit =
+  | { kind: "reviewer" | "assignee"; login: string; active: boolean }
+  | { kind: "draft"; draft: boolean };
 interface Variables {
   edit?: ChecksEdit;
   responsePatch?: Partial<PrChecksPayload>;
@@ -66,6 +68,10 @@ function project(
   for (const state of relevant) {
     const edit = state.variables?.edit;
     if (!edit) continue;
+    if (edit.kind === "draft") {
+      if (value.isDraft !== edit.draft) value = { ...value, isDraft: edit.draft };
+      continue;
+    }
     const { kind, login, active } = edit;
     if (kind === "assignee") {
       const list = value.assignees ?? [];

@@ -92,6 +92,7 @@ export const DEMO_COLUMN: ProviderCapabilities = {
   reactions: true,
   updateFromBase: false,
   draftState: false,
+  draftEdits: false,
   attachments: false,
   reviewRequests: false,
   assignees: false,
@@ -715,6 +716,14 @@ const openDemoChange = async (
           count > 0 ? [...others, { content, count, viewerHasReacted: on }] : others;
         touch();
       }),
+    commentBody: async (kind, nodeId) => {
+      if (kind === "conversation") return conversationComment(nodeId).body;
+      if (kind === "review-comment") return reviewComment(nodeId).body;
+      const published = state.timeline.find(
+        (event): event is TimelineReviewEvent => event.type === "review" && event.id === nodeId,
+      );
+      return published ? published.body : pendingNamed(nodeId).body;
+    },
     editConversationComment: (commentId, body) =>
       persisted(async () => {
         conversationComment(commentId).body = body;
@@ -731,6 +740,8 @@ const openDemoChange = async (
         state.description = body;
         touch();
       }),
+    // The demo's column has no `draftEdits`: the draft route refuses before reaching it.
+    setDraft: async () => requireCapability(capabilities, "draftEdits"),
     timeline: async () => structuredClone(state.timeline),
     pendingReview: async () => (state.pending === null ? null : { ...state.pending }),
     startReview: ({ body, comments = [] }) =>

@@ -2308,6 +2308,16 @@ export const dropSessionViewerState = (session: Session): void => {
   for (const field of SESSION_VIEWER_FIELDS) {
     target[field] = undefined;
   }
+  // Whether the viewer may edit the change rides on the change itself: it goes with the viewer.
+  // Unknown until the next read of the change, as the provider answers the new viewer.
+  if (session.pr.viewerCanUpdate !== undefined) {
+    const { viewerCanUpdate: _dropped, ...pr } = session.pr;
+    session.pr = pr;
+  }
+  if (session.source.provider === "github" && session.source.pr.viewerCanUpdate !== undefined) {
+    const { viewerCanUpdate: _dropped, ...pr } = session.source.pr;
+    session.source = { provider: "github", pr };
+  }
 };
 
 /**

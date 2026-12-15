@@ -120,6 +120,7 @@ export const LOCAL_TEST_COLUMN: ProviderCapabilities = {
   reactions: false,
   updateFromBase: false,
   draftState: false,
+  draftEdits: false,
   attachments: false,
   reviewRequests: false,
   assignees: false,
@@ -827,6 +828,14 @@ export const createLocalProvider = ({
         target.reactions = on ? [...others, { content, count: 1, viewerHasReacted: true }] : others;
         touch();
       },
+      commentBody: async (kind, nodeId) => {
+        if (kind === "conversation") return conversationComment(nodeId).body;
+        if (kind === "review-comment") return reviewComment(nodeId).body;
+        const published = timeline.find(
+          (event): event is TimelineReviewEvent => event.type === "review" && event.id === nodeId,
+        );
+        return published ? published.body : pendingNamed(nodeId).body;
+      },
       editConversationComment: async (commentId, body) => {
         conversationComment(commentId).body = body;
         touch();
@@ -840,6 +849,7 @@ export const createLocalProvider = ({
         description = body;
         touch();
       },
+      setDraft: async () => requireCapability(capabilities, "draftEdits"),
       timeline: async () => structuredClone(timeline),
       pendingReview: async () => (pending === null ? null : { ...pending }),
       // Each write does its git reads first, then checks the review and changes the state in one
@@ -1011,6 +1021,7 @@ export const createLocalProvider = ({
               headRefOid: tip,
               prState,
               isDraft,
+              draftAction: null,
               mergeStateStatus,
               mergeableState: conflicted ? "CONFLICTING" : "MERGEABLE",
               gate,

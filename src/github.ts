@@ -248,6 +248,8 @@ export interface PullRequest {
   headRefName: string;
   headRefOid: string;
   isDraft: boolean;
+  /** Whether the viewer may edit the PR (its title, description, draft state). Absent when unread. */
+  viewerCanUpdate?: boolean;
   state: PrGithubState;
   additions: number;
   deletions: number;
@@ -1725,6 +1727,12 @@ export interface MergeBoxWire {
       mergeQueueEntry: { id: string; position: number | null; state: string | null } | null;
       viewerCanUpdateBranch: boolean;
       viewerCanMergeAsAdmin: boolean;
+      /**
+       * `viewerCanUpdate`, aliased: whether this viewer may change the PR's stage (its author,
+       * or anyone with write access). Its own name, so narrowing `draftEdits` off touches
+       * nothing else. Absent from older fixtures.
+       */
+      viewerCanChangeDraft?: boolean;
       viewerCanEnableAutoMerge?: boolean;
       viewerCanDisableAutoMerge?: boolean;
       reviewDecision: string | null;
@@ -5554,6 +5562,33 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       return body;
     };
 
+    /** The current body of a conversation comment, review comment or review, by node id. */
+    const commentBody = async (id: string): Promise<string> => {
+      const lease = await getLease();
+      const response = await graphql<{ node?: { body?: string } | null }>(
+        lease,
+        `
+          query PurrCommentBody($id: ID!) {
+            node(id: $id) {
+              ... on IssueComment {
+                body
+              }
+              ... on PullRequestReviewComment {
+                body
+              }
+              ... on PullRequestReview {
+                body
+              }
+            }
+          }
+        `,
+        { id },
+      );
+      const body = response.data?.node?.body;
+      if (typeof body !== "string") throw new Error(`Comment ${id} has no readable body`);
+      return body;
+    };
+
     /**
      * Updates the pull request's body description.
      */
@@ -5572,6 +5607,40 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           }
         `,
         { input: { pullRequestId, body } },
+        { write: true },
+      );
+    };
+
+    /** Marks a draft pull request ready for review. */
+    const markPullRequestReadyForReview = async (pullRequestId: string): Promise<void> => {
+      const lease = await getLease();
+      await graphql(
+        lease,
+        `
+          mutation ($input: MarkPullRequestReadyForReviewInput!) {
+            markPullRequestReadyForReview(input: $input) {
+              clientMutationId
+            }
+          }
+        `,
+        { input: { pullRequestId } },
+        { write: true },
+      );
+    };
+
+    /** Converts an open pull request back to a draft. */
+    const convertPullRequestToDraft = async (pullRequestId: string): Promise<void> => {
+      const lease = await getLease();
+      await graphql(
+        lease,
+        `
+          mutation ($input: ConvertPullRequestToDraftInput!) {
+            convertPullRequestToDraft(input: $input) {
+              clientMutationId
+            }
+          }
+        `,
+        { input: { pullRequestId } },
         { write: true },
       );
     };
@@ -6342,6 +6411,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       mergeQueueEntry{ id position state }
       viewerCanUpdateBranch
       viewerCanMergeAsAdmin
+      viewerCanChangeDraft: viewerCanUpdate
       viewerCanEnableAutoMerge
       viewerCanDisableAutoMerge
       reviewDecision
@@ -6963,7 +7033,10 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       resolveReviewThread,
       unresolveReviewThread,
       getPullRequestBody,
+      commentBody,
       updatePullRequestBody,
+      markPullRequestReadyForReview,
+      convertPullRequestToDraft,
       requestReview,
       removeReviewRequest,
       addAssignee,

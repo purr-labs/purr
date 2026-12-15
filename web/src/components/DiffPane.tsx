@@ -1324,12 +1324,15 @@ const RenderedMarkdown = ({
   text,
   incarnation,
   containerRef,
+  onToggleTask,
   ...rest
 }: {
   text: string;
   /** The binding incarnation `text` was read under (`ContentIncarnation`). */
   incarnation: string | null | undefined;
   containerRef: MentionHovercards["containerRef"];
+  /** Saves `text` with one task ticked or unticked; answers whether it saved. */
+  onToggleTask?: ((next: string) => Promise<boolean>) | undefined;
 } & Omit<ComponentPropsWithoutRef<"div">, "ref" | "dangerouslySetInnerHTML">): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
   const repo = useCommentRepo();
@@ -1404,6 +1407,44 @@ const RenderedMarkdown = ({
     }
   }, [html, linkContext]);
 
+  // Task checkboxes: enabled only where the text is editable, and all of them disabled while
+  // one tick saves, so the next tick starts from the saved text (as GitHub does). The inputs
+  // are raw HTML, so this sets `disabled` on them directly rather than re-rendering the body.
+  const [taskSaving, setTaskSaving] = useState(false);
+  const taskRef = useRef({ text, onToggleTask });
+  taskRef.current = { text, onToggleTask };
+  const tasksLive = onToggleTask !== undefined && !taskSaving;
+  useLayoutEffect(() => {
+    const el = localRef.current;
+    if (!el) return;
+    for (const box of el.querySelectorAll<HTMLInputElement>("input[data-task-line]")) {
+      box.disabled = !tasksLive;
+    }
+  }, [html, tasksLive]);
+  useEffect(() => {
+    const el = localRef.current;
+    if (!el) return undefined;
+    const onChange = (event: Event): void => {
+      const box = event.target;
+      if (!(box instanceof HTMLInputElement) || !box.hasAttribute("data-task-line")) return;
+      const { text: current, onToggleTask: save } = taskRef.current;
+      const next = toggleTaskLine(current, Number(box.dataset.taskLine), box.checked);
+      if (save === undefined || next === null) {
+        box.checked = !box.checked;
+        return;
+      }
+      setTaskSaving(true);
+      void save(next)
+        .catch(() => false)
+        .then((saved) => {
+          if (!saved) box.checked = !box.checked;
+          setTaskSaving(false);
+        });
+    };
+    el.addEventListener("change", onChange);
+    return () => el.removeEventListener("change", onChange);
+  }, []);
+
   const onClick = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
       handleCommentLinkClick(event, linkContext);
@@ -1430,11 +1471,17 @@ export const CommentBody = ({
   text,
   incarnation,
   url = null,
+  onToggleTask,
 }: {
   text: string;
   /** The binding incarnation `text` was read under (`ContentIncarnation`). */
   incarnation: string | null | undefined;
   url?: string | null;
+  /**
+   * Saves `text` with one task-list item ticked or unticked (answering whether it saved).
+   * Given only where the viewer may edit the text; without it, task checkboxes stay disabled.
+   */
+  onToggleTask?: (next: string) => Promise<boolean>;
 }): ReactNode => {
   const { containerRef, hovercard } = useMentionHovercards();
   const anchor = useSuggestionAnchor();
@@ -1464,6 +1511,7 @@ export const CommentBody = ({
         text={text}
         incarnation={incarnation}
         containerRef={containerRef}
+        onToggleTask={onToggleTask}
         className="comment-body"
       />
       {hovercard}
@@ -2007,6 +2055,11 @@ export const ThreadComment = ({
             text={comment.body}
             incarnation={incarnation}
             url={comment.pending ? null : comment.url}
+            onToggleTask={
+              comment.viewerCanUpdate
+                ? (next) => updateComment(comment.id, next, comment.body)
+                : undefined
+            }
           />
           {/* GitHub rejects reactions on pending comments, and a local
               (outbox) comment has no GitHub node id to react to — queued
@@ -10986,6 +11039,7 @@ import {
 } from "../lib/symbolExpand.ts";
 import { toggleSymbolFold } from "../store.ts";
 import { useDefinitionPeek } from "./DefinitionPeek.tsx";
+import { toggleTaskLine } from "../lib/taskList.ts";
 import { MarkdownDiffView } from "./MarkdownDiffView.tsx";
 import {
   FileSymbolsContext,

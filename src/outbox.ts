@@ -229,6 +229,16 @@ const entriesOf = (outbox: Outbox, changeId: string): Outbox => ({
   entries: outbox.entries.filter((entry) => entry.changeId === changeId),
 });
 
+/** An edit of a queued entry made from a body it no longer has: `current` is the one it has. */
+export class OutboxBodyChangedError extends Error {
+  readonly current: string;
+  constructor(current: string) {
+    super("This comment changed since it was loaded");
+    this.name = "OutboxBodyChangedError";
+    this.current = current;
+  }
+}
+
 /** An edit or delete of the entry a replay is posting right now: answered 409 `outbox-sending`. */
 export class OutboxSendingError extends Error {
   readonly code = "outbox-sending";
@@ -525,7 +535,8 @@ export const removeEntries = (
  * body, and the edited entry deserves a fresh replay attempt.
  * When `currentPrincipal` is given, refuses another owner's entry so one
  * identity cannot rewrite text that will post as another. Throws `OutboxSendingError` while
- * a replay is posting it.
+ * a replay is posting it. With `base`, the body the edit was made from, throws
+ * `OutboxBodyChangedError` when the entry's body is no longer it (line endings aside).
  */
 export const updateEntryBody = (
   change: OutboxChange,
@@ -533,6 +544,7 @@ export const updateEntryBody = (
   body: string,
   store: string = stateDir(),
   currentPrincipal?: Principal | null,
+  base?: string,
 ): boolean => {
   const outbox = readOutbox(change.repo, change.number, store);
   const entry = outbox?.entries.find(
@@ -540,6 +552,9 @@ export const updateEntryBody = (
   );
   if (!outbox || !entry || refusesOwner(entry, currentPrincipal)) return false;
   assertNotSending([entry]);
+  const current = entry.kind === "comment" ? entry.comment.body : entry.body;
+  const lf = (text: string): string => text.replace(/\r\n/g, "\n");
+  if (base !== undefined && lf(current) !== lf(base)) throw new OutboxBodyChangedError(current);
   if (entry.kind === "comment") entry.comment.body = body;
   else entry.body = body;
   delete entry.syncError;

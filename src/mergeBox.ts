@@ -18,6 +18,7 @@ import type {
   MergeBlockedReason,
   MergeBoxPayload,
   MergeCancelAction,
+  DraftAction,
   MergeGate,
   MergeMethod,
   MergeStackBlocker,
@@ -529,6 +530,13 @@ export const deriveMergeBox = (
   const writeAccess =
     repository.viewerPermission !== null && WRITE_PERMISSIONS.has(repository.viewerPermission);
   const canMerge = canMergeGate({ gate, state, isDraft: pr.isDraft });
+  // The stage change GitHub lets this viewer make on an open PR; none on a merged or closed one.
+  const draftAction: DraftAction | null =
+    state !== "OPEN" || !(pr.viewerCanChangeDraft ?? writeAccess)
+      ? null
+      : pr.isDraft
+        ? "mark-ready"
+        : "convert-to-draft";
   // GitHub's raw capabilities, for the offered-action rules (async-merge spec
   // §3.2). Each action applies its own conditions (no queue, no stack, not
   // mergeable, not already enabled); these say only what the viewer may do.
@@ -543,6 +551,7 @@ export const deriveMergeBox = (
     headRefOid: pr.headRefOid,
     prState: state,
     isDraft: pr.isDraft,
+    draftAction,
     mergeStateStatus,
     mergeableState: asMergeableState(pr.mergeable),
     gate,

@@ -34,6 +34,7 @@ import {
   updateEntryBody,
   adoptEntries,
   outboxOf,
+  OutboxBodyChangedError,
   OutboxUnreadableError,
   removeEntries,
   requeueEntries,
@@ -1072,4 +1073,20 @@ void test("a replay of an outbox holding an entry purr never writes sends nothin
   assert.equal(readFileSync(file, "utf8"), text);
   assert.equal(errors.length, 1);
   assert.match(String(errors[0]![0]), /outbox/);
+});
+
+void test("updateEntryBody refuses an edit made from a body that has changed since, writing nothing", (t) => {
+  useTempStateDir(t);
+  const comment = queueComment("- [x] a");
+  const change = { repo: REPO, number: PR, changeId: PR_ID };
+  assert.throws(
+    () => updateEntryBody(change, comment.id, "- [x] b", undefined, undefined, "- [ ] a"),
+    (error: unknown) => error instanceof OutboxBodyChangedError && error.current === "- [x] a",
+  );
+  const stored = loadOutbox(REPO, PR)!.entries.find((entry) => entry.id === comment.id)!;
+  assert.equal(stored.kind === "comment" && stored.comment.body, "- [x] a");
+  assert.equal(
+    updateEntryBody(change, comment.id, "- [ ] a", undefined, undefined, "- [x] a"),
+    true,
+  );
 });

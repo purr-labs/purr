@@ -829,6 +829,11 @@ export interface PrInfo {
   baseRefName: string;
   headRefName: string;
   isDraft: boolean;
+  /**
+   * Whether the viewer may edit the PR (its description and that description's task list), as
+   * the provider answers; absent where it did not say, and then the edit is offered.
+   */
+  viewerCanUpdate?: boolean;
   state: PrGithubState;
   additions: number;
   deletions: number;
@@ -1342,6 +1347,8 @@ export const PROVIDER_CAPABILITY_NAMES = [
   "updateFromBase",
   /** A change can be marked draft and later ready for review (the draft filter). */
   "draftState",
+  /** The viewer can move a change between draft and ready for review. */
+  "draftEdits",
   /** File and image uploads into comments. */
   "attachments",
   /** Asking people to review the change, asking again, and withdrawing the request. */
@@ -2005,6 +2012,11 @@ export interface SubmitResult {
 export interface DescriptionPayload {
   stamp?: LedgerStamp;
   body: string;
+}
+
+/** The POST /api/pr/.../review/draft request body: `true` converts to draft, `false` marks ready. */
+export interface DraftBody {
+  draft: boolean;
 }
 
 /** The PATCH /api/pr/.../review/description request body. */
@@ -3962,10 +3974,18 @@ export interface MergeQueueInfo {
  * commit count, the default messages and the status strip all — and the ONLY
  * oid the client may send back as `expectedHeadOid` (§3.3).
  */
+/** A change of a PR's stage the merge box may offer (`POST review/draft`). */
+export type DraftAction = "mark-ready" | "convert-to-draft";
+
 export interface MergeBoxPayload {
   headRefOid: string;
   prState: PrGithubState;
   isDraft: boolean;
+  /**
+   * The stage change this viewer may make now, as the provider answers: mark ready, convert to
+   * draft, or none (not open, not allowed, or a provider without `draftEdits`).
+   */
+  draftAction: DraftAction | null;
   /** GitHub's raw values, for the strip and for tests; null when GitHub omitted them. */
   mergeStateStatus: MergeStateStatus | null;
   mergeableState: MergeableState | null;

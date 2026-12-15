@@ -139,3 +139,40 @@ void test("a leftover maybe-sent mark turns into indeterminate on a fresh acquis
   assert.equal(discard.status, 409);
   assert.equal(await codeOf(discard), "outbox-sending");
 });
+
+void test("an edit of a queued comment made from a body it no longer has answers 409 comment-changed", async (t) => {
+  // Ownerless: held, so no replay posts it while the edits run.
+  let entryId = "";
+  const { server, send } = await start(t, (stateDirectory) => {
+    entryId = addEntry(
+      "octo/smoke",
+      1,
+      "PR_smoke1",
+      { kind: "conversation", body: "- [x] a" },
+      undefined,
+      stateDirectory,
+    ).id;
+  });
+  assert.equal((await fetch(`${server.pr}/session`)).status, 200);
+  const bodyOf = () => {
+    const entry = loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries[0];
+    return entry?.kind === "conversation" ? entry.body : null;
+  };
+
+  const stale = await send("PATCH", "review/conversation", {
+    id: `local:${entryId}`,
+    body: "- [x] b",
+    base: "- [ ] a",
+  });
+  assert.equal(stale.status, 409);
+  assert.equal(await codeOf(stale), "comment-changed");
+  assert.equal(bodyOf(), "- [x] a");
+
+  const fresh = await send("PATCH", "review/conversation", {
+    id: `local:${entryId}`,
+    body: "- [ ] a",
+    base: "- [x] a",
+  });
+  assert.equal(fresh.status, 200, await fresh.clone().text());
+  assert.equal(bodyOf(), "- [ ] a");
+});

@@ -113,7 +113,10 @@ export type GitHubOperationsClient = Pick<
   | "updateIssueComment"
   | "deleteIssueComment"
   | "getPullRequestBody"
+  | "commentBody"
   | "updatePullRequestBody"
+  | "markPullRequestReadyForReview"
+  | "convertPullRequestToDraft"
   | "listTimeline"
   | "getPendingReview"
   | "updatePendingReviewBody"
@@ -371,6 +374,7 @@ export const changeOf = (pr: PullRequest, capabilities: ProviderCapabilities): C
   changedFiles: pr.changedFiles,
   updatedAt: pr.updatedAt,
   ...(capabilities.draftState ? { draft: pr.isDraft } : {}),
+  ...(pr.viewerCanUpdate === undefined ? {} : { viewerCanUpdate: pr.viewerCanUpdate }),
   // A saved answer from an older purr may lack a list: read as empty, as the client's own
   // boundary normalizes a live one.
   checks: computeChecksRollup((pr.statusCheckRollup ?? []).map(commitCheckOf)),
@@ -425,14 +429,18 @@ export const githubRestoredChange = (
 /**
  * The pull request to save for a session: GitHub's answer, with what the session learned since
  * (every commit, the paging left, an edited description), as the session cache has always
- * stored it.
+ * stored it. Without what only its viewer may do: the saved pull request is read by whichever
+ * account opens it next.
  */
-export const githubSavedPullRequest = (source: GitHubSource, change: Change): PullRequest => ({
-  ...source.pr,
-  body: change.body,
-  commits: change.commits,
-  commitsEndCursor: change.commitsCursor,
-});
+export const githubSavedPullRequest = (source: GitHubSource, change: Change): PullRequest => {
+  const { viewerCanUpdate: _viewers, ...pr } = source.pr;
+  return {
+    ...pr,
+    body: change.body,
+    commits: change.commits,
+    commitsEndCursor: change.commitsCursor,
+  };
+};
 
 /**
  * The operations on `change` through `gh`, a client bound to the identity serving it.
@@ -492,10 +500,19 @@ export const githubChangeOperations = (
       requireCapability(capabilities, "reactions");
       await (on ? gh.addReaction(commentId, content) : gh.removeReaction(commentId, content));
     },
+    // Node ids name the kind themselves.
+    commentBody: (_kind, id) => gh.commentBody(id),
     editConversationComment: (commentId, body) => gh.updateIssueComment(commentId, body),
     deleteConversationComment: (commentId) => gh.deleteIssueComment(commentId),
     description: async () => gh.getPullRequestBody((await target()).pullRequestId),
     setDescription: async (body) => gh.updatePullRequestBody((await target()).pullRequestId, body),
+    setDraft: async (draft) => {
+      requireCapability(capabilities, "draftEdits");
+      const { pullRequestId } = await target();
+      await (draft
+        ? gh.convertPullRequestToDraft(pullRequestId)
+        : gh.markPullRequestReadyForReview(pullRequestId));
+    },
     timeline: () => gh.listTimeline(bound.repo, bound.number, capabilities),
     pendingReview: () => {
       if (!capabilities.batchedReview) return Promise.resolve(null);

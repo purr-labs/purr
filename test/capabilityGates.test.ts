@@ -1336,6 +1336,7 @@ void test("a refusal comes before the PR is opened or routed", async (t) => {
     [["merge", "mergeQueue"], "merge", enqueue],
     [["batchedReview"], "review/submit", { event: "COMMENT" }],
     [["merge", "updateFromBase"], "merge/update-branch", { expectedHeadOid: "0".repeat(40) }],
+    [["draftEdits"], "review/draft", { draft: false }],
   ];
   for (const [capabilities, tail, body] of writes) {
     assert.deepEqual(
