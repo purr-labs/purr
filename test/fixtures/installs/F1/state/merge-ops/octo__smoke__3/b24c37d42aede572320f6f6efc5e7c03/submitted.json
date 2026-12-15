@@ -1,0 +1,8 @@
+{
+  "outcome": "accepted",
+  "httpStatus": 202,
+  "status": "pending",
+  "uuid": "merge-uuid-1",
+  "origin": "ours",
+  "detectedAt": "2026-12-05T13:53:40.906Z"
+}
