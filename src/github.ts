@@ -104,7 +104,6 @@ import { narrowProviderData } from "./providers/narrow.ts";
 import { LineOutsideDiffError } from "./providers/operations.ts";
 import { pollObservationFrom } from "./providers/github/status.ts";
 import type { PrStatus } from "./poller/types.ts";
-import { COMMENT_SEVERITIES } from "@purr/api-types";
 import {
   resolveBaseRepo,
   findPullRequest,
@@ -160,6 +159,7 @@ import type {
   UpdateBranchMethod,
   UserProfilePayload,
 } from "@purr/api-types";
+import { COMMENT_SEVERITIES } from "@purr/api-types";
 
 export type PrTarget = { repo: string; number: number; pullRequestId: string };
 

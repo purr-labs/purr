@@ -296,7 +296,7 @@ void test("round-trips real producer output byte for byte", async (t) => {
   gh.respond(
     pageOf("reviewThreads", [
       wireThread("PRRT_1", [
-        wireReviewComment("PRRC_1", { author: bot }),
+        wireReviewComment("PRRC_1", { author: bot, copilotCodeReviewSeverity: "HIGH" }),
         wireReviewComment("PRRC_2", { state: "PENDING", viewerCanDelete: true }),
         wireReviewComment("PRRC_3", { reactionGroups: [] }),
       ]),
@@ -362,6 +362,7 @@ void test("round-trips real producer output byte for byte", async (t) => {
     "producer set viewerCanUpdate",
   );
   assert.ok(threads[0]!.comments[0]!.authorIsBot === true, "producer set authorIsBot");
+  assert.equal(threads[0]!.comments[0]!.severity, "high", "producer set severity");
   assert.ok(comments[0]!.authorUrl !== undefined, "producer set authorUrl");
   // Top-level key order of `reviewPayload` in src/server.ts.
   const input: ReviewPayload = {

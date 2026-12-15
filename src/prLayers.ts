@@ -72,6 +72,7 @@ const COMMENT_KEYS = [
   "authorUrl",
   "body",
   "createdAt",
+  "severity",
   "pending",
   "viewerCanUpdate",
   "viewerCanDelete",

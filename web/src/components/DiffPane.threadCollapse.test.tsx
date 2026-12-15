@@ -122,19 +122,29 @@ describe("collapsible thread cards", () => {
     expect(summaryOf("T_OPEN")).toBeNull();
   });
 
-  it("a collapsed thread's summary carries its first comment's severity", async () => {
+  it("a collapsed thread's summary carries its first comment's severity, never a reply's", async () => {
     const flagged = makeThread({
       ...settled,
       id: "T_FLAGGED",
       comments: [
         makeComment({ id: "f1", author: "copilot", body: "Null deref.", severity: "medium" }),
+        makeComment({ id: "f2", author: "author", body: "Fixed." }),
       ],
     });
-    renderPane([flagged, settled]);
+    const replyFlagged = makeThread({
+      ...settled,
+      id: "T_REPLY_FLAGGED",
+      comments: [
+        makeComment({ id: "r1", author: "reviewer", body: "Why?" }),
+        makeComment({ id: "r2", author: "copilot", body: "Because.", severity: "high" }),
+      ],
+    });
+    renderPane([flagged, replyFlagged, settled]);
     await waitFor(() => expect(summaryOf("T_FLAGGED")).not.toBeNull());
     const label = summaryOf("T_FLAGGED")!.querySelector("[data-comment-severity]");
     expect(label?.getAttribute("data-comment-severity")).toBe("medium");
     expect(label?.textContent).toBe("Medium");
+    expect(summaryOf("T_REPLY_FLAGGED")!.querySelector("[data-comment-severity]")).toBeNull();
     expect(summaryOf("T_DONE")!.querySelector("[data-comment-severity]")).toBeNull();
   });
 
