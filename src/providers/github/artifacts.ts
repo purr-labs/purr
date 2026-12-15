@@ -38,6 +38,8 @@ const formatOf = (type: string | null | undefined): ArtifactFormat => {
     case undefined:
     case null:
     case "generic":
+    // Undocumented; GitHub's frontend renders it exactly like `generic` (spec §2.1).
+    case "plan":
       return "markdown";
     case "embedded_html":
       return "html";

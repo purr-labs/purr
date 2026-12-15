@@ -35,13 +35,17 @@ void test("list asks for commit_oid, per_page 100 and page", async (t) => {
   assert.deepEqual(gh.requests()[0]!.query, { commit_oid: OID, per_page: "100", page: "2" });
 });
 
-void test("types map: generic, embedded_html, missing, unknown → unsupported", () => {
+void test("types map: generic and plan → markdown, embedded_html, missing, unknown → unsupported", () => {
   const format = (type: unknown) =>
     mapArtifact(raw(type === undefined ? { type: undefined } : { type }), WEB, "o/r", 1)?.format;
   assert.equal(format("generic"), "markdown");
+  // GitHub's frontend renders the undocumented `plan` type exactly like `generic`.
+  assert.equal(format("plan"), "markdown");
   assert.equal(format("embedded_html"), "html");
   assert.equal(format(undefined), "markdown");
   assert.equal(format("spreadsheet"), "unsupported");
+  // `link` is another undocumented type; it stays unsupported until a real one is seen.
+  assert.equal(format("link"), "unsupported");
 });
 
 void test("fields map, ids are strings, the page URL is built from the profile's web host", () => {
