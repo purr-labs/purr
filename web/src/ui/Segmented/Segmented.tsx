@@ -29,7 +29,8 @@ const segmentedRecipe = sva({
       "&:hover": {
         color: "text",
       },
-      "&:disabled": {
+      // An option that must stay focusable while inert is aria-disabled instead; it looks the same.
+      '&:disabled, &[aria-disabled="true"]': {
         opacity: "[0.55]",
         cursor: "default",
       },
@@ -90,8 +91,14 @@ const segmentedRecipe = sva({
 export interface SegmentedOption<T extends string = string> {
   value: T;
   label: ReactNode;
+  /** The option's description (its `title`); for a disabled option, the reason. */
   tooltip?: string;
   disabled?: boolean;
+  /**
+   * A disabled option stays focusable (`aria-disabled`, not `disabled`), so a keyboard user
+   * reaches it and hears its `tooltip`. Activating it does nothing.
+   */
+  focusableWhenDisabled?: boolean;
 }
 
 export interface SegmentedProps<T extends string = string> {
@@ -124,15 +131,17 @@ export function Segmented<T extends string = string>({
     >
       {options.map((opt) => {
         const isSelected = opt.value === value;
+        const inert = opt.disabled === true && opt.focusableWhenDisabled === true;
         return (
           <button
             key={opt.value}
             type="button"
             {...(itemRole === "radio" ? { role: "radio", "aria-checked": isSelected } : {})}
             aria-pressed={isSelected}
-            disabled={opt.disabled}
+            disabled={opt.disabled === true && !inert}
+            aria-disabled={inert || undefined}
             title={opt.tooltip}
-            onClick={() => onValueChange(opt.value)}
+            onClick={inert ? undefined : () => onValueChange(opt.value)}
             className={classes.item}
           >
             {opt.label}

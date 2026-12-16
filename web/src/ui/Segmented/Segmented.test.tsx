@@ -63,4 +63,55 @@ describe("Segmented primitive", () => {
     const treeBtn = screen.getByRole("radio", { name: "Tree" });
     expect(treeBtn.classList.contains("flex_1")).toBe(true);
   });
+  describe("an option disabled but focusable (aria-disabled)", () => {
+    const inert = [
+      { value: "tree", label: "Tree" },
+      {
+        value: "flat",
+        label: "Flat",
+        disabled: true,
+        focusableWhenDisabled: true,
+        tooltip: "Flat needs a folder",
+      },
+    ];
+
+    it("stays focusable, says it is disabled, and its reason is its description", () => {
+      render(<Segmented value="tree" onValueChange={() => {}} options={inert} />);
+      const flat = screen.getByRole("radio", { name: "Flat" });
+      expect(flat.hasAttribute("disabled")).toBe(false);
+      expect(flat.getAttribute("aria-disabled")).toBe("true");
+      flat.focus();
+      expect(document.activeElement).toBe(flat);
+      // Named by its label, so its title is its accessible description (HTML-AAM).
+      expect(flat.getAttribute("title")).toBe("Flat needs a folder");
+    });
+
+    it("does nothing when activated", () => {
+      const handleValueChange = vi.fn();
+      render(<Segmented value="tree" onValueChange={handleValueChange} options={inert} />);
+      fireEvent.click(screen.getByRole("radio", { name: "Flat" }));
+      expect(handleValueChange).not.toHaveBeenCalled();
+    });
+
+    it("is dimmed exactly as a disabled option is", () => {
+      render(<Segmented value="tree" onValueChange={() => {}} options={inert} />);
+      // Items share one class list; the dimmed rule names both states in one selector.
+      const classes = [...screen.getByRole("radio", { name: "Flat" }).classList];
+      const dimmed = classes.filter((c) => c.includes(":op_"));
+      expect(dimmed.some((c) => c.includes(":disabled") && c.includes("aria-disabled"))).toBe(true);
+    });
+
+    it("a plain disabled option stays natively disabled", () => {
+      render(
+        <Segmented
+          value="tree"
+          onValueChange={() => {}}
+          options={[options[0]!, { value: "flat", label: "Flat", disabled: true }]}
+        />,
+      );
+      const flat = screen.getByRole("radio", { name: "Flat" });
+      expect(flat.hasAttribute("disabled")).toBe(true);
+      expect(flat.hasAttribute("aria-disabled")).toBe(false);
+    });
+  });
 });
