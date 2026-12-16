@@ -43,6 +43,15 @@ describe("Before/After compare recognition", () => {
     ).toEqual(PAIR);
   });
 
+  it("a section ends at the next heading of any kind, so a later image isn't counted", () => {
+    expect(
+      compareOf(`## Before\n![old](${A})\n## After\n![new](${B})\n## Appendix\n![c](${C})\n`),
+    ).toEqual(PAIR);
+    expect(
+      compareOf(`## Before\n![old](${A})\n## Appendix\n![c](${C})\n## After\n![new](${B})\n`),
+    ).toEqual(PAIR);
+  });
+
   it("a third image in the shape means no compare", () => {
     expect(
       compareOf(`## Before\n\n![old](${A})\n![extra](${C})\n\n## After\n\n![new](${B})\n`),
