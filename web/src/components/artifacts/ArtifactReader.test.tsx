@@ -309,6 +309,90 @@ describe("ArtifactReader", () => {
     expect(screen.queryByRole("button", { name: "Copy artifact link" })).toBeNull();
   });
 
+  it("Copy contents copies the whole body even while the view shows only its prefix", async () => {
+    const body = Array.from({ length: 3000 }, (_, i) => `Log line ${i} of the build.\n`).join("\n");
+    expect(body.length).toBeGreaterThan(64 * 1024);
+    const summary = twoVersions();
+    renderReader(
+      { ...summary, selected: { ...summary.selected!, size: body.length } },
+      { content: [markdownContent(FP_SEL, body)] },
+    );
+    expect(await screen.findByText("Log line 0 of the build.")).toBeTruthy();
+    expect(screen.queryByText("Log line 2999 of the build.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Copy contents" }));
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith(body));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Artifact contents copied"));
+  });
+
+  it("Copy contents says so when the clipboard refuses", async () => {
+    copyToClipboard.mockResolvedValueOnce(false);
+    renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "Body")] });
+    await screen.findByText("Body");
+    fireEvent.click(screen.getByRole("button", { name: "Copy contents" }));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Could not copy contents"));
+  });
+
+  it("Copy contents copies the shown version: the commit's, not the newest", async () => {
+    renderReader(twoVersions(), {
+      content: [markdownContent(FP_SEL, "Old body"), markdownContent(FP_NEW, "New body")],
+    });
+    expect(await screen.findByText("Old body")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Copy contents" }));
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith("Old body"));
+  });
+
+  it("Copy contents copies an HTML version's source", async () => {
+    const same = makeArtifactVersion({ fingerprint: FP_SEL, title: "Visual diff" });
+    const source = "<!doctype html><p>x</p>";
+    renderReader(makeArtifact({ format: "html", selected: same, newest: same }), {
+      content: [
+        {
+          key: "art1",
+          fingerprint: FP_SEL,
+          version: 1,
+          tooLarge: false,
+          format: "html",
+          source,
+          previewToken: "tok-1",
+        },
+      ],
+    });
+    const copy = await screen.findByRole("button", { name: "Copy contents" });
+    await waitFor(() => expect(copy.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(copy);
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith(source));
+  });
+
+  it("Copy contents is there without a GitHub URL; disabled until the content loads", async () => {
+    const view = renderReader(twoVersions({ webUrl: null }));
+    const pending = screen.getByRole("button", { name: "Copy contents" });
+    expect(pending.hasAttribute("disabled")).toBe(true);
+    expect(pending.getAttribute("data-size")).toBe("sm");
+    view.unmount();
+    renderReader(twoVersions({ webUrl: null }), { content: [markdownContent(FP_SEL, "Body")] });
+    await screen.findByText("Body");
+    const copy = screen.getByRole("button", { name: "Copy contents" });
+    expect(copy.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(copy);
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith("Body"));
+  });
+
+  it("no Copy contents when the version has no text to copy", async () => {
+    const view = renderReader(twoVersions(), {
+      content: [markdownContent(FP_SEL, null, { tooLarge: true })],
+    });
+    expect(await screen.findByText(/Too large to show here/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy contents" })).toBeNull();
+    view.unmount();
+    renderReader(twoVersions({ format: "unsupported" }), {
+      content: [
+        { key: "art1", fingerprint: FP_SEL, version: 1, tooLarge: false, format: "unsupported" },
+      ],
+    });
+    expect(await screen.findByText(/This kind of artifact can't be shown here/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy contents" })).toBeNull();
+  });
+
   it("Close and Escape call onClose", () => {
     const onClose = vi.fn();
     renderReader(twoVersions(), { onClose });

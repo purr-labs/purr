@@ -107,9 +107,10 @@ const noticeRowClass = css({
 const shownRef = (artifact: ArtifactSummary, which: ArtifactWhich): ArtifactVersionRef =>
   which === "newest" ? artifact.newest : (artifact.selected ?? artifact.newest);
 
-const copyArtifactLink = async (url: string): Promise<void> => {
-  const copied = await copyToClipboard(url);
-  toast(copied ? "Artifact link copied" : "Could not copy link");
+/** Copies `text` and says how it went, in the words `done` and `failed`. */
+const copyWithToast = async (text: string, done: string, failed: string): Promise<void> => {
+  const copied = await copyToClipboard(text);
+  toast(copied ? done : failed);
 };
 
 /** "{text} · Open on GitHub", the button only when GitHub gave the artifact a page. */
@@ -140,6 +141,13 @@ const CloseButton = ({ onClose }: { onClose: () => void }): ReactNode => (
 );
 
 type ContentAnswer = NonNullable<ReturnType<typeof useArtifactContent>["data"]>;
+
+/** A loaded version's raw text, whole however little of it is rendered; null when it has none. */
+const rawText = (data: ContentAnswer): string | null => {
+  if (data.format === "markdown") return data.body;
+  if (data.format === "html") return data.source;
+  return null;
+};
 
 /**
  * The body of a loaded version, by its format and size. Memoized on what it shows, so a render of
@@ -255,6 +263,8 @@ const ReaderBody = ({
   // Only when the row's version is not the newest: a row with no version (missing evidence)
   // already shows its newest, so there is nothing newer to view.
   const newerBar = which === "selected" && current.fingerprint !== newest.fingerprint;
+  // The shown version's text: disabled until it loads, absent when the version has none.
+  const raw = data === undefined ? undefined : rawText(data);
 
   let content: ReactNode;
   if (data !== undefined) {
@@ -320,14 +330,35 @@ const ReaderBody = ({
           </ChipButton>
         )}
       </div>
-      {webUrl !== null && (
+      {(webUrl !== null || raw !== null) && (
         <div className={classes.actions}>
-          <Button size="sm" onClick={() => void copyArtifactLink(webUrl)}>
-            Copy artifact link
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => openInBrowser(webUrl)}>
-            Open on GitHub
-          </Button>
+          {webUrl !== null && (
+            <Button
+              size="sm"
+              onClick={() =>
+                void copyWithToast(webUrl, "Artifact link copied", "Could not copy link")
+              }
+            >
+              Copy artifact link
+            </Button>
+          )}
+          {raw !== null && (
+            <Button
+              size="sm"
+              disabled={raw === undefined}
+              onClick={() =>
+                raw !== undefined &&
+                void copyWithToast(raw, "Artifact contents copied", "Could not copy contents")
+              }
+            >
+              Copy contents
+            </Button>
+          )}
+          {webUrl !== null && (
+            <Button size="sm" variant="ghost" onClick={() => openInBrowser(webUrl)}>
+              Open on GitHub
+            </Button>
+          )}
         </div>
       )}
       {newerBar && (
