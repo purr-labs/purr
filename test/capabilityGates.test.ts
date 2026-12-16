@@ -450,6 +450,15 @@ const ROWS: Row[] = [
       const served = s.sessions.peek(s.ref);
       assert.ok(served, "the session is open");
       const explicit = await review.syncViewed(served);
+      // syncViewed leaves queued paths to the debounce. Changing identity
+      // before it dispatches would correctly cancel the write under test.
+      if (session.capabilities.reviewedFiles) {
+        await eventually(
+          () =>
+            matching(s.gh.requests(), VIEWED_REQUESTS).some((name) => name !== "viewerViewedState"),
+          "a Viewed write before switching accounts",
+        );
+      }
       // The tab switches to hubot: the PR leaves octocat, whose owed record a provider with
       // Viewed flags clears; one without keeps it.
       const switched = await fetch(`${s.pr}/acting`, {
