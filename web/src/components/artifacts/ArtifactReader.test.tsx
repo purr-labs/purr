@@ -572,6 +572,81 @@ describe("ArtifactReader", () => {
       return { mints: () => mints };
     };
 
+    /** Chooses Compare once both images have their sources (it is disabled until then). */
+    const openCompare = async (): Promise<void> => {
+      const radio = await screen.findByRole("radio", { name: "Compare" });
+      await waitFor(() => expect(radio.hasAttribute("disabled")).toBe(false));
+      fireEvent.click(radio);
+    };
+
+    /** A mint server whose answer waits for `release()`. */
+    const heldMintServer = (): { release: () => void } => {
+      let release = (): void => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (!url.endsWith("/asset-urls")) return new Response("{}", { status: 404 });
+          await held;
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
+          const { urls } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+            urls: string[];
+          };
+          const text = JSON.stringify({
+            urls: urls.map((u) => ({ kind: "minted", url: `/api/pr/L1/asset/${u.slice(-1)}?n=1` })),
+          });
+          const response = new Response(text, { status: 200 });
+          response.json = () => Promise.resolve(JSON.parse(text));
+          return response;
+        }),
+      );
+      return { release };
+    };
+
+    it("the switch sits in the actions row from the first pass, Compare disabled until both images resolve", async () => {
+      const net = heldMintServer();
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+      const view = await screen.findByRole("group", { name: "Markdown view" });
+      // In the actions row, beside Copy contents: it adds width there, never a row above the content.
+      const copy = screen.getByRole("button", { name: "Copy contents" });
+      expect(view.parentElement?.parentElement).toBe(copy.parentElement);
+      const content = document.querySelector("[data-artifact-content]")!;
+      expect(content.contains(view)).toBe(false);
+      // Pass 1: the images have no sources yet.
+      const compare = within(view).getByRole("radio", { name: "Compare" });
+      expect(compare.hasAttribute("disabled")).toBe(true);
+      // What comes before the content's first line, element by element (pass 2 re-sets the
+      // block's HTML, so its nodes are new; their shape must not change).
+      const lead = (): string[] => {
+        const all = [...content.querySelectorAll("*")];
+        const first = screen.getByRole("heading", { name: "Visual report" });
+        return all.slice(0, all.indexOf(first) + 1).map((el) => el.outerHTML.slice(0, 60));
+      };
+      const before = lead();
+      net.release();
+      await waitFor(() => expect(compare.hasAttribute("disabled")).toBe(false));
+      // Nothing was inserted before the content's first line when the images resolved.
+      expect(lead()).toEqual(before);
+    });
+
+    it("each view keeps its own scroll position: back to Markdown restores where it was", async () => {
+      mintServer();
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+      const reader = screen.getByRole("region", { name: "Open artifact" });
+      await screen.findByRole("radio", { name: "Compare" });
+      reader.scrollTop = 300;
+      await openCompare();
+      expect(screen.getByLabelText("Before and after images")).toBeTruthy();
+      // Compare is shorter or scrolled: its own position.
+      reader.scrollTop = 40;
+      fireEvent.click(screen.getByRole("radio", { name: "Markdown" }));
+      expect(reader.scrollTop).toBe(300);
+    });
+
     it("a body with a pair offers Markdown / Compare, Markdown by default", async () => {
       mintServer();
       renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
@@ -598,7 +673,7 @@ describe("ArtifactReader", () => {
     it("Compare shows the image compare with Before as old and After as new, from the minted sources", async () => {
       mintServer();
       renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
-      fireEvent.click(await screen.findByRole("radio", { name: "Compare" }));
+      await openCompare();
       const compare = screen.getByLabelText("Before and after images");
       expect(within(compare).getByRole("group", { name: "Image comparison mode" })).toBeTruthy();
       const [before, after] = within(compare).getAllByRole("img");
@@ -619,7 +694,7 @@ describe("ArtifactReader", () => {
     it("a failed compare image re-mints through the Markdown view's retryImage", async () => {
       const net = mintServer();
       renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
-      fireEvent.click(await screen.findByRole("radio", { name: "Compare" }));
+      await openCompare();
       const compare = screen.getByLabelText("Before and after images");
       expect(net.mints()).toBe(1);
       fireEvent.error(within(compare).getAllByRole("img")[0]!);

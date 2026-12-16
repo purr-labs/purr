@@ -149,6 +149,28 @@ describe("Before/After compare recognition", () => {
     ).toBeUndefined();
   });
 
+  it("a pair whose images have no source yet is found, with no compare until they have", () => {
+    const text = `## Before\n\n![old](${A})\n\n## After\n\n![new](${B})\n`;
+    const found = (resolve: (url: string) => string | null) =>
+      markdownBlock(text, "doc", undefined, resolve, undefined, undefined, {
+        recognizeCompare: true,
+      });
+    // The first pass, before the dispositions: no sources.
+    const pending = found(() => null);
+    expect(pending.compare).toBeUndefined();
+    expect(pending.compareFound).toBe(true);
+    expect(found(mint)).toMatchObject({ compare: PAIR, compareFound: true });
+    expect("compareFound" in markdownBlock("## Before\n\nText.\n", "doc", undefined, mint)).toBe(
+      false,
+    );
+    expect(
+      "compareFound" in
+        markdownBlock("Plain.\n", "doc", undefined, mint, undefined, undefined, {
+          recognizeCompare: true,
+        }),
+    ).toBe(false);
+  });
+
   it("text alone, or other headings and tables, offer nothing", () => {
     expect(compareOf("## Before\n\nSome text.\n\n## After\n\nMore text.\n")).toBeUndefined();
     expect(

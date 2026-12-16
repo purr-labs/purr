@@ -82,6 +82,12 @@ export interface MarkdownRendered {
    * them. Only looked for when the block asks (`MarkdownBlockOptions.recognizeCompare`).
    */
   compare?: { before: MarkdownCompareImage; after: MarkdownCompareImage };
+  /**
+   * The document holds that one pair, whether or not the render has given both images a source
+   * yet (`compare` waits for both). Known from the first render pass, so the switch is laid out
+   * before the images' sources are.
+   */
+  compareFound?: true;
 }
 
 export type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
@@ -1189,8 +1195,11 @@ const renderComment = (
     const html = sanitizeHtml(untrustedHtml, (element) =>
       decorateRawElement(element, resolveImageUrl, resolveMention, undefined, false),
     ).trim();
+    if (env.compareImages === undefined) return { html, fences };
     const compare = comparePairOf(env.compareImages);
-    return compare ? { html, fences, compare } : { html, fences };
+    return compare
+      ? { html, fences, compare, compareFound: true }
+      : { html, fences, compareFound: true };
   } finally {
     activeParserImgNonce = null;
   }

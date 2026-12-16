@@ -12,6 +12,7 @@ import {
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { X } from "lucide-react";
 import { css, sva } from "styled-system/css";
@@ -38,7 +39,17 @@ import { ArtifactMarkdown } from "./ArtifactMarkdown.tsx";
 export type ArtifactWhich = "selected" | "newest";
 
 const readerRecipe = sva({
-  slots: ["reader", "titleRow", "body", "title", "meta", "relation", "actions", "content"],
+  slots: [
+    "reader",
+    "titleRow",
+    "body",
+    "title",
+    "meta",
+    "relation",
+    "actions",
+    "contentActions",
+    "content",
+  ],
   base: {
     reader: {
       flex: "[1 1 0]",
@@ -107,6 +118,11 @@ const readerRecipe = sva({
       flexWrap: "wrap",
       alignItems: "center",
       gap: "2",
+    },
+    // The content's own controls (a Markdown artifact's Markdown / Compare switch), portalled in
+    // by the content: no box of its own, so an empty slot adds no gap.
+    contentActions: {
+      display: "contents",
     },
     content: {
       paddingTop: "2",
@@ -186,12 +202,17 @@ const ContentBody = memo(function ContentBody({
   title,
   size,
   onClose,
+  switchSlot,
+  scrollerRef,
 }: {
   data: ContentAnswer;
   webUrl: string | null;
   title: string;
   size: number;
   onClose: () => void;
+  /** The actions row's slot for the content's own controls. */
+  switchSlot: HTMLElement | null;
+  scrollerRef: RefObject<HTMLElement | null>;
 }): ReactNode {
   if (data.format === "unsupported") {
     return <GithubNotice text="This kind of artifact can't be shown here" webUrl={webUrl} />;
@@ -206,6 +227,8 @@ const ContentBody = memo(function ContentBody({
         body={data.body}
         size={size}
         incarnation={incarnationOf(data)}
+        switchSlot={switchSlot}
+        scrollerRef={scrollerRef}
       />
     );
   }
@@ -232,6 +255,7 @@ const ReaderBody = ({
   stale,
   onClose,
   onShow,
+  scrollerRef,
 }: {
   artifact: ArtifactSummary;
   which: ArtifactWhich;
@@ -239,7 +263,10 @@ const ReaderBody = ({
   stale: boolean;
   onClose: () => void;
   onShow: (which: ArtifactWhich) => void;
+  scrollerRef: RefObject<HTMLElement | null>;
 }): ReactNode => {
+  // The actions row's slot for the content's controls, as an element the content portals into.
+  const [switchSlot, setSwitchSlot] = useState<HTMLElement | null>(null);
   const scope = useUi((state) => state.scope);
   // The version the row names now (`current`), and the one the reader shows (`shown`).
   //
@@ -301,6 +328,8 @@ const ReaderBody = ({
         title={version.title}
         size={version.size}
         onClose={onClose}
+        switchSlot={switchSlot}
+        scrollerRef={scrollerRef}
       />
     );
   } else if (
@@ -386,6 +415,7 @@ const ReaderBody = ({
                 Open on GitHub
               </Button>
             )}
+            <span ref={setSwitchSlot} className={classes.contentActions} />
           </div>
         )}
         {newerBar && (
@@ -438,6 +468,7 @@ export const ArtifactReader = ({
   onShow: (which: ArtifactWhich) => void;
 }): ReactNode => {
   const current = payload.artifacts.find((a) => a.key === summary.key);
+  const scrollerRef = useRef<HTMLElement>(null);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
     event.preventDefault();
@@ -445,7 +476,12 @@ export const ArtifactReader = ({
     onClose();
   };
   return (
-    <section aria-label="Open artifact" className={classes.reader} onKeyDown={onKeyDown}>
+    <section
+      ref={scrollerRef}
+      aria-label="Open artifact"
+      className={classes.reader}
+      onKeyDown={onKeyDown}
+    >
       {current === undefined ? (
         <>
           <div className={classes.titleRow}>
@@ -466,6 +502,7 @@ export const ArtifactReader = ({
           stale={stale}
           onClose={onClose}
           onShow={onShow}
+          scrollerRef={scrollerRef}
         />
       )}
     </section>

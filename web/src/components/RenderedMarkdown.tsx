@@ -281,7 +281,9 @@ export const RenderedMarkdown = ({
       {fenceHighlighters}
     </>
   );
-  return withCompare ? withCompare(block, rendered.compare, retryImage) : block;
+  return withCompare
+    ? withCompare(block, rendered.compare, retryImage, rendered.compareFound === true)
+    : block;
 };
 
 /** Lays a rendered Markdown block out with its Before/After pair (`RenderedMarkdown.withCompare`). */
@@ -289,4 +291,6 @@ export type CompareLayout = (
   block: ReactNode,
   compare: MarkdownRendered["compare"],
   retryImage: (src: string) => boolean,
+  /** The document holds a pair, `compare` or not (it waits for both images' sources). */
+  found: boolean,
 ) => ReactNode;
