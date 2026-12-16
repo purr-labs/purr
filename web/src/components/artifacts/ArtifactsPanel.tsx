@@ -83,6 +83,11 @@ export const ArtifactsPanel = (): ReactNode => {
   const [pick, setPick] = useState<OpenPick | "closed" | null>(null);
   // Stable, so the reader's memoized body (and an HTML frame's Escape handler) keeps its props.
   const closeReader = useCallback(() => setPick("closed"), []);
+  // Stable too, so the list's memoized rows re-render only for their own props.
+  const openRow = useCallback(
+    (picked: ArtifactSummary) => setPick({ key: picked.key, summary: picked, newestIn: null }),
+    [],
+  );
 
   // A Conversation card row's request to open one artifact (consumed once, below).
   const request = useUi((state) => state.artifactsOpenRequest);
@@ -180,12 +185,7 @@ export const ArtifactsPanel = (): ReactNode => {
             <EmptyState compact>No artifacts</EmptyState>
           )
         ) : (
-          <ArtifactList
-            payload={data}
-            stale={stale}
-            openKey={open?.key ?? null}
-            onOpen={(picked) => setPick({ key: picked.key, summary: picked, newestIn: null })}
-          />
+          <ArtifactList payload={data} stale={stale} openKey={open?.key ?? null} onOpen={openRow} />
         )}
       </>
     );

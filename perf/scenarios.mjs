@@ -346,10 +346,10 @@ const commitStepping = ({ artifactsTab }) => String.raw`
             if (scope === from) continue;
             if (coldIndex !== undefined && !logCommit.has(scope)) logCommit.set(scope, coldIndex + 1);
             if (listAt === null) {
-              // The list's own readiness: the reader's stale marks last until its own swap, which
-              // readerReadyMs measures.
+              // The list's own readiness: its container's busy state (rows are dimmed from it); the
+              // reader's stale marks last until its own swap, which readerReadyMs measures.
               const list = artifactList();
-              if (list && !list.hasAttribute("aria-busy") && !list.querySelector("[data-stale]") &&
+              if (list && !list.hasAttribute("aria-busy") &&
                 window.__purrPerf.entries().some((e) => e.queryKey[2] === "artifacts" && e.queryKey[3] === "scope" && e.queryKey[4] === (scope ?? "head") && e.dataArrived)) listAt = now - t0;
             }
             if (readerAt === null && reader()?.querySelector("h1")?.textContent.includes("commit " + logCommit.get(scope))) readerAt = now - t0;
