@@ -524,6 +524,29 @@ describe("ArtifactHtml in the reader", () => {
     expect(screen.getByRole("region", { name: "Open artifact" })).toBeTruthy();
   });
 
+  it("Expand and back keeps the reader's scroll: Preview's box stays, placeholder inside", async () => {
+    renderReader();
+    const frame = await screen.findByTitle<HTMLIFrameElement>("Artifact: Visual diff");
+    const reader = screen.getByRole("region", { name: "Open artifact" });
+    // jsdom lays nothing out, so a clamp can't be observed: the box that gives the reader its
+    // extent (70vh) must stay the same node, holding the placeholder while the sheet is open.
+    const box = frame.closest<HTMLElement>("[data-frame-box]");
+    expect(box).not.toBeNull();
+    reader.scrollTop = 120;
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    const sheet = await screen.findByRole("dialog", { name: "HTML preview: Visual diff" });
+    const placeholder = screen.getByText("Showing in the expanded preview");
+    expect(placeholder.closest("[data-frame-box]")).toBe(box);
+    expect(reader.contains(box)).toBe(true);
+    expect(reader.scrollTop).toBe(120);
+
+    fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+    const back = screen.getByTitle<HTMLIFrameElement>("Artifact: Visual diff");
+    expect(back.closest("[data-frame-box]")).toBe(box);
+    expect(reader.scrollTop).toBe(120);
+  });
+
   it("Escape on the expanded sheet's own Close closes only the sheet", async () => {
     const onClose = renderReader();
     fireEvent.click(await screen.findByRole("button", { name: "Expand" }));

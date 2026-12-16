@@ -79,7 +79,8 @@ export const ARTIFACT_FRAME_HEADERS: Readonly<Record<string, string>> = Object.f
  * `xlink:href` attribute) is resolved against the document's base and posted as a string.
  *
  * An empty href names the frame's own document (its token URL): the click is cancelled and
- * nothing is posted. A fragment-only href (`#part`) is a same-document scroll, which loads nothing,
+ * nothing is posted. A fragment-only href (`#part`, after stripping what the URL parser strips: C0
+ * controls and space, never NBSP) is a same-document scroll, which loads nothing,
  * so it is left to the frame. `hrefOf` answers null for no link, "" for cancel-only, and
  * `undefined` for a link the frame keeps.
  */
@@ -96,7 +97,8 @@ export const FRAME_HELPER_SCRIPT =
   ' : (node.getAttribute("href") ?? node.getAttributeNS("http://www.w3.org/1999/xlink", "href"));' +
   "}" +
   "if (raw === null) return null;" +
-  "const trimmed = raw.trim();" +
+  // What the URL parser strips (C0 controls and space), not JS trim's Unicode whitespace.
+  'const trimmed = raw.replace(/^[\\u0000-\\u0020]+|[\\u0000-\\u0020]+$/g, "");' +
   'if (trimmed === "") return "";' +
   'if (trimmed.startsWith("#")) return undefined;' +
   'try { return new URL(trimmed, document.baseURI).href; } catch { return ""; }' +

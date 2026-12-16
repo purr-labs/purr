@@ -68,12 +68,32 @@ const sourceClass = css({
   overflowWrap: "anywhere",
 });
 
+/**
+ * Preview's box in the reader: it fills the reader's view, with no auto-height measuring (spec
+ * §5.6). The box stays the same node whatever it holds (the frame, the navigate-away notice, or the
+ * placeholder while Expand shows the frame), so the reader's scroll extent and scrollTop are
+ * unchanged across opening and closing the sheet (0px drift).
+ */
+const frameBoxClass = css({
+  display: "flex",
+  flexDirection: "column",
+  height: "[70vh]",
+});
+
+/** A frame fills its box: Preview's in the reader, or the Expand sheet's body. */
 const frameClass = css({
   display: "block",
+  flex: "[1 1 0]",
   width: "full",
-  // The frame fills the reader's view; there is no auto-height measuring (spec §5.6).
-  height: "[70vh]",
+  minHeight: "[0]",
   borderWidth: "0",
+});
+
+const framePlaceholderClass = css({
+  flex: "[1 1 0]",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
 });
 
 const sheetBodyClass = css({
@@ -84,14 +104,6 @@ const sheetBodyClass = css({
   paddingBlock: "3",
   paddingInline: "5.5",
   minHeight: "[0]",
-});
-
-const sheetFrameClass = css({
-  display: "block",
-  flex: "[1 1 0]",
-  width: "full",
-  minHeight: "[0]",
-  borderWidth: "0",
 });
 
 /** Source: highlighted within the snippet limit, plain wrapped text above it (spec §5.6). */
@@ -348,21 +360,27 @@ export const ArtifactHtml = ({
       {!expanded && stripNode}
       {view === "source" ? (
         <HtmlSource source={source} />
-      ) : expanded ? (
-        // One running copy: the inline frame comes back (reloaded) when the sheet closes.
-        <Text as="p" size="small" tone="muted">
-          Showing in the expanded preview
-        </Text>
       ) : (
-        src !== null && (
-          <GuardedFrame
-            key={src}
-            src={src}
-            title={title}
-            className={frameClass}
-            frameRef={inlineFrame}
-          />
-        )
+        <div data-frame-box="" className={frameBoxClass}>
+          {expanded ? (
+            // One running copy: the inline frame comes back (reloaded) when the sheet closes.
+            <div className={framePlaceholderClass}>
+              <Text as="p" size="small" tone="muted">
+                Showing in the expanded preview
+              </Text>
+            </div>
+          ) : (
+            src !== null && (
+              <GuardedFrame
+                key={src}
+                src={src}
+                title={title}
+                className={frameClass}
+                frameRef={inlineFrame}
+              />
+            )
+          )}
+        </div>
       )}
       <Sheet
         open={expanded}
@@ -384,7 +402,7 @@ export const ArtifactHtml = ({
               key={src}
               src={src}
               title={title}
-              className={sheetFrameClass}
+              className={frameClass}
               frameRef={sheetFrame}
             />
           )}

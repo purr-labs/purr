@@ -160,6 +160,19 @@ void test("helper: an empty href posts nothing; a fragment link scrolls the fram
   assert.deepEqual(posted, []);
 });
 
+void test("helper: only what the URL parser strips makes a fragment; NBSP does not", async () => {
+  const { doc, posted, click } = runHelper(
+    `<a id="tab" href="&#9;&#10; #part">t</a><a id="nbsp" href="&nbsp;#x">n</a><p id="part">p</p>`,
+  );
+  // Leading tab, newline and space: the parser strips them, so this is a same-document scroll.
+  assert.equal(await click(doc.getElementById("tab")!), false);
+  // NBSP is no URL whitespace: the browser navigates to a path relative to the frame's document.
+  assert.equal(await click(doc.getElementById("nbsp")!), true);
+  assert.deepEqual(posted, [
+    linkMessage("http://127.0.0.1:4321/api/pr/octo/smoke/1/artifact-frame/%C2%A0#x"),
+  ]);
+});
+
 void test("helper: SVG links post a string href, from href or xlink:href", async () => {
   const { doc, posted, click } = runHelper(
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">` +
