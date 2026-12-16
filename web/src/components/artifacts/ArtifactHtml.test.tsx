@@ -462,8 +462,8 @@ describe("ArtifactHtml", () => {
     );
     const big = `<p>${"x".repeat(MAX_HIGHLIGHT_SNIPPET_CHARS)}</p>`;
     renderHtml({ source: big });
-    const pre = screen.getByText(big);
-    expect(pre.tagName).toBe("PRE");
+    const pre = screen.getByText(big).closest("pre");
+    if (pre === null) throw new Error("no source pre");
     expect(pre.hasAttribute("data-highlighted")).toBe(false);
     expect(requested.filter((url) => url.includes("/highlight/"))).toEqual([]);
   });
@@ -490,6 +490,35 @@ describe("ArtifactHtml", () => {
     );
     expect(pre.textContent).toBe(source);
     expect(pre.querySelector("[class]")?.textContent).toBe("<h1>");
+  });
+
+  // Item 4: Source wore bare monospace text. It now sits in the markup rendered Markdown gives a
+  // fenced block (`.comment-body pre > code`, prose.css), so it shares that surface rather than a
+  // copy of its values. `comment-body` is the global prose class, not a generated one.
+  it.each([
+    ["plain", `<p>${"x".repeat(MAX_HIGHLIGHT_SNIPPET_CHARS)}</p>`, false],
+    ["highlighted", "<h1>Visual diff", true],
+  ])("the %s source wears the fenced code block's surface", async (_kind, source, highlighted) => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(authKey(), makeAuth());
+    client.setQueryData(
+      highlightSnippetKey(`${prApiPath(fixtureRef)}/highlight/snippets`, "html", source),
+      { status: "ok", lines: ['<span class="hl-tag">&lt;h1&gt;</span>Visual diff'] },
+    );
+    renderWithData(
+      <ArtifactHtml name="Visual diff" source={source} previewToken={TOKEN} onClose={vi.fn()} />,
+      { client },
+    );
+    const pre = await screen.findByText(
+      (_, element) =>
+        element?.tagName === "PRE" && element.hasAttribute("data-highlighted") === highlighted,
+    );
+    expect(pre.parentElement?.classList.contains("comment-body")).toBe(true);
+    expect(pre.children).toHaveLength(1);
+    expect(pre.firstElementChild?.tagName).toBe("CODE");
+    expect(pre.firstElementChild?.textContent).toBe(source);
   });
 
   it("empty html source shows the empty notice in Source", () => {

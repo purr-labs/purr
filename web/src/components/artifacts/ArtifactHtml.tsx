@@ -65,12 +65,12 @@ const settingsClass = css({
   maxWidth: "[18rem]",
 });
 
-const sourceClass = css({
-  fontFamily: "mono",
-  fontSize: "small",
-  whiteSpace: "pre-wrap",
-  overflowWrap: "anywhere",
-});
+/**
+ * Source's text wraps (spec §5.6). Its surface (background, border, radius, padding, mono at the
+ * code size) is rendered Markdown's fenced block: the same `.comment-body pre > code` markup gets
+ * the same prose.css rules, so the two cannot drift apart.
+ */
+const sourceClass = css({ whiteSpace: "pre-wrap", overflowWrap: "anywhere" });
 
 /**
  * Preview's box in the reader: it fills the reader's view, with no auto-height measuring (spec
@@ -121,18 +121,19 @@ const HtmlSource = ({ source }: { source: string }): ReactNode => {
     [lines],
   );
   if (!/\S/.test(source)) return <EmptyState compact>This artifact is empty.</EmptyState>;
-  return html === null ? (
-    <pre data-artifact-source="" className={sourceClass}>
-      {source}
-    </pre>
-  ) : (
-    <pre
-      data-artifact-source=""
-      data-highlighted=""
-      className={sourceClass}
-      // Server-highlighted role spans, sanitized; the author's text is escaped by the highlighter.
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+  return (
+    <div className="comment-body">
+      {html === null ? (
+        <pre data-artifact-source="" className={sourceClass}>
+          <code>{source}</code>
+        </pre>
+      ) : (
+        <pre data-artifact-source="" data-highlighted="" className={sourceClass}>
+          {/* Server-highlighted role spans, sanitized; the highlighter escapes the author's text. */}
+          <code dangerouslySetInnerHTML={{ __html: html }} />
+        </pre>
+      )}
+    </div>
   );
 };
 
