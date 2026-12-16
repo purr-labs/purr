@@ -196,6 +196,13 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
 
     await waitFor(() => expect(screen.getByText("Too large to render here (6.0 MB)")).toBeTruthy());
     expect(renderMock).not.toHaveBeenCalled();
+    // The toggle stays reachable: Raw shows the raw diff.
+    fireEvent.click(screen.getByRole("radio", { name: "Raw" }));
+    expect(useUi.getState().mermaidDiffMode).toBe("raw");
+    await waitFor(() => {
+      expect(screen.queryByText("Too large to render here (6.0 MB)")).toBeNull();
+      expect(document.body.textContent).toContain("B --> C");
+    });
   });
 
   it("renders a modified .mmd file as 2-up Before/After diagrams and toggles cleanly to Raw", async () => {

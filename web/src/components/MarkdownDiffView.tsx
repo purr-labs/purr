@@ -3449,6 +3449,20 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     [model, isSplit, path, panelId, linkContext, placeKeeper],
   );
 
+  // The rendered/raw mode is global, so every state of this view keeps the toggle: a file that
+  // can't render here (too large, failed to load) can still be read as its raw diff.
+  const renderedRawToolbar = (
+    <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
+      <Segmented<RenderedDiffViewMode>
+        value="rendered"
+        onValueChange={onRenderedModeChange}
+        options={RENDERED_VIEW_OPTIONS}
+        size="mini"
+        aria-label="Markdown diff view"
+      />
+    </div>
+  );
+
   // Past the server's size limit a side has no text to render: say so instead.
   const tooLargeBlob =
     (hasBefore && beforeBlob.data?.tooLarge ? beforeBlob.data : null) ??
@@ -3460,6 +3474,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
         {modeChangedNote}
         {moveStatusBanner}
         {fileThreads}
+        {renderedRawToolbar}
         <Notice>Too large to render here ({formatBytes(tooLargeBlob.size)})</Notice>
       </PlacementsProvider>
     );
@@ -3473,6 +3488,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
         {modeChangedNote}
         {moveStatusBanner}
         {fileThreads}
+        {renderedRawToolbar}
         <Notice>
           <span>
             Couldn&apos;t load markdown file: {err instanceof Error ? err.message : "unknown error"}
@@ -3510,15 +3526,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
             {modeChangedNote}
             {moveStatusBanner}
             {fileThreads}
-            <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
-              <Segmented<RenderedDiffViewMode>
-                value="rendered"
-                onValueChange={onRenderedModeChange}
-                options={RENDERED_VIEW_OPTIONS}
-                size="mini"
-                aria-label="Markdown diff view"
-              />
-            </div>
+            {renderedRawToolbar}
             <div className="diff-table-wrap" ref={setCombinedWrapRef} onClick={handleTableClick}>
               <DiffTableWithMarks
                 shown={shownForMarks}
