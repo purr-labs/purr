@@ -1,0 +1,262 @@
+// The Artifacts tab's list: commit-aware groups, the states that must not look alike (spec
+// §5.8), the filter, and the artifact opened when the tab opens.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { ARTIFACTS_UNAVAILABLE_CODE, type ArtifactsPayload } from "@purr/api-types";
+
+import {
+  fixtureRef,
+  makeArtifact,
+  makeArtifactVersion,
+  makeArtifactsPayload,
+  makeAuth,
+  renderWithData,
+  resetUi,
+} from "../../test/fixtures.tsx";
+import { QueryClient } from "@tanstack/react-query";
+import { queryClient } from "../../queryClient.ts";
+import { artifactsKey, authKey } from "../../queries/keys.ts";
+import { OfflineError } from "../../api.ts";
+import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
+
+const C = "c1f7f3f".padEnd(40, "0");
+const HEAD = "aaaaaaa".padEnd(40, "0");
+const OLD = "0ef5e5f".padEnd(40, "0");
+
+/** Answers every request with `status` and `body`, as the server's JSON error would. */
+const answerWith = (status: number, body: unknown): void => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => {
+      const text = JSON.stringify(body);
+      const response = new Response(text, {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+      response.json = () => Promise.resolve(JSON.parse(text));
+      return Promise.resolve(response);
+    }),
+  );
+};
+
+let client: QueryClient;
+
+/** Renders signed in against `client` (no retries), so a test can refetch what the panel shows. */
+const renderPanel = (head?: ArtifactsPayload) => {
+  client.setQueryData(authKey(), makeAuth());
+  return renderWithData(<ArtifactsPanel />, {
+    client,
+    ...(head ? { artifacts: { byScope: { head } } } : {}),
+  });
+};
+
+describe("ArtifactsPanel", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, booted: true, scope: "head" });
+    client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("'No artifacts' only for a complete empty list", async () => {
+    const complete = renderPanel(makeArtifactsPayload([]));
+    expect(await screen.findByText("No artifacts")).toBeTruthy();
+    complete.unmount();
+    client.clear();
+
+    const truncated = renderPanel(makeArtifactsPayload([], { truncated: true }));
+    expect(await screen.findByText(/Some artifacts couldn't be loaded/)).toBeTruthy();
+    expect(screen.queryByText("No artifacts")).toBeNull();
+    truncated.unmount();
+    client.clear();
+
+    answerWith(400, { error: "upstream exploded" });
+    renderPanel();
+    expect(await screen.findByText(/Couldn't load artifacts/)).toBeTruthy();
+    expect(screen.queryByText("No artifacts")).toBeNull();
+  });
+
+  it("unavailable error shows its own copy", async () => {
+    answerWith(404, { code: ARTIFACTS_UNAVAILABLE_CODE, error: "not here" });
+    renderPanel();
+    expect(await screen.findByText("Artifacts aren't available for this repository")).toBeTruthy();
+    expect(screen.queryByText("No artifacts")).toBeNull();
+    expect(screen.queryByText(/Couldn't load artifacts/)).toBeNull();
+  });
+
+  it("a forbidden list shows the server's refusal", async () => {
+    answerWith(403, { code: "forbidden", message: "Your token cannot read octo/purr" });
+    renderPanel();
+    expect(await screen.findByText("Your token cannot read octo/purr")).toBeTruthy();
+    expect(screen.queryByText("No artifacts")).toBeNull();
+  });
+
+  it("shows 'Loading artifacts…' before the first answer", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<never>(() => {})),
+    );
+    renderPanel();
+    expect(screen.getByText("Loading artifacts…")).toBeTruthy();
+  });
+
+  it("keeps the last rows when a refetch fails (offline)", async () => {
+    renderPanel(makeArtifactsPayload([makeArtifact({ selected: makeArtifactVersion() })]));
+    expect(await screen.findByRole("button", { name: /Report/ })).toBeTruthy();
+    // A refresh that failed offline: the query keeps its last answer beside the error.
+    await act(async () => {
+      client
+        .getQueryCache()
+        .find({ queryKey: artifactsKey(fixtureRef, "head") })
+        ?.setState({ status: "error", error: new OfflineError("GitHub is unreachable") });
+      // The cache tells its observers on the next tick.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(screen.getByRole("button", { name: /Report/ })).toBeTruthy();
+    expect(screen.queryByText(/Couldn't load artifacts/)).toBeNull();
+  });
+
+  it("missing row says 'No version for c1f7f3f · last published for 0ef5e5f'", async () => {
+    renderPanel(
+      makeArtifactsPayload(
+        [
+          makeArtifact({
+            selected: null,
+            newest: makeArtifactVersion({ relation: "other-commit", revision: OLD }),
+          }),
+        ],
+        { commit: C, displayedHead: HEAD },
+      ),
+    );
+    const group = await screen.findByRole("region", { name: "No version for this commit" });
+    expect(
+      within(group).getByText("No version for c1f7f3f · last published for 0ef5e5f"),
+    ).toBeTruthy();
+  });
+
+  it("a row shows its relation pill, format and a bot author", async () => {
+    renderPanel(
+      makeArtifactsPayload([
+        makeArtifact({
+          format: "html",
+          selected: makeArtifactVersion({
+            title: "Bundle size",
+            createdBy: { login: "size-bot", isBot: true },
+          }),
+        }),
+      ]),
+    );
+    const row = await screen.findByRole("button", { name: /Bundle size/ });
+    expect(within(row).getByText("Current commit")).toBeTruthy();
+    expect(within(row).getByText("size-bot")).toBeTruthy();
+    expect(within(row).getByText("bot")).toBeTruthy();
+    expect(within(row).getByRole("img", { name: "HTML" })).toBeTruthy();
+  });
+
+  it("the truncated notice opens the PR's artifacts page on GitHub", async () => {
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    renderPanel(
+      makeArtifactsPayload([makeArtifact({ selected: makeArtifactVersion() })], {
+        truncated: true,
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Open on GitHub" }));
+    expect(open).toHaveBeenCalledWith(
+      "https://github.com/octo/purr/pull/7/artifacts",
+      "_blank",
+      "noopener,noreferrer",
+    );
+  });
+
+  it("first artifact of the top group opens on tab open", async () => {
+    renderPanel(
+      makeArtifactsPayload([
+        makeArtifact({
+          key: "wide",
+          number: 1,
+          selected: makeArtifactVersion({ title: "PR summary", relation: "pr-wide" }),
+        }),
+        makeArtifact({
+          key: "here",
+          number: 2,
+          selected: makeArtifactVersion({ title: "Test report", relation: "this-commit" }),
+        }),
+      ]),
+    );
+    const reader = await screen.findByRole("region", { name: "Open artifact" });
+    expect(within(reader).getByText("Test report")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Test report/ }).getAttribute("aria-current")).toBe(
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /PR summary/ }));
+    expect(within(reader).getByText("PR summary")).toBeTruthy();
+  });
+
+  it("a missing row opens its newest version", async () => {
+    renderPanel(
+      makeArtifactsPayload([
+        makeArtifact({ selected: null, newest: makeArtifactVersion({ title: "Old log" }) }),
+      ]),
+    );
+    const reader = await screen.findByRole("region", { name: "Open artifact" });
+    expect(reader.getAttribute("data-which")).toBe("newest");
+  });
+
+  describe("filter", () => {
+    const list = makeArtifactsPayload([
+      makeArtifact({
+        key: "a",
+        number: 1,
+        selected: makeArtifactVersion({
+          title: "Coverage report",
+          createdBy: { login: "alice", isBot: false },
+        }),
+      }),
+      makeArtifact({
+        key: "b",
+        number: 2,
+        format: "html",
+        selected: makeArtifactVersion({
+          title: "Bundle size",
+          createdBy: { login: "size-bot", isBot: true },
+        }),
+      }),
+    ]);
+
+    it("names narrow the rows; none left says 'No artifacts match your search'", async () => {
+      renderPanel(list);
+      const input = await screen.findByRole("textbox", { name: "Filter artifacts by name" });
+      fireEvent.change(input, { target: { value: "COVER" } });
+      expect(screen.getByRole("button", { name: /Coverage report/ })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Bundle size/ })).toBeNull();
+      fireEvent.change(input, { target: { value: "alice" } });
+      expect(screen.getByText("No artifacts match your search")).toBeTruthy();
+      expect(screen.queryByText("No artifacts")).toBeNull();
+    });
+
+    it("format narrows the rows", async () => {
+      renderPanel(list);
+      const formats = await screen.findByRole("group", { name: "Format" });
+      fireEvent.click(within(formats).getByRole("radio", { name: "HTML" }));
+      expect(screen.queryByRole("button", { name: /Coverage report/ })).toBeNull();
+      expect(screen.getByRole("button", { name: /Bundle size/ })).toBeTruthy();
+    });
+
+    it("author narrows the rows", async () => {
+      renderPanel(list);
+      fireEvent.click(await screen.findByRole("button", { name: /Author/ }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: "size-bot" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: /Coverage report/ })).toBeNull(),
+      );
+      expect(screen.getByRole("button", { name: /Bundle size/ })).toBeTruthy();
+    });
+  });
+});

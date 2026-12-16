@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import type { ArtifactRelation } from "@purr/api-types";
+
+import { makeArtifact, makeArtifactVersion, makeArtifactsPayload } from "../test/fixtures.tsx";
+import {
+  ARTIFACT_GROUP_LABELS,
+  artifactAuthors,
+  filterArtifacts,
+  groupArtifacts,
+  missingEvidence,
+  relationPill,
+  shortOid,
+} from "./artifacts.ts";
+
+const C = "c1f7f3f0000000000000000000000000000000000".slice(0, 40);
+const HEAD = "aaaaaaa0000000000000000000000000000000000".slice(0, 40);
+const OLD = "0ef5e5f0000000000000000000000000000000000".slice(0, 40);
+
+const at = (relation: ArtifactRelation, overrides: { revision?: string | null } = {}) =>
+  makeArtifactVersion({
+    relation,
+    revision: overrides.revision === undefined ? OLD : overrides.revision,
+  });
+
+describe("groupArtifacts", () => {
+  it("groups follow relations; selected-null rows go to 'No version for this commit'", () => {
+    const list = [
+      makeArtifact({ key: "m", number: 9, selected: null, newest: at("other-commit") }),
+      makeArtifact({ key: "u", number: 5, selected: at("unknown-commit") }),
+      makeArtifact({ key: "n", number: 6, selected: at("newer-upstream") }),
+      makeArtifact({ key: "o", number: 4, selected: at("other-commit") }),
+      makeArtifact({ key: "w", number: 3, selected: at("pr-wide", { revision: null }) }),
+      makeArtifact({ key: "t2", number: 2, selected: at("this-commit") }),
+      makeArtifact({ key: "t1", number: 1, selected: at("this-commit") }),
+    ];
+    const groups = groupArtifacts(list);
+    expect(groups.map((g) => [g.id, g.label, g.items.map((a) => a.key)])).toEqual([
+      ["this-commit", "This commit", ["t1", "t2"]],
+      ["pr-wide", "PR-wide", ["w"]],
+      ["other-commit", "Other commits", ["o", "u"]],
+      ["newer-upstream", "Newer push", ["n"]],
+      ["missing", "No version for this commit", ["m"]],
+    ]);
+  });
+
+  it("omits empty groups and keeps number order, unnumbered last", () => {
+    const list = [
+      makeArtifact({ key: "b", number: null, selected: at("pr-wide") }),
+      makeArtifact({ key: "a", number: 2, selected: at("pr-wide") }),
+    ];
+    expect(groupArtifacts(list)).toEqual([
+      { id: "pr-wide", label: ARTIFACT_GROUP_LABELS["pr-wide"], items: [list[1], list[0]] },
+    ]);
+  });
+});
+
+describe("filterArtifacts", () => {
+  const list = [
+    makeArtifact({
+      key: "a",
+      selected: makeArtifactVersion({
+        title: "Coverage Report",
+        createdBy: { login: "alice", isBot: false },
+      }),
+    }),
+    makeArtifact({
+      key: "b",
+      format: "html",
+      selected: null,
+      newest: makeArtifactVersion({
+        title: "Bundle size",
+        createdBy: { login: "report-bot", isBot: true },
+      }),
+    }),
+  ];
+
+  it("filter matches titles case-insensitively, not authors", () => {
+    expect(filterArtifacts(list, "coverage").map((a) => a.key)).toEqual(["a"]);
+    expect(filterArtifacts(list, "BUNDLE").map((a) => a.key)).toEqual(["b"]);
+    expect(filterArtifacts(list, "alice")).toEqual([]);
+    expect(filterArtifacts(list, "  ").map((a) => a.key)).toEqual(["a", "b"]);
+  });
+
+  it("narrows by author and format", () => {
+    expect(filterArtifacts(list, "", { author: "report-bot" }).map((a) => a.key)).toEqual(["b"]);
+    expect(filterArtifacts(list, "", { format: "markdown" }).map((a) => a.key)).toEqual(["a"]);
+    expect(filterArtifacts(list, "coverage", { format: "html" })).toEqual([]);
+  });
+
+  it("lists the authors present, once each, in name order", () => {
+    expect(artifactAuthors([...list, list[0]!])).toEqual(["alice", "report-bot"]);
+  });
+});
+
+describe("relationPill", () => {
+  it("relationPill wording for every relation", () => {
+    const atHead = makeArtifactsPayload([], { commit: HEAD, displayedHead: HEAD });
+    const older = makeArtifactsPayload([], { commit: C, displayedHead: HEAD });
+    expect(relationPill(at("this-commit"), atHead)).toBe("Current commit");
+    expect(relationPill(at("this-commit"), older)).toBe("This commit");
+    expect(relationPill(at("pr-wide", { revision: null }), atHead)).toBe("No associated commit");
+    expect(relationPill(at("other-commit"), atHead)).toBe("Outdated");
+    expect(relationPill(at("other-commit"), older)).toBe("From 0ef5e5f");
+    expect(relationPill(at("newer-upstream"), atHead)).toBe("Newer push");
+    expect(relationPill(at("unknown-commit"), atHead)).toBe("Unknown commit");
+  });
+});
+
+describe("missingEvidence", () => {
+  const payload = makeArtifactsPayload([], { commit: C, displayedHead: HEAD });
+  it("names the commit and where the newest version was published", () => {
+    const a = makeArtifact({ selected: null, newest: at("other-commit") });
+    expect(missingEvidence(a, payload)).toBe("No version for c1f7f3f · last published for 0ef5e5f");
+  });
+  it("names a newest version with no commit", () => {
+    const a = makeArtifact({ selected: null, newest: at("pr-wide", { revision: null }) });
+    expect(missingEvidence(a, payload)).toBe(
+      "No version for c1f7f3f · last published with no associated commit",
+    );
+  });
+  it("says nothing for a row that has a version", () => {
+    expect(missingEvidence(makeArtifact({ selected: at("this-commit") }), payload)).toBeNull();
+  });
+});
+
+describe("shortOid", () => {
+  it("is seven characters", () => {
+    expect(shortOid(OLD)).toBe("0ef5e5f");
+  });
+});

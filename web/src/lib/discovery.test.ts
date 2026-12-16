@@ -459,9 +459,10 @@ describe("discovery hints, guide cards, and release highlights", () => {
     expect(visibleReleases().length).toBeLessThanOrEqual(MAX_VISIBLE_RELEASES);
     expect(RELEASES.length).toBeGreaterThanOrEqual(5);
     // Newest first: each release is prepended on top of the ones before it.
-    expect(RELEASES[0]?.id).toBe("release-github-identities");
-    expect(RELEASES[0]?.version).toBe("0.2.1");
-    expect(RELEASES[1]?.id).toBe("release-rabbit-hole");
+    expect(RELEASES[0]?.id).toBe("release-pr-artifacts");
+    expect(RELEASES[0]?.version).toBe("0.7.0");
+    expect(RELEASES[1]?.id).toBe("release-github-identities");
+    expect(RELEASES[2]?.id).toBe("release-rabbit-hole");
     expect(GUIDE_CARDS.some((c) => c.id === "rabbit-hole")).toBe(true);
 
     // Brand-new user (`seenReleaseIds === null`, `!hasPriorGlobalState`):
@@ -500,7 +501,10 @@ describe("discovery hints, guide cards, and release highlights", () => {
     });
     expect(existingSeed).toEqual([]);
     expect(hasUnseenReleases(existingSeed)).toBe(true);
-    expect(unseenReleases(existingSeed).map((r) => r.id)).toEqual(RELEASES.map((r) => r.id));
+    // Only the visible (newest) releases are ever announced.
+    expect(unseenReleases(existingSeed).map((r) => r.id)).toEqual(
+      visibleReleases().map((r) => r.id),
+    );
 
     const marked = mergeSeenReleaseIds(existingSeed);
     expect(hasUnseenReleases(marked)).toBe(false);

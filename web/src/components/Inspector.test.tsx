@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReviewPayload } from "@purr/api-types";
 
 import {
   emptyReview,
   fixtureRef,
+  makeArtifact,
+  makeArtifactVersion,
+  makeArtifactsPayload,
+  makeAuth,
   makeConversationComment,
   makeMergeBox,
   makeNote,
@@ -15,8 +19,10 @@ import {
   makeThread,
   renderWithData,
   resetUi,
+  seedSession,
   testRef,
 } from "../test/fixtures.tsx";
+import { artifactsKey, authKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { bootKey, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
 import { loadUiState, readGlobal, readPr, resetUiState } from "../lib/uiState.ts";
@@ -413,5 +419,82 @@ describe("Inspector inbox queue discovery hint", () => {
       session: makeSession(),
     });
     expect(container.querySelector('[data-discovery-hint="inbox-queue"]')).toBeNull();
+  });
+});
+
+describe("Inspector Artifacts tab", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, booted: true, scope: "head" });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("tab shows the newest count and is absent without the capability", () => {
+    const newest = makeArtifactsPayload([makeArtifact({ key: "a" }), makeArtifact({ key: "b" })]);
+    const on = renderWithData(<Inspector width={320} />, { artifacts: { newest } });
+    const tab = screen.getByRole("tab", { name: "Artifacts, 2 artifacts" });
+    expect(tab.textContent).toContain("2");
+    fireEvent.click(tab);
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "artifacts" });
+    on.unmount();
+    queryClient.clear();
+
+    const session = makeSession();
+    renderWithData(<Inspector width={320} />, {
+      session: { ...session, capabilities: { ...session.capabilities, artifacts: false } },
+      artifacts: { newest },
+    });
+    expect(screen.queryByRole("tab", { name: /Artifacts/ })).toBeNull();
+  });
+
+  it("no count badge for a PR with no artifacts", () => {
+    renderWithData(<Inspector width={320} />, {
+      artifacts: { newest: makeArtifactsPayload([]) },
+    });
+    expect(screen.getByRole("tab", { name: "Artifacts" }).textContent).toBe("");
+  });
+
+  it("an Artifacts tab left selected falls back to Conversation without the capability", () => {
+    resetUi({ pr: fixtureRef, booted: true, inspector: { open: true, tab: "artifacts" } });
+    const session = makeSession();
+    const { container } = renderWithData(<Inspector width={320} />, {
+      session: { ...session, capabilities: { ...session.capabilities, artifacts: false } },
+    });
+    expect(container.querySelector("[data-conversation-pane]")).not.toBeNull();
+    expect(screen.queryByRole("region", { name: "Artifacts" })).toBeNull();
+  });
+
+  it("panel state resets when the PR changes", async () => {
+    const prB = testRef(8);
+    const list = makeArtifactsPayload([
+      makeArtifact({ key: "one", number: 1, selected: makeArtifactVersion({ title: "First" }) }),
+      makeArtifact({ key: "two", number: 2, selected: makeArtifactVersion({ title: "Second" }) }),
+    ]);
+    resetUi({
+      pr: fixtureRef,
+      tabs: [fixtureRef, prB],
+      booted: true,
+      scope: "head",
+      inspector: { open: true, tab: "artifacts" },
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(authKey(), makeAuth());
+    seedSession(client, prB, makeSession());
+    client.setQueryData(artifactsKey(prB, "head"), list);
+    renderWithData(<Inspector width={320} />, { client, artifacts: { byScope: { head: list } } });
+
+    const reader = await screen.findByRole("region", { name: "Open artifact" });
+    expect(within(reader).getByText("First")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Second/ }));
+    expect(within(reader).getByText("Second")).toBeTruthy();
+
+    act(() => useUi.setState({ pr: prB }));
+    const next = await screen.findByRole("region", { name: "Open artifact" });
+    await waitFor(() => expect(within(next).getByText("First")).toBeTruthy());
   });
 });

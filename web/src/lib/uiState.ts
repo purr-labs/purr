@@ -108,9 +108,13 @@ export type ImageZoomMode = "fit" | "1x" | "2x" | "4x" | "8x";
 export const isImageZoomMode = (val: unknown): val is ImageZoomMode =>
   val === "fit" || val === "1x" || val === "2x" || val === "4x" || val === "8x";
 
-export type InspectorTab = "convo" | "inbox" | "notes" | "rabbit";
+export type InspectorTab = "convo" | "inbox" | "notes" | "rabbit" | "artifacts";
 export const isInspectorTab = (value: unknown): value is InspectorTab =>
-  value === "convo" || value === "inbox" || value === "notes" || value === "rabbit";
+  value === "convo" ||
+  value === "inbox" ||
+  value === "notes" ||
+  value === "rabbit" ||
+  value === "artifacts";
 
 export const isRabbitHolePlacement = (val: string): val is RabbitHolePlacement =>
   val === "dock" || val === "peek" || val === "inspector";
