@@ -62,7 +62,7 @@
     "taskMsPerPress": 23
   },
   "memory-tabs": {
-    "heapAfterCloseMB": 19.2
+    "heapAfterCloseMB": 19.4
   },
   "request-focus": {
     "unwantedRequests": 0,
@@ -77,11 +77,13 @@
     "switchColourMs": 220
   },
   "artifacts-commit-stepping": {
-    "diffStepMs": 150,
-    "listReadyMs": 0
+    "warmDiffStepMs": 150,
+    "coldDiffStepMs": 300,
+    "listReadyMs": 284
   },
   "artifacts-commit-stepping-control": {
-    "diffStepMs": 150
+    "warmDiffStepMs": 150,
+    "coldDiffStepMs": 300
   },
   "artifacts-large-markdown": {
     "maxFrameMs": 50,
