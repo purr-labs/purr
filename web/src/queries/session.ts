@@ -48,6 +48,7 @@ import { prKey, rangePrefix, sessionDisabledKey, sessionKey } from "./keys.ts";
 import { rangeViewQuery, getRequestedRangeScopes } from "./range.ts";
 import { snapshotApiContent } from "./snapshot.ts";
 import { previousGithubData } from "./account.ts";
+import { invalidateArtifactLists } from "./artifacts.ts";
 import { useActivePrRevision, useActivePrRevisionState } from "./acting.ts";
 import { useSessionProjection } from "./sessionMutations.ts";
 
@@ -120,6 +121,12 @@ export const sessionQuery = (
         void queryClient.cancelQueries({ queryKey: rangePrefix(ref) });
         if (prev !== undefined) invalidateReviewViews(ref);
       }
+      // A replaced session (another head or snapshot) is judged afresh by the artifact lists: the
+      // server relates each version to the head it holds now, so a shown list read again names
+      // the new head's "Current commit" instead of the old one's until the next poll. Its last
+      // answer stands in meanwhile (no placeholder, so the reader stays mounted with its scroll).
+      if (prev !== undefined && (prev.snapshotId !== next.snapshotId || prev.head !== next.head))
+        void invalidateArtifactLists(ref);
     },
     queryFn: async (ctx?: unknown): Promise<SessionPayload & ContentIncarnation> => {
       const signal =

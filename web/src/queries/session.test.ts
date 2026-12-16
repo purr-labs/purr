@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { prApiPath, type PrRefPayload } from "@purr/api-types";
+import { prApiPath, type ArtifactsPayload, type PrRefPayload } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
 import { makeRangeView, makeSession, resetUi, testRef } from "../test/fixtures.tsx";
 import { identityPrefix, rangeViewKey, prKey } from "./keys.ts";
@@ -16,6 +16,7 @@ import {
   SessionContext,
 } from "./session.ts";
 import { useDiffShapes } from "./diff.ts";
+import { artifactsNewestQuery, artifactsQuery } from "./artifacts.ts";
 import { rangeViewQuery, useRangeViewFailed } from "./range.ts";
 import { markPrefetchedRangeScope } from "../lib/reviewDemand.ts";
 import { refreshPr } from "../actions.ts";
@@ -157,6 +158,76 @@ describe("session query definition and lifecycle adoption", () => {
     } finally {
       invalidateSpy.mockRestore();
     }
+  });
+
+  describe("artifact lists follow session replacement", () => {
+    const listUrls = (fetchMock: ReturnType<typeof vi.fn>): string[] =>
+      fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.includes("/artifacts"));
+
+    /** A refresh answering `next`, with the reader's two lists cached and observed. */
+    const refreshWithListsOpen = async (next: Partial<ReturnType<typeof makeSession>>) => {
+      queryClient.setQueryData(
+        sessionQuery(fixtureRef).queryKey,
+        makeSession({ snapshotId: "snap-a", head: "a".repeat(40) }),
+      );
+      const scoped = artifactsQuery(fixtureRef, "head");
+      const newest = artifactsNewestQuery(fixtureRef);
+      const lists = [scoped.queryKey, newest.queryKey];
+      const listed: ArtifactsPayload = {
+        commit: "a".repeat(40),
+        displayedHead: "a".repeat(40),
+        artifacts: [],
+        truncated: false,
+      };
+      for (const key of lists) queryClient.setQueryData(key, listed);
+      const unsubscribe = [
+        new QueryObserver(queryClient, { ...scoped, staleTime: Infinity }).subscribe(() => {}),
+        new QueryObserver(queryClient, { ...newest, staleTime: Infinity }).subscribe(() => {}),
+      ];
+      const fetchMock = vi.fn(async (url: string | URL) => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () =>
+          String(url).includes("/artifacts") ? listed : { ...makeSession(), ...next },
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+      try {
+        await refreshPr(fixtureRef, false, { quiet: true });
+        await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      } finally {
+        for (const stop of unsubscribe) stop();
+      }
+      return { fetchMock, lists };
+    };
+
+    it("a refresh that adopts a new head reads the shown artifact lists again", async () => {
+      const { fetchMock } = await refreshWithListsOpen({
+        snapshotId: "snap-b",
+        head: "b".repeat(40),
+      });
+      expect(listUrls(fetchMock).toSorted()).toEqual([
+        expect.stringMatching(/\/artifacts\/newest$/),
+        expect.stringMatching(/\/artifacts\?scope=head$/),
+      ]);
+    });
+
+    it("a refresh that adopts a new snapshot at the same head reads them again too", async () => {
+      const { fetchMock } = await refreshWithListsOpen({
+        snapshotId: "snap-b",
+        head: "a".repeat(40),
+      });
+      expect(listUrls(fetchMock)).toHaveLength(2);
+    });
+
+    it("a refresh that keeps the head and snapshot leaves the artifact lists alone", async () => {
+      const { fetchMock, lists } = await refreshWithListsOpen({
+        snapshotId: "snap-a",
+        head: "a".repeat(40),
+      });
+      expect(listUrls(fetchMock)).toEqual([]);
+      for (const key of lists) expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    });
   });
 
   it("C5-aggregate-ranges-gc-after-panel-close: range observer count drops to 0 when scope panel closes, collected after gcTime", async () => {
