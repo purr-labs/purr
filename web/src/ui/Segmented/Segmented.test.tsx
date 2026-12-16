@@ -63,6 +63,54 @@ describe("Segmented primitive", () => {
     const treeBtn = screen.getByRole("radio", { name: "Tree" });
     expect(treeBtn.classList.contains("flex_1")).toBe(true);
   });
+  describe("an icon-only option", () => {
+    const icons = [
+      { value: "source", label: "Source", icon: <svg data-testid="code-icon" /> },
+      { value: "preview", label: "Preview", icon: <svg data-testid="eye-icon" /> },
+    ] as const;
+
+    it("shows only its icon, is named by its label, and says it on hover", () => {
+      render(<Segmented value="source" onValueChange={() => {}} options={icons} />);
+      const source = screen.getByRole("radio", { name: "Source" });
+      expect(source.textContent).toBe("");
+      expect(source.querySelector('[data-testid="code-icon"]')).not.toBeNull();
+      expect(source.getAttribute("aria-checked")).toBe("true");
+      expect(source.getAttribute("aria-label")).toBe("Source");
+      expect(source.getAttribute("title")).toBe("Source");
+      expect(screen.getByRole("radio", { name: "Preview" }).getAttribute("aria-checked")).toBe(
+        "false",
+      );
+    });
+
+    it("is a square-ish thumb: its own inline padding, from the recipe", () => {
+      render(<Segmented value="source" onValueChange={() => {}} options={icons} />);
+      const source = screen.getByRole("radio", { name: "Source" });
+      expect(source.hasAttribute("data-icon-only")).toBe(true);
+      expect([...source.classList].some((c) => c.includes("icon-only") && c.includes("px_"))).toBe(
+        true,
+      );
+      // A text option is not marked.
+      render(<Segmented value="tree" onValueChange={() => {}} options={options} />);
+      expect(screen.getByRole("radio", { name: "Tree" }).hasAttribute("data-icon-only")).toBe(
+        false,
+      );
+    });
+
+    it("a disabled icon option's reason is still its title", () => {
+      render(
+        <Segmented
+          value="source"
+          onValueChange={() => {}}
+          options={[
+            icons[0],
+            { ...icons[1], disabled: true, focusableWhenDisabled: true, tooltip: "No preview" },
+          ]}
+        />,
+      );
+      const preview = screen.getByRole("radio", { name: "Preview" });
+      expect(preview.getAttribute("title")).toBe("No preview");
+    });
+  });
   describe("an option disabled but focusable (aria-disabled)", () => {
     const inert = [
       { value: "tree", label: "Tree" },

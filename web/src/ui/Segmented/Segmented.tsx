@@ -34,6 +34,10 @@ const segmentedRecipe = sva({
         opacity: "[0.55]",
         cursor: "default",
       },
+      // An icon-only option: a near-square thumb around its icon.
+      "&[data-icon-only]": {
+        paddingInline: "2",
+      },
       '&[aria-pressed="true"], &[aria-checked="true"]': {
         background: "control.raised",
         color: "text",
@@ -88,9 +92,8 @@ const segmentedRecipe = sva({
   },
 });
 
-export interface SegmentedOption<T extends string = string> {
+interface SegmentedOptionBase<T extends string> {
   value: T;
-  label: ReactNode;
   /** The option's description (its `title`); for a disabled option, the reason. */
   tooltip?: string;
   disabled?: boolean;
@@ -100,6 +103,13 @@ export interface SegmentedOption<T extends string = string> {
    */
   focusableWhenDisabled?: boolean;
 }
+
+/**
+ * An option shows its `label`, or, given an `icon`, only the icon: its `label` (then a string) is
+ * its accessible name and, unless a `tooltip` says more, its hover text.
+ */
+export type SegmentedOption<T extends string = string> = SegmentedOptionBase<T> &
+  ({ label: ReactNode; icon?: undefined } | { label: string; icon: ReactNode });
 
 export interface SegmentedProps<T extends string = string> {
   value: T;
@@ -140,11 +150,13 @@ export function Segmented<T extends string = string>({
             aria-pressed={isSelected}
             disabled={opt.disabled === true && !inert}
             aria-disabled={inert || undefined}
-            title={opt.tooltip}
+            aria-label={opt.icon === undefined ? undefined : opt.label}
+            title={opt.tooltip ?? (opt.icon === undefined ? undefined : opt.label)}
+            data-icon-only={opt.icon === undefined ? undefined : ""}
             onClick={inert ? undefined : () => onValueChange(opt.value)}
             className={classes.item}
           >
-            {opt.label}
+            {opt.icon ?? opt.label}
           </button>
         );
       })}

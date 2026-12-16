@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Check, ChevronDown, Search, Settings, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Code, Eye, Search, Settings, Trash2, X } from "lucide-react";
 import { css } from "styled-system/css";
 import { ButtonProgress } from "../components/Spinner.tsx";
 import { shortcutText } from "../lib/shortcuts.ts";
@@ -258,6 +258,23 @@ export function UiGallery(): ReactNode {
                   options={[
                     { value: "split", label: "3" },
                     { value: "unified", label: "Full" },
+                  ]}
+                />
+                <Segmented
+                  aria-label="Icon segmented"
+                  value={seg}
+                  onValueChange={setSeg}
+                  options={[
+                    {
+                      value: "split",
+                      label: "Source",
+                      icon: <Code size={14} aria-hidden="true" />,
+                    },
+                    {
+                      value: "unified",
+                      label: "Preview",
+                      icon: <Eye size={14} aria-hidden="true" />,
+                    },
                   ]}
                 />
               </HStack>
