@@ -246,7 +246,7 @@ describe("ArtifactReader", () => {
     expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
   });
 
-  it("a row with no version shows its newest as missing evidence, with the bar", async () => {
+  it("a row with no version shows its newest as missing evidence, with no View latest bar", async () => {
     const summary = makeArtifact({
       selected: null,
       newest: makeArtifactVersion({ fingerprint: FP_NEW, relation: "pr-wide", revision: null }),
@@ -259,8 +259,9 @@ describe("ArtifactReader", () => {
     expect(
       screen.getByText("No version for c1f7f3f · last published with no associated commit"),
     ).toBeTruthy();
-    expect(screen.getByText("A newer version exists (no associated commit)")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "View latest version" })).toBeTruthy();
+    // The reader already shows the newest: nothing newer to view.
+    expect(screen.queryByText(/A newer version exists/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
   });
 
   it("commit chip selects the commit scope", async () => {
@@ -579,7 +580,7 @@ describe("ArtifactReader", () => {
       expect(screen.queryByText("Loading artifact…")).toBeNull();
     });
 
-    it("a missing row stepped to a commit with a version shows that version and the bar", async () => {
+    it("a missing row (no bar) stepped to a commit with a version shows that version and the bar", async () => {
       const C2 = "c2c2c2c".padEnd(40, "0");
       const missing = makeArtifact({
         selected: null,
@@ -599,18 +600,23 @@ describe("ArtifactReader", () => {
       );
       fireEvent.click(await screen.findByRole("button", { name: /Report/ }));
       expect(await screen.findByText("Newest body")).toBeTruthy();
-      // An explicit "View latest version" pick lasts only for this scope.
-      fireEvent.click(screen.getByRole("button", { name: "View latest version" }));
+      // Missing evidence already shows the newest: no bar.
       expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
 
       act(() => useUi.setState({ scope: C2 }));
       expect(await screen.findByText("Commit body")).toBeTruthy();
       expect(screen.getByText("A newer version exists (no associated commit)")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "View latest version" })).toBeTruthy();
+      // An explicit "View latest version" pick lasts only for this scope.
+      fireEvent.click(screen.getByRole("button", { name: "View latest version" }));
+      expect(await screen.findByText("Newest body")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
 
-      // Stepping back does not revive the earlier pick: the row is missing evidence again.
+      // Stepping back and forth does not revive the earlier pick.
       act(() => useUi.setState({ scope: "head" }));
       expect(await screen.findByText("Newest body")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
+      act(() => useUi.setState({ scope: C2 }));
+      expect(await screen.findByText("Commit body")).toBeTruthy();
       expect(screen.getByRole("button", { name: "View latest version" })).toBeTruthy();
     });
 

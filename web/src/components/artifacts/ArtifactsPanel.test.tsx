@@ -246,7 +246,7 @@ describe("ArtifactsPanel", () => {
     expect(
       within(reader).getByText("No version for head-sh · last published with no associated commit"),
     ).toBeTruthy();
-    expect(within(reader).getByRole("button", { name: "View latest version" })).toBeTruthy();
+    expect(within(reader).queryByRole("button", { name: "View latest version" })).toBeNull();
   });
 
   /** Holds every request open until the test answers it with `list`. */

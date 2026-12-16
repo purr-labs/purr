@@ -252,8 +252,9 @@ const ReaderBody = ({
     version.revision !== null
       ? version.revision
       : null;
-  const newerBar =
-    which === "selected" && (selected === null || selected.fingerprint !== newest.fingerprint);
+  // Only when the row's version is not the newest: a row with no version (missing evidence)
+  // already shows its newest, so there is nothing newer to view.
+  const newerBar = which === "selected" && current.fingerprint !== newest.fingerprint;
 
   let content: ReactNode;
   if (data !== undefined) {
