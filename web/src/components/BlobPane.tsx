@@ -697,9 +697,13 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   const readScope = useReadScope();
   const query = useBlob(repoPath, path, rev, Boolean(path && rev && repoPath));
   // The text the pane shows: the blob within the server's size limit. Past it
-  // (`tooLarge`) the pane only says so, and asks for no blame or highlighting.
+  // (`tooLarge`) the pane only says so. Blame and highlighting still start in
+  // parallel with the blob (no extra round-trip on the common path); their
+  // answers render only through `shown`, so a too-large file shows neither, and
+  // once the blob is known to be too large (a revisit) neither is asked again.
   const shown = query.data && !query.data.tooLarge ? query.data : null;
-  const blame = useRepoFileBlame(repoPath, path, rev, blameOn && shown !== null, !showIgnored);
+  const tooLarge = query.data?.tooLarge === true;
+  const blame = useRepoFileBlame(repoPath, path, rev, blameOn && !tooLarge, !showIgnored);
   const blameByLine = useMemo(
     () => new Map((blame.data?.lines ?? []).map((line) => [line.line, line])),
     [blame.data],
@@ -826,8 +830,8 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   useSurfaceFindReveal(panelId, scroller, findDoc, Boolean(panel && path && rev && place));
   const repoRef = useMemo(() => (repoPath ? { repoPath } : null), [repoPath]);
   const highlightSide = useMemo(
-    () => (path && rev && repoPath && shown && !shown.binary ? { blob: "", rev, path } : null),
-    [path, rev, repoPath, shown],
+    () => (path && rev && repoPath && !shown?.binary && !tooLarge ? { blob: "", rev, path } : null),
+    [path, rev, repoPath, shown?.binary, tooLarge],
   );
   const highlightedLines = useBlobHighlight(highlightSide, repoRef);
   const resolvedOid = query.data?.oid ?? rev ?? "";
@@ -1156,6 +1160,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
       {note && <Notice>{note}</Notice>}
       {blameOn &&
         (!query.isError || Boolean(query.data)) &&
+        !tooLarge &&
         blame.isError &&
         (!isSnapshotChangedError(blame.error) || !blame.data) && (
           <Notice>
@@ -1173,6 +1178,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
         )}
       {blameOn &&
         blame.data &&
+        !tooLarge &&
         (blame.data.ignoredRevs > 0 || blame.data.ignoredUnavailable > 0 || showIgnored) && (
           <Notice>
             {showIgnored ? (

@@ -107,59 +107,185 @@ describe("BlobPane", () => {
   });
 
   // The server refuses a file past its size limit (`tooLarge`, the size, no content): the pane
-  // words that answer, links to GitHub, and asks for no blame or highlighting for that file,
-  // even with the blame gutter turned on.
-  it("says a too-large file is too large, links to GitHub, and requests no blame or highlight", async () => {
+  // words that answer and links to GitHub. Blame and highlighting start in parallel with the blob
+  // (the common path pays no extra round-trip), so their answers can arrive before the blob says
+  // `tooLarge`; the pane then renders none of them, nor any blame notice.
+  const tooLargeBlob: BlobPayload = {
+    owner: "octo",
+    repo: "purr",
+    rev: blobData.rev,
+    oid: blobData.oid,
+    path: "src/huge.json",
+    tooLarge: true,
+    size: 6 * 1024 * 1024,
+  };
+  const hugeBlame = {
+    path: "src/huge.json",
+    rev: blobData.rev,
+    from: 1,
+    to: 1,
+    ignoredRevs: 2,
+    ignoredUnavailable: 0,
+    ignoredInvalid: 0,
+    ignoreList: null,
+    history: "full",
+    lines: [
+      {
+        line: 1,
+        originalLine: 1,
+        oid: "a".repeat(40),
+        short: "aaaaaaa",
+        author: "Ann",
+        authorTime: "x",
+        summary: "first",
+        pathAtCommit: "src/huge.json",
+        boundary: true,
+        noEarlier: "root",
+      },
+    ],
+  };
+  const json = (status: number, body: unknown): Response =>
+    new Response(JSON.stringify(body), { status });
+  // The blob's answer is held until the test releases it; blame and highlight answer at once.
+  const heldBlob = (blameAnswer: Response) => {
+    const blob = Promise.withResolvers<Response>();
+    const requests: string[] = [];
+    const fetchMock = vi.fn((input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requests.push(url);
+      if (url.includes("/blob?")) return blob.promise;
+      if (url.includes("/highlight?")) {
+        return Promise.resolve(
+          json(200, {
+            blob: "huge-blob-oid",
+            language: "json",
+            lines: ['<span class="hl-keyword">HIGHLIGHTED</span>'],
+          }),
+        );
+      }
+      if (url.includes("/blame")) return Promise.resolve(blameAnswer.clone());
+      return Promise.resolve(
+        json(200, { files: [], revs: { left: "x", right: "y" }, whitespaceOnly: false }),
+      );
+    });
+    return { blob, requests, fetchMock };
+  };
+  const settle = async (): Promise<void> => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+  };
+
+  it("says a too-large file is too large, links to GitHub, and renders no blame or highlight", async () => {
     resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/huge.json", blobData.rev);
-    const requests: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockImplementation(async (url: string) => {
-        requests.push(url);
-        if (url.includes("/blob?")) {
-          const tooLarge: BlobPayload = {
-            owner: "octo",
-            repo: "purr",
-            rev: blobData.rev,
-            oid: blobData.oid,
-            path: "src/huge.json",
-            tooLarge: true,
-            size: 6 * 1024 * 1024,
-          };
-          return { status: 200, ok: true, json: async () => tooLarge };
-        }
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ files: [], revs: { left: "x", right: "y" }, whitespaceOnly: false }),
-        };
-      }),
-    );
+    const { blob, requests, fetchMock } = heldBlob(json(200, hugeBlame));
+    vi.stubGlobal("fetch", fetchMock);
     const open = vi.spyOn(window, "open").mockReturnValue(null);
 
-    renderWithData(<BlobPane panelId={panelId} />, { session });
+    const { container } = renderWithData(<BlobPane panelId={panelId} />, { session });
+    fireEvent.click(await screen.findByRole("button", { name: "Blame" }));
+    await waitFor(() => expect(requests.some((url) => url.includes("/blame"))).toBe(true));
+    expect(requests.some((url) => url.includes("/highlight?"))).toBe(true);
+    await settle();
+    await act(async () => {
+      blob.resolve(json(200, tooLargeBlob));
+    });
 
     await waitFor(() =>
       expect(screen.getByText(/Too large to show here \(6\.0 MB\)/)).toBeTruthy(),
     );
+    await settle();
     expect(screen.queryByRole("table")).toBeNull();
+    expect(container.textContent).not.toContain("HIGHLIGHTED");
+    expect(container.textContent).not.toContain("aaaaaaa");
+    expect(screen.queryByText(/from \.git-blame-ignore-revs/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open on GitHub" }));
     expect(open).toHaveBeenCalledWith(
       `https://github.com/octo/purr/blob/${blobData.oid}/src/huge.json`,
       "_blank",
       "noopener,noreferrer",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Blame" }));
-    // Let any query the answer would enable fire before checking none did.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    expect(requests.some((url) => url.includes("/blob?"))).toBe(true);
-    expect(requests.filter((url) => url.includes("/blame") || url.includes("/highlight"))).toEqual(
-      [],
-    );
     open.mockRestore();
+  });
+
+  // A whole-file blame of a too-large file is refused (400). The reader already sees "Too large
+  // to show here", so the refusal shows no blame error notice.
+  it("shows no blame error notice for a too-large file", async () => {
+    resetUi({ pr: testRef(1) });
+    const panelId = openBlobPanel("src/huge.json", blobData.rev);
+    const { blob, requests, fetchMock } = heldBlob(json(400, { error: "file too large to blame" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithData(<BlobPane panelId={panelId} />, { session });
+    fireEvent.click(await screen.findByRole("button", { name: "Blame" }));
+    await waitFor(() => expect(requests.some((url) => url.includes("/blame"))).toBe(true));
+    await settle();
+    await act(async () => {
+      blob.resolve(json(200, tooLargeBlob));
+    });
+    await waitFor(() =>
+      expect(screen.getByText(/Too large to show here \(6\.0 MB\)/)).toBeTruthy(),
+    );
+    await settle();
+    expect(screen.queryByText(/Couldn't load blame/)).toBeNull();
+  });
+
+  // Once the blob is known to be too large (here: already answered), turning blame on asks
+  // for nothing more.
+  it("asks for no blame once the blob is known to be too large", async () => {
+    resetUi({ pr: testRef(1) });
+    const panelId = openBlobPanel("src/huge.json", blobData.rev);
+    const { blob, requests, fetchMock } = heldBlob(json(200, hugeBlame));
+    vi.stubGlobal("fetch", fetchMock);
+    blob.resolve(json(200, tooLargeBlob));
+
+    renderWithData(<BlobPane panelId={panelId} />, { session });
+    await waitFor(() =>
+      expect(screen.getByText(/Too large to show here \(6\.0 MB\)/)).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Blame" }));
+    await settle();
+    expect(requests.filter((url) => url.includes("/blame"))).toEqual([]);
+  });
+
+  // Opening a file is the common path: highlighting (and blame, when on) starts alongside the
+  // blob rather than one round-trip after it.
+  it("requests highlighting before the blob's answer arrives", async () => {
+    resetUi({ pr: testRef(1) });
+    const panelId = openBlobPanel("src/widget.ts", blobData.rev, 1);
+    const blob = Promise.withResolvers<Response>();
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        requests.push(url);
+        if (url.includes("/blob?")) return blob.promise;
+        if (url.includes("/highlight?")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ blob: "b", language: "typescript", lines: null }), {
+              status: 200,
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ files: [], revs: { left: "x", right: "y" }, whitespaceOnly: false }),
+            { status: 200 },
+          ),
+        );
+      }),
+    );
+
+    renderWithData(<BlobPane panelId={panelId} />, { session });
+    await waitFor(() => expect(requests.some((url) => url.includes("/blob?"))).toBe(true));
+    await waitFor(() => expect(requests.some((url) => url.includes("/highlight?"))).toBe(true));
+    await act(async () => {
+      blob.resolve(new Response(JSON.stringify(blobData), { status: 200 }));
+    });
+    await waitFor(() => expect(screen.queryByRole("table")).toBeTruthy());
   });
 
   // A blob link can cite a path that doesn't exist at its commit (spec §5.9): the server's 404
