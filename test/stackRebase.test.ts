@@ -265,7 +265,7 @@ void test("a parent advanced normally after a previous cascade uses the new shar
   assert.equal(git("show", "upper:later"), "new change");
 });
 
-void test("a rewind followed by an amendment keeps the commit moved into the child", async (t) => {
+void test("a rewind followed by an amendment cannot silently assign the displaced commit to either layer", async (t) => {
   const { git, run, layers, commit, gh, lower } = await fixture(t);
   git("switch", "-q", "lower");
   const moved = commit("moved", "child owns this now");
@@ -279,8 +279,9 @@ void test("a rewind followed by an amendment keeps the commit moved into the chi
   layers[0]!.headOid = amended;
   git("switch", "-q", "main");
   answerHistory(gh, "PR2", rewrite(moved, lower), rewrite(lower, amended));
-  assert.deepEqual(await run(), [1, 2]);
-  assert.equal(git("log", "--format=%s", "lower..upper"), "child\nchild owns this now");
+  await assert.rejects(run(), { code: "not_mergeable", failedAt: 2 });
+  assert.equal(git("rev-parse", "upper"), layers[1]!.headOid);
+  assert.equal(git("rev-parse", "lower"), amended);
   assert.equal(git("show", "upper:moved"), "child owns this now");
 });
 
@@ -462,3 +463,28 @@ for (const known of [true, false]) {
     assert.deepEqual(pushes, []);
   });
 }
+
+void test("finding a reachable old trunk does not bypass a previous rewind", async (t) => {
+  const { git, run, gh, lower, commit, layers, pushes, trunk } = await rewrittenTrunk(t);
+  git("switch", "-qc", "old-trunk", lower);
+  const dropped = commit("dropped", "removed upstream");
+  layers[0]!.headOid = commit("bottom", "only this is new");
+  git("branch", "-f", "lower", layers[0]!.headOid);
+  layers[1]!.headOid = commit("next", "second change");
+  git("branch", "-f", "upper", layers[1]!.headOid);
+  git("switch", "-q", "main");
+  answerHistory(gh, "PR1", rewrite(dropped, lower, "main"), rewrite(lower, trunk, "main"));
+  await assert.rejects(run(), { code: "not_mergeable", failedAt: 1 });
+  assert.deepEqual(pushes, []);
+});
+
+void test("a child of a rewound parent is checked even when it still contains the current parent", async (t) => {
+  const { git, run, gh, lower, commit, layers, pushes } = await fixture(t);
+  git("switch", "-q", "upper");
+  const displaced = git("rev-parse", "upper");
+  layers[1]!.headOid = commit("next", "child only");
+  git("switch", "-q", "main");
+  answerHistory(gh, "PR2", rewrite(displaced, lower));
+  await assert.rejects(run(), { code: "not_mergeable", failedAt: 2 });
+  assert.deepEqual(pushes, []);
+});

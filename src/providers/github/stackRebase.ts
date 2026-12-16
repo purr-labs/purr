@@ -74,53 +74,52 @@ async function layerBase(
   parentCutoff: string | undefined,
 ): Promise<string> {
   const head = layer.headOid;
-  if (await git.contains(head, base)) return base;
-  // If the layer includes the latest rewrite, we can use the common
-  // ancestor only after ruling out older displaced work. Otherwise follow
-  // the chain of exact tip ids to the first base present in the layer.
-  let history: "unseen" | "shared" | { expected: string } = "unseen";
+  const commonBase = async () => {
+    const common = await git.run("merge-base", "--all", base, head);
+    if (!oidPattern.test(common)) throw unknownBase(layer);
+    if (parentCutoff && (common === parentCutoff || !(await git.contains(common, parentCutoff))))
+      throw unknownBase(layer);
+    return common;
+  };
+  // Recover a cutoff via exact event links. Once selected, it must cover
+  // every older base's intersection with the layer. Returning at the first
+  // matching tip could reintroduce work discarded by an earlier rewind.
+  let cutoff: string | undefined;
+  let expected: string | undefined;
   for await (const event of baseEvents(writer, layer, git.signal)) {
-    const after = event?.afterCommit?.oid;
     const before = event?.beforeCommit?.oid;
+    const after = event?.afterCommit?.oid;
     if (
       event?.ref?.name !== layer.baseName ||
-      !after ||
-      !oidPattern.test(after) ||
       !before ||
-      !oidPattern.test(before)
+      !oidPattern.test(before) ||
+      !after ||
+      !oidPattern.test(after)
     )
       throw unknownBase(layer);
-
-    if (history === "unseen") {
-      if (after !== base && !(await git.contains(base, after))) throw unknownBase(layer);
-      if (await git.contains(head, after)) history = "shared";
-    } else if (history !== "shared" && history.expected !== after) {
-      throw unknownBase(layer);
-    }
-
     const present = (await git.raw("cat-file", "-e", before + "^{commit}")).status === 0;
-    if (history === "shared") {
-      // An old base can have advanced past the child's fork before
-      // being rewound. Check *all* their shared work, not just its tip.
-      const fork = present
-        ? await git.run("merge-base", "--all", head, before)
-        : await writer.mergeBaseFor(repo, before, head);
-      if (!fork || !oidPattern.test(fork) || !(await git.contains(base, fork)))
-        throw unknownBase(layer);
-      continue;
+    if (!cutoff) {
+      if (expected) {
+        if (after !== expected) throw unknownBase(layer);
+      } else {
+        if (after !== base && !(await git.contains(base, after))) throw unknownBase(layer);
+        if (await git.contains(head, after)) cutoff = await commonBase();
+      }
+      if (!cutoff) {
+        if (present && (await git.contains(head, before))) cutoff = before;
+        else expected = before;
+        continue;
+      }
     }
-    // Only exact event links can bridge intermediate tips gone from Git.
-    if (present && (await git.contains(head, before))) return before;
-    history = { expected: before };
+    // The layer can fork before an old tip which no fetched ref retains.
+    const fork = present
+      ? await git.run("merge-base", "--all", head, before)
+      : await writer.mergeBaseFor(repo, before, head);
+    if (!fork || !oidPattern.test(fork) || !(await git.contains(cutoff, fork)))
+      throw unknownBase(layer);
   }
-  if (typeof history === "object") throw unknownBase(layer);
-  const common = await git.run("merge-base", "--all", base, head);
-  if (!oidPattern.test(common)) throw unknownBase(layer);
-  // Compare against the parent's verified starting point, even when
-  // the grandparent has itself moved since the child branched.
-  if (parentCutoff && (common === parentCutoff || !(await git.contains(common, parentCutoff))))
-    throw unknownBase(layer);
-  return common;
+  if (!cutoff && expected) throw unknownBase(layer);
+  return cutoff ?? commonBase();
 }
 
 async function replayLayer(
@@ -182,17 +181,23 @@ export function rebaseGitHubStack(
     // Plan against a single snapshot, then replay against the new tips.
     const tips = [trunk, ...layers.map((layer) => layer.headOid)];
     const plan: { layer: MergeStackLayer; cutoff: string }[] = [];
-    for (const [i, layer] of layers.entries()) {
-      const cutoff = await layerBase(git, writer, repo, layer, tips[i]!, plan.at(-1)?.cutoff);
-      plan.push({ layer, cutoff });
-    }
-    const updates: StackUpdate[] = [];
     let parent = trunk;
-    for (const { layer, cutoff } of plan) {
-      if (parent === cutoff) {
+    let parentCutoff: string | undefined;
+    for (const [i, layer] of layers.entries()) {
+      const base = tips[i]!;
+      // Only a linear prefix can stay untouched. Every layer above the
+      // first replay needs its own verified boundary.
+      if (!plan.length && (await git.contains(layer.headOid, base))) {
         parent = layer.headOid;
+        parentCutoff = base;
         continue;
       }
+      const cutoff = await layerBase(git, writer, repo, layer, base, parentCutoff);
+      plan.push({ layer, cutoff });
+      parentCutoff = cutoff;
+    }
+    const updates: StackUpdate[] = [];
+    for (const { layer, cutoff } of plan) {
       parent = await replayLayer(git, layer, parent, cutoff);
       updates.push({ layer, oid: parent });
     }
