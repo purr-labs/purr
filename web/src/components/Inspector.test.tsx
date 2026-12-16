@@ -491,7 +491,10 @@ describe("Inspector Artifacts tab", () => {
     const reader = await screen.findByRole("region", { name: "Open artifact" });
     expect(within(reader).getByText("First")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Second/ }));
-    expect(within(reader).getByText("Second")).toBeTruthy();
+    // Another artifact opens in a reader of its own.
+    expect(
+      within(screen.getByRole("region", { name: "Open artifact" })).getByText("Second"),
+    ).toBeTruthy();
 
     act(() => useUi.setState({ pr: prB }));
     const next = await screen.findByRole("region", { name: "Open artifact" });
