@@ -299,7 +299,8 @@ export const ArtifactHtml = ({
       setStrip((showing) => showing ?? next);
       return;
     }
-    // A file in this PR's diff: purr goes there, out from under the expanded preview.
+    // A file in this PR (its diff, or the file view at one of its commits): purr goes there, out
+    // from under the expanded preview.
     setExpanded(false);
     followCommentLinkTarget(action.target);
   };

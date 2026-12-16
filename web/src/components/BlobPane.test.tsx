@@ -105,6 +105,32 @@ describe("BlobPane", () => {
       expect(screen.getByText("Binary file cannot be displayed in text viewer.")).toBeTruthy(),
     );
   });
+
+  // A blob link can cite a path that doesn't exist at its commit (spec §5.9): the server's 404
+  // shows as the pane's own error, with the file's header still there, never a dead pane.
+  it("says the file isn't at that commit when the path is missing there", async () => {
+    resetUi({ pr: testRef(1) });
+    const panelId = openBlobPanel("src/gone.ts", blobData.rev, 662);
+    const fetchMock = vi.fn().mockResolvedValue({
+      status: 404,
+      ok: false,
+      json: async () => ({ error: `file not found: src/gone.ts at ${blobData.rev}` }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithData(<BlobPane panelId={panelId} />, { session });
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          `Failed to load file at c1oid00: file not found: src/gone.ts at ${blobData.rev}`,
+        ),
+      ).toBeTruthy(),
+    );
+    expect(screen.getByText("src/gone.ts")).toBeTruthy();
+    expect(screen.queryByText("Loading historical snapshot…")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
 });
 
 const clickBefore = async (): Promise<void> => {

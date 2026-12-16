@@ -5354,8 +5354,8 @@ const clickCommentLink = (): boolean => {
 // which is exactly the shape a permalink into this PR would cite. An EXACT rev
 // match resolves whatever its length; the seven-character minimum in
 // `resolveCommentLink` governs abbreviated PREFIX matches only.
-const blobPermalink = (path: string, repo = "octo/purr"): string =>
-  `see https://github.com/${repo}/blob/c1oid/${path}#L42`;
+const blobPermalink = (path: string, repo = "octo/purr", rev = "c1oid"): string =>
+  `see https://github.com/${repo}/blob/${rev}/${path}#L42`;
 
 describe("CommentBody in-purr link navigation", () => {
   it("sends a blob permalink in this PR to the file and line, in-app", () => {
@@ -5367,11 +5367,51 @@ describe("CommentBody in-purr link navigation", () => {
     expect(useUi.getState().focusLine).toBe("RIGHT:42");
   });
 
+  it("opens a file the PR didn't change in the file view at that commit and line", async () => {
+    resetUi();
+    // No diff section to land on, so purr's read-only file view at the cited commit (§5.9).
+    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/absent.ts")} />);
+    expect(clickCommentLink()).toBe(false);
+    await waitFor(() =>
+      expect(useUi.getState().panels.panels).toContainEqual(
+        expect.objectContaining({ kind: "blob", path: "src/absent.ts", rev: "c1oid", line: 42 }),
+      ),
+    );
+  });
+
+  it("opens a file at the PR's base in the file view there, even one the PR changes", async () => {
+    resetUi();
+    renderWithData(
+      <CommentBody
+        incarnation={null}
+        text={blobPermalink("src/widget.ts", "octo/purr", "base-sha")}
+      />,
+    );
+    expect(clickCommentLink()).toBe(false);
+    await waitFor(() =>
+      expect(useUi.getState().panels.panels).toContainEqual(
+        expect.objectContaining({ kind: "blob", path: "src/widget.ts", rev: "base-sha", line: 42 }),
+      ),
+    );
+  });
+
+  it("leaves a modifier click on a file the PR didn't change to the browser", () => {
+    resetUi();
+    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/absent.ts")} />);
+    const link = document.querySelector("a")!;
+    expect(fireEvent.click(link, { bubbles: true, button: 0, metaKey: true })).toBe(true);
+    expect(useUi.getState().panels.panels.some((panel) => panel.kind === "blob")).toBe(false);
+  });
+
   it("leaves a link purr cannot service alone, so the browser follows it", () => {
     resetUi();
-    // Same shape, but a file absent from this PR's diff: there is no section to
-    // land on, so nothing may be intercepted.
-    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/absent.ts")} />);
+    // Same shape, but at a commit outside this PR: nothing may be intercepted.
+    renderWithData(
+      <CommentBody
+        incarnation={null}
+        text={blobPermalink("src/absent.ts", "octo/purr", "deadbeef0")}
+      />,
+    );
     expect(clickCommentLink()).toBe(true);
     expect(useUi.getState().focusLine).toBeNull();
   });
@@ -5389,7 +5429,12 @@ describe("CommentBody in-purr link navigation", () => {
 
   it("does not mark a link it will not handle", () => {
     resetUi();
-    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/absent.ts")} />);
+    renderWithData(
+      <CommentBody
+        incarnation={null}
+        text={blobPermalink("src/absent.ts", "octo/purr", "deadbeef0")}
+      />,
+    );
     expect(document.querySelector("a")?.classList.contains("in-purr-link")).toBe(false);
   });
 

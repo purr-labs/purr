@@ -4,7 +4,8 @@
 // Kept strictly pure: no React hooks, no DOM manipulation, and no store or query
 // subscriptions. Comment bodies are untrusted author input; every gate here acts
 // as a defensive boundary ensuring that only links purr can fully service (same
-// repo, known commit within the PR, modified file in the diff) are intercepted.
+// repo, a known commit of the PR or its base, a file in the diff or purr's file
+// view at that commit) are intercepted.
 //
 // Returning null is always the safe, default fallback — it signals to the click
 // handler not to preventDefault, allowing the browser to follow the real link
@@ -24,6 +25,11 @@ export interface CommentLinkContext {
   number?: number;
   /** Commit oids in this PR (full sha strings). */
   revs: readonly string[];
+  /**
+   * The PR's base oid (the session's `base`), or undefined while unknown. A blob link at the base
+   * opens purr's file view there; it is never a diff target, since no diff scope shows the base.
+   */
+  base: string | undefined;
   /** File paths present in this PR's diff. */
   paths: readonly string[];
   /**
@@ -44,6 +50,12 @@ const MIN_ABBREVIATED_REV = 7;
 
 export type CommentLinkTarget =
   | { kind: "file"; path: string; line: number | null }
+  /**
+   * A file at a revision with no diff section for it: one the PR didn't change at one of its
+   * commits, or any file at its base. Opens read-only in purr's file view (`viewFileAtCommit`).
+   * `rev` is the full oid the link's revision resolved to.
+   */
+  | { kind: "blob"; path: string; rev: string; line: number | null }
   /** A PR to open: the link as written, which the server resolves (`openPrFromText`). */
   | { kind: "pr"; text: string }
   | { kind: "conversation" };
@@ -115,9 +127,8 @@ export const resolveCommentLink = (
     }
 
     // Gate 5: Commit revision containment and uniqueness gate.
-    // A blob permalink targets a file at a specific commit. Purr's diff view only
-    // covers commits within this PR's commit range. A commit outside that range
-    // cannot be displayed in the diff viewer.
+    // A blob permalink targets a file at a specific commit. purr serves the PR's
+    // commits and its base; a commit outside them cannot be shown here.
     //
     // GitHub permalinks frequently use abbreviated commit SHAs. We accept either
     // an exact commit SHA match or a unique prefix match against `context.revs`.
@@ -127,7 +138,8 @@ export const resolveCommentLink = (
     // Oids are lowercase hex, but a hand-edited or copied permalink can carry
     // uppercase; comparing case-sensitively would silently drop a valid link.
     const rev = parsed.rev.toLowerCase();
-    const revs = context.revs.map((candidate) => candidate.toLowerCase());
+    const known = context.base === undefined ? context.revs : [...context.revs, context.base];
+    const revs = known.map((candidate) => candidate.toLowerCase());
 
     const exactMatches = revs.filter((candidate) => candidate === rev);
     // A unique prefix is not the same as an intentional one. git abbreviates to
@@ -141,17 +153,24 @@ export const resolveCommentLink = (
           ? []
           : revs.filter((candidate) => candidate.startsWith(rev));
 
-    if (matchingRevs.length !== 1) {
+    const [matched] = matchingRevs;
+    if (matchingRevs.length !== 1 || matched === undefined) {
       return null;
     }
 
-    // Gate 6: Diff file presence gate.
-    // Purr's diff pane only renders files modified as part of the pull request.
-    // If a permalink references an untouched file elsewhere in the repository,
-    // purr has no diff section for it. Refusing to intercept avoids a dead-end
-    // navigation and allows GitHub's full tree viewer to open instead.
-    if (!context.paths.includes(parsed.path)) {
-      return null;
+    // Gate 6: Diff file presence.
+    // Purr's diff pane only renders files modified as part of the pull request,
+    // and no diff scope shows the base. A file untouched at that commit, or any
+    // file at the base, has no diff section, so it opens in purr's read-only file
+    // view at the resolved commit instead (spec §5.9), at the cited start line.
+    const isBase = context.base !== undefined && matched === context.base.toLowerCase();
+    if (isBase || !context.paths.includes(parsed.path)) {
+      return {
+        kind: "blob",
+        path: parsed.path,
+        rev: matched,
+        line: parsed.startLine,
+      };
     }
 
     // Success: target the file in the active diff.

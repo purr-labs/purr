@@ -31,17 +31,25 @@ import { ArtifactHtml } from "./ArtifactHtml.tsx";
 import { ArtifactReader } from "./ArtifactReader.tsx";
 
 const REV = "1234abc".padEnd(40, "0");
+const BASE = "9876fed".padEnd(40, "0");
 
-const { openInBrowser, followCommentLinkTarget, openPrFromText, goToFileLine, linkContext } =
-  vi.hoisted(() => ({
-    openInBrowser: vi.fn((_url: string) => {}),
-    followCommentLinkTarget: vi.fn(),
-    openPrFromText: vi.fn((_text: string, _options?: unknown) => Promise.resolve()),
-    goToFileLine: vi.fn((_path: string, _line: number | null) => {}),
-    linkContext: {
-      current: null as CommentLinkContext | null,
-    },
-  }));
+const {
+  openInBrowser,
+  followCommentLinkTarget,
+  openPrFromText,
+  goToFileLine,
+  viewFileAtCommit,
+  linkContext,
+} = vi.hoisted(() => ({
+  openInBrowser: vi.fn((_url: string) => {}),
+  followCommentLinkTarget: vi.fn(),
+  openPrFromText: vi.fn((_text: string, _options?: unknown) => Promise.resolve()),
+  goToFileLine: vi.fn((_path: string, _line: number | null) => {}),
+  viewFileAtCommit: vi.fn((_path: string, _rev: string, _line?: number | null) => {}),
+  linkContext: {
+    current: null as CommentLinkContext | null,
+  },
+}));
 
 vi.mock("../../lib/openInBrowser.ts", () => ({ openInBrowser }));
 
@@ -51,6 +59,7 @@ vi.mock("../../actions.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../actions.ts")>()),
   openPrFromText,
   goToFileLine,
+  viewFileAtCommit,
 }));
 
 vi.mock("../RenderedMarkdown.tsx", async (importOriginal) => {
@@ -110,6 +119,7 @@ describe("ArtifactHtml", () => {
     followCommentLinkTarget.mockClear();
     openPrFromText.mockClear();
     goToFileLine.mockClear();
+    viewFileAtCommit.mockClear();
     linkContext.current = null;
   });
   afterEach(() => {
@@ -205,10 +215,32 @@ describe("ArtifactHtml", () => {
       repo: fixtureRef.repoPath,
       number: fixtureRef.number,
       revs: [REV],
+      base: BASE,
       paths: ["src/a.ts"],
       confirmedPulls: new Set(),
     };
   };
+
+  it("a blob link to a file the PR didn't change opens the file view without the strip", () => {
+    inThisPr();
+    renderHtml();
+    const frame = showPreview();
+    for (const [rev, short] of [
+      [REV, REV.slice(0, 7)],
+      [BASE, BASE.slice(0, 7)],
+    ] as const) {
+      post(
+        frame.contentWindow,
+        link(`https://github.com/${fixtureRef.repoPath}/blob/${short}/src/other.ts#L662-L670`),
+      );
+      expect(viewFileAtCommit).toHaveBeenLastCalledWith("src/other.ts", rev, 662);
+    }
+    expect(viewFileAtCommit).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/^Open .*\?$/)).toBeNull();
+    expect(goToFileLine).not.toHaveBeenCalled();
+    expect(openInBrowser).not.toHaveBeenCalled();
+    expect(openPrFromText).not.toHaveBeenCalled();
+  });
 
   it("an in-PR blob link navigates without the strip", () => {
     inThisPr();

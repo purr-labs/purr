@@ -10,7 +10,7 @@ import {
 } from "react";
 import { markdownBlock } from "../markdown.ts";
 import { useFootnoteBlock } from "../lib/useFootnoteBlock.ts";
-import { goToFileLine, openPrFromText } from "../actions.ts";
+import { goToFileLine, openPrFromText, viewFileAtCommit } from "../actions.ts";
 import {
   resolveCommentLink,
   type CommentLinkContext,
@@ -44,6 +44,8 @@ export const followCommentLinkTarget = (
     );
   } else if (target.kind === "file") {
     goToFileLine(target.path, target.line);
+  } else if (target.kind === "blob") {
+    viewFileAtCommit(target.path, target.rev, target.line);
   }
 };
 
@@ -54,7 +56,7 @@ export const followCommentLinkTarget = (
  * The anchor keeps its real href throughout — this only ever calls
  * `preventDefault` when `resolveCommentLink` returns a target it can honour.
  * Every other case (another host, an unparseable URL, another repository, a
- * revision outside this PR, a file not in the diff, no routed PR at all) simply
+ * revision outside this PR and its base, no routed PR at all) simply
  * falls through and the browser follows the link, which is why there is no
  * failure path to design for here.
  *
@@ -82,7 +84,7 @@ export const handleCommentLinkClick = (
     return;
   }
 
-  if (target.kind === "file") {
+  if (target.kind === "file" || target.kind === "blob") {
     // A modifier click has no in-app "new tab for a file", so let the browser
     // honour what the reader actually asked for.
     if (wantsNewTab) return;

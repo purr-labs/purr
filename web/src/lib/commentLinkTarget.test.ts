@@ -19,6 +19,7 @@ const ctx = (overrides: Partial<CommentLinkContext> = {}): CommentLinkContext =>
   number: 194,
   revs: ["aaa1110000000000000000000000000000000000", "bbb2220000000000000000000000000000000000"],
   paths: ["src/a.ts", "web/src/b.tsx"],
+  base: "ccc3330000000000000000000000000000000000",
   confirmedPulls: new Set<string>(),
   ...overrides,
 });
@@ -79,8 +80,73 @@ describe("resolveCommentLink", () => {
       expect(resolveCommentLink(url.blob("deadbeef0", "src/a.ts", "#L1"), ctx())).toBeNull();
     });
 
-    it("refuses a file that is not in the diff", () => {
-      expect(resolveCommentLink(url.blob("aaa1110", "src/never.ts", "#L1"), ctx())).toBeNull();
+    it("opens a file the PR didn't change in the file view, at the full oid and start line", () => {
+      // No diff section to land on, so purr's read-only file view at that commit (spec §5.9).
+      expect(resolveCommentLink(url.blob("aaa1110", "src/never.ts", "#L662-L670"), ctx())).toEqual({
+        kind: "blob",
+        path: "src/never.ts",
+        rev: "aaa1110000000000000000000000000000000000",
+        line: 662,
+      });
+    });
+
+    it("opens an unchanged file at the full rev with no line when there is no anchor", () => {
+      const full = "bbb2220000000000000000000000000000000000";
+      expect(resolveCommentLink(url.blob(full, "README.md"), ctx())).toEqual({
+        kind: "blob",
+        path: "README.md",
+        rev: full,
+        line: null,
+      });
+    });
+
+    it("opens a file at the PR's base in the file view, changed by the PR or not", () => {
+      // The base is no diff scope: even a file the PR changes has no section showing it at the
+      // base, and the file view shows exactly the text the link cites.
+      const base = "cccc333000000000000000000000000000000000";
+      const context = ctx({ base });
+      for (const path of ["src/never.ts", "src/a.ts"]) {
+        expect(resolveCommentLink(url.blob("cccc333", path, "#L5"), context)).toEqual({
+          kind: "blob",
+          path,
+          rev: base,
+          line: 5,
+        });
+      }
+    });
+
+    it("keeps the base out of the match when the session has none yet", () => {
+      expect(
+        resolveCommentLink(url.blob("cccc333", "src/never.ts", "#L5"), ctx({ base: undefined })),
+      ).toBeNull();
+    });
+
+    it("refuses an unchanged file at a prefix shared by a commit and the base", () => {
+      const context = ctx({
+        revs: ["abc1111aaaaaaaaaaaa"],
+        base: "abc1111bbbbbbbbbbbb",
+      });
+      expect(resolveCommentLink(url.blob("abc1111", "src/never.ts", "#L1"), context)).toBeNull();
+    });
+
+    it("refuses an unchanged file at a rev outside this PR", () => {
+      expect(resolveCommentLink(url.blob("deadbeef0", "src/never.ts", "#L1"), ctx())).toBeNull();
+    });
+
+    it("refuses an unchanged file at an ambiguous short rev", () => {
+      const context = ctx({ revs: ["abc1111aaaaaaaaaaaa", "abc1111bbbbbbbbbbbb"] });
+      expect(resolveCommentLink(url.blob("abc1111", "src/never.ts", "#L1"), context)).toBeNull();
+    });
+
+    it("refuses an unchanged file in another repository", () => {
+      const other = "https://github.com/other/repo/blob/aaa1110/src/never.ts#L1";
+      expect(resolveCommentLink(other, ctx())).toBeNull();
+    });
+
+    it("leaves a /tree/ link to the browser", () => {
+      expect(
+        resolveCommentLink("https://github.com/faux-org/demo/tree/aaa1110/src", ctx()),
+      ).toBeNull();
     });
 
     it("refuses an ambiguous short rev", () => {
@@ -216,13 +282,13 @@ describe("resolveCommentLink", () => {
       ).toEqual({ kind: "file", path: "src/a.ts", line: 3 });
     });
 
-    it("leaves an origin issue and an origin blob outside the diff to the browser", () => {
+    it("leaves an origin issue to the browser and opens an origin blob outside the diff", () => {
       expect(
         resolveCommentLink(`${ENTERPRISE}/faux-org/demo/issues/12`, onEnterprise()),
       ).toBeNull();
       expect(
         resolveCommentLink(`${ENTERPRISE}/faux-org/demo/blob/aaa1110/src/never.ts`, onEnterprise()),
-      ).toBeNull();
+      ).toMatchObject({ kind: "blob", path: "src/never.ts" });
     });
 
     it("never opens a link to another host as a local PR with the same coordinates", () => {

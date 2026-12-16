@@ -381,6 +381,7 @@ export const useCommentLinkContext = (): CommentLinkContext => {
   const session = useSession();
   const origin = useContext(WebOriginContext) ?? undefined;
   const commits = session.data?.commits;
+  const base = session.data?.base;
   const headFiles = session.data?.headFiles;
   const confirmedPulls = useConfirmedPulls(repo);
   return useMemo(
@@ -389,10 +390,11 @@ export const useCommentLinkContext = (): CommentLinkContext => {
       repo,
       number: pr?.number,
       revs: commits?.map((commit) => commit.oid) ?? [],
+      base,
       paths: headFiles?.map((file) => file.path) ?? [],
       confirmedPulls,
     }),
-    [origin, repo, pr?.number, commits, headFiles, confirmedPulls],
+    [origin, repo, pr?.number, commits, base, headFiles, confirmedPulls],
   );
 };
 
