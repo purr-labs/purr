@@ -146,8 +146,8 @@ export function UiGallery(): ReactNode {
                 </HStack>
               ))}
               <HStack gap="3">
-                <span className={labelCellClass}>pill / xs</span>
-                <Button variant="ghost" size="xs" shape="pill" aria-label="Syntax help">
+                <span className={labelCellClass}>pill / sm</span>
+                <Button variant="ghost" size="sm" shape="pill" aria-label="Syntax help">
                   ?
                 </Button>
                 <IconButton variant="ghost" aria-label="Search" icon={<Search size={14} />} />

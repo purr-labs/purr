@@ -92,7 +92,7 @@ export const ArtifactsSummaryCard = (): ReactNode => {
         <div role="heading" aria-level={3} className={classes.title}>
           Artifacts
         </div>
-        <Button variant="ghost" size="xs" onClick={() => setExpanded((v) => !v)}>
+        <Button variant="ghost" size="sm" onClick={() => setExpanded((v) => !v)}>
           {expanded ? "hide" : "show"}
         </Button>
       </div>
@@ -117,7 +117,7 @@ export const ArtifactsSummaryCard = (): ReactNode => {
             ))}
           </ul>
           <div className={classes.foot}>
-            <Button variant="ghost" size="xs" onClick={() => setInspectorTab("artifacts")}>
+            <Button variant="ghost" size="sm" onClick={() => setInspectorTab("artifacts")}>
               View all artifacts
             </Button>
           </div>

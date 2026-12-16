@@ -328,6 +328,22 @@ describe("ArtifactReader", () => {
     expect(await screen.findByText("This artifact is empty.")).toBeTruthy();
   });
 
+  // The `xs` size is the 22px icon square: text in it overflows ("Current commitcf77309").
+  it("its text buttons, the commit chip and every notice's, use the text size", async () => {
+    const view = renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "Body")] });
+    const chip = await screen.findByRole("button", { name: "Review commit 0ef5e5f" });
+    expect(chip.getAttribute("data-size")).toBe("sm");
+    expect(
+      screen.getByRole("button", { name: "View latest version" }).getAttribute("data-size"),
+    ).toBe("sm");
+    view.unmount();
+    renderReader(twoVersions(), { content: [markdownContent(FP_SEL, null, { tooLarge: true })] });
+    expect(await screen.findByText(/Too large to show here/)).toBeTruthy();
+    const github = screen.getAllByRole("button", { name: "Open on GitHub" });
+    expect(github).toHaveLength(2);
+    for (const button of github) expect(button.getAttribute("data-size")).toBe("sm");
+  });
+
   it("too large and unsupported have their notices", async () => {
     const view = renderReader(twoVersions(), {
       content: [markdownContent(FP_SEL, null, { tooLarge: true })],

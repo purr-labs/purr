@@ -104,6 +104,11 @@ const artifactRow = (name) => [...document.querySelectorAll("[data-artifact-key]
 const reader = () => document.querySelector('section[aria-label="Open artifact"]');
 const readerTitle = () => reader()?.querySelector('[role="heading"][aria-level="4"]')?.textContent ?? "";
 const showAll = () => [...(reader()?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim().startsWith("Show all"));
+/**
+ * Throws when the artifact list scrolls sideways: a control wider than its box (a text button in
+ * the 22px xs icon square, item 5) pushes the list's scroll width past its client width.
+ */
+const assertNoListOverflow = (where) => { const sc = document.querySelector("[data-artifact-list-scroll]"); if (!sc) throw new Error("no artifact list at " + where); if (sc.scrollWidth > sc.clientWidth) throw new Error("the artifact list overflows sideways at " + where + ": scrollWidth " + sc.scrollWidth + " > clientWidth " + sc.clientWidth); };
 const openArtifactsTab = async () => { await until(() => artifactsTab()); if (artifactsTab().getAttribute("aria-selected") !== "true") artifactsTab().click(); await until(() => artifactList() && !artifactList().hasAttribute("aria-busy")); };
 /** Opens the named artifact from the list; resolves once its body has rendered (ready). */
 const openArtifact = async (name, ready) => { await until(() => artifactRow(name)); const row = artifactRow(name); if (row.getAttribute("aria-current") !== "true") row.click(); await until(() => readerTitle().includes(name) && ready()); };
@@ -1396,6 +1401,7 @@ export const SCENARIOS = [
           const toggle = () => document.getElementById("insp-toggle");
           await window.__driftChange("open", async () => { toggle().click(); await until(() => artifactsTab()); });
           await window.__driftChange("tab", () => openArtifactsTab());
+          assertNoListOverflow("the default Inspector width (" + document.querySelector("aside[data-inspector]").getBoundingClientRect().width + "px)");
           await window.__driftChange("reader", () => openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll()));`);
         const before = await page(
           String.raw`return document.querySelector("aside[data-inspector]").getBoundingClientRect().width;`,
@@ -1407,6 +1413,11 @@ export const SCENARIOS = [
         if (widened < before + 100)
           throw new Error(`the drag did not resize the Inspector: ${before} -> ${widened}`);
         await drag("narrow", 80);
+        // To the Inspector's minimum width, where the list's filter row is tightest.
+        await drag("narrowest", 400);
+        await page(
+          String.raw`assertNoListOverflow("the narrowest Inspector (" + document.querySelector("aside[data-inspector]").getBoundingClientRect().width + "px)");`,
+        );
         await page(String.raw`
           await window.__driftChange("reset", async () => { document.querySelector('[data-resize-handle="inspector"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await wait(100); });
           const toggle = () => document.getElementById("insp-toggle");

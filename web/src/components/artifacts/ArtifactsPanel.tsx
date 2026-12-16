@@ -170,7 +170,7 @@ export const ArtifactsPanel = (): ReactNode => {
               {artifactsPage !== undefined && (
                 <>
                   {" · "}
-                  <Button variant="ghost" size="xs" onClick={() => openInBrowser(artifactsPage)}>
+                  <Button variant="ghost" size="sm" onClick={() => openInBrowser(artifactsPage)}>
                     Open on GitHub
                   </Button>
                 </>
@@ -219,7 +219,9 @@ export const ArtifactsPanel = (): ReactNode => {
           Artifacts
         </div>
       </header>
-      <div className={classes.list}>{body}</div>
+      <div data-artifact-list-scroll="" className={classes.list}>
+        {body}
+      </div>
       {reader}
     </section>
   );

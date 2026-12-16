@@ -164,7 +164,7 @@ const GuardedFrame = ({
           <span aria-hidden="true">·</span>
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             onClick={() => {
               loads.current = 0;
               setNavigatedAway(false);
@@ -223,7 +223,7 @@ const LinkStrip = ({
       <span className={stripTextClass}>Open {href}?</span>
       <Button
         variant="ghost"
-        size="xs"
+        size="sm"
         onClick={() => {
           openInBrowser(href);
           onDone();
@@ -234,7 +234,7 @@ const LinkStrip = ({
       {openInPurr && (
         <Button
           variant="ghost"
-          size="xs"
+          size="sm"
           onClick={() => {
             onOpenInPurr();
             followCommentLinkTarget({ kind: "pr", text: href });
@@ -244,7 +244,7 @@ const LinkStrip = ({
           Open in purr
         </Button>
       )}
-      <Button variant="ghost" size="xs" onClick={onDone}>
+      <Button variant="ghost" size="sm" onClick={onDone}>
         Dismiss
       </Button>
     </span>

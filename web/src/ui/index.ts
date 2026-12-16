@@ -29,6 +29,7 @@ export {
   type ButtonSize,
   type ButtonVariant,
   type IconButtonProps,
+  type IconButtonSize,
 } from "./Button/Button.tsx";
 export {
   Chip,

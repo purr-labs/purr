@@ -171,6 +171,12 @@ describe("ArtifactsSummaryCard", () => {
     expect(screen.queryByRole("region", { name: "Artifacts" })).toBeNull();
   });
 
+  it("its text buttons use the text size", () => {
+    renderCard(FOUR);
+    for (const name of ["hide", "View all artifacts"])
+      expect(screen.getByRole("button", { name }).getAttribute("data-size")).toBe("sm");
+  });
+
   it("View all artifacts opens the tab", () => {
     useUi.setState({ inspector: { open: true, tab: "convo" } });
     renderCard(FOUR);

@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { MenuRoot, MenuTrigger } from "../Menu/Menu.tsx";
 import { Button, IconButton } from "./Button.tsx";
 
 describe("Button primitive (Panda recipe, sealed API)", () => {
@@ -54,20 +55,93 @@ describe("Button primitive (Panda recipe, sealed API)", () => {
     expect(btn.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("supports sm and xs pill sizes", () => {
+  it("supports the sm text size and the xs icon square", () => {
     const { rerender } = render(<Button size="sm">Small</Button>);
     let btn = screen.getByRole("button", { name: "Small" });
     expect(btn.getAttribute("data-size")).toBe("sm");
     expect(btn.className).toContain("ui-btn--size_sm");
 
-    rerender(
-      <Button variant="ghost" size="xs" shape="pill" aria-label="Help">
-        ?
-      </Button>,
-    );
-    btn = screen.getByRole("button", { name: "Help" });
+    rerender(<IconButton variant="ghost" size="xs" aria-label="Close" icon={<span>x</span>} />);
+    btn = screen.getByRole("button", { name: "Close" });
     expect(btn.getAttribute("data-size")).toBe("xs");
     expect(btn.className).toContain("ui-btn--size_xs");
-    expect(btn.className).toContain("ui-btn--shape_pill");
+  });
+
+  // `xs` is the fixed 22px icon square with no padding: text in it overflows its box. These are
+  // compile-time checks (`bun run typecheck` covers this file); each line must stay an error.
+  it("xs takes no text: a type error on every path that could put text in it", () => {
+    const icon = <span>x</span>;
+    // Each directive sits on the line of the prop it rejects, so formatting cannot move it.
+    const typeErrors = [
+      <Button
+        // @ts-expect-error -- a text Button has no xs.
+        size="xs"
+      >
+        Open
+      </Button>,
+      <Button
+        // @ts-expect-error -- not even with a label: the text still overflows.
+        size="xs"
+        aria-label="Help"
+      >
+        ?
+      </Button>,
+      // @ts-expect-error -- an icon-only xs needs its aria-label.
+      <IconButton size="xs" icon={icon} />,
+      // @ts-expect-error -- and takes no children beside its icon.
+      <IconButton size="xs" aria-label="Close" icon={icon}>
+        Close
+      </IconButton>,
+      // A menu trigger's `render` element, the text inside it.
+      <MenuRoot>
+        <MenuTrigger
+          render={
+            <Button
+              // @ts-expect-error -- the element is a text Button, which has no xs.
+              size="xs"
+              aria-label="Author: all"
+            >
+              Any author
+            </Button>
+          }
+        />
+      </MenuRoot>,
+      // A menu trigger's `render` element, the text as the trigger's own children.
+      <MenuRoot>
+        <MenuTrigger
+          render={
+            <Button
+              // @ts-expect-error -- the same element with the text outside it.
+              size="xs"
+            />
+          }
+        >
+          Any author
+        </MenuTrigger>
+      </MenuRoot>,
+      // A menu trigger's `render` function.
+      <MenuRoot>
+        <MenuTrigger
+          render={(props) => (
+            <Button
+              {...props}
+              // @ts-expect-error -- the function's Button is a text Button too.
+              size="xs"
+            />
+          )}
+        >
+          Any author
+        </MenuTrigger>
+      </MenuRoot>,
+    ];
+    const allowed = [
+      <Button size="sm">Open</Button>,
+      <IconButton size="xs" aria-label="Close" icon={icon} />,
+      <MenuRoot>
+        <MenuTrigger render={<IconButton size="xs" aria-label="More" icon={icon} />} />
+      </MenuRoot>,
+    ];
+    expect(typeErrors).toHaveLength(7);
+    expect(allowed).toHaveLength(3);
   });
 });

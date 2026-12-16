@@ -247,7 +247,7 @@ const AuthorFilter = ({
   <MenuRoot>
     <MenuTrigger
       render={
-        <Button variant="ghost" size="xs" aria-label={`Author: ${value ?? "all"}`}>
+        <Button variant="ghost" size="sm" aria-label={`Author: ${value ?? "all"}`}>
           {value ?? "Any author"}
           <ChevronDown size={12} aria-hidden="true" />
         </Button>

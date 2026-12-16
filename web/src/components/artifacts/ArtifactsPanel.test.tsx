@@ -207,6 +207,16 @@ describe("ArtifactsPanel", () => {
     );
   });
 
+  it("the truncated notice's Open on GitHub uses the text size", async () => {
+    renderPanel(
+      makeArtifactsPayload([makeArtifact({ selected: makeArtifactVersion() })], {
+        truncated: true,
+      }),
+    );
+    const button = await screen.findByRole("button", { name: "Open on GitHub" });
+    expect(button.getAttribute("data-size")).toBe("sm");
+  });
+
   it("first artifact of the top group opens on tab open", async () => {
     renderPanel(
       makeArtifactsPayload([
@@ -413,6 +423,14 @@ describe("ArtifactsPanel", () => {
       fireEvent.click(within(formats).getByRole("radio", { name: "HTML" }));
       expect(screen.queryByRole("button", { name: /Coverage report/ })).toBeNull();
       expect(screen.getByRole("button", { name: /Bundle size/ })).toBeTruthy();
+    });
+
+    // Its text in the 22px `xs` icon square overflowed the list sideways (item 5).
+    it("the author menu's trigger uses the text size", async () => {
+      renderPanel(list);
+      const trigger = await screen.findByRole("button", { name: "Author: all" });
+      expect(trigger.textContent).toContain("Any author");
+      expect(trigger.getAttribute("data-size")).toBe("sm");
     });
 
     it("author narrows the rows", async () => {

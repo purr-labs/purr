@@ -242,6 +242,19 @@ describe("ArtifactHtml", () => {
     expect(openInBrowser).not.toHaveBeenCalled();
   });
 
+  // The `xs` size is the 22px icon square: text in it overflows ("OpenDismiss").
+  it("the strip's and the navigate-away notice's buttons use the text size", () => {
+    inThisPr();
+    renderHtml();
+    const frame = showPreview();
+    post(frame.contentWindow, link(`https://github.com/${fixtureRef.repoPath}/pull/99`));
+    for (const name of ["Open", "Open in purr", "Dismiss"])
+      expect(screen.getByRole("button", { name }).getAttribute("data-size")).toBe("sm");
+    fireEvent.load(frame);
+    fireEvent.load(frame);
+    expect(screen.getByRole("button", { name: "Reload" }).getAttribute("data-size")).toBe("sm");
+  });
+
   it("a burst of 50 other-PR links navigates nowhere and keeps the first strip", () => {
     inThisPr();
     renderHtml();

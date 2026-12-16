@@ -22,7 +22,7 @@ import {
   type ArtifactsPayload,
 } from "@purr/api-types";
 
-import { Button, EmptyState, IconButton, Notice, Text } from "@/ui";
+import { Button, Chip, EmptyState, IconButton, Notice, Text } from "@/ui";
 import { selectCommit } from "../../actions.ts";
 import { ApiError, incarnationOf } from "../../api.ts";
 import { missingEvidence, relationSentence, shortOid } from "../../lib/artifacts.ts";
@@ -120,7 +120,7 @@ const GithubNotice = ({ text, webUrl }: { text: string; webUrl: string | null })
       {webUrl !== null && (
         <>
           {" · "}
-          <Button variant="ghost" size="xs" onClick={() => openInBrowser(webUrl)}>
+          <Button variant="ghost" size="sm" onClick={() => openInBrowser(webUrl)}>
             Open on GitHub
           </Button>
         </>
@@ -313,11 +313,14 @@ const ReaderBody = ({
         {chipRevision !== null && (
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             aria-label={`Review commit ${shortOid(chipRevision)}`}
             onClick={() => selectCommit(chipRevision)}
           >
-            {shortOid(chipRevision)}
+            {/* The chip reads as the commit; the sm Button around it is the control. */}
+            <Chip mono interactive>
+              {shortOid(chipRevision)}
+            </Chip>
           </Button>
         )}
       </div>
@@ -340,7 +343,7 @@ const ReaderBody = ({
                 : `A newer version exists (for ${shortOid(newest.revision)})`}
             </span>
             <span aria-hidden="true">·</span>
-            <Button variant="ghost" size="xs" onClick={() => onShow("newest")}>
+            <Button variant="ghost" size="sm" onClick={() => onShow("newest")}>
               View latest version
             </Button>
           </span>

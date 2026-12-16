@@ -3,21 +3,35 @@ import { css } from "styled-system/css";
 import { button, type ButtonVariantProps } from "styled-system/recipes";
 
 export type ButtonVariant = NonNullable<ButtonVariantProps["variant"]>;
-export type ButtonSize = NonNullable<ButtonVariantProps["size"]>;
+/**
+ * Every size the recipe has. `xs` is the fixed 22px icon square (no padding, so text in it
+ * overflows): only `IconButton` takes it, with its required icon and `aria-label`.
+ */
+export type IconButtonSize = NonNullable<ButtonVariantProps["size"]>;
+/** The sizes a button with text takes: `xs` is not one (see `IconButtonSize`). */
+export type ButtonSize = Exclude<IconButtonSize, "xs">;
 export type ButtonShape = NonNullable<ButtonVariantProps["shape"]>;
 
-export interface ButtonProps extends Omit<
+interface ButtonBaseProps extends Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
   "className" | "style"
 > {
   variant?: ButtonVariant;
-  size?: ButtonSize;
   shape?: ButtonShape;
   icon?: boolean;
   pressed?: boolean;
   children?: ReactNode;
   /** React 19 passes ref as a prop; `...rest` hands it to the <button>. */
   ref?: Ref<HTMLButtonElement>;
+}
+
+export interface ButtonProps extends ButtonBaseProps {
+  /**
+   * A text size. The type has no `xs`, so a `<Button size="xs">` is a type error wherever it is
+   * written: directly, or as a menu or popover trigger's `render` element. An icon-only `xs`
+   * control is an `IconButton`.
+   */
+  size?: ButtonSize;
 }
 
 const iconSlotClass = css({
@@ -27,7 +41,8 @@ const iconSlotClass = css({
   justifyContent: "center",
 });
 
-export function Button({
+/** The one renderer behind `Button` and `IconButton`; it takes every size, so it stays private. */
+function ButtonBase({
   variant = "default",
   size = "md",
   shape = "default",
@@ -36,7 +51,7 @@ export function Button({
   type = "button",
   children,
   ...rest
-}: ButtonProps) {
+}: ButtonBaseProps & { size?: IconButtonSize }) {
   return (
     <button
       type={type}
@@ -51,7 +66,13 @@ export function Button({
   );
 }
 
-export interface IconButtonProps extends Omit<ButtonProps, "icon" | "children"> {
+export function Button(props: ButtonProps) {
+  return <ButtonBase {...props} />;
+}
+
+export interface IconButtonProps extends Omit<ButtonBaseProps, "icon" | "children"> {
+  /** Any size, `xs` included: the icon is the content and `aria-label` names it. */
+  size?: IconButtonSize;
   "aria-label": string;
   icon: ReactNode;
   tooltip?: ReactNode;
@@ -64,10 +85,10 @@ export function IconButton({
   ...rest
 }: IconButtonProps) {
   return (
-    <Button aria-label={ariaLabel} icon {...rest}>
+    <ButtonBase aria-label={ariaLabel} icon {...rest}>
       <span data-button-icon="" className={iconSlotClass}>
         {icon}
       </span>
-    </Button>
+    </ButtonBase>
   );
 }

@@ -947,7 +947,7 @@ export const SearchPanel = (): ReactNode => {
         >
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             shape="pill"
             tabIndex={0}
             aria-label="Search syntax help"
