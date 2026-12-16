@@ -29,8 +29,15 @@ interface Minting {
   urls: string[];
 }
 
-/** Answers `asset-urls` by URL; records every request, mints included. */
-const server = (dispose: (url: string) => AssetUrlDisposition) => {
+/**
+ * Answers `asset-urls` by URL; records every request, mints included. Each mint is told apart
+ * (`?n=`) unless `deterministic`, which signs as the server does: a re-mint under the same
+ * binding answers the same URL.
+ */
+const server = (
+  dispose: (url: string) => AssetUrlDisposition,
+  { deterministic = false }: { deterministic?: boolean } = {},
+) => {
   const requests: string[] = [];
   const mints: Minting[] = [];
   /** The account each judging request named. */
@@ -53,7 +60,7 @@ const server = (dispose: (url: string) => AssetUrlDisposition) => {
         minted++;
         const urls = body.urls.map((url) => {
           const answer = dispose(url);
-          return answer.kind === "minted"
+          return answer.kind === "minted" && !deterministic
             ? { ...answer, url: `${answer.url}?n=${minted}` }
             : answer;
         });
@@ -255,6 +262,45 @@ describe("a comment's images", () => {
     });
     expect(net.mints).toHaveLength(2);
     expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
+  });
+
+  it("load a failed minted image again once when its re-mint answers the same URL, then show it as failed", async () => {
+    const net = server(byKind, { deterministic: true });
+    renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.hasAttribute("src")).toBe(true));
+    const failed = images()[0]!;
+    const src = failed.getAttribute("src");
+    fireEvent.error(failed);
+    await waitFor(() => expect(net.mints).toHaveLength(2));
+    // The same URL again: the body's HTML is unchanged, so the image must load again in a new
+    // element (an unchanged source asks the browser for nothing) rather than stay broken.
+    expect(images()).toHaveLength(1);
+    expect(images()[0]).not.toBe(failed);
+    expect(images()[0]?.getAttribute("src")).toBe(src);
+    expect(screen.queryByText(/Failed to load image/)).toBeNull();
+    fireEvent.error(images()[0]!);
+    expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(net.mints).toHaveLength(2);
+  });
+
+  it("load a failed minted image again only once, even before its re-mint answers", async () => {
+    const net = server(byKind, { deterministic: true });
+    renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.hasAttribute("src")).toBe(true));
+    fireEvent.error(images()[0]!);
+    fireEvent.error(images()[0]!);
+    expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(net.mints).toHaveLength(2);
   });
 });
 

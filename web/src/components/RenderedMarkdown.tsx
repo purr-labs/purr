@@ -176,8 +176,19 @@ export const RenderedMarkdown = ({
     const handleError = (e: Event): void => {
       const target = e.target;
       if (target instanceof HTMLImageElement && target.classList.contains("comment-image")) {
-        // A minted image is asked for once more before it shows as failed.
-        if (retryImageRef.current(target.getAttribute("src") ?? "")) return;
+        // A minted image is asked for once more, then loads again once before it shows as
+        // failed. A re-mint under the same binding answers the same URL (signing is
+        // deterministic), so the HTML doesn't change: the image loads again in a new element
+        // (an unchanged source asks the browser for nothing). The mark rides on the element and
+        // lives as long as this HTML; new HTML (a new binding's sources) starts over.
+        if (!target.dataset.reloaded && retryImageRef.current(target.getAttribute("src") ?? "")) {
+          const again = target.cloneNode(false);
+          if (again instanceof HTMLImageElement) {
+            again.dataset.reloaded = "true";
+            target.replaceWith(again);
+          }
+          return;
+        }
         if (!target.dataset.hasError) {
           target.dataset.hasError = "true";
           const altText = target.alt ? ` "${target.alt}"` : "";
