@@ -53,6 +53,12 @@ const renderPanel = (head?: ArtifactsPayload) => {
   });
 };
 
+/** Closes the reader the tab opened on, so the full list shows (spec §5.4: no artifact open). */
+const closeReader = async (): Promise<void> => {
+  fireEvent.click(await screen.findByRole("button", { name: "Close artifact" }));
+  await screen.findByRole("group", { name: "Artifact list" });
+};
+
 describe("ArtifactsPanel", () => {
   beforeEach(() => {
     resetUi({ pr: fixtureRef, booted: true, scope: "head" });
@@ -166,6 +172,7 @@ describe("ArtifactsPanel", () => {
         { commit: C, displayedHead: HEAD },
       ),
     );
+    await closeReader();
     const group = await screen.findByRole("region", { name: "No version for this commit" });
     expect(
       within(group).getByText("No version for c1f7f3f · last published for 0ef5e5f"),
@@ -184,6 +191,7 @@ describe("ArtifactsPanel", () => {
         }),
       ]),
     );
+    await closeReader();
     const row = await screen.findByRole("button", { name: /Bundle size/ });
     expect(within(row).getByText("Current commit")).toBeTruthy();
     expect(within(row).getByText("size-bot")).toBeTruthy();
@@ -199,6 +207,7 @@ describe("ArtifactsPanel", () => {
         truncated: true,
       }),
     );
+    await closeReader();
     fireEvent.click(await screen.findByRole("button", { name: "Open on GitHub" }));
     expect(open).toHaveBeenCalledWith(
       "https://github.com/octo/purr/pull/7/artifacts",
@@ -213,6 +222,7 @@ describe("ArtifactsPanel", () => {
         truncated: true,
       }),
     );
+    await closeReader();
     const button = await screen.findByRole("button", { name: "Open on GitHub" });
     expect(button.getAttribute("data-size")).toBe("sm");
   });
@@ -234,12 +244,16 @@ describe("ArtifactsPanel", () => {
     );
     const reader = await screen.findByRole("region", { name: "Open artifact" });
     expect(within(reader).getByText("Test report")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Test report/ }).getAttribute("aria-current")).toBe(
-      "true",
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Switch artifact: Test report, 1 of 2" }));
+    const pop = await screen.findByRole("dialog", { name: "Artifacts" });
+    expect(
+      within(pop)
+        .getByRole("button", { name: /Test report/ })
+        .getAttribute("aria-current"),
+    ).toBe("true");
 
     // Another artifact is another document: the reader is a new one.
-    fireEvent.click(screen.getByRole("button", { name: /PR summary/ }));
+    fireEvent.click(within(pop).getByRole("button", { name: /PR summary/ }));
     expect(
       within(screen.getByRole("region", { name: "Open artifact" })).getByText("PR summary"),
     ).toBeTruthy();
@@ -289,14 +303,21 @@ describe("ArtifactsPanel", () => {
     });
     const pending = pendingFetch();
     renderPanel(makeArtifactsPayload([row]));
-    const list = await screen.findByRole("group", { name: "Artifact list" });
-    expect(list.getAttribute("aria-busy")).toBeNull();
+    // The open artifact folds the list into the switcher's bar, which carries the list's cues.
+    const bar = await screen.findByRole("group", { name: "Artifact switcher" });
+    expect(bar.getAttribute("aria-busy")).toBeNull();
     expect(document.querySelector("[data-stale]")).toBeNull();
 
     act(() => useUi.setState({ scope: C2 }));
     await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(bar.getAttribute("aria-busy")).toBe("true");
+    expect(within(bar).getByText("1 of 1").closest("[data-stale]")).not.toBeNull();
+    // The list in the switcher's popover is busy, its relations marked.
+    fireEvent.click(within(bar).getByRole("button", { name: /^Switch artifact: Guide/ }));
+    const pop = await screen.findByRole("dialog", { name: "Artifacts" });
+    const list = within(pop).getByRole("group", { name: "Artifact list" });
     expect(list.getAttribute("aria-busy")).toBe("true");
-    const rowButton = screen.getByRole("button", { name: /Guide/ });
+    const rowButton = within(pop).getByRole("button", { name: /Guide/ });
     expect(within(rowButton).getByText("Outdated").closest("[data-stale]")).not.toBeNull();
     const reader = screen.getByRole("region", { name: "Open artifact" });
     expect(
@@ -309,6 +330,7 @@ describe("ArtifactsPanel", () => {
       pending.answer(makeArtifactsPayload([row], { commit: C2, displayedHead: HEAD }));
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
+    expect(bar.getAttribute("aria-busy")).toBeNull();
     expect(list.getAttribute("aria-busy")).toBeNull();
     expect(document.querySelector("[data-stale]")).toBeNull();
     expect(within(rowButton).getByText("From 0ef5e5f")).toBeTruthy();
@@ -323,8 +345,9 @@ describe("ArtifactsPanel", () => {
     const pending = pendingFetch();
     act(() => useUi.setState({ path: DIFF_PATH }));
     renderPanel(makeArtifactsPayload([row]));
-    const list = await screen.findByRole("group", { name: "Artifact list" });
-    expect(list.getAttribute("aria-busy")).toBeNull();
+    // The open artifact folds the list into the switcher's bar, which carries the list's cues.
+    const bar = await screen.findByRole("group", { name: "Artifact switcher" });
+    expect(bar.getAttribute("aria-busy")).toBeNull();
 
     // C2's diff of the shown file, observed (as the diff pane does) and in flight.
     let settle!: () => void;
@@ -348,8 +371,14 @@ describe("ArtifactsPanel", () => {
         .mocked(fetch)
         .mock.calls.filter(([url]) => typeof url === "string" && url.includes(`scope=${C2}`));
     expect(readsForC2()).toEqual([]);
+    expect(bar.getAttribute("aria-busy")).toBe("true");
+    expect(within(bar).getByText("1 of 1").closest("[data-stale]")).not.toBeNull();
+    // The list in the switcher's popover is busy, its relations marked.
+    fireEvent.click(within(bar).getByRole("button", { name: /^Switch artifact: Guide/ }));
+    const pop = await screen.findByRole("dialog", { name: "Artifacts" });
+    const list = within(pop).getByRole("group", { name: "Artifact list" });
     expect(list.getAttribute("aria-busy")).toBe("true");
-    const rowButton = screen.getByRole("button", { name: /Guide/ });
+    const rowButton = within(pop).getByRole("button", { name: /Guide/ });
     expect(within(rowButton).getByText("Outdated").closest("[data-stale]")).not.toBeNull();
     const reader = screen.getByRole("region", { name: "Open artifact" });
     expect(
@@ -367,6 +396,7 @@ describe("ArtifactsPanel", () => {
       pending.answer(makeArtifactsPayload([row], { commit: C2, displayedHead: HEAD }));
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
+    expect(bar.getAttribute("aria-busy")).toBeNull();
     expect(list.getAttribute("aria-busy")).toBeNull();
     expect(document.querySelector("[data-stale]")).toBeNull();
   });
@@ -383,6 +413,175 @@ describe("ArtifactsPanel", () => {
     act(() => useUi.setState({ pr: testRef(8) }));
     await waitFor(() => expect(screen.queryByRole("button", { name: /PR A report/ })).toBeNull());
     expect(screen.queryByRole("region", { name: "Open artifact" })).toBeNull();
+  });
+
+  describe("switcher", () => {
+    // Number order within a group, groups in their fixed order: This commit (Two, Three), PR-wide
+    // (One), No version for this commit (Four).
+    const list = makeArtifactsPayload([
+      makeArtifact({
+        key: "one",
+        number: 1,
+        selected: makeArtifactVersion({ title: "One", relation: "pr-wide" }),
+      }),
+      makeArtifact({
+        key: "three",
+        number: 3,
+        format: "html",
+        selected: makeArtifactVersion({ title: "Three" }),
+      }),
+      makeArtifact({ key: "two", number: 2, selected: makeArtifactVersion({ title: "Two" }) }),
+      makeArtifact({ key: "four", number: 4, newest: makeArtifactVersion({ title: "Four" }) }),
+    ]);
+    const ORDER = ["two", "three", "one", "four"];
+
+    const trigger = (name: string | RegExp = /^Switch artifact: /) =>
+      screen.findByRole("button", { name });
+    const popover = () => screen.findByRole("dialog", { name: "Artifacts" });
+    const readerTitle = () =>
+      within(screen.getByRole("region", { name: "Open artifact" })).getByRole("heading", {
+        level: 4,
+      }).textContent;
+    const rowKeys = (root: HTMLElement) =>
+      [...root.querySelectorAll("[data-artifact-key]")].map((row) =>
+        row.getAttribute("data-artifact-key"),
+      );
+
+    it("the bar replaces the list while an artifact is open; Close brings the full list back", async () => {
+      renderPanel(list);
+      const bar = await screen.findByRole("group", { name: "Artifact switcher" });
+      expect(
+        within(bar).getByRole("button", { name: "Switch artifact: Two, 1 of 4" }),
+      ).toBeTruthy();
+      expect(within(bar).getByText("Two")).toBeTruthy();
+      expect(within(bar).getByText("1 of 4")).toBeTruthy();
+      expect(within(bar).getByRole("img", { name: "Markdown" })).toBeTruthy();
+      expect(screen.queryByRole("group", { name: "Artifact list" })).toBeNull();
+      expect(document.querySelector("[data-artifact-key]")).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Close artifact" }));
+      const full = await screen.findByRole("group", { name: "Artifact list" });
+      expect(rowKeys(full)).toEqual(ORDER);
+      expect(screen.queryByRole("group", { name: "Artifact switcher" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Open artifact" })).toBeNull();
+    });
+
+    it("the trigger opens the same list in a popover, mounted only while open", async () => {
+      renderPanel(list);
+      const button = await trigger();
+      // Not in the document at all (a hidden list would still be in the DOM and cost its rows).
+      expect(document.querySelector("[data-artifact-key]")).toBeNull();
+      fireEvent.click(button);
+      const pop = await popover();
+      const inPop = within(pop).getByRole("group", { name: "Artifact list" });
+      expect(rowKeys(inPop)).toEqual(ORDER);
+      expect(within(pop).getByRole("textbox", { name: "Filter artifacts by name" })).toBeTruthy();
+      expect(within(pop).getByRole("group", { name: "Format" })).toBeTruthy();
+      // The open row shows as current.
+      expect(within(pop).getByRole("button", { name: /Two/ }).getAttribute("aria-current")).toBe(
+        "true",
+      );
+      expect(
+        within(pop).getByRole("button", { name: /Three/ }).getAttribute("aria-current"),
+      ).toBeNull();
+
+      fireEvent.keyDown(within(pop).getByRole("textbox", { name: "Filter artifacts by name" }), {
+        key: "Escape",
+      });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Artifacts" })).toBeNull());
+      expect(document.querySelector("[data-artifact-key]")).toBeNull();
+      expect(document.querySelector("[data-artifact-list-scroll]")).toBeNull();
+    });
+
+    it("picking a row opens that artifact and closes the popover", async () => {
+      renderPanel(list);
+      fireEvent.click(await trigger());
+      fireEvent.click(within(await popover()).getByRole("button", { name: /One/ }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Artifacts" })).toBeNull());
+      expect(await trigger("Switch artifact: One, 3 of 4")).toBeTruthy();
+      expect(readerTitle()).toBe("One");
+    });
+
+    it("Escape closes the popover and focus returns to the trigger", async () => {
+      renderPanel(list);
+      const button = await trigger();
+      fireEvent.click(button);
+      const input = within(await popover()).getByRole("textbox", {
+        name: "Filter artifacts by name",
+      });
+      input.focus();
+      fireEvent.keyDown(input, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Artifacts" })).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(button));
+      // The reader stays open: Escape in the popover is the popover's.
+      expect(readerTitle()).toBe("Two");
+    });
+
+    it("the filter persists across closing and reopening the popover", async () => {
+      renderPanel(list);
+      fireEvent.click(await trigger());
+      fireEvent.change(
+        within(await popover()).getByRole("textbox", { name: "Filter artifacts by name" }),
+        { target: { value: "thr" } },
+      );
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Artifacts" })).toBeNull());
+
+      fireEvent.click(await trigger());
+      const pop = await popover();
+      expect(within(pop).getByRole("textbox", { name: "Filter artifacts by name" })).toHaveProperty(
+        "value",
+        "thr",
+      );
+      expect(rowKeys(pop)).toEqual(["three"]);
+    });
+
+    it("the truncated notice sits above the popover's list", async () => {
+      renderPanel(makeArtifactsPayload(list.artifacts, { truncated: true }));
+      expect(screen.queryByText(/Some artifacts couldn't be loaded/)).toBeNull();
+      fireEvent.click(await trigger());
+      const pop = await popover();
+      const notice = within(pop).getByText(/Some artifacts couldn't be loaded/);
+      expect(
+        notice.compareDocumentPosition(within(pop).getByRole("group", { name: "Artifact list" })),
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+
+    it("‹ › step through the full grouped order, whatever the filter; the ends are disabled", async () => {
+      renderPanel(list);
+      await trigger("Switch artifact: Two, 1 of 4");
+      const previous = screen.getByRole("button", { name: "Previous artifact" });
+      const next = screen.getByRole("button", { name: "Next artifact" });
+      expect(previous.hasAttribute("disabled")).toBe(true);
+      expect(next.hasAttribute("disabled")).toBe(false);
+
+      // A filter that leaves only Four does not change what stepping walks.
+      fireEvent.click(await trigger());
+      fireEvent.change(
+        within(await popover()).getByRole("textbox", { name: "Filter artifacts by name" }),
+        { target: { value: "four" } },
+      );
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Artifacts" })).toBeNull());
+
+      fireEvent.click(next);
+      expect(await trigger("Switch artifact: Three, 2 of 4")).toBeTruthy();
+      expect(readerTitle()).toBe("Three");
+      expect(
+        within(screen.getByRole("group", { name: "Artifact switcher" })).getByRole("img", {
+          name: "HTML",
+        }),
+      ).toBeTruthy();
+      fireEvent.click(next);
+      expect(await trigger("Switch artifact: One, 3 of 4")).toBeTruthy();
+      fireEvent.click(next);
+      expect(await trigger("Switch artifact: Four, 4 of 4")).toBeTruthy();
+      expect(readerTitle()).toBe("Four");
+      expect(next.hasAttribute("disabled")).toBe(true);
+      expect(previous.hasAttribute("disabled")).toBe(false);
+      fireEvent.click(previous);
+      expect(await trigger("Switch artifact: One, 3 of 4")).toBeTruthy();
+    });
   });
 
   describe("filter", () => {
@@ -408,6 +607,7 @@ describe("ArtifactsPanel", () => {
 
     it("names narrow the rows; none left says 'No artifacts match your search'", async () => {
       renderPanel(list);
+      await closeReader();
       const input = await screen.findByRole("textbox", { name: "Filter artifacts by name" });
       fireEvent.change(input, { target: { value: "COVER" } });
       expect(screen.getByRole("button", { name: /Coverage report/ })).toBeTruthy();
@@ -419,6 +619,7 @@ describe("ArtifactsPanel", () => {
 
     it("format narrows the rows", async () => {
       renderPanel(list);
+      await closeReader();
       const formats = await screen.findByRole("group", { name: "Format" });
       fireEvent.click(within(formats).getByRole("radio", { name: "HTML" }));
       expect(screen.queryByRole("button", { name: /Coverage report/ })).toBeNull();
@@ -428,12 +629,14 @@ describe("ArtifactsPanel", () => {
     // Its text in the 22px `xs` icon square overflowed the list sideways (item 5).
     it("the author menu's trigger uses the text size", async () => {
       renderPanel(list);
+      await closeReader();
       const trigger = await screen.findByRole("button", { name: "Any author, author filter" });
       expect(trigger.getAttribute("data-size")).toBe("sm");
     });
 
     it("author narrows the rows", async () => {
       renderPanel(list);
+      await closeReader();
       fireEvent.click(await screen.findByRole("button", { name: "Any author, author filter" }));
       fireEvent.click(await screen.findByRole("menuitemradio", { name: "size-bot" }));
       await waitFor(() =>
@@ -446,6 +649,7 @@ describe("ArtifactsPanel", () => {
     // with the visible text; then it says what the control filters (a bare login says nothing).
     it("the author trigger's name is its visible text, then what it filters", async () => {
       renderPanel(list);
+      await closeReader();
       const trigger = await screen.findByRole("button", { name: "Any author, author filter" });
       expect(trigger.textContent).toBe("Any author");
       fireEvent.click(trigger);

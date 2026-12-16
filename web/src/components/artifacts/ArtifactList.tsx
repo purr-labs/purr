@@ -1,7 +1,7 @@
 // The Artifacts tab's rows: a compact filter bar (name, format, author) above the commit-aware
 // groups. Every relation and selection is the server's (spec §5.2); the rows only word it.
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { ChevronDown, FileCode, FileQuestion, FileText } from "lucide-react";
 import { css, sva } from "styled-system/css";
 import type {
@@ -120,6 +120,19 @@ const menuLayerClass = css({ zIndex: "popoverLayer" });
 
 type FormatChoice = "all" | Exclude<ArtifactFormat, "unsupported">;
 
+/**
+ * What the filter bar narrows the rows to. The panel owns it, so it outlives the switcher's
+ * popover, whose list mounts only while it is open (spec §5.4).
+ */
+export interface ArtifactFilter {
+  query: string;
+  format: FormatChoice;
+  /** undefined: every author. */
+  author: string | undefined;
+}
+
+export const NO_ARTIFACT_FILTER: ArtifactFilter = { query: "", format: "all", author: undefined };
+
 const FORMAT_OPTIONS: readonly SegmentedOption<FormatChoice>[] = [
   { value: "all", label: "All" },
   { value: "markdown", label: "Markdown" },
@@ -175,7 +188,7 @@ export const ArtifactByline = ({ version }: { version: ArtifactVersionRef }): Re
  */
 const staleClass = css({ opacity: "[0.55]" });
 
-const Judged = ({ stale, children }: { stale: boolean; children: ReactNode }): ReactNode =>
+export const Judged = ({ stale, children }: { stale: boolean; children: ReactNode }): ReactNode =>
   stale ? (
     <span data-stale="" className={staleClass}>
       {children}
@@ -283,13 +296,15 @@ const AuthorFilter = ({
 
 /**
  * The list's filter bar and groups. `openKey` is the artifact the panel shows; picking a row
- * opens it.
+ * opens it. `filter` is the panel's, changed through `onFilterChange`.
  */
 export const ArtifactList = ({
   payload,
   stale = false,
   openKey,
   onOpen,
+  filter,
+  onFilterChange,
 }: {
   payload: ArtifactsPayload;
   /**
@@ -299,10 +314,10 @@ export const ArtifactList = ({
   stale?: boolean;
   openKey: string | null;
   onOpen: (artifact: ArtifactSummary) => void;
+  filter: ArtifactFilter;
+  onFilterChange: (filter: ArtifactFilter) => void;
 }): ReactNode => {
-  const [query, setQuery] = useState("");
-  const [format, setFormat] = useState<FormatChoice>("all");
-  const [author, setAuthor] = useState<string | undefined>(undefined);
+  const { query, format, author } = filter;
   const authors = useMemo(() => artifactAuthors(payload.artifacts), [payload.artifacts]);
   const groups = useMemo(
     () =>
@@ -323,7 +338,7 @@ export const ArtifactList = ({
           placeholder="Filter by name"
           aria-label="Filter artifacts by name"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => onFilterChange({ ...filter, query: event.target.value })}
           noAutocorrect
         />
         <div className={classes.filterRow}>
@@ -331,11 +346,15 @@ export const ArtifactList = ({
             size="mini"
             aria-label="Format"
             value={format}
-            onValueChange={setFormat}
+            onValueChange={(next) => onFilterChange({ ...filter, format: next })}
             options={FORMAT_OPTIONS}
           />
           {(authors.length > 1 || author !== undefined) && (
-            <AuthorFilter authors={authors} value={author} onChange={setAuthor} />
+            <AuthorFilter
+              authors={authors}
+              value={author}
+              onChange={(next) => onFilterChange({ ...filter, author: next })}
+            />
           )}
         </div>
       </div>

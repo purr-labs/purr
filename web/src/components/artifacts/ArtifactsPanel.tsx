@@ -1,6 +1,7 @@
 // The Inspector's Artifacts tab: the PR's artifacts judged against the displayed commit (spec
 // §5.4), in the states that must not look alike (§5.8). The Inspector mounts one per PR (keyed by
-// its locator), so what is open and the filter start afresh for each PR.
+// its locator), so what is open and the filter start afresh for each PR. While an artifact is
+// open, the list folds into the switcher's bar and the reader takes the rest of the height.
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { css, sva } from "styled-system/css";
@@ -16,8 +17,9 @@ import { useWebUrl } from "../../queries/auth.ts";
 import { clearArtifactsOpenKey, selectDescribedPr, useUi } from "../../store.ts";
 import { isResponseRefusal, patHintOf, ResponseRefusalText } from "../ResponseRefusal.tsx";
 import { LoadingLine } from "../Spinner.tsx";
-import { ArtifactList } from "./ArtifactList.tsx";
+import { ArtifactList, NO_ARTIFACT_FILTER, type ArtifactFilter } from "./ArtifactList.tsx";
 import { ArtifactReader } from "./ArtifactReader.tsx";
+import { ArtifactSwitcher } from "./ArtifactSwitcher.tsx";
 
 /**
  * The open artifact. Which of its versions shows is derived from the row as it stands for the
@@ -83,6 +85,11 @@ export const ArtifactsPanel = (): ReactNode => {
   const [pick, setPick] = useState<OpenPick | "closed" | null>(null);
   // Stable, so the reader's memoized body (and an HTML frame's Escape handler) keeps its props.
   const closeReader = useCallback(() => setPick("closed"), []);
+  // The list's filter, here so it outlives the switcher's popover (its list mounts only while
+  // open) and carries between the popover and the full list.
+  const [filter, setFilter] = useState<ArtifactFilter>(NO_ARTIFACT_FILTER);
+  const openRow = (picked: ArtifactSummary): void =>
+    setPick({ key: picked.key, summary: picked, newestIn: null });
 
   // A Conversation card row's request to open one artifact (consumed once, below).
   const request = useUi((state) => state.artifactsOpenRequest);
@@ -118,6 +125,7 @@ export const ArtifactsPanel = (): ReactNode => {
   }, [foreignRequest, requestedKey, data, error, placeholder]);
 
   let body: ReactNode;
+  let switcher: ReactNode = null;
   let open: OpenPick | null = null;
   if (code === ARTIFACTS_UNAVAILABLE_CODE) {
     body = <EmptyState compact>Artifacts aren't available for this repository</EmptyState>;
@@ -161,7 +169,8 @@ export const ArtifactsPanel = (): ReactNode => {
       }
       open = pick;
     }
-    body = (
+    // The list: the full one with nothing open, else the switcher popover's.
+    const list = (onPick: (artifact: ArtifactSummary) => void): ReactNode => (
       <>
         {data.truncated && (
           <Notice>
@@ -187,11 +196,25 @@ export const ArtifactsPanel = (): ReactNode => {
             payload={data}
             stale={stale}
             openKey={open?.key ?? null}
-            onOpen={(picked) => setPick({ key: picked.key, summary: picked, newestIn: null })}
+            onOpen={onPick}
+            filter={filter}
+            onFilterChange={setFilter}
           />
         )}
       </>
     );
+    if (open === null) body = list(openRow);
+    else
+      switcher = (
+        <ArtifactSwitcher
+          payload={data}
+          stale={stale}
+          openKey={open.key}
+          openSummary={open.summary}
+          onOpen={openRow}
+          list={list}
+        />
+      );
   }
 
   const shown = open;
@@ -219,9 +242,11 @@ export const ArtifactsPanel = (): ReactNode => {
           Artifacts
         </div>
       </header>
-      <div data-artifact-list-scroll="" className={classes.list}>
-        {body}
-      </div>
+      {switcher ?? (
+        <div data-artifact-list-scroll="" className={classes.list}>
+          {body}
+        </div>
+      )}
       {reader}
     </section>
   );

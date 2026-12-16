@@ -104,6 +104,19 @@ const artifactsTab = () => document.querySelector('[role="tab"][aria-label^="Art
 const artifactList = () => document.querySelector('[role="group"][aria-label="Artifact list"]');
 const artifactRow = (name) => [...document.querySelectorAll("[data-artifact-key]")].find((b) => b.textContent.includes(name));
 const reader = () => document.querySelector('section[aria-label="Open artifact"]');
+/**
+ * While an artifact is open the list folds into the switcher's bar (spec §5.4): its trigger opens
+ * the same list in a popover, mounted only while open. The bar carries the list's busy and stale
+ * cues, so "the list" below is whichever of the two shows.
+ */
+const artifactSwitcher = () => document.querySelector('[role="group"][aria-label="Artifact switcher"]');
+const switcherTrigger = () => artifactSwitcher()?.querySelector('button[aria-label^="Switch artifact:"]') ?? null;
+const switcherPopover = () => document.querySelector('[role="dialog"][aria-label="Artifacts"]');
+const listOrBar = () => artifactList() ?? artifactSwitcher();
+/** Opens the switcher's popover; resolves once its list is in. */
+const openSwitcher = async () => { if (!artifactList()) { switcherTrigger().click(); await until(() => switcherPopover() && artifactList()); } };
+/** Escape from inside the popover; resolves once it is gone and focus is back on the trigger. */
+const closeSwitcher = async () => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await until(() => !switcherPopover() && document.activeElement === switcherTrigger()); };
 const readerTitle = () => reader()?.querySelector('[role="heading"][aria-level="4"]')?.textContent ?? "";
 const showAll = () => [...(reader()?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim().startsWith("Show all"));
 /**
@@ -117,9 +130,20 @@ const authorTrigger = () => document.querySelector('[data-artifact-list-scroll] 
 const pickAuthor = async (pick) => { await until(() => authorTrigger()); authorTrigger().click(); await until(() => document.querySelector('[role="menuitemradio"]')); const items = [...document.querySelectorAll('[role="menuitemradio"]')]; const item = pick === null ? items[0] : pick(items.slice(1).map((i) => i.textContent.trim())); const el = typeof item === "string" ? items.find((i) => i.textContent.trim() === item) : item; el.click(); const want = el.textContent.trim(); await until(() => authorTrigger().textContent.trim() === want && !document.querySelector('[role="menuitemradio"]')); };
 /** The longest login in the author menu: the widest the filter row gets. */
 const longestAuthor = (logins) => logins.reduce((a, b) => (b.length > a.length ? b : a));
-const openArtifactsTab = async () => { await until(() => artifactsTab()); if (artifactsTab().getAttribute("aria-selected") !== "true") artifactsTab().click(); await until(() => artifactList() && !artifactList().hasAttribute("aria-busy")); };
-/** Opens the named artifact from the list; resolves once its body has rendered (ready). */
-const openArtifact = async (name, ready) => { await until(() => artifactRow(name)); const row = artifactRow(name); if (row.getAttribute("aria-current") !== "true") row.click(); await until(() => readerTitle().includes(name) && ready()); };
+const openArtifactsTab = async () => { await until(() => artifactsTab()); if (artifactsTab().getAttribute("aria-selected") !== "true") artifactsTab().click(); await until(() => listOrBar() && !listOrBar().hasAttribute("aria-busy")); };
+/**
+ * Opens the named artifact from the list, or from the switcher's popover while another is open;
+ * resolves once its body has rendered (ready) and the popover is gone.
+ */
+const openArtifact = async (name, ready) => {
+  await until(() => artifactRow(name) || switcherTrigger());
+  const shown = (switcherTrigger()?.getAttribute("aria-label") ?? "").startsWith("Switch artifact: " + name + ",");
+  if (!shown && artifactRow(name)?.getAttribute("aria-current") !== "true") {
+    if (!artifactRow(name)) { await openSwitcher(); await until(() => artifactRow(name)); }
+    artifactRow(name).click();
+  }
+  await until(() => readerTitle().includes(name) && ready() && !switcherPopover());
+};
 /** Back to the Inspector's default (open, on Conversation), as every other scenario expects it. */
 const restoreInspector = async () => { const convo = document.querySelector('[role="tablist"][aria-label="Inspector tabs"] [role="tab"][aria-label^="Conversation"]'); if (convo && convo.getAttribute("aria-selected") !== "true") { convo.click(); await wait(300); } };
 const waitForObservationWindow = async (idleMs = 2000, timeoutMs = 25000) => {
@@ -293,7 +317,8 @@ const timeToColour =
  *   MutationObserver held through the whole step (a network gap can't end it early). Diff
  *   mutations are told apart by their place under `.diff`, so a replaced pane still counts.
  * - listReadyMs (tab open): the first frame at which the new scope's own list answer is in the
- *   cache, the list isn't busy and nothing in the panel is marked stale.
+ *   cache and the list's cues say so: with the log open, the list is folded into the switcher's
+ *   bar (spec §5.4), so it is the bar that must not be busy nor hold a stale mark (its "n of m").
  * - readerReadyMs (tab open, unbudgeted): the first frame at which the reader shows the log's
  *   version for the new scope (its heading names the commit).
  *
@@ -373,7 +398,7 @@ const commitStepping = ({ artifactsTab }) => String.raw`
             if (listAt === null) {
               // The list's own readiness: the reader's stale marks last until its own swap, which
               // readerReadyMs measures.
-              const list = artifactList();
+              const list = listOrBar();
               if (list && !list.hasAttribute("aria-busy") && !list.querySelector("[data-stale]") &&
                 window.__purrPerf.entries().some((e) => e.queryKey[2] === "artifacts" && e.queryKey[3] === "scope" && e.queryKey[4] === (scope ?? "head") && e.dataArrived)) listAt = now - t0;
             }
@@ -383,7 +408,7 @@ const commitStepping = ({ artifactsTab }) => String.raw`
         })() : Promise.resolve({ listAt: null, readerAt: null });
         await until(() => scopeOf() !== from, 5000);
         const { listAt, readerAt } = await ready;
-        await until(() => window.__purrPerf.fetching() === 0 && (!tabOpen || (artifactList() && !artifactList().hasAttribute("aria-busy"))));
+        await until(() => window.__purrPerf.fetching() === 0 && (!tabOpen || (listOrBar() && !listOrBar().hasAttribute("aria-busy"))));
         await quiet(root, 300);
         mo.disconnect(); order.disconnect();
         if (lastDiff === null) throw new Error("no diff mutation on the step to " + scopeOf());
@@ -1364,6 +1389,34 @@ export const SCENARIOS = [
           const drift = Math.abs(window.__driftAt() - before);
           window.__drift.max = Math.max(window.__drift.max, drift);
           window.__drift.steps.push(label + ":" + drift.toFixed(2));
+        };
+        // The switcher (spec §5.4) at the Inspector's current width: its bar and its popover's list
+        // never scroll sideways, and the popover overlays the reader without moving it (0 px: the
+        // reader's scrollTop and scroll extent are unchanged by opening and closing it).
+        // inPopover runs while the popover is open.
+        window.__checkSwitcher = async (where, inPopover) => {
+          const bar = artifactSwitcher();
+          if (!bar) throw new Error("no switcher bar at " + where);
+          if (bar.scrollWidth > bar.clientWidth) throw new Error("the switcher bar overflows sideways at " + where + ": scrollWidth " + bar.scrollWidth + " > clientWidth " + bar.clientWidth);
+          const r = reader();
+          r.scrollTop = Math.min(600, r.scrollHeight - r.clientHeight);
+          await quiet(r, 200);
+          if (r.scrollTop <= 0) throw new Error("the reader does not scroll at " + where);
+          const at = () => ({ top: r.scrollTop, height: r.scrollHeight });
+          const before = at();
+          const same = (label) => {
+            const now = at();
+            const moved = Math.max(Math.abs(now.top - before.top), Math.abs(now.height - before.height));
+            window.__drift.readerMax = Math.max(window.__drift.readerMax ?? 0, moved);
+            if (moved > 0) throw new Error("the switcher's popover moved the reader on " + label + " at " + where + ": scrollTop " + before.top + " -> " + now.top + ", scrollHeight " + before.height + " -> " + now.height);
+          };
+          await window.__driftChange("popover-open", openSwitcher);
+          same("open");
+          assertNoListOverflow(where + ", in the switcher's popover");
+          if (inPopover) await inPopover();
+          same("its use");
+          await window.__driftChange("popover-close", closeSwitcher);
+          same("close");
         };`);
       const handle = () =>
         page(String.raw`
@@ -1409,8 +1462,8 @@ export const SCENARIOS = [
           const toggle = () => document.getElementById("insp-toggle");
           await window.__driftChange("open", async () => { toggle().click(); await until(() => artifactsTab()); });
           await window.__driftChange("tab", () => openArtifactsTab());
-          assertNoListOverflow("the default Inspector width (" + document.querySelector("aside[data-inspector]").getBoundingClientRect().width + "px)");
-          await window.__driftChange("reader", () => openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll()));`);
+          await window.__driftChange("reader", () => openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll()));
+          await window.__checkSwitcher("the default Inspector width (" + document.querySelector("aside[data-inspector]").getBoundingClientRect().width + "px)");`);
         const before = await page(
           String.raw`return document.querySelector("aside[data-inspector]").getBoundingClientRect().width;`,
         );
@@ -1427,13 +1480,16 @@ export const SCENARIOS = [
         await page(String.raw`
           const width = document.querySelector("aside[data-inspector]").getBoundingClientRect().width;
           if (width > ${INSPECTOR_MIN_PX} + 1) throw new Error("the narrowest drag left the Inspector at " + width + "px, above its ${INSPECTOR_MIN_PX}px minimum");
-          await pickAuthor(longestAuthor);
-          const where = "the narrowest Inspector (" + width + "px) with the author " + authorTrigger().textContent.trim();
-          assertNoListOverflow(where);
-          // The row can stick out into the list's padding before the list itself scrolls.
-          const row = authorTrigger().parentElement;
-          if (row.scrollWidth > row.clientWidth) throw new Error("the artifact filter row overflows at " + where + ": scrollWidth " + row.scrollWidth + " > clientWidth " + row.clientWidth);
-          await pickAuthor(null);`);
+          await window.__checkSwitcher("the narrowest Inspector (" + width + "px)", async () => {
+            await pickAuthor(longestAuthor);
+            const where = "the narrowest Inspector (" + width + "px) with the author " + authorTrigger().textContent.trim();
+            assertNoListOverflow(where);
+            // The row can stick out into the list's padding before the list itself scrolls.
+            const row = authorTrigger().parentElement;
+            if (row.scrollWidth > row.clientWidth) throw new Error("the artifact filter row overflows at " + where + ": scrollWidth " + row.scrollWidth + " > clientWidth " + row.clientWidth);
+            await pickAuthor(null);
+            if (!switcherPopover()) throw new Error("picking an author closed the switcher's popover");
+          });`);
         await page(String.raw`
           await window.__driftChange("reset", async () => { document.querySelector('[data-resize-handle="inspector"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await wait(100); });
           const toggle = () => document.getElementById("insp-toggle");
@@ -1445,7 +1501,9 @@ export const SCENARIOS = [
         document.getElementById("insp-toggle").click();
         await until(() => document.querySelector("aside[data-inspector]"));
         return window.__drift;`);
-      return { maxDriftPx: result.max };
+      // readerDriftPx (unbudgeted; any non-zero value already threw): the reader's largest scrollTop
+      // or scroll-extent change across the switcher popover's open and close.
+      return { maxDriftPx: result.max, readerDriftPx: result.readerMax ?? 0 };
     },
   },
 ];

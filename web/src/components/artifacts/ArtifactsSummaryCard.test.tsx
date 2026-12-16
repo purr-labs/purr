@@ -260,7 +260,7 @@ describe("ArtifactsSummaryCard", () => {
         artifactsOpenRequest: { locator: fixtureRef.locator, key: "a4" },
       }),
     );
-    await screen.findByRole("group", { name: "Artifact list" });
+    await screen.findByRole("group", { name: "Artifact switcher", busy: true });
     expect(useUi.getState().artifactsOpenRequest?.key).toBe("a4");
     expect(screen.queryByRole("heading", { level: 4, name: "Middle" })).toBeNull();
     const text = JSON.stringify(other);
