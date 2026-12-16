@@ -33,10 +33,12 @@ const actionsClass = css({
 
 /**
  * The rendered prose wraps a long unbroken token (a 40-character sha in a sentence) rather than
- * pushing the card past the panel's edge; inherited, so every paragraph, list and table cell
- * gets it. A code block keeps `white-space: pre`, so it never wraps and keeps its own scroll.
+ * pushing the card past the panel's edge; inherited, so every paragraph and list gets it. A code
+ * block keeps `white-space: pre`, so it never wraps and keeps its own scroll. A table keeps its
+ * own scroll too (prose.css): `anywhere` would shrink its columns' minimum to one character and
+ * break every cell's words apart, so its cells wrap as they always did.
  */
-const proseClass = css({ overflowWrap: "anywhere" });
+const proseClass = css({ overflowWrap: "anywhere", "& table": { overflowWrap: "normal" } });
 
 type MarkdownView = "markdown" | "compare";
 

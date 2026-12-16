@@ -578,6 +578,8 @@ describe("ArtifactReader", () => {
     // so every paragraph gets it; a code block's white-space: pre never wraps.
     const prose = text.closest("[data-artifact-prose]")!;
     expect(prose.className.split(" ")).toContain("ov-wrap_anywhere");
+    // Not inside a table, which scrolls on its own: its columns keep their words whole.
+    expect(prose.className.split(" ")).toContain("[&_table]:ov-wrap_normal");
     const body = text.closest("[data-artifact-content]")!;
     expect(body.className.split(" ")).toContain("p_3");
   });

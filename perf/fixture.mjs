@@ -159,12 +159,17 @@ const ARTIFACT_PR_STEPS = [
 export const buildLogText = (commitIndex) => {
   const rand = seeded(900 + commitIndex);
   const w = () => WORDS[Math.floor(rand() * WORDS.length)];
-  // A 40-character sha in a sentence: the reader's prose must wrap it at the narrowest Inspector.
+  // A 40-character sha in a sentence: the reader's prose must wrap it at the narrowest Inspector,
+  // and a table wider than the card must keep its cells' words whole (it scrolls on its own).
   const sha = crypto.createHash("sha1").update(`build-${commitIndex}`).digest("hex");
   const lines = [
     `# Build log — commit ${commitIndex + 1}`,
     "",
     `Built from ${sha} on the CI runner.`,
+    "",
+    "| Suite | Test | Result | Time |",
+    "| --- | --- | --- | --- |",
+    "| CheckoutButtonSuite | shows the formatted total for a checkout | passed | 12 ms |",
     "",
   ];
   for (let step = 1; lines.length < 6_000; step++) {

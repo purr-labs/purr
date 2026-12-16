@@ -1481,6 +1481,11 @@ export const SCENARIOS = [
           const token = [...prose.querySelectorAll("p")].find((p) => /[0-9a-f]{40}/.test(p.textContent));
           if (!token) throw new Error("no long-token paragraph in the log at " + where);
           if (token.getBoundingClientRect().right > card.getBoundingClientRect().right) throw new Error("the long token pokes out of the card at " + where);
+          // A table scrolls on its own: its cells keep their words whole (one line box for one word).
+          const cell = [...prose.querySelectorAll("td")].find((td) => td.textContent.trim() === "CheckoutButtonSuite");
+          if (!cell) throw new Error("no table cell in the log at " + where);
+          const words = document.createRange(); words.selectNodeContents(cell);
+          if (words.getClientRects().length !== 1) throw new Error("a table cell's word broke across lines at " + where + ": " + words.getClientRects().length + " line boxes");
           const pre = prose.querySelector("pre");
           if (!pre || getComputedStyle(pre).whiteSpace !== "pre" || !["auto", "scroll"].includes(getComputedStyle(pre).overflowX) || pre.scrollWidth <= pre.clientWidth) throw new Error("the log's code block no longer scrolls on its own at " + where);
         };
