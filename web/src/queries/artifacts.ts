@@ -185,8 +185,10 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
 
 /**
  * Whether the PR's diff (in `scope`, when given) has answered: the shown file's diff has settled
- * (data or an error), or no diff is in flight or wanted (an empty view, or only a gated large file,
- * fetches no diff). A pending diff that nothing observes or fetches is not waited for.
+ * (data or an error), or no diff is pending that something fetches or observes. Only a pending
+ * diff blocks: a settled one (another folder section's, a split panel's) does not, so a shown
+ * path with no diff query of its own (an empty view, a gated large or generated file) opens once
+ * the pending ones settle. A pending diff that nothing observes or fetches is not waited for.
  */
 const diffAnswered = (
   client: QueryClient,
@@ -202,13 +204,19 @@ const diffAnswered = (
     diffs.some(
       (query) => diffPathOfKey(query.queryKey) === path && query.state.status !== "pending",
     ) ||
-    !diffs.some((query) => query.state.fetchStatus === "fetching" || query.getObserversCount() > 0)
+    !diffs.some(
+      (query) =>
+        query.state.status === "pending" &&
+        (query.state.fetchStatus === "fetching" || query.getObserversCount() > 0),
+    )
   );
 };
 
 /**
  * Artifacts' gate on the diff (spec §7: nothing from artifacts on the diff's critical path): false
- * until the routed PR's view has booted and its diff has answered, then true for good.
+ * until the routed PR's view has booted and its diff has answered, then true while the key it
+ * latched for (below) stays the latest one asked: it holds one key at a time, so moving to another
+ * PR (or, with `scope`, another scope) closes it until that key's diff answers.
  *
  * - Without `scope` (discovery: one `all` request after the diff's first paint) it latches per PR,
  *   so the newest list's poll and invalidations keep working through later scope steps.

@@ -1,6 +1,6 @@
 // The artifact hooks read only while their surface shows, and only for the routed PR.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { QueryObserver } from "@tanstack/react-query";
 import {
@@ -258,6 +258,26 @@ describe("discovery after the diff", () => {
     await queryClient.invalidateQueries({ queryKey: artifactsNewestKey(fixtureRef) });
     await waitFor(() => expect(newestRequests).toBe(2));
     stop();
+  });
+
+  it("a settled diff another section observes doesn't hold back a shown path with no diff query", async () => {
+    // Another file's diff, answered and still observed (a folder view's section, a split panel);
+    // the shown file (a gated large or generated one) has no diff query of its own.
+    const observer = new QueryObserver(queryClient, {
+      queryKey: diffKey(fixtureRef, "s1", "head", "src/other.ts", 3, false),
+      queryFn: () => Promise.resolve({ hunks: [] }),
+    });
+    const stop = observer.subscribe(() => {});
+    onTestFinished(stop);
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(diffKey(fixtureRef, "s1", "head", "src/other.ts", 3, false))
+          ?.status,
+      ).toBe("success"),
+    );
+    const view = renderWithData(<NewestProbe />, { client: queryClient });
+    await waitFor(() => expect(view.container.textContent).toBe("1"));
+    expect(newestRequests).toBe(1);
   });
 
   it("reads the newest list when the view fetches no diff at all", async () => {
