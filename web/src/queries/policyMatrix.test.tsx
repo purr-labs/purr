@@ -343,7 +343,7 @@ const entries: PolicyEntry[] = [
   { name: "artifactsQuery", def: artifactsQuery(fixtureRef, "head") },
   {
     name: "artifactContentQuery",
-    def: artifactContentQuery(fixtureRef, "head", "k1", "fp".padEnd(22, "x")),
+    def: artifactContentQuery(fixtureRef, "head", "k1", "fp".padEnd(22, "x"), null),
   },
   { name: "activityQuery", def: activityQuery(["L1"]) },
   { name: "identityQuery", def: identityQuery("prs", "L1") },

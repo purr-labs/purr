@@ -1271,7 +1271,10 @@ export const renderWithData = (
     client.setQueryData(artifactsKey(fixtureRef, scope), list);
   }
   for (const content of artifacts?.content ?? []) {
-    client.setQueryData(artifactContentKey(fixtureRef, content.key, content.fingerprint), content);
+    client.setQueryData(
+      artifactContentKey(fixtureRef, content.key, content.fingerprint, null),
+      content,
+    );
   }
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>

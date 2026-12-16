@@ -836,18 +836,16 @@ describe("handleStatusChanged", () => {
     expect(client.getQueryState(statusKey(fixtureRef))?.isInvalidated).toBe(true);
   });
 
-  it("marks an open tab's artifact lists and content stale", () => {
+  it("marks an open tab's artifact lists stale, and never a version's content", () => {
     const client = newClient();
     useUi.setState({ tabs: [fixtureRef], pr: fixtureRef });
-    const keys = [
-      artifactsNewestKey(fixtureRef),
-      artifactsKey(fixtureRef, "head"),
-      artifactContentKey(fixtureRef, "k1", "AAAAAAAAAAAAAAAAAAAAAA"),
-    ];
-    for (const key of keys) client.setQueryData(key, {});
+    const lists = [artifactsNewestKey(fixtureRef), artifactsKey(fixtureRef, "head")];
+    const content = artifactContentKey(fixtureRef, "k1", "AAAAAAAAAAAAAAAAAAAAAA", null);
+    for (const key of [...lists, content]) client.setQueryData(key, {});
 
     expect(handleStatusChanged(JSON.stringify(fixtureRef))).toBe(true);
-    for (const key of keys) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    for (const key of lists) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(content)?.isInvalidated).toBe(false);
   });
 
   it("reads the landing data again when it offers the change, and only then", () => {

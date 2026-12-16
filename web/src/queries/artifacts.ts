@@ -17,7 +17,7 @@ import {
 import { ApiError, apiContent, api, type ContentIncarnation } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { previousGithubData } from "./account.ts";
-import { useActivePrRevision } from "./acting.ts";
+import { useActivePrRevision, usePrIncarnation } from "./acting.ts";
 import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
 import {
   artifactContentKey,
@@ -25,8 +25,21 @@ import {
   artifactsKey,
   artifactsNewestKey,
   artifactsPrefix,
+  keyArea,
 } from "./keys.ts";
 import { useRoutedPr } from "./session.ts";
+
+/**
+ * Marks the PR's two artifact lists stale (the newest list and every scope's), and only them: a
+ * version's content never changes under its fingerprint, and a re-read of it here would loop
+ * (version gone, lists stale, content read again, version gone). Content is re-read only when
+ * the PR's binding moves (`adoptActing` marks every GitHub answer of the PR stale).
+ */
+export const invalidateArtifactLists = (ref: PrLocated): Promise<void> =>
+  queryClient.invalidateQueries({
+    queryKey: artifactsPrefix(ref),
+    predicate: (query) => keyArea(query.queryKey) === "artifacts",
+  });
 
 /** How often a visible PR's artifact lists are read again (spec §5.3). */
 export const ARTIFACTS_POLL_INTERVAL_MS = 60_000;
@@ -90,6 +103,7 @@ export const artifactContentQuery = (
   scope: string,
   key: string,
   fingerprint: string,
+  incarnation: string | null,
 ): QueryDef<
   ArtifactContentPayload & ContentIncarnation,
   DefaultError,
@@ -101,7 +115,7 @@ export const artifactContentQuery = (
   defineQuery({
     class: "resolution",
     account: "github",
-    queryKey: artifactContentKey(ref, key, fingerprint),
+    queryKey: artifactContentKey(ref, key, fingerprint, incarnation),
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: async ({ signal }) => {
       try {
@@ -111,7 +125,7 @@ export const artifactContentQuery = (
         );
       } catch (error) {
         if (error instanceof ApiError && error.code === ARTIFACT_VERSION_GONE_CODE) {
-          void queryClient.invalidateQueries({ queryKey: artifactsPrefix(ref) });
+          void invalidateArtifactLists(ref);
         }
         throw error;
       }
@@ -164,9 +178,15 @@ export const useArtifactContent = (
   key: string,
   fingerprint: string,
 ): UseQueryResult<ArtifactContentPayload & ContentIncarnation> => {
+  const pr = useRoutedPr();
+  // The preview token is bound to the PR's binding incarnation: a new one is a new key, so the
+  // version is read again and mints its token again (nothing else drops a cached answer when a
+  // rebind keeps the account's revision). Not read until the incarnation is known.
+  const incarnation = usePrIncarnation(pr);
   const def = useMemo(
-    () => (pr: PrLocated) => artifactContentQuery(pr, scope, key, fingerprint),
-    [scope, key, fingerprint],
+    () => (ref: PrLocated) =>
+      artifactContentQuery(ref, scope, key, fingerprint, incarnation ?? null),
+    [scope, key, fingerprint, incarnation],
   );
-  return useRoutedArtifacts(def, true);
+  return useRoutedArtifacts(def, incarnation !== undefined);
 };

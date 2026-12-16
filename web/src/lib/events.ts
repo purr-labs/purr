@@ -1,5 +1,4 @@
 import {
-  artifactsPrefix,
   authKey,
   bootPrefix,
   identityPrefix,
@@ -11,6 +10,7 @@ import {
   symbolsPrefix,
   usageKey,
 } from "../queries/keys.ts";
+import { invalidateArtifactLists } from "../queries/artifacts.ts";
 import { useEffect } from "react";
 import {
   checkAnnotationsUpdatedEventSchema,
@@ -447,8 +447,8 @@ export const handleStatusChanged = (data: string): boolean => {
   if (offersChange(locator)) void queryClient.invalidateQueries({ queryKey: bootPrefix });
   if (!hasOpenTab(ref)) return true;
   void queryClient.invalidateQueries({ queryKey: statusKey(ref) });
-  // A moved PR may have new artifact versions; the lists and any open version read again.
-  void queryClient.invalidateQueries({ queryKey: artifactsPrefix(ref) });
+  // A moved PR may have new artifact versions: both lists read again (never a version's content).
+  void invalidateArtifactLists(ref);
   return true;
 };
 

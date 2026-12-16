@@ -642,8 +642,24 @@ export const artifactsNewestKey = (ref: PrLocated | string) =>
   accountKey([...artifactsPrefix(ref), "newest"] as const);
 export const artifactsKey = (ref: PrLocated | string, scope: string) =>
   accountKey([...artifactsPrefix(ref), "scope", scope || "head"] as const);
-export const artifactContentKey = (ref: PrLocated | string, key: string, fingerprint: string) =>
-  accountKey([...artifactsPrefix(ref), "content", key, fingerprint] as const);
+/**
+ * One version's content, as read under the binding incarnation `incarnation` (null: none). The
+ * answer's `previewToken` is bound to that incarnation, so a PR whose binding moves reads its
+ * content again under a key of its own, whatever its revision.
+ */
+export const artifactContentKey = (
+  ref: PrLocated | string,
+  key: string,
+  fingerprint: string,
+  incarnation: string | null,
+) =>
+  accountKey([
+    ...artifactsPrefix(ref),
+    "content",
+    key,
+    fingerprint,
+    incarnation ?? "none",
+  ] as const);
 export const artifactsDisabledKey = () => ["pr", "none", "artifacts"] as const;
 
 export const commitChecksKey = (ref: PrLocated | string, snapshotId: string) =>

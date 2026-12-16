@@ -1022,7 +1022,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "artifactContentKey",
-      key: artifactContentKey(pr, "k1", "fp"),
+      key: artifactContentKey(pr, "k1", "fp", null),
       expectedArea: "artifact-content",
       expectedPr: "L42",
       expectedScope: null,

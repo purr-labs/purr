@@ -16,6 +16,7 @@ import {
   artifactFrameUrl,
   artifactsNewestQuery,
   artifactsQuery,
+  invalidateArtifactLists,
   pollUnlessTerminal,
 } from "./artifacts.ts";
 import { isTerminalError } from "./define.ts";
@@ -69,7 +70,7 @@ describe("artifact URLs", () => {
 
   it("content asks the key, fingerprint and scope", async () => {
     const urls = stubFetch(() => json({ key: "k1", fingerprint: FP, format: "unsupported" }));
-    await queryClient.fetchQuery(artifactContentQuery(fixtureRef, "head", "k1", FP));
+    await queryClient.fetchQuery(artifactContentQuery(fixtureRef, "head", "k1", FP, null));
     expect(urls.map(pathOf)).toEqual([`${base}/artifacts/k1/content?fingerprint=${FP}&scope=head`]);
   });
 
@@ -94,14 +95,14 @@ describe("artifact freshness", () => {
   it("the lists are live and content is immutable", () => {
     expect(artifactsNewestQuery(fixtureRef).meta.class).toBe("live");
     expect(artifactsQuery(fixtureRef, "head").meta.class).toBe("live");
-    const content = artifactContentQuery(fixtureRef, "head", "k1", FP);
+    const content = artifactContentQuery(fixtureRef, "head", "k1", FP, null);
     expect(content.meta.class).toBe("resolution");
     expect(content.staleTime).toBe(Number.POSITIVE_INFINITY);
   });
 
   it("content is keyed by key and fingerprint, not by scope", () => {
-    expect(artifactContentQuery(fixtureRef, "head", "k1", FP).queryKey).toEqual(
-      artifactContentQuery(fixtureRef, "since:x", "k1", FP).queryKey,
+    expect(artifactContentQuery(fixtureRef, "head", "k1", FP, null).queryKey).toEqual(
+      artifactContentQuery(fixtureRef, "since:x", "k1", FP, null).queryKey,
     );
   });
 
@@ -113,17 +114,26 @@ describe("artifact freshness", () => {
     queryClient.setQueryData(artifactsKey(fixtureRef, "head"), makeArtifactsPayload([]));
     stubFetch(() => json({ error: "gone", code: ARTIFACT_VERSION_GONE_CODE }, 409));
     await expect(
-      queryClient.fetchQuery(artifactContentQuery(fixtureRef, "head", "k1", FP)),
+      queryClient.fetchQuery(artifactContentQuery(fixtureRef, "head", "k1", FP, null)),
     ).rejects.toMatchObject({ code: ARTIFACT_VERSION_GONE_CODE });
     expect(queryClient.getQueryState(artifactsNewestKey(fixtureRef))?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(artifactsKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
+  });
+
+  it("a version gone leaves the content query itself alone", async () => {
+    const content = artifactContentKey(fixtureRef, "k1", FP, null);
+    queryClient.setQueryData(content, {});
+    queryClient.setQueryData(artifactsNewestKey(fixtureRef), makeArtifactsPayload([]));
+    await invalidateArtifactLists(fixtureRef);
+    expect(queryClient.getQueryState(content)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(artifactsNewestKey(fixtureRef))?.isInvalidated).toBe(true);
   });
 
   it("another failure on content leaves the lists alone", async () => {
     queryClient.setQueryData(artifactsNewestKey(fixtureRef), makeArtifactsPayload([]));
     stubFetch(() => json({ error: "nope", code: "artifacts-unavailable" }, 404));
     await expect(
-      queryClient.fetchQuery(artifactContentQuery(fixtureRef, "head", "k1", FP)),
+      queryClient.fetchQuery(artifactContentQuery(fixtureRef, "head", "k1", FP, null)),
     ).rejects.toBeInstanceOf(ApiError);
     expect(queryClient.getQueryState(artifactsNewestKey(fixtureRef))?.isInvalidated).toBe(false);
   });
@@ -132,7 +142,7 @@ describe("artifact freshness", () => {
     const keys = [
       artifactsNewestKey(fixtureRef),
       artifactsKey(fixtureRef, "head"),
-      artifactContentKey(fixtureRef, "k1", FP),
+      artifactContentKey(fixtureRef, "k1", FP, null),
     ];
     const prefix = artifactsPrefix(fixtureRef);
     for (const key of keys) expect(key.slice(0, prefix.length)).toEqual([...prefix]);
