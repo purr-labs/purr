@@ -8,18 +8,21 @@
 // loads a second time navigated itself, and is replaced.
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Maximize2, Settings } from "lucide-react";
+import { Code, Eye, Maximize2, Settings } from "lucide-react";
 import { css, cva } from "styled-system/css";
 import { MAX_HIGHLIGHT_SNIPPET_CHARS } from "@purr/api-types";
 
 import {
   Button,
   EmptyState,
+  IconButton,
   Notice,
   Popover,
   Segmented,
+  type SegmentedOption,
   Sheet,
   SheetHead,
+  Spacer,
   Text,
   Toggle,
 } from "@/ui";
@@ -39,23 +42,20 @@ import { useRoutedPr } from "../../queries/session.ts";
 import { setArtifactPreviewByDefault, useUi } from "../../store.ts";
 import { useTheme } from "../../theme.ts";
 import { followCommentLinkTarget } from "../RenderedMarkdown.tsx";
+import { cardToolbarClass, cardToolbarRowClass } from "./artifactCardStyles.ts";
 
 type HtmlView = "source" | "preview";
 
-const VIEW_OPTIONS = [
-  { value: "source", label: "Source" },
-  { value: "preview", label: "Preview" },
-] as const;
+const VIEW_OPTIONS: ReadonlyArray<SegmentedOption<HtmlView>> = [
+  { value: "source", label: "Source", icon: <Code size={14} aria-hidden="true" /> },
+  { value: "preview", label: "Preview", icon: <Eye size={14} aria-hidden="true" /> },
+];
 
-const toolbarClass = css({
-  display: "flex",
-  flexWrap: "wrap",
-  alignItems: "center",
-  gap: "2",
-  paddingBottom: "2",
-});
-
-const bannerClass = css({ flex: "[1 1 12rem]", minWidth: "[0]" });
+/**
+ * In the reader card, under its toolbar row, the HTML lays out its own padding: the strip and
+ * Source are padded, Preview's frame spans the card's full inner width.
+ */
+const paddedClass = css({ padding: "3" });
 
 const rowClass = css({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "1" });
 
@@ -354,56 +354,62 @@ export const ArtifactHtml = ({
 
   return (
     <div data-artifact-html="">
-      <div className={toolbarClass}>
-        <Segmented
-          aria-label="HTML view"
-          size="mini"
-          value={view}
-          onValueChange={setView}
-          options={VIEW_OPTIONS}
-        />
-        <span className={bannerClass}>
-          <Text as="span" size="small" tone="muted">
-            Previewing runs this code, which may send its contents to external sites.
-          </Text>
-        </span>
-        <Popover.Root modal={false}>
-          <Popover.Trigger
-            render={<Button variant="ghost" size="sm" icon />}
-            aria-label="HTML preview settings"
-          >
-            <Settings size={14} aria-hidden="true" />
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Positioner side="bottom" align="end" sideOffset={4}>
-              <Popover.Popup role="dialog" aria-label="HTML preview settings">
-                <div className={settingsClass}>
-                  <Toggle
-                    size="sm"
-                    pressed={previewByDefault}
-                    onPressedChange={setArtifactPreviewByDefault}
-                    aria-describedby={descriptionId}
-                  >
-                    Show preview by default
-                  </Toggle>
-                  <Text as="span" size="small" tone="muted" id={descriptionId}>
-                    Automatically run HTML artifacts when you open them
-                  </Text>
-                </div>
-              </Popover.Popup>
-            </Popover.Positioner>
-          </Popover.Portal>
-        </Popover.Root>
-        {view === "preview" && (
-          <Button variant="ghost" size="sm" onClick={() => setExpanded(true)}>
-            <Maximize2 size={14} aria-hidden="true" />
-            Expand
-          </Button>
-        )}
+      <div className={cardToolbarClass} data-artifact-toolbar="">
+        <div className={cardToolbarRowClass}>
+          <Segmented
+            aria-label="HTML view"
+            value={view}
+            onValueChange={setView}
+            options={VIEW_OPTIONS}
+          />
+          <Spacer />
+          {view === "preview" && (
+            <IconButton
+              variant="ghost"
+              size="sm"
+              aria-label="Expand"
+              icon={<Maximize2 size={14} />}
+              onClick={() => setExpanded(true)}
+            />
+          )}
+          <Popover.Root modal={false}>
+            <Popover.Trigger
+              render={<Button variant="ghost" size="sm" icon />}
+              aria-label="HTML preview settings"
+            >
+              <Settings size={14} aria-hidden="true" />
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Positioner side="bottom" align="end" sideOffset={4}>
+                <Popover.Popup role="dialog" aria-label="HTML preview settings">
+                  <div className={settingsClass}>
+                    <Toggle
+                      size="sm"
+                      pressed={previewByDefault}
+                      onPressedChange={setArtifactPreviewByDefault}
+                      aria-describedby={descriptionId}
+                    >
+                      Show preview by default
+                    </Toggle>
+                    <Text as="span" size="small" tone="muted" id={descriptionId}>
+                      Automatically run HTML artifacts when you open them
+                    </Text>
+                  </div>
+                </Popover.Popup>
+              </Popover.Positioner>
+            </Popover.Portal>
+          </Popover.Root>
+        </div>
+        {/* Its own line under the controls, never squeezed beside them. */}
+        <Text as="p" size="small" tone="muted">
+          Previewing runs this code, which may send its contents to external sites.
+        </Text>
       </div>
-      {!expanded && stripNode}
+      {!expanded && stripNode !== null && <div className={paddedClass}>{stripNode}</div>}
       {view === "source" ? (
-        <HtmlSource source={source} />
+        <div className={paddedClass}>
+          <HtmlSource source={source} />
+        </div>
       ) : (
         <div data-frame-box="" className={frameBoxClass}>
           {expanded ? (

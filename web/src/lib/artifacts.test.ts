@@ -16,6 +16,7 @@ import {
   parseFrameMessage,
   relationPill,
   relationSentence,
+  headRelation,
   shortOid,
 } from "./artifacts.ts";
 
@@ -183,6 +184,62 @@ describe("relationSentence", () => {
     expect(relationSentence(at("pr-wide", { revision: null }), atHead)).toBe(
       "No associated commit",
     );
+  });
+});
+
+describe("headRelation (the reader card's head, F10)", () => {
+  const atHead = makeArtifactsPayload([], { commit: HEAD, displayedHead: HEAD });
+  const older = makeArtifactsPayload([], { commit: C, displayedHead: HEAD });
+  const none = { label: null, commit: null, reviewable: false, behind: null };
+
+  it("the commit's own version: 'Current commit' at the head, its chip and count off it", () => {
+    expect(headRelation(at("this-commit", { revision: HEAD }), atHead)).toEqual({
+      ...none,
+      label: "Current commit",
+    });
+    expect(headRelation(at("this-commit", { revision: C, commitsBehind: 3 }), older)).toEqual({
+      ...none,
+      commit: C,
+      reviewable: true,
+      behind: "(3 commits behind)",
+    });
+    expect(headRelation(at("this-commit", { revision: C, commitsBehind: 1 }), older)).toEqual({
+      ...none,
+      commit: C,
+      reviewable: true,
+      behind: "(1 commit behind)",
+    });
+    expect(headRelation(at("this-commit", { revision: C, commitsBehind: null }), older)).toEqual({
+      ...none,
+      commit: C,
+      reviewable: true,
+    });
+  });
+
+  it("another commit's: its chip, with the count only where the sentence gives one", () => {
+    const other = (n: number | null) => at("other-commit", { revision: OLD, commitsBehind: n });
+    expect(headRelation(other(3), atHead)).toEqual({
+      ...none,
+      commit: OLD,
+      reviewable: true,
+      behind: "(3 commits behind)",
+    });
+    expect(headRelation(other(null), atHead)).toEqual({ ...none, commit: OLD, reviewable: true });
+    // "From 0ef5e5f" for an older commit: no count.
+    expect(headRelation(other(3), older)).toEqual({ ...none, commit: OLD, reviewable: true });
+  });
+
+  it("'PR-wide', 'Newer push' with a plain chip, and an unknown commit's chip alone", () => {
+    expect(headRelation(at("pr-wide", { revision: null }), atHead)).toEqual({
+      ...none,
+      label: "PR-wide",
+    });
+    expect(headRelation(at("newer-upstream"), atHead)).toEqual({
+      ...none,
+      label: "Newer push",
+      commit: OLD,
+    });
+    expect(headRelation(at("unknown-commit"), atHead)).toEqual({ ...none, commit: OLD });
   });
 });
 

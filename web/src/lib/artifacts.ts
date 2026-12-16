@@ -192,6 +192,38 @@ export const relationSentence = (ref: ArtifactVersionRef, payload: ArtifactsPayl
   return words[ref.relation]();
 };
 
+/**
+ * The reader card's head: §5.2's relation in compact form (spec §5.4, F10). `label` is its words;
+ * `commit` a sha shown as a chip, a button selecting that commit's scope when `reviewable` (the
+ * commit is in the session); `behind` the "(n commits behind)" `relationSentence` would give.
+ */
+export interface HeadRelation {
+  label: string | null;
+  commit: string | null;
+  reviewable: boolean;
+  behind: string | null;
+}
+
+export const headRelation = (ref: ArtifactVersionRef, payload: ArtifactsPayload): HeadRelation => {
+  const atHead = payload.commit === payload.displayedHead;
+  const none: HeadRelation = { label: null, commit: null, reviewable: false, behind: null };
+  if (ref.revision === null) {
+    if (ref.relation !== "this-commit") return { ...none, label: "PR-wide" };
+    return { ...none, label: atHead ? "Current commit" : "This commit" };
+  }
+  const commit = ref.revision;
+  const behind = ref.commitsBehind === null ? null : `(${commits(ref.commitsBehind)} behind)`;
+  const words: Record<ArtifactVersionRef["relation"], () => HeadRelation> = {
+    "this-commit": () =>
+      atHead ? { ...none, label: "Current commit" } : { ...none, commit, reviewable: true, behind },
+    "pr-wide": () => ({ ...none, label: "PR-wide" }),
+    "other-commit": () => ({ ...none, commit, reviewable: true, behind: atHead ? behind : null }),
+    "newer-upstream": () => ({ ...none, label: "Newer push", commit }),
+    "unknown-commit": () => ({ ...none, commit }),
+  };
+  return words[ref.relation]();
+};
+
 /** How much of a long Markdown artifact is parsed and rendered before "Show all" (spec §5.4, S7). */
 export const ARTIFACT_MARKDOWN_PREVIEW_CHARS = 64 * 1024;
 

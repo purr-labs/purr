@@ -3,7 +3,7 @@
 
 import { useMemo, type ReactNode } from "react";
 import { ChevronDown, FileCode, FileQuestion, FileText } from "lucide-react";
-import { css, sva } from "styled-system/css";
+import { css, cva, sva } from "styled-system/css";
 import type {
   ArtifactFormat,
   ArtifactSummary,
@@ -155,16 +155,36 @@ export const FormatIcon = ({ format }: { format: ArtifactFormat }): ReactNode =>
   );
 };
 
+/** The reader's byline names its author in the text colour, semibold, on its muted line. */
+const loginRecipe = cva({
+  variants: {
+    strong: {
+      true: { color: "text", fontWeight: "semibold" },
+    },
+  },
+});
+
 /**
- * "Added by X, updated {date}" for `version`, as one text run (the reader's header and the
- * Conversation card share it).
+ * "Added by X, updated {date}" for `version`, as one text run (the reader's byline and the
+ * Conversation card share it). `strongLogin`: the author stands out (the reader's).
  */
-export const ArtifactByline = ({ version }: { version: ArtifactVersionRef }): ReactNode => {
+export const ArtifactByline = ({
+  version,
+  strongLogin = false,
+}: {
+  version: ArtifactVersionRef;
+  strongLogin?: boolean;
+}): ReactNode => {
   const author = version.createdBy;
   const updated = version.updatedAt ?? version.createdAt;
   return (
     <span>
-      Added by {author?.login ?? "Unknown"}
+      Added by{" "}
+      {strongLogin ? (
+        <span className={loginRecipe({ strong: true })}>{author?.login ?? "Unknown"}</span>
+      ) : (
+        (author?.login ?? "Unknown")
+      )}
       {author?.isBot === true && (
         <>
           {" "}

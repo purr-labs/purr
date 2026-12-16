@@ -117,7 +117,10 @@ const listOrBar = () => artifactList() ?? artifactSwitcher();
 const openSwitcher = async () => { if (!artifactList()) { switcherTrigger().click(); await until(() => switcherPopover() && artifactList()); } };
 /** Escape from inside the popover; resolves once it is gone and focus is back on the trigger. */
 const closeSwitcher = async () => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await until(() => !switcherPopover() && document.activeElement === switcherTrigger()); };
-const readerTitle = () => reader()?.querySelector('[role="heading"][aria-level="4"]')?.textContent ?? "";
+/** The open artifact's title: its heading wraps the switcher's trigger, named by the title (F10). */
+const readerTitle = () => { const heading = artifactSwitcher()?.querySelector('[role="heading"][aria-level="4"]'); return document.getElementById(heading?.getAttribute("aria-labelledby") ?? "")?.textContent ?? ""; };
+/** Close: the switcher bar's last control, outside the reader's scroller (F10). */
+const closeButton = () => artifactSwitcher()?.querySelector('button[aria-label="Close artifact"]') ?? null;
 const showAll = () => [...(reader()?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim().startsWith("Show all"));
 /**
  * Throws when the artifact list scrolls sideways: a control wider than its box (a text button in
@@ -342,7 +345,7 @@ const commitStepping = ({ artifactsTab, fullList = false }) => String.raw`
         await openArtifactsTab();
         // The tab opens on its first artifact: Close it, so the full list shows and stays.
         await until(() => artifactList() || reader());
-        reader()?.querySelector('button[aria-label="Close artifact"]')?.click();
+        closeButton()?.click();
         await until(() => artifactList() && !reader() && !artifactSwitcher());
       } else if (readerPass) {
         await openArtifactsTab();
@@ -1431,40 +1434,82 @@ export const SCENARIOS = [
           window.__drift.max = Math.max(window.__drift.max, drift);
           window.__drift.steps.push(label + ":" + drift.toFixed(2));
         };
-        // The reader's title row (with Close) on a scrolled reader: pinned flush at the top of the
-        // reader (its own scroller, inside its top border), on an opaque surface, and sticky moves
-        // nothing (0 px): with the row set static, then sticky again, the reader's scrollTop, its
-        // scroll extent and a content line's place in it are unchanged (no extent change, no
-        // anchoring adjustment, no shift when it sticks).
-        window.__checkStickyHead = async (where) => {
-          const r = reader();
-          const head = r.querySelector('[role="heading"]')?.parentElement;
-          if (!head || head.parentElement !== r || !head.querySelector('button[aria-label="Close artifact"]')) throw new Error("no reader title row with Close at " + where);
-          if (getComputedStyle(head).position !== "sticky") throw new Error("the reader's title row is not sticky at " + where);
-          const box = (el) => el.getBoundingClientRect();
-          const stuckBy = box(head).top - (box(r).top + r.clientTop);
-          if (Math.abs(stuckBy) > 0.5) throw new Error("the reader's title row is not pinned at the reader's top at " + where + " (scrollTop " + r.scrollTop + "): " + stuckBy.toFixed(2) + "px off");
-          // Opaque: one pixel of its background drawn on a clear canvas is fully opaque.
-          const ink = document.createElement("canvas").getContext("2d");
-          ink.fillStyle = getComputedStyle(head).backgroundColor; ink.fillRect(0, 0, 1, 1);
-          if (ink.getImageData(0, 0, 1, 1).data[3] !== 255) throw new Error("the reader's title row is see-through at " + where + ": " + getComputedStyle(head).backgroundColor);
-          // A content line below the row, as the reference point.
-          const line = [...r.querySelectorAll("[data-artifact-content] h2")].find((h) => box(h).top > box(head).bottom);
-          if (!line) throw new Error("no content line below the reader's title row at " + where);
-          const at = () => ({ top: r.scrollTop, height: r.scrollHeight, line: box(line).top - box(r).top });
-          const before = at();
-          const same = (label) => {
-            const now = at();
-            const moved = Math.max(Math.abs(now.top - before.top), Math.abs(now.height - before.height), Math.abs(now.line - before.line));
-            window.__drift.readerMax = Math.max(window.__drift.readerMax ?? 0, moved);
-            if (moved > 0) throw new Error("the reader's sticky title row moved the reader " + label + " at " + where + ": " + JSON.stringify(before) + " -> " + JSON.stringify(now));
+        // Close (F10: the switcher bar's, outside the reader's scroller; it replaced F7's sticky
+        // title row) stays visible and in place while the reader scrolls: from the reader's top to
+        // where it was scrolled, Close's box is unchanged (0 px), on screen, and Close is what is
+        // under its centre (nothing covers it). A move is folded into readerDriftPx.
+        window.__checkCloseInPlace = async (where) => {
+          const r = reader(); const close = closeButton();
+          if (!close) throw new Error("no Close artifact in the switcher's bar at " + where);
+          if (r.contains(close)) throw new Error("Close is inside the reader's scroller at " + where);
+          const scrolled = r.scrollTop;
+          if (scrolled <= 0) throw new Error("the reader is not scrolled for the Close check at " + where);
+          const at = () => { const b = close.getBoundingClientRect(); return { top: b.top, left: b.left, width: b.width, height: b.height }; };
+          const visible = (label) => {
+            const b = close.getBoundingClientRect();
+            if (b.width === 0 || b.height === 0 || b.bottom <= 0 || b.top >= innerHeight || b.right <= 0 || b.left >= innerWidth) throw new Error("Close is off screen " + label + " at " + where + ": " + JSON.stringify(at()));
+            const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+            if (!hit || !close.contains(hit)) throw new Error("Close is covered " + label + " at " + where + " by " + (hit?.outerHTML.slice(0, 80) ?? "nothing"));
           };
-          head.style.position = "static";
+          visible("(scrolled)");
+          const before = at();
+          r.scrollTop = 0;
           await quiet(r, 100);
-          same("(set static)");
-          head.style.position = "";
+          if (r.scrollTop !== 0) throw new Error("the reader did not scroll to its top at " + where);
+          visible("(at the top)");
+          const top = at();
+          r.scrollTop = scrolled;
           await quiet(r, 100);
-          same("(sticky again)");
+          visible("(scrolled back)");
+          const back = at();
+          const moved = Math.max(...["top", "left", "width", "height"].map((k) => Math.max(Math.abs(top[k] - before[k]), Math.abs(back[k] - before[k]))));
+          window.__drift.readerMax = Math.max(window.__drift.readerMax ?? 0, moved);
+          if (moved > 0) throw new Error("Close moved while the reader scrolled at " + where + ": " + JSON.stringify({ before, top, back }));
+        };
+        // The reader card at the Inspector's current width (F10): nothing in the reader scrolls
+        // sideways. The log's prose holds a 40-character sha (it wraps, overflow-wrap: anywhere);
+        // its code blocks keep their own horizontal scroll (white-space: pre, wider than the card at
+        // the narrowest width).
+        window.__checkCard = (where) => {
+          const r = reader();
+          const card = r.querySelector("[data-artifact-card]");
+          const prose = r.querySelector("[data-artifact-prose]");
+          if (!card || !prose) throw new Error("no reader card with prose at " + where);
+          for (const [name, el] of [["the reader", r], ["the card", card], ["the card's content", r.querySelector("[data-artifact-content]")], ["the prose", prose]]) {
+            if (el.scrollWidth > el.clientWidth) throw new Error(name + " overflows sideways at " + where + ": scrollWidth " + el.scrollWidth + " > clientWidth " + el.clientWidth);
+          }
+          const token = [...prose.querySelectorAll("p")].find((p) => /[0-9a-f]{40}/.test(p.textContent));
+          if (!token) throw new Error("no long-token paragraph in the log at " + where);
+          if (token.getBoundingClientRect().right > card.getBoundingClientRect().right) throw new Error("the long token pokes out of the card at " + where);
+          const pre = prose.querySelector("pre");
+          if (!pre || getComputedStyle(pre).whiteSpace !== "pre" || !["auto", "scroll"].includes(getComputedStyle(pre).overflowX) || pre.scrollWidth <= pre.clientWidth) throw new Error("the log's code block no longer scrolls on its own at " + where);
+        };
+        // Switching artifacts (F10): the steppers walk to the last artifact and back to the log;
+        // the switcher's bar and the reader's top never move (the byline is one fixed-height
+        // line, a bot badge or not), and the focused diff line doesn't either (maxDriftPx).
+        window.__checkStepping = async (where) => {
+          const bar = artifactSwitcher();
+          const place = () => { const b = bar.getBoundingClientRect(); const rt = reader().getBoundingClientRect(); return { bar: b.top, barHeight: b.height, reader: rt.top }; };
+          const before = place();
+          const stepper = (label) => bar.querySelector('button[aria-label="' + label + '"]');
+          const title = () => switcherTrigger().getAttribute("aria-label");
+          let steps = 0;
+          const step = async (label) => {
+            const from = title();
+            await window.__driftChange("step-" + label, async () => {
+              stepper(label).click();
+              await until(() => title() !== from && reader() && reader().querySelector("[data-artifact-content]") && !reader().querySelector("[data-artifact-content]").textContent.includes("Loading artifact"));
+            });
+            const now = place();
+            const moved = Math.max(Math.abs(now.bar - before.bar), Math.abs(now.barHeight - before.barHeight), Math.abs(now.reader - before.reader));
+            window.__drift.readerMax = Math.max(window.__drift.readerMax ?? 0, moved);
+            if (moved > 0) throw new Error("switching artifacts moved the reader (" + from + " -> " + title() + ") at " + where + ": " + JSON.stringify(before) + " -> " + JSON.stringify(now));
+            steps++;
+          };
+          while (stepper("Next artifact").getAttribute("aria-disabled") !== "true") await step("Next artifact");
+          while (!readerTitle().includes(${JSON.stringify(ARTIFACT_LOG)})) await step("Previous artifact");
+          if (steps < 2) throw new Error("stepping visited too few artifacts at " + where + ": " + steps);
+          await until(() => showAll());
         };
         // The switcher (spec §5.4) at the Inspector's current width: its bar and its popover's list
         // never scroll sideways, and the popover overlays the reader without moving it (0 px: the
@@ -1478,7 +1523,7 @@ export const SCENARIOS = [
           r.scrollTop = Math.min(600, r.scrollHeight - r.clientHeight);
           await quiet(r, 200);
           if (r.scrollTop <= 0) throw new Error("the reader does not scroll at " + where);
-          await window.__checkStickyHead(where);
+          await window.__checkCloseInPlace(where);
           const at = () => ({ top: r.scrollTop, height: r.scrollHeight });
           const before = at();
           const same = (label) => {
@@ -1490,21 +1535,23 @@ export const SCENARIOS = [
           await window.__driftChange("popover-open", openSwitcher);
           same("open");
           assertNoListOverflow(where + ", in the switcher's popover");
-          // Lined up with the trigger and steppers, inside the panel (not pushed past the
+          // Lined up with the bar's row (trigger, steppers and Close: the popover's anchor), inside the panel (not pushed past the
           // Inspector's edge, the viewport's, and back by the collision padding).
-          const box = switcherPopover().getBoundingClientRect(); const rowBox = switcherTrigger().parentElement.getBoundingClientRect();
+          const box = switcherPopover().getBoundingClientRect(); const rowBox = artifactSwitcher().firstElementChild.getBoundingClientRect();
           if (Math.abs(box.left - rowBox.left) > 1 || Math.abs(box.right - rowBox.right) > 1) throw new Error("the switcher's popover is not lined up with its bar at " + where + ": popover " + box.left + "-" + box.right + ", bar " + rowBox.left + "-" + rowBox.right);
           if (inPopover) await inPopover();
           same("its use");
           await window.__driftChange("popover-close", closeSwitcher);
           same("close");
+          window.__checkCard(where);
+          await window.__checkStepping(where);
         };
         // The full list (no artifact open) at the Inspector's current width: Close the reader so the
         // list shows, check it never scrolls sideways (inFull runs while it shows), then reopen the
         // log as it was.
         window.__checkFullList = async (where, inFull) => {
           await window.__driftChange("reader-close", async () => {
-            const close = reader()?.querySelector('button[aria-label="Close artifact"]');
+            const close = closeButton();
             if (!close) throw new Error("no Close artifact button at " + where);
             close.click();
             await until(() => artifactList() && !artifactSwitcher() && !reader());
@@ -1604,8 +1651,9 @@ export const SCENARIOS = [
         await until(() => document.querySelector("aside[data-inspector]"));
         return window.__drift;`);
       // readerDriftPx (unbudgeted; any non-zero value already threw): the reader's largest scrollTop
-      // or scroll-extent change across the switcher popover's open and close, and across its sticky
-      // title row set static and back (a content line's place included there).
+      // or scroll-extent change across the switcher popover's open and close, Close's largest move
+      // while the reader scrolls, and the bar's or the reader's largest move as the steppers switch
+      // artifacts.
       return { maxDriftPx: result.max, readerDriftPx: result.readerMax ?? 0 };
     },
   },

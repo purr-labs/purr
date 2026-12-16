@@ -1,20 +1,25 @@
 // The Artifacts tab's list, folded into one bar while an artifact is open (spec §5.4): the open
-// artifact as a trigger that opens the list in a popover over the reader, and steppers through
-// the list's full grouped order. The reader below takes the rest of the panel's height.
+// artifact as a trigger that opens the list in a popover over the reader, steppers through the
+// list's full grouped order, and Close. The reader below takes the rest of the panel's height.
+// The bar is the title's one place (F10): the trigger is wrapped in the title's heading.
 
-import { useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { css } from "styled-system/css";
 import type { ArtifactSummary, ArtifactsPayload } from "@purr/api-types";
 
 import { Button, IconButton, Popover } from "@/ui";
-import { artifactTitle, groupArtifacts } from "../../lib/artifacts.ts";
+import { groupArtifacts } from "../../lib/artifacts.ts";
 import { FormatIcon, Judged } from "./ArtifactList.tsx";
+import { shownRef, type ArtifactWhich } from "./ArtifactReader.tsx";
 
 const barClass = css({
   flex: "none",
   paddingInline: "4",
-  paddingBottom: "3",
+  paddingBottom: "1",
+  // Its width decides whether the trigger has room for its count (below).
+  containerType: "inline-size",
+  containerName: "artifact-switcher",
 });
 
 // The popover's anchor: the trigger and steppers without the bar's padding, so the popover lines
@@ -23,9 +28,17 @@ const barRowClass = css({
   display: "grid",
   // The trigger takes what the steppers leave; its zero minimum lets a long title ellipsize
   // rather than push the bar past the panel's edge.
-  gridTemplateColumns: "[minmax(0, 1fr) auto auto]",
+  gridTemplateColumns: "[minmax(0, 1fr) auto auto auto]",
   alignItems: "center",
   gap: "1",
+});
+
+// The title's heading around the trigger: a grid, so the trigger fills the column as it did
+// when it was the grid's own item.
+const headingClass = css({
+  display: "grid",
+  gridTemplateColumns: "[minmax(0, 1fr)]",
+  minWidth: "[0]",
 });
 
 const triggerTitleClass = css({
@@ -42,6 +55,11 @@ const triggerCountClass = css({
   color: "text.muted",
   fontSize: "caption",
   fontVariantNumeric: "tabular-nums",
+  // A narrow panel (under ~340px: the bar's padding aside) gives the title the room: the count
+  // stays in the trigger's name.
+  "@container artifact-switcher (max-width: 323px)": {
+    display: "none",
+  },
 });
 
 const chevronClass = css({ flex: "none", color: "text.muted" });
@@ -70,7 +88,9 @@ export const ArtifactSwitcher = ({
   stale,
   openKey,
   openSummary,
+  which,
   onOpen,
+  onClose,
   list,
 }: {
   payload: ArtifactsPayload;
@@ -79,12 +99,17 @@ export const ArtifactSwitcher = ({
   openKey: string;
   /** The open artifact as it was opened: its title when the list no longer has it. */
   openSummary: ArtifactSummary;
+  /** Which of its versions the reader shows: the title is that version's. */
+  which: ArtifactWhich;
   onOpen: (artifact: ArtifactSummary) => void;
+  /** Closes the reader (✕, or Escape on it, as anywhere in the reader). */
+  onClose: () => void;
   /** The panel's list (its filter bar and groups), handed what a pick does. */
   list: (onPick: (artifact: ArtifactSummary) => void) => ReactNode;
 }): ReactNode => {
   const [open, setOpen] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   // The full grouped order, whatever the list's filter: filters are for finding, stepping walks
   // every artifact (spec §5.4).
   const order = useMemo(
@@ -94,13 +119,20 @@ export const ArtifactSwitcher = ({
   const index = order.findIndex((artifact) => artifact.key === openKey);
   // An artifact deleted upstream has no place in the order: no count, and nowhere to step from.
   const current = order[index] ?? openSummary;
-  const title = artifactTitle(current);
+  // The version the reader shows: its title, as the reader's own heading had it.
+  const title = shownRef(current, which).title;
   const count = index < 0 ? null : `${index + 1} of ${order.length}`;
   const previous = index > 0 ? order[index - 1] : undefined;
   const next = index >= 0 ? order[index + 1] : undefined;
   const pick = (artifact: ArtifactSummary): void => {
     setOpen(false);
     onOpen(artifact);
+  };
+  const closeOnEscape = (event: KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onClose();
   };
   return (
     <div
@@ -112,20 +144,28 @@ export const ArtifactSwitcher = ({
       <div ref={rowRef} className={barRowClass}>
         {/* guardNested: a pick in the author menu (its own portal) or its Escape is not this one's. */}
         <Popover.Root open={open} onOpenChange={setOpen} guardNested>
-          <Popover.Trigger
-            render={
-              <Button aria-label={`Switch artifact: ${title}${count === null ? "" : `, ${count}`}`}>
-                <FormatIcon format={current.format} />
-                <span className={triggerTitleClass}>{title}</span>
-                {count !== null && (
-                  <Judged stale={stale}>
-                    <span className={triggerCountClass}>{count}</span>
-                  </Judged>
-                )}
-                <ChevronDown size={14} aria-hidden="true" className={chevronClass} />
-              </Button>
-            }
-          />
+          {/* The open artifact's heading, named by its title alone; the trigger inside it says
+              what it does. */}
+          <div role="heading" aria-level={4} aria-labelledby={titleId} className={headingClass}>
+            <Popover.Trigger
+              render={
+                <Button
+                  aria-label={`Switch artifact: ${title}${count === null ? "" : `, ${count}`}`}
+                >
+                  <FormatIcon format={current.format} />
+                  <span id={titleId} className={triggerTitleClass}>
+                    {title}
+                  </span>
+                  {count !== null && (
+                    <Judged stale={stale}>
+                      <span className={triggerCountClass}>{count}</span>
+                    </Judged>
+                  )}
+                  <ChevronDown size={14} aria-hidden="true" className={chevronClass} />
+                </Button>
+              }
+            />
+          </div>
           <Popover.Portal>
             <Popover.Positioner
               anchor={rowRef}
@@ -163,6 +203,15 @@ export const ArtifactSwitcher = ({
           onClick={() => {
             if (next !== undefined) onOpen(next);
           }}
+        />
+        {/* Outside the reader's scroller, so always in sight however far the reader scrolls. */}
+        <IconButton
+          variant="ghost"
+          size="sm"
+          aria-label="Close artifact"
+          icon={<X size={16} />}
+          onClick={onClose}
+          onKeyDown={closeOnEscape}
         />
       </div>
     </div>

@@ -225,7 +225,9 @@ export const ArtifactsPanel = (): ReactNode => {
           stale={stale}
           openKey={open.key}
           openSummary={open.summary}
+          which={open.newestIn === scope ? "newest" : "selected"}
           onOpen={openRow}
+          onClose={closeReader}
           list={list}
         />
       );

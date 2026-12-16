@@ -1,6 +1,7 @@
-// The open artifact: who added it and when, its version and relation to the displayed commit
-// (spec §5.2, §5.4), View latest version (B5), and its content. The server decides every relation
-// and version; the reader words them.
+// The open artifact (spec §5.2, §5.4): who added it and when on one line above the scroller, then
+// one card: its version and relation to the displayed commit with Copy contents and a ⋯ menu,
+// the notices (missing evidence, View latest version (B5), a newer push), the content's own
+// toolbar, and the content. The server decides every relation and version; the reader words them.
 
 import {
   memo,
@@ -14,7 +15,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { X } from "lucide-react";
+import { Copy, Ellipsis, ExternalLink, GitCommitHorizontal, Link2 } from "lucide-react";
 import { css, sva } from "styled-system/css";
 import {
   ARTIFACT_VERSION_GONE_CODE,
@@ -23,10 +24,10 @@ import {
   type ArtifactsPayload,
 } from "@purr/api-types";
 
-import { Button, ChipButton, EmptyState, IconButton, Notice, Text } from "@/ui";
+import { Button, Chip, ChipButton, EmptyState, IconButton, Menu, Notice } from "@/ui";
 import { selectCommit } from "../../actions.ts";
 import { ApiError, incarnationOf } from "../../api.ts";
-import { missingEvidence, relationSentence, shortOid } from "../../lib/artifacts.ts";
+import { headRelation, missingEvidence, relationSentence, shortOid } from "../../lib/artifacts.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
 import { useArtifactContent, useArtifactListsFetching } from "../../queries/artifacts.ts";
@@ -41,98 +42,132 @@ export type ArtifactWhich = "selected" | "newest";
 const readerRecipe = sva({
   slots: [
     "reader",
-    "titleRow",
-    "body",
-    "title",
-    "meta",
+    "byline",
+    "scroller",
+    "card",
+    "head",
+    "version",
     "relation",
-    "actions",
-    "contentActions",
+    "headActions",
+    "notice",
+    "toolbarSlot",
     "content",
   ],
   base: {
+    // The byline above, fixed, and the scroller under it taking the rest of the panel's height.
     reader: {
       flex: "[1 1 0]",
       minHeight: "[0]",
-      overflowY: "auto",
-      borderTopWidth: "1px",
-      borderTopStyle: "solid",
-      borderTopColor: "hairline",
-      // The title row carries the top padding, so it sits where it always did and sticks flush;
-      // the title row and the body carry the side padding, so the row's surface spans the reader.
-      paddingBottom: "4",
       display: "flex",
       flexDirection: "column",
       gap: "2",
     },
-    // Pinned at the top of the reader (its own scroller) while the content scrolls under it: the
-    // Inspector's sticky-head pattern (Conversation's head, Blame's), on the reader's surface with
-    // a permanent hairline seam, full width so nothing scrolling under it shows beside it. Sticky
-    // keeps its slot in the flow: no scroll extent or anchoring change, and no shift when it sticks.
-    titleRow: {
-      position: "sticky",
-      top: "0",
-      zIndex: "local",
-      background: "bg.sunken",
-      paddingInline: "5",
-      paddingTop: "4",
-      paddingBottom: "2",
+    // One line at a fixed height, whatever it holds (a bot badge included), so switching
+    // artifacts never moves the card below it.
+    byline: {
+      flex: "none",
+      height: "[18px]",
+      lineHeight: "[18px]",
+      paddingInline: "4",
+      fontSize: "small",
+      color: "text.muted",
+      whiteSpace: "nowrap",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+    },
+    scroller: {
+      flex: "[1 1 0]",
+      minHeight: "[0]",
+      overflowY: "auto",
+      paddingInline: "4",
+      paddingBottom: "4",
+    },
+    card: {
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border",
+      borderRadius: "card",
+      background: "bg",
+    },
+    head: {
+      display: "flex",
+      alignItems: "center",
+      gap: "2",
+      minHeight: "[36px]",
+      paddingInline: "3",
+      paddingBlock: "1",
+      background: "bg.raised",
+      borderTopRadius: "card",
       borderBottomWidth: "1px",
       borderBottomStyle: "solid",
       borderBottomColor: "hairline",
-      display: "flex",
-      alignItems: "flex-start",
-      justifyContent: "space-between",
-      gap: "2",
     },
-    // Everything under the title row.
-    body: {
-      paddingInline: "5",
-      display: "flex",
-      flexDirection: "column",
-      gap: "2",
-    },
-    title: {
-      fontSize: "body",
+    version: {
+      flex: "none",
       fontWeight: "semibold",
-      overflowWrap: "anywhere",
-      minWidth: "[0]",
-    },
-    meta: {
-      display: "flex",
-      flexWrap: "wrap",
-      alignItems: "center",
-      gap: "1",
-      fontSize: "small",
-      color: "text.muted",
     },
     relation: {
+      flex: "[1 1 auto]",
+      minWidth: "[0]",
       display: "flex",
       flexWrap: "wrap",
       alignItems: "center",
-      gap: "2",
+      justifyContent: "flex-end",
+      columnGap: "1",
       fontSize: "small",
+      color: "text.muted",
+      // Words from another scope's list, or the version a pending swap replaces.
+      "&[data-stale]": { opacity: "[0.55]" },
     },
-    actions: {
+    headActions: {
+      flex: "none",
+      display: "flex",
+      alignItems: "center",
+      gap: "1",
+    },
+    notice: {
       display: "flex",
       flexWrap: "wrap",
       alignItems: "center",
-      gap: "2",
+      columnGap: "1",
+      paddingInline: "3",
+      paddingBlock: "1.5",
+      fontSize: "small",
+      color: "text.muted",
+      overflowWrap: "anywhere",
+      borderBottomWidth: "1px",
+      borderBottomStyle: "solid",
+      borderBottomColor: "hairline",
+      "&[data-stale]": { opacity: "[0.55]" },
     },
-    // The content's own controls (a Markdown artifact's Markdown / Compare switch), portalled in
-    // by the content: no box of its own, so an empty slot adds no gap.
-    contentActions: {
+    // A Markdown artifact's toolbar row, portalled in by the content: no box of its own.
+    toolbarSlot: {
       display: "contents",
     },
     content: {
-      paddingTop: "2",
+      minWidth: "[0]",
       // The previous version, still shown while the new one renders behind the diff.
       "&[data-stale]": { opacity: "[0.55]" },
     },
   },
+  variants: {
+    // Markdown, the states and notices are padded; an HTML artifact lays out its own toolbar
+    // and padding, so its preview's frame spans the card's full inner width.
+    body: {
+      padded: { content: { padding: "3" } },
+      flush: {
+        content: {
+          borderBottomRadius: "card",
+          overflow: "hidden",
+        },
+      },
+    },
+  },
+  defaultVariants: { body: "padded" },
 });
 
 const classes = readerRecipe();
+const flushClasses = readerRecipe({ body: "flush" });
 
 const noticeRowClass = css({
   display: "flex",
@@ -141,8 +176,12 @@ const noticeRowClass = css({
   gap: "1",
 });
 
+const commitIconClass = css({ flex: "none" });
+
+const menuLayerClass = css({ zIndex: "popoverLayer" });
+
 /** The version the reader shows: the commit's own (else, as missing evidence, the newest). */
-const shownRef = (artifact: ArtifactSummary, which: ArtifactWhich): ArtifactVersionRef =>
+export const shownRef = (artifact: ArtifactSummary, which: ArtifactWhich): ArtifactVersionRef =>
   which === "newest" ? artifact.newest : (artifact.selected ?? artifact.newest);
 
 /** Copies `text` and says how it went, in the words `done` and `failed`. */
@@ -166,16 +205,6 @@ const GithubNotice = ({ text, webUrl }: { text: string; webUrl: string | null })
       )}
     </span>
   </Notice>
-);
-
-const CloseButton = ({ onClose }: { onClose: () => void }): ReactNode => (
-  <IconButton
-    variant="ghost"
-    size="sm"
-    aria-label="Close artifact"
-    icon={<X size={16} />}
-    onClick={onClose}
-  />
 );
 
 type ContentAnswer = NonNullable<ReturnType<typeof useArtifactContent>["data"]>;
@@ -202,7 +231,7 @@ const ContentBody = memo(function ContentBody({
   title,
   size,
   onClose,
-  switchSlot,
+  toolbarSlot,
   scrollerRef,
 }: {
   data: ContentAnswer;
@@ -210,8 +239,8 @@ const ContentBody = memo(function ContentBody({
   title: string;
   size: number;
   onClose: () => void;
-  /** The actions row's slot for the content's own controls. */
-  switchSlot: HTMLElement | null;
+  /** The card's slot for a Markdown artifact's toolbar row, above the body. */
+  toolbarSlot: HTMLElement | null;
   scrollerRef: RefObject<HTMLElement | null>;
 }): ReactNode {
   if (data.format === "unsupported") {
@@ -227,7 +256,7 @@ const ContentBody = memo(function ContentBody({
         body={data.body}
         size={size}
         incarnation={incarnationOf(data)}
-        switchSlot={switchSlot}
+        toolbarSlot={toolbarSlot}
         scrollerRef={scrollerRef}
       />
     );
@@ -248,6 +277,80 @@ const ContentBody = memo(function ContentBody({
   );
 });
 
+/** "Version N" for the loaded version (never the newest's for older content, S9). */
+const versionLabel = (data: ContentAnswer | undefined): string | null => {
+  if (data === undefined) return null;
+  return data.version === null ? "Version unknown" : `Version ${data.version}`;
+};
+
+/** Whether the body is an HTML artifact's own layout (its toolbar, padding and full-width frame). */
+const flushBody = (data: ContentAnswer | undefined): boolean =>
+  data !== undefined && data.format === "html" && !data.tooLarge && data.previewToken !== null;
+
+/** The head's relation (§5.2, compact): words, a commit chip and its count. */
+const HeadRelationView = ({
+  version,
+  payload,
+}: {
+  version: ArtifactVersionRef;
+  payload: ArtifactsPayload;
+}): ReactNode => {
+  const { label, commit, reviewable, behind } = headRelation(version, payload);
+  return (
+    <>
+      {label !== null && <span>{label}</span>}
+      {commit !== null && (
+        <>
+          <GitCommitHorizontal size={14} aria-hidden="true" className={commitIconClass} />
+          {reviewable ? (
+            <ChipButton
+              mono
+              aria-label={`Review commit ${shortOid(commit)}`}
+              onClick={() => selectCommit(commit)}
+            >
+              {shortOid(commit)}
+            </ChipButton>
+          ) : (
+            // Not in the session (a newer push, an unknown commit): nothing to review.
+            <Chip mono>{shortOid(commit)}</Chip>
+          )}
+        </>
+      )}
+      {behind !== null && <span>{behind}</span>}
+    </>
+  );
+};
+
+/** Copy artifact link and Open on GitHub, behind ⋯; only for an artifact with a GitHub page. */
+const MoreMenu = ({ webUrl }: { webUrl: string }): ReactNode => (
+  <Menu.Root modal={false}>
+    <Menu.Trigger
+      render={<Button variant="ghost" size="sm" icon />}
+      aria-label="More artifact actions"
+    >
+      <Ellipsis size={14} aria-hidden="true" />
+    </Menu.Trigger>
+    <Menu.Portal>
+      <Menu.Positioner side="bottom" align="end" sideOffset={4} className={menuLayerClass}>
+        <Menu.Popup aria-label="Artifact actions">
+          <Menu.Item
+            icon={<Link2 size={14} aria-hidden="true" />}
+            label="Copy artifact link"
+            onClick={() =>
+              void copyWithToast(webUrl, "Artifact link copied", "Could not copy link")
+            }
+          />
+          <Menu.Item
+            icon={<ExternalLink size={14} aria-hidden="true" />}
+            label="Open on GitHub"
+            onClick={() => openInBrowser(webUrl)}
+          />
+        </Menu.Popup>
+      </Menu.Positioner>
+    </Menu.Portal>
+  </Menu.Root>
+);
+
 const ReaderBody = ({
   artifact,
   which,
@@ -265,8 +368,8 @@ const ReaderBody = ({
   onShow: (which: ArtifactWhich) => void;
   scrollerRef: RefObject<HTMLElement | null>;
 }): ReactNode => {
-  // The actions row's slot for the content's controls, as an element the content portals into.
-  const [switchSlot, setSwitchSlot] = useState<HTMLElement | null>(null);
+  // The card's slot for a Markdown artifact's toolbar row, as an element the content portals into.
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   const scope = useUi((state) => state.scope);
   // The version the row names now (`current`), and the one the reader shows (`shown`).
   //
@@ -304,14 +407,15 @@ const ReaderBody = ({
   const { error } = query;
   const data = query.data?.fingerprint === version.fingerprint ? query.data : undefined;
   const { selected, newest, webUrl } = artifact;
-  const relation =
-    which === "selected" && selected === null
-      ? missingEvidence(artifact, payload)
-      : relationSentence(version, payload);
-  const chipRevision =
-    (version.relation === "this-commit" || version.relation === "other-commit") &&
-    version.revision !== null
-      ? version.revision
+  // Muted while the words come from another scope's list (see `ArtifactList`'s `stale`), or a
+  // swap is pending.
+  const muted = stale || swapping;
+  const missing =
+    which === "selected" && selected === null ? missingEvidence(artifact, payload) : null;
+  // A newer push's sentence ("… · Refresh to review it"), where the relation's words were before.
+  const upstream =
+    missing === null && version.relation === "newer-upstream" && version.revision !== null
+      ? relationSentence(version, payload)
       : null;
   // Only when the row's version is not the newest: a row with no version (missing evidence)
   // already shows its newest, so there is nothing newer to view.
@@ -328,7 +432,7 @@ const ReaderBody = ({
         title={version.title}
         size={version.size}
         onClose={onClose}
-        switchSlot={switchSlot}
+        toolbarSlot={toolbarSlot}
         scrollerRef={scrollerRef}
       />
     );
@@ -350,98 +454,70 @@ const ReaderBody = ({
 
   return (
     <>
-      <div className={classes.titleRow}>
-        <div role="heading" aria-level={4} className={classes.title}>
-          {version.title}
-        </div>
-        <CloseButton onClose={onClose} />
+      <div className={classes.byline}>
+        <ArtifactByline version={version} strongLogin />
       </div>
-      <div className={classes.body}>
-        <div className={classes.meta}>
-          <ArtifactByline version={version} />
-          {data !== undefined && (
-            <>
-              <span aria-hidden="true">·</span>
-              {/* The version's own number (never the newest's for older content, S9). */}
-              <span>{data.version === null ? "Version unknown" : `Version ${data.version}`}</span>
-            </>
-          )}
-        </div>
-        <div className={classes.relation}>
-          {/* Muted while the words come from another scope's list (see `ArtifactList`'s `stale`). */}
-          <Text
-            as="span"
-            tone={stale || swapping ? "muted" : "default"}
-            data-stale={stale || swapping ? "" : undefined}
-          >
-            {relation}
-          </Text>
-          {chipRevision !== null && (
-            <ChipButton
-              mono
-              aria-label={`Review commit ${shortOid(chipRevision)}`}
-              onClick={() => selectCommit(chipRevision)}
-            >
-              {shortOid(chipRevision)}
-            </ChipButton>
-          )}
-        </div>
-        {(webUrl !== null || raw !== null) && (
-          <div className={classes.actions}>
-            {webUrl !== null && (
-              <Button
-                size="sm"
-                onClick={() =>
-                  void copyWithToast(webUrl, "Artifact link copied", "Could not copy link")
-                }
-              >
-                Copy artifact link
-              </Button>
-            )}
-            {raw !== null && (
-              <Button
-                size="sm"
-                disabled={raw === undefined}
-                onClick={() =>
-                  raw !== undefined &&
-                  void copyWithToast(raw, "Artifact contents copied", "Could not copy contents")
-                }
-              >
-                Copy contents
-              </Button>
-            )}
-            {webUrl !== null && (
-              <Button size="sm" variant="ghost" onClick={() => openInBrowser(webUrl)}>
-                Open on GitHub
-              </Button>
-            )}
-            <span ref={setSwitchSlot} className={classes.contentActions} />
+      <section ref={scrollerRef} aria-label="Open artifact" className={classes.scroller}>
+        <div className={classes.card} data-artifact-card="">
+          {/* Not a heading: the title's heading is the switcher's. */}
+          <div className={classes.head}>
+            <span className={classes.version}>{versionLabel(data)}</span>
+            <div className={classes.relation} data-stale={muted ? "" : undefined}>
+              <HeadRelationView version={version} payload={payload} />
+            </div>
+            <div className={classes.headActions}>
+              {raw !== null && (
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Copy contents"
+                  icon={<Copy size={14} />}
+                  disabled={raw === undefined}
+                  onClick={() =>
+                    raw !== undefined &&
+                    void copyWithToast(raw, "Artifact contents copied", "Could not copy contents")
+                  }
+                />
+              )}
+              {webUrl !== null && <MoreMenu webUrl={webUrl} />}
+            </div>
           </div>
-        )}
-        {newerBar && (
-          <Notice>
-            <span className={noticeRowClass}>
-              <span>
-                {newest.revision === null
-                  ? "A newer version exists (no associated commit)"
-                  : `A newer version exists (for ${shortOid(newest.revision)})`}
+          {missing !== null && (
+            <div className={classes.notice} data-stale={muted ? "" : undefined}>
+              {missing}
+            </div>
+          )}
+          {newerBar && (
+            <div className={classes.notice}>
+              <span className={noticeRowClass}>
+                <span>
+                  {newest.revision === null
+                    ? "A newer version exists (no associated commit)"
+                    : `A newer version exists (for ${shortOid(newest.revision)})`}
+                </span>
+                <span aria-hidden="true">·</span>
+                <Button variant="ghost" size="sm" onClick={() => onShow("newest")}>
+                  View latest version
+                </Button>
               </span>
-              <span aria-hidden="true">·</span>
-              <Button variant="ghost" size="sm" onClick={() => onShow("newest")}>
-                View latest version
-              </Button>
-            </span>
-          </Notice>
-        )}
-        <div
-          className={classes.content}
-          data-artifact-content=""
-          data-stale={swapping ? "" : undefined}
-          aria-busy={swapping || undefined}
-        >
-          {content}
+            </div>
+          )}
+          {upstream !== null && (
+            <div className={classes.notice} data-stale={muted ? "" : undefined}>
+              {upstream}
+            </div>
+          )}
+          <span ref={setToolbarSlot} className={classes.toolbarSlot} />
+          <div
+            className={(flushBody(data) ? flushClasses : classes).content}
+            data-artifact-content=""
+            data-stale={swapping ? "" : undefined}
+            aria-busy={swapping || undefined}
+          >
+            {content}
+          </div>
         </div>
-      </div>
+      </section>
     </>
   );
 };
@@ -476,23 +552,19 @@ export const ArtifactReader = ({
     onClose();
   };
   return (
-    <section
-      ref={scrollerRef}
-      aria-label="Open artifact"
-      className={classes.reader}
-      onKeyDown={onKeyDown}
-    >
+    <div className={classes.reader} onKeyDown={onKeyDown}>
       {current === undefined ? (
         <>
-          <div className={classes.titleRow}>
-            <div role="heading" aria-level={4} className={classes.title}>
-              {shownRef(summary, which).title}
+          <div className={classes.byline}>
+            <ArtifactByline version={shownRef(summary, which)} strongLogin />
+          </div>
+          <section ref={scrollerRef} aria-label="Open artifact" className={classes.scroller}>
+            <div className={classes.card} data-artifact-card="">
+              <div className={classes.content} data-artifact-content="">
+                <EmptyState compact>This artifact was deleted.</EmptyState>
+              </div>
             </div>
-            <CloseButton onClose={onClose} />
-          </div>
-          <div className={classes.body}>
-            <EmptyState compact>This artifact was deleted.</EmptyState>
-          </div>
+          </section>
         </>
       ) : (
         <ReaderBody
@@ -505,6 +577,6 @@ export const ArtifactReader = ({
           scrollerRef={scrollerRef}
         />
       )}
-    </section>
+    </div>
   );
 };

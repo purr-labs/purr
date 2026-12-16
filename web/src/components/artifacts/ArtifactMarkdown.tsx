@@ -21,6 +21,7 @@ import { formatBytes } from "../../lib/storageFormat.ts";
 import { useMentionHovercards } from "../Hovercard.tsx";
 import { ImageCompareView } from "../ImageDiffView.tsx";
 import { RenderedMarkdown, type CompareLayout } from "../RenderedMarkdown.tsx";
+import { cardToolbarClass, cardToolbarRowClass } from "./artifactCardStyles.ts";
 
 const actionsClass = css({
   display: "flex",
@@ -29,6 +30,13 @@ const actionsClass = css({
   gap: "2",
   paddingTop: "3",
 });
+
+/**
+ * The rendered prose wraps a long unbroken token (a 40-character sha in a sentence) rather than
+ * pushing the card past the panel's edge; inherited, so every paragraph, list and table cell
+ * gets it. A code block keeps `white-space: pre`, so it never wraps and keeps its own scroll.
+ */
+const proseClass = css({ overflowWrap: "anywhere" });
 
 type MarkdownView = "markdown" | "compare";
 
@@ -59,7 +67,7 @@ function MarkdownViews({
   retryImage,
   found,
   settled,
-  switchSlot,
+  toolbarSlot,
   scrollerRef,
   footer,
 }: {
@@ -68,7 +76,7 @@ function MarkdownViews({
   retryImage: (src: string) => boolean;
   found: boolean;
   settled: boolean;
-  switchSlot: HTMLElement | null;
+  toolbarSlot: HTMLElement | null;
   scrollerRef: RefObject<HTMLElement | null>;
   /** What follows the Markdown (its Show all), hidden in Compare. */
   footer: ReactNode;
@@ -100,26 +108,35 @@ function MarkdownViews({
   // `retryImage`. The block stays mounted (hidden) in Compare, in one place in the tree whether
   // or not a pair is found, so its DOM and listeners are never rebuilt by the switch.
   //
-  // The switch is portalled (`createPortal`) into the reader's actions row, laid out before the
-  // content, so it adds width there and is in place from the parse's first pass. Why a portal:
-  // the pair is known only inside this render (`withCompare`); lifting the switch to the reader
-  // would need an effect reporting the pair up (React: "You Might Not Need an Effect") and a
-  // switch a frame late; and here its state resets with the Markdown's own mount, for free.
+  // The switch's toolbar row is portalled (`createPortal`) into the reader card's slot above the
+  // body, so the row is in place from the parse's first pass, in the same render that finds the
+  // pair, and nothing moves when the images resolve. Why a portal: the pair is known only inside
+  // this render (`withCompare`); lifting the row to the reader would need an effect reporting the
+  // pair up (React: "You Might Not Need an Effect") and a row a frame late, a shift of the whole
+  // body; and here its state resets with the Markdown's own mount, for free.
   return (
     <>
       {found &&
-        switchSlot !== null &&
+        toolbarSlot !== null &&
         createPortal(
-          <Segmented
-            aria-label="Markdown view"
-            size="mini"
-            value={shown}
-            onValueChange={choose}
-            options={
-              compare ? VIEW_OPTIONS_READY : settled ? VIEW_OPTIONS_FAILED : VIEW_OPTIONS_WAITING
-            }
-          />,
-          switchSlot,
+          <div className={cardToolbarClass} data-artifact-toolbar="">
+            <div className={cardToolbarRowClass}>
+              <Segmented
+                aria-label="Markdown view"
+                size="mini"
+                value={shown}
+                onValueChange={choose}
+                options={
+                  compare
+                    ? VIEW_OPTIONS_READY
+                    : settled
+                      ? VIEW_OPTIONS_FAILED
+                      : VIEW_OPTIONS_WAITING
+                }
+              />
+            </div>
+          </div>,
+          toolbarSlot,
         )}
       {comparing && (
         <ImageCompareView
@@ -153,7 +170,7 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
   body,
   size,
   incarnation,
-  switchSlot,
+  toolbarSlot,
   scrollerRef,
 }: {
   body: string;
@@ -161,10 +178,10 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
   /** The binding incarnation `body` was read under (`ContentIncarnation`). */
   incarnation: string | null;
   /**
-   * Where the Markdown / Compare switch goes: a slot in the reader's actions row, which is there
-   * before any content, so the switch adds width there and never a row above the content.
+   * Where the Markdown / Compare switch's toolbar row goes: the reader card's slot above the
+   * body, there before any content, filled in the render that finds the pair.
    */
-  switchSlot: HTMLElement | null;
+  toolbarSlot: HTMLElement | null;
   /** The reader's scroller: each view keeps its own place across the switch (§3.1). */
   scrollerRef: RefObject<HTMLElement | null>;
 }): ReactNode {
@@ -178,7 +195,7 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
       retryImage={retryImage}
       found={found}
       settled={settled}
-      switchSlot={switchSlot}
+      toolbarSlot={toolbarSlot}
       scrollerRef={scrollerRef}
       footer={
         truncated &&
@@ -195,7 +212,7 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
   // No `onToggleTask`: an artifact's task list is read-only in purr (spec §3), so its checkboxes
   // stay disabled. GitHub's viewer saves a tick as a new artifact version; purr does not.
   return (
-    <>
+    <div className={proseClass} data-artifact-prose="">
       <RenderedMarkdown
         text={showAll ? body : prefix}
         incarnation={incarnation}
@@ -205,6 +222,6 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
         withCompare={layout}
       />
       {hovercard}
-    </>
+    </div>
   );
 });

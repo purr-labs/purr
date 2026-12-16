@@ -29,6 +29,7 @@ import { useUi } from "../../store.ts";
 import { useTheme } from "../../theme.ts";
 import { ArtifactHtml } from "./ArtifactHtml.tsx";
 import { ArtifactReader } from "./ArtifactReader.tsx";
+import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
 
 const REV = "1234abc".padEnd(40, "0");
 const BASE = "9876fed".padEnd(40, "0");
@@ -140,6 +141,45 @@ describe("ArtifactHtml", () => {
     ).toBeTruthy();
     // Expand is for Preview only.
     expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
+  });
+
+  it("the card's toolbar row: icon-only Source / Preview, a spacer, Expand as an icon, the gear", () => {
+    useUi.setState({ artifactPreviewByDefault: true });
+    renderHtml();
+    const view = screen.getByRole("group", { name: "HTML view" });
+    const row = view.parentElement!;
+    const toolbar = row.closest("[data-artifact-toolbar]")!;
+    expect(toolbar).not.toBeNull();
+    // Icons, named by their labels.
+    for (const name of ["Source", "Preview"]) {
+      const option = within(view).getByRole("radio", { name });
+      expect(option.textContent).toBe("");
+      expect(option.querySelector("svg")).not.toBeNull();
+    }
+    // Expand is an icon button, then the gear, at the row's end.
+    const expand = within(row).getByRole("button", { name: "Expand" });
+    expect(expand.textContent).toBe("");
+    const buttons = [...row.querySelectorAll("button")];
+    expect(buttons.at(-1)).toBe(within(row).getByRole("button", { name: "HTML preview settings" }));
+    expect(buttons.at(-2)).toBe(expand);
+    // The warning: its own caption line under the row, not squeezed beside the controls.
+    const warning = screen.getByText(
+      "Previewing runs this code, which may send its contents to external sites.",
+    );
+    expect(row.contains(warning)).toBe(false);
+    expect(warning.parentElement).toBe(toolbar);
+    expect(row.compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("Preview's frame box is not padded (it spans the card); Source and the strip are", () => {
+    renderHtml();
+    const source = screen.getByText(SOURCE).closest("[data-artifact-source]")!;
+    const pad = (el: Element) => el.closest("[data-artifact-html] > *")!.className.split(" ");
+    expect(pad(source)).toContain("p_3");
+    showPreview();
+    const box = document.querySelector("[data-frame-box]")!;
+    expect(box.parentElement?.hasAttribute("data-artifact-html")).toBe(true);
+    expect(box.className.split(" ").filter((name) => /^p[xytblr]?_/.test(name))).toEqual([]);
   });
 
   it("Preview mounts the iframe with exact sandbox, allow, referrerpolicy, title and src", () => {
@@ -752,9 +792,18 @@ describe("ArtifactHtml in the reader", () => {
   };
 
   it("Close is reachable while the frame has focus", async () => {
-    renderReader();
+    // Close is the switcher bar's (F10), above the reader: the panel holds both.
+    queryClient.setQueryData(authKey(), makeAuth());
+    renderWithData(<ArtifactsPanel />, {
+      client: queryClient,
+      artifacts: {
+        byScope: { head: makeArtifactsPayload([row]) },
+        content: [content],
+        incarnation: INCARNATION,
+      },
+    });
     const frame = await screen.findByTitle<HTMLIFrameElement>("Artifact: Visual diff");
-    const reader = screen.getByRole("region", { name: "Open artifact" });
+    const reader = screen.getByRole("region", { name: "Artifacts" });
     frame.focus();
     expect(document.activeElement).toBe(frame);
     // Nothing in purr holds Tab or Shift-Tab at the frame.
@@ -768,7 +817,7 @@ describe("ArtifactHtml in the reader", () => {
       frame.dispatchEvent(tab);
       expect(tab.defaultPrevented).toBe(false);
     }
-    // The parent-owned Close is in the reader's tab order, before the frame, outside it.
+    // The parent-owned Close is in the panel's tab order, before the frame, outside it.
     const order = [...reader.querySelectorAll<HTMLElement>("*")].filter(
       (node) => node.tabIndex >= 0 && !node.hasAttribute("disabled"),
     );

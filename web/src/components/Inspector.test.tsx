@@ -488,20 +488,20 @@ describe("Inspector Artifacts tab", () => {
     client.setQueryData(artifactsKey(prB, "head"), list);
     renderWithData(<Inspector width={320} />, { client, artifacts: { byScope: { head: list } } });
 
-    const reader = await screen.findByRole("region", { name: "Open artifact" });
-    expect(within(reader).getByText("First")).toBeTruthy();
+    await screen.findByRole("region", { name: "Open artifact" });
+    expect(screen.getByRole("heading", { level: 4, name: "First" })).toBeTruthy();
     // While one is open the list is folded into the switcher; its popover lists the rows.
     fireEvent.click(screen.getByRole("button", { name: "Switch artifact: First, 1 of 2" }));
     const popover = await screen.findByRole("dialog", { name: "All artifacts" });
     fireEvent.click(within(popover).getByRole("button", { name: /Second/ }));
     // Another artifact opens in a reader of its own.
-    expect(
-      within(screen.getByRole("region", { name: "Open artifact" })).getByText("Second"),
-    ).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 4, name: "Second" })).toBeTruthy();
 
     act(() => useUi.setState({ pr: prB }));
-    const next = await screen.findByRole("region", { name: "Open artifact" });
-    await waitFor(() => expect(within(next).getByText("First")).toBeTruthy());
+    await screen.findByRole("region", { name: "Open artifact" });
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 4, name: "First" })).toBeTruthy(),
+    );
     expect(screen.getByRole("button", { name: "Switch artifact: First, 1 of 2" })).toBeTruthy();
   });
 });

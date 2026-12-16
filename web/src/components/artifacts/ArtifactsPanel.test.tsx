@@ -242,8 +242,8 @@ describe("ArtifactsPanel", () => {
         }),
       ]),
     );
-    const reader = await screen.findByRole("region", { name: "Open artifact" });
-    expect(within(reader).getByText("Test report")).toBeTruthy();
+    await screen.findByRole("region", { name: "Open artifact" });
+    expect(screen.getByRole("heading", { level: 4, name: "Test report" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Switch artifact: Test report, 1 of 2" }));
     const pop = await screen.findByRole("dialog", { name: "All artifacts" });
     expect(
@@ -254,9 +254,8 @@ describe("ArtifactsPanel", () => {
 
     // Another artifact is another document: the reader is a new one.
     fireEvent.click(within(pop).getByRole("button", { name: /PR summary/ }));
-    expect(
-      within(screen.getByRole("region", { name: "Open artifact" })).getByText("PR summary"),
-    ).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 4, name: "PR summary" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Open artifact" })).toBeTruthy();
   });
 
   it("a missing row opens its newest version, as missing evidence", async () => {
@@ -266,7 +265,7 @@ describe("ArtifactsPanel", () => {
       ]),
     );
     const reader = await screen.findByRole("region", { name: "Open artifact" });
-    expect(within(reader).getByRole("heading", { name: "Old log" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 4, name: "Old log" })).toBeTruthy();
     expect(
       within(reader).getByText("No version for head-sh · last published with no associated commit"),
     ).toBeTruthy();
@@ -320,10 +319,9 @@ describe("ArtifactsPanel", () => {
     const rowButton = within(pop).getByRole("button", { name: /Guide/ });
     expect(within(rowButton).getByText("Outdated").closest("[data-stale]")).not.toBeNull();
     const reader = screen.getByRole("region", { name: "Open artifact" });
+    // The card's relation (its commit chip) is muted with the list's words.
     expect(
-      within(reader)
-        .getByText(/Generated on 0ef5e5f/)
-        .closest("[data-stale]"),
+      within(reader).getByRole("button", { name: "Review commit 0ef5e5f" }).closest("[data-stale]"),
     ).not.toBeNull();
 
     await act(async () => {
@@ -381,10 +379,9 @@ describe("ArtifactsPanel", () => {
     const rowButton = within(pop).getByRole("button", { name: /Guide/ });
     expect(within(rowButton).getByText("Outdated").closest("[data-stale]")).not.toBeNull();
     const reader = screen.getByRole("region", { name: "Open artifact" });
+    // The card's relation (its commit chip) is muted with the list's words.
     expect(
-      within(reader)
-        .getByText(/Generated on 0ef5e5f/)
-        .closest("[data-stale]"),
+      within(reader).getByRole("button", { name: "Review commit 0ef5e5f" }).closest("[data-stale]"),
     ).not.toBeNull();
 
     await act(async () => {
@@ -438,10 +435,14 @@ describe("ArtifactsPanel", () => {
     const trigger = (name: string | RegExp = /^Switch artifact: /) =>
       screen.findByRole("button", { name });
     const popover = () => screen.findByRole("dialog", { name: "All artifacts" });
-    const readerTitle = () =>
-      within(screen.getByRole("region", { name: "Open artifact" })).getByRole("heading", {
-        level: 4,
-      }).textContent;
+    // The open artifact's heading wraps the switcher's trigger, named by the title alone.
+    const readerTitle = () => {
+      const heading = within(screen.getByRole("group", { name: "Artifact switcher" })).getByRole(
+        "heading",
+        { level: 4 },
+      );
+      return document.getElementById(heading.getAttribute("aria-labelledby") ?? "")?.textContent;
+    };
     const rowKeys = (root: HTMLElement) =>
       [...root.querySelectorAll("[data-artifact-key]")].map((row) =>
         row.getAttribute("data-artifact-key"),
@@ -464,6 +465,70 @@ describe("ArtifactsPanel", () => {
       expect(rowKeys(full)).toEqual(ORDER);
       expect(screen.queryByRole("group", { name: "Artifact switcher" })).toBeNull();
       expect(screen.queryByRole("region", { name: "Open artifact" })).toBeNull();
+    });
+
+    it("Close ends the bar, outside the reader's scroller: in sight however far it scrolls", async () => {
+      renderPanel(list);
+      const bar = await screen.findByRole("group", { name: "Artifact switcher" });
+      const close = within(bar).getByRole("button", { name: "Close artifact" });
+      // The bar's last control, after the steppers.
+      const controls = within(bar).getAllByRole("button");
+      expect(controls.at(-1)).toBe(close);
+      expect(controls.at(-2)).toBe(within(bar).getByRole("button", { name: "Next artifact" }));
+      // The reader's scroller (its own overflow) holds the card; Close is not in it, so no
+      // scroll of the reader moves it (the old sticky title row is gone).
+      const reader = screen.getByRole("region", { name: "Open artifact" });
+      expect(reader.className.split(" ")).toContain("ov-y_auto");
+      expect(reader.contains(close)).toBe(false);
+      expect(within(reader).queryByRole("button", { name: "Close artifact" })).toBeNull();
+      expect(screen.getAllByRole("button", { name: "Close artifact" })).toHaveLength(1);
+      // Escape on it closes, as anywhere in the reader.
+      fireEvent.keyDown(close, { key: "Escape" });
+      expect(await screen.findByRole("group", { name: "Artifact list" })).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Open artifact" })).toBeNull();
+    });
+
+    it("the title's one heading wraps the trigger, named by the title alone", async () => {
+      renderPanel(list);
+      const bar = await screen.findByRole("group", { name: "Artifact switcher" });
+      const heading = within(bar).getByRole("heading", { level: 4, name: "Two" });
+      const button = within(bar).getByRole("button", { name: "Switch artifact: Two, 1 of 4" });
+      expect(heading.contains(button)).toBe(true);
+      expect(screen.getAllByRole("heading", { level: 4 })).toHaveLength(1);
+    });
+
+    it("a narrow panel hides the trigger's count; its name keeps it", async () => {
+      renderPanel(list);
+      const bar = await screen.findByRole("group", { name: "Artifact switcher" });
+      // jsdom has no layout: the classes say it. The bar is the query's container.
+      expect(bar.className.split(" ")).toEqual(
+        expect.arrayContaining(["cq-t_inline-size", "cq-n_artifact-switcher"]),
+      );
+      const count = within(bar).getByText("1 of 4");
+      expect(count.className.split(" ")).toContain(
+        "[@container_artifact-switcher_(max-width:_323px)]:d_none",
+      );
+      expect(
+        within(bar).getByRole("button", { name: "Switch artifact: Two, 1 of 4" }),
+      ).toBeTruthy();
+    });
+
+    it("View latest version: the title is the newest version's, as the reader shows it", async () => {
+      renderPanel(
+        makeArtifactsPayload([
+          makeArtifact({
+            key: "guide",
+            selected: makeArtifactVersion({ fingerprint: "SEL", title: "Guide" }),
+            newest: makeArtifactVersion({ fingerprint: "NEW", title: "Guide v2" }),
+          }),
+        ]),
+      );
+      expect(await screen.findByRole("heading", { level: 4, name: "Guide" })).toBeTruthy();
+      fireEvent.click(await screen.findByRole("button", { name: "View latest version" }));
+      expect(await screen.findByRole("heading", { level: 4, name: "Guide v2" })).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Switch artifact: Guide v2, 1 of 1" }),
+      ).toBeTruthy();
     });
 
     it("the trigger opens the same list in a popover, mounted only while open", async () => {

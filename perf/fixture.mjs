@@ -159,7 +159,14 @@ const ARTIFACT_PR_STEPS = [
 export const buildLogText = (commitIndex) => {
   const rand = seeded(900 + commitIndex);
   const w = () => WORDS[Math.floor(rand() * WORDS.length)];
-  const lines = [`# Build log — commit ${commitIndex + 1}`, ""];
+  // A 40-character sha in a sentence: the reader's prose must wrap it at the narrowest Inspector.
+  const sha = crypto.createHash("sha1").update(`build-${commitIndex}`).digest("hex");
+  const lines = [
+    `# Build log — commit ${commitIndex + 1}`,
+    "",
+    `Built from ${sha} on the CI runner.`,
+    "",
+  ];
   for (let step = 1; lines.length < 6_000; step++) {
     lines.push(`## Step ${step}: ${w()} ${w()}`, "", "```text");
     for (let i = 0; i < 40; i++) {

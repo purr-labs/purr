@@ -78,6 +78,7 @@ vi.mock("../../lib/clipboard.ts", async (importOriginal) => ({
 }));
 
 const OLD = "0ef5e5f".padEnd(40, "0");
+const HEAD = "aaaaaaa".padEnd(40, "0");
 const NEW = "1234abc".padEnd(40, "0");
 const FP_SEL = "SELSELSELSELSELSELSEL1";
 const FP_NEW = "NEWNEWNEWNEWNEWNEWNEW1";
@@ -185,7 +186,7 @@ describe("ArtifactReader", () => {
     queryClient.clear();
   });
 
-  it("header: title, author with bot badge, absolute date, version and relation", async () => {
+  it("byline above the scroller; the card's head: version and the compact relation", async () => {
     const summary = twoVersions();
     const bot = {
       ...summary,
@@ -193,13 +194,95 @@ describe("ArtifactReader", () => {
     };
     renderReader(bot, { content: [markdownContent(FP_SEL, "Hello")] });
     const reader = screen.getByRole("region", { name: "Open artifact" });
-    expect(within(reader).getByRole("heading", { name: "Review guide" })).toBeTruthy();
-    const byline = within(reader).getByText(/Added by guide-bot/);
+    // The title is the switcher's (its heading): none in the reader, and no second visible title.
+    expect(within(reader).queryByRole("heading")).toBeNull();
+    expect(within(reader).queryByText("Review guide")).toBeNull();
+    const byline = screen.getByText(
+      (_, el) =>
+        el?.textContent?.startsWith("Added by") === true &&
+        el.tagName === "SPAN" &&
+        el.parentElement?.tagName === "DIV",
+    );
     // One run of text: the comma hugs what precedes it.
     expect(byline.textContent).toBe("Added by guide-bot bot, updated Mar 4, 2026");
     expect(within(byline).getByText("bot")).toBeTruthy();
-    expect(within(reader).getByText("Generated on 0ef5e5f (3 commits behind)")).toBeTruthy();
+    // Outside the scroller: it never scrolls away, and the card is all the scroller holds.
+    expect(reader.contains(byline)).toBe(false);
+    // The login in the text colour, semibold, on the muted line.
+    const login = within(byline).getByText("guide-bot");
+    expect(login.className.split(" ")).toEqual(expect.arrayContaining(["c_text", "fw_semibold"]));
+    // The head: "Version 3", then the commit chip and its count.
     expect(await within(reader).findByText("Version 3")).toBeTruthy();
+    expect(within(reader).getByRole("button", { name: "Review commit 0ef5e5f" })).toBeTruthy();
+    expect(within(reader).getByText("(3 commits behind)")).toBeTruthy();
+    expect(within(reader).queryByText(/Generated on/)).toBeNull();
+  });
+
+  it("the byline is one fixed-height line with an ellipsis, so switching never moves the card", () => {
+    renderReader(twoVersions());
+    const byline = screen.getByText(/^Added by/).parentElement!;
+    const reads = byline.className.split(" ");
+    for (const name of ["white-space_nowrap", "ov_hidden", "tov_ellipsis"]) {
+      expect(reads).toContain(name);
+    }
+    expect(reads.some((name) => /^h_\[?18px\]?$/.test(name))).toBe(true);
+  });
+
+  it("the card: one bordered, rounded container, the scroller's only child", async () => {
+    renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "Hello")] });
+    await screen.findByText("Hello");
+    const reader = screen.getByRole("region", { name: "Open artifact" });
+    expect(reader.className.split(" ")).toContain("ov-y_auto");
+    expect(reader.children).toHaveLength(1);
+    const card = reader.firstElementChild!;
+    expect(card.hasAttribute("data-artifact-card")).toBe(true);
+    expect(card.className.split(" ")).toEqual(
+      expect.arrayContaining(["bd-w_1px", "bd-c_border", "bdr_card"]),
+    );
+    // The head on the raised surface with a hairline seam, then the content.
+    const head = card.firstElementChild!;
+    expect(head.className.split(" ")).toEqual(
+      expect.arrayContaining(["bg_bg.raised", "bd-b-w_1px", "bd-b-c_hairline"]),
+    );
+    expect(card.querySelector("[data-artifact-content]")?.textContent).toBe("Hello");
+  });
+
+  it("the head's relation: Current commit, PR-wide, Newer push with its plain chip, an unknown commit's chip", () => {
+    const atHead = (relation: "this-commit" | "pr-wide" | "newer-upstream" | "unknown-commit") => {
+      const version = makeArtifactVersion({
+        relation,
+        revision: relation === "pr-wide" ? null : relation === "this-commit" ? HEAD : OLD,
+      });
+      return makeArtifact({ selected: version, newest: version });
+    };
+    const payload = (artifact: ArtifactSummary) =>
+      makeArtifactsPayload([artifact], { commit: HEAD, displayedHead: HEAD });
+    const head = (): HTMLElement => {
+      const el = screen
+        .getByRole("region", { name: "Open artifact" })
+        .querySelector("[data-artifact-card] > div");
+      if (!(el instanceof HTMLElement)) throw new Error("no card head");
+      return el;
+    };
+
+    let view = renderReader(atHead("this-commit"), { payload: payload(atHead("this-commit")) });
+    expect(within(head()).getByText("Current commit")).toBeTruthy();
+    view.unmount();
+    view = renderReader(atHead("pr-wide"), { payload: payload(atHead("pr-wide")) });
+    expect(within(head()).getByText("PR-wide")).toBeTruthy();
+    expect(within(head()).queryByText("No associated commit")).toBeNull();
+    view.unmount();
+    view = renderReader(atHead("newer-upstream"), { payload: payload(atHead("newer-upstream")) });
+    expect(within(head()).getByText("Newer push")).toBeTruthy();
+    expect(within(head()).getByText("0ef5e5f")).toBeTruthy();
+    expect(within(head()).queryByRole("button", { name: /Review commit/ })).toBeNull();
+    // Its sentence, as before, is the card's notice row.
+    expect(screen.getByText("For a newer push (0ef5e5f) · Refresh to review it")).toBeTruthy();
+    view.unmount();
+    renderReader(atHead("unknown-commit"), { payload: payload(atHead("unknown-commit")) });
+    expect(head().textContent).toContain("0ef5e5f");
+    expect(within(head()).queryByRole("button", { name: /Review commit/ })).toBeNull();
+    expect(screen.queryByText(/Generated on/)).toBeNull();
   });
 
   it("Version unknown when content.version is null", async () => {
@@ -233,7 +316,6 @@ describe("ArtifactReader", () => {
     );
     expect(await screen.findByText("New body")).toBeTruthy();
     expect(screen.queryByText("Old body")).toBeNull();
-    expect(screen.getByRole("heading", { name: "Review guide v2" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
   });
 
@@ -256,12 +338,50 @@ describe("ArtifactReader", () => {
       content: [markdownContent(FP_NEW, "Newest body")],
     });
     expect(await screen.findByText("Newest body")).toBeTruthy();
-    expect(
-      screen.getByText("No version for c1f7f3f · last published with no associated commit"),
-    ).toBeTruthy();
+    const notice = screen.getByText(
+      "No version for c1f7f3f · last published with no associated commit",
+    );
+    // A notice row of its own under the head, with its hairline; the head keeps the shown
+    // version's relation.
+    const card = notice.parentElement!;
+    expect(card.hasAttribute("data-artifact-card")).toBe(true);
+    expect(notice.previousElementSibling).toBe(card.firstElementChild);
+    expect(notice.className.split(" ")).toEqual(
+      expect.arrayContaining(["bd-b-w_1px", "bd-b-c_hairline"]),
+    );
+    expect(screen.getByText("PR-wide")).toBeTruthy();
     // The reader already shows the newest: nothing newer to view.
     expect(screen.queryByText(/A newer version exists/)).toBeNull();
     expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
+  });
+
+  it("while another scope's list stands in, the list-worded notices are muted with the relation", () => {
+    const missing = makeArtifact({
+      selected: null,
+      newest: makeArtifactVersion({ relation: "newer-upstream", revision: OLD }),
+    });
+    const upstream = makeArtifact({
+      selected: makeArtifactVersion({ relation: "newer-upstream", revision: OLD }),
+    });
+    for (const [summary, words] of [
+      [missing, /^No version for/],
+      [upstream, /^For a newer push/],
+    ] as const) {
+      const view = renderWithData(
+        <ArtifactReader
+          summary={summary}
+          which="selected"
+          payload={makeArtifactsPayload([summary])}
+          stale
+          onClose={vi.fn()}
+          onShow={vi.fn()}
+        />,
+        { client, artifacts: { content: [] } },
+      );
+      expect(screen.getByText(words).closest("[data-stale]")).not.toBeNull();
+      expect(screen.getByText("Newer push").closest("[data-stale]")).not.toBeNull();
+      view.unmount();
+    }
   });
 
   it("commit chip selects the commit scope", async () => {
@@ -282,9 +402,15 @@ describe("ArtifactReader", () => {
     }
   });
 
+  /** Opens the head's ⋯ menu; resolves with it. */
+  const openMore = async (): Promise<HTMLElement> => {
+    fireEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+    return screen.findByRole("menu");
+  };
+
   it("Copy artifact link copies the GitHub URL", async () => {
     renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "Body")] });
-    fireEvent.click(screen.getByRole("button", { name: "Copy artifact link" }));
+    fireEvent.click(within(await openMore()).getByRole("menuitem", { name: "Copy artifact link" }));
     await waitFor(() =>
       expect(copyToClipboard).toHaveBeenCalledWith(
         "https://github.com/octo/purr/pull/7/artifacts/1",
@@ -293,11 +419,11 @@ describe("ArtifactReader", () => {
     await waitFor(() => expect(useUi.getState().toast?.message).toBe("Artifact link copied"));
   });
 
-  it("Open on GitHub opens the artifact page; both hide without a URL", () => {
+  it("Open on GitHub opens the artifact page; without a URL there is no ⋯ at all", async () => {
     const open = vi.fn();
     vi.stubGlobal("open", open);
     const view = renderReader(twoVersions());
-    fireEvent.click(screen.getByRole("button", { name: "Open on GitHub" }));
+    fireEvent.click(within(await openMore()).getByRole("menuitem", { name: "Open on GitHub" }));
     expect(open).toHaveBeenCalledWith(
       "https://github.com/octo/purr/pull/7/artifacts/1",
       "_blank",
@@ -305,8 +431,20 @@ describe("ArtifactReader", () => {
     );
     view.unmount();
     renderReader(twoVersions({ webUrl: null }));
-    expect(screen.queryByRole("button", { name: "Open on GitHub" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Copy artifact link" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "More artifact actions" })).toBeNull();
+    expect(screen.queryByText("Open on GitHub")).toBeNull();
+    expect(screen.queryByText("Copy artifact link")).toBeNull();
+  });
+
+  it("Escape in the ⋯ menu closes the menu, not the reader", async () => {
+    const onClose = vi.fn();
+    renderReader(twoVersions(), { onClose });
+    const menu = await openMore();
+    fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "Open on GitHub" }), {
+      key: "Escape",
+    });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("Copy contents copies the whole body even while the view shows only its prefix", async () => {
@@ -398,7 +536,7 @@ describe("ArtifactReader", () => {
       const view = renderReader(twoVersions(), { content: [markdownContent(FP_SEL, body)] });
       expect(await screen.findByText("This artifact is empty.")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Copy contents" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Copy artifact link" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "More artifact actions" })).toBeTruthy();
       view.unmount();
     }
   });
@@ -418,44 +556,52 @@ describe("ArtifactReader", () => {
     expect(copyToClipboard).not.toHaveBeenCalled();
   });
 
-  it("Close and Escape call onClose", () => {
+  it("Escape anywhere in the reader calls onClose", () => {
     const onClose = vi.fn();
     renderReader(twoVersions(), { onClose });
-    fireEvent.click(screen.getByRole("button", { name: "Close artifact" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(screen.getByRole("button", { name: "Copy artifact link" }), {
+    fireEvent.keyDown(screen.getByRole("button", { name: "More artifact actions" }), {
       key: "Escape",
     });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // The byline too: it is the reader's, above the scroller.
+    fireEvent.keyDown(screen.getByText(/^Added by/), { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it("the title row, with Close, is pinned at the top of the reader on its own opaque surface", () => {
-    // jsdom has no layout: the classes say it. The reader is what scrolls (its own overflow), and
-    // the title row is its direct child, so the row sticks within the reader, not the panel.
-    const check = (reader: HTMLElement, title: string): void => {
-      const row = within(reader).getByRole("heading", { name: title }).parentElement!;
-      expect(row.parentElement).toBe(reader);
-      expect(within(row).getByRole("button", { name: "Close artifact" })).toBeTruthy();
-      const reads = reader.className.split(" ");
-      expect(reads).toContain("ov-y_auto");
-      // Full width: the reader has no side padding (the row and the body carry it), so nothing
-      // scrolling under the row shows beside it.
-      expect(reads.filter((name) => /^(px|pl|pr|ps|pe|p)_/.test(name))).toEqual([]);
-      const classes = row.className.split(" ");
-      for (const name of ["pos_sticky", "top_0", "bg_bg.sunken", "z_local"]) {
-        expect(classes).toContain(name);
-      }
-      // The Inspector's sticky-head pattern (Conversation, Blame): a permanent hairline seam.
-      expect(classes).toContain("bd-b-w_1px");
-      expect(classes).toContain("bd-b-c_hairline");
-    };
-    const summary = twoVersions();
-    const { unmount } = renderReader(summary);
-    check(screen.getByRole("region", { name: "Open artifact" }), "Review guide");
-    unmount();
-    // A deleted artifact's title row is pinned the same way.
-    renderReader(summary, { payload: makeArtifactsPayload([]) });
-    check(screen.getByRole("region", { name: "Open artifact" }), "Review guide");
+  it("rendered prose wraps a long unbroken token; Markdown's body is padded", async () => {
+    const sha = "2c64f7feefb6ede471694910256e9c62cff0a1b2";
+    renderReader(twoVersions(), {
+      content: [markdownContent(FP_SEL, `The guard arrived in ${sha}.`)],
+    });
+    const text = await screen.findByText(`The guard arrived in ${sha}.`);
+    // jsdom has no layout: the classes say it (the perf scenario measures it at 280px). Inherited,
+    // so every paragraph gets it; a code block's white-space: pre never wraps.
+    const prose = text.closest("[data-artifact-prose]")!;
+    expect(prose.className.split(" ")).toContain("ov-wrap_anywhere");
+    const body = text.closest("[data-artifact-content]")!;
+    expect(body.className.split(" ")).toContain("p_3");
+  });
+
+  it("an HTML artifact's body is flush: its frame spans the card's inner width", async () => {
+    const same = makeArtifactVersion({ fingerprint: FP_SEL, title: "Visual diff" });
+    renderReader(makeArtifact({ format: "html", selected: same, newest: same }), {
+      content: [
+        {
+          key: "art1",
+          fingerprint: FP_SEL,
+          version: 1,
+          tooLarge: false,
+          format: "html",
+          source: "<p>x</p>",
+          previewToken: "tok-1",
+        },
+      ],
+    });
+    const toolbar = await screen.findByRole("group", { name: "HTML view" });
+    const body = toolbar.closest("[data-artifact-content]")!;
+    const reads = body.className.split(" ");
+    expect(reads).not.toContain("p_3");
+    expect(reads).toEqual(expect.arrayContaining(["bdr-b_card", "ov_hidden"]));
   });
 
   it("empty markdown body shows the empty notice", async () => {
@@ -476,8 +622,9 @@ describe("ArtifactReader", () => {
     view.unmount();
     renderReader(twoVersions(), { content: [markdownContent(FP_SEL, null, { tooLarge: true })] });
     expect(await screen.findByText(/Too large to show here/)).toBeTruthy();
+    // The notice's own Open on GitHub (the ⋯ menu's is a menu item, unmounted while closed).
     const github = screen.getAllByRole("button", { name: "Open on GitHub" });
-    expect(github).toHaveLength(2);
+    expect(github).toHaveLength(1);
     for (const button of github) expect(button.getAttribute("data-size")).toBe("sm");
   });
 
@@ -607,15 +754,32 @@ describe("ArtifactReader", () => {
       return { release };
     };
 
-    it("the switch sits in the actions row from the first pass, Compare disabled until both images resolve", async () => {
+    it("the switch's toolbar row is in the card from the first pass, Compare disabled until both images resolve", async () => {
       const net = heldMintServer();
+      // Whether the toolbar row was there when the content's first line first was: one render,
+      // so the row never arrives late and shifts the body down.
+      let rowWithFirstLine: boolean | null = null;
+      const watch = new MutationObserver(() => {
+        if (rowWithFirstLine !== null) return;
+        if (screen.queryByRole("heading", { name: "Visual report" }) === null) return;
+        rowWithFirstLine = document.querySelector("[data-artifact-toolbar]") !== null;
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+      onTestFinished(() => watch.disconnect());
       renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
       const view = await screen.findByRole("group", { name: "Markdown view" });
-      // In the actions row, beside Copy contents: it adds width there, never a row above the content.
-      const copy = screen.getByRole("button", { name: "Copy contents" });
-      expect(view.parentElement?.parentElement).toBe(copy.parentElement);
+      expect(rowWithFirstLine).toBe(true);
+      // Its own row in the card, between the head (and notices) and the body.
+      const row = view.closest("[data-artifact-toolbar]")!;
+      const card = screen.getByRole("region", { name: "Open artifact" }).firstElementChild!;
+      // In the card's slot (no box of its own), so the row is the card's own.
+      expect(row.parentElement?.parentElement).toBe(card);
       const content = document.querySelector("[data-artifact-content]")!;
       expect(content.contains(view)).toBe(false);
+      expect(row.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(row.className.split(" ")).toEqual(
+        expect.arrayContaining(["bd-b-w_1px", "bd-b-c_hairline"]),
+      );
       // Pass 1: the images have no sources yet.
       const compare = within(view).getByRole("radio", { name: "Compare" });
       expect(compare.getAttribute("aria-disabled")).toBe("true");
@@ -774,6 +938,8 @@ describe("ArtifactReader", () => {
         ),
       );
       expect(screen.queryByRole("group", { name: "Markdown view" })).toBeNull();
+      // No view controls, no toolbar row.
+      expect(document.querySelector("[data-artifact-toolbar]")).toBeNull();
     });
 
     it("Compare shows the image compare with Before as old and After as new, from the minted sources", async () => {
