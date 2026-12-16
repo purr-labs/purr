@@ -29,6 +29,7 @@ import {
   updateBranchOfferedFor,
 } from "../src/mergeBox.ts";
 import { checkKeyOf } from "../src/checks.ts";
+import type { PolledChecks } from "../src/poller/types.ts";
 import type { MergeBoxStackLayerWire, MergeBoxWire } from "../src/github.ts";
 import type {
   CheckStatusPayload,
@@ -58,7 +59,7 @@ const checksPayload = (over: {
   overall?: PrChecksPayload["checks"]["overall"];
   checks?: CheckStatusPayload[];
   changesRequestedBy?: string[];
-}): PrChecksPayload => ({
+}): PolledChecks => ({
   checks: { overall: over.overall ?? "none", checks: over.checks ?? [] },
   review: {
     decision: "none",

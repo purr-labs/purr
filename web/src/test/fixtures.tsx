@@ -197,6 +197,7 @@ export const emptyChecksPayload: PrChecksPayload = {
   review: emptyReviewState,
   lifecycle: emptyLifecycle,
   assignees: [],
+  stateActions: [],
 };
 
 export const makeChecksPayload = (overrides: Partial<PrChecksPayload> = {}): PrChecksPayload => ({

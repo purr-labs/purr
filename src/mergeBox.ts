@@ -14,6 +14,7 @@
 
 import { createHash } from "node:crypto";
 
+import type { PolledChecks } from "./poller/types.ts";
 import type {
   MergeBlockedReason,
   MergeBoxPayload,
@@ -26,7 +27,6 @@ import type {
   MergeStartOffer,
   MergeStateStatus,
   MergeableState,
-  PrChecksPayload,
   PrGithubState,
 } from "@purr/api-types";
 
@@ -144,7 +144,7 @@ export const canMergeGate = (input: {
  */
 export const blockedReasonFor = (input: {
   reviewDecision: string | null;
-  checks: PrChecksPayload;
+  checks: PolledChecks;
   requiredApprovals: number | null;
 }): MergeBlockedReason => {
   if (input.reviewDecision === "REVIEW_REQUIRED") {
@@ -165,7 +165,7 @@ export const blockedReasonFor = (input: {
 
 /** Failing / pending / settled-and-not-failing counts, sharing `checks.ts`'s predicates. */
 export const checkCountsFor = (
-  checks: PrChecksPayload,
+  checks: PolledChecks,
 ): { success: number; failure: number; pending: number } => {
   const failure = checks.checks.checks.filter(isFailingCheck).length;
   const pending = checks.checks.checks.filter(isPendingCheck).length;
@@ -484,7 +484,7 @@ export const stackRebaseOfferFor = (input: {
  */
 export const deriveMergeBox = (
   wire: MergeBoxWire,
-  checks: PrChecksPayload,
+  checks: PolledChecks,
   options: { mergeDisabled: boolean },
 ): MergeBoxPayload => {
   const repository = wire.repository;

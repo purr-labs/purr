@@ -5,6 +5,7 @@
 // and send no data for a capability its column declares false.
 
 import { test } from "node:test";
+import type { PolledChecks } from "../src/poller/types.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -12,7 +13,6 @@ import { join, sep } from "node:path";
 import type {
   ConversationCommentPayload,
   PendingReviewPayload,
-  PrChecksPayload,
   ProviderCapabilities,
   ProviderCapability,
   ReviewThreadPayload,
@@ -257,7 +257,7 @@ const local: Adapter = {
 const ADAPTERS: readonly Adapter[] = [github, local];
 
 /** No checks and no reviews: the merge box with nothing in its way. */
-const NO_CHECKS: PrChecksPayload = {
+const NO_CHECKS: PolledChecks = {
   checks: { overall: "none", checks: [] },
   review: {
     decision: "none",

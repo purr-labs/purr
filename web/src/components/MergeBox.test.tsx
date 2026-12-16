@@ -2067,7 +2067,7 @@ describe("draft and ready", () => {
   };
   const draftBox = makeMergeBox({ isDraft: true, gate: "draft", canMerge: false });
   const offering = (stateActions: StateAction[]) => ({
-    checks: { ...makeChecksPayload(), isDraft: true, stateActions },
+    checks: { ...makeChecksPayload(), prState: "OPEN" as const, isDraft: true, stateActions },
   });
 
   it("offers Ready for review where the server offers it, and marks the PR ready", async () => {
@@ -2085,6 +2085,19 @@ describe("draft and ready", () => {
       checks: { ...makeChecksPayload(), stateActions: ["convert-to-draft", "close"] },
     });
     expect(screen.queryByRole("button", { name: /draft/i })).toBeNull();
+  });
+
+  it("holds Ready for review while the box's read and the checks disagree on the state", () => {
+    // Closed outside purr: this box read it, the checks poll has not caught up yet.
+    renderBox(
+      makeMergeBox({ isDraft: true, prState: "CLOSED" }),
+      offering(["mark-ready", "close"]),
+    );
+    expect(screen.queryByRole("button", { name: "Ready for review" })).toBeNull();
+    cleanup();
+    // Marked ready outside purr: the box already reads it ready.
+    renderBox(makeMergeBox({ isDraft: false }), offering(["mark-ready", "close"]));
+    expect(screen.queryByRole("button", { name: "Ready for review" })).toBeNull();
   });
 
   it("marks the box stale once the draft change lands, so its strip stops saying draft", async () => {

@@ -24,6 +24,7 @@ import {
   testRef,
 } from "../test/fixtures.tsx";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
+import { mergeKey, runExclusive } from "../lib/inflight.ts";
 import { connectivityKey, mentionableKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { HOVER_GAP } from "./Hovercard.tsx";
 import { PrDetailsPopover, type PrDetailsPopoverProps } from "./PrDetailsPopover.tsx";
@@ -382,6 +383,18 @@ describe("PrDetailsPopover", () => {
       expect(draft).toHaveBeenCalledWith(true);
     });
 
+    it("holds while a merge of this PR is in flight, as the merge box holds for it", async () => {
+      const merge = Promise.withResolvers<void>();
+      const running = runExclusive(mergeKey(fixtureRef), () => merge.promise);
+      renderDetails(withActions(["convert-to-draft", "close"]));
+      expect(menuTrigger()!.hasAttribute("disabled")).toBe(true);
+      await act(async () => {
+        merge.resolve();
+        await running;
+      });
+      expect(menuTrigger()!.hasAttribute("disabled")).toBe(false);
+    });
+
     it("closes and reopens through setPrClosed", async () => {
       const closed = vi.spyOn(actions, "setPrClosed").mockResolvedValue(undefined);
       renderDetails(withActions(["close"]));
@@ -408,7 +421,7 @@ describe("PrDetailsPopover", () => {
       renderDetails(withActions(["mark-ready"]));
       expect(menuTrigger()).toBeNull();
       cleanup();
-      renderDetails(withActions(undefined));
+      renderDetails(withActions([]));
       expect(menuTrigger()).toBeNull();
     });
   });

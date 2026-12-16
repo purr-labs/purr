@@ -27,7 +27,8 @@ import { resetForTests as resetConnectivity, defaultConnectivity } from "../../s
 import { deriveMergeBox, stackRebasePin } from "../../src/mergeBox.ts";
 import type { MergeBoxWire } from "../../src/github.ts";
 import type { CapabilitySource } from "../../src/providers/capabilities.ts";
-import type { MergeStartAction, PrChecksPayload } from "@purr/api-types";
+import type { MergeStartAction } from "@purr/api-types";
+import type { PolledChecks } from "../../src/poller/types.ts";
 import type { Account } from "../../src/account/account.ts";
 import { prApiPath } from "@purr/api-types";
 import { builtLocator } from "./builtKeys.ts";
@@ -138,7 +139,7 @@ export let lastBox: MergeBoxWire = {
   },
 };
 
-const EMPTY_CHECKS_PAYLOAD: PrChecksPayload = {
+const EMPTY_CHECKS_PAYLOAD: PolledChecks = {
   checks: { overall: "none", checks: [] },
   review: {
     decision: "none",

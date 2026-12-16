@@ -3471,10 +3471,11 @@ export interface PrChecksPayload {
   isDraft?: boolean;
   /**
    * The state changes this viewer may make now, decided by the server from the state above,
-   * the viewer's permission and the provider's capabilities (`stateActionsOf`). Empty while a
-   * state change of the client's own is unanswered: the offer then is the server's next answer.
+   * the viewer's permission and the provider's capabilities (`stateActionsOf`). Every checks
+   * answer carries it, so it always speaks for the state beside it. Empty while a state change
+   * of the client's own is unanswered: the offer then is the server's next answer.
    */
-  stateActions?: StateAction[];
+  stateActions: StateAction[];
   /**
    * Current assignees, riding the same poll tick — lets an add/remove-
    * assignee mutation's `acknowledgeOwnUpdate` refetch refresh the assignees

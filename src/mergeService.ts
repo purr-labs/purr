@@ -343,6 +343,8 @@ export interface MergeServiceDeps {
   isOnline: () => boolean;
   requireOnline: () => void;
   withOwnMutation: <T>(ref: PrRef, mutate: () => Promise<T>) => Promise<T>;
+  /** `ref`'s checks as `session`'s answers send them: the poller's observation with its offer. */
+  checksOf: (session: Session, ref: PrRef) => PrChecksPayload;
   acknowledgeOwnUpdate: (ref: PrRef) => Promise<void>;
   /**
    * Waits for the new head to land after an update-branch mutation, bounded by timeout (design §3).
@@ -467,14 +469,14 @@ export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = 
     },
     done: (ctx, deps) => {
       if (ctx.read.headBranch === null) {
-        return { checks: deps.poller.checks(ctx.ref), branchDeleted: true };
+        return { checks: deps.checksOf(ctx.session, ctx.ref), branchDeleted: true };
       }
       return null;
     },
     act: async (ctx, deps, change) => {
       const outcome = await deleteHeadRef(change, ctx.read.headBranch!);
       return {
-        checks: deps.poller.checks(ctx.ref),
+        checks: deps.checksOf(ctx.session, ctx.ref),
         branchDeleted: outcome.deleted,
         ...(outcome.error !== undefined && { branchDeleteError: outcome.error }),
       };
@@ -859,7 +861,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       });
     }
     return {
-      checks: withStackTrunkLifecycle(deps.poller.checks(ref), gate.box.stack),
+      checks: withStackTrunkLifecycle(deps.checksOf(session, ref), gate.box.stack),
       // The request named this PR by its locator, so its operation has one.
       operation: wired(view) ?? unreachableUnlocated(view.prKey),
       branchDeleted: deletion.deleted,

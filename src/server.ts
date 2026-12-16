@@ -295,7 +295,7 @@ import {
   type RabbitHoleRequest,
 } from "./rabbitHole.ts";
 import { createPoller, defaultIntervalMs, type PrStatus, type QueueObservation } from "./poller.ts";
-import type { ObservationHandle } from "./poller/types.ts";
+import type { ObservationHandle, PolledChecks } from "./poller/types.ts";
 import {
   createMergeOpStore,
   refOfPrKey,
@@ -2235,7 +2235,7 @@ export const prInfo = (session: Session): PrInfo => ({
  * A change's checks, review, lifecycle and state as its session last read them: what a change
  * no poller tracks (a local one) answers where GitHub's answers its poller's observation.
  */
-const sessionChecks = (session: Session): PrChecksPayload => ({
+const sessionChecks = (session: Session): PolledChecks => ({
   checks: session.pr.checks,
   headOid: session.head,
   review: wireReview(session.pr.review),
@@ -6878,7 +6878,7 @@ export const startServer = async ({
    * A checks answer for `session`: the observation `checks`, with the state changes the viewer
    * may make from the state it observed (`stateActionsOf`), as the change is served.
    */
-  const checksAnswer = (session: Session, checks: PrChecksPayload): PrChecksPayload => ({
+  const checksAnswer = (session: Session, checks: PolledChecks): PrChecksPayload => ({
     ...checks,
     stateActions: stateActionsOf(
       {
@@ -6891,6 +6891,9 @@ export const startServer = async ({
         : describeChange(session.change).capabilities,
     ),
   });
+  /** `ref`'s checks answer: what its poller last observed, as `checksAnswer` offers it. */
+  const checksOf = (session: Session, ref: PrRef): PrChecksPayload =>
+    checksAnswer(session, poller.checks(ref));
   /** `wire`, or null for a GitHub PR no locator names (`wireRefOrNull`). */
   const wireOrNull = (id: ChangeId): WireRef | null => wireRefOrNull(id, describeChange(id));
   /**
@@ -8299,6 +8302,7 @@ export const startServer = async ({
     isOnline: () => connectivity.isOnline(),
     requireOnline,
     withOwnMutation,
+    checksOf,
     acknowledgeOwnUpdate,
     acknowledgeOwnUpdateBounded,
     acknowledgeHeadMove,
@@ -12146,7 +12150,7 @@ export const startServer = async ({
               mode,
             ),
           );
-          const checks = poller.checks(ref);
+          const checks = checksOf(refreshed.session, ref);
           const wired = wire(githubId(ref));
           return {
             ...value,
@@ -12185,7 +12189,7 @@ export const startServer = async ({
           checksAnswer(session.ledger.session, sessionChecks(session.ledger.session)),
       },
       github: {
-        session: (entry, ref): PrChecksPayload => checksAnswer(entry.session, poller.checks(ref)),
+        session: (entry, ref): PrChecksPayload => checksOf(entry.session, ref),
       },
     },
 
@@ -12660,7 +12664,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },
@@ -12698,7 +12702,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },
@@ -12732,7 +12736,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },
@@ -12761,7 +12765,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },
@@ -12790,7 +12794,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },
@@ -12821,7 +12825,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },
@@ -12850,7 +12854,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },

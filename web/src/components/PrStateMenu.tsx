@@ -13,7 +13,7 @@ import {
 import { css } from "styled-system/css";
 
 import { setPrClosed, setPrDraft } from "../actions.ts";
-import { prStageKey, useInflight } from "../lib/inflight.ts";
+import { useBranchWriteBusy } from "../lib/inflight.ts";
 import { selectDescribedPr, useUi } from "../store.ts";
 import {
   Badge,
@@ -98,7 +98,7 @@ export interface PrStateMenuProps {
 
 export const PrStateMenu = ({ label, tone, stateActions }: PrStateMenuProps): ReactNode => {
   const pr = useUi(selectDescribedPr);
-  const busy = useInflight(pr ? prStageKey(pr) : null);
+  const busy = useBranchWriteBusy(pr);
   const items = ITEMS.filter((item) => stateActions?.includes(item.action));
   if (items.length === 0) return <Badge tone={tone}>{label}</Badge>;
   return (

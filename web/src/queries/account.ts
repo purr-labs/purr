@@ -14,9 +14,11 @@ export const useAccountRevision = (): string | null =>
   useSyncExternalStore(subscribeAccountRevision, getAccountRevision, getAccountRevision);
 
 const stripViewerFields = <T>(key: QueryKey, value: T | undefined): T | undefined => {
-  if (key[0] !== "pr" || key[2] !== "session" || typeof value !== "object" || value === null) {
-    return value;
-  }
+  if (key[0] !== "pr" || typeof value !== "object" || value === null) return value;
+  // A checks answer's offer is the earlier viewer's permission (`PrChecksPayload.stateActions`):
+  // the new account is offered nothing until its own answer arrives.
+  if (key[2] === "checks" && "stateActions" in value) return { ...value, stateActions: [] };
+  if (key[2] !== "session") return value;
   const clone: Record<string, unknown> = Object.fromEntries(Object.entries(value));
   for (const field of SESSION_VIEWER_FIELDS) {
     if (field in clone) {

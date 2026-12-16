@@ -335,6 +335,20 @@ export const deleteBranchKey = (ref: PrTab): string => `deleteBranch:${ref.locat
 export const refreshKey = (ref: PrTab): string => `refresh:${ref.locator}`;
 
 /**
+ * Whether a write that moves the PR's branch or stage is in flight: a merge, auto-merge, branch
+ * update, stack rebase, refresh or stage change. The merge box and the State menu both hold
+ * their controls while one is, so a merge and a stage change never race from either side.
+ */
+export const useBranchWriteBusy = (ref: PrTab | null): boolean =>
+  useInflightStore(
+    (state) =>
+      ref !== null &&
+      [mergeKey, autoMergeKey, updateBranchKey, rebaseStackKey, refreshKey, prStageKey].some(
+        (key) => state.keys.has(key(ref)),
+      ),
+  );
+
+/**
  * Retrying one PR's failed thread-placement lookups (the unplaced block's
  * "Retry"). Not a write — the one read gesture in this registry — but the
  * duplicate it prevents is the same shape: the button sits in a live region

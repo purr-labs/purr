@@ -80,6 +80,8 @@ for (const status of ["CLEAN", "UNSTABLE", "HAS_HOOKS"] as const) {
       assert.equal(body.operation.result?.mergeCommitOid, "f".repeat(40));
       assert.equal(body.checks.prState, "MERGED");
       assert.equal(body.checks.lifecycle.merged?.by, "smoke");
+      // The client adopts the merged state with the offer beside it: a merged PR offers none.
+      assert.deepEqual(body.checks.stateActions, []);
       // No `deleteRef` — the checkbox was unchecked.
       assert.equal(mutationInput(gh, "deleteRef"), null);
       noLegacyMerge(gh);

@@ -47,10 +47,10 @@ import {
   deleteBranchKey,
   prStageKey,
   dequeueKey,
-  mergeKey,
   rebaseStackKey,
   refreshKey,
   updateBranchKey,
+  useBranchWriteBusy,
   useInflight,
 } from "../lib/inflight.ts";
 import {
@@ -948,16 +948,14 @@ export const MergeBox = (): ReactNode => {
   const status = useStatus().data;
   const checks = useChecks().data;
   const deleting = useInflight(pr ? deleteBranchKey(pr) : null);
-  const mergeBusy = useInflight(pr ? mergeKey(pr) : null);
   const autoMergeBusy = useInflight(pr ? autoMergeKey(pr) : null);
   const dequeueBusy = useInflight(pr ? dequeueKey(pr) : null);
   const updateBusy = useInflight(pr ? updateBranchKey(pr) : null);
   const rebaseBusy = useInflight(pr ? rebaseStackKey(pr) : null);
   const refreshing = useInflight(pr ? refreshKey(pr) : null);
   const stageBusy = useInflight(pr ? prStageKey(pr) : null);
-  // A stage change is a write on this box too: nothing else in it runs while it does.
-  const branchWriteBusy =
-    mergeBusy || autoMergeBusy || updateBusy || rebaseBusy || refreshing || stageBusy;
+  // A merge and a stage change share this hold with the State menu (`useBranchWriteBusy`).
+  const branchWriteBusy = useBranchWriteBusy(pr);
   const [updateMethod, setUpdateMethod] = useState<UpdateBranchMethod>("MERGE");
 
   const startRef = useRef<HTMLButtonElement | null>(null);
@@ -1163,8 +1161,15 @@ export const MergeBox = (): ReactNode => {
     !view.startHidden && view.bypass.offered && (view.kind === "merge" || view.kind === "queue");
   const presentation = view.presentation;
   // "Ready for review" lives here, where it unblocks the merge; the other state changes live in
-  // the state badge's menu. Both read the server's one offer (`stateActions`).
-  const offersReady = checks?.stateActions?.includes("mark-ready") ?? false;
+  // the state badge's menu. Both read the server's one offer (`stateActions`), which speaks for
+  // the checks' state: while this box's own read shows another state, one of the two is stale
+  // and the offer is held back until they agree.
+  const offersReady =
+    checks !== undefined &&
+    (checks.prState ?? payload.prState) === payload.prState &&
+    (checks.isDraft ?? payload.isDraft) === payload.isDraft &&
+    // Read as the State menu reads it: a payload without the offer offers nothing.
+    (checks.stateActions ?? []).includes("mark-ready");
 
   return (
     <section data-merge-box="" className={mergeClasses.box} aria-label={`Merge #${pr.number}`}>

@@ -70,13 +70,18 @@ function project(
     const edit = state.variables?.edit;
     if (!edit) continue;
     // A stage change: the old offer describes the old stage, so none is shown until the
-    // server's answer offers again.
-    if (edit.kind === "draft") {
-      value = { ...value, isDraft: edit.draft, stateActions: [] };
-      continue;
-    }
-    if (edit.kind === "state") {
-      value = { ...value, prState: edit.closed ? "CLOSED" : "OPEN", stateActions: [] };
+    // server answers with the new stage, whose offer it then is.
+    if (edit.kind === "draft" || edit.kind === "state") {
+      const staged: Pick<PrChecksPayload, "isDraft" | "prState"> =
+        edit.kind === "draft"
+          ? { isDraft: edit.draft }
+          : { prState: edit.closed ? "CLOSED" : "OPEN" };
+      const answer = state.status === "success" ? state.result : undefined;
+      const answered =
+        answer !== undefined &&
+        (staged.isDraft === undefined || answer.isDraft === staged.isDraft) &&
+        (staged.prState === undefined || answer.prState === staged.prState);
+      value = { ...value, ...staged, stateActions: answered ? answer.stateActions : [] };
       continue;
     }
     const { kind, login, active } = edit;
@@ -229,6 +234,10 @@ export function runChecksMutation(
           ...(changed(before.lifecycle, result.lifecycle) && { lifecycle: result.lifecycle }),
           ...(before.prState !== result.prState && { prState: result.prState }),
           ...(before.isDraft !== result.isDraft && { isDraft: result.isDraft }),
+          // The offer speaks for the state beside it: whenever either moved, both are patched.
+          ...((changed(before.stateActions, result.stateActions) ||
+            before.prState !== result.prState ||
+            before.isDraft !== result.isDraft) && { stateActions: result.stateActions }),
           ...(changed(before.assignees, result.assignees) && { assignees: result.assignees }),
           ...(before.mergeStateStatus !== result.mergeStateStatus && {
             mergeStateStatus: result.mergeStateStatus,
