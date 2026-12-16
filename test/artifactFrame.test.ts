@@ -145,6 +145,21 @@ void test("helper: a click outside any link is left alone", async () => {
   assert.deepEqual(posted, []);
 });
 
+void test("helper: an empty href posts nothing; a fragment link scrolls the frame itself", async () => {
+  const { doc, posted, click } = runHelper(
+    `<a id="empty" href="">e</a><a id="blank" href="  ">b</a>` +
+      `<svg xmlns="http://www.w3.org/2000/svg"><a href=""><text id="svg">s</text></a></svg>` +
+      `<a id="frag" href="#part">f</a><p id="part">part</p>`,
+  );
+  // An empty href names the frame's own document (its token URL): cancelled, never posted.
+  assert.equal(await click(doc.getElementById("empty")!), true);
+  assert.equal(await click(doc.getElementById("blank")!), true);
+  assert.equal(await click(doc.getElementById("svg")!), true);
+  // A fragment is a same-document scroll, no load: left to the frame, never posted.
+  assert.equal(await click(doc.getElementById("frag")!), false);
+  assert.deepEqual(posted, []);
+});
+
 void test("helper: SVG links post a string href, from href or xlink:href", async () => {
   const { doc, posted, click } = runHelper(
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">` +

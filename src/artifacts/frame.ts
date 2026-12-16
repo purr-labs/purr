@@ -77,25 +77,35 @@ export const ARTIFACT_FRAME_HEADERS: Readonly<Record<string, string>> = Object.f
  * counts (a window listener sees the target retargeted to the host). An SVG `<a>`'s `href` is an
  * `SVGAnimatedString`, which `postMessage` can't clone: its `baseVal` (else its `href` or
  * `xlink:href` attribute) is resolved against the document's base and posted as a string.
+ *
+ * An empty href names the frame's own document (its token URL): the click is cancelled and
+ * nothing is posted. A fragment-only href (`#part`) is a same-document scroll, which loads nothing,
+ * so it is left to the frame. `hrefOf` answers null for no link, "" for cancel-only, and
+ * `undefined` for a link the frame keeps.
  */
 export const FRAME_HELPER_SCRIPT =
   "<script>(() => {" +
   "const hrefOf = (node) => {" +
+  "let raw = null;" +
   "if (node instanceof HTMLAnchorElement || node instanceof HTMLAreaElement) {" +
-  'return node.hasAttribute("href") ? node.href : null;' +
-  "}" +
-  'if (!(node instanceof Element) || node.localName !== "a" || node.namespaceURI !== "http://www.w3.org/2000/svg") return null;' +
+  'raw = node.getAttribute("href");' +
+  '} else if (node instanceof Element && node.localName === "a" && node.namespaceURI === "http://www.w3.org/2000/svg") {' +
   "const animated = node.href;" +
-  'const raw = animated && typeof animated.baseVal === "string" && animated.baseVal !== ""' +
+  'raw = animated && typeof animated.baseVal === "string" && animated.baseVal !== ""' +
   " ? animated.baseVal" +
   ' : (node.getAttribute("href") ?? node.getAttributeNS("http://www.w3.org/1999/xlink", "href"));' +
+  "}" +
   "if (raw === null) return null;" +
-  'try { return new URL(raw, document.baseURI).href; } catch { return ""; }' +
+  "const trimmed = raw.trim();" +
+  'if (trimmed === "") return "";' +
+  'if (trimmed.startsWith("#")) return undefined;' +
+  'try { return new URL(trimmed, document.baseURI).href; } catch { return ""; }' +
   "};" +
   'addEventListener("click", (event) => {' +
   "for (const node of event.composedPath()) {" +
   "const href = hrefOf(node);" +
   "if (href === null) continue;" +
+  "if (href === undefined) return;" +
   "event.preventDefault();" +
   'if (href !== "") parent.postMessage({ type: "purr-artifact-link", href }, "*");' +
   "return;" +
