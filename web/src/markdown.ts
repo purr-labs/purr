@@ -55,6 +55,7 @@ addProseSanitizeHook("afterSanitizeAttributes", (node) => {
 
 import { isValidUsername, type WebUrlBuilder } from "@purr/github-refs";
 import { escapeHtml, escapeHtmlWithSwatches, languageForFence } from "@purr/highlight";
+import footnotePlugin from "markdown-it-footnote";
 import { githubPipeline, isLinkedTextToken } from "./lib/githubPipeline.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { isMermaidFenceInfo } from "./lib/mermaid.ts";
@@ -809,6 +810,21 @@ interface MarkdownParserOptions {
   repo?: string;
 }
 
+/**
+ * Footnote anchors carry GitHub's `user-content-` id prefix, so they pass the
+ * sanitizer's id rule and cannot collide with page ids. The plugin builds each
+ * id as `fn<name>` / `fnref<name>` around `footnote_anchor_name`, so the prefix
+ * is added to the plugin's own output (the footnote text itself is untouched).
+ */
+const prefixFootnoteIds = (md: MarkdownItInstance): void => {
+  for (const name of ["footnote_ref", "footnote_open", "footnote_anchor"]) {
+    const original = md.renderer.rules[name];
+    if (!original) continue;
+    md.renderer.rules[name] = (...args) =>
+      original(...args).replace(/\b(id|href)="(#?)(fn(?:ref)?\d)/g, '$1="$2user-content-$3');
+  }
+};
+
 export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownItInstance => {
   const isFileMode = options.mode === "file";
   const md = new MarkdownIt({
@@ -876,24 +892,27 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
   // Task lists (- [ ] / - [x])
   md.use(taskListPlugin);
 
-  if (isFileMode) {
-    md.renderer.rules.alert_open = (tokens, idx) =>
-      `<div class="markdown-alert markdown-alert-${tokens[idx]!.info}">`;
-    md.renderer.rules.alert_close = () => "</div>\n";
-    md.renderer.rules.paragraph_close = (tokens, idx, renderOptions, _env, self) => {
-      const meta = tokens[idx]?.meta;
-      if (isAlertTokenMeta(meta) && meta.inAlert) {
-        return "</p>";
-      }
-      return self.renderToken(tokens, idx, renderOptions);
-    };
+  // GitHub alerts (`> [!NOTE]`) and footnotes render in both modes, as on GitHub.
+  md.renderer.rules.alert_open = (tokens, idx) =>
+    `<div class="markdown-alert markdown-alert-${tokens[idx]!.info}">`;
+  md.renderer.rules.alert_close = () => "</div>\n";
+  md.renderer.rules.paragraph_close = (tokens, idx, renderOptions, _env, self) => {
+    const meta = tokens[idx]?.meta;
+    if (isAlertTokenMeta(meta) && meta.inAlert) {
+      return "</p>";
+    }
+    return self.renderToken(tokens, idx, renderOptions);
+  };
 
+  if (isFileMode) {
     md.use(frontMatterPlugin);
-    md.use(githubAlertsPlugin);
   } else {
     // Headings close in comment mode: don't emit trailing \n
     md.renderer.rules.heading_close = (tokens, idx) => `</${tokens[idx]!.tag}>`;
   }
+  md.use(githubAlertsPlugin);
+  md.use(footnotePlugin);
+  prefixFootnoteIds(md);
 
   // Apply GitHub pipeline decorations (emojis, autolinks, and in comment mode issue/PR refs & mentions)
   md.use(githubPipeline, {

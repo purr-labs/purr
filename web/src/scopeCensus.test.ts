@@ -114,7 +114,7 @@ const MARKDOWN_RENDERERS: Readonly<Record<string, string>> = {
   "components/ChecksIndicator.tsx": "a check run's summary, on a PR and in browse",
   "components/MarkdownEditor.tsx": "a comment's preview",
   "components/SuggestionDiff.tsx": "a suggestion's prose",
-  "components/DiffPane.tsx": "a comment's body",
+  "components/RenderedMarkdown.tsx": "a comment's body",
   "components/MarkdownDiffView.tsx": "a Markdown file's rendered diff",
 };
 

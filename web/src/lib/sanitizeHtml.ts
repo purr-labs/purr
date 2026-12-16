@@ -83,6 +83,14 @@ const ALLOWED_TAGS: string[] = [
 ];
 
 /**
+ * The ids footnotes carry (`user-content-fn1`, `user-content-fnref1:2`), and
+ * the in-page links that point at them. Nothing else outside the
+ * `user-content-` slug rule may be an id.
+ */
+const FOOTNOTE_ID_RE = /^user-content-fn(?:ref)?\d+(?::\d+)?$/;
+const FOOTNOTE_HREF_RE = /^#user-content-fn(?:ref)?\d+(?::\d+)?$/;
+
+/**
  * Permitted attributes across all elements.
  *
  * Event handlers (onerror, onload, onclick, etc.) are strictly excluded.
@@ -293,7 +301,10 @@ if (typeof purify.addHook === "function") {
       }
 
       if (hookEvent.attrName === "id") {
-        if (!/^user-content-[\p{L}\p{M}\p{N}_-]+$/u.test(hookEvent.attrValue)) {
+        if (
+          !/^user-content-[\p{L}\p{M}\p{N}_-]+$/u.test(hookEvent.attrValue) &&
+          !FOOTNOTE_ID_RE.test(hookEvent.attrValue)
+        ) {
           hookEvent.keepAttr = false;
         }
       }
@@ -414,7 +425,11 @@ if (typeof purify.addHook === "function") {
     const tag = node.tagName.toLowerCase();
     if (tag === "a") {
       const href = node.getAttribute("href");
-      if (activeMode === "file" && (href === null || href.startsWith("#"))) {
+      if (href !== null && FOOTNOTE_HREF_RE.test(href)) {
+        // A footnote reference or backlink moves within the page in every mode.
+        node.removeAttribute("target");
+        node.removeAttribute("rel");
+      } else if (activeMode === "file" && (href === null || href.startsWith("#"))) {
         node.removeAttribute("target");
         node.removeAttribute("rel");
       } else {

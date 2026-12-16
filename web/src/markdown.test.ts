@@ -896,3 +896,74 @@ describe("markdown", () => {
     });
   });
 });
+
+describe("comment markdown parity with file mode", () => {
+  it("comment mode renders GitHub alerts", () => {
+    const { html } = renderMarkdown("> [!NOTE]\n> hi");
+    expect(html).toContain('class="markdown-alert markdown-alert-note"');
+    expect(html).not.toContain("[!NOTE]");
+  });
+
+  it("file mode still renders GitHub alerts", () => {
+    expect(markdownFile("> [!WARNING]\n> hi").html).toContain("markdown-alert-warning");
+  });
+
+  it("footnotes render with user-content ids and in-page links", () => {
+    const { html } = renderMarkdown("a[^1]\n\n[^1]: b");
+    expect(html).toContain('id="user-content-fn1"');
+    expect(html).toContain('id="user-content-fnref1"');
+    expect(html).toMatch(/href="#user-content-fn1"(?![^>]*target)/);
+    expect(html).toMatch(/href="#user-content-fnref1"(?![^>]*target)/);
+  });
+
+  it("footnotes render in file mode too, with no target", () => {
+    const { html } = markdownFile("a[^1]\n\n[^1]: b");
+    expect(html).toContain('id="user-content-fn1"');
+    expect(html).toMatch(/href="#user-content-fn1"(?![^>]*target)/);
+  });
+
+  it("a second reference to a footnote keeps its sub-id", () => {
+    const { html } = renderMarkdown("a[^1] b[^1]\n\n[^1]: c");
+    expect(html).toContain('id="user-content-fnref1:1"');
+    expect(html).toContain('href="#user-content-fnref1:1"');
+  });
+
+  it("a footnote body is sanitised", () => {
+    const { html } = renderMarkdown("a[^1]\n\n[^1]: <script>x</script>");
+    expect(html).not.toContain("<script");
+  });
+
+  it("an ordinary in-page link in a comment still opens a new tab", () => {
+    expect(renderMarkdown("[x](#top)").html).toContain('target="_blank"');
+  });
+
+  it("an in-page link to a non-footnote id keeps its target", () => {
+    expect(renderMarkdown("[x](#user-content-fnx)").html).toContain('target="_blank"');
+    expect(renderMarkdown("[x](#user-content-fn1x)").html).toContain('target="_blank"');
+  });
+
+  it("only footnote-shaped ids survive in raw HTML, beyond the existing user-content slugs", () => {
+    const html = renderMarkdown(
+      [
+        '<p id="user-content-fn3">a</p>',
+        '<p id="user-content-fnref3:2">b</p>',
+        '<p id="user-content-fn3:x">c</p>',
+        '<p id="user-content-fn3:">d</p>',
+        '<p id="user-content-fn:1">e</p>',
+        '<p id="fn3">f</p>',
+        '<p id="fnref3">g</p>',
+        '<p id="user-content-fn3 x">h</p>',
+        '<p id="body">i</p>',
+      ].join("\n"),
+    ).html;
+    expect(html).toContain('id="user-content-fn3"');
+    expect(html).toContain('id="user-content-fnref3:2"');
+    expect(html).not.toContain("fn3:x");
+    expect(html).not.toContain('fn3:"');
+    expect(html).not.toContain("fn:1");
+    expect(html).not.toContain('id="fn3"');
+    expect(html).not.toContain('id="fnref3"');
+    expect(html).not.toContain("fn3 x");
+    expect(html).not.toContain('id="body"');
+  });
+});

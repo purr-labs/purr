@@ -93,8 +93,6 @@ import {
   EMPTY_PLACED_DRAFTS,
   GUTTER_WIDTH,
   GutterCell,
-  handleCommentLinkClick,
-  handleMarkdownImageClick,
   hasFindCurrent,
   hasOccurrenceMark,
   HunkHead,
@@ -119,6 +117,7 @@ import {
   useSplitTableWidth,
   type PlacementFile,
 } from "./DiffPane.tsx";
+import { handleCommentLinkClick, handleMarkdownImageClick } from "./RenderedMarkdown.tsx";
 import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 import { useReadScope } from "../lib/readScope.tsx";
 import { judgedImageUrl, useMintedRender, type ImageResolve } from "../queries/assetUrls.ts";
