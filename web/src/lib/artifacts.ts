@@ -10,6 +10,12 @@ import type {
   ArtifactsPayload,
 } from "@purr/api-types";
 
+import {
+  resolveCommentLink,
+  type CommentLinkContext,
+  type CommentLinkTarget,
+} from "./commentLinkTarget.ts";
+
 export type ArtifactGroupId =
   | "this-commit"
   | "pr-wide"
@@ -253,6 +259,24 @@ export const parseFrameMessage = (
   return url.protocol === "http:" || url.protocol === "https:"
     ? { type: "link", href: url.href }
     : null;
+};
+
+/**
+ * What purr does with a frame's validated link (spec §5.6, S11). A frame's script can post links
+ * at will, with no click in purr, so only a target inside this PR is followed directly: a file in
+ * its diff, where at worst the reader moves around the PR. Everything else (another PR, which
+ * would open a tab and may clone; this PR's own conversation, which purr has no action for; any
+ * other page) waits on the parent-owned strip, which acts only on a click. `resolveCommentLink`
+ * stays as it is for comments, whose links are clicked in purr's own DOM.
+ */
+export type FrameLinkAction =
+  | { kind: "follow"; target: Extract<CommentLinkTarget, { kind: "file" }> }
+  | { kind: "strip"; href: string; openInPurr: boolean };
+
+export const frameLinkAction = (href: string, context: CommentLinkContext): FrameLinkAction => {
+  const target = resolveCommentLink(href, context);
+  if (target?.kind === "file") return { kind: "follow", target };
+  return { kind: "strip", href, openInPurr: target?.kind === "pr" };
 };
 
 /** The frame's permissions: every powerful feature off, as the frame document's own policy. */

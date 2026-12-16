@@ -1,9 +1,10 @@
 // An HTML artifact (spec §5.6): Source shows the author's HTML as text; Preview runs it in a
 // sandboxed frame (`sandbox="allow-scripts"`, never `allow-same-origin`) served by the frame route
 // under its own CSP. The frame is mounted only in Preview, so the helper the route adds is never
-// shown as the author's code. Its messages are untrusted (`parseFrameMessage`): a link into this
-// PR navigates purr, any other waits for a click on the parent-owned strip; nothing navigates the
-// frame or purr directly. A frame that loads a second time navigated itself, and is replaced.
+// shown as the author's code. Its messages are untrusted (`parseFrameMessage`): a link to a file
+// in this PR's diff navigates purr; any other, another PR included, waits for a click on the
+// parent-owned strip (`frameLinkAction`); nothing else navigates the frame or purr. A frame that
+// loads a second time navigated itself, and is replaced.
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Maximize2, Settings } from "lucide-react";
@@ -21,8 +22,7 @@ import {
   Text,
   Toggle,
 } from "@/ui";
-import { FRAME_ALLOW, parseFrameMessage } from "../../lib/artifacts.ts";
-import { resolveCommentLink } from "../../lib/commentLinkTarget.ts";
+import { FRAME_ALLOW, frameLinkAction, parseFrameMessage } from "../../lib/artifacts.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
 import { sanitizeHtml } from "../../lib/sanitizeHtml.ts";
 import { useSnippetHighlight } from "../../lib/useSnippetHighlight.ts";
@@ -77,6 +77,7 @@ const frameClass = css({
 });
 
 const sheetBodyClass = css({
+  flex: "[1 1 0]",
   display: "flex",
   flexDirection: "column",
   gap: "2",
@@ -87,8 +88,9 @@ const sheetBodyClass = css({
 
 const sheetFrameClass = css({
   display: "block",
+  flex: "[1 1 0]",
   width: "full",
-  height: "[min(75vh, 900px)]",
+  minHeight: "[0]",
   borderWidth: "0",
 });
 
@@ -180,8 +182,25 @@ const GuardedFrame = ({
   );
 };
 
-/** "Open {href} in your browser? · Open · Dismiss": the only way an external link leaves. */
-const ExternalLinkStrip = ({ href, onDone }: { href: string; onDone: () => void }): ReactNode => (
+interface StripState {
+  href: string;
+  /** The link names another PR, which purr can open too, on a click. */
+  openInPurr: boolean;
+}
+
+/**
+ * "Open {href} in your browser? · Open · Dismiss": the only way a frame's link leaves this PR. For
+ * another PR, "Open in purr" too. Each acts only on its click; the full destination is shown.
+ */
+const LinkStrip = ({
+  strip: { href, openInPurr },
+  onOpenInPurr,
+  onDone,
+}: {
+  strip: StripState;
+  onOpenInPurr: () => void;
+  onDone: () => void;
+}): ReactNode => (
   <Notice>
     <span className={rowClass}>
       <span>Open {href} in your browser?</span>
@@ -195,6 +214,19 @@ const ExternalLinkStrip = ({ href, onDone }: { href: string; onDone: () => void 
       >
         Open
       </Button>
+      {openInPurr && (
+        <Button
+          variant="ghost"
+          size="xs"
+          onClick={() => {
+            onOpenInPurr();
+            followCommentLinkTarget({ kind: "pr", text: href });
+            onDone();
+          }}
+        >
+          Open in purr
+        </Button>
+      )}
       <Button variant="ghost" size="xs" onClick={onDone}>
         Dismiss
       </Button>
@@ -217,7 +249,7 @@ export const ArtifactHtml = ({
   const previewByDefault = useUi((state) => state.artifactPreviewByDefault);
   const [view, setView] = useState<HtmlView>(() => (previewByDefault ? "preview" : "source"));
   const [expanded, setExpanded] = useState(false);
-  const [strip, setStrip] = useState<string | null>(null);
+  const [strip, setStrip] = useState<StripState | null>(null);
   const descriptionId = useId();
   const pr = useRoutedPr();
   const linkContext = useCommentLinkContext();
@@ -239,14 +271,14 @@ export const ArtifactHtml = ({
       else onClose();
       return;
     }
-    const target = resolveCommentLink(message.href, linkContext);
-    if (target === null) {
-      setStrip(message.href);
+    const action = frameLinkAction(message.href, linkContext);
+    if (action.kind === "strip") {
+      setStrip({ href: action.href, openInPurr: action.openInPurr });
       return;
     }
-    // Into this PR: purr goes there, out from under the expanded preview.
+    // A file in this PR's diff: purr goes there, out from under the expanded preview.
     setExpanded(false);
-    followCommentLinkTarget(target);
+    followCommentLinkTarget(action.target);
   };
   useEffect(() => {
     if (!framed) return undefined;
@@ -256,7 +288,13 @@ export const ArtifactHtml = ({
   }, [framed]);
 
   const stripNode =
-    strip === null ? null : <ExternalLinkStrip href={strip} onDone={() => setStrip(null)} />;
+    strip === null ? null : (
+      <LinkStrip
+        strip={strip}
+        onOpenInPurr={() => setExpanded(false)}
+        onDone={() => setStrip(null)}
+      />
+    );
 
   return (
     <div data-artifact-html="">
@@ -310,6 +348,11 @@ export const ArtifactHtml = ({
       {!expanded && stripNode}
       {view === "source" ? (
         <HtmlSource source={source} />
+      ) : expanded ? (
+        // One running copy: the inline frame comes back (reloaded) when the sheet closes.
+        <Text as="p" size="small" tone="muted">
+          Showing in the expanded preview
+        </Text>
       ) : (
         src !== null && (
           <GuardedFrame
@@ -324,6 +367,7 @@ export const ArtifactHtml = ({
       <Sheet
         open={expanded}
         onOpenChange={setExpanded}
+        variant="large"
         backdrop
         trap="manual"
         aria-label={`HTML preview: ${name}`}

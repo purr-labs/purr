@@ -2,11 +2,13 @@
 // bounded Markdown body (S7), and the version-gone path. Through the panel where the panel's pick
 // is what is under test.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import {
   ARTIFACT_VERSION_GONE_CODE,
+  BINDING_INCARNATION_HEADER,
+  SERVED_IDENTITY_HEADER,
   type ArtifactContentPayload,
   type ArtifactSummary,
   type ArtifactsPayload,
@@ -20,6 +22,7 @@ import {
   makeAuth,
   renderWithData,
   resetUi,
+  scopeFixturePrTo,
 } from "../../test/fixtures.tsx";
 import { queryClient } from "../../queryClient.ts";
 import { artifactsKey, authKey } from "../../queries/keys.ts";
@@ -519,6 +522,11 @@ describe("ArtifactReader", () => {
     });
 
     it("a commit step that keeps an HTML version keeps its running frame", async () => {
+      // Under a real binding incarnation, so the content key the reader computes is not "none".
+      const unscope = scopeFixturePrTo("inc-7");
+      onTestFinished(unscope);
+      client = queryClient;
+      client.setQueryData(authKey(), makeAuth());
       const C2 = "c2c2c2c".padEnd(40, "0");
       const same = makeArtifactVersion({ fingerprint: FP_SEL, title: "Visual diff" });
       const row = makeArtifact({ format: "html", selected: same, newest: same });
@@ -541,7 +549,11 @@ describe("ArtifactReader", () => {
                 const text = JSON.stringify(list);
                 const response = new Response(text, {
                   status: 200,
-                  headers: { "content-type": "application/json" },
+                  headers: {
+                    "content-type": "application/json",
+                    [SERVED_IDENTITY_HEADER]: "u-octocat",
+                    [BINDING_INCARNATION_HEADER]: "inc-7",
+                  },
                 });
                 response.json = () => Promise.resolve(JSON.parse(text));
                 resolve(response);
@@ -549,7 +561,10 @@ describe("ArtifactReader", () => {
             }),
         ),
       );
-      renderPanel({ head: listed([row]) }, [html]);
+      renderWithData(<ArtifactsPanel />, {
+        client,
+        artifacts: { byScope: { head: listed([row]) }, content: [html], incarnation: "inc-7" },
+      });
       fireEvent.click(await screen.findByRole("radio", { name: "Preview" }));
       const frame = screen.getByTitle("Artifact: Visual diff");
       fireEvent.load(frame);

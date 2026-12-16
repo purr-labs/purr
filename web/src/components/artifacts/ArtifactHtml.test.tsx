@@ -18,7 +18,9 @@ import {
   makeAuth,
   renderWithData,
   resetUi,
+  scopeFixturePrTo,
 } from "../../test/fixtures.tsx";
+import { queryClient } from "../../queryClient.ts";
 import { FRAME_ALLOW } from "../../lib/artifacts.ts";
 import type { CommentLinkContext } from "../../lib/commentLinkTarget.ts";
 import { artifactFrameUrl } from "../../queries/artifacts.ts";
@@ -30,20 +32,32 @@ import { ArtifactReader } from "./ArtifactReader.tsx";
 
 const REV = "1234abc".padEnd(40, "0");
 
-const { openInBrowser, followCommentLinkTarget, linkContext } = vi.hoisted(() => ({
-  openInBrowser: vi.fn((_url: string) => {}),
-  followCommentLinkTarget: vi.fn(),
-  linkContext: {
-    current: null as CommentLinkContext | null,
-  },
-}));
+const { openInBrowser, followCommentLinkTarget, openPrFromText, goToFileLine, linkContext } =
+  vi.hoisted(() => ({
+    openInBrowser: vi.fn((_url: string) => {}),
+    followCommentLinkTarget: vi.fn(),
+    openPrFromText: vi.fn((_text: string, _options?: unknown) => Promise.resolve()),
+    goToFileLine: vi.fn((_path: string, _line: number | null) => {}),
+    linkContext: {
+      current: null as CommentLinkContext | null,
+    },
+  }));
 
 vi.mock("../../lib/openInBrowser.ts", () => ({ openInBrowser }));
 
-vi.mock("../RenderedMarkdown.tsx", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../RenderedMarkdown.tsx")>()),
-  followCommentLinkTarget,
+// The real navigation, observed: `followCommentLinkTarget` runs as written, down to the actions
+// that open a PR (a tab, perhaps a clone) or go to a file.
+vi.mock("../../actions.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../actions.ts")>()),
+  openPrFromText,
+  goToFileLine,
 }));
+
+vi.mock("../RenderedMarkdown.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../RenderedMarkdown.tsx")>();
+  followCommentLinkTarget.mockImplementation(actual.followCommentLinkTarget);
+  return { ...actual, followCommentLinkTarget };
+});
 
 vi.mock("../../queries.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../queries.ts")>();
@@ -94,6 +108,8 @@ describe("ArtifactHtml", () => {
     useTheme.setState({ effective: "light" });
     openInBrowser.mockClear();
     followCommentLinkTarget.mockClear();
+    openPrFromText.mockClear();
+    goToFileLine.mockClear();
     linkContext.current = null;
   });
   afterEach(() => {
@@ -186,7 +202,8 @@ describe("ArtifactHtml", () => {
     expect(openInBrowser).toHaveBeenCalledTimes(1);
   });
 
-  it("an in-PR blob link navigates without the strip", () => {
+  /** This PR, with one commit and one file in its diff, on github.com. */
+  const inThisPr = (): void => {
     linkContext.current = {
       origin: "https://github.com",
       repo: fixtureRef.repoPath,
@@ -195,19 +212,89 @@ describe("ArtifactHtml", () => {
       paths: ["src/a.ts"],
       confirmedPulls: new Set(),
     };
+  };
+
+  it("an in-PR blob link navigates without the strip", () => {
+    inThisPr();
     renderHtml();
     const frame = showPreview();
     post(
       frame.contentWindow,
       link(`https://github.com/${fixtureRef.repoPath}/blob/${REV}/src/a.ts#L3`),
     );
-    expect(followCommentLinkTarget).toHaveBeenCalledWith({
-      kind: "file",
-      path: "src/a.ts",
-      line: 3,
-    });
+    expect(goToFileLine).toHaveBeenCalledWith("src/a.ts", 3);
     expect(screen.queryByText(/in your browser\?/)).toBeNull();
     expect(openInBrowser).not.toHaveBeenCalled();
+    expect(openPrFromText).not.toHaveBeenCalled();
+  });
+
+  it("another PR, in this repo or another, opens nothing and shows the strip", () => {
+    inThisPr();
+    renderHtml();
+    const frame = showPreview();
+    const sameRepo = `https://github.com/${fixtureRef.repoPath}/pull/${fixtureRef.number + 1}`;
+    const otherRepo = "https://github.com/evil/clone-me/pull/1";
+    for (const href of [sameRepo, otherRepo]) {
+      post(frame.contentWindow, link(href));
+      expect(screen.getByText(`Open ${href} in your browser?`)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Open in purr" })).toBeTruthy();
+    }
+    expect(openPrFromText).not.toHaveBeenCalled();
+    expect(followCommentLinkTarget).not.toHaveBeenCalled();
+    expect(goToFileLine).not.toHaveBeenCalled();
+    expect(openInBrowser).not.toHaveBeenCalled();
+  });
+
+  it("a burst of 50 other-PR links navigates nowhere and leaves only the last strip", () => {
+    inThisPr();
+    renderHtml();
+    const frame = showPreview();
+    for (let n = 1; n <= 50; n += 1) {
+      post(frame.contentWindow, link(`https://github.com/evil/repo${n}/pull/${n}`));
+    }
+    expect(openPrFromText).not.toHaveBeenCalled();
+    expect(followCommentLinkTarget).not.toHaveBeenCalled();
+    expect(openInBrowser).not.toHaveBeenCalled();
+    expect(screen.getAllByText(/in your browser\?/)).toHaveLength(1);
+    expect(
+      screen.getByText("Open https://github.com/evil/repo50/pull/50 in your browser?"),
+    ).toBeTruthy();
+  });
+
+  it("Open in purr opens the other PR only on its click", () => {
+    inThisPr();
+    renderHtml();
+    const frame = showPreview();
+    const href = "https://github.com/evil/clone-me/pull/1";
+    post(frame.contentWindow, link(href));
+    expect(openPrFromText).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Open in purr" }));
+    expect(openPrFromText).toHaveBeenCalledTimes(1);
+    expect(openPrFromText).toHaveBeenCalledWith(href, { background: false });
+    expect(openInBrowser).not.toHaveBeenCalled();
+    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+  });
+
+  it("this PR's own conversation link goes to the strip, browser only", () => {
+    inThisPr();
+    renderHtml();
+    const frame = showPreview();
+    const href = `https://github.com/${fixtureRef.repoPath}/pull/${fixtureRef.number}`;
+    post(frame.contentWindow, link(href));
+    expect(screen.getByText(`Open ${href} in your browser?`)).toBeTruthy();
+    // purr has no action that focuses the conversation; it never pretends to open it in purr.
+    expect(screen.queryByRole("button", { name: "Open in purr" })).toBeNull();
+    expect(followCommentLinkTarget).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(openInBrowser).toHaveBeenCalledWith(href);
+  });
+
+  it("an external link offers no Open in purr", () => {
+    renderHtml();
+    const frame = showPreview();
+    post(frame.contentWindow, link("https://example.com/"));
+    expect(screen.getByText("Open https://example.com/ in your browser?")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open in purr" })).toBeNull();
   });
 
   it("second frame load replaces the frame with the navigate-away notice", () => {
@@ -242,7 +329,7 @@ describe("ArtifactHtml", () => {
 
   it("escape message closes the sheet first, then the reader", async () => {
     const { onClose } = renderHtml();
-    const inline = showPreview();
+    showPreview();
     fireEvent.click(screen.getByRole("button", { name: "Expand" }));
     const sheet = await screen.findByRole("dialog", { name: "HTML preview: Visual diff" });
     expect(
@@ -258,8 +345,24 @@ describe("ArtifactHtml", () => {
     expect(screen.queryByRole("dialog", { name: "HTML preview: Visual diff" })).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
 
-    post(inline.contentWindow, { type: "purr-artifact-escape" });
+    // The inline frame is back (reloaded) once the sheet has closed.
+    post(frameOf().contentWindow, { type: "purr-artifact-escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("while expanded only the sheet's frame runs; the inline view says where it is", async () => {
+    renderHtml();
+    showPreview();
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    const sheet = await screen.findByRole("dialog", { name: "HTML preview: Visual diff" });
+    expect(sheet.getAttribute("data-variant")).toBe("large");
+    expect(document.querySelectorAll("iframe")).toHaveLength(1);
+    expect(within(sheet).getByTitle("Artifact: Visual diff")).toBeTruthy();
+    expect(screen.getByText("Showing in the expanded preview")).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+    expect(screen.queryByText("Showing in the expanded preview")).toBeNull();
+    expect(document.querySelectorAll("iframe")).toHaveLength(1);
+    expect(frameOf()).toBeTruthy();
   });
 
   it("the expanded frame's external link shows the strip in the sheet", async () => {
@@ -344,12 +447,23 @@ describe("ArtifactHtml in the reader", () => {
     previewToken: TOKEN,
   };
 
+  const INCARNATION = "inc-7";
+  let unscope: () => void = () => {};
+
   beforeEach(() => {
     resetUi({ pr: fixtureRef, booted: true, scope: "head", artifactPreviewByDefault: true });
     useTheme.setState({ effective: "light" });
+    // The content key the reader computes carries a real incarnation, not "none".
+    queryClient.clear();
+    unscope = scopeFixturePrTo(INCARNATION);
+  });
+  afterEach(() => {
+    unscope();
+    queryClient.clear();
   });
 
   const renderReader = (onClose = vi.fn()) => {
+    queryClient.setQueryData(authKey(), makeAuth());
     renderWithData(
       <ArtifactReader
         summary={row}
@@ -358,7 +472,7 @@ describe("ArtifactHtml in the reader", () => {
         onClose={onClose}
         onShow={vi.fn()}
       />,
-      { artifacts: { content: [content] } },
+      { client: queryClient, artifacts: { content: [content], incarnation: INCARNATION } },
     );
     return onClose;
   };
@@ -405,6 +519,20 @@ describe("ArtifactHtml in the reader", () => {
     });
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "HTML preview settings" })).toBeNull(),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("region", { name: "Open artifact" })).toBeTruthy();
+  });
+
+  it("Escape on the expanded sheet's own Close closes only the sheet", async () => {
+    const onClose = renderReader();
+    fireEvent.click(await screen.findByRole("button", { name: "Expand" }));
+    const sheet = await screen.findByRole("dialog", { name: "HTML preview: Visual diff" });
+    const close = within(sheet).getByRole("button", { name: "Close" });
+    close.focus();
+    fireEvent.keyDown(close, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "HTML preview: Visual diff" })).toBeNull(),
     );
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("region", { name: "Open artifact" })).toBeTruthy();

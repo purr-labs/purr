@@ -10,6 +10,7 @@ import { render, type RenderResult } from "@testing-library/react";
 import { LucideProvider } from "lucide-react";
 import { expect, vi } from "vitest";
 import { queryClient } from "../queryClient.ts";
+import { actingKey, installPrScope, type ActingAnswer } from "../queries/acting.ts";
 import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 import type {
   AuthPayload,
@@ -1212,6 +1213,8 @@ export const renderWithData = (
       newest?: ArtifactsPayload;
       byScope?: Record<string, ArtifactsPayload>;
       content?: ArtifactContentPayload[];
+      /** The binding incarnation `content` was read under (null: none, an unscoped test's). */
+      incarnation?: string | null;
     };
     /**
      * The client to seed and render against. Supply one when the test needs to
@@ -1273,7 +1276,12 @@ export const renderWithData = (
   }
   for (const content of artifacts?.content ?? []) {
     client.setQueryData(
-      artifactContentKey(fixtureRef, content.key, content.fingerprint, null),
+      artifactContentKey(
+        fixtureRef,
+        content.key,
+        content.fingerprint,
+        artifacts?.incarnation ?? null,
+      ),
       content,
     );
   }
@@ -1458,4 +1466,29 @@ export const diffAt = <D,>(client: QueryClient, scope: string, diff: D): D => {
   const view = client.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, sid, scope, ws));
   const revs = scopeDiffRevs({ ...session, ranges: view ? { [scope]: view } : {} }, scope);
   return revs ? { ...diff, revs } : diff;
+};
+
+/**
+ * PR scoping as the app installs it, with `fixtureRef`'s acting answer (in the shared
+ * `queryClient`, which a test then renders against) naming binding incarnation `incarnation`.
+ * `usePrIncarnation(fixtureRef)` then yields it, so content seeded with `artifacts.incarnation`
+ * sits under the key the reader computes, not under "none". Returns the uninstall.
+ */
+export const scopeFixturePrTo = (incarnation: string): (() => void) => {
+  const uninstall = installPrScope();
+  const acting: ActingAnswer = {
+    identityKey: "u-octocat",
+    login: "octocat",
+    revision: "rev-octocat",
+    notice: null,
+    choices: [],
+    scopes: {
+      repo: { key: fixtureRef.repoPath, label: fixtureRef.repoPath },
+      owner: { key: fixtureRef.repoOwner, label: fixtureRef.repoOwner },
+    },
+    previousRevision: null,
+    incarnation,
+  };
+  queryClient.setQueryData(actingKey(fixtureRef), acting);
+  return uninstall;
 };

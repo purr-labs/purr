@@ -17,7 +17,7 @@ describe("Sheet primitive", () => {
     expect(dialog.className).toBeTruthy();
     expect(screen.getByRole("heading", { level: 3, name: "Help Modal" })).toBeDefined();
 
-    for (const variant of ["drop", "help", "settings", "review"] as const) {
+    for (const variant of ["drop", "help", "settings", "review", "large"] as const) {
       rerender(
         <Sheet open onOpenChange={() => {}} variant={variant} aria-label="Help">
           <div>Sheet body</div>
@@ -131,6 +131,26 @@ describe("Sheet variant surfaces", () => {
     expect(raw.popup).toMatchObject({
       overflowY: "auto",
       overflowX: "hidden",
+      minHeight: "[0]",
+    });
+  });
+
+  it("large variant fills the viewport below the toolbar at a fixed height", () => {
+    render(
+      <Sheet open onOpenChange={() => {}} variant="large" aria-label="Preview">
+        <div>Body</div>
+      </Sheet>,
+    );
+    expect(screen.getByRole("dialog", { name: "Preview" }).getAttribute("data-variant")).toBe(
+      "large",
+    );
+
+    const { width, maxWidth, height, minHeight } =
+      sheetRecipe.raw({ variant: "large" }).popup ?? {};
+    expect({ width, maxWidth, height, minHeight }).toEqual({
+      width: "[calc(100vw - 48px)]",
+      maxWidth: "[calc(100vw - 48px)]",
+      height: "[calc(100vh - var(--toolbar-h) - 24px)]",
       minHeight: "[0]",
     });
   });
