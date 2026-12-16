@@ -110,6 +110,16 @@ describe("loadUiState", () => {
     expect(readGlobal()).toMatchObject({ sidebarSplit: 55 });
   });
 
+  it("reads artifactPreviewByDefault as a boolean only", async () => {
+    served = { global: { artifactPreviewByDefault: true }, prs: {} };
+    await loadUiState();
+    expect(readGlobal().artifactPreviewByDefault).toBe(true);
+    served = { global: { artifactPreviewByDefault: "yes" }, prs: {} };
+    resetUiState();
+    await loadUiState();
+    expect(readGlobal().artifactPreviewByDefault).toBeUndefined();
+  });
+
   it("fetches /api/whitespace-mode on boot and exposes it", async () => {
     vi.stubGlobal(
       "fetch",

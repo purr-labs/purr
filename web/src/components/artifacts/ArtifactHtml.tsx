@@ -1,0 +1,351 @@
+// An HTML artifact (spec §5.6): Source shows the author's HTML as text; Preview runs it in a
+// sandboxed frame (`sandbox="allow-scripts"`, never `allow-same-origin`) served by the frame route
+// under its own CSP. The frame is mounted only in Preview, so the helper the route adds is never
+// shown as the author's code. Its messages are untrusted (`parseFrameMessage`): a link into this
+// PR navigates purr, any other waits for a click on the parent-owned strip; nothing navigates the
+// frame or purr directly. A frame that loads a second time navigated itself, and is replaced.
+
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Maximize2, Settings } from "lucide-react";
+import { css } from "styled-system/css";
+import { MAX_HIGHLIGHT_SNIPPET_CHARS } from "@purr/api-types";
+
+import {
+  Button,
+  EmptyState,
+  Notice,
+  Popover,
+  Segmented,
+  Sheet,
+  SheetHead,
+  Text,
+  Toggle,
+} from "@/ui";
+import { FRAME_ALLOW, parseFrameMessage } from "../../lib/artifacts.ts";
+import { resolveCommentLink } from "../../lib/commentLinkTarget.ts";
+import { openInBrowser } from "../../lib/openInBrowser.ts";
+import { sanitizeHtml } from "../../lib/sanitizeHtml.ts";
+import { useSnippetHighlight } from "../../lib/useSnippetHighlight.ts";
+import { useCommentLinkContext } from "../../queries.ts";
+import { artifactFrameUrl } from "../../queries/artifacts.ts";
+import { useRoutedPr } from "../../queries/session.ts";
+import { setArtifactPreviewByDefault, useUi } from "../../store.ts";
+import { useTheme } from "../../theme.ts";
+import { followCommentLinkTarget } from "../RenderedMarkdown.tsx";
+
+type HtmlView = "source" | "preview";
+
+const VIEW_OPTIONS = [
+  { value: "source", label: "Source" },
+  { value: "preview", label: "Preview" },
+] as const;
+
+const toolbarClass = css({
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: "2",
+  paddingBottom: "2",
+});
+
+const bannerClass = css({ flex: "[1 1 12rem]", minWidth: "[0]" });
+
+const rowClass = css({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "1" });
+
+const settingsClass = css({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: "1",
+  padding: "3",
+  maxWidth: "[18rem]",
+});
+
+const sourceClass = css({
+  fontFamily: "mono",
+  fontSize: "small",
+  whiteSpace: "pre-wrap",
+  overflowWrap: "anywhere",
+});
+
+const frameClass = css({
+  display: "block",
+  width: "full",
+  // The frame fills the reader's view; there is no auto-height measuring (spec §5.6).
+  height: "[70vh]",
+  borderWidth: "0",
+});
+
+const sheetBodyClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  paddingBlock: "3",
+  paddingInline: "5.5",
+  minHeight: "[0]",
+});
+
+const sheetFrameClass = css({
+  display: "block",
+  width: "full",
+  height: "[min(75vh, 900px)]",
+  borderWidth: "0",
+});
+
+/** Source: highlighted within the snippet limit, plain wrapped text above it (spec §5.6). */
+const HtmlSource = ({ source }: { source: string }): ReactNode => {
+  const lines = useSnippetHighlight(
+    source.length <= MAX_HIGHLIGHT_SNIPPET_CHARS ? "html" : null,
+    source,
+  );
+  const html = useMemo(
+    () => (lines === null ? null : lines.map((line) => sanitizeHtml(line)).join("\n")),
+    [lines],
+  );
+  if (!/\S/.test(source)) return <EmptyState compact>This artifact is empty.</EmptyState>;
+  return html === null ? (
+    <pre data-artifact-source="" className={sourceClass}>
+      {source}
+    </pre>
+  ) : (
+    <pre
+      data-artifact-source=""
+      data-highlighted=""
+      className={sourceClass}
+      // Server-highlighted role spans, sanitized; the author's text is escaped by the highlighter.
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+};
+
+/**
+ * The frame, guarded: a second `load` means the document navigated itself, so the frame is
+ * unmounted (its `src` reset) and the notice offers Reload, which mounts it afresh. Keyed by its
+ * `src` by the caller, so a new token starts a new count.
+ */
+const GuardedFrame = ({
+  src,
+  title,
+  className,
+  frameRef,
+}: {
+  src: string;
+  title: string;
+  className: string;
+  frameRef: RefObject<HTMLIFrameElement | null>;
+}): ReactNode => {
+  const colorScheme = useTheme((state) => state.effective);
+  const [generation, setGeneration] = useState(0);
+  const [navigatedAway, setNavigatedAway] = useState(false);
+  const loads = useRef(0);
+  if (navigatedAway) {
+    return (
+      <Notice>
+        <span className={rowClass}>
+          This artifact tried to navigate away
+          <span aria-hidden="true">·</span>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              loads.current = 0;
+              setNavigatedAway(false);
+              setGeneration((value) => value + 1);
+            }}
+          >
+            Reload
+          </Button>
+        </span>
+      </Notice>
+    );
+  }
+  return (
+    <iframe
+      key={generation}
+      ref={frameRef}
+      sandbox="allow-scripts"
+      allow={FRAME_ALLOW}
+      referrerPolicy="no-referrer"
+      title={title}
+      src={src}
+      className={className}
+      // A per-render value, so on the element: the artifact's `prefers-color-scheme` follows purr's
+      // theme, and a theme change reaches an open frame without reloading it (spec §5.6).
+      style={{ colorScheme }}
+      onLoad={() => {
+        loads.current += 1;
+        if (loads.current > 1) setNavigatedAway(true);
+      }}
+    />
+  );
+};
+
+/** "Open {href} in your browser? · Open · Dismiss": the only way an external link leaves. */
+const ExternalLinkStrip = ({ href, onDone }: { href: string; onDone: () => void }): ReactNode => (
+  <Notice>
+    <span className={rowClass}>
+      <span>Open {href} in your browser?</span>
+      <Button
+        variant="ghost"
+        size="xs"
+        onClick={() => {
+          openInBrowser(href);
+          onDone();
+        }}
+      >
+        Open
+      </Button>
+      <Button variant="ghost" size="xs" onClick={onDone}>
+        Dismiss
+      </Button>
+    </span>
+  </Notice>
+);
+
+export const ArtifactHtml = ({
+  name,
+  source,
+  previewToken,
+  onClose,
+}: {
+  name: string;
+  source: string;
+  previewToken: string;
+  /** Closes the reader: a frame's Escape when no expanded preview is open. */
+  onClose: () => void;
+}): ReactNode => {
+  const previewByDefault = useUi((state) => state.artifactPreviewByDefault);
+  const [view, setView] = useState<HtmlView>(() => (previewByDefault ? "preview" : "source"));
+  const [expanded, setExpanded] = useState(false);
+  const [strip, setStrip] = useState<string | null>(null);
+  const descriptionId = useId();
+  const pr = useRoutedPr();
+  const linkContext = useCommentLinkContext();
+  const inlineFrame = useRef<HTMLIFrameElement | null>(null);
+  const sheetFrame = useRef<HTMLIFrameElement | null>(null);
+  const src = pr === null ? null : artifactFrameUrl(pr, previewToken);
+  const title = `Artifact: ${name}`;
+  const framed = src !== null && (view === "preview" || expanded);
+
+  // The latest handler, so the listener is added once per mounted frame, not per render.
+  const onMessage = useRef<(event: MessageEvent) => void>(() => {});
+  onMessage.current = (event) => {
+    const message =
+      parseFrameMessage(event, inlineFrame.current?.contentWindow ?? null) ??
+      parseFrameMessage(event, sheetFrame.current?.contentWindow ?? null);
+    if (message === null) return;
+    if (message.type === "escape") {
+      if (expanded) setExpanded(false);
+      else onClose();
+      return;
+    }
+    const target = resolveCommentLink(message.href, linkContext);
+    if (target === null) {
+      setStrip(message.href);
+      return;
+    }
+    // Into this PR: purr goes there, out from under the expanded preview.
+    setExpanded(false);
+    followCommentLinkTarget(target);
+  };
+  useEffect(() => {
+    if (!framed) return undefined;
+    const listener = (event: MessageEvent): void => onMessage.current(event);
+    window.addEventListener("message", listener);
+    return () => window.removeEventListener("message", listener);
+  }, [framed]);
+
+  const stripNode =
+    strip === null ? null : <ExternalLinkStrip href={strip} onDone={() => setStrip(null)} />;
+
+  return (
+    <div data-artifact-html="">
+      <div className={toolbarClass}>
+        <Segmented
+          aria-label="HTML view"
+          size="mini"
+          value={view}
+          onValueChange={setView}
+          options={VIEW_OPTIONS}
+        />
+        <span className={bannerClass}>
+          <Text as="span" size="small" tone="muted">
+            Previewing runs this code, which may send its contents to external sites.
+          </Text>
+        </span>
+        <Popover.Root modal={false}>
+          <Popover.Trigger
+            render={<Button variant="ghost" size="sm" icon />}
+            aria-label="HTML preview settings"
+          >
+            <Settings size={14} aria-hidden="true" />
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Positioner side="bottom" align="end" sideOffset={4}>
+              <Popover.Popup role="dialog" aria-label="HTML preview settings">
+                <div className={settingsClass}>
+                  <Toggle
+                    size="sm"
+                    pressed={previewByDefault}
+                    onPressedChange={setArtifactPreviewByDefault}
+                    aria-describedby={descriptionId}
+                  >
+                    Show preview by default
+                  </Toggle>
+                  <Text as="span" size="small" tone="muted" id={descriptionId}>
+                    Automatically run HTML artifacts when you open them
+                  </Text>
+                </div>
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
+        {view === "preview" && (
+          <Button variant="ghost" size="sm" onClick={() => setExpanded(true)}>
+            <Maximize2 size={14} aria-hidden="true" />
+            Expand
+          </Button>
+        )}
+      </div>
+      {!expanded && stripNode}
+      {view === "source" ? (
+        <HtmlSource source={source} />
+      ) : (
+        src !== null && (
+          <GuardedFrame
+            key={src}
+            src={src}
+            title={title}
+            className={frameClass}
+            frameRef={inlineFrame}
+          />
+        )
+      )}
+      <Sheet
+        open={expanded}
+        onOpenChange={setExpanded}
+        backdrop
+        trap="manual"
+        aria-label={`HTML preview: ${name}`}
+      >
+        <SheetHead title={`HTML preview: ${name}`} onClose={() => setExpanded(false)} />
+        <div className={sheetBodyClass}>
+          <Text as="p" size="small" tone="muted">
+            If keyboard focus becomes trapped, use your browser's focus-navigation shortcut (usually
+            F6) to leave the preview.
+          </Text>
+          {expanded && stripNode}
+          {src !== null && (
+            <GuardedFrame
+              key={src}
+              src={src}
+              title={title}
+              className={sheetFrameClass}
+              frameRef={sheetFrame}
+            />
+          )}
+        </div>
+      </Sheet>
+    </div>
+  );
+};

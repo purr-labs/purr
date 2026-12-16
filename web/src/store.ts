@@ -775,6 +775,8 @@ export interface UiState extends PrSnapshot {
   toast: ToastState | null;
   /** Whether to show CI annotations directly in the diff; persisted, default true. */
   showCiAnnotations: boolean;
+  /** Whether an HTML artifact opens in Preview, running its scripts; persisted globally, default false. */
+  artifactPreviewByDefault: boolean;
   /** Whether to show dependency insights in the diff; persisted, default true. */
   showDependencyInsights: boolean;
   /** Rendered vs raw diff mode for Markdown files; persisted, applies globally. */
@@ -1231,6 +1233,7 @@ export const useUi = create<UiState>(() => ({
   searchCtx: initialSearchCtx(),
   toast: null,
   showCiAnnotations: readGlobal().showCiAnnotations ?? true,
+  artifactPreviewByDefault: saved.artifactPreviewByDefault ?? false,
   showDependencyInsights: readGlobal().showDependencyInsights ?? true,
   markdownDiffMode: initialMarkdownDiffMode(),
   svgDiffMode: initialSvgDiffMode(),
@@ -3959,6 +3962,12 @@ export const setShowKeybar = (showKeybar: boolean): void => {
   if (useUi.getState().showKeybar === showKeybar) return;
   useUi.setState({ showKeybar });
   persistGlobal({ showKeybar });
+};
+
+export const setArtifactPreviewByDefault = (artifactPreviewByDefault: boolean): void => {
+  if (useUi.getState().artifactPreviewByDefault === artifactPreviewByDefault) return;
+  useUi.setState({ artifactPreviewByDefault });
+  persistGlobal({ artifactPreviewByDefault });
 };
 
 export const setShowDiscoveryHints = (showDiscoveryHints: boolean): void => {

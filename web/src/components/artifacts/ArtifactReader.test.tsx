@@ -518,6 +518,54 @@ describe("ArtifactReader", () => {
       expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
     });
 
+    it("a commit step that keeps an HTML version keeps its running frame", async () => {
+      const C2 = "c2c2c2c".padEnd(40, "0");
+      const same = makeArtifactVersion({ fingerprint: FP_SEL, title: "Visual diff" });
+      const row = makeArtifact({ format: "html", selected: same, newest: same });
+      const html: ArtifactContentPayload = {
+        key: row.key,
+        fingerprint: FP_SEL,
+        version: 1,
+        tooLarge: false,
+        format: "html",
+        source: "<!doctype html><p>x</p>",
+        previewToken: "tok-1",
+      };
+      let answer: (list: ArtifactsPayload) => void = () => {};
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          () =>
+            new Promise<Response>((resolve) => {
+              answer = (list) => {
+                const text = JSON.stringify(list);
+                const response = new Response(text, {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                });
+                response.json = () => Promise.resolve(JSON.parse(text));
+                resolve(response);
+              };
+            }),
+        ),
+      );
+      renderPanel({ head: listed([row]) }, [html]);
+      fireEvent.click(await screen.findByRole("radio", { name: "Preview" }));
+      const frame = screen.getByTitle("Artifact: Visual diff");
+      fireEvent.load(frame);
+
+      act(() => useUi.setState({ scope: C2 }));
+      await waitFor(() => expect(fetch).toHaveBeenCalled());
+      await act(async () => {
+        answer(makeArtifactsPayload([row], { commit: C2 }));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      expect(client.getQueryState(artifactsKey(fixtureRef, C2))?.status).toBe("success");
+      // The same node, still in Preview, its load count intact (one load is no navigation).
+      expect(screen.getByTitle("Artifact: Visual diff")).toBe(frame);
+      expect(screen.queryByText("This artifact tried to navigate away")).toBeNull();
+    });
+
     it("Close hides the reader until a row is opened", async () => {
       renderPanel({ head: listed([twoVersions()]) }, [markdownContent(FP_SEL, "Body")]);
       fireEvent.click(await screen.findByRole("button", { name: "Close artifact" }));

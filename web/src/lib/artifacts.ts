@@ -224,3 +224,39 @@ export const markdownPrefix = (
     truncated: true,
   };
 };
+
+/** A frame document's message, once validated (spec §5.6, S11). */
+export type FrameMessage = { type: "link"; href: string } | { type: "escape" };
+
+/**
+ * `event` as a frame message, or null. Only `frame`'s own window is heard, and every message is
+ * untrusted: a link must parse as an absolute `http:` or `https:` URL, and is returned parsed.
+ */
+export const parseFrameMessage = (
+  event: MessageEvent,
+  frame: Window | null,
+): FrameMessage | null => {
+  if (frame === null || event.source !== frame) return null;
+  const data: unknown = event.data;
+  if (typeof data !== "object" || data === null || !("type" in data)) return null;
+  if (data.type === "purr-artifact-escape") return { type: "escape" };
+  if (data.type !== "purr-artifact-link" || !("href" in data) || typeof data.href !== "string") {
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(data.href);
+  } catch {
+    return null;
+  }
+  // The parsed form: what the strip shows is exactly what Open opens.
+  return url.protocol === "http:" || url.protocol === "https:"
+    ? { type: "link", href: url.href }
+    : null;
+};
+
+/** The frame's permissions: every powerful feature off, as the frame document's own policy. */
+export const FRAME_ALLOW =
+  "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; " +
+  "clipboard-write 'none'; display-capture 'none'; fullscreen 'none'; payment 'none'; usb 'none'; " +
+  "serial 'none'; hid 'none'; bluetooth 'none'; midi 'none'; xr-spatial-tracking 'none'";

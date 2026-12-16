@@ -1,0 +1,421 @@
+// HTML artifacts (spec §5.6): Source by default, Preview in a sandboxed frame, untrusted frame
+// messages, the external-link strip, the load guard, Expand, and the colour scheme.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import {
+  MAX_HIGHLIGHT_SNIPPET_CHARS,
+  prApiPath,
+  type ArtifactContentPayload,
+} from "@purr/api-types";
+
+import {
+  fixtureRef,
+  makeArtifact,
+  makeArtifactVersion,
+  makeArtifactsPayload,
+  makeAuth,
+  renderWithData,
+  resetUi,
+} from "../../test/fixtures.tsx";
+import { FRAME_ALLOW } from "../../lib/artifacts.ts";
+import type { CommentLinkContext } from "../../lib/commentLinkTarget.ts";
+import { artifactFrameUrl } from "../../queries/artifacts.ts";
+import { authKey, highlightSnippetKey } from "../../queries/keys.ts";
+import { useUi } from "../../store.ts";
+import { useTheme } from "../../theme.ts";
+import { ArtifactHtml } from "./ArtifactHtml.tsx";
+import { ArtifactReader } from "./ArtifactReader.tsx";
+
+const REV = "1234abc".padEnd(40, "0");
+
+const { openInBrowser, followCommentLinkTarget, linkContext } = vi.hoisted(() => ({
+  openInBrowser: vi.fn((_url: string) => {}),
+  followCommentLinkTarget: vi.fn(),
+  linkContext: {
+    current: null as CommentLinkContext | null,
+  },
+}));
+
+vi.mock("../../lib/openInBrowser.ts", () => ({ openInBrowser }));
+
+vi.mock("../RenderedMarkdown.tsx", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../RenderedMarkdown.tsx")>()),
+  followCommentLinkTarget,
+}));
+
+vi.mock("../../queries.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../queries.ts")>();
+  return {
+    ...actual,
+    useCommentLinkContext: () => linkContext.current ?? actual.useCommentLinkContext(),
+  };
+});
+
+const SOURCE = "<!doctype html><h1>Visual diff</h1>";
+const TOKEN = "tok-1";
+
+const renderHtml = (
+  props: { source?: string; previewToken?: string; onClose?: () => void } = {},
+) => {
+  const onClose = props.onClose ?? vi.fn();
+  const view = renderWithData(
+    <ArtifactHtml
+      name="Visual diff"
+      source={props.source ?? SOURCE}
+      previewToken={props.previewToken ?? TOKEN}
+      onClose={onClose}
+    />,
+  );
+  return { ...view, onClose };
+};
+
+const frameOf = (name = "Visual diff"): HTMLIFrameElement =>
+  screen.getByTitle<HTMLIFrameElement>(`Artifact: ${name}`);
+
+const showPreview = (): HTMLIFrameElement => {
+  fireEvent.click(screen.getByRole("radio", { name: "Preview" }));
+  return frameOf();
+};
+
+/** A message as `source` posts it. */
+const post = (source: Window | null, data: unknown): void => {
+  act(() => {
+    window.dispatchEvent(new MessageEvent("message", { data, source }));
+  });
+};
+
+const link = (href: string) => ({ type: "purr-artifact-link", href });
+
+describe("ArtifactHtml", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, booted: true, scope: "head" });
+    useTheme.setState({ effective: "light" });
+    openInBrowser.mockClear();
+    followCommentLinkTarget.mockClear();
+    linkContext.current = null;
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("opens in Source by default: source text shown, no iframe", () => {
+    renderHtml();
+    expect(screen.getByRole("radio", { name: "Source" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText(SOURCE)).toBeTruthy();
+    expect(screen.queryByTitle("Artifact: Visual diff")).toBeNull();
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(
+      screen.getByText("Previewing runs this code, which may send its contents to external sites."),
+    ).toBeTruthy();
+    // Expand is for Preview only.
+    expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
+  });
+
+  it("Preview mounts the iframe with exact sandbox, allow, referrerpolicy, title and src", () => {
+    renderHtml();
+    const frame = showPreview();
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("allow")).toBe(FRAME_ALLOW);
+    expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(frame.getAttribute("title")).toBe("Artifact: Visual diff");
+    expect(frame.getAttribute("src")).toBe(artifactFrameUrl(fixtureRef, TOKEN));
+    // The source text is not shown beside the running document.
+    expect(screen.queryByText(SOURCE)).toBeNull();
+  });
+
+  it("with the setting on, Preview is shown directly", () => {
+    useUi.setState({ artifactPreviewByDefault: true });
+    renderHtml();
+    expect(screen.getByRole("radio", { name: "Preview" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(frameOf()).toBeTruthy();
+  });
+
+  it("the gear's toggle sets Show preview by default", async () => {
+    renderHtml();
+    fireEvent.click(screen.getByRole("button", { name: "HTML preview settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "HTML preview settings" });
+    const toggle = within(dialog).getByRole("button", { name: "Show preview by default" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(within(dialog).getByText("Automatically run HTML artifacts when you open them").id).toBe(
+      toggle.getAttribute("aria-describedby"),
+    );
+    fireEvent.click(toggle);
+    expect(useUi.getState().artifactPreviewByDefault).toBe(true);
+  });
+
+  it("messages from another source are ignored", () => {
+    const { onClose } = renderHtml();
+    showPreview();
+    post(window, link("https://example.com/"));
+    post(null, { type: "purr-artifact-escape" });
+    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("javascript: and data: hrefs are ignored", () => {
+    renderHtml();
+    const frame = showPreview();
+    post(frame.contentWindow, link("javascript:alert(1)"));
+    post(frame.contentWindow, link("data:text/html,<b>x</b>"));
+    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    expect(followCommentLinkTarget).not.toHaveBeenCalled();
+    expect(openInBrowser).not.toHaveBeenCalled();
+  });
+
+  it("an external link shows the strip; openInBrowser runs only after Open", () => {
+    renderHtml();
+    const frame = showPreview();
+    post(frame.contentWindow, link("https://example.com/first"));
+    expect(screen.getByText("Open https://example.com/first in your browser?")).toBeTruthy();
+    // A newer message replaces the strip.
+    post(frame.contentWindow, link("https://example.com/second"));
+    expect(screen.queryByText(/first in your browser/)).toBeNull();
+    expect(screen.getByText("Open https://example.com/second in your browser?")).toBeTruthy();
+    expect(openInBrowser).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(openInBrowser).toHaveBeenCalledWith("https://example.com/second");
+    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    // Dismiss clears without opening.
+    post(frame.contentWindow, link("https://example.com/third"));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    expect(openInBrowser).toHaveBeenCalledTimes(1);
+  });
+
+  it("an in-PR blob link navigates without the strip", () => {
+    linkContext.current = {
+      origin: "https://github.com",
+      repo: fixtureRef.repoPath,
+      number: fixtureRef.number,
+      revs: [REV],
+      paths: ["src/a.ts"],
+      confirmedPulls: new Set(),
+    };
+    renderHtml();
+    const frame = showPreview();
+    post(
+      frame.contentWindow,
+      link(`https://github.com/${fixtureRef.repoPath}/blob/${REV}/src/a.ts#L3`),
+    );
+    expect(followCommentLinkTarget).toHaveBeenCalledWith({
+      kind: "file",
+      path: "src/a.ts",
+      line: 3,
+    });
+    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    expect(openInBrowser).not.toHaveBeenCalled();
+  });
+
+  it("second frame load replaces the frame with the navigate-away notice", () => {
+    renderHtml();
+    const frame = showPreview();
+    fireEvent.load(frame);
+    expect(frameOf()).toBe(frame);
+    fireEvent.load(frame);
+    expect(screen.queryByTitle("Artifact: Visual diff")).toBeNull();
+    expect(screen.getByText("This artifact tried to navigate away")).toBeTruthy();
+    // Reload mounts a fresh frame with a fresh count.
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    const fresh = frameOf();
+    expect(fresh).not.toBe(frame);
+    fireEvent.load(fresh);
+    expect(frameOf()).toBe(fresh);
+  });
+
+  it("a new token (a new incarnation) is a new frame with a new load count", () => {
+    const view = renderHtml();
+    const frame = showPreview();
+    fireEvent.load(frame);
+    view.rerender(
+      <ArtifactHtml name="Visual diff" source={SOURCE} previewToken="tok-2" onClose={vi.fn()} />,
+    );
+    const next = frameOf();
+    expect(next.getAttribute("src")).toBe(artifactFrameUrl(fixtureRef, "tok-2"));
+    fireEvent.load(next);
+    expect(screen.queryByText("This artifact tried to navigate away")).toBeNull();
+    expect(frameOf()).toBe(next);
+  });
+
+  it("escape message closes the sheet first, then the reader", async () => {
+    const { onClose } = renderHtml();
+    const inline = showPreview();
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    const sheet = await screen.findByRole("dialog", { name: "HTML preview: Visual diff" });
+    expect(
+      within(sheet).getByText(
+        "If keyboard focus becomes trapped, use your browser's focus-navigation shortcut (usually F6) to leave the preview.",
+      ),
+    ).toBeTruthy();
+    const expanded = within(sheet).getByTitle<HTMLIFrameElement>("Artifact: Visual diff");
+    expect(expanded.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(expanded.getAttribute("src")).toBe(artifactFrameUrl(fixtureRef, TOKEN));
+
+    post(expanded.contentWindow, { type: "purr-artifact-escape" });
+    expect(screen.queryByRole("dialog", { name: "HTML preview: Visual diff" })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    post(inline.contentWindow, { type: "purr-artifact-escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("the expanded frame's external link shows the strip in the sheet", async () => {
+    renderHtml();
+    showPreview();
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    const sheet = await screen.findByRole("dialog", { name: "HTML preview: Visual diff" });
+    const expanded = within(sheet).getByTitle<HTMLIFrameElement>("Artifact: Visual diff");
+    post(expanded.contentWindow, link("https://example.com/x"));
+    expect(within(sheet).getByText("Open https://example.com/x in your browser?")).toBeTruthy();
+  });
+
+  it("a source over 64 KiB renders plain, without highlighting", () => {
+    const requested: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        requested.push(
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        );
+        return Promise.reject(new Error("offline"));
+      }),
+    );
+    const big = `<p>${"x".repeat(MAX_HIGHLIGHT_SNIPPET_CHARS)}</p>`;
+    renderHtml({ source: big });
+    const pre = screen.getByText(big);
+    expect(pre.tagName).toBe("PRE");
+    expect(pre.hasAttribute("data-highlighted")).toBe(false);
+    expect(requested.filter((url) => url.includes("/highlight/"))).toEqual([]);
+  });
+
+  it("a source within 64 KiB is highlighted as HTML", async () => {
+    const source = "<h1>Visual diff";
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(authKey(), makeAuth());
+    client.setQueryData(
+      highlightSnippetKey(`${prApiPath(fixtureRef)}/highlight/snippets`, "html", source),
+      {
+        status: "ok",
+        lines: ['<span class="hl-tag">&lt;h1&gt;</span>Visual diff'],
+      },
+    );
+    renderWithData(
+      <ArtifactHtml name="Visual diff" source={source} previewToken={TOKEN} onClose={vi.fn()} />,
+      { client },
+    );
+    const pre = await screen.findByText(
+      (_, element) => element?.getAttribute("data-highlighted") === "",
+    );
+    expect(pre.textContent).toBe(source);
+    expect(pre.querySelector("[class]")?.textContent).toBe("<h1>");
+  });
+
+  it("empty html source shows the empty notice in Source", () => {
+    renderHtml({ source: "  \n\t" });
+    expect(screen.getByText("This artifact is empty.")).toBeTruthy();
+  });
+
+  it("the frame's color-scheme follows purr's theme without remounting", () => {
+    renderHtml();
+    const frame = showPreview();
+    expect(frame.style.colorScheme).toBe("light");
+    act(() => useTheme.setState({ effective: "dark" }));
+    expect(frame.style.colorScheme).toBe("dark");
+    expect(frameOf()).toBe(frame);
+  });
+});
+
+describe("ArtifactHtml in the reader", () => {
+  const FP = "HTMLHTMLHTMLHTMLHTML01";
+  const version = makeArtifactVersion({ fingerprint: FP, title: "Visual diff" });
+  const row = makeArtifact({ format: "html", selected: version, newest: version });
+  const content: ArtifactContentPayload = {
+    key: row.key,
+    fingerprint: FP,
+    version: 1,
+    tooLarge: false,
+    format: "html",
+    source: SOURCE,
+    previewToken: TOKEN,
+  };
+
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, booted: true, scope: "head", artifactPreviewByDefault: true });
+    useTheme.setState({ effective: "light" });
+  });
+
+  const renderReader = (onClose = vi.fn()) => {
+    renderWithData(
+      <ArtifactReader
+        summary={row}
+        which="selected"
+        payload={makeArtifactsPayload([row])}
+        onClose={onClose}
+        onShow={vi.fn()}
+      />,
+      { artifacts: { content: [content] } },
+    );
+    return onClose;
+  };
+
+  it("Close is reachable while the frame has focus", async () => {
+    renderReader();
+    const frame = await screen.findByTitle<HTMLIFrameElement>("Artifact: Visual diff");
+    const reader = screen.getByRole("region", { name: "Open artifact" });
+    frame.focus();
+    expect(document.activeElement).toBe(frame);
+    // Nothing in purr holds Tab or Shift-Tab at the frame.
+    for (const shiftKey of [false, true]) {
+      const tab = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      });
+      frame.dispatchEvent(tab);
+      expect(tab.defaultPrevented).toBe(false);
+    }
+    // The parent-owned Close is in the reader's tab order, before the frame, outside it.
+    const order = [...reader.querySelectorAll<HTMLElement>("*")].filter(
+      (node) => node.tabIndex >= 0 && !node.hasAttribute("disabled"),
+    );
+    const close = screen.getByRole("button", { name: "Close artifact" });
+    expect(order).toContain(close);
+    expect(order.indexOf(close)).toBeLessThan(order.indexOf(frame));
+    // Shift-Tab, step by step, from the frame reaches Close.
+    let at = order.indexOf(frame);
+    while (at > 0 && order[at] !== close) {
+      at -= 1;
+      order[at]?.focus();
+    }
+    expect(document.activeElement).toBe(close);
+  });
+
+  it("Escape in the gear's popover closes the popover, not the reader", async () => {
+    const onClose = renderReader();
+    fireEvent.click(await screen.findByRole("button", { name: "HTML preview settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "HTML preview settings" });
+    fireEvent.keyDown(within(dialog).getByRole("button", { name: "Show preview by default" }), {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "HTML preview settings" })).toBeNull(),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("region", { name: "Open artifact" })).toBeTruthy();
+  });
+
+  it("the reader's Escape still closes it, and the frame's own Close is the reader's", async () => {
+    const onClose = renderReader();
+    const frame = await screen.findByTitle<HTMLIFrameElement>("Artifact: Visual diff");
+    post(frame.contentWindow, { type: "purr-artifact-escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(screen.getByRole("region", { name: "Open artifact" }), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});

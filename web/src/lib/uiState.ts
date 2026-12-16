@@ -192,6 +192,8 @@ export interface GlobalUiState {
   autoGroupByBranch?: boolean;
   autoGroupByTitle?: boolean;
   showCiAnnotations?: boolean;
+  /** Whether an HTML artifact opens in Preview (running its scripts) rather than Source. */
+  artifactPreviewByDefault?: boolean;
   showDependencyInsights?: boolean;
   markdownDiffMode?: RenderedDiffViewMode;
   svgDiffMode?: RenderedDiffViewMode;
@@ -746,6 +748,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "autoGroupByBranch", asBoolean(raw.autoGroupByBranch));
   set(out, "autoGroupByTitle", asBoolean(raw.autoGroupByTitle));
   set(out, "showCiAnnotations", asBoolean(raw.showCiAnnotations));
+  set(out, "artifactPreviewByDefault", asBoolean(raw.artifactPreviewByDefault));
   set(out, "showDependencyInsights", asBoolean(raw.showDependencyInsights));
   set(out, "markdownDiffMode", asGuarded(raw.markdownDiffMode, isRenderedDiffViewMode));
   set(out, "svgDiffMode", asGuarded(raw.svgDiffMode, isRenderedDiffViewMode));

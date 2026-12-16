@@ -889,6 +889,7 @@ const initialUi = (): Partial<UiState> => ({
   lightboxImage: null,
   booted: true,
   showCiAnnotations: true,
+  artifactPreviewByDefault: false,
   showDependencyInsights: true,
   markdownDiffMode: "rendered",
   svgDiffMode: "rendered",

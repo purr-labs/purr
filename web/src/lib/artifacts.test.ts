@@ -5,11 +5,13 @@ import { makeArtifact, makeArtifactVersion, makeArtifactsPayload } from "../test
 import {
   ARTIFACT_GROUP_LABELS,
   ARTIFACT_MARKDOWN_PREVIEW_CHARS,
+  FRAME_ALLOW,
   artifactAuthors,
   filterArtifacts,
   groupArtifacts,
   markdownPrefix,
   missingEvidence,
+  parseFrameMessage,
   relationPill,
   relationSentence,
   shortOid,
@@ -215,5 +217,59 @@ describe("markdownPrefix", () => {
     expect(truncated).toBe(true);
     expect(prefix.length).toBeLessThanOrEqual(ARTIFACT_MARKDOWN_PREVIEW_CHARS);
     expect(prefix).toBe(line.repeat(64).slice(0, -1));
+  });
+});
+
+describe("parseFrameMessage", () => {
+  // The frame's window, and any other source.
+  const frame = window;
+  const other = new MessageChannel().port1;
+  const from = (source: MessageEventSource | null, data: unknown): MessageEvent =>
+    new MessageEvent("message", { data, source });
+
+  it("accepts an http(s) link and Escape from the frame", () => {
+    expect(
+      parseFrameMessage(
+        from(frame, { type: "purr-artifact-link", href: "https://x.test/a" }),
+        frame,
+      ),
+    ).toEqual({ type: "link", href: "https://x.test/a" });
+    expect(
+      parseFrameMessage(from(frame, { type: "purr-artifact-link", href: "http://x.test/" }), frame),
+    ).toEqual({ type: "link", href: "http://x.test/" });
+    expect(parseFrameMessage(from(frame, { type: "purr-artifact-escape" }), frame)).toEqual({
+      type: "escape",
+    });
+  });
+
+  it("ignores another source, and anything when there is no frame", () => {
+    const data = { type: "purr-artifact-escape" };
+    expect(parseFrameMessage(from(other, data), frame)).toBeNull();
+    expect(parseFrameMessage(from(null, data), null)).toBeNull();
+    expect(parseFrameMessage(from(frame, data), null)).toBeNull();
+  });
+
+  it("ignores other schemes, unparseable hrefs and malformed data", () => {
+    for (const data of [
+      { type: "purr-artifact-link", href: "javascript:alert(1)" },
+      { type: "purr-artifact-link", href: "data:text/html,<b>x</b>" },
+      { type: "purr-artifact-link", href: "file:///etc/passwd" },
+      { type: "purr-artifact-link", href: "/relative" },
+      { type: "purr-artifact-link", href: { baseVal: "https://x.test/" } },
+      { type: "purr-artifact-link" },
+      { type: "other" },
+      "purr-artifact-escape",
+      null,
+    ]) {
+      expect(parseFrameMessage(from(frame, data), frame)).toBeNull();
+    }
+  });
+
+  it("FRAME_ALLOW turns every listed feature off", () => {
+    expect(FRAME_ALLOW).toBe(
+      "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; " +
+        "clipboard-write 'none'; display-capture 'none'; fullscreen 'none'; payment 'none'; usb 'none'; " +
+        "serial 'none'; hid 'none'; bluetooth 'none'; midi 'none'; xr-spatial-tracking 'none'",
+    );
   });
 });

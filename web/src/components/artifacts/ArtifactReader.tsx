@@ -22,6 +22,7 @@ import { exactDate, exactTime } from "../../lib/time.ts";
 import { useArtifactContent, useArtifactListsFetching } from "../../queries/artifacts.ts";
 import { toast, useUi } from "../../store.ts";
 import { LoadingLine } from "../Spinner.tsx";
+import { ArtifactHtml } from "./ArtifactHtml.tsx";
 import { ArtifactMarkdown } from "./ArtifactMarkdown.tsx";
 
 export type ArtifactWhich = "selected" | "newest";
@@ -133,10 +134,12 @@ const ContentBody = ({
   data,
   artifact,
   version,
+  onClose,
 }: {
   data: ContentAnswer;
   artifact: ArtifactSummary;
   version: ArtifactVersionRef;
+  onClose: () => void;
 }): ReactNode => {
   if (data.format === "unsupported") {
     return (
@@ -156,8 +159,20 @@ const ContentBody = ({
       />
     );
   }
-  // HTML artifacts get their Source and Preview views in Task 16 (spec §5.6).
-  return null;
+  // A token is minted for every HTML version that is not too large.
+  if (data.previewToken === null) {
+    return <GithubNotice text="Too large to show here" webUrl={artifact.webUrl} />;
+  }
+  return (
+    <ArtifactHtml
+      // A new version starts afresh in the view the setting names; the same one keeps its frame.
+      key={data.fingerprint}
+      name={version.title}
+      source={data.source ?? ""}
+      previewToken={data.previewToken}
+      onClose={onClose}
+    />
+  );
 };
 
 const ReaderBody = ({
@@ -198,7 +213,7 @@ const ReaderBody = ({
 
   let content: ReactNode;
   if (data !== undefined) {
-    content = <ContentBody data={data} artifact={artifact} version={version} />;
+    content = <ContentBody data={data} artifact={artifact} version={version} onClose={onClose} />;
   } else if (
     error === null ||
     (error instanceof ApiError && error.code === ARTIFACT_VERSION_GONE_CODE && listsFetching)
