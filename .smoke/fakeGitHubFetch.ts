@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -204,7 +205,7 @@ function buildRawPr(
   }
 
   const rawCommits = prInfo
-    ? [
+    ? (prInfo.commits ?? [
         {
           oid: HEAD,
           messageHeadline: title,
@@ -213,7 +214,7 @@ function buildRawPr(
           committedDate: "2026-09-01T00:00:00Z",
           authors: [{ login: "octocat" }],
         },
-      ]
+      ])
     : st.commits
       ? JSON.parse(
           JSON.stringify(st.commits)
@@ -377,11 +378,55 @@ const viewerOf = (
   return match ? { id: match.userId, login: match.login } : null;
 };
 
+/** One artifact as `artifacts.json` holds it: GitHub's wire fields, its versions oldest first. */
+interface FakeArtifact {
+  id: number;
+  number: number;
+  type: string;
+  name: string;
+  versions: {
+    body: string;
+    commit_oid: string | null;
+    created_at: string;
+    actor: { login: string; type: string } | null;
+  }[];
+}
+
+/** The artifact as of its version at `index`, as GitHub's list endpoint returns it. */
+const wireArtifactOf = (artifact: FakeArtifact, index: number): Record<string, unknown> => {
+  const first = artifact.versions[0];
+  const version = artifact.versions[index];
+  return {
+    id: artifact.id,
+    number: artifact.number,
+    type: artifact.type,
+    name: artifact.name,
+    body: version?.body ?? "",
+    commit_oid: version?.commit_oid ?? null,
+    creator: first?.actor ?? null,
+    updated_by_actor: version?.actor ?? null,
+    created_at: first?.created_at ?? null,
+    updated_at: version?.created_at ?? null,
+  };
+};
+
 export const createFakeFetch = (dir: string): typeof fetch => {
   const statePath = path.join(dir, "state.json");
   const logPath = path.join(dir, "gh.log");
   const requestsPath = path.join(dir, "requests.log");
   const mergesPath = path.join(dir, "merges.jsonl");
+
+  // Read once per change of the file: it holds large bodies, and only artifact routes need it.
+  const artifactsPath = path.join(dir, "artifacts.json");
+  let artifactsCache: { mtimeMs: number; data: Record<string, FakeArtifact[]> } | null = null;
+  const readArtifacts = (): Record<string, FakeArtifact[]> => {
+    if (!fs.existsSync(artifactsPath)) return {};
+    const { mtimeMs } = fs.statSync(artifactsPath);
+    if (artifactsCache?.mtimeMs !== mtimeMs) {
+      artifactsCache = { mtimeMs, data: JSON.parse(fs.readFileSync(artifactsPath, "utf8")) };
+    }
+    return artifactsCache.data;
+  };
 
   const readState = (): Record<string, any> => {
     if (!fs.existsSync(statePath)) return {};
@@ -1297,6 +1342,61 @@ export const createFakeFetch = (dir: string): typeof fetch => {
     const restPr = pathname.match(/\/repos\/[^/]+\/[^/]+\/(?:pulls|issues)\/(\d+)/)?.[1];
     if (restPr !== undefined && isHiddenPr(restPr)) {
       return jsonResponse({ message: "Not Found" }, 404);
+    }
+
+    // PR artifacts (perf's artifact PR): `artifacts.json` beside the state, per PR number.
+    const artifactsRoute =
+      method === "GET"
+        ? pathname.match(/^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/artifacts(?:\/(\d+))?$/)
+        : null;
+    if (artifactsRoute) {
+      const listed = readArtifacts()[artifactsRoute[1] ?? ""];
+      if (listed === undefined) return jsonResponse({ message: "Not Found" }, 404);
+      const perPage = Number(url.searchParams.get("per_page") ?? 30);
+      const page = Number(url.searchParams.get("page") ?? 1);
+      if (artifactsRoute[2] !== undefined) {
+        const artifact = listed.find((a) => a.number === Number(artifactsRoute[2]));
+        if (artifact === undefined) return jsonResponse({ message: "Not Found" }, 404);
+        const newestFirst = artifact.versions
+          .map((v, index) => ({
+            version: index + 1,
+            name: artifact.name,
+            body: v.body,
+            commit_oid: v.commit_oid,
+            created_at: v.created_at,
+            actor: v.actor,
+          }))
+          .toReversed();
+        const last = artifact.versions.length - 1;
+        return jsonResponse({
+          artifact: wireArtifactOf(artifact, last),
+          versions: newestFirst.slice((page - 1) * perPage, page * perPage),
+          has_next_page: page * perPage < newestFirst.length,
+        });
+      }
+      // GitHub's rule: `all` asks each artifact's last version; a commit its last version made
+      // for that commit, else its last made for no commit, else nothing.
+      const selection = url.searchParams.get("commit_oid") ?? "all";
+      const items = listed.flatMap((artifact) => {
+        const indexes = artifact.versions.map((_, index) => index);
+        const picked =
+          selection === "all"
+            ? indexes.at(-1)
+            : (indexes.findLast((i) => artifact.versions[i]?.commit_oid === selection) ??
+              indexes.findLast((i) => artifact.versions[i]?.commit_oid === null));
+        return picked === undefined ? [] : [wireArtifactOf(artifact, picked)];
+      });
+      const text = JSON.stringify(items.slice((page - 1) * perPage, page * perPage));
+      const etag = `"${createHash("sha1").update(text).digest("hex")}"`;
+      const ifNoneMatch =
+        (init?.headers ? new Headers(init.headers).get("if-none-match") : null) ??
+        (input instanceof Request ? input.headers.get("if-none-match") : null);
+      if (ifNoneMatch === etag) return new Response(null, { status: 304, headers: { etag } });
+      const headers: Record<string, string> = { "content-type": "application/json", etag };
+      if (page * perPage < items.length) {
+        headers.link = `<${url.origin}${pathname}?commit_oid=${selection}&per_page=${perPage}&page=${page + 1}>; rel="next"`;
+      }
+      return new Response(text, { status: 200, headers });
     }
 
     if (method !== "GET" && method !== "HEAD") {

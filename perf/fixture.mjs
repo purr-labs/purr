@@ -11,6 +11,11 @@ export const BIG_FILE = "src/engine/engine.ts";
 export const BIG_MD = "release-notes.md";
 export const APP_DIR = "src/app";
 export const LOCKFILE = "pnpm-lock.yaml";
+/** The PR whose commits carry artifacts (spec §7's artifact scenarios); #42 has none by default. */
+export const ARTIFACT_PR = 43;
+export const ARTIFACT_LOG = "Build log";
+export const ARTIFACT_HTML = "Coverage report";
+export const ARTIFACT_SUMMARY = "Review summary";
 
 const WORDS = [
   "widget",
@@ -121,6 +126,129 @@ const markdownText = (sections, seed, isHead = false) => {
   return parts.join("\n") + "\n";
 };
 
+/** The artifact PR's commits, oldest first: which of #42's changed files each one changes. */
+const ARTIFACT_PR_STEPS = [
+  { title: "Rework the engine core", owns: (rel) => rel === BIG_FILE },
+  {
+    title: "Rework the first half of the app",
+    owns: (rel) => rel.startsWith(`${APP_DIR}/mod-`) && Number(rel.slice(-5, -3)) < 30,
+  },
+  {
+    title: "Rework the rest of the app",
+    owns: (rel) =>
+      (rel.startsWith(`${APP_DIR}/mod-`) && Number(rel.slice(-5, -3)) >= 30) || rel === LOCKFILE,
+  },
+  { title: "Update the release notes", owns: (rel) => rel === BIG_MD },
+];
+
+/**
+ * A CI build log as Markdown: 6,000 lines (~430 KB) of step headings, fenced log output and
+ * result lists, so the reader's bounded prefix and "Show all" both have real DOM to build.
+ */
+export const buildLogText = (commitIndex) => {
+  const rand = seeded(900 + commitIndex);
+  const w = () => WORDS[Math.floor(rand() * WORDS.length)];
+  const lines = [`# Build log — commit ${commitIndex + 1}`, ""];
+  for (let step = 1; lines.length < 6_000; step++) {
+    lines.push(`## Step ${step}: ${w()} ${w()}`, "", "```text");
+    for (let i = 0; i < 40; i++) {
+      const ms = Math.floor(rand() * 900);
+      lines.push(
+        `2026-09-01T00:${String(step % 60).padStart(2, "0")}:${String(i).padStart(2, "0")}.${String(ms).padStart(3, "0")}Z ${w()}/${w()}-${step}.ts compiled ${w()} ${w()} chunk in ${ms} ms`,
+      );
+    }
+    lines.push(
+      "```",
+      "",
+      `- **${w()}**: ${Math.floor(rand() * 400)} modules, ${Math.floor(rand() * 90)} warnings`,
+      `- ${w()} cache ${rand() > 0.5 ? "hit" : "miss"} for \`${w()}-${step}\``,
+      "",
+    );
+  }
+  return lines.slice(0, 6_000).join("\n") + "\n";
+};
+
+const summaryText = (version) =>
+  [
+    `# Review summary (v${version})`,
+    "",
+    "The engine rework splits the scheduler from the renderer.",
+    "",
+    "- [x] Engine core rewritten",
+    `- [${version > 1 ? "x" : " "}] App modules migrated`,
+    "- [ ] Release notes reviewed",
+    "",
+    "> [!NOTE]",
+    "> Generated from the CI run.",
+    "",
+  ].join("\n");
+
+const coverageHtml = (commitIndex) => {
+  const rand = seeded(700 + commitIndex);
+  const rows = Array.from({ length: 60 }, (_, n) => {
+    const pct = (60 + rand() * 40).toFixed(1);
+    return `<tr><td>${APP_DIR}/mod-${String(n).padStart(2, "0")}.ts</td><td>${pct}%</td></tr>`;
+  }).join("\n");
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Coverage</title>
+<style>body{font:14px system-ui;margin:16px}table{border-collapse:collapse}td{padding:2px 8px;border-bottom:1px solid #ddd}</style>
+</head><body><h1>Coverage — commit ${commitIndex + 1}</h1>
+<table><thead><tr><th>File</th><th>Lines</th></tr></thead><tbody>
+${rows}
+</tbody></table></body></html>
+`;
+};
+
+/**
+ * The artifact PR's artifacts in GitHub's wire terms, each with its versions oldest first
+ * (`.smoke/fakeGitHubFetch.ts` picks a commit's version by GitHub's rule). `commits` are the
+ * PR's commit oids, oldest first.
+ */
+export const artifactsFor = (commits) => {
+  const bot = { login: "purr-ci[bot]", type: "Bot" };
+  const human = { login: "octocat", type: "User" };
+  const at = (n) => `2026-09-01T0${n}:30:00Z`;
+  return [
+    {
+      id: 9001,
+      number: 1,
+      type: "generic",
+      name: ARTIFACT_LOG,
+      versions: commits.map((oid, index) => ({
+        body: buildLogText(index),
+        commit_oid: oid,
+        created_at: at(index),
+        actor: bot,
+      })),
+    },
+    {
+      id: 9002,
+      number: 2,
+      type: "generic",
+      name: ARTIFACT_SUMMARY,
+      versions: [
+        { body: summaryText(1), commit_oid: null, created_at: at(0), actor: human },
+        { body: summaryText(2), commit_oid: commits[2] ?? null, created_at: at(2), actor: human },
+      ],
+    },
+    {
+      id: 9003,
+      number: 3,
+      type: "embedded_html",
+      name: ARTIFACT_HTML,
+      versions: commits
+        .map((oid, index) => ({ oid, index }))
+        .filter(({ index }) => index % 2 === 1 || commits.length === 1)
+        .map(({ oid, index }) => ({
+          body: coverageHtml(index),
+          commit_oid: oid,
+          created_at: at(index),
+          actor: bot,
+        })),
+    },
+  ];
+};
+
 /**
  * This process's environment without git's repository-location variables.
  * Git exports them to hooks, and the pre-push hook runs the gate: inherited,
@@ -186,13 +314,28 @@ export function buildFixture(dir, { extraPrs = 8 } = {}) {
   git(clone, "add", ".");
   git(clone, "commit", "-qm", "base");
   const base = git(clone, "rev-parse", "HEAD").trim();
-  files.forEach(([rel, text], index) =>
-    write(clone, rel, rel === BIG_MD ? markdownText(75, 3, true) : changed(text, index + 7)),
+  const headText = files.map(([rel, text], index) =>
+    rel === BIG_MD ? markdownText(75, 3, true) : changed(text, index + 7),
   );
+  files.forEach(([rel], index) => write(clone, rel, headText[index]));
   git(clone, "commit", "-aqm", "Rework the engine");
   const head = git(clone, "rev-parse", "HEAD").trim();
   git(clone, "push", "-q", "origin", `${base}:refs/heads/main`);
   git(clone, "push", "-q", "origin", `${head}:refs/pull/42/head`);
+
+  // The artifact PR: #42's change split into four commits, so its final tree (and its diff) is
+  // #42's, and stepping its commits moves through four different diffs and artifact lists.
+  git(clone, "checkout", "-qB", `pr-${ARTIFACT_PR}`, base);
+  const artifactCommits = [];
+  ARTIFACT_PR_STEPS.forEach(({ title, owns }) => {
+    files.forEach(([rel], index) => {
+      if (owns(rel)) write(clone, rel, headText[index]);
+    });
+    git(clone, "commit", "-aqm", title);
+    artifactCommits.push({ oid: git(clone, "rev-parse", "HEAD").trim(), messageHeadline: title });
+  });
+  const artifactHead = artifactCommits.at(-1).oid;
+  git(clone, "push", "-q", "origin", `${artifactHead}:refs/pull/${ARTIFACT_PR}/head`);
   git(clone, "checkout", "-qB", "main", base);
   const numstat = git(clone, "diff", "--numstat", base, head).trim().split("\n");
   const changedFiles = numstat.map((row) => {
@@ -241,15 +384,25 @@ export function buildFixture(dir, { extraPrs = 8 } = {}) {
   }
 
   git(clone, "checkout", "-qB", "main", base);
-  return { clone, origin, base, head, files: changedFiles, extraPrs: extraPrEntries };
+  return {
+    clone,
+    origin,
+    base,
+    head,
+    files: changedFiles,
+    extraPrs: extraPrEntries,
+    artifactPr: { head: artifactHead, commits: artifactCommits },
+  };
 }
 
 /**
  * Builds the fixture under `dir` and serves it with the purr at `root`
  * (a checkout whose `web/dist` is built) on `port`, against the fake `gh`
- * from THIS checkout's `.smoke/`.
+ * from THIS checkout's `.smoke/`. The artifact PR (#43) always carries
+ * artifacts; `artifactsOnMainPr` gives #42 their newest versions too (on its
+ * head), for the initial load with discovery answering.
  */
-export async function bootFixture({ root, port, dir }) {
+export async function bootFixture({ root, port, dir, artifactsOnMainPr = false }) {
   const serveTs = path.join(root, "perf", "serve.ts");
   if (!fs.existsSync(serveTs)) {
     throw new Error(
@@ -282,12 +435,36 @@ export async function bootFixture({ root, port, dir }) {
       deletions,
       changedFiles: fixture.files.length,
       extraPrs: fixture.extraPrs,
+      // Read as `extraPrs` are, but not listed beside them (memory-tabs walks those).
+      prs: {
+        [ARTIFACT_PR]: {
+          head: fixture.artifactPr.head,
+          commits: fixture.artifactPr.commits.map((commit, index) => ({
+            ...commit,
+            authoredDate: `2026-09-01T0${index}:00:00Z`,
+            committedDate: `2026-09-01T0${index}:00:00Z`,
+          })),
+          files: fixture.files,
+          changedFiles: fixture.files.length,
+          title: "Rework the engine in steps",
+        },
+      },
     }),
   );
-  fs.writeFileSync(
-    path.join(stateDir, "octo__smoke__42.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: fixture.clone }) + "\n",
-  );
+  // Apart from state.json, which the fake reads on every request: these are read only by the
+  // artifact routes.
+  const artifactOids = fixture.artifactPr.commits.map((commit) => commit.oid);
+  const artifacts = { [ARTIFACT_PR]: artifactsFor(artifactOids) };
+  if (artifactsOnMainPr) {
+    artifacts[42] = artifactsFor([fixture.head]);
+  }
+  fs.writeFileSync(path.join(dir, "artifacts.json"), JSON.stringify(artifacts));
+  for (const prNum of [42, ARTIFACT_PR]) {
+    fs.writeFileSync(
+      path.join(stateDir, `octo__smoke__${prNum}.json`),
+      JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: fixture.clone }) + "\n",
+    );
+  }
   if (fixture.extraPrs) {
     for (const prNum of Object.keys(fixture.extraPrs)) {
       fs.writeFileSync(

@@ -7,7 +7,15 @@ import os from "node:os";
 import path from "node:path";
 
 import { getFreePort } from "../.smoke/cdp.mjs";
-import { APP_DIR, BIG_FILE, BIG_MD, LOCKFILE, bootFixture } from "./fixture.mjs";
+import {
+  APP_DIR,
+  ARTIFACT_LOG,
+  ARTIFACT_PR,
+  BIG_FILE,
+  BIG_MD,
+  LOCKFILE,
+  bootFixture,
+} from "./fixture.mjs";
 import { fullPrefetchMatchesObservedView } from "./prefetchAuthority.mjs";
 
 /** The fixture PR's locator (the server's name for it), as a hash `pr=` value. */
@@ -15,6 +23,8 @@ const locatorOf = (number) => `github:github.com:octo/smoke#${number}`;
 const PR = encodeURIComponent(locatorOf(42));
 const hashFor = ({ file, dir }) =>
   `#pr=${PR}&file=${encodeURIComponent(file)}&view=split${dir === undefined ? "" : `&dir=${encodeURIComponent(dir)}`}`;
+/** The artifact PR (#43: #42's change in four commits, with artifacts) on the big file. */
+const ARTIFACT_HASH = `#pr=${encodeURIComponent(locatorOf(ARTIFACT_PR))}&file=${encodeURIComponent(BIG_FILE)}&view=split`;
 
 /**
  * In-page helpers, prepended to every scenario body. The context setting
@@ -87,6 +97,18 @@ const scrollProbe = async (pxPerFrame, maxFrames) => {
   await wait(300); po.disconnect();
   return { scrolledPx: sc.scrollTop - startTop, maxFrameMs: Math.max(0, ...intervals), p95FrameMs: pct(intervals, 0.95), longFrames: loaf.filter((f) => f.duration > 50).length, maxMountedRows: maxRows };
 };
+/** The Inspector's Artifacts tab, its list, a row by name, and the open reader (spec §5.4). */
+const artifactsTab = () => document.querySelector('[role="tab"][aria-label^="Artifacts"]');
+const artifactList = () => document.querySelector('[role="group"][aria-label="Artifact list"]');
+const artifactRow = (name) => [...document.querySelectorAll("[data-artifact-key]")].find((b) => b.textContent.includes(name));
+const reader = () => document.querySelector('section[aria-label="Open artifact"]');
+const readerTitle = () => reader()?.querySelector('[role="heading"][aria-level="4"]')?.textContent ?? "";
+const showAll = () => [...(reader()?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim().startsWith("Show all"));
+const openArtifactsTab = async () => { await until(() => artifactsTab()); if (artifactsTab().getAttribute("aria-selected") !== "true") artifactsTab().click(); await until(() => artifactList() && !artifactList().hasAttribute("aria-busy")); };
+/** Opens the named artifact from the list; resolves once its body has rendered (ready). */
+const openArtifact = async (name, ready) => { await until(() => artifactRow(name)); const row = artifactRow(name); if (row.getAttribute("aria-current") !== "true") row.click(); await until(() => readerTitle().includes(name) && ready()); };
+/** Back to the Inspector's default (open, on Conversation), as every other scenario expects it. */
+const restoreInspector = async () => { const convo = document.querySelector('[role="tablist"][aria-label="Inspector tabs"] [role="tab"][aria-label^="Conversation"]'); if (convo && convo.getAttribute("aria-selected") !== "true") { convo.click(); await wait(300); } };
 const waitForObservationWindow = async (idleMs = 2000, timeoutMs = 25000) => {
   await until(() => window.__purrPerf && window.__purrPerf.fetching() === 0, timeoutMs);
   let lastSeq = window.__purrPerf.requests().at(-1)?.seq ?? 0;
@@ -121,6 +143,109 @@ export const POINTER_OVER_GUTTER = String.raw`(() => {
   window.__perfPointer = { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
   return window.__perfPointer;
 })()`;
+
+/**
+ * The initial load, timed to the first highlighted line of the big file, then a file switch.
+ * `root` is the checkout being measured (HEAD, or the base with --base); each run boots its own
+ * fixture from it, so the highlight cache starts cold. `artifactsOnMainPr`: the PR carries
+ * artifacts, so discovery (spec §7) answers with them during the load.
+ */
+const timeToColour =
+  (name, { artifactsOnMainPr = false } = {}) =>
+  async ({ chrome, root }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-ttc-"));
+    let server;
+    let tabTargetId;
+    try {
+      server = await bootFixture({
+        root,
+        port: await getFreePort(),
+        dir: path.join(dir, "fixture"),
+        artifactsOnMainPr,
+      });
+      const { targetId, sessionId } = await chrome.createTarget();
+      tabTargetId = targetId;
+      const send = (method, params) => chrome.send(method, params, sessionId);
+      await send("Page.enable");
+      await send("Runtime.enable");
+      await send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      const evaluate = async (expression) => {
+        const res = await send("Runtime.evaluate", {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+          timeout: 180_000,
+        });
+        if (res.exceptionDetails)
+          throw new Error(
+            `${name}: ${res.exceptionDetails.exception?.description ?? res.exceptionDetails.text}`,
+          );
+        return res.result.value;
+      };
+
+      const navUrl = `${server.url}${hashFor({ file: BIG_FILE })}`;
+      await send("Page.navigate", { url: navUrl });
+      let ready = null;
+      for (let i = 0; i < 200 && !ready; i++) {
+        await new Promise((r) => setTimeout(r, 25));
+        ready = await evaluate("document.readyState !== 'loading' ? true : null").catch(() => null);
+      }
+      const selBig = `table[data-path="${BIG_FILE}"] [class*="hl-"], table[data-path="${BIG_FILE}"] [class*="hljs-"]`;
+      const firstColourMs = await evaluate(`new Promise((resolve) => {
+        const started = performance.now();
+        const tick = () => {
+          if (document.querySelector(${JSON.stringify(selBig)})) return resolve(performance.now());
+          if (performance.now() - started > 60000) return resolve(null);
+          requestAnimationFrame(tick);
+        };
+        tick();
+      })`);
+      if (firstColourMs === null) {
+        throw new Error(`${name}: timeout waiting for first colour on ${BIG_FILE}`);
+      }
+
+      const switchFile = `${APP_DIR}/mod-11.ts`;
+      const selSwitch = `table[data-path="${switchFile}"] [class*="hl-"], table[data-path="${switchFile}"] [class*="hljs-"]`;
+      const switchColourMs = await evaluate(`(async () => {
+        const t0 = performance.now();
+        location.hash = ${JSON.stringify(hashFor({ file: switchFile }))};
+        const t = await new Promise((resolve) => {
+          const started = performance.now();
+          const tick = () => {
+            if (document.querySelector(${JSON.stringify(selSwitch)})) return resolve(performance.now());
+            if (performance.now() - started > 60000) return resolve(null);
+            requestAnimationFrame(tick);
+          };
+          tick();
+        });
+        return t === null ? null : t - t0;
+      })()`);
+      if (switchColourMs === null) {
+        throw new Error(`${name}: timeout waiting for switch colour on ${switchFile}`);
+      }
+
+      if (artifactsOnMainPr) {
+        // Discovery must have answered, or this measured the load without it.
+        const discovered = await evaluate(`(async () => { ${HELPERS}
+          await until(() => artifactsTab()?.getAttribute("aria-label") === "Artifacts, 3 artifacts", 30000);
+          return true;
+        })()`);
+        if (discovered !== true) throw new Error(`${name}: discovery never answered`);
+      }
+      return { firstColourMs, switchColourMs };
+    } finally {
+      if (tabTargetId) {
+        await chrome.send("Target.closeTarget", { targetId: tabTargetId }).catch(() => {});
+      }
+      await server?.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
 
 export const SCENARIOS = [
   {
@@ -981,94 +1106,184 @@ export const SCENARIOS = [
   },
   {
     name: "time-to-colour",
-    // `root` is the checkout being measured (HEAD, or the base with --base); each
-    // run boots its own fixture from it, so the highlight cache starts cold.
-    run: async ({ chrome, root }) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-ttc-"));
-      let server;
-      let tabTargetId;
-      try {
-        server = await bootFixture({
-          root,
-          port: await getFreePort(),
-          dir: path.join(dir, "fixture"),
+    run: timeToColour("time-to-colour"),
+  },
+  {
+    // The initial load with discovery answering (spec §7): time-to-colour's measurement, on a
+    // fixture whose PR carries artifacts. Its budgets are time-to-colour's, which must still hold.
+    name: "artifacts-initial-load",
+    run: timeToColour("artifacts-initial-load", { artifactsOnMainPr: true }),
+  },
+  {
+    // Commit stepping with the Artifacts tab open and the large log in the reader (spec §7):
+    // `]` through the four commits with nothing cached (cold), then `[` back to the head and `]`
+    // through them again (warm). A step lasts until the scope's own list has answered and the
+    // layout is quiet.
+    name: "artifacts-commit-stepping",
+    hash: ARTIFACT_HASH,
+    body: String.raw`
+      await until(() => pane());
+      if (new URLSearchParams(location.hash.slice(1)).get("commit") !== null) throw new Error("not on the head scope: " + location.hash);
+      await setContext("3 lines");
+      await until(() => rows() > 0);
+      await openArtifactsTab();
+      await openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll());
+      await waitForObservationWindow(1000);
+      const root = document.querySelector("main[data-layout]");
+      const scopeOf = () => new URLSearchParams(location.hash.slice(1)).get("commit");
+      const visited = new Set();
+      const step = async (key) => {
+        const from = scopeOf(); const seq = window.__purrPerf.requests().at(-1)?.seq ?? 0;
+        const t0 = performance.now();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        await until(() => scopeOf() !== from, 5000);
+        await until(() => window.__purrPerf.fetching() === 0 && artifactList() && !artifactList().hasAttribute("aria-busy"));
+        const last = await quiet(root, 300);
+        // The log has a version on every commit: the reader must still show it.
+        if (!readerTitle().includes(${JSON.stringify(ARTIFACT_LOG)})) throw new Error("the reader left the log at " + scopeOf() + ": " + readerTitle());
+        visited.add(scopeOf());
+        const listed = window.__purrPerf.requests(seq).some((r) => r.route === "artifacts");
+        return { ms: last - t0, listed };
+      };
+      const cold = []; const warm = [];
+      for (let i = 0; i < 4; i++) { const s = await step("]"); if (!s.listed) throw new Error("a cold step read no scope list"); cold.push(s.ms); }
+      for (let i = 0; i < 4; i++) warm.push((await step("[")).ms);
+      for (let i = 0; i < 4; i++) warm.push((await step("]")).ms);
+      visited.delete(null);
+      if (visited.size < 4) throw new Error("stepped through fewer than 4 commits: " + [...visited].join(", "));
+      // The PR keeps its scope across tabs: back to the head, so the next run starts there.
+      while (scopeOf() !== null) await step("[");
+      await restoreInspector();
+      return { maxStepMs: Math.max(...cold, ...warm), coldMaxStepMs: Math.max(...cold), warmMaxStepMs: Math.max(...warm) };`,
+  },
+  {
+    // A large Markdown report opened and expanded in full (spec §7, §5.4): the 6,000-line log
+    // with "Show all", then the diff scrolled under it. Measures whether the reader's DOM slows
+    // diff scrolling; budgets follow markdown-scroll's.
+    name: "artifacts-large-markdown",
+    hash: ARTIFACT_HASH,
+    heap: true,
+    setup: String.raw`
+      await until(() => pane());
+      await loadAllInView();
+      await setContext("Full");
+      await until(() => rows() > 0);
+      await openArtifactsTab();
+      await openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll());
+      const headings = () => reader().querySelectorAll("h2").length;
+      const bounded = headings();
+      showAll().click();
+      await until(() => !showAll() && headings() > bounded && headings() >= 100);
+      await quiet(reader(), 500);`,
+    body: String.raw`
+      if (showAll() || reader().querySelectorAll("h2").length < 100) throw new Error("the log is not shown in full");
+      const probe = await scrollProbe(100, 600);
+      if (!reader() || reader().querySelectorAll("h2").length < 100) throw new Error("the log left the reader while scrolling");
+      await restoreInspector();
+      return probe;`,
+  },
+  {
+    // Opening, resizing and closing the Inspector on the Artifacts tab with a focused diff line
+    // (spec §7, AGENTS.md §3.1): the line must not move. Measured as context-switch measures,
+    // after each change settles; the resize is a real pointer drag of the handle.
+    name: "artifacts-inspector-drift",
+    hash: ARTIFACT_HASH,
+    run: async ({ send, evaluate }) => {
+      const page = (body) => evaluate(`(async () => { ${HELPERS}\n${body}\n})()`);
+      await page(String.raw`
+        await until(() => pane());
+        await loadAllInView();
+        await setContext("3 lines");
+        await until(() => rows() > 0);
+        const toggle = () => document.getElementById("insp-toggle");
+        // Start closed: from another tab, the toolbar toggle first returns to Conversation.
+        for (let i = 0; i < 2 && document.querySelector("aside[data-inspector]"); i++) { toggle().click(); await wait(500); }
+        if (document.querySelector("aside[data-inspector]")) throw new Error("the Inspector did not close");
+        const sc = pane(); await heightSettled(sc, 1000);
+        sc.scrollTop = Math.round(sc.scrollHeight * 0.4); await wait(1000);
+        const top = () => sc.getBoundingClientRect().top;
+        const row = [...document.querySelectorAll("tr[data-right-key]")].find((tr) => { const t = tr.getBoundingClientRect().top - top(); return t > 200 && t < 500; });
+        const cell = row.querySelector('td.num[data-side="RIGHT"]') ?? row.querySelector("td.num");
+        cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); cell.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })); cell.click();
+        await wait(400);
+        const key = row.dataset.rightKey;
+        window.__drift = { max: 0, steps: [] };
+        window.__driftAt = () => { const tr = document.querySelector('tr[data-right-key="' + key + '"]'); if (!tr) throw new Error("the focused line left the document"); return tr.getBoundingClientRect().top - top(); };
+        window.__driftChange = async (label, change) => {
+          const before = window.__driftAt();
+          await change();
+          await quiet(sc, 300);
+          const drift = Math.abs(window.__driftAt() - before);
+          window.__drift.max = Math.max(window.__drift.max, drift);
+          window.__drift.steps.push(label + ":" + drift.toFixed(2));
+        };`);
+      const handle = () =>
+        page(String.raw`
+          const r = document.querySelector('[data-resize-handle="inspector"]').getBoundingClientRect();
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };`);
+      /** A real drag of the Inspector's handle by `dx`, in steps, then a settle measured in-page. */
+      const drag = async (label, dx) => {
+        await page(String.raw`window.__driftBefore = window.__driftAt();`);
+        const { x, y } = await handle();
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+        await send("Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x,
+          y,
+          button: "left",
+          clickCount: 1,
         });
-        const { targetId, sessionId } = await chrome.createTarget();
-        tabTargetId = targetId;
-        const send = (method, params) => chrome.send(method, params, sessionId);
-        await send("Page.enable");
-        await send("Runtime.enable");
-        await send("Emulation.setDeviceMetricsOverride", {
-          width: 1440,
-          height: 900,
-          deviceScaleFactor: 1,
-          mobile: false,
+        for (let i = 1; i <= 10; i++) {
+          await send("Input.dispatchMouseEvent", {
+            type: "mouseMoved",
+            x: x + Math.round((dx * i) / 10),
+            y,
+            button: "left",
+            buttons: 1,
+          });
+          await new Promise((r) => setTimeout(r, 16));
+        }
+        await send("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: x + dx,
+          y,
+          button: "left",
+          clickCount: 1,
         });
-        const evaluate = async (expression) => {
-          const res = await send("Runtime.evaluate", {
-            expression,
-            awaitPromise: true,
-            returnByValue: true,
-            timeout: 180_000,
-          });
-          if (res.exceptionDetails)
-            throw new Error(
-              `time-to-colour: ${res.exceptionDetails.exception?.description ?? res.exceptionDetails.text}`,
-            );
-          return res.result.value;
-        };
-
-        const navUrl = `${server.url}${hashFor({ file: BIG_FILE })}`;
-        await send("Page.navigate", { url: navUrl });
-        let ready = null;
-        for (let i = 0; i < 200 && !ready; i++) {
-          await new Promise((r) => setTimeout(r, 25));
-          ready = await evaluate("document.readyState !== 'loading' ? true : null").catch(
-            () => null,
-          );
-        }
-        const selBig = `table[data-path="${BIG_FILE}"] [class*="hl-"], table[data-path="${BIG_FILE}"] [class*="hljs-"]`;
-        const firstColourMs = await evaluate(`new Promise((resolve) => {
-          const started = performance.now();
-          const tick = () => {
-            if (document.querySelector(${JSON.stringify(selBig)})) return resolve(performance.now());
-            if (performance.now() - started > 60000) return resolve(null);
-            requestAnimationFrame(tick);
-          };
-          tick();
-        })`);
-        if (firstColourMs === null) {
-          throw new Error("time-to-colour: timeout waiting for first colour on " + BIG_FILE);
-        }
-
-        const switchFile = `${APP_DIR}/mod-11.ts`;
-        const selSwitch = `table[data-path="${switchFile}"] [class*="hl-"], table[data-path="${switchFile}"] [class*="hljs-"]`;
-        const switchColourMs = await evaluate(`(async () => {
-          const t0 = performance.now();
-          location.hash = ${JSON.stringify(hashFor({ file: switchFile }))};
-          const t = await new Promise((resolve) => {
-            const started = performance.now();
-            const tick = () => {
-              if (document.querySelector(${JSON.stringify(selSwitch)})) return resolve(performance.now());
-              if (performance.now() - started > 60000) return resolve(null);
-              requestAnimationFrame(tick);
-            };
-            tick();
-          });
-          return t === null ? null : t - t0;
-        })()`);
-        if (switchColourMs === null) {
-          throw new Error("time-to-colour: timeout waiting for switch colour on " + switchFile);
-        }
-
-        return { firstColourMs, switchColourMs };
-      } finally {
-        if (tabTargetId) {
-          await chrome.send("Target.closeTarget", { targetId: tabTargetId }).catch(() => {});
-        }
-        await server?.stop();
-        fs.rmSync(dir, { recursive: true, force: true });
+        await page(String.raw`
+          await quiet(pane(), 300);
+          const drift = Math.abs(window.__driftAt() - window.__driftBefore);
+          window.__drift.max = Math.max(window.__drift.max, drift);
+          window.__drift.steps.push(${JSON.stringify(label)} + ":" + drift.toFixed(2));`);
+      };
+      for (let round = 0; round < 2; round++) {
+        await page(String.raw`
+          const toggle = () => document.getElementById("insp-toggle");
+          await window.__driftChange("open", async () => { toggle().click(); await until(() => artifactsTab()); });
+          await window.__driftChange("tab", () => openArtifactsTab());
+          await window.__driftChange("reader", () => openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll()));`);
+        const before = await page(
+          String.raw`return document.querySelector("aside[data-inspector]").getBoundingClientRect().width;`,
+        );
+        await drag("widen", -160);
+        const widened = await page(
+          String.raw`return document.querySelector("aside[data-inspector]").getBoundingClientRect().width;`,
+        );
+        if (widened < before + 100)
+          throw new Error(`the drag did not resize the Inspector: ${before} -> ${widened}`);
+        await drag("narrow", 80);
+        await page(String.raw`
+          await window.__driftChange("reset", async () => { document.querySelector('[data-resize-handle="inspector"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await wait(100); });
+          const toggle = () => document.getElementById("insp-toggle");
+          // From the Artifacts tab the toggle returns to Conversation, then closes.
+          await window.__driftChange("to-conversation", async () => { toggle().click(); await until(() => artifactsTab()?.getAttribute("aria-selected") === "false"); });
+          await window.__driftChange("close", async () => { toggle().click(); await until(() => !document.querySelector("aside[data-inspector]")); });`);
       }
+      const result = await page(String.raw`
+        document.getElementById("insp-toggle").click();
+        await until(() => document.querySelector("aside[data-inspector]"));
+        return window.__drift;`);
+      return { maxDriftPx: result.max };
     },
   },
 ];

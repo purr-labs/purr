@@ -71,5 +71,22 @@
   "time-to-colour": {
     "firstColourMs": 1500,
     "switchColourMs": 220
+  },
+  "artifacts-initial-load": {
+    "firstColourMs": 1500,
+    "switchColourMs": 220
+  },
+  "artifacts-commit-stepping": {
+    "maxStepMs": 0
+  },
+  "artifacts-large-markdown": {
+    "maxFrameMs": 50,
+    "p95FrameMs": 33,
+    "longFrames": 0,
+    "maxMountedRows": 250,
+    "allocMBPer1000px": 1.5
+  },
+  "artifacts-inspector-drift": {
+    "maxDriftPx": 0.5
   }
 }
