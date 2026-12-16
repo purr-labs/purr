@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prApiPath, type ArtifactsPayload, type PrRefPayload } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
-import { makeRangeView, makeSession, resetUi, testRef } from "../test/fixtures.tsx";
+import { makeCommit, makeRangeView, makeSession, resetUi, testRef } from "../test/fixtures.tsx";
 import { identityPrefix, rangeViewKey, prKey } from "./keys.ts";
 import { createElement, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
@@ -165,10 +165,13 @@ describe("session query definition and lifecycle adoption", () => {
       fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.includes("/artifacts"));
 
     /** A refresh answering `next`, with the reader's two lists cached and observed. */
-    const refreshWithListsOpen = async (next: Partial<ReturnType<typeof makeSession>>) => {
+    const refreshWithListsOpen = async (
+      next: Partial<ReturnType<typeof makeSession>>,
+      prev: Partial<ReturnType<typeof makeSession>> = {},
+    ) => {
       queryClient.setQueryData(
         sessionQuery(fixtureRef).queryKey,
-        makeSession({ snapshotId: "snap-a", head: "a".repeat(40) }),
+        makeSession({ snapshotId: "snap-a", head: "a".repeat(40), ...prev }),
       );
       const scoped = artifactsQuery(fixtureRef, "head");
       const newest = artifactsNewestQuery(fixtureRef);
@@ -217,6 +220,39 @@ describe("session query definition and lifecycle adoption", () => {
         snapshotId: "snap-b",
         head: "a".repeat(40),
       });
+      expect(listUrls(fetchMock)).toHaveLength(2);
+    });
+
+    it("a refresh whose commit list finished paging, same head and snapshot, reads them again", async () => {
+      // Paging completes with the snapshot kept (`keepSnapshotId`): the server judged versions
+      // against an incomplete list (`unknown-commit`), and judges them against the whole one now.
+      const first = [makeCommit({ oid: "c1" })];
+      const { fetchMock } = await refreshWithListsOpen(
+        {
+          snapshotId: "snap-a",
+          head: "a".repeat(40),
+          commits: [...first, makeCommit({ oid: "c2" })],
+          commitsLoading: false,
+          commitsTotal: 2,
+        },
+        { commits: first, commitsLoading: true, commitsTotal: 2 },
+      );
+      expect(listUrls(fetchMock)).toHaveLength(2);
+    });
+
+    it("a refresh whose failed paging completed on a retry reads them again too", async () => {
+      // A failed page and its retry both answer `commitsLoading: false` to a reader that missed
+      // the retry's loading state: the list growing is what says it completed.
+      const first = [makeCommit({ oid: "c1" })];
+      const { fetchMock } = await refreshWithListsOpen(
+        {
+          snapshotId: "snap-a",
+          head: "a".repeat(40),
+          commits: [...first, makeCommit({ oid: "c2" })],
+          commitsTotal: 2,
+        },
+        { commits: first, commitsTotal: 2 },
+      );
       expect(listUrls(fetchMock)).toHaveLength(2);
     });
 

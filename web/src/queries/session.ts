@@ -125,7 +125,15 @@ export const sessionQuery = (
       // server relates each version to the head it holds now, so a shown list read again names
       // the new head's "Current commit" instead of the old one's until the next poll. Its last
       // answer stands in meanwhile (no placeholder, so the reader stays mounted with its scroll).
-      if (prev !== undefined && (prev.snapshotId !== next.snapshotId || prev.head !== next.head))
+      // So is a session whose commit list grew: paging finished under the same snapshot, and the
+      // server judged versions against the incomplete list (`unknown-commit`). A list grows only
+      // when it completes (one drain), whether or not this window saw it loading.
+      if (
+        prev !== undefined &&
+        (prev.snapshotId !== next.snapshotId ||
+          prev.head !== next.head ||
+          prev.commits.length !== next.commits.length)
+      )
         void invalidateArtifactLists(ref);
     },
     queryFn: async (ctx?: unknown): Promise<SessionPayload & ContentIncarnation> => {
