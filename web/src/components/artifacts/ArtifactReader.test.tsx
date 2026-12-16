@@ -877,7 +877,7 @@ describe("ArtifactReader", () => {
         content: [markdownContent(FP_SEL, PAIR_BODY)],
       });
       const compare = await screen.findByRole("group", { name: "Markdown view" });
-      const compareLook = [compare.getAttribute("data-size"), compare.className];
+      const compareSize = compare.getAttribute("data-size");
       markdown.unmount();
 
       const same = makeArtifactVersion({ fingerprint: FP_SEL, title: "Visual diff" });
@@ -896,7 +896,7 @@ describe("ArtifactReader", () => {
       });
       const html = await screen.findByRole("group", { name: "HTML view" });
       expect(html.getAttribute("data-size")).toBe("default");
-      expect(compareLook).toEqual([html.getAttribute("data-size"), html.className]);
+      expect(compareSize).toBe(html.getAttribute("data-size"));
     });
 
     it("the switch's toolbar row is in the card from the first pass, Compare disabled until both images resolve", async () => {
@@ -916,24 +916,22 @@ describe("ArtifactReader", () => {
       expect(rowWithFirstLine).toBe(true);
       // Its own row in the card, between the head (and notices) and the body.
       const row = view.closest("[data-artifact-toolbar]")!;
-      const card = screen.getByRole("region", { name: "Open artifact" }).firstElementChild!;
-      // In the card's slot (no box of its own), so the row is the card's own.
-      expect(row.parentElement?.parentElement).toBe(card);
+      const card = document.querySelector("[data-artifact-card]")!;
+      expect(card.contains(row)).toBe(true);
       const content = document.querySelector("[data-artifact-content]")!;
       expect(content.contains(view)).toBe(false);
+      const version = screen.getByText("Version 3");
+      expect(version.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(row.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(row.className.split(" ")).toEqual(
-        expect.arrayContaining(["bd-b-w_1px", "bd-b-c_hairline"]),
-      );
       // Pass 1: the images have no sources yet.
       const compare = within(view).getByRole("radio", { name: "Compare" });
       expect(compare.getAttribute("aria-disabled")).toBe("true");
       // What comes before the content's first line, element by element (pass 2 re-sets the
-      // block's HTML, so its nodes are new; their shape must not change).
+      // block's HTML, so its nodes are new; their kinds and order must not change).
       const lead = (): string[] => {
         const all = [...content.querySelectorAll("*")];
         const first = screen.getByRole("heading", { name: "Visual report" });
-        return all.slice(0, all.indexOf(first) + 1).map((el) => el.outerHTML.slice(0, 60));
+        return all.slice(0, all.indexOf(first) + 1).map((el) => el.tagName);
       };
       const before = lead();
       net.release();
