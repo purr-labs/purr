@@ -192,27 +192,28 @@ describe("headRelation (the reader card's head, F10)", () => {
   const older = makeArtifactsPayload([], { commit: C, displayedHead: HEAD });
   const none = { label: null, commit: null, reviewable: false, behind: null };
 
-  it("the commit's own version: 'Current commit' at the head, its chip and count off it", () => {
+  it("the commit's own version: 'Current commit' at the head, a plain chip and count off it", () => {
     expect(headRelation(at("this-commit", { revision: HEAD }), atHead)).toEqual({
       ...none,
       label: "Current commit",
     });
+    // Already the commit under review: a chip selecting it would do nothing, so it is no button.
     expect(headRelation(at("this-commit", { revision: C, commitsBehind: 3 }), older)).toEqual({
       ...none,
       commit: C,
-      reviewable: true,
+      reviewable: false,
       behind: "(3 commits behind)",
     });
     expect(headRelation(at("this-commit", { revision: C, commitsBehind: 1 }), older)).toEqual({
       ...none,
       commit: C,
-      reviewable: true,
+      reviewable: false,
       behind: "(1 commit behind)",
     });
     expect(headRelation(at("this-commit", { revision: C, commitsBehind: null }), older)).toEqual({
       ...none,
       commit: C,
-      reviewable: true,
+      reviewable: false,
     });
   });
 
