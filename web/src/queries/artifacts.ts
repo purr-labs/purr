@@ -1,0 +1,172 @@
+import { prApiPath } from "@purr/api-types";
+import { useMemo } from "react";
+import {
+  useQuery,
+  useQueryClient,
+  type DefaultError,
+  type QueryKey,
+  type UseQueryOptions,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import {
+  ARTIFACT_VERSION_GONE_CODE,
+  type ArtifactContentPayload,
+  type ArtifactsPayload,
+  type PrLocated,
+} from "@purr/api-types";
+import { ApiError, apiContent, api, type ContentIncarnation } from "../api.ts";
+import { queryClient } from "../queryClient.ts";
+import { previousGithubData } from "./account.ts";
+import { useActivePrRevision } from "./acting.ts";
+import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
+import {
+  artifactContentKey,
+  artifactsDisabledKey,
+  artifactsKey,
+  artifactsNewestKey,
+  artifactsPrefix,
+} from "./keys.ts";
+import { useRoutedPr } from "./session.ts";
+
+/** How often a visible PR's artifact lists are read again (spec §5.3). */
+export const ARTIFACTS_POLL_INTERVAL_MS = 60_000;
+
+/** Poll while the last answer was not a terminal refusal, as `checksQuery` does. */
+export const pollUnlessTerminal = (q: {
+  options?: { meta?: unknown };
+  state: { error: unknown };
+}): number | false => {
+  const meta = q.options?.meta;
+  const terminalFn =
+    typeof meta === "object" &&
+    meta !== null &&
+    "terminal" in meta &&
+    typeof meta.terminal === "function"
+      ? meta.terminal
+      : isTerminalError;
+  if (q.state.error !== null && terminalFn(q.state.error)) return false;
+  return ARTIFACTS_POLL_INTERVAL_MS;
+};
+
+/** The PR's artifacts at its displayed head: the newest version of each (the tab's badge). */
+export const artifactsNewestQuery = (
+  ref: PrLocated,
+): QueryDef<ArtifactsPayload, DefaultError, ReturnType<typeof artifactsNewestKey>> =>
+  defineQuery({
+    class: "live",
+    account: "github",
+    recoverOnReconnect: true,
+    queryKey: artifactsNewestKey(ref),
+    refetchInterval: pollUnlessTerminal,
+    queryFn: ({ signal }) =>
+      api<ArtifactsPayload>(`${prApiPath(ref)}/artifacts/newest`, { signal }),
+  });
+
+/** The PR's artifacts judged against the commit `scope` names (the Artifacts tab). */
+export const artifactsQuery = (
+  ref: PrLocated,
+  scope: string,
+): QueryDef<ArtifactsPayload, DefaultError, ReturnType<typeof artifactsKey>> =>
+  defineQuery({
+    class: "live",
+    account: "github",
+    recoverOnReconnect: true,
+    queryKey: artifactsKey(ref, scope),
+    refetchInterval: pollUnlessTerminal,
+    queryFn: ({ signal }) =>
+      api<ArtifactsPayload>(
+        `${prApiPath(ref)}/artifacts?scope=${encodeURIComponent(scope || "head")}`,
+        { signal },
+      ),
+  });
+
+/**
+ * One artifact version's content. A version is immutable, so it is keyed by (key, fingerprint)
+ * and never read again; the scope only names the binding the read goes under. A version gone
+ * upstream makes the lists stale, so they name what is there now.
+ */
+export const artifactContentQuery = (
+  ref: PrLocated,
+  scope: string,
+  key: string,
+  fingerprint: string,
+): QueryDef<
+  ArtifactContentPayload & ContentIncarnation,
+  DefaultError,
+  ReturnType<typeof artifactContentKey>
+> =>
+  // The scope names only the binding the read goes under; the bytes of a version are the same
+  // under any scope, so it is not part of the key.
+  // oxlint-disable-next-line @tanstack/query/exhaustive-deps
+  defineQuery({
+    class: "resolution",
+    account: "github",
+    queryKey: artifactContentKey(ref, key, fingerprint),
+    staleTime: Number.POSITIVE_INFINITY,
+    queryFn: async ({ signal }) => {
+      try {
+        return await apiContent<ArtifactContentPayload>(
+          `${prApiPath(ref)}/artifacts/${encodeURIComponent(key)}/content?fingerprint=${encodeURIComponent(fingerprint)}&scope=${encodeURIComponent(scope || "head")}`,
+          { signal },
+        );
+      } catch (error) {
+        if (error instanceof ApiError && error.code === ARTIFACT_VERSION_GONE_CODE) {
+          void queryClient.invalidateQueries({ queryKey: artifactsPrefix(ref) });
+        }
+        throw error;
+      }
+    },
+  });
+
+/** The URL of an HTML artifact's frame document, from the content answer's `previewToken`. */
+export const artifactFrameUrl = (ref: PrLocated, previewToken: string): string =>
+  `${prApiPath(ref)}/artifact-frame/${previewToken}`;
+
+const disabledOptions = {
+  queryKey: artifactsDisabledKey(),
+  enabled: false,
+  staleTime: 0,
+  queryFn: (): Promise<never> => Promise.reject(new Error("no PR open")),
+};
+
+/** Observes `def(pr)` for the routed PR, once its acting answer is known and `enabled` holds. */
+const useRoutedArtifacts = <T extends object, K extends QueryKey>(
+  def: (pr: PrLocated) => QueryDef<T, DefaultError, K>,
+  enabled: boolean,
+): UseQueryResult<T> => {
+  const pr = useRoutedPr();
+  const client = useQueryClient();
+  const account = useActivePrRevision(pr);
+  const options = useMemo(() => {
+    if (!pr) return disabledOptions;
+    const query = def(pr);
+    return {
+      ...query,
+      enabled: enabled && account !== undefined,
+      placeholderData: () => previousGithubData<T>(client, query.queryKey),
+    };
+  }, [pr, client, account, enabled, def]);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return useQuery(options as UseQueryOptions<T>);
+};
+
+export const useArtifactsNewest = (): UseQueryResult<ArtifactsPayload> =>
+  useRoutedArtifacts(artifactsNewestQuery, true);
+
+/** `enabled` is whether the Artifacts tab is showing: the list is read only then. */
+export const useArtifacts = (scope: string, enabled: boolean): UseQueryResult<ArtifactsPayload> => {
+  const def = useMemo(() => (pr: PrLocated) => artifactsQuery(pr, scope), [scope]);
+  return useRoutedArtifacts(def, enabled);
+};
+
+export const useArtifactContent = (
+  scope: string,
+  key: string,
+  fingerprint: string,
+): UseQueryResult<ArtifactContentPayload & ContentIncarnation> => {
+  const def = useMemo(
+    () => (pr: PrLocated) => artifactContentQuery(pr, scope, key, fingerprint),
+    [scope, key, fingerprint],
+  );
+  return useRoutedArtifacts(def, true);
+};

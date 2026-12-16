@@ -1,4 +1,5 @@
 import {
+  artifactsPrefix,
   authKey,
   bootPrefix,
   identityPrefix,
@@ -446,6 +447,8 @@ export const handleStatusChanged = (data: string): boolean => {
   if (offersChange(locator)) void queryClient.invalidateQueries({ queryKey: bootPrefix });
   if (!hasOpenTab(ref)) return true;
   void queryClient.invalidateQueries({ queryKey: statusKey(ref) });
+  // A moved PR may have new artifact versions; the lists and any open version read again.
+  void queryClient.invalidateQueries({ queryKey: artifactsPrefix(ref) });
   return true;
 };
 

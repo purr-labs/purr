@@ -46,6 +46,10 @@ import type {
   DiffResponse,
   DependencyChangesPayload,
   PrLocated,
+  ArtifactContentPayload,
+  ArtifactSummary,
+  ArtifactsPayload,
+  ArtifactVersionRef,
 } from "@purr/api-types";
 import { parsePrApiPath } from "@purr/api-types";
 
@@ -76,7 +80,7 @@ import {
   statusKey,
 } from "../queries.ts";
 import { rangeViewQuery, registerRequestedRangeScope } from "../queries/range.ts";
-import { authKey } from "../queries/keys.ts";
+import { artifactContentKey, artifactsKey, artifactsNewestKey, authKey } from "../queries/keys.ts";
 import { useUi, type UiState } from "../store.ts";
 import type { PrTab } from "../lib/prRef.ts";
 
@@ -1124,6 +1128,46 @@ export const clientOnOrigin = (webOrigin: string | undefined): QueryClient => {
   return client;
 };
 
+/** A fingerprint as the server mints it: 22 URL-safe characters. */
+export const ARTIFACT_FINGERPRINT_FIXTURE = "AAAAAAAAAAAAAAAAAAAAAA";
+
+export const makeArtifactVersion = (
+  overrides: Partial<ArtifactVersionRef> = {},
+): ArtifactVersionRef => ({
+  fingerprint: ARTIFACT_FINGERPRINT_FIXTURE,
+  title: "Report",
+  revision: null,
+  relation: "this-commit",
+  commitsBehind: 0,
+  createdBy: { login: "octocat", isBot: false },
+  updatedBy: null,
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: null,
+  size: 12,
+  ...overrides,
+});
+
+export const makeArtifact = (overrides: Partial<ArtifactSummary> = {}): ArtifactSummary => ({
+  key: "art1",
+  number: 1,
+  format: "markdown",
+  selected: null,
+  newest: makeArtifactVersion(),
+  webUrl: null,
+  ...overrides,
+});
+
+export const makeArtifactsPayload = (
+  artifacts: readonly ArtifactSummary[],
+  overrides: Partial<ArtifactsPayload> = {},
+): ArtifactsPayload => ({
+  commit: "head-sha",
+  displayedHead: "head-sha",
+  artifacts,
+  truncated: false,
+  ...overrides,
+});
+
 export const renderWithData = (
   ui: ReactElement,
   {
@@ -1137,6 +1181,7 @@ export const renderWithData = (
     mergeBox,
     connectivity = onlineConnectivity,
     annotations = emptyAnnotations,
+    artifacts,
     client: suppliedClient,
   }: {
     session?: SessionPayload;
@@ -1161,6 +1206,12 @@ export const renderWithData = (
     connectivity?: ConnectivityPayload;
     /** Seeds CI check annotations for the head. */
     annotations?: CheckAnnotationsPayload;
+    /** Seeds the PR's artifact lists (newest, by scope) and the versions' content. */
+    artifacts?: {
+      newest?: ArtifactsPayload;
+      byScope?: Record<string, ArtifactsPayload>;
+      content?: ArtifactContentPayload[];
+    };
     /**
      * The client to seed and render against. Supply one when the test needs to
      * change cached data AFTER the first render — the merge box's §3.4 case, where
@@ -1215,6 +1266,13 @@ export const renderWithData = (
     dependencyChangesKey(fixtureRef, sid, "head", session?.base, session?.head),
     emptyDependencyChanges,
   );
+  if (artifacts?.newest) client.setQueryData(artifactsNewestKey(fixtureRef), artifacts.newest);
+  for (const [scope, list] of Object.entries(artifacts?.byScope ?? {})) {
+    client.setQueryData(artifactsKey(fixtureRef, scope), list);
+  }
+  for (const content of artifacts?.content ?? []) {
+    client.setQueryData(artifactContentKey(fixtureRef, content.key, content.fingerprint), content);
+  }
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>
       <PrRevisionProvider>

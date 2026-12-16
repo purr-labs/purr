@@ -13,6 +13,7 @@ import { prBlobQuery, repoBlobQuery } from "./blob.ts";
 import { bootQuery } from "./boot.ts";
 import { browsePrsQuery } from "./browsePrs.ts";
 import { checkAnnotationsQuery } from "./checkAnnotations.ts";
+import { artifactContentQuery, artifactsNewestQuery, artifactsQuery } from "./artifacts.ts";
 import { checksQuery } from "./checks.ts";
 import { cloneQuery } from "./clone.ts";
 import { commentAnchorQuery } from "./commentAnchor.ts";
@@ -338,6 +339,12 @@ const entries: PolicyEntry[] = [
   { name: "reviewQuery", def: reviewQuery(fixtureRef) },
   { name: "statusQuery", def: statusQuery(fixtureRef) },
   { name: "checksQuery", def: checksQuery(fixtureRef) },
+  { name: "artifactsNewestQuery", def: artifactsNewestQuery(fixtureRef) },
+  { name: "artifactsQuery", def: artifactsQuery(fixtureRef, "head") },
+  {
+    name: "artifactContentQuery",
+    def: artifactContentQuery(fixtureRef, "head", "k1", "fp".padEnd(22, "x")),
+  },
   { name: "activityQuery", def: activityQuery(["L1"]) },
   { name: "identityQuery", def: identityQuery("prs", "L1") },
   { name: "resolvePrQuery", def: resolvePrQuery("locator", "octo/purr#7") },
@@ -504,6 +511,7 @@ const reconnect = new Set([
   "notes",
   "status",
   "checks",
+  "artifacts",
   "annotations",
   "activity",
   "pr-search",

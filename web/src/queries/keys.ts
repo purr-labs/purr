@@ -105,6 +105,8 @@ export type KeyArea =
   | "status"
   | "checks"
   | "commit-checks"
+  | "artifacts"
+  | "artifact-content"
   | "merge"
   | "merge-operations"
   | "annotations"
@@ -245,6 +247,7 @@ export const keyArea = (queryKey: readonly unknown[]): KeyArea | null => {
       if (sub === "insight") return "dependency-insight";
       return null;
     }
+    if (tag === "artifacts") return queryKey[3] === "content" ? "artifact-content" : "artifacts";
     if (tag === "repo") {
       const sub = queryKey[4];
       return typeof sub === "string" ? (TAG_TO_AREA[sub] ?? null) : null;
@@ -631,6 +634,17 @@ export const checksKey = (ref: PrLocated | string) =>
   accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "checks"] as const);
 export const checksPrefix = (ref: PrLocated | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "checks"] as const;
+
+/** Every artifacts answer of a PR, whichever account read it (an invalidation's filter). */
+export const artifactsPrefix = (ref: PrLocated | string) =>
+  ["pr", typeof ref === "string" ? ref : prKey(ref), "artifacts"] as const;
+export const artifactsNewestKey = (ref: PrLocated | string) =>
+  accountKey([...artifactsPrefix(ref), "newest"] as const);
+export const artifactsKey = (ref: PrLocated | string, scope: string) =>
+  accountKey([...artifactsPrefix(ref), "scope", scope || "head"] as const);
+export const artifactContentKey = (ref: PrLocated | string, key: string, fingerprint: string) =>
+  accountKey([...artifactsPrefix(ref), "content", key, fingerprint] as const);
+export const artifactsDisabledKey = () => ["pr", "none", "artifacts"] as const;
 
 export const commitChecksKey = (ref: PrLocated | string, snapshotId: string) =>
   accountKey([
