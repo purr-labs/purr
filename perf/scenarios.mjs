@@ -111,7 +111,7 @@ const showAll = () => [...(reader()?.querySelectorAll("button") ?? [])].find((b)
  * the 22px xs icon square, item 5) pushes the list's scroll width past its client width.
  */
 const assertNoListOverflow = (where) => { const sc = document.querySelector("[data-artifact-list-scroll]"); if (!sc) throw new Error("no artifact list at " + where); if (sc.scrollWidth > sc.clientWidth) throw new Error("the artifact list overflows sideways at " + where + ": scrollWidth " + sc.scrollWidth + " > clientWidth " + sc.clientWidth); };
-/** The author filter's trigger: the filter row's menu button (its name is its shown text). */
+/** The author filter's trigger: the filter row's menu button (its shown text is the picked author). */
 const authorTrigger = () => document.querySelector('[data-artifact-list-scroll] [aria-haspopup="menu"]');
 /** Picks an author in the list's filter (null for "Any author"); resolves once the trigger shows it. */
 const pickAuthor = async (pick) => { await until(() => authorTrigger()); authorTrigger().click(); await until(() => document.querySelector('[role="menuitemradio"]')); const items = [...document.querySelectorAll('[role="menuitemradio"]')]; const item = pick === null ? items[0] : pick(items.slice(1).map((i) => i.textContent.trim())); const el = typeof item === "string" ? items.find((i) => i.textContent.trim() === item) : item; el.click(); const want = el.textContent.trim(); await until(() => authorTrigger().textContent.trim() === want && !document.querySelector('[role="menuitemradio"]')); };

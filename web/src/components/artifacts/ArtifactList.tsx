@@ -250,8 +250,8 @@ const AuthorFilter = ({
   <MenuRoot>
     <MenuTrigger
       render={
-        // No aria-label: the shown text is the name (WCAG 2.5.3, label in name).
-        <Button variant="ghost" size="sm">
+        // The shown text leads the name (WCAG 2.5.3, label in name), then what it filters.
+        <Button variant="ghost" size="sm" aria-label={`${value ?? "Any author"}, author filter`}>
           {value ?? "Any author"}
           <ChevronDown size={12} aria-hidden="true" />
         </Button>

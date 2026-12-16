@@ -428,13 +428,13 @@ describe("ArtifactsPanel", () => {
     // Its text in the 22px `xs` icon square overflowed the list sideways (item 5).
     it("the author menu's trigger uses the text size", async () => {
       renderPanel(list);
-      const trigger = await screen.findByRole("button", { name: "Any author" });
+      const trigger = await screen.findByRole("button", { name: "Any author, author filter" });
       expect(trigger.getAttribute("data-size")).toBe("sm");
     });
 
     it("author narrows the rows", async () => {
       renderPanel(list);
-      fireEvent.click(await screen.findByRole("button", { name: "Any author" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Any author, author filter" }));
       fireEvent.click(await screen.findByRole("menuitemradio", { name: "size-bot" }));
       await waitFor(() =>
         expect(screen.queryByRole("button", { name: /Coverage report/ })).toBeNull(),
@@ -442,15 +442,15 @@ describe("ArtifactsPanel", () => {
       expect(screen.getByRole("button", { name: /Bundle size/ })).toBeTruthy();
     });
 
-    // WCAG 2.5.3 (label in name): a speech user says what the trigger shows. Its name was
-    // "Author: all" while it showed "Any author".
-    it("the author trigger's accessible name is its visible text", async () => {
+    // WCAG 2.5.3 (label in name): a speech user says what the trigger shows, so the name starts
+    // with the visible text; then it says what the control filters (a bare login says nothing).
+    it("the author trigger's name is its visible text, then what it filters", async () => {
       renderPanel(list);
-      const trigger = await screen.findByRole("button", { name: "Any author" });
+      const trigger = await screen.findByRole("button", { name: "Any author, author filter" });
       expect(trigger.textContent).toBe("Any author");
       fireEvent.click(trigger);
       fireEvent.click(await screen.findByRole("menuitemradio", { name: "size-bot" }));
-      const picked = await screen.findByRole("button", { name: "size-bot" });
+      const picked = await screen.findByRole("button", { name: "size-bot, author filter" });
       expect(picked.textContent).toBe("size-bot");
     });
   });
