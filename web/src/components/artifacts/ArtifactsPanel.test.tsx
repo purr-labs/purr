@@ -13,11 +13,13 @@ import {
   makeAuth,
   renderWithData,
   resetUi,
+  testRef,
 } from "../../test/fixtures.tsx";
 import { QueryClient } from "@tanstack/react-query";
 import { queryClient } from "../../queryClient.ts";
 import { artifactsKey, authKey } from "../../queries/keys.ts";
 import { OfflineError } from "../../api.ts";
+import { useUi } from "../../store.ts";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
 
 const C = "c1f7f3f".padEnd(40, "0");
@@ -242,6 +244,75 @@ describe("ArtifactsPanel", () => {
       within(reader).getByText("No version for head-sh · last published with no associated commit"),
     ).toBeTruthy();
     expect(within(reader).getByRole("button", { name: "View latest version" })).toBeTruthy();
+  });
+
+  /** Holds every request open until the test answers it with `list`. */
+  const pendingFetch = (): { answer: (list: ArtifactsPayload) => void } => {
+    const answers: ((list: ArtifactsPayload) => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            answers.push((list) => {
+              const text = JSON.stringify(list);
+              const response = new Response(text, {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+              response.json = () => Promise.resolve(JSON.parse(text));
+              resolve(response);
+            });
+          }),
+      ),
+    );
+    return { answer: (list) => answers.splice(0).forEach((reply) => reply(list)) };
+  };
+
+  it("while another commit's list stands in, the list is busy and its relations stale", async () => {
+    const C2 = "c2c2c2c".padEnd(40, "0");
+    const row = makeArtifact({
+      selected: makeArtifactVersion({ title: "Guide", relation: "other-commit", revision: OLD }),
+    });
+    const pending = pendingFetch();
+    renderPanel(makeArtifactsPayload([row]));
+    const list = await screen.findByRole("group", { name: "Artifact list" });
+    expect(list.getAttribute("aria-busy")).toBeNull();
+    expect(document.querySelector("[data-stale]")).toBeNull();
+
+    act(() => useUi.setState({ scope: C2 }));
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(list.getAttribute("aria-busy")).toBe("true");
+    const rowButton = screen.getByRole("button", { name: /Guide/ });
+    expect(within(rowButton).getByText("Outdated").closest("[data-stale]")).not.toBeNull();
+    const reader = screen.getByRole("region", { name: "Open artifact" });
+    expect(
+      within(reader)
+        .getByText(/Generated on 0ef5e5f/)
+        .closest("[data-stale]"),
+    ).not.toBeNull();
+
+    await act(async () => {
+      pending.answer(makeArtifactsPayload([row], { commit: C2, displayedHead: HEAD }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(list.getAttribute("aria-busy")).toBeNull();
+    expect(document.querySelector("[data-stale]")).toBeNull();
+    expect(within(rowButton).getByText("From 0ef5e5f")).toBeTruthy();
+  });
+
+  it("another PR's rows never stand in while its own list loads", async () => {
+    pendingFetch();
+    renderPanel(
+      makeArtifactsPayload([
+        makeArtifact({ selected: makeArtifactVersion({ title: "PR A report" }) }),
+      ]),
+    );
+    expect(await screen.findByRole("button", { name: /PR A report/ })).toBeTruthy();
+
+    act(() => useUi.setState({ pr: testRef(8) }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /PR A report/ })).toBeNull());
+    expect(screen.queryByRole("region", { name: "Open artifact" })).toBeNull();
   });
 
   describe("filter", () => {

@@ -84,6 +84,8 @@ export const ArtifactsPanel = (): ReactNode => {
 
   const artifactsPage = pr ? webUrl?.(`${prPagePath(pr)}/artifacts`) : undefined;
   const { data, error } = query;
+  // Another scope's answer standing in while this scope's loads: "refreshing", PrBrowser's rule.
+  const stale = query.isFetching && query.isPlaceholderData;
   const code = error instanceof ApiError ? error.code : undefined;
 
   let body: ReactNode;
@@ -152,6 +154,7 @@ export const ArtifactsPanel = (): ReactNode => {
         ) : (
           <ArtifactList
             payload={data}
+            stale={stale}
             openKey={open?.key ?? null}
             onOpen={(picked) => setPick({ key: picked.key, summary: picked, newestIn: null })}
           />
@@ -167,6 +170,7 @@ export const ArtifactsPanel = (): ReactNode => {
         summary={shown.summary}
         which={shown.newestIn === scope ? "newest" : "selected"}
         payload={data}
+        stale={stale}
         onClose={() => setPick("closed")}
         onShow={(which) => setPick({ ...shown, newestIn: which === "newest" ? scope : null })}
       />

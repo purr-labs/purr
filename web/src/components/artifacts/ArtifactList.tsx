@@ -133,14 +133,31 @@ const FormatIcon = ({ format }: { format: ArtifactFormat }): ReactNode => {
   );
 };
 
+/**
+ * What a row judged against another commit's list shows while this commit's list loads: the
+ * relation words, muted and marked `data-stale`, until the scope's own answer arrives.
+ */
+const staleClass = css({ opacity: "[0.55]" });
+
+const Judged = ({ stale, children }: { stale: boolean; children: ReactNode }): ReactNode =>
+  stale ? (
+    <span data-stale="" className={staleClass}>
+      {children}
+    </span>
+  ) : (
+    children
+  );
+
 const ArtifactRow = ({
   artifact,
   payload,
+  stale,
   open,
   onOpen,
 }: {
   artifact: ArtifactSummary;
   payload: ArtifactsPayload;
+  stale: boolean;
   open: boolean;
   onOpen: (artifact: ArtifactSummary) => void;
 }): ReactNode => {
@@ -160,7 +177,9 @@ const ArtifactRow = ({
           <span className={classes.rowTop}>
             <FormatIcon format={artifact.format} />
             <span className={titleClass}>{artifactTitle(artifact)}</span>
-            <Pill>{relationPill(shownVersion(artifact), payload)}</Pill>
+            <Judged stale={stale}>
+              <Pill>{relationPill(shownVersion(artifact), payload)}</Pill>
+            </Judged>
           </span>
           {(author !== null || missing !== null) && (
             <span className={classes.rowMeta}>
@@ -170,7 +189,11 @@ const ArtifactRow = ({
                   bot
                 </Badge>
               )}
-              {missing !== null && <span>{missing}</span>}
+              {missing !== null && (
+                <Judged stale={stale}>
+                  <span>{missing}</span>
+                </Judged>
+              )}
             </span>
           )}
         </span>
@@ -227,10 +250,16 @@ const AuthorFilter = ({
  */
 export const ArtifactList = ({
   payload,
+  stale = false,
   openKey,
   onOpen,
 }: {
   payload: ArtifactsPayload;
+  /**
+   * `payload` is the last scope's answer standing in while this scope's loads (TanStack's
+   * placeholder data): the list is busy and its relations are muted, as the PR browser does.
+   */
+  stale?: boolean;
   openKey: string | null;
   onOpen: (artifact: ArtifactSummary) => void;
 }): ReactNode => {
@@ -273,28 +302,31 @@ export const ArtifactList = ({
           )}
         </div>
       </div>
-      {groups.length === 0 ? (
-        <EmptyState compact>No artifacts match your search</EmptyState>
-      ) : (
-        groups.map((group) => (
-          <section key={group.id} aria-label={group.label} className={classes.group}>
-            <div className={classes.groupLabel} aria-hidden="true">
-              {group.label}
-            </div>
-            <ul className={classes.rows}>
-              {group.items.map((artifact) => (
-                <ArtifactRow
-                  key={artifact.key}
-                  artifact={artifact}
-                  payload={payload}
-                  open={artifact.key === openKey}
-                  onOpen={onOpen}
-                />
-              ))}
-            </ul>
-          </section>
-        ))
-      )}
+      <div role="group" aria-label="Artifact list" aria-busy={stale || undefined}>
+        {groups.length === 0 ? (
+          <EmptyState compact>No artifacts match your search</EmptyState>
+        ) : (
+          groups.map((group) => (
+            <section key={group.id} aria-label={group.label} className={classes.group}>
+              <div className={classes.groupLabel} aria-hidden="true">
+                {group.label}
+              </div>
+              <ul className={classes.rows}>
+                {group.items.map((artifact) => (
+                  <ArtifactRow
+                    key={artifact.key}
+                    artifact={artifact}
+                    payload={payload}
+                    stale={stale}
+                    open={artifact.key === openKey}
+                    onOpen={onOpen}
+                  />
+                ))}
+              </ul>
+            </section>
+          ))
+        )}
+      </div>
     </>
   );
 };

@@ -164,12 +164,14 @@ const ReaderBody = ({
   artifact,
   which,
   payload,
+  stale,
   onClose,
   onShow,
 }: {
   artifact: ArtifactSummary;
   which: ArtifactWhich;
   payload: ArtifactsPayload;
+  stale: boolean;
   onClose: () => void;
   onShow: (which: ArtifactWhich) => void;
 }): ReactNode => {
@@ -247,7 +249,10 @@ const ReaderBody = ({
         )}
       </div>
       <div className={classes.relation}>
-        <Text as="span">{relation}</Text>
+        {/* Muted while the words come from another scope's list (see `ArtifactList`'s `stale`). */}
+        <Text as="span" tone={stale ? "muted" : "default"} data-stale={stale ? "" : undefined}>
+          {relation}
+        </Text>
         {chipRevision !== null && (
           <Button
             variant="ghost"
@@ -298,12 +303,15 @@ export const ArtifactReader = ({
   summary,
   which,
   payload,
+  stale = false,
   onClose,
   onShow,
 }: {
   summary: ArtifactSummary;
   which: ArtifactWhich;
   payload: ArtifactsPayload;
+  /** `payload` is another scope's answer standing in while this one's loads. */
+  stale?: boolean;
   onClose: () => void;
   onShow: (which: ArtifactWhich) => void;
 }): ReactNode => {
@@ -331,6 +339,7 @@ export const ArtifactReader = ({
           artifact={current}
           which={which}
           payload={payload}
+          stale={stale}
           onClose={onClose}
           onShow={onShow}
         />
