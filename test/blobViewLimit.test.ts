@@ -5,11 +5,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { prApiPath, type BlobPayload } from "@purr/api-types";
+import { prApiPath, type BlobPayload, type LineRun } from "@purr/api-types";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
@@ -18,6 +18,8 @@ import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { fileBlobAt, MAX_BLOB_VIEW_BYTES } from "../src/git.ts";
+import { createDisposerScope } from "../src/cache.ts";
+import { createHighlightSides } from "../src/highlightSides.ts";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -177,4 +179,91 @@ void test("the file view refuses a file past MAX_BLOB_VIEW_BYTES: GET blob and b
       new RegExp(`too large.*${OVER} bytes`),
     );
   }
+});
+
+/**
+ * A repo whose `big.ts` (one byte past the limit) is a loose object cut
+ * short after its header: `cat-file -s` still answers its size, but any
+ * read of its content fails. So a path that answers without error never
+ * read the content.
+ */
+const makeUnreadableBigRepo = (root: string): { dir: string; head: string; bigOid: string } => {
+  const dir = join(root, "unreadable");
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q");
+  git(dir, "config", "user.email", "s@s");
+  git(dir, "config", "user.name", "smoke");
+  writeFileSync(join(dir, "big.ts"), textOf(OVER));
+  writeFileSync(join(dir, "small.ts"), "export const a = 1;\n");
+  writeFileSync(join(dir, "edge.ts"), textOf(MAX_BLOB_VIEW_BYTES));
+  git(dir, "add", ".");
+  git(dir, "commit", "-qm", "big");
+  const bigOid = git(dir, "rev-parse", "HEAD:big.ts");
+  const loose = join(dir, ".git", "objects", bigOid.slice(0, 2), bigOid.slice(2));
+  chmodSync(loose, 0o600);
+  truncateSync(loose, 2048);
+  assert.equal(git(dir, "cat-file", "-s", bigOid), String(OVER));
+  assert.throws(() => git(dir, "cat-file", "blob", bigOid));
+  return { dir, head: git(dir, "rev-parse", "HEAD"), bigOid };
+};
+
+/** A highlighter that answers whatever `load` gives it, so a failed read rejects. */
+const loadingService = () => ({
+  highlight: async (_blob: string, _language: string, load: () => Promise<string | null>) => {
+    const text = await load();
+    return text === null ? null : text.split("\n");
+  },
+  // These answer null once `load` settles: only a failed read rejects.
+  outline: async (_blob: string, _language: string, load: () => Promise<string | null>) => {
+    await load();
+    return null;
+  },
+  resolve: async (_blob: string, _language: string, load: () => Promise<string | null>) => {
+    await load();
+    return null;
+  },
+  flow: async (_blob: string, _language: string, load: () => Promise<string | null>) => {
+    await load();
+    return null;
+  },
+  formatting: async (
+    _oldBlob: string,
+    _newBlob: string,
+    _language: string,
+    runs: readonly LineRun[],
+    loadOld: () => Promise<string | null>,
+    loadNew: () => Promise<string | null>,
+  ) => {
+    const [oldText, newText] = await Promise.all([loadOld(), loadNew()]);
+    return oldText === null || newText === null ? [] : [...runs];
+  },
+});
+
+// Highlighting and the symbol paths built on it (outline, which definition
+// peek and move detection read, and resolve/flow) size a blob before reading
+// it: past the file view's limit they answer "not highlighted" (lines null)
+// with the content never read. They used to read all of it through
+// `git cat-file blob` first.
+void test("highlighting and outlines size a blob past MAX_BLOB_VIEW_BYTES and never read it", async (t) => {
+  const root = tmpDir(t, "purr-blob-limit-hl-");
+  const { dir, head, bigOid } = makeUnreadableBigRepo(root);
+  const sides = createHighlightSides(loadingService(), undefined, {
+    scope: createDisposerScope(),
+  });
+  const big = { rev: head, path: "big.ts" };
+
+  assert.deepEqual(await sides.highlight(dir, [big]), [
+    { blob: bigOid, language: "typescript", lines: null },
+  ]);
+  assert.deepEqual(await sides.outline(dir, [big]), [null]);
+  assert.equal(await sides.resolve(dir, big, 1, 0), null);
+  assert.equal(await sides.flow(dir, big, { mode: "slice", line: 1, column: 0 }), null);
+  const runs: LineRun[] = [{ oldStart: 1, oldEnd: 1, newStart: 1, newEnd: 1 }];
+  assert.deepEqual(await sides.formatting(dir, { rev: head, path: "small.ts" }, big, runs), []);
+  // A file exactly at the limit is still read, as the file view reads it.
+  const [edge] = await sides.highlight(dir, [{ rev: head, path: "edge.ts" }]);
+  assert.equal(edge?.lines?.join("\n").length, MAX_BLOB_VIEW_BYTES);
+  // A file under the limit is still read and highlighted.
+  const [small] = await sides.highlight(dir, [{ rev: head, path: "small.ts" }]);
+  assert.deepEqual(small?.lines, ["export const a = 1;", ""]);
 });

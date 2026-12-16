@@ -5,14 +5,15 @@
 // `check-attr`), off the event loop, and reuses blob oids and generated
 // attributes already computed for session shapes and diffs. The blob is read
 // only when the highlight cache (keyed by blob oid) misses: a cache hit costs
-// no git at all.
+// no git at all. A miss sizes the blob first, and one past the file view's
+// limit (`MAX_BLOB_VIEW_BYTES`) is never read: it is answered unhighlighted.
 import type { DiffResponse, HighlightPayload, LineRun } from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
 import { isOid } from "@purr/scope";
 
 import { isFormattingLanguage } from "./highlight/formatting.ts";
 import { isGeneratedFile } from "./generated.ts";
-import { blobContent, blobsAt, checkAttrGenerated, resolveRev } from "./git.ts";
+import { blobsAt, checkAttrGenerated, resolveRev, viewableBlobContent } from "./git.ts";
 import type { HighlightPriority } from "./highlightService.ts";
 import type { HighlightFlowEngineQuery, HighlightFlowEngineResult } from "./symbols/flow.ts";
 import type { ServerBlobOutline } from "./symbols/extract.ts";
@@ -78,14 +79,15 @@ export interface HighlightSidesDeps {
   resolveRev: typeof resolveRev;
   blobsAt: typeof blobsAt;
   generatedAttrs: typeof checkAttrGenerated;
-  blobContent: typeof blobContent;
+  /** A blob's text, or null when it is past the file view's size limit (never read). */
+  blobContent: (oid: string, dir?: string) => Promise<string | null>;
 }
 
 const defaultDeps: HighlightSidesDeps = {
   resolveRev: resolveRev,
   blobsAt: blobsAt,
   generatedAttrs: checkAttrGenerated,
-  blobContent: blobContent,
+  blobContent: viewableBlobContent,
 };
 
 const revKeyOf = (dir: string, rev: string): string => `${dir}\0${rev}`;
@@ -386,6 +388,15 @@ export const createHighlightSides = (
     }
   };
 
+  /**
+   * `oid`'s text for the highlighter's `load`: null for a binary blob, or one
+   * past the file view's size limit, whose content is never read.
+   */
+  const textOf = async (oid: string, dir: string): Promise<string | null> => {
+    const text = await deps.blobContent(oid, dir);
+    return text === null || text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
+  };
+
   const resolve = async (dir: string, sides: HighlightSide[]): Promise<void> => {
     const waitPromises: Promise<void>[] = [];
     const missingByRev = new Map<string, Set<string>>();
@@ -466,15 +477,7 @@ export const createHighlightSides = (
           if (!oid) return null;
           const language = languageFor(side.path);
           if (!language || blob.generated) return { blob: oid, language, lines: null };
-          const lines = await service.highlight(
-            oid,
-            language,
-            async () => {
-              const text = await deps.blobContent(oid, dir);
-              return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
-            },
-            priority,
-          );
+          const lines = await service.highlight(oid, language, () => textOf(oid, dir), priority);
           return { blob: oid, language, lines };
         }),
       );
@@ -491,15 +494,7 @@ export const createHighlightSides = (
           if (!oid) return null;
           const language = languageFor(side.path);
           if (!language || blob.generated) return null;
-          return outlineFn(
-            oid,
-            language,
-            async () => {
-              const text = await deps.blobContent(oid, dir);
-              return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
-            },
-            priority,
-          );
+          return outlineFn(oid, language, () => textOf(oid, dir), priority);
         }),
       );
     },
@@ -514,17 +509,7 @@ export const createHighlightSides = (
       if (!oid) return null;
       const language = languageFor(resolvedSide.path);
       if (!language || blob.generated) return null;
-      return resolveFn(
-        oid,
-        language,
-        async () => {
-          const text = await deps.blobContent(oid, dir);
-          return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
-        },
-        line,
-        column,
-        query,
-      );
+      return resolveFn(oid, language, () => textOf(oid, dir), line, column, query);
     },
     flow: async (dir, side, query, knownRevs) => {
       if (!service.flow) return null;
@@ -537,15 +522,7 @@ export const createHighlightSides = (
       if (!oid) return null;
       const language = languageFor(resolvedSide.path);
       if (!language || blob.generated) return null;
-      return flowFn(
-        oid,
-        language,
-        async () => {
-          const text = await deps.blobContent(oid, dir);
-          return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
-        },
-        query,
-      );
+      return flowFn(oid, language, () => textOf(oid, dir), query);
     },
     formatting: async (
       dir,
@@ -580,14 +557,8 @@ export const createHighlightSides = (
         newOid,
         language,
         runs,
-        async () => {
-          const text = await deps.blobContent(oldOid, dir);
-          return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
-        },
-        async () => {
-          const text = await deps.blobContent(newOid, dir);
-          return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
-        },
+        () => textOf(oldOid, dir),
+        () => textOf(newOid, dir),
         priority,
         onBackgroundComplete,
       );

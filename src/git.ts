@@ -3097,6 +3097,19 @@ export const viewableBlobAt = async (
   return blob && { ...blob, tooLarge: blob.size > MAX_BLOB_VIEW_BYTES };
 };
 
+/**
+ * A blob's content by oid, under the file view's limit: null past
+ * `MAX_BLOB_VIEW_BYTES`, sized first by `cat-file -s` so a huge blob's
+ * content is never read. Rejects when git cannot read it. Highlighting and the
+ * symbol paths built on it (outline, resolve, flow, formatting) read through
+ * this, so a file the view refuses is never read whole for them either.
+ */
+export const viewableBlobContent = async (oid: string, dir?: string): Promise<string | null> => {
+  const size = Number(await gitText(inDir(dir, ["cat-file", "-s", oid])));
+  if (size > MAX_BLOB_VIEW_BYTES) return null;
+  return blobContent(oid, dir);
+};
+
 export type FileBlobResult =
   | {
       tooLarge: false;
