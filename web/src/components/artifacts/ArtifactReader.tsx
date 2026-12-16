@@ -31,7 +31,7 @@ import { openInBrowser } from "../../lib/openInBrowser.ts";
 import { useArtifactContent, useArtifactListsFetching } from "../../queries/artifacts.ts";
 import { toast, useUi } from "../../store.ts";
 import { LoadingLine } from "../Spinner.tsx";
-import { ArtifactByline } from "./ArtifactList.tsx";
+import { ArtifactByline } from "./ArtifactBits.tsx";
 import { ArtifactHtml } from "./ArtifactHtml.tsx";
 import { ArtifactMarkdown } from "./ArtifactMarkdown.tsx";
 

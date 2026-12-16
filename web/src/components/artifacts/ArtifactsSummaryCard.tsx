@@ -12,7 +12,7 @@ import { relationPill } from "../../lib/artifacts.ts";
 import { useArtifactsNewest } from "../../queries/artifacts.ts";
 import { useCapability } from "../../queries/session.ts";
 import { openArtifact, setInspectorTab } from "../../store.ts";
-import { ArtifactByline, FormatIcon } from "./ArtifactList.tsx";
+import { ArtifactByline, FormatIcon } from "./ArtifactBits.tsx";
 
 /** How many artifacts the card lists. */
 const CARD_ROWS = 3;

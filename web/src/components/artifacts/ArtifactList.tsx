@@ -2,14 +2,9 @@
 // groups. Every relation and selection is the server's (spec §5.2); the rows only word it.
 
 import { useMemo, useState, type ReactNode } from "react";
-import { ChevronDown, FileCode, FileQuestion, FileText } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { css, sva } from "styled-system/css";
-import type {
-  ArtifactFormat,
-  ArtifactSummary,
-  ArtifactsPayload,
-  ArtifactVersionRef,
-} from "@purr/api-types";
+import type { ArtifactFormat, ArtifactSummary, ArtifactsPayload } from "@purr/api-types";
 
 import {
   Badge,
@@ -39,7 +34,7 @@ import {
   relationPill,
   shownVersion,
 } from "../../lib/artifacts.ts";
-import { exactDate, exactTime } from "../../lib/time.ts";
+import { FormatIcon } from "./ArtifactBits.tsx";
 
 const listRecipe = sva({
   slots: ["filters", "filterRow", "group", "groupLabel", "rows", "rowBody", "rowTop", "rowMeta"],
@@ -108,11 +103,6 @@ const titleClass = css({
   flex: "[1]",
 });
 
-const formatIconClass = css({
-  flex: "none",
-  color: "text.muted",
-});
-
 const menuLayerClass = css({ zIndex: "popoverLayer" });
 
 type FormatChoice = "all" | Exclude<ArtifactFormat, "unsupported">;
@@ -125,46 +115,6 @@ const FORMAT_OPTIONS: readonly SegmentedOption<FormatChoice>[] = [
 
 /** The author menu's value for "every author" (never a GitHub login: logins have no spaces). */
 const ALL_AUTHORS = "all authors";
-
-const FORMAT_NAMES: Record<ArtifactFormat, string> = {
-  markdown: "Markdown",
-  html: "HTML",
-  unsupported: "Other format",
-};
-
-export const FormatIcon = ({ format }: { format: ArtifactFormat }): ReactNode => {
-  const Icon = format === "markdown" ? FileText : format === "html" ? FileCode : FileQuestion;
-  return (
-    <Icon size={14} role="img" aria-label={FORMAT_NAMES[format]} className={formatIconClass} />
-  );
-};
-
-/**
- * "Added by X, updated {date}" for `version`, as one text run (the reader's header and the
- * Conversation card share it).
- */
-export const ArtifactByline = ({ version }: { version: ArtifactVersionRef }): ReactNode => {
-  const author = version.createdBy;
-  const updated = version.updatedAt ?? version.createdAt;
-  return (
-    <span>
-      Added by {author?.login ?? "Unknown"}
-      {author?.isBot === true && (
-        <>
-          {" "}
-          <Badge size="sm" variant="outline">
-            bot
-          </Badge>
-        </>
-      )}
-      {updated !== null && (
-        <>
-          , updated <span title={exactTime(updated)}>{exactDate(updated)}</span>
-        </>
-      )}
-    </span>
-  );
-};
 
 /**
  * What a row judged against another commit's list shows while this commit's list loads: the
