@@ -26,7 +26,7 @@ import {
   scopeFixturePrTo,
 } from "../../test/fixtures.tsx";
 import { queryClient } from "../../queryClient.ts";
-import { artifactsKey, authKey } from "../../queries/keys.ts";
+import { artifactContentKey, artifactsKey, authKey } from "../../queries/keys.ts";
 import { useUi } from "../../store.ts";
 import { ArtifactReader } from "./ArtifactReader.tsx";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
@@ -400,6 +400,37 @@ describe("ArtifactReader", () => {
     const reader = screen.getByRole("region", { name: "Open artifact" });
     expect(within(reader).getByRole("img", { name: "screenshot" })).toBeTruthy();
     expect(reader.querySelector("video")).toBeNull();
+  });
+
+  it("task-list checkboxes are read-only: a click or Space sends no write and changes nothing", async () => {
+    // Spec §3: GitHub's viewer saves a tick as a new artifact version; purr does not.
+    route(() => ({ status: 500, body: {} }));
+    const fetchSpy = vi.mocked(fetch);
+    const body = "- [ ] first\n- [x] second";
+    renderReader(twoVersions(), { content: [markdownContent(FP_SEL, body)] });
+    const reader = screen.getByRole("region", { name: "Open artifact" });
+    const boxes = (): HTMLInputElement[] => [
+      ...reader.querySelectorAll<HTMLInputElement>("input.task-list-item-checkbox"),
+    ];
+    await waitFor(() => expect(boxes()).toHaveLength(2));
+    const requestsBefore = fetchSpy.mock.calls.length;
+    for (const box of boxes()) {
+      const was = box.checked;
+      fireEvent.click(box);
+      box.focus();
+      fireEvent.keyDown(box, { key: " ", code: "Space" });
+      fireEvent.keyUp(box, { key: " ", code: "Space" });
+      expect(box.checked).toBe(was);
+    }
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fetchSpy.mock.calls.length).toBe(requestsBefore);
+    expect(boxes().map((box) => box.checked)).toEqual([false, true]);
+    expect(client.getQueryData(artifactContentKey(fixtureRef, "art1", FP_SEL, null))).toEqual(
+      markdownContent(FP_SEL, body),
+    );
+    expect(boxes().every((box) => box.disabled)).toBe(true);
   });
 
   describe("through the panel", () => {

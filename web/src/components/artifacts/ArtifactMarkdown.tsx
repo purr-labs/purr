@@ -43,6 +43,8 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
   const [showAll, setShowAll] = useState(false);
   const { prefix, truncated } = useMemo(() => markdownPrefix(body), [body]);
   const { containerRef, hovercard } = useMentionHovercards();
+  // No `onToggleTask`: an artifact's task list is read-only in purr (spec §3), so its checkboxes
+  // stay disabled. GitHub's viewer saves a tick as a new artifact version; purr does not.
   return (
     <>
       <RenderedMarkdown
