@@ -1,10 +1,11 @@
 import { prApiPath } from "@purr/api-types";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   useIsFetching,
   useQuery,
   useQueryClient,
   type DefaultError,
+  type QueryClient,
   type QueryKey,
   type UseQueryOptions,
   type UseQueryResult,
@@ -26,9 +27,12 @@ import {
   artifactsKey,
   artifactsNewestKey,
   artifactsPrefix,
+  diffPrefix,
   keyArea,
+  prKey,
   prOfKey,
 } from "./keys.ts";
+import { useUi } from "../store.ts";
 import { useRoutedPr } from "./session.ts";
 
 /**
@@ -177,8 +181,51 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
   return useQuery(options as UseQueryOptions<T>);
 };
 
+/**
+ * Whether the PR's diff has answered: the shown file's diff has settled (data or an error), or
+ * no diff is in flight or wanted (an empty view, or only a gated large file, fetches no diff). A
+ * pending diff that nothing observes or fetches is not waited for.
+ */
+const diffAnswered = (client: QueryClient, pr: string, path: string | null): boolean => {
+  const diffs = client.getQueryCache().findAll({ queryKey: diffPrefix(pr) });
+  return (
+    diffs.some((query) => query.queryKey[5] === path && query.state.status !== "pending") ||
+    !diffs.some((query) => query.state.fetchStatus === "fetching" || query.getObserversCount() > 0)
+  );
+};
+
+/**
+ * Discovery's gate (spec §7: one `all` request after the diff's first paint): false until the
+ * routed PR's view has booted and its diff has answered, then true for good, so the newest list's
+ * poll and invalidations keep working through later scope steps. Checked after commit, when the
+ * diff's own query is subscribed. A dependent query's `enabled`, as TanStack's docs show; the
+ * cache subscription is how TanStack's own hooks (`useIsFetching`) watch it, as there is no hook
+ * for "some query under this prefix has settled".
+ */
+const useDiffAnswered = (pr: PrLocated | null): boolean => {
+  const client = useQueryClient();
+  const booted = useUi((state) => state.booted);
+  const path = useUi((state) => state.path);
+  const key = pr === null ? null : prKey(pr);
+  // The PR whose diff has answered: the gate stays open for it, and closes for another.
+  const [answeredFor, setAnsweredFor] = useState<string | null>(null);
+  const open = key !== null && answeredFor === key;
+  useEffect(() => {
+    if (open || key === null || !booted) return undefined;
+    if (diffAnswered(client, key, path)) {
+      setAnsweredFor(key);
+      return undefined;
+    }
+    return client.getQueryCache().subscribe(() => {
+      if (diffAnswered(client, key, path)) setAnsweredFor(key);
+    });
+  }, [client, key, booted, path, open]);
+  return open;
+};
+
+/** Discovery: read only once the diff has answered (`useDiffAnswered`), for every consumer. */
 export const useArtifactsNewest = (): UseQueryResult<ArtifactsPayload> =>
-  useRoutedArtifacts(artifactsNewestQuery, true);
+  useRoutedArtifacts(artifactsNewestQuery, useDiffAnswered(useRoutedPr()));
 
 /**
  * `enabled` is whether the Artifacts tab is showing: the list is read only then. While a new
