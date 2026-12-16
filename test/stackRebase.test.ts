@@ -5,8 +5,20 @@ import { existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, basename } from "node:path";
 import { cacheDir } from "../src/hostStorage.ts";
 import { setGitLauncherForTests } from "../src/git.ts";
-import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+
+const rewrite = (before: string, after: string) => ({
+  ref: { name: "lower" },
+  beforeCommit: { oid: before },
+  afterCommit: { oid: after },
+});
+const answerHistory = (gh: FakeGitHub, ...nodes: unknown[]) => {
+  gh.respondWhen(
+    "StackPreviousBases",
+    JSON.stringify({ data: { node: { timelineItems: { nodes } } } }),
+  );
+};
 
 const fixture = async (t: TestContext, conflict = false) => {
   const dir = tmpDir(t, "stack-test-");
@@ -31,10 +43,28 @@ const fixture = async (t: TestContext, conflict = false) => {
   git("switch", "-q", "main");
   const trunk = commit("common", "new upstream");
   const gh = fakeGitHub(t);
+  gh.respondAlways(
+    "StackCommitter",
+    JSON.stringify({ data: { viewer: { id: "U_octocat", login: "octocat", databaseId: 101 } } }),
+  );
   const bound = gh.github.withLease(await gh.account.lease());
   const layers = [
-    { number: 1, changeId: "PR1", headName: "lower", baseName: "main", headOid: lower },
-    { number: 2, changeId: "PR2", headName: "upper", baseName: "lower", headOid: upper },
+    {
+      number: 1,
+      historyDepth: 8,
+      changeId: "PR1",
+      headName: "lower",
+      baseName: "main",
+      headOid: lower,
+    },
+    {
+      number: 2,
+      historyDepth: 8,
+      changeId: "PR2",
+      headName: "upper",
+      baseName: "lower",
+      headOid: upper,
+    },
   ];
   const pushes: string[][] = [];
   const transport: { beforeDispatch?: () => void } = {};
@@ -90,6 +120,8 @@ void test("replays just each layer and publishes both branches atomically withou
   assert.equal(git("rev-parse", "upper^"), git("rev-parse", "lower"));
   assert.equal(git("show", "upper:shared"), "child");
   assert.equal(git("log", "--format=%s", "main..upper"), "child\nparent");
+  assert.equal(git("log", "-1", "--format=%ce", "upper"), "101+octocat@users.noreply.github.com");
+  assert.equal(git("log", "-1", "--format=%ae", "upper"), "test@example.org");
   assert.equal(git("status", "--porcelain", "--branch"), "## main");
   assert.equal(pushes.length, 1);
   assert.ok(pushes[0]!.includes("--atomic"));
@@ -105,16 +137,7 @@ void test("a child of a rewritten branch uses the last verified old tip, never r
   git("commit", "-qam", "changed parent", "--amend");
   layers[0]!.headOid = git("rev-parse", "HEAD");
   git("switch", "-q", "main");
-  gh.respondWhen(
-    "StackPreviousBases",
-    JSON.stringify({
-      data: {
-        node: {
-          timelineItems: { nodes: [{ ref: { name: "lower" }, beforeCommit: { oid: lower } }] },
-        },
-      },
-    }),
-  );
+  answerHistory(gh, rewrite(lower, layers[0]!.headOid));
   assert.deepEqual(await run(), [2]);
   assert.equal(git("show", "upper:parent-only"), "amended");
   assert.equal(git("rev-parse", "upper^"), layers[0]!.headOid);
@@ -146,18 +169,7 @@ void test("an unverified old parent stops a rebase without publishing", async (t
   git("rebase", "-q", "main");
   layers[0]!.headOid = git("rev-parse", "HEAD");
   git("switch", "-q", "main");
-  gh.respondWhen(
-    "StackPreviousBases",
-    JSON.stringify({
-      data: {
-        node: {
-          timelineItems: {
-            nodes: [{ ref: { name: "other" }, beforeCommit: { oid: git("rev-parse", "main^") } }],
-          },
-        },
-      },
-    }),
-  );
+  answerHistory(gh, { ref: { name: "other" }, beforeCommit: { oid: git("rev-parse", "main^") } });
   await assert.rejects(run(), { code: "not_mergeable", failedAt: 2 });
   assert.deepEqual(pushes, []);
 });
@@ -180,10 +192,7 @@ void test("a new commit on the parent can be picked up without replaying the sha
   git("switch", "-q", "lower");
   layers[0]!.headOid = commit("extra", "another parent change");
   git("switch", "-q", "main");
-  gh.respondWhen(
-    "StackPreviousBases",
-    JSON.stringify({ data: { node: { timelineItems: { nodes: [] } } } }),
-  );
+  answerHistory(gh);
   assert.deepEqual(await run(), [1, 2]);
   assert.equal(git("show", "upper:extra"), "another parent change");
   assert.equal(git("log", "--format=%s", "lower..upper"), "child");
@@ -214,4 +223,115 @@ void test("flattening a merge must not lose changes recorded only in its resolut
   await assert.rejects(run(), { code: "not_mergeable", failedAt: 2 });
   assert.deepEqual(pushes, []);
   assert.equal(git("show", "upper:resolution"), "only in the merge");
+});
+
+void test("a parent advanced normally after a previous cascade uses the new shared tip", async (t) => {
+  const { git, run, layers, commit, gh, lower } = await fixture(t);
+  git("switch", "-q", "lower");
+  git("rebase", "-q", "main");
+  const rewritten = git("rev-parse", "HEAD");
+  git("switch", "-q", "upper");
+  git("rebase", "-q", "--onto", rewritten, lower);
+  layers[1]!.headOid = git("rev-parse", "HEAD");
+  git("switch", "-q", "lower");
+  layers[0]!.headOid = commit("later", "new change");
+  git("switch", "-q", "main");
+  answerHistory(gh, rewrite(lower, rewritten));
+  assert.deepEqual(await run(), [2]);
+  assert.equal(git("rev-parse", "upper^"), layers[0]!.headOid);
+  assert.equal(git("show", "upper:later"), "new change");
+});
+
+void test("a rewind followed by an amendment keeps the commit moved into the child", async (t) => {
+  const { git, run, layers, commit, gh, lower } = await fixture(t);
+  git("switch", "-q", "lower");
+  const moved = commit("moved", "child owns this now");
+  git("switch", "-q", "upper");
+  git("rebase", "-q", "lower");
+  layers[1]!.headOid = git("rev-parse", "HEAD");
+  git("switch", "-q", "lower");
+  git("reset", "--hard", lower);
+  git("commit", "--amend", "-qm", "parent revised");
+  const amended = git("rev-parse", "HEAD");
+  layers[0]!.headOid = amended;
+  git("switch", "-q", "main");
+  answerHistory(gh, rewrite(moved, lower), rewrite(lower, amended));
+  assert.deepEqual(await run(), [1, 2]);
+  assert.equal(git("log", "--format=%s", "lower..upper"), "child\nchild owns this now");
+  assert.equal(git("show", "upper:moved"), "child owns this now");
+});
+
+void test("a rewritten grandparent is not a valid fork point for a third layer", async (t) => {
+  const { git, run, layers, commit, gh, lower, pushes } = await fixture(t);
+  git("switch", "-qc", "third", "upper");
+  const third = commit("last", "third layer");
+  layers.push({
+    number: 3,
+    historyDepth: 8,
+    changeId: "PR3",
+    headName: "third",
+    baseName: "upper",
+    headOid: third,
+  });
+  git("switch", "-q", "upper");
+  git("reset", "--hard", lower);
+  layers[1]!.headOid = commit("other", "new middle layer");
+  git("switch", "-q", "lower");
+  git("rebase", "-q", "main");
+  layers[0]!.headOid = git("rev-parse", "HEAD");
+  git("switch", "-q", "main");
+  answerHistory(gh, rewrite(lower, layers[0]!.headOid));
+  answerHistory(gh);
+  await assert.rejects(run(), { code: "not_mergeable", failedAt: 3 });
+  assert.deepEqual(pushes, []);
+});
+
+void test("a race on an unchanged lower layer during push prevents publishing its child", async (t) => {
+  const { git, run, layers, lower, trunk, upper, gh, transport } = await fixture(t);
+  git("switch", "-q", "lower");
+  git("rebase", "-q", "main");
+  const rewritten = git("rev-parse", "HEAD");
+  layers[0]!.headOid = rewritten;
+  git("switch", "-q", "main");
+  answerHistory(gh, rewrite(lower, rewritten));
+  transport.beforeDispatch = () => git("update-ref", "refs/heads/lower", trunk);
+  await assert.rejects(run(), { code: "head_moved" });
+  assert.equal(git("rev-parse", "lower"), trunk);
+  assert.equal(git("rev-parse", "upper"), upper);
+});
+
+void test("an already applied layer stops the stack with an actionable message", async (t) => {
+  const { git, run, lower, pushes } = await fixture(t);
+  git("cherry-pick", lower);
+  await assert.rejects(run(), { code: "not_mergeable", message: /already.*main/, failedAt: 1 });
+  assert.deepEqual(pushes, []);
+});
+
+void test("a normal retarget without a known cutoff stops the replay", async (t) => {
+  const { git, commit, run, layers, gh, pushes } = await fixture(t);
+  git("switch", "-q", "lower");
+  layers[0]!.headOid = commit("extra", "new parent change");
+  git("switch", "-q", "main");
+  answerHistory(gh, { __typename: "BaseRefChangedEvent" });
+  await assert.rejects(run(), { code: "not_mergeable", failedAt: 2 });
+  assert.deepEqual(pushes, []);
+});
+
+void test("an old stack can still rebase after trunk has advanced more than 512 commits", async (t) => {
+  const { dir, git, layers, run } = await fixture(t);
+  const from = git("rev-parse", "main");
+  const commits = Array.from(
+    { length: 520 },
+    (_, i) => `commit refs/heads/main
+committer Test <test@example.org> ${1700000000 + i} +0000
+data 4
+test
+${i === 0 ? "from " + from + "\n" : ""}
+`,
+  ).join("");
+  execFileSync("git", ["fast-import", "--quiet"], { cwd: dir, input: commits });
+  const trunk = git("rev-parse", "main");
+  layers[0]!.historyDepth = 522;
+  assert.deepEqual(await run(), [1, 2]);
+  assert.equal(git("rev-parse", "lower^"), trunk);
 });

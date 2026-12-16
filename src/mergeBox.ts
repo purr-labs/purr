@@ -421,6 +421,7 @@ const layerRebasable = (
   const pr = layer.pullRequest;
   return (
     pr.state === "OPEN" &&
+    pr.isCrossRepository === false &&
     pr.mergeQueueEntry == null &&
     Boolean(pr.id) &&
     Boolean(pr.headRefOid) &&

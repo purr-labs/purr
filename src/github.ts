@@ -1779,6 +1779,7 @@ export interface MergeBoxStackLayerWire {
     headRefOid?: string;
     number: number;
     state: string;
+    isCrossRepository?: boolean;
     isDraft: boolean;
     mergeStateStatus: MergeStateStatus | null;
     headRefName?: string;
@@ -6383,7 +6384,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * own messages, and the mutation ignores `commitHeadline`/`commitBody`).
      */
     const STACK_ENTRY_FIELDS =
-      "pageInfo{ hasNextPage endCursor } nodes{ position pullRequest{ id number state isDraft mergeStateStatus headRefOid headRefName baseRefName headRef{ id } mergeQueueEntry{ id } } }";
+      "pageInfo{ hasNextPage endCursor } nodes{ position pullRequest{ id number state isDraft isCrossRepository mergeStateStatus headRefOid headRefName baseRefName headRef{ id } mergeQueueEntry{ id } } }";
 
     const MERGE_BOX_QUERY = `query MergeBox($owner:String!,$name:String!,$number:Int!,$base:String!){
   repository(owner:$owner,name:$name){
@@ -6631,12 +6632,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const stackLinearity = async (
       repo: string,
       layers: { headRefName: string; baseRefName: string }[],
-    ): Promise<(number | null)[]> => {
+    ): Promise<({ behindBy: number; aheadBy: number } | null)[]> => {
       if (layers.length === 0) return [];
       const { owner, name } = splitRepo(repo);
       const varDefs = layers.map((_, i) => `$b${i}:String!,$h${i}:String!`).join(",");
       const selections = layers
-        .map((_, i) => `l${i}:ref(qualifiedName:$b${i}){compare(headRef:$h${i}){behindBy}}`)
+        .map((_, i) => `l${i}:ref(qualifiedName:$b${i}){compare(headRef:$h${i}){behindBy aheadBy}}`)
         .join(" ");
       const query = `query StackLinearity($owner:String!,$name:String!,${varDefs}){repository(owner:$owner,name:$name){${selections}}}`;
       const variables: Record<string, string> = { owner, name };
@@ -6647,12 +6648,17 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       }
       const lease = await getLease();
       const response = await graphql<{
-        repository?: Record<string, { compare?: { behindBy?: number } | null } | null> | null;
+        repository?: Record<
+          string,
+          { compare?: { behindBy?: number; aheadBy?: number } | null } | null
+        > | null;
       }>(lease, query, variables);
       const repoData = response.data?.repository;
       return layers.map((_, i) => {
-        const behindBy = repoData?.[`l${i}`]?.compare?.behindBy;
-        return typeof behindBy === "number" ? behindBy : null;
+        const { behindBy, aheadBy } = repoData?.[`l${i}`]?.compare ?? {};
+        return typeof behindBy === "number" && typeof aheadBy === "number"
+          ? { behindBy, aheadBy }
+          : null;
       });
     };
 

@@ -50,7 +50,8 @@ const stackLinearityJson = (behindByList: (number | null)[]): string => {
   const repository: Record<string, unknown> = {};
   for (let i = 0; i < behindByList.length; i++) {
     const behindBy = behindByList[i];
-    repository[`l${i}`] = behindBy === null ? null : { compare: { behindBy } };
+    repository[`l${i}`] =
+      behindBy === null ? null : { compare: { behindBy, aheadBy: i === 2 ? 701 : 1 } };
   }
   return JSON.stringify({ data: { repository } });
 };
@@ -192,6 +193,10 @@ void test("publishes the stack in one operation, rechecking the gate and acknowl
   gh.respondAlways("StackLinearity", stackLinearityJson([1, 0, 0]));
   gh.respondWhen("PurrPullRequestStatus", rawPrResponse(openStatus("a".repeat(40))));
   const pushes = fakeStackPush(gh.github, async ({ layers }) => {
+    assert.deepEqual(
+      layers.map((l) => l.historyDepth),
+      [2, 2, 702],
+    );
     assert.deepEqual(
       layers.map((l) => [l.number, l.headName, l.baseName, l.headOid]),
       [

@@ -121,6 +121,8 @@ export interface MergeStackLayer {
   readonly headOid: string;
   readonly headName: string;
   readonly baseName: string;
+  /** Fetch depth needed to include both sides of the comparison and their common base. */
+  readonly historyDepth: number;
 }
 
 export interface StackRebaseInput {

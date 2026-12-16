@@ -96,6 +96,7 @@ const stackLayers = (headOid: string, fills: Fills) =>
       mergeStateStatus: "CLEAN",
       headRefOid: n === 4 ? headOid : String(n).repeat(40),
       headRefName: `b${n}`,
+      isCrossRepository: false,
       baseRefName: n === 1 ? STACK_TRUNK : `b${n - 1}`,
       headRef: { id: `REF_${n}`, name: `b${n}` },
       mergeQueueEntry: mergeQueueEntry(fills),
@@ -507,10 +508,10 @@ const providerData = (headOid: string, fills: Fills): [string, string][] => {
       JSON.stringify({
         data: {
           repository: {
-            l0: { compare: { behindBy: 1 } },
-            l1: { compare: { behindBy: 0 } },
-            l2: { compare: { behindBy: 0 } },
-            l3: { compare: { behindBy: 0 } },
+            l0: { compare: { aheadBy: 1, behindBy: 1 } },
+            l1: { compare: { aheadBy: 1, behindBy: 0 } },
+            l2: { compare: { aheadBy: 1, behindBy: 0 } },
+            l3: { compare: { aheadBy: 1, behindBy: 0 } },
           },
         },
       }),

@@ -1227,6 +1227,7 @@ const fullStackLayer = (
     id: `PR_${pullRequest.number}`,
     headRefOid: `${pullRequest.number}`.padEnd(40, "0"),
     state: "OPEN",
+    isCrossRepository: false,
     isDraft: false,
     mergeStateStatus: "CLEAN",
     headRefName: `branch-${pullRequest.number}`,
@@ -1312,6 +1313,12 @@ void test("stackRebase offer matrix (design §3)", () => {
 
   // 6. Off when mergeDisabled
   assert.equal(stackRebaseOfferFor({ ...baseInput, mergeDisabled: true }), null);
+
+  const fork = fullStackLayer(2, { number: 2, isCrossRepository: true });
+  assert.equal(
+    stackRebaseOfferFor({ ...baseInput, unmergedLayers: [unmerged[0]!, fork, unmerged[2]!] }),
+    null,
+  );
 
   // 7. Off when a layer is closed
   const closedLayer = fullStackLayer(2, { number: 2, state: "CLOSED" });

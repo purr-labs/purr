@@ -4423,10 +4423,8 @@ const rebaseStackOn = async (
       return error;
     },
     didMoveHead: (result) => result.rebased.includes(pr.number),
-    didMoveHeadOnError: (error) =>
-      error instanceof ApiError &&
-      Array.isArray(error.payload.rebased) &&
-      error.payload.rebased.includes(pr.number),
+    // The push is atomic. Only a lost acknowledgement leaves the remote uncertain.
+    didMoveHeadOnError: (error) => error instanceof ApiError && error.code === "outcome_unknown",
   });
 };
 
