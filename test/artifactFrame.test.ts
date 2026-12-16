@@ -5,6 +5,8 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+// @ts-expect-error — jsdom is a dev dependency without separate @types/jsdom
+import { JSDOM } from "jsdom";
 import type { ArtifactContentPayload } from "@purr/api-types";
 import { artifactFingerprint } from "../src/artifacts/identity.ts";
 import {
@@ -85,8 +87,98 @@ void test("the helper is one inline IIFE script that forwards links and Escape",
   assert.equal(helper.match(/<script/g)?.length, 1);
   assert.ok(helper.includes(`"purr-artifact-link"`));
   assert.ok(helper.includes(`"purr-artifact-escape"`));
-  assert.ok(helper.includes(`closest("a[href]")`));
   assert.ok(helper.includes("preventDefault()"));
+});
+
+// --- The helper, run ---------------------------------------------------------------------------
+// The helper runs in a real DOM (jsdom, scripts on) as the frame document, which is its own
+// `parent` here: what it posts arrives as `message` events on the same window.
+
+const FRAME_URL = "http://127.0.0.1:4321/api/pr/octo/smoke/1/artifact-frame/tok";
+
+/** The frame document `body` with the helper in, and every message the helper posts. */
+const runHelper = (body: string) => {
+  // oxlint-disable-next-line typescript/no-unsafe-assignment, typescript/no-unsafe-call -- jsdom is untyped
+  const dom = new JSDOM(insertFrameHelper(`<!doctype html><body>${body}</body>`), {
+    runScripts: "dangerously",
+    url: FRAME_URL,
+  });
+  // oxlint-disable-next-line typescript/no-unsafe-assignment, typescript/no-unsafe-member-access -- jsdom is untyped
+  const win: Window & typeof globalThis = dom.window;
+  const posted: unknown[] = [];
+  // Copied into this realm, so deep equality compares values, not jsdom's prototypes.
+  win.addEventListener("message", (event) => {
+    const data: unknown = event.data;
+    posted.push(typeof data === "object" && data !== null ? { ...data } : data);
+  });
+  /** Clicks `target` as a user would; whether the helper cancelled the click. */
+  const click = async (target: EventTarget): Promise<boolean> => {
+    const allowed = target.dispatchEvent(
+      new win.MouseEvent("click", { bubbles: true, cancelable: true, composed: true }),
+    );
+    // jsdom delivers `postMessage` on a later task.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return !allowed;
+  };
+  return { win, doc: win.document, posted, click };
+};
+
+const linkMessage = (href: string) => ({ type: "purr-artifact-link", href });
+
+void test("helper: an HTML link click is cancelled and posted as its resolved href", async () => {
+  const { doc, posted, click } = runHelper(
+    `<a href="https://example.com/x"><b>go</b></a>` +
+      `<map name="m"><area id="area" href="map/y" alt="y"></map>`,
+  );
+  assert.equal(await click(doc.querySelector("b")!), true);
+  assert.equal(await click(doc.getElementById("area")!), true);
+  assert.deepEqual(posted, [
+    linkMessage("https://example.com/x"),
+    linkMessage("http://127.0.0.1:4321/api/pr/octo/smoke/1/artifact-frame/map/y"),
+  ]);
+});
+
+void test("helper: a click outside any link is left alone", async () => {
+  const { doc, posted, click } = runHelper(`<p>text</p><a>no href</a>`);
+  assert.equal(await click(doc.querySelector("p")!), false);
+  assert.equal(await click(doc.querySelector("a")!), false);
+  assert.deepEqual(posted, []);
+});
+
+void test("helper: SVG links post a string href, from href or xlink:href", async () => {
+  const { doc, posted, click } = runHelper(
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">` +
+      `<a id="svg2" href="/two"><text id="t2">two</text></a>` +
+      `<a id="svg1" xlink:href="https://example.com/one"><text id="t1">one</text></a>` +
+      `</svg>`,
+  );
+  assert.equal(await click(doc.getElementById("t2")!), true);
+  assert.equal(await click(doc.getElementById("t1")!), true);
+  // Relative to the document's base: a string the parent can parse, never an object.
+  assert.deepEqual(posted, [
+    linkMessage("http://127.0.0.1:4321/two"),
+    linkMessage("https://example.com/one"),
+  ]);
+});
+
+void test("helper: an SVG link's animated href posts its baseVal, not the object", async () => {
+  const { doc, posted, click } = runHelper(
+    `<svg xmlns="http://www.w3.org/2000/svg"><a id="s" href="/attr"><text id="t">x</text></a></svg>`,
+  );
+  // A browser's SVGAElement: `href` is an SVGAnimatedString, which `postMessage` can't clone.
+  Object.defineProperty(doc.getElementById("s"), "href", {
+    value: { baseVal: "https://example.com/animated", animVal: "https://example.com/animated" },
+  });
+  assert.equal(await click(doc.getElementById("t")!), true);
+  assert.deepEqual(posted, [linkMessage("https://example.com/animated")]);
+});
+
+void test("helper: a link inside an open shadow root is forwarded", async () => {
+  const { doc, posted, click } = runHelper(`<div id="host"></div>`);
+  const root = doc.getElementById("host")!.attachShadow({ mode: "open" });
+  root.innerHTML = `<a href="https://example.com/shadow"><span id="in">in</span></a>`;
+  assert.equal(await click(root.getElementById("in")!), true);
+  assert.deepEqual(posted, [linkMessage("https://example.com/shadow")]);
 });
 
 void test("signed tokens: tampered, foreign-keyed or malformed text redeems nothing", () => {

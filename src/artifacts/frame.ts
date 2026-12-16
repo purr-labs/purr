@@ -72,15 +72,34 @@ export const ARTIFACT_FRAME_HEADERS: Readonly<Record<string, string>> = Object.f
  * the parent as `purr-artifact-link` instead of navigating the frame; Escape is forwarded as
  * `purr-artifact-escape`, a convenience only. One IIFE: it defines no globals. The parent treats
  * every message as untrusted (spec §5.6, S11).
+ *
+ * The link is the first one on the click's composed path, so a link inside an open shadow root
+ * counts (a window listener sees the target retargeted to the host). An SVG `<a>`'s `href` is an
+ * `SVGAnimatedString`, which `postMessage` can't clone: its `baseVal` (else its `href` or
+ * `xlink:href` attribute) is resolved against the document's base and posted as a string.
  */
 export const FRAME_HELPER_SCRIPT =
   "<script>(() => {" +
+  "const hrefOf = (node) => {" +
+  "if (node instanceof HTMLAnchorElement || node instanceof HTMLAreaElement) {" +
+  'return node.hasAttribute("href") ? node.href : null;' +
+  "}" +
+  'if (!(node instanceof Element) || node.localName !== "a" || node.namespaceURI !== "http://www.w3.org/2000/svg") return null;' +
+  "const animated = node.href;" +
+  'const raw = animated && typeof animated.baseVal === "string" && animated.baseVal !== ""' +
+  " ? animated.baseVal" +
+  ' : (node.getAttribute("href") ?? node.getAttributeNS("http://www.w3.org/1999/xlink", "href"));' +
+  "if (raw === null) return null;" +
+  'try { return new URL(raw, document.baseURI).href; } catch { return ""; }' +
+  "};" +
   'addEventListener("click", (event) => {' +
-  "const target = event.target;" +
-  'const a = target instanceof Element ? target.closest("a[href]") : null;' +
-  "if (a === null) return;" +
+  "for (const node of event.composedPath()) {" +
+  "const href = hrefOf(node);" +
+  "if (href === null) continue;" +
   "event.preventDefault();" +
-  'parent.postMessage({ type: "purr-artifact-link", href: a.href }, "*");' +
+  'if (href !== "") parent.postMessage({ type: "purr-artifact-link", href }, "*");' +
+  "return;" +
+  "}" +
   "}, true);" +
   'addEventListener("keydown", (event) => {' +
   'if (event.key === "Escape") parent.postMessage({ type: "purr-artifact-escape" }, "*");' +
