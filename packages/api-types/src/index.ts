@@ -1434,8 +1434,18 @@ export interface ArtifactSummary {
   readonly key: string;
   readonly number: number | null;
   readonly format: ArtifactFormat;
-  /** The version for the scope's commit; null when it has none. Always null in the newest list. */
+  /**
+   * The version for the scope's commit; null when it has none, or when the scope's list doesn't
+   * say (`selectedKnown`). Always null in the newest list.
+   */
   readonly selected: ArtifactVersionRef | null;
+  /**
+   * Whether `selected` is the answer: true when it is a version, or when the scope's list was read
+   * whole and holds none ("No version for this commit"). False when that list was cut short (a
+   * page failed, or the paging cap) and doesn't hold this artifact: `selected: null` then says
+   * nothing about the commit. Always false in the newest list, which reads no commit's list.
+   */
+  readonly selectedKnown: boolean;
   /**
    * The artifact's newest version: the later (by `updatedAt`) of the `all` list's and the scope's,
    * so a cached `all` list older than the scope's never offers an older version as the latest.
@@ -1449,6 +1459,10 @@ export interface ArtifactsPayload {
   readonly commit: string;
   readonly displayedHead: string;
   readonly artifacts: readonly ArtifactSummary[];
+  /**
+   * A list was cut short (a page failed, or the paging cap): an artifact absent from `artifacts`
+   * may still exist, so absence is not deletion.
+   */
   readonly truncated: boolean;
 }
 

@@ -1155,6 +1155,7 @@ export const makeArtifact = (overrides: Partial<ArtifactSummary> = {}): Artifact
   number: 1,
   format: "markdown",
   selected: null,
+  selectedKnown: true,
   newest: makeArtifactVersion(),
   webUrl: null,
   ...overrides,

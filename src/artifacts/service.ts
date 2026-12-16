@@ -158,7 +158,7 @@ export const createArtifactService = (deps: {
       return {
         commit: ctx.commit,
         displayedHead: ctx.displayedHead,
-        artifacts: summarize(selected.items, all.items, ctx),
+        artifacts: summarize(selected, all.items, ctx),
         truncated: selected.truncated || all.truncated,
       };
     },

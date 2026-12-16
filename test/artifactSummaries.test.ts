@@ -13,7 +13,12 @@ const summarize = (
   selected: readonly ProviderArtifact[] | null,
   newest: readonly ProviderArtifact[],
   ctx: RelationContext,
-) => summarizeListed(selected?.map(listedArtifact) ?? null, newest.map(listedArtifact), ctx);
+) =>
+  summarizeListed(
+    selected === null ? null : { items: selected.map(listedArtifact), truncated: false },
+    newest.map(listedArtifact),
+    ctx,
+  );
 
 const C1 = "198e71ce2327f6a36b6701f9bce1c1206907bf0f";
 const C2 = "c1f7f3f9ac1ef40d0c2f05e0f874bd1bf2ea7480";
@@ -220,4 +225,21 @@ void test("summarize: a newest list older than C's list never offers an older ve
   const v3 = art(4, HEAD, { body: "v3", updatedAt: "2026-12-15T03:00:00Z" });
   const [t] = summarize([v2], [v3], ctx(C1));
   assert.equal(t!.newest.fingerprint, artifactFingerprint(v3));
+});
+
+void test("summarize: C's list cut short says nothing about an artifact it does not hold", () => {
+  const out = summarizeListed(
+    { items: [at(4, C1)].map(listedArtifact), truncated: true },
+    NEWEST.map(listedArtifact),
+    ctx(C1),
+  );
+  // Held: known. Not held, the list incomplete: unknown, not "no version for this commit".
+  assert.equal(byNumber(out, 4).selectedKnown, true);
+  assert.equal(byNumber(out, 1).selected, null);
+  assert.equal(byNumber(out, 1).selectedKnown, false);
+  // The list complete: an artifact it doesn't hold has no version for C.
+  const whole = summarize([at(4, C1)], NEWEST, ctx(C1));
+  assert.equal(byNumber(whole, 1).selectedKnown, true);
+  // Discovery reads no commit list: nothing is known of C's versions.
+  assert.equal(byNumber(summarize(null, NEWEST, ctx(HEAD)), 1).selectedKnown, false);
 });

@@ -78,15 +78,16 @@ const later = (fromAll: ListedArtifact, fromSelected: ListedArtifact | null): Li
 
 /**
  * Joins C's list (`selected`; null for discovery) with the `all` list (`newest`) by artifact id.
- * An artifact absent from `selected` has `selected: null` and is still listed. Sorted by number,
+ * An artifact absent from `selected` has `selected: null` and is still listed; whether that null
+ * is an answer (`selectedKnown`) depends on whether C's list was read whole. Sorted by number,
  * nulls last.
  */
 export const summarize = (
-  selected: readonly ListedArtifact[] | null,
+  selected: { readonly items: readonly ListedArtifact[]; readonly truncated: boolean } | null,
   newest: readonly ListedArtifact[],
   ctx: RelationContext,
 ): ArtifactSummary[] => {
-  const selectedById = new Map((selected ?? []).map((a) => [a.id, a]));
+  const selectedById = new Map((selected?.items ?? []).map((a) => [a.id, a]));
   const newestById = new Map(newest.map((a) => [a.id, a]));
   const ids = new Set([...newestById.keys(), ...selectedById.keys()]);
   const out: ArtifactSummary[] = [];
@@ -100,6 +101,7 @@ export const summarize = (
       number: latest.number,
       format: latest.format,
       selected: sel ? refOf(sel, ctx) : null,
+      selectedKnown: sel !== null || (selected !== null && !selected.truncated),
       newest: refOf(latest, ctx),
       webUrl: latest.webUrl,
     });

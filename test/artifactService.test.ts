@@ -229,3 +229,29 @@ void test("scoped: a fresh commit list paired with a cached older `all` list off
   assert.equal(summary?.selected?.fingerprint, artifactFingerprint(v2));
   assert.equal(summary?.newest.fingerprint, artifactFingerprint(v2));
 });
+
+void test("scoped: C's list cut short by a failed page leaves its absent artifacts unknown", async (t) => {
+  const { service } = serviceOf(t, createArtifactStore());
+  const C = "c".repeat(40);
+  const first = art({ id: "1", number: 1, commitOid: C, body: "one" });
+  const second = art({ id: "2", number: 2, commitOid: C, body: "two" });
+  const ops = {
+    artifactsPage: async (
+      selection: ArtifactSelection,
+      page: number,
+    ): Promise<ArtifactsPageResult> => {
+      if (selection === "all")
+        return { kind: "page", items: [first, second], hasNext: false, validator: null };
+      if (page === 2) throw new Error("page 2 failed");
+      return { kind: "page", items: [first], hasNext: true, validator: null };
+    },
+    artifactHistoryPage: async () => ({ versions: [], hasNext: false }),
+  };
+  const payload = await service.scoped(ops, PR_A, ctx(C));
+  assert.equal(payload.truncated, true);
+  const byKey = new Map(payload.artifacts.map((a) => [a.key, a]));
+  assert.equal(byKey.get("1")?.selectedKnown, true);
+  // Not "no version for this commit": C's list never reached page two.
+  assert.equal(byKey.get("2")?.selected, null);
+  assert.equal(byKey.get("2")?.selectedKnown, false);
+});
