@@ -17,8 +17,8 @@ import {
   type PrLocated,
 } from "@purr/api-types";
 import { ApiError, apiContent, api, type ContentIncarnation } from "../api.ts";
-import { queryClient } from "../queryClient.ts";
 import { previousGithubData } from "./account.ts";
+import { invalidateArtifactLists } from "./artifactLists.ts";
 import { useActivePrRevision, usePrIncarnation } from "./acting.ts";
 import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
 import {
@@ -37,17 +37,7 @@ import {
 import { useUi } from "../store.ts";
 import { useCapability, useRoutedPr } from "./session.ts";
 
-/**
- * Marks the PR's two artifact lists stale (the newest list and every scope's), and only them: a
- * version's content never changes under its fingerprint, and a re-read of it here would loop
- * (version gone, lists stale, content read again, version gone). Content is re-read only when
- * the PR's binding moves (`adoptActing` marks every GitHub answer of the PR stale).
- */
-export const invalidateArtifactLists = (ref: PrLocated): Promise<void> =>
-  queryClient.invalidateQueries({
-    queryKey: artifactsPrefix(ref),
-    predicate: (query) => keyArea(query.queryKey) === "artifacts",
-  });
+export { invalidateArtifactLists };
 
 /** How often a visible PR's artifact lists are read again (spec §5.3). */
 export const ARTIFACTS_POLL_INTERVAL_MS = 60_000;

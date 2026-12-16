@@ -48,7 +48,7 @@ import { prKey, rangePrefix, sessionDisabledKey, sessionKey } from "./keys.ts";
 import { rangeViewQuery, getRequestedRangeScopes } from "./range.ts";
 import { snapshotApiContent } from "./snapshot.ts";
 import { previousGithubData } from "./account.ts";
-import { invalidateArtifactLists } from "./artifacts.ts";
+import { invalidateArtifactLists } from "./artifactLists.ts";
 import { useActivePrRevision, useActivePrRevisionState } from "./acting.ts";
 import { useSessionProjection } from "./sessionMutations.ts";
 
