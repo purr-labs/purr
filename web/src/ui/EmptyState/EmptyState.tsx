@@ -11,8 +11,11 @@ const emptyStateRecipe = cva({
     gap: "2",
     color: "text.muted",
     fontSize: "caption",
-    // A server message can carry a full oid or a long path; it wraps in a narrow pane.
+    // A server message can carry a full oid or a long path; it wraps in a narrow pane. Only the
+    // state's own message text: a child element (a button, a label, a loading line) keeps normal
+    // wrapping, so its words never break mid-word.
     overflowWrap: "anywhere",
+    "& > *": { overflowWrap: "normal" },
   },
   variants: {
     compact: {

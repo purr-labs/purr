@@ -273,21 +273,33 @@ export const parseFrameMessage = (
 
 /**
  * What purr does with a frame's validated link (spec §5.6, S11). A frame's script can post links
- * at will, with no click in purr, so only a target inside this PR is followed directly: a file in
- * its diff, or a file at one of its commits or its base in the read-only file view (this PR's own
- * repo; no clone, no tab), where at worst the reader moves around the PR. Everything else (another
- * PR, which would open a tab and may clone; this PR's own conversation, which purr has no action
- * for; any other page) waits on the parent-owned strip, which acts only on a click.
+ * at will, with no click in purr, so only a file in this PR's diff is followed directly: that only
+ * moves the selection in the diff already loaded, so at worst a hostile script moves the reader
+ * around inside the PR. Everything else waits on the parent-owned strip, which acts only on a
+ * click:
+ * - a file at one of the PR's commits or its base that the diff doesn't show (a `blob` target):
+ *   following it opens a new split panel per path and revision, each with its own reads, and an
+ *   unchanged file's history can start an on-demand history download, so a script posting
+ *   without a click could open panels and start fetches without bound (PR #80 F1 review);
+ * - another PR, which would open a tab and may clone;
+ * - this PR's own conversation, which purr has no action for;
+ * - any other page.
+ * `inPurr` is what the strip's "Open in purr" opens, when purr can open the link itself.
  * `resolveCommentLink` stays as it is for comments, whose links are clicked in purr's own DOM.
  */
 export type FrameLinkAction =
-  | { kind: "follow"; target: Extract<CommentLinkTarget, { kind: "file" | "blob" }> }
-  | { kind: "strip"; href: string; openInPurr: boolean };
+  | { kind: "follow"; target: Extract<CommentLinkTarget, { kind: "file" }> }
+  | {
+      kind: "strip";
+      href: string;
+      inPurr: Extract<CommentLinkTarget, { kind: "pr" | "blob" }> | null;
+    };
 
 export const frameLinkAction = (href: string, context: CommentLinkContext): FrameLinkAction => {
   const target = resolveCommentLink(href, context);
-  if (target?.kind === "file" || target?.kind === "blob") return { kind: "follow", target };
-  return { kind: "strip", href, openInPurr: target?.kind === "pr" };
+  if (target?.kind === "file") return { kind: "follow", target };
+  const inPurr = target?.kind === "pr" || target?.kind === "blob" ? target : null;
+  return { kind: "strip", href, inPurr };
 };
 
 /** The frame's permissions: every powerful feature off, as the frame document's own policy. */

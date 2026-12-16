@@ -40,6 +40,7 @@ const {
   goToFileLine,
   viewFileAtCommit,
   linkContext,
+  realViewFileAtCommit,
 } = vi.hoisted(() => ({
   openInBrowser: vi.fn((_url: string) => {}),
   followCommentLinkTarget: vi.fn(),
@@ -49,18 +50,20 @@ const {
   linkContext: {
     current: null as CommentLinkContext | null,
   },
+  realViewFileAtCommit: {
+    current: null as ((path: string, rev: string, line?: number | null) => void) | null,
+  },
 }));
 
 vi.mock("../../lib/openInBrowser.ts", () => ({ openInBrowser }));
 
 // The real navigation, observed: `followCommentLinkTarget` runs as written, down to the actions
 // that open a PR (a tab, perhaps a clone) or go to a file.
-vi.mock("../../actions.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../actions.ts")>()),
-  openPrFromText,
-  goToFileLine,
-  viewFileAtCommit,
-}));
+vi.mock("../../actions.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../actions.ts")>();
+  realViewFileAtCommit.current = actual.viewFileAtCommit;
+  return { ...actual, openPrFromText, goToFileLine, viewFileAtCommit };
+});
 
 vi.mock("../RenderedMarkdown.tsx", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../RenderedMarkdown.tsx")>();
@@ -119,7 +122,7 @@ describe("ArtifactHtml", () => {
     followCommentLinkTarget.mockClear();
     openPrFromText.mockClear();
     goToFileLine.mockClear();
-    viewFileAtCommit.mockClear();
+    viewFileAtCommit.mockReset();
     linkContext.current = null;
   });
   afterEach(() => {
@@ -221,25 +224,52 @@ describe("ArtifactHtml", () => {
     };
   };
 
-  it("a blob link to a file the PR didn't change opens the file view without the strip", () => {
+  // A frame can post with no click, and each distinct path or revision would open its own split
+  // panel with its own reads: a file the diff doesn't show waits on the strip (spec §5.6, S11).
+  it("a blob link to a file the PR didn't change shows the strip and opens nothing", () => {
     inThisPr();
     renderHtml();
     const frame = showPreview();
-    for (const [rev, short] of [
-      [REV, REV.slice(0, 7)],
-      [BASE, BASE.slice(0, 7)],
-    ] as const) {
-      post(
-        frame.contentWindow,
-        link(`https://github.com/${fixtureRef.repoPath}/blob/${short}/src/other.ts#L662-L670`),
-      );
-      expect(viewFileAtCommit).toHaveBeenLastCalledWith("src/other.ts", rev, 662);
+    for (const rev of [REV, BASE]) {
+      const href = `https://github.com/${fixtureRef.repoPath}/blob/${rev.slice(0, 7)}/src/other.ts#L662-L670`;
+      post(frame.contentWindow, link(href));
+      expect(screen.getByText(`Open ${href}?`)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Open in purr" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     }
-    expect(viewFileAtCommit).toHaveBeenCalledTimes(2);
-    expect(screen.queryByText(/^Open .*\?$/)).toBeNull();
+    expect(viewFileAtCommit).not.toHaveBeenCalled();
+    expect(followCommentLinkTarget).not.toHaveBeenCalled();
     expect(goToFileLine).not.toHaveBeenCalled();
     expect(openInBrowser).not.toHaveBeenCalled();
     expect(openPrFromText).not.toHaveBeenCalled();
+  });
+
+  it("a burst of blob links opens no panel; Open in purr opens the first, at its line", async () => {
+    // The real file view opener, so the store's panels show what a burst would have opened.
+    viewFileAtCommit.mockImplementation(realViewFileAtCommit.current!);
+    inThisPr();
+    renderHtml();
+    const frame = showPreview();
+    const blobHref = (n: number, rev: string): string =>
+      `https://github.com/${fixtureRef.repoPath}/blob/${rev.slice(0, 7)}/src/other${n}.ts#L${n}`;
+    for (let n = 1; n <= 20; n += 1)
+      post(frame.contentWindow, link(blobHref(n, n % 2 ? REV : BASE)));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const blobPanels = () => useUi.getState().panels.panels.filter((p) => p.kind === "blob");
+    expect(viewFileAtCommit).not.toHaveBeenCalled();
+    expect(blobPanels()).toHaveLength(0);
+    expect(screen.getAllByText(/^Open .*\?$/)).toHaveLength(1);
+    expect(screen.getByText(`Open ${blobHref(1, REV)}?`)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open in purr" }));
+    expect(viewFileAtCommit).toHaveBeenCalledTimes(1);
+    expect(viewFileAtCommit).toHaveBeenCalledWith("src/other1.ts", REV, 1);
+    await waitFor(() => expect(blobPanels()).toHaveLength(1));
+    expect(blobPanels()[0]).toMatchObject({ path: "src/other1.ts", rev: REV, line: 1 });
+    expect(screen.queryByText(/^Open .*\?$/)).toBeNull();
+    expect(openInBrowser).not.toHaveBeenCalled();
   });
 
   it("an in-PR blob link navigates without the strip", () => {

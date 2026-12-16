@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ArtifactRelation } from "@purr/api-types";
+import type { CommentLinkContext } from "./commentLinkTarget.ts";
 
 import { makeArtifact, makeArtifactVersion, makeArtifactsPayload } from "../test/fixtures.tsx";
 import {
@@ -8,6 +9,7 @@ import {
   FRAME_ALLOW,
   artifactAuthors,
   filterArtifacts,
+  frameLinkAction,
   groupArtifacts,
   markdownPrefix,
   missingEvidence,
@@ -292,5 +294,51 @@ describe("parseFrameMessage", () => {
         "clipboard-write 'none'; display-capture 'none'; fullscreen 'none'; payment 'none'; usb 'none'; " +
         "serial 'none'; hid 'none'; bluetooth 'none'; midi 'none'; xr-spatial-tracking 'none'",
     );
+  });
+});
+
+describe("frameLinkAction", () => {
+  const REV = "1234abc".padEnd(40, "0");
+  const BASE = "9876fed".padEnd(40, "0");
+  const context: CommentLinkContext = {
+    origin: "https://github.com",
+    repo: "octo/repo",
+    number: 7,
+    revs: [REV],
+    base: BASE,
+    paths: ["src/a.ts"],
+    confirmedPulls: new Set(),
+  };
+
+  it("follows a file in the PR's diff directly", () => {
+    expect(
+      frameLinkAction(`https://github.com/octo/repo/blob/${REV}/src/a.ts#L3`, context),
+    ).toEqual({ kind: "follow", target: { kind: "file", path: "src/a.ts", line: 3 } });
+  });
+
+  // A frame can post without a click; each blob target would open its own split panel.
+  it("sends a file the diff doesn't show to the strip, with Open in purr for it", () => {
+    for (const rev of [REV, BASE]) {
+      const href = `https://github.com/octo/repo/blob/${rev.slice(0, 7)}/src/other.ts#L5`;
+      expect(frameLinkAction(href, context)).toEqual({
+        kind: "strip",
+        href,
+        inPurr: { kind: "blob", path: "src/other.ts", rev, line: 5 },
+      });
+    }
+  });
+
+  it("offers Open in purr for another PR, and nothing in purr for a page", () => {
+    const pr = "https://github.com/evil/clone-me/pull/1";
+    expect(frameLinkAction(pr, context)).toEqual({
+      kind: "strip",
+      href: pr,
+      inPurr: { kind: "pr", text: pr },
+    });
+    expect(frameLinkAction("https://example.com/", context)).toEqual({
+      kind: "strip",
+      href: "https://example.com/",
+      inPurr: null,
+    });
   });
 });

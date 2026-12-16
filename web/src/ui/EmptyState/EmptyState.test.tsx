@@ -37,4 +37,11 @@ describe("EmptyState primitive", () => {
     render(<EmptyState data-testid="empty">{"a".repeat(80)}</EmptyState>);
     expect(screen.getByTestId("empty").className.split(" ")).toContain("ov-wrap_anywhere");
   });
+
+  // Only the message text wraps anywhere: a button or label inside keeps its words whole
+  // ("Re/try" in a narrow pane otherwise). overflow-wrap inherits, so child elements reset it.
+  it("leaves its child elements' wrapping normal", () => {
+    render(<EmptyState data-testid="empty">{"a".repeat(80)}</EmptyState>);
+    expect(screen.getByTestId("empty").className.split(" ")).toContain("[&_>_*]:ov-wrap_normal");
+  });
 });

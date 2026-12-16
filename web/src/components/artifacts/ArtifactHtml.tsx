@@ -2,9 +2,9 @@
 // sandboxed frame (`sandbox="allow-scripts"`, never `allow-same-origin`) served by the frame route
 // under its own CSP. The frame is mounted only in Preview, so the helper the route adds is never
 // shown as the author's code. Its messages are untrusted (`parseFrameMessage`): a link to a file
-// in this PR's diff navigates purr; any other, another PR included, waits for a click on the
-// parent-owned strip (`frameLinkAction`), which keeps the first link until it is acted on or
-// dismissed; nothing else navigates the frame or purr. A frame that
+// in this PR's diff navigates purr; any other, a file the diff doesn't show or another PR
+// included, waits for a click on the parent-owned strip (`frameLinkAction`), which keeps the first
+// link until it is acted on or dismissed; nothing else navigates the frame or purr. A frame that
 // loads a second time navigated itself, and is replaced.
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -23,7 +23,12 @@ import {
   Text,
   Toggle,
 } from "@/ui";
-import { FRAME_ALLOW, frameLinkAction, parseFrameMessage } from "../../lib/artifacts.ts";
+import {
+  FRAME_ALLOW,
+  frameLinkAction,
+  parseFrameMessage,
+  type FrameLinkAction,
+} from "../../lib/artifacts.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
 import { sanitizeHtml } from "../../lib/sanitizeHtml.ts";
 import { useSnippetHighlight } from "../../lib/useSnippetHighlight.ts";
@@ -199,19 +204,16 @@ const GuardedFrame = ({
   );
 };
 
-interface StripState {
-  href: string;
-  /** The link names another PR, which purr can open too, on a click. */
-  openInPurr: boolean;
-}
+type StripState = Omit<Extract<FrameLinkAction, { kind: "strip" }>, "kind">;
 
 /**
- * "Open {href}? · Open · Dismiss": the only way a frame's link leaves this PR. For
- * another PR, "Open in purr" too. Each acts only on its click; the full destination is shown, and
- * it is the one that opens: the strip's link does not change while it shows.
+ * "Open {href}? · Open · Dismiss": the only way a frame's link leaves this PR's diff. When purr can
+ * open the link itself (another PR, or a file at one of this PR's commits that the diff doesn't
+ * show), "Open in purr" too. Each acts only on its click; the full destination is shown, and it is
+ * the one that opens: the strip's link does not change while it shows.
  */
 const LinkStrip = ({
-  strip: { href, openInPurr },
+  strip: { href, inPurr },
   onOpenInPurr,
   onDone,
 }: {
@@ -232,13 +234,13 @@ const LinkStrip = ({
       >
         Open
       </Button>
-      {openInPurr && (
+      {inPurr !== null && (
         <Button
           variant="ghost"
           size="sm"
           onClick={() => {
             onOpenInPurr();
-            followCommentLinkTarget({ kind: "pr", text: href });
+            followCommentLinkTarget(inPurr);
             onDone();
           }}
         >
@@ -295,12 +297,12 @@ export const ArtifactHtml = ({
       // frame could otherwise post a second link just before the click (spec §5.6, S11). Later
       // links are dropped until the strip is acted on or dismissed. An updater, so messages
       // delivered before the next render keep the first, too.
-      const next = { href: action.href, openInPurr: action.openInPurr };
+      const next = { href: action.href, inPurr: action.inPurr };
       setStrip((showing) => showing ?? next);
       return;
     }
-    // A file in this PR (its diff, or the file view at one of its commits): purr goes there, out
-    // from under the expanded preview.
+    // A file in this PR's diff: purr moves the selection there, out from under the expanded
+    // preview. Only diff targets are followed without a click (see `frameLinkAction`).
     setExpanded(false);
     followCommentLinkTarget(action.target);
   };
