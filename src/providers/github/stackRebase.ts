@@ -14,32 +14,44 @@ import {
   type StackUpdate,
 } from "./stackRepository.ts";
 
-async function baseRewrites(writer: StackWriter, layer: MergeStackLayer, signal: AbortSignal) {
-  const answer = await writer.graphql<{
-    node: {
-      timelineItems: {
-        nodes: {
-          ref?: { name: string } | null;
-          beforeCommit?: { oid: string } | null;
-          afterCommit?: { oid: string } | null;
-        }[];
-      };
-    } | null;
-  }>(
-    writer.lease,
-    `query StackPreviousBases($id:ID!){
+interface BaseEvent {
+  ref?: { name: string } | null;
+  beforeCommit?: { oid: string } | null;
+  afterCommit?: { oid: string } | null;
+}
+
+interface BaseEventPage {
+  nodes: (BaseEvent | null)[];
+  pageInfo: { hasPreviousPage: boolean; startCursor: string | null };
+}
+
+/** Newest first. A retarget or a missing event is a boundary, never a reason
+ * to skip ahead to an older force push on a branch with the same name. */
+async function* baseEvents(writer: StackWriter, layer: MergeStackLayer, signal: AbortSignal) {
+  let before: string | null = null;
+  do {
+    const answer: { data: { node: { timelineItems: BaseEventPage } | null } } =
+      await writer.graphql(
+        writer.lease,
+        `query StackPreviousBases($id:ID!,$before:String){
       node(id:$id){ ... on PullRequest {
-        timelineItems(last:1,itemTypes:[BASE_REF_FORCE_PUSHED_EVENT,BASE_REF_CHANGED_EVENT]){
+        timelineItems(last:20,before:$before,itemTypes:[BASE_REF_FORCE_PUSHED_EVENT,BASE_REF_CHANGED_EVENT]){
+          pageInfo{hasPreviousPage startCursor}
           nodes{ ... on BaseRefForcePushedEvent {ref{name} beforeCommit{oid} afterCommit{oid}} }
         }
       }}
     }`,
-    { id: layer.changeId },
-    { signal },
-  );
-  const events = answer.data.node?.timelineItems.nodes;
-  if (!events) throw unknownBase(layer);
-  return events.at(-1);
+        { id: layer.changeId, before },
+        { signal },
+      );
+    const page = answer.data.node?.timelineItems;
+    if (!page) throw unknownBase(layer);
+    yield* page.nodes.toReversed();
+    if (!page.pageInfo.hasPreviousPage) return;
+    if (!page.pageInfo.startCursor || page.pageInfo.startCursor === before || !page.nodes.length)
+      throw unknownBase(layer);
+    before = page.pageInfo.startCursor;
+  } while (before);
 }
 
 function unknownBase(layer: MergeStackLayer) {
@@ -62,27 +74,39 @@ async function layerBase(
 ): Promise<string> {
   const head = layer.headOid;
   if (await git.contains(head, base)) return base;
-  if (parentCutoff) {
-    // Only the latest base event describes this generation. In particular,
-    // a rewind can move work from the parent into this very layer.
-    const event = await baseRewrites(writer, layer, git.signal);
-    if (event) {
-      const after = event.afterCommit?.oid;
-      if (
-        event.ref?.name !== layer.baseName ||
-        !after ||
-        !oidPattern.test(after) ||
-        !(await git.contains(base, after))
-      )
-        throw unknownBase(layer);
-      if (!(await git.contains(head, after))) {
-        const before = event.beforeCommit?.oid;
-        if (!before || !oidPattern.test(before) || !(await git.contains(head, before)))
-          throw unknownBase(layer);
-        return before;
-      }
+  // Walk the base's history back to the first tip the layer actually
+  // contains. Intermediate tips may no longer exist in any fetched ref.
+  // An exact before/after link still proves continuity across those tips.
+  let expected: string | undefined;
+  for await (const event of baseEvents(writer, layer, git.signal)) {
+    const after = event?.afterCommit?.oid;
+    const before = event?.beforeCommit?.oid;
+    if (
+      event?.ref?.name !== layer.baseName ||
+      !after ||
+      !oidPattern.test(after) ||
+      !before ||
+      !oidPattern.test(before)
+    )
+      throw unknownBase(layer);
+    if (expected !== undefined) {
+      if (after !== expected) throw unknownBase(layer);
+    } else {
+      if (after !== base && !(await git.contains(base, after))) throw unknownBase(layer);
     }
+    const hasOldTip =
+      (await git.raw("cat-file", "-e", before + "^{commit}")).status === 0 &&
+      (await git.contains(head, before));
+    if (expected === undefined && (await git.contains(head, after))) {
+      // A rewind can leave both tips in the child. Its merge base alone
+      // cannot tell us whether the displaced commits still belong there.
+      if (hasOldTip && !(await git.contains(base, before))) throw unknownBase(layer);
+      break;
+    }
+    if (hasOldTip) return before;
+    expected = before;
   }
+  if (expected !== undefined) throw unknownBase(layer);
   const common = await git.run("merge-base", "--all", base, head);
   if (!oidPattern.test(common)) throw unknownBase(layer);
   // Compare against the parent's verified starting point, even when

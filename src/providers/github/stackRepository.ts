@@ -59,7 +59,9 @@ function pushRefusal(push: Awaited<ReturnType<typeof gitRaw>>): MergeWriteRefuse
     /cannot lock ref .* is at .* but expected /.test(push.stderr)
   )
     return new MergeWriteRefusedError("head_moved", "A branch changed — refresh the stack");
-  if (push.stdout.toString().includes("!\t"))
+  // Git also uses ! for [remote failure] when no acknowledgement
+  // arrived. Only an explicit rejection proves the push did not land.
+  if (/^!\t[^\t]+\t\[(?:remote )?rejected\]/m.test(push.stdout.toString()))
     return new MergeWriteRefusedError(
       "blocked",
       "GitHub refused the atomic stack push — check branch rules and write access",
