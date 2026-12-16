@@ -1,5 +1,6 @@
 import {
   useContext,
+  useId,
   useRef,
   useState,
   type CSSProperties,
@@ -185,6 +186,9 @@ const imageRecipe = cva({
 const stackCanvasRecipe = cva({
   base: {
     position: "relative",
+    // Its own stacking context: the swipe divider's z-index orders it above this canvas's
+    // images only, never above the scroller's sticky chrome (the artifact reader's title row).
+    isolation: "isolate",
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
@@ -379,6 +383,15 @@ export const ImageCompareView = ({
   const [afterLoaded, setAfterLoaded] = useState(false);
   const [beforeError, setBeforeError] = useState(false);
   const [afterError, setAfterError] = useState(false);
+  // Bumped by Retry: a new <img> element, so the browser asks for the source again even when it
+  // is the same one (setting an unchanged src requests nothing).
+  const [beforeAttempt, setBeforeAttempt] = useState(0);
+  const [afterAttempt, setAfterAttempt] = useState(0);
+  // The sources the owner already promised a fresh one for (`onImageError` answered true). A
+  // source that fails again is failed: the fresh one never came (its re-mint failed).
+  const asked = useRef(new Set<string>());
+  const swipeId = useId();
+  const opacityId = useId();
 
   const scale = getScale(zoom);
 
@@ -407,22 +420,30 @@ export const ImageCompareView = ({
   const imagesLoading =
     !beforeLoaded && !afterLoaded && ((hasBefore && !beforeError) || (hasAfter && !afterError));
 
+  // Asks the owner for a fresh source for `src`, once per source: true when one is coming.
+  const askFresh = (src: string | null): boolean => {
+    if (src === null || asked.current.has(src) || !onImageError?.(src)) return false;
+    asked.current.add(src);
+    return true;
+  };
   // A failed image whose owner can hand it a fresh source keeps loading; else it shows as failed.
   const failBefore = (): void => {
-    if (beforeUrl !== null && onImageError?.(beforeUrl)) return;
-    setBeforeError(true);
+    if (!askFresh(beforeUrl)) setBeforeError(true);
   };
   const failAfter = (): void => {
-    if (afterUrl !== null && onImageError?.(afterUrl)) return;
-    setAfterError(true);
+    if (!askFresh(afterUrl)) setAfterError(true);
   };
+  // Retry asks for a fresh source and loads the image again with a new element, so it ends
+  // loaded or failed, never left loading.
   const retryBefore = (): void => {
-    if (beforeUrl !== null) onImageError?.(beforeUrl);
+    askFresh(beforeUrl);
     setBeforeError(false);
+    setBeforeAttempt((n) => n + 1);
   };
   const retryAfter = (): void => {
-    if (afterUrl !== null) onImageError?.(afterUrl);
+    askFresh(afterUrl);
     setAfterError(false);
+    setAfterAttempt((n) => n + 1);
   };
   const loadBefore = (e: SyntheticEvent<HTMLImageElement>): void => {
     setBeforeLoaded(true);
@@ -473,6 +494,7 @@ export const ImageCompareView = ({
 
   const stackBase = (
     <img
+      key={beforeAttempt}
       src={beforeUrl ?? undefined}
       alt={beforeAlt}
       referrerPolicy="no-referrer"
@@ -491,6 +513,7 @@ export const ImageCompareView = ({
     dims: ImageDims | null,
     loaded: boolean,
     error: boolean,
+    attempt: number,
     onRetry: () => void,
     onLoad: (e: SyntheticEvent<HTMLImageElement>) => void,
     onError: () => void,
@@ -524,6 +547,7 @@ export const ImageCompareView = ({
             </div>
           )}
           <img
+            key={attempt}
             src={side.src ?? undefined}
             alt={side.alt}
             referrerPolicy="no-referrer"
@@ -579,9 +603,9 @@ export const ImageCompareView = ({
 
         {canCompare && mode === "swipe" && (
           <div className={sliderGroupClass}>
-            <label htmlFor="image-swipe-slider">Swipe:</label>
+            <label htmlFor={swipeId}>Swipe:</label>
             <input
-              id="image-swipe-slider"
+              id={swipeId}
               type="range"
               min={0}
               max={100}
@@ -596,9 +620,9 @@ export const ImageCompareView = ({
 
         {canCompare && mode === "onion-skin" && (
           <div className={sliderGroupClass}>
-            <label htmlFor="image-opacity-slider">Opacity:</label>
+            <label htmlFor={opacityId}>Opacity:</label>
             <input
-              id="image-opacity-slider"
+              id={opacityId}
               type="range"
               min={0}
               max={100}
@@ -620,6 +644,7 @@ export const ImageCompareView = ({
             beforeDims,
             beforeLoaded,
             beforeError,
+            beforeAttempt,
             retryBefore,
             loadBefore,
             failBefore,
@@ -630,6 +655,7 @@ export const ImageCompareView = ({
             afterDims,
             afterLoaded,
             afterError,
+            afterAttempt,
             retryAfter,
             loadAfter,
             failAfter,
@@ -643,6 +669,7 @@ export const ImageCompareView = ({
           <div className={stackCanvasRecipe({ fit: isFit })} style={stackStyle}>
             {stackBase}
             <img
+              key={afterAttempt}
               src={afterUrl ?? undefined}
               alt={afterAlt}
               referrerPolicy="no-referrer"
@@ -671,6 +698,7 @@ export const ImageCompareView = ({
           <div className={stackCanvasRecipe({ fit: isFit })} style={stackStyle}>
             {stackBase}
             <img
+              key={afterAttempt}
               src={afterUrl ?? undefined}
               alt={afterAlt}
               referrerPolicy="no-referrer"

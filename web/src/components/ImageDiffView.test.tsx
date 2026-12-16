@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
-import { fireEvent, render as renderInto, screen } from "@testing-library/react";
+import { fireEvent, render as renderInto, screen, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
 import type { DiffFile } from "@purr/api-types";
@@ -444,6 +444,69 @@ describe("ImageCompareView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onImageError).toHaveBeenCalledTimes(2);
     expect(onImageError).toHaveBeenLastCalledWith("/minted/a?n=1");
+  });
+
+  it("Retry loads the image again in a new element, so the same source is asked for again", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    render(<ImageCompareView aria-label="Compare" {...sides} onImageError={() => false} />);
+    const first = screen.getByAltText("old");
+    fireEvent.error(first);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const second = screen.getByAltText("old");
+    expect(second).not.toBe(first);
+    expect(second.getAttribute("src")).toBe("/minted/a?n=1");
+    expect(within(second.parentElement!).getByText("Loading image…")).toBeTruthy();
+    fireEvent.error(second);
+    expect(screen.getByText("Failed to load image")).toBeTruthy();
+  });
+
+  it("a source whose promised fresh one never came fails on its next error instead of spinning", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    // Refused at first, then a re-mint is promised on Retry, which never changes the source.
+    const onImageError = vi.fn((_src: string) => onImageError.mock.calls.length > 1);
+    render(<ImageCompareView aria-label="Compare" {...sides} onImageError={onImageError} />);
+    fireEvent.error(screen.getByAltText("old"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onImageError).toHaveBeenCalledTimes(2);
+    fireEvent.error(screen.getByAltText("old"));
+    expect(onImageError).toHaveBeenCalledTimes(2);
+    const pane = screen.getByAltText("old").parentElement!;
+    expect(within(pane).getByText("Failed to load image")).toBeTruthy();
+    expect(within(pane).queryByText("Loading image…")).toBeNull();
+  });
+
+  it("two views at once give their sliders distinct ids, each label naming its own", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const check = (mode: "Swipe" | "Onion Skin", label: string): void => {
+      const { container, unmount } = render(
+        <>
+          <ImageCompareView aria-label="One" {...sides} />
+          <ImageCompareView aria-label="Two" {...sides} />
+        </>,
+      );
+      fireEvent.click(screen.getAllByRole("radio", { name: mode })[0]!);
+      const labels = [...container.querySelectorAll("label")].filter(
+        (l) => l.textContent === label,
+      );
+      expect(labels).toHaveLength(2);
+      const inputs = labels.map((l) => document.getElementById(l.htmlFor));
+      expect(inputs[0]).toBeInstanceOf(HTMLInputElement);
+      expect(inputs[1]).toBeInstanceOf(HTMLInputElement);
+      expect(inputs[0]).not.toBe(inputs[1]);
+      expect(screen.getByLabelText("One").contains(inputs[0]!)).toBe(true);
+      expect(screen.getByLabelText("Two").contains(inputs[1]!)).toBe(true);
+      unmount();
+    };
+    check("Swipe", "Swipe:");
+    check("Onion Skin", "Opacity:");
+  });
+
+  it("the swipe canvas is its own stacking context, so the divider never paints over sticky chrome", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    render(<ImageCompareView aria-label="Compare" {...sides} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Swipe" }));
+    const canvas = screen.getByAltText("new").parentElement!;
+    expect(canvas.className.split(" ")).toContain("isolation_isolate");
   });
 
   it("an image whose owner sends a fresh source keeps loading instead of failing", () => {
