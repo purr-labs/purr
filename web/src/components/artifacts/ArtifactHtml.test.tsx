@@ -187,13 +187,9 @@ describe("ArtifactHtml", () => {
     const frame = showPreview();
     post(frame.contentWindow, link("https://example.com/first"));
     expect(screen.getByText("Open https://example.com/first in your browser?")).toBeTruthy();
-    // A newer message replaces the strip.
-    post(frame.contentWindow, link("https://example.com/second"));
-    expect(screen.queryByText(/first in your browser/)).toBeNull();
-    expect(screen.getByText("Open https://example.com/second in your browser?")).toBeTruthy();
     expect(openInBrowser).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
-    expect(openInBrowser).toHaveBeenCalledWith("https://example.com/second");
+    expect(openInBrowser).toHaveBeenCalledWith("https://example.com/first");
     expect(screen.queryByText(/in your browser\?/)).toBeNull();
     // Dismiss clears without opening.
     post(frame.contentWindow, link("https://example.com/third"));
@@ -238,6 +234,7 @@ describe("ArtifactHtml", () => {
       post(frame.contentWindow, link(href));
       expect(screen.getByText(`Open ${href} in your browser?`)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Open in purr" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     }
     expect(openPrFromText).not.toHaveBeenCalled();
     expect(followCommentLinkTarget).not.toHaveBeenCalled();
@@ -245,7 +242,7 @@ describe("ArtifactHtml", () => {
     expect(openInBrowser).not.toHaveBeenCalled();
   });
 
-  it("a burst of 50 other-PR links navigates nowhere and leaves only the last strip", () => {
+  it("a burst of 50 other-PR links navigates nowhere and keeps the first strip", () => {
     inThisPr();
     renderHtml();
     const frame = showPreview();
@@ -257,8 +254,74 @@ describe("ArtifactHtml", () => {
     expect(openInBrowser).not.toHaveBeenCalled();
     expect(screen.getAllByText(/in your browser\?/)).toHaveLength(1);
     expect(
-      screen.getByText("Open https://github.com/evil/repo50/pull/50 in your browser?"),
+      screen.getByText("Open https://github.com/evil/repo1/pull/1 in your browser?"),
     ).toBeTruthy();
+  });
+
+  it("a burst delivered before one render still keeps the first strip", () => {
+    renderHtml();
+    const frame = showPreview();
+    act(() => {
+      for (const href of ["https://example.com/a", "https://example.com/b"]) {
+        window.dispatchEvent(
+          new MessageEvent("message", { data: link(href), source: frame.contentWindow }),
+        );
+      }
+    });
+    expect(screen.getByText("Open https://example.com/a in your browser?")).toBeTruthy();
+    expect(screen.queryByText(/example\.com\/b/)).toBeNull();
+  });
+
+  it("a link posted while the strip shows never changes what Open opens", () => {
+    renderHtml();
+    const frame = showPreview();
+    post(frame.contentWindow, link("https://example.com/read-this"));
+    // As the pointer leaves the frame, it posts another address.
+    post(frame.contentWindow, link("https://evil.example/swapped"));
+    expect(screen.getByText("Open https://example.com/read-this in your browser?")).toBeTruthy();
+    expect(screen.queryByText(/swapped/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(openInBrowser).toHaveBeenCalledTimes(1);
+    expect(openInBrowser).toHaveBeenCalledWith("https://example.com/read-this");
+  });
+
+  it("an other-PR link posted while the strip shows never changes what Open in purr opens", () => {
+    inThisPr();
+    renderHtml();
+    const frame = showPreview();
+    const first = "https://github.com/octo/first/pull/1";
+    post(frame.contentWindow, link(first));
+    post(frame.contentWindow, link("https://github.com/evil/swapped/pull/2"));
+    expect(screen.getByText(`Open ${first} in your browser?`)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open in purr" }));
+    expect(openPrFromText).toHaveBeenCalledTimes(1);
+    expect(openPrFromText).toHaveBeenCalledWith(first, { background: false });
+    expect(openInBrowser).not.toHaveBeenCalled();
+  });
+
+  it("after Dismiss, a later link shows its own strip", () => {
+    renderHtml();
+    const frame = showPreview();
+    post(frame.contentWindow, link("https://example.com/one"));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    post(frame.contentWindow, link("https://example.com/two"));
+    expect(screen.getByText("Open https://example.com/two in your browser?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(openInBrowser).toHaveBeenCalledWith("https://example.com/two");
+  });
+
+  it("an in-PR file link still navigates while a strip shows", () => {
+    inThisPr();
+    renderHtml();
+    const frame = showPreview();
+    post(frame.contentWindow, link("https://example.com/held"));
+    post(
+      frame.contentWindow,
+      link(`https://github.com/${fixtureRef.repoPath}/blob/${REV}/src/a.ts#L3`),
+    );
+    expect(goToFileLine).toHaveBeenCalledWith("src/a.ts", 3);
+    expect(screen.getByText("Open https://example.com/held in your browser?")).toBeTruthy();
   });
 
   it("Open in purr opens the other PR only on its click", () => {

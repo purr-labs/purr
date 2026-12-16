@@ -3,7 +3,8 @@
 // under its own CSP. The frame is mounted only in Preview, so the helper the route adds is never
 // shown as the author's code. Its messages are untrusted (`parseFrameMessage`): a link to a file
 // in this PR's diff navigates purr; any other, another PR included, waits for a click on the
-// parent-owned strip (`frameLinkAction`); nothing else navigates the frame or purr. A frame that
+// parent-owned strip (`frameLinkAction`), which keeps the first link until it is acted on or
+// dismissed; nothing else navigates the frame or purr. A frame that
 // loads a second time navigated itself, and is replaced.
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -202,7 +203,8 @@ interface StripState {
 
 /**
  * "Open {href} in your browser? · Open · Dismiss": the only way a frame's link leaves this PR. For
- * another PR, "Open in purr" too. Each acts only on its click; the full destination is shown.
+ * another PR, "Open in purr" too. Each acts only on its click; the full destination is shown, and
+ * it is the one that opens: the strip's link does not change while it shows.
  */
 const LinkStrip = ({
   strip: { href, openInPurr },
@@ -285,7 +287,12 @@ export const ArtifactHtml = ({
     }
     const action = frameLinkAction(message.href, linkContext);
     if (action.kind === "strip") {
-      setStrip({ href: action.href, openInPurr: action.openInPurr });
+      // A showing strip is never replaced: the address the user read is the one Open opens. A
+      // frame could otherwise post a second link just before the click (spec §5.6, S11). Later
+      // links are dropped until the strip is acted on or dismissed. An updater, so messages
+      // delivered before the next render keep the first, too.
+      const next = { href: action.href, openInPurr: action.openInPurr };
+      setStrip((showing) => showing ?? next);
       return;
     }
     // A file in this PR's diff: purr goes there, out from under the expanded preview.
