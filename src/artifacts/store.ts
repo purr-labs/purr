@@ -14,7 +14,7 @@
  * interned by fingerprint: a body on several pages is held and counted once.
  */
 import type { ProviderArtifact } from "../providers/operations.ts";
-import { artifactFingerprint } from "./identity.ts";
+import { artifactFingerprint, isArtifactPageOf } from "./identity.ts";
 
 export const ARTIFACT_STORE_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -29,7 +29,11 @@ export interface ArtifactStore {
   page(pageKey: string): StoredPage | undefined;
   /** Replaces the page; evicts least recently used pages over the bound. */
   putPage(pageKey: string, page: StoredPage): void;
-  byFingerprint(fingerprint: string): ProviderArtifact | undefined;
+  /**
+   * Version `fingerprint` as one of PR `prKey`'s stored pages holds it. Another PR's pages are
+   * never searched: a fingerprint read through one PR never answers with another PR's body.
+   */
+  byFingerprint(prKey: string, fingerprint: string): ProviderArtifact | undefined;
   bytes(): number;
 }
 
@@ -109,10 +113,11 @@ export const createArtifactStore = (o: { maxBytes?: number } = {}): ArtifactStor
         pages.delete(key);
       }
     },
-    byFingerprint(fingerprint) {
+    byFingerprint(prKey, fingerprint) {
       const entry = bodies.get(fingerprint);
       if (!entry) return undefined;
-      for (const held of pages.values()) {
+      for (const [pageKey, held] of pages) {
+        if (!isArtifactPageOf(pageKey, prKey)) continue;
         const row = held.rows.find((r) => r.fingerprint === fingerprint);
         if (row) return build(row);
       }

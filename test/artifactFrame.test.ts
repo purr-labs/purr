@@ -223,9 +223,15 @@ void test("signed tokens: tampered, foreign-keyed or malformed text redeems noth
   assert.equal(createSignedTokens(isName).redeem(text), null, "another process's key");
 });
 
-void test("app CSP has frame-src 'self'", () => {
-  const directives = appCsp("").split("; ");
-  assert.ok(directives.includes("frame-src 'self'"), appCsp(""));
+void test("app CSP frames only purr itself: frame-src 'self', nothing else (spec §5.6)", () => {
+  // The wall against an artifact frame navigating to an external page; never widened.
+  for (const html of ["", `<script>window.x = 1;</script>`]) {
+    const directives = appCsp(html).split("; ");
+    const framing = directives.filter((d) => /^(?:frame-src|child-src)\b/i.test(d));
+    assert.deepEqual(framing, ["frame-src 'self'"], appCsp(html));
+    // frame-src falls back to child-src, then default-src: both stay purr-only too.
+    assert.ok(directives.includes("default-src 'self'"), appCsp(html));
+  }
 });
 
 // --- The route ---------------------------------------------------------------------------------

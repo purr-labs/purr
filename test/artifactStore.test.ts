@@ -1,7 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ProviderArtifact } from "../src/providers/operations.ts";
-import { artifactFingerprint, bodyHash } from "../src/artifacts/identity.ts";
+import {
+  artifactFingerprint,
+  artifactListKey,
+  artifactPageKey,
+  bodyHash,
+  isArtifactPageOf,
+} from "../src/artifacts/identity.ts";
 import { createArtifactStore, type StoredPage } from "../src/artifacts/store.ts";
 
 const art = (over: Partial<ProviderArtifact> = {}): ProviderArtifact => ({
@@ -19,6 +25,10 @@ const art = (over: Partial<ProviderArtifact> = {}): ProviderArtifact => ({
   ...over,
 });
 const page = (items: ProviderArtifact[]): StoredPage => ({ validator: "v", items, hasNext: false });
+const PR = "octo/smoke#1";
+/** Page 1 of PR `prKey`'s list for commit `name`. */
+const pk = (name: string, prKey = PR): string =>
+  artifactPageKey(artifactListKey(prKey, { commit: name }), 1);
 const meta = (a: ProviderArtifact): number => {
   const { body: _body, ...rest } = a;
   return Buffer.byteLength(JSON.stringify(rest));
@@ -43,10 +53,10 @@ void test("identical publications share a fingerprint", () => {
 void test("a body on two pages is counted once", () => {
   const store = createArtifactStore();
   const a = art({ body: "x".repeat(1000) });
-  store.putPage("p1", page([a]));
+  store.putPage(pk("p1"), page([a]));
   const one = store.bytes();
   assert.equal(one, 1000 + meta(a));
-  store.putPage("p2", page([a]));
+  store.putPage(pk("p2"), page([a]));
   assert.equal(store.bytes(), 1000 + 2 * meta(a));
 });
 
@@ -54,45 +64,45 @@ void test("over the bound, least recently read pages are evicted", () => {
   const mk = (id: string) => art({ id, body: id.repeat(1000) });
   const [a, b, c] = [mk("a"), mk("b"), mk("c")];
   const store = createArtifactStore({ maxBytes: 2 * (1000 + meta(a)) + 10 });
-  store.putPage("a", page([a]));
-  store.putPage("b", page([b]));
-  store.page("a"); // a is now more recent than b
-  store.putPage("c", page([c]));
-  assert.ok(store.page("a"));
-  assert.equal(store.page("b"), undefined);
-  assert.ok(store.page("c"));
-  assert.equal(store.byFingerprint(artifactFingerprint(b)), undefined);
+  store.putPage(pk("a"), page([a]));
+  store.putPage(pk("b"), page([b]));
+  store.page(pk("a")); // a is now more recent than b
+  store.putPage(pk("c"), page([c]));
+  assert.ok(store.page(pk("a")));
+  assert.equal(store.page(pk("b")), undefined);
+  assert.ok(store.page(pk("c")));
+  assert.equal(store.byFingerprint(PR, artifactFingerprint(b)), undefined);
   assert.ok(store.bytes() <= 2 * (1000 + meta(a)) + 10);
 });
 
 void test("the page being put is never evicted, even alone over the bound", () => {
   const store = createArtifactStore({ maxBytes: 10 });
   const a = art({ body: "x".repeat(500) });
-  store.putPage("a", page([a]));
-  assert.ok(store.page("a"));
-  assert.equal(store.page("a")?.items[0]?.body, a.body);
+  store.putPage(pk("a"), page([a]));
+  assert.ok(store.page(pk("a")));
+  assert.equal(store.page(pk("a"))?.items[0]?.body, a.body);
 });
 
 void test("evicting a page keeps a body another page still references", () => {
   const shared = art({ id: "s", body: "s".repeat(1000) });
   const other = art({ id: "o", body: "o".repeat(1000) });
   const store = createArtifactStore({ maxBytes: 2 * (1000 + meta(shared)) + 10 });
-  store.putPage("p1", page([shared]));
-  store.putPage("p2", page([shared, other]));
-  store.putPage("p3", page([art({ id: "z", body: "z".repeat(1000) })])); // evicts p1 then maybe p2
+  store.putPage(pk("p1"), page([shared]));
+  store.putPage(pk("p2"), page([shared, other]));
+  store.putPage(pk("p3"), page([art({ id: "z", body: "z".repeat(1000) })])); // evicts p1 then maybe p2
   // p1 gone; shared must remain only while p2 holds it
-  assert.equal(store.page("p1"), undefined);
-  const p2 = store.page("p2");
-  if (p2) assert.equal(store.byFingerprint(artifactFingerprint(shared))?.body, shared.body);
-  else assert.equal(store.byFingerprint(artifactFingerprint(shared)), undefined);
+  assert.equal(store.page(pk("p1")), undefined);
+  const p2 = store.page(pk("p2"));
+  if (p2) assert.equal(store.byFingerprint(PR, artifactFingerprint(shared))?.body, shared.body);
+  else assert.equal(store.byFingerprint(PR, artifactFingerprint(shared)), undefined);
 
   const s2 = createArtifactStore();
-  s2.putPage("p1", page([shared]));
-  s2.putPage("p2", page([shared]));
-  s2.putPage("p1", page([other])); // replacing p1 releases its ref
-  assert.equal(s2.byFingerprint(artifactFingerprint(shared))?.body, shared.body);
-  s2.putPage("p2", page([]));
-  assert.equal(s2.byFingerprint(artifactFingerprint(shared)), undefined);
+  s2.putPage(pk("p1"), page([shared]));
+  s2.putPage(pk("p2"), page([shared]));
+  s2.putPage(pk("p1"), page([other])); // replacing p1 releases its ref
+  assert.equal(s2.byFingerprint(PR, artifactFingerprint(shared))?.body, shared.body);
+  s2.putPage(pk("p2"), page([]));
+  assert.equal(s2.byFingerprint(PR, artifactFingerprint(shared)), undefined);
   assert.equal(s2.bytes(), 1000 + meta(other));
 });
 
@@ -100,9 +110,32 @@ void test("byFingerprint finds an item on any stored page", () => {
   const store = createArtifactStore();
   const a = art({ id: "a", body: "aaa" });
   const b = art({ id: "b", body: "bbb" });
-  store.putPage("p1", page([a]));
-  store.putPage("p2", page([b]));
-  assert.deepEqual(store.byFingerprint(artifactFingerprint(a)), a);
-  assert.deepEqual(store.byFingerprint(artifactFingerprint(b)), b);
-  assert.equal(store.byFingerprint("nope"), undefined);
+  store.putPage(pk("p1"), page([a]));
+  store.putPage(pk("p2"), page([b]));
+  assert.deepEqual(store.byFingerprint(PR, artifactFingerprint(a)), a);
+  assert.deepEqual(store.byFingerprint(PR, artifactFingerprint(b)), b);
+  assert.equal(store.byFingerprint(PR, "nope"), undefined);
+});
+
+void test("byFingerprint searches only the asking PR's pages", () => {
+  const store = createArtifactStore();
+  const a = art({ id: "a", body: "PR A's" });
+  const b = art({ id: "b", body: "PR B's, private" });
+  store.putPage(pk("c1", "octo/smoke#1"), page([a]));
+  store.putPage(artifactPageKey(artifactListKey("octo/smoke#2", "all"), 1), page([b]));
+  assert.deepEqual(store.byFingerprint("octo/smoke#2", artifactFingerprint(b)), b);
+  assert.equal(store.byFingerprint("octo/smoke#1", artifactFingerprint(b)), undefined);
+  assert.equal(store.byFingerprint("octo/smoke#2", artifactFingerprint(a)), undefined);
+});
+
+void test("a PR's pages are told apart exactly, never by a bare prefix", () => {
+  const list = artifactListKey("x", { commit: "abc" });
+  assert.ok(isArtifactPageOf(artifactPageKey(list, 3), "x"));
+  assert.ok(isArtifactPageOf(artifactPageKey(artifactListKey("x", "all"), 1), "x"));
+  // PR "x|commit:abc" (a key that begins with "x|") is not PR "x", nor the other way round.
+  const longer = artifactPageKey(artifactListKey("x|commit:abc", "all"), 1);
+  assert.ok(isArtifactPageOf(longer, "x|commit:abc"));
+  assert.equal(isArtifactPageOf(longer, "x"), false);
+  assert.equal(isArtifactPageOf(artifactPageKey(list, 1), "x|commit:abc"), false);
+  assert.equal(isArtifactPageOf(artifactPageKey(list, 1), "y"), false);
 });

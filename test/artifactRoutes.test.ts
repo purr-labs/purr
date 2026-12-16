@@ -17,7 +17,7 @@ import { mapArtifact } from "../src/providers/github/artifacts.ts";
 import { pollerOf } from "../src/server.ts";
 import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeAnswer, FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
-import { startWith, statusAnswer } from "./helpers/multiAccountServer.ts";
+import { startTwoIdentities, startWith, statusAnswer } from "./helpers/multiAccountServer.ts";
 
 const LIST = "repos/octo/smoke/pulls/1/artifacts";
 const MOVED = "f".repeat(40);
@@ -327,6 +327,48 @@ void test("content for an evicted, re-published fingerprint answers 409 artifact
     409,
   );
   assert.equal(elsewhere.code, ARTIFACT_VERSION_GONE_CODE);
+});
+
+void test("another PR's fingerprint answers exactly as an unknown one: 409 version gone", async (t) => {
+  // PR 1 open as octocat; PR 2 (say, private) open as hubot. Both lists hold artifact 77.
+  const s = await startTwoIdentities(t, "purr-artifacts-cross-");
+  const mine = wire({ body: "# PR 1's guide" });
+  const theirs = wire({ body: "# PR 2's private guide", updated_at: "2026-12-15T21:00:00Z" });
+  s.gh.respondAlways("repos/octo/smoke/pulls/1/artifacts", (req): FakeAnswer => {
+    if (/\/artifacts\/\d+$/.test(req.path)) {
+      return { status: 200, body: { artifact: {}, versions: [], has_next_page: false } };
+    }
+    return { status: 200, body: [mine] };
+  });
+  s.gh.respondAlways("repos/octo/smoke/pulls/2/artifacts", (req): FakeAnswer => {
+    if (/\/artifacts\/\d+$/.test(req.path)) {
+      return { status: 200, body: { artifact: {}, versions: [], has_next_page: false } };
+    }
+    return { status: 200, body: [theirs] };
+  });
+  await read(await fetch(`${s.pr1}/acting`));
+  await read(await fetch(`${s.pr2}/acting`));
+  // PR 2's list is loaded: its version is in the store, and served through PR 2.
+  await read<ArtifactsPayload>(await fetch(`${s.pr2}/artifacts?scope=head`));
+  const fpTheirs = fingerprintOf(theirs);
+  const throughOwn = await read<ArtifactContentPayload>(
+    await fetch(`${s.pr2}/artifacts/77/content?fingerprint=${fpTheirs}`),
+  );
+  assert.equal(throughOwn.format === "markdown" && throughOwn.body, theirs.body);
+
+  const cross = await fetch(`${s.pr1}/artifacts/77/content?fingerprint=${fpTheirs}`);
+  const unknown = await fetch(`${s.pr1}/artifacts/77/content?fingerprint=${"u".repeat(22)}`);
+  const crossText = await cross.text();
+  assert.equal(cross.status, 409, crossText);
+  assert.equal(unknown.status, cross.status);
+  const crossBody: unknown = JSON.parse(crossText);
+  assert.deepEqual(crossBody, JSON.parse(await unknown.text()));
+  assert.deepEqual(
+    crossBody,
+    await read(await fetch(`${s.pr1}/artifacts/77/content?fingerprint=${"v".repeat(22)}`), 409),
+  );
+  assert.ok(crossText.includes(`"${ARTIFACT_VERSION_GONE_CODE}"`), crossText);
+  assert.ok(!crossText.includes("private guide"), crossText);
 });
 
 void test("a bad fingerprint is 400", async (t) => {

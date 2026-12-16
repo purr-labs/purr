@@ -1,8 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { artifactFingerprint } from "../src/artifacts/identity.ts";
-import { relationOf, summarize, type RelationContext } from "../src/artifacts/summaries.ts";
+import { artifactFingerprint, listedArtifact } from "../src/artifacts/identity.ts";
+import {
+  relationOf,
+  summarize as summarizeListed,
+  type RelationContext,
+} from "../src/artifacts/summaries.ts";
 import type { ProviderArtifact } from "../src/providers/operations.ts";
+
+/** Summaries of lists as the service loads them: each version without its body. */
+const summarize = (
+  selected: readonly ProviderArtifact[] | null,
+  newest: readonly ProviderArtifact[],
+  ctx: RelationContext,
+) => summarizeListed(selected?.map(listedArtifact) ?? null, newest.map(listedArtifact), ctx);
 
 const C1 = "198e71ce2327f6a36b6701f9bce1c1206907bf0f";
 const C2 = "c1f7f3f9ac1ef40d0c2f05e0f874bd1bf2ea7480";

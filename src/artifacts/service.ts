@@ -18,6 +18,7 @@ import type {
   ProviderArtifact,
 } from "../providers/operations.ts";
 import { ArtifactVersionGoneError } from "./errors.ts";
+import { artifactListKey } from "./identity.ts";
 import { loadArtifactList, type LoadedList } from "./load.ts";
 import { createArtifactStore, type ArtifactStore } from "./store.ts";
 import { summarize, type RelationContext } from "./summaries.ts";
@@ -50,19 +51,27 @@ export interface ArtifactService {
     mintPreview: (fingerprint: string, key: string) => string,
     account?: CacheAccount,
   ): Promise<ArtifactContentPayload>;
-  /** The stored version `fingerprint`, for the frame route. */
-  body(fingerprint: string): ProviderArtifact | undefined;
+  /**
+   * The stored version `fingerprint` of PR `prKey` (the frame token's change), for the frame
+   * route. Another PR's version is not found: the same answer as an evicted one.
+   */
+  body(prKey: string, fingerprint: string): ProviderArtifact | undefined;
 }
-
-const selectionKey = (selection: ArtifactSelection): string =>
-  selection === "all" ? "all" : `commit:${selection.commit}`;
 
 export const createArtifactService = (deps: {
   account: CacheAccount;
   scope: DisposerScope;
   store?: ArtifactStore;
+  /** Test seam: the caches' maps (`createCache`'s own `makeMap`), so a test can see what they hold. */
+  makeMap?: <MK, MV>() => Map<MK, MV>;
 }): ArtifactService => {
   const store = deps.store ?? createArtifactStore();
+  const owner = {
+    account: deps.account,
+    scope: deps.scope,
+    ...(deps.makeMap ? { makeMap: deps.makeMap } : {}),
+  };
+  // Lists hold no bodies (`ListedArtifact`): the store's byte bound is the bound on body bytes.
   const lists = createCache<string, LoadedList>(
     {
       name: "artifactLists",
@@ -71,7 +80,7 @@ export const createArtifactService = (deps: {
       failureTtlMs: 0,
       maxEntries: 500,
     },
-    { account: deps.account, scope: deps.scope },
+    owner,
     (k) => k,
   );
   const versions = createCache<string, number | null>(
@@ -82,7 +91,7 @@ export const createArtifactService = (deps: {
       failureTtlMs: 0,
       maxEntries: 2_000,
     },
-    { account: deps.account, scope: deps.scope },
+    owner,
     (k) => k,
   );
 
@@ -92,7 +101,7 @@ export const createArtifactService = (deps: {
     selection: ArtifactSelection,
     account: CacheAccount | undefined,
   ): Promise<LoadedList> => {
-    const key = `${prKey}|${selectionKey(selection)}`;
+    const key = artifactListKey(prKey, selection);
     const answer = await lists.get(
       key,
       async () => ({ kind: "ok", value: await loadArtifactList(ops, store, key, selection) }),
@@ -150,16 +159,17 @@ export const createArtifactService = (deps: {
     },
 
     async content(ops, prKey, ctx, key, fingerprint, mintPreview, account) {
-      let artifact = store.byFingerprint(fingerprint);
+      // Only this PR's pages: another PR's version answers as an unknown one does (409 gone).
+      let artifact = store.byFingerprint(prKey, fingerprint);
       if (artifact === undefined) {
         // Not held (never listed here, or evicted): read both lists again, once, past the cache.
-        lists.delete(`${prKey}|${selectionKey("all")}`);
-        lists.delete(`${prKey}|${selectionKey({ commit: ctx.commit })}`);
+        lists.delete(artifactListKey(prKey, "all"));
+        lists.delete(artifactListKey(prKey, { commit: ctx.commit }));
         await Promise.all([
           newestList(ops, prKey, account),
           listOf(ops, prKey, { commit: ctx.commit }, account),
         ]);
-        artifact = store.byFingerprint(fingerprint);
+        artifact = store.byFingerprint(prKey, fingerprint);
       }
       // A fingerprint names one artifact's version: under another key it is not this one's.
       if (artifact === undefined || artifact.id !== key) throw new ArtifactVersionGoneError();
@@ -180,6 +190,6 @@ export const createArtifactService = (deps: {
       return { ...head, format: "unsupported" };
     },
 
-    body: (fingerprint) => store.byFingerprint(fingerprint),
+    body: (prKey, fingerprint) => store.byFingerprint(prKey, fingerprint),
   };
 };

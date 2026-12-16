@@ -1,6 +1,5 @@
 import type { ArtifactRelation, ArtifactSummary, ArtifactVersionRef } from "@purr/api-types";
-import type { ProviderArtifact } from "../providers/operations.ts";
-import { artifactFingerprint } from "./identity.ts";
+import type { ListedArtifact } from "./identity.ts";
 
 /** What a version's commit is judged against (§5.2). */
 export interface RelationContext {
@@ -38,8 +37,8 @@ export const relationOf = (
   return { relation: "unknown-commit", commitsBehind: null };
 };
 
-const refOf = (a: ProviderArtifact, ctx: RelationContext): ArtifactVersionRef => ({
-  fingerprint: artifactFingerprint(a),
+const refOf = (a: ListedArtifact, ctx: RelationContext): ArtifactVersionRef => ({
+  fingerprint: a.fingerprint,
   title: a.name,
   revision: a.commitOid,
   ...relationOf(a.commitOid, ctx),
@@ -47,7 +46,7 @@ const refOf = (a: ProviderArtifact, ctx: RelationContext): ArtifactVersionRef =>
   updatedBy: a.updatedBy,
   createdAt: a.createdAt,
   updatedAt: a.updatedAt,
-  size: Buffer.byteLength(a.body),
+  size: a.size,
 });
 
 /**
@@ -56,8 +55,8 @@ const refOf = (a: ProviderArtifact, ctx: RelationContext): ArtifactVersionRef =>
  * nulls last.
  */
 export const summarize = (
-  selected: readonly ProviderArtifact[] | null,
-  newest: readonly ProviderArtifact[],
+  selected: readonly ListedArtifact[] | null,
+  newest: readonly ListedArtifact[],
   ctx: RelationContext,
 ): ArtifactSummary[] => {
   const selectedById = new Map((selected ?? []).map((a) => [a.id, a]));

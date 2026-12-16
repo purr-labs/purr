@@ -10,12 +10,14 @@ import type {
   ChangeOperations,
   ProviderArtifact,
 } from "../providers/operations.ts";
+import { artifactPageKey, listedArtifact, type ListedArtifact } from "./identity.ts";
 import type { ArtifactStore } from "./store.ts";
 
 export const ARTIFACT_PAGE_CAP = 10;
 
+/** A list's versions without their bodies, which only the store holds (`ListedArtifact`). */
 export interface LoadedList {
-  readonly items: readonly ProviderArtifact[];
+  readonly items: readonly ListedArtifact[];
   readonly truncated: boolean;
 }
 
@@ -26,9 +28,9 @@ export const loadArtifactList = async (
   selection: ArtifactSelection,
   cap: number = ARTIFACT_PAGE_CAP,
 ): Promise<LoadedList> => {
-  const items: ProviderArtifact[] = [];
+  const items: ListedArtifact[] = [];
   for (let page = 1; page <= cap; page++) {
-    const key = `${listKey}#${page}`;
+    const key = artifactPageKey(listKey, page);
     const stored = store.page(key);
     let current: { items: readonly ProviderArtifact[]; hasNext: boolean };
     try {
@@ -45,7 +47,7 @@ export const loadArtifactList = async (
       if (page === 1) throw error;
       return { items, truncated: true };
     }
-    items.push(...current.items);
+    items.push(...current.items.map(listedArtifact));
     if (!current.hasNext) return { items, truncated: false };
   }
   return { items, truncated: true };

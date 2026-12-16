@@ -2122,7 +2122,10 @@ export const appCsp = (html: string): string =>
     "img-src 'self' data: blob: https: http:",
     "font-src 'self' data:",
     "connect-src 'self'",
-    // HTML artifacts' frame documents, served by purr itself (`artifact-frame/:token`).
+    // HTML artifacts' frame documents, served by purr itself (`artifact-frame/:token`). This is
+    // also the wall against an artifact frame navigating itself to an external page (spec §5.6):
+    // browsers check a child frame's every navigation against it, so a late or mid-parse
+    // navigation the frame's second-`load` guard never sees is still refused. Never widen it.
     "frame-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
@@ -8595,7 +8598,9 @@ export const startServer = async ({
    * asked of GitHub.
    */
   const answerArtifactFrame = (res: ServerResponse, named: FrameToken): void => {
-    const stored = artifacts.body(named.fingerprint);
+    // Looked up in the token's own change only: another PR's version is "expired", like an
+    // evicted one, and never says it exists elsewhere.
+    const stored = artifacts.body(named.change, named.fingerprint);
     if (stored === undefined || stored.id !== named.key) {
       res.writeHead(410, { "content-type": "text/html; charset=utf-8", ...ARTIFACT_FRAME_HEADERS });
       res.end(ARTIFACT_FRAME_EXPIRED_HTML);
