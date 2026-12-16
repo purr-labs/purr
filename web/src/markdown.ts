@@ -905,76 +905,80 @@ const soleImage = (tokens: readonly Token[]): Token | null => {
   return image;
 };
 
-/** A shape the document matched: its two images, or null when it is broken. */
+/** A complete pair the document holds: its two images, or null when its pair is ambiguous. */
 type ComparePair = { before: Token; after: Token } | null;
 
 /**
  * Finds a Before/After image pair in two shapes (spec §5.11): (a) headings whose text is exactly
  * "Before" and "After" (any level, case-insensitive), each followed by exactly one image before
  * the next heading; (b) a table whose header row is exactly `Before | After` with one body row
- * of one image per cell. Exactly one matched shape with exactly its two images, or nothing: a
- * second pair, a missing or third image, or a raw-HTML image means no pair. The two image tokens
- * go into the env; the render then gives them their final sources (`imageRule`), which
+ * of one image per cell. Only a complete image pair counts: a heading or table of the shape
+ * without its images (none, a missing, a third or a raw-HTML one) is just a heading or a table,
+ * and neither matches nor cancels another pair. Exactly one complete pair, or nothing: two
+ * complete pairs (a heading pair and a table, more than one complete Before or After heading, or
+ * a table with more than one row of images) mean no pair. A `Before | After` table's images are
+ * the table's own, never counted in the heading section around it. The two image
+ * tokens go into the env; the render then gives them their final sources (`imageRule`), which
  * `renderComment` reads. Runs on the parse the render already does, never a second one.
  */
 const comparePairPlugin = (md: MarkdownItInstance): void => {
   md.core.ruler.push("compare_pair", (state: StateCore): void => {
     const tokens = state.tokens;
     const shapes: ComparePair[] = [];
-    const headings: { before: Token | null; after: Token | null }[] = [];
-    let sawHeadingShape = false;
-    let headingBroken = false;
+    // The tokens of every `Before | After` table, complete or not: its images are the table's,
+    // never a heading section's.
+    const inShapeTable = new Set<Token>();
     for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i]!;
-      if (token.type === "heading_open") {
-        const label = compareLabel(tokens[i + 1]);
-        if (label === null) continue;
-        sawHeadingShape = true;
-        let end = i + 3;
-        while (end < tokens.length && tokens[end]!.type !== "heading_open") end++;
-        const image = soleImage(tokens.slice(i + 3, end));
-        if (image === null) headingBroken = true;
-        headings.push(
-          label === "before" ? { before: image, after: null } : { before: null, after: image },
-        );
-      } else if (token.type === "table_open") {
-        let close = i + 1;
-        while (close < tokens.length && tokens[close]!.type !== "table_close") close++;
-        const table = tokens.slice(i + 1, close);
-        const headCells = [];
-        const rows: Token[][][] = [];
-        let section: "head" | "body" | null = null;
-        for (let k = 0; k < table.length; k++) {
-          const cell = table[k]!;
-          if (cell.type === "thead_open") section = "head";
-          else if (cell.type === "tbody_open") section = "body";
-          else if (cell.type === "tr_open" && section === "body") rows.push([]);
-          else if (cell.type === "th_open" && section === "head") headCells.push(table[k + 1]);
-          else if (cell.type === "td_open" && section === "body") {
-            rows[rows.length - 1]?.push([table[k + 1]!]);
-          }
+      if (tokens[i]!.type !== "table_open") continue;
+      let close = i + 1;
+      while (close < tokens.length && tokens[close]!.type !== "table_close") close++;
+      const table = tokens.slice(i + 1, close);
+      const headCells = [];
+      const rows: Token[][][] = [];
+      let section: "head" | "body" | null = null;
+      for (let k = 0; k < table.length; k++) {
+        const cell = table[k]!;
+        if (cell.type === "thead_open") section = "head";
+        else if (cell.type === "tbody_open") section = "body";
+        else if (cell.type === "tr_open" && section === "body") rows.push([]);
+        else if (cell.type === "th_open" && section === "head") headCells.push(table[k + 1]);
+        else if (cell.type === "td_open" && section === "body") {
+          rows[rows.length - 1]?.push([table[k + 1]!]);
         }
-        if (
-          headCells.length !== 2 ||
-          compareLabel(headCells[0]) !== "before" ||
-          compareLabel(headCells[1]) !== "after"
-        ) {
-          continue;
-        }
-        const [row, ...more] = rows;
-        const before = row?.length === 2 && more.length === 0 ? soleImage(row[0]!) : null;
-        const after = row?.length === 2 && more.length === 0 ? soleImage(row[1]!) : null;
-        shapes.push(before !== null && after !== null ? { before, after } : null);
-        i = close;
       }
+      const shaped =
+        headCells.length === 2 &&
+        compareLabel(headCells[0]) === "before" &&
+        compareLabel(headCells[1]) === "after";
+      if (shaped) {
+        for (const t of table) inShapeTable.add(t);
+        // Complete when every body cell holds its one image: one row is a pair, more are
+        // several pairs (ambiguous). A table missing any image is just a table.
+        const images = rows.map((cells) =>
+          cells.length === 2 ? [soleImage(cells[0]!), soleImage(cells[1]!)] : [null, null],
+        );
+        const [row, ...more] = images;
+        if (row && images.every(([before, after]) => before !== null && after !== null)) {
+          shapes.push(more.length === 0 ? { before: row[0]!, after: row[1]! } : null);
+        }
+      }
+      i = close;
     }
-    if (sawHeadingShape) {
-      const before = headings.filter((h) => h.after === null);
-      const after = headings.filter((h) => h.before === null);
+    // The images of the complete Before and After heading sections.
+    const headings: { before: Token[]; after: Token[] } = { before: [], after: [] };
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i]!.type !== "heading_open") continue;
+      const label = compareLabel(tokens[i + 1]);
+      if (label === null) continue;
+      let end = i + 3;
+      while (end < tokens.length && tokens[end]!.type !== "heading_open") end++;
+      const image = soleImage(tokens.slice(i + 3, end).filter((t) => !inShapeTable.has(t)));
+      if (image !== null) headings[label].push(image);
+    }
+    const { before, after } = headings;
+    if (before.length > 0 && after.length > 0) {
       shapes.push(
-        !headingBroken && before.length === 1 && after.length === 1
-          ? { before: before[0]!.before!, after: after[0]!.after! }
-          : null,
+        before.length === 1 && after.length === 1 ? { before: before[0]!, after: after[0]! } : null,
       );
     }
     const [pair, ...others] = shapes;

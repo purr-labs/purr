@@ -79,6 +79,46 @@ describe("Before/After compare recognition", () => {
     ).toBeUndefined();
   });
 
+  it("only a complete pair counts: a Before | After table without its images neither matches nor cancels", () => {
+    const headingPair = `## Before\n\n![old](${A})\n\n## After\n\n![new](${B})\n`;
+    const textTable = `| Before | After |\n| --- | --- |\n| slow | fast |\n\n`;
+    // Text only: just a table, after the pair (inside its After section) or before it.
+    expect(compareOf(`${headingPair}\n${textTable}`)).toEqual(PAIR);
+    expect(compareOf(`${textTable}${headingPair}`)).toEqual(PAIR);
+    // Partial (one image, one text cell): just a table too.
+    const partialTable = `| Before | After |\n| --- | --- |\n| ![c](${C}) | none |\n\n`;
+    expect(compareOf(`${partialTable}${headingPair}`)).toEqual(PAIR);
+    expect(compareOf(`${headingPair}\n${partialTable}`)).toEqual(PAIR);
+    // A complete image table is a second pair.
+    const imageTable = `| Before | After |\n| --- | --- |\n| ![old](${A}) | ![new](${B}) |\n\n`;
+    expect(compareOf(`${imageTable}${headingPair}`)).toBeUndefined();
+    // Two rows of images are two pairs; with a text row, the table isn't complete.
+    const twoRows = `| Before | After |\n| --- | --- |\n| ![old](${A}) | ![new](${B}) |\n| ![c](${C}) | ![c](${C}) |\n\n`;
+    expect(compareOf(`${twoRows}${headingPair}`)).toBeUndefined();
+    const imageAndTextRows = `| Before | After |\n| --- | --- |\n| ![c](${C}) | ![c](${C}) |\n| slow | fast |\n\n`;
+    expect(compareOf(`${imageAndTextRows}${headingPair}`)).toEqual(PAIR);
+  });
+
+  it("only a complete pair counts: Before / After headings without their images neither match nor cancel", () => {
+    const table = `| Before | After |\n| --- | --- |\n| ![old](${A}) | ![new](${B}) |\n\n`;
+    // A Before heading with no image, or with no After beside it, leaves the table the one pair.
+    expect(compareOf(`${table}## Before\n\nNothing yet.\n\n## After\n\n![c](${C})\n`)).toEqual(
+      PAIR,
+    );
+    expect(compareOf(`${table}## Before\n\n![c](${C})\n`)).toEqual(PAIR);
+    expect(compareOf(`${table}## After\n\n![c](${C})\n![c](${C})\n`)).toEqual(PAIR);
+    // A stray text-only Before heading beside a complete heading pair changes nothing.
+    expect(
+      compareOf(`## Before\n\nIntro.\n\n## Before\n\n![old](${A})\n\n## After\n\n![new](${B})\n`),
+    ).toEqual(PAIR);
+    // Two complete Before sections are ambiguous.
+    expect(
+      compareOf(
+        `## Before\n\n![c](${C})\n\n## Before\n\n![old](${A})\n\n## After\n\n![new](${B})\n`,
+      ),
+    ).toBeUndefined();
+  });
+
   it("a raw-HTML <img> in the shape means no compare, even beside its Markdown image", () => {
     expect(
       compareOf(`## Before\n\n<img src="${A}" alt="old">\n\n## After\n\n![new](${B})\n`),
