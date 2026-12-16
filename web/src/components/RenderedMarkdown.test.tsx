@@ -1,26 +1,83 @@
-import { describe, expect, it } from "vitest";
-import { screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, screen } from "@testing-library/react";
 import { renderWithData, resetUi } from "../test/fixtures.tsx";
 import { followCommentLinkTarget, RenderedMarkdown } from "./RenderedMarkdown.tsx";
+import { useUi } from "../store.ts";
+
+const FOOTNOTE_TEXT = "see[^1]\n\n[^1]: the note";
+
+const block = (testId: string, text: string) => (
+  <RenderedMarkdown text={text} incarnation={null} containerRef={() => {}} data-testid={testId} />
+);
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  window.location.hash = "";
+});
 
 describe("RenderedMarkdown", () => {
   it("renders outside DiffPane, with alerts and footnotes", () => {
     resetUi({ scope: "head", path: null, booted: true });
-    renderWithData(
-      <RenderedMarkdown
-        text={"> [!NOTE]\n> heads up\n\nsee[^1]\n\n[^1]: the note"}
-        incarnation={null}
-        containerRef={() => {}}
-        data-testid="rendered"
-      />,
-    );
+    renderWithData(block("rendered", `> [!NOTE]\n> heads up\n\n${FOOTNOTE_TEXT}`));
     const root = screen.getByTestId("rendered");
     expect(screen.getByText("heads up")).toBeTruthy();
     expect(root.querySelector(".markdown-alert-note")).not.toBeNull();
-    expect(root.querySelector("#user-content-fn1")).not.toBeNull();
+    expect(root.querySelector("li[id^='user-content-fn-']")).not.toBeNull();
   });
 
   it("exports followCommentLinkTarget, a no-op for a conversation target", () => {
     expect(() => followCommentLinkTarget({ kind: "conversation" })).not.toThrow();
+  });
+
+  it("two blocks with [^1] each target their own footnote and backlink", () => {
+    resetUi({ scope: "head", path: null, booted: true });
+    renderWithData(
+      <>
+        {block("a", FOOTNOTE_TEXT)}
+        {block("b", FOOTNOTE_TEXT)}
+      </>,
+    );
+    const a = screen.getByTestId("a");
+    const b = screen.getByTestId("b");
+    const ids = [a, b].map((root) => {
+      const ref = root.querySelector("sup a");
+      const refTarget = ref?.getAttribute("href")?.slice(1) ?? "";
+      const back = root.querySelector("li a[href^='#user-content-fnref-']");
+      const backTarget = back?.getAttribute("href")?.slice(1) ?? "";
+      expect(root.querySelector(`[id="${refTarget}"]`)).not.toBeNull();
+      expect(root.querySelector(`[id="${backTarget}"]`)).toBe(ref);
+      return [refTarget, backTarget];
+    });
+    expect(ids[0]![0]).not.toBe(ids[1]![0]);
+    expect(ids[0]![1]).not.toBe(ids[1]![1]);
+    const every = [...document.querySelectorAll("[id]")].map((n) => n.id);
+    expect(new Set(every).size).toBe(every.length);
+  });
+
+  it("a footnote click scrolls within its block and leaves the hash and the PR alone", () => {
+    resetUi({ scope: "head", path: null, booted: true });
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    const before = useUi.getState();
+    renderWithData(
+      <>
+        {block("a", FOOTNOTE_TEXT)}
+        {block("b", FOOTNOTE_TEXT)}
+      </>,
+    );
+    window.location.hash = "";
+    const b = screen.getByTestId("b");
+    const ref = b.querySelector("sup a")!;
+    expect(fireEvent.click(ref)).toBe(false); // preventDefault was called
+    expect(window.location.hash).toBe("");
+    expect(useUi.getState()).toBe(before);
+    expect(scrolled).toHaveLength(1);
+    expect(scrolled[0]).toBe(b.querySelector("li[id^='user-content-fn-']"));
+    const back = b.querySelector("li a[href^='#user-content-fnref-']")!;
+    fireEvent.click(back);
+    expect(scrolled[1]).toBe(ref.closest("sup")?.querySelector("a"));
+    expect(window.location.hash).toBe("");
   });
 });

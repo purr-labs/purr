@@ -908,24 +908,34 @@ describe("comment markdown parity with file mode", () => {
     expect(markdownFile("> [!WARNING]\n> hi").html).toContain("markdown-alert-warning");
   });
 
-  it("footnotes render with user-content ids and in-page links", () => {
+  it("footnotes render with per-document user-content ids and in-page links", () => {
     const { html } = renderMarkdown("a[^1]\n\n[^1]: b");
-    expect(html).toContain('id="user-content-fn1"');
-    expect(html).toContain('id="user-content-fnref1"');
-    expect(html).toMatch(/href="#user-content-fn1"(?![^>]*target)/);
-    expect(html).toMatch(/href="#user-content-fnref1"(?![^>]*target)/);
+    const doc = /id="user-content-fn-([a-z0-9]{8})-1"/.exec(html)?.[1];
+    expect(doc).toBeDefined();
+    expect(html).toContain(`id="user-content-fnref-${doc}-1"`);
+    expect(html).toMatch(new RegExp(`href="#user-content-fn-${doc}-1"(?![^>]*target)`));
+    expect(html).toMatch(new RegExp(`href="#user-content-fnref-${doc}-1"(?![^>]*target)`));
+  });
+
+  it("two renders never share footnote ids", () => {
+    const docOf = (html: string) => /id="user-content-fn-([a-z0-9]{8})-1"/.exec(html)?.[1];
+    const first = docOf(renderMarkdown("a[^1]\n\n[^1]: b").html);
+    const second = docOf(renderMarkdown("a[^1]\n\n[^1]: b").html);
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    expect(first).not.toBe(second);
   });
 
   it("footnotes render in file mode too, with no target", () => {
     const { html } = markdownFile("a[^1]\n\n[^1]: b");
-    expect(html).toContain('id="user-content-fn1"');
-    expect(html).toMatch(/href="#user-content-fn1"(?![^>]*target)/);
+    expect(html).toMatch(/id="user-content-fn-[a-z0-9]{8}-1"/);
+    expect(html).toMatch(/href="#user-content-fn-[a-z0-9]{8}-1"(?![^>]*target)/);
   });
 
   it("a second reference to a footnote keeps its sub-id", () => {
     const { html } = renderMarkdown("a[^1] b[^1]\n\n[^1]: c");
-    expect(html).toContain('id="user-content-fnref1:1"');
-    expect(html).toContain('href="#user-content-fnref1:1"');
+    expect(html).toMatch(/id="user-content-fnref-[a-z0-9]{8}-1:1"/);
+    expect(html).toMatch(/href="#user-content-fnref-[a-z0-9]{8}-1:1"/);
   });
 
   it("a footnote body is sanitised", () => {
@@ -938,32 +948,45 @@ describe("comment markdown parity with file mode", () => {
   });
 
   it("an in-page link to a non-footnote id keeps its target", () => {
-    expect(renderMarkdown("[x](#user-content-fnx)").html).toContain('target="_blank"');
-    expect(renderMarkdown("[x](#user-content-fn1x)").html).toContain('target="_blank"');
+    for (const id of [
+      "user-content-fnx",
+      "user-content-fn1",
+      "user-content-fn-abcdefg-1",
+      "user-content-fn-abcdefgh1",
+      "user-content-fn-ABCDEFGH-1",
+      "user-content-fn-abcdefgh-1x",
+    ]) {
+      expect(renderMarkdown(`[x](#${id})`).html, id).toContain('target="_blank"');
+    }
   });
 
   it("only footnote-shaped ids survive in raw HTML, beyond the existing user-content slugs", () => {
     const html = renderMarkdown(
       [
-        '<p id="user-content-fn3">a</p>',
-        '<p id="user-content-fnref3:2">b</p>',
-        '<p id="user-content-fn3:x">c</p>',
-        '<p id="user-content-fn3:">d</p>',
-        '<p id="user-content-fn:1">e</p>',
-        '<p id="fn3">f</p>',
-        '<p id="fnref3">g</p>',
-        '<p id="user-content-fn3 x">h</p>',
-        '<p id="body">i</p>',
+        '<p id="user-content-fn-abcd1234-3">a</p>',
+        '<p id="user-content-fnref-abcd1234-3:2">b</p>',
+        '<p id="user-content-fn-abcd1234-3:x">c</p>',
+        '<p id="user-content-fn-abcd1234-3:">d</p>',
+        '<p id="user-content-fn-abcd123-3:1">e</p>',
+        '<p id="fn-abcd1234-3">f</p>',
+        '<p id="fnref-abcd1234-3">g</p>',
+        '<p id="user-content-fn-abcd1234-3 x">h</p>',
+        '<p id="user-content-fn-ABCD1234-3:1">i</p>',
+        '<p id="body">j</p>',
       ].join("\n"),
     ).html;
-    expect(html).toContain('id="user-content-fn3"');
-    expect(html).toContain('id="user-content-fnref3:2"');
-    expect(html).not.toContain("fn3:x");
-    expect(html).not.toContain('fn3:"');
-    expect(html).not.toContain("fn:1");
-    expect(html).not.toContain('id="fn3"');
-    expect(html).not.toContain('id="fnref3"');
-    expect(html).not.toContain("fn3 x");
-    expect(html).not.toContain('id="body"');
+    expect(html).toContain('id="user-content-fn-abcd1234-3"');
+    expect(html).toContain('id="user-content-fnref-abcd1234-3:2"');
+    for (const bad of [
+      "3:x",
+      '3:"',
+      "abcd123-3",
+      'id="fn-',
+      'id="fnref-',
+      "3 x",
+      "ABCD1234",
+      'id="body"',
+    ])
+      expect(html, bad).not.toContain(bad);
   });
 });

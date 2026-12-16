@@ -811,17 +811,32 @@ interface MarkdownParserOptions {
 }
 
 /**
- * Footnote anchors carry GitHub's `user-content-` id prefix, so they pass the
- * sanitizer's id rule and cannot collide with page ids. The plugin builds each
- * id as `fn<name>` / `fnref<name>` around `footnote_anchor_name`, so the prefix
- * is added to the plugin's own output (the footnote text itself is untouched).
+ * Footnote ids are unique per rendered block, as on GitHub (which writes
+ * `user-content-fn-1-<per-document id>`): every comment and artifact on a page
+ * is its own document, so a bare `fn1` would make the second block's `[^1]`
+ * jump to the first block's note. markdown-it-footnote puts `env.docId` into
+ * each anchor name; this gives every render its own.
+ *
+ * The plugin builds each id as `fn<name>` / `fnref<name>`, so the
+ * `user-content-` prefix is added to the plugin's own output (the footnote text
+ * itself is untouched).
  */
+const FOOTNOTE_DOC_ID_LENGTH = 8;
+const newFootnoteDocId = (): string =>
+  Math.random()
+    .toString(36)
+    .slice(2, 2 + FOOTNOTE_DOC_ID_LENGTH)
+    .padEnd(FOOTNOTE_DOC_ID_LENGTH, "0");
+
 const prefixFootnoteIds = (md: MarkdownItInstance): void => {
+  md.core.ruler.push("footnote_doc_id", (state: StateCore): void => {
+    if (typeof state.env.docId !== "string") state.env.docId = newFootnoteDocId();
+  });
   for (const name of ["footnote_ref", "footnote_open", "footnote_anchor"]) {
     const original = md.renderer.rules[name];
     if (!original) continue;
     md.renderer.rules[name] = (...args) =>
-      original(...args).replace(/\b(id|href)="(#?)(fn(?:ref)?\d)/g, '$1="$2user-content-$3');
+      original(...args).replace(/\b(id|href)="(#?)(fn(?:ref)?-)/g, '$1="$2user-content-$3');
   }
 };
 
