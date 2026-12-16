@@ -272,7 +272,7 @@ describe("ArtifactHtml", () => {
     expect(openInBrowser).not.toHaveBeenCalled();
   });
 
-  it("an in-PR blob link navigates without the strip", () => {
+  it("a link to a file in the diff navigates without the strip", () => {
     inThisPr();
     renderHtml();
     const frame = showPreview();
