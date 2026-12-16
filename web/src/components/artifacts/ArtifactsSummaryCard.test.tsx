@@ -125,6 +125,27 @@ describe("ArtifactsSummaryCard", () => {
     expect(screen.getByText("Newest")).toBeTruthy();
   });
 
+  it("without the capability, discovery is never asked (spec §5.3: derived on the client)", async () => {
+    const reads = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => typeof url === "string" && url.includes("/artifacts"));
+    const off = renderCard(
+      undefined,
+      makeSession({ capabilities: capabilitiesWithout("artifacts") }),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(reads()).toEqual([]);
+    off.unmount();
+
+    // The same render with the capability asks: the gate is the capability, not something else.
+    client.clear();
+    renderCard(undefined);
+    await waitFor(() => expect(reads()).not.toEqual([]));
+  });
+
   it("hidden with zero artifacts, on error, and without the capability", async () => {
     const empty = renderCard(makeArtifactsPayload([]));
     expect(screen.queryByRole("region", { name: "Artifacts" })).toBeNull();

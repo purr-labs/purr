@@ -35,7 +35,7 @@ import {
   prOfKey,
 } from "./keys.ts";
 import { useUi } from "../store.ts";
-import { useRoutedPr } from "./session.ts";
+import { useCapability, useRoutedPr } from "./session.ts";
 
 /**
  * Marks the PR's two artifact lists stale (the newest list and every scope's), and only them: a
@@ -152,7 +152,10 @@ const disabledOptions = {
 };
 
 /**
- * Observes `def(pr)` for the routed PR, once its acting answer is known and `enabled` holds.
+ * Observes `def(pr)` for the routed PR, once its acting answer is known, its session says its
+ * provider serves artifacts, and `enabled` holds. Without the capability nothing is asked: the
+ * client derives `unsupported` itself (spec §5.3), so every consumer (the tab, its badge, the
+ * Conversation card) inherits the gate.
  * `keepPrevious` shows the observer's last answer for the same PR while a new key loads
  * (TanStack's keep-previous-data placeholder), so a scope step doesn't empty what is shown.
  */
@@ -164,12 +167,13 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
   const pr = useRoutedPr();
   const client = useQueryClient();
   const account = useActivePrRevision(pr);
+  const offered = useCapability("artifacts");
   const options = useMemo(() => {
     if (!pr) return disabledOptions;
     const query = def(pr);
     return {
       ...query,
-      enabled: enabled && account !== undefined,
+      enabled: enabled && offered && account !== undefined,
       placeholderData: (previous: T | undefined, previousQuery?: { queryKey: QueryKey }) =>
         previousGithubData<T>(client, query.queryKey) ??
         (keepPrevious &&
@@ -178,7 +182,7 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
           ? previous
           : undefined),
     };
-  }, [pr, client, account, enabled, def, keepPrevious]);
+  }, [pr, client, account, offered, enabled, def, keepPrevious]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<T>);
 };
