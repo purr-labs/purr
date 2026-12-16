@@ -160,6 +160,7 @@ export const gitAuth = (
   lease: Lease | null,
   effectiveUrl: string,
   purrConfigPath?: string,
+  baseEnv: NodeJS.ProcessEnv = gitEnv(),
 ): { env: Record<string, string>; args: string[] } => {
   if (!purrConfigPath) {
     throw new Error("purrGitConfig path must be passed explicitly to gitAuth");
@@ -187,7 +188,7 @@ export const gitAuth = (
   }
 
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(gitEnv())) {
+  for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
     if (
       key === "GIT_CONFIG_PARAMETERS" ||

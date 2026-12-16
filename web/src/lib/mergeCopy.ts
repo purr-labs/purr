@@ -340,6 +340,9 @@ export const stackRebaseLines = (
   if (behind.length > limit) {
     lines.push(`and ${behind.length - limit} more`);
   }
+  lines.push(
+    "Purr rebases in a temporary copy and force-pushes the branches together. Rewritten commits are unsigned.",
+  );
   return lines;
 };
 

@@ -1222,7 +1222,7 @@ export const createLocalProvider = ({
         requireCapability(capabilities, "ciAnnotations");
         return mapCheckSuites(commit, []);
       },
-      rebaseStackLayer: async () => {
+      rebaseStack: async () => {
         requireCapability(capabilities, "nativeStacks");
         throw new MergeWriteRefusedError("not_mergeable", "The change is in no stack.");
       },

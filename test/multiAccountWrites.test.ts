@@ -3,6 +3,7 @@
 // admitted client, and is never re-routed: a session of another identity never serves it.
 // Production binds every PR to "default"; these tests bind through the test hook.
 
+import { fakeStackPush } from "./helpers/stackPush.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
@@ -475,59 +476,35 @@ const answerStack = (gh: FakeGitHub, headOid: string): { pin: string } => {
   gh.respondAlways("viewerMergeHeadlineText", stackBox(headOid));
   gh.respondAlways("StackLinearity", STACK_ONE_BEHIND);
   gh.respondAlways("PurrPullRequestStatus", statusAnswer("a".repeat(40)));
-  gh.respondAlways(
-    "query HeadRefOid",
-    JSON.stringify({ data: { node: { target: { oid: "9".repeat(40) } } } }),
-  );
   return { pin: stackPin(headOid) };
 };
 
-const UPDATE_BRANCH_ANSWER = JSON.stringify({
-  data: { updatePullRequestBranch: { clientMutationId: null } },
-});
-
-const isUpdateBranch = (r: FakeRecordedRequest): boolean =>
-  queryOf(r).includes("updatePullRequestBranch");
-
-void test("a stack rebase whose binding moves mid-cascade keeps watching its layers as the identity it was admitted for", async (t) => {
-  const { pr, gh, ref, hook, head, hubotCtx } = await start(t, "purr-writes-cascade-rebind-");
-  const body = answerStack(gh, head.oid);
-  gh.respondWhen("updatePullRequestBranch", UPDATE_BRANCH_ANSWER);
-  // Layer 2's update is held; the binding moves while it is in flight.
-  const gate = gh.respondWhenGated("updatePullRequestBranch", UPDATE_BRANCH_ANSWER);
-  gh.respondAlways("updatePullRequestBranch", UPDATE_BRANCH_ANSWER);
-  const write = send(`${pr}/merge/rebase-stack`, hubotCtx.account.revision(), body);
-  await gate.reached();
-  hook.bind(ref, { userId: "U_octocat" });
-  gate.release();
-  const res = await write;
-  assert.equal(res.status, 200, await res.clone().text());
-  assert.deepEqual(await jsonOf(res), { rebased: [1, 2, 3] });
-  assert.deepEqual(
-    gh
-      .requests()
-      .filter((r) => queryOf(r).includes("query HeadRefOid"))
-      .map((r) => r.login),
-    [hubot.login, hubot.login],
-    "layers 2 and 3 were watched as hubot",
-  );
-});
-
-void test("a stack rebase whose identity is removed mid-cascade stops with account-changed", async (t) => {
-  const { pr, gh, head, hubotCtx } = await start(t, "purr-writes-cascade-removed-");
-  const body = answerStack(gh, head.oid);
-  gh.respondWhen("updatePullRequestBranch", UPDATE_BRANCH_ANSWER);
-  const gate = gh.respondWhenGated("updatePullRequestBranch", UPDATE_BRANCH_ANSWER);
-  gh.respondAlways("updatePullRequestBranch", UPDATE_BRANCH_ANSWER);
-  const write = send(`${pr}/merge/rebase-stack`, hubotCtx.account.revision(), body);
-  await gate.reached();
-  await gh.account.removeIdentity(hubot.userId);
-  gate.release();
-  const res = await write;
-  assert.equal(res.status, 409, await res.clone().text());
-  assert.equal(await codeOf(res), "account-changed");
-  assert.equal(gh.requests().filter(isUpdateBranch).length, 2, "layer 3 was never updated");
-});
+for (const remove of [true, false]) {
+  void test(`a stack rebase ${remove ? "stops if the identity is removed" : "keeps the admitted identity on rebinding"} before push`, async (t) => {
+    const { pr, gh, ref, hook, head, hubotCtx } = await start(t, "purr-writes-stack-");
+    const body = answerStack(gh, head.oid);
+    const pushes = fakeStackPush(hubotCtx.github, async () => {
+      if (remove) await gh.account.removeIdentity(hubot.userId);
+      else hook.bind(ref, { userId: "U_octocat" });
+    });
+    const res = await send(`${pr}/merge/rebase-stack`, hubotCtx.account.revision(), body);
+    if (remove) {
+      assert.equal(res.status, 409, await res.clone().text());
+      assert.equal(await codeOf(res), "account-changed");
+      assert.deepEqual(pushes, []);
+    } else {
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.deepEqual(pushes, [hubot.login]);
+      assert.deepEqual(
+        gh
+          .requests()
+          .filter((r) => queryOf(r).includes("StackLinearity"))
+          .map((r) => r.login),
+        [hubot.login, hubot.login],
+      );
+    }
+  });
+}
 
 void test("a write for a bound identity whose token was refused is refused as signed out and sends nothing", async (t) => {
   const { pr, gh, hubotCtx } = await start(t, "purr-writes-hubot-signed-out-");

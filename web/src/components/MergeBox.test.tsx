@@ -1857,7 +1857,7 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
       expect(startButton()).toHaveProperty("disabled", false);
     });
 
-    it("still refreshes the active PR session when a later stack layer conflicts after rebasing this PR", async () => {
+    it("refreshes the active PR when the atomic push may have succeeded but its reply was lost", async () => {
       const newHead = "8".repeat(40);
       let sessionRefreshed = false;
       fetchSpy = vi.fn<StubbedFetch>((url) => {
@@ -1867,10 +1867,8 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
             status: 409,
             json: () =>
               Promise.resolve({
-                code: "update_conflict",
-                error: "merge conflict between base and head",
-                failedAt: 9,
-                rebased: [fixtureRef.number],
+                code: "outcome_unknown",
+                error: "Could not confirm the atomic push",
               }),
           });
         }
@@ -1915,7 +1913,7 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
       await waitFor(() => {
         expect(sessionRefreshed).toBe(true);
       });
-      expect(useUi.getState().toast?.message).toContain("#9");
+      expect(useUi.getState().toast?.message).toContain("Could not confirm the atomic push");
     });
 
     it("keeps merge start disabled while rebase runs", async () => {
@@ -1967,7 +1965,7 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
               code: "update_conflict",
               error: "merge conflict between base and head",
               failedAt: 2,
-              rebased: [1],
+              rebased: [],
             }),
         }),
       );

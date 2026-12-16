@@ -82,11 +82,6 @@ const elsewhere = (t: TestContext, dir: string) => {
   return { oid, fetchOid };
 };
 
-/** Yields to the event loop until `ready` holds (the batched object check is async). */
-const settleUntil = async (ready: () => boolean): Promise<void> => {
-  for (let i = 0; i < 1000 && !ready(); i++) await new Promise((r) => setImmediate(r));
-};
-
 const looseObject = (dir: string, oid: string): string =>
   join(dir, ".git", "objects", oid.slice(0, 2), oid.slice(2));
 
@@ -206,19 +201,38 @@ void test("a since R the old account could not fetch is fetched again once the a
 void test("a missing replayed tree makes readers wait for the rebuild, never read the gone tree", async (t) => {
   const { dir, p2, session } = p2Session(t);
   const range = { kind: "range", from: p2.merge, to: p2.change3 } as const;
-  const { left } = await ensureScope(session, range);
+  // Hold the actual replay. Counting event loop turns can miss the entire
+  // pending state or race the child process that checks the missing tree.
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let rebuilding = false;
+  const deps = testScopeDeps(session, {
+    mergeTree: async (...args) => {
+      if (rebuilding) {
+        entered.resolve();
+        await gate.promise;
+      }
+      return defaultPrRelativeDeps.mergeTree(...args);
+    },
+  });
+  const { left } = await ensureScope(session, range, deps);
   rmSync(looseObject(dir, left));
-  const rebuilding = ensureScopes(session, [range]);
-  await settleUntil(() => entryStateOf(session, range) !== "settled");
-  assert.equal(entryStateOf(session, range), "pending");
-  await assert.rejects(
-    () => resolvedScope(session, `${p2.merge}..${p2.change3}`),
-    ScopeNotResolvedError,
-  );
-  await rebuilding;
-  assert.equal(entryStateOf(session, range), "settled");
+  rebuilding = true;
+  const rebuilt = ensureScopes(session, [range], deps);
+  try {
+    await Promise.race([entered.promise, rebuilt]);
+    assert.equal(entryStateOf(session, range, deps), "pending");
+    await assert.rejects(
+      () => resolvedScope(session, `${p2.merge}..${p2.change3}`, deps),
+      ScopeNotResolvedError,
+    );
+  } finally {
+    gate.resolve();
+    await rebuilt;
+  }
+  assert.equal(entryStateOf(session, range, deps), "settled");
   assert.equal(
-    (await resolvedScope(session, `${p2.merge}..${p2.change3}`)).left,
+    (await resolvedScope(session, `${p2.merge}..${p2.change3}`, deps)).left,
     left,
     "the replay is deterministic",
   );

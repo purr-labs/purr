@@ -1227,6 +1227,7 @@ const fullStackLayer = (
     id: `PR_${pullRequest.number}`,
     headRefOid: `${pullRequest.number}`.padEnd(40, "0"),
     state: "OPEN",
+    isCrossRepository: false,
     isDraft: false,
     mergeStateStatus: "CLEAN",
     headRefName: `branch-${pullRequest.number}`,
@@ -1278,9 +1279,19 @@ void test("stackRebase offer matrix (design §3)", () => {
   assert.equal(
     offered.pin,
     stackRebasePin([
-      { number: 1, headRefOid: "1".padEnd(40, "0"), baseRefName: "main" },
-      { number: 2, headRefOid: "2".padEnd(40, "0"), baseRefName: "branch-1" },
-      { number: 3, headRefOid: "3".padEnd(40, "0"), baseRefName: "branch-2" },
+      { number: 1, headRefOid: "1".padEnd(40, "0"), headRefName: "branch-1", baseRefName: "main" },
+      {
+        number: 2,
+        headRefOid: "2".padEnd(40, "0"),
+        headRefName: "branch-2",
+        baseRefName: "branch-1",
+      },
+      {
+        number: 3,
+        headRefOid: "3".padEnd(40, "0"),
+        headRefName: "branch-3",
+        baseRefName: "branch-2",
+      },
     ]),
   );
 
@@ -1302,6 +1313,12 @@ void test("stackRebase offer matrix (design §3)", () => {
 
   // 6. Off when mergeDisabled
   assert.equal(stackRebaseOfferFor({ ...baseInput, mergeDisabled: true }), null);
+
+  const fork = fullStackLayer(2, { number: 2, isCrossRepository: true });
+  assert.equal(
+    stackRebaseOfferFor({ ...baseInput, unmergedLayers: [unmerged[0]!, fork, unmerged[2]!] }),
+    null,
+  );
 
   // 7. Off when a layer is closed
   const closedLayer = fullStackLayer(2, { number: 2, state: "CLOSED" });
@@ -1347,8 +1364,13 @@ void test("stackRebase offer matrix (design §3)", () => {
 
 void test("stackRebasePin ignores behindBy and changes with a head or base", () => {
   const baseLayers = [
-    { number: 1, headRefOid: "1".padEnd(40, "0"), baseRefName: "main" },
-    { number: 2, headRefOid: "2".padEnd(40, "0"), baseRefName: "branch-1" },
+    { number: 1, headRefOid: "1".padEnd(40, "0"), headRefName: "branch-1", baseRefName: "main" },
+    {
+      number: 2,
+      headRefOid: "2".padEnd(40, "0"),
+      headRefName: "branch-2",
+      baseRefName: "branch-1",
+    },
   ];
   const pin1 = stackRebasePin(baseLayers);
 
@@ -1362,6 +1384,8 @@ void test("stackRebasePin ignores behindBy and changes with a head or base", () 
   // Pin changes with baseRefName
   const retargeted = [baseLayers[0]!, { ...baseLayers[1]!, baseRefName: "other-branch" }];
   assert.notEqual(stackRebasePin(retargeted), pin1);
+  const renamedHead = [baseLayers[0]!, { ...baseLayers[1]!, headRefName: "new-destination" }];
+  assert.notEqual(stackRebasePin(renamedHead), pin1);
 });
 
 void test("stackRebaseCandidate pre-checks candidate eligibility", () => {

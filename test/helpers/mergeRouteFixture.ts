@@ -222,6 +222,7 @@ export const stackLayers = (head1: string) =>
       id: n === 1 ? "PR_smoke1" : `PR_smoke${n}`,
       number: n,
       state: "OPEN",
+      isCrossRepository: false,
       isDraft: false,
       mergeStateStatus: "CLEAN",
       headRefOid: n === 1 ? head1 : String(n).repeat(40),
@@ -247,6 +248,7 @@ export const stackPin = (head1: string): string =>
     stackLayers(head1).map(({ pullRequest: p }) => ({
       number: p.number,
       headRefOid: p.headRefOid,
+      headRefName: p.headRefName,
       baseRefName: p.baseRefName,
     })),
   );
@@ -255,9 +257,9 @@ export const stackPin = (head1: string): string =>
 export const STACK_ONE_BEHIND = JSON.stringify({
   data: {
     repository: {
-      l0: { compare: { behindBy: 1 } },
-      l1: { compare: { behindBy: 0 } },
-      l2: { compare: { behindBy: 0 } },
+      l0: { compare: { aheadBy: 1, behindBy: 1 } },
+      l1: { compare: { aheadBy: 1, behindBy: 0 } },
+      l2: { compare: { aheadBy: 1, behindBy: 0 } },
     },
   },
 });
