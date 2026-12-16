@@ -105,6 +105,15 @@ enum Navigation {
     Deny,
 }
 
+/// Whether a navigation of a frame stays in the window. wry reports subframe
+/// navigations here too (macOS, Linux), so an artifact's frame must never be
+/// able to hand a URL to the OS browser without a click: anything but `Allow`
+/// is simply refused. Only new-window requests (`target="_blank"`,
+/// `openInBrowser`) open the OS browser.
+fn stays_in_window(url: &Url, port: u16) -> bool {
+    navigation(url, port) == Navigation::Allow
+}
+
 /// An explicit allowlist. In the window: the splash page, `about:blank`, and the
 /// server's own origin `http://127.0.0.1:<port>` (once there is a port). Web and
 /// `mailto:` links go to the OS. Everything else (`file:`, `javascript:`, `data:`,
@@ -574,14 +583,7 @@ fn main() {
                 })
                 .on_navigation(move |url| {
                     let port = on_navigation.state::<Server>().port();
-                    match navigation(url, port) {
-                        Navigation::Allow => true,
-                        Navigation::OpenExternally => {
-                            let _ = on_navigation.opener().open_url(url.as_str(), None::<&str>);
-                            false
-                        }
-                        Navigation::Deny => false,
-                    }
+                    stays_in_window(url, port)
                 })
                 // `target="_blank"` links: the default browser, never a second
                 // webview, and nothing the policy denies (a link to the server's
@@ -647,6 +649,20 @@ mod tests {
 
     fn nav(url: &str, port: u16) -> Navigation {
         navigation(&Url::parse(url).unwrap(), port)
+    }
+
+    #[test]
+    fn frame_initiated_external_navigation_is_denied_not_opened() {
+        let stays = |url: &str, port: u16| stays_in_window(&Url::parse(url).unwrap(), port);
+        assert!(!stays("https://example.com/", 4321));
+        assert!(!stays("mailto:a@example.com", 4321));
+        assert!(!stays("http://127.0.0.1:9999/", 4321));
+        assert!(stays("http://127.0.0.1:4321/", 4321));
+        // The new-window policy is unchanged: it still hands the URL to the OS.
+        assert_eq!(
+            nav("https://github.com/faux-org/demo", 4321),
+            OpenExternally
+        );
     }
 
     #[test]
