@@ -27,7 +27,15 @@ import {
 import { Button, Chip, ChipButton, EmptyState, IconButton, Menu, Notice } from "@/ui";
 import { selectCommit } from "../../actions.ts";
 import { ApiError, incarnationOf } from "../../api.ts";
-import { headRelation, missingEvidence, relationSentence, shortOid } from "../../lib/artifacts.ts";
+import {
+  hasText,
+  headRelation,
+  missingEvidence,
+  newerPushSentence,
+  shortOid,
+  shownVersion,
+  type ArtifactWhich,
+} from "../../lib/artifacts.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
 import { useArtifactContent, useArtifactListsFetching } from "../../queries/artifacts.ts";
@@ -37,7 +45,7 @@ import { ArtifactByline } from "./ArtifactList.tsx";
 import { ArtifactHtml } from "./ArtifactHtml.tsx";
 import { ArtifactMarkdown } from "./ArtifactMarkdown.tsx";
 
-export type ArtifactWhich = "selected" | "newest";
+export type { ArtifactWhich };
 
 const readerRecipe = sva({
   slots: [
@@ -180,10 +188,6 @@ const commitIconClass = css({ flex: "none" });
 
 const menuLayerClass = css({ zIndex: "popoverLayer" });
 
-/** The version the reader shows: the commit's own (else, as missing evidence, the newest). */
-export const shownRef = (artifact: ArtifactSummary, which: ArtifactWhich): ArtifactVersionRef =>
-  which === "newest" ? artifact.newest : (artifact.selected ?? artifact.newest);
-
 /** Copies `text` and says how it went, in the words `done` and `failed`. */
 const copyWithToast = async (text: string, done: string, failed: string): Promise<void> => {
   const copied = await copyToClipboard(text);
@@ -211,13 +215,11 @@ type ContentAnswer = NonNullable<ReturnType<typeof useArtifactContent>["data"]>;
 
 /**
  * A loaded version's raw text, whole however little of it is rendered; null when it has none,
- * an empty or blank body included (`ContentBody`'s "This artifact is empty.").
+ * an empty or blank body or source included ("This artifact is empty.", `hasText`).
  */
 const rawText = (data: ContentAnswer): string | null => {
-  if (data.format === "markdown")
-    return data.body !== null && /\S/.test(data.body) ? data.body : null;
-  if (data.format === "html") return data.source;
-  return null;
+  const text = data.format === "markdown" ? data.body : data.format === "html" ? data.source : null;
+  return hasText(text) ? text : null;
 };
 
 /**
@@ -248,7 +250,7 @@ const ContentBody = memo(function ContentBody({
   }
   if (data.tooLarge) return <GithubNotice text="Too large to show here" webUrl={webUrl} />;
   if (data.format === "markdown") {
-    return data.body === null || !/\S/.test(data.body) ? (
+    return !hasText(data.body) ? (
       <EmptyState compact>This artifact is empty.</EmptyState>
     ) : (
       <ArtifactMarkdown
@@ -430,15 +432,18 @@ const ReaderBody = ({
   const { error } = query;
   const data = query.data?.fingerprint === version.fingerprint ? query.data : undefined;
   const { selected, newest, webUrl } = artifact;
-  // Muted while the words come from another scope's list (see `ArtifactList`'s `stale`), or a
-  // swap is pending.
+  // Everything that describes the shown version (its relation, the notices and the body) is
+  // muted and marked stale while the words come from another scope's list (see `ArtifactList`'s
+  // `stale`), or a swap is pending (spec §5.4).
   const muted = stale || swapping;
+  const staleMark = muted ? "" : undefined;
+  // Missing evidence, or that the commit's version couldn't be loaded (`missingEvidence`).
   const missing =
     which === "selected" && selected === null ? missingEvidence(artifact, payload) : null;
   // A newer push's sentence ("… · Refresh to review it"), where the relation's words were before.
   const upstream =
     missing === null && version.relation === "newer-upstream" && version.revision !== null
-      ? relationSentence(version, payload)
+      ? newerPushSentence(version.revision)
       : null;
   // Only when the row's version is not the newest: a row with no version (missing evidence)
   // already shows its newest, so there is nothing newer to view.
@@ -485,7 +490,7 @@ const ReaderBody = ({
           {/* Not a heading: the title's heading is the switcher's. */}
           <div className={classes.head}>
             <span className={classes.version}>{versionLabel(data)}</span>
-            <div className={classes.relation} data-stale={muted ? "" : undefined}>
+            <div className={classes.relation} data-stale={staleMark}>
               <HeadRelationView version={version} payload={payload} />
             </div>
             <div className={classes.headActions}>
@@ -506,12 +511,12 @@ const ReaderBody = ({
             </div>
           </div>
           {missing !== null && (
-            <div className={classes.notice} data-stale={muted ? "" : undefined}>
+            <div className={classes.notice} data-stale={staleMark}>
               {missing}
             </div>
           )}
           {newerBar && (
-            <div className={classes.notice}>
+            <div className={classes.notice} data-stale={staleMark}>
               <span className={noticeRowClass}>
                 <span>
                   {newest.revision === null
@@ -526,7 +531,7 @@ const ReaderBody = ({
             </div>
           )}
           {upstream !== null && (
-            <div className={classes.notice} data-stale={muted ? "" : undefined}>
+            <div className={classes.notice} data-stale={staleMark}>
               {upstream}
             </div>
           )}
@@ -534,8 +539,8 @@ const ReaderBody = ({
           <div
             className={(flushBody(data) ? flushClasses : classes).content}
             data-artifact-content=""
-            data-stale={swapping ? "" : undefined}
-            aria-busy={swapping || undefined}
+            data-stale={staleMark}
+            aria-busy={muted || undefined}
           >
             {content}
           </div>
@@ -548,8 +553,8 @@ const ReaderBody = ({
 /**
  * The reader for `summary`'s artifact, re-picked by key from `payload` (the list as it stands):
  * a version gone upstream makes the lists read again, and the reader follows what they name; an
- * artifact they no longer list was deleted. `bar`, above it, is handed the title of the version
- * it shows.
+ * artifact a whole list no longer has was deleted (one cut short, `truncated`, says only that it
+ * couldn't be loaded). `bar`, above it, is handed the title of the version it shows.
  */
 export const ArtifactReader = ({
   summary,
@@ -571,7 +576,7 @@ export const ArtifactReader = ({
   bar?: (title: string) => ReactNode;
 }): ReactNode => {
   const current = payload.artifacts.find((a) => a.key === summary.key);
-  const version = useShownVersion(summary.key, shownRef(current ?? summary, which));
+  const version = useShownVersion(summary.key, shownVersion(current ?? summary, which));
   const scrollerRef = useRef<HTMLElement>(null);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
@@ -591,7 +596,12 @@ export const ArtifactReader = ({
             <section ref={scrollerRef} aria-label="Open artifact" className={classes.scroller}>
               <div className={classes.card} data-artifact-card="">
                 <div className={classes.content} data-artifact-content="">
-                  <EmptyState compact>This artifact was deleted.</EmptyState>
+                  {/* Absent from a list cut short says nothing: only a whole list says deleted. */}
+                  <EmptyState compact>
+                    {payload.truncated
+                      ? "Couldn't load this artifact."
+                      : "This artifact was deleted."}
+                  </EmptyState>
                 </div>
               </div>
             </section>
@@ -604,7 +614,7 @@ export const ArtifactReader = ({
             key={current.key}
             artifact={current}
             which={which}
-            current={shownRef(current, which)}
+            current={shownVersion(current, which)}
             version={version}
             payload={payload}
             stale={stale}

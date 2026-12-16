@@ -21,7 +21,8 @@ export type ArtifactGroupId =
   | "pr-wide"
   | "other-commit"
   | "newer-upstream"
-  | "missing";
+  | "missing"
+  | "unloaded";
 
 /** The list's groups, in the order they show. */
 const GROUP_ORDER: readonly ArtifactGroupId[] = [
@@ -30,6 +31,7 @@ const GROUP_ORDER: readonly ArtifactGroupId[] = [
   "other-commit",
   "newer-upstream",
   "missing",
+  "unloaded",
 ];
 
 export const ARTIFACT_GROUP_LABELS: Record<ArtifactGroupId, string> = {
@@ -38,6 +40,8 @@ export const ARTIFACT_GROUP_LABELS: Record<ArtifactGroupId, string> = {
   "other-commit": "Other commits",
   "newer-upstream": "Newer push",
   missing: "No version for this commit",
+  // The commit's list was cut short without this artifact: whether it has a version is unknown.
+  unloaded: "Couldn't load this commit's version",
 };
 
 export interface ArtifactGroup {
@@ -46,9 +50,19 @@ export interface ArtifactGroup {
   items: ArtifactSummary[];
 }
 
-/** The version a row shows: the commit's own, else the newest. */
-export const shownVersion = (artifact: ArtifactSummary): ArtifactVersionRef =>
-  artifact.selected ?? artifact.newest;
+/** Which of an artifact's versions the reader shows: the commit's, or the newest it was asked for. */
+export type ArtifactWhich = "selected" | "newest";
+
+/**
+ * The version a row (and the reader) shows: the commit's own, else the newest, as missing
+ * evidence when the commit has none, and as the only one known when the commit's list was cut
+ * short without it (`selectedKnown` false). The newest when "View latest version" asked for it.
+ */
+export const shownVersion = (
+  artifact: ArtifactSummary,
+  which: ArtifactWhich = "selected",
+): ArtifactVersionRef =>
+  which === "newest" ? artifact.newest : (artifact.selected ?? artifact.newest);
 
 /** The row's title, as GitHub names the artifact. */
 export const artifactTitle = (artifact: ArtifactSummary): string => shownVersion(artifact).title;
@@ -58,7 +72,7 @@ export const artifactAuthor = (artifact: ArtifactSummary): ArtifactActor | null 
   shownVersion(artifact).createdBy;
 
 const groupOf = (artifact: ArtifactSummary): ArtifactGroupId => {
-  if (artifact.selected === null) return "missing";
+  if (artifact.selected === null) return artifact.selectedKnown ? "missing" : "unloaded";
   const { relation } = artifact.selected;
   return relation === "unknown-commit" ? "other-commit" : relation;
 };
@@ -73,8 +87,9 @@ const byNumber = (a: ArtifactSummary, b: ArtifactSummary): number => {
 
 /**
  * The list in its groups, in `GROUP_ORDER`, each in number order. A row with no version for the
- * commit goes to "No version for this commit"; an unknown commit's to "Other commits". Empty
- * groups are omitted.
+ * commit goes to "No version for this commit", one whose commit list was cut short without it to
+ * "Couldn't load this commit's version"; an unknown commit's to "Other commits". Empty groups are
+ * omitted.
  */
 export const groupArtifacts = (list: readonly ArtifactSummary[]): ArtifactGroup[] => {
   const buckets = new Map<ArtifactGroupId, ArtifactSummary[]>();
@@ -155,7 +170,9 @@ export const relationPill = (ref: ArtifactVersionRef, payload: ArtifactsPayload)
 
 /**
  * What a row with no version for the list's commit says instead of substituting one: "No version
- * for {C} · last published for {newest}". Null for a row that has a version.
+ * for {C} · last published for {newest}"; when the commit's list was cut short without it
+ * (`selectedKnown` false), "Couldn't load this commit's version · last published for {newest}",
+ * since whether the commit has one is unknown. Null for a row that has a version.
  */
 export const missingEvidence = (
   artifact: ArtifactSummary,
@@ -164,39 +181,27 @@ export const missingEvidence = (
   if (artifact.selected !== null) return null;
   const { revision } = artifact.newest;
   const where = revision === null ? "with no associated commit" : `for ${shortOid(revision)}`;
-  return `No version for ${shortOid(payload.commit)} · last published ${where}`;
+  return artifact.selectedKnown
+    ? `No version for ${shortOid(payload.commit)} · last published ${where}`
+    : `Couldn't load this commit's version · last published ${where}`;
 };
 
+/** A newer push's sentence in the reader (spec §5.2), for a `newer-upstream` version at `revision`. */
+export const newerPushSentence = (revision: string): string =>
+  `For a newer push (${shortOid(revision)}) · Refresh to review it`;
+
 /**
- * The reader's relation sentence for `ref`, judged against the list's commit (spec §5.2): GitHub's
- * version-bar wording when the commit is the displayed head, "From {short}" for an older one. The
- * commit's own version, off the displayed head, says how far behind the head it was generated.
+ * Whether an artifact's text has anything to show or copy: an empty or blank body is "This
+ * artifact is empty.", with no Copy contents, whatever its format.
  */
-export const relationSentence = (ref: ArtifactVersionRef, payload: ArtifactsPayload): string => {
-  const atHead = payload.commit === payload.displayedHead;
-  if (ref.revision === null) {
-    if (ref.relation !== "this-commit") return "No associated commit";
-    return atHead ? "Current commit" : "This commit";
-  }
-  const short = shortOid(ref.revision);
-  const behind = (n: number | null): string => (n === null ? "" : ` (${commits(n)} behind)`);
-  const words: Record<ArtifactVersionRef["relation"], () => string> = {
-    "this-commit": () =>
-      atHead ? "Current commit" : `Generated on ${short}${behind(ref.commitsBehind)}`,
-    "pr-wide": () => "No associated commit",
-    "other-commit": () =>
-      atHead ? `Generated on ${short}${behind(ref.commitsBehind)}` : `From ${short}`,
-    "newer-upstream": () => `For a newer push (${short}) · Refresh to review it`,
-    "unknown-commit": () => `Generated on ${short}`,
-  };
-  return words[ref.relation]();
-};
+export const hasText = (text: string | null | undefined): text is string =>
+  text !== null && text !== undefined && /\S/.test(text);
 
 /**
  * The reader card's head: §5.2's relation in compact form (spec §5.4, F10). `label` is its words;
  * `commit` a sha shown as a chip, a button selecting that commit's scope when `reviewable` (the
- * commit is in the session and not the one the list was judged against); `behind` the "(n commits
- * behind)" `relationSentence` would give.
+ * commit is in the session and not the one the list was judged against); `behind` "(n commits
+ * behind)" where §5.2's wording gives a count.
  */
 export interface HeadRelation {
   label: string | null;

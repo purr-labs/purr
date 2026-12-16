@@ -29,6 +29,7 @@ import {
 import {
   FRAME_ALLOW,
   frameLinkAction,
+  hasText,
   parseFrameMessage,
   type ColorScheme,
   type FrameLinkAction,
@@ -142,7 +143,7 @@ const HtmlSource = ({ source }: { source: string }): ReactNode => {
     () => (lines === null ? null : lines.map((line) => sanitizeHtml(line)).join("\n")),
     [lines],
   );
-  if (!/\S/.test(source)) return <EmptyState compact>This artifact is empty.</EmptyState>;
+  if (!hasText(source)) return <EmptyState compact>This artifact is empty.</EmptyState>;
   return (
     <div className="comment-body">
       {html === null ? (

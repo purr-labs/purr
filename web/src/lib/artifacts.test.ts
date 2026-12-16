@@ -15,9 +15,11 @@ import {
   missingEvidence,
   parseFrameMessage,
   relationPill,
-  relationSentence,
   headRelation,
+  hasText,
+  newerPushSentence,
   shortOid,
+  shownVersion,
 } from "./artifacts.ts";
 
 const C = "c1f7f3f0000000000000000000000000000000000".slice(0, 40);
@@ -52,6 +54,17 @@ describe("groupArtifacts", () => {
       ["other-commit", "Other commits", ["o", "u"]],
       ["newer-upstream", "Newer push", ["n"]],
       ["missing", "No version for this commit", ["m"]],
+    ]);
+  });
+
+  it("a row whose commit list was cut short without it is never 'No version for this commit'", () => {
+    const list = [
+      makeArtifact({ key: "c", number: 2, selected: null, selectedKnown: false }),
+      makeArtifact({ key: "m", number: 1, selected: null }),
+    ];
+    expect(groupArtifacts(list).map((g) => [g.id, g.label, g.items.map((a) => a.key)])).toEqual([
+      ["missing", "No version for this commit", ["m"]],
+      ["unloaded", "Couldn't load this commit's version", ["c"]],
     ]);
   });
 
@@ -142,6 +155,12 @@ describe("missingEvidence", () => {
   it("says nothing for a row that has a version", () => {
     expect(missingEvidence(makeArtifact({ selected: at("this-commit") }), payload)).toBeNull();
   });
+  it("a commit list cut short without the artifact claims no missing version", () => {
+    const a = makeArtifact({ selected: null, selectedKnown: false, newest: at("other-commit") });
+    expect(missingEvidence(a, payload)).toBe(
+      "Couldn't load this commit's version · last published for 0ef5e5f",
+    );
+  });
 });
 
 describe("shortOid", () => {
@@ -150,39 +169,28 @@ describe("shortOid", () => {
   });
 });
 
-describe("relationSentence", () => {
-  const atHead = makeArtifactsPayload([], { commit: HEAD, displayedHead: HEAD });
-  const older = makeArtifactsPayload([], { commit: C, displayedHead: HEAD });
-  const behind = (n: number | null) =>
-    makeArtifactVersion({ relation: "other-commit", revision: OLD, commitsBehind: n });
-
-  it("relationSentence: '(3 commits behind)', '(1 commit behind)', newer push, unknown", () => {
-    expect(relationSentence(behind(3), atHead)).toBe("Generated on 0ef5e5f (3 commits behind)");
-    expect(relationSentence(behind(1), atHead)).toBe("Generated on 0ef5e5f (1 commit behind)");
-    expect(relationSentence(at("newer-upstream"), atHead)).toBe(
-      "For a newer push (0ef5e5f) · Refresh to review it",
-    );
-    expect(relationSentence(at("unknown-commit"), atHead)).toBe("Generated on 0ef5e5f");
+describe("newerPushSentence", () => {
+  it("names the push and says to refresh", () => {
+    expect(newerPushSentence(OLD)).toBe("For a newer push (0ef5e5f) · Refresh to review it");
   });
+});
 
-  it("an unknown count omits it; an older commit reads 'From'", () => {
-    expect(relationSentence(behind(null), atHead)).toBe("Generated on 0ef5e5f");
-    expect(relationSentence(behind(3), older)).toBe("From 0ef5e5f");
+describe("hasText", () => {
+  it("is false for nothing, an empty body and a blank one", () => {
+    for (const text of [null, undefined, "", "  \n\t "]) expect(hasText(text)).toBe(false);
+    expect(hasText(" <p>x</p> ")).toBe(true);
   });
+});
 
-  it("the commit's own version and a PR-wide one", () => {
-    expect(relationSentence(at("this-commit", { revision: HEAD }), atHead)).toBe("Current commit");
-    expect(relationSentence(at("this-commit", { revision: C, commitsBehind: 3 }), older)).toBe(
-      "Generated on c1f7f3f (3 commits behind)",
-    );
-    expect(relationSentence(at("this-commit", { revision: C, commitsBehind: 1 }), older)).toBe(
-      "Generated on c1f7f3f (1 commit behind)",
-    );
-    expect(relationSentence(at("this-commit", { revision: C, commitsBehind: null }), older)).toBe(
-      "Generated on c1f7f3f",
-    );
-    expect(relationSentence(at("pr-wide", { revision: null }), atHead)).toBe(
-      "No associated commit",
+describe("shownVersion", () => {
+  it("the commit's own, else the newest; the newest when asked for", () => {
+    const own = at("this-commit");
+    const newest = at("other-commit");
+    expect(shownVersion(makeArtifact({ selected: own, newest }))).toBe(own);
+    expect(shownVersion(makeArtifact({ selected: own, newest }), "newest")).toBe(newest);
+    expect(shownVersion(makeArtifact({ selected: null, newest }))).toBe(newest);
+    expect(shownVersion(makeArtifact({ selected: null, selectedKnown: false, newest }))).toBe(
+      newest,
     );
   });
 });

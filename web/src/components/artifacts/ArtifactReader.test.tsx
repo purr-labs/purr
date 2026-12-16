@@ -355,6 +355,41 @@ describe("ArtifactReader", () => {
     expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
   });
 
+  it("a commit list cut short without the artifact: couldn't load its version, never missing evidence", async () => {
+    const summary = makeArtifact({
+      selected: null,
+      selectedKnown: false,
+      newest: makeArtifactVersion({ fingerprint: FP_NEW, relation: "pr-wide", revision: null }),
+    });
+    renderReader(summary, {
+      payload: makeArtifactsPayload([summary], {
+        commit: "c1f7f3f".padEnd(40, "0"),
+        truncated: true,
+      }),
+      content: [markdownContent(FP_NEW, "Newest body")],
+    });
+    expect(await screen.findByText("Newest body")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Couldn't load this commit's version · last published with no associated commit",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/^No version for/)).toBeNull();
+  });
+
+  it("an artifact absent from a list cut short couldn't be loaded; only a whole list says deleted", () => {
+    const summary = twoVersions();
+    for (const [truncated, words, not] of [
+      [true, "Couldn't load this artifact.", "This artifact was deleted."],
+      [false, "This artifact was deleted.", "Couldn't load this artifact."],
+    ] as const) {
+      const view = renderReader(summary, { payload: makeArtifactsPayload([], { truncated }) });
+      expect(screen.getByText(words)).toBeTruthy();
+      expect(screen.queryByText(not)).toBeNull();
+      view.unmount();
+    }
+  });
+
   it("while another scope's list stands in, the list-worded notices are muted with the relation", () => {
     const missing = makeArtifact({
       selected: null,
@@ -382,6 +417,25 @@ describe("ArtifactReader", () => {
       expect(screen.getByText("Newer push").closest("[data-stale]")).not.toBeNull();
       view.unmount();
     }
+  });
+
+  it("while another scope's list stands in, the body and the View latest bar are muted too", async () => {
+    const summary = twoVersions();
+    renderWithData(
+      <ArtifactReader
+        summary={summary}
+        which="selected"
+        payload={makeArtifactsPayload([summary])}
+        stale
+        onClose={vi.fn()}
+        onShow={vi.fn()}
+      />,
+      { client, artifacts: { content: [markdownContent(FP_SEL, "Old report")] } },
+    );
+    const body = await screen.findByText("Old report");
+    expect(body.closest("[data-stale]")).not.toBeNull();
+    expect(body.closest("[aria-busy]")).not.toBeNull();
+    expect(screen.getByText(/^A newer version exists/).closest("[data-stale]")).not.toBeNull();
   });
 
   it("commit chip selects the commit scope", async () => {
@@ -572,6 +626,28 @@ describe("ArtifactReader", () => {
       expect(await screen.findByText("This artifact is empty.")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Copy contents" })).toBeNull();
       expect(screen.getByRole("button", { name: "More artifact actions" })).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it("no Copy contents for an empty or blank HTML source, as for Markdown", async () => {
+    const same = makeArtifactVersion({ fingerprint: FP_SEL, title: "Visual diff" });
+    for (const source of ["", " \n\t "]) {
+      const view = renderReader(makeArtifact({ format: "html", selected: same, newest: same }), {
+        content: [
+          {
+            key: "art1",
+            fingerprint: FP_SEL,
+            version: 1,
+            tooLarge: false,
+            format: "html",
+            source,
+            previewToken: "tok-1",
+          },
+        ],
+      });
+      expect(await screen.findByText("Version 1")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Copy contents" })).toBeNull();
       view.unmount();
     }
   });
