@@ -15,6 +15,7 @@ import {
 } from "./stackRepository.ts";
 
 interface BaseEvent {
+  currentRefName?: string;
   ref?: { name: string } | null;
   beforeCommit?: { oid: string } | null;
   afterCommit?: { oid: string } | null;
@@ -37,7 +38,10 @@ async function* baseEvents(writer: StackWriter, layer: MergeStackLayer, signal: 
       node(id:$id){ ... on PullRequest {
         timelineItems(last:20,before:$before,itemTypes:[BASE_REF_FORCE_PUSHED_EVENT,BASE_REF_CHANGED_EVENT]){
           pageInfo{hasPreviousPage startCursor}
-          nodes{ ... on BaseRefForcePushedEvent {ref{name} beforeCommit{oid} afterCommit{oid}} }
+          nodes{
+            ... on BaseRefForcePushedEvent {ref{name} beforeCommit{oid} afterCommit{oid}}
+            ... on BaseRefChangedEvent {currentRefName}
+          }
         }
       }}
     }`,
@@ -99,6 +103,12 @@ async function layerBase(
   let cutoff: string | undefined;
   let expected: string | undefined;
   for await (const event of baseEvents(writer, layer, git.signal)) {
+    // Events before a retarget describe a different parent. A retarget
+    // alone supplies no commit identity and cannot complete a broken chain.
+    if (event?.currentRefName !== undefined) {
+      if (!cutoff || event.currentRefName !== layer.baseName) throw unknownBase(layer);
+      break;
+    }
     const before = event?.beforeCommit?.oid;
     const after = event?.afterCommit?.oid;
     if (
@@ -110,11 +120,15 @@ async function layerBase(
     )
       throw unknownBase(layer);
     const present = await available(git, before);
-    const fork = present
-      ? await git.run("merge-base", "--all", head, before)
-      : await writer.mergeBaseFor(repo, before, head);
-    if (!fork || !oidPattern.test(fork)) throw unknownBase(layer);
-    forks.add(fork);
+    // Multiple historical merge bases are constraints, never competing
+    // choices for the replay boundary. Each must pass the same check.
+    const intersections = present
+      ? (await git.run("merge-base", "--all", head, before)).split("\n")
+      : [await writer.mergeBaseFor(repo, before, head)];
+    for (const fork of intersections) {
+      if (!fork || !oidPattern.test(fork)) throw unknownBase(layer);
+      forks.add(fork);
+    }
 
     if (cutoff) continue;
     if (expected) {
@@ -126,7 +140,7 @@ async function layerBase(
         continue;
       }
     }
-    if (present && fork === before) cutoff = before;
+    if (present && intersections.length === 1 && intersections[0] === before) cutoff = before;
     else expected = before;
   }
   if (!cutoff && expected) throw unknownBase(layer);

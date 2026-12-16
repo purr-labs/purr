@@ -206,7 +206,7 @@ void test("a normal retarget without a known cutoff stops the replay", async (t)
   git("switch", "-q", "lower");
   layers[0]!.headOid = commit("extra", "new parent change");
   git("switch", "-q", "main");
-  answerHistory(gh, "PR2", { __typename: "BaseRefChangedEvent" });
+  answerHistory(gh, "PR2", { currentRefName: "lower" });
   await assert.rejects(run(), { code: "not_mergeable", failedAt: 2 });
   assert.deepEqual(pushes, []);
 });
@@ -428,5 +428,64 @@ for (const cached of [true, false]) {
       );
     await assert.rejects(run(undefined, cache), { code: "not_mergeable", failedAt: 1 });
     assert.deepEqual(pushes, []);
+  });
+}
+
+void test("a verified parent rewrite stops at the retarget to that parent", async (t) => {
+  const { git, run, layers, lower, gh } = await fixture(t);
+  git("switch", "-q", "lower");
+  git("rebase", "-q", "main");
+  const rewritten = git("rev-parse", "HEAD");
+  layers[0]!.headOid = rewritten;
+  git("switch", "-q", "main");
+  answerHistory(
+    gh,
+    "PR2",
+    { __typename: "BaseRefChangedEvent", previousRefName: "other", currentRefName: "lower" },
+    rewrite(lower, rewritten),
+  );
+  assert.deepEqual(await run(), [2]);
+  assert.equal(git("rev-parse", "upper^"), rewritten);
+  assert.equal(git("log", "--format=%s", "lower..upper"), "child");
+});
+
+for (const coversBoth of [true, false]) {
+  void test(`a historical criss-cross with ${coversBoth ? "both forks covered" : "one fork outside the cutoff"}`, async (t) => {
+    const { git, run, layers, commit, gh, dir, pushes } = await fixture(t);
+    git("switch", "-q", "lower");
+    git("reset", "--hard", "main");
+    const a = commit("a", "left");
+    git("switch", "-qc", "historical", "main");
+    const b = commit("b", "right");
+    git("merge", "-q", "--no-edit", a);
+    const historical = git("rev-parse", "HEAD");
+    git("switch", "-q", "lower");
+    git("merge", "-q", "--no-edit", b);
+    const merged = git("rev-parse", "HEAD");
+    git("switch", "-q", "upper");
+    git("reset", "--hard", merged);
+    layers[1]!.headOid = commit("feature", "child");
+    git("switch", "-q", "lower");
+    const cutoff = coversBoth ? merged : a;
+    git("reset", "--hard", cutoff);
+    layers[0]!.headOid = commit("later", "new parent");
+    git("switch", "-q", "main");
+    assert.deepEqual(
+      new Set(git("merge-base", "--all", "historical", "upper").split("\n")),
+      new Set([a, b]),
+    );
+    answerHistory(gh, "PR2", rewrite(historical, cutoff));
+    const root = join(cacheDir(), "repos");
+    mkdirSync(root, { recursive: true });
+    const cache = join(root, basename(dir));
+    git("clone", "-q", "--bare", "--no-hardlinks", dir, cache);
+    if (!coversBoth) {
+      await assert.rejects(run(undefined, cache), { code: "not_mergeable", failedAt: 2 });
+      assert.deepEqual(pushes, []);
+      return;
+    }
+    assert.deepEqual(await run(undefined, cache), [2]);
+    assert.equal(git("rev-parse", "upper^"), layers[0]!.headOid);
+    assert.equal(git("log", "--format=%s", "lower..upper"), "child");
   });
 }
