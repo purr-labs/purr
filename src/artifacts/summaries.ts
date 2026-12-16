@@ -63,6 +63,20 @@ const refOf = (a: ListedArtifact, ctx: RelationContext): ArtifactVersionRef => (
 });
 
 /**
+ * The later of an artifact's two versions by `updatedAt`; `all`'s on a tie or when either time is
+ * unknown. The lists are cached apart (5 s), so C's can be a generation ahead of `all`'s: its
+ * version is then the newest. A tie keeps `all`'s, so a stale pair corrects itself within the TTL
+ * and a fresh `all` is never overridden.
+ */
+const later = (fromAll: ListedArtifact, fromSelected: ListedArtifact | null): ListedArtifact =>
+  fromSelected !== null &&
+  fromSelected.updatedAt !== null &&
+  fromAll.updatedAt !== null &&
+  Date.parse(fromSelected.updatedAt) > Date.parse(fromAll.updatedAt)
+    ? fromSelected
+    : fromAll;
+
+/**
  * Joins C's list (`selected`; null for discovery) with the `all` list (`newest`) by artifact id.
  * An artifact absent from `selected` has `selected: null` and is still listed. Sorted by number,
  * nulls last.
@@ -78,7 +92,8 @@ export const summarize = (
   const out: ArtifactSummary[] = [];
   for (const id of ids) {
     const sel = selectedById.get(id) ?? null;
-    const latest = newestById.get(id) ?? sel;
+    const fromAll = newestById.get(id);
+    const latest = fromAll ? later(fromAll, sel) : sel;
     if (!latest) continue;
     out.push({
       key: id,

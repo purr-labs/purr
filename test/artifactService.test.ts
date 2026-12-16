@@ -213,3 +213,19 @@ void test("the store's byte bound bounds every body the service's caches hold", 
   );
   assert.equal(again.format === "html" && again.source, first.body);
 });
+
+void test("scoped: a fresh commit list paired with a cached older `all` list offers no older 'latest'", async (t) => {
+  const { service } = serviceOf(t, createArtifactStore());
+  const C = "c".repeat(40);
+  const v1 = art({ commitOid: C, body: "v1", updatedAt: "2026-12-15T19:44:36Z" });
+  const v2 = art({ commitOid: C, body: "v2", updatedAt: "2026-12-15T19:50:00Z" });
+  let published = v1;
+  const ops = opsOf(() => [published]);
+  // Discovery reads (and caches, 5 s) `all` at v1; v2 is then published for C.
+  await service.newest(ops, PR_A, ctx(C));
+  published = v2;
+  const payload = await service.scoped(ops, PR_A, ctx(C));
+  const [summary] = payload.artifacts;
+  assert.equal(summary?.selected?.fingerprint, artifactFingerprint(v2));
+  assert.equal(summary?.newest.fingerprint, artifactFingerprint(v2));
+});

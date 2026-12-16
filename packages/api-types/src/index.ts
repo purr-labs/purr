@@ -1436,6 +1436,10 @@ export interface ArtifactSummary {
   readonly format: ArtifactFormat;
   /** The version for the scope's commit; null when it has none. Always null in the newest list. */
   readonly selected: ArtifactVersionRef | null;
+  /**
+   * The artifact's newest version: the later (by `updatedAt`) of the `all` list's and the scope's,
+   * so a cached `all` list older than the scope's never offers an older version as the latest.
+   */
   readonly newest: ArtifactVersionRef;
   readonly webUrl: string | null;
 }

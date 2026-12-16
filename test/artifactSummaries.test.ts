@@ -208,3 +208,16 @@ void test("relationOf: the displayed head is a session commit even past an incom
   assert.deepEqual(relationOf(HEAD, partial), { relation: "other-commit", commitsBehind: null });
   assert.deepEqual(relationOf(C1, partial), { relation: "other-commit", commitsBehind: 1 });
 });
+
+void test("summarize: a newest list older than C's list never offers an older version as the latest", () => {
+  // Two list generations: `all` read (and cached) at v1, then v2 published for C, then C's list read.
+  const v1 = art(4, C1, { body: "v1", updatedAt: "2026-12-15T01:00:00Z" });
+  const v2 = art(4, C1, { body: "v2", updatedAt: "2026-12-15T02:00:00Z" });
+  const [s] = summarize([v2], [v1], ctx(C1));
+  assert.equal(s!.selected?.fingerprint, artifactFingerprint(v2));
+  assert.equal(s!.newest.fingerprint, artifactFingerprint(v2));
+  // A genuinely newer `all` version (at another commit) still wins.
+  const v3 = art(4, HEAD, { body: "v3", updatedAt: "2026-12-15T03:00:00Z" });
+  const [t] = summarize([v2], [v3], ctx(C1));
+  assert.equal(t!.newest.fingerprint, artifactFingerprint(v3));
+});
