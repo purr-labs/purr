@@ -185,13 +185,15 @@ export async function withStackRepository(
         );
       return result.status === 0;
     };
-    // Comparison depth bounds the current diff, not the ancestry of a
-    // displaced tip. Ask for the missing graph in one authenticated fetch.
-    // No historical trees or blobs are needed to compute merge bases.
+    // Comparison depth supplies the current changes and their trees. A
+    // merge can reach older history through a side parent, and rewritten
+    // tips can be outside the current refs entirely. In either case fetch
+    // the missing ancestry in one authenticated, commit-only request.
     const completeHistory = async (oids: readonly string[]) => {
-      if (!oids.length) return;
       const shallow = async () => (await git("rev-parse", "--is-shallow-repository")) === "true";
       const deepen = await shallow();
+      const tips = [trunk, ...layers.map((layer) => layer.headOid)];
+      if (!oids.length && (!deepen || !(await git("rev-list", "--merges", "-1", ...tips)))) return;
       const missing: string[] = [];
       for (const oid of oids) {
         if (!oidPattern.test(oid))
@@ -208,7 +210,7 @@ export async function withStackRepository(
         ...(deepen ? ["--unshallow"] : []),
         url,
         ...missing,
-        ...(deepen ? [trunk, ...layers.map((l) => l.headOid)] : []),
+        ...(deepen ? tips : []),
       );
       if (result.status !== 0 || (await shallow()))
         throw new MergeWriteRefusedError(

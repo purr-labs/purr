@@ -471,3 +471,32 @@ for (const cached of [false, true]) {
     });
   }
 }
+
+void test("a shallow graft cannot put the old trunk history into the replay of a merged side branch", async (t) => {
+  const { git, commit, run, layers } = await fixture(t);
+  const past = git("rev-parse", "main");
+  for (let i = 0; i < 10; i++) commit("history", String(i));
+  const fork = git("rev-parse", "main");
+  const main = commit("main-change", "new trunk work");
+  git("switch", "-qc", "side", past);
+  for (let i = 0; i < 5; i++) commit("side" + i, "side work " + i);
+  git("switch", "-q", "lower");
+  git("reset", "--hard", fork);
+  commit("feature", "lower work");
+  git("merge", "-q", "--no-edit", "side");
+  layers[0]!.headOid = git("rev-parse", "HEAD");
+  git("switch", "-q", "upper");
+  git("reset", "--hard", "lower");
+  layers[1]!.headOid = commit("child", "upper work");
+  git("switch", "-q", "main");
+  // The comparison includes the merge, the lower change and five side commits.
+  assert.equal(git("rev-list", "--count", "main..lower"), "7");
+  layers[0]!.historyDepth = 8;
+  layers[1]!.historyDepth = 2;
+  const expected = git("merge-tree", "--write-tree", "main", "lower");
+  assert.deepEqual(await run(), [1, 2]);
+  assert.equal(git("rev-parse", "lower^{tree}"), expected);
+  assert.equal(git("rev-list", "--count", "main..lower"), "6");
+  assert.equal(git("merge-base", "main", "lower"), main);
+  assert.equal(git("rev-parse", "upper^"), git("rev-parse", "lower"));
+});
