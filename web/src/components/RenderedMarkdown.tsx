@@ -8,7 +8,7 @@ import {
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from "react";
-import { markdownBlock } from "../markdown.ts";
+import { markdownBlock, type MarkdownRendered } from "../markdown.ts";
 import { useFootnoteBlock } from "../lib/useFootnoteBlock.ts";
 import { goToFileLine, openPrFromText, viewFileAtCommit } from "../actions.ts";
 import {
@@ -130,6 +130,7 @@ export const RenderedMarkdown = ({
   containerRef,
   onToggleTask,
   labelVideoLinks = false,
+  withCompare,
   ...rest
 }: {
   text: string;
@@ -140,18 +141,26 @@ export const RenderedMarkdown = ({
   onToggleTask?: ((next: string) => Promise<boolean>) | undefined;
   /** Word bare user-attachment videos as links (`MarkdownBlockOptions`); artifacts only. */
   labelVideoLinks?: boolean;
+  /**
+   * Artifacts only (spec §5.11): look for a Before/After image pair in this render and lay the
+   * block out with it. Gets the rendered block (keep it mounted: it owns the image listeners),
+   * the pair with the sources this render gave it, and `retryImage` for those sources.
+   */
+  withCompare?: CompareLayout | undefined;
 } & Omit<ComponentPropsWithoutRef<"div">, "ref" | "dangerouslySetInnerHTML">): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
   const repo = useCommentRepo();
   const webUrl = useWebUrl();
   // Per mounted block, so its footnote ids never collide with another block's on the page.
   const { footnoteDocId, followFootnote } = useFootnoteBlock();
+  const recognizeCompare = withCompare !== undefined;
   const { rendered, retryImage } = useMintedRender(
     (resolveImageUrl) =>
       markdownBlock(text, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl, {
         labelVideoLinks,
+        recognizeCompare,
       }),
-    [text, resolveMentionUrl, repo, webUrl, footnoteDocId, labelVideoLinks],
+    [text, resolveMentionUrl, repo, webUrl, footnoteDocId, labelVideoLinks, recognizeCompare],
     incarnation,
   );
   const retryImageRef = useRef(retryImage);
@@ -266,10 +275,18 @@ export const RenderedMarkdown = ({
     [linkContext, followFootnote],
   );
 
-  return (
+  const block = (
     <>
       <div ref={setRefs} dangerouslySetInnerHTML={html} onClick={onClick} {...rest} />
       {fenceHighlighters}
     </>
   );
+  return withCompare ? withCompare(block, rendered.compare, retryImage) : block;
 };
+
+/** Lays a rendered Markdown block out with its Before/After pair (`RenderedMarkdown.withCompare`). */
+export type CompareLayout = (
+  block: ReactNode,
+  compare: MarkdownRendered["compare"],
+  retryImage: (src: string) => boolean,
+) => ReactNode;

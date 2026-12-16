@@ -1,4 +1,5 @@
 import MarkdownIt, {
+  type Env,
   type MarkdownIt as MarkdownItInstance,
   type RendererRule,
   type StateBlock,
@@ -67,9 +68,20 @@ export interface MarkdownFence {
   mermaid?: boolean;
 }
 
+/** One image of a recognised Before/After pair: its rendered source and alt text. */
+export interface MarkdownCompareImage {
+  src: string;
+  alt: string;
+}
+
 export interface MarkdownRendered {
   html: string;
   fences: MarkdownFence[];
+  /**
+   * The document's one Before/After image pair (spec §5.11), with the sources the render gave
+   * them. Only looked for when the block asks (`MarkdownBlockOptions.recognizeCompare`).
+   */
+  compare?: { before: MarkdownCompareImage; after: MarkdownCompareImage };
 }
 
 export type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
@@ -208,6 +220,8 @@ interface RenderEnv {
   resolveImageUrl?: (url: string) => string | null;
   fences?: MarkdownFence[];
   imgNonce?: string;
+  /** The Before/After pair's image tokens, when `comparePairPlugin` found one. */
+  compareImages?: { before: Token; after: Token };
 }
 
 const isRenderEnv = (env: unknown): env is RenderEnv =>
@@ -810,6 +824,8 @@ interface MarkdownParserOptions {
   repo?: string;
   /** Word a bare user-attachment paragraph as "Video/Attachment · Open on GitHub" (artifacts, §5.5). */
   labelVideoLinks?: boolean;
+  /** Look for a Before/After image pair (`comparePairPlugin`; artifacts, §5.11). */
+  recognizeCompare?: boolean;
 }
 
 /** A GitHub user-attachment upload's URL. */
@@ -855,6 +871,114 @@ const labelVideoLinksPlugin = (md: MarkdownItInstance): void => {
       const path = new URL(href).pathname;
       text.content = VIDEO_PATH_RE.test(path) ? VIDEO_LINK_TEXT : ATTACHMENT_LINK_TEXT;
     }
+  });
+};
+
+/** A heading's or table cell's text, as the compare shapes match it. */
+const compareLabel = (inline: Token | undefined): "before" | "after" | null => {
+  if (inline?.type !== "inline") return null;
+  const text = (inline.children ?? [])
+    .map((child) => (child.type === "text" || child.type === "code_inline" ? child.content : ""))
+    .join("")
+    .trim()
+    .toLowerCase();
+  return text === "before" || text === "after" ? text : null;
+};
+
+const RAW_IMG_RE = /<img\b/i;
+
+/**
+ * The one Markdown image in `tokens`, or null when there is none, more than one, or any raw-HTML
+ * `<img>` (only `![alt](url)` counts, spec §5.11).
+ */
+const soleImage = (tokens: readonly Token[]): Token | null => {
+  let image: Token | null = null;
+  for (const token of tokens) {
+    if (token.type === "html_block" && RAW_IMG_RE.test(token.content)) return null;
+    for (const child of token.children ?? []) {
+      if (child.type === "html_inline" && RAW_IMG_RE.test(child.content)) return null;
+      if (child.type !== "image") continue;
+      if (image !== null) return null;
+      image = child;
+    }
+  }
+  return image;
+};
+
+/** A shape the document matched: its two images, or null when it is broken. */
+type ComparePair = { before: Token; after: Token } | null;
+
+/**
+ * Finds a Before/After image pair in two shapes (spec §5.11): (a) headings whose text is exactly
+ * "Before" and "After" (any level, case-insensitive), each followed by exactly one image before
+ * the next heading; (b) a table whose header row is exactly `Before | After` with one body row
+ * of one image per cell. Exactly one matched shape with exactly its two images, or nothing: a
+ * second pair, a missing or third image, or a raw-HTML image means no pair. The two image tokens
+ * go into the env; the render then gives them their final sources (`imageRule`), which
+ * `renderComment` reads. Runs on the parse the render already does, never a second one.
+ */
+const comparePairPlugin = (md: MarkdownItInstance): void => {
+  md.core.ruler.push("compare_pair", (state: StateCore): void => {
+    const tokens = state.tokens;
+    const shapes: ComparePair[] = [];
+    const headings: { before: Token | null; after: Token | null }[] = [];
+    let sawHeadingShape = false;
+    let headingBroken = false;
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]!;
+      if (token.type === "heading_open") {
+        const label = compareLabel(tokens[i + 1]);
+        if (label === null) continue;
+        sawHeadingShape = true;
+        let end = i + 3;
+        while (end < tokens.length && tokens[end]!.type !== "heading_open") end++;
+        const image = soleImage(tokens.slice(i + 3, end));
+        if (image === null) headingBroken = true;
+        headings.push(
+          label === "before" ? { before: image, after: null } : { before: null, after: image },
+        );
+      } else if (token.type === "table_open") {
+        let close = i + 1;
+        while (close < tokens.length && tokens[close]!.type !== "table_close") close++;
+        const table = tokens.slice(i + 1, close);
+        const headCells = [];
+        const rows: Token[][][] = [];
+        let section: "head" | "body" | null = null;
+        for (let k = 0; k < table.length; k++) {
+          const cell = table[k]!;
+          if (cell.type === "thead_open") section = "head";
+          else if (cell.type === "tbody_open") section = "body";
+          else if (cell.type === "tr_open" && section === "body") rows.push([]);
+          else if (cell.type === "th_open" && section === "head") headCells.push(table[k + 1]);
+          else if (cell.type === "td_open" && section === "body") {
+            rows[rows.length - 1]?.push([table[k + 1]!]);
+          }
+        }
+        if (
+          headCells.length !== 2 ||
+          compareLabel(headCells[0]) !== "before" ||
+          compareLabel(headCells[1]) !== "after"
+        ) {
+          continue;
+        }
+        const [row, ...more] = rows;
+        const before = row?.length === 2 && more.length === 0 ? soleImage(row[0]!) : null;
+        const after = row?.length === 2 && more.length === 0 ? soleImage(row[1]!) : null;
+        shapes.push(before !== null && after !== null ? { before, after } : null);
+        i = close;
+      }
+    }
+    if (sawHeadingShape) {
+      const before = headings.filter((h) => h.after === null);
+      const after = headings.filter((h) => h.before === null);
+      shapes.push(
+        !headingBroken && before.length === 1 && after.length === 1
+          ? { before: before[0]!.before!, after: after[0]!.after! }
+          : null,
+      );
+    }
+    const [pair, ...others] = shapes;
+    if (pair && others.length === 0 && isRenderEnv(state.env)) state.env.compareImages = pair;
   });
 };
 
@@ -1005,6 +1129,7 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
     md.use(headingSlugsPlugin);
   }
   if (options.labelVideoLinks) labelVideoLinksPlugin(md);
+  if (options.recognizeCompare) comparePairPlugin(md);
 
   return md;
 };
@@ -1040,15 +1165,17 @@ const renderComment = (
     resolveMention,
     repo,
     labelVideoLinks: blockOptions.labelVideoLinks,
+    recognizeCompare: blockOptions.recognizeCompare,
   });
   // Raw-HTML decoration rides the sanitizer's element walk (see
   // `decorateRawElement`), so there is no second parse of the document here.
-  const untrustedHtml = md.render(text, {
+  const env: Env & RenderEnv = {
     resolveImageUrl,
     fences,
     imgNonce,
     docId: footnoteDocId,
-  });
+  };
+  const untrustedHtml = md.render(text, env);
   activeParserImgNonce = imgNonce;
   try {
     // Trimmed: markdown-it terminates every block with a newline, so the result
@@ -1058,16 +1185,38 @@ const renderComment = (
     const html = sanitizeHtml(untrustedHtml, (element) =>
       decorateRawElement(element, resolveImageUrl, resolveMention, undefined, false),
     ).trim();
-    return { html, fences };
+    const compare = comparePairOf(env.compareImages);
+    return compare ? { html, fences, compare } : { html, fences };
   } finally {
     activeParserImgNonce = null;
   }
+};
+
+/**
+ * The pair's images as the render left them: `imageRule` has set each token's final source, or
+ * removed it for an image the view doesn't show (blocked, not yet judged, a refused scheme), in
+ * which case there is no compare.
+ */
+const comparePairOf = (
+  images: RenderEnv["compareImages"],
+): MarkdownRendered["compare"] | undefined => {
+  const before = images?.before.attrGet("src");
+  const after = images?.after.attrGet("src");
+  if (!images || typeof before !== "string" || typeof after !== "string" || !before || !after) {
+    return undefined;
+  }
+  return {
+    before: { src: before, alt: String(images.before.attrGet("alt") ?? "") },
+    after: { src: after, alt: String(images.after.attrGet("alt") ?? "") },
+  };
 };
 
 /** How one surface's blocks differ from a comment's. */
 export interface MarkdownBlockOptions {
   /** See `MarkdownParserOptions.labelVideoLinks`. */
   labelVideoLinks?: boolean;
+  /** See `MarkdownParserOptions.recognizeCompare`; the result's `compare`. */
+  recognizeCompare?: boolean;
 }
 
 /**

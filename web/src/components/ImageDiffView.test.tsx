@@ -5,7 +5,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
 import type { DiffFile } from "@purr/api-types";
 import { isImageFilename, isSvgFilename } from "../lib/diff.ts";
-import { ImageDiffView } from "./ImageDiffView.tsx";
+import { ImageCompareView, ImageDiffView } from "./ImageDiffView.tsx";
 import { emptyChurn, fixtureRef, makeRangeView, makeSession, resetUi } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { NO_PLACE_KEEPING, PlaceKeeperContext, type PlaceKeeper } from "../lib/placeKeeper.ts";
@@ -414,5 +414,42 @@ describe("ImageDiffView", () => {
     );
     expect(screen.getByRole("radio", { name: "2x" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("slider", { name: "Overlay opacity" })).toBeTruthy();
+  });
+});
+
+describe("ImageCompareView", () => {
+  const sides = {
+    before: { kind: "image", src: "/minted/a?n=1", alt: "old", label: "Before" },
+    after: { kind: "image", src: "/minted/b?n=1", alt: "new", label: "After" },
+  } as const;
+
+  it("shows the two given sources as old and new, with no referrer", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    render(<ImageCompareView aria-label="Compare" {...sides} />);
+    const old = screen.getByAltText("old");
+    const fresh = screen.getByAltText("new");
+    expect(old.getAttribute("src")).toBe("/minted/a?n=1");
+    expect(fresh.getAttribute("src")).toBe("/minted/b?n=1");
+    expect(old.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(fresh.getAttribute("referrerpolicy")).toBe("no-referrer");
+  });
+
+  it("a failed image asks onImageError first, and Retry asks it again", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const onImageError = vi.fn((_src: string) => false);
+    render(<ImageCompareView aria-label="Compare" {...sides} onImageError={onImageError} />);
+    fireEvent.error(screen.getByAltText("old"));
+    expect(onImageError).toHaveBeenCalledWith("/minted/a?n=1");
+    expect(screen.getByText("Failed to load image")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onImageError).toHaveBeenCalledTimes(2);
+    expect(onImageError).toHaveBeenLastCalledWith("/minted/a?n=1");
+  });
+
+  it("an image whose owner sends a fresh source keeps loading instead of failing", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    render(<ImageCompareView aria-label="Compare" {...sides} onImageError={() => true} />);
+    fireEvent.error(screen.getByAltText("new"));
+    expect(screen.queryByText("Failed to load image")).toBeNull();
   });
 });

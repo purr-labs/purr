@@ -537,6 +537,103 @@ describe("ArtifactReader", () => {
     expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
   });
 
+  describe("Before/After compare (spec §5.11)", () => {
+    const BEFORE =
+      "https://github.com/user-attachments/assets/aaaaaaaa-0000-0000-0000-000000000001";
+    const AFTER = "https://github.com/user-attachments/assets/bbbbbbbb-0000-0000-0000-000000000002";
+    const PAIR_BODY = `# Visual report\n\n## Before\n\n![old screen](${BEFORE})\n\n## After\n\n![new screen](${AFTER})\n`;
+
+    /** Mints every image, numbering each mint as the server's fresh tokens would differ. */
+    const mintServer = (): { mints: () => number } => {
+      let mints = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (!url.endsWith("/asset-urls"))
+            return Promise.resolve(new Response("{}", { status: 404 }));
+          mints++;
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
+          const { urls } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+            urls: string[];
+          };
+          const text = JSON.stringify({
+            urls: urls.map((u) => ({
+              kind: "minted",
+              url: `/api/pr/L1/asset/${u.slice(-1)}?n=${mints}`,
+            })),
+          });
+          const response = new Response(text, { status: 200 });
+          response.json = () => Promise.resolve(JSON.parse(text));
+          return Promise.resolve(response);
+        }),
+      );
+      return { mints: () => mints };
+    };
+
+    it("a body with a pair offers Markdown / Compare, Markdown by default", async () => {
+      mintServer();
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+      const view = await screen.findByRole("group", { name: "Markdown view" });
+      expect(
+        within(view).getByRole("radio", { name: "Markdown" }).getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(screen.getByRole("img", { name: "old screen" })).toBeTruthy();
+      expect(screen.queryByLabelText("Before and after images")).toBeNull();
+    });
+
+    it("a body without a pair shows no switch", async () => {
+      mintServer();
+      const body = `## Before\n\n![old screen](${BEFORE})\n\nNo after image.\n`;
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, body)] });
+      await waitFor(() =>
+        expect(screen.getByRole("img", { name: "old screen" }).getAttribute("src")).toContain(
+          "/asset/1",
+        ),
+      );
+      expect(screen.queryByRole("group", { name: "Markdown view" })).toBeNull();
+    });
+
+    it("Compare shows the image compare with Before as old and After as new, from the minted sources", async () => {
+      mintServer();
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+      fireEvent.click(await screen.findByRole("radio", { name: "Compare" }));
+      const compare = screen.getByLabelText("Before and after images");
+      expect(within(compare).getByRole("group", { name: "Image comparison mode" })).toBeTruthy();
+      const [before, after] = within(compare).getAllByRole("img");
+      expect(before?.getAttribute("alt")).toBe("old screen");
+      expect(before?.getAttribute("src")).toBe("/api/pr/L1/asset/1?n=1");
+      expect(after?.getAttribute("alt")).toBe("new screen");
+      expect(after?.getAttribute("src")).toBe("/api/pr/L1/asset/2?n=1");
+      // The Markdown as written stays mounted, hidden.
+      const markdownImage = screen
+        .getAllByRole("img", { name: "old screen", hidden: true })
+        .find((img) => !compare.contains(img));
+      expect(markdownImage?.closest("[hidden]")).not.toBeNull();
+      fireEvent.click(screen.getByRole("radio", { name: "Markdown" }));
+      expect(screen.queryByLabelText("Before and after images")).toBeNull();
+      expect(screen.getByRole("img", { name: "old screen" }).closest("[hidden]")).toBeNull();
+    });
+
+    it("a failed compare image re-mints through the Markdown view's retryImage", async () => {
+      const net = mintServer();
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+      fireEvent.click(await screen.findByRole("radio", { name: "Compare" }));
+      const compare = screen.getByLabelText("Before and after images");
+      expect(net.mints()).toBe(1);
+      fireEvent.error(within(compare).getAllByRole("img")[0]!);
+      await waitFor(() => expect(net.mints()).toBe(2));
+      await waitFor(() =>
+        expect(within(compare).getAllByRole("img")[0]?.getAttribute("src")).toBe(
+          "/api/pr/L1/asset/1?n=2",
+        ),
+      );
+      // Still loading, not failed: a fresh source is on its way.
+      expect(within(compare).queryByText("Failed to load image")).toBeNull();
+    });
+  });
+
   it("bare user attachments read as links: Video or Attachment, never a <video>", async () => {
     const asset = "https://github.com/user-attachments/assets/0f1e2d3c-aaaa-bbbb-cccc-123456789abc";
     const video = `${asset}.mp4`;
