@@ -1000,15 +1000,30 @@ describe("comment markdown parity with file mode", () => {
   });
 });
 
-describe("user-attachment video links (artifacts)", () => {
-  const video = "https://github.com/user-attachments/assets/0f1e2d3c-aaaa-bbbb-cccc-123456789abc";
+describe("user-attachment links (artifacts)", () => {
+  const asset = "https://github.com/user-attachments/assets/0f1e2d3c-aaaa-bbbb-cccc-123456789abc";
   const label = (text: string): string =>
     markdownBlock(text, "doc", undefined, undefined, undefined, undefined, {
       labelVideoLinks: true,
     }).html;
 
-  it("words a bare or <…> asset link as 'Video · Open on GitHub', href kept", () => {
-    for (const url of [video, `${video}.mp4`, `${video}.MOV`]) {
+  it("an image of an asset renders as an <img>, not relabelled", () => {
+    const html = label(`![](${asset})`);
+    expect(html).toContain("<img");
+    expect(html).not.toContain("Open on GitHub");
+  });
+
+  it("a bare-paragraph asset with no extension reads 'Attachment · Open on GitHub'", () => {
+    for (const text of [asset, `<${asset}>`, `Intro\n\n  ${asset}  \n\nOutro`]) {
+      const html = label(text);
+      expect(html).toContain(`<a href="${asset}"`);
+      expect(html).toContain(">Attachment · Open on GitHub</a>");
+      expect(html).not.toContain("Video · Open on GitHub");
+    }
+  });
+
+  it("a bare-paragraph video asset reads 'Video · Open on GitHub'", () => {
+    for (const url of [`${asset}.mp4`, `${asset}.MOV`, `${asset}.webm`]) {
       for (const text of [url, `<${url}>`]) {
         const html = label(text);
         expect(html).toContain(`href="${url}"`);
@@ -1018,17 +1033,24 @@ describe("user-attachment video links (artifacts)", () => {
     }
   });
 
-  it("keeps an author's own link words, an image asset, and other hosts", () => {
-    expect(label(`[the demo](${video})`)).toContain(">the demo</a>");
-    expect(label(`${video}.png`)).not.toContain("Video · Open on GitHub");
-    expect(label("https://example.com/user-attachments/assets/abc")).not.toContain(
-      "Video · Open on GitHub",
+  it("an asset URL in running text stays a plain link with its URL as text", () => {
+    for (const url of [asset, `${asset}.mp4`]) {
+      const html = label(`see ${url} here`);
+      expect(html).toContain(`>${url}</a>`);
+      expect(html).not.toContain("Open on GitHub");
+    }
+  });
+
+  it("keeps an author's own link words and other hosts", () => {
+    expect(label(`[the demo](${asset})`)).toContain(">the demo</a>");
+    expect(label("https://example.com/user-attachments/assets/abc.mp4")).not.toContain(
+      "Open on GitHub",
     );
   });
 
   it("comments are unchanged: the bare link reads as its URL", () => {
-    const html = markdownBlock(video, "doc").html;
-    expect(html).toContain(`>${video}</a>`);
-    expect(html).not.toContain("Video · Open on GitHub");
+    const html = markdownBlock(asset, "doc").html;
+    expect(html).toContain(`>${asset}</a>`);
+    expect(html).not.toContain("Open on GitHub");
   });
 });

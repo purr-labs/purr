@@ -1,6 +1,7 @@
 import { prApiPath } from "@purr/api-types";
 import { useMemo } from "react";
 import {
+  useIsFetching,
   useQuery,
   useQueryClient,
   type DefaultError,
@@ -26,6 +27,7 @@ import {
   artifactsNewestKey,
   artifactsPrefix,
   keyArea,
+  prOfKey,
 } from "./keys.ts";
 import { useRoutedPr } from "./session.ts";
 
@@ -143,10 +145,15 @@ const disabledOptions = {
   queryFn: (): Promise<never> => Promise.reject(new Error("no PR open")),
 };
 
-/** Observes `def(pr)` for the routed PR, once its acting answer is known and `enabled` holds. */
+/**
+ * Observes `def(pr)` for the routed PR, once its acting answer is known and `enabled` holds.
+ * `keepPrevious` shows the observer's last answer for the same PR while a new key loads
+ * (TanStack's keep-previous-data placeholder), so a scope step doesn't empty what is shown.
+ */
 const useRoutedArtifacts = <T extends object, K extends QueryKey>(
   def: (pr: PrLocated) => QueryDef<T, DefaultError, K>,
   enabled: boolean,
+  keepPrevious = false,
 ): UseQueryResult<T> => {
   const pr = useRoutedPr();
   const client = useQueryClient();
@@ -157,9 +164,15 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
     return {
       ...query,
       enabled: enabled && account !== undefined,
-      placeholderData: () => previousGithubData<T>(client, query.queryKey),
+      placeholderData: (previous: T | undefined, previousQuery?: { queryKey: QueryKey }) =>
+        previousGithubData<T>(client, query.queryKey) ??
+        (keepPrevious &&
+        previousQuery !== undefined &&
+        prOfKey(previousQuery.queryKey) === prOfKey(query.queryKey)
+          ? previous
+          : undefined),
     };
-  }, [pr, client, account, enabled, def]);
+  }, [pr, client, account, enabled, def, keepPrevious]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<T>);
 };
@@ -167,10 +180,14 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
 export const useArtifactsNewest = (): UseQueryResult<ArtifactsPayload> =>
   useRoutedArtifacts(artifactsNewestQuery, true);
 
-/** `enabled` is whether the Artifacts tab is showing: the list is read only then. */
+/**
+ * `enabled` is whether the Artifacts tab is showing: the list is read only then. While a new
+ * scope's list loads, the last scope's answer stands in, so the open reader stays mounted with its
+ * scroll and Show all (CLAUDE.md scroll preservation) until the new list names its row.
+ */
 export const useArtifacts = (scope: string, enabled: boolean): UseQueryResult<ArtifactsPayload> => {
   const def = useMemo(() => (pr: PrLocated) => artifactsQuery(pr, scope), [scope]);
-  return useRoutedArtifacts(def, enabled);
+  return useRoutedArtifacts(def, enabled, true);
 };
 
 export const useArtifactContent = (
@@ -189,4 +206,15 @@ export const useArtifactContent = (
     [scope, key, fingerprint, incarnation],
   );
   return useRoutedArtifacts(def, incarnation !== undefined);
+};
+
+/** Whether either of the routed PR's artifact lists is being read (after version-gone, say). */
+export const useArtifactListsFetching = (): boolean => {
+  const pr = useRoutedPr();
+  return (
+    useIsFetching({
+      queryKey: pr ? artifactsPrefix(pr) : artifactsDisabledKey(),
+      predicate: (query) => keyArea(query.queryKey) === "artifacts",
+    }) > 0
+  );
 };

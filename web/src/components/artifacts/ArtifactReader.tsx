@@ -19,7 +19,7 @@ import { missingEvidence, relationSentence, shortOid } from "../../lib/artifacts
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
 import { exactDate, exactTime } from "../../lib/time.ts";
-import { useArtifactContent } from "../../queries/artifacts.ts";
+import { useArtifactContent, useArtifactListsFetching } from "../../queries/artifacts.ts";
 import { toast, useUi } from "../../store.ts";
 import { LoadingLine } from "../Spinner.tsx";
 import { ArtifactMarkdown } from "./ArtifactMarkdown.tsx";
@@ -145,7 +145,7 @@ const ContentBody = ({
   }
   if (data.tooLarge) return <GithubNotice text="Too large to show here" webUrl={artifact.webUrl} />;
   if (data.format === "markdown") {
-    return data.body === null || data.body.trim() === "" ? (
+    return data.body === null || !/\S/.test(data.body) ? (
       <EmptyState compact>This artifact is empty.</EmptyState>
     ) : (
       <ArtifactMarkdown
@@ -176,6 +176,7 @@ const ReaderBody = ({
   const scope = useUi((state) => state.scope);
   const version = shownRef(artifact, which);
   const query = useArtifactContent(scope, artifact.key, version.fingerprint);
+  const listsFetching = useArtifactListsFetching();
   const { error } = query;
   const data = query.data?.fingerprint === version.fingerprint ? query.data : undefined;
   const { selected, newest, webUrl } = artifact;
@@ -198,9 +199,10 @@ const ReaderBody = ({
     content = <ContentBody data={data} artifact={artifact} version={version} />;
   } else if (
     error === null ||
-    (error instanceof ApiError && error.code === ARTIFACT_VERSION_GONE_CODE)
+    (error instanceof ApiError && error.code === ARTIFACT_VERSION_GONE_CODE && listsFetching)
   ) {
     // A version gone upstream has marked the lists stale; the reader shows what they name next.
+    // Lists that settle still naming this version leave the error, with Retry, below.
     content = <LoadingLine text="Loading artifact…" size="sm" inline inset="sm" />;
   } else {
     content = (
@@ -220,13 +222,22 @@ const ReaderBody = ({
         <CloseButton onClose={onClose} />
       </div>
       <div className={classes.meta}>
-        <span>Added by {author?.login ?? "Unknown"}</span>
-        {author?.isBot === true && (
-          <Badge size="sm" variant="outline">
-            bot
-          </Badge>
-        )}
-        {updated !== null && <span title={exactTime(updated)}>, updated {exactDate(updated)}</span>}
+        <span>
+          Added by {author?.login ?? "Unknown"}
+          {author?.isBot === true && (
+            <>
+              {" "}
+              <Badge size="sm" variant="outline">
+                bot
+              </Badge>
+            </>
+          )}
+          {updated !== null && (
+            <>
+              , updated <span title={exactTime(updated)}>{exactDate(updated)}</span>
+            </>
+          )}
+        </span>
         {data !== undefined && (
           <>
             <span aria-hidden="true">·</span>

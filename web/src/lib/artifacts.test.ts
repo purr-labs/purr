@@ -195,6 +195,15 @@ describe("markdownPrefix", () => {
     );
   });
 
+  it("a CRLF body's open fence is closed, and the prefix is the original text", () => {
+    const text = ["intro", "```ts", "const a = 1;", "const b = 2;", "```", "after"].join("\r\n");
+    const limit = text.indexOf("const b") + 3;
+    const { prefix, truncated } = markdownPrefix(text, limit);
+    expect(truncated).toBe(true);
+    const cut = text.lastIndexOf("\n", limit);
+    expect(prefix).toBe(`${text.slice(0, cut)}\n\`\`\``);
+  });
+
   it("a single line longer than the limit is cut at the limit", () => {
     expect(markdownPrefix("y".repeat(20), 8)).toEqual({ prefix: "y".repeat(8), truncated: true });
   });

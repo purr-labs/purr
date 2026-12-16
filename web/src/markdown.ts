@@ -808,43 +808,52 @@ interface MarkdownParserOptions {
   resolveMention?: (login: string) => string | undefined;
   /** The repository bare `#123` references name (`owner/name`). */
   repo?: string;
-  /** Word a bare user-attachment video link as "Video · Open on GitHub" (artifacts, spec §5.5). */
+  /** Word a bare user-attachment paragraph as "Video/Attachment · Open on GitHub" (artifacts, §5.5). */
   labelVideoLinks?: boolean;
 }
 
-/**
- * A GitHub user-attachment upload that is not an image: GitHub writes an uploaded video into the
- * Markdown as its bare asset URL (an image is written as an `<img>`), so a bare asset link with no
- * extension, or a video one, is a video.
- */
-const USER_ATTACHMENT_VIDEO_RE =
-  /^https:\/\/github\.com\/user-attachments\/assets\/[\w-]+(?:\.(?:mp4|mov|webm))?(?:[?#].*)?$/i;
+/** A GitHub user-attachment upload's URL. */
+const USER_ATTACHMENT_RE =
+  /^https:\/\/github\.com\/user-attachments\/assets\/[^\s?#]+(?:[?#]\S*)?$/i;
+
+/** An attachment URL whose path names a video. */
+const VIDEO_PATH_RE = /\.(?:mp4|mov|webm)$/i;
 
 /** What a user-attachment video reads as until purr can play it (spec §5.5, milestone 2). */
 export const VIDEO_LINK_TEXT = "Video · Open on GitHub";
 
+/** What any other bare user attachment reads as (spec §5.5). */
+export const ATTACHMENT_LINK_TEXT = "Attachment · Open on GitHub";
+
+/** Whitespace-only text and line breaks, which do not count as a paragraph's content. */
+const isBlankInline = (token: Token): boolean =>
+  token.type === "softbreak" ||
+  token.type === "hardbreak" ||
+  (token.type === "text" && !/\S/.test(token.content));
+
 /**
- * Words an autolinked (bare or `<…>`) user-attachment video as `VIDEO_LINK_TEXT`. The link and
- * its href are untouched: purr never embeds the video, and a link the author wrote words of their
- * own for keeps them.
+ * Words a paragraph that is nothing but one bare user-attachment autolink (linkify or `<…>`, its
+ * text its href): "Video · Open on GitHub" when the URL's path ends in a video extension, else
+ * "Attachment · Open on GitHub". GitHub writes an upload that is not an image as such a
+ * paragraph; an image (`![…](…)`) is never touched, and a URL in running text stays an ordinary
+ * link. The href is kept: purr never embeds the upload.
  */
 const labelVideoLinksPlugin = (md: MarkdownItInstance): void => {
-  md.core.ruler.push("label_video_links", (state: StateCore): void => {
-    for (const block of state.tokens) {
-      const children = block.children;
-      if (block.type !== "inline" || !children) continue;
-      for (let i = 0; i < children.length; i++) {
-        const open = children[i]!;
-        if (open.type !== "link_open") continue;
-        if (open.markup !== "linkify" && open.markup !== "autolink") continue;
-        if (!USER_ATTACHMENT_VIDEO_RE.test(String(open.attrGet("href") ?? ""))) continue;
-        let close = i + 1;
-        while (close < children.length && children[close]!.type !== "link_close") close++;
-        if (close >= children.length) continue;
-        const text = new state.Token("text", "", 0);
-        text.content = VIDEO_LINK_TEXT;
-        children.splice(i + 1, close - i - 1, text);
-      }
+  md.core.ruler.push("label_attachment_links", (state: StateCore): void => {
+    const tokens = state.tokens;
+    for (let k = 1; k < tokens.length; k++) {
+      const block = tokens[k]!;
+      if (block.type !== "inline" || tokens[k - 1]!.type !== "paragraph_open") continue;
+      const content = (block.children ?? []).filter((token) => !isBlankInline(token));
+      const [open, text, close, ...more] = content;
+      if (!open || !text || !close || more.length > 0) continue;
+      if (open.type !== "link_open" || text.type !== "text" || close.type !== "link_close")
+        continue;
+      if (open.markup !== "linkify" && open.markup !== "autolink") continue;
+      const href = String(open.attrGet("href") ?? "");
+      if (text.content !== href || !USER_ATTACHMENT_RE.test(href)) continue;
+      const path = new URL(href).pathname;
+      text.content = VIDEO_PATH_RE.test(path) ? VIDEO_LINK_TEXT : ATTACHMENT_LINK_TEXT;
     }
   });
 };

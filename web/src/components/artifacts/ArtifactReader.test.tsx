@@ -22,7 +22,7 @@ import {
   resetUi,
 } from "../../test/fixtures.tsx";
 import { queryClient } from "../../queryClient.ts";
-import { authKey } from "../../queries/keys.ts";
+import { artifactsKey, authKey } from "../../queries/keys.ts";
 import { useUi } from "../../store.ts";
 import { ArtifactReader } from "./ArtifactReader.tsx";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
@@ -158,9 +158,10 @@ describe("ArtifactReader", () => {
     renderReader(bot, { content: [markdownContent(FP_SEL, "Hello")] });
     const reader = screen.getByRole("region", { name: "Open artifact" });
     expect(within(reader).getByRole("heading", { name: "Review guide" })).toBeTruthy();
-    expect(within(reader).getByText(/Added by guide-bot/)).toBeTruthy();
-    expect(within(reader).getByText("bot")).toBeTruthy();
-    expect(within(reader).getByText(/, updated Mar 4, 2026/)).toBeTruthy();
+    const byline = within(reader).getByText(/Added by guide-bot/);
+    // One run of text: the comma hugs what precedes it.
+    expect(byline.textContent).toBe("Added by guide-bot bot, updated Mar 4, 2026");
+    expect(within(byline).getByText("bot")).toBeTruthy();
     expect(within(reader).getByText("Generated on 0ef5e5f (3 commits behind)")).toBeTruthy();
     expect(await within(reader).findByText("Version 3")).toBeTruthy();
   });
@@ -333,15 +334,34 @@ describe("ArtifactReader", () => {
     expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
   });
 
-  it("a user-attachment video link stays a link: 'Video · Open on GitHub', never a <video>", async () => {
-    const url =
-      "https://github.com/user-attachments/assets/0f1e2d3c-aaaa-bbbb-cccc-123456789abc.mp4";
+  it("bare user attachments read as links: Video or Attachment, never a <video>", async () => {
+    const asset = "https://github.com/user-attachments/assets/0f1e2d3c-aaaa-bbbb-cccc-123456789abc";
+    const video = `${asset}.mp4`;
+    const inline =
+      "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
     renderReader(twoVersions(), {
-      content: [markdownContent(FP_SEL, `Recording:\n\n${url}\n\n<video src="${url}"></video>`)],
+      content: [
+        markdownContent(
+          FP_SEL,
+          [
+            "Recording:",
+            video,
+            asset,
+            `See ${inline} for the log.`,
+            `![screenshot](${asset}.png)`,
+            `<video src="${video}"></video>`,
+          ].join("\n\n"),
+        ),
+      ],
     });
-    const link = await screen.findByRole("link", { name: "Video · Open on GitHub" });
-    expect(link.getAttribute("href")).toBe(url);
+    const videoLink = await screen.findByRole("link", { name: "Video · Open on GitHub" });
+    expect(videoLink.getAttribute("href")).toBe(video);
+    const attachment = screen.getByRole("link", { name: "Attachment · Open on GitHub" });
+    expect(attachment.getAttribute("href")).toBe(asset);
+    expect(screen.getByRole("link", { name: inline }).getAttribute("href")).toBe(inline);
+    expect(screen.getAllByRole("link", { name: /Open on GitHub/ })).toHaveLength(2);
     const reader = screen.getByRole("region", { name: "Open artifact" });
+    expect(within(reader).getByRole("img", { name: "screenshot" })).toBeTruthy();
     expect(reader.querySelector("video")).toBeNull();
   });
 
@@ -389,6 +409,28 @@ describe("ArtifactReader", () => {
       expect(screen.getByText("No artifacts")).toBeTruthy();
     });
 
+    it("lists that settle still naming a gone version show the error with Retry", async () => {
+      client = queryClient;
+      client.setQueryData(authKey(), makeAuth());
+      const row = twoVersions({ selected: makeArtifactVersion({ fingerprint: FP_SEL }) });
+      route((url) => {
+        if (url.includes("/content?")) {
+          return {
+            status: 409,
+            body: { code: ARTIFACT_VERSION_GONE_CODE, error: "That version is gone" },
+          };
+        }
+        if (url.includes("/artifacts?scope=")) return { status: 200, body: listed([row]) };
+        return { status: 404, body: { error: `unexpected ${url}` } };
+      });
+      renderPanel({ head: listed([row]) }, []);
+      expect(
+        await screen.findByText(/Couldn't load this artifact — That version is gone/),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.queryByText("Loading artifact…")).toBeNull();
+    });
+
     it("a missing row stepped to a commit with a version shows that version and the bar", async () => {
       const C2 = "c2c2c2c".padEnd(40, "0");
       const missing = makeArtifact({
@@ -422,6 +464,58 @@ describe("ArtifactReader", () => {
       act(() => useUi.setState({ scope: "head" }));
       expect(await screen.findByText("Newest body")).toBeTruthy();
       expect(screen.getByRole("button", { name: "View latest version" })).toBeTruthy();
+    });
+
+    it("a commit step that keeps the version keeps the reader, Show all and its scroll", async () => {
+      const C2 = "c2c2c2c".padEnd(40, "0");
+      const body = Array.from(
+        { length: 3000 },
+        (_, i) => `Paragraph number ${i} of the log.\n`,
+      ).join("\n");
+      const same = makeArtifactVersion({ fingerprint: FP_SEL, title: "Log", size: body.length });
+      const row = makeArtifact({ selected: same, newest: same });
+      let answer: (list: ArtifactsPayload) => void = () => {};
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          () =>
+            new Promise<Response>((resolve) => {
+              answer = (list) => {
+                const text = JSON.stringify(list);
+                const response = new Response(text, {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                });
+                response.json = () => Promise.resolve(JSON.parse(text));
+                resolve(response);
+              };
+            }),
+        ),
+      );
+      renderPanel({ head: listed([row]) }, [markdownContent(FP_SEL, body)]);
+      expect(await screen.findByText("Paragraph number 0 of the log.")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /Show all/ }));
+      expect(await screen.findByText("Paragraph number 2999 of the log.")).toBeTruthy();
+      const reader = screen.getByRole("region", { name: "Open artifact" });
+      reader.scrollTop = 120;
+
+      // The new commit's list is pending: the reader keeps what it shows.
+      act(() => useUi.setState({ scope: C2 }));
+      await waitFor(() => expect(fetch).toHaveBeenCalled());
+      expect(screen.getByRole("region", { name: "Open artifact" })).toBe(reader);
+      expect(reader.scrollTop).toBe(120);
+      expect(screen.getByText("Paragraph number 2999 of the log.")).toBeTruthy();
+
+      // It answers with the same version: nothing is remounted.
+      await act(async () => {
+        answer(makeArtifactsPayload([row], { commit: C2 }));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      expect(client.getQueryState(artifactsKey(fixtureRef, C2))?.status).toBe("success");
+      expect(screen.getByRole("region", { name: "Open artifact" })).toBe(reader);
+      expect(reader.scrollTop).toBe(120);
+      expect(screen.getByText("Paragraph number 2999 of the log.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
     });
 
     it("Close hides the reader until a row is opened", async () => {

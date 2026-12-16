@@ -200,8 +200,12 @@ export const markdownPrefix = (
   if (lineEnd <= 0 && last >= 0xd800 && last <= 0xdbff) cut -= 1;
   const prefix = text.slice(0, cut);
 
+  // Only top-level fences are tracked, not ones nested in list items or blockquotes; that is
+  // harmless, since markdown-it closes a fence left open at the end of the document anyway.
   let open: { char: string; length: number } | null = null;
-  for (const line of prefix.split("\n")) {
+  // Split on CRLF too, so a Windows-authored body's fences match; the prefix itself is a slice
+  // of the original text, so its offsets are untouched.
+  for (const line of prefix.split(/\r?\n/)) {
     const match = FENCE_LINE_RE.exec(line);
     if (!match) continue;
     const run = match[1] ?? "";
