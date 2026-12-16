@@ -1431,6 +1431,41 @@ export const SCENARIOS = [
           window.__drift.max = Math.max(window.__drift.max, drift);
           window.__drift.steps.push(label + ":" + drift.toFixed(2));
         };
+        // The reader's title row (with Close) on a scrolled reader: pinned flush at the top of the
+        // reader (its own scroller, inside its top border), on an opaque surface, and sticky moves
+        // nothing (0 px): with the row set static, then sticky again, the reader's scrollTop, its
+        // scroll extent and a content line's place in it are unchanged (no extent change, no
+        // anchoring adjustment, no shift when it sticks).
+        window.__checkStickyHead = async (where) => {
+          const r = reader();
+          const head = r.querySelector('[role="heading"]')?.parentElement;
+          if (!head || head.parentElement !== r || !head.querySelector('button[aria-label="Close artifact"]')) throw new Error("no reader title row with Close at " + where);
+          if (getComputedStyle(head).position !== "sticky") throw new Error("the reader's title row is not sticky at " + where);
+          const box = (el) => el.getBoundingClientRect();
+          const stuckBy = box(head).top - (box(r).top + r.clientTop);
+          if (Math.abs(stuckBy) > 0.5) throw new Error("the reader's title row is not pinned at the reader's top at " + where + " (scrollTop " + r.scrollTop + "): " + stuckBy.toFixed(2) + "px off");
+          // Opaque: one pixel of its background drawn on a clear canvas is fully opaque.
+          const ink = document.createElement("canvas").getContext("2d");
+          ink.fillStyle = getComputedStyle(head).backgroundColor; ink.fillRect(0, 0, 1, 1);
+          if (ink.getImageData(0, 0, 1, 1).data[3] !== 255) throw new Error("the reader's title row is see-through at " + where + ": " + getComputedStyle(head).backgroundColor);
+          // A content line below the row, as the reference point.
+          const line = [...r.querySelectorAll("[data-artifact-content] h2")].find((h) => box(h).top > box(head).bottom);
+          if (!line) throw new Error("no content line below the reader's title row at " + where);
+          const at = () => ({ top: r.scrollTop, height: r.scrollHeight, line: box(line).top - box(r).top });
+          const before = at();
+          const same = (label) => {
+            const now = at();
+            const moved = Math.max(Math.abs(now.top - before.top), Math.abs(now.height - before.height), Math.abs(now.line - before.line));
+            window.__drift.readerMax = Math.max(window.__drift.readerMax ?? 0, moved);
+            if (moved > 0) throw new Error("the reader's sticky title row moved the reader " + label + " at " + where + ": " + JSON.stringify(before) + " -> " + JSON.stringify(now));
+          };
+          head.style.position = "static";
+          await quiet(r, 100);
+          same("(set static)");
+          head.style.position = "";
+          await quiet(r, 100);
+          same("(sticky again)");
+        };
         // The switcher (spec §5.4) at the Inspector's current width: its bar and its popover's list
         // never scroll sideways, and the popover overlays the reader without moving it (0 px: the
         // reader's scrollTop and scroll extent are unchanged by opening and closing it).
@@ -1443,6 +1478,7 @@ export const SCENARIOS = [
           r.scrollTop = Math.min(600, r.scrollHeight - r.clientHeight);
           await quiet(r, 200);
           if (r.scrollTop <= 0) throw new Error("the reader does not scroll at " + where);
+          await window.__checkStickyHead(where);
           const at = () => ({ top: r.scrollTop, height: r.scrollHeight });
           const before = at();
           const same = (label) => {
@@ -1568,7 +1604,8 @@ export const SCENARIOS = [
         await until(() => document.querySelector("aside[data-inspector]"));
         return window.__drift;`);
       // readerDriftPx (unbudgeted; any non-zero value already threw): the reader's largest scrollTop
-      // or scroll-extent change across the switcher popover's open and close.
+      // or scroll-extent change across the switcher popover's open and close, and across its sticky
+      // title row set static and back (a content line's place included there).
       return { maxDriftPx: result.max, readerDriftPx: result.readerMax ?? 0 };
     },
   },

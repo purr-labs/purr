@@ -38,7 +38,7 @@ import { ArtifactMarkdown } from "./ArtifactMarkdown.tsx";
 export type ArtifactWhich = "selected" | "newest";
 
 const readerRecipe = sva({
-  slots: ["reader", "titleRow", "title", "meta", "relation", "actions", "content"],
+  slots: ["reader", "titleRow", "body", "title", "meta", "relation", "actions", "content"],
   base: {
     reader: {
       flex: "[1 1 0]",
@@ -47,16 +47,38 @@ const readerRecipe = sva({
       borderTopWidth: "1px",
       borderTopStyle: "solid",
       borderTopColor: "hairline",
-      paddingBlock: "4",
-      paddingInline: "5",
+      // The title row carries the top padding, so it sits where it always did and sticks flush;
+      // the title row and the body carry the side padding, so the row's surface spans the reader.
+      paddingBottom: "4",
       display: "flex",
       flexDirection: "column",
       gap: "2",
     },
+    // Pinned at the top of the reader (its own scroller) while the content scrolls under it: the
+    // Inspector's sticky-head pattern (Conversation's head, Blame's), on the reader's surface with
+    // a permanent hairline seam, full width so nothing scrolling under it shows beside it. Sticky
+    // keeps its slot in the flow: no scroll extent or anchoring change, and no shift when it sticks.
     titleRow: {
+      position: "sticky",
+      top: "0",
+      zIndex: "local",
+      background: "bg.sunken",
+      paddingInline: "5",
+      paddingTop: "4",
+      paddingBottom: "2",
+      borderBottomWidth: "1px",
+      borderBottomStyle: "solid",
+      borderBottomColor: "hairline",
       display: "flex",
       alignItems: "flex-start",
       justifyContent: "space-between",
+      gap: "2",
+    },
+    // Everything under the title row.
+    body: {
+      paddingInline: "5",
+      display: "flex",
+      flexDirection: "column",
       gap: "2",
     },
     title: {
@@ -305,88 +327,90 @@ const ReaderBody = ({
         </div>
         <CloseButton onClose={onClose} />
       </div>
-      <div className={classes.meta}>
-        <ArtifactByline version={version} />
-        {data !== undefined && (
-          <>
-            <span aria-hidden="true">·</span>
-            {/* The version's own number (never the newest's for older content, S9). */}
-            <span>{data.version === null ? "Version unknown" : `Version ${data.version}`}</span>
-          </>
-        )}
-      </div>
-      <div className={classes.relation}>
-        {/* Muted while the words come from another scope's list (see `ArtifactList`'s `stale`). */}
-        <Text
-          as="span"
-          tone={stale || swapping ? "muted" : "default"}
-          data-stale={stale || swapping ? "" : undefined}
-        >
-          {relation}
-        </Text>
-        {chipRevision !== null && (
-          <ChipButton
-            mono
-            aria-label={`Review commit ${shortOid(chipRevision)}`}
-            onClick={() => selectCommit(chipRevision)}
-          >
-            {shortOid(chipRevision)}
-          </ChipButton>
-        )}
-      </div>
-      {(webUrl !== null || raw !== null) && (
-        <div className={classes.actions}>
-          {webUrl !== null && (
-            <Button
-              size="sm"
-              onClick={() =>
-                void copyWithToast(webUrl, "Artifact link copied", "Could not copy link")
-              }
-            >
-              Copy artifact link
-            </Button>
-          )}
-          {raw !== null && (
-            <Button
-              size="sm"
-              disabled={raw === undefined}
-              onClick={() =>
-                raw !== undefined &&
-                void copyWithToast(raw, "Artifact contents copied", "Could not copy contents")
-              }
-            >
-              Copy contents
-            </Button>
-          )}
-          {webUrl !== null && (
-            <Button size="sm" variant="ghost" onClick={() => openInBrowser(webUrl)}>
-              Open on GitHub
-            </Button>
+      <div className={classes.body}>
+        <div className={classes.meta}>
+          <ArtifactByline version={version} />
+          {data !== undefined && (
+            <>
+              <span aria-hidden="true">·</span>
+              {/* The version's own number (never the newest's for older content, S9). */}
+              <span>{data.version === null ? "Version unknown" : `Version ${data.version}`}</span>
+            </>
           )}
         </div>
-      )}
-      {newerBar && (
-        <Notice>
-          <span className={noticeRowClass}>
-            <span>
-              {newest.revision === null
-                ? "A newer version exists (no associated commit)"
-                : `A newer version exists (for ${shortOid(newest.revision)})`}
+        <div className={classes.relation}>
+          {/* Muted while the words come from another scope's list (see `ArtifactList`'s `stale`). */}
+          <Text
+            as="span"
+            tone={stale || swapping ? "muted" : "default"}
+            data-stale={stale || swapping ? "" : undefined}
+          >
+            {relation}
+          </Text>
+          {chipRevision !== null && (
+            <ChipButton
+              mono
+              aria-label={`Review commit ${shortOid(chipRevision)}`}
+              onClick={() => selectCommit(chipRevision)}
+            >
+              {shortOid(chipRevision)}
+            </ChipButton>
+          )}
+        </div>
+        {(webUrl !== null || raw !== null) && (
+          <div className={classes.actions}>
+            {webUrl !== null && (
+              <Button
+                size="sm"
+                onClick={() =>
+                  void copyWithToast(webUrl, "Artifact link copied", "Could not copy link")
+                }
+              >
+                Copy artifact link
+              </Button>
+            )}
+            {raw !== null && (
+              <Button
+                size="sm"
+                disabled={raw === undefined}
+                onClick={() =>
+                  raw !== undefined &&
+                  void copyWithToast(raw, "Artifact contents copied", "Could not copy contents")
+                }
+              >
+                Copy contents
+              </Button>
+            )}
+            {webUrl !== null && (
+              <Button size="sm" variant="ghost" onClick={() => openInBrowser(webUrl)}>
+                Open on GitHub
+              </Button>
+            )}
+          </div>
+        )}
+        {newerBar && (
+          <Notice>
+            <span className={noticeRowClass}>
+              <span>
+                {newest.revision === null
+                  ? "A newer version exists (no associated commit)"
+                  : `A newer version exists (for ${shortOid(newest.revision)})`}
+              </span>
+              <span aria-hidden="true">·</span>
+              <Button variant="ghost" size="sm" onClick={() => onShow("newest")}>
+                View latest version
+              </Button>
             </span>
-            <span aria-hidden="true">·</span>
-            <Button variant="ghost" size="sm" onClick={() => onShow("newest")}>
-              View latest version
-            </Button>
-          </span>
-        </Notice>
-      )}
-      <div
-        className={classes.content}
-        data-artifact-content=""
-        data-stale={swapping ? "" : undefined}
-        aria-busy={swapping || undefined}
-      >
-        {content}
+          </Notice>
+        )}
+        <div
+          className={classes.content}
+          data-artifact-content=""
+          data-stale={swapping ? "" : undefined}
+          aria-busy={swapping || undefined}
+        >
+          {content}
+        </div>
       </div>
     </>
   );
@@ -430,7 +454,9 @@ export const ArtifactReader = ({
             </div>
             <CloseButton onClose={onClose} />
           </div>
-          <EmptyState compact>This artifact was deleted.</EmptyState>
+          <div className={classes.body}>
+            <EmptyState compact>This artifact was deleted.</EmptyState>
+          </div>
         </>
       ) : (
         <ReaderBody

@@ -429,6 +429,35 @@ describe("ArtifactReader", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it("the title row, with Close, is pinned at the top of the reader on its own opaque surface", () => {
+    // jsdom has no layout: the classes say it. The reader is what scrolls (its own overflow), and
+    // the title row is its direct child, so the row sticks within the reader, not the panel.
+    const check = (reader: HTMLElement, title: string): void => {
+      const row = within(reader).getByRole("heading", { name: title }).parentElement!;
+      expect(row.parentElement).toBe(reader);
+      expect(within(row).getByRole("button", { name: "Close artifact" })).toBeTruthy();
+      const reads = reader.className.split(" ");
+      expect(reads).toContain("ov-y_auto");
+      // Full width: the reader has no side padding (the row and the body carry it), so nothing
+      // scrolling under the row shows beside it.
+      expect(reads.filter((name) => /^(px|pl|pr|ps|pe|p)_/.test(name))).toEqual([]);
+      const classes = row.className.split(" ");
+      for (const name of ["pos_sticky", "top_0", "bg_bg.sunken", "z_local"]) {
+        expect(classes).toContain(name);
+      }
+      // The Inspector's sticky-head pattern (Conversation, Blame): a permanent hairline seam.
+      expect(classes).toContain("bd-b-w_1px");
+      expect(classes).toContain("bd-b-c_hairline");
+    };
+    const summary = twoVersions();
+    const { unmount } = renderReader(summary);
+    check(screen.getByRole("region", { name: "Open artifact" }), "Review guide");
+    unmount();
+    // A deleted artifact's title row is pinned the same way.
+    renderReader(summary, { payload: makeArtifactsPayload([]) });
+    check(screen.getByRole("region", { name: "Open artifact" }), "Review guide");
+  });
+
   it("empty markdown body shows the empty notice", async () => {
     const view = renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "")] });
     expect(await screen.findByText("This artifact is empty.")).toBeTruthy();
