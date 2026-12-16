@@ -130,7 +130,7 @@ export const ArtifactsPanel = (): ReactNode => {
   }, [foreignRequest, requestedKey, data, error, placeholder]);
 
   let body: ReactNode;
-  let switcher: ReactNode = null;
+  let switcher: ((title: string) => ReactNode) | null = null;
   let truncated: ReactNode = null;
   let open: OpenPick | null = null;
   if (code === ARTIFACTS_UNAVAILABLE_CODE) {
@@ -218,36 +218,37 @@ export const ArtifactsPanel = (): ReactNode => {
           {list(openRow)}
         </>
       );
-    else
-      switcher = (
+    else {
+      const opened = open;
+      // Rendered by the reader, handed the title of the version it shows.
+      switcher = (title) => (
         <ArtifactSwitcher
           payload={data}
           stale={stale}
-          openKey={open.key}
-          openSummary={open.summary}
-          which={open.newestIn === scope ? "newest" : "selected"}
+          openKey={opened.key}
+          openSummary={opened.summary}
+          title={title}
           onOpen={openRow}
           onClose={closeReader}
           list={list}
         />
       );
+    }
   }
 
   const shown = open;
-  // Keyed by the artifact: another artifact is another document, so the reader starts afresh
-  // rather than reading the new key at the old one's version for a commit. The same artifact
-  // keeps its reader (scroll, Show all, a running frame) through scope steps, so never key it by
-  // version.
+  // Not keyed: the reader keys its own body by the artifact (another artifact is another
+  // document), and its switcher bar lives through artifact switches.
   const reader =
     shown !== null && data !== undefined ? (
       <ArtifactReader
-        key={shown.key}
         summary={shown.summary}
         which={shown.newestIn === scope ? "newest" : "selected"}
         payload={data}
         stale={stale}
         onClose={closeReader}
         onShow={(which) => setPick({ ...shown, newestIn: which === "newest" ? scope : null })}
+        bar={switcher ?? undefined}
       />
     ) : null;
 
@@ -263,10 +264,7 @@ export const ArtifactsPanel = (): ReactNode => {
           {body}
         </div>
       ) : (
-        <>
-          {truncated !== null && <div className={classes.notice}>{truncated}</div>}
-          {switcher}
-        </>
+        truncated !== null && <div className={classes.notice}>{truncated}</div>
       )}
       {reader}
     </section>

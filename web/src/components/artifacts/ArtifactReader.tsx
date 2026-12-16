@@ -311,7 +311,8 @@ const HeadRelationView = ({
               {shortOid(commit)}
             </ChipButton>
           ) : (
-            // Not in the session (a newer push, an unknown commit): nothing to review.
+            // Not in the session (a newer push, an unknown commit), or the commit under review
+            // already: nothing to review.
             <Chip mono>{shortOid(commit)}</Chip>
           )}
         </>
@@ -351,26 +352,13 @@ const MoreMenu = ({ webUrl }: { webUrl: string }): ReactNode => (
   </Menu.Root>
 );
 
-const ReaderBody = ({
-  artifact,
-  which,
-  payload,
-  stale,
-  onClose,
-  onShow,
-  scrollerRef,
-}: {
-  artifact: ArtifactSummary;
-  which: ArtifactWhich;
-  payload: ArtifactsPayload;
-  stale: boolean;
-  onClose: () => void;
-  onShow: (which: ArtifactWhich) => void;
-  scrollerRef: RefObject<HTMLElement | null>;
-}): ReactNode => {
-  // The card's slot for a Markdown artifact's toolbar row, as an element the content portals into.
-  const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
-  const scope = useUi((state) => state.scope);
+/**
+ * The version the reader shows for `current` (the version the row names now) of the artifact
+ * `key`: `current` itself, except while a swap to it is pending, when it is the version shown
+ * before. Here rather than in the reader's keyed body so the switcher's bar, which outlives an
+ * artifact switch, takes its title from the same commit as the content.
+ */
+const useShownVersion = (key: string, current: ArtifactVersionRef): ArtifactVersionRef => {
   // The version the row names now (`current`), and the one the reader shows (`shown`).
   //
   // Why an effect plus a transition (AGENTS.md §7's written reason): spec §7 keeps artifacts off
@@ -383,9 +371,12 @@ const ReaderBody = ({
   // version stays up, marked stale. On a cold step the content (and the scope list) is also not
   // read until the new scope's diff has answered (`useDiffAnswered` in queries/artifacts.ts), so its
   // transfer and render don't land beside the diff's either.
-  const current = shownRef(artifact, which);
   const deferred = useDeferredValue(current);
-  const [shown, setShown] = useState(current);
+  const [state, setState] = useState({ key, shown: current });
+  // Another artifact is another document: it shows its version at once, with no swap (as React's
+  // "adjusting state when a prop changes" does it, while rendering).
+  if (state.key !== key) setState({ key, shown: current });
+  const shown = state.key === key ? state.shown : current;
   // The version asked for most recently, as of the last commit. A swap still pending when a newer
   // step commits is batched with that step's deferred pass; it must not land there, so it yields.
   const latest = useRef(current.fingerprint);
@@ -395,12 +386,44 @@ const ReaderBody = ({
   useEffect(() => {
     const target = deferred;
     startTransition(() =>
-      setShown((previous) => (latest.current === target.fingerprint ? target : previous)),
+      setState((previous) =>
+        latest.current === target.fingerprint && previous.shown.fingerprint !== target.fingerprint
+          ? { key: previous.key, shown: target }
+          : previous,
+      ),
     );
     // Keyed on the version's identity: a new list naming the same version changes nothing.
   }, [deferred.fingerprint]);
   // The same version as the row's: the row's own ref, whose relation is the current list's.
-  const version = shown.fingerprint === current.fingerprint ? current : shown;
+  return shown.fingerprint === current.fingerprint ? current : shown;
+};
+
+const ReaderBody = ({
+  artifact,
+  which,
+  current,
+  version,
+  payload,
+  stale,
+  onClose,
+  onShow,
+  scrollerRef,
+}: {
+  artifact: ArtifactSummary;
+  which: ArtifactWhich;
+  /** The version the row names now. */
+  current: ArtifactVersionRef;
+  /** The version the reader shows (`useShownVersion`). */
+  version: ArtifactVersionRef;
+  payload: ArtifactsPayload;
+  stale: boolean;
+  onClose: () => void;
+  onShow: (which: ArtifactWhich) => void;
+  scrollerRef: RefObject<HTMLElement | null>;
+}): ReactNode => {
+  // The card's slot for a Markdown artifact's toolbar row, as an element the content portals into.
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
+  const scope = useUi((state) => state.scope);
   const swapping = version.fingerprint !== current.fingerprint;
   const query = useArtifactContent(scope, artifact.key, version.fingerprint);
   const listsFetching = useArtifactListsFetching();
@@ -525,7 +548,8 @@ const ReaderBody = ({
 /**
  * The reader for `summary`'s artifact, re-picked by key from `payload` (the list as it stands):
  * a version gone upstream makes the lists read again, and the reader follows what they name; an
- * artifact they no longer list was deleted.
+ * artifact they no longer list was deleted. `bar`, above it, is handed the title of the version
+ * it shows.
  */
 export const ArtifactReader = ({
   summary,
@@ -534,6 +558,7 @@ export const ArtifactReader = ({
   stale = false,
   onClose,
   onShow,
+  bar,
 }: {
   summary: ArtifactSummary;
   which: ArtifactWhich;
@@ -542,8 +567,11 @@ export const ArtifactReader = ({
   stale?: boolean;
   onClose: () => void;
   onShow: (which: ArtifactWhich) => void;
+  /** The switcher's bar, given the shown version's title: it changes in the content's commit. */
+  bar?: (title: string) => ReactNode;
 }): ReactNode => {
   const current = payload.artifacts.find((a) => a.key === summary.key);
+  const version = useShownVersion(summary.key, shownRef(current ?? summary, which));
   const scrollerRef = useRef<HTMLElement>(null);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
@@ -552,31 +580,40 @@ export const ArtifactReader = ({
     onClose();
   };
   return (
-    <div className={classes.reader} onKeyDown={onKeyDown}>
-      {current === undefined ? (
-        <>
-          <div className={classes.byline}>
-            <ArtifactByline version={shownRef(summary, which)} strongLogin />
-          </div>
-          <section ref={scrollerRef} aria-label="Open artifact" className={classes.scroller}>
-            <div className={classes.card} data-artifact-card="">
-              <div className={classes.content} data-artifact-content="">
-                <EmptyState compact>This artifact was deleted.</EmptyState>
-              </div>
+    <>
+      {bar?.(version.title)}
+      <div className={classes.reader} onKeyDown={onKeyDown}>
+        {current === undefined ? (
+          <>
+            <div className={classes.byline}>
+              <ArtifactByline version={version} strongLogin />
             </div>
-          </section>
-        </>
-      ) : (
-        <ReaderBody
-          artifact={current}
-          which={which}
-          payload={payload}
-          stale={stale}
-          onClose={onClose}
-          onShow={onShow}
-          scrollerRef={scrollerRef}
-        />
-      )}
-    </div>
+            <section ref={scrollerRef} aria-label="Open artifact" className={classes.scroller}>
+              <div className={classes.card} data-artifact-card="">
+                <div className={classes.content} data-artifact-content="">
+                  <EmptyState compact>This artifact was deleted.</EmptyState>
+                </div>
+              </div>
+            </section>
+          </>
+        ) : (
+          <ReaderBody
+            // Another artifact is another document: its body starts afresh (scroll, Show all, a
+            // running frame). The same artifact keeps its body through scope steps, so never key
+            // it by version. The bar above is not keyed, so stepping keeps its focus.
+            key={current.key}
+            artifact={current}
+            which={which}
+            current={shownRef(current, which)}
+            version={version}
+            payload={payload}
+            stale={stale}
+            onClose={onClose}
+            onShow={onShow}
+            scrollerRef={scrollerRef}
+          />
+        )}
+      </div>
+    </>
   );
 };

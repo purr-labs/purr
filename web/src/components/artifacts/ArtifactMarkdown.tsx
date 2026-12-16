@@ -125,7 +125,6 @@ function MarkdownViews({
             <div className={cardToolbarRowClass}>
               <Segmented
                 aria-label="Markdown view"
-                size="mini"
                 value={shown}
                 onValueChange={choose}
                 options={

@@ -11,7 +11,6 @@ import type { ArtifactSummary, ArtifactsPayload } from "@purr/api-types";
 import { Button, IconButton, Popover } from "@/ui";
 import { groupArtifacts } from "../../lib/artifacts.ts";
 import { FormatIcon, Judged } from "./ArtifactList.tsx";
-import { shownRef, type ArtifactWhich } from "./ArtifactReader.tsx";
 
 const barClass = css({
   flex: "none",
@@ -88,7 +87,7 @@ export const ArtifactSwitcher = ({
   stale,
   openKey,
   openSummary,
-  which,
+  title,
   onOpen,
   onClose,
   list,
@@ -99,8 +98,8 @@ export const ArtifactSwitcher = ({
   openKey: string;
   /** The open artifact as it was opened: its title when the list no longer has it. */
   openSummary: ArtifactSummary;
-  /** Which of its versions the reader shows: the title is that version's. */
-  which: ArtifactWhich;
+  /** The title of the version the reader shows, from the reader: it changes with the content. */
+  title: string;
   onOpen: (artifact: ArtifactSummary) => void;
   /** Closes the reader (✕, or Escape on it, as anywhere in the reader). */
   onClose: () => void;
@@ -119,8 +118,6 @@ export const ArtifactSwitcher = ({
   const index = order.findIndex((artifact) => artifact.key === openKey);
   // An artifact deleted upstream has no place in the order: no count, and nowhere to step from.
   const current = order[index] ?? openSummary;
-  // The version the reader shows: its title, as the reader's own heading had it.
-  const title = shownRef(current, which).title;
   const count = index < 0 ? null : `${index + 1} of ${order.length}`;
   const previous = index > 0 ? order[index - 1] : undefined;
   const next = index >= 0 ? order[index + 1] : undefined;

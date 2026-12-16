@@ -390,6 +390,41 @@ describe("ArtifactReader", () => {
     expect(selectCommit).toHaveBeenCalledWith(OLD);
   });
 
+  it("at an older commit, the commit's own version gets a plain chip; another commit's a button", async () => {
+    // Reviewing OLD already: "Review commit 0ef5e5f" there would do nothing.
+    const older = { commit: OLD, displayedHead: HEAD };
+    const own = makeArtifactVersion({
+      fingerprint: FP_SEL,
+      relation: "this-commit",
+      revision: OLD,
+      commitsBehind: 1,
+    });
+    const ownRow = makeArtifact({ selected: own, newest: own });
+    const view = renderReader(ownRow, {
+      payload: makeArtifactsPayload([ownRow], older),
+      content: [markdownContent(FP_SEL, "Body")],
+    });
+    expect(await screen.findByText("Body")).toBeTruthy();
+    const card = screen.getByRole("region", { name: "Open artifact" });
+    expect(within(card).getByText("0ef5e5f")).toBeTruthy();
+    expect(within(card).getByText("(1 commit behind)")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: /Review commit/ })).toBeNull();
+    view.unmount();
+
+    const earlier = makeArtifactVersion({
+      fingerprint: FP_SEL,
+      relation: "other-commit",
+      revision: NEW,
+    });
+    const earlierRow = makeArtifact({ selected: earlier, newest: earlier });
+    renderReader(earlierRow, {
+      payload: makeArtifactsPayload([earlierRow], older),
+      content: [markdownContent(FP_SEL, "Body")],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Review commit 1234abc" }));
+    expect(selectCommit).toHaveBeenCalledWith(NEW);
+  });
+
   it("no commit chip for a PR-wide or newer-push version", () => {
     for (const relation of ["pr-wide", "newer-upstream", "unknown-commit"] as const) {
       const version = makeArtifactVersion({
@@ -756,6 +791,35 @@ describe("ArtifactReader", () => {
       return { release };
     };
 
+    it("the Markdown / Compare switch is the HTML Source / Preview switch's size", async () => {
+      // One toolbar row height for every artifact: stepping between them moves no body.
+      heldMintServer();
+      const markdown = renderReader(twoVersions(), {
+        content: [markdownContent(FP_SEL, PAIR_BODY)],
+      });
+      const compare = await screen.findByRole("group", { name: "Markdown view" });
+      const compareLook = [compare.getAttribute("data-size"), compare.className];
+      markdown.unmount();
+
+      const same = makeArtifactVersion({ fingerprint: FP_SEL, title: "Visual diff" });
+      renderReader(makeArtifact({ format: "html", selected: same, newest: same }), {
+        content: [
+          {
+            key: "art1",
+            fingerprint: FP_SEL,
+            version: 1,
+            tooLarge: false,
+            format: "html",
+            source: "<p>x</p>",
+            previewToken: "tok-1",
+          },
+        ],
+      });
+      const html = await screen.findByRole("group", { name: "HTML view" });
+      expect(html.getAttribute("data-size")).toBe("default");
+      expect(compareLook).toEqual([html.getAttribute("data-size"), html.className]);
+    });
+
     it("the switch's toolbar row is in the card from the first pass, Compare disabled until both images resolve", async () => {
       const net = heldMintServer();
       // Whether the toolbar row was there when the content's first line first was: one render,
@@ -1099,6 +1163,56 @@ describe("ArtifactReader", () => {
       expect(reader.textContent).toContain("Third body");
       expect(reader.textContent).not.toContain("Second body");
       expect(reader.querySelector("[data-stale]")).toBeNull();
+    });
+
+    it("during a pending swap the switcher's title is the shown (old) version's, then the new one's with it", async () => {
+      const C2 = "c2c2c2c".padEnd(40, "0");
+      const atHead = makeArtifact({
+        selected: makeArtifactVersion({ fingerprint: FP_SEL, title: "Old title" }),
+      });
+      const atC2 = {
+        ...atHead,
+        selected: makeArtifactVersion({ fingerprint: FP_NEW, title: "New title", revision: C2 }),
+      };
+      renderWithData(<ArtifactsPanel />, {
+        client,
+        artifacts: {
+          byScope: {
+            head: listed([atHead]),
+            [C2]: makeArtifactsPayload([atC2], { commit: C2 }),
+          },
+          content: [markdownContent(FP_SEL, "Old body"), markdownContent(FP_NEW, "New body")],
+        },
+      });
+      expect(await screen.findByText("Old body")).toBeTruthy();
+      const heading = (): HTMLElement =>
+        within(screen.getByRole("group", { name: "Artifact switcher" })).getByRole("heading");
+      // The heading's name: its title, alone.
+      const headingName = (): string =>
+        document.getElementById(heading().getAttribute("aria-labelledby") ?? "")?.textContent ?? "";
+
+      // Read the moment the reader schedules its swap: the row names the new version, the
+      // reader still shows the old one, and the bar's title is the one the reader shows.
+      let seen: { title: string; trigger: string; body: string } | null = null;
+      afterNextTransition.run = () => {
+        const reader = screen.getByRole("region", { name: "Open artifact" });
+        seen = {
+          title: headingName(),
+          trigger: within(heading()).getByRole("button").getAttribute("aria-label") ?? "",
+          body: reader.textContent ?? "",
+        };
+      };
+      await act(async () => {
+        useUi.setState({ scope: C2 });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(seen).not.toBeNull();
+      expect(seen!.body).toContain("Old body");
+      expect(seen!.title).toBe("Old title");
+      expect(seen!.trigger).toBe("Switch artifact: Old title, 1 of 1");
+      expect(await screen.findByText("New body")).toBeTruthy();
+      expect(headingName()).toBe("New title");
+      expect(screen.getByRole("heading", { name: "New title" })).toBeTruthy();
     });
 
     it("during a pending swap Copy contents copies the shown (old) version, not the new one", async () => {
