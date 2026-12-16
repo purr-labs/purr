@@ -26,6 +26,7 @@ import { accountSettingsPath, fileSettingsStore, type SettingsStore } from "./ac
 import { storageRoot, userStateDir } from "./hostStorage.ts";
 import type {
   BaseChange,
+  StackRebaseInput,
   CommitChecksCursor,
   LastOwnReview,
   OlderReviewCommitsPage,
@@ -100,6 +101,7 @@ import {
 } from "./readyToMerge.ts";
 import { defaultGitRunner } from "./git.ts";
 import { legacyKey, legacyKeyAsGiven, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
+import { rebaseGitHubStack } from "./providers/github/stackRebase.ts";
 import { narrowProviderData } from "./providers/narrow.ts";
 import { LineOutsideDiffError } from "./providers/operations.ts";
 import { pollObservationFrom } from "./providers/github/status.ts";
@@ -7057,6 +7059,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       deleteRef,
       enablePullRequestAutoMerge,
       updatePullRequestBranch,
+      rebaseStack: async (repo: string, input: StackRebaseInput) =>
+        rebaseGitHubStack(
+          { account, scope: clientOptions.scope, lease: await getLease(), graphql: boundGraphql },
+          repo,
+          input,
+        ),
       disablePullRequestAutoMerge,
       mergeAsync,
       mergeAsyncResult,

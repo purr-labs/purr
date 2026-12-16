@@ -150,6 +150,7 @@ export type GitHubOperationsClient = Pick<
   | "enablePullRequestAutoMerge"
   | "disablePullRequestAutoMerge"
   | "dequeuePullRequest"
+  | "rebaseStack"
   | "updatePullRequestBranch"
   | "mergeQueueExists"
   | "commitChecksRollups"
@@ -206,7 +207,8 @@ const mergeGateOf = (
     number: layer.pullRequest.number,
     changeId: layer.pullRequest.id!,
     headOid: layer.pullRequest.headRefOid!,
-    headBranch: layer.pullRequest.headRef?.id ?? null,
+    headName: layer.pullRequest.headRefName!,
+    baseName: layer.pullRequest.baseRefName!,
   })),
 });
 
@@ -752,16 +754,9 @@ export const githubChangeOperations = (
       if (!drain) return firstPage;
       return { ...firstPage, drain: async () => mapCheckSuites(commit, await drain()) };
     },
-    // GitHub rebases a stack's layer as it updates any branch: by rebase.
-    rebaseStackLayer: async ({ expectedHeadOid }) => {
+    rebaseStack: async (input) => {
       requireCapability(capabilities, "nativeStacks");
-      await namingRefusals(classifyGraphqlMergeError, async () =>
-        gh.updatePullRequestBranch({
-          pullRequestId: (await target()).pullRequestId,
-          expectedHeadOid,
-          updateMethod: "REBASE",
-        }),
-      );
+      return gh.rebaseStack(bound.repo, input);
     },
     queueExists: async (branch) => {
       requireCapability(capabilities, "mergeQueue");

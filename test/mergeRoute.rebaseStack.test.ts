@@ -1,18 +1,23 @@
 // The rebase-stack route: POST .../merge/rebase-stack
-// Gate chain, mutual exclusion with merge, GraphQL mutation payload,
-// and bounded wait for head move (design §4).
+// Gate chain, mutual exclusion with merge, and atomic publication.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { reportGitHubFailure } from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
-import { stackRebasePin } from "../src/mergeBox.ts";
+import { fakeStackPush } from "./helpers/stackPush.ts";
+import { MergeWriteRefusedError } from "../src/providers/operations.ts";
 import type { RebaseStackResultPayload } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
-import { boxJson, fixtureStore, json, openFixture, postJson } from "./helpers/mergeRouteFixture.ts";
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+import {
+  fixtureStore,
+  json,
+  openFixture,
+  postJson,
+  stackBox as stackBoxJson,
+  stackPin as pinForLayers,
+} from "./helpers/mergeRouteFixture.ts";
 
 const openStatus = (headOid: string): string =>
   JSON.stringify({
@@ -41,70 +46,6 @@ const rebaseBody = (pin: string, over: Record<string, unknown> = {}): Record<str
   ...over,
 });
 
-const makeLayers = (head1: string) => [
-  {
-    position: 1,
-    pullRequest: {
-      id: "PR_smoke1",
-      number: 1,
-      state: "OPEN",
-      isDraft: false,
-      mergeStateStatus: "CLEAN",
-      headRefOid: head1,
-      headRefName: "b1",
-      baseRefName: "main",
-      headRef: { id: "REF_1", name: "b1" },
-      mergeQueueEntry: null,
-    },
-  },
-  {
-    position: 2,
-    pullRequest: {
-      id: "PR_smoke2",
-      number: 2,
-      state: "OPEN",
-      isDraft: false,
-      mergeStateStatus: "CLEAN",
-      headRefOid: "2".repeat(40),
-      headRefName: "b2",
-      baseRefName: "b1",
-      headRef: { id: "REF_2", name: "b2" },
-      mergeQueueEntry: null,
-    },
-  },
-  {
-    position: 3,
-    pullRequest: {
-      id: "PR_smoke3",
-      number: 3,
-      state: "OPEN",
-      isDraft: false,
-      mergeStateStatus: "CLEAN",
-      headRefOid: "3".repeat(40),
-      headRefName: "b3",
-      baseRefName: "b2",
-      headRef: { id: "REF_3", name: "b3" },
-      mergeQueueEntry: null,
-    },
-  },
-];
-
-const stackBoxJson = (head1: string, over: Record<string, unknown> = {}): string => {
-  const nodes = makeLayers(head1);
-  return boxJson(head1, {
-    pr: {
-      stackEntry: { position: 1 },
-      stack: {
-        number: 99,
-        size: 3,
-        baseRefName: "main",
-        entries: { nodes },
-      },
-      ...over,
-    },
-  });
-};
-
 const stackLinearityJson = (behindByList: (number | null)[]): string => {
   const repository: Record<string, unknown> = {};
   for (let i = 0; i < behindByList.length; i++) {
@@ -113,13 +54,6 @@ const stackLinearityJson = (behindByList: (number | null)[]): string => {
   }
   return JSON.stringify({ data: { repository } });
 };
-
-const pinForLayers = (head1: string): string =>
-  stackRebasePin([
-    { number: 1, headRefOid: head1, baseRefName: "main" },
-    { number: 2, headRefOid: "2".repeat(40), baseRefName: "b1" },
-    { number: 3, headRefOid: "3".repeat(40), baseRefName: "b2" },
-  ]);
 
 /* ------------------------------------------- step 1: 400 malformed body */
 
@@ -252,253 +186,51 @@ void test("POST .../merge/rebase-stack 409s confirm_changed when pin does not ma
   assert.equal(body.error, "the stack changed — review it, then rebase");
 });
 
-/* ------------------------------------------- happy cascade on a 3-layer stack */
-
-void test("happy cascade on a 3-layer stack: mutation inputs in order with expectedHeadOid and REBASE, wait per layer, answers {rebased:[...]}", async (t) => {
+void test("publishes the stack in one operation, rechecking the gate and acknowledging the active head", async (t) => {
   const { pr, headOid, gh } = await openFixture(t);
-  gh.respondWhen("viewerMergeHeadlineText", stackBoxJson(headOid));
-  gh.respondWhen("StackLinearity", stackLinearityJson([1, 0, 0]));
-
-  // Mutation responses for all 3 layers
-  gh.respondWhen(
-    "updatePullRequestBranch",
-    JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: "1" } } }),
-  );
-  gh.respondWhen(
-    "updatePullRequestBranch",
-    JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: "2" } } }),
-  );
-  gh.respondWhen(
-    "updatePullRequestBranch",
-    JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: "3" } } }),
-  );
-
-  // Layer 1 wait: acknowledgeHeadMove poller status
-  const newHead1 = "a".repeat(40);
-  gh.respondWhen("PurrPullRequestStatus", rawPrResponse(openStatus(newHead1)));
-
-  // Layer 2 & 3 waits: headRefOidFor
-  const newHead2 = "b".repeat(40);
-  const newHead3 = "c".repeat(40);
-  gh.respondWhen("HeadRefOid", JSON.stringify({ data: { node: { target: { oid: newHead2 } } } }));
-  gh.respondWhen("HeadRefOid", JSON.stringify({ data: { node: { target: { oid: newHead3 } } } }));
-
-  const res = await postJson(`${pr}/merge/rebase-stack`, rebaseBody(pinForLayers(headOid)));
-  assert.equal(res.status, 200);
-  const body = await json<RebaseStackResultPayload>(res);
-  assert.deepEqual(body.rebased, [1, 2, 3]);
-
-  // Verify mutation inputs
-  const mutationCalls = gh
-    .requests()
-    .filter(
-      (r) =>
-        r.endpoint === "graphql" &&
-        typeof r.body === "object" &&
-        r.body !== null &&
-        "query" in r.body &&
-        String((r.body as { query?: unknown }).query).includes("updatePullRequestBranch"),
+  gh.respondAlways("viewerMergeHeadlineText", stackBoxJson(headOid));
+  gh.respondAlways("StackLinearity", stackLinearityJson([1, 0, 0]));
+  gh.respondWhen("PurrPullRequestStatus", rawPrResponse(openStatus("a".repeat(40))));
+  const pushes = fakeStackPush(gh.github, async ({ layers }) => {
+    assert.deepEqual(
+      layers.map((l) => [l.number, l.headName, l.baseName, l.headOid]),
+      [
+        [1, "b1", "main", headOid],
+        [2, "b2", "b1", "2".repeat(40)],
+        [3, "b3", "b2", "3".repeat(40)],
+      ],
     );
-  assert.equal(mutationCalls.length, 3);
-
-  const inputs = mutationCalls.map((c) => {
-    if (isRecord(c.body) && isRecord(c.body.variables) && isRecord(c.body.variables.input)) {
-      return c.body.variables.input;
-    }
-    return null;
   });
-
-  assert.deepEqual(inputs, [
-    { pullRequestId: "PR_smoke1", expectedHeadOid: headOid, updateMethod: "REBASE" },
-    { pullRequestId: "PR_smoke2", expectedHeadOid: "2".repeat(40), updateMethod: "REBASE" },
-    { pullRequestId: "PR_smoke3", expectedHeadOid: "3".repeat(40), updateMethod: "REBASE" },
-  ]);
-
-  // Each upper layer's wait watches that layer's own branch.
-  const watched = gh
-    .requests()
-    .filter(
-      (r) =>
-        r.endpoint === "graphql" && isRecord(r.body) && String(r.body.query).includes("HeadRefOid"),
-    )
-    .map((r) => (isRecord(r.body) && isRecord(r.body.variables) ? r.body.variables.id : null));
-  assert.deepEqual(watched, ["REF_2", "REF_3"]);
-});
-
-/* ------------------------------------------- skip on "no new commits" */
-
-void test("cascade skips a layer on 'There are no new commits on the base branch.'", async (t) => {
-  const { pr, headOid, gh } = await openFixture(t);
-  gh.respondWhen("viewerMergeHeadlineText", stackBoxJson(headOid));
-  gh.respondWhen("StackLinearity", stackLinearityJson([1, 0, 0]));
-
-  // Layer 1 succeeds
-  gh.respondWhen(
-    "updatePullRequestBranch",
-    JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: "1" } } }),
-  );
-  const newHead1 = "a".repeat(40);
-  gh.respondWhen("PurrPullRequestStatus", rawPrResponse(openStatus(newHead1)));
-
-  // Layer 2 returns "no new commits"
-  gh.respondWhen(
-    "updatePullRequestBranch",
-    JSON.stringify({
-      errors: [
-        {
-          type: "UNPROCESSABLE",
-          message: "There are no new commits on the base branch.",
-        },
-      ],
-    }),
-  );
-
-  // Layer 3 succeeds
-  gh.respondWhen(
-    "updatePullRequestBranch",
-    JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: "3" } } }),
-  );
-  const newHead3 = "c".repeat(40);
-  gh.respondWhen("HeadRefOid", JSON.stringify({ data: { node: { target: { oid: newHead3 } } } }));
-
   const res = await postJson(`${pr}/merge/rebase-stack`, rebaseBody(pinForLayers(headOid)));
-  assert.equal(res.status, 200);
-  const body = await json<RebaseStackResultPayload>(res);
-  // Layer 2 was skipped, so rebased has [1, 3]
-  assert.deepEqual(body.rebased, [1, 3]);
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(await json<RebaseStackResultPayload>(res), { rebased: [1, 2, 3] });
+  assert.equal(pushes.length, 1);
 });
 
-/* ------------------------------------------- stop on conflict at layer 2 */
-
-void test("stop on a conflict at layer 2 with rebased:[1], failedAt:2, and NO mutation for layer 3", async (t) => {
+void test("a gate change during preparation stops publication", async (t) => {
   const { pr, headOid, gh } = await openFixture(t);
   gh.respondWhen("viewerMergeHeadlineText", stackBoxJson(headOid));
-  gh.respondWhen("StackLinearity", stackLinearityJson([1, 0, 0]));
-
-  // Layer 1 succeeds
-  gh.respondWhen(
-    "updatePullRequestBranch",
-    JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: "1" } } }),
-  );
-  const newHead1 = "a".repeat(40);
-  gh.respondWhen("PurrPullRequestStatus", rawPrResponse(openStatus(newHead1)));
-
-  // Layer 2 fails with conflict
-  gh.respondWhen(
-    "updatePullRequestBranch",
-    JSON.stringify({
-      errors: [
-        {
-          type: "UNPROCESSABLE",
-          message: "merge conflict between base and head",
-        },
-      ],
-    }),
-  );
-
+  gh.respondWhen("viewerMergeHeadlineText", stackBoxJson("4".repeat(40)));
+  gh.respondAlways("StackLinearity", stackLinearityJson([1, 0, 0]));
+  const pushes = fakeStackPush(gh.github);
   const res = await postJson(`${pr}/merge/rebase-stack`, rebaseBody(pinForLayers(headOid)));
   assert.equal(res.status, 409);
-  const body = await json<{ code: string; error: string; rebased: number[]; failedAt: number }>(
-    res,
-  );
+  assert.equal((await json<{ code: string }>(res)).code, "confirm_changed");
+  assert.deepEqual(pushes, []);
+});
+
+void test("a late conflict reports its layer and no partial updates", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", stackBoxJson(headOid));
+  gh.respondWhen("StackLinearity", stackLinearityJson([1, 0, 0]));
+  const pushes = fakeStackPush(gh.github, async () => {
+    throw new MergeWriteRefusedError("update_conflict", "conflict", { failedAt: 3 });
+  });
+  const res = await postJson(`${pr}/merge/rebase-stack`, rebaseBody(pinForLayers(headOid)));
+  assert.equal(res.status, 409);
+  const body = await json<{ code: string; failedAt: number; rebased: number[] }>(res);
   assert.equal(body.code, "update_conflict");
-  assert.deepEqual(body.rebased, [1]);
-  assert.equal(body.failedAt, 2);
-
-  // NO mutation was issued for layer 3
-  const mutationCalls = gh
-    .requests()
-    .filter(
-      (r) =>
-        r.endpoint === "graphql" &&
-        typeof r.body === "object" &&
-        r.body !== null &&
-        "query" in r.body &&
-        String((r.body as { query?: unknown }).query).includes("updatePullRequestBranch"),
-    );
-  assert.equal(mutationCalls.length, 2, "must not mutate layer 3 after layer 2 fails");
-});
-
-/* ------------------------------------------- stop on wait timeout */
-
-void test("stop on a wait timeout with outcome_unknown", async (t) => {
-  let fakeTime = 0;
-  const { pr, headOid, gh } = await openFixture(t, {
-    now: () => fakeTime,
-    sleep: async (ms) => {
-      fakeTime += ms;
-    },
-    ackTimeoutMs: 2000,
-  });
-
-  gh.respondWhen("viewerMergeHeadlineText", stackBoxJson(headOid));
-  gh.respondWhen("StackLinearity", stackLinearityJson([1, 0, 0]));
-
-  // Layer 1 succeeds mutation
-  gh.respondWhen(
-    "updatePullRequestBranch",
-    JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: "1" } } }),
-  );
-  // Layer 1 wait never moves
-  gh.respondAlways("PurrPullRequestStatus", rawPrResponse(openStatus(headOid)));
-
-  const res = await postJson(`${pr}/merge/rebase-stack`, rebaseBody(pinForLayers(headOid)));
-  assert.equal(res.status, 409);
-  const body = await json<{ code: string; error: string; rebased: number[]; failedAt: number }>(
-    res,
-  );
-  assert.equal(body.code, "outcome_unknown");
-  assert.equal(body.error, "GitHub hasn't finished rebasing #1 — check the stack on GitHub");
+  assert.equal(body.failedAt, 3);
   assert.deepEqual(body.rebased, []);
-  assert.equal(body.failedAt, 1);
-});
-
-/* ------------------------------------------- 60s cascade cap */
-
-void test("the 60 s cap stops cascade with outcome_unknown at the layer it was waiting on", async (t) => {
-  let fakeTime = 0;
-  const { pr, headOid, gh } = await openFixture(t, {
-    now: () => fakeTime,
-    sleep: async (ms) => {
-      fakeTime += ms;
-    },
-    ackTimeoutMs: 40_000, // each layer allows up to 40s, but cascade caps total at 60s
-  });
-
-  gh.respondWhen("viewerMergeHeadlineText", stackBoxJson(headOid));
-  gh.respondWhen("StackLinearity", stackLinearityJson([1, 0, 0]));
-
-  // Layer 1 succeeds mutation and head moves after 35 seconds
-  gh.respondWhen(
-    "updatePullRequestBranch",
-    JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: "1" } } }),
-  );
-  const newHead1 = "a".repeat(40);
-  gh.respondWhen("PurrPullRequestStatus", rawPrResponse(openStatus(headOid))); // initial poll
-  // Simulate polling until 35s
-  for (let i = 0; i < 34; i++) {
-    gh.respondWhen("PurrPullRequestStatus", rawPrResponse(openStatus(headOid)));
-  }
-  gh.respondWhen("PurrPullRequestStatus", rawPrResponse(openStatus(newHead1)));
-
-  // Layer 2 succeeds mutation, but waiting on layer 2 hits the 60s cascade cap
-  gh.respondWhen(
-    "updatePullRequestBranch",
-    JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: "2" } } }),
-  );
-  gh.respondAlways(
-    "HeadRefOid",
-    JSON.stringify({ data: { node: { target: { oid: "2".repeat(40) } } } }),
-  );
-
-  const res = await postJson(`${pr}/merge/rebase-stack`, rebaseBody(pinForLayers(headOid)));
-  assert.equal(res.status, 409);
-  const body = await json<{ code: string; error: string; rebased: number[]; failedAt: number }>(
-    res,
-  );
-  assert.equal(body.code, "outcome_unknown");
-  assert.equal(body.error, "GitHub hasn't finished rebasing #2 — check the stack on GitHub");
-  assert.deepEqual(body.rebased, [1]);
-  assert.equal(body.failedAt, 2);
-  assert.ok(fakeTime >= 60_000, `total time must reach cascade cap, got ${fakeTime}`);
+  assert.deepEqual(pushes, []);
 });

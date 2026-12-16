@@ -359,13 +359,20 @@ export const unmergedStackLayers = (
 
 /**
  * Confirmation pin for a stack rebase (design §3): sha256 of
- * `[[number, headRefOid, baseRefName], …]` in position order.
+ * `[[number, headRefOid, headRefName, baseRefName], …]` in position order.
  */
 export const stackRebasePin = (
-  layers: readonly { number: number; headRefOid: string; baseRefName: string }[],
+  layers: readonly {
+    number: number;
+    headRefOid: string;
+    headRefName: string;
+    baseRefName: string;
+  }[],
 ): string =>
   createHash("sha256")
-    .update(JSON.stringify(layers.map((l) => [l.number, l.headRefOid, l.baseRefName])))
+    .update(
+      JSON.stringify(layers.map((l) => [l.number, l.headRefOid, l.headRefName, l.baseRefName])),
+    )
     .digest("hex");
 
 /**
@@ -470,6 +477,7 @@ export const stackRebaseOfferFor = (input: {
     input.unmergedLayers.map((l) => ({
       number: l.pullRequest.number,
       headRefOid: l.pullRequest.headRefOid!,
+      headRefName: l.pullRequest.headRefName!,
       baseRefName: l.pullRequest.baseRefName!,
     })),
   );

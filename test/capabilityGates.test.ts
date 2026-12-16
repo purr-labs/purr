@@ -4,6 +4,7 @@
 // control and asserts what that run observes, so a row whose gate is removed fails. The client half (the UI is absent) is in
 // `web/src/capabilities.test.tsx`.
 
+import { fakeStackPush } from "./helpers/stackPush.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -848,9 +849,8 @@ const ROWS: Row[] = [
         "StackLinearity",
         "MergeBoxStackPage",
         "StackLinearity",
-        "updatePullRequestBranch",
-        "updatePullRequestBranch",
-        "updatePullRequestBranch",
+        "MergeBoxStackPage",
+        "StackLinearity",
       ],
       answers: ["200", "200", "200", "200"],
       facts: {
@@ -872,16 +872,8 @@ const ROWS: Row[] = [
       // The bottom layer of a three-layer stack, one behind trunk, whose entries GitHub pages.
       gh.respondAlways(MERGE_BOX, pagedStackBox(headOid));
       gh.respondAlways("MergeBoxStackPage", LAST_STACK_PAGE);
-      // A rebase updates each layer's branch and waits for its new head.
-      gh.respondAlways(
-        "updatePullRequestBranch",
-        JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: null } } }),
-      );
+      fakeStackPush(gh.github);
       gh.respondAlways("PurrPullRequestStatus", statusWithCompletedCheck("a".repeat(40)));
-      gh.respondAlways(
-        "query HeadRefOid",
-        JSON.stringify({ data: { node: { target: { oid: "9".repeat(40) } } } }),
-      );
       gh.respondAlways("StackLinearity", STACK_ONE_BEHIND);
       gh.respondAlways("PrIdentityFields", STACKED_IDENTITY);
       const read = await fetch(`${pr}/merge`);

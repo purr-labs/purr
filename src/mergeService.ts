@@ -23,7 +23,6 @@ import type {
   PrChecksPayload,
   RebaseStackRequestBody,
   RebaseStackResultPayload,
-  UpdateBranchMethod,
   UpdateBranchRequestBody,
   UpdateBranchResultPayload,
 } from "@purr/api-types";
@@ -334,6 +333,7 @@ export interface MergeServiceTimeouts {
 }
 
 export interface MergeServiceDeps {
+  requireLiveWriter: (writer: GitHub) => void;
   /** The served host, as `HostProfile.host`: what a merge operation's locator names it on. */
   host: string;
   poller: Poller;
@@ -348,18 +348,7 @@ export interface MergeServiceDeps {
    * Waits for the new head to land after an update-branch mutation, bounded by timeout (design §3).
    * Returns the new oid or null if timed out (rebase-stack design §4).
    */
-  acknowledgeHeadMove: (ref: PrRef, fromOid: string, deadline?: number) => Promise<string | null>;
-  /**
-   * Waits for a non-active stack layer's head to move after rebase (rebase-stack design §4),
-   * read as the identity of `session`, the PR session the cascade's write was admitted for.
-   */
-  waitForRefMove: (
-    session: Session,
-    layer: { number: number; changeId: string | null },
-    branch: string,
-    fromOid: string,
-    deadline: number,
-  ) => Promise<string | null>;
+  acknowledgeHeadMove: (ref: PrRef, fromOid: string) => Promise<string | null>;
   /**
    * `acknowledgeOwnUpdate`, but never longer than `mergeAckTimeoutMs`: a merge's
    * own refresh must not hold its request (or its record) behind a status read
@@ -921,63 +910,6 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     );
   };
 
-  /** One branch update of one PR, then the wait for its new head. */
-  const updateLayer = async (input: {
-    /** The layer's operations, through the client the write was admitted with. */
-    change: ChangeOperations;
-    /** The PR whose box this is: its head is acknowledged into the poller. */
-    ref: PrRef;
-    /** `ref`'s session, which the write was admitted for: other layers' waits read as it. */
-    session: Session;
-    /** `headBranch` is only read for layers other than `ref`, whose wait watches the branch tip. */
-    layer: {
-      number: number;
-      changeId: string | null;
-      headRefOid: string;
-      headBranch: string | null;
-    };
-    /** Brings the layer up to date by `method`, or rebases it as a layer of its stack. */
-    update: { method: UpdateBranchMethod } | "stack";
-    deadline: number;
-  }): Promise<
-    { outcome: "landed"; headRefOid: string } | { outcome: "pending" } | { outcome: "up_to_date" }
-  > => {
-    try {
-      if (input.update === "stack") {
-        await input.change.rebaseStackLayer({ expectedHeadOid: input.layer.headRefOid });
-      } else {
-        await input.change.updateBranch({
-          expectedHeadOid: input.layer.headRefOid,
-          method: input.update.method,
-        });
-      }
-    } catch (error) {
-      if (error instanceof AccountChangedError) throw error;
-      const classified = mergeFailureOf(error);
-      if (classified.code === "already_up_to_date") {
-        return { outcome: "up_to_date" };
-      }
-      if (classified.code === "offline") throw error;
-      throw new MergeRefused(classified.code, classified.message);
-    }
-
-    const newOid =
-      input.layer.number === input.ref.number
-        ? await deps.acknowledgeHeadMove(input.ref, input.layer.headRefOid, input.deadline)
-        : await deps.waitForRefMove(
-            input.session,
-            { number: input.layer.number, changeId: input.layer.changeId },
-            input.layer.headBranch!,
-            input.layer.headRefOid,
-            input.deadline,
-          );
-
-    if (newOid !== null) {
-      return { outcome: "landed", headRefOid: newOid };
-    }
-    return { outcome: "pending" };
-  };
-
   return {
     read: async (ref: PrRef, { reads, stillServes }: MergeReadAs): Promise<MergeReadPayload> => {
       const opsKey = legacyKeyAsGiven(ref);
@@ -1158,27 +1090,25 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
             );
           }
 
-          const result = await deps.withOwnMutation(ref, async () => {
-            return await updateLayer({
-              change,
-              ref,
-              session,
-              layer: {
-                number: ref.number,
-                changeId: read.changeId,
-                headRefOid: input.expectedHeadOid,
-                headBranch: read.headBranch,
-              },
-              update: { method: input.method },
-              deadline: deps.now() + MERGE_ACK_TIMEOUT_MS,
-            });
+          return deps.withOwnMutation(ref, async () => {
+            try {
+              await change.updateBranch({
+                expectedHeadOid: input.expectedHeadOid,
+                method: input.method,
+              });
+            } catch (error) {
+              if (mergeFailureOf(error).code === "already_up_to_date") {
+                throw new MergeRefused(
+                  "already_up_to_date",
+                  "this branch is already up to date",
+                  gate,
+                );
+              }
+              return rethrowAsMergeRefusal(error);
+            }
+            const head = await deps.acknowledgeHeadMove(ref, input.expectedHeadOid);
+            return { landed: head !== null };
           });
-
-          if (result.outcome === "up_to_date") {
-            throw new MergeRefused("already_up_to_date", "this branch is already up to date", gate);
-          }
-
-          return { landed: result.outcome === "landed" };
         },
       );
     },
@@ -1194,9 +1124,13 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       deps.requireOnline();
 
       const { gh } = options;
-      const read = await readGate(ref, sessionChange(gh, session), session.pr.baseBranch);
-      await read.readStackBehind({ mergeDisabled: false });
-
+      const change = sessionChange(gh, session);
+      const readStack = async () => {
+        const read = await readGate(ref, change, session.pr.baseBranch);
+        await read.readStackBehind({ mergeDisabled: false });
+        return read;
+      };
+      const read = await readStack();
       const unmerged = read.stackLayers;
       const lockRefs =
         unmerged.length > 0
@@ -1234,64 +1168,41 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
             );
           }
 
-          const lowestBehind = box.stackRebase.behind[0]!;
-          const startIndex = unmerged.findIndex((l) => l.number === lowestBehind.number);
-          const cascadeLayers = startIndex >= 0 ? unmerged.slice(startIndex) : unmerged;
-
-          const rebased: number[] = [];
-          const cascadeCapMs = 60_000;
-          const cascadeDeadline = deps.now() + cascadeCapMs;
-
-          await deps.withOwnMutation(ref, async () => {
-            // Every wait below is capped by `cascadeDeadline`; a wait that runs
-            // out stops the cascade at the layer it was waiting on.
-            for (const layer of cascadeLayers) {
-              const layerNumber = layer.number;
-              let layerResult: Awaited<ReturnType<typeof updateLayer>>;
-              try {
-                layerResult = await updateLayer({
-                  change: changeOn(gh, session.repo, layerNumber, layer.changeId),
-                  ref,
-                  session,
-                  layer: {
-                    number: layerNumber,
-                    changeId: layer.changeId,
-                    headRefOid: layer.headOid,
-                    headBranch: layer.headBranch,
-                  },
-                  update: "stack",
-                  deadline: cascadeDeadline,
+          return deps.withOwnMutation(ref, async () => {
+            let rebased: number[];
+            try {
+              rebased = await change.rebaseStack({
+                layers: unmerged,
+                requireLiveWriter: () => deps.requireLiveWriter(gh),
+                ...(session.clone?.managed &&
+                  session.clone.history === "full" && { cacheDir: session.dir }),
+                beforePush: async () => {
+                  deps.requireLiveWriter(gh);
+                  const fresh = (await readStack()).boxFor(deps.poller.checks(ref), {
+                    mergeDisabled: deps.mergeDisabled(),
+                  });
+                  if (fresh.stackRebase?.pin !== input.pin) {
+                    throw new MergeWriteRefusedError(
+                      "confirm_changed",
+                      "The stack changed — review it before rebasing",
+                    );
+                  }
+                },
+              });
+            } catch (error) {
+              if (error instanceof MergeWriteRefusedError && error.failedAt !== undefined) {
+                throw new MergeRefused(error.code, error.message, gate, {
+                  rebased: [],
+                  failedAt: error.failedAt,
                 });
-              } catch (error) {
-                if (error instanceof MergeRefused) {
-                  throw new MergeRefused(
-                    error.code,
-                    error.message,
-                    error.gate,
-                    { ...error.extra, rebased, failedAt: layerNumber },
-                    error.status,
-                  );
-                }
-                throw error;
               }
-
-              if (layerResult.outcome === "up_to_date") {
-                continue;
-              }
-              if (layerResult.outcome === "pending") {
-                throw new MergeRefused(
-                  "outcome_unknown",
-                  `GitHub hasn't finished rebasing #${layerNumber} — check the stack on GitHub`,
-                  undefined,
-                  { rebased, failedAt: layerNumber },
-                );
-              }
-
-              rebased.push(layerNumber);
+              return rethrowAsMergeRefusal(error);
             }
+            const active = unmerged.find((layer) => layer.number === ref.number);
+            if (active && rebased.includes(ref.number))
+              await deps.acknowledgeHeadMove(ref, active.headOid);
+            return { rebased };
           });
-
-          return { rebased };
         },
       );
     },

@@ -119,8 +119,17 @@ export interface MergeStackLayer {
   readonly number: number;
   readonly changeId: string;
   readonly headOid: string;
-  /** The layer's head branch, as `branchHead` takes it; null when the provider named none. */
-  readonly headBranch: string | null;
+  readonly headName: string;
+  readonly baseName: string;
+}
+
+export interface StackRebaseInput {
+  layers: readonly MergeStackLayer[];
+  cacheDir?: string;
+  /** Re-check the gate after preparation, before publishing any ref. */
+  beforePush: () => Promise<void>;
+  /** Refuse a removed identity even when its pinned lease has not expired. */
+  requireLiveWriter: () => void;
 }
 
 /**
@@ -345,6 +354,7 @@ export class ChangeReplacedError extends Error {
  * the provider's words.
  */
 export class MergeWriteRefusedError extends Error {
+  readonly failedAt?: number;
   readonly code: MergeErrorCode;
   /** The provider's HTTP status for it, where it answered one. */
   readonly httpStatus: number | undefined;
@@ -352,12 +362,13 @@ export class MergeWriteRefusedError extends Error {
   constructor(
     code: MergeErrorCode,
     message: string,
-    options?: { cause?: unknown; httpStatus?: number },
+    options?: { cause?: unknown; httpStatus?: number; failedAt?: number },
   ) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "MergeWriteRefusedError";
     this.code = code;
     this.httpStatus = options?.httpStatus;
+    this.failedAt = options?.failedAt;
   }
 }
 
@@ -604,11 +615,8 @@ export interface ChangeOperations {
   dequeue(): Promise<void>;
   /** Brings the change's branch up to date with its base, from head `expectedHeadOid`. Refused without `updateFromBase`. */
   updateBranch(input: { expectedHeadOid: string; method: UpdateBranchMethod }): Promise<void>;
-  /**
-   * Rebases the change onto its base as a layer of its stack, from head `expectedHeadOid`.
-   * Refused without `nativeStacks`.
-   */
-  rebaseStackLayer(input: { expectedHeadOid: string }): Promise<void>;
+  /** Publish the stack together or refuse the entire update. Requires nativeStacks. */
+  rebaseStack(input: StackRebaseInput): Promise<number[]>;
   /** The login acting on the change through this provider; null when it cannot tell now. */
   viewer(): Promise<string | null>;
   /** Each of the change's commits' checks, by oid; null for a commit the provider reports none on. */

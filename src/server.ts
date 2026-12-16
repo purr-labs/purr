@@ -8160,21 +8160,13 @@ export const startServer = async ({
    * path `acknowledgeOwnUpdate` uses.
    * Reports whether the head moved (returns the new oid or null).
    */
-  const acknowledgeHeadMove = async (
-    ref: PrRef,
-    fromOid: string,
-    deadline?: number,
-  ): Promise<string | null> => {
+  const acknowledgeHeadMove = async (ref: PrRef, fromOid: string): Promise<string | null> => {
     const handle = poller.beginObservation(ref);
     try {
       const session = sessions.peek(ref);
       const readsAs = bindings.contextOf(ref);
       const prOpts = session ? { expectedPrId: session.pr.id } : undefined;
-      const started = now();
-      const timeoutDeadline =
-        deadline !== undefined
-          ? Math.min(deadline, started + mergeAckTimeoutMs)
-          : started + mergeAckTimeoutMs;
+      const timeoutDeadline = now() + mergeAckTimeoutMs;
       let lastStatus: PrStatus | null = null;
       while (true) {
         lastStatus = await readStatus(readsAs, ref, prOpts);
@@ -8188,47 +8180,6 @@ export const startServer = async ({
       return lastStatus !== null && lastStatus.headOid !== fromOid ? lastStatus.headOid : null;
     } catch {
       return null;
-    }
-  };
-
-  /**
-   * Waits for a non-active stack layer's head to move after rebase (rebase-stack design §4).
-   * Reads only the branch tip, `branchHead`, polling about once a second.
-   */
-  const waitForRefMove = async (
-    served: Session,
-    layer: { number: number; changeId: string | null },
-    branch: string,
-    fromOid: string,
-    deadline: number,
-  ): Promise<string | null> => {
-    const session = review.asGitHubSession(served);
-    // The identity the cascade was admitted as, even if the PR's binding has moved since.
-    const ctx = ctxOf(session);
-    const change = githubChangeOperations(
-      ctx.github,
-      {
-        repo: session.repo,
-        number: layer.number,
-        ...(layer.changeId === null ? {} : { id: layer.changeId }),
-      },
-      hostCapabilities(),
-    );
-    const started = now();
-    const timeoutDeadline = Math.min(deadline, started + mergeAckTimeoutMs);
-    while (true) {
-      try {
-        const currentOid = await change.branchHead(branch);
-        if (currentOid !== null && currentOid !== fromOid) return currentOid;
-      } catch (error) {
-        // A changed account ends the cascade now, and so does a removed identity (its
-        // context retired, like a ref bound to a removed user at admission); anything else
-        // is a missed read, and the next one may answer.
-        if (error instanceof AccountChangedError) throw error;
-        if (!identities.isLive(ctx)) throw new AccountChangedError("account changed");
-      }
-      if (now() >= timeoutDeadline) return null;
-      await sleep(1000);
     }
   };
 
@@ -8264,6 +8215,10 @@ export const startServer = async ({
   };
 
   mergeService = createMergeService({
+    requireLiveWriter: (writer) => {
+      const ctx = identities.forAccount(writer.account);
+      if (!ctx || !identities.isLive(ctx)) throw new AccountChangedError();
+    },
     host: account.host().host,
     poller,
     sessions,
@@ -8275,7 +8230,6 @@ export const startServer = async ({
     acknowledgeOwnUpdate,
     acknowledgeOwnUpdateBounded,
     acknowledgeHeadMove,
-    waitForRefMove,
     now,
     sleep,
     mergeDisabled,
@@ -12576,7 +12530,7 @@ export const startServer = async ({
     },
 
     /**
-     * Rebases the unmerged stack layers onto their bases (rebase-stack design §4).
+     * Rebases and publishes the unmerged stack in one atomic push.
      */
     "POST merge/rebase-stack": {
       needs: ["merge", "nativeStacks"],

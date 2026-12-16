@@ -1046,7 +1046,11 @@ for (const adapter of ADAPTERS) {
       ["disableAutoMerge", () => ops.disableAutoMerge()],
       ["dequeue", () => ops.dequeue()],
       ["updateBranch", () => ops.updateBranch({ expectedHeadOid: head, method: "MERGE" })],
-      ["rebaseStackLayer", () => ops.rebaseStackLayer({ expectedHeadOid: head })],
+      [
+        "rebaseStack",
+        () =>
+          ops.rebaseStack({ layers: [], requireLiveWriter: () => {}, beforePush: async () => {} }),
+      ],
       ["queueExists", () => ops.queueExists("main")],
       [
         "merge through a queue",

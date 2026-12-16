@@ -891,8 +891,9 @@ const openDemoChange = async (
     updateBranch: async () => {
       requireCapability(capabilities, "updateFromBase");
     },
-    rebaseStackLayer: async () => {
+    rebaseStack: async () => {
       requireCapability(capabilities, "nativeStacks");
+      return [];
     },
     // The demo's viewer, with no account behind it.
     viewer: async () => VIEWER,

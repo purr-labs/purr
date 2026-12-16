@@ -246,6 +246,7 @@ export const stackPin = (head1: string): string =>
     stackLayers(head1).map(({ pullRequest: p }) => ({
       number: p.number,
       headRefOid: p.headRefOid,
+      headRefName: p.headRefName,
       baseRefName: p.baseRefName,
     })),
   );
