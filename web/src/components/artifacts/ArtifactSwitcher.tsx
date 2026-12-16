@@ -13,14 +13,19 @@ import { FormatIcon, Judged } from "./ArtifactList.tsx";
 
 const barClass = css({
   flex: "none",
+  paddingInline: "4",
+  paddingBottom: "3",
+});
+
+// The popover's anchor: the trigger and steppers without the bar's padding, so the popover lines
+// up with them and stays inside the panel (the Inspector's edge is the viewport's).
+const barRowClass = css({
   display: "grid",
   // The trigger takes what the steppers leave; its zero minimum lets a long title ellipsize
   // rather than push the bar past the panel's edge.
   gridTemplateColumns: "[minmax(0, 1fr) auto auto]",
   alignItems: "center",
   gap: "1",
-  paddingInline: "4",
-  paddingBottom: "3",
 });
 
 const triggerTitleClass = css({
@@ -79,7 +84,7 @@ export const ArtifactSwitcher = ({
   list: (onPick: (artifact: ArtifactSummary) => void) => ReactNode;
 }): ReactNode => {
   const [open, setOpen] = useState(false);
-  const barRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
   // The full grouped order, whatever the list's filter: filters are for finding, stepping walks
   // every artifact (spec §5.4).
   const order = useMemo(
@@ -99,60 +104,61 @@ export const ArtifactSwitcher = ({
   };
   return (
     <div
-      ref={barRef}
       role="group"
       aria-label="Artifact switcher"
       aria-busy={stale || undefined}
       className={barClass}
     >
-      {/* guardNested: a pick in the author menu (its own portal) or its Escape is not this one's. */}
-      <Popover.Root open={open} onOpenChange={setOpen} guardNested>
-        <Popover.Trigger
-          render={
-            <Button aria-label={`Switch artifact: ${title}${count === null ? "" : `, ${count}`}`}>
-              <FormatIcon format={current.format} />
-              <span className={triggerTitleClass}>{title}</span>
-              {count !== null && (
-                <Judged stale={stale}>
-                  <span className={triggerCountClass}>{count}</span>
-                </Judged>
-              )}
-              <ChevronDown size={14} aria-hidden="true" className={chevronClass} />
-            </Button>
-          }
+      <div ref={rowRef} className={barRowClass}>
+        {/* guardNested: a pick in the author menu (its own portal) or its Escape is not this one's. */}
+        <Popover.Root open={open} onOpenChange={setOpen} guardNested>
+          <Popover.Trigger
+            render={
+              <Button aria-label={`Switch artifact: ${title}${count === null ? "" : `, ${count}`}`}>
+                <FormatIcon format={current.format} />
+                <span className={triggerTitleClass}>{title}</span>
+                {count !== null && (
+                  <Judged stale={stale}>
+                    <span className={triggerCountClass}>{count}</span>
+                  </Judged>
+                )}
+                <ChevronDown size={14} aria-hidden="true" className={chevronClass} />
+              </Button>
+            }
+          />
+          <Popover.Portal>
+            <Popover.Positioner
+              anchor={rowRef}
+              side="bottom"
+              align="start"
+              sideOffset={4}
+              className={layerClass}
+            >
+              <Popover.Popup aria-label="Artifacts" className={popupClass}>
+                <div data-artifact-list-scroll="" className={popupScrollClass}>
+                  {list(pick)}
+                </div>
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
+        <IconButton
+          variant="ghost"
+          size="sm"
+          aria-label="Previous artifact"
+          icon={<ChevronLeft size={16} />}
+          disabled={previous === undefined}
+          onClick={() => previous !== undefined && onOpen(previous)}
         />
-        <Popover.Portal>
-          <Popover.Positioner
-            anchor={barRef}
-            side="bottom"
-            align="start"
-            sideOffset={4}
-            className={layerClass}
-          >
-            <Popover.Popup aria-label="Artifacts" className={popupClass}>
-              <div data-artifact-list-scroll="" className={popupScrollClass}>
-                {list(pick)}
-              </div>
-            </Popover.Popup>
-          </Popover.Positioner>
-        </Popover.Portal>
-      </Popover.Root>
-      <IconButton
-        variant="ghost"
-        size="sm"
-        aria-label="Previous artifact"
-        icon={<ChevronLeft size={16} />}
-        disabled={previous === undefined}
-        onClick={() => previous !== undefined && onOpen(previous)}
-      />
-      <IconButton
-        variant="ghost"
-        size="sm"
-        aria-label="Next artifact"
-        icon={<ChevronRight size={16} />}
-        disabled={next === undefined}
-        onClick={() => next !== undefined && onOpen(next)}
-      />
+        <IconButton
+          variant="ghost"
+          size="sm"
+          aria-label="Next artifact"
+          icon={<ChevronRight size={16} />}
+          disabled={next === undefined}
+          onClick={() => next !== undefined && onOpen(next)}
+        />
+      </div>
     </div>
   );
 };

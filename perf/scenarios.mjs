@@ -1413,6 +1413,10 @@ export const SCENARIOS = [
           await window.__driftChange("popover-open", openSwitcher);
           same("open");
           assertNoListOverflow(where + ", in the switcher's popover");
+          // Lined up with the trigger and steppers, inside the panel (not pushed past the
+          // Inspector's edge, the viewport's, and back by the collision padding).
+          const box = switcherPopover().getBoundingClientRect(); const rowBox = switcherTrigger().parentElement.getBoundingClientRect();
+          if (Math.abs(box.left - rowBox.left) > 1 || Math.abs(box.right - rowBox.right) > 1) throw new Error("the switcher's popover is not lined up with its bar at " + where + ": popover " + box.left + "-" + box.right + ", bar " + rowBox.left + "-" + rowBox.right);
           if (inPopover) await inPopover();
           same("its use");
           await window.__driftChange("popover-close", closeSwitcher);
