@@ -426,3 +426,22 @@ void test("a trunk rewind followed by ordinary commits cannot silently restore t
   await assert.rejects(run(), { code: "not_mergeable", failedAt: 1 });
   assert.deepEqual(pushes, []);
 });
+
+void test("a shared rewind target cannot hide a displaced trunk tip across a missing intermediate", async (t) => {
+  const { git, run, lower, gh, commit, layers, pushes } = await fixture(t);
+  git("switch", "-q", "lower");
+  layers[0]!.headOid = commit("first", "bottom change");
+  git("switch", "-q", "upper");
+  git("reset", "--hard", layers[0]!.headOid);
+  layers[1]!.headOid = commit("second", "top change");
+  git("switch", "-q", "main");
+  const missing = "e".repeat(40);
+  answerHistory(
+    gh,
+    "PR1",
+    rewrite(lower, missing, "main"),
+    rewrite(missing, git("rev-parse", "main^"), "main"),
+  );
+  await assert.rejects(run(), { code: "not_mergeable", failedAt: 1 });
+  assert.deepEqual(pushes, []);
+});

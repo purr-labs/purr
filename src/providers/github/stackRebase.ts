@@ -74,10 +74,10 @@ async function layerBase(
 ): Promise<string> {
   const head = layer.headOid;
   if (await git.contains(head, base)) return base;
-  // Walk the base's history back to the first tip the layer actually
-  // contains. Intermediate tips may no longer exist in any fetched ref.
-  // An exact before/after link still proves continuity across those tips.
-  let expected: string | undefined;
+  // If the layer includes the latest rewrite, we can use the common
+  // ancestor only after ruling out older displaced work. Otherwise follow
+  // the chain of exact tip ids to the first base present in the layer.
+  let history: "unseen" | "shared" | { expected: string } = "unseen";
   for await (const event of baseEvents(writer, layer, git.signal)) {
     const after = event?.afterCommit?.oid;
     const before = event?.beforeCommit?.oid;
@@ -89,24 +89,27 @@ async function layerBase(
       !oidPattern.test(before)
     )
       throw unknownBase(layer);
-    if (expected !== undefined) {
-      if (after !== expected) throw unknownBase(layer);
-    } else {
+
+    if (history === "unseen") {
       if (after !== base && !(await git.contains(base, after))) throw unknownBase(layer);
+      if (await git.contains(head, after)) history = "shared";
+    } else if (history !== "shared" && history.expected !== after) {
+      throw unknownBase(layer);
     }
+
+    // A force-pushed intermediate tip may be absent from all fetched
+    // refs. Its absence cannot disprove an earlier rewind.
     const hasOldTip =
       (await git.raw("cat-file", "-e", before + "^{commit}")).status === 0 &&
       (await git.contains(head, before));
-    if (expected === undefined && (await git.contains(head, after))) {
-      // A rewind can leave both tips in the child. Its merge base alone
-      // cannot tell us whether the displaced commits still belong there.
+    if (history === "shared") {
       if (hasOldTip && !(await git.contains(base, before))) throw unknownBase(layer);
-      break;
+      continue;
     }
     if (hasOldTip) return before;
-    expected = before;
+    history = { expected: before };
   }
-  if (expected !== undefined) throw unknownBase(layer);
+  if (typeof history === "object") throw unknownBase(layer);
   const common = await git.run("merge-base", "--all", base, head);
   if (!oidPattern.test(common)) throw unknownBase(layer);
   // Compare against the parent's verified starting point, even when
