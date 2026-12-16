@@ -111,7 +111,7 @@ const reader = () => document.querySelector('section[aria-label="Open artifact"]
  */
 const artifactSwitcher = () => document.querySelector('[role="group"][aria-label="Artifact switcher"]');
 const switcherTrigger = () => artifactSwitcher()?.querySelector('button[aria-label^="Switch artifact:"]') ?? null;
-const switcherPopover = () => document.querySelector('[role="dialog"][aria-label="Artifacts"]');
+const switcherPopover = () => document.querySelector('[role="dialog"][aria-label="All artifacts"]');
 const listOrBar = () => artifactList() ?? artifactSwitcher();
 /** Opens the switcher's popover; resolves once its list is in. */
 const openSwitcher = async () => { if (!artifactList()) { switcherTrigger().click(); await until(() => switcherPopover() && artifactList()); } };
@@ -312,25 +312,39 @@ const timeToColour =
  * then `[` back to the head and `]` through them again (warm). Each step is settled in full (the
  * scope changed, nothing fetching, the list's own answer, a quiet layout) before the next.
  *
+ * With the tab open the list and the reader no longer show together (spec §5.4: an open artifact
+ * folds the list into the switcher's bar), so the tab-open scenario steps twice, each pass in a
+ * freshly loaded page so that both have cold steps: once with the full list and no artifact open
+ * (`fullList`), once with the log open under the bar. See `artifactsCommitStepping`.
+ *
  * - coldDiffStepMs / warmDiffStepMs (budgeted; diffStepMs, their max, is reported unbudgeted):
  *   context-switch's signal, the diff pane's last mutation after the key, from a
  *   MutationObserver held through the whole step (a network gap can't end it early). Diff
  *   mutations are told apart by their place under `.diff`, so a replaced pane still counts.
- * - listReadyMs (tab open): the first frame at which the new scope's own list answer is in the
- *   cache and the list's cues say so: with the log open, the list is folded into the switcher's
- *   bar (spec §5.4), so it is the bar that must not be busy nor hold a stale mark (its "n of m").
- * - readerReadyMs (tab open, unbudgeted): the first frame at which the reader shows the log's
+ * - listReadyMs (full-list pass): the first frame at which the new scope's own list answer is in
+ *   the cache and the full list's cues say so (not busy, no row's relation marked stale). It times
+ *   the whole list rendering, every row, never the lighter bar.
+ * - readerReadyMs (log-open pass, unbudgeted): the first frame at which the reader shows the log's
  *   version for the new scope (its heading names the commit).
  *
  * `artifactsTab: false` is the control: the Inspector stays open on Conversation.
  */
-const commitStepping = ({ artifactsTab }) => String.raw`
+const commitStepping = ({ artifactsTab, fullList = false }) => String.raw`
       await until(() => pane());
       if (new URLSearchParams(location.hash.slice(1)).get("commit") !== null) throw new Error("not on the head scope: " + location.hash);
       await setContext("3 lines");
       await until(() => rows() > 0);
       const tabOpen = ${artifactsTab};
-      if (tabOpen) {
+      // Which pass of the tab-open scenario: the full list (no artifact open), or the log open.
+      const listPass = tabOpen && ${fullList};
+      const readerPass = tabOpen && !listPass;
+      if (listPass) {
+        await openArtifactsTab();
+        // The tab opens on its first artifact: Close it, so the full list shows and stays.
+        await until(() => artifactList() || reader());
+        reader()?.querySelector('button[aria-label="Close artifact"]')?.click();
+        await until(() => artifactList() && !reader() && !artifactSwitcher());
+      } else if (readerPass) {
         await openArtifactsTab();
         await openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll());
       } else {
@@ -383,26 +397,26 @@ const commitStepping = ({ artifactsTab }) => String.raw`
           if (diff) lastStepDiff = t;
           if (body && diff) bodyWithDiff = true;
         });
-        if (tabOpen) order.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+        if (readerPass) order.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
         const t0 = performance.now();
         document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-        // Frame-polled readiness of the list and the reader (tab open only).
+        // Frame-polled readiness of the full list (list pass) or the reader (log-open pass).
         const ready = tabOpen ? (async () => {
           let listAt = null; let readerAt = null;
-          while (listAt === null || readerAt === null) {
+          while (listPass ? listAt === null : readerAt === null) {
             const now = await frame();
             if (now - t0 > 20000) throw new Error("the artifacts never settled for " + scopeOf() + " (list " + listAt + ", reader " + readerAt + ")");
             const scope = scopeOf();
             if (scope === from) continue;
             if (coldIndex !== undefined && !logCommit.has(scope)) logCommit.set(scope, coldIndex + 1);
-            if (listAt === null) {
-              // The list's own readiness: the reader's stale marks last until its own swap, which
-              // readerReadyMs measures.
-              const list = listOrBar();
+            if (listPass && listAt === null) {
+              // The full list's own readiness (see listReadyMs): never the bar.
+              const list = artifactList();
+              if (!list || reader()) throw new Error("the full list did not stay on the step to " + scope);
               if (list && !list.hasAttribute("aria-busy") && !list.querySelector("[data-stale]") &&
                 window.__purrPerf.entries().some((e) => e.queryKey[2] === "artifacts" && e.queryKey[3] === "scope" && e.queryKey[4] === (scope ?? "head") && e.dataArrived)) listAt = now - t0;
             }
-            if (readerAt === null && reader()?.querySelector("h1")?.textContent.includes("commit " + logCommit.get(scope))) readerAt = now - t0;
+            if (readerPass && readerAt === null && reader()?.querySelector("h1")?.textContent.includes("commit " + logCommit.get(scope))) readerAt = now - t0;
           }
           return { listAt, readerAt };
         })() : Promise.resolve({ listAt: null, readerAt: null });
@@ -414,7 +428,7 @@ const commitStepping = ({ artifactsTab }) => String.raw`
         if (lastDiff === null) throw new Error("no diff mutation on the step to " + scopeOf());
         if (rows() === 0 || diffSig() === sigBefore) throw new Error("the diff did not change on the step to " + scopeOf());
         // The log has a version on every commit: the reader must still show it.
-        if (tabOpen && !readerTitle().includes(${JSON.stringify(ARTIFACT_LOG)})) throw new Error("the reader left the log at " + scopeOf() + ": " + readerTitle());
+        if (readerPass && !readerTitle().includes(${JSON.stringify(ARTIFACT_LOG)})) throw new Error("the reader left the log at " + scopeOf() + ": " + readerTitle());
         visited.push(scopeOf());
         const listed = window.__purrPerf.requests(seq).some((r) => r.route === "artifacts");
         return { diffMs: lastDiff - t0, listAt, readerAt, listed, readerBodyAt, lastStepDiff, bodyWithDiff, to: scopeOf() };
@@ -427,7 +441,7 @@ const commitStepping = ({ artifactsTab }) => String.raw`
       // step's diff render (its last mutation, chunk recycling aside), in a commit of its own (spec
       // §7). A batching regression would put it back in the diff's commit, which a ~150 ms budget
       // against a ~115 ms control misses.
-      if (tabOpen) {
+      if (readerPass) {
         for (const s of warm) {
           if (s.readerBodyAt === null) throw new Error("the reader's body did not change on the warm step to " + s.to);
           if (s.lastStepDiff === null) throw new Error("no diff mutation but chunk recycling on the warm step to " + s.to);
@@ -442,8 +456,35 @@ const commitStepping = ({ artifactsTab }) => String.raw`
       const max = (xs, f) => Math.max(...xs.map(f));
       const all = [...cold, ...warm];
       const diff = { diffStepMs: max(all, (s) => s.diffMs), coldDiffStepMs: max(cold, (s) => s.diffMs), warmDiffStepMs: max(warm, (s) => s.diffMs) };
-      if (!tabOpen) return diff;
-      return { ...diff, listReadyMs: max(all, (s) => s.listAt), coldListReadyMs: max(cold, (s) => s.listAt), warmListReadyMs: max(warm, (s) => s.listAt), readerReadyMs: max(all, (s) => s.readerAt) };`;
+      if (listPass) return { ...diff, listReadyMs: max(all, (s) => s.listAt), coldListReadyMs: max(cold, (s) => s.listAt), warmListReadyMs: max(warm, (s) => s.listAt) };
+      if (readerPass) return { ...diff, readerReadyMs: max(all, (s) => s.readerAt) };
+      return diff;`;
+
+/**
+ * The tab-open stepping scenario's two passes (see commitStepping), each in a freshly loaded page
+ * so the client cache starts empty: the full list first, then the log open under the bar. The
+ * diff's step times are the worse of the two passes; listReadyMs comes from the first,
+ * readerReadyMs from the second.
+ */
+const artifactsCommitStepping = async ({ send, evaluate, url }) => {
+  const pass = (body) => evaluate(`(async () => { ${HELPERS}\n${body}\n})()`);
+  const list = await pass(commitStepping({ artifactsTab: true, fullList: true }));
+  // A fresh document: nothing in the client's cache, so the log-open pass has its own cold steps.
+  await send("Page.navigate", { url: "about:blank" });
+  await send("Page.navigate", { url: `${url}${ARTIFACT_HASH}` });
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  const withReader = await pass(commitStepping({ artifactsTab: true }));
+  const worse = (metric) => Math.max(list[metric], withReader[metric]);
+  return {
+    diffStepMs: worse("diffStepMs"),
+    coldDiffStepMs: worse("coldDiffStepMs"),
+    warmDiffStepMs: worse("warmDiffStepMs"),
+    listReadyMs: list.listReadyMs,
+    coldListReadyMs: list.coldListReadyMs,
+    warmListReadyMs: list.warmListReadyMs,
+    readerReadyMs: withReader.readerReadyMs,
+  };
+};
 
 export const SCENARIOS = [
   {
@@ -1316,7 +1357,7 @@ export const SCENARIOS = [
     // Commit stepping with the Artifacts tab open and the large log in the reader (spec §7).
     name: "artifacts-commit-stepping",
     hash: ARTIFACT_HASH,
-    body: commitStepping({ artifactsTab: true }),
+    run: artifactsCommitStepping,
   },
   {
     // The control: the same steps with the Inspector open on Conversation (the same diff width),
@@ -1421,6 +1462,20 @@ export const SCENARIOS = [
           same("its use");
           await window.__driftChange("popover-close", closeSwitcher);
           same("close");
+        };
+        // The full list (no artifact open) at the Inspector's current width: Close the reader so the
+        // list shows, check it never scrolls sideways (inFull runs while it shows), then reopen the
+        // log as it was.
+        window.__checkFullList = async (where, inFull) => {
+          await window.__driftChange("reader-close", async () => {
+            const close = reader()?.querySelector('button[aria-label="Close artifact"]');
+            if (!close) throw new Error("no Close artifact button at " + where);
+            close.click();
+            await until(() => artifactList() && !artifactSwitcher() && !reader());
+          });
+          assertNoListOverflow(where + ", the full list");
+          if (inFull) await inFull();
+          await window.__driftChange("reader-reopen", () => openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll()));
         };`);
       const handle = () =>
         page(String.raw`
@@ -1467,7 +1522,9 @@ export const SCENARIOS = [
           await window.__driftChange("open", async () => { toggle().click(); await until(() => artifactsTab()); });
           await window.__driftChange("tab", () => openArtifactsTab());
           await window.__driftChange("reader", () => openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll()));
-          await window.__checkSwitcher("the default Inspector width (" + document.querySelector("aside[data-inspector]").getBoundingClientRect().width + "px)");`);
+          const defaultWidth = "the default Inspector width (" + document.querySelector("aside[data-inspector]").getBoundingClientRect().width + "px)";
+          await window.__checkSwitcher(defaultWidth);
+          await window.__checkFullList(defaultWidth);`);
         const before = await page(
           String.raw`return document.querySelector("aside[data-inspector]").getBoundingClientRect().width;`,
         );
@@ -1484,16 +1541,21 @@ export const SCENARIOS = [
         await page(String.raw`
           const width = document.querySelector("aside[data-inspector]").getBoundingClientRect().width;
           if (width > ${INSPECTOR_MIN_PX} + 1) throw new Error("the narrowest drag left the Inspector at " + width + "px, above its ${INSPECTOR_MIN_PX}px minimum");
-          await window.__checkSwitcher("the narrowest Inspector (" + width + "px)", async () => {
+          // The filter row with the longest author picked, in the popover's list and the full one.
+          const longestPicked = async (place) => {
             await pickAuthor(longestAuthor);
-            const where = "the narrowest Inspector (" + width + "px) with the author " + authorTrigger().textContent.trim();
+            const where = "the narrowest Inspector (" + width + "px), " + place + ", with the author " + authorTrigger().textContent.trim();
             assertNoListOverflow(where);
             // The row can stick out into the list's padding before the list itself scrolls.
             const row = authorTrigger().parentElement;
             if (row.scrollWidth > row.clientWidth) throw new Error("the artifact filter row overflows at " + where + ": scrollWidth " + row.scrollWidth + " > clientWidth " + row.clientWidth);
             await pickAuthor(null);
+          };
+          await window.__checkSwitcher("the narrowest Inspector (" + width + "px)", async () => {
+            await longestPicked("in the switcher's popover");
             if (!switcherPopover()) throw new Error("picking an author closed the switcher's popover");
-          });`);
+          });
+          await window.__checkFullList("the narrowest Inspector (" + width + "px)", () => longestPicked("the full list"));`);
         await page(String.raw`
           await window.__driftChange("reset", async () => { document.querySelector('[data-resize-handle="inspector"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await wait(100); });
           const toggle = () => document.getElementById("insp-toggle");
