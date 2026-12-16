@@ -21,10 +21,14 @@ const C = "c1f7f3f0000000000000000000000000000000000".slice(0, 40);
 const HEAD = "aaaaaaa0000000000000000000000000000000000".slice(0, 40);
 const OLD = "0ef5e5f0000000000000000000000000000000000".slice(0, 40);
 
-const at = (relation: ArtifactRelation, overrides: { revision?: string | null } = {}) =>
+const at = (
+  relation: ArtifactRelation,
+  overrides: { revision?: string | null; commitsBehind?: number | null } = {},
+) =>
   makeArtifactVersion({
     relation,
     revision: overrides.revision === undefined ? OLD : overrides.revision,
+    ...(overrides.commitsBehind === undefined ? {} : { commitsBehind: overrides.commitsBehind }),
   });
 
 describe("groupArtifacts", () => {
@@ -102,7 +106,16 @@ describe("relationPill", () => {
     const atHead = makeArtifactsPayload([], { commit: HEAD, displayedHead: HEAD });
     const older = makeArtifactsPayload([], { commit: C, displayedHead: HEAD });
     expect(relationPill(at("this-commit"), atHead)).toBe("Current commit");
-    expect(relationPill(at("this-commit"), older)).toBe("This commit");
+    // The commit's own version off the head: how far behind the head that commit is.
+    expect(relationPill(at("this-commit", { revision: C, commitsBehind: 3 }), older)).toBe(
+      "3 commits behind",
+    );
+    expect(relationPill(at("this-commit", { revision: C, commitsBehind: 1 }), older)).toBe(
+      "1 commit behind",
+    );
+    expect(relationPill(at("this-commit", { revision: C, commitsBehind: null }), older)).toBe(
+      "Outdated",
+    );
     expect(relationPill(at("pr-wide", { revision: null }), atHead)).toBe("No associated commit");
     expect(relationPill(at("other-commit"), atHead)).toBe("Outdated");
     expect(relationPill(at("other-commit"), older)).toBe("From 0ef5e5f");
@@ -156,7 +169,15 @@ describe("relationSentence", () => {
 
   it("the commit's own version and a PR-wide one", () => {
     expect(relationSentence(at("this-commit", { revision: HEAD }), atHead)).toBe("Current commit");
-    expect(relationSentence(at("this-commit", { revision: C }), older)).toBe("This commit");
+    expect(relationSentence(at("this-commit", { revision: C, commitsBehind: 3 }), older)).toBe(
+      "Generated on c1f7f3f (3 commits behind)",
+    );
+    expect(relationSentence(at("this-commit", { revision: C, commitsBehind: 1 }), older)).toBe(
+      "Generated on c1f7f3f (1 commit behind)",
+    );
+    expect(relationSentence(at("this-commit", { revision: C, commitsBehind: null }), older)).toBe(
+      "Generated on c1f7f3f",
+    );
     expect(relationSentence(at("pr-wide", { revision: null }), atHead)).toBe(
       "No associated commit",
     );

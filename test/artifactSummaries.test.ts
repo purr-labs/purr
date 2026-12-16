@@ -104,6 +104,16 @@ void test("relationOf: null revision is pr-wide; the commit itself is this-commi
   assert.deepEqual(relationOf(HEAD, ctx(HEAD)), { relation: "this-commit", commitsBehind: null });
 });
 
+void test("relationOf: this-commit at an older C counts how far C is behind the displayed head", () => {
+  assert.deepEqual(relationOf(C2, ctx(C2)), { relation: "this-commit", commitsBehind: 2 });
+  assert.deepEqual(relationOf(C3, ctx(C3)), { relation: "this-commit", commitsBehind: 1 });
+  // C missing from an incomplete commit list: the count is unknown.
+  assert.deepEqual(relationOf(C2, ctx(C2, { sessionCommits: [HEAD], commitsComplete: false })), {
+    relation: "this-commit",
+    commitsBehind: null,
+  });
+});
+
 void test("summarize: C = 198e71c: 4 and 5 this-commit; 2 pr-wide; 1,3,6–9 selected null", () => {
   const selected = [at(2, null), at(4, C1), at(5, C1)];
   const out = summarize(selected, NEWEST, ctx(C1));

@@ -130,11 +130,20 @@ export const artifactAuthors = (list: readonly ArtifactSummary[]): string[] =>
 /** A commit as a person reads it: seven characters. */
 export const shortOid = (oid: string): string => oid.slice(0, 7);
 
-/** The row's relation pill for `ref`, judged against the list's commit (spec §5.2). */
+/** "{n} commit(s)". */
+const commits = (n: number): string => `${n} ${n === 1 ? "commit" : "commits"}`;
+
+/**
+ * The row's relation pill for `ref`, judged against the list's commit (spec §5.2). The commit's
+ * own version, off the displayed head, says how far behind the head that commit is.
+ */
 export const relationPill = (ref: ArtifactVersionRef, payload: ArtifactsPayload): string => {
   const atHead = payload.commit === payload.displayedHead;
   const words: Record<ArtifactVersionRef["relation"], () => string> = {
-    "this-commit": () => (atHead ? "Current commit" : "This commit"),
+    "this-commit": () => {
+      if (atHead) return "Current commit";
+      return ref.commitsBehind === null ? "Outdated" : `${commits(ref.commitsBehind)} behind`;
+    },
     "pr-wide": () => "No associated commit",
     "other-commit": () =>
       atHead || ref.revision === null ? "Outdated" : `From ${shortOid(ref.revision)}`,
@@ -160,7 +169,8 @@ export const missingEvidence = (
 
 /**
  * The reader's relation sentence for `ref`, judged against the list's commit (spec §5.2): GitHub's
- * version-bar wording when the commit is the displayed head, "From {short}" for an older one.
+ * version-bar wording when the commit is the displayed head, "From {short}" for an older one. The
+ * commit's own version, off the displayed head, says how far behind the head it was generated.
  */
 export const relationSentence = (ref: ArtifactVersionRef, payload: ArtifactsPayload): string => {
   const atHead = payload.commit === payload.displayedHead;
@@ -169,10 +179,10 @@ export const relationSentence = (ref: ArtifactVersionRef, payload: ArtifactsPayl
     return atHead ? "Current commit" : "This commit";
   }
   const short = shortOid(ref.revision);
-  const behind = (n: number | null): string =>
-    n === null ? "" : ` (${n} ${n === 1 ? "commit" : "commits"} behind)`;
+  const behind = (n: number | null): string => (n === null ? "" : ` (${commits(n)} behind)`);
   const words: Record<ArtifactVersionRef["relation"], () => string> = {
-    "this-commit": () => (atHead ? "Current commit" : "This commit"),
+    "this-commit": () =>
+      atHead ? "Current commit" : `Generated on ${short}${behind(ref.commitsBehind)}`,
     "pr-wide": () => "No associated commit",
     "other-commit": () =>
       atHead ? `Generated on ${short}${behind(ref.commitsBehind)}` : `From ${short}`,

@@ -1405,6 +1405,11 @@ export interface ArtifactVersionRef {
   readonly title: string;
   readonly revision: string | null;
   readonly relation: ArtifactRelation;
+  /**
+   * `other-commit`: how many commits the revision is behind the list's commit. `this-commit`:
+   * how many the list's commit is behind the displayed head. Null otherwise, at the head, or when
+   * the session's commits don't say.
+   */
   readonly commitsBehind: number | null;
   readonly createdBy: ArtifactActor | null;
   readonly updatedBy: ArtifactActor | null;

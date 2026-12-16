@@ -14,24 +14,32 @@ export interface RelationContext {
   readonly upstreamHead: string | null;
 }
 
+/** How many session commits `older` is behind `newer`; null when either is absent or not older. */
+const distance = (older: string, newer: string, ctx: RelationContext): number | null => {
+  const at = ctx.sessionCommits.indexOf(older);
+  const to = ctx.sessionCommits.indexOf(newer);
+  return at >= 0 && to >= 0 && at < to ? to - at : null;
+};
+
 /**
  * How a version's `revision` relates to `ctx.commit`. Server-only: the client words the answer.
  * An oid outside the session is `newer-upstream` only when it is exactly the poller's head;
  * otherwise `unknown-commit`, also while the commit list is incomplete.
+ *
+ * `commitsBehind`: for `other-commit`, how far the revision is behind C; for `this-commit`, how
+ * far C is behind the displayed head (null at the head). Null when the session's commits don't
+ * say.
  */
 export const relationOf = (
   revision: string | null,
   ctx: RelationContext,
 ): { relation: ArtifactRelation; commitsBehind: number | null } => {
   if (revision === null) return { relation: "pr-wide", commitsBehind: null };
-  if (revision === ctx.commit) return { relation: "this-commit", commitsBehind: null };
-  const at = ctx.sessionCommits.indexOf(revision);
-  if (at >= 0) {
-    const current = ctx.sessionCommits.indexOf(ctx.commit);
-    return {
-      relation: "other-commit",
-      commitsBehind: current >= 0 && at < current ? current - at : null,
-    };
+  if (revision === ctx.commit) {
+    return { relation: "this-commit", commitsBehind: distance(revision, ctx.displayedHead, ctx) };
+  }
+  if (ctx.sessionCommits.includes(revision)) {
+    return { relation: "other-commit", commitsBehind: distance(revision, ctx.commit, ctx) };
   }
   if (revision === ctx.upstreamHead) return { relation: "newer-upstream", commitsBehind: null };
   return { relation: "unknown-commit", commitsBehind: null };
