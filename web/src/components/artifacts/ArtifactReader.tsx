@@ -142,9 +142,13 @@ const CloseButton = ({ onClose }: { onClose: () => void }): ReactNode => (
 
 type ContentAnswer = NonNullable<ReturnType<typeof useArtifactContent>["data"]>;
 
-/** A loaded version's raw text, whole however little of it is rendered; null when it has none. */
+/**
+ * A loaded version's raw text, whole however little of it is rendered; null when it has none,
+ * an empty or blank body included (`ContentBody`'s "This artifact is empty.").
+ */
 const rawText = (data: ContentAnswer): string | null => {
-  if (data.format === "markdown") return data.body;
+  if (data.format === "markdown")
+    return data.body !== null && /\S/.test(data.body) ? data.body : null;
   if (data.format === "html") return data.source;
   return null;
 };

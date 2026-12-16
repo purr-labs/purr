@@ -393,6 +393,31 @@ describe("ArtifactReader", () => {
     expect(screen.queryByRole("button", { name: "Copy contents" })).toBeNull();
   });
 
+  it("no Copy contents for an empty body: there is nothing to copy", async () => {
+    for (const body of ["", "  \n\t\n "]) {
+      const view = renderReader(twoVersions(), { content: [markdownContent(FP_SEL, body)] });
+      expect(await screen.findByText("This artifact is empty.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Copy contents" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Copy artifact link" })).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  // Retry is the action when the content fails to load; there is no text to copy yet.
+  it("Copy contents stays disabled beside a load error's Retry", async () => {
+    // A 4xx: a 5xx is transient and retried before it shows.
+    route(() => ({ status: 404, body: { error: "Not found upstream" } }));
+    renderReader(twoVersions());
+    expect(
+      await screen.findByText(/Couldn't load this artifact — Not found upstream/),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    const copy = screen.getByRole("button", { name: "Copy contents" });
+    expect(copy.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(copy);
+    expect(copyToClipboard).not.toHaveBeenCalled();
+  });
+
   it("Close and Escape call onClose", () => {
     const onClose = vi.fn();
     renderReader(twoVersions(), { onClose });
@@ -463,14 +488,18 @@ describe("ArtifactReader", () => {
     expect(await screen.findByText("Paragraph number 0 of the log.")).toBeTruthy();
     expect(screen.queryByText("Paragraph number 2999 of the log.")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Copy full text" }));
-    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith(body));
+    // Copy contents (the reader's actions row) is the one copy; the view has no copy of its own.
+    expect(screen.queryByRole("button", { name: "Copy full text" })).toBeNull();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: `Show all (${(body.length / 1024).toFixed(1)} KB)` }),
-    );
+    const showAll = screen.getByRole("button", {
+      name: `Show all (${(body.length / 1024).toFixed(1)} KB)`,
+    });
+    const actionsRow = showAll.parentElement!;
+    fireEvent.click(showAll);
     expect(await screen.findByText("Paragraph number 2999 of the log.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+    // Its row goes with it: no empty padded strip under the whole body.
+    expect(actionsRow.isConnected).toBe(false);
   });
 
   it("a short body shows no Show all", async () => {
@@ -595,6 +624,56 @@ describe("ArtifactReader", () => {
       expect(reader.textContent).toContain("Third body");
       expect(reader.textContent).not.toContain("Second body");
       expect(reader.querySelector("[data-stale]")).toBeNull();
+    });
+
+    it("during a pending swap Copy contents copies the shown (old) version, not the new one", async () => {
+      const C2 = "c2c2c2c".padEnd(40, "0");
+      const atHead = makeArtifact({
+        selected: makeArtifactVersion({ fingerprint: FP_SEL, title: "Guide" }),
+      });
+      const atC2 = {
+        ...atHead,
+        selected: makeArtifactVersion({ fingerprint: FP_NEW, title: "Guide", revision: C2 }),
+      };
+      renderWithData(<ArtifactsPanel />, {
+        client,
+        artifacts: {
+          byScope: {
+            head: listed([atHead]),
+            [C2]: makeArtifactsPayload([atC2], { commit: C2 }),
+          },
+          content: [markdownContent(FP_SEL, "Old body"), markdownContent(FP_NEW, "New body")],
+        },
+      });
+      expect(await screen.findByText("Old body")).toBeTruthy();
+
+      // Clicked the moment the reader schedules its swap: the step to C2 has committed (the row
+      // names the new version) and the reader still shows the old one.
+      let clickedWhileSwapping = false;
+      // Caught and checked below: this runs inside the reader's effect, where a throw is React's.
+      let failure: unknown = null;
+      afterNextTransition.run = () => {
+        try {
+          const reader = screen.getByRole("region", { name: "Open artifact" });
+          expect(reader.textContent).toContain("Old body");
+          expect(reader.textContent).not.toContain("New body");
+          expect(reader.querySelector("[data-stale]")).not.toBeNull();
+          // A plain DOM click: `fireEvent` would open an `act` scope inside the outer one.
+          within(reader).getByRole("button", { name: "Copy contents" }).click();
+          clickedWhileSwapping = true;
+        } catch (e) {
+          failure = e;
+        }
+      };
+      await act(async () => {
+        useUi.setState({ scope: C2 });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(failure).toBeNull();
+      expect(clickedWhileSwapping).toBe(true);
+      await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith("Old body"));
+      expect(copyToClipboard).not.toHaveBeenCalledWith("New body");
+      expect(await screen.findByText("New body")).toBeTruthy();
     });
 
     it("a commit step that changes the version swaps it after the diff's commit, marked stale", async () => {

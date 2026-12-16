@@ -6,10 +6,8 @@ import { memo, useMemo, useState, type ReactNode } from "react";
 import { css } from "styled-system/css";
 
 import { Button } from "@/ui";
-import { copyToClipboard } from "../../lib/clipboard.ts";
 import { markdownPrefix } from "../../lib/artifacts.ts";
 import { formatBytes } from "../../lib/storageFormat.ts";
-import { toast } from "../../store.ts";
 import { useMentionHovercards } from "../Hovercard.tsx";
 import { RenderedMarkdown } from "../RenderedMarkdown.tsx";
 
@@ -20,11 +18,6 @@ const actionsClass = css({
   gap: "2",
   paddingTop: "3",
 });
-
-const copyFullText = async (body: string): Promise<void> => {
-  const copied = await copyToClipboard(body);
-  toast(copied ? "Text copied" : "Could not copy text");
-};
 
 /**
  * `body` rendered as a comment is, bounded to `markdownPrefix` until "Show all". The reader keys
@@ -55,15 +48,10 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
         labelVideoLinks
       />
       {hovercard}
-      {truncated && (
+      {truncated && !showAll && (
         <div className={actionsClass}>
-          {!showAll && (
-            <Button size="sm" onClick={() => setShowAll(true)}>
-              Show all ({formatBytes(size)})
-            </Button>
-          )}
-          <Button size="sm" variant="ghost" onClick={() => void copyFullText(body)}>
-            Copy full text
+          <Button size="sm" onClick={() => setShowAll(true)}>
+            Show all ({formatBytes(size)})
           </Button>
         </div>
       )}
