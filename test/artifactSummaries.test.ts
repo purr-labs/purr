@@ -187,3 +187,24 @@ void test("summarize: selected present but missing from newest (race) uses selec
   assert.equal(out[0]!.selected?.fingerprint, artifactFingerprint(sel));
   assert.equal(out[0]!.newest.fingerprint, artifactFingerprint(sel));
 });
+
+void test("relationOf: while the commit list is incomplete, the upstream head outside it is unknown-commit", () => {
+  // A force push back to an older commit, or a session commit past the first page: the poller's
+  // head is not provably newer than anything the session has, so it is not "a newer push".
+  const up = "b".repeat(40);
+  const partial = ctx(C2, { sessionCommits: [C1, C2], commitsComplete: false, upstreamHead: up });
+  assert.deepEqual(relationOf(up, partial), { relation: "unknown-commit", commitsBehind: null });
+  // Once the list is complete, the same oid outside it is the newer push.
+  assert.deepEqual(relationOf(up, { ...partial, sessionCommits: SESSION, commitsComplete: true }), {
+    relation: "newer-upstream",
+    commitsBehind: null,
+  });
+});
+
+void test("relationOf: the displayed head is a session commit even past an incomplete commit list's first page", () => {
+  // Paging loads the oldest commits first: the head is the one most often still missing. A version
+  // at the head, judged from an older C, is a later session commit, never "a newer push".
+  const partial = ctx(C2, { sessionCommits: [C1, C2], commitsComplete: false, upstreamHead: HEAD });
+  assert.deepEqual(relationOf(HEAD, partial), { relation: "other-commit", commitsBehind: null });
+  assert.deepEqual(relationOf(C1, partial), { relation: "other-commit", commitsBehind: 1 });
+});

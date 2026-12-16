@@ -23,12 +23,15 @@ const distance = (older: string, newer: string, ctx: RelationContext): number | 
 
 /**
  * How a version's `revision` relates to `ctx.commit`. Server-only: the client words the answer.
- * An oid outside the session is `newer-upstream` only when it is exactly the poller's head;
- * otherwise `unknown-commit`, also while the commit list is incomplete.
+ * The displayed head is a session commit even when the commit list doesn't hold it yet (paging
+ * loads the oldest first). An oid outside the session is `newer-upstream` only when it is exactly
+ * the poller's head and the commit list is complete; otherwise `unknown-commit`: while the list is
+ * incomplete, the poller's head may be a session commit not yet loaded (a force push back).
  *
  * `commitsBehind`: for `other-commit`, how far the revision is behind C; for `this-commit`, how
  * far C is behind the displayed head (null at the head). Null when the session's commits don't
- * say.
+ * say. An incomplete list is the oldest commits, contiguous: a count between two it holds is
+ * right, and one involving a commit it lacks is null.
  */
 export const relationOf = (
   revision: string | null,
@@ -38,10 +41,12 @@ export const relationOf = (
   if (revision === ctx.commit) {
     return { relation: "this-commit", commitsBehind: distance(revision, ctx.displayedHead, ctx) };
   }
-  if (ctx.sessionCommits.includes(revision)) {
+  if (ctx.sessionCommits.includes(revision) || revision === ctx.displayedHead) {
     return { relation: "other-commit", commitsBehind: distance(revision, ctx.commit, ctx) };
   }
-  if (revision === ctx.upstreamHead) return { relation: "newer-upstream", commitsBehind: null };
+  if (ctx.commitsComplete && revision === ctx.upstreamHead) {
+    return { relation: "newer-upstream", commitsBehind: null };
+  }
   return { relation: "unknown-commit", commitsBehind: null };
 };
 
