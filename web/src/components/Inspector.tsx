@@ -12,14 +12,12 @@ import { useArtifactsNewest } from "../queries/artifacts.ts";
 import { prKey } from "../queries/keys.ts";
 import { useCapability } from "../queries/session.ts";
 import { dismissDiscoveryHint, setInspectorTab, useUi, type InspectorTab } from "../store.ts";
+import { ArtifactsPanel } from "./artifacts/ArtifactsPanel.tsx";
 import { ConversationPane, conversationAriaLabel } from "./ConversationPane.tsx";
 import { InboxPanel } from "./InboxPanel.tsx";
 import { NotesPanel } from "./NotesPanel.tsx";
 import { CommentDiscussionIcon, InboxIcon, NoteIcon } from "./icons.tsx";
 
-const LazyArtifactsPanel = lazy(() =>
-  import("./artifacts/ArtifactsPanel.tsx").then((m) => ({ default: m.ArtifactsPanel })),
-);
 const LazyRabbitHoleInspectorPanel = lazy(() =>
   import("./RabbitHole.tsx").then((m) => ({ default: m.RabbitHoleInspectorPanel })),
 );
@@ -343,11 +341,7 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
       {activeTab === "notes" && (
         <NotesPanel open={true} inInspector onClose={() => setInspectorTab("convo")} />
       )}
-      {activeTab === "artifacts" && pr && (
-        <Suspense fallback={null}>
-          <LazyArtifactsPanel key={prKey(pr)} />
-        </Suspense>
-      )}
+      {activeTab === "artifacts" && pr && <ArtifactsPanel key={prKey(pr)} />}
       {activeTab === "rabbit" && (
         <Suspense fallback={null}>
           <LazyRabbitHoleInspectorPanel />
