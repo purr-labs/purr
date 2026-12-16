@@ -347,8 +347,8 @@ export interface ImageCompareViewProps {
   readonly status?: ReactNode;
   /**
    * For an image that failed to load: asks its owner for a fresh source (the Markdown view's
-   * `retryImage`). True when one is coming, so the image stays loading instead of failed. Retry
-   * asks it too.
+   * `retryImage`). True when one is coming: the image loads again in a new element (the fresh
+   * source may be the same URL), and its next failure shows. Retry asks it too.
    */
   readonly onImageError?: (src: string) => boolean;
 }
@@ -383,13 +383,24 @@ export const ImageCompareView = ({
   const [afterLoaded, setAfterLoaded] = useState(false);
   const [beforeError, setBeforeError] = useState(false);
   const [afterError, setAfterError] = useState(false);
-  // Bumped by Retry: a new <img> element, so the browser asks for the source again even when it
-  // is the same one (setting an unchanged src requests nothing).
+  // Bumped by Retry and by a promised fresh source: a new <img> element, so the browser asks for
+  // the source again even when it is the same one (setting an unchanged src requests nothing).
   const [beforeAttempt, setBeforeAttempt] = useState(0);
   const [afterAttempt, setAfterAttempt] = useState(0);
   // The sources the owner already promised a fresh one for (`onImageError` answered true). A
-  // source that fails again is failed: the fresh one never came (its re-mint failed).
+  // source that fails again is failed: a re-mint under the same binding answers the same URL
+  // (signing is deterministic), so its second load is the retry, and it failed too.
   const asked = useRef(new Set<string>());
+  // A new source is a new image: a failure of the old one says nothing about it (adjusting state
+  // while rendering, when the owner's content is read again under a new binding).
+  const beforeUrl = before.kind === "image" ? before.src : null;
+  const afterUrl = after.kind === "image" ? after.src : null;
+  const [shownSources, setShownSources] = useState({ before: beforeUrl, after: afterUrl });
+  if (shownSources.before !== beforeUrl || shownSources.after !== afterUrl) {
+    setShownSources({ before: beforeUrl, after: afterUrl });
+    if (shownSources.before !== beforeUrl) setBeforeError(false);
+    if (shownSources.after !== afterUrl) setAfterError(false);
+  }
   const swipeId = useId();
   const opacityId = useId();
 
@@ -411,8 +422,6 @@ export const ImageCompareView = ({
 
   const hasBefore = before.kind === "image";
   const hasAfter = after.kind === "image";
-  const beforeUrl = before.kind === "image" ? before.src : null;
-  const afterUrl = after.kind === "image" ? after.src : null;
   const beforeAlt = before.kind === "image" ? before.alt : "";
   const afterAlt = after.kind === "image" ? after.alt : "";
   const canCompare = hasBefore && hasAfter;
@@ -426,12 +435,15 @@ export const ImageCompareView = ({
     asked.current.add(src);
     return true;
   };
-  // A failed image whose owner can hand it a fresh source keeps loading; else it shows as failed.
+  // A failed image whose owner can hand it a fresh source loads again in a new element, so it
+  // ends loaded or failed whether or not the fresh source differs; else it shows as failed.
   const failBefore = (): void => {
-    if (!askFresh(beforeUrl)) setBeforeError(true);
+    if (askFresh(beforeUrl)) setBeforeAttempt((n) => n + 1);
+    else setBeforeError(true);
   };
   const failAfter = (): void => {
-    if (!askFresh(afterUrl)) setAfterError(true);
+    if (askFresh(afterUrl)) setAfterAttempt((n) => n + 1);
+    else setAfterError(true);
   };
   // Retry asks for a fresh source and loads the image again with a new element, so it ends
   // loaded or failed, never left loading.

@@ -509,6 +509,42 @@ describe("ImageCompareView", () => {
     expect(canvas.className.split(" ")).toContain("isolation_isolate");
   });
 
+  it("a promised fresh source that is the same URL loads again, and its next failure shows", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    // A re-mint under the same binding answers the same URL: the source never changes.
+    const onImageError = vi.fn((_src: string) => true);
+    render(<ImageCompareView aria-label="Compare" {...sides} onImageError={onImageError} />);
+    const first = screen.getByAltText("old");
+    fireEvent.error(first);
+    const second = screen.getByAltText("old");
+    // A new element: the browser asks for the same source again, so it ends loaded or failed.
+    expect(second).not.toBe(first);
+    expect(within(second.parentElement!).getByText("Loading image…")).toBeTruthy();
+    fireEvent.error(second);
+    expect(onImageError).toHaveBeenCalledTimes(1);
+    expect(within(second.parentElement!).getByText("Failed to load image")).toBeTruthy();
+  });
+
+  it("a new source for a failed image loads it afresh", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const view = render(
+      <ImageCompareView aria-label="Compare" {...sides} onImageError={() => false} />,
+    );
+    fireEvent.error(screen.getByAltText("old"));
+    expect(screen.getByText("Failed to load image")).toBeTruthy();
+    // The content was read again (a new binding): its images come with new sources.
+    view.rerender(
+      <ImageCompareView
+        aria-label="Compare"
+        before={{ ...sides.before, src: "/minted/a?n=2" }}
+        after={sides.after}
+        onImageError={() => false}
+      />,
+    );
+    expect(screen.queryByText("Failed to load image")).toBeNull();
+    expect(screen.getByAltText("old").getAttribute("src")).toBe("/minted/a?n=2");
+  });
+
   it("an image whose owner sends a fresh source keeps loading instead of failing", () => {
     resetUi({ booted: true, pr: fixtureRef });
     render(<ImageCompareView aria-label="Compare" {...sides} onImageError={() => true} />);

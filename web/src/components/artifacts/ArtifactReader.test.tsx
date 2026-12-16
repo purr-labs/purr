@@ -727,7 +727,10 @@ describe("ArtifactReader", () => {
     const AFTER = "https://github.com/user-attachments/assets/bbbbbbbb-0000-0000-0000-000000000002";
     const PAIR_BODY = `# Visual report\n\n## Before\n\n![old screen](${BEFORE})\n\n## After\n\n![new screen](${AFTER})\n`;
 
-    /** Mints every image, numbering each mint as the server's fresh tokens would differ. */
+    /**
+     * Mints every image as the server does: signing is deterministic, so a re-mint under the same
+     * binding gives the same URL again.
+     */
     const mintServer = (): { mints: () => number } => {
       let mints = 0;
       vi.stubGlobal(
@@ -745,7 +748,7 @@ describe("ArtifactReader", () => {
           const text = JSON.stringify({
             urls: urls.map((u) => ({
               kind: "minted",
-              url: `/api/pr/L1/asset/${u.slice(-1)}?n=${mints}`,
+              url: `/api/pr/L1/asset/${u.slice(-1)}`,
             })),
           });
           const response = new Response(text, { status: 200 });
@@ -781,7 +784,7 @@ describe("ArtifactReader", () => {
             urls: string[];
           };
           const text = JSON.stringify({
-            urls: urls.map((u) => ({ kind: "minted", url: `/api/pr/L1/asset/${u.slice(-1)}?n=1` })),
+            urls: urls.map((u) => ({ kind: "minted", url: `/api/pr/L1/asset/${u.slice(-1)}` })),
           });
           const response = new Response(text, { status: 200 });
           response.json = () => Promise.resolve(JSON.parse(text));
@@ -886,7 +889,7 @@ describe("ArtifactReader", () => {
             urls: urls.map((u) =>
               net.answer === "blocked" && u === AFTER
                 ? { kind: "blocked" }
-                : { kind: "minted", url: `/api/pr/L1/asset/${u.slice(-1)}?n=${net.mints}` },
+                : { kind: "minted", url: `/api/pr/L1/asset/${u.slice(-1)}` },
             ),
           });
           const response = new Response(text, { status: 200 });
@@ -1016,9 +1019,9 @@ describe("ArtifactReader", () => {
       expect(within(compare).getByRole("group", { name: "Image comparison mode" })).toBeTruthy();
       const [before, after] = within(compare).getAllByRole("img");
       expect(before?.getAttribute("alt")).toBe("old screen");
-      expect(before?.getAttribute("src")).toBe("/api/pr/L1/asset/1?n=1");
+      expect(before?.getAttribute("src")).toBe("/api/pr/L1/asset/1");
       expect(after?.getAttribute("alt")).toBe("new screen");
-      expect(after?.getAttribute("src")).toBe("/api/pr/L1/asset/2?n=1");
+      expect(after?.getAttribute("src")).toBe("/api/pr/L1/asset/2");
       // The Markdown as written stays mounted, hidden.
       const markdownImage = screen
         .getAllByRole("img", { name: "old screen", hidden: true })
@@ -1029,21 +1032,27 @@ describe("ArtifactReader", () => {
       expect(screen.getByRole("img", { name: "old screen" }).closest("[hidden]")).toBeNull();
     });
 
-    it("a failed compare image re-mints through the Markdown view's retryImage", async () => {
+    it("a failed compare image re-mints once and loads again; failing again, it shows as failed", async () => {
+      // The re-mint answers the same URL (signing is deterministic), so only a new element makes
+      // the browser ask for the image again.
       const net = mintServer();
       renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
       await openCompare();
       const compare = screen.getByLabelText("Before and after images");
       expect(net.mints()).toBe(1);
-      fireEvent.error(within(compare).getAllByRole("img")[0]!);
+      const first = within(compare).getAllByRole("img")[0]!;
+      fireEvent.error(first);
       await waitFor(() => expect(net.mints()).toBe(2));
-      await waitFor(() =>
-        expect(within(compare).getAllByRole("img")[0]?.getAttribute("src")).toBe(
-          "/api/pr/L1/asset/1?n=2",
-        ),
-      );
-      // Still loading, not failed: a fresh source is on its way.
+      const second = within(compare).getAllByRole("img")[0]!;
+      // Loaded again: a new element for the same source, still loading, not failed.
+      expect(second).not.toBe(first);
+      expect(second.getAttribute("src")).toBe("/api/pr/L1/asset/1");
       expect(within(compare).queryByText("Failed to load image")).toBeNull();
+      // It fails again: failed, with Retry, never a spinner that waits for a load that never comes.
+      fireEvent.error(second);
+      expect(within(compare).getByText("Failed to load image")).toBeTruthy();
+      expect(within(compare).getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(net.mints()).toBe(2);
     });
   });
 
