@@ -395,6 +395,15 @@ describe("PrDetailsPopover", () => {
       expect(closed).toHaveBeenLastCalledWith(false);
     });
 
+    it("marks Close as destructive, as the app's danger tone does", async () => {
+      renderDetails(withActions(["convert-to-draft", "close"]));
+      fireEvent.click(menuTrigger()!);
+      const close = await screen.findByRole("menuitem", { name: "Close pull request" });
+      expect(close.getAttribute("data-tone")).toBe("danger");
+      const draft = screen.getByRole("menuitem", { name: "Convert to draft" });
+      expect(draft.getAttribute("data-tone")).toBe("default");
+    });
+
     it("is a plain badge when the server offers nothing here", () => {
       renderDetails(withActions(["mark-ready"]));
       expect(menuTrigger()).toBeNull();

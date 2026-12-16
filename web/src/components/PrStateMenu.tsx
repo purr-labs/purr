@@ -26,11 +26,15 @@ import {
   MenuTrigger,
 } from "@/ui";
 
-/** The menu's entries in the order shown, each with its icon, copy and action. */
+/**
+ * The menu's entries in the order shown, each with its icon, copy and action. Closing is
+ * destructive (it ends the PR's review and notifies its people): red, as on GitHub.
+ */
 const ITEMS: readonly {
   action: Exclude<StateAction, "mark-ready">;
   label: string;
   icon: ReactNode;
+  tone?: "danger";
   run: () => Promise<void>;
 }[] = [
   {
@@ -43,6 +47,7 @@ const ITEMS: readonly {
     action: "close",
     label: "Close pull request",
     icon: <GitPullRequestClosed size={14} aria-hidden="true" />,
+    tone: "danger",
     run: () => setPrClosed(true),
   },
   {
@@ -117,6 +122,7 @@ export const PrStateMenu = ({ label, tone, stateActions }: PrStateMenuProps): Re
                 key={item.action}
                 icon={item.icon}
                 label={item.label}
+                tone={item.tone}
                 onClick={() => void item.run()}
               />
             ))}
