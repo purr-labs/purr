@@ -275,7 +275,8 @@ const timeToColour =
  * then `[` back to the head and `]` through them again (warm). Each step is settled in full (the
  * scope changed, nothing fetching, the list's own answer, a quiet layout) before the next.
  *
- * - diffStepMs: context-switch's signal, the diff pane's last mutation after the key, from a
+ * - coldDiffStepMs / warmDiffStepMs (budgeted; diffStepMs, their max, is reported unbudgeted):
+ *   context-switch's signal, the diff pane's last mutation after the key, from a
  *   MutationObserver held through the whole step (a network gap can't end it early). Diff
  *   mutations are told apart by their place under `.diff`, so a replaced pane still counts.
  * - listReadyMs (tab open): the first frame at which the new scope's own list answer is in the
@@ -1268,7 +1269,8 @@ export const SCENARIOS = [
   },
   {
     // The control: the same steps with the Inspector open on Conversation (the same diff width),
-    // so diffStepMs here against the scenario above shows what the open tab costs the diff.
+    // so coldDiffStepMs / warmDiffStepMs here against the scenario above show what the open tab
+    // costs the diff.
     name: "artifacts-commit-stepping-control",
     hash: ARTIFACT_HASH,
     body: commitStepping({ artifactsTab: false }),

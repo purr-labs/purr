@@ -3162,8 +3162,10 @@ interface RouteChange {
 }
 
 /**
- * A route any change is served through, whichever provider serves it: it reads or writes only
- * purr's own work on the change's session and clone, never its provider.
+ * A route any change is served through, whichever provider serves it: it reads or writes purr's
+ * own work on the change's session and clone, or reads through the change's provider operations
+ * as its session names them (the artifact routes, `artifactReadOf`), never a provider of its own
+ * choosing.
  */
 type ChangeHandle = (
   change: RouteChange,
