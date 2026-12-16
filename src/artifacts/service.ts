@@ -11,7 +11,7 @@ import {
   type ArtifactContentPayload,
   type ArtifactsPayload,
 } from "@purr/api-types";
-import { createCache, type CacheAccount, type DisposerScope } from "../cache.ts";
+import { createCache, isAccountError, type CacheAccount, type DisposerScope } from "../cache.ts";
 import type {
   ArtifactSelection,
   ChangeOperations,
@@ -113,7 +113,11 @@ export const createArtifactService = (deps: {
   const newestList = (ops: ArtifactOps, prKey: string, account?: CacheAccount) =>
     listOf(ops, prKey, "all", account);
 
-  /** The version number of `artifact`'s content; an unreadable history is "unknown" (null). */
+  /**
+   * The version number of `artifact`'s content; an unreadable history is "unknown" (null). An
+   * account error (signed out, the account changed) is not an unreadable history: it fails the
+   * read, as it does every other read under that account.
+   */
   const versionOf = async (
     ops: ArtifactOps,
     artifact: ProviderArtifact,
@@ -127,7 +131,8 @@ export const createArtifactService = (deps: {
         account === undefined ? undefined : { account },
       );
       return answer.value;
-    } catch {
+    } catch (error) {
+      if (isAccountError(error)) throw error;
       // A history that cannot be read (one deleted artifact's 404 included) does not fail the
       // content: the reader says "Version unknown". Not cached: the load threw.
       return null;

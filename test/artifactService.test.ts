@@ -3,6 +3,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { AccountChangedError, SignedOutError } from "../src/account/account.ts";
 import { createDisposerScope, type CacheAccount } from "../src/cache.ts";
 import { ArtifactVersionGoneError } from "../src/artifacts/errors.ts";
 import { artifactFingerprint } from "../src/artifacts/identity.ts";
@@ -117,6 +118,49 @@ void test("content: another PR's fingerprint answers as an unknown one (version 
     );
   assert.ok(cross instanceof ArtifactVersionGoneError, String(cross));
   assert.ok(unknown instanceof ArtifactVersionGoneError, String(unknown));
+});
+
+void test("content: an account error reading the history fails the read, never 'Version unknown'", async (t) => {
+  for (const accountError of [new SignedOutError(), new AccountChangedError()]) {
+    const { service } = serviceOf(t, createArtifactStore());
+    const item = art({ id: "77", body: "<p>hi</p>" });
+    const ops = {
+      ...opsOf(() => [item]),
+      artifactHistoryPage: async (): Promise<never> => {
+        throw accountError;
+      },
+    };
+    await service.scoped(ops, PR_A, ctx("a".repeat(40)));
+    const fingerprint = artifactFingerprint(item);
+    const answer = await service
+      .content(ops, PR_A, ctx("a".repeat(40)), "77", fingerprint, mint)
+      .then(
+        (content) => content,
+        (error: unknown) => error,
+      );
+    assert.equal(answer, accountError);
+  }
+});
+
+void test("content: another unreadable history answers 'Version unknown' (null)", async (t) => {
+  const { service } = serviceOf(t, createArtifactStore());
+  const item = art({ id: "77", body: "<p>hi</p>" });
+  const ops = {
+    ...opsOf(() => [item]),
+    artifactHistoryPage: async (): Promise<never> => {
+      throw new Error("history 404");
+    },
+  };
+  await service.scoped(ops, PR_A, ctx("a".repeat(40)));
+  const content = await service.content(
+    ops,
+    PR_A,
+    ctx("a".repeat(40)),
+    "77",
+    artifactFingerprint(item),
+    mint,
+  );
+  assert.equal(content.version, null);
 });
 
 void test("body (frame route): another PR's fingerprint is not found, as an evicted one", async (t) => {
