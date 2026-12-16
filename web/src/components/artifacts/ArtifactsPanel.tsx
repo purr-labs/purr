@@ -2,7 +2,7 @@
 // §5.4), in the states that must not look alike (§5.8). The Inspector mounts one per PR (keyed by
 // its locator), so what is open and the filter start afresh for each PR.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { css, sva } from "styled-system/css";
 import { ARTIFACTS_UNAVAILABLE_CODE, type ArtifactSummary } from "@purr/api-types";
 
@@ -81,6 +81,8 @@ export const ArtifactsPanel = (): ReactNode => {
   const query = useArtifacts(scope, true);
   // null until the first list names a default; "closed" after Close, until a row is opened.
   const [pick, setPick] = useState<OpenPick | "closed" | null>(null);
+  // Stable, so the reader's memoized body (and an HTML frame's Escape handler) keeps its props.
+  const closeReader = useCallback(() => setPick("closed"), []);
 
   // A Conversation card row's request to open one artifact (consumed once, below).
   const request = useUi((state) => state.artifactsOpenRequest);
@@ -197,7 +199,7 @@ export const ArtifactsPanel = (): ReactNode => {
         which={shown.newestIn === scope ? "newest" : "selected"}
         payload={data}
         stale={stale}
-        onClose={() => setPick("closed")}
+        onClose={closeReader}
         onShow={(which) => setPick({ ...shown, newestIn: which === "newest" ? scope : null })}
       />
     ) : null;

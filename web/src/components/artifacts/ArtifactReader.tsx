@@ -2,7 +2,7 @@
 // (spec §5.2, §5.4), View latest version (B5), and its content. The server decides every relation
 // and version; the reader words them.
 
-import type { KeyboardEvent, ReactNode } from "react";
+import { memo, useDeferredValue, type KeyboardEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { css, sva } from "styled-system/css";
 import {
@@ -78,6 +78,8 @@ const readerRecipe = sva({
     },
     content: {
       paddingTop: "2",
+      // The previous version, still shown while the new one renders behind the diff.
+      "&[data-stale]": { opacity: "[0.55]" },
     },
   },
 });
@@ -129,24 +131,28 @@ const CloseButton = ({ onClose }: { onClose: () => void }): ReactNode => (
 
 type ContentAnswer = NonNullable<ReturnType<typeof useArtifactContent>["data"]>;
 
-/** The body of a loaded version, by its format and size. */
-const ContentBody = ({
+/**
+ * The body of a loaded version, by its format and size. Memoized on what it shows, so a render of
+ * the reader that keeps the version (the scope step's urgent pass) skips the Markdown and frame
+ * work entirely (React's `useDeferredValue` pairing).
+ */
+const ContentBody = memo(function ContentBody({
   data,
-  artifact,
-  version,
+  webUrl,
+  title,
+  size,
   onClose,
 }: {
   data: ContentAnswer;
-  artifact: ArtifactSummary;
-  version: ArtifactVersionRef;
+  webUrl: string | null;
+  title: string;
+  size: number;
   onClose: () => void;
-}): ReactNode => {
+}): ReactNode {
   if (data.format === "unsupported") {
-    return (
-      <GithubNotice text="This kind of artifact can't be shown here" webUrl={artifact.webUrl} />
-    );
+    return <GithubNotice text="This kind of artifact can't be shown here" webUrl={webUrl} />;
   }
-  if (data.tooLarge) return <GithubNotice text="Too large to show here" webUrl={artifact.webUrl} />;
+  if (data.tooLarge) return <GithubNotice text="Too large to show here" webUrl={webUrl} />;
   if (data.format === "markdown") {
     return data.body === null || !/\S/.test(data.body) ? (
       <EmptyState compact>This artifact is empty.</EmptyState>
@@ -154,26 +160,26 @@ const ContentBody = ({
       <ArtifactMarkdown
         key={data.fingerprint}
         body={data.body}
-        size={version.size}
+        size={size}
         incarnation={incarnationOf(data)}
       />
     );
   }
   // A token is minted for every HTML version that is not too large.
   if (data.previewToken === null) {
-    return <GithubNotice text="Too large to show here" webUrl={artifact.webUrl} />;
+    return <GithubNotice text="Too large to show here" webUrl={webUrl} />;
   }
   return (
     <ArtifactHtml
       // A new version starts afresh in the view the setting names; the same one keeps its frame.
       key={data.fingerprint}
-      name={version.title}
+      name={title}
       source={data.source ?? ""}
       previewToken={data.previewToken}
       onClose={onClose}
     />
   );
-};
+});
 
 const ReaderBody = ({
   artifact,
@@ -191,7 +197,11 @@ const ReaderBody = ({
   onShow: (which: ArtifactWhich) => void;
 }): ReactNode => {
   const scope = useUi((state) => state.scope);
-  const version = shownRef(artifact, which);
+  // The version the row names now, and the one the reader shows: a new version renders behind the
+  // diff's own commit (spec §7), so the scope step's urgent render keeps the old one, marked stale.
+  const current = shownRef(artifact, which);
+  const version = useDeferredValue(current);
+  const swapping = version.fingerprint !== current.fingerprint;
   const query = useArtifactContent(scope, artifact.key, version.fingerprint);
   const listsFetching = useArtifactListsFetching();
   const { error } = query;
@@ -211,7 +221,15 @@ const ReaderBody = ({
 
   let content: ReactNode;
   if (data !== undefined) {
-    content = <ContentBody data={data} artifact={artifact} version={version} onClose={onClose} />;
+    content = (
+      <ContentBody
+        data={data}
+        webUrl={webUrl}
+        title={version.title}
+        size={version.size}
+        onClose={onClose}
+      />
+    );
   } else if (
     error === null ||
     (error instanceof ApiError && error.code === ARTIFACT_VERSION_GONE_CODE && listsFetching)
@@ -248,7 +266,11 @@ const ReaderBody = ({
       </div>
       <div className={classes.relation}>
         {/* Muted while the words come from another scope's list (see `ArtifactList`'s `stale`). */}
-        <Text as="span" tone={stale ? "muted" : "default"} data-stale={stale ? "" : undefined}>
+        <Text
+          as="span"
+          tone={stale || swapping ? "muted" : "default"}
+          data-stale={stale || swapping ? "" : undefined}
+        >
           {relation}
         </Text>
         {chipRevision !== null && (
@@ -287,7 +309,13 @@ const ReaderBody = ({
           </span>
         </Notice>
       )}
-      <div className={classes.content}>{content}</div>
+      <div
+        className={classes.content}
+        data-stale={swapping ? "" : undefined}
+        aria-busy={swapping || undefined}
+      >
+        {content}
+      </div>
     </>
   );
 };

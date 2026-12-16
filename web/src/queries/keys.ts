@@ -979,6 +979,14 @@ export const diffKey = (
     hideWhitespace,
   ] as const;
 export const diffKeyPath = (key: ReturnType<typeof diffKey>): string => key[5];
+/**
+ * `diffKeyPath` for a key read back from the cache (typed `QueryKey`): the path of a `diffKey`,
+ * or null for any other key under `diffPrefix` (a `diffBulkKey` is one longer).
+ */
+export const diffPathOfKey = (key: readonly unknown[]): string | null => {
+  const path = key[5];
+  return key.length === 8 && key[2] === "diff" && typeof path === "string" ? path : null;
+};
 export const diffPrefix = (pr: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof pr === "string" ? pr : prKey(pr), "diff", snapshotId] as const)

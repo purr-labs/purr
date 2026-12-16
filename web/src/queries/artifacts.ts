@@ -27,6 +27,7 @@ import {
   artifactsKey,
   artifactsNewestKey,
   artifactsPrefix,
+  diffPathOfKey,
   diffPrefix,
   keyArea,
   prKey,
@@ -189,7 +190,9 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
 const diffAnswered = (client: QueryClient, pr: string, path: string | null): boolean => {
   const diffs = client.getQueryCache().findAll({ queryKey: diffPrefix(pr) });
   return (
-    diffs.some((query) => query.queryKey[5] === path && query.state.status !== "pending") ||
+    diffs.some(
+      (query) => diffPathOfKey(query.queryKey) === path && query.state.status !== "pending",
+    ) ||
     !diffs.some((query) => query.state.fetchStatus === "fetching" || query.getObserversCount() > 0)
   );
 };

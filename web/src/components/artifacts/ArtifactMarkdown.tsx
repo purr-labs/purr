@@ -2,7 +2,7 @@
 // prefix parsed and rendered until the reader asks for all of it (§5.4, S7): parse, sanitise and
 // DOM cost stay bounded, and "Show all" is never automatic.
 
-import { useMemo, useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { css } from "styled-system/css";
 
 import { Button } from "@/ui";
@@ -30,7 +30,7 @@ const copyFullText = async (body: string): Promise<void> => {
  * `body` rendered as a comment is, bounded to `markdownPrefix` until "Show all". The reader keys
  * it by version, so a new version starts bounded again. `size` is the version's size in bytes.
  */
-export const ArtifactMarkdown = ({
+export const ArtifactMarkdown = memo(function ArtifactMarkdown({
   body,
   size,
   incarnation,
@@ -39,7 +39,7 @@ export const ArtifactMarkdown = ({
   size: number;
   /** The binding incarnation `body` was read under (`ContentIncarnation`). */
   incarnation: string | null;
-}): ReactNode => {
+}): ReactNode {
   const [showAll, setShowAll] = useState(false);
   const { prefix, truncated } = useMemo(() => markdownPrefix(body), [body]);
   const { containerRef, hovercard } = useMentionHovercards();
@@ -67,4 +67,4 @@ export const ArtifactMarkdown = ({
       )}
     </>
   );
-};
+});

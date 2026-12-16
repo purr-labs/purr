@@ -2,6 +2,7 @@
 // bounded Markdown body (S7), and the version-gone path. Through the panel where the panel's pick
 // is what is under test.
 
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
@@ -369,6 +370,63 @@ describe("ArtifactReader", () => {
   });
 
   describe("through the panel", () => {
+    it("a commit step that changes the version swaps it after the diff's commit, marked stale", async () => {
+      const C2 = "c2c2c2c".padEnd(40, "0");
+      const atHead = makeArtifact({
+        selected: makeArtifactVersion({ fingerprint: FP_SEL, title: "Guide" }),
+      });
+      const atC2 = {
+        ...atHead,
+        selected: makeArtifactVersion({ fingerprint: FP_NEW, title: "Guide", revision: C2 }),
+      };
+      // What each commit's DOM held for the reader, read in that commit's layout phase: the scope
+      // step's own (urgent) commit is the first one that names C2.
+      const commits: { scope: string; text: string; stale: boolean }[] = [];
+      const Probe = (): null => {
+        const scope = useUi((state) => state.scope);
+        useLayoutEffect(() => {
+          const reader = document.querySelector('[aria-label="Open artifact"]');
+          commits.push({
+            scope,
+            text: reader?.textContent ?? "",
+            // The body itself is marked, not only the relation words.
+            stale: [...(reader?.querySelectorAll("[data-stale]") ?? [])].some((el) =>
+              el.textContent?.includes("Old body"),
+            ),
+          });
+        });
+        return null;
+      };
+      renderWithData(
+        <>
+          <ArtifactsPanel />
+          <Probe />
+        </>,
+        {
+          client,
+          artifacts: {
+            byScope: {
+              head: listed([atHead]),
+              [C2]: makeArtifactsPayload([atC2], { commit: C2 }),
+            },
+            content: [markdownContent(FP_SEL, "Old body"), markdownContent(FP_NEW, "New body")],
+          },
+        },
+      );
+      expect(await screen.findByText("Old body")).toBeTruthy();
+
+      act(() => useUi.setState({ scope: C2 }));
+      const urgent = commits.find((commit) => commit.scope === C2);
+      expect(urgent?.text).toContain("Old body");
+      expect(urgent?.text).not.toContain("New body");
+      expect(urgent?.stale).toBe(true);
+
+      expect(await screen.findByText("New body")).toBeTruthy();
+      expect(screen.queryByText("Old body")).toBeNull();
+      const reader = screen.getByRole("region", { name: "Open artifact" });
+      expect(reader.querySelector("[data-stale]")).toBeNull();
+    });
+
     const listed = (artifacts: ArtifactSummary[]) => makeArtifactsPayload(artifacts);
 
     it("reader re-selects after version-gone; shows deleted notice when key vanished", async () => {

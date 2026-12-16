@@ -65,7 +65,9 @@ import {
   dependencyScreenBatchKey,
   dependencyScreensPrefix,
   diffKey,
+  diffBulkKey,
   diffKeyPath,
+  diffPathOfKey,
   diffPrefix,
   excerptKey,
   excerptPrefix,
@@ -354,6 +356,9 @@ describe("Contract 1 hierarchical query key shapes", () => {
       true,
     ]);
     expect(diffKeyPath(diffKey(pr, "snap-1", "head", "file.ts", 3, true))).toBe("file.ts");
+    expect(diffPathOfKey(diffKey(pr, "snap-1", "head", "file.ts", 3, true))).toBe("file.ts");
+    expect(diffPathOfKey(diffBulkKey(pr, "snap-1", "head", ["file.ts"], 3, true))).toBeNull();
+    expect(diffPathOfKey(diffPrefix(pr, "snap-1"))).toBeNull();
     expect(diffPrefix(pr)).toEqual(["pr", "L42", "diff"]);
     expect(diffPrefix(pr, "snap-1")).toEqual(["pr", "L42", "diff", "snap-1"]);
     expect(movesKey(pr, "snap-1", "head")).toEqual([
