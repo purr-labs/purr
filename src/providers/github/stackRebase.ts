@@ -91,16 +91,11 @@ async function layerBase(
   parentCutoff: string | undefined,
 ): Promise<string> {
   const head = layer.headOid;
-  const commonBase = async () => {
-    const common = await git.run("merge-base", "--all", base, head);
-    if (!oidPattern.test(common)) throw unknownBase(layer);
-    if (parentCutoff && (common === parentCutoff || !(await git.contains(common, parentCutoff))))
-      throw unknownBase(layer);
-    return common;
-  };
-  // Recover a cutoff via exact event links. Once selected, it must cover
-  // every older base's intersection with the layer. Returning at the first
-  // matching tip could reintroduce work discarded by an earlier rewind.
+  // The replay range must exclude every commit shared with a known base.
+  // Collect all intersections independently of where the search ends.
+  const common = await git.run("merge-base", "--all", base, head);
+  if (!oidPattern.test(common)) throw unknownBase(layer);
+  const forks = new Set([common]);
   let cutoff: string | undefined;
   let expected: string | undefined;
   for await (const event of baseEvents(writer, layer, git.signal)) {
@@ -115,28 +110,37 @@ async function layerBase(
     )
       throw unknownBase(layer);
     const present = await available(git, before);
-    if (!cutoff) {
-      if (expected) {
-        if (after !== expected) throw unknownBase(layer);
-      } else {
-        if (after !== base && !(await git.contains(base, after))) throw unknownBase(layer);
-        if (await git.contains(head, after)) cutoff = await commonBase();
-      }
-      if (!cutoff) {
-        if (present && (await git.contains(head, before))) cutoff = before;
-        else expected = before;
-        continue;
-      }
-    }
-    // The layer can fork before an old tip which no fetched ref retains.
     const fork = present
       ? await git.run("merge-base", "--all", head, before)
       : await writer.mergeBaseFor(repo, before, head);
-    if (!fork || !oidPattern.test(fork) || !(await coversFork(git, writer, repo, cutoff, fork)))
-      throw unknownBase(layer);
+    if (!fork || !oidPattern.test(fork)) throw unknownBase(layer);
+    forks.add(fork);
+
+    if (cutoff) continue;
+    if (expected) {
+      if (after !== expected) throw unknownBase(layer);
+    } else {
+      if (after !== base && !(await git.contains(base, after))) throw unknownBase(layer);
+      if (await git.contains(head, after)) {
+        cutoff = common;
+        continue;
+      }
+    }
+    if (present && fork === before) cutoff = before;
+    else expected = before;
   }
   if (!cutoff && expected) throw unknownBase(layer);
-  return cutoff ?? commonBase();
+  cutoff ??= common;
+  if (
+    cutoff === common &&
+    parentCutoff &&
+    (cutoff === parentCutoff || !(await git.contains(cutoff, parentCutoff)))
+  )
+    throw unknownBase(layer);
+  for (const fork of forks) {
+    if (!(await coversFork(git, writer, repo, cutoff, fork))) throw unknownBase(layer);
+  }
+  return cutoff;
 }
 
 async function replayLayer(

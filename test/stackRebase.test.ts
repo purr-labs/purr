@@ -1,133 +1,15 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { writeFileSync, mkdirSync } from "node:fs";
 import { join, basename } from "node:path";
 import { cacheDir } from "../src/hostStorage.ts";
-import { setGitLauncherForTests } from "../src/git.ts";
-import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
-import { tmpDir } from "./helpers/tmp.ts";
-
-const rewrite = (before: string, after: string, name = "lower") => ({
-  ref: { name },
-  beforeCommit: { oid: before },
-  afterCommit: { oid: after },
-});
-const historyPage = (nodes: unknown[], startCursor: string | null = null) =>
-  JSON.stringify({
-    data: {
-      node: {
-        timelineItems: {
-          nodes,
-          pageInfo: { hasPreviousPage: startCursor !== null, startCursor },
-        },
-      },
-    },
-  });
-const answerHistory = (gh: FakeGitHub, id: string, ...nodes: unknown[]) => {
-  gh.respondWhen(`"id":"${id}"`, historyPage(nodes));
-};
-
-const fixture = async (t: TestContext, conflict = false) => {
-  const dir = tmpDir(t, "stack-test-");
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
-  const commit = (file: string, text: string) => {
-    writeFileSync(join(dir, file), text);
-    git("add", file);
-    git("commit", "-qm", text);
-    return git("rev-parse", "HEAD");
-  };
-  git("init", "-q", "-b", "main");
-  git("config", "user.name", "Test");
-  git("config", "user.email", "test@example.org");
-  commit("common", "base");
-  git("switch", "-qc", "lower");
-  writeFileSync(join(dir, "parent-only"), "old value");
-  git("add", "parent-only");
-  const lower = commit("shared", "parent");
-  git("switch", "-qc", "upper");
-  const upper = commit(conflict ? "common" : "shared", "child");
-  git("switch", "-q", "main");
-  const trunk = commit("common", "new upstream");
-  const gh = fakeGitHub(t);
-  gh.respondAlways("StackPreviousBases", historyPage([]));
-  gh.respondAlways(
-    "StackCommitter",
-    JSON.stringify({ data: { viewer: { id: "U_octocat", login: "octocat", databaseId: 101 } } }),
-  );
-  const bound = gh.github.withLease(await gh.account.lease());
-  const layers = [
-    {
-      number: 1,
-      historyDepth: 8,
-      changeId: "PR1",
-      headName: "lower",
-      baseName: "main",
-      headOid: lower,
-    },
-    {
-      number: 2,
-      historyDepth: 8,
-      changeId: "PR2",
-      headName: "upper",
-      baseName: "lower",
-      headOid: upper,
-    },
-  ];
-  const pushes: string[][] = [];
-  const transport: { beforeDispatch?: () => void; failure?: string } = {};
-  const temporary = new Set<string>();
-  t.after(
-    setGitLauncherForTests((base) => ({
-      ...base,
-      spawn(args, opts) {
-        const network =
-          args.includes("fetch") || args.includes("push") || args.includes("ls-remote");
-        if (!network || args.includes("--get-url")) {
-          assert.equal(opts.env?.PURR_GIT_TOKEN, undefined);
-          return base.spawn(args, opts);
-        }
-        assert.ok(args.includes("https://github.com/octo/smoke.git"));
-        assert.equal(typeof opts.cwd, "string");
-        assert.ok(opts.env?.PURR_GIT_TOKEN);
-        assert.equal(opts.env?.GIT_DIR, undefined);
-        assert.equal(opts.env?.GIT_WORK_TREE, undefined);
-        temporary.add(String(opts.cwd));
-        if (args.includes("push")) {
-          pushes.push(args);
-          transport.beforeDispatch?.();
-          if (transport.failure) {
-            return spawn(
-              process.execPath,
-              ["-e", "process.stdout.write(process.argv[1]);process.exitCode=1", transport.failure],
-              { stdio: "pipe" },
-            );
-          }
-        }
-        // Only the test launcher can redirect a GitHub transport to this fixture.
-        const cmd = args.map((x) => (x === "https://github.com/octo/smoke.git" ? dir : x));
-        return base.spawn(["-c", "protocol.file.allow=always", ...cmd], {
-          ...opts,
-          env: { ...opts.env, GIT_ALLOW_PROTOCOL: "file", PURR_GIT_TOKEN: undefined },
-        });
-      },
-    })),
-  );
-  const run = async (beforePush = async () => {}, cache?: string) => {
-    try {
-      return await bound.rebaseStack("octo/smoke", {
-        layers,
-        cacheDir: cache,
-        beforePush,
-        requireLiveWriter: () => {},
-      });
-    } finally {
-      for (const cwd of temporary) assert.equal(existsSync(cwd), false);
-    }
-  };
-  return { git, gh, layers, lower, upper, trunk, pushes, run, transport, commit, dir };
-};
+import {
+  answerHistory,
+  historyPage,
+  rewrite,
+  stackFixture as fixture,
+} from "./helpers/stackFixture.ts";
 
 void test("replays just each layer and publishes both branches atomically without touching the checkout", async (t) => {
   const { git, run, pushes, trunk } = await fixture(t);
@@ -166,17 +48,6 @@ void test("a conflict in the last layer leaves even the clean first layer untouc
   assert.deepEqual(pushes, []);
   assert.equal(git("rev-parse", "lower"), lower);
   assert.equal(git("rev-parse", "upper"), upper);
-});
-
-void test("a competing update at publication rejects the entire push", async (t) => {
-  const { git, run, lower, trunk, transport, pushes } = await fixture(t);
-  transport.beforeDispatch = () => {
-    git("update-ref", "refs/heads/upper", trunk);
-  };
-  await assert.rejects(run(), { code: "head_moved" });
-  assert.equal(pushes.length, 1);
-  assert.equal(git("rev-parse", "lower"), lower);
-  assert.equal(git("rev-parse", "upper"), trunk);
 });
 
 void test("an unverified old parent stops a rebase without publishing", async (t) => {
@@ -392,6 +263,12 @@ void test("two successive parent rewrites use the child's actual base even when 
   git("switch", "-q", "main");
   gh.respondWhen('"id":"PR2"', historyPage([rewrite(intermediate, layers[0]!.headOid)], "older"));
   gh.respondWhen('"before":"older"', historyPage([rewrite(lower, intermediate)]));
+  gh.respondWhen(
+    `/compare/${intermediate}...${layers[1]!.headOid}`,
+    JSON.stringify({
+      merge_base_commit: { sha: git("merge-base", intermediate, layers[1]!.headOid) },
+    }),
+  );
   assert.deepEqual(await run(), [2]);
   assert.equal(git("rev-parse", "upper^"), layers[0]!.headOid);
   assert.equal(git("show", "upper:parent-only"), "amended twice");
@@ -408,6 +285,10 @@ void test("a gap in the rewrite chain cannot authorize an older cutoff", async (
     "PR2",
     rewrite(lower, "a".repeat(40)),
     rewrite("b".repeat(40), layers[0]!.headOid),
+  );
+  gh.respondWhen(
+    `/compare/${"b".repeat(40)}...${layers[1]!.headOid}`,
+    JSON.stringify({ merge_base_commit: { sha: git("rev-parse", "main^") } }),
   );
   await assert.rejects(run(), { code: "not_mergeable", failedAt: 2 });
   assert.deepEqual(pushes, []);
@@ -519,3 +400,33 @@ void test("an old fork outside the shallow checkout is verified against the cuto
   assert.deepEqual(await run(), [1, 2]);
   assert.equal(git("log", "--format=%s", "lower..upper"), "child");
 });
+
+for (const cached of [true, false]) {
+  void test(`partial merge of an intermediate trunk cannot restore discarded work (${cached ? "cached fork" : "remote fork"})`, async (t) => {
+    const { git, lower, commit, gh, layers, run, trunk, pushes, dir } = await rewrittenTrunk(t);
+    git("switch", "-qc", "intermediate", "main^");
+    const shared = commit("discarded", "old trunk work");
+    const tip = commit("temporary", "old trunk follow-up");
+    git("switch", "-q", "lower");
+    git("merge", "-q", "--no-edit", shared);
+    layers[0]!.headOid = git("rev-parse", "HEAD");
+    git("switch", "-q", "upper");
+    git("reset", "--hard", layers[0]!.headOid);
+    layers[1]!.headOid = commit("second", "top change");
+    git("switch", "-q", "main");
+    answerHistory(gh, "PR1", rewrite(lower, tip, "main"), rewrite(tip, trunk, "main"));
+    let cache: string | undefined;
+    if (cached) {
+      const root = join(cacheDir(), "repos");
+      mkdirSync(root, { recursive: true });
+      cache = join(root, basename(dir));
+      git("clone", "-q", "--bare", "--no-hardlinks", dir, cache);
+    } else
+      gh.respondWhen(
+        `/compare/${tip}...${layers[0]!.headOid}`,
+        JSON.stringify({ merge_base_commit: { sha: shared } }),
+      );
+    await assert.rejects(run(undefined, cache), { code: "not_mergeable", failedAt: 1 });
+    assert.deepEqual(pushes, []);
+  });
+}
