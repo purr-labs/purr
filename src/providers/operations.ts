@@ -7,6 +7,7 @@
 // column declares false. Here that means no `draft` on a change without `draftState`,
 // no reactions without `reactions`, and no pending comments without `batchedReview`.
 
+import type { PolledChecks } from "../poller/types.ts";
 import type {
   AssigneePayload,
   ChecksRollupPayload,
@@ -17,7 +18,6 @@ import type {
   MergeLayerOutcome,
   MergeMethod,
   MentionableUser,
-  PrChecksPayload,
   PrLifecyclePayload,
   ProviderCapabilities,
   PendingReviewPayload,
@@ -129,7 +129,7 @@ export interface MergeStackLayer {
  */
 export interface MergeGateRead {
   /** The box for `checks` (the poller's), with purr's merging switched off when `mergeDisabled`. */
-  boxFor(checks: PrChecksPayload, options: { mergeDisabled: boolean }): MergeBoxPayload;
+  boxFor(checks: PolledChecks, options: { mergeDisabled: boolean }): MergeBoxPayload;
   /**
    * Reads how far behind its base each unmerged stack layer is, when the box may offer a stack
    * rebase (`mergeDisabled` as `boxFor` takes it); boxes derived after it show the offer.
@@ -497,6 +497,8 @@ export interface ChangeOperations {
   setDescription(body: string): Promise<void>;
   /** Marks the change draft (`true`) or ready for review (`false`). Refused without `draftEdits`. */
   setDraft(draft: boolean): Promise<void>;
+  /** Closes the change (`true`) or reopens it (`false`). Refused without `closeReopen`. */
+  setClosed(closed: boolean): Promise<void>;
   /** The change's conversation events (submitted reviews and the like), oldest first. */
   timeline(): Promise<TimelineEventPayload[]>;
   /**

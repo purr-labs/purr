@@ -113,7 +113,7 @@ import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { inboxFilterInForce, inboxItems, matchesFilter, nextUnresolvedAfter } from "./lib/inbox.ts";
 import {
   assigneeKey,
-  prDraftStateKey,
+  prStageKey,
   autoMergeKey,
   dequeueKey,
   deleteBranchKey,
@@ -4017,7 +4017,34 @@ const setPrDraftOn = async (pr: PrLocated, draft: boolean): Promise<void> => {
 /** Marks the active PR ready for review (`false`) or converts it to a draft (`true`). */
 export const setPrDraft = (draft: boolean): Promise<void> => {
   const pr = activePr();
-  return runExclusive(prDraftStateKey(pr), () => setPrDraftOn(pr, draft));
+  return runExclusive(prStageKey(pr), () => setPrDraftOn(pr, draft));
+};
+
+const setPrClosedOn = async (pr: PrLocated, closed: boolean): Promise<void> => {
+  const action = closed ? "close" : "reopen";
+  try {
+    await runChecksMutation(
+      queryClient,
+      pr,
+      { kind: "state", closed },
+      (binding) => post<PrChecksPayload>(prUrl(pr, "/review/state"), { action }, binding),
+      "state",
+    );
+    // The merge box reads the PR's state on its own: reread it now.
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    toast(closed ? "Pull request closed" : "Pull request reopened");
+  } catch (error) {
+    failureToast(
+      closed ? "Couldn't close the pull request" : "Couldn't reopen the pull request",
+      error,
+    );
+  }
+};
+
+/** Closes the active PR (`true`) or reopens it (`false`). */
+export const setPrClosed = (closed: boolean): Promise<void> => {
+  const pr = activePr();
+  return runExclusive(prStageKey(pr), () => setPrClosedOn(pr, closed));
 };
 
 /** Unassigns `login` from the PR — the assignees popover's "×" row. */

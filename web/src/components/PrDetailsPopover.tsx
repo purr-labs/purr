@@ -16,13 +16,14 @@ import { deriveCourt } from "../lib/court.ts";
 import { mergedIntoLabel } from "../lib/tabIdentity.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { isInsideSurface } from "../ui/surface.ts";
-import { Badge, type BadgeTone, Chip, Popover, type PopoverRoot, Stack, Tooltip } from "@/ui";
+import { type BadgeTone, Chip, Popover, type PopoverRoot, Stack, Tooltip } from "@/ui";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
 import { CopyBranchButton } from "./CopyBranchButton.tsx";
 import { CourtIndicator } from "./CourtIndicator.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
+import { PrStateMenu } from "./PrStateMenu.tsx";
 import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
 import { StackMap } from "./StackMap.tsx";
 
@@ -433,7 +434,11 @@ export const PrDetailsPopover = ({
                     <dt className={detailsLabelClass}>State</dt>
                     <dd className={detailsStateValueClass}>
                       {stateChip && (
-                        <Badge tone={stateBadgeTone(stateChip.kind)}>{stateChip.label}</Badge>
+                        <PrStateMenu
+                          label={stateChip.label}
+                          tone={stateBadgeTone(stateChip.kind)}
+                          stateActions={checks?.stateActions}
+                        />
                       )}
                       {lifecycleDetails}
                     </dd>

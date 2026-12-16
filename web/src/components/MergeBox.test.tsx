@@ -41,6 +41,7 @@ import {
 import { queryClient } from "../queryClient.ts";
 import { checksKey, mergeBoxKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { useUi } from "../store.ts";
+import { setPrDraft } from "../actions.ts";
 
 const acting = vi.hoisted(() => ({ login: null as string | null }));
 vi.mock("../queries/auth.ts", async (importOriginal) => ({
@@ -53,6 +54,7 @@ import type {
   MergeOperationView,
   MergeReadPayload,
   PrRefPayload,
+  StateAction,
 } from "@purr/api-types";
 
 /** The response a successful merge answers with. */
@@ -2063,25 +2065,44 @@ describe("draft and ready", () => {
     if (typeof body !== "string") throw new Error("expected a JSON string body");
     return JSON.parse(body);
   };
+  const draftBox = makeMergeBox({ isDraft: true, gate: "draft", canMerge: false });
+  const offering = (stateActions: StateAction[]) => ({
+    checks: { ...makeChecksPayload(), prState: "OPEN" as const, isDraft: true, stateActions },
+  });
 
-  it("offers Ready for review on a draft and marks it ready", async () => {
-    renderBox(
-      makeMergeBox({ isDraft: true, gate: "draft", canMerge: false, draftAction: "mark-ready" }),
-    );
-    expect(screen.queryByRole("button", { name: "Convert to draft" })).toBeNull();
+  it("offers Ready for review where the server offers it, and marks the PR ready", async () => {
+    renderBox(draftBox, offering(["mark-ready", "close"]));
     fireEvent.click(screen.getByRole("button", { name: "Ready for review" }));
     await waitFor(() => expect(draftCalls()).toHaveLength(1));
     expect(bodyOf(draftCalls()[0])).toEqual({ draft: false });
   });
 
+  it("offers nothing the server does not, and never Convert to draft (the state menu's)", () => {
+    renderBox(draftBox, offering(["close"]));
+    expect(screen.queryByRole("button", { name: "Ready for review" })).toBeNull();
+    cleanup();
+    renderBox(makeMergeBox(), {
+      checks: { ...makeChecksPayload(), stateActions: ["convert-to-draft", "close"] },
+    });
+    expect(screen.queryByRole("button", { name: /draft/i })).toBeNull();
+  });
+
+  it("holds Ready for review while the box's read and the checks disagree on the state", () => {
+    // Closed outside purr: this box read it, the checks poll has not caught up yet.
+    renderBox(
+      makeMergeBox({ isDraft: true, prState: "CLOSED" }),
+      offering(["mark-ready", "close"]),
+    );
+    expect(screen.queryByRole("button", { name: "Ready for review" })).toBeNull();
+    cleanup();
+    // Marked ready outside purr: the box already reads it ready.
+    renderBox(makeMergeBox({ isDraft: false }), offering(["mark-ready", "close"]));
+    expect(screen.queryByRole("button", { name: "Ready for review" })).toBeNull();
+  });
+
   it("marks the box stale once the draft change lands, so its strip stops saying draft", async () => {
     // The app's own client, which the action invalidates.
-    renderBox(
-      makeMergeBox({ isDraft: true, gate: "draft", canMerge: false, draftAction: "mark-ready" }),
-      {
-        client: queryClient,
-      },
-    );
+    renderBox(draftBox, { ...offering(["mark-ready"]), client: queryClient });
     expect(queryClient.getQueryState(mergeBoxKey(fixtureRef))?.isInvalidated).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Ready for review" }));
     await waitFor(() => expect(draftCalls()).toHaveLength(1));
@@ -2090,34 +2111,17 @@ describe("draft and ready", () => {
     );
   });
 
-  it("offers Convert to draft on an open PR and converts it", async () => {
-    renderBox();
-    expect(screen.queryByRole("button", { name: "Ready for review" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Convert to draft" }));
-    await waitFor(() => expect(draftCalls()).toHaveLength(1));
-    expect(bodyOf(draftCalls()[0])).toEqual({ draft: true });
-  });
-
-  it("offers what the server offers, and nothing when it offers nothing", () => {
-    // Write access is not the rule: the server's `draftAction` is (an author without write
-    // access may still change the stage).
-    renderBox(makeMergeBox({ writeAccess: false, draftAction: "convert-to-draft" }));
-    expect(screen.getByRole("button", { name: "Convert to draft" })).toBeTruthy();
-    cleanup();
-    renderBox(makeMergeBox({ draftAction: null }));
-    expect(screen.queryByRole("button", { name: "Convert to draft" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Ready for review" })).toBeNull();
-  });
-
-  it("disables the merge and the stage change while either is in flight", async () => {
+  it("disables the merge while a stage change is in flight", async () => {
     const answer = Promise.withResolvers<unknown>();
     fetchSpy.mockImplementation((url) =>
       url.endsWith("/review/draft")
         ? answer.promise
         : Promise.resolve({ ok: true, json: () => Promise.resolve(mergedResponse) }),
     );
-    renderBox();
-    fireEvent.click(screen.getByRole("button", { name: "Convert to draft" }));
+    renderBox(makeMergeBox());
+    expect(startButton()).toHaveProperty("disabled", false);
+    // A stage change started anywhere (the state menu): one in-flight key per PR.
+    void setPrDraft(true);
     await waitFor(() => expect(startButton()).toHaveProperty("disabled", true));
     await act(async () => {
       answer.resolve({ ok: true, json: () => Promise.resolve(makeChecksPayload()) });

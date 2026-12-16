@@ -1727,12 +1727,6 @@ export interface MergeBoxWire {
       mergeQueueEntry: { id: string; position: number | null; state: string | null } | null;
       viewerCanUpdateBranch: boolean;
       viewerCanMergeAsAdmin: boolean;
-      /**
-       * `viewerCanUpdate`, aliased: whether this viewer may change the PR's stage (its author,
-       * or anyone with write access). Its own name, so narrowing `draftEdits` off touches
-       * nothing else. Absent from older fixtures.
-       */
-      viewerCanChangeDraft?: boolean;
       viewerCanEnableAutoMerge?: boolean;
       viewerCanDisableAutoMerge?: boolean;
       reviewDecision: string | null;
@@ -5645,6 +5639,40 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       );
     };
 
+    /** Closes an open pull request, unmerged. */
+    const closePullRequest = async (pullRequestId: string): Promise<void> => {
+      const lease = await getLease();
+      await graphql(
+        lease,
+        `
+          mutation ($input: ClosePullRequestInput!) {
+            closePullRequest(input: $input) {
+              clientMutationId
+            }
+          }
+        `,
+        { input: { pullRequestId } },
+        { write: true },
+      );
+    };
+
+    /** Reopens a closed pull request. GitHub refuses one whose head branch is gone. */
+    const reopenPullRequest = async (pullRequestId: string): Promise<void> => {
+      const lease = await getLease();
+      await graphql(
+        lease,
+        `
+          mutation ($input: ReopenPullRequestInput!) {
+            reopenPullRequest(input: $input) {
+              clientMutationId
+            }
+          }
+        `,
+        { input: { pullRequestId } },
+        { write: true },
+      );
+    };
+
     const requestReview = async (pullRequestId: string, login: string): Promise<void> => {
       const userId = await resolveUserId(login);
       const lease = await getLease();
@@ -6411,7 +6439,6 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       mergeQueueEntry{ id position state }
       viewerCanUpdateBranch
       viewerCanMergeAsAdmin
-      viewerCanChangeDraft: viewerCanUpdate
       viewerCanEnableAutoMerge
       viewerCanDisableAutoMerge
       reviewDecision
@@ -7037,6 +7064,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       updatePullRequestBody,
       markPullRequestReadyForReview,
       convertPullRequestToDraft,
+      closePullRequest,
+      reopenPullRequest,
       requestReview,
       removeReviewRequest,
       addAssignee,

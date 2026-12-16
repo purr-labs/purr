@@ -87,4 +87,26 @@ describe("Menu primitive", () => {
     expect(checkC.getAttribute("aria-checked")).toBe("true");
     expect(checkC.querySelector('[data-menu-part="indicator"]')).toBeTruthy();
   });
+
+  it("gives a danger item one color, red, not the base text color as well", () => {
+    // Two atomic color classes on one element are decided by stylesheet order, not class order:
+    // the base `c_text` came later and won, so danger items rendered in the text color.
+    render(
+      <Menu.Root open modal={false}>
+        <Menu.Portal>
+          <Menu.Positioner>
+            <Menu.Popup>
+              <Menu.Item label="Keep" />
+              <Menu.Item label="Delete" tone="danger" />
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>,
+    );
+    const classesOf = (name: string) =>
+      (screen.getByRole("menuitem", { name }).getAttribute("class") ?? "").split(/\s+/);
+    expect(classesOf("Delete")).toContain("c_red");
+    expect(classesOf("Delete")).not.toContain("c_text");
+    expect(classesOf("Keep")).toContain("c_text");
+  });
 });

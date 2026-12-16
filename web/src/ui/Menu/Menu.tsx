@@ -1,7 +1,7 @@
 import { forwardRef, useState, type ElementType, type ReactElement, type ReactNode } from "react";
 import { Menu as BaseMenu } from "@base-ui/react";
 import { Check } from "lucide-react";
-import { css, cx, sva } from "styled-system/css";
+import { cx, sva } from "styled-system/css";
 import { useDismissible } from "../../lib/dismissStack.ts";
 import { Surface, type SurfaceTone } from "../Surface/Surface.tsx";
 
@@ -87,9 +87,19 @@ const menuRecipe = sva({
       },
     },
   },
+  // A variant, not a class beside the item's: the recipe merges it into the base, so the item
+  // carries one color. Two atomic color classes would be decided by stylesheet order.
+  variants: {
+    tone: {
+      default: {},
+      danger: { item: { color: "red" } },
+    },
+  },
+  defaultVariants: { tone: "default" },
 });
 
 const menuClasses = menuRecipe();
+const dangerItemClass = menuRecipe({ tone: "danger" }).item;
 
 export function MenuRoot({
   open: controlledOpen,
@@ -189,10 +199,6 @@ export const MenuPopup = forwardRef<HTMLDivElement, MenuPopupProps>(function Men
   );
 });
 
-const menuDangerItemClass = css({
-  color: "red",
-});
-
 export interface MenuItemProps extends Omit<BaseMenu.Item.Props, "label"> {
   icon?: ReactNode;
   label?: ReactNode;
@@ -210,7 +216,7 @@ export const MenuItem = forwardRef<HTMLElement, MenuItemProps>(function MenuItem
       ref={ref}
       data-menu-part="item"
       data-tone={tone}
-      className={cx(menuClasses.item, tone === "danger" && menuDangerItemClass, itemClassName)}
+      className={cx(tone === "danger" ? dangerItemClass : menuClasses.item, itemClassName)}
       {...props}
     >
       {icon && (

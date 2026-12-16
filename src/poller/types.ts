@@ -27,6 +27,12 @@ import type { GitHubBudget } from "../githubBudget.ts";
 import type { StackLayerMergeFacts } from "../readyToMerge.ts";
 import type { PrRef } from "../sessions.ts";
 
+/**
+ * The checks the poller observed: a checks answer before the server adds the viewer's offer
+ * (`PrChecksPayload.stateActions`), which only a session can decide. Never sent as is.
+ */
+export type PolledChecks = Omit<PrChecksPayload, "stateActions">;
+
 export type ObservationTier = "status" | "identity";
 
 export type StatusObservationOutcome = { kind: "ok"; value: PrStatus } | { kind: "failed" };
@@ -447,7 +453,7 @@ export interface Poller {
    * state, and a null lifecycle for an untracked ref, never a `gh` call of
    * its own.
    */
-  checks: (ref: PrRef) => PrChecksPayload;
+  checks: (ref: PrRef) => PolledChecks;
   /**
    * GitHub's current head oid for `ref`, for the viewed-sync stale-head
    * guard. Served from the poller's last observation when it is fresh

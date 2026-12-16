@@ -29,6 +29,7 @@ import {
   updateBranchOfferedFor,
 } from "../src/mergeBox.ts";
 import { checkKeyOf } from "../src/checks.ts";
+import type { PolledChecks } from "../src/poller/types.ts";
 import type { MergeBoxStackLayerWire, MergeBoxWire } from "../src/github.ts";
 import type {
   CheckStatusPayload,
@@ -58,7 +59,7 @@ const checksPayload = (over: {
   overall?: PrChecksPayload["checks"]["overall"];
   checks?: CheckStatusPayload[];
   changesRequestedBy?: string[];
-}): PrChecksPayload => ({
+}): PolledChecks => ({
   checks: { overall: over.overall ?? "none", checks: over.checks ?? [] },
   review: {
     decision: "none",
@@ -808,7 +809,6 @@ void test("deriveMergeBox: a non-stacked PR gets stack: null and is otherwise id
     headRefOid: "a".repeat(40),
     prState: "OPEN",
     isDraft: false,
-    draftAction: "convert-to-draft",
     mergeStateStatus: "CLEAN",
     mergeableState: "MERGEABLE",
     gate: "clean",
@@ -1416,23 +1416,4 @@ void test("deriveMergeBox sets stackRebase from wire.stackBehind", () => {
   delete wire.stackBehind;
   const boxWithout = deriveMergeBox(wire, checksPayload({}), { mergeDisabled: false });
   assert.equal(boxWithout.stackRebase, null);
-});
-
-// The draft transition the box offers: decided here from GitHub's per-viewer answer (an author
-// without write access may still change the stage), never by the client.
-void test("draftAction offers the transition GitHub lets this viewer make", () => {
-  const offered = (pr: Record<string, unknown>, repository: Record<string, unknown> = {}) =>
-    derive({ pr, repository }).draftAction;
-  assert.equal(offered({ isDraft: true, viewerCanChangeDraft: true }), "mark-ready");
-  assert.equal(offered({ isDraft: false, viewerCanChangeDraft: true }), "convert-to-draft");
-  // An author without write access: GitHub says yes, so the box offers it.
-  assert.equal(
-    offered({ isDraft: true, viewerCanChangeDraft: true }, { viewerPermission: "READ" }),
-    "mark-ready",
-  );
-  // GitHub says no (or the capability narrowed it to false).
-  assert.equal(offered({ isDraft: true, viewerCanChangeDraft: false }), null);
-  // Not open: nothing to change.
-  assert.equal(offered({ state: "MERGED", viewerCanChangeDraft: true }), null);
-  assert.equal(offered({ state: "CLOSED", isDraft: true, viewerCanChangeDraft: true }), null);
 });

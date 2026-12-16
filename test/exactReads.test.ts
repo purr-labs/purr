@@ -166,6 +166,19 @@ void test("POST refresh answer carries a stamp higher than the one before refres
   assert.equal(typeof refreshJson.refreshedChecks.stamp.revision, "number");
 });
 
+void test("POST refresh's checks carry the state badge's offer, as GET checks does", async (t) => {
+  const s = await scenario(t, [{ "a.ts": "1\n" }, { "a.ts": "1\n2\n" }]);
+  await s.session();
+  const refreshRes = await s.pushInPlace({ "a.ts": "1\n2\n3\n" });
+  assert.equal(refreshRes.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const refreshJson = (await refreshRes.json()) as SessionPayload;
+  assert.ok(refreshJson.refreshedChecks?.stamp);
+  // The client adopts these checks whole: an answer without the offer would drop the State
+  // menu and Ready for review until the next checks read.
+  assert.deepEqual(refreshJson.refreshedChecks.stateActions, ["convert-to-draft", "close"]);
+});
+
 void test("marks read must re-resolve head after rebuild", async (t) => {
   const root = initRepo(t, "purr-exact-marks-rebuild-");
   const base = commitFile(root, "a.ts", "1\n", "base");
