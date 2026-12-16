@@ -318,6 +318,22 @@ const commitStepping = ({ artifactsTab }) => String.raw`
         let lastDiff = null;
         const mo = new MutationObserver((list) => { const t = performance.now(); if (list.some(inDiff)) lastDiff = t; });
         mo.observe(content, { subtree: true, childList: true, attributes: true, characterData: true });
+        // The reader body's own changes (not its header, not the stale mark on its wrapper), and
+        // whether one ever arrives in the same observer batch as a diff mutation: one batch is one
+        // commit, and spec §7 keeps the reader's swap out of the diff's commit.
+        let readerBodyAt = null; let bodyWithDiff = false;
+        const inBody = (rec) => {
+          const el = rec.target.nodeType === 1 ? rec.target : rec.target.parentElement;
+          const body = el?.closest("[data-artifact-content]");
+          return body != null && !(rec.type === "attributes" && rec.target === body);
+        };
+        const order = new MutationObserver((list) => {
+          const t = performance.now();
+          const body = list.some(inBody);
+          if (body) readerBodyAt = t;
+          if (body && list.some(inDiff)) bodyWithDiff = true;
+        });
+        if (tabOpen) order.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
         const t0 = performance.now();
         document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
         // Frame-polled readiness of the list and the reader (tab open only).
@@ -330,8 +346,10 @@ const commitStepping = ({ artifactsTab }) => String.raw`
             if (scope === from) continue;
             if (coldIndex !== undefined && !logCommit.has(scope)) logCommit.set(scope, coldIndex + 1);
             if (listAt === null) {
-              const list = artifactList(); const panel = document.querySelector("[data-artifacts-panel]");
-              if (list && !list.hasAttribute("aria-busy") && panel && !panel.querySelector("[data-stale]") &&
+              // The list's own readiness: the reader's stale marks last until its own swap, which
+              // readerReadyMs measures.
+              const list = artifactList();
+              if (list && !list.hasAttribute("aria-busy") && !list.querySelector("[data-stale]") &&
                 window.__purrPerf.entries().some((e) => e.queryKey[2] === "artifacts" && e.queryKey[3] === "scope" && e.queryKey[4] === (scope ?? "head") && e.dataArrived)) listAt = now - t0;
             }
             if (readerAt === null && reader()?.querySelector("h1")?.textContent.includes("commit " + logCommit.get(scope))) readerAt = now - t0;
@@ -342,19 +360,29 @@ const commitStepping = ({ artifactsTab }) => String.raw`
         const { listAt, readerAt } = await ready;
         await until(() => window.__purrPerf.fetching() === 0 && (!tabOpen || (artifactList() && !artifactList().hasAttribute("aria-busy"))));
         await quiet(root, 300);
-        mo.disconnect();
+        mo.disconnect(); order.disconnect();
         if (lastDiff === null) throw new Error("no diff mutation on the step to " + scopeOf());
         if (rows() === 0 || diffSig() === sigBefore) throw new Error("the diff did not change on the step to " + scopeOf());
         // The log has a version on every commit: the reader must still show it.
         if (tabOpen && !readerTitle().includes(${JSON.stringify(ARTIFACT_LOG)})) throw new Error("the reader left the log at " + scopeOf() + ": " + readerTitle());
         visited.push(scopeOf());
         const listed = window.__purrPerf.requests(seq).some((r) => r.route === "artifacts");
-        return { diffMs: lastDiff - t0, listAt, readerAt, listed };
+        return { diffMs: lastDiff - t0, listAt, readerAt, listed, readerBodyAt, lastDiff, bodyWithDiff, to: scopeOf() };
       };
       const cold = []; const warm = [];
       for (let i = 0; i < 4; i++) { const s = await step("]", i); if (tabOpen && !s.listed) throw new Error("a cold step read no scope list"); cold.push(s); }
       for (let i = 0; i < 4; i++) warm.push(await step("["));
       for (let i = 0; i < 4; i++) warm.push(await step("]"));
+      // Every warm step swaps the log's version (one per commit): that swap must land after the
+      // step's last diff mutation, in a commit of its own (spec §7). A batching regression would
+      // put it back in the diff's commit, which a ~150 ms budget against a ~115 ms control misses.
+      if (tabOpen) {
+        for (const s of warm) {
+          if (s.readerBodyAt === null) throw new Error("the reader's body did not change on the warm step to " + s.to);
+          if (s.bodyWithDiff) throw new Error("the reader's body changed in the same commit as the diff on the warm step to " + s.to);
+          if (s.readerBodyAt <= s.lastDiff) throw new Error("the reader's body changed before the diff's last mutation on the warm step to " + s.to + " (" + Math.round(s.readerBodyAt - s.lastDiff) + " ms)");
+        }
+      }
       if (new Set(visited.filter((v) => v !== null)).size < 4) throw new Error("stepped through fewer than 4 commits: " + visited.join(", "));
       // The PR keeps its scope across tabs: back to the head, so the next run starts there.
       while (scopeOf() !== null) await step("[");

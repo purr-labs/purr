@@ -36,6 +36,37 @@ const { selectCommit, copyToClipboard } = vi.hoisted(() => ({
   copyToClipboard: vi.fn((_text: string) => Promise.resolve(true)),
 }));
 
+/** Runs once, right after the next `startTransition` call has scheduled its update. */
+const afterNextTransition = vi.hoisted(() => ({ run: null as (() => void) | null }));
+
+vi.mock("react", async (importOriginal) => {
+  const react = await importOriginal<typeof import("react")>();
+  return {
+    ...react,
+    startTransition: (scope: () => void) => {
+      react.startTransition(scope);
+      const run = afterNextTransition.run;
+      afterNextTransition.run = null;
+      run?.();
+    },
+  };
+});
+
+/** Each body the reader's Markdown committed, in commit order (read in its layout phase). */
+const committedBodies = vi.hoisted(() => ({ list: [] as string[] }));
+
+vi.mock("./ArtifactMarkdown.tsx", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./ArtifactMarkdown.tsx")>();
+  const react = await import("react");
+  const Recorded = (props: Parameters<typeof real.ArtifactMarkdown>[0]): React.ReactNode => {
+    react.useLayoutEffect(() => {
+      committedBodies.list.push(props.body);
+    }, [props.body]);
+    return react.createElement(real.ArtifactMarkdown, props);
+  };
+  return { ...real, ArtifactMarkdown: Recorded };
+});
+
 vi.mock("../../actions.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../actions.ts")>()),
   selectCommit,
@@ -146,6 +177,7 @@ describe("ArtifactReader", () => {
     });
     client.setQueryData(authKey(), makeAuth());
     selectCommit.mockClear();
+    afterNextTransition.run = null;
     copyToClipboard.mockClear();
   });
   afterEach(() => {
@@ -370,6 +402,61 @@ describe("ArtifactReader", () => {
   });
 
   describe("through the panel", () => {
+    it("two quick steps: the newer step wins and the superseded version never lands", async () => {
+      const C2 = "c2c2c2c".padEnd(40, "0");
+      const C3 = "c3c3c3c".padEnd(40, "0");
+      const FP_C2 = "C2C2C2C2C2C2C2C2C2C2C2";
+      const FP_C3 = "C3C3C3C3C3C3C3C3C3C3C3";
+      const at = (fingerprint: string, revision: string | null) =>
+        makeArtifact({
+          selected: makeArtifactVersion({ fingerprint, title: "Guide", revision }),
+        });
+      renderWithData(<ArtifactsPanel />, {
+        client,
+        artifacts: {
+          byScope: {
+            head: listed([at(FP_SEL, null)]),
+            [C2]: makeArtifactsPayload([at(FP_C2, C2)], { commit: C2 }),
+            [C3]: makeArtifactsPayload([at(FP_C3, C3)], { commit: C3 }),
+          },
+          content: [
+            markdownContent(FP_SEL, "Head body"),
+            markdownContent(FP_C2, "Second body"),
+            markdownContent(FP_C3, "Third body"),
+          ],
+        },
+      });
+      expect(await screen.findByText("Head body")).toBeTruthy();
+      const reader = screen.getByRole("region", { name: "Open artifact" });
+
+      committedBodies.list = [];
+      let askedC3 = false;
+      let committedBeforeC3 = 0;
+      // The step to C3 is taken the moment the reader schedules its swap to C2: that swap is a
+      // pending transition when C3's urgent step commits.
+      afterNextTransition.run = () => {
+        askedC3 = true;
+        committedBeforeC3 = committedBodies.list.length;
+        useUi.setState({ scope: C3 });
+      };
+
+      await act(async () => {
+        useUi.setState({ scope: C2 });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(askedC3).toBe(true);
+      expect(await screen.findByText("Third body")).toBeTruthy();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      // C2's version never committed once C3 was asked for, and C3's committed last.
+      expect(committedBodies.list.slice(committedBeforeC3)).not.toContain("Second body");
+      expect(committedBodies.list.at(-1)).toBe("Third body");
+      expect(reader.textContent).toContain("Third body");
+      expect(reader.textContent).not.toContain("Second body");
+      expect(reader.querySelector("[data-stale]")).toBeNull();
+    });
+
     it("a commit step that changes the version swaps it after the diff's commit, marked stale", async () => {
       const C2 = "c2c2c2c".padEnd(40, "0");
       const atHead = makeArtifact({

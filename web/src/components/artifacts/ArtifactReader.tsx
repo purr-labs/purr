@@ -2,7 +2,17 @@
 // (spec §5.2, §5.4), View latest version (B5), and its content. The server decides every relation
 // and version; the reader words them.
 
-import { memo, useDeferredValue, type KeyboardEvent, type ReactNode } from "react";
+import {
+  memo,
+  startTransition,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { X } from "lucide-react";
 import { css, sva } from "styled-system/css";
 import {
@@ -197,10 +207,34 @@ const ReaderBody = ({
   onShow: (which: ArtifactWhich) => void;
 }): ReactNode => {
   const scope = useUi((state) => state.scope);
-  // The version the row names now, and the one the reader shows: a new version renders behind the
-  // diff's own commit (spec §7), so the scope step's urgent render keeps the old one, marked stale.
+  // The version the row names now (`current`), and the one the reader shows (`shown`).
+  //
+  // Why an effect plus a transition (AGENTS.md §7's written reason): spec §7 keeps artifacts off
+  // the diff's critical path. Measured on `artifacts-commit-stepping`, swapping the version in the
+  // step's own commit cost the diff ~22-27 ms per warm step against the control, and so did
+  // `useDeferredValue` alone: React renders every deferred value of one update in one pass, so the
+  // reader's swap committed together with DiffPane's deferred rows (its own `useDeferredValue`).
+  // The effect below runs after that combined commit; the transition it starts there is a new
+  // update, rendered in a pass of its own (A/B: within noise of the control). Until then the old
+  // version stays up, marked stale.
   const current = shownRef(artifact, which);
-  const version = useDeferredValue(current);
+  const deferred = useDeferredValue(current);
+  const [shown, setShown] = useState(current);
+  // The version asked for most recently, as of the last commit. A swap still pending when a newer
+  // step commits is batched with that step's deferred pass; it must not land there, so it yields.
+  const latest = useRef(current.fingerprint);
+  useLayoutEffect(() => {
+    latest.current = current.fingerprint;
+  });
+  useEffect(() => {
+    const target = deferred;
+    startTransition(() =>
+      setShown((previous) => (latest.current === target.fingerprint ? target : previous)),
+    );
+    // Keyed on the version's identity: a new list naming the same version changes nothing.
+  }, [deferred.fingerprint]);
+  // The same version as the row's: the row's own ref, whose relation is the current list's.
+  const version = shown.fingerprint === current.fingerprint ? current : shown;
   const swapping = version.fingerprint !== current.fingerprint;
   const query = useArtifactContent(scope, artifact.key, version.fingerprint);
   const listsFetching = useArtifactListsFetching();
@@ -311,6 +345,7 @@ const ReaderBody = ({
       )}
       <div
         className={classes.content}
+        data-artifact-content=""
         data-stale={swapping ? "" : undefined}
         aria-busy={swapping || undefined}
       >
