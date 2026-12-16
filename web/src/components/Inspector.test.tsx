@@ -492,7 +492,7 @@ describe("Inspector Artifacts tab", () => {
     expect(within(reader).getByText("First")).toBeTruthy();
     // While one is open the list is folded into the switcher; its popover lists the rows.
     fireEvent.click(screen.getByRole("button", { name: "Switch artifact: First, 1 of 2" }));
-    const popover = await screen.findByRole("dialog", { name: "Artifacts" });
+    const popover = await screen.findByRole("dialog", { name: "All artifacts" });
     fireEvent.click(within(popover).getByRole("button", { name: /Second/ }));
     // Another artifact opens in a reader of its own.
     expect(

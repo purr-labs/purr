@@ -161,3 +161,45 @@ describe("button recipe CSS that Panda generates", () => {
     expect(body).toMatch(/padding-inline:\s*var\(--spacing-0\)/);
   });
 });
+
+describe("an aria-disabled button looks exactly like a disabled one", () => {
+  // A control that must keep focus while inert (the artifact switcher's end steppers) is
+  // `aria-disabled="true"` rather than `disabled`; the recipe styles the two alike.
+  const ARIA = '[aria-disabled="true"]';
+
+  /** Every selector group of the button recipe's rules that mentions `:disabled`. */
+  function disabledGroups(): string[][] {
+    const groups: string[][] = [];
+    for (const match of css.matchAll(/(?:^|[{}])\s*([^{}@]+?)\s*\{/g)) {
+      const selectors = match[1]!.split(",").map((selector) => selector.trim());
+      if (selectors.some((s) => /^\.ui-btn[\s\-:[.]|^\.ui-btn$/.test(s) && s.includes(":disabled")))
+        groups.push(selectors);
+    }
+    return groups;
+  }
+
+  it("finds the recipe's disabled rules", () => {
+    // The scan works: the base's dimmed state, a variant's hover guard, the compound's.
+    const all = disabledGroups().flat();
+    expect(all).toContain('.ui-btn:disabled:not([aria-busy="true"])');
+    expect(all).toContain(
+      '.ui-btn--variant_ghost:hover:not(:disabled):not([aria-disabled="true"])',
+    );
+    expect(all.some((s) => s.startsWith(".ui-btn--compound__shape_joinEnd"))).toBe(true);
+  });
+
+  it("pairs every :disabled selector with its aria-disabled twin, and guards hovers against both", () => {
+    const missing: string[] = [];
+    for (const group of disabledGroups()) {
+      for (const selector of group) {
+        if (selector.includes(":not(:disabled)")) {
+          if (!selector.includes(`:not(${ARIA})`)) missing.push(`${selector} (hover guard)`);
+        } else if (selector.includes(":disabled")) {
+          const twin = selector.replaceAll(":disabled", ARIA);
+          if (!group.includes(twin)) missing.push(`${selector} (no ${twin})`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+});

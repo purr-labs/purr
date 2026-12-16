@@ -776,12 +776,9 @@ describe("ArtifactReader", () => {
       // Gone from the list, it has no place in its order: the switcher names it without a count.
       fireEvent.click(screen.getByRole("button", { name: "Switch artifact: Guide" }));
       expect(await screen.findByText("No artifacts")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Next artifact" }).hasAttribute("disabled")).toBe(
-        true,
-      );
-      expect(
-        screen.getByRole("button", { name: "Previous artifact" }).hasAttribute("disabled"),
-      ).toBe(true);
+      for (const name of ["Next artifact", "Previous artifact"]) {
+        expect(screen.getByRole("button", { name }).getAttribute("aria-disabled")).toBe("true");
+      }
     });
 
     it("lists that settle still naming a gone version show the error with Retry", async () => {

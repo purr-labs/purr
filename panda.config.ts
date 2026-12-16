@@ -29,15 +29,18 @@ export const buttonRecipe = defineRecipe({
     "&[hidden]": {
       display: "none",
     },
-    '&:disabled:not([aria-busy="true"])': {
+    // `aria-disabled` alongside every `:disabled`: a control that must keep focus while inert
+    // (a stepper at its end) looks and hovers exactly like a disabled one.
+    '&:disabled:not([aria-busy="true"]), &[aria-disabled="true"]:not([aria-busy="true"])': {
       opacity: "[0.55]",
       cursor: "default",
     },
-    '&[aria-busy="true"], &:disabled[aria-busy="true"]': {
-      opacity: "[1]",
-      cursor: "default",
-    },
-    "&:disabled:hover": {
+    '&[aria-busy="true"], &:disabled[aria-busy="true"], &[aria-disabled="true"][aria-busy="true"]':
+      {
+        opacity: "[1]",
+        cursor: "default",
+      },
+    '&:disabled:hover, &[aria-disabled="true"]:hover': {
       borderColor: "border",
     },
   },
@@ -50,11 +53,11 @@ export const buttonRecipe = defineRecipe({
         color: "primary.fg",
         fontWeight: "semibold",
         boxShadow: "tbPrimary",
-        "&:hover:not(:disabled)": {
+        '&:hover:not(:disabled):not([aria-disabled="true"])': {
           background: "primary.hover",
           borderColor: "transparent",
         },
-        "&:disabled:hover": {
+        '&:disabled:hover, &[aria-disabled="true"]:hover': {
           borderColor: "transparent",
         },
       },
@@ -64,11 +67,11 @@ export const buttonRecipe = defineRecipe({
         color: "green.fg",
         fontWeight: "semibold",
         boxShadow: "tbPrimary",
-        "&:hover:not(:disabled)": {
+        '&:hover:not(:disabled):not([aria-disabled="true"])': {
           background: "verdict.hover",
           borderColor: "transparent",
         },
-        "&:disabled:hover": {
+        '&:disabled:hover, &[aria-disabled="true"]:hover': {
           borderColor: "transparent",
         },
       },
@@ -76,12 +79,12 @@ export const buttonRecipe = defineRecipe({
         background: "transparent",
         borderColor: "transparent",
         color: "text.muted",
-        "&:hover:not(:disabled)": {
+        '&:hover:not(:disabled):not([aria-disabled="true"])': {
           background: "control.bg",
           color: "text",
           borderColor: "transparent",
         },
-        "&:disabled:hover": {
+        '&:disabled:hover, &[aria-disabled="true"]:hover': {
           borderColor: "transparent",
         },
       },
@@ -89,11 +92,11 @@ export const buttonRecipe = defineRecipe({
         background: "transparent",
         borderColor: "transparent",
         color: "text.muted",
-        "&:hover:not(:disabled)": {
+        '&:hover:not(:disabled):not([aria-disabled="true"])': {
           color: "text",
           borderColor: "transparent",
         },
-        "&:disabled:hover": {
+        '&:disabled:hover, &[aria-disabled="true"]:hover': {
           borderColor: "transparent",
         },
       },
@@ -107,17 +110,20 @@ export const buttonRecipe = defineRecipe({
           borderColor: "red",
           color: "red.fg",
         },
-        '&:disabled:not([aria-busy="true"]), &:disabled:not([aria-busy="true"]):hover': {
-          background: "transparent",
-          borderColor: "red",
-          color: "red",
-          opacity: "[0.55]",
-          cursor: "default",
-        },
-        '&[aria-busy="true"], &:disabled[aria-busy="true"]': {
-          opacity: "[1]",
-          cursor: "default",
-        },
+        // Focus-visible too: an aria-disabled button can take focus, a disabled one can't.
+        '&:disabled:not([aria-busy="true"]), &:disabled:not([aria-busy="true"]):hover, &[aria-disabled="true"]:not([aria-busy="true"]), &[aria-disabled="true"]:not([aria-busy="true"]):hover, &[aria-disabled="true"]:not([aria-busy="true"]):focus-visible':
+          {
+            background: "transparent",
+            borderColor: "red",
+            color: "red",
+            opacity: "[0.55]",
+            cursor: "default",
+          },
+        '&[aria-busy="true"], &:disabled[aria-busy="true"], &[aria-disabled="true"][aria-busy="true"]':
+          {
+            opacity: "[1]",
+            cursor: "default",
+          },
       },
     },
     size: {
@@ -173,7 +179,7 @@ export const buttonRecipe = defineRecipe({
       css: {
         borderLeftWidth: "1px",
         borderLeftColor: "[color-mix(in srgb, {colors.primary.fg} 22%, transparent)]",
-        "&:hover:not(:disabled)": {
+        '&:hover:not(:disabled):not([aria-disabled="true"])': {
           borderLeftColor: "[color-mix(in srgb, {colors.primary.fg} 22%, transparent)]",
         },
       },

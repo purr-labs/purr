@@ -134,7 +134,7 @@ export const ArtifactSwitcher = ({
               sideOffset={4}
               className={layerClass}
             >
-              <Popover.Popup aria-label="Artifacts" className={popupClass}>
+              <Popover.Popup aria-label="All artifacts" className={popupClass}>
                 <div data-artifact-list-scroll="" className={popupScrollClass}>
                   {list(pick)}
                 </div>
@@ -142,21 +142,27 @@ export const ArtifactSwitcher = ({
             </Popover.Positioner>
           </Popover.Portal>
         </Popover.Root>
+        {/* At an end a stepper is aria-disabled, not disabled: it keeps focus (a disabled button
+            would drop it to the body as the last step lands) and its click does nothing. */}
         <IconButton
           variant="ghost"
           size="sm"
           aria-label="Previous artifact"
           icon={<ChevronLeft size={16} />}
-          disabled={previous === undefined}
-          onClick={() => previous !== undefined && onOpen(previous)}
+          aria-disabled={previous === undefined || undefined}
+          onClick={() => {
+            if (previous !== undefined) onOpen(previous);
+          }}
         />
         <IconButton
           variant="ghost"
           size="sm"
           aria-label="Next artifact"
           icon={<ChevronRight size={16} />}
-          disabled={next === undefined}
-          onClick={() => next !== undefined && onOpen(next)}
+          aria-disabled={next === undefined || undefined}
+          onClick={() => {
+            if (next !== undefined) onOpen(next);
+          }}
         />
       </div>
     </div>

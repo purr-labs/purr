@@ -245,7 +245,7 @@ describe("ArtifactsPanel", () => {
     const reader = await screen.findByRole("region", { name: "Open artifact" });
     expect(within(reader).getByText("Test report")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Switch artifact: Test report, 1 of 2" }));
-    const pop = await screen.findByRole("dialog", { name: "Artifacts" });
+    const pop = await screen.findByRole("dialog", { name: "All artifacts" });
     expect(
       within(pop)
         .getByRole("button", { name: /Test report/ })
@@ -314,7 +314,7 @@ describe("ArtifactsPanel", () => {
     expect(within(bar).getByText("1 of 1").closest("[data-stale]")).not.toBeNull();
     // The list in the switcher's popover is busy, its relations marked.
     fireEvent.click(within(bar).getByRole("button", { name: /^Switch artifact: Guide/ }));
-    const pop = await screen.findByRole("dialog", { name: "Artifacts" });
+    const pop = await screen.findByRole("dialog", { name: "All artifacts" });
     const list = within(pop).getByRole("group", { name: "Artifact list" });
     expect(list.getAttribute("aria-busy")).toBe("true");
     const rowButton = within(pop).getByRole("button", { name: /Guide/ });
@@ -375,7 +375,7 @@ describe("ArtifactsPanel", () => {
     expect(within(bar).getByText("1 of 1").closest("[data-stale]")).not.toBeNull();
     // The list in the switcher's popover is busy, its relations marked.
     fireEvent.click(within(bar).getByRole("button", { name: /^Switch artifact: Guide/ }));
-    const pop = await screen.findByRole("dialog", { name: "Artifacts" });
+    const pop = await screen.findByRole("dialog", { name: "All artifacts" });
     const list = within(pop).getByRole("group", { name: "Artifact list" });
     expect(list.getAttribute("aria-busy")).toBe("true");
     const rowButton = within(pop).getByRole("button", { name: /Guide/ });
@@ -437,7 +437,7 @@ describe("ArtifactsPanel", () => {
 
     const trigger = (name: string | RegExp = /^Switch artifact: /) =>
       screen.findByRole("button", { name });
-    const popover = () => screen.findByRole("dialog", { name: "Artifacts" });
+    const popover = () => screen.findByRole("dialog", { name: "All artifacts" });
     const readerTitle = () =>
       within(screen.getByRole("region", { name: "Open artifact" })).getByRole("heading", {
         level: 4,
@@ -488,7 +488,9 @@ describe("ArtifactsPanel", () => {
       fireEvent.keyDown(within(pop).getByRole("textbox", { name: "Filter artifacts by name" }), {
         key: "Escape",
       });
-      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Artifacts" })).toBeNull());
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "All artifacts" })).toBeNull(),
+      );
       expect(document.querySelector("[data-artifact-key]")).toBeNull();
       expect(document.querySelector("[data-artifact-list-scroll]")).toBeNull();
     });
@@ -497,7 +499,9 @@ describe("ArtifactsPanel", () => {
       renderPanel(list);
       fireEvent.click(await trigger());
       fireEvent.click(within(await popover()).getByRole("button", { name: /One/ }));
-      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Artifacts" })).toBeNull());
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "All artifacts" })).toBeNull(),
+      );
       expect(await trigger("Switch artifact: One, 3 of 4")).toBeTruthy();
       expect(readerTitle()).toBe("One");
     });
@@ -511,7 +515,9 @@ describe("ArtifactsPanel", () => {
       });
       input.focus();
       fireEvent.keyDown(input, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Artifacts" })).toBeNull());
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "All artifacts" })).toBeNull(),
+      );
       await waitFor(() => expect(document.activeElement).toBe(button));
       // The reader stays open: Escape in the popover is the popover's.
       expect(readerTitle()).toBe("Two");
@@ -525,7 +531,9 @@ describe("ArtifactsPanel", () => {
         { target: { value: "thr" } },
       );
       fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Artifacts" })).toBeNull());
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "All artifacts" })).toBeNull(),
+      );
 
       fireEvent.click(await trigger());
       const pop = await popover();
@@ -536,24 +544,30 @@ describe("ArtifactsPanel", () => {
       expect(rowKeys(pop)).toEqual(["three"]);
     });
 
-    it("the truncated notice sits above the popover's list", async () => {
+    it("the truncated notice shows above the bar, without opening the popover", async () => {
       renderPanel(makeArtifactsPayload(list.artifacts, { truncated: true }));
-      expect(screen.queryByText(/Some artifacts couldn't be loaded/)).toBeNull();
-      fireEvent.click(await trigger());
-      const pop = await popover();
-      const notice = within(pop).getByText(/Some artifacts couldn't be loaded/);
-      expect(
-        notice.compareDocumentPosition(within(pop).getByRole("group", { name: "Artifact list" })),
-      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      const bar = await screen.findByRole("group", { name: "Artifact switcher" });
+      expect(screen.queryByRole("dialog", { name: "All artifacts" })).toBeNull();
+      // Its "n of m" counts an incomplete list: the reader learns that without opening it.
+      const notice = screen.getByText(/Some artifacts couldn't be loaded/);
+      expect(bar.contains(notice)).toBe(false);
+      expect(notice.compareDocumentPosition(bar)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(screen.getByRole("button", { name: "Open on GitHub" })).toBeTruthy();
     });
 
-    it("‹ › step through the full grouped order, whatever the filter; the ends are disabled", async () => {
+    /** At an end, a stepper is inert but stays focusable: `aria-disabled`, never `disabled`. */
+    const atEnd = (button: HTMLElement): boolean => {
+      expect(button.hasAttribute("disabled")).toBe(false);
+      return button.getAttribute("aria-disabled") === "true";
+    };
+
+    it("‹ › step through the full grouped order, whatever the filter; the ends are inert", async () => {
       renderPanel(list);
       await trigger("Switch artifact: Two, 1 of 4");
       const previous = screen.getByRole("button", { name: "Previous artifact" });
       const next = screen.getByRole("button", { name: "Next artifact" });
-      expect(previous.hasAttribute("disabled")).toBe(true);
-      expect(next.hasAttribute("disabled")).toBe(false);
+      expect(atEnd(previous)).toBe(true);
+      expect(atEnd(next)).toBe(false);
 
       // A filter that leaves only Four does not change what stepping walks.
       fireEvent.click(await trigger());
@@ -562,7 +576,9 @@ describe("ArtifactsPanel", () => {
         { target: { value: "four" } },
       );
       fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Artifacts" })).toBeNull());
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "All artifacts" })).toBeNull(),
+      );
 
       fireEvent.click(next);
       expect(await trigger("Switch artifact: Three, 2 of 4")).toBeTruthy();
@@ -577,10 +593,54 @@ describe("ArtifactsPanel", () => {
       fireEvent.click(next);
       expect(await trigger("Switch artifact: Four, 4 of 4")).toBeTruthy();
       expect(readerTitle()).toBe("Four");
-      expect(next.hasAttribute("disabled")).toBe(true);
-      expect(previous.hasAttribute("disabled")).toBe(false);
+      expect(atEnd(next)).toBe(true);
+      expect(atEnd(previous)).toBe(false);
       fireEvent.click(previous);
       expect(await trigger("Switch artifact: One, 3 of 4")).toBeTruthy();
+    });
+
+    it("focus stays on the stepper that reaches an end, and the end stepper does nothing", async () => {
+      renderPanel(list);
+      await trigger("Switch artifact: Two, 1 of 4");
+      const previous = screen.getByRole("button", { name: "Previous artifact" });
+      const next = screen.getByRole("button", { name: "Next artifact" });
+
+      // Step onto the last artifact from the keyboard's point of view: › keeps focus throughout.
+      next.focus();
+      for (const expected of ["Three, 2 of 4", "One, 3 of 4", "Four, 4 of 4"]) {
+        fireEvent.click(next);
+        expect(await trigger(`Switch artifact: ${expected}`)).toBeTruthy();
+      }
+      expect(atEnd(next)).toBe(true);
+      expect(document.activeElement).toBe(next);
+      // Its name does not change at the end.
+      expect(screen.getByRole("button", { name: "Next artifact" })).toBe(next);
+
+      // At the end, › takes no action: same artifact, no request. (A browser turns Enter and
+      // Space on a button into this same click.)
+      const fetchSpy = vi.fn(() => Promise.reject(new Error("no request expected")));
+      vi.stubGlobal("fetch", fetchSpy);
+      fireEvent.click(next);
+      fireEvent.click(next);
+      await act(async () => {});
+      expect(screen.getByRole("button", { name: "Switch artifact: Four, 4 of 4" })).toBeTruthy();
+      expect(readerTitle()).toBe("Four");
+      expect(fetchSpy).not.toHaveBeenCalled();
+      vi.unstubAllGlobals();
+
+      // And back to the first: ‹ keeps focus there, and does nothing more.
+      previous.focus();
+      for (const expected of ["One, 3 of 4", "Three, 2 of 4", "Two, 1 of 4"]) {
+        fireEvent.click(previous);
+        expect(await trigger(`Switch artifact: ${expected}`)).toBeTruthy();
+      }
+      expect(atEnd(previous)).toBe(true);
+      expect(document.activeElement).toBe(previous);
+      expect(screen.getByRole("button", { name: "Previous artifact" })).toBe(previous);
+      fireEvent.click(previous);
+      await act(async () => {});
+      expect(screen.getByRole("button", { name: "Switch artifact: Two, 1 of 4" })).toBeTruthy();
+      expect(readerTitle()).toBe("Two");
     });
   });
 

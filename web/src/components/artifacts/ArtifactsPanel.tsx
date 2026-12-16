@@ -35,7 +35,7 @@ interface OpenPick {
 }
 
 const panelRecipe = sva({
-  slots: ["panel", "header", "title", "list"],
+  slots: ["panel", "header", "title", "list", "notice"],
   base: {
     panel: {
       display: "flex",
@@ -57,6 +57,11 @@ const panelRecipe = sva({
       flex: "[0 1 auto]",
       minHeight: "[0]",
       overflowY: "auto",
+      paddingInline: "4",
+      paddingBottom: "3",
+    },
+    notice: {
+      flex: "none",
       paddingInline: "4",
       paddingBottom: "3",
     },
@@ -126,6 +131,7 @@ export const ArtifactsPanel = (): ReactNode => {
 
   let body: ReactNode;
   let switcher: ReactNode = null;
+  let truncated: ReactNode = null;
   let open: OpenPick | null = null;
   if (code === ARTIFACTS_UNAVAILABLE_CODE) {
     body = <EmptyState compact>Artifacts aren't available for this repository</EmptyState>;
@@ -169,24 +175,26 @@ export const ArtifactsPanel = (): ReactNode => {
       }
       open = pick;
     }
+    // Above the full list, or above the switcher's bar while the list is folded: always in
+    // sight, since it says the list (and the bar's "n of m") is incomplete.
+    truncated = data.truncated ? (
+      <Notice>
+        <span className={truncatedClass}>
+          Some artifacts couldn't be loaded
+          {artifactsPage !== undefined && (
+            <>
+              {" · "}
+              <Button variant="ghost" size="sm" onClick={() => openInBrowser(artifactsPage)}>
+                Open on GitHub
+              </Button>
+            </>
+          )}
+        </span>
+      </Notice>
+    ) : null;
     // The list: the full one with nothing open, else the switcher popover's.
     const list = (onPick: (artifact: ArtifactSummary) => void): ReactNode => (
       <>
-        {data.truncated && (
-          <Notice>
-            <span className={truncatedClass}>
-              Some artifacts couldn't be loaded
-              {artifactsPage !== undefined && (
-                <>
-                  {" · "}
-                  <Button variant="ghost" size="sm" onClick={() => openInBrowser(artifactsPage)}>
-                    Open on GitHub
-                  </Button>
-                </>
-              )}
-            </span>
-          </Notice>
-        )}
         {data.artifacts.length === 0 ? (
           data.truncated ? null : (
             <EmptyState compact>No artifacts</EmptyState>
@@ -203,7 +211,13 @@ export const ArtifactsPanel = (): ReactNode => {
         )}
       </>
     );
-    if (open === null) body = list(openRow);
+    if (open === null)
+      body = (
+        <>
+          {truncated}
+          {list(openRow)}
+        </>
+      );
     else
       switcher = (
         <ArtifactSwitcher
@@ -242,10 +256,15 @@ export const ArtifactsPanel = (): ReactNode => {
           Artifacts
         </div>
       </header>
-      {switcher ?? (
+      {switcher === null ? (
         <div data-artifact-list-scroll="" className={classes.list}>
           {body}
         </div>
+      ) : (
+        <>
+          {truncated !== null && <div className={classes.notice}>{truncated}</div>}
+          {switcher}
+        </>
       )}
       {reader}
     </section>
