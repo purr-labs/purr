@@ -30,4 +30,11 @@ describe("EmptyState primitive", () => {
     expect(compactEl.getAttribute("data-compact")).toBe("true");
     expect(compactEl.className).not.toBe(defaultClass);
   });
+
+  // An empty state can carry a server message with a full oid or a long path (a blob link to a
+  // path missing at its commit): it wraps inside a narrow pane instead of overflowing it.
+  it("wraps a long unbroken token rather than overflowing", () => {
+    render(<EmptyState data-testid="empty">{"a".repeat(80)}</EmptyState>);
+    expect(screen.getByTestId("empty").className.split(" ")).toContain("ov-wrap_anywhere");
+  });
 });

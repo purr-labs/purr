@@ -11,6 +11,8 @@ const emptyStateRecipe = cva({
     gap: "2",
     color: "text.muted",
     fontSize: "caption",
+    // A server message can carry a full oid or a long path; it wraps in a narrow pane.
+    overflowWrap: "anywhere",
   },
   variants: {
     compact: {
