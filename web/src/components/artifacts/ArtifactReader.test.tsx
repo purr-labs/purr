@@ -726,6 +726,60 @@ describe("ArtifactReader", () => {
       expect(screen.queryByText("This artifact tried to navigate away")).toBeNull();
     });
 
+    it("opening another artifact reads it only at its own version", async () => {
+      // The version-gone answer would mark the app's own lists stale, so this renders against it.
+      client = queryClient;
+      client.setQueryData(authKey(), makeAuth());
+      const alpha = makeArtifact({
+        key: "art1",
+        number: 1,
+        selected: makeArtifactVersion({ fingerprint: FP_SEL, title: "Alpha" }),
+      });
+      const beta = makeArtifact({
+        key: "art2",
+        number: 2,
+        selected: makeArtifactVersion({ fingerprint: FP_NEW, title: "Beta" }),
+      });
+      const urls: string[] = [];
+      route((url) => {
+        urls.push(url);
+        const owned: Record<string, string> = { art1: FP_SEL, art2: FP_NEW };
+        const match = /\/artifacts\/(art\d)\/content\?fingerprint=(\w+)/.exec(url);
+        if (match !== null) {
+          const [, key = "", fingerprint = ""] = match;
+          // The server answers a version its artifact doesn't have as gone.
+          if (owned[key] !== fingerprint) {
+            return { status: 409, body: { code: ARTIFACT_VERSION_GONE_CODE, error: "gone" } };
+          }
+          return {
+            status: 200,
+            body: { ...markdownContent(fingerprint, `${key} body`), key },
+          };
+        }
+        if (url.includes("/artifacts?scope=")) return { status: 200, body: listed([alpha, beta]) };
+        return { status: 404, body: { error: `unexpected ${url}` } };
+      });
+      const listReads = () => urls.filter((url) => url.includes("/artifacts?scope=")).length;
+      renderPanel({ head: listed([alpha, beta]) }, []);
+      fireEvent.click(await screen.findByRole("button", { name: /Alpha/ }));
+      expect(await screen.findByText("art1 body")).toBeTruthy();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      const readsBefore = listReads();
+
+      fireEvent.click(screen.getByRole("button", { name: /Beta/ }));
+      expect(await screen.findByText("art2 body")).toBeTruthy();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(
+        urls.filter((url) => url.includes(`/artifacts/art2/content?fingerprint=${FP_SEL}`)),
+      ).toEqual([]);
+      // Nothing answered "version gone", so the lists were not marked stale and read again.
+      expect(listReads()).toBe(readsBefore);
+    });
+
     it("Close hides the reader until a row is opened", async () => {
       renderPanel({ head: listed([twoVersions()]) }, [markdownContent(FP_SEL, "Body")]);
       fireEvent.click(await screen.findByRole("button", { name: "Close artifact" }));

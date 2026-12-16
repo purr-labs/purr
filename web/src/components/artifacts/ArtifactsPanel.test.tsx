@@ -228,8 +228,11 @@ describe("ArtifactsPanel", () => {
       "true",
     );
 
+    // Another artifact is another document: the reader is a new one.
     fireEvent.click(screen.getByRole("button", { name: /PR summary/ }));
-    expect(within(reader).getByText("PR summary")).toBeTruthy();
+    expect(
+      within(screen.getByRole("region", { name: "Open artifact" })).getByText("PR summary"),
+    ).toBeTruthy();
   });
 
   it("a missing row opens its newest version, as missing evidence", async () => {

@@ -195,9 +195,14 @@ export const ArtifactsPanel = (): ReactNode => {
   }
 
   const shown = open;
+  // Keyed by the artifact: another artifact is another document, so the reader starts afresh
+  // rather than reading the new key at the old one's version for a commit. The same artifact
+  // keeps its reader (scroll, Show all, a running frame) through scope steps, so never key it by
+  // version.
   const reader =
     shown !== null && data !== undefined ? (
       <ArtifactReader
+        key={shown.key}
         summary={shown.summary}
         which={shown.newestIn === scope ? "newest" : "selected"}
         payload={data}
