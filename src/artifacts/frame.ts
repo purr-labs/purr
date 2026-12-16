@@ -84,9 +84,14 @@ export const ARTIFACT_FRAME_HEADERS: Readonly<Record<string, string>> = Object.f
  * so it is left to the frame. `hrefOf` answers null for no link, "" for cancel-only, and
  * `undefined` for a link the frame keeps.
  *
- * Once the document is parsed, and again whenever its `prefers-color-scheme` changes, the helper
- * reports the scheme it declares (its root's computed `color-scheme`, else its `color-scheme`
- * meta, which no computed style shows) and whether it prefers dark, as `purr-artifact-scheme`.
+ * Once the document is parsed, the helper reports what decides its colour scheme as
+ * `purr-artifact-scheme`: its root's computed `color-scheme`, the content of every
+ * `color-scheme` meta in tree order (no computed style shows a meta; the parent picks the first
+ * valid one, so the grammar lives in one place), and whether it prefers dark. It reports again,
+ * at most once per animation frame and only when that value changed, after a change to the
+ * root's or body's attributes or to anything in the head (an author's theme toggle, a style or
+ * meta edit), a resize (a `@media` width rule) or a `prefers-color-scheme` change: one
+ * MutationObserver and two listeners, all dropped at `pagehide`. Errors never reach the page.
  * The parent paints Chrome's backdrop behind a frame whose used scheme differs from purr's theme,
  * in every engine (WebKit paints none). Author styles are never touched.
  */
@@ -123,18 +128,44 @@ export const FRAME_HELPER_SCRIPT =
   'if (event.key === "Escape") parent.postMessage({ type: "purr-artifact-escape" }, "*");' +
   "}, true);" +
   'const dark = matchMedia("(prefers-color-scheme: dark)");' +
-  "const scheme = () => {" +
-  "const root = getComputedStyle(document.documentElement).colorScheme;" +
-  "const meta = document.head?.querySelector('meta[name=\"color-scheme\" i]');" +
-  "parent.postMessage({" +
+  "let last = null;" +
+  "let frame = 0;" +
+  "const report = () => {" +
+  "frame = 0;" +
+  "try {" +
+  "const root = document.documentElement;" +
+  "const message = {" +
   ' type: "purr-artifact-scheme",' +
-  ' scheme: root === "normal" && meta ? meta.content : root,' +
+  " scheme: getComputedStyle(root).colorScheme," +
+  " metas: Array.from(document.querySelectorAll('meta[name=\"color-scheme\" i]'), (meta) => meta.content)," +
   " prefersDark: dark.matches," +
-  ' }, "*");' +
+  " };" +
+  "const key = JSON.stringify(message);" +
+  "if (key === last) return;" +
+  "last = key;" +
+  'parent.postMessage(message, "*");' +
+  "} catch {}" +
   "};" +
-  'if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", scheme);' +
-  " else scheme();" +
-  'dark.addEventListener("change", scheme);' +
+  "const schedule = () => { try { if (frame === 0) frame = requestAnimationFrame(report); } catch {} };" +
+  "const observer = new MutationObserver(schedule);" +
+  "const start = () => {" +
+  "report();" +
+  "const { documentElement: root, head, body } = document;" +
+  "if (root) observer.observe(root, { attributes: true });" +
+  "if (body) observer.observe(body, { attributes: true });" +
+  "if (head) observer.observe(head, { childList: true, subtree: true, characterData: true, attributes: true });" +
+  'addEventListener("resize", schedule);' +
+  'dark.addEventListener("change", schedule);' +
+  "};" +
+  'if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });' +
+  " else start();" +
+  'addEventListener("pagehide", () => {' +
+  "observer.disconnect();" +
+  'removeEventListener("resize", schedule);' +
+  'dark.removeEventListener("change", schedule);' +
+  "cancelAnimationFrame(frame);" +
+  "frame = 0;" +
+  "}, { once: true });" +
   "})();</script>";
 
 /** HTML whitespace: tab, LF, FF, CR, space. */

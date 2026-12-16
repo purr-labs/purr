@@ -288,55 +288,90 @@ describe("parseFrameMessage", () => {
     }
   });
 
-  const scheme = (value: unknown, prefersDark: unknown = false) => ({
+  const scheme = (value: unknown, prefersDark: unknown = false, metas?: unknown) => ({
     type: "purr-artifact-scheme",
     scheme: value,
     prefersDark,
+    ...(metas === undefined ? {} : { metas }),
   });
+  const used = (value: unknown, prefersDark = false, metas?: unknown) =>
+    parseFrameMessage(from(frame, scheme(value, prefersDark, metas)), frame);
+  const LIGHT = { type: "scheme", scheme: "light" };
+  const DARK = { type: "scheme", scheme: "dark" };
 
   it("reads a scheme report as the document's used scheme", () => {
-    const used = (value: unknown, prefersDark = false) =>
-      parseFrameMessage(from(frame, scheme(value, prefersDark)), frame);
-    // Declared only dark: dark whatever the frame prefers.
+    // Declared only dark: dark whatever the frame prefers. `only` may lead or trail.
     for (const value of ["dark", "dark only", "only dark"]) {
-      expect(used(value)).toEqual({ type: "scheme", scheme: "dark" });
-      expect(used(value, true)).toEqual({ type: "scheme", scheme: "dark" });
+      expect(used(value)).toEqual(DARK);
+      expect(used(value, true)).toEqual(DARK);
     }
     // Dark-capable: the frame's own preference picks (WebKitGTK's follows the OS, not purr).
-    for (const value of ["light dark", "dark light"]) {
-      expect(used(value)).toEqual({ type: "scheme", scheme: "light" });
-      expect(used(value, true)).toEqual({ type: "scheme", scheme: "dark" });
+    for (const value of ["light dark", "dark light", "light dark only", "only light dark"]) {
+      expect(used(value)).toEqual(LIGHT);
+      expect(used(value, true)).toEqual(DARK);
     }
     // Light, or nothing declared: light even when the frame prefers dark.
     for (const value of ["normal", "light", "light only", "only light"]) {
-      expect(used(value, true)).toEqual({ type: "scheme", scheme: "light" });
+      expect(used(value, true)).toEqual(LIGHT);
     }
     // Case and whitespace as an author may write a meta's content.
-    expect(used("  Light\t\nDARK ", true)).toEqual({ type: "scheme", scheme: "dark" });
-    expect(used("ONLY   dark")).toEqual({ type: "scheme", scheme: "dark" });
+    expect(used("  Light\t\nDARK ", true)).toEqual(DARK);
+    expect(used("ONLY   dark")).toEqual(DARK);
+    expect(used("\fdark\r")).toEqual(DARK);
   });
 
-  it("counts any other scheme value as light", () => {
+  it("ignores custom identifiers, as browsers do", () => {
+    for (const value of ["dark foo", "foo dark", "foo dark only", "--x dark"]) {
+      expect(used(value)).toEqual(DARK);
+    }
+    expect(used("foo light dark", true)).toEqual(DARK);
+    // Nothing but custom identifiers declares no scheme.
+    expect(used("foo bar", true)).toEqual(LIGHT);
+  });
+
+  it("counts any invalid scheme value as light", () => {
     for (const value of [
       "",
-      "foo",
-      "dark foo",
-      "light dark only",
+      "   ",
       "normal dark",
+      "dark normal",
       "only",
-      "dark dark",
+      "only only dark",
+      "dark only only",
+      "light only dark",
+      "dark inherit",
+      "dark default",
+      "dark,light",
+      "dark 1x",
+      "dark a,b",
       "dark\u00a0only",
+      `dark ${"x ".repeat(200)}`,
       42,
       null,
       undefined,
       ["dark"],
       { dark: true },
     ]) {
-      expect(parseFrameMessage(from(frame, scheme(value, true)), frame)).toEqual({
-        type: "scheme",
-        scheme: "light",
-      });
+      expect(used(value, true)).toEqual(LIGHT);
     }
+  });
+
+  it("falls back to the first meta that parses validly when the root is normal", () => {
+    expect(used("normal", true, ["dark"])).toEqual(DARK);
+    // An empty, invalid or overlong meta ahead of a valid one is skipped.
+    expect(used("normal", true, ["", "normal dark", "x ".repeat(200), "light dark"])).toEqual(DARK);
+    // A valid `normal` meta counts: the ones after it don't.
+    expect(used("normal", true, ["normal", "dark"])).toEqual(LIGHT);
+    // The root wins over every meta.
+    expect(used("light", true, ["dark"])).toEqual(LIGHT);
+    // Metas that aren't a list of strings declare nothing.
+    for (const metas of ["dark", 42, null, { 0: "dark" }, [42, null]]) {
+      expect(used("normal", true, metas)).toEqual(LIGHT);
+    }
+    expect(used("normal", true, [42, "dark"])).toEqual(DARK);
+    // Only the first 16 metas are read.
+    expect(used("normal", true, [...Array<string>(15).fill(""), "dark"])).toEqual(DARK);
+    expect(used("normal", true, [...Array<string>(16).fill(""), "dark"])).toEqual(LIGHT);
   });
 
   it("refuses a scheme report without a boolean prefersDark, or from another source", () => {

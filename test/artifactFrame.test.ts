@@ -117,6 +117,8 @@ const runHelper = (body: string, head = "") => {
     insertFrameHelper(`<!doctype html><head>${head}</head><body>${body}</body>`),
     {
       runScripts: "dangerously",
+      // `requestAnimationFrame`, which the helper's re-report waits for.
+      pretendToBeVisual: true,
       url: FRAME_URL,
       beforeParse: (window: { matchMedia: (query: string) => FakeDarkQuery }) => {
         window.matchMedia = (query) => {
@@ -133,7 +135,8 @@ const runHelper = (body: string, head = "") => {
   // Copied into this realm, so deep equality compares values, not jsdom's prototypes.
   win.addEventListener("message", (event) => {
     const data: unknown = event.data;
-    const copy = typeof data === "object" && data !== null ? { ...data } : data;
+    // oxlint-disable-next-line typescript/no-unsafe-assignment -- a plain clone of what was posted
+    const copy: unknown = data === undefined ? data : JSON.parse(JSON.stringify(data));
     const isScheme =
       typeof copy === "object" && copy !== null && "type" in copy && copy.type === SCHEME;
     (isScheme ? schemes : posted).push(copy);
@@ -161,11 +164,17 @@ const runHelper = (body: string, head = "") => {
 };
 
 const SCHEME = "purr-artifact-scheme";
-const schemeMessage = (scheme: string, prefersDark = false) => ({
+const schemeMessage = (scheme: string, prefersDark = false, metas: string[] = []) => ({
   type: SCHEME,
   scheme,
+  metas,
   prefersDark,
 });
+
+/** Waits past the next animation frame (jsdom's runs at 60 Hz), then for the post's delivery. */
+const nextFrame = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 40));
+};
 
 void test("helper: once parsed, the frame reports its declared scheme and its preference", async () => {
   // Nothing declared.
@@ -179,31 +188,131 @@ void test("helper: once parsed, the frame reports its declared scheme and its pr
   assert.deepEqual(late.posted, []);
 });
 
-void test("helper: a color-scheme meta counts when the root declares nothing", async () => {
-  const meta = runHelper(`<p>x</p>`, `<meta name="Color-Scheme" content="dark light">`);
+void test("helper: every color-scheme meta's content goes along, in tree order", async () => {
+  // An empty or invalid meta ahead of a valid one: the parent picks the first valid one, so all
+  // of them are sent, wherever they are (the HTML spec reads metas outside the head too).
+  const meta = runHelper(
+    `<p>x</p><meta name="color-scheme" content="dark">`,
+    `<meta name="Color-Scheme" content=""><meta name="color-scheme" content="normal dark">` +
+      `<meta name="theme-color" content="dark">`,
+  );
   await meta.settle();
-  assert.deepEqual(meta.schemes, [schemeMessage("dark light")]);
-  // The root's own color-scheme wins over the meta, as browsers apply it.
+  assert.deepEqual(meta.schemes, [schemeMessage("normal", false, ["", "normal dark", "dark"])]);
+  // The root's own color-scheme goes along too; the parent lets it win.
   const both = runHelper(
     `<p>x</p>`,
     `<meta name="color-scheme" content="dark"><style>html { color-scheme: light }</style>`,
   );
   await both.settle();
-  assert.deepEqual(both.schemes, [schemeMessage("light")]);
+  assert.deepEqual(both.schemes, [schemeMessage("light", false, ["dark"])]);
 });
 
 void test("helper: a prefers-color-scheme change reports again", async () => {
   const frame = runHelper(`<p>x</p>`, `<style>:root { color-scheme: light dark }</style>`);
   await frame.settle();
   frame.darkQuery.set(true);
-  await frame.settle();
+  await nextFrame();
   frame.darkQuery.set(false);
-  await frame.settle();
+  await nextFrame();
   assert.deepEqual(frame.schemes, [
     schemeMessage("light dark"),
     schemeMessage("light dark", true),
     schemeMessage("light dark", false),
   ]);
+});
+
+void test("helper: an author's theme toggle on the root reports again, once", async () => {
+  // jsdom computes `color-scheme` from the author's stylesheet, so no stub is needed.
+  const frame = runHelper(`<p>x</p>`, `<style>html.dark { color-scheme: dark }</style>`);
+  await frame.settle();
+  frame.doc.documentElement.classList.add("dark");
+  await nextFrame();
+  assert.deepEqual(frame.schemes, [schemeMessage("normal"), schemeMessage("dark")]);
+  // An attribute change that leaves the scheme alone posts nothing.
+  frame.doc.documentElement.setAttribute("data-x", "1");
+  frame.doc.body.setAttribute("class", "wide");
+  await nextFrame();
+  assert.equal(frame.schemes.length, 2);
+});
+
+void test("helper: changes in one frame report once", async () => {
+  const frame = runHelper(`<p>x</p>`);
+  await frame.settle();
+  // A mutation, a preference change and a resize in one task: one report, of where they end.
+  frame.darkQuery.set(true);
+  frame.win.dispatchEvent(new frame.win.Event("resize"));
+  frame.doc.documentElement.style.colorScheme = "dark";
+  frame.doc.body.setAttribute("data-y", "1");
+  await nextFrame();
+  assert.deepEqual(frame.schemes, [schemeMessage("normal"), schemeMessage("dark", true)]);
+});
+
+void test("helper: a meta or head style change reports again", async () => {
+  const frame = runHelper(`<p>x</p>`, `<meta name="color-scheme" content="light">`);
+  await frame.settle();
+  frame.doc.querySelector("meta")?.setAttribute("content", "dark");
+  await nextFrame();
+  const style = frame.doc.createElement("style");
+  style.textContent = ":root { color-scheme: light dark }";
+  frame.doc.head.append(style);
+  await nextFrame();
+  // The style's text edited in place: a characterData change.
+  const text = style.firstChild;
+  assert.ok(text instanceof frame.win.Text);
+  text.data = ":root { color-scheme: dark }";
+  await nextFrame();
+  assert.deepEqual(frame.schemes, [
+    schemeMessage("normal", false, ["light"]),
+    schemeMessage("normal", false, ["dark"]),
+    schemeMessage("light dark", false, ["dark"]),
+    schemeMessage("dark", false, ["dark"]),
+  ]);
+});
+
+void test("helper: a resize reports again when a width rule changes the scheme", async () => {
+  const frame = runHelper(`<p>x</p>`);
+  await frame.settle();
+  // jsdom evaluates no width media query. A CSSOM rule insertion, which no mutation shows, stands
+  // in for a width rule that starts to match.
+  const style = frame.doc.createElement("style");
+  frame.doc.body.append(style);
+  await nextFrame();
+  style.sheet?.insertRule(":root { color-scheme: dark }");
+  await nextFrame();
+  assert.deepEqual(frame.schemes, [schemeMessage("normal")]);
+  frame.win.dispatchEvent(new frame.win.Event("resize"));
+  await nextFrame();
+  assert.deepEqual(frame.schemes, [schemeMessage("normal"), schemeMessage("dark")]);
+});
+
+void test("helper: after pagehide nothing reports", async () => {
+  const frame = runHelper(`<p>x</p>`);
+  await frame.settle();
+  frame.win.dispatchEvent(new frame.win.Event("pagehide"));
+  frame.doc.documentElement.style.colorScheme = "dark";
+  frame.win.dispatchEvent(new frame.win.Event("resize"));
+  frame.darkQuery.set(true);
+  await nextFrame();
+  assert.deepEqual(frame.schemes, [schemeMessage("normal")]);
+});
+
+void test("helper: a missing root reports nothing and throws nothing into the page", async () => {
+  const frame = runHelper(`<p>x</p>`);
+  await frame.settle();
+  const errors: unknown[] = [];
+  frame.win.addEventListener("error", (event) => errors.push(event.error));
+  frame.darkQuery.set(true);
+  frame.doc.documentElement.remove();
+  await nextFrame();
+  // A root whose computed style can't be read: no report either.
+  const other = runHelper(`<p>x</p>`);
+  other.win.getComputedStyle = () => {
+    throw new Error("no style");
+  };
+  await other.settle();
+  assert.deepEqual(frame.schemes, [schemeMessage("normal")]);
+  assert.deepEqual(other.schemes, []);
+  assert.deepEqual(errors, []);
 });
 
 const linkMessage = (href: string) => ({ type: "purr-artifact-link", href });

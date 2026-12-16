@@ -250,24 +250,71 @@ export type FrameMessage =
   | { type: "escape" }
   | { type: "scheme"; scheme: ColorScheme };
 
-/** Declared schemes that are only dark, and those that offer both (as browsers serialise them). */
-const ONLY_DARK = new Set(["dark", "dark only", "only dark"]);
-const LIGHT_OR_DARK = new Set(["light dark", "dark light"]);
+/** Longer `color-scheme` values count as light: no real declaration comes close. */
+const MAX_SCHEME_LENGTH = 256;
+/** Metas past this many are not read: no real document has more than one. */
+const MAX_SCHEME_METAS = 16;
+/** A CSS identifier, lower-cased (ASCII only; escapes and non-ASCII don't occur in real schemes). */
+const IDENT_RE = /^(?:--|-?[a-z_])[a-z0-9_-]*$/;
+/** CSS-wide keywords and `default`, which a `<custom-ident>` may not be. */
+const NOT_CUSTOM = new Set(["initial", "inherit", "unset", "revert", "revert-layer", "default"]);
 
 /**
- * The used scheme of a document that declares `declared` (its root's computed `color-scheme`, or
- * its `color-scheme` meta) and whose own `prefers-color-scheme` is dark or not. Dark only when it
- * declares only dark, or both while preferring dark: WebKitGTK's frame follows the OS, not purr,
- * so a `light dark` document can be light while purr is dark. Anything else, garbage included, is
- * light. Keywords are ASCII case-insensitive; only HTML whitespace separates them.
+ * What `value` declares, by `color-scheme`'s grammar
+ * (`normal | [ light | dark | <custom-ident> ]+ && only?`): `"normal"`, the `light`/`dark`
+ * keywords it names (`only` and custom identifiers dropped, as browsers ignore them; possibly
+ * none), or null when it is invalid. Tokens are split on HTML whitespace and ASCII lower-cased, as
+ * a meta's content allows.
  */
-const usedScheme = (declared: unknown, prefersDark: boolean): ColorScheme => {
-  if (typeof declared !== "string") return "light";
-  const value = declared
+const declaredSchemes = (value: unknown): ColorScheme[] | "normal" | null => {
+  if (typeof value !== "string" || value.length > MAX_SCHEME_LENGTH) return null;
+  const tokens = value
     .toLowerCase()
-    .replace(/[\t\n\f\r ]+/g, " ")
-    .trim();
-  return ONLY_DARK.has(value) || (prefersDark && LIGHT_OR_DARK.has(value)) ? "dark" : "light";
+    .split(/[\t\n\f\r ]+/)
+    .filter((token) => token !== "");
+  if (tokens.length === 1 && tokens[0] === "normal") return "normal";
+  // `only` may lead or trail the keywords, once.
+  if (tokens[0] === "only") tokens.shift();
+  else if (tokens.at(-1) === "only") tokens.pop();
+  if (tokens.length === 0) return null;
+  const schemes: ColorScheme[] = [];
+  for (const token of tokens) {
+    if (token === "light" || token === "dark") schemes.push(token);
+    else if (
+      !IDENT_RE.test(token) ||
+      NOT_CUSTOM.has(token) ||
+      token === "only" ||
+      token === "normal"
+    ) {
+      return null;
+    }
+  }
+  return schemes;
+};
+
+/**
+ * The used scheme of a document whose root computes `root` for `color-scheme`, whose
+ * `color-scheme` metas hold `metas` (tree order), and whose own `prefers-color-scheme` is dark or
+ * not. The root wins unless it is `normal`; then the first meta that parses validly counts, as the
+ * HTML spec picks it. Dark when only dark is declared, or both while preferring dark: WebKitGTK's
+ * frame follows the OS, not purr, so a `light dark` document can be light while purr is dark.
+ * Anything else, garbage included, is light.
+ */
+const usedScheme = (root: unknown, metas: unknown, prefersDark: boolean): ColorScheme => {
+  const fromRoot = declaredSchemes(root);
+  let declared = Array.isArray(fromRoot) ? fromRoot : null;
+  if (declared === null && Array.isArray(metas)) {
+    for (const meta of metas.slice(0, MAX_SCHEME_METAS)) {
+      const parsed = declaredSchemes(meta);
+      if (parsed === null) continue;
+      declared = parsed === "normal" ? [] : parsed;
+      break;
+    }
+  }
+  if (declared === null) return "light";
+  const dark = declared.includes("dark");
+  const light = declared.includes("light");
+  return dark && (!light || prefersDark) ? "dark" : "light";
 };
 
 /**
@@ -286,8 +333,9 @@ export const parseFrameMessage = (
   if (data.type === "purr-artifact-escape") return { type: "escape" };
   if (data.type === "purr-artifact-scheme") {
     if (!("prefersDark" in data) || typeof data.prefersDark !== "boolean") return null;
-    const declared = "scheme" in data ? data.scheme : undefined;
-    return { type: "scheme", scheme: usedScheme(declared, data.prefersDark) };
+    const root = "scheme" in data ? data.scheme : undefined;
+    const metas = "metas" in data ? data.metas : undefined;
+    return { type: "scheme", scheme: usedScheme(root, metas, data.prefersDark) };
   }
   if (data.type !== "purr-artifact-link" || !("href" in data) || typeof data.href !== "string") {
     return null;
