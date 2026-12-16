@@ -310,6 +310,13 @@ const commitStepping = ({ artifactsTab }) => String.raw`
         for (const n of rec.addedNodes) if (n.nodeType === 1 && (n.matches(".diff") || n.querySelector(".diff"))) return true;
         return false;
       };
+      // A row chunk going back to its placeholder (lib/chunkRecycler.ts): the band's housekeeping
+      // after the step, flushed on an animation frame and rendered at default priority, which
+      // React does not let interrupt the reader's transition. Such a flush that lands while the
+      // transition yields renders right after the reader's commit, in the same task, beside the
+      // sync update the new body schedules as it mounts (useMentionHovercards' ref), so it can
+      // share the swap's observer batch or follow it. It is not the step's diff render.
+      const recycled = (rec) => rec.target.nodeType === 1 && rec.target.matches("tbody.row-chunk-placeholder");
       // The log's version per scope: its heading names the commit (the head's is the last).
       const logCommit = new Map([[null, 4]]);
       const visited = [];
@@ -320,9 +327,11 @@ const commitStepping = ({ artifactsTab }) => String.raw`
         const mo = new MutationObserver((list) => { const t = performance.now(); if (list.some(inDiff)) lastDiff = t; });
         mo.observe(content, { subtree: true, childList: true, attributes: true, characterData: true });
         // The reader body's own changes (not its header, not the stale mark on its wrapper), and
-        // whether one ever arrives in the same observer batch as a diff mutation: one batch is one
-        // commit, and spec §7 keeps the reader's swap out of the diff's commit.
-        let readerBodyAt = null; let bodyWithDiff = false;
+        // whether one ever arrives in the same observer batch as the step's diff render (recycling
+        // aside). One batch is one task: a commit, and any React flushes synchronously after it.
+        // Spec §7 keeps the reader's swap out of the diff's commit.
+        let readerBodyAt = null; let bodyWithDiff = false; let lastStepDiff = null;
+        const inStepDiff = (rec) => inDiff(rec) && !recycled(rec);
         const inBody = (rec) => {
           const el = rec.target.nodeType === 1 ? rec.target : rec.target.parentElement;
           const body = el?.closest("[data-artifact-content]");
@@ -331,8 +340,10 @@ const commitStepping = ({ artifactsTab }) => String.raw`
         const order = new MutationObserver((list) => {
           const t = performance.now();
           const body = list.some(inBody);
+          const diff = list.some(inStepDiff);
           if (body) readerBodyAt = t;
-          if (body && list.some(inDiff)) bodyWithDiff = true;
+          if (diff) lastStepDiff = t;
+          if (body && diff) bodyWithDiff = true;
         });
         if (tabOpen) order.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
         const t0 = performance.now();
@@ -368,20 +379,22 @@ const commitStepping = ({ artifactsTab }) => String.raw`
         if (tabOpen && !readerTitle().includes(${JSON.stringify(ARTIFACT_LOG)})) throw new Error("the reader left the log at " + scopeOf() + ": " + readerTitle());
         visited.push(scopeOf());
         const listed = window.__purrPerf.requests(seq).some((r) => r.route === "artifacts");
-        return { diffMs: lastDiff - t0, listAt, readerAt, listed, readerBodyAt, lastDiff, bodyWithDiff, to: scopeOf() };
+        return { diffMs: lastDiff - t0, listAt, readerAt, listed, readerBodyAt, lastStepDiff, bodyWithDiff, to: scopeOf() };
       };
       const cold = []; const warm = [];
       for (let i = 0; i < 4; i++) { const s = await step("]", i); if (tabOpen && !s.listed) throw new Error("a cold step read no scope list"); cold.push(s); }
       for (let i = 0; i < 4; i++) warm.push(await step("["));
       for (let i = 0; i < 4; i++) warm.push(await step("]"));
       // Every warm step swaps the log's version (one per commit): that swap must land after the
-      // step's last diff mutation, in a commit of its own (spec §7). A batching regression would
-      // put it back in the diff's commit, which a ~150 ms budget against a ~115 ms control misses.
+      // step's diff render (its last mutation, chunk recycling aside), in a commit of its own (spec
+      // §7). A batching regression would put it back in the diff's commit, which a ~150 ms budget
+      // against a ~115 ms control misses.
       if (tabOpen) {
         for (const s of warm) {
           if (s.readerBodyAt === null) throw new Error("the reader's body did not change on the warm step to " + s.to);
+          if (s.lastStepDiff === null) throw new Error("no diff mutation but chunk recycling on the warm step to " + s.to);
           if (s.bodyWithDiff) throw new Error("the reader's body changed in the same commit as the diff on the warm step to " + s.to);
-          if (s.readerBodyAt <= s.lastDiff) throw new Error("the reader's body changed before the diff's last mutation on the warm step to " + s.to + " (" + Math.round(s.readerBodyAt - s.lastDiff) + " ms)");
+          if (s.readerBodyAt <= s.lastStepDiff) throw new Error("the reader's body changed before the diff's last mutation on the warm step to " + s.to + " (" + Math.round(s.readerBodyAt - s.lastStepDiff) + " ms)");
         }
       }
       if (new Set(visited.filter((v) => v !== null)).size < 4) throw new Error("stepped through fewer than 4 commits: " + visited.join(", "));
