@@ -266,3 +266,122 @@ describe("discovery after the diff", () => {
     expect(newestRequests).toBe(1);
   });
 });
+
+const FP_C2 = "C2C2C2C2C2C2C2C2C2C2C2";
+
+/** The scope list and the reader's content for the routed scope (the tab open on a step). */
+const ScopeProbe = () => {
+  const scope = useUi((state) => state.scope);
+  const list = useArtifacts(scope, true);
+  const content = useArtifactContent(scope, "art1", scope === "head" ? FP : FP_C2);
+  return (
+    <p>
+      {list.data?.commit ?? "-"}/{content.data?.fingerprint ?? "-"}
+    </p>
+  );
+};
+
+/** A step's scope list and content wait for that scope's diff (spec §7). */
+describe("scope reads after the scope's diff", () => {
+  let uninstall: () => void;
+  const DIFF_PATH = "src/widget.ts";
+  const C2 = "c2c2c2c".padEnd(40, "0");
+  const requests: string[] = [];
+  const stops: (() => void)[] = [];
+
+  /** `scope`'s diff of the shown file, observed (as the diff pane does) and in flight. */
+  const diffInFlight = (scope: string) => {
+    let settle!: (ok: boolean) => void;
+    const answer = new Promise<unknown>((resolve, reject) => {
+      settle = (ok) => (ok ? resolve({ hunks: [] }) : reject(new Error("diff failed")));
+    });
+    const observer = new QueryObserver(queryClient, {
+      queryKey: diffKey(fixtureRef, "s1", scope, DIFF_PATH, 3, false),
+      queryFn: () => answer,
+      retry: false,
+    });
+    stops.push(observer.subscribe(() => {}));
+    return settle;
+  };
+  const forScope = (scope: string) =>
+    requests.filter((url) => url.includes(`scope=${scope}`) && !url.includes("/newest"));
+
+  beforeEach(() => {
+    uninstall = installPrScope();
+    resetUi({ pr: fixtureRef, routeSettled: true, booted: true, path: DIFF_PATH, scope: "head" });
+    queryClient.setQueryData(resolvePrKey("locator", fixtureRef.locator), {
+      ref: { ...fixtureRef, needsAccount: true },
+    });
+    queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, acting, "i1"));
+    requests.length = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : "";
+        let body: unknown = acting;
+        if (url.includes("/artifacts")) {
+          requests.push(url);
+          const scope = new URL(url, "http://x").searchParams.get("scope") ?? "head";
+          const fingerprint = new URL(url, "http://x").searchParams.get("fingerprint");
+          body =
+            fingerprint !== null
+              ? {
+                  key: "art1",
+                  fingerprint,
+                  version: 1,
+                  tooLarge: false,
+                  format: "markdown",
+                  body: "x",
+                }
+              : makeArtifactsPayload([makeArtifact()], { commit: scope });
+        }
+        const text = JSON.stringify(body);
+        const response = new Response(text, {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "x-purr-account": "r",
+            "x-purr-incarnation": "i1",
+          },
+        });
+        response.json = () => Promise.resolve(JSON.parse(text));
+        return Promise.resolve(response);
+      }),
+    );
+  });
+  afterEach(() => {
+    for (const stop of stops.splice(0)) stop();
+    uninstall();
+    queryClient.clear();
+    resetAccountRevisionForTests();
+  });
+
+  /** On the head scope with its reads done, then a step to C2 whose diff is in flight. */
+  const stepWithDiffInFlight = async () => {
+    diffInFlight("head")(true);
+    const view = renderWithData(<ScopeProbe />, { client: queryClient });
+    await waitFor(() => expect(view.container.textContent).toBe(`head/${FP}`));
+    const settle = diffInFlight(C2);
+    useUi.setState({ scope: C2 });
+    await new Promise((r) => setTimeout(r, 100));
+    return { view, settle };
+  };
+
+  it("no list or content read for a step's scope while its diff is pending; one of each after", async () => {
+    const { view, settle } = await stepWithDiffInFlight();
+    expect(forScope(C2)).toEqual([]);
+    settle(true);
+    await waitFor(() => expect(view.container.textContent).toBe(`${C2}/${FP_C2}`));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(forScope(C2).filter((url) => url.includes("/content"))).toHaveLength(1);
+    expect(forScope(C2).filter((url) => !url.includes("/content"))).toHaveLength(1);
+  });
+
+  it("a step's diff that errors still lets its list and content be read", async () => {
+    const { view, settle } = await stepWithDiffInFlight();
+    expect(forScope(C2)).toEqual([]);
+    settle(false);
+    await waitFor(() => expect(view.container.textContent).toBe(`${C2}/${FP_C2}`));
+    expect(forScope(C2)).toHaveLength(2);
+  });
+});

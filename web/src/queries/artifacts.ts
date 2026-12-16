@@ -29,6 +29,7 @@ import {
   artifactsPrefix,
   diffPathOfKey,
   diffPrefix,
+  diffScopeOfKey,
   keyArea,
   prKey,
   prOfKey,
@@ -183,12 +184,20 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
 };
 
 /**
- * Whether the PR's diff has answered: the shown file's diff has settled (data or an error), or
- * no diff is in flight or wanted (an empty view, or only a gated large file, fetches no diff). A
- * pending diff that nothing observes or fetches is not waited for.
+ * Whether the PR's diff (in `scope`, when given) has answered: the shown file's diff has settled
+ * (data or an error), or no diff is in flight or wanted (an empty view, or only a gated large file,
+ * fetches no diff). A pending diff that nothing observes or fetches is not waited for.
  */
-const diffAnswered = (client: QueryClient, pr: string, path: string | null): boolean => {
-  const diffs = client.getQueryCache().findAll({ queryKey: diffPrefix(pr) });
+const diffAnswered = (
+  client: QueryClient,
+  pr: string,
+  path: string | null,
+  scope?: string,
+): boolean => {
+  const diffs = client
+    .getQueryCache()
+    .findAll({ queryKey: diffPrefix(pr) })
+    .filter((query) => scope === undefined || diffScopeOfKey(query.queryKey) === scope);
   return (
     diffs.some(
       (query) => diffPathOfKey(query.queryKey) === path && query.state.status !== "pending",
@@ -198,31 +207,42 @@ const diffAnswered = (client: QueryClient, pr: string, path: string | null): boo
 };
 
 /**
- * Discovery's gate (spec §7: one `all` request after the diff's first paint): false until the
- * routed PR's view has booted and its diff has answered, then true for good, so the newest list's
- * poll and invalidations keep working through later scope steps. Checked after commit, when the
- * diff's own query is subscribed. A dependent query's `enabled`, as TanStack's docs show; the
- * cache subscription is how TanStack's own hooks (`useIsFetching`) watch it, as there is no hook
- * for "some query under this prefix has settled".
+ * Artifacts' gate on the diff (spec §7: nothing from artifacts on the diff's critical path): false
+ * until the routed PR's view has booted and its diff has answered, then true for good.
+ *
+ * - Without `scope` (discovery: one `all` request after the diff's first paint) it latches per PR,
+ *   so the newest list's poll and invalidations keep working through later scope steps.
+ * - With `scope` (the scope list and the reader's content on a commit step) it latches per PR and
+ *   scope, on that scope's diff: a cold step's list and 430 KB body otherwise arrive with the diff
+ *   and their render and transfer delayed it ~20-25 ms (measured, `artifacts-commit-stepping`).
+ *   A scope whose diff is cached opens at once, and a disabled query still shows what its key has
+ *   cached, so a warm step shows its list and content with no delay.
+ *
+ * A diff that errors opens it too. Checked after commit, when the diff's own query is subscribed.
+ * A dependent query's `enabled`, as TanStack's docs show; the cache subscription is how TanStack's
+ * own hooks (`useIsFetching`) watch it, as there is no hook for "some query under this prefix has
+ * settled".
  */
-const useDiffAnswered = (pr: PrLocated | null): boolean => {
+const useDiffAnswered = (pr: PrLocated | null, scope?: string): boolean => {
   const client = useQueryClient();
   const booted = useUi((state) => state.booted);
   const path = useUi((state) => state.path);
-  const key = pr === null ? null : prKey(pr);
+  const ref = pr === null ? null : prKey(pr);
+  // What the gate latches for: the PR, or the PR and scope.
+  const key = ref === null ? null : scope === undefined ? ref : `${ref}\n${scope}`;
   // The PR whose diff has answered: the gate stays open for it, and closes for another.
   const [answeredFor, setAnsweredFor] = useState<string | null>(null);
   const open = key !== null && answeredFor === key;
   useEffect(() => {
-    if (open || key === null || !booted) return undefined;
-    if (diffAnswered(client, key, path)) {
+    if (open || key === null || ref === null || !booted) return undefined;
+    if (diffAnswered(client, ref, path, scope)) {
       setAnsweredFor(key);
       return undefined;
     }
     return client.getQueryCache().subscribe(() => {
-      if (diffAnswered(client, key, path)) setAnsweredFor(key);
+      if (diffAnswered(client, ref, path, scope)) setAnsweredFor(key);
     });
-  }, [client, key, booted, path, open]);
+  }, [client, key, ref, booted, path, open, scope]);
   return open;
 };
 
@@ -237,7 +257,10 @@ export const useArtifactsNewest = (): UseQueryResult<ArtifactsPayload> =>
  */
 export const useArtifacts = (scope: string, enabled: boolean): UseQueryResult<ArtifactsPayload> => {
   const def = useMemo(() => (pr: PrLocated) => artifactsQuery(pr, scope), [scope]);
-  return useRoutedArtifacts(def, enabled, true);
+  // Read once the scope's diff has answered (`useDiffAnswered`); until then a cached answer, or
+  // the last scope's as a placeholder, stands in.
+  const diffDone = useDiffAnswered(useRoutedPr(), scope);
+  return useRoutedArtifacts(def, enabled && diffDone, true);
 };
 
 export const useArtifactContent = (
@@ -255,7 +278,9 @@ export const useArtifactContent = (
       artifactContentQuery(ref, scope, key, fingerprint, incarnation ?? null),
     [scope, key, fingerprint, incarnation],
   );
-  return useRoutedArtifacts(def, incarnation !== undefined);
+  // Read once the scope's diff has answered (`useDiffAnswered`); a cached version still shows.
+  const diffDone = useDiffAnswered(pr, scope);
+  return useRoutedArtifacts(def, incarnation !== undefined && diffDone);
 };
 
 /** Whether either of the routed PR's artifact lists is being read (after version-gone, say). */

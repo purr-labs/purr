@@ -216,7 +216,9 @@ const ReaderBody = ({
   // reader's swap committed together with DiffPane's deferred rows (its own `useDeferredValue`).
   // The effect below runs after that combined commit; the transition it starts there is a new
   // update, rendered in a pass of its own (A/B: within noise of the control). Until then the old
-  // version stays up, marked stale.
+  // version stays up, marked stale. On a cold step the content (and the scope list) is also not
+  // read until the new scope's diff has answered (`useDiffAnswered` in queries/artifacts.ts), so its
+  // transfer and render don't land beside the diff's either.
   const current = shownRef(artifact, which);
   const deferred = useDeferredValue(current);
   const [shown, setShown] = useState(current);

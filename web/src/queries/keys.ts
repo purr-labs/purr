@@ -987,6 +987,11 @@ export const diffPathOfKey = (key: readonly unknown[]): string | null => {
   const path = key[5];
   return key.length === 8 && key[2] === "diff" && typeof path === "string" ? path : null;
 };
+/** A `diffKey`'s scope, read back from the cache; null for any other key under `diffPrefix`. */
+export const diffScopeOfKey = (key: readonly unknown[]): string | null => {
+  const scope = key[4];
+  return key.length === 8 && key[2] === "diff" && typeof scope === "string" ? scope : null;
+};
 export const diffPrefix = (pr: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof pr === "string" ? pr : prKey(pr), "diff", snapshotId] as const)
