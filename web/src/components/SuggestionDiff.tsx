@@ -40,7 +40,8 @@ import { escapeHtml, escapeHtmlWithSwatches, languageFor } from "@purr/highlight
 import { css, cva, cx, sva } from "styled-system/css";
 import { button } from "styled-system/recipes";
 
-import { markdown } from "../markdown.ts";
+import { markdownBlock } from "../markdown.ts";
+import { useFootnoteBlock } from "../lib/useFootnoteBlock.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
 import { lineHtml, useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
@@ -204,9 +205,11 @@ const ProseSegment = ({
   const resolveMentionUrl = useMentionUrlResolver();
   const repo = useCommentRepo();
   const webUrl = useWebUrl();
+  const { footnoteDocId, followFootnote } = useFootnoteBlock();
   const { rendered } = useMintedRender(
-    (resolveImageUrl) => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
-    [text, resolveMentionUrl, repo, webUrl],
+    (resolveImageUrl) =>
+      markdownBlock(text, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl),
+    [text, footnoteDocId, resolveMentionUrl, repo, webUrl],
     incarnation,
   );
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
@@ -219,6 +222,9 @@ const ProseSegment = ({
         data-suggestion-prose=""
         className={proseSegmentClass}
         dangerouslySetInnerHTML={html}
+        onClick={(event) => {
+          followFootnote(event, proseRef.current);
+        }}
       />
       {fenceHighlighters}
     </>

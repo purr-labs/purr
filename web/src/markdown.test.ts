@@ -3,7 +3,7 @@ import { escapeHtml } from "@purr/highlight";
 
 import { webUrl } from "@purr/github-refs";
 
-import { markdown as renderMarkdown, markdownFile } from "./markdown.ts";
+import { markdown as renderMarkdown, markdownBlock, markdownFile } from "./markdown.ts";
 import { parseHash } from "./lib/hash.ts";
 import { useUi } from "./store.ts";
 
@@ -921,8 +921,7 @@ describe("comment markdown parity with file mode", () => {
     const text = "a[^1]\n\n[^1]: b";
     const idsOf = (html: string) =>
       [...html.matchAll(/id="(user-content-fn[^"]*)"/g)].map((m) => m[1]);
-    const withDoc = (doc: string) =>
-      idsOf(renderMarkdown(text, undefined, undefined, undefined, undefined, doc).html);
+    const withDoc = (doc: string) => idsOf(markdownBlock(text, doc).html);
     expect(withDoc("r1")).toEqual(["user-content-fnref-1-r1", "user-content-fn-1-r1"]);
     expect(withDoc("_R_2_")).toEqual(["user-content-fnref-1-r2", "user-content-fn-1-r2"]);
     // Deterministic: the same render is the same string, so callers' memoisation holds.

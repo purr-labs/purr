@@ -11,6 +11,7 @@ import {
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
+import { useUi } from "../store.ts";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { SuggestionAnchorProvider } from "./SuggestionDiff.tsx";
@@ -622,5 +623,20 @@ describe("MarkdownEditor suggest-a-change", () => {
       expect(finalCodes[1]?.querySelector(".hl-keyword")?.textContent).toBe("const");
       expect(finalCodes[1]?.textContent).toBe("const draft3 = 4;\n");
     });
+  });
+
+  it("a footnote click in Preview stays in the preview: no hash change, the PR stays open", () => {
+    resetUi();
+    renderWithData(<Harness />, { mentionable: CANDIDATES });
+    window.location.hash = "";
+    fireEvent.change(getTextarea(), { target: { value: "see[^1]\n\n[^1]: the note" } });
+    fireEvent.click(previewTab());
+    const preview = document.querySelector("[data-md-editor-preview]")!;
+    const before = useUi.getState();
+    const ref = preview.querySelector("sup a")!;
+    expect(fireEvent.click(ref)).toBe(false); // preventDefault was called
+    expect(window.location.hash).toBe("");
+    expect(useUi.getState()).toBe(before);
+    expect(ref.getAttribute("href")?.startsWith("#user-content-fn-1-")).toBe(true);
   });
 });

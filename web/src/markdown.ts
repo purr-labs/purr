@@ -968,14 +968,13 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
  *   2. decorate (githubPipeline plugin) -> untrusted HTML
  *   3. sanitize (sanitizeHtml) LAST -> safe HTML
  */
-export const markdown = (
+const renderComment = (
   text: string,
+  footnoteDocId: string | undefined,
   resolveUrl?: (login: string) => string | undefined,
   resolveImageUrl?: (url: string) => string | null,
   repo?: string,
   webUrl?: WebUrlBuilder,
-  /** Names this block's footnote ids (stable for a mounted block); defaults to a hash of `text`. */
-  footnoteDocId?: string,
 ): MarkdownRendered => {
   if (!text) return { html: "", fences: [] };
 
@@ -1008,6 +1007,37 @@ export const markdown = (
     activeParserImgNonce = null;
   }
 };
+
+/**
+ * Renders one block of content on a page (a comment, a suggestion's prose, a
+ * check's output, an artifact) as safe HTML. `footnoteDocId` names that block's
+ * footnote ids, so two blocks on one page never share one: pass the id from
+ * `useFootnoteBlock` (stable per mounted block). It is required, so a new
+ * caller cannot silently fall back to ids named by the source.
+ */
+export const markdownBlock = (
+  text: string,
+  footnoteDocId: string,
+  resolveUrl?: (login: string) => string | undefined,
+  resolveImageUrl?: (url: string) => string | null,
+  repo?: string,
+  webUrl?: WebUrlBuilder,
+): MarkdownRendered =>
+  renderComment(text, footnoteDocId, resolveUrl, resolveImageUrl, repo, webUrl);
+
+/**
+ * `markdownBlock` for a render with no block identity (tests, one-off string
+ * conversion): footnote ids are named by a hash of the source, so two equal
+ * sources share ids. Never use it where a rendered result is shown on a page;
+ * the production-source census (`scopeCensus.test.ts`) enforces that.
+ */
+export const markdown = (
+  text: string,
+  resolveUrl?: (login: string) => string | undefined,
+  resolveImageUrl?: (url: string) => string | null,
+  repo?: string,
+  webUrl?: WebUrlBuilder,
+): MarkdownRendered => renderComment(text, undefined, resolveUrl, resolveImageUrl, repo, webUrl);
 
 const createFileImageResolver = (
   options?: MarkdownFileOptions,

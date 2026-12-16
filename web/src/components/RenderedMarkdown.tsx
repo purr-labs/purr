@@ -1,8 +1,6 @@
 import {
   useCallback,
-  useContext,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,15 +8,14 @@ import {
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from "react";
-import { markdown } from "../markdown.ts";
+import { markdownBlock } from "../markdown.ts";
+import { useFootnoteBlock } from "../lib/useFootnoteBlock.ts";
 import { goToFileLine, openPrFromText } from "../actions.ts";
 import {
   resolveCommentLink,
   type CommentLinkContext,
   type CommentLinkTarget,
 } from "../lib/commentLinkTarget.ts";
-import { PlaceKeeperContext, type PlaceKeeper } from "../lib/placeKeeper.ts";
-import { footnoteHrefTarget } from "../lib/sanitizeHtml.ts";
 import { toggleTaskLine } from "../lib/taskList.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { useCommentLinkContext, useCommentRepo, useMentionUrlResolver } from "../queries.ts";
@@ -115,31 +112,6 @@ export const handleMarkdownImageClick = (e: React.MouseEvent<HTMLElement>): void
 };
 
 /**
- * Takes a click on a footnote reference or backlink inside `container` to its
- * target, within this rendered block only. The anchor has no `target`, so left
- * alone the browser would set `location.hash`, which the router reads as a
- * route to no PR and closes the one being read. Never touches the hash or
- * history. Returns whether the click was a footnote link.
- */
-const followFootnoteLink = (
-  event: React.MouseEvent<HTMLElement>,
-  container: HTMLElement | null,
-  keeper: PlaceKeeper,
-): boolean => {
-  if (event.button !== 0 || container === null) return false;
-  const anchor = event.target instanceof HTMLElement ? event.target.closest("a") : null;
-  if (!anchor || !container.contains(anchor)) return false;
-  const id = footnoteHrefTarget(anchor.getAttribute("href") ?? "");
-  if (id === null) return false;
-  event.preventDefault();
-  // Ids contain `:`, so compare rather than build a selector.
-  const target = [...container.querySelectorAll("[id]")].find((node) => node.id === id);
-  // Through the pane's place keeper, so the move is not a drift the keeper has not seen.
-  if (target) keeper.revealInPane(target, { block: "center" });
-  return true;
-};
-
-/**
  * The rendered-markdown element itself, split out so its
  * `dangerouslySetInnerHTML` object is memoized on `text`: an inline
  * `{ __html: ... }` literal is a fresh object every render, and React resets
@@ -168,10 +140,10 @@ export const RenderedMarkdown = ({
   const repo = useCommentRepo();
   const webUrl = useWebUrl();
   // Per mounted block, so its footnote ids never collide with another block's on the page.
-  const footnoteDocId = useId();
+  const { footnoteDocId, followFootnote } = useFootnoteBlock();
   const { rendered, retryImage } = useMintedRender(
     (resolveImageUrl) =>
-      markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl, footnoteDocId),
+      markdownBlock(text, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl),
     [text, resolveMentionUrl, repo, webUrl, footnoteDocId],
     incarnation,
   );
@@ -217,7 +189,6 @@ export const RenderedMarkdown = ({
     [containerRef],
   );
 
-  const keeper = useContext(PlaceKeeperContext);
   const linkContext = useCommentLinkContext();
 
   // Marks the anchors purr will actually claim, so a reader can tell before
@@ -281,11 +252,11 @@ export const RenderedMarkdown = ({
 
   const onClick = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      if (followFootnoteLink(event, localRef.current, keeper)) return;
+      if (followFootnote(event, localRef.current)) return;
       handleCommentLinkClick(event, linkContext);
       handleMarkdownImageClick(event);
     },
-    [linkContext, keeper],
+    [linkContext, followFootnote],
   );
 
   return (
