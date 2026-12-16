@@ -87,37 +87,75 @@ export const FRAME_HELPER_SCRIPT =
   "}, true);" +
   "})();</script>";
 
-const isHtmlSpace = (c: string | undefined): boolean =>
-  c === " " || c === "\t" || c === "\n" || c === "\f" || c === "\r";
+/** HTML whitespace: tab, LF, FF, CR, space. */
+const isHtmlSpace = (c: number): boolean =>
+  c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20;
+
+const DASH = 0x2d;
+const GT = 0x3e;
+const BANG = 0x21;
+const BOM = 0xfeff;
+const DOCTYPE = "<!doctype";
 
 /**
  * Where a leading doctype ends in `html`, past a BOM, whitespace and comments; -1 when none leads.
  * Comments end as the HTML parser ends them: `-->`, `--!>`, or the abrupt `<!-->` / `<!--->`.
  * An unterminated comment runs to the end, so nothing follows it.
+ *
+ * One forward pass: every character is read through `at` a bounded number of times, so a body
+ * of many comments costs linear time (an author controls it, up to `MAX_ARTIFACT_BODY_BYTES`).
+ * `at` is the character reader; tests pass a counting one to check that bound.
  */
-const leadingDoctypeEnd = (html: string): number => {
-  let i = html.startsWith("\uFEFF") ? 1 : 0;
+export const leadingDoctypeEnd = (
+  html: string,
+  at: (index: number) => number = (index) => html.charCodeAt(index),
+): number => {
+  const n = html.length;
+  /** Whether `text` (lower case) is at `index`, ASCII case folded. */
+  const isAt = (text: string, index: number): boolean => {
+    if (index + text.length > n) return false;
+    for (let k = 0; k < text.length; k += 1) {
+      const c = at(index + k);
+      const folded = c >= 0x41 && c <= 0x5a ? c + 0x20 : c;
+      if (folded !== text.charCodeAt(k)) return false;
+    }
+    return true;
+  };
+  let i = n > 0 && at(0) === BOM ? 1 : 0;
   for (;;) {
-    while (isHtmlSpace(html[i])) i += 1;
-    if (!html.startsWith("<!--", i)) break;
-    if (html.startsWith("<!-->", i)) {
+    while (i < n && isHtmlSpace(at(i))) i += 1;
+    if (!isAt("<!--", i)) break;
+    if (isAt("<!-->", i)) {
       i += 5;
       continue;
     }
-    if (html.startsWith("<!--->", i)) {
+    if (isAt("<!--->", i)) {
       i += 6;
       continue;
     }
-    const closes = [html.indexOf("-->", i + 4), html.indexOf("--!>", i + 4)].filter(
-      (at) => at !== -1,
-    );
-    if (closes.length === 0) return -1;
-    const close = Math.min(...closes);
-    i = close + (html.startsWith("-->", close) ? 3 : 4);
+    // The comment's end: the first `--` followed by `>` or `!>`.
+    let j = i + 4;
+    let end = -1;
+    while (j + 2 < n) {
+      if (at(j) === DASH && at(j + 1) === DASH) {
+        const next = at(j + 2);
+        if (next === GT) {
+          end = j + 3;
+          break;
+        }
+        if (next === BANG && j + 3 < n && at(j + 3) === GT) {
+          end = j + 4;
+          break;
+        }
+      }
+      j += 1;
+    }
+    if (end === -1) return -1;
+    i = end;
   }
-  const doctype = /<!doctype[^>]*>/iy;
-  doctype.lastIndex = i;
-  return doctype.exec(html) === null ? -1 : doctype.lastIndex;
+  if (!isAt(DOCTYPE, i)) return -1;
+  for (let j = i + DOCTYPE.length; j < n; j += 1) if (at(j) === GT) return j + 1;
+  return -1;
 };
 
 /**

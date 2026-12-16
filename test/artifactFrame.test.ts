@@ -12,6 +12,7 @@ import {
   ARTIFACT_FRAME_HEADERS,
   FRAME_HELPER_SCRIPT,
   insertFrameHelper,
+  leadingDoctypeEnd,
 } from "../src/artifacts/frame.ts";
 import { mapArtifact } from "../src/providers/github/artifacts.ts";
 import { appCsp } from "../src/server.ts";
@@ -55,6 +56,28 @@ void test("no doctype: helper is prepended", () => {
   ]) {
     assert.equal(insertFrameHelper(html), `${helper}${html}`, JSON.stringify(html));
   }
+});
+
+/** About 1 MB of short comments, none closed by `--!>`: each run ends long before the body. */
+const MANY_COMMENTS = "<!----><!--x-->".repeat(70_000);
+
+void test("a megabyte of leading comments: the helper lands right after the doctype", () => {
+  const out = insertFrameHelper(`${MANY_COMMENTS}<!doctype html><p>x</p>`);
+  assert.equal(out, `${MANY_COMMENTS}<!doctype html>${helper}<p>x</p>`);
+});
+
+void test("the leading scan reads each character a bounded number of times", () => {
+  // Small enough that a quadratic scan fails this assertion quickly instead of hanging.
+  const lead = "<!----><!--x-->".repeat(2_000);
+  const html = `${lead}<!doctype html><p>x</p>`;
+  let reads = 0;
+  const end = leadingDoctypeEnd(html, (index) => {
+    reads += 1;
+    return html.charCodeAt(index);
+  });
+  assert.equal(end, lead.length + "<!doctype html>".length);
+  // Linear: a small constant per character. A search to the end per comment reads ~10^7 here.
+  assert.ok(reads <= 8 * html.length, `${reads} reads for ${html.length} characters`);
 });
 
 void test("the helper is one inline IIFE script that forwards links and Escape", () => {
