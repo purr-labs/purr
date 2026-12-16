@@ -999,3 +999,36 @@ describe("comment markdown parity with file mode", () => {
       expect(html, bad).not.toContain(bad);
   });
 });
+
+describe("user-attachment video links (artifacts)", () => {
+  const video = "https://github.com/user-attachments/assets/0f1e2d3c-aaaa-bbbb-cccc-123456789abc";
+  const label = (text: string): string =>
+    markdownBlock(text, "doc", undefined, undefined, undefined, undefined, {
+      labelVideoLinks: true,
+    }).html;
+
+  it("words a bare or <…> asset link as 'Video · Open on GitHub', href kept", () => {
+    for (const url of [video, `${video}.mp4`, `${video}.MOV`]) {
+      for (const text of [url, `<${url}>`]) {
+        const html = label(text);
+        expect(html).toContain(`href="${url}"`);
+        expect(html).toContain(">Video · Open on GitHub</a>");
+        expect(html).not.toContain("<video");
+      }
+    }
+  });
+
+  it("keeps an author's own link words, an image asset, and other hosts", () => {
+    expect(label(`[the demo](${video})`)).toContain(">the demo</a>");
+    expect(label(`${video}.png`)).not.toContain("Video · Open on GitHub");
+    expect(label("https://example.com/user-attachments/assets/abc")).not.toContain(
+      "Video · Open on GitHub",
+    );
+  });
+
+  it("comments are unchanged: the bare link reads as its URL", () => {
+    const html = markdownBlock(video, "doc").html;
+    expect(html).toContain(`>${video}</a>`);
+    expect(html).not.toContain("Video · Open on GitHub");
+  });
+});

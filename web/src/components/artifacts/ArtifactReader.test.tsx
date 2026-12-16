@@ -1,0 +1,435 @@
+// The artifact reader: its header and relation, View latest version (B5), the commit chip, the
+// bounded Markdown body (S7), and the version-gone path. Through the panel where the panel's pick
+// is what is under test.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import {
+  ARTIFACT_VERSION_GONE_CODE,
+  type ArtifactContentPayload,
+  type ArtifactSummary,
+  type ArtifactsPayload,
+} from "@purr/api-types";
+
+import {
+  fixtureRef,
+  makeArtifact,
+  makeArtifactVersion,
+  makeArtifactsPayload,
+  makeAuth,
+  renderWithData,
+  resetUi,
+} from "../../test/fixtures.tsx";
+import { queryClient } from "../../queryClient.ts";
+import { authKey } from "../../queries/keys.ts";
+import { useUi } from "../../store.ts";
+import { ArtifactReader } from "./ArtifactReader.tsx";
+import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
+
+const { selectCommit, copyToClipboard } = vi.hoisted(() => ({
+  selectCommit: vi.fn(),
+  copyToClipboard: vi.fn((_text: string) => Promise.resolve(true)),
+}));
+
+vi.mock("../../actions.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../actions.ts")>()),
+  selectCommit,
+}));
+
+vi.mock("../../lib/clipboard.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/clipboard.ts")>()),
+  copyToClipboard,
+}));
+
+const OLD = "0ef5e5f".padEnd(40, "0");
+const NEW = "1234abc".padEnd(40, "0");
+const FP_SEL = "SELSELSELSELSELSELSEL1";
+const FP_NEW = "NEWNEWNEWNEWNEWNEWNEW1";
+
+const markdownContent = (
+  fingerprint: string,
+  body: string | null,
+  overrides: { version?: number | null; tooLarge?: boolean } = {},
+): ArtifactContentPayload => ({
+  key: "art1",
+  fingerprint,
+  version: 3,
+  tooLarge: false,
+  format: "markdown",
+  body,
+  ...overrides,
+});
+
+/** Selected (at an older commit, three behind) and a newer newest version. */
+const twoVersions = (overrides: Partial<ArtifactSummary> = {}): ArtifactSummary =>
+  makeArtifact({
+    webUrl: "https://github.com/octo/purr/pull/7/artifacts/1",
+    selected: makeArtifactVersion({
+      fingerprint: FP_SEL,
+      title: "Review guide",
+      relation: "other-commit",
+      revision: OLD,
+      commitsBehind: 3,
+      updatedAt: "2026-03-04T12:00:00Z",
+    }),
+    newest: makeArtifactVersion({
+      fingerprint: FP_NEW,
+      title: "Review guide v2",
+      relation: "this-commit",
+      revision: NEW,
+    }),
+    ...overrides,
+  });
+
+let client: QueryClient;
+
+const renderReader = (
+  summary: ArtifactSummary,
+  {
+    which = "selected",
+    content = [],
+    payload = makeArtifactsPayload([summary]),
+    onClose = vi.fn(),
+    onShow = vi.fn(),
+  }: {
+    which?: "selected" | "newest";
+    content?: ArtifactContentPayload[];
+    payload?: ArtifactsPayload;
+    onClose?: () => void;
+    onShow?: (which: "selected" | "newest") => void;
+  } = {},
+) =>
+  renderWithData(
+    <ArtifactReader
+      summary={summary}
+      which={which}
+      payload={payload}
+      onClose={onClose}
+      onShow={onShow}
+    />,
+    { client, artifacts: { content } },
+  );
+
+const renderPanel = (
+  byScope: Record<string, ArtifactsPayload>,
+  content: ArtifactContentPayload[],
+) => renderWithData(<ArtifactsPanel />, { client, artifacts: { byScope, content } });
+
+/** Answers each request by URL, as the server would. */
+const route = (answer: (url: string) => { status: number; body: unknown }): void => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const { status, body } = answer(url);
+      const text = JSON.stringify(body);
+      const response = new Response(text, {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+      response.json = () => Promise.resolve(JSON.parse(text));
+      return Promise.resolve(response);
+    }),
+  );
+};
+
+describe("ArtifactReader", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, booted: true, scope: "head" });
+    client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(authKey(), makeAuth());
+    selectCommit.mockClear();
+    copyToClipboard.mockClear();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("header: title, author with bot badge, absolute date, version and relation", async () => {
+    const summary = twoVersions();
+    const bot = {
+      ...summary,
+      selected: { ...summary.selected!, createdBy: { login: "guide-bot", isBot: true } },
+    };
+    renderReader(bot, { content: [markdownContent(FP_SEL, "Hello")] });
+    const reader = screen.getByRole("region", { name: "Open artifact" });
+    expect(within(reader).getByRole("heading", { name: "Review guide" })).toBeTruthy();
+    expect(within(reader).getByText(/Added by guide-bot/)).toBeTruthy();
+    expect(within(reader).getByText("bot")).toBeTruthy();
+    expect(within(reader).getByText(/, updated Mar 4, 2026/)).toBeTruthy();
+    expect(within(reader).getByText("Generated on 0ef5e5f (3 commits behind)")).toBeTruthy();
+    expect(await within(reader).findByText("Version 3")).toBeTruthy();
+  });
+
+  it("Version unknown when content.version is null", async () => {
+    renderReader(twoVersions(), {
+      content: [markdownContent(FP_SEL, "Hello", { version: null })],
+    });
+    expect(await screen.findByText("Version unknown")).toBeTruthy();
+    expect(screen.queryByText(/^Version \d/)).toBeNull();
+  });
+
+  it("View latest appears when selected differs from newest and switches the shown version", async () => {
+    const onShow = vi.fn();
+    const summary = twoVersions();
+    const view = renderReader(summary, {
+      onShow,
+      content: [markdownContent(FP_SEL, "Old body"), markdownContent(FP_NEW, "New body")],
+    });
+    expect(await screen.findByText("Old body")).toBeTruthy();
+    expect(screen.getByText("A newer version exists (for 1234abc)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "View latest version" }));
+    expect(onShow).toHaveBeenCalledWith("newest");
+
+    view.rerender(
+      <ArtifactReader
+        summary={summary}
+        which="newest"
+        payload={makeArtifactsPayload([summary])}
+        onClose={vi.fn()}
+        onShow={onShow}
+      />,
+    );
+    expect(await screen.findByText("New body")).toBeTruthy();
+    expect(screen.queryByText("Old body")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Review guide v2" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
+  });
+
+  it("no View latest bar when the selected version is the newest", async () => {
+    const same = makeArtifactVersion({ fingerprint: FP_SEL });
+    renderReader(makeArtifact({ selected: same, newest: same }), {
+      content: [markdownContent(FP_SEL, "Body")],
+    });
+    expect(await screen.findByText("Body")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
+  });
+
+  it("a row with no version shows its newest as missing evidence, with the bar", async () => {
+    const summary = makeArtifact({
+      selected: null,
+      newest: makeArtifactVersion({ fingerprint: FP_NEW, relation: "pr-wide", revision: null }),
+    });
+    renderReader(summary, {
+      payload: makeArtifactsPayload([summary], { commit: "c1f7f3f".padEnd(40, "0") }),
+      content: [markdownContent(FP_NEW, "Newest body")],
+    });
+    expect(await screen.findByText("Newest body")).toBeTruthy();
+    expect(
+      screen.getByText("No version for c1f7f3f · last published with no associated commit"),
+    ).toBeTruthy();
+    expect(screen.getByText("A newer version exists (no associated commit)")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "View latest version" })).toBeTruthy();
+  });
+
+  it("commit chip selects the commit scope", async () => {
+    renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "Body")] });
+    fireEvent.click(await screen.findByRole("button", { name: "Review commit 0ef5e5f" }));
+    expect(selectCommit).toHaveBeenCalledWith(OLD);
+  });
+
+  it("no commit chip for a PR-wide or newer-push version", () => {
+    for (const relation of ["pr-wide", "newer-upstream", "unknown-commit"] as const) {
+      const version = makeArtifactVersion({
+        relation,
+        revision: relation === "pr-wide" ? null : OLD,
+      });
+      const view = renderReader(makeArtifact({ selected: version, newest: version }));
+      expect(screen.queryByRole("button", { name: /Review commit/ })).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("Copy artifact link copies the GitHub URL", async () => {
+    renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "Body")] });
+    fireEvent.click(screen.getByRole("button", { name: "Copy artifact link" }));
+    await waitFor(() =>
+      expect(copyToClipboard).toHaveBeenCalledWith(
+        "https://github.com/octo/purr/pull/7/artifacts/1",
+      ),
+    );
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Artifact link copied"));
+  });
+
+  it("Open on GitHub opens the artifact page; both hide without a URL", () => {
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    const view = renderReader(twoVersions());
+    fireEvent.click(screen.getByRole("button", { name: "Open on GitHub" }));
+    expect(open).toHaveBeenCalledWith(
+      "https://github.com/octo/purr/pull/7/artifacts/1",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    view.unmount();
+    renderReader(twoVersions({ webUrl: null }));
+    expect(screen.queryByRole("button", { name: "Open on GitHub" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy artifact link" })).toBeNull();
+  });
+
+  it("Close and Escape call onClose", () => {
+    const onClose = vi.fn();
+    renderReader(twoVersions(), { onClose });
+    fireEvent.click(screen.getByRole("button", { name: "Close artifact" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(screen.getByRole("button", { name: "Copy artifact link" }), {
+      key: "Escape",
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("empty markdown body shows the empty notice", async () => {
+    const view = renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "")] });
+    expect(await screen.findByText("This artifact is empty.")).toBeTruthy();
+    view.unmount();
+    renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "  \n\t\n ")] });
+    expect(await screen.findByText("This artifact is empty.")).toBeTruthy();
+  });
+
+  it("too large and unsupported have their notices", async () => {
+    const view = renderReader(twoVersions(), {
+      content: [markdownContent(FP_SEL, null, { tooLarge: true })],
+    });
+    expect(await screen.findByText(/Too large to show here/)).toBeTruthy();
+    view.unmount();
+    renderReader(twoVersions({ format: "unsupported" }), {
+      content: [
+        { key: "art1", fingerprint: FP_SEL, version: 1, tooLarge: false, format: "unsupported" },
+      ],
+    });
+    expect(await screen.findByText(/This kind of artifact can't be shown here/)).toBeTruthy();
+  });
+
+  it("long body renders a prefix and Show all renders the rest", async () => {
+    const lines = Array.from({ length: 3000 }, (_, i) => `Paragraph number ${i} of the log.\n`);
+    const body = lines.join("\n");
+    expect(body.length).toBeGreaterThan(64 * 1024);
+    const summary = twoVersions();
+    const withSize = {
+      ...summary,
+      selected: { ...summary.selected!, size: body.length },
+    };
+    renderReader(withSize, { content: [markdownContent(FP_SEL, body)] });
+    expect(await screen.findByText("Paragraph number 0 of the log.")).toBeTruthy();
+    expect(screen.queryByText("Paragraph number 2999 of the log.")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy full text" }));
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith(body));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: `Show all (${(body.length / 1024).toFixed(1)} KB)` }),
+    );
+    expect(await screen.findByText("Paragraph number 2999 of the log.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+  });
+
+  it("a short body shows no Show all", async () => {
+    renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "Short")] });
+    expect(await screen.findByText("Short")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+  });
+
+  it("a user-attachment video link stays a link: 'Video · Open on GitHub', never a <video>", async () => {
+    const url =
+      "https://github.com/user-attachments/assets/0f1e2d3c-aaaa-bbbb-cccc-123456789abc.mp4";
+    renderReader(twoVersions(), {
+      content: [markdownContent(FP_SEL, `Recording:\n\n${url}\n\n<video src="${url}"></video>`)],
+    });
+    const link = await screen.findByRole("link", { name: "Video · Open on GitHub" });
+    expect(link.getAttribute("href")).toBe(url);
+    const reader = screen.getByRole("region", { name: "Open artifact" });
+    expect(reader.querySelector("video")).toBeNull();
+  });
+
+  describe("through the panel", () => {
+    const listed = (artifacts: ArtifactSummary[]) => makeArtifactsPayload(artifacts);
+
+    it("reader re-selects after version-gone; shows deleted notice when key vanished", async () => {
+      // The version-gone answer marks the app's own lists stale, so this renders against it.
+      client = queryClient;
+      client.setQueryData(authKey(), makeAuth());
+      const before = twoVersions({
+        selected: makeArtifactVersion({ fingerprint: FP_SEL, title: "Guide" }),
+      });
+      const after = {
+        ...before,
+        selected: makeArtifactVersion({ fingerprint: FP_NEW, title: "Guide" }),
+      };
+      let gone = false;
+      let now: ArtifactsPayload = listed([after]);
+      route((url) => {
+        if (url.includes(`/content?fingerprint=${FP_SEL}`)) {
+          gone = true;
+          return { status: 409, body: { code: ARTIFACT_VERSION_GONE_CODE, error: "gone" } };
+        }
+        if (url.includes(`/content?fingerprint=${FP_NEW}`)) {
+          return { status: 200, body: markdownContent(FP_NEW, "The current body") };
+        }
+        // Until the version is reported gone, the list still names it.
+        if (url.includes("/artifacts?scope=")) {
+          return { status: 200, body: gone ? now : listed([before]) };
+        }
+        return { status: 404, body: { error: `unexpected ${url}` } };
+      });
+      const view = renderPanel({ head: listed([before]) }, []);
+      // The lists are read again and the reader shows the version they name now.
+      expect(await screen.findByText("The current body")).toBeTruthy();
+      view.unmount();
+      queryClient.clear();
+      client.setQueryData(authKey(), makeAuth());
+
+      gone = false;
+      now = listed([]);
+      renderPanel({ head: listed([before]) }, []);
+      expect(await screen.findByText("This artifact was deleted.")).toBeTruthy();
+      expect(screen.getByText("No artifacts")).toBeTruthy();
+    });
+
+    it("a missing row stepped to a commit with a version shows that version and the bar", async () => {
+      const C2 = "c2c2c2c".padEnd(40, "0");
+      const missing = makeArtifact({
+        selected: null,
+        newest: makeArtifactVersion({ fingerprint: FP_NEW, relation: "pr-wide", revision: null }),
+      });
+      const present = {
+        ...missing,
+        selected: makeArtifactVersion({
+          fingerprint: FP_SEL,
+          relation: "this-commit",
+          revision: C2,
+        }),
+      };
+      renderPanel(
+        { head: listed([missing]), [C2]: makeArtifactsPayload([present], { commit: C2 }) },
+        [markdownContent(FP_NEW, "Newest body"), markdownContent(FP_SEL, "Commit body")],
+      );
+      fireEvent.click(await screen.findByRole("button", { name: /Report/ }));
+      expect(await screen.findByText("Newest body")).toBeTruthy();
+      // An explicit "View latest version" pick lasts only for this scope.
+      fireEvent.click(screen.getByRole("button", { name: "View latest version" }));
+      expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
+
+      act(() => useUi.setState({ scope: C2 }));
+      expect(await screen.findByText("Commit body")).toBeTruthy();
+      expect(screen.getByText("A newer version exists (no associated commit)")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "View latest version" })).toBeTruthy();
+
+      // Stepping back does not revive the earlier pick: the row is missing evidence again.
+      act(() => useUi.setState({ scope: "head" }));
+      expect(await screen.findByText("Newest body")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "View latest version" })).toBeTruthy();
+    });
+
+    it("Close hides the reader until a row is opened", async () => {
+      renderPanel({ head: listed([twoVersions()]) }, [markdownContent(FP_SEL, "Body")]);
+      fireEvent.click(await screen.findByRole("button", { name: "Close artifact" }));
+      expect(screen.queryByRole("region", { name: "Open artifact" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Review guide/ }));
+      expect(await screen.findByRole("region", { name: "Open artifact" })).toBeTruthy();
+    });
+  });
+});

@@ -1,0 +1,329 @@
+// The open artifact: who added it and when, its version and relation to the displayed commit
+// (spec §5.2, §5.4), View latest version (B5), and its content. The server decides every relation
+// and version; the reader words them.
+
+import type { KeyboardEvent, ReactNode } from "react";
+import { X } from "lucide-react";
+import { css, sva } from "styled-system/css";
+import {
+  ARTIFACT_VERSION_GONE_CODE,
+  type ArtifactSummary,
+  type ArtifactVersionRef,
+  type ArtifactsPayload,
+} from "@purr/api-types";
+
+import { Badge, Button, EmptyState, IconButton, Notice, Text } from "@/ui";
+import { selectCommit } from "../../actions.ts";
+import { ApiError, incarnationOf } from "../../api.ts";
+import { missingEvidence, relationSentence, shortOid } from "../../lib/artifacts.ts";
+import { copyToClipboard } from "../../lib/clipboard.ts";
+import { openInBrowser } from "../../lib/openInBrowser.ts";
+import { exactDate, exactTime } from "../../lib/time.ts";
+import { useArtifactContent } from "../../queries/artifacts.ts";
+import { toast, useUi } from "../../store.ts";
+import { LoadingLine } from "../Spinner.tsx";
+import { ArtifactMarkdown } from "./ArtifactMarkdown.tsx";
+
+export type ArtifactWhich = "selected" | "newest";
+
+const readerRecipe = sva({
+  slots: ["reader", "titleRow", "title", "meta", "relation", "actions", "content"],
+  base: {
+    reader: {
+      flex: "[1 1 0]",
+      minHeight: "[0]",
+      overflowY: "auto",
+      borderTopWidth: "1px",
+      borderTopStyle: "solid",
+      borderTopColor: "hairline",
+      paddingBlock: "4",
+      paddingInline: "5",
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+    },
+    titleRow: {
+      display: "flex",
+      alignItems: "flex-start",
+      justifyContent: "space-between",
+      gap: "2",
+    },
+    title: {
+      fontSize: "body",
+      fontWeight: "semibold",
+      overflowWrap: "anywhere",
+      minWidth: "[0]",
+    },
+    meta: {
+      display: "flex",
+      flexWrap: "wrap",
+      alignItems: "center",
+      gap: "1",
+      fontSize: "small",
+      color: "text.muted",
+    },
+    relation: {
+      display: "flex",
+      flexWrap: "wrap",
+      alignItems: "center",
+      gap: "2",
+      fontSize: "small",
+    },
+    actions: {
+      display: "flex",
+      flexWrap: "wrap",
+      alignItems: "center",
+      gap: "2",
+    },
+    content: {
+      paddingTop: "2",
+    },
+  },
+});
+
+const classes = readerRecipe();
+
+const noticeRowClass = css({
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: "1",
+});
+
+/** The version the reader shows: the commit's own (else, as missing evidence, the newest). */
+const shownRef = (artifact: ArtifactSummary, which: ArtifactWhich): ArtifactVersionRef =>
+  which === "newest" ? artifact.newest : (artifact.selected ?? artifact.newest);
+
+const copyArtifactLink = async (url: string): Promise<void> => {
+  const copied = await copyToClipboard(url);
+  toast(copied ? "Artifact link copied" : "Could not copy link");
+};
+
+/** "{text} · Open on GitHub", the button only when GitHub gave the artifact a page. */
+const GithubNotice = ({ text, webUrl }: { text: string; webUrl: string | null }): ReactNode => (
+  <Notice>
+    <span className={noticeRowClass}>
+      {text}
+      {webUrl !== null && (
+        <>
+          {" · "}
+          <Button variant="ghost" size="xs" onClick={() => openInBrowser(webUrl)}>
+            Open on GitHub
+          </Button>
+        </>
+      )}
+    </span>
+  </Notice>
+);
+
+const CloseButton = ({ onClose }: { onClose: () => void }): ReactNode => (
+  <IconButton
+    variant="ghost"
+    size="sm"
+    aria-label="Close artifact"
+    icon={<X size={16} />}
+    onClick={onClose}
+  />
+);
+
+type ContentAnswer = NonNullable<ReturnType<typeof useArtifactContent>["data"]>;
+
+/** The body of a loaded version, by its format and size. */
+const ContentBody = ({
+  data,
+  artifact,
+  version,
+}: {
+  data: ContentAnswer;
+  artifact: ArtifactSummary;
+  version: ArtifactVersionRef;
+}): ReactNode => {
+  if (data.format === "unsupported") {
+    return (
+      <GithubNotice text="This kind of artifact can't be shown here" webUrl={artifact.webUrl} />
+    );
+  }
+  if (data.tooLarge) return <GithubNotice text="Too large to show here" webUrl={artifact.webUrl} />;
+  if (data.format === "markdown") {
+    return data.body === null || data.body.trim() === "" ? (
+      <EmptyState compact>This artifact is empty.</EmptyState>
+    ) : (
+      <ArtifactMarkdown
+        key={data.fingerprint}
+        body={data.body}
+        size={version.size}
+        incarnation={incarnationOf(data)}
+      />
+    );
+  }
+  // HTML artifacts get their Source and Preview views in Task 16 (spec §5.6).
+  return null;
+};
+
+const ReaderBody = ({
+  artifact,
+  which,
+  payload,
+  onClose,
+  onShow,
+}: {
+  artifact: ArtifactSummary;
+  which: ArtifactWhich;
+  payload: ArtifactsPayload;
+  onClose: () => void;
+  onShow: (which: ArtifactWhich) => void;
+}): ReactNode => {
+  const scope = useUi((state) => state.scope);
+  const version = shownRef(artifact, which);
+  const query = useArtifactContent(scope, artifact.key, version.fingerprint);
+  const { error } = query;
+  const data = query.data?.fingerprint === version.fingerprint ? query.data : undefined;
+  const { selected, newest, webUrl } = artifact;
+  const author = version.createdBy;
+  const updated = version.updatedAt ?? version.createdAt;
+  const relation =
+    which === "selected" && selected === null
+      ? missingEvidence(artifact, payload)
+      : relationSentence(version, payload);
+  const chipRevision =
+    (version.relation === "this-commit" || version.relation === "other-commit") &&
+    version.revision !== null
+      ? version.revision
+      : null;
+  const newerBar =
+    which === "selected" && (selected === null || selected.fingerprint !== newest.fingerprint);
+
+  let content: ReactNode;
+  if (data !== undefined) {
+    content = <ContentBody data={data} artifact={artifact} version={version} />;
+  } else if (
+    error === null ||
+    (error instanceof ApiError && error.code === ARTIFACT_VERSION_GONE_CODE)
+  ) {
+    // A version gone upstream has marked the lists stale; the reader shows what they name next.
+    content = <LoadingLine text="Loading artifact…" size="sm" inline inset="sm" />;
+  } else {
+    content = (
+      <EmptyState compact>
+        <span>Couldn't load this artifact — {error.message}</span>
+        <Button onClick={() => void query.refetch()}>Retry</Button>
+      </EmptyState>
+    );
+  }
+
+  return (
+    <>
+      <div className={classes.titleRow}>
+        <div role="heading" aria-level={4} className={classes.title}>
+          {version.title}
+        </div>
+        <CloseButton onClose={onClose} />
+      </div>
+      <div className={classes.meta}>
+        <span>Added by {author?.login ?? "Unknown"}</span>
+        {author?.isBot === true && (
+          <Badge size="sm" variant="outline">
+            bot
+          </Badge>
+        )}
+        {updated !== null && <span title={exactTime(updated)}>, updated {exactDate(updated)}</span>}
+        {data !== undefined && (
+          <>
+            <span aria-hidden="true">·</span>
+            {/* The version's own number (never the newest's for older content, S9). */}
+            <span>{data.version === null ? "Version unknown" : `Version ${data.version}`}</span>
+          </>
+        )}
+      </div>
+      <div className={classes.relation}>
+        <Text as="span">{relation}</Text>
+        {chipRevision !== null && (
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-label={`Review commit ${shortOid(chipRevision)}`}
+            onClick={() => selectCommit(chipRevision)}
+          >
+            {shortOid(chipRevision)}
+          </Button>
+        )}
+      </div>
+      {webUrl !== null && (
+        <div className={classes.actions}>
+          <Button size="sm" onClick={() => void copyArtifactLink(webUrl)}>
+            Copy artifact link
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => openInBrowser(webUrl)}>
+            Open on GitHub
+          </Button>
+        </div>
+      )}
+      {newerBar && (
+        <Notice>
+          <span className={noticeRowClass}>
+            <span>
+              {newest.revision === null
+                ? "A newer version exists (no associated commit)"
+                : `A newer version exists (for ${shortOid(newest.revision)})`}
+            </span>
+            <span aria-hidden="true">·</span>
+            <Button variant="ghost" size="xs" onClick={() => onShow("newest")}>
+              View latest version
+            </Button>
+          </span>
+        </Notice>
+      )}
+      <div className={classes.content}>{content}</div>
+    </>
+  );
+};
+
+/**
+ * The reader for `summary`'s artifact, re-picked by key from `payload` (the list as it stands):
+ * a version gone upstream makes the lists read again, and the reader follows what they name; an
+ * artifact they no longer list was deleted.
+ */
+export const ArtifactReader = ({
+  summary,
+  which,
+  payload,
+  onClose,
+  onShow,
+}: {
+  summary: ArtifactSummary;
+  which: ArtifactWhich;
+  payload: ArtifactsPayload;
+  onClose: () => void;
+  onShow: (which: ArtifactWhich) => void;
+}): ReactNode => {
+  const current = payload.artifacts.find((a) => a.key === summary.key);
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
+    if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onClose();
+  };
+  return (
+    <section aria-label="Open artifact" className={classes.reader} onKeyDown={onKeyDown}>
+      {current === undefined ? (
+        <>
+          <div className={classes.titleRow}>
+            <div role="heading" aria-level={4} className={classes.title}>
+              {shownRef(summary, which).title}
+            </div>
+            <CloseButton onClose={onClose} />
+          </div>
+          <EmptyState compact>This artifact was deleted.</EmptyState>
+        </>
+      ) : (
+        <ReaderBody
+          artifact={current}
+          which={which}
+          payload={payload}
+          onClose={onClose}
+          onShow={onShow}
+        />
+      )}
+    </section>
+  );
+};

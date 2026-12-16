@@ -127,6 +127,7 @@ export const RenderedMarkdown = ({
   incarnation,
   containerRef,
   onToggleTask,
+  labelVideoLinks = false,
   ...rest
 }: {
   text: string;
@@ -135,6 +136,8 @@ export const RenderedMarkdown = ({
   containerRef: MentionHovercards["containerRef"];
   /** Saves `text` with one task ticked or unticked; answers whether it saved. */
   onToggleTask?: ((next: string) => Promise<boolean>) | undefined;
+  /** Word bare user-attachment videos as links (`MarkdownBlockOptions`); artifacts only. */
+  labelVideoLinks?: boolean;
 } & Omit<ComponentPropsWithoutRef<"div">, "ref" | "dangerouslySetInnerHTML">): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
   const repo = useCommentRepo();
@@ -143,8 +146,10 @@ export const RenderedMarkdown = ({
   const { footnoteDocId, followFootnote } = useFootnoteBlock();
   const { rendered, retryImage } = useMintedRender(
     (resolveImageUrl) =>
-      markdownBlock(text, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl),
-    [text, resolveMentionUrl, repo, webUrl, footnoteDocId],
+      markdownBlock(text, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl, {
+        labelVideoLinks,
+      }),
+    [text, resolveMentionUrl, repo, webUrl, footnoteDocId, labelVideoLinks],
     incarnation,
   );
   const retryImageRef = useRef(retryImage);

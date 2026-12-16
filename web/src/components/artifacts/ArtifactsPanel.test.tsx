@@ -230,14 +230,18 @@ describe("ArtifactsPanel", () => {
     expect(within(reader).getByText("PR summary")).toBeTruthy();
   });
 
-  it("a missing row opens its newest version", async () => {
+  it("a missing row opens its newest version, as missing evidence", async () => {
     renderPanel(
       makeArtifactsPayload([
         makeArtifact({ selected: null, newest: makeArtifactVersion({ title: "Old log" }) }),
       ]),
     );
     const reader = await screen.findByRole("region", { name: "Open artifact" });
-    expect(reader.getAttribute("data-which")).toBe("newest");
+    expect(within(reader).getByRole("heading", { name: "Old log" })).toBeTruthy();
+    expect(
+      within(reader).getByText("No version for head-sh · last published with no associated commit"),
+    ).toBeTruthy();
+    expect(within(reader).getByRole("button", { name: "View latest version" })).toBeTruthy();
   });
 
   describe("filter", () => {

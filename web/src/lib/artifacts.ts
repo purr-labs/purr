@@ -151,3 +151,72 @@ export const missingEvidence = (
   const where = revision === null ? "with no associated commit" : `for ${shortOid(revision)}`;
   return `No version for ${shortOid(payload.commit)} · last published ${where}`;
 };
+
+/**
+ * The reader's relation sentence for `ref`, judged against the list's commit (spec §5.2): GitHub's
+ * version-bar wording when the commit is the displayed head, "From {short}" for an older one.
+ */
+export const relationSentence = (ref: ArtifactVersionRef, payload: ArtifactsPayload): string => {
+  const atHead = payload.commit === payload.displayedHead;
+  if (ref.revision === null) {
+    if (ref.relation !== "this-commit") return "No associated commit";
+    return atHead ? "Current commit" : "This commit";
+  }
+  const short = shortOid(ref.revision);
+  const behind = (n: number | null): string =>
+    n === null ? "" : ` (${n} ${n === 1 ? "commit" : "commits"} behind)`;
+  const words: Record<ArtifactVersionRef["relation"], () => string> = {
+    "this-commit": () => (atHead ? "Current commit" : "This commit"),
+    "pr-wide": () => "No associated commit",
+    "other-commit": () =>
+      atHead ? `Generated on ${short}${behind(ref.commitsBehind)}` : `From ${short}`,
+    "newer-upstream": () => `For a newer push (${short}) · Refresh to review it`,
+    "unknown-commit": () => `Generated on ${short}`,
+  };
+  return words[ref.relation]();
+};
+
+/** How much of a long Markdown artifact is parsed and rendered before "Show all" (spec §5.4, S7). */
+export const ARTIFACT_MARKDOWN_PREVIEW_CHARS = 64 * 1024;
+
+/** A line that opens or closes a fence: up to three spaces, then three or more ` or ~. */
+const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/**
+ * The part of `text` the reader renders first: all of it when it is at most `limit` characters,
+ * else up to the last line break at or before `limit` (a single longer line is cut at `limit`).
+ * A fence the cut leaves open is closed with its opener's character and length, so the rest of
+ * the prefix still renders as code and nothing after it is swallowed.
+ */
+export const markdownPrefix = (
+  text: string,
+  limit: number = ARTIFACT_MARKDOWN_PREVIEW_CHARS,
+): { prefix: string; truncated: boolean } => {
+  if (text.length <= limit) return { prefix: text, truncated: false };
+  const lineEnd = text.lastIndexOf("\n", limit);
+  let cut = lineEnd > 0 ? lineEnd : limit;
+  // Never split a surrogate pair.
+  const last = text.charCodeAt(cut - 1);
+  if (lineEnd <= 0 && last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  const prefix = text.slice(0, cut);
+
+  let open: { char: string; length: number } | null = null;
+  for (const line of prefix.split("\n")) {
+    const match = FENCE_LINE_RE.exec(line);
+    if (!match) continue;
+    const run = match[1] ?? "";
+    const rest = match[2] ?? "";
+    const char = run.charAt(0);
+    if (open === null) {
+      // A backtick fence's info string may not hold a backtick.
+      if (char === "`" && rest.includes("`")) continue;
+      open = { char, length: run.length };
+    } else if (char === open.char && run.length >= open.length && rest.trim() === "") {
+      open = null;
+    }
+  }
+  return {
+    prefix: open === null ? prefix : `${prefix}\n${open.char.repeat(open.length)}`,
+    truncated: true,
+  };
+};

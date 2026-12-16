@@ -6,7 +6,7 @@ import { useState, type ReactNode } from "react";
 import { css, sva } from "styled-system/css";
 import { ARTIFACTS_UNAVAILABLE_CODE, type ArtifactSummary } from "@purr/api-types";
 
-import { Button, EmptyState, Notice, Text } from "@/ui";
+import { Button, EmptyState, Notice } from "@/ui";
 import { ApiError } from "../../api.ts";
 import { groupArtifacts } from "../../lib/artifacts.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
@@ -17,15 +17,23 @@ import { selectDescribedPr, useUi } from "../../store.ts";
 import { isResponseRefusal, patHintOf, ResponseRefusalText } from "../ResponseRefusal.tsx";
 import { LoadingLine } from "../Spinner.tsx";
 import { ArtifactList } from "./ArtifactList.tsx";
+import { ArtifactReader } from "./ArtifactReader.tsx";
 
-/** Which of a row's versions is open: the commit's own, or the newest. */
-export interface OpenArtifact {
+/**
+ * The open artifact. Which of its versions shows is derived from the row as it stands for the
+ * scope (the commit's own, else the newest as missing evidence), except after an explicit "View
+ * latest version", which holds only for the scope it was picked in. `summary` is the row as it was
+ * opened: the reader re-picks it by key from the list as it stands.
+ */
+interface OpenPick {
   key: string;
-  which: "selected" | "newest";
+  summary: ArtifactSummary;
+  /** The scope "View latest version" was picked in; null when it was not. */
+  newestIn: string | null;
 }
 
 const panelRecipe = sva({
-  slots: ["panel", "header", "title", "list", "reader"],
+  slots: ["panel", "header", "title", "list"],
   base: {
     panel: {
       display: "flex",
@@ -50,16 +58,6 @@ const panelRecipe = sva({
       paddingInline: "4",
       paddingBottom: "3",
     },
-    reader: {
-      flex: "[1 1 0]",
-      minHeight: "[0]",
-      overflowY: "auto",
-      borderTopWidth: "1px",
-      borderTopStyle: "solid",
-      borderTopColor: "hairline",
-      paddingBlock: "4",
-      paddingInline: "5",
-    },
   },
 });
 
@@ -72,28 +70,8 @@ const truncatedClass = css({
   gap: "1",
 });
 
-const defaultOpen = (artifacts: readonly ArtifactSummary[]): OpenArtifact | null => {
-  const first = groupArtifacts(artifacts)[0]?.items[0];
-  return first ? { key: first.key, which: first.selected ? "selected" : "newest" } : null;
-};
-
-/** Where a row's version opens. Task 15's reader replaces this. */
-const OpenArtifactRegion = ({
-  artifact,
-  which,
-}: {
-  artifact: ArtifactSummary;
-  which: OpenArtifact["which"];
-}): ReactNode => {
-  const version = which === "selected" ? (artifact.selected ?? artifact.newest) : artifact.newest;
-  return (
-    <section aria-label="Open artifact" data-which={which} className={classes.reader}>
-      <Text as="div" weight="semibold">
-        {version.title}
-      </Text>
-    </section>
-  );
-};
+const defaultOpen = (artifacts: readonly ArtifactSummary[]): ArtifactSummary | null =>
+  groupArtifacts(artifacts)[0]?.items[0] ?? null;
 
 export const ArtifactsPanel = (): ReactNode => {
   const scope = useUi((state) => state.scope);
@@ -101,14 +79,15 @@ export const ArtifactsPanel = (): ReactNode => {
   const webUrl = useWebUrl();
   // The panel shows only while its tab does, so the scope's list is read only then.
   const query = useArtifacts(scope, true);
-  const [chosen, setChosen] = useState<OpenArtifact | null>(null);
+  // null until the first list names a default; "closed" after Close, until a row is opened.
+  const [pick, setPick] = useState<OpenPick | "closed" | null>(null);
 
   const artifactsPage = pr ? webUrl?.(`${prPagePath(pr)}/artifacts`) : undefined;
   const { data, error } = query;
   const code = error instanceof ApiError ? error.code : undefined;
 
   let body: ReactNode;
-  let open: { artifact: ArtifactSummary; which: OpenArtifact["which"] } | null = null;
+  let open: OpenPick | null = null;
   if (code === ARTIFACTS_UNAVAILABLE_CODE) {
     body = <EmptyState compact>Artifacts aren't available for this repository</EmptyState>;
   } else if (isResponseRefusal(error)) {
@@ -136,11 +115,19 @@ export const ArtifactsPanel = (): ReactNode => {
   } else {
     // An answer that failed to refresh (offline, say) keeps its rows: the app's offline
     // indicator says they may be stale.
-    const target =
-      (chosen !== null && data.artifacts.some((a) => a.key === chosen.key) ? chosen : null) ??
-      defaultOpen(data.artifacts);
-    const artifact = target ? data.artifacts.find((a) => a.key === target.key) : undefined;
-    if (target && artifact) open = { artifact, which: target.which };
+    if (pick === null) {
+      // The tab opens on the first artifact of the top group (spec §5.4), and it stays open
+      // through later answers: one deleted upstream says so rather than another opening in its
+      // place. Set while rendering, as React's "adjusting state when a prop changes" pattern does.
+      const first = defaultOpen(data.artifacts);
+      if (first !== null) setPick({ key: first.key, summary: first, newestIn: null });
+    } else if (pick !== "closed") {
+      if (pick.newestIn !== null && pick.newestIn !== scope) {
+        // A "View latest version" pick lasts only for the scope it was made in.
+        setPick({ ...pick, newestIn: null });
+      }
+      open = pick;
+    }
     body = (
       <>
         {data.truncated && (
@@ -165,15 +152,25 @@ export const ArtifactsPanel = (): ReactNode => {
         ) : (
           <ArtifactList
             payload={data}
-            openKey={open?.artifact.key ?? null}
-            onOpen={(picked) =>
-              setChosen({ key: picked.key, which: picked.selected ? "selected" : "newest" })
-            }
+            openKey={open?.key ?? null}
+            onOpen={(picked) => setPick({ key: picked.key, summary: picked, newestIn: null })}
           />
         )}
       </>
     );
   }
+
+  const shown = open;
+  const reader =
+    shown !== null && data !== undefined ? (
+      <ArtifactReader
+        summary={shown.summary}
+        which={shown.newestIn === scope ? "newest" : "selected"}
+        payload={data}
+        onClose={() => setPick("closed")}
+        onShow={(which) => setPick({ ...shown, newestIn: which === "newest" ? scope : null })}
+      />
+    ) : null;
 
   return (
     <section aria-label="Artifacts" data-artifacts-panel="" className={classes.panel}>
@@ -183,7 +180,7 @@ export const ArtifactsPanel = (): ReactNode => {
         </div>
       </header>
       <div className={classes.list}>{body}</div>
-      {open && <OpenArtifactRegion artifact={open.artifact} which={open.which} />}
+      {reader}
     </section>
   );
 };

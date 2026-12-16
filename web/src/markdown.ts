@@ -808,7 +808,46 @@ interface MarkdownParserOptions {
   resolveMention?: (login: string) => string | undefined;
   /** The repository bare `#123` references name (`owner/name`). */
   repo?: string;
+  /** Word a bare user-attachment video link as "Video · Open on GitHub" (artifacts, spec §5.5). */
+  labelVideoLinks?: boolean;
 }
+
+/**
+ * A GitHub user-attachment upload that is not an image: GitHub writes an uploaded video into the
+ * Markdown as its bare asset URL (an image is written as an `<img>`), so a bare asset link with no
+ * extension, or a video one, is a video.
+ */
+const USER_ATTACHMENT_VIDEO_RE =
+  /^https:\/\/github\.com\/user-attachments\/assets\/[\w-]+(?:\.(?:mp4|mov|webm))?(?:[?#].*)?$/i;
+
+/** What a user-attachment video reads as until purr can play it (spec §5.5, milestone 2). */
+export const VIDEO_LINK_TEXT = "Video · Open on GitHub";
+
+/**
+ * Words an autolinked (bare or `<…>`) user-attachment video as `VIDEO_LINK_TEXT`. The link and
+ * its href are untouched: purr never embeds the video, and a link the author wrote words of their
+ * own for keeps them.
+ */
+const labelVideoLinksPlugin = (md: MarkdownItInstance): void => {
+  md.core.ruler.push("label_video_links", (state: StateCore): void => {
+    for (const block of state.tokens) {
+      const children = block.children;
+      if (block.type !== "inline" || !children) continue;
+      for (let i = 0; i < children.length; i++) {
+        const open = children[i]!;
+        if (open.type !== "link_open") continue;
+        if (open.markup !== "linkify" && open.markup !== "autolink") continue;
+        if (!USER_ATTACHMENT_VIDEO_RE.test(String(open.attrGet("href") ?? ""))) continue;
+        let close = i + 1;
+        while (close < children.length && children[close]!.type !== "link_close") close++;
+        if (close >= children.length) continue;
+        const text = new state.Token("text", "", 0);
+        text.content = VIDEO_LINK_TEXT;
+        children.splice(i + 1, close - i - 1, text);
+      }
+    }
+  });
+};
 
 /**
  * Footnote ids follow GitHub's body_html shape, `user-content-fn-<n>-<doc>` and
@@ -956,6 +995,7 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
   if (isFileMode) {
     md.use(headingSlugsPlugin);
   }
+  if (options.labelVideoLinks) labelVideoLinksPlugin(md);
 
   return md;
 };
@@ -975,6 +1015,7 @@ const renderComment = (
   resolveImageUrl?: (url: string) => string | null,
   repo?: string,
   webUrl?: WebUrlBuilder,
+  blockOptions: MarkdownBlockOptions = {},
 ): MarkdownRendered => {
   if (!text) return { html: "", fences: [] };
 
@@ -984,7 +1025,13 @@ const renderComment = (
     resolveUrl ?? ((login: string) => resolveMentionUrl(login, NO_PARTICIPANT_KINDS, webUrl));
   const fences: MarkdownFence[] = [];
   const imgNonce = `${++parserImgNonceSeq}-${Math.random().toString(36).slice(2)}`;
-  const md = createMarkdownParser({ mode: "comment", webUrl, resolveMention, repo });
+  const md = createMarkdownParser({
+    mode: "comment",
+    webUrl,
+    resolveMention,
+    repo,
+    labelVideoLinks: blockOptions.labelVideoLinks,
+  });
   // Raw-HTML decoration rides the sanitizer's element walk (see
   // `decorateRawElement`), so there is no second parse of the document here.
   const untrustedHtml = md.render(text, {
@@ -1008,6 +1055,12 @@ const renderComment = (
   }
 };
 
+/** How one surface's blocks differ from a comment's. */
+export interface MarkdownBlockOptions {
+  /** See `MarkdownParserOptions.labelVideoLinks`. */
+  labelVideoLinks?: boolean;
+}
+
 /**
  * Renders one block of content on a page (a comment, a suggestion's prose, a
  * check's output, an artifact) as safe HTML. `footnoteDocId` names that block's
@@ -1022,8 +1075,9 @@ export const markdownBlock = (
   resolveImageUrl?: (url: string) => string | null,
   repo?: string,
   webUrl?: WebUrlBuilder,
+  blockOptions?: MarkdownBlockOptions,
 ): MarkdownRendered =>
-  renderComment(text, footnoteDocId, resolveUrl, resolveImageUrl, repo, webUrl);
+  renderComment(text, footnoteDocId, resolveUrl, resolveImageUrl, repo, webUrl, blockOptions);
 
 /**
  * `markdownBlock` for a render with no block identity (tests, one-off string

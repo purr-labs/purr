@@ -4,11 +4,14 @@ import type { ArtifactRelation } from "@purr/api-types";
 import { makeArtifact, makeArtifactVersion, makeArtifactsPayload } from "../test/fixtures.tsx";
 import {
   ARTIFACT_GROUP_LABELS,
+  ARTIFACT_MARKDOWN_PREVIEW_CHARS,
   artifactAuthors,
   filterArtifacts,
   groupArtifacts,
+  markdownPrefix,
   missingEvidence,
   relationPill,
+  relationSentence,
   shortOid,
 } from "./artifacts.ts";
 
@@ -126,5 +129,82 @@ describe("missingEvidence", () => {
 describe("shortOid", () => {
   it("is seven characters", () => {
     expect(shortOid(OLD)).toBe("0ef5e5f");
+  });
+});
+
+describe("relationSentence", () => {
+  const atHead = makeArtifactsPayload([], { commit: HEAD, displayedHead: HEAD });
+  const older = makeArtifactsPayload([], { commit: C, displayedHead: HEAD });
+  const behind = (n: number | null) =>
+    makeArtifactVersion({ relation: "other-commit", revision: OLD, commitsBehind: n });
+
+  it("relationSentence: '(3 commits behind)', '(1 commit behind)', newer push, unknown", () => {
+    expect(relationSentence(behind(3), atHead)).toBe("Generated on 0ef5e5f (3 commits behind)");
+    expect(relationSentence(behind(1), atHead)).toBe("Generated on 0ef5e5f (1 commit behind)");
+    expect(relationSentence(at("newer-upstream"), atHead)).toBe(
+      "For a newer push (0ef5e5f) · Refresh to review it",
+    );
+    expect(relationSentence(at("unknown-commit"), atHead)).toBe("Generated on 0ef5e5f");
+  });
+
+  it("an unknown count omits it; an older commit reads 'From'", () => {
+    expect(relationSentence(behind(null), atHead)).toBe("Generated on 0ef5e5f");
+    expect(relationSentence(behind(3), older)).toBe("From 0ef5e5f");
+  });
+
+  it("the commit's own version and a PR-wide one", () => {
+    expect(relationSentence(at("this-commit", { revision: HEAD }), atHead)).toBe("Current commit");
+    expect(relationSentence(at("this-commit", { revision: C }), older)).toBe("This commit");
+    expect(relationSentence(at("pr-wide", { revision: null }), atHead)).toBe(
+      "No associated commit",
+    );
+  });
+});
+
+describe("markdownPrefix", () => {
+  it("markdownPrefix returns short text whole", () => {
+    expect(markdownPrefix("# Title\n\nbody\n", 64)).toEqual({
+      prefix: "# Title\n\nbody\n",
+      truncated: false,
+    });
+    const exact = "x".repeat(10);
+    expect(markdownPrefix(exact, 10)).toEqual({ prefix: exact, truncated: false });
+  });
+
+  it("markdownPrefix cuts at a line and closes an open fence", () => {
+    const text = ["intro", "````ts", "const a = 1;", "```", "const b = 2;", "````", "after"].join(
+      "\n",
+    );
+    // The limit falls inside "const b = 2;": the cut is at the line before it, inside the
+    // four-backtick fence (the inner ``` does not close it).
+    const limit = text.indexOf("const b") + 3;
+    expect(markdownPrefix(text, limit)).toEqual({
+      prefix: ["intro", "````ts", "const a = 1;", "```", "````"].join("\n"),
+      truncated: true,
+    });
+  });
+
+  it("a tilde fence is closed with tildes; a closed fence gets nothing", () => {
+    const tilde = ["~~~", "one", "two", "three"].join("\n");
+    expect(markdownPrefix(tilde, tilde.indexOf("three") + 1).prefix).toBe(
+      ["~~~", "one", "two", "~~~"].join("\n"),
+    );
+    const closed = ["```", "a", "```", "tail line"].join("\n");
+    expect(markdownPrefix(closed, closed.indexOf("tail") + 2).prefix).toBe(
+      ["```", "a", "```"].join("\n"),
+    );
+  });
+
+  it("a single line longer than the limit is cut at the limit", () => {
+    expect(markdownPrefix("y".repeat(20), 8)).toEqual({ prefix: "y".repeat(8), truncated: true });
+  });
+
+  it("the default limit is 64 KiB of characters", () => {
+    expect(ARTIFACT_MARKDOWN_PREVIEW_CHARS).toBe(64 * 1024);
+    const line = `${"z".repeat(1023)}\n`;
+    const { prefix, truncated } = markdownPrefix(line.repeat(100));
+    expect(truncated).toBe(true);
+    expect(prefix.length).toBeLessThanOrEqual(ARTIFACT_MARKDOWN_PREVIEW_CHARS);
+    expect(prefix).toBe(line.repeat(64).slice(0, -1));
   });
 });
