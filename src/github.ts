@@ -7067,7 +7067,13 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       updatePullRequestBranch,
       rebaseStack: async (repo: string, input: StackRebaseInput) =>
         rebaseGitHubStack(
-          { account, scope: clientOptions.scope, lease: await getLease(), graphql: boundGraphql },
+          {
+            account,
+            scope: clientOptions.scope,
+            lease: await getLease(),
+            graphql: boundGraphql,
+            mergeBaseFor,
+          },
           repo,
           input,
         ),

@@ -254,6 +254,11 @@ void test("a parent advanced normally after a previous cascade uses the new shar
   git("switch", "-q", "lower");
   layers[0]!.headOid = commit("later", "new change");
   git("switch", "-q", "main");
+  // GitHub still knows the old fork even though neither branch contains the old parent.
+  gh.respondWhen(
+    `/compare/${lower}...${layers[1]!.headOid}`,
+    JSON.stringify({ merge_base_commit: { sha: git("rev-parse", "main^") } }),
+  );
   answerHistory(gh, "PR2", rewrite(lower, rewritten));
   assert.deepEqual(await run(), [2]);
   assert.equal(git("rev-parse", "upper^"), layers[0]!.headOid);
@@ -353,15 +358,21 @@ ${i === 0 ? "from " + from + "\n" : ""}
   assert.equal(git("rev-parse", "lower^"), trunk);
 });
 
-void test("a rewritten trunk cannot reintroduce discarded work into the bottom PR", async (t) => {
-  const { git, commit, run, layers, gh, lower, trunk } = await fixture(t);
-  // The lower tip is now the old trunk. Neither PR owns its files.
+// Treat the original lower tip as the displaced trunk. Neither PR owns its files.
+const rewrittenTrunk = async (t: TestContext) => {
+  const f = await fixture(t);
+  const { git, layers, commit } = f;
   git("switch", "-q", "lower");
   layers[0]!.headOid = commit("first", "bottom change");
   git("switch", "-q", "upper");
   git("reset", "--hard", layers[0]!.headOid);
   layers[1]!.headOid = commit("second", "top change");
   git("switch", "-q", "main");
+  return f;
+};
+
+void test("a rewritten trunk cannot reintroduce discarded work into the bottom PR", async (t) => {
+  const { git, run, gh, lower, trunk } = await rewrittenTrunk(t);
   answerHistory(gh, "PR1", rewrite(lower, trunk, "main"));
   assert.deepEqual(await run(), [1, 2]);
   assert.equal(git("diff", "--name-only", "main..lower"), "first");
@@ -415,27 +426,19 @@ void test("a hook rejecting the atomic push is a definite refusal", async (t) =>
 });
 
 void test("a trunk rewind followed by ordinary commits cannot silently restore the dropped files", async (t) => {
-  const { git, run, lower, trunk, gh, commit, layers, pushes } = await fixture(t);
-  git("switch", "-q", "lower");
-  layers[0]!.headOid = commit("first", "bottom change");
-  git("switch", "-q", "upper");
-  git("reset", "--hard", layers[0]!.headOid);
-  layers[1]!.headOid = commit("second", "top change");
-  git("switch", "-q", "main");
+  const { git, run, lower, trunk, gh, pushes } = await rewrittenTrunk(t);
   answerHistory(gh, "PR1", rewrite(lower, git("rev-parse", trunk + "^"), "main"));
   await assert.rejects(run(), { code: "not_mergeable", failedAt: 1 });
   assert.deepEqual(pushes, []);
 });
 
 void test("a shared rewind target cannot hide a displaced trunk tip across a missing intermediate", async (t) => {
-  const { git, run, lower, gh, commit, layers, pushes } = await fixture(t);
-  git("switch", "-q", "lower");
-  layers[0]!.headOid = commit("first", "bottom change");
-  git("switch", "-q", "upper");
-  git("reset", "--hard", layers[0]!.headOid);
-  layers[1]!.headOid = commit("second", "top change");
-  git("switch", "-q", "main");
+  const { git, run, lower, gh, layers, pushes } = await rewrittenTrunk(t);
   const missing = "e".repeat(40);
+  gh.respondWhen(
+    `/compare/${missing}...${layers[0]!.headOid}`,
+    JSON.stringify({ merge_base_commit: { sha: git("rev-parse", "main^") } }),
+  );
   answerHistory(
     gh,
     "PR1",
@@ -445,3 +448,17 @@ void test("a shared rewind target cannot hide a displaced trunk tip across a mis
   await assert.rejects(run(), { code: "not_mergeable", failedAt: 1 });
   assert.deepEqual(pushes, []);
 });
+
+for (const known of [true, false]) {
+  void test(`a rewind from an unfetched trunk tip cannot revive earlier trunk work (historical comparison ${known ? "available" : "missing"})`, async (t) => {
+    const { git, run, lower, gh, layers, pushes } = await rewrittenTrunk(t);
+    const missing = "d".repeat(40);
+    answerHistory(gh, "PR1", rewrite(missing, git("rev-parse", "main^"), "main"));
+    gh.respondWhen(
+      `/compare/${missing}...${layers[0]!.headOid}`,
+      JSON.stringify(known ? { merge_base_commit: { sha: lower } } : {}),
+    );
+    await assert.rejects(run(), { code: "not_mergeable", failedAt: 1 });
+    assert.deepEqual(pushes, []);
+  });
+}

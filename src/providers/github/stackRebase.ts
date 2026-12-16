@@ -68,6 +68,7 @@ function unknownBase(layer: MergeStackLayer) {
 async function layerBase(
   git: StackGit,
   writer: StackWriter,
+  repo: string,
   layer: MergeStackLayer,
   base: string,
   parentCutoff: string | undefined,
@@ -97,16 +98,19 @@ async function layerBase(
       throw unknownBase(layer);
     }
 
-    // A force-pushed intermediate tip may be absent from all fetched
-    // refs. Its absence cannot disprove an earlier rewind.
-    const hasOldTip =
-      (await git.raw("cat-file", "-e", before + "^{commit}")).status === 0 &&
-      (await git.contains(head, before));
+    const present = (await git.raw("cat-file", "-e", before + "^{commit}")).status === 0;
     if (history === "shared") {
-      if (hasOldTip && !(await git.contains(base, before))) throw unknownBase(layer);
+      // An old base can have advanced past the child's fork before
+      // being rewound. Check *all* their shared work, not just its tip.
+      const fork = present
+        ? await git.run("merge-base", "--all", head, before)
+        : await writer.mergeBaseFor(repo, before, head);
+      if (!fork || !oidPattern.test(fork) || !(await git.contains(base, fork)))
+        throw unknownBase(layer);
       continue;
     }
-    if (hasOldTip) return before;
+    // Only exact event links can bridge intermediate tips gone from Git.
+    if (present && (await git.contains(head, before))) return before;
     history = { expected: before };
   }
   if (typeof history === "object") throw unknownBase(layer);
@@ -179,7 +183,7 @@ export function rebaseGitHubStack(
     const tips = [trunk, ...layers.map((layer) => layer.headOid)];
     const plan: { layer: MergeStackLayer; cutoff: string }[] = [];
     for (const [i, layer] of layers.entries()) {
-      const cutoff = await layerBase(git, writer, layer, tips[i]!, plan.at(-1)?.cutoff);
+      const cutoff = await layerBase(git, writer, repo, layer, tips[i]!, plan.at(-1)?.cutoff);
       plan.push({ layer, cutoff });
     }
     const updates: StackUpdate[] = [];

@@ -15,7 +15,9 @@ import {
   type MergeStackLayer,
 } from "../operations.ts";
 
-export type StackWriter = Pick<GitHub, "account" | "scope" | "graphql"> & { lease: Lease };
+export type StackWriter = Pick<GitHub, "account" | "scope" | "graphql" | "mergeBaseFor"> & {
+  lease: Lease;
+};
 export const oidPattern = /^[a-f0-9]{40}$/;
 const branch = (name: string) => `refs/heads/${name}`;
 
