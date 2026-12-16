@@ -1,7 +1,7 @@
 // The Artifacts tab's rows: a compact filter bar (name, format, author) above the commit-aware
 // groups. Every relation and selection is the server's (spec §5.2); the rows only word it.
 
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, FileCode, FileQuestion, FileText } from "lucide-react";
 import { css, sva } from "styled-system/css";
 import type {
@@ -167,24 +167,33 @@ export const ArtifactByline = ({ version }: { version: ArtifactVersionRef }): Re
 };
 
 /**
- * A row's relation words (its pill, its missing-evidence line). While the list is another commit's
- * answer standing in (its container `aria-busy`), they are muted by this rule alone: the busy state
- * lives on the container, so a step that only makes the list busy re-renders no row.
+ * What a row judged against another commit's list shows while this commit's list loads: the
+ * relation words, muted and marked `data-stale`, until the scope's own answer arrives.
  */
-const judgedClass = css({ "[aria-busy=true] &": { opacity: "[0.55]" } });
+const staleClass = css({ opacity: "[0.55]" });
 
-/** One row; memoized, so the list's busy state (on its container) never re-renders it. */
-const ArtifactRow = memo(function ArtifactRow({
+const Judged = ({ stale, children }: { stale: boolean; children: ReactNode }): ReactNode =>
+  stale ? (
+    <span data-stale="" className={staleClass}>
+      {children}
+    </span>
+  ) : (
+    children
+  );
+
+const ArtifactRow = ({
   artifact,
   payload,
+  stale,
   open,
   onOpen,
 }: {
   artifact: ArtifactSummary;
   payload: ArtifactsPayload;
+  stale: boolean;
   open: boolean;
   onOpen: (artifact: ArtifactSummary) => void;
-}): ReactNode {
+}): ReactNode => {
   const author = artifactAuthor(artifact);
   const missing = missingEvidence(artifact, payload);
   return (
@@ -201,9 +210,9 @@ const ArtifactRow = memo(function ArtifactRow({
           <span className={classes.rowTop}>
             <FormatIcon format={artifact.format} />
             <span className={titleClass}>{artifactTitle(artifact)}</span>
-            <span data-judged="" className={judgedClass}>
+            <Judged stale={stale}>
               <Pill>{relationPill(shownVersion(artifact), payload)}</Pill>
-            </span>
+            </Judged>
           </span>
           {(author !== null || missing !== null) && (
             <span className={classes.rowMeta}>
@@ -214,9 +223,9 @@ const ArtifactRow = memo(function ArtifactRow({
                 </Badge>
               )}
               {missing !== null && (
-                <span data-judged="" className={judgedClass}>
-                  {missing}
-                </span>
+                <Judged stale={stale}>
+                  <span>{missing}</span>
+                </Judged>
               )}
             </span>
           )}
@@ -224,7 +233,7 @@ const ArtifactRow = memo(function ArtifactRow({
       </ListRow>
     </li>
   );
-});
+};
 
 const AuthorFilter = ({
   authors,
@@ -341,6 +350,7 @@ export const ArtifactList = ({
                     key={artifact.key}
                     artifact={artifact}
                     payload={payload}
+                    stale={stale}
                     open={artifact.key === openKey}
                     onOpen={onOpen}
                   />

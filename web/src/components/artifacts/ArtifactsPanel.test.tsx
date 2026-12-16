@@ -284,9 +284,7 @@ describe("ArtifactsPanel", () => {
     await waitFor(() => expect(fetch).toHaveBeenCalled());
     expect(list.getAttribute("aria-busy")).toBe("true");
     const rowButton = screen.getByRole("button", { name: /Guide/ });
-    // The busy state lives on the list's container; the row's relation words are muted from it.
-    const pill = within(rowButton).getByText("Outdated").closest("[data-judged]");
-    expect(pill?.closest('[aria-busy="true"]')).toBe(list);
+    expect(within(rowButton).getByText("Outdated").closest("[data-stale]")).not.toBeNull();
     const reader = screen.getByRole("region", { name: "Open artifact" });
     expect(
       within(reader)
@@ -300,7 +298,7 @@ describe("ArtifactsPanel", () => {
     });
     expect(list.getAttribute("aria-busy")).toBeNull();
     expect(document.querySelector("[data-stale]")).toBeNull();
-    expect(within(rowButton).getByText("From 0ef5e5f").closest('[aria-busy="true"]')).toBeNull();
+    expect(within(rowButton).getByText("From 0ef5e5f")).toBeTruthy();
   });
 
   it("another PR's rows never stand in while its own list loads", async () => {
