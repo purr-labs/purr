@@ -596,6 +596,115 @@ describe("ArtifactHtml", () => {
     expect(frame.style.colorScheme).toBe("dark");
     expect(frameOf()).toBe(frame);
   });
+
+  describe("the backdrop behind the frame (Chrome's, in every engine)", () => {
+    const report = (frame: HTMLIFrameElement, scheme: string, prefersDark: boolean): void =>
+      post(frame.contentWindow, { type: "purr-artifact-scheme", scheme, prefersDark });
+    const backdropOf = (frame: HTMLIFrameElement): string | null =>
+      frame.getAttribute("data-frame-backdrop");
+
+    it("before any report the document counts as light: a light backdrop in dark purr only", () => {
+      useTheme.setState({ effective: "dark" });
+      renderHtml();
+      const frame = showPreview();
+      expect(backdropOf(frame)).toBe("light");
+      act(() => useTheme.setState({ effective: "light" }));
+      expect(backdropOf(frame)).toBeNull();
+      expect(frameOf()).toBe(frame);
+    });
+
+    // [declared scheme, frame prefers dark, purr's theme, backdrop]
+    const pairings: [string, boolean, "light" | "dark", string | null][] = [
+      ["normal", false, "dark", "light"],
+      ["normal", true, "dark", "light"],
+      ["normal", false, "light", null],
+      ["light only", true, "dark", "light"],
+      ["light dark", true, "dark", null],
+      ["dark light", true, "dark", null],
+      // WebKitGTK: the frame follows the OS, so a dark-capable document can be light in dark purr.
+      ["light dark", false, "dark", "light"],
+      ["light dark", false, "light", null],
+      // ...and dark in light purr: Chrome paints the dark Canvas behind it.
+      ["light dark", true, "light", "dark"],
+      ["dark", false, "dark", null],
+      ["dark", false, "light", "dark"],
+      ["dark only", true, "light", "dark"],
+      ["garbage", true, "dark", "light"],
+    ];
+    for (const [scheme, prefersDark, theme, backdrop] of pairings) {
+      it(`"${scheme}", prefers ${prefersDark ? "dark" : "light"}, purr ${theme}: ${String(backdrop)}`, () => {
+        useTheme.setState({ effective: theme });
+        renderHtml();
+        const frame = showPreview();
+        report(frame, scheme, prefersDark);
+        expect(backdropOf(frame)).toBe(backdrop);
+      });
+    }
+
+    it("follows new reports and purr's theme without remounting", () => {
+      useTheme.setState({ effective: "dark" });
+      const { onClose } = renderHtml();
+      const frame = showPreview();
+      report(frame, "light dark", true);
+      expect(backdropOf(frame)).toBeNull();
+      act(() => useTheme.setState({ effective: "light" }));
+      expect(backdropOf(frame)).toBe("dark");
+      report(frame, "light dark", false);
+      expect(backdropOf(frame)).toBeNull();
+      act(() => useTheme.setState({ effective: "dark" }));
+      expect(backdropOf(frame)).toBe("light");
+      expect(frameOf()).toBe(frame);
+      // A report is no link and no Escape: nothing shows, opens, navigates or closes.
+      expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+      expect(followCommentLinkTarget).not.toHaveBeenCalled();
+      expect(openInBrowser).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("ignores another window's report and a malformed one", () => {
+      useTheme.setState({ effective: "dark" });
+      renderHtml();
+      const frame = showPreview();
+      post(null, { type: "purr-artifact-scheme", scheme: "dark", prefersDark: true });
+      post(window, { type: "purr-artifact-scheme", scheme: "dark", prefersDark: true });
+      post(frame.contentWindow, { type: "purr-artifact-scheme", scheme: "dark" });
+      expect(backdropOf(frame)).toBe("light");
+    });
+
+    it("a new frame starts again from the light default", () => {
+      useTheme.setState({ effective: "dark" });
+      const view = renderHtml();
+      report(showPreview(), "dark", false);
+      expect(backdropOf(frameOf())).toBeNull();
+      view.rerender(
+        <ArtifactHtml name="Visual diff" source={SOURCE} previewToken="tok-2" onClose={vi.fn()} />,
+      );
+      expect(backdropOf(frameOf())).toBe("light");
+    });
+
+    it("Reload after navigating away starts again from the light default", () => {
+      useTheme.setState({ effective: "dark" });
+      renderHtml();
+      const frame = showPreview();
+      report(frame, "dark", false);
+      fireEvent.load(frame);
+      fireEvent.load(frame);
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      expect(backdropOf(frameOf())).toBe("light");
+    });
+
+    it("the expanded frame gets its own backdrop from its own reports", async () => {
+      useTheme.setState({ effective: "dark" });
+      renderHtml();
+      report(showPreview(), "dark", false);
+      fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+      const sheet = await screen.findByRole("dialog", { name: "HTML preview: Visual diff" });
+      const expanded = within(sheet).getByTitle<HTMLIFrameElement>("Artifact: Visual diff");
+      expect(backdropOf(expanded)).toBe("light");
+      report(expanded, "dark only", false);
+      expect(backdropOf(expanded)).toBeNull();
+    });
+  });
 });
 
 describe("ArtifactHtml in the reader", () => {

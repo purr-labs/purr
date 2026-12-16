@@ -9,7 +9,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Maximize2, Settings } from "lucide-react";
-import { css } from "styled-system/css";
+import { css, cva } from "styled-system/css";
 import { MAX_HIGHLIGHT_SNIPPET_CHARS } from "@purr/api-types";
 
 import {
@@ -27,6 +27,7 @@ import {
   FRAME_ALLOW,
   frameLinkAction,
   parseFrameMessage,
+  type ColorScheme,
   type FrameLinkAction,
 } from "../../lib/artifacts.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
@@ -89,13 +90,29 @@ const frameBoxClass = css({
   height: "[70vh]",
 });
 
-/** A frame fills its box: Preview's in the reader, or the Expand sheet's body. */
-const frameClass = css({
-  display: "block",
-  flex: "[1 1 0]",
-  width: "full",
-  minHeight: "[0]",
-  borderWidth: "0",
+/**
+ * A frame fills its box: Preview's in the reader, or the Expand sheet's body. Its backdrop is the
+ * one Chrome paints behind a document whose used colour scheme differs from the frame element's
+ * (purr's theme): that scheme's Canvas, opaque. WebKit paints none, so an undeclared document's
+ * black text would land on purr's dark panel; purr paints it in every engine (spec §5.6). It sits
+ * behind the document, not on its root, so the author's styles (a body background's propagation
+ * to the viewport included) are untouched.
+ */
+const frameRecipe = cva({
+  base: {
+    display: "block",
+    flex: "[1 1 0]",
+    width: "full",
+    minHeight: "[0]",
+    borderWidth: "0",
+  },
+  variants: {
+    backdrop: {
+      none: {},
+      light: { background: "frameCanvas.light" },
+      dark: { background: "frameCanvas.dark" },
+    },
+  },
 });
 
 const framePlaceholderClass = css({
@@ -150,18 +167,28 @@ const HtmlSource = ({ source }: { source: string }): ReactNode => {
 const GuardedFrame = ({
   src,
   title,
-  className,
   frameRef,
 }: {
   src: string;
   title: string;
-  className: string;
   frameRef: RefObject<HTMLIFrameElement | null>;
 }): ReactNode => {
   const colorScheme = useTheme((state) => state.effective);
   const [generation, setGeneration] = useState(0);
   const [navigatedAway, setNavigatedAway] = useState(false);
+  // The document's used scheme, as its helper reports it; light until then (most declare none),
+  // so a dark-capable document drops the backdrop once it reports.
+  const [documentScheme, setDocumentScheme] = useState<ColorScheme>("light");
   const loads = useRef(0);
+  useEffect(() => {
+    const listener = (event: MessageEvent): void => {
+      const message = parseFrameMessage(event, frameRef.current?.contentWindow ?? null);
+      if (message?.type === "scheme") setDocumentScheme(message.scheme);
+    };
+    window.addEventListener("message", listener);
+    return () => window.removeEventListener("message", listener);
+  }, [frameRef]);
+  const backdrop = documentScheme === colorScheme ? "none" : documentScheme;
   if (navigatedAway) {
     return (
       <Notice>
@@ -173,6 +200,7 @@ const GuardedFrame = ({
             size="sm"
             onClick={() => {
               loads.current = 0;
+              setDocumentScheme("light");
               setNavigatedAway(false);
               setGeneration((value) => value + 1);
             }}
@@ -192,7 +220,8 @@ const GuardedFrame = ({
       referrerPolicy="no-referrer"
       title={title}
       src={src}
-      className={className}
+      className={frameRecipe({ backdrop })}
+      data-frame-backdrop={backdrop === "none" ? undefined : backdrop}
       // A per-render value, so on the element: the artifact's `prefers-color-scheme` follows purr's
       // theme, and a theme change reaches an open frame without reloading it (spec §5.6).
       style={{ colorScheme }}
@@ -285,7 +314,8 @@ export const ArtifactHtml = ({
     const message =
       parseFrameMessage(event, inlineFrame.current?.contentWindow ?? null) ??
       parseFrameMessage(event, sheetFrame.current?.contentWindow ?? null);
-    if (message === null) return;
+    // A scheme report is the frame's own (`GuardedFrame`).
+    if (message === null || message.type === "scheme") return;
     if (message.type === "escape") {
       if (expanded) setExpanded(false);
       else onClose();
@@ -385,13 +415,7 @@ export const ArtifactHtml = ({
             </div>
           ) : (
             src !== null && (
-              <GuardedFrame
-                key={src}
-                src={src}
-                title={title}
-                className={frameClass}
-                frameRef={inlineFrame}
-              />
+              <GuardedFrame key={src} src={src} title={title} frameRef={inlineFrame} />
             )
           )}
         </div>
@@ -411,15 +435,7 @@ export const ArtifactHtml = ({
             F6) to leave the preview.
           </Text>
           {expanded && stripNode}
-          {src !== null && (
-            <GuardedFrame
-              key={src}
-              src={src}
-              title={title}
-              className={frameClass}
-              frameRef={sheetFrame}
-            />
-          )}
+          {src !== null && <GuardedFrame key={src} src={src} title={title} frameRef={sheetFrame} />}
         </div>
       </Sheet>
     </div>

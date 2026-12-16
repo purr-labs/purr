@@ -298,6 +298,10 @@ export default defineConfig({
         },
         occurrence: { value: "var(--occurrence-bg)" },
         backdrop: { value: "var(--backdrop)" },
+        frameCanvas: {
+          light: { value: "var(--frame-canvas-light)" },
+          dark: { value: "var(--frame-canvas-dark)" },
+        },
         pillBg: { value: "var(--pill-bg)" },
         commentPin: {
           bg: { value: "var(--comment-pin-bg)" },

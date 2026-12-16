@@ -288,6 +288,68 @@ describe("parseFrameMessage", () => {
     }
   });
 
+  const scheme = (value: unknown, prefersDark: unknown = false) => ({
+    type: "purr-artifact-scheme",
+    scheme: value,
+    prefersDark,
+  });
+
+  it("reads a scheme report as the document's used scheme", () => {
+    const used = (value: unknown, prefersDark = false) =>
+      parseFrameMessage(from(frame, scheme(value, prefersDark)), frame);
+    // Declared only dark: dark whatever the frame prefers.
+    for (const value of ["dark", "dark only", "only dark"]) {
+      expect(used(value)).toEqual({ type: "scheme", scheme: "dark" });
+      expect(used(value, true)).toEqual({ type: "scheme", scheme: "dark" });
+    }
+    // Dark-capable: the frame's own preference picks (WebKitGTK's follows the OS, not purr).
+    for (const value of ["light dark", "dark light"]) {
+      expect(used(value)).toEqual({ type: "scheme", scheme: "light" });
+      expect(used(value, true)).toEqual({ type: "scheme", scheme: "dark" });
+    }
+    // Light, or nothing declared: light even when the frame prefers dark.
+    for (const value of ["normal", "light", "light only", "only light"]) {
+      expect(used(value, true)).toEqual({ type: "scheme", scheme: "light" });
+    }
+    // Case and whitespace as an author may write a meta's content.
+    expect(used("  Light\t\nDARK ", true)).toEqual({ type: "scheme", scheme: "dark" });
+    expect(used("ONLY   dark")).toEqual({ type: "scheme", scheme: "dark" });
+  });
+
+  it("counts any other scheme value as light", () => {
+    for (const value of [
+      "",
+      "foo",
+      "dark foo",
+      "light dark only",
+      "normal dark",
+      "only",
+      "dark dark",
+      "dark\u00a0only",
+      42,
+      null,
+      undefined,
+      ["dark"],
+      { dark: true },
+    ]) {
+      expect(parseFrameMessage(from(frame, scheme(value, true)), frame)).toEqual({
+        type: "scheme",
+        scheme: "light",
+      });
+    }
+  });
+
+  it("refuses a scheme report without a boolean prefersDark, or from another source", () => {
+    for (const prefersDark of ["true", 1, null, {}]) {
+      expect(parseFrameMessage(from(frame, scheme("dark", prefersDark)), frame)).toBeNull();
+    }
+    expect(
+      parseFrameMessage(from(frame, { type: "purr-artifact-scheme", scheme: "dark" }), frame),
+    ).toBeNull();
+    expect(parseFrameMessage(from(other, scheme("dark")), frame)).toBeNull();
+    expect(parseFrameMessage(from(frame, scheme("dark")), null)).toBeNull();
+  });
+
   it("FRAME_ALLOW turns every listed feature off", () => {
     expect(FRAME_ALLOW).toBe(
       "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; " +

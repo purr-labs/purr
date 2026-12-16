@@ -96,20 +96,47 @@ void test("the helper is one inline IIFE script that forwards links and Escape",
 
 const FRAME_URL = "http://127.0.0.1:4321/api/pr/octo/smoke/1/artifact-frame/tok";
 
-/** The frame document `body` with the helper in, and every message the helper posts. */
-const runHelper = (body: string) => {
+/** `(prefers-color-scheme: dark)` as the frame sees it; jsdom has no `matchMedia`. */
+class FakeDarkQuery extends EventTarget {
+  matches = false;
+  /** The frame's preference changes, as the OS or the iframe's `color-scheme` changes it. */
+  set(matches: boolean): void {
+    this.matches = matches;
+    this.dispatchEvent(new Event("change"));
+  }
+}
+
+/**
+ * The frame document (`head`, `body`) with the helper in. `posted` holds every message the helper
+ * posts but its colour-scheme reports, which `schemes` holds.
+ */
+const runHelper = (body: string, head = "") => {
+  const darkQuery = new FakeDarkQuery();
   // oxlint-disable-next-line typescript/no-unsafe-assignment, typescript/no-unsafe-call -- jsdom is untyped
-  const dom = new JSDOM(insertFrameHelper(`<!doctype html><body>${body}</body>`), {
-    runScripts: "dangerously",
-    url: FRAME_URL,
-  });
+  const dom = new JSDOM(
+    insertFrameHelper(`<!doctype html><head>${head}</head><body>${body}</body>`),
+    {
+      runScripts: "dangerously",
+      url: FRAME_URL,
+      beforeParse: (window: { matchMedia: (query: string) => FakeDarkQuery }) => {
+        window.matchMedia = (query) => {
+          assert.equal(query, "(prefers-color-scheme: dark)");
+          return darkQuery;
+        };
+      },
+    },
+  );
   // oxlint-disable-next-line typescript/no-unsafe-assignment, typescript/no-unsafe-member-access -- jsdom is untyped
   const win: Window & typeof globalThis = dom.window;
   const posted: unknown[] = [];
+  const schemes: unknown[] = [];
   // Copied into this realm, so deep equality compares values, not jsdom's prototypes.
   win.addEventListener("message", (event) => {
     const data: unknown = event.data;
-    posted.push(typeof data === "object" && data !== null ? { ...data } : data);
+    const copy = typeof data === "object" && data !== null ? { ...data } : data;
+    const isScheme =
+      typeof copy === "object" && copy !== null && "type" in copy && copy.type === SCHEME;
+    (isScheme ? schemes : posted).push(copy);
   });
   /** Clicks `target` as a user would; whether the helper cancelled the click. */
   const click = async (target: EventTarget): Promise<boolean> => {
@@ -120,8 +147,64 @@ const runHelper = (body: string) => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     return !allowed;
   };
-  return { win, doc: win.document, posted, click };
+  const parsed = new Promise<void>((resolve) => {
+    if (win.document.readyState === "loading") {
+      win.document.addEventListener("DOMContentLoaded", () => resolve());
+    } else resolve();
+  });
+  /** Lets jsdom finish parsing, then deliver what was posted. */
+  const settle = async () => {
+    await parsed;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  return { win, doc: win.document, posted, schemes, darkQuery, settle, click };
 };
+
+const SCHEME = "purr-artifact-scheme";
+const schemeMessage = (scheme: string, prefersDark = false) => ({
+  type: SCHEME,
+  scheme,
+  prefersDark,
+});
+
+void test("helper: once parsed, the frame reports its declared scheme and its preference", async () => {
+  // Nothing declared.
+  const plain = runHelper(`<p>x</p>`);
+  await plain.settle();
+  assert.deepEqual(plain.schemes, [schemeMessage("normal")]);
+  // Declared after the helper, at the end of the body: read once the document is parsed.
+  const late = runHelper(`<p>x</p><style>:root { color-scheme: light dark }</style>`);
+  await late.settle();
+  assert.deepEqual(late.schemes, [schemeMessage("light dark")]);
+  assert.deepEqual(late.posted, []);
+});
+
+void test("helper: a color-scheme meta counts when the root declares nothing", async () => {
+  const meta = runHelper(`<p>x</p>`, `<meta name="Color-Scheme" content="dark light">`);
+  await meta.settle();
+  assert.deepEqual(meta.schemes, [schemeMessage("dark light")]);
+  // The root's own color-scheme wins over the meta, as browsers apply it.
+  const both = runHelper(
+    `<p>x</p>`,
+    `<meta name="color-scheme" content="dark"><style>html { color-scheme: light }</style>`,
+  );
+  await both.settle();
+  assert.deepEqual(both.schemes, [schemeMessage("light")]);
+});
+
+void test("helper: a prefers-color-scheme change reports again", async () => {
+  const frame = runHelper(`<p>x</p>`, `<style>:root { color-scheme: light dark }</style>`);
+  await frame.settle();
+  frame.darkQuery.set(true);
+  await frame.settle();
+  frame.darkQuery.set(false);
+  await frame.settle();
+  assert.deepEqual(frame.schemes, [
+    schemeMessage("light dark"),
+    schemeMessage("light dark", true),
+    schemeMessage("light dark", false),
+  ]);
+});
 
 const linkMessage = (href: string) => ({ type: "purr-artifact-link", href });
 

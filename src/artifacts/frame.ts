@@ -83,6 +83,12 @@ export const ARTIFACT_FRAME_HEADERS: Readonly<Record<string, string>> = Object.f
  * controls and space, never NBSP) is a same-document scroll, which loads nothing,
  * so it is left to the frame. `hrefOf` answers null for no link, "" for cancel-only, and
  * `undefined` for a link the frame keeps.
+ *
+ * Once the document is parsed, and again whenever its `prefers-color-scheme` changes, the helper
+ * reports the scheme it declares (its root's computed `color-scheme`, else its `color-scheme`
+ * meta, which no computed style shows) and whether it prefers dark, as `purr-artifact-scheme`.
+ * The parent paints Chrome's backdrop behind a frame whose used scheme differs from purr's theme,
+ * in every engine (WebKit paints none). Author styles are never touched.
  */
 export const FRAME_HELPER_SCRIPT =
   "<script>(() => {" +
@@ -116,6 +122,19 @@ export const FRAME_HELPER_SCRIPT =
   'addEventListener("keydown", (event) => {' +
   'if (event.key === "Escape") parent.postMessage({ type: "purr-artifact-escape" }, "*");' +
   "}, true);" +
+  'const dark = matchMedia("(prefers-color-scheme: dark)");' +
+  "const scheme = () => {" +
+  "const root = getComputedStyle(document.documentElement).colorScheme;" +
+  "const meta = document.head?.querySelector('meta[name=\"color-scheme\" i]');" +
+  "parent.postMessage({" +
+  ' type: "purr-artifact-scheme",' +
+  ' scheme: root === "normal" && meta ? meta.content : root,' +
+  " prefersDark: dark.matches," +
+  ' }, "*");' +
+  "};" +
+  'if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", scheme);' +
+  " else scheme();" +
+  'dark.addEventListener("change", scheme);' +
   "})();</script>";
 
 /** HTML whitespace: tab, LF, FF, CR, space. */

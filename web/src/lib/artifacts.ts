@@ -241,12 +241,40 @@ export const markdownPrefix = (
   };
 };
 
+/** A colour scheme: purr's theme, or a frame document's used scheme. */
+export type ColorScheme = "light" | "dark";
+
 /** A frame document's message, once validated (spec §5.6, S11). */
-export type FrameMessage = { type: "link"; href: string } | { type: "escape" };
+export type FrameMessage =
+  | { type: "link"; href: string }
+  | { type: "escape" }
+  | { type: "scheme"; scheme: ColorScheme };
+
+/** Declared schemes that are only dark, and those that offer both (as browsers serialise them). */
+const ONLY_DARK = new Set(["dark", "dark only", "only dark"]);
+const LIGHT_OR_DARK = new Set(["light dark", "dark light"]);
+
+/**
+ * The used scheme of a document that declares `declared` (its root's computed `color-scheme`, or
+ * its `color-scheme` meta) and whose own `prefers-color-scheme` is dark or not. Dark only when it
+ * declares only dark, or both while preferring dark: WebKitGTK's frame follows the OS, not purr,
+ * so a `light dark` document can be light while purr is dark. Anything else, garbage included, is
+ * light. Keywords are ASCII case-insensitive; only HTML whitespace separates them.
+ */
+const usedScheme = (declared: unknown, prefersDark: boolean): ColorScheme => {
+  if (typeof declared !== "string") return "light";
+  const value = declared
+    .toLowerCase()
+    .replace(/[\t\n\f\r ]+/g, " ")
+    .trim();
+  return ONLY_DARK.has(value) || (prefersDark && LIGHT_OR_DARK.has(value)) ? "dark" : "light";
+};
 
 /**
  * `event` as a frame message, or null. Only `frame`'s own window is heard, and every message is
- * untrusted: a link must parse as an absolute `http:` or `https:` URL, and is returned parsed.
+ * untrusted: a link must parse as an absolute `http:` or `https:` URL, and is returned parsed; a
+ * scheme report needs a boolean `prefersDark`, and any scheme it doesn't know counts as light (a
+ * lying frame only picks its own backdrop).
  */
 export const parseFrameMessage = (
   event: MessageEvent,
@@ -256,6 +284,11 @@ export const parseFrameMessage = (
   const data: unknown = event.data;
   if (typeof data !== "object" || data === null || !("type" in data)) return null;
   if (data.type === "purr-artifact-escape") return { type: "escape" };
+  if (data.type === "purr-artifact-scheme") {
+    if (!("prefersDark" in data) || typeof data.prefersDark !== "boolean") return null;
+    const declared = "scheme" in data ? data.scheme : undefined;
+    return { type: "scheme", scheme: usedScheme(declared, data.prefersDark) };
+  }
   if (data.type !== "purr-artifact-link" || !("href" in data) || typeof data.href !== "string") {
     return null;
   }
