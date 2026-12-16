@@ -2,7 +2,7 @@
 // §5.4), in the states that must not look alike (§5.8). The Inspector mounts one per PR (keyed by
 // its locator), so what is open and the filter start afresh for each PR.
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { css, sva } from "styled-system/css";
 import { ARTIFACTS_UNAVAILABLE_CODE, type ArtifactSummary } from "@purr/api-types";
 
@@ -13,7 +13,7 @@ import { openInBrowser } from "../../lib/openInBrowser.ts";
 import { prPagePath } from "../../lib/prRef.ts";
 import { useArtifacts } from "../../queries/artifacts.ts";
 import { useWebUrl } from "../../queries/auth.ts";
-import { selectDescribedPr, useUi } from "../../store.ts";
+import { clearArtifactsOpenKey, selectDescribedPr, useUi } from "../../store.ts";
 import { isResponseRefusal, patHintOf, ResponseRefusalText } from "../ResponseRefusal.tsx";
 import { LoadingLine } from "../Spinner.tsx";
 import { ArtifactList } from "./ArtifactList.tsx";
@@ -82,11 +82,28 @@ export const ArtifactsPanel = (): ReactNode => {
   // null until the first list names a default; "closed" after Close, until a row is opened.
   const [pick, setPick] = useState<OpenPick | "closed" | null>(null);
 
+  // A Conversation card row's request to open one artifact (consumed once, below).
+  const requestedKey = useUi((state) => state.artifactsOpenKey);
+
   const artifactsPage = pr ? webUrl?.(`${prPagePath(pr)}/artifacts`) : undefined;
   const { data, error } = query;
   // Another scope's answer standing in while this scope's loads: "refreshing", PrBrowser's rule.
   const stale = query.isFetching && query.isPlaceholderData;
   const code = error instanceof ApiError ? error.code : undefined;
+
+  // Consume the requested key once its scope's own list answers (not a placeholder from another
+  // scope): pick its row if the list has it, and clear the key either way (a row gone upstream
+  // leaves the tab's default, with no notice). Clearing the store is the one side effect, so this
+  // is an effect and not a render-time adjustment. A failed load clears it too, so it can't
+  // surprise a later load.
+  const placeholder = query.isPlaceholderData;
+  useEffect(() => {
+    if (requestedKey === null) return;
+    if (data === undefined ? error === null : placeholder) return; // still loading
+    const summary = data?.artifacts.find((artifact) => artifact.key === requestedKey);
+    if (summary !== undefined) setPick({ key: summary.key, summary, newestIn: null });
+    clearArtifactsOpenKey();
+  }, [requestedKey, data, error, placeholder]);
 
   let body: ReactNode;
   let open: OpenPick | null = null;
@@ -122,7 +139,9 @@ export const ArtifactsPanel = (): ReactNode => {
       // through later answers: one deleted upstream says so rather than another opening in its
       // place. Set while rendering, as React's "adjusting state when a prop changes" pattern does.
       const first = defaultOpen(data.artifacts);
-      if (first !== null) setPick({ key: first.key, summary: first, newestIn: null });
+      // Not while a card row's request is pending: it names what opens instead.
+      if (first !== null && requestedKey === null)
+        setPick({ key: first.key, summary: first, newestIn: null });
     } else if (pick !== "closed") {
       if (pick.newestIn !== null && pick.newestIn !== scope) {
         // A "View latest version" pick lasts only for the scope it was made in.

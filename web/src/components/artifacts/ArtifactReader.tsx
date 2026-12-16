@@ -12,16 +12,16 @@ import {
   type ArtifactsPayload,
 } from "@purr/api-types";
 
-import { Badge, Button, EmptyState, IconButton, Notice, Text } from "@/ui";
+import { Button, EmptyState, IconButton, Notice, Text } from "@/ui";
 import { selectCommit } from "../../actions.ts";
 import { ApiError, incarnationOf } from "../../api.ts";
 import { missingEvidence, relationSentence, shortOid } from "../../lib/artifacts.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
-import { exactDate, exactTime } from "../../lib/time.ts";
 import { useArtifactContent, useArtifactListsFetching } from "../../queries/artifacts.ts";
 import { toast, useUi } from "../../store.ts";
 import { LoadingLine } from "../Spinner.tsx";
+import { ArtifactByline } from "./ArtifactList.tsx";
 import { ArtifactHtml } from "./ArtifactHtml.tsx";
 import { ArtifactMarkdown } from "./ArtifactMarkdown.tsx";
 
@@ -197,8 +197,6 @@ const ReaderBody = ({
   const { error } = query;
   const data = query.data?.fingerprint === version.fingerprint ? query.data : undefined;
   const { selected, newest, webUrl } = artifact;
-  const author = version.createdBy;
-  const updated = version.updatedAt ?? version.createdAt;
   const relation =
     which === "selected" && selected === null
       ? missingEvidence(artifact, payload)
@@ -239,22 +237,7 @@ const ReaderBody = ({
         <CloseButton onClose={onClose} />
       </div>
       <div className={classes.meta}>
-        <span>
-          Added by {author?.login ?? "Unknown"}
-          {author?.isBot === true && (
-            <>
-              {" "}
-              <Badge size="sm" variant="outline">
-                bot
-              </Badge>
-            </>
-          )}
-          {updated !== null && (
-            <>
-              , updated <span title={exactTime(updated)}>{exactDate(updated)}</span>
-            </>
-          )}
-        </span>
+        <ArtifactByline version={version} />
         {data !== undefined && (
           <>
             <span aria-hidden="true">·</span>

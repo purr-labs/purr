@@ -4,7 +4,12 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, FileCode, FileQuestion, FileText } from "lucide-react";
 import { css, sva } from "styled-system/css";
-import type { ArtifactFormat, ArtifactSummary, ArtifactsPayload } from "@purr/api-types";
+import type {
+  ArtifactFormat,
+  ArtifactSummary,
+  ArtifactsPayload,
+  ArtifactVersionRef,
+} from "@purr/api-types";
 
 import {
   Badge,
@@ -34,6 +39,7 @@ import {
   relationPill,
   shownVersion,
 } from "../../lib/artifacts.ts";
+import { exactDate, exactTime } from "../../lib/time.ts";
 
 const listRecipe = sva({
   slots: ["filters", "filterRow", "group", "groupLabel", "rows", "rowBody", "rowTop", "rowMeta"],
@@ -126,10 +132,37 @@ const FORMAT_NAMES: Record<ArtifactFormat, string> = {
   unsupported: "Other format",
 };
 
-const FormatIcon = ({ format }: { format: ArtifactFormat }): ReactNode => {
+export const FormatIcon = ({ format }: { format: ArtifactFormat }): ReactNode => {
   const Icon = format === "markdown" ? FileText : format === "html" ? FileCode : FileQuestion;
   return (
     <Icon size={14} role="img" aria-label={FORMAT_NAMES[format]} className={formatIconClass} />
+  );
+};
+
+/**
+ * "Added by X, updated {date}" for `version`, as one text run (the reader's header and the
+ * Conversation card share it).
+ */
+export const ArtifactByline = ({ version }: { version: ArtifactVersionRef }): ReactNode => {
+  const author = version.createdBy;
+  const updated = version.updatedAt ?? version.createdAt;
+  return (
+    <span>
+      Added by {author?.login ?? "Unknown"}
+      {author?.isBot === true && (
+        <>
+          {" "}
+          <Badge size="sm" variant="outline">
+            bot
+          </Badge>
+        </>
+      )}
+      {updated !== null && (
+        <>
+          , updated <span title={exactTime(updated)}>{exactDate(updated)}</span>
+        </>
+      )}
+    </span>
   );
 };
 

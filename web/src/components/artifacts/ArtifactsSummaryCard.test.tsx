@@ -1,0 +1,252 @@
+// The Conversation pane's Artifacts card: which artifacts it lists, when it hides, and how a row
+// hands the Artifacts tab the artifact to open (consumed once by the panel).
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import type { ArtifactSummary, ArtifactsPayload } from "@purr/api-types";
+
+import {
+  capabilitiesWithout,
+  fixtureRef,
+  makeArtifact,
+  makeArtifactVersion,
+  makeArtifactsPayload,
+  makeAuth,
+  makeSession,
+  renderWithData,
+  resetUi,
+} from "../../test/fixtures.tsx";
+import { queryClient } from "../../queryClient.ts";
+import { authKey } from "../../queries/keys.ts";
+import { setInspectorTab, useUi } from "../../store.ts";
+import { ConversationPane } from "../ConversationPane.tsx";
+import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
+import { ArtifactsSummaryCard } from "./ArtifactsSummaryCard.tsx";
+
+const art = (key: string, title: string, updatedAt: string | null): ArtifactSummary =>
+  makeArtifact({
+    key,
+    number: Number(key.slice(1)),
+    selected: makeArtifactVersion({ title, updatedAt }),
+    newest: makeArtifactVersion({
+      title,
+      updatedAt,
+      createdBy: { login: "guide-bot", isBot: true },
+    }),
+  });
+
+const FOUR = makeArtifactsPayload([
+  art("a1", "Oldest", "2026-03-01T00:00:00Z"),
+  art("a2", "Never updated", null),
+  art("a3", "Newest", "2026-03-04T00:00:00Z"),
+  art("a4", "Middle", "2026-03-03T00:00:00Z"),
+]);
+
+let client: QueryClient;
+
+const renderCard = (newest: ArtifactsPayload | undefined, session = makeSession()) => {
+  client.setQueryData(authKey(), makeAuth());
+  return renderWithData(<ArtifactsSummaryCard />, {
+    client,
+    session,
+    ...(newest ? { artifacts: { newest } } : {}),
+  });
+};
+
+/** The card, and the Artifacts panel once the Inspector is on that tab (as `Inspector` mounts it). */
+const CardAndTab = () => {
+  const tab = useUi((state) => state.inspector.tab);
+  return (
+    <>
+      <ArtifactsSummaryCard />
+      {tab === "artifacts" && <ArtifactsPanel />}
+    </>
+  );
+};
+
+const renderBoth = (list: ArtifactsPayload) => {
+  client.setQueryData(authKey(), makeAuth());
+  return renderWithData(<CardAndTab />, {
+    client,
+    artifacts: { newest: list, byScope: { head: list } },
+  });
+};
+
+describe("ArtifactsSummaryCard", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, booted: true, scope: "head" });
+    client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    // Content reads never answer: the reader's header is what these tests look at.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("shows the three latest-updated artifacts, newest first", () => {
+    renderCard(FOUR);
+    const card = screen.getByRole("region", { name: "Artifacts" });
+    const titles = within(card)
+      .getAllByRole("button", { name: /Newest|Middle|Oldest|Never updated/ })
+      .map((row) => row.textContent ?? "");
+    expect(titles).toHaveLength(3);
+    expect(titles[0]).toContain("Newest");
+    expect(titles[1]).toContain("Middle");
+    expect(titles[2]).toContain("Oldest");
+    expect(within(card).queryByText("Never updated")).toBeNull();
+    // Format icon, relation pill and the byline, as the reader words it.
+    expect(within(card).getAllByRole("img", { name: "Markdown" })).toHaveLength(3);
+    expect(within(card).getAllByText("Current commit")).toHaveLength(3);
+    expect(within(card).getAllByText(/Added by guide-bot/)[0]?.textContent).toMatch(
+      /^Added by guide-bot bot, updated /,
+    );
+  });
+
+  it("puts an artifact with no update time after every dated one", () => {
+    renderCard(makeArtifactsPayload([FOUR.artifacts[1]!, FOUR.artifacts[0]!]));
+    const rows = screen.getAllByRole("button", { name: /Oldest|Never updated/ });
+    expect(rows[0]?.textContent).toContain("Oldest");
+    expect(rows[1]?.textContent).toContain("Never updated");
+  });
+
+  it("hides and shows its rows", () => {
+    renderCard(FOUR);
+    fireEvent.click(screen.getByRole("button", { name: "hide" }));
+    expect(screen.queryByText("Newest")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "show" }));
+    expect(screen.getByText("Newest")).toBeTruthy();
+  });
+
+  it("hidden with zero artifacts, on error, and without the capability", async () => {
+    const empty = renderCard(makeArtifactsPayload([]));
+    expect(screen.queryByRole("region", { name: "Artifacts" })).toBeNull();
+    empty.unmount();
+
+    client.clear();
+    const off = renderCard(FOUR, makeSession({ capabilities: capabilitiesWithout("artifacts") }));
+    expect(screen.queryByRole("region", { name: "Artifacts" })).toBeNull();
+    off.unmount();
+
+    client.clear();
+    const failing = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: "boom" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", failing);
+    renderCard(undefined);
+    await waitFor(() => expect(failing).toHaveBeenCalled());
+    expect(screen.queryByRole("region", { name: "Artifacts" })).toBeNull();
+  });
+
+  it("View all artifacts opens the tab", () => {
+    useUi.setState({ inspector: { open: true, tab: "convo" } });
+    renderCard(FOUR);
+    fireEvent.click(screen.getByRole("button", { name: "View all artifacts" }));
+    expect(useUi.getState().inspector.tab).toBe("artifacts");
+    expect(useUi.getState().artifactsOpenKey).toBeNull();
+  });
+
+  it("a row opens that artifact in the tab (tab not yet mounted)", async () => {
+    renderBoth(FOUR);
+    fireEvent.click(screen.getByRole("button", { name: /Middle/ }));
+    const reader = await screen.findByRole("heading", { level: 4, name: "Middle" });
+    expect(reader).toBeTruthy();
+    expect(useUi.getState().inspector.tab).toBe("artifacts");
+    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+    // Not the tab's default (the first of the top group).
+    expect(screen.queryByRole("heading", { level: 4, name: "Oldest" })).toBeNull();
+  });
+
+  it("a second row click with the tab already mounted opens that one", async () => {
+    setInspectorTab("artifacts");
+    renderBoth(FOUR);
+    expect(await screen.findByRole("heading", { level: 4, name: "Oldest" })).toBeTruthy();
+    // The card comes first in the document, the panel after it.
+    fireEvent.click(screen.getAllByRole("button", { name: /Middle/ })[0]!);
+    expect(await screen.findByRole("heading", { level: 4, name: "Middle" })).toBeTruthy();
+    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+    fireEvent.click(screen.getAllByRole("button", { name: /Newest/ })[0]!);
+    expect(await screen.findByRole("heading", { level: 4, name: "Newest" })).toBeTruthy();
+    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+  });
+
+  it("a key missing from the scope's list is cleared without opening anything", async () => {
+    renderBoth(FOUR);
+    useUi.setState({ artifactsOpenKey: "gone" });
+    setInspectorTab("artifacts");
+    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+    // The tab's own default.
+    expect(await screen.findByRole("heading", { level: 4, name: "Oldest" })).toBeTruthy();
+  });
+
+  it("waits for the new scope's own list before consuming the key", async () => {
+    setInspectorTab("artifacts");
+    renderBoth(FOUR);
+    expect(await screen.findByRole("heading", { level: 4, name: "Oldest" })).toBeTruthy();
+    // The next scope's list is still loading: the last scope's answer stands in as placeholder.
+    const other = makeArtifactsPayload(
+      [art("a4", "Middle, as the new scope names it", "2026-03-03T00:00:00Z")],
+      { commit: "c2" },
+    );
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
+    );
+    act(() => useUi.setState({ scope: "c2", artifactsOpenKey: "a4" }));
+    await screen.findByRole("group", { name: "Artifact list" });
+    expect(useUi.getState().artifactsOpenKey).toBe("a4");
+    expect(screen.queryByRole("heading", { level: 4, name: "Middle" })).toBeNull();
+    const text = JSON.stringify(other);
+    const response = new Response(text, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    response.json = () => Promise.resolve(JSON.parse(text));
+    await act(async () => answer(response));
+    expect(
+      await screen.findByRole("heading", { level: 4, name: "Middle, as the new scope names it" }),
+    ).toBeTruthy();
+    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+  });
+
+  it("a list that fails to load clears the key", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: "boom" }), {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      ),
+    );
+    client.setQueryData(authKey(), makeAuth());
+    renderWithData(<ArtifactsPanel />, { client });
+    useUi.setState({ artifactsOpenKey: "a1" });
+    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+  });
+
+  it("sits in the Conversation pane, after the description and before the timeline rule", () => {
+    client.setQueryData(authKey(), makeAuth());
+    renderWithData(<ConversationPane />, { client, artifacts: { newest: FOUR } });
+    const overview = document.querySelector("[data-overview]");
+    const card = screen.getByRole("region", { name: "Artifacts" });
+    expect(overview?.contains(card)).toBe(true);
+    expect(overview?.querySelector("hr")?.compareDocumentPosition(card)).toBe(
+      Node.DOCUMENT_POSITION_PRECEDING,
+    );
+  });
+});

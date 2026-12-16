@@ -43,6 +43,13 @@ import {
 import { WebOriginContext } from "../queries/auth.ts";
 import { PrRevisionProvider } from "./PrRevisionProvider.tsx";
 
+// The Artifacts card reads discovery's list, which these tests (stubbing fetch for other routes
+// with one shape for every URL) have no answer for; its own tests cover it.
+vi.mock("../queries/artifacts.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../queries/artifacts.ts")>()),
+  useArtifactsNewest: () => ({ data: undefined }),
+}));
+
 const acting = vi.hoisted(() => ({ login: null as string | null }));
 vi.mock("../queries/auth.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../queries/auth.ts")>()),
