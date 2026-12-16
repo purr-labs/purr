@@ -36,6 +36,19 @@ describe("ChipButton primitive", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
+  it("passes disabled to the button, which then ignores clicks", () => {
+    const onClick = vi.fn();
+    render(
+      <ChipButton disabled onClick={onClick}>
+        octocat
+      </ChipButton>,
+    );
+    const btn = screen.getByRole("button", { name: "octocat" });
+    expect(btn.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(btn);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
   it("works as a menu trigger's render element", () => {
     render(
       <MenuRoot>

@@ -186,6 +186,15 @@ export const buttonRecipe = defineRecipe({
         paddingInline: "3",
       },
     },
+    {
+      // xs is the fixed iconXs square: `icon_true`'s padding would otherwise override xs's 0.
+      size: "xs",
+      icon: true,
+      css: {
+        paddingBlock: "0",
+        paddingInline: "0",
+      },
+    },
   ],
   defaultVariants: {
     variant: "default",
