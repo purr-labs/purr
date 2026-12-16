@@ -65,6 +65,14 @@ describe("Button primitive (Panda recipe, sealed API)", () => {
     btn = screen.getByRole("button", { name: "Close" });
     expect(btn.getAttribute("data-size")).toBe("xs");
     expect(btn.className).toContain("ui-btn--size_xs");
+
+    // The search panel's `?` help: a glyph icon in the round xs square.
+    rerender(<IconButton variant="ghost" size="xs" shape="pill" aria-label="Help" icon="?" />);
+    btn = screen.getByRole("button", { name: "Help" });
+    expect(btn.getAttribute("data-size")).toBe("xs");
+    expect(btn.className).toContain("ui-btn--size_xs");
+    expect(btn.className).toContain("ui-btn--shape_pill");
+    expect(btn.querySelector("[data-button-icon]")?.textContent).toBe("?");
   });
 
   // `xs` is the fixed 22px icon square with no padding: text in it overflows its box. These are

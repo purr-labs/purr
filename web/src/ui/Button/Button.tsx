@@ -75,6 +75,8 @@ export interface IconButtonProps extends Omit<ButtonBaseProps, "icon" | "childre
   size?: IconButtonSize;
   "aria-label": string;
   icon: ReactNode;
+  /** None: the icon is the content. */
+  children?: never;
   tooltip?: ReactNode;
 }
 
@@ -82,6 +84,9 @@ export function IconButton({
   "aria-label": ariaLabel,
   icon,
   tooltip: _tooltip,
+  // Dropped: the icon is the content. The type takes no children, but a menu trigger's `render`
+  // hands the trigger's own children to its element at runtime.
+  children: _children,
   ...rest
 }: IconButtonProps) {
   return (

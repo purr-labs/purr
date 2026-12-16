@@ -329,10 +329,9 @@ describe("ArtifactReader", () => {
   });
 
   // The `xs` size is the 22px icon square: text in it overflows ("Current commitcf77309").
-  it("its text buttons, the commit chip and every notice's, use the text size", async () => {
+  it("its text buttons, every notice's, use the text size", async () => {
     const view = renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "Body")] });
-    const chip = await screen.findByRole("button", { name: "Review commit 0ef5e5f" });
-    expect(chip.getAttribute("data-size")).toBe("sm");
+    await screen.findByRole("button", { name: "Review commit 0ef5e5f" });
     expect(
       screen.getByRole("button", { name: "View latest version" }).getAttribute("data-size"),
     ).toBe("sm");
@@ -342,6 +341,15 @@ describe("ArtifactReader", () => {
     const github = screen.getAllByRole("button", { name: "Open on GitHub" });
     expect(github).toHaveLength(2);
     for (const button of github) expect(button.getAttribute("data-size")).toBe("sm");
+  });
+
+  // A Button around the interactive Chip drew two hover layers; the ChipButton has no chrome.
+  it("the commit chip is a ChipButton: one pill, no Button chrome around it", async () => {
+    renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "Body")] });
+    const chip = await screen.findByRole("button", { name: "Review commit 0ef5e5f" });
+    expect(chip.hasAttribute("data-chip-button")).toBe(true);
+    expect(chip.hasAttribute("data-variant")).toBe(false);
+    expect(chip.textContent).toBe("0ef5e5f");
   });
 
   it("too large and unsupported have their notices", async () => {

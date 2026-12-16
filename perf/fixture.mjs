@@ -216,7 +216,8 @@ ${rows}
  * PR's commit oids, oldest first.
  */
 export const artifactsFor = (commits) => {
-  const bot = { login: "purr-ci[bot]", type: "Bot" };
+  // A long bot login (as GitHub Actions publishes under): the widest the author filter gets.
+  const bot = { login: "github-actions[bot]", type: "Bot" };
   const human = { login: "octocat", type: "User" };
   const at = (n) => `2026-09-01T0${n}:30:00Z`;
   return [

@@ -22,7 +22,7 @@ import {
   type ArtifactsPayload,
 } from "@purr/api-types";
 
-import { Button, Chip, EmptyState, IconButton, Notice, Text } from "@/ui";
+import { Button, ChipButton, EmptyState, IconButton, Notice, Text } from "@/ui";
 import { selectCommit } from "../../actions.ts";
 import { ApiError, incarnationOf } from "../../api.ts";
 import { missingEvidence, relationSentence, shortOid } from "../../lib/artifacts.ts";
@@ -311,17 +311,13 @@ const ReaderBody = ({
           {relation}
         </Text>
         {chipRevision !== null && (
-          <Button
-            variant="ghost"
-            size="sm"
+          <ChipButton
+            mono
             aria-label={`Review commit ${shortOid(chipRevision)}`}
             onClick={() => selectCommit(chipRevision)}
           >
-            {/* The chip reads as the commit; the sm Button around it is the control. */}
-            <Chip mono interactive>
-              {shortOid(chipRevision)}
-            </Chip>
-          </Button>
+            {shortOid(chipRevision)}
+          </ChipButton>
         )}
       </div>
       {webUrl !== null && (

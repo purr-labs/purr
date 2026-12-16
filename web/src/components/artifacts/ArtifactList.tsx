@@ -52,6 +52,9 @@ const listRecipe = sva({
     },
     filterRow: {
       display: "flex",
+      // A long author login (`github-actions[bot]`) moves the author menu onto its own line
+      // in a narrow Inspector rather than past the row's edge (its button does not wrap).
+      flexWrap: "wrap",
       alignItems: "center",
       justifyContent: "space-between",
       gap: "2",
@@ -247,7 +250,8 @@ const AuthorFilter = ({
   <MenuRoot>
     <MenuTrigger
       render={
-        <Button variant="ghost" size="sm" aria-label={`Author: ${value ?? "all"}`}>
+        // No aria-label: the shown text is the name (WCAG 2.5.3, label in name).
+        <Button variant="ghost" size="sm">
           {value ?? "Any author"}
           <ChevronDown size={12} aria-hidden="true" />
         </Button>

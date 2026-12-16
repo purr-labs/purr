@@ -2,6 +2,8 @@ import { defineConfig, defineRecipe } from "@pandacss/dev";
 
 export const buttonRecipe = defineRecipe({
   className: "ui-btn",
+  // `IconButton` too: its own variant props (`shape="pill"`) are extracted only if Panda tracks it.
+  jsx: ["Button", "IconButton"],
   description: "Sealed Purr button primitive",
   base: {
     position: "relative",

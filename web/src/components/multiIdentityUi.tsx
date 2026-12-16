@@ -78,6 +78,7 @@ import { button } from "styled-system/recipes";
 import {
   Button,
   Chip,
+  ChipButton,
   Flex,
   HStack,
   IconButton,
@@ -152,35 +153,6 @@ import {
 import { ButtonProgress } from "./Spinner.tsx";
 
 import type { PrTab } from "../lib/prRef.ts";
-/**
- * The chip's own button: no chrome of its own, the interactive `<Chip>` inside
- * is the pill. `flex`, not `inline-flex`: a disabled trigger sits in the
- * tooltip's inline-block wrapper, where an inline box would add a baseline
- * gap and move the chip by a pixel.
- */
-const triggerClass = css({
-  display: "flex",
-  alignItems: "center",
-  flex: "none",
-  minWidth: "[0]",
-  paddingBlock: "0",
-  paddingInline: "0",
-  border: "none",
-  borderRadius: "full",
-  background: "transparent",
-  color: "inherit",
-  font: "[inherit]",
-  cursor: "pointer",
-  "&:focus-visible": {
-    outline: "[2px solid {colors.accent}]",
-    outlineOffset: "px",
-  },
-  "&:disabled": {
-    cursor: "default",
-    opacity: "0.55",
-  },
-});
-
 /** The capsule's separator (`capsuleMetaClass`'s divider): the chip is its own control. */
 const sepClass = css({
   width: "[1px]",
@@ -484,21 +456,19 @@ export const IdentityChipMenu = ({
           suppressed={open}
         >
           <MenuTrigger
-            className={triggerClass}
+            render={<ChipButton />}
             disabled={disabled}
             data-identity-chip=""
             aria-label={`This tab acts as ${activeFull}`}
             {...macNoDrag}
           >
-            <Chip interactive>
-              <span className={markClass}>
-                <GitHubMark size={12} />
-              </span>
-              <IdentityDot tone={activeColor} />
-              <span data-identity-login="" className={chipLoginClass}>
-                {shortIdentityName(login, activeLabel)}
-              </span>
-            </Chip>
+            <span className={markClass}>
+              <GitHubMark size={12} />
+            </span>
+            <IdentityDot tone={activeColor} />
+            <span data-identity-login="" className={chipLoginClass}>
+              {shortIdentityName(login, activeLabel)}
+            </span>
           </MenuTrigger>
         </Tooltip>
         <MenuPortal>

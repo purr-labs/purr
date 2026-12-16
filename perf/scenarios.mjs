@@ -25,6 +25,8 @@ const hashFor = ({ file, dir }) =>
   `#pr=${PR}&file=${encodeURIComponent(file)}&view=split${dir === undefined ? "" : `&dir=${encodeURIComponent(dir)}`}`;
 /** The artifact PR (#43: #42's change in four commits, with artifacts) on the big file. */
 const ARTIFACT_HASH = `#pr=${encodeURIComponent(locatorOf(ARTIFACT_PR))}&file=${encodeURIComponent(BIG_FILE)}&view=split`;
+/** The Inspector's minimum width (`INSPECTOR_WIDTH_MIN` in `web/src/App.tsx`). */
+const INSPECTOR_MIN_PX = 280;
 
 /**
  * In-page helpers, prepended to every scenario body. The context setting
@@ -109,6 +111,12 @@ const showAll = () => [...(reader()?.querySelectorAll("button") ?? [])].find((b)
  * the 22px xs icon square, item 5) pushes the list's scroll width past its client width.
  */
 const assertNoListOverflow = (where) => { const sc = document.querySelector("[data-artifact-list-scroll]"); if (!sc) throw new Error("no artifact list at " + where); if (sc.scrollWidth > sc.clientWidth) throw new Error("the artifact list overflows sideways at " + where + ": scrollWidth " + sc.scrollWidth + " > clientWidth " + sc.clientWidth); };
+/** The author filter's trigger: the filter row's menu button (its name is its shown text). */
+const authorTrigger = () => document.querySelector('[data-artifact-list-scroll] [aria-haspopup="menu"]');
+/** Picks an author in the list's filter (null for "Any author"); resolves once the trigger shows it. */
+const pickAuthor = async (pick) => { await until(() => authorTrigger()); authorTrigger().click(); await until(() => document.querySelector('[role="menuitemradio"]')); const items = [...document.querySelectorAll('[role="menuitemradio"]')]; const item = pick === null ? items[0] : pick(items.slice(1).map((i) => i.textContent.trim())); const el = typeof item === "string" ? items.find((i) => i.textContent.trim() === item) : item; el.click(); const want = el.textContent.trim(); await until(() => authorTrigger().textContent.trim() === want && !document.querySelector('[role="menuitemradio"]')); };
+/** The longest login in the author menu: the widest the filter row gets. */
+const longestAuthor = (logins) => logins.reduce((a, b) => (b.length > a.length ? b : a));
 const openArtifactsTab = async () => { await until(() => artifactsTab()); if (artifactsTab().getAttribute("aria-selected") !== "true") artifactsTab().click(); await until(() => artifactList() && !artifactList().hasAttribute("aria-busy")); };
 /** Opens the named artifact from the list; resolves once its body has rendered (ready). */
 const openArtifact = async (name, ready) => { await until(() => artifactRow(name)); const row = artifactRow(name); if (row.getAttribute("aria-current") !== "true") row.click(); await until(() => readerTitle().includes(name) && ready()); };
@@ -1413,11 +1421,19 @@ export const SCENARIOS = [
         if (widened < before + 100)
           throw new Error(`the drag did not resize the Inspector: ${before} -> ${widened}`);
         await drag("narrow", 80);
-        // To the Inspector's minimum width, where the list's filter row is tightest.
+        // To the Inspector's minimum width, where the list's filter row is tightest, with the
+        // longest author picked: the widest the author trigger gets.
         await drag("narrowest", 400);
-        await page(
-          String.raw`assertNoListOverflow("the narrowest Inspector (" + document.querySelector("aside[data-inspector]").getBoundingClientRect().width + "px)");`,
-        );
+        await page(String.raw`
+          const width = document.querySelector("aside[data-inspector]").getBoundingClientRect().width;
+          if (width > ${INSPECTOR_MIN_PX} + 1) throw new Error("the narrowest drag left the Inspector at " + width + "px, above its ${INSPECTOR_MIN_PX}px minimum");
+          await pickAuthor(longestAuthor);
+          const where = "the narrowest Inspector (" + width + "px) with the author " + authorTrigger().textContent.trim();
+          assertNoListOverflow(where);
+          // The row can stick out into the list's padding before the list itself scrolls.
+          const row = authorTrigger().parentElement;
+          if (row.scrollWidth > row.clientWidth) throw new Error("the artifact filter row overflows at " + where + ": scrollWidth " + row.scrollWidth + " > clientWidth " + row.clientWidth);
+          await pickAuthor(null);`);
         await page(String.raw`
           await window.__driftChange("reset", async () => { document.querySelector('[data-resize-handle="inspector"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await wait(100); });
           const toggle = () => document.getElementById("insp-toggle");
