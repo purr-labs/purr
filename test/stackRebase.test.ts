@@ -488,3 +488,34 @@ void test("a child of a rewound parent is checked even when it still contains th
   await assert.rejects(run(), { code: "not_mergeable", failedAt: 2 });
   assert.deepEqual(pushes, []);
 });
+
+void test("a linear prefix must not hide a trunk rewind when an upper layer needs replay", async (t) => {
+  const { git, run, gh, lower, commit, layers, pushes } = await fixture(t);
+  git("switch", "-q", "lower");
+  layers[0]!.headOid = commit("later", "parent advanced");
+  git("switch", "-q", "main");
+  git("reset", "--hard", "main^");
+  answerHistory(gh, "PR1", rewrite(lower, git("rev-parse", "main"), "main"));
+  await assert.rejects(run(), { code: "not_mergeable", failedAt: 1 });
+  assert.deepEqual(pushes, []);
+});
+
+void test("an old fork outside the shallow checkout is verified against the cutoff on GitHub", async (t) => {
+  const { git, run, gh, lower, layers, commit } = await fixture(t);
+  git("switch", "-q", "lower");
+  layers[0]!.headOid = commit("later", "parent advanced");
+  git("switch", "-q", "main");
+  const old = "a".repeat(40);
+  const fork = "c".repeat(40);
+  answerHistory(gh, "PR2", rewrite(old, lower));
+  gh.respondWhen(
+    `/compare/${old}...${layers[1]!.headOid}`,
+    JSON.stringify({ merge_base_commit: { sha: fork } }),
+  );
+  gh.respondWhen(
+    `/compare/${fork}...${lower}`,
+    JSON.stringify({ merge_base_commit: { sha: fork } }),
+  );
+  assert.deepEqual(await run(), [1, 2]);
+  assert.equal(git("log", "--format=%s", "lower..upper"), "child");
+});

@@ -62,6 +62,23 @@ function unknownBase(layer: MergeStackLayer) {
   );
 }
 
+const available = async (git: StackGit, oid: string) =>
+  (await git.raw("cat-file", "-e", oid + "^{commit}")).status === 0;
+
+/** Use the same ancestry test outside the shallow checkout. Only an
+ * explicit result for the pinned commit pair can prove containment. */
+async function coversFork(
+  git: StackGit,
+  writer: StackWriter,
+  repo: string,
+  cutoff: string,
+  fork: string,
+) {
+  if (cutoff === fork) return true;
+  if (await available(git, fork)) return git.contains(cutoff, fork);
+  return (await writer.mergeBaseFor(repo, fork, cutoff)) === fork;
+}
+
 /** Choose a cutoff from the original tips, before rewriting any branch.
  * A normal advance shares history. After a rewrite we need proof that
  * the child includes the new history, or the old tip to exclude. */
@@ -97,7 +114,7 @@ async function layerBase(
       !oidPattern.test(after)
     )
       throw unknownBase(layer);
-    const present = (await git.raw("cat-file", "-e", before + "^{commit}")).status === 0;
+    const present = await available(git, before);
     if (!cutoff) {
       if (expected) {
         if (after !== expected) throw unknownBase(layer);
@@ -115,7 +132,7 @@ async function layerBase(
     const fork = present
       ? await git.run("merge-base", "--all", head, before)
       : await writer.mergeBaseFor(repo, before, head);
-    if (!fork || !oidPattern.test(fork) || !(await git.contains(cutoff, fork)))
+    if (!fork || !oidPattern.test(fork) || !(await coversFork(git, writer, repo, cutoff, fork)))
       throw unknownBase(layer);
   }
   if (!cutoff && expected) throw unknownBase(layer);
@@ -181,23 +198,19 @@ export function rebaseGitHubStack(
     // Plan against a single snapshot, then replay against the new tips.
     const tips = [trunk, ...layers.map((layer) => layer.headOid)];
     const plan: { layer: MergeStackLayer; cutoff: string }[] = [];
-    let parent = trunk;
-    let parentCutoff: string | undefined;
     for (const [i, layer] of layers.entries()) {
-      const base = tips[i]!;
-      // Only a linear prefix can stay untouched. Every layer above the
-      // first replay needs its own verified boundary.
-      if (!plan.length && (await git.contains(layer.headOid, base))) {
+      const cutoff = await layerBase(git, writer, repo, layer, tips[i]!, plan.at(-1)?.cutoff);
+      plan.push({ layer, cutoff });
+    }
+    // Verify even a currently linear prefix. A rewind can make the
+    // apparent base an ancestor while leaving displaced work in the stack.
+    const updates: StackUpdate[] = [];
+    let parent = trunk;
+    for (const { layer, cutoff } of plan) {
+      if (parent === cutoff) {
         parent = layer.headOid;
-        parentCutoff = base;
         continue;
       }
-      const cutoff = await layerBase(git, writer, repo, layer, base, parentCutoff);
-      plan.push({ layer, cutoff });
-      parentCutoff = cutoff;
-    }
-    const updates: StackUpdate[] = [];
-    for (const { layer, cutoff } of plan) {
       parent = await replayLayer(git, layer, parent, cutoff);
       updates.push({ layer, oid: parent });
     }
