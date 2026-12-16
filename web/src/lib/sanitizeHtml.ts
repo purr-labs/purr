@@ -83,11 +83,11 @@ const ALLOWED_TAGS: string[] = [
 ];
 
 /**
- * The ids footnotes carry (`user-content-fn-<doc>-1`, `user-content-fnref-<doc>-1:2`, where `<doc>` is the 8-character per-document id), and
+ * The ids footnotes carry (`user-content-fn-1-<doc>`, `user-content-fnref-1-<doc>:2`, as on GitHub; `<doc>` is per rendered block), and
  * the in-page links that point at them. Nothing else outside the
  * `user-content-` slug rule may be an id.
  */
-const FOOTNOTE_ID = "user-content-fn(?:ref)?-[a-z0-9]{8}-\\d+(?::\\d+)?";
+const FOOTNOTE_ID = "user-content-fn(?:ref)?-\\d+-[a-z0-9]{1,32}(?::\\d+)?";
 const FOOTNOTE_ID_RE = new RegExp(`^${FOOTNOTE_ID}$`);
 const FOOTNOTE_HREF_RE = new RegExp(`^#${FOOTNOTE_ID}$`);
 

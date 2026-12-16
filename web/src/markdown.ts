@@ -811,27 +811,43 @@ interface MarkdownParserOptions {
 }
 
 /**
- * Footnote ids are unique per rendered block, as on GitHub (which writes
- * `user-content-fn-1-<per-document id>`): every comment and artifact on a page
- * is its own document, so a bare `fn1` would make the second block's `[^1]`
- * jump to the first block's note. markdown-it-footnote puts `env.docId` into
- * each anchor name; this gives every render its own.
+ * Footnote ids follow GitHub's body_html shape, `user-content-fn-<n>-<doc>` and
+ * `user-content-fnref-<n>-<doc>[:m]`, where `<doc>` is per rendered document.
+ * Every comment and artifact on a page is its own document, so a bare `fn1`
+ * would make the second block's `[^1]` jump to the first block's note.
+ *
+ * Unlike GitHub's random suffix, `<doc>` is deterministic: the caller's own
+ * (`RenderedMarkdown` passes a `useId`), else a hash of the source. A random one
+ * would make equal renders differ, and callers memoise on the output string, so
+ * a re-render would reset the block's DOM for nothing.
  *
  * The plugin builds each id as `fn<name>` / `fnref<name>`, so the
  * `user-content-` prefix is added to the plugin's own output (the footnote text
  * itself is untouched).
  */
-const FOOTNOTE_DOC_ID_LENGTH = 8;
-const newFootnoteDocId = (): string =>
-  Math.random()
-    .toString(36)
-    .slice(2, 2 + FOOTNOTE_DOC_ID_LENGTH)
-    .padEnd(FOOTNOTE_DOC_ID_LENGTH, "0");
+const normalizeFootnoteDocId = (raw: string): string => raw.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** FNV-1a of `text`, in base 36. */
+const hashFootnoteDocId = (text: string): string => {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return hash.toString(36);
+};
 
 const prefixFootnoteIds = (md: MarkdownItInstance): void => {
   md.core.ruler.push("footnote_doc_id", (state: StateCore): void => {
-    if (typeof state.env.docId !== "string") state.env.docId = newFootnoteDocId();
+    const given =
+      typeof state.env.docId === "string" ? normalizeFootnoteDocId(state.env.docId) : "";
+    state.env.docId = given === "" ? hashFootnoteDocId(state.src) : given;
   });
+  md.renderer.rules.footnote_anchor_name = (tokens, idx, _options, env) => {
+    const meta: unknown = tokens[idx]?.meta;
+    const id = typeof meta === "object" && meta !== null && "id" in meta ? Number(meta.id) : 0;
+    const doc: unknown = env?.docId;
+    return `-${String(id + 1)}-${typeof doc === "string" ? doc : ""}`;
+  };
   for (const name of ["footnote_ref", "footnote_open", "footnote_anchor"]) {
     const original = md.renderer.rules[name];
     if (!original) continue;
@@ -958,6 +974,8 @@ export const markdown = (
   resolveImageUrl?: (url: string) => string | null,
   repo?: string,
   webUrl?: WebUrlBuilder,
+  /** Names this block's footnote ids (stable for a mounted block); defaults to a hash of `text`. */
+  footnoteDocId?: string,
 ): MarkdownRendered => {
   if (!text) return { html: "", fences: [] };
 
@@ -970,7 +988,12 @@ export const markdown = (
   const md = createMarkdownParser({ mode: "comment", webUrl, resolveMention, repo });
   // Raw-HTML decoration rides the sanitizer's element walk (see
   // `decorateRawElement`), so there is no second parse of the document here.
-  const untrustedHtml = md.render(text, { resolveImageUrl, fences, imgNonce });
+  const untrustedHtml = md.render(text, {
+    resolveImageUrl,
+    fences,
+    imgNonce,
+    docId: footnoteDocId,
+  });
   activeParserImgNonce = imgNonce;
   try {
     // Trimmed: markdown-it terminates every block with a newline, so the result

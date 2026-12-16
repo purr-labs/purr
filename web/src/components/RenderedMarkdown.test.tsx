@@ -81,3 +81,25 @@ describe("RenderedMarkdown", () => {
     expect(window.location.hash).toBe("");
   });
 });
+
+describe("RenderedMarkdown re-render", () => {
+  it("keeps the same footnote ids when the same body re-renders", () => {
+    resetUi({ scope: "head", path: null, booted: true });
+    const ui = (extra: string) => (
+      <RenderedMarkdown
+        text={FOOTNOTE_TEXT}
+        incarnation={null}
+        containerRef={() => {}}
+        data-testid="r"
+        data-extra={extra}
+      />
+    );
+    const { rerender } = renderWithData(ui("1"));
+    const root = screen.getByTestId("r");
+    const note = root.querySelector("li[id^='user-content-fn-']");
+    const id = note?.id;
+    rerender(ui("2"));
+    expect(screen.getByTestId("r").querySelector("li[id^='user-content-fn-']")).toBe(note);
+    expect(note?.id).toBe(id);
+  });
+});

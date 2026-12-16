@@ -908,34 +908,40 @@ describe("comment markdown parity with file mode", () => {
     expect(markdownFile("> [!WARNING]\n> hi").html).toContain("markdown-alert-warning");
   });
 
-  it("footnotes render with per-document user-content ids and in-page links", () => {
+  it("footnotes follow GitHub's fn-<n>-<doc> shape, with in-page links and no target", () => {
     const { html } = renderMarkdown("a[^1]\n\n[^1]: b");
-    const doc = /id="user-content-fn-([a-z0-9]{8})-1"/.exec(html)?.[1];
+    const doc = /id="user-content-fn-1-([a-z0-9]+)"/.exec(html)?.[1];
     expect(doc).toBeDefined();
-    expect(html).toContain(`id="user-content-fnref-${doc}-1"`);
-    expect(html).toMatch(new RegExp(`href="#user-content-fn-${doc}-1"(?![^>]*target)`));
-    expect(html).toMatch(new RegExp(`href="#user-content-fnref-${doc}-1"(?![^>]*target)`));
+    expect(html).toContain(`id="user-content-fnref-1-${doc}"`);
+    expect(html).toMatch(new RegExp(`href="#user-content-fn-1-${doc}"(?![^>]*target)`));
+    expect(html).toMatch(new RegExp(`href="#user-content-fnref-1-${doc}"(?![^>]*target)`));
   });
 
-  it("two renders never share footnote ids", () => {
-    const docOf = (html: string) => /id="user-content-fn-([a-z0-9]{8})-1"/.exec(html)?.[1];
-    const first = docOf(renderMarkdown("a[^1]\n\n[^1]: b").html);
-    const second = docOf(renderMarkdown("a[^1]\n\n[^1]: b").html);
-    expect(first).toBeDefined();
-    expect(second).toBeDefined();
-    expect(first).not.toBe(second);
+  it("footnote ids are named by the caller's document id, else by the source", () => {
+    const text = "a[^1]\n\n[^1]: b";
+    const idsOf = (html: string) =>
+      [...html.matchAll(/id="(user-content-fn[^"]*)"/g)].map((m) => m[1]);
+    const withDoc = (doc: string) =>
+      idsOf(renderMarkdown(text, undefined, undefined, undefined, undefined, doc).html);
+    expect(withDoc("r1")).toEqual(["user-content-fnref-1-r1", "user-content-fn-1-r1"]);
+    expect(withDoc("_R_2_")).toEqual(["user-content-fnref-1-r2", "user-content-fn-1-r2"]);
+    // Deterministic: the same render is the same string, so callers' memoisation holds.
+    expect(renderMarkdown(text).html).toBe(renderMarkdown(text).html);
+    expect(idsOf(renderMarkdown(text).html)).not.toEqual(
+      idsOf(renderMarkdown("x[^1]\n\n[^1]: y").html),
+    );
   });
 
   it("footnotes render in file mode too, with no target", () => {
     const { html } = markdownFile("a[^1]\n\n[^1]: b");
-    expect(html).toMatch(/id="user-content-fn-[a-z0-9]{8}-1"/);
-    expect(html).toMatch(/href="#user-content-fn-[a-z0-9]{8}-1"(?![^>]*target)/);
+    expect(html).toMatch(/id="user-content-fn-1-[a-z0-9]+"/);
+    expect(html).toMatch(/href="#user-content-fn-1-[a-z0-9]+"(?![^>]*target)/);
   });
 
   it("a second reference to a footnote keeps its sub-id", () => {
     const { html } = renderMarkdown("a[^1] b[^1]\n\n[^1]: c");
-    expect(html).toMatch(/id="user-content-fnref-[a-z0-9]{8}-1:1"/);
-    expect(html).toMatch(/href="#user-content-fnref-[a-z0-9]{8}-1:1"/);
+    expect(html).toMatch(/id="user-content-fnref-1-[a-z0-9]+:1"/);
+    expect(html).toMatch(/href="#user-content-fnref-1-[a-z0-9]+:1"/);
   });
 
   it("a footnote body is sanitised", () => {
@@ -951,10 +957,12 @@ describe("comment markdown parity with file mode", () => {
     for (const id of [
       "user-content-fnx",
       "user-content-fn1",
-      "user-content-fn-abcdefg-1",
-      "user-content-fn-abcdefgh1",
-      "user-content-fn-ABCDEFGH-1",
-      "user-content-fn-abcdefgh-1x",
+      "user-content-fn-abcdefgh-1",
+      "user-content-fn-1",
+      "user-content-fn-1-",
+      "user-content-fn-1-ABCD",
+      "user-content-fn-1-abcd:x",
+      "user-content-fn-1-abcd-2",
     ]) {
       expect(renderMarkdown(`[x](#${id})`).html, id).toContain('target="_blank"');
     }
@@ -963,28 +971,30 @@ describe("comment markdown parity with file mode", () => {
   it("only footnote-shaped ids survive in raw HTML, beyond the existing user-content slugs", () => {
     const html = renderMarkdown(
       [
-        '<p id="user-content-fn-abcd1234-3">a</p>',
-        '<p id="user-content-fnref-abcd1234-3:2">b</p>',
-        '<p id="user-content-fn-abcd1234-3:x">c</p>',
-        '<p id="user-content-fn-abcd1234-3:">d</p>',
-        '<p id="user-content-fn-abcd123-3:1">e</p>',
-        '<p id="fn-abcd1234-3">f</p>',
-        '<p id="fnref-abcd1234-3">g</p>',
-        '<p id="user-content-fn-abcd1234-3 x">h</p>',
-        '<p id="user-content-fn-ABCD1234-3:1">i</p>',
-        '<p id="body">j</p>',
+        '<p id="user-content-fn-3-abcd1234">a</p>',
+        '<p id="user-content-fnref-3-abcd1234:2">b</p>',
+        '<p id="user-content-fn-3-abcd1234:x">c</p>',
+        '<p id="user-content-fn-3-abcd1234:">d</p>',
+        '<p id="user-content-fn-3:1">e</p>',
+        '<p id="fn-3-abcd1234">f</p>',
+        '<p id="fnref-3-abcd1234">g</p>',
+        '<p id="user-content-fn-3-abcd1234 x">h</p>',
+        '<p id="user-content-fn-3-ABCD1234:1">i</p>',
+        '<p id="user-content-fn-abcd1234-3:1">j</p>',
+        '<p id="body">k</p>',
       ].join("\n"),
     ).html;
-    expect(html).toContain('id="user-content-fn-abcd1234-3"');
-    expect(html).toContain('id="user-content-fnref-abcd1234-3:2"');
+    expect(html).toContain('id="user-content-fn-3-abcd1234"');
+    expect(html).toContain('id="user-content-fnref-3-abcd1234:2"');
     for (const bad of [
-      "3:x",
-      '3:"',
-      "abcd123-3",
+      "1234:x",
+      '1234:"',
+      "fn-3:1",
       'id="fn-',
       'id="fnref-',
-      "3 x",
+      "1234 x",
       "ABCD1234",
+      "abcd1234-3:1",
       'id="body"',
     ])
       expect(html, bad).not.toContain(bad);

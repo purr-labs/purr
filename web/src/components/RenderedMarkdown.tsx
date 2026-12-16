@@ -2,6 +2,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -166,9 +167,12 @@ export const RenderedMarkdown = ({
   const resolveMentionUrl = useMentionUrlResolver();
   const repo = useCommentRepo();
   const webUrl = useWebUrl();
+  // Per mounted block, so its footnote ids never collide with another block's on the page.
+  const footnoteDocId = useId();
   const { rendered, retryImage } = useMintedRender(
-    (resolveImageUrl) => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
-    [text, resolveMentionUrl, repo, webUrl],
+    (resolveImageUrl) =>
+      markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl, footnoteDocId),
+    [text, resolveMentionUrl, repo, webUrl, footnoteDocId],
     incarnation,
   );
   const retryImageRef = useRef(retryImage);
