@@ -40,6 +40,9 @@ import { getBuilderEnv } from "./helpers/fixtureGit.ts";
 import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
+/** A `GET blob` answer within the file view's size limit. */
+type ShownBlob = Extract<BlobPayload, { content: string }>;
+
 /** The scenarios this run covers: every one, or those `PURR_DEMO_SCENARIO` names. */
 const SCENARIO_DATA = (await discoverDemoScenarios()).scenarios;
 const SCENARIOS = SCENARIO_DATA.map(({ id }) => id);
@@ -180,8 +183,8 @@ const targetSpan = ({
   endLine: number;
 } => ({ startLine: movedTarget.line, endLine: movedTarget.endLine });
 
-const blobAt = (change: Opened, rev: string, path: string): Promise<BlobPayload> =>
-  change.get<BlobPayload>(`/blob${query({ rev, path })}`);
+const blobAt = (change: Opened, rev: string, path: string): Promise<ShownBlob> =>
+  change.get<ShownBlob>(`/blob${query({ rev, path })}`);
 
 /** `text`'s lines with runs of whitespace collapsed: what a whitespace-only edit leaves alone. */
 const meaning = (lines: readonly string[]): string[] =>
@@ -334,7 +337,7 @@ for (const scenario of scenarios) {
     assert.equal(reviewed, first.head, "the viewer reviewed the first version");
     // The viewer reads every line of every file the first version changes, and marks it.
     const firstDiff = await change.get<DiffResponse>("/diff");
-    const firstBlobs = new Map<string, BlobPayload>();
+    const firstBlobs = new Map<string, ShownBlob>();
     for (const { path } of firstDiff.files) {
       if (path !== null) firstBlobs.set(path, await blobAt(change, first.head, path));
     }
@@ -374,7 +377,7 @@ for (const scenario of scenarios) {
     const fixRemoved = new Map<string, Set<number>>();
     const pushedDiff = await change.get<DiffResponse>("/diff");
     const paths = new Set([...firstBlobs.keys(), ...pushedDiff.files.flatMap((f) => f.path ?? [])]);
-    const pushedBlobs = new Map<string, BlobPayload>();
+    const pushedBlobs = new Map<string, ShownBlob>();
     for (const path of paths) {
       const now = await blobOrNull(change, pushed.head, path);
       if (now === null) continue;
@@ -537,17 +540,13 @@ void test("the run covers a scenario, and every one PURR_DEMO_SCENARIO names", (
 });
 
 /** `path`'s blob at `rev`, or null when `rev` has no such file. */
-const blobOrNull = async (
-  change: Opened,
-  rev: string,
-  path: string,
-): Promise<BlobPayload | null> => {
+const blobOrNull = async (change: Opened, rev: string, path: string): Promise<ShownBlob | null> => {
   const res = await fetch(`${change.base}${change.path}/blob${query({ rev, path })}`);
   if (res.status === 404 || res.status === 400) {
     await res.body?.cancel();
     return null;
   }
-  return answer<BlobPayload>(res, `GET blob ${path}@${rev}`);
+  return answer<ShownBlob>(res, `GET blob ${path}@${rev}`);
 };
 
 /**

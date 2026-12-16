@@ -106,6 +106,62 @@ describe("BlobPane", () => {
     );
   });
 
+  // The server refuses a file past its size limit (`tooLarge`, the size, no content): the pane
+  // words that answer, links to GitHub, and asks for no blame or highlighting for that file,
+  // even with the blame gutter turned on.
+  it("says a too-large file is too large, links to GitHub, and requests no blame or highlight", async () => {
+    resetUi({ pr: testRef(1) });
+    const panelId = openBlobPanel("src/huge.json", blobData.rev);
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        requests.push(url);
+        if (url.includes("/blob?")) {
+          const tooLarge: BlobPayload = {
+            owner: "octo",
+            repo: "purr",
+            rev: blobData.rev,
+            oid: blobData.oid,
+            path: "src/huge.json",
+            tooLarge: true,
+            size: 6 * 1024 * 1024,
+          };
+          return { status: 200, ok: true, json: async () => tooLarge };
+        }
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({ files: [], revs: { left: "x", right: "y" }, whitespaceOnly: false }),
+        };
+      }),
+    );
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+
+    renderWithData(<BlobPane panelId={panelId} />, { session });
+
+    await waitFor(() =>
+      expect(screen.getByText(/Too large to show here \(6\.0 MB\)/)).toBeTruthy(),
+    );
+    expect(screen.queryByRole("table")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open on GitHub" }));
+    expect(open).toHaveBeenCalledWith(
+      `https://github.com/octo/purr/blob/${blobData.oid}/src/huge.json`,
+      "_blank",
+      "noopener,noreferrer",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Blame" }));
+    // Let any query the answer would enable fire before checking none did.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(requests.some((url) => url.includes("/blob?"))).toBe(true);
+    expect(requests.filter((url) => url.includes("/blame") || url.includes("/highlight"))).toEqual(
+      [],
+    );
+    open.mockRestore();
+  });
+
   // A blob link can cite a path that doesn't exist at its commit (spec §5.9): the server's 404
   // shows as the pane's own error, with the file's header still there, never a dead pane.
   it("says the file isn't at that commit when the path is missing there", async () => {

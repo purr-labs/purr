@@ -713,6 +713,40 @@ export { BadRequest };
 /** Thrown when a requested resource is not found; mapped to an HTTP 404. */
 class NotFound extends Error {}
 
+/**
+ * The PR and repository `GET blob` routes' payload: `path` at `resolved`, or,
+ * past `git.MAX_BLOB_VIEW_BYTES`, its size and `tooLarge` with no content.
+ */
+const blobPayloadAt = async (
+  dir: string,
+  at: { owner: string; repo: string; rev: string; resolved: string; path: string },
+): Promise<BlobPayload> => {
+  const blob = await git.fileBlobAt(at.resolved, at.path, dir);
+  if (!blob) throw new NotFound(`file not found: ${at.path} at ${at.rev}`);
+  const head = { owner: at.owner, repo: at.repo, rev: at.rev, oid: at.resolved, path: at.path };
+  if (blob.tooLarge) return { ...head, tooLarge: true, size: blob.size };
+  return {
+    ...head,
+    tooLarge: false,
+    content: blob.content,
+    lines: blob.lines,
+    totalLines: blob.totalLines,
+    binary: blob.binary,
+    size: blob.size,
+  };
+};
+
+/**
+ * Whole-file blame (`all=true`) reads and blames all of `path`: refused past
+ * the file view's limit, by the same size check `GET blob` makes.
+ */
+const refuseTooLargeForView = async (rev: string, path: string, dir: string): Promise<void> => {
+  const sized = await git.viewableBlobAt(rev, path, dir);
+  if (sized?.tooLarge) {
+    throw new BadRequest(`${path} is too large to blame whole (${sized.size} bytes)`);
+  }
+};
+
 /** Thrown when an outbox mutation encounters a conflict; mapped to HTTP 409. */
 export class OutboxConflictError extends Error {
   constructor(message = "outbox conflict") {
@@ -6316,7 +6350,7 @@ export const startServer = async ({
     traceRabbitHole(request, {
       fileText: async (commit, filePath) => {
         const blob = await git.fileBlobAt(commit, filePath, dir);
-        if (!blob || blob.binary) return null;
+        if (!blob || blob.tooLarge || blob.binary) return null;
         return blob.content;
       },
       fileBlobOid: async (commit, filePath) => {
@@ -6425,7 +6459,7 @@ export const startServer = async ({
     findDefinitions(request, {
       fileText: async (commit, filePath) => {
         const blob = await git.fileBlobAt(commit, filePath, dir);
-        if (!blob || blob.binary) return null;
+        if (!blob || blob.tooLarge || blob.binary) return null;
         return blob.content;
       },
       outlineFor: explicitOutlineFor ?? outlineForIn(dir, session),
@@ -9197,20 +9231,8 @@ export const startServer = async ({
       const rev = requireString(url.searchParams.get("rev"), "rev");
       const resolved = await resolveRev(dir, rev);
       if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-      const blob = await git.fileBlobAt(resolved, path, dir);
-      if (!blob) throw new NotFound(`file not found: ${path} at ${rev}`);
-      return sendJson(res, 200, {
-        owner,
-        repo,
-        rev,
-        oid: resolved,
-        path,
-        content: blob.content,
-        lines: blob.lines,
-        totalLines: blob.totalLines,
-        binary: blob.binary,
-        size: blob.size,
-      });
+      const payload: BlobPayload = await blobPayloadAt(dir, { owner, repo, rev, resolved, path });
+      return sendJson(res, 200, payload);
     }
 
     if (tail === "line-before") {
@@ -9252,6 +9274,7 @@ export const startServer = async ({
       let from = 1;
       let to = 1;
       if (isAll) {
+        await refuseTooLargeForView(resolved, path, dir);
         const fileLines = git.blobLineArray(await git.fileContentAt(resolved, path, dir));
         to = Math.max(1, fileLines.length);
       } else {
@@ -10910,6 +10933,7 @@ export const startServer = async ({
       let from: number;
       let to: number;
       if (isAll) {
+        await refuseTooLargeForView(rev, path, entry.session.dir);
         const fileLines = git.blobLineArray(await git.fileContentAt(rev, path, entry.session.dir));
         from = 1;
         to = Math.max(1, fileLines.length);
@@ -11058,20 +11082,13 @@ export const startServer = async ({
       const rev = requireString(url.searchParams.get("rev"), "rev");
       const resolved = await resolveRev(entry.session.dir, rev);
       if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-      const blob = await git.fileBlobAt(resolved, path, entry.session.dir);
-      if (!blob) throw new NotFound(`file not found: ${path} at ${rev}`);
-      return {
+      return blobPayloadAt(entry.session.dir, {
         owner: entry.display.owner,
         repo: entry.display.repo,
         rev,
-        oid: resolved,
+        resolved,
         path,
-        content: blob.content,
-        lines: blob.lines,
-        totalLines: blob.totalLines,
-        binary: blob.binary,
-        size: blob.size,
-      };
+      });
     }),
 
     "GET commit": changeRoute(async (entry, url): Promise<CommitDetailPayload> => {

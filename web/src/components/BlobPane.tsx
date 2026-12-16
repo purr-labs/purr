@@ -57,6 +57,9 @@ import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import { HistoryIcon } from "./icons.tsx";
 import { LoadingLine } from "./Spinner.tsx";
+import { useWebUrl } from "../queries/auth.ts";
+import { formatBytes } from "../lib/storageFormat.ts";
+import { openInBrowser } from "../lib/openInBrowser.ts";
 
 const blobPaneRecipe = sva({
   slots: [
@@ -692,7 +695,11 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   }, [memoryKey, panelId]);
 
   const readScope = useReadScope();
-  const blame = useRepoFileBlame(repoPath, path, rev, blameOn, !showIgnored);
+  const query = useBlob(repoPath, path, rev, Boolean(path && rev && repoPath));
+  // The text the pane shows: the blob within the server's size limit. Past it
+  // (`tooLarge`) the pane only says so, and asks for no blame or highlighting.
+  const shown = query.data && !query.data.tooLarge ? query.data : null;
+  const blame = useRepoFileBlame(repoPath, path, rev, blameOn && shown !== null, !showIgnored);
   const blameByLine = useMemo(
     () => new Map((blame.data?.lines ?? []).map((line) => [line.line, line])),
     [blame.data],
@@ -779,7 +786,6 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     [askFor, panelId, visitKey],
   );
 
-  const query = useBlob(repoPath, path, rev, Boolean(path && rev && repoPath));
   const paneRef = useRef<HTMLDivElement | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const active = useUi((s) =>
@@ -799,7 +805,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
       readSources: () => ({
         view: "unified" as const,
         files:
-          !path || query.data?.binary || (query.isError && !query.data)
+          !path || query.data?.tooLarge || shown?.binary || (query.isError && !query.data)
             ? []
             : [
                 {
@@ -820,11 +826,18 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   useSurfaceFindReveal(panelId, scroller, findDoc, Boolean(panel && path && rev && place));
   const repoRef = useMemo(() => (repoPath ? { repoPath } : null), [repoPath]);
   const highlightSide = useMemo(
-    () => (path && rev && repoPath && !query.data?.binary ? { blob: "", rev, path } : null),
-    [path, rev, repoPath, query.data?.binary],
+    () => (path && rev && repoPath && shown && !shown.binary ? { blob: "", rev, path } : null),
+    [path, rev, repoPath, shown],
   );
   const highlightedLines = useBlobHighlight(highlightSide, repoRef);
   const resolvedOid = query.data?.oid ?? rev ?? "";
+  const webUrl = useWebUrl();
+  const gitHubUrl =
+    webUrl && repoPath && path && resolvedOid
+      ? webUrl(
+          `/${repoPath.split("/").map(encodeURIComponent).join("/")}/blob/${encodeURIComponent(resolvedOid)}/${path.split("/").map(encodeURIComponent).join("/")}`,
+        )
+      : null;
   const revMatchesActiveCommit = Boolean(
     activeCommit &&
     activeCommit.repoPath === repoPath &&
@@ -868,8 +881,8 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     targetLine !== null ? "raw" : "rendered",
   );
   const mermaidText = useMemo(
-    () => (isMermaidFile && query.data && !query.data.binary ? query.data.lines.join("\n") : null),
-    [isMermaidFile, query.data],
+    () => (isMermaidFile && shown && !shown.binary ? shown.lines.join("\n") : null),
+    [isMermaidFile, shown],
   );
   // Reveal Raw automatically when source-line interactions (blame, Find) are active.
   const showRenderedMermaid =
@@ -981,7 +994,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
           )}
         </HStack>
         <HStack gap="2" className={headerActionsClass}>
-          {isMermaidFile && query.data && !query.data.binary && (
+          {isMermaidFile && shown && !shown.binary && (
             <Segmented<RenderedDiffViewMode>
               value={showRenderedMermaid ? "rendered" : "raw"}
               onValueChange={(next) => {
@@ -1186,7 +1199,9 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
         <div
           data-find-document
           className={
-            query.isPending || query.isError || query.data?.binary ? emptyWrapperClass : undefined
+            query.isPending || query.isError || query.data?.tooLarge || shown?.binary
+              ? emptyWrapperClass
+              : undefined
           }
         >
           {query.isPending && (
@@ -1203,12 +1218,25 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                   : `Failed to load file at ${shortRev}: ${query.error.message}`}
             </EmptyState>
           )}
-          {query.data && query.data.binary && (
+          {query.data?.tooLarge && (
+            <EmptyState>
+              Too large to show here ({formatBytes(query.data.size)})
+              {gitHubUrl !== null && (
+                <>
+                  {" · "}
+                  <Button variant="ghost" size="sm" onClick={() => openInBrowser(gitHubUrl)}>
+                    Open on GitHub
+                  </Button>
+                </>
+              )}
+            </EmptyState>
+          )}
+          {shown && shown.binary && (
             <EmptyState>Binary file cannot be displayed in text viewer.</EmptyState>
           )}
           {(!query.isError || isSnapshotChangedError(query.error)) &&
-            query.data &&
-            !query.data.binary &&
+            shown &&
+            !shown.binary &&
             (showRenderedMermaid ? (
               <div className={mermaidBlobWrapClass} data-blob-mermaid="">
                 <MermaidDiagram
@@ -1227,7 +1255,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                 data-rev={rev}
               >
                 <tbody>
-                  {query.data.lines.map((lineText, idx) => {
+                  {shown.lines.map((lineText, idx) => {
                     const lineNum = idx + 1;
                     const blamed = blameOn ? blameByLine.get(lineNum) : undefined;
                     const blockStart =

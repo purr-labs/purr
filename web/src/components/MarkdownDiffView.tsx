@@ -75,6 +75,7 @@ import { focusOn, lineDraftKey, useUi, type RenderedDiffViewMode } from "../stor
 import { useTheme } from "../theme.ts";
 import { css, cva } from "styled-system/css";
 import { Badge, Button, Notice, Segmented, Toggle } from "@/ui";
+import { formatBytes } from "../lib/storageFormat.ts";
 import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import { MermaidHighlightDiffToggle } from "./MermaidDiffView.tsx";
 import {
@@ -3029,11 +3030,17 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   } | null>(null);
 
   const baseText = useMemo(
-    () => (hasBefore && beforeBlob.data ? `${beforeBlob.data.lines.join("\n")}\n` : null),
+    () =>
+      hasBefore && beforeBlob.data && !beforeBlob.data.tooLarge
+        ? `${beforeBlob.data.lines.join("\n")}\n`
+        : null,
     [hasBefore, beforeBlob.data],
   );
   const headText = useMemo(
-    () => (hasAfter && afterBlob.data ? `${afterBlob.data.lines.join("\n")}\n` : null),
+    () =>
+      hasAfter && afterBlob.data && !afterBlob.data.tooLarge
+        ? `${afterBlob.data.lines.join("\n")}\n`
+        : null,
     [hasAfter, afterBlob.data],
   );
 
@@ -3441,6 +3448,22 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     },
     [model, isSplit, path, panelId, linkContext, placeKeeper],
   );
+
+  // Past the server's size limit a side has no text to render: say so instead.
+  const tooLargeBlob =
+    (hasBefore && beforeBlob.data?.tooLarge ? beforeBlob.data : null) ??
+    (hasAfter && afterBlob.data?.tooLarge ? afterBlob.data : null);
+  if (tooLargeBlob) {
+    return (
+      <PlacementsProvider file={file} revs={revs}>
+        {banner}
+        {modeChangedNote}
+        {moveStatusBanner}
+        {fileThreads}
+        <Notice>Too large to render here ({formatBytes(tooLargeBlob.size)})</Notice>
+      </PlacementsProvider>
+    );
+  }
 
   if ((hasBefore && beforeBlob.isError) || (hasAfter && afterBlob.isError)) {
     const err = beforeBlob.error ?? afterBlob.error;

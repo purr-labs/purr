@@ -1014,18 +1014,28 @@ export interface BlameLine {
 }
 
 /** The GET .../blob response: full file content at an arbitrary commit/rev. */
-export interface BlobPayload {
+/**
+ * One file at one revision for the file view. Past the server's size limit it
+ * is `tooLarge`: its size in bytes, and no content or lines.
+ */
+export type BlobPayload = {
   owner: string;
   repo: string;
   rev: string;
   oid: string;
   path: string;
-  content: string;
-  lines: string[];
-  totalLines: number;
-  binary: boolean;
   size: number;
-}
+} & (
+  | {
+      /** Absent reads as false (the server always sends it). */
+      tooLarge?: false;
+      content: string;
+      lines: string[];
+      totalLines: number;
+      binary: boolean;
+    }
+  | { tooLarge: true }
+);
 
 /**
  * Where a commit view sits in one line's history: the walk it came from and

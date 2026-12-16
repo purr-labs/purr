@@ -76,6 +76,7 @@ const renderMarkdownDiff = (
   headMd: string,
   view: "unified" | "split" = "unified",
   hunks?: DiffResponse["files"][number]["hunks"],
+  headBlob?: BlobPayload,
 ): ReturnType<typeof render> => {
   const diff: DiffResponse = {
     revs: { left: "base111", right: "head222" },
@@ -129,11 +130,35 @@ const renderMarkdownDiff = (
 
   stubBlobFetch({
     "rev=base111": makeBlobPayload(path, "base111", baseMd),
-    "rev=head222": makeBlobPayload(path, "head222", headMd),
+    "rev=head222": headBlob ?? makeBlobPayload(path, "head222", headMd),
   });
 
   return render(<DiffPane />, { wrapper });
 };
+
+describe("MarkdownDiffView past the server's size limit", () => {
+  afterEach(() => {
+    cleanup();
+    queryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  // A side that comes back `tooLarge` has no lines to render: the view says so instead.
+  it("says a side past the server's size limit is too large to render", async () => {
+    renderMarkdownDiff("docs/README.md", "# Doc\n", "", "unified", undefined, {
+      owner: "octo",
+      repo: "purr",
+      rev: "head222",
+      oid: "head222",
+      path: "docs/README.md",
+      tooLarge: true,
+      size: 6 * 1024 * 1024,
+    });
+
+    await waitFor(() => expect(screen.getByText("Too large to render here (6.0 MB)")).toBeTruthy());
+    expect(screen.queryByText("Doc")).toBeNull();
+  });
+});
 
 describe("buildMarkdownDiff mermaid fence metadata", () => {
   it("marks mermaid fences with isMermaid/leftIsMermaid while leaving other fences untouched", () => {

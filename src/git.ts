@@ -2161,29 +2161,45 @@ const BLOB_OID_RE = /^[0-9a-f]{40}$/;
  * because this single lookup compares byte-exact while the batch normalises;
  * every caller passes paths from git output or requireKnownPath.
  */
-export const blobAt = async (rev: string, path: string, dir?: string): Promise<string> => {
+export const blobAt = async (rev: string, path: string, dir?: string): Promise<string> =>
+  (await lsTreeBlob(rev, path, dir, false))?.oid ?? ABSENT_BLOB;
+
+/**
+ * `path`'s blob at `rev` by one `ls-tree` (`blobAt`'s rules), with its size
+ * when `long` (`ls-tree -l` prints it, so the size costs no other git): null
+ * when absent or not a blob.
+ */
+const lsTreeBlob = async (
+  rev: string,
+  path: string,
+  dir: string | undefined,
+  long: boolean,
+): Promise<{ oid: string; size: number } | null> => {
   const result = await gitOrNull(
     ...inDir(
       dir,
       gitArgv({
-        options: ["ls-tree", "-z", "--full-tree"],
+        options: ["ls-tree", "-z", "--full-tree", ...(long ? ["-l"] : [])],
         revs: [rev],
         paths: [path],
       }),
     ),
   );
-  if (!result) return ABSENT_BLOB;
+  if (!result) return null;
   const entries = result.split("\0");
-  if (entries.length !== 2 || entries[1] !== "") return ABSENT_BLOB;
+  if (entries.length !== 2 || entries[1] !== "") return null;
   const entry = entries[0]!;
   const tab = entry.indexOf("\t");
-  if (tab === -1) return ABSENT_BLOB;
-  if (entry.slice(tab + 1) !== path) return ABSENT_BLOB;
-  const meta = entry.slice(0, tab);
-  const parts = meta.split(" ");
-  if (parts.length !== 3) return ABSENT_BLOB;
-  const [_mode, type, oid] = parts;
-  return type === "blob" && BLOB_OID_RE.test(oid!) ? oid! : ABSENT_BLOB;
+  if (tab === -1) return null;
+  if (entry.slice(tab + 1) !== path) return null;
+  // `-l` right-aligns the size after the oid with spaces.
+  const parts = entry.slice(0, tab).split(/ +/);
+  if (parts.length !== (long ? 4 : 3)) return null;
+  const [_mode, type, oid, rawSize] = parts;
+  if (type !== "blob" || !BLOB_OID_RE.test(oid!)) return null;
+  const size = long ? Number(rawSize) : Number.NaN;
+  if (long && !Number.isSafeInteger(size)) return null;
+  return { oid: oid!, size };
 };
 
 /**
@@ -3059,27 +3075,55 @@ export const blobLineArray = (content: string): string[] => {
   return all;
 };
 
-export interface FileBlobResult {
-  oid: string;
-  content: string;
-  lines: string[];
-  totalLines: number;
-  binary: boolean;
-  size: number;
-}
+/**
+ * The largest file the file view reads: 5 MB. A bigger one is answered with
+ * its size and no content (`FileBlobResult.tooLarge`), and the routes that
+ * would read the whole of it for that view (blame `all`) refuse it, so
+ * opening a huge file can't freeze purr.
+ */
+export const MAX_BLOB_VIEW_BYTES = 5 * 1024 * 1024;
+
+/**
+ * `path` at `rev` as the file view sizes it, from the tree's object size (no
+ * content read): null when there is no file there, `tooLarge` past
+ * `MAX_BLOB_VIEW_BYTES`. The ONE size check the blob and blame routes share.
+ */
+export const viewableBlobAt = async (
+  rev: string,
+  path: string,
+  dir?: string,
+): Promise<{ oid: string; size: number; tooLarge: boolean } | null> => {
+  const blob = await lsTreeBlob(rev, path, dir, true);
+  return blob && { ...blob, tooLarge: blob.size > MAX_BLOB_VIEW_BYTES };
+};
+
+export type FileBlobResult =
+  | {
+      tooLarge: false;
+      oid: string;
+      content: string;
+      lines: string[];
+      totalLines: number;
+      binary: boolean;
+      size: number;
+    }
+  /** Over `MAX_BLOB_VIEW_BYTES`: its size, and its content never read. */
+  | { tooLarge: true; oid: string; size: number };
 
 export const fileBlobAt = async (
   rev: string,
   path: string,
   dir?: string,
 ): Promise<FileBlobResult | null> => {
-  const oid = await blobAt(rev, path, dir);
-  if (oid === ABSENT_BLOB) return null;
+  const sized = await viewableBlobAt(rev, path, dir);
+  if (sized === null) return null;
+  if (sized.tooLarge) return { tooLarge: true, oid: sized.oid, size: sized.size };
   const content = await fileContentAt(rev, path, dir);
   const binary = content.slice(0, 8000).includes("\0");
   const lines = binary ? [] : blobLineArray(content);
   return {
-    oid,
+    tooLarge: false,
+    oid: sized.oid,
     content,
     lines,
     totalLines: lines.length,

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DiffResponse, MarksPayload, PrRefPayload } from "@purr/api-types";
+import type { BlobPayload, DiffResponse, MarksPayload, PrRefPayload } from "@purr/api-types";
 
 import { runExclusive, refreshKey } from "./lib/inflight.ts";
 import {
@@ -10,7 +10,13 @@ import {
   sameGenerations,
   type NavInputs,
 } from "./navReady.ts";
-import { diffQueryOptions, marksQueryOptions, rangeViewKey, sessionKey } from "./queries.ts";
+import {
+  diffQueryOptions,
+  marksQueryOptions,
+  prBlobQuery,
+  rangeViewKey,
+  sessionKey,
+} from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
 import { makeFile, makeRangeView, makeSession, resetUi } from "./test/fixtures.tsx";
@@ -196,6 +202,40 @@ describe("fileData and readyFile", () => {
     route("/marks", { body: marks("H", [2]) });
     expect(await readyFile(head, file)).toBe("ready");
     expect(fileData(head, file)).toMatchObject({ targets: [] });
+  });
+
+  // The rendered Markdown view shows only a notice for a side past the server's size limit.
+  it("is ready with no rows for a rendered Markdown file whose side is too large", () => {
+    const md = makeFile("a.md", { additions: 1, deletions: 0 });
+    const mdDiff = diff();
+    mdDiff.files[0] = { ...mdDiff.files[0]!, path: "a.md", oldPath: "a.md" };
+    useUi.setState({ markdownDiffMode: "rendered" });
+    queryClient.setQueryData(
+      diffQueryOptions(pr, "unbound", "head", "a.md", 3, false).queryKey,
+      mdDiff,
+    );
+    queryClient.setQueryData(marksKey, {
+      ...marks(),
+      coverage: { "a.md": { newLines: [], oldLines: [] } },
+    });
+    const sized = { owner: "octo", repo: "purr", oid: "x", path: "a.md", size: 6_000_000 };
+    const before: BlobPayload = {
+      ...sized,
+      rev: "B",
+      content: "# a\n",
+      lines: ["# a"],
+      totalLines: 1,
+      binary: false,
+    };
+    const after: BlobPayload = { ...sized, rev: "H", tooLarge: true };
+    queryClient.setQueryData(prBlobQuery(pr, "unbound", "a.md", "B").queryKey, before);
+    queryClient.setQueryData(prBlobQuery(pr, "unbound", "a.md", "H").queryKey, after);
+    expect(fileData(head, md)).toEqual({
+      state: "ready",
+      rows: [],
+      targets: [],
+      whitespaceOnly: false,
+    });
   });
 
   it("refetches marks once on a mismatch, then gives up", async () => {

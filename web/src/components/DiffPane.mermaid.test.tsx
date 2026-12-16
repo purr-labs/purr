@@ -141,6 +141,63 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
     vi.unstubAllGlobals();
   });
 
+  // Past the server's size limit a side comes back `tooLarge` with no lines: the view says so
+  // and draws nothing, rather than a one-sided diagram.
+  it("says a side past the server's size limit is too large to render", async () => {
+    const path = "docs/flow.mmd";
+    const diff: DiffResponse = {
+      revs: { left: "base111", right: "head222" },
+      whitespaceOnly: false,
+      files: [
+        {
+          oldPath: path,
+          oldBlob: null,
+          newBlob: null,
+          path,
+          displayPath: path,
+          status: "modified",
+          binary: false,
+          additions: 1,
+          deletions: 0,
+          hunks: [
+            {
+              header: "@@ -1,1 +1,2 @@",
+              oldStart: 1,
+              newStart: 1,
+              lines: [
+                { type: "context", oldNumber: 1, newNumber: 1, text: "graph TD" },
+                { type: "add", oldNumber: null, newNumber: 2, text: "  B --> C" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const session = makeSession({
+      base: "base111",
+      head: "head222",
+      headFiles: [makeFile(path, { additions: 1, deletions: 0 })],
+    });
+    resetUi({ booted: true, pr: fixtureRef, path, scope: "head", mermaidDiffMode: "rendered" });
+    stubBlobFetch({
+      "rev=base111": makeBlobPayload(path, "base111", ["graph TD"]),
+      "rev=head222": {
+        owner: "octo",
+        repo: "purr",
+        rev: "head222",
+        oid: "head222",
+        path,
+        tooLarge: true,
+        size: 6 * 1024 * 1024,
+      },
+    });
+
+    renderDiffPane(path, diff, session);
+
+    await waitFor(() => expect(screen.getByText("Too large to render here (6.0 MB)")).toBeTruthy());
+    expect(renderMock).not.toHaveBeenCalled();
+  });
+
   it("renders a modified .mmd file as 2-up Before/After diagrams and toggles cleanly to Raw", async () => {
     renderMock.mockImplementation(async (_id: string, source: string) => ({
       svg: `<svg><text>${source.includes("C") ? "After Graph" : "Before Graph"}</text></svg>`,

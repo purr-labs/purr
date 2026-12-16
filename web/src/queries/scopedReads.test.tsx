@@ -279,7 +279,7 @@ describe("PR-scoped reads, commit tab scope, repo-mismatch and profiles", () => 
     );
 
     const res = await queryClient.fetchQuery(repoBlobQuery(scope, "octo/smoke", "a.ts", "head"));
-    expect(res.content).toBe("ok\n");
+    expect(res).toMatchObject({ content: "ok\n" });
     expect(urls).toEqual([
       `${prPrefix}/repo/octo/smoke/blob?path=a.ts&rev=head`,
       `${prPrefix}/session`,

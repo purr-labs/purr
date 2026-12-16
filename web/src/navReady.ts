@@ -242,6 +242,10 @@ const deriveFileData = (
     if ((hasBefore && !beforeBlob) || (hasAfter && !afterBlob)) {
       return { state: "unloaded" };
     }
+    if (beforeBlob?.tooLarge || afterBlob?.tooLarge) {
+      // The rendered view shows a notice for a file past the server's limit: no rows.
+      return { state: "ready", rows: [], targets: [], whitespaceOnly: diff.whitespaceOnly };
+    }
     const mdModel = buildMarkdownDiff({
       file: shown,
       baseText: beforeBlob ? `${beforeBlob.lines.join("\n")}\n` : null,

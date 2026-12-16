@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement, Profiler, type ReactElement, type ReactNode } from "react";
-import type { DiffResponse, ReviewPayload, SessionPayload } from "@purr/api-types";
+import type { BlobPayload, DiffResponse, ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import { moveFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
@@ -762,20 +762,21 @@ describe("FolderDiff", () => {
         },
       ],
     };
+    const readme: BlobPayload = {
+      owner: "octo",
+      repo: "purr",
+      path: "src/README.md",
+      rev: "head-sha",
+      oid: "n".repeat(40),
+      content: mdLines.join("\n"),
+      lines: mdLines,
+      totalLines: mdLines.length,
+      binary: false,
+      size: mdLines.join("\n").length,
+    };
     queryClient.setQueryData(
       prBlobQuery(fixtureRef, "unbound", "src/README.md", "head-sha").queryKey,
-      {
-        owner: "octo",
-        repo: "purr",
-        path: "src/README.md",
-        rev: "head-sha",
-        oid: "n".repeat(40),
-        content: mdLines.join("\n"),
-        lines: mdLines,
-        totalLines: mdLines.length,
-        binary: false,
-        size: mdLines.join("\n").length,
-      },
+      readme,
     );
     renderFolder({ files: ["src/README.md"] });
     act(() => {

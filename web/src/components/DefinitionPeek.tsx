@@ -902,7 +902,7 @@ export const useCandidateFileLines = (
 
   return {
     htmlLines,
-    plainLines: blob.data?.lines ?? null,
+    plainLines: blob.data && !blob.data.tooLarge ? blob.data.lines : null,
   };
 };
 
