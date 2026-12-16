@@ -575,7 +575,7 @@ describe("ArtifactReader", () => {
     /** Chooses Compare once both images have their sources (it is disabled until then). */
     const openCompare = async (): Promise<void> => {
       const radio = await screen.findByRole("radio", { name: "Compare" });
-      await waitFor(() => expect(radio.hasAttribute("disabled")).toBe(false));
+      await waitFor(() => expect(radio.getAttribute("aria-disabled")).toBeNull());
       fireEvent.click(radio);
     };
 
@@ -618,7 +618,7 @@ describe("ArtifactReader", () => {
       expect(content.contains(view)).toBe(false);
       // Pass 1: the images have no sources yet.
       const compare = within(view).getByRole("radio", { name: "Compare" });
-      expect(compare.hasAttribute("disabled")).toBe(true);
+      expect(compare.getAttribute("aria-disabled")).toBe("true");
       // What comes before the content's first line, element by element (pass 2 re-sets the
       // block's HTML, so its nodes are new; their shape must not change).
       const lead = (): string[] => {
@@ -628,9 +628,115 @@ describe("ArtifactReader", () => {
       };
       const before = lead();
       net.release();
-      await waitFor(() => expect(compare.hasAttribute("disabled")).toBe(false));
+      await waitFor(() => expect(compare.getAttribute("aria-disabled")).toBeNull());
       // Nothing was inserted before the content's first line when the images resolved.
       expect(lead()).toEqual(before);
+    });
+
+    /**
+     * Answers each mint as `answer` says at that moment: every image minted, the After image
+     * blocked, or the request refused.
+     */
+    const scriptedMintServer = (): { answer: "minted" | "blocked" | "fail"; mints: number } => {
+      const net = { answer: "minted" as "minted" | "blocked" | "fail", mints: 0 };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (!url.endsWith("/asset-urls"))
+            return Promise.resolve(new Response("{}", { status: 404 }));
+          net.mints++;
+          if (net.answer === "fail") return Promise.resolve(new Response("{}", { status: 403 }));
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
+          const { urls } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+            urls: string[];
+          };
+          const text = JSON.stringify({
+            urls: urls.map((u) =>
+              net.answer === "blocked" && u === AFTER
+                ? { kind: "blocked" }
+                : { kind: "minted", url: `/api/pr/L1/asset/${u.slice(-1)}?n=${net.mints}` },
+            ),
+          });
+          const response = new Response(text, { status: 200 });
+          response.json = () => Promise.resolve(JSON.parse(text));
+          return Promise.resolve(response);
+        }),
+      );
+      return net;
+    };
+    /** Asks the server for the images' answers again, as a re-mint does. */
+    const mintAgain = async (): Promise<void> => {
+      await act(() => client.refetchQueries({ predicate: (q) => q.queryKey[2] === "asset-urls" }));
+    };
+
+    it("while the images are on their way, Compare is focusable and says it needs both", async () => {
+      const net = heldMintServer();
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+      const compare = await screen.findByRole("radio", { name: "Compare" });
+      // aria-disabled, not disabled: a keyboard user reaches it and hears why.
+      expect(compare.getAttribute("aria-disabled")).toBe("true");
+      expect(compare.hasAttribute("disabled")).toBe(false);
+      compare.focus();
+      expect(document.activeElement).toBe(compare);
+      expect(compare.getAttribute("title")).toBe("Compare needs both images");
+      // Activating it does nothing.
+      fireEvent.click(compare);
+      expect(compare.getAttribute("aria-checked")).toBe("false");
+      expect(screen.queryByLabelText("Before and after images")).toBeNull();
+      net.release();
+      await waitFor(() => expect(compare.getAttribute("aria-disabled")).toBeNull());
+      expect(compare.hasAttribute("title")).toBe(false);
+    });
+
+    it("once the server has blocked an image, Compare says the images couldn't be loaded", async () => {
+      const net = scriptedMintServer();
+      net.answer = "blocked";
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+      const compare = await screen.findByRole("radio", { name: "Compare" });
+      await waitFor(() => expect(compare.getAttribute("title")).toBe("Images couldn't be loaded"));
+      expect(compare.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(compare);
+      expect(screen.queryByLabelText("Before and after images")).toBeNull();
+    });
+
+    it("once the images' request has failed, Compare says the images couldn't be loaded", async () => {
+      const net = scriptedMintServer();
+      net.answer = "fail";
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+      const compare = await screen.findByRole("radio", { name: "Compare" });
+      await waitFor(() => expect(net.mints).toBeGreaterThan(0));
+      await waitFor(() => expect(compare.getAttribute("title")).toBe("Images couldn't be loaded"));
+      expect(compare.getAttribute("aria-disabled")).toBe("true");
+    });
+
+    it("no pair means Markdown: a pair that comes back does not reopen Compare unasked", async () => {
+      const net = scriptedMintServer();
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+      const reader = screen.getByRole("region", { name: "Open artifact" });
+      await screen.findByRole("radio", { name: "Compare" });
+      reader.scrollTop = 300;
+      await openCompare();
+      reader.scrollTop = 40;
+      // The pair goes: the Markdown shows, back where it was.
+      net.answer = "blocked";
+      await mintAgain();
+      await waitFor(() => expect(screen.queryByLabelText("Before and after images")).toBeNull());
+      expect(screen.getByRole("radio", { name: "Markdown" }).getAttribute("aria-checked")).toBe(
+        "true",
+      );
+      expect(screen.getByRole("img", { name: "old screen" }).closest("[hidden]")).toBeNull();
+      expect(reader.scrollTop).toBe(300);
+      // The pair comes back: still the Markdown until the reader picks Compare.
+      net.answer = "minted";
+      await mintAgain();
+      const compare = screen.getByRole("radio", { name: "Compare" });
+      await waitFor(() => expect(compare.getAttribute("aria-disabled")).toBeNull());
+      expect(compare.getAttribute("aria-checked")).toBe("false");
+      expect(screen.queryByLabelText("Before and after images")).toBeNull();
+      fireEvent.click(compare);
+      expect(screen.getByLabelText("Before and after images")).toBeTruthy();
     });
 
     it("each view keeps its own scroll position: back to Markdown restores where it was", async () => {

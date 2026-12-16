@@ -127,14 +127,15 @@ const resolverOf =
 /**
  * The relative-image reader for content under `scope`: the change's own file at its head,
  * through the scoped repo read, carrying the content's incarnation so the server refuses it
- * once that binding has ended. Null while the change's session is not known.
+ * once that binding has ended. Null while the change's session is not known (`pending`).
  */
 const useRelativeImages = (
   scope: ReadScope,
   incarnation: string | null | undefined,
-): ((path: string) => string | null) => {
+): { resolve: (path: string) => string | null; pending: boolean } => {
   const base = useSessionImageBase(scope.kind === "pr" ? scope.pr : null);
-  return useCallback(
+  const pending = scope.kind === "pr" && (base === undefined || incarnation === undefined);
+  const resolve = useCallback(
     (path: string) => {
       if (scope.kind !== "pr" || base === undefined || incarnation === undefined || !path) {
         return null;
@@ -143,6 +144,7 @@ const useRelativeImages = (
     },
     [scope, base, incarnation],
   );
+  return { resolve, pending };
 };
 
 export interface MintedRender<T> {
@@ -153,6 +155,12 @@ export interface MintedRender<T> {
    * image was not minted; the image then shows as failed.
    */
   readonly retryImage: (src: string) => boolean;
+  /**
+   * Every image has its final answer: the server's dispositions are in (or their request
+   * failed), and relative images have the session they resolve against. An image with no
+   * source once settled is not coming (blocked, or not loadable).
+   */
+  readonly settled: boolean;
 }
 
 /**
@@ -172,16 +180,23 @@ export const useMintedRender = <T>(
 ): MintedRender<T> => {
   const scope = useReadScope();
   const client = useQueryClient();
-  const relative = useRelativeImages(scope, incarnation);
+  const { resolve: relative, pending: relativePending } = useRelativeImages(scope, incarnation);
   const first = useMemo(() => {
     const judged = new Set<string>();
+    let readsRelative = false;
     const rendered = render(
-      resolverOf(relative, (url) => {
-        judged.add(url);
-        return null;
-      }),
+      resolverOf(
+        (path) => {
+          readsRelative = true;
+          return relative(path);
+        },
+        (url) => {
+          judged.add(url);
+          return null;
+        },
+      ),
     );
-    return { rendered, urls: [...judged] };
+    return { rendered, urls: [...judged], readsRelative };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- `render` is described by `deps`
   }, [relative, ...deps]);
   const pr = scope.kind === "pr" ? scope.pr : null;
@@ -197,7 +212,10 @@ export const useMintedRender = <T>(
           : NO_DISPOSITIONS,
     [minting, judging, pr, incarnation, first.urls],
   );
-  const { data: dispositions } = useQuery(query);
+  const { data: dispositions, isError } = useQuery(query);
+  // Unjudged when the change's incarnation is not known yet: those images still wait.
+  const answered = first.urls.length === 0 || (judging && (dispositions !== undefined || isError));
+  const settled = answered && !(first.readsRelative && relativePending);
   const rendered = useMemo(() => {
     if (dispositions === undefined || !judging) return first.rendered;
     const byUrl = new Map(first.urls.map((url, at) => [url, dispositions[at]] as const));
@@ -223,5 +241,5 @@ export const useMintedRender = <T>(
     },
     [client, minting, dispositions, query.queryKey],
   );
-  return { rendered, retryImage };
+  return { rendered, retryImage, settled };
 };

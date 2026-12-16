@@ -144,7 +144,8 @@ export const RenderedMarkdown = ({
   /**
    * Artifacts only (spec §5.11): look for a Before/After image pair in this render and lay the
    * block out with it. Gets the rendered block (keep it mounted: it owns the image listeners),
-   * the pair with the sources this render gave it, and `retryImage` for those sources.
+   * the pair with the sources this render gave it, `retryImage` for those sources, and whether
+   * the images have their final answers.
    */
   withCompare?: CompareLayout | undefined;
 } & Omit<ComponentPropsWithoutRef<"div">, "ref" | "dangerouslySetInnerHTML">): ReactNode => {
@@ -154,7 +155,7 @@ export const RenderedMarkdown = ({
   // Per mounted block, so its footnote ids never collide with another block's on the page.
   const { footnoteDocId, followFootnote } = useFootnoteBlock();
   const recognizeCompare = withCompare !== undefined;
-  const { rendered, retryImage } = useMintedRender(
+  const { rendered, retryImage, settled } = useMintedRender(
     (resolveImageUrl) =>
       markdownBlock(text, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl, {
         labelVideoLinks,
@@ -282,7 +283,7 @@ export const RenderedMarkdown = ({
     </>
   );
   return withCompare
-    ? withCompare(block, rendered.compare, retryImage, rendered.compareFound === true)
+    ? withCompare(block, rendered.compare, retryImage, rendered.compareFound === true, settled)
     : block;
 };
 
@@ -293,4 +294,6 @@ export type CompareLayout = (
   retryImage: (src: string) => boolean,
   /** The document holds a pair, `compare` or not (it waits for both images' sources). */
   found: boolean,
+  /** Every image has its final answer: a pair still without `compare` is not coming. */
+  settled: boolean,
 ) => ReactNode;

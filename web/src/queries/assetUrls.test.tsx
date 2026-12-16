@@ -3,7 +3,7 @@
 // proxy URL is never loaded, and a failed minted image is asked for once more.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import type { AssetUrlDisposition } from "@purr/api-types";
 import { escapeRegexLiteral } from "@purr/symbols";
@@ -16,7 +16,7 @@ import { fixtureRef, makeAuth, renderWithData, resetUi } from "../test/fixtures.
 import { queryClient } from "../queryClient.ts";
 import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
-import { assetUrlsQuery } from "./assetUrls.ts";
+import { assetUrlsQuery, useMintedRender } from "./assetUrls.ts";
 import { authKey, resolvePrKey } from "./keys.ts";
 
 const ATTACHMENT = "https://github.com/user-attachments/assets/a";
@@ -339,5 +339,67 @@ describe("a draft's preview", () => {
     } finally {
       uninstall();
     }
+  });
+});
+
+describe("a render is settled", () => {
+  /** Resolves `srcs` through `useMintedRender`, showing each source and whether it settled. */
+  const Probe = ({
+    srcs,
+    incarnation,
+  }: {
+    srcs: readonly string[];
+    incarnation: string | null | undefined;
+  }): React.ReactNode => {
+    const { rendered, settled } = useMintedRender(
+      (resolve) => srcs.map((src) => resolve(src) ?? "none").join(" "),
+      [srcs.join(" ")],
+      incarnation,
+    );
+    return <output data-settled={String(settled)}>{rendered}</output>;
+  };
+  const settled = (): string | null =>
+    document.querySelector("output")?.getAttribute("data-settled") ?? null;
+
+  it("once the server has answered its judged images, blocked ones included", async () => {
+    server(byKind);
+    renderWithData(<Probe srcs={[ATTACHMENT, LEGACY]} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    expect(settled()).toBe("false");
+    await waitFor(() => expect(settled()).toBe("true"));
+    expect(screen.getByText(/\?n=1 none$/)).toBeTruthy();
+  });
+
+  it("once the request for their answer has failed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response("{}", { status: 403 }))),
+    );
+    renderWithData(<Probe srcs={[ATTACHMENT]} incarnation="i1" />, { client: freshClient() });
+    expect(settled()).toBe("false");
+    await waitFor(() => expect(settled()).toBe("true"));
+    expect(screen.getByText("none")).toBeTruthy();
+  });
+
+  it("not while the content's incarnation is unknown, judged or relative", () => {
+    server(byKind);
+    renderWithData(<Probe srcs={[ATTACHMENT]} incarnation={undefined} />, {
+      client: freshClient(),
+    });
+    expect(settled()).toBe("false");
+    cleanup();
+    renderWithData(<Probe srcs={["./docs/r.png"]} incarnation={undefined} />, {
+      client: freshClient(),
+    });
+    expect(settled()).toBe("false");
+  });
+
+  it("at once with only relative images or none", () => {
+    renderWithData(<Probe srcs={["./docs/r.png"]} incarnation="i1" />, { client: freshClient() });
+    expect(settled()).toBe("true");
+    cleanup();
+    renderWithData(<Probe srcs={[]} incarnation={undefined} />, { client: freshClient() });
+    expect(settled()).toBe("true");
   });
 });

@@ -32,17 +32,118 @@ const actionsClass = css({
 
 type MarkdownView = "markdown" | "compare";
 
-const viewOptions = (ready: boolean): ReadonlyArray<SegmentedOption<MarkdownView>> => [
+const viewOptions = (reason?: string): ReadonlyArray<SegmentedOption<MarkdownView>> => [
   { value: "markdown", label: "Markdown" },
+  // Disabled but focusable (aria-disabled), so a keyboard user reaches it and hears why.
   {
     value: "compare",
     label: "Compare",
-    disabled: !ready,
-    tooltip: ready ? undefined : "Compare needs both images",
+    disabled: reason !== undefined,
+    focusableWhenDisabled: true,
+    tooltip: reason,
   },
 ];
-const VIEW_OPTIONS_READY = viewOptions(true);
-const VIEW_OPTIONS_WAITING = viewOptions(false);
+const VIEW_OPTIONS_READY = viewOptions();
+const VIEW_OPTIONS_WAITING = viewOptions("Compare needs both images");
+const VIEW_OPTIONS_FAILED = viewOptions("Images couldn't be loaded");
+
+/**
+ * The Markdown view and, when the render holds a pair, its Compare and the switch between
+ * them. Rendered by `RenderedMarkdown`'s `withCompare` render prop: the pair is known only
+ * there, so the switch's state lives here too, and resets with the Markdown's own mount (per
+ * artifact and version).
+ */
+function MarkdownViews({
+  block,
+  compare,
+  retryImage,
+  found,
+  settled,
+  switchSlot,
+  scrollerRef,
+  footer,
+}: {
+  block: ReactNode;
+  compare: Parameters<CompareLayout>[1];
+  retryImage: (src: string) => boolean;
+  found: boolean;
+  settled: boolean;
+  switchSlot: HTMLElement | null;
+  scrollerRef: RefObject<HTMLElement | null>;
+  /** What follows the Markdown (its Show all), hidden in Compare. */
+  footer: ReactNode;
+}): ReactNode {
+  // Markdown by default, the document as written (§5.11).
+  const [view, setView] = useState<MarkdownView>("markdown");
+  // No pair, no Compare: the view is the Markdown while the pair is gone, and the choice is
+  // dropped (adjusting state while rendering), so a pair that comes back never reopens Compare
+  // unasked.
+  if (compare === undefined && view === "compare") setView("markdown");
+  const shown: MarkdownView = compare === undefined ? "markdown" : view;
+  // The Markdown's scroll position when Compare was chosen, put back (before paint) when the
+  // Markdown shows again. Compare starts where the switch left the reader.
+  const markdownTop = useRef<number | null>(null);
+  const choose = (next: MarkdownView): void => {
+    if (next === shown) return;
+    if (next === "compare") markdownTop.current = scrollerRef.current?.scrollTop ?? null;
+    setView(next);
+  };
+  useLayoutEffect(() => {
+    const top = markdownTop.current;
+    if (shown !== "markdown" || top === null) return;
+    markdownTop.current = null;
+    if (scrollerRef.current) scrollerRef.current.scrollTop = top;
+  }, [shown, scrollerRef]);
+  const comparing = shown === "compare" ? compare : undefined;
+  // Compare shows the two sources the Markdown render gave the pair (minted, direct), so nothing
+  // is loaded that the Markdown view doesn't load; a failed image re-mints through its
+  // `retryImage`. The block stays mounted (hidden) in Compare, in one place in the tree whether
+  // or not a pair is found, so its DOM and listeners are never rebuilt by the switch.
+  //
+  // The switch is portalled (`createPortal`) into the reader's actions row, laid out before the
+  // content, so it adds width there and is in place from the parse's first pass. Why a portal:
+  // the pair is known only inside this render (`withCompare`); lifting the switch to the reader
+  // would need an effect reporting the pair up (React: "You Might Not Need an Effect") and a
+  // switch a frame late; and here its state resets with the Markdown's own mount, for free.
+  return (
+    <>
+      {found &&
+        switchSlot !== null &&
+        createPortal(
+          <Segmented
+            aria-label="Markdown view"
+            size="mini"
+            value={shown}
+            onValueChange={choose}
+            options={
+              compare ? VIEW_OPTIONS_READY : settled ? VIEW_OPTIONS_FAILED : VIEW_OPTIONS_WAITING
+            }
+          />,
+          switchSlot,
+        )}
+      {comparing && (
+        <ImageCompareView
+          aria-label="Before and after images"
+          before={{
+            kind: "image",
+            src: comparing.before.src,
+            alt: comparing.before.alt || "Before",
+            label: "Before",
+          }}
+          after={{
+            kind: "image",
+            src: comparing.after.src,
+            alt: comparing.after.alt || "After",
+            label: "After",
+          }}
+          onImageError={retryImage}
+        />
+      )}
+      <div hidden={comparing !== undefined}>{block}</div>
+      {comparing === undefined && footer}
+    </>
+  );
+}
 
 /**
  * `body` rendered as a comment is, bounded to `markdownPrefix` until "Show all". The reader keys
@@ -70,77 +171,27 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
   const [showAll, setShowAll] = useState(false);
   const { prefix, truncated } = useMemo(() => markdownPrefix(body), [body]);
   const { containerRef, hovercard } = useMentionHovercards();
-  // Markdown by default, the document as written (§5.11). Per open reader: the reader is keyed
-  // by artifact and this by version, so it resets with either.
-  const [view, setView] = useState<MarkdownView>("markdown");
-  // The Markdown's scroll position when Compare was chosen, put back (before paint) when the
-  // Markdown is chosen again. Compare starts where the switch left the reader.
-  const markdownTop = useRef<number | null>(null);
-  const choose = (next: MarkdownView): void => {
-    if (next === view) return;
-    if (next === "compare") markdownTop.current = scrollerRef.current?.scrollTop ?? null;
-    setView(next);
-  };
-  useLayoutEffect(() => {
-    const top = markdownTop.current;
-    if (view !== "markdown" || top === null) return;
-    markdownTop.current = null;
-    if (scrollerRef.current) scrollerRef.current.scrollTop = top;
-  }, [view, scrollerRef]);
-  // Compare shows the two sources the Markdown render gave the pair (minted, direct), so nothing
-  // is loaded that the Markdown view doesn't load; a failed image re-mints through its
-  // `retryImage`. The block stays mounted (hidden) in Compare, in one place in the tree whether
-  // or not a pair is found, so its DOM and listeners are never rebuilt by the switch.
-  //
-  // The switch is portalled into the reader's actions row (React's `createPortal`): it belongs
-  // to this render (the pair and its view are this Markdown's), but sits in a row that is laid
-  // out before the content. It appears as soon as the parse finds the pair, with Compare
-  // disabled until both images have their sources, so nothing is inserted when they arrive.
-  const layout: CompareLayout = (block, compare, retryImage, found) => {
-    const comparing = compare !== undefined && view === "compare";
-    return (
-      <>
-        {found &&
-          switchSlot !== null &&
-          createPortal(
-            <Segmented
-              aria-label="Markdown view"
-              size="mini"
-              value={comparing ? "compare" : "markdown"}
-              onValueChange={choose}
-              options={compare ? VIEW_OPTIONS_READY : VIEW_OPTIONS_WAITING}
-            />,
-            switchSlot,
-          )}
-        {comparing && (
-          <ImageCompareView
-            aria-label="Before and after images"
-            before={{
-              kind: "image",
-              src: compare.before.src,
-              alt: compare.before.alt || "Before",
-              label: "Before",
-            }}
-            after={{
-              kind: "image",
-              src: compare.after.src,
-              alt: compare.after.alt || "After",
-              label: "After",
-            }}
-            onImageError={retryImage}
-          />
-        )}
-        <div hidden={comparing}>{block}</div>
-        {truncated && !showAll && !comparing && (
+  const layout: CompareLayout = (block, compare, retryImage, found, settled) => (
+    <MarkdownViews
+      block={block}
+      compare={compare}
+      retryImage={retryImage}
+      found={found}
+      settled={settled}
+      switchSlot={switchSlot}
+      scrollerRef={scrollerRef}
+      footer={
+        truncated &&
+        !showAll && (
           <div className={actionsClass}>
             <Button size="sm" onClick={() => setShowAll(true)}>
               Show all ({formatBytes(size)})
             </Button>
           </div>
-        )}
-      </>
-    );
-  };
+        )
+      }
+    />
+  );
   // No `onToggleTask`: an artifact's task list is read-only in purr (spec §3), so its checkboxes
   // stay disabled. GitHub's viewer saves a tick as a new artifact version; purr does not.
   return (
