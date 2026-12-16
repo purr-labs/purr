@@ -7072,7 +7072,6 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
             scope: clientOptions.scope,
             lease: await getLease(),
             graphql: boundGraphql,
-            mergeBaseFor,
           },
           repo,
           input,

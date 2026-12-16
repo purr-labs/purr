@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -38,6 +39,8 @@ export const stackFixture = async (t: TestContext, conflict = false) => {
     return git("rev-parse", "HEAD");
   };
   git("init", "-q", "-b", "main");
+  git("config", "uploadpack.allowFilter", "true");
+  git("config", "uploadpack.allowAnySHA1InWant", "true");
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.org");
   commit("common", "base");
@@ -105,7 +108,9 @@ export const stackFixture = async (t: TestContext, conflict = false) => {
           }
         }
         // Only the test launcher can redirect a GitHub transport to this fixture.
-        const cmd = args.map((x) => (x === "https://github.com/octo/smoke.git" ? dir : x));
+        const cmd = args.map((x) =>
+          x === "https://github.com/octo/smoke.git" ? pathToFileURL(dir).href : x,
+        );
         return base.spawn(["-c", "protocol.file.allow=always", ...cmd], {
           ...opts,
           env: { ...opts.env, GIT_ALLOW_PROTOCOL: "file", PURR_GIT_TOKEN: undefined },

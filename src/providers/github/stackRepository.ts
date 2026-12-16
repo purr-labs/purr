@@ -15,7 +15,7 @@ import {
   type MergeStackLayer,
 } from "../operations.ts";
 
-export type StackWriter = Pick<GitHub, "account" | "scope" | "graphql" | "mergeBaseFor"> & {
+export type StackWriter = Pick<GitHub, "account" | "scope" | "graphql"> & {
   lease: Lease;
 };
 export const oidPattern = /^[a-f0-9]{40}$/;
@@ -23,6 +23,7 @@ const branch = (name: string) => `refs/heads/${name}`;
 
 export interface StackGit {
   signal: AbortSignal;
+  completeHistory: (oids: readonly string[]) => Promise<void>;
   run: (...args: string[]) => Promise<string>;
   raw: (...args: string[]) => ReturnType<typeof gitRaw>;
   contains: (head: string, base: string) => Promise<boolean>;
@@ -97,14 +98,19 @@ export async function withStackRepository(
   try {
     // No inherited repository, filters, templates, hooks, signing or credential settings.
     current();
-    const env: Record<string, string> = { ...localGitEnv(), ...(await committer(writer, signal)) };
+    const env: Record<string, string> = {
+      ...localGitEnv(),
+      GIT_NO_LAZY_FETCH: "1",
+      ...(await committer(writer, signal)),
+    };
     const options = [
       "-c",
       "core.hooksPath=" + join(cwd, ".git", "disabled-hooks"),
       "-c",
       "gc.auto=0",
     ];
-    const raw = (...args: string[]) => gitRaw([...options, ...args], { cwd, env, signal });
+    const raw = (...args: string[]) =>
+      gitRaw([...options, ...args], { cwd, env: { ...env, GIT_ALLOW_PROTOCOL: "" }, signal });
     const git = async (...args: string[]) => {
       const result = await raw(...args);
       if (result.status !== 0)
@@ -179,7 +185,38 @@ export async function withStackRepository(
         );
       return result.status === 0;
     };
-    const updates = await prepare({ run: git, raw, contains, signal }, trunk);
+    // Comparison depth bounds the current diff, not the ancestry of a
+    // displaced tip. Ask for the missing graph in one authenticated fetch.
+    // No historical trees or blobs are needed to compute merge bases.
+    const completeHistory = async (oids: readonly string[]) => {
+      if (!oids.length) return;
+      const shallow = async () => (await git("rev-parse", "--is-shallow-repository")) === "true";
+      const deepen = await shallow();
+      const missing: string[] = [];
+      for (const oid of oids) {
+        if (!oidPattern.test(oid))
+          throw new MergeWriteRefusedError("not_mergeable", "Invalid historical tip");
+        if ((await raw("cat-file", "-e", oid + "^{commit}")).status !== 0) missing.push(oid);
+      }
+      if (!deepen && !missing.length) return;
+      const result = await remote(
+        "fetch",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--no-recurse-submodules",
+        "--filter=tree:0",
+        ...(deepen ? ["--unshallow"] : []),
+        url,
+        ...missing,
+        ...(deepen ? [trunk, ...layers.map((l) => l.headOid)] : []),
+      );
+      if (result.status !== 0 || (await shallow()))
+        throw new MergeWriteRefusedError(
+          "not_mergeable",
+          "Could not verify the stack's previous history — no branches were pushed",
+        );
+    };
+    const updates = await prepare({ run: git, raw, contains, signal, completeHistory }, trunk);
     if (!updates.length) return [];
     await beforePush();
     // Advertise the entire snapshot in the same negotiation as the
