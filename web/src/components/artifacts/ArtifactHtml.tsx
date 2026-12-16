@@ -205,7 +205,7 @@ interface StripState {
 }
 
 /**
- * "Open {href} in your browser? · Open · Dismiss": the only way a frame's link leaves this PR. For
+ * "Open {href}? · Open · Dismiss": the only way a frame's link leaves this PR. For
  * another PR, "Open in purr" too. Each acts only on its click; the full destination is shown, and
  * it is the one that opens: the strip's link does not change while it shows.
  */
@@ -220,7 +220,7 @@ const LinkStrip = ({
 }): ReactNode => (
   <Notice>
     <span className={rowClass}>
-      <span className={stripTextClass}>Open {href} in your browser?</span>
+      <span className={stripTextClass}>Open {href}?</span>
       <Button
         variant="ghost"
         size="xs"

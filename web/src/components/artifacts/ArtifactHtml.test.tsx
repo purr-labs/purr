@@ -168,7 +168,7 @@ describe("ArtifactHtml", () => {
     showPreview();
     post(window, link("https://example.com/"));
     post(null, { type: "purr-artifact-escape" });
-    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    expect(screen.queryByText(/^Open .*\?$/)).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
   });
 
@@ -177,7 +177,7 @@ describe("ArtifactHtml", () => {
     const frame = showPreview();
     post(frame.contentWindow, link("javascript:alert(1)"));
     post(frame.contentWindow, link("data:text/html,<b>x</b>"));
-    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    expect(screen.queryByText(/^Open .*\?$/)).toBeNull();
     expect(followCommentLinkTarget).not.toHaveBeenCalled();
     expect(openInBrowser).not.toHaveBeenCalled();
   });
@@ -186,15 +186,15 @@ describe("ArtifactHtml", () => {
     renderHtml();
     const frame = showPreview();
     post(frame.contentWindow, link("https://example.com/first"));
-    expect(screen.getByText("Open https://example.com/first in your browser?")).toBeTruthy();
+    expect(screen.getByText("Open https://example.com/first?")).toBeTruthy();
     expect(openInBrowser).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(openInBrowser).toHaveBeenCalledWith("https://example.com/first");
-    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    expect(screen.queryByText(/^Open .*\?$/)).toBeNull();
     // Dismiss clears without opening.
     post(frame.contentWindow, link("https://example.com/third"));
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    expect(screen.queryByText(/^Open .*\?$/)).toBeNull();
     expect(openInBrowser).toHaveBeenCalledTimes(1);
   });
 
@@ -219,7 +219,7 @@ describe("ArtifactHtml", () => {
       link(`https://github.com/${fixtureRef.repoPath}/blob/${REV}/src/a.ts#L3`),
     );
     expect(goToFileLine).toHaveBeenCalledWith("src/a.ts", 3);
-    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    expect(screen.queryByText(/^Open .*\?$/)).toBeNull();
     expect(openInBrowser).not.toHaveBeenCalled();
     expect(openPrFromText).not.toHaveBeenCalled();
   });
@@ -232,7 +232,7 @@ describe("ArtifactHtml", () => {
     const otherRepo = "https://github.com/evil/clone-me/pull/1";
     for (const href of [sameRepo, otherRepo]) {
       post(frame.contentWindow, link(href));
-      expect(screen.getByText(`Open ${href} in your browser?`)).toBeTruthy();
+      expect(screen.getByText(`Open ${href}?`)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Open in purr" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     }
@@ -252,10 +252,8 @@ describe("ArtifactHtml", () => {
     expect(openPrFromText).not.toHaveBeenCalled();
     expect(followCommentLinkTarget).not.toHaveBeenCalled();
     expect(openInBrowser).not.toHaveBeenCalled();
-    expect(screen.getAllByText(/in your browser\?/)).toHaveLength(1);
-    expect(
-      screen.getByText("Open https://github.com/evil/repo1/pull/1 in your browser?"),
-    ).toBeTruthy();
+    expect(screen.getAllByText(/^Open .*\?$/)).toHaveLength(1);
+    expect(screen.getByText("Open https://github.com/evil/repo1/pull/1?")).toBeTruthy();
   });
 
   it("a burst delivered before one render still keeps the first strip", () => {
@@ -268,7 +266,7 @@ describe("ArtifactHtml", () => {
         );
       }
     });
-    expect(screen.getByText("Open https://example.com/a in your browser?")).toBeTruthy();
+    expect(screen.getByText("Open https://example.com/a?")).toBeTruthy();
     expect(screen.queryByText(/example\.com\/b/)).toBeNull();
   });
 
@@ -278,7 +276,7 @@ describe("ArtifactHtml", () => {
     post(frame.contentWindow, link("https://example.com/read-this"));
     // As the pointer leaves the frame, it posts another address.
     post(frame.contentWindow, link("https://evil.example/swapped"));
-    expect(screen.getByText("Open https://example.com/read-this in your browser?")).toBeTruthy();
+    expect(screen.getByText("Open https://example.com/read-this?")).toBeTruthy();
     expect(screen.queryByText(/swapped/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(openInBrowser).toHaveBeenCalledTimes(1);
@@ -292,7 +290,7 @@ describe("ArtifactHtml", () => {
     const first = "https://github.com/octo/first/pull/1";
     post(frame.contentWindow, link(first));
     post(frame.contentWindow, link("https://github.com/evil/swapped/pull/2"));
-    expect(screen.getByText(`Open ${first} in your browser?`)).toBeTruthy();
+    expect(screen.getByText(`Open ${first}?`)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open in purr" }));
     expect(openPrFromText).toHaveBeenCalledTimes(1);
     expect(openPrFromText).toHaveBeenCalledWith(first, { background: false });
@@ -304,9 +302,9 @@ describe("ArtifactHtml", () => {
     const frame = showPreview();
     post(frame.contentWindow, link("https://example.com/one"));
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    expect(screen.queryByText(/^Open .*\?$/)).toBeNull();
     post(frame.contentWindow, link("https://example.com/two"));
-    expect(screen.getByText("Open https://example.com/two in your browser?")).toBeTruthy();
+    expect(screen.getByText("Open https://example.com/two?")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(openInBrowser).toHaveBeenCalledWith("https://example.com/two");
   });
@@ -321,7 +319,7 @@ describe("ArtifactHtml", () => {
       link(`https://github.com/${fixtureRef.repoPath}/blob/${REV}/src/a.ts#L3`),
     );
     expect(goToFileLine).toHaveBeenCalledWith("src/a.ts", 3);
-    expect(screen.getByText("Open https://example.com/held in your browser?")).toBeTruthy();
+    expect(screen.getByText("Open https://example.com/held?")).toBeTruthy();
   });
 
   it("Open in purr opens the other PR only on its click", () => {
@@ -335,7 +333,7 @@ describe("ArtifactHtml", () => {
     expect(openPrFromText).toHaveBeenCalledTimes(1);
     expect(openPrFromText).toHaveBeenCalledWith(href, { background: false });
     expect(openInBrowser).not.toHaveBeenCalled();
-    expect(screen.queryByText(/in your browser\?/)).toBeNull();
+    expect(screen.queryByText(/^Open .*\?$/)).toBeNull();
   });
 
   it("this PR's own conversation link goes to the strip, browser only", () => {
@@ -344,7 +342,7 @@ describe("ArtifactHtml", () => {
     const frame = showPreview();
     const href = `https://github.com/${fixtureRef.repoPath}/pull/${fixtureRef.number}`;
     post(frame.contentWindow, link(href));
-    expect(screen.getByText(`Open ${href} in your browser?`)).toBeTruthy();
+    expect(screen.getByText(`Open ${href}?`)).toBeTruthy();
     // purr has no action that focuses the conversation; it never pretends to open it in purr.
     expect(screen.queryByRole("button", { name: "Open in purr" })).toBeNull();
     expect(followCommentLinkTarget).not.toHaveBeenCalled();
@@ -356,7 +354,7 @@ describe("ArtifactHtml", () => {
     renderHtml();
     const frame = showPreview();
     post(frame.contentWindow, link("https://example.com/"));
-    expect(screen.getByText("Open https://example.com/ in your browser?")).toBeTruthy();
+    expect(screen.getByText("Open https://example.com/?")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open in purr" })).toBeNull();
   });
 
@@ -435,7 +433,7 @@ describe("ArtifactHtml", () => {
     const sheet = await screen.findByRole("dialog", { name: "HTML preview: Visual diff" });
     const expanded = within(sheet).getByTitle<HTMLIFrameElement>("Artifact: Visual diff");
     post(expanded.contentWindow, link("https://example.com/x"));
-    expect(within(sheet).getByText("Open https://example.com/x in your browser?")).toBeTruthy();
+    expect(within(sheet).getByText("Open https://example.com/x?")).toBeTruthy();
   });
 
   it("a source over 64 KiB renders plain, without highlighting", () => {
