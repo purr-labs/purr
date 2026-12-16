@@ -107,27 +107,30 @@ export const ArtifactsPanel = (): ReactNode => {
   // Another scope's answer standing in while this scope's loads. Not PrBrowser's `isFetching &&`
   // rule: on a cold step the list is disabled until the new scope's diff answers
   // (`useDiffAnswered`), so it shows the placeholder without fetching. Placeholder data exists
-  // only while the query is pending (an errored query has none), so it alone says "stale".
+  // only while the query is pending (an errored query has none), so it alone says "stale". The
+  // reader and the list take this one flag.
   const stale = query.isPlaceholderData;
   const code = error instanceof ApiError ? error.code : undefined;
+  const { isFetchedAfterMount } = query;
 
-  // Consume the requested key once its scope's own list answers (not a placeholder from another
-  // scope): pick its row if the list has it, and clear the key either way (a row gone upstream
-  // leaves the tab's default, with no notice). Clearing the store is the one side effect, so this
-  // is an effect and not a render-time adjustment. A failed load clears it too, so it can't
-  // surprise a later load.
-  const placeholder = query.isPlaceholderData;
+  // Consume the requested key against this scope's own list (never another scope's placeholder):
+  // pick its row as soon as the list has it. A list that lacks it may be older than the
+  // discovery answer the card row came from (a list cached on an earlier visit, refetched as the
+  // tab mounts), so the key is cleared only once a read made since the tab mounted has settled
+  // without it (a row gone upstream leaves the tab's default, with no notice), or failed, so it
+  // can't surprise a later load. Clearing the store is the one side effect, so this is an effect
+  // and not a render-time adjustment.
   useEffect(() => {
     if (foreignRequest) {
       clearArtifactsOpenKey();
       return;
     }
-    if (requestedKey === null) return;
-    if (data === undefined ? error === null : placeholder) return; // still loading
+    if (requestedKey === null || stale) return;
     const summary = data?.artifacts.find((artifact) => artifact.key === requestedKey);
     if (summary !== undefined) setPick({ key: summary.key, summary, newestIn: null });
+    else if (!isFetchedAfterMount) return; // a fresher answer is on its way
     clearArtifactsOpenKey();
-  }, [foreignRequest, requestedKey, data, error, placeholder]);
+  }, [foreignRequest, requestedKey, data, stale, isFetchedAfterMount]);
 
   let body: ReactNode;
   let switcher: ((title: string) => ReactNode) | null = null;

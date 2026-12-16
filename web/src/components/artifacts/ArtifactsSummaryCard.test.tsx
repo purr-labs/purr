@@ -55,6 +55,10 @@ const renderCard = (newest: ArtifactsPayload | undefined, session = makeSession(
   });
 };
 
+/** A fetch input's URL. */
+const urlOf = (input: RequestInfo | URL): string =>
+  typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+
 /** The card, and the Artifacts panel once the Inspector is on that tab (as `Inspector` mounts it). */
 const CardAndTab = () => {
   const tab = useUi((state) => state.inspector.tab);
@@ -231,7 +235,58 @@ describe("ArtifactsSummaryCard", () => {
     await waitFor(() => expect(useUi.getState().artifactsOpenRequest).toBeNull());
   });
 
-  it("a key missing from the scope's list is cleared without opening anything", async () => {
+  it("a card row discovery found after the scope list was cached waits for that list's refetch", async () => {
+    // The scope list was read on an earlier visit to the tab; discovery has since found a5.
+    const fresh = art("a5", "Fresh report", "2026-03-05T00:00:00Z");
+    const five = makeArtifactsPayload([...FOUR.artifacts, fresh]);
+    client.setQueryData(authKey(), makeAuth());
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) =>
+        urlOf(input).includes("/artifacts?scope=")
+          ? new Promise<Response>((resolve) => (answer = resolve))
+          : new Promise<Response>(() => {}),
+      ),
+    );
+    renderWithData(<CardAndTab />, {
+      client,
+      artifacts: { newest: five, byScope: { head: FOUR } },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Fresh report/ }));
+    // The tab refetches its cached list on mount: the request waits for it, and nothing opens.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(useUi.getState().artifactsOpenRequest?.key).toBe("a5");
+    expect(screen.queryByRole("heading", { level: 4, name: "Oldest" })).toBeNull();
+    const text = JSON.stringify(five);
+    const response = new Response(text, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    response.json = () => Promise.resolve(JSON.parse(text));
+    await act(async () => answer(response));
+    expect(await screen.findByRole("heading", { level: 4, name: "Fresh report" })).toBeTruthy();
+    await waitFor(() => expect(useUi.getState().artifactsOpenRequest).toBeNull());
+    expect(screen.queryByRole("heading", { level: 4, name: "Oldest" })).toBeNull();
+  });
+
+  it("a key missing from the scope's list, read again since the tab mounted, is cleared without opening anything", async () => {
+    // The tab reads its list again as it mounts; that answer lacks the key too.
+    const text = JSON.stringify(FOUR);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        if (!urlOf(input).includes("/artifacts?scope=")) return new Promise<Response>(() => {});
+        const response = new Response(text, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+        response.json = () => Promise.resolve(JSON.parse(text));
+        return Promise.resolve(response);
+      }),
+    );
     renderBoth(FOUR);
     useUi.setState({ artifactsOpenRequest: { locator: fixtureRef.locator, key: "gone" } });
     setInspectorTab("artifacts");
