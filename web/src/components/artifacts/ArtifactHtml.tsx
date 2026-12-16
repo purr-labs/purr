@@ -53,6 +53,9 @@ const bannerClass = css({ flex: "[1 1 12rem]", minWidth: "[0]" });
 
 const rowClass = css({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "1" });
 
+/** The strip's question: a long unbroken URL wraps inside the strip rather than overflowing it. */
+const stripTextClass = css({ minWidth: "[0]", overflowWrap: "anywhere" });
+
 const settingsClass = css({
   display: "flex",
   flexDirection: "column",
@@ -217,7 +220,7 @@ const LinkStrip = ({
 }): ReactNode => (
   <Notice>
     <span className={rowClass}>
-      <span>Open {href} in your browser?</span>
+      <span className={stripTextClass}>Open {href} in your browser?</span>
       <Button
         variant="ghost"
         size="xs"
