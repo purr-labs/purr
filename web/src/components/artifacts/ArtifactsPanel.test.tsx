@@ -1,7 +1,7 @@
 // The Artifacts tab's list: commit-aware groups, the states that must not look alike (spec
 // §5.8), the filter, and the artifact opened when the tab opens.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { ARTIFACTS_UNAVAILABLE_CODE, type ArtifactsPayload } from "@purr/api-types";
 
@@ -15,9 +15,9 @@ import {
   resetUi,
   testRef,
 } from "../../test/fixtures.tsx";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { queryClient } from "../../queryClient.ts";
-import { artifactsKey, authKey } from "../../queries/keys.ts";
+import { artifactsKey, authKey, diffKey } from "../../queries/keys.ts";
 import { OfflineError } from "../../api.ts";
 import { useUi } from "../../store.ts";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
@@ -299,6 +299,63 @@ describe("ArtifactsPanel", () => {
     expect(list.getAttribute("aria-busy")).toBeNull();
     expect(document.querySelector("[data-stale]")).toBeNull();
     expect(within(rowButton).getByText("From 0ef5e5f")).toBeTruthy();
+  });
+
+  it("while a cold step's diff is pending (the list not yet read), the list is busy and stale", async () => {
+    const C2 = "c2c2c2c".padEnd(40, "0");
+    const DIFF_PATH = "src/widget.ts";
+    const row = makeArtifact({
+      selected: makeArtifactVersion({ title: "Guide", relation: "other-commit", revision: OLD }),
+    });
+    const pending = pendingFetch();
+    act(() => useUi.setState({ path: DIFF_PATH }));
+    renderPanel(makeArtifactsPayload([row]));
+    const list = await screen.findByRole("group", { name: "Artifact list" });
+    expect(list.getAttribute("aria-busy")).toBeNull();
+
+    // C2's diff of the shown file, observed (as the diff pane does) and in flight.
+    let settle!: () => void;
+    const diff = new Promise<unknown>((resolve) => {
+      settle = () => resolve({ hunks: [] });
+    });
+    const observer = new QueryObserver(client, {
+      queryKey: diffKey(fixtureRef, "s1", C2, DIFF_PATH, 3, false),
+      queryFn: () => diff,
+    });
+    const stop = observer.subscribe(() => {});
+    onTestFinished(stop);
+
+    act(() => useUi.setState({ scope: C2 }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    // The gate holds the list back: nothing read for C2, the last scope's rows standing in, marked.
+    const readsForC2 = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => typeof url === "string" && url.includes(`scope=${C2}`));
+    expect(readsForC2()).toEqual([]);
+    expect(list.getAttribute("aria-busy")).toBe("true");
+    const rowButton = screen.getByRole("button", { name: /Guide/ });
+    expect(within(rowButton).getByText("Outdated").closest("[data-stale]")).not.toBeNull();
+    const reader = screen.getByRole("region", { name: "Open artifact" });
+    expect(
+      within(reader)
+        .getByText(/Generated on 0ef5e5f/)
+        .closest("[data-stale]"),
+    ).not.toBeNull();
+
+    await act(async () => {
+      settle();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    await waitFor(() => expect(readsForC2()).not.toEqual([]));
+    await act(async () => {
+      pending.answer(makeArtifactsPayload([row], { commit: C2, displayedHead: HEAD }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(list.getAttribute("aria-busy")).toBeNull();
+    expect(document.querySelector("[data-stale]")).toBeNull();
   });
 
   it("another PR's rows never stand in while its own list loads", async () => {

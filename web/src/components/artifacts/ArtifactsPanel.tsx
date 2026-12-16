@@ -92,8 +92,11 @@ export const ArtifactsPanel = (): ReactNode => {
 
   const artifactsPage = pr ? webUrl?.(`${prPagePath(pr)}/artifacts`) : undefined;
   const { data, error } = query;
-  // Another scope's answer standing in while this scope's loads: "refreshing", PrBrowser's rule.
-  const stale = query.isFetching && query.isPlaceholderData;
+  // Another scope's answer standing in while this scope's loads. Not PrBrowser's `isFetching &&`
+  // rule: on a cold step the list is disabled until the new scope's diff answers
+  // (`useDiffAnswered`), so it shows the placeholder without fetching. Placeholder data exists
+  // only while the query is pending (an errored query has none), so it alone says "stale".
+  const stale = query.isPlaceholderData;
   const code = error instanceof ApiError ? error.code : undefined;
 
   // Consume the requested key once its scope's own list answers (not a placeholder from another

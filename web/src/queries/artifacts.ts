@@ -258,7 +258,8 @@ export const useArtifactsNewest = (): UseQueryResult<ArtifactsPayload> =>
 export const useArtifacts = (scope: string, enabled: boolean): UseQueryResult<ArtifactsPayload> => {
   const def = useMemo(() => (pr: PrLocated) => artifactsQuery(pr, scope), [scope]);
   // Read once the scope's diff has answered (`useDiffAnswered`); until then a cached answer, or
-  // the last scope's as a placeholder, stands in.
+  // the last scope's as a placeholder, stands in (the panel marks a placeholder stale: the list
+  // aria-busy, its relations muted, though the disabled query is not fetching).
   const diffDone = useDiffAnswered(useRoutedPr(), scope);
   return useRoutedArtifacts(def, enabled && diffDone, true);
 };
