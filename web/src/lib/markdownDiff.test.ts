@@ -1591,6 +1591,34 @@ describe("buildMarkdownDiff", () => {
     expect(model.structureCheckCount).toBeLessThanOrEqual(childCount * 2 + 10);
     expect(model.candidateCount).toBeLessThanOrEqual(10);
   });
+
+  // The rendered diff shows each block at its own source lines, so footnote
+  // syntax stays the source text it is: a footnote ref would link to a note the
+  // diff never renders as one, and its number counts refs from the top, so an
+  // added ref above would renumber an unchanged line.
+  it("renders footnote syntax as its source text, so an unchanged line looks unchanged", () => {
+    const base = "P1 x[^b].\n\n[^b]: B note.\n";
+    const head = "P0 y[^a].\n\nP1 x[^b].\n\n[^a]: A note.\n[^b]: B note.\n";
+    const model = buildMarkdownDiff({
+      file: makeDiffFile(base, head),
+      baseText: base,
+      headText: head,
+    });
+
+    const ref = model.lines.find((l) => l.plainText === "P1 x[^b].");
+    expect(ref?.status).toBe("unchanged");
+    expect(ref?.leftHtml).toBe("<p>P1 x[^b].</p>");
+    expect(ref?.rightHtml).toBe("<p>P1 x[^b].</p>");
+
+    // Each note keeps its own label, as in the source.
+    const notes = model.lines.find((l) => l.plainText.includes("[^a]: A note."));
+    expect(notes?.rightPlainText).toContain("[^b]: B note.");
+    for (const line of model.lines) {
+      for (const html of [line.unifiedHtml, line.leftHtml, line.rightHtml]) {
+        expect(html ?? "").not.toMatch(/<sup|href="#|user-content-fn/);
+      }
+    }
+  });
 });
 
 describe("buildSplitMarkdownRows (Part 3)", () => {

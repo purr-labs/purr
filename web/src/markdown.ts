@@ -832,6 +832,13 @@ interface MarkdownParserOptions {
   labelVideoLinks?: boolean;
   /** Look for a Before/After image pair (`comparePairPlugin`; artifacts, §5.11). */
   recognizeCompare?: boolean;
+  /**
+   * Parse `[^1]` footnotes (default on). The rendered file diff turns this off:
+   * it shows each block at its own source lines, where a footnote would link to
+   * a note it never renders as one, and its count-from-the-top number would
+   * change an unchanged line when a ref is added above it.
+   */
+  footnotes?: boolean;
 }
 
 /** A GitHub user-attachment upload's URL. */
@@ -1124,8 +1131,10 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
     md.renderer.rules.heading_close = (tokens, idx) => `</${tokens[idx]!.tag}>`;
   }
   md.use(githubAlertsPlugin);
-  md.use(footnotePlugin);
-  prefixFootnoteIds(md);
+  if (options.footnotes !== false) {
+    md.use(footnotePlugin);
+    prefixFootnoteIds(md);
+  }
 
   // Apply GitHub pipeline decorations (emojis, autolinks, and in comment mode issue/PR refs & mentions)
   md.use(githubPipeline, {
@@ -1317,7 +1326,7 @@ const isPureFormattedInline = (inlineToken: Token): boolean => {
 export const createMarkdownFileRenderer = (
   options?: MarkdownFileOptions,
 ): MarkdownFileTokenRenderer => {
-  const md = createMarkdownParser({ mode: "file" });
+  const md = createMarkdownParser({ mode: "file", footnotes: false });
   const resolveImageUrl = createFileImageResolver(options);
   const sanitizeWithFileDecorations = (untrustedHtml: string, imgNonce: string): string => {
     activeParserImgNonce = imgNonce;
