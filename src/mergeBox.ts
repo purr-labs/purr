@@ -14,11 +14,11 @@
 
 import { createHash } from "node:crypto";
 
+import type { PolledChecks } from "./poller/types.ts";
 import type {
   MergeBlockedReason,
   MergeBoxPayload,
   MergeCancelAction,
-  DraftAction,
   MergeGate,
   MergeMethod,
   MergeStackBlocker,
@@ -27,7 +27,6 @@ import type {
   MergeStartOffer,
   MergeStateStatus,
   MergeableState,
-  PrChecksPayload,
   PrGithubState,
 } from "@purr/api-types";
 
@@ -145,7 +144,7 @@ export const canMergeGate = (input: {
  */
 export const blockedReasonFor = (input: {
   reviewDecision: string | null;
-  checks: PrChecksPayload;
+  checks: PolledChecks;
   requiredApprovals: number | null;
 }): MergeBlockedReason => {
   if (input.reviewDecision === "REVIEW_REQUIRED") {
@@ -166,7 +165,7 @@ export const blockedReasonFor = (input: {
 
 /** Failing / pending / settled-and-not-failing counts, sharing `checks.ts`'s predicates. */
 export const checkCountsFor = (
-  checks: PrChecksPayload,
+  checks: PolledChecks,
 ): { success: number; failure: number; pending: number } => {
   const failure = checks.checks.checks.filter(isFailingCheck).length;
   const pending = checks.checks.checks.filter(isPendingCheck).length;
@@ -359,13 +358,20 @@ export const unmergedStackLayers = (
 
 /**
  * Confirmation pin for a stack rebase (design §3): sha256 of
- * `[[number, headRefOid, baseRefName], …]` in position order.
+ * `[[number, headRefOid, headRefName, baseRefName], …]` in position order.
  */
 export const stackRebasePin = (
-  layers: readonly { number: number; headRefOid: string; baseRefName: string }[],
+  layers: readonly {
+    number: number;
+    headRefOid: string;
+    headRefName: string;
+    baseRefName: string;
+  }[],
 ): string =>
   createHash("sha256")
-    .update(JSON.stringify(layers.map((l) => [l.number, l.headRefOid, l.baseRefName])))
+    .update(
+      JSON.stringify(layers.map((l) => [l.number, l.headRefOid, l.headRefName, l.baseRefName])),
+    )
     .digest("hex");
 
 /**
@@ -414,6 +420,7 @@ const layerRebasable = (
   const pr = layer.pullRequest;
   return (
     pr.state === "OPEN" &&
+    pr.isCrossRepository === false &&
     pr.mergeQueueEntry == null &&
     Boolean(pr.id) &&
     Boolean(pr.headRefOid) &&
@@ -470,6 +477,7 @@ export const stackRebaseOfferFor = (input: {
     input.unmergedLayers.map((l) => ({
       number: l.pullRequest.number,
       headRefOid: l.pullRequest.headRefOid!,
+      headRefName: l.pullRequest.headRefName!,
       baseRefName: l.pullRequest.baseRefName!,
     })),
   );
@@ -485,7 +493,7 @@ export const stackRebaseOfferFor = (input: {
  */
 export const deriveMergeBox = (
   wire: MergeBoxWire,
-  checks: PrChecksPayload,
+  checks: PolledChecks,
   options: { mergeDisabled: boolean },
 ): MergeBoxPayload => {
   const repository = wire.repository;
@@ -530,13 +538,6 @@ export const deriveMergeBox = (
   const writeAccess =
     repository.viewerPermission !== null && WRITE_PERMISSIONS.has(repository.viewerPermission);
   const canMerge = canMergeGate({ gate, state, isDraft: pr.isDraft });
-  // The stage change GitHub lets this viewer make on an open PR; none on a merged or closed one.
-  const draftAction: DraftAction | null =
-    state !== "OPEN" || !(pr.viewerCanChangeDraft ?? writeAccess)
-      ? null
-      : pr.isDraft
-        ? "mark-ready"
-        : "convert-to-draft";
   // GitHub's raw capabilities, for the offered-action rules (async-merge spec
   // §3.2). Each action applies its own conditions (no queue, no stack, not
   // mergeable, not already enabled); these say only what the viewer may do.
@@ -551,7 +552,6 @@ export const deriveMergeBox = (
     headRefOid: pr.headRefOid,
     prState: state,
     isDraft: pr.isDraft,
-    draftAction,
     mergeStateStatus,
     mergeableState: asMergeableState(pr.mergeable),
     gate,

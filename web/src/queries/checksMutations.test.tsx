@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
+import type { PrChecksPayload } from "@purr/api-types";
 import { expect, it, vi } from "vitest";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef, makeChecksPayload, makeSession } from "../test/fixtures.tsx";
@@ -370,3 +371,109 @@ it("shows a pending draft edit at once and drops it once a stamped read confirms
   unmount();
   client.clear();
 });
+
+it.each([
+  [{ kind: "draft", draft: true } as const, { isDraft: true, prState: "OPEN" }],
+  [{ kind: "state", closed: true } as const, { isDraft: false, prState: "CLOSED" }],
+])(
+  "projects a pending %o and offers no state change until the server answers",
+  async (edit, expected) => {
+    const client = queryClient;
+    client.clear();
+    client.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "s" }));
+    const base = {
+      ...makeChecksPayload(),
+      stamp: { epoch: 1, revision: 1 },
+      prState: "OPEN" as const,
+      isDraft: false,
+      stateActions: ["convert-to-draft" as const, "close" as const],
+    };
+    client.setQueryData(checksQuery(fixtureRef).queryKey, base);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    const { result, unmount } = renderHook(() => useChecksProjection(fixtureRef, base), {
+      wrapper,
+    });
+    const answer = Promise.withResolvers<typeof base>();
+    act(() => {
+      void runChecksMutation(client, fixtureRef, edit, () => answer.promise);
+    });
+    await waitFor(() => expect(result.current.prState).toBe(expected.prState));
+    expect(result.current.isDraft).toBe(expected.isDraft);
+    // The old offer describes the old state: none is shown until the server's answer.
+    expect(result.current.stateActions).toEqual([]);
+    unmount();
+    client.clear();
+  },
+);
+
+it("a merge's answer replaces the open PR's offer, even while the checks reread fails", async () => {
+  const client = queryClient;
+  client.clear();
+  client.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "s" }));
+  const base = {
+    ...makeChecksPayload(),
+    stamp: { epoch: 1, revision: 1 },
+    prState: "OPEN" as const,
+    stateActions: ["convert-to-draft" as const, "close" as const],
+  };
+  const merged = {
+    ...base,
+    stamp: { epoch: 1, revision: 2 },
+    prState: "MERGED" as const,
+    stateActions: [],
+  };
+  client.setQueryData(checksQuery(fixtureRef).queryKey, base);
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const { result, unmount } = renderHook(() => useChecksProjection(fixtureRef, base), { wrapper });
+  await act(async () => {
+    await runChecksMutation(client, fixtureRef, undefined, async () => merged);
+  });
+  await waitFor(() => expect(result.current.prState).toBe("MERGED"));
+  expect(result.current.stateActions).toEqual([]);
+  unmount();
+  client.clear();
+  vi.unstubAllGlobals();
+});
+
+it.each([
+  ["the answer's offer once it shows the new state", "CLOSED", ["reopen"]],
+  ["no offer while the answer still shows the old state", "OPEN", []],
+] as const)(
+  "an answered close projects CLOSED with %s, before the reread confirms it",
+  async (_, answeredState, expected) => {
+    const client = queryClient;
+    client.clear();
+    client.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "s" }));
+    const base = {
+      ...makeChecksPayload(),
+      stamp: { epoch: 1, revision: 1 },
+      prState: "OPEN" as const,
+      isDraft: false,
+      stateActions: ["convert-to-draft", "close"] as PrChecksPayload["stateActions"],
+    };
+    client.setQueryData(checksQuery(fixtureRef).queryKey, base);
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    const { result, unmount } = renderHook(() => useChecksProjection(fixtureRef, base), {
+      wrapper,
+    });
+    await act(async () => {
+      await runChecksMutation(client, fixtureRef, { kind: "state", closed: true }, async () => ({
+        ...base,
+        stamp: { epoch: 1, revision: 2 },
+        ackStamp: { epoch: 1, revision: 2 },
+        prState: answeredState,
+        stateActions: answeredState === "CLOSED" ? ["reopen"] : ["convert-to-draft", "close"],
+      }));
+    });
+    await waitFor(() => expect(result.current.prState).toBe("CLOSED"));
+    expect(result.current.stateActions).toEqual(expected);
+    unmount();
+    client.clear();
+    vi.unstubAllGlobals();
+  },
+);

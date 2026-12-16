@@ -221,6 +221,7 @@ import {
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
+import { stateActionsOf } from "./prStateActions.ts";
 import { createScopeDeps } from "./scopeResolver.ts";
 import {
   cacheDir as getCacheDir,
@@ -295,7 +296,7 @@ import {
   type RabbitHoleRequest,
 } from "./rabbitHole.ts";
 import { createPoller, defaultIntervalMs, type PrStatus, type QueueObservation } from "./poller.ts";
-import type { ObservationHandle } from "./poller/types.ts";
+import type { ObservationHandle, PolledChecks } from "./poller/types.ts";
 import {
   createMergeOpStore,
   refOfPrKey,
@@ -446,6 +447,7 @@ import type {
   DependencyScreenRequestItem,
   DescriptionPatchBody,
   DraftBody,
+  StateBody,
   DescriptionPatchResult,
   DescriptionPayload,
   RabbitHoleDirection,
@@ -1713,6 +1715,13 @@ export const asDraftBody = (body: unknown): DraftBody => {
   return { draft: body.draft };
 };
 
+export const asStateBody = (body: unknown): StateBody => {
+  if (!isRecord(body) || (body.action !== "close" && body.action !== "reopen")) {
+    throw new BadRequest('expected property \'action\': "close" or "reopen"');
+  }
+  return { action: body.action };
+};
+
 export const asLoginBody = (body: unknown): LoginBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   const login = requireString(body.login, "login");
@@ -2280,7 +2289,7 @@ export const prInfo = (session: Session): PrInfo => ({
  * A change's checks, review, lifecycle and state as its session last read them: what a change
  * no poller tracks (a local one) answers where GitHub's answers its poller's observation.
  */
-const sessionChecks = (session: Session): PrChecksPayload => ({
+const sessionChecks = (session: Session): PolledChecks => ({
   checks: session.pr.checks,
   headOid: session.head,
   review: wireReview(session.pr.review),
@@ -6932,6 +6941,27 @@ export const startServer = async ({
   };
   /** `id`'s ref as the server sends it, carrying how it is served (`describeChange`). */
   const wire = (id: ChangeId): WireRef => wireRef(id, describeChange(id));
+
+  /**
+   * A checks answer for `session`: the observation `checks`, with the state changes the viewer
+   * may make from the state it observed (`stateActionsOf`), as the change is served.
+   */
+  const checksAnswer = (session: Session, checks: PolledChecks): PrChecksPayload => ({
+    ...checks,
+    stateActions: stateActionsOf(
+      {
+        state: checks.prState ?? WIRE_STATES[session.pr.state],
+        isDraft: checks.isDraft ?? session.pr.draft ?? false,
+        viewerCanUpdate: session.pr.viewerCanUpdate,
+      },
+      review.isGitHubSession(session)
+        ? hostCapabilities()
+        : describeChange(session.change).capabilities,
+    ),
+  });
+  /** `ref`'s checks answer: what its poller last observed, as `checksAnswer` offers it. */
+  const checksOf = (session: Session, ref: PrRef): PrChecksPayload =>
+    checksAnswer(session, poller.checks(ref));
   /** `wire`, or null for a GitHub PR no locator names (`wireRefOrNull`). */
   const wireOrNull = (id: ChangeId): WireRef | null => wireRefOrNull(id, describeChange(id));
   /**
@@ -8228,21 +8258,13 @@ export const startServer = async ({
    * path `acknowledgeOwnUpdate` uses.
    * Reports whether the head moved (returns the new oid or null).
    */
-  const acknowledgeHeadMove = async (
-    ref: PrRef,
-    fromOid: string,
-    deadline?: number,
-  ): Promise<string | null> => {
+  const acknowledgeHeadMove = async (ref: PrRef, fromOid: string): Promise<string | null> => {
     const handle = poller.beginObservation(ref);
     try {
       const session = sessions.peek(ref);
       const readsAs = bindings.contextOf(ref);
       const prOpts = session ? { expectedPrId: session.pr.id } : undefined;
-      const started = now();
-      const timeoutDeadline =
-        deadline !== undefined
-          ? Math.min(deadline, started + mergeAckTimeoutMs)
-          : started + mergeAckTimeoutMs;
+      const timeoutDeadline = now() + mergeAckTimeoutMs;
       let lastStatus: PrStatus | null = null;
       while (true) {
         lastStatus = await readStatus(readsAs, ref, prOpts);
@@ -8256,47 +8278,6 @@ export const startServer = async ({
       return lastStatus !== null && lastStatus.headOid !== fromOid ? lastStatus.headOid : null;
     } catch {
       return null;
-    }
-  };
-
-  /**
-   * Waits for a non-active stack layer's head to move after rebase (rebase-stack design §4).
-   * Reads only the branch tip, `branchHead`, polling about once a second.
-   */
-  const waitForRefMove = async (
-    served: Session,
-    layer: { number: number; changeId: string | null },
-    branch: string,
-    fromOid: string,
-    deadline: number,
-  ): Promise<string | null> => {
-    const session = review.asGitHubSession(served);
-    // The identity the cascade was admitted as, even if the PR's binding has moved since.
-    const ctx = ctxOf(session);
-    const change = githubChangeOperations(
-      ctx.github,
-      {
-        repo: session.repo,
-        number: layer.number,
-        ...(layer.changeId === null ? {} : { id: layer.changeId }),
-      },
-      hostCapabilities(),
-    );
-    const started = now();
-    const timeoutDeadline = Math.min(deadline, started + mergeAckTimeoutMs);
-    while (true) {
-      try {
-        const currentOid = await change.branchHead(branch);
-        if (currentOid !== null && currentOid !== fromOid) return currentOid;
-      } catch (error) {
-        // A changed account ends the cascade now, and so does a removed identity (its
-        // context retired, like a ref bound to a removed user at admission); anything else
-        // is a missed read, and the next one may answer.
-        if (error instanceof AccountChangedError) throw error;
-        if (!identities.isLive(ctx)) throw new AccountChangedError("account changed");
-      }
-      if (now() >= timeoutDeadline) return null;
-      await sleep(1000);
     }
   };
 
@@ -8332,6 +8313,10 @@ export const startServer = async ({
   };
 
   mergeService = createMergeService({
+    requireLiveWriter: (writer) => {
+      const ctx = identities.forAccount(writer.account);
+      if (!ctx || !identities.isLive(ctx)) throw new AccountChangedError();
+    },
     host: account.host().host,
     poller,
     sessions,
@@ -8340,10 +8325,10 @@ export const startServer = async ({
     isOnline: () => connectivity.isOnline(),
     requireOnline,
     withOwnMutation,
+    checksOf,
     acknowledgeOwnUpdate,
     acknowledgeOwnUpdateBounded,
     acknowledgeHeadMove,
-    waitForRefMove,
     now,
     sleep,
     mergeDisabled,
@@ -12263,7 +12248,7 @@ export const startServer = async ({
               mode,
             ),
           );
-          const checks = poller.checks(ref);
+          const checks = checksOf(refreshed.session, ref);
           const wired = wire(githubId(ref));
           return {
             ...value,
@@ -12297,8 +12282,13 @@ export const startServer = async ({
      * untracked ref), so this never itself makes a `gh` call.
      */
     "GET checks": {
-      local: { read: async ({ session }) => sessionChecks(session.ledger.session) },
-      github: { session: (entry, ref): PrChecksPayload => poller.checks(ref) },
+      local: {
+        read: async ({ session }) =>
+          checksAnswer(session.ledger.session, sessionChecks(session.ledger.session)),
+      },
+      github: {
+        session: (entry, ref): PrChecksPayload => checksOf(entry.session, ref),
+      },
     },
 
     /**
@@ -12769,7 +12759,7 @@ export const startServer = async ({
     },
 
     /**
-     * Rebases the unmerged stack layers onto their bases (rebase-stack design §4).
+     * Rebases and publishes the unmerged stack in one atomic push.
      */
     "POST merge/rebase-stack": {
       needs: ["merge", "nativeStacks"],
@@ -12821,7 +12811,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },
@@ -12859,7 +12849,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },
@@ -12893,7 +12883,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },
@@ -12922,7 +12912,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },
@@ -12951,7 +12941,38 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
+        },
+      },
+    },
+
+    /** Closes the PR (`{ action: "close" }`) or reopens it (`{ action: "reopen" }`). */
+    "POST review/state": {
+      needs: ["closeReopen"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          _url,
+          body,
+          _scopes,
+          _op,
+          _req,
+          gh,
+          lease,
+        ): Promise<PrChecksPayload> => {
+          const { action } = asStateBody(body);
+          requireOnline();
+          let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
+          await withOwnMutation(ref, async () => {
+            await changeOperationsOf(session, gh!, hostCapabilities()).setClosed(
+              action === "close",
+            );
+            ackStamp = checksWriteStamp(ref, session, lease!);
+            await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+          });
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },
@@ -12980,7 +13001,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksOf(session, ref), ackStamp };
         },
       },
     },

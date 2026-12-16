@@ -202,6 +202,7 @@ export const emptyChecksPayload: PrChecksPayload = {
   review: emptyReviewState,
   lifecycle: emptyLifecycle,
   assignees: [],
+  stateActions: [],
 };
 
 export const makeChecksPayload = (overrides: Partial<PrChecksPayload> = {}): PrChecksPayload => ({
@@ -277,6 +278,7 @@ export const GITHUB_CAPABILITIES: ProviderCapabilities = {
   updateFromBase: true,
   draftState: true,
   draftEdits: true,
+  closeReopen: true,
   attachments: true,
   reviewRequests: true,
   assignees: true,
@@ -685,7 +687,6 @@ export const makeMergeBox = (overrides: Partial<MergeBoxPayload> = {}): MergeBox
     headRefOid: "a".repeat(40),
     prState: "OPEN",
     isDraft: false,
-    draftAction: "convert-to-draft",
     mergeStateStatus: "CLEAN",
     mergeableState: "MERGEABLE",
     gate: "clean",

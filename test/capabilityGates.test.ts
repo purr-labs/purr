@@ -4,6 +4,7 @@
 // control and asserts what that run observes, so a row whose gate is removed fails. The client half (the UI is absent) is in
 // `web/src/capabilities.test.tsx`.
 
+import { fakeStackPush } from "./helpers/stackPush.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -449,6 +450,15 @@ const ROWS: Row[] = [
       const served = s.sessions.peek(s.ref);
       assert.ok(served, "the session is open");
       const explicit = await review.syncViewed(served);
+      // syncViewed leaves queued paths to the debounce. Changing identity
+      // before it dispatches would correctly cancel the write under test.
+      if (session.capabilities.reviewedFiles) {
+        await eventually(
+          () =>
+            matching(s.gh.requests(), VIEWED_REQUESTS).some((name) => name !== "viewerViewedState"),
+          "a Viewed write before switching accounts",
+        );
+      }
       // The tab switches to hubot: the PR leaves octocat, whose owed record a provider with
       // Viewed flags clears; one without keeps it.
       const switched = await fetch(`${s.pr}/acting`, {
@@ -848,9 +858,8 @@ const ROWS: Row[] = [
         "StackLinearity",
         "MergeBoxStackPage",
         "StackLinearity",
-        "updatePullRequestBranch",
-        "updatePullRequestBranch",
-        "updatePullRequestBranch",
+        "MergeBoxStackPage",
+        "StackLinearity",
       ],
       answers: ["200", "200", "200", "200"],
       facts: {
@@ -872,16 +881,8 @@ const ROWS: Row[] = [
       // The bottom layer of a three-layer stack, one behind trunk, whose entries GitHub pages.
       gh.respondAlways(MERGE_BOX, pagedStackBox(headOid));
       gh.respondAlways("MergeBoxStackPage", LAST_STACK_PAGE);
-      // A rebase updates each layer's branch and waits for its new head.
-      gh.respondAlways(
-        "updatePullRequestBranch",
-        JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: null } } }),
-      );
+      fakeStackPush(gh.github);
       gh.respondAlways("PurrPullRequestStatus", statusWithCompletedCheck("a".repeat(40)));
-      gh.respondAlways(
-        "query HeadRefOid",
-        JSON.stringify({ data: { node: { target: { oid: "9".repeat(40) } } } }),
-      );
       gh.respondAlways("StackLinearity", STACK_ONE_BEHIND);
       gh.respondAlways("PrIdentityFields", STACKED_IDENTITY);
       const read = await fetch(`${pr}/merge`);
@@ -1337,6 +1338,7 @@ void test("a refusal comes before the PR is opened or routed", async (t) => {
     [["batchedReview"], "review/submit", { event: "COMMENT" }],
     [["merge", "updateFromBase"], "merge/update-branch", { expectedHeadOid: "0".repeat(40) }],
     [["draftEdits"], "review/draft", { draft: false }],
+    [["closeReopen"], "review/state", { action: "close" }],
   ];
   for (const [capabilities, tail, body] of writes) {
     assert.deepEqual(

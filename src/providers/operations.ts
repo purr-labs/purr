@@ -7,6 +7,7 @@
 // column declares false. Here that means no `draft` on a change without `draftState`,
 // no reactions without `reactions`, and no pending comments without `batchedReview`.
 
+import type { PolledChecks } from "../poller/types.ts";
 import type {
   ArtifactActor,
   ArtifactFormat,
@@ -19,7 +20,6 @@ import type {
   MergeLayerOutcome,
   MergeMethod,
   MentionableUser,
-  PrChecksPayload,
   PrLifecyclePayload,
   ProviderCapabilities,
   PendingReviewPayload,
@@ -121,8 +121,19 @@ export interface MergeStackLayer {
   readonly number: number;
   readonly changeId: string;
   readonly headOid: string;
-  /** The layer's head branch, as `branchHead` takes it; null when the provider named none. */
-  readonly headBranch: string | null;
+  readonly headName: string;
+  readonly baseName: string;
+  /** Fetch depth needed to include both sides of the comparison and their common base. */
+  readonly historyDepth: number;
+}
+
+export interface StackRebaseInput {
+  layers: readonly MergeStackLayer[];
+  cacheDir?: string;
+  /** Re-check the gate after preparation, before publishing any ref. */
+  beforePush: () => Promise<void>;
+  /** Refuse a removed identity even when its pinned lease has not expired. */
+  requireLiveWriter: () => void;
 }
 
 /**
@@ -131,7 +142,7 @@ export interface MergeStackLayer {
  */
 export interface MergeGateRead {
   /** The box for `checks` (the poller's), with purr's merging switched off when `mergeDisabled`. */
-  boxFor(checks: PrChecksPayload, options: { mergeDisabled: boolean }): MergeBoxPayload;
+  boxFor(checks: PolledChecks, options: { mergeDisabled: boolean }): MergeBoxPayload;
   /**
    * Reads how far behind its base each unmerged stack layer is, when the box may offer a stack
    * rebase (`mergeDisabled` as `boxFor` takes it); boxes derived after it show the offer.
@@ -347,6 +358,7 @@ export class ChangeReplacedError extends Error {
  * the provider's words.
  */
 export class MergeWriteRefusedError extends Error {
+  readonly failedAt?: number;
   readonly code: MergeErrorCode;
   /** The provider's HTTP status for it, where it answered one. */
   readonly httpStatus: number | undefined;
@@ -354,12 +366,13 @@ export class MergeWriteRefusedError extends Error {
   constructor(
     code: MergeErrorCode,
     message: string,
-    options?: { cause?: unknown; httpStatus?: number },
+    options?: { cause?: unknown; httpStatus?: number; failedAt?: number },
   ) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "MergeWriteRefusedError";
     this.code = code;
     this.httpStatus = options?.httpStatus;
+    this.failedAt = options?.failedAt;
   }
 }
 
@@ -536,6 +549,8 @@ export interface ChangeOperations {
   setDescription(body: string): Promise<void>;
   /** Marks the change draft (`true`) or ready for review (`false`). Refused without `draftEdits`. */
   setDraft(draft: boolean): Promise<void>;
+  /** Closes the change (`true`) or reopens it (`false`). Refused without `closeReopen`. */
+  setClosed(closed: boolean): Promise<void>;
   /** The change's conversation events (submitted reviews and the like), oldest first. */
   timeline(): Promise<TimelineEventPayload[]>;
   /**
@@ -657,11 +672,8 @@ export interface ChangeOperations {
   dequeue(): Promise<void>;
   /** Brings the change's branch up to date with its base, from head `expectedHeadOid`. Refused without `updateFromBase`. */
   updateBranch(input: { expectedHeadOid: string; method: UpdateBranchMethod }): Promise<void>;
-  /**
-   * Rebases the change onto its base as a layer of its stack, from head `expectedHeadOid`.
-   * Refused without `nativeStacks`.
-   */
-  rebaseStackLayer(input: { expectedHeadOid: string }): Promise<void>;
+  /** Publish the stack together or refuse the entire update. Requires nativeStacks. */
+  rebaseStack(input: StackRebaseInput): Promise<number[]>;
   /** The login acting on the change through this provider; null when it cannot tell now. */
   viewer(): Promise<string | null>;
   /** Each of the change's commits' checks, by oid; null for a commit the provider reports none on. */

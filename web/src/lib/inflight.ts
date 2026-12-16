@@ -295,8 +295,8 @@ export const reviewerAddKey = (ref: PrTab, login: string): string =>
 export const assigneeKey = (ref: PrTab, login: string): string =>
   `assignee:${ref.locator}:${login}`;
 
-/** One draft/ready change per PR at a time. */
-export const prDraftStateKey = (ref: PrTab): string => `draft:${ref.locator}`;
+/** One stage change per PR at a time: draft/ready, close/reopen. */
+export const prStageKey = (ref: PrTab): string => `stage:${ref.locator}`;
 
 /**
  * Merging one PR. One key for the whole box, deliberately NOT per method: the
@@ -333,6 +333,20 @@ export const rebaseStackKey = (ref: PrTab): string => `rebaseStack:${ref.locator
 export const deleteBranchKey = (ref: PrTab): string => `deleteBranch:${ref.locator}`;
 
 export const refreshKey = (ref: PrTab): string => `refresh:${ref.locator}`;
+
+/**
+ * Whether a write that moves the PR's branch or stage is in flight: a merge, auto-merge, branch
+ * update, stack rebase, refresh or stage change. The merge box and the State menu both hold
+ * their controls while one is, so a merge and a stage change never race from either side.
+ */
+export const useBranchWriteBusy = (ref: PrTab | null): boolean =>
+  useInflightStore(
+    (state) =>
+      ref !== null &&
+      [mergeKey, autoMergeKey, updateBranchKey, rebaseStackKey, refreshKey, prStageKey].some(
+        (key) => state.keys.has(key(ref)),
+      ),
+  );
 
 /**
  * Retrying one PR's failed thread-placement lookups (the unplaced block's

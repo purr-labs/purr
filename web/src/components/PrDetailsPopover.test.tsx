@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ChurnPayload, PrGithubState, PrLifecyclePayload } from "@purr/api-types";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type {
+  ChurnPayload,
+  PrChecksPayload,
+  PrGithubState,
+  PrLifecyclePayload,
+} from "@purr/api-types";
 
 import * as actions from "../actions.ts";
 import {
@@ -19,6 +24,7 @@ import {
   testRef,
 } from "../test/fixtures.tsx";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
+import { mergeKey, runExclusive } from "../lib/inflight.ts";
 import { connectivityKey, mentionableKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { HOVER_GAP } from "./Hovercard.tsx";
 import { PrDetailsPopover, type PrDetailsPopoverProps } from "./PrDetailsPopover.tsx";
@@ -356,6 +362,68 @@ describe("PrDetailsPopover", () => {
     const reviewerPopover = document.querySelector("[data-reviewer-popover]")!;
     expect(reviewerPopover.querySelector('[data-reviewer-action="rerequest"]')).toBeTruthy();
     expect(reviewerPopover.querySelector("[data-person-picker-input]")).toBeTruthy();
+  });
+
+  describe("the State badge's menu", () => {
+    const withActions = (stateActions: PrChecksPayload["stateActions"]) => ({
+      checks: { ...makeChecksPayload(), stateActions },
+    });
+    const menuTrigger = () => screen.queryByRole("button", { name: /^Change state/ });
+
+    it("offers the server's state changes, never Ready for review (the merge box's)", async () => {
+      const draft = vi.spyOn(actions, "setPrDraft").mockResolvedValue(undefined);
+      renderDetails(withActions(["mark-ready", "convert-to-draft", "close"]));
+      fireEvent.click(menuTrigger()!);
+      const items = await screen.findAllByRole("menuitem");
+      expect(items.map((item) => item.textContent)).toEqual([
+        "Convert to draft",
+        "Close pull request",
+      ]);
+      fireEvent.click(items[0]!);
+      expect(draft).toHaveBeenCalledWith(true);
+    });
+
+    it("holds while a merge of this PR is in flight, as the merge box holds for it", async () => {
+      const merge = Promise.withResolvers<void>();
+      const running = runExclusive(mergeKey(fixtureRef), () => merge.promise);
+      renderDetails(withActions(["convert-to-draft", "close"]));
+      expect(menuTrigger()!.hasAttribute("disabled")).toBe(true);
+      await act(async () => {
+        merge.resolve();
+        await running;
+      });
+      expect(menuTrigger()!.hasAttribute("disabled")).toBe(false);
+    });
+
+    it("closes and reopens through setPrClosed", async () => {
+      const closed = vi.spyOn(actions, "setPrClosed").mockResolvedValue(undefined);
+      renderDetails(withActions(["close"]));
+      fireEvent.click(menuTrigger()!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Close pull request" }));
+      expect(closed).toHaveBeenLastCalledWith(true);
+      cleanup();
+      renderDetails({ ...withActions(["reopen"]), stateChip: { kind: "closed", label: "Closed" } });
+      fireEvent.click(menuTrigger()!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Reopen pull request" }));
+      expect(closed).toHaveBeenLastCalledWith(false);
+    });
+
+    it("marks Close as destructive, as the app's danger tone does", async () => {
+      renderDetails(withActions(["convert-to-draft", "close"]));
+      fireEvent.click(menuTrigger()!);
+      const close = await screen.findByRole("menuitem", { name: "Close pull request" });
+      expect(close.getAttribute("data-tone")).toBe("danger");
+      const draft = screen.getByRole("menuitem", { name: "Convert to draft" });
+      expect(draft.getAttribute("data-tone")).toBe("default");
+    });
+
+    it("is a plain badge when the server offers nothing here", () => {
+      renderDetails(withActions(["mark-ready"]));
+      expect(menuTrigger()).toBeNull();
+      cleanup();
+      renderDetails(withActions([]));
+      expect(menuTrigger()).toBeNull();
+    });
   });
 
   it("handles long values and branch names with wrapping", () => {

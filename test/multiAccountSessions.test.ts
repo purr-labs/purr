@@ -2,6 +2,7 @@
 // built, restored and stamped as the identity it is bound to. Production binds
 // every PR to "default"; these tests reach other bindings through the test hook.
 
+import { fakeStackPush } from "./helpers/stackPush.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync } from "node:fs";
@@ -1105,36 +1106,21 @@ void test("scope preparation for a bound session runs as its identity", async (t
   );
 });
 
-void test("the stack layers' head-move waits of a bound session are read as its identity", async (t) => {
+void test("the atomic stack push uses the bound session's identity", async (t) => {
   const { pr, gh, ref, hook, head, server } = await start(t, "purr-multi-merge-ref-move-");
   await hook.rebind(ref, { userId: hubot.userId });
   assert.equal((await fetch(`${pr}/session`)).status, 200);
   await gh.idle();
   gh.respondAlways("viewerMergeHeadlineText", stackBox(head.oid));
   gh.respondAlways("StackLinearity", STACK_ONE_BEHIND);
-  gh.respondAlways(
-    "updatePullRequestBranch",
-    JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: null } } }),
-  );
-  // Every layer's new head has landed: each wait ends at its first read.
+  const pushes = fakeStackPush(identitiesOf(server)!.contextFor({ userId: hubot.userId }).github);
   gh.respondAlways("PurrPullRequestStatus", statusAnswer("a".repeat(40)));
-  gh.respondAlways(
-    "query HeadRefOid",
-    JSON.stringify({ data: { node: { target: { oid: "9".repeat(40) } } } }),
-  );
   const res = await postWithRevision(hubotRevision(server), `${pr}/merge/rebase-stack`, {
     pin: stackPin(head.oid),
   });
   assert.equal(res.status, 200, await res.clone().text());
   assert.deepEqual(await jsonOf(res), { rebased: [1, 2, 3] });
-  assert.deepEqual(
-    gh
-      .requests()
-      .filter((r) => queryOf(r).includes("query HeadRefOid"))
-      .map((r) => r.login),
-    [hubot.login, hubot.login],
-    "layers 2 and 3 were watched as hubot",
-  );
+  assert.deepEqual(pushes, [hubot.login]);
 });
 
 void test("a bound session's scopes resolve in its identity's resolver", async (t) => {

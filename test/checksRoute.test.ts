@@ -233,6 +233,8 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
     prState: "OPEN",
     isDraft: false,
     assignees: sessionBody.pr.assignees,
+    // What the state badge offers, decided from the state above.
+    stateActions: ["convert-to-draft", "close"],
   });
 
   // 3. Re-requesting a review from the stale reviewer: user-id lookup, the
@@ -297,6 +299,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
     prState: "OPEN",
     isDraft: false,
     assignees: [],
+    stateActions: ["convert-to-draft", "close"],
   });
 
   // 4. GET checks now reflects the same fresh view without another gh call.

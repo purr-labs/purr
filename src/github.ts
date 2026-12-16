@@ -27,6 +27,7 @@ import { accountSettingsPath, fileSettingsStore, type SettingsStore } from "./ac
 import { storageRoot, userStateDir } from "./hostStorage.ts";
 import type {
   BaseChange,
+  StackRebaseInput,
   CommitChecksCursor,
   LastOwnReview,
   OlderReviewCommitsPage,
@@ -101,6 +102,7 @@ import {
 } from "./readyToMerge.ts";
 import { defaultGitRunner } from "./git.ts";
 import { legacyKey, legacyKeyAsGiven, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
+import { rebaseGitHubStack } from "./providers/github/stackRebase.ts";
 import { narrowProviderData } from "./providers/narrow.ts";
 import { LineOutsideDiffError } from "./providers/operations.ts";
 import { pollObservationFrom } from "./providers/github/status.ts";
@@ -1728,12 +1730,6 @@ export interface MergeBoxWire {
       mergeQueueEntry: { id: string; position: number | null; state: string | null } | null;
       viewerCanUpdateBranch: boolean;
       viewerCanMergeAsAdmin: boolean;
-      /**
-       * `viewerCanUpdate`, aliased: whether this viewer may change the PR's stage (its author,
-       * or anyone with write access). Its own name, so narrowing `draftEdits` off touches
-       * nothing else. Absent from older fixtures.
-       */
-      viewerCanChangeDraft?: boolean;
       viewerCanEnableAutoMerge?: boolean;
       viewerCanDisableAutoMerge?: boolean;
       reviewDecision: string | null;
@@ -1778,6 +1774,7 @@ export interface MergeBoxStackLayerWire {
     headRefOid?: string;
     number: number;
     state: string;
+    isCrossRepository?: boolean;
     isDraft: boolean;
     mergeStateStatus: MergeStateStatus | null;
     headRefName?: string;
@@ -5680,6 +5677,40 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       );
     };
 
+    /** Closes an open pull request, unmerged. */
+    const closePullRequest = async (pullRequestId: string): Promise<void> => {
+      const lease = await getLease();
+      await graphql(
+        lease,
+        `
+          mutation ($input: ClosePullRequestInput!) {
+            closePullRequest(input: $input) {
+              clientMutationId
+            }
+          }
+        `,
+        { input: { pullRequestId } },
+        { write: true },
+      );
+    };
+
+    /** Reopens a closed pull request. GitHub refuses one whose head branch is gone. */
+    const reopenPullRequest = async (pullRequestId: string): Promise<void> => {
+      const lease = await getLease();
+      await graphql(
+        lease,
+        `
+          mutation ($input: ReopenPullRequestInput!) {
+            reopenPullRequest(input: $input) {
+              clientMutationId
+            }
+          }
+        `,
+        { input: { pullRequestId } },
+        { write: true },
+      );
+    };
+
     const requestReview = async (pullRequestId: string, login: string): Promise<void> => {
       const userId = await resolveUserId(login);
       const lease = await getLease();
@@ -6489,7 +6520,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * own messages, and the mutation ignores `commitHeadline`/`commitBody`).
      */
     const STACK_ENTRY_FIELDS =
-      "pageInfo{ hasNextPage endCursor } nodes{ position pullRequest{ id number state isDraft mergeStateStatus headRefOid headRefName baseRefName headRef{ id } mergeQueueEntry{ id } } }";
+      "pageInfo{ hasNextPage endCursor } nodes{ position pullRequest{ id number state isDraft isCrossRepository mergeStateStatus headRefOid headRefName baseRefName headRef{ id } mergeQueueEntry{ id } } }";
 
     const MERGE_BOX_QUERY = `query MergeBox($owner:String!,$name:String!,$number:Int!,$base:String!){
   repository(owner:$owner,name:$name){
@@ -6519,7 +6550,6 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       mergeQueueEntry{ id position state }
       viewerCanUpdateBranch
       viewerCanMergeAsAdmin
-      viewerCanChangeDraft: viewerCanUpdate
       viewerCanEnableAutoMerge
       viewerCanDisableAutoMerge
       reviewDecision
@@ -6737,12 +6767,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const stackLinearity = async (
       repo: string,
       layers: { headRefName: string; baseRefName: string }[],
-    ): Promise<(number | null)[]> => {
+    ): Promise<({ behindBy: number; aheadBy: number } | null)[]> => {
       if (layers.length === 0) return [];
       const { owner, name } = splitRepo(repo);
       const varDefs = layers.map((_, i) => `$b${i}:String!,$h${i}:String!`).join(",");
       const selections = layers
-        .map((_, i) => `l${i}:ref(qualifiedName:$b${i}){compare(headRef:$h${i}){behindBy}}`)
+        .map((_, i) => `l${i}:ref(qualifiedName:$b${i}){compare(headRef:$h${i}){behindBy aheadBy}}`)
         .join(" ");
       const query = `query StackLinearity($owner:String!,$name:String!,${varDefs}){repository(owner:$owner,name:$name){${selections}}}`;
       const variables: Record<string, string> = { owner, name };
@@ -6753,12 +6783,17 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       }
       const lease = await getLease();
       const response = await graphql<{
-        repository?: Record<string, { compare?: { behindBy?: number } | null } | null> | null;
+        repository?: Record<
+          string,
+          { compare?: { behindBy?: number; aheadBy?: number } | null } | null
+        > | null;
       }>(lease, query, variables);
       const repoData = response.data?.repository;
       return layers.map((_, i) => {
-        const behindBy = repoData?.[`l${i}`]?.compare?.behindBy;
-        return typeof behindBy === "number" ? behindBy : null;
+        const { behindBy, aheadBy } = repoData?.[`l${i}`]?.compare ?? {};
+        return typeof behindBy === "number" && typeof aheadBy === "number"
+          ? { behindBy, aheadBy }
+          : null;
       });
     };
 
@@ -7148,6 +7183,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       updatePullRequestBody,
       markPullRequestReadyForReview,
       convertPullRequestToDraft,
+      closePullRequest,
+      reopenPullRequest,
       requestReview,
       removeReviewRequest,
       addAssignee,
@@ -7168,6 +7205,17 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       deleteRef,
       enablePullRequestAutoMerge,
       updatePullRequestBranch,
+      rebaseStack: async (repo: string, input: StackRebaseInput) =>
+        rebaseGitHubStack(
+          {
+            account,
+            scope: clientOptions.scope,
+            lease: await getLease(),
+            graphql: boundGraphql,
+          },
+          repo,
+          input,
+        ),
       disablePullRequestAutoMerge,
       mergeAsync,
       mergeAsyncResult,

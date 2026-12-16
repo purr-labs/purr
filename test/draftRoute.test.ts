@@ -7,7 +7,6 @@ import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import type { CapabilitySource } from "../src/providers/capabilities.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { queryOf, startWith } from "./helpers/multiAccountServer.ts";
-import { boxJson, openFixture } from "./helpers/mergeRouteFixture.ts";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
@@ -77,25 +76,3 @@ void test("POST .../review/draft is unsupported without draftEdits", async (t) =
   assert.equal(body.code, "unsupported");
   assert.equal(s.gh.requests().length, before);
 });
-
-// The box offers a stage change only where the provider has `draftEdits`: narrowed off, GitHub's
-// answer never reaches the client.
-for (const [draftEdits, expected] of [
-  [true, "mark-ready"],
-  [false, null],
-] as const) {
-  void test(`GET .../merge offers draftAction ${String(expected)} with draftEdits ${draftEdits}`, async (t) => {
-    const { pr, headOid, gh } = await openFixture(t, {
-      capabilities: () => ({ ...PROVIDER_COLUMNS.github, draftEdits }),
-    });
-    gh.respondAlways(
-      "viewerMergeHeadlineText",
-      boxJson(headOid, { pr: { isDraft: true, viewerCanChangeDraft: true } }),
-    );
-    const res = await fetch(`${pr}/merge`);
-    assert.equal(res.status, 200);
-    const read: unknown = await res.json();
-    assert.ok(isRecord(read) && isRecord(read.box));
-    assert.equal(read.box.draftAction, expected);
-  });
-}

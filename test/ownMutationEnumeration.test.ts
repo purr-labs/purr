@@ -53,6 +53,7 @@ const MUST_WRAP: readonly string[] = [
   "POST review/reviewers/request",
   "POST review/assignees",
   "POST review/draft",
+  "POST review/state",
   "DELETE review/assignees",
   "PATCH review/description",
 ];
@@ -370,8 +371,8 @@ void test("every GitHub-mutating call in mergeService.ts is wrapped in withOwnMu
       node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("deleteMergedHeadRef")),
     },
     {
-      name: "rebaseStackLayer",
-      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".rebaseStackLayer")),
+      name: "rebaseStack",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith(".rebaseStack")),
     },
     {
       name: "updateBranch",

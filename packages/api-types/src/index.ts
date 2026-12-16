@@ -1359,6 +1359,8 @@ export const PROVIDER_CAPABILITY_NAMES = [
   "draftState",
   /** The viewer can move a change between draft and ready for review. */
   "draftEdits",
+  /** The viewer can close a change and reopen it. */
+  "closeReopen",
   /** File and image uploads into comments. */
   "attachments",
   /** Asking people to review the change, asking again, and withdrawing the request. */
@@ -2110,6 +2112,18 @@ export interface DescriptionPayload {
 export interface DraftBody {
   draft: boolean;
 }
+
+/** The POST /api/pr/.../review/state request body. */
+export interface StateBody {
+  action: "close" | "reopen";
+}
+
+/**
+ * A change of a PR's state the viewer may make now (`PrChecksPayload.stateActions`): marking
+ * a draft ready and converting to draft go through `POST review/draft`, closing and reopening
+ * through `POST review/state`.
+ */
+export type StateAction = "mark-ready" | "convert-to-draft" | "close" | "reopen";
 
 /** The PATCH /api/pr/.../review/description request body. */
 export interface DescriptionPatchBody {
@@ -3548,6 +3562,13 @@ export interface PrChecksPayload {
   prState?: PrGithubState;
   isDraft?: boolean;
   /**
+   * The state changes this viewer may make now, decided by the server from the state above,
+   * the viewer's permission and the provider's capabilities (`stateActionsOf`). Every checks
+   * answer carries it, so it always speaks for the state beside it. Empty while a state change
+   * of the client's own is unanswered: the offer then is the server's next answer.
+   */
+  stateActions: StateAction[];
+  /**
    * Current assignees, riding the same poll tick — lets an add/remove-
    * assignee mutation's `acknowledgeOwnUpdate` refetch refresh the assignees
    * pill immediately, same pattern as `reviewers` above. Absent for a ref the
@@ -4066,18 +4087,10 @@ export interface MergeQueueInfo {
  * commit count, the default messages and the status strip all — and the ONLY
  * oid the client may send back as `expectedHeadOid` (§3.3).
  */
-/** A change of a PR's stage the merge box may offer (`POST review/draft`). */
-export type DraftAction = "mark-ready" | "convert-to-draft";
-
 export interface MergeBoxPayload {
   headRefOid: string;
   prState: PrGithubState;
   isDraft: boolean;
-  /**
-   * The stage change this viewer may make now, as the provider answers: mark ready, convert to
-   * draft, or none (not open, not allowed, or a provider without `draftEdits`).
-   */
-  draftAction: DraftAction | null;
   /** GitHub's raw values, for the strip and for tests; null when GitHub omitted them. */
   mergeStateStatus: MergeStateStatus | null;
   mergeableState: MergeableState | null;

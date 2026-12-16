@@ -320,6 +320,7 @@ type MergeWriteMethod =
   | "mergeAsync"
   | "enablePullRequestAutoMerge"
   | "updatePullRequestBranch"
+  | "rebaseStack"
   | "deleteRef"
   | "disablePullRequestAutoMerge"
   | "dequeuePullRequest";
@@ -412,14 +413,8 @@ const MERGE_WRITES: MergeWriteRow[] = [
       pattern: "StackLinearity",
       answer: STACK_ONE_BEHIND,
     },
-    answers: (gh) => {
-      // The first layer's update is refused: the cascade stops after one mutation.
-      gh.respondWhen(
-        "updatePullRequestBranch",
-        JSON.stringify({ errors: [{ type: "UNPROCESSABLE", message: "merge conflict" }] }),
-      );
-    },
-    mutation: "updatePullRequestBranch",
+    answers: () => {},
+    mutation: "rebaseStack",
     run: (f, gh) =>
       f.server.mergeService.rebaseStack(
         sessionOf(f.server),
@@ -501,6 +496,8 @@ void test("every merge write reads its box and sends its mutation through the cl
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
     (spy as unknown as Record<string, unknown>)[row.mutation] = (...args: unknown[]) => {
       used.push(row.mutation);
+      if (row.mutation === "rebaseStack")
+        return Promise.reject(new Error("stop before Git transport"));
       return send(...args);
     };
     await row.run(f, spy).catch(() => {});

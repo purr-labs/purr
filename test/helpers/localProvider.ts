@@ -121,6 +121,7 @@ export const LOCAL_TEST_COLUMN: ProviderCapabilities = {
   updateFromBase: false,
   draftState: false,
   draftEdits: false,
+  closeReopen: false,
   attachments: false,
   reviewRequests: false,
   assignees: false,
@@ -851,6 +852,7 @@ export const createLocalProvider = ({
         touch();
       },
       setDraft: async () => requireCapability(capabilities, "draftEdits"),
+      setClosed: async () => requireCapability(capabilities, "closeReopen"),
       timeline: async () => structuredClone(timeline),
       pendingReview: async () => (pending === null ? null : { ...pending }),
       // Each write does its git reads first, then checks the review and changes the state in one
@@ -1030,7 +1032,6 @@ export const createLocalProvider = ({
               headRefOid: tip,
               prState,
               isDraft,
-              draftAction: null,
               mergeStateStatus,
               mergeableState: conflicted ? "CONFLICTING" : "MERGEABLE",
               gate,
@@ -1230,7 +1231,7 @@ export const createLocalProvider = ({
         requireCapability(capabilities, "ciAnnotations");
         return mapCheckSuites(commit, []);
       },
-      rebaseStackLayer: async () => {
+      rebaseStack: async () => {
         requireCapability(capabilities, "nativeStacks");
         throw new MergeWriteRefusedError("not_mergeable", "The change is in no stack.");
       },

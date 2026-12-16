@@ -99,6 +99,7 @@ export const DEMO_COLUMN: ProviderCapabilities = {
   updateFromBase: false,
   draftState: false,
   draftEdits: false,
+  closeReopen: false,
   attachments: false,
   reviewRequests: false,
   assignees: false,
@@ -798,8 +799,9 @@ const openDemoChange = async (
         state.description = body;
         touch();
       }),
-    // The demo's column has no `draftEdits`: the draft route refuses before reaching it.
+    // The demo's column has no `draftEdits` or `closeReopen`: their routes refuse first.
     setDraft: async () => requireCapability(capabilities, "draftEdits"),
+    setClosed: async () => requireCapability(capabilities, "closeReopen"),
     timeline: async () => structuredClone(state.timeline),
     pendingReview: async () => (state.pending === null ? null : { ...state.pending }),
     startReview: ({ body, comments = [] }) =>
@@ -974,8 +976,9 @@ const openDemoChange = async (
     updateBranch: async () => {
       requireCapability(capabilities, "updateFromBase");
     },
-    rebaseStackLayer: async () => {
+    rebaseStack: async () => {
       requireCapability(capabilities, "nativeStacks");
+      return [];
     },
     // The demo's viewer, with no account behind it.
     viewer: async () => VIEWER,

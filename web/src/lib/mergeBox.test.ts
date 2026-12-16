@@ -1351,7 +1351,13 @@ describe("queue confirms carry no text (async-merge §4.7)", () => {
       );
       expect(v.stackRebase).toEqual({
         headline: "This stack is not linear",
-        lines: ["#1 is behind main.", "#2 is behind b1.", "#3 is behind b2.", "and 1 more"],
+        lines: [
+          "#1 is behind main.",
+          "#2 is behind b1.",
+          "#3 is behind b2.",
+          "and 1 more",
+          expect.stringContaining("temporary copy"),
+        ],
       });
     });
   });
