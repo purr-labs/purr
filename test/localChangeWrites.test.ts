@@ -1749,6 +1749,7 @@ void test("a local change is advertised only the capabilities whose routes it is
     ciAnnotations: false,
     updateFromBase: false,
     draftEdits: false,
+    closeReopen: false,
     attachments: false,
     reviewRequests: false,
     assignees: false,

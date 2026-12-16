@@ -20,7 +20,8 @@ import { checksQuery } from "./checks.ts";
 
 export type ChecksEdit =
   | { kind: "reviewer" | "assignee"; login: string; active: boolean }
-  | { kind: "draft"; draft: boolean };
+  | { kind: "draft"; draft: boolean }
+  | { kind: "state"; closed: boolean };
 interface Variables {
   edit?: ChecksEdit;
   responsePatch?: Partial<PrChecksPayload>;
@@ -68,8 +69,14 @@ function project(
   for (const state of relevant) {
     const edit = state.variables?.edit;
     if (!edit) continue;
+    // A stage change: the old offer describes the old stage, so none is shown until the
+    // server's answer offers again.
     if (edit.kind === "draft") {
-      if (value.isDraft !== edit.draft) value = { ...value, isDraft: edit.draft };
+      value = { ...value, isDraft: edit.draft, stateActions: [] };
+      continue;
+    }
+    if (edit.kind === "state") {
+      value = { ...value, prState: edit.closed ? "CLOSED" : "OPEN", stateActions: [] };
       continue;
     }
     const { kind, login, active } = edit;

@@ -295,8 +295,8 @@ export const reviewerAddKey = (ref: PrTab, login: string): string =>
 export const assigneeKey = (ref: PrTab, login: string): string =>
   `assignee:${ref.locator}:${login}`;
 
-/** One draft/ready change per PR at a time. */
-export const prDraftStateKey = (ref: PrTab): string => `draft:${ref.locator}`;
+/** One stage change per PR at a time: draft/ready, close/reopen. */
+export const prStageKey = (ref: PrTab): string => `stage:${ref.locator}`;
 
 /**
  * Merging one PR. One key for the whole box, deliberately NOT per method: the

@@ -45,7 +45,7 @@ import { newClientToken } from "../lib/mergeOperations.ts";
 import {
   autoMergeKey,
   deleteBranchKey,
-  prDraftStateKey,
+  prStageKey,
   dequeueKey,
   mergeKey,
   rebaseStackKey,
@@ -101,7 +101,6 @@ import { hasDetails, prPagePath } from "../lib/prRef.ts";
 const mergeBoxRecipe = sva({
   slots: [
     "box",
-    "toDraft",
     "note",
     "stale",
     "staleRow",
@@ -167,13 +166,6 @@ const mergeBoxRecipe = sva({
       gap: "3",
     },
     explainer: {
-      fontSize: "caption",
-      color: "text.muted",
-    },
-    toDraft: {
-      display: "flex",
-      alignItems: "center",
-      gap: "3",
       fontSize: "caption",
       color: "text.muted",
     },
@@ -962,10 +954,10 @@ export const MergeBox = (): ReactNode => {
   const updateBusy = useInflight(pr ? updateBranchKey(pr) : null);
   const rebaseBusy = useInflight(pr ? rebaseStackKey(pr) : null);
   const refreshing = useInflight(pr ? refreshKey(pr) : null);
-  const draftBusy = useInflight(pr ? prDraftStateKey(pr) : null);
+  const stageBusy = useInflight(pr ? prStageKey(pr) : null);
   // A stage change is a write on this box too: nothing else in it runs while it does.
   const branchWriteBusy =
-    mergeBusy || autoMergeBusy || updateBusy || rebaseBusy || refreshing || draftBusy;
+    mergeBusy || autoMergeBusy || updateBusy || rebaseBusy || refreshing || stageBusy;
   const [updateMethod, setUpdateMethod] = useState<UpdateBranchMethod>("MERGE");
 
   const startRef = useRef<HTMLButtonElement | null>(null);
@@ -1170,10 +1162,9 @@ export const MergeBox = (): ReactNode => {
   const bypassShown =
     !view.startHidden && view.bypass.offered && (view.kind === "merge" || view.kind === "queue");
   const presentation = view.presentation;
-  // The stage change the server offers. Once one is made, the checks read says so at once and
-  // the box's own read catches up after: until it does, its offer is stale and not shown.
-  const draftOffer =
-    (checks?.isDraft ?? payload.isDraft) === payload.isDraft ? payload.draftAction : null;
+  // "Ready for review" lives here, where it unblocks the merge; the other state changes live in
+  // the state badge's menu. Both read the server's one offer (`stateActions`).
+  const offersReady = checks?.stateActions?.includes("mark-ready") ?? false;
 
   return (
     <section data-merge-box="" className={mergeClasses.box} aria-label={`Merge #${pr.number}`}>
@@ -1190,7 +1181,7 @@ export const MergeBox = (): ReactNode => {
         )}
       </div>
 
-      {draftOffer === "mark-ready" && (
+      {offersReady && (
         <div className={mergeClasses.actions}>
           <Button
             variant="primary"
@@ -1198,24 +1189,10 @@ export const MergeBox = (): ReactNode => {
             onClick={() => void setPrDraft(false)}
           >
             <ButtonProgress
-              busy={draftBusy}
+              busy={stageBusy}
               idleLabel="Ready for review"
               busyLabel="Marking ready…"
             />
-          </Button>
-        </div>
-      )}
-
-      {draftOffer === "convert-to-draft" && (
-        <div className={mergeClasses.toDraft}>
-          <span>Still in progress?</span>
-          <Button
-            variant="quiet"
-            size="sm"
-            disabled={branchWriteBusy}
-            onClick={() => void setPrDraft(true)}
-          >
-            <ButtonProgress busy={draftBusy} idleLabel="Convert to draft" busyLabel="Converting…" />
           </Button>
         </div>
       )}

@@ -122,6 +122,7 @@ const ALL_ON: ProviderCapabilities = {
   updateFromBase: true,
   draftState: true,
   draftEdits: true,
+  closeReopen: true,
   attachments: true,
   reviewRequests: true,
   assignees: true,

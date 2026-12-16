@@ -370,3 +370,38 @@ it("shows a pending draft edit at once and drops it once a stamped read confirms
   unmount();
   client.clear();
 });
+
+it.each([
+  [{ kind: "draft", draft: true } as const, { isDraft: true, prState: "OPEN" }],
+  [{ kind: "state", closed: true } as const, { isDraft: false, prState: "CLOSED" }],
+])(
+  "projects a pending %o and offers no state change until the server answers",
+  async (edit, expected) => {
+    const client = queryClient;
+    client.clear();
+    client.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "s" }));
+    const base = {
+      ...makeChecksPayload(),
+      stamp: { epoch: 1, revision: 1 },
+      prState: "OPEN" as const,
+      isDraft: false,
+      stateActions: ["convert-to-draft" as const, "close" as const],
+    };
+    client.setQueryData(checksQuery(fixtureRef).queryKey, base);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    const { result, unmount } = renderHook(() => useChecksProjection(fixtureRef, base), {
+      wrapper,
+    });
+    const answer = Promise.withResolvers<typeof base>();
+    act(() => {
+      void runChecksMutation(client, fixtureRef, edit, () => answer.promise);
+    });
+    await waitFor(() => expect(result.current.prState).toBe(expected.prState));
+    expect(result.current.isDraft).toBe(expected.isDraft);
+    // The old offer describes the old state: none is shown until the server's answer.
+    expect(result.current.stateActions).toEqual([]);
+    unmount();
+    client.clear();
+  },
+);

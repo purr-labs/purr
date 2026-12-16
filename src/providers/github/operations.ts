@@ -117,6 +117,8 @@ export type GitHubOperationsClient = Pick<
   | "updatePullRequestBody"
   | "markPullRequestReadyForReview"
   | "convertPullRequestToDraft"
+  | "closePullRequest"
+  | "reopenPullRequest"
   | "listTimeline"
   | "getPendingReview"
   | "updatePendingReviewBody"
@@ -512,6 +514,11 @@ export const githubChangeOperations = (
       await (draft
         ? gh.convertPullRequestToDraft(pullRequestId)
         : gh.markPullRequestReadyForReview(pullRequestId));
+    },
+    setClosed: async (closed) => {
+      requireCapability(capabilities, "closeReopen");
+      const { pullRequestId } = await target();
+      await (closed ? gh.closePullRequest(pullRequestId) : gh.reopenPullRequest(pullRequestId));
     },
     timeline: () => gh.listTimeline(bound.repo, bound.number, capabilities),
     pendingReview: () => {

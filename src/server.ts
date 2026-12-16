@@ -220,6 +220,7 @@ import {
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
+import { stateActionsOf } from "./prStateActions.ts";
 import { createScopeDeps } from "./scopeResolver.ts";
 import {
   cacheDir as getCacheDir,
@@ -445,6 +446,7 @@ import type {
   DependencyScreenRequestItem,
   DescriptionPatchBody,
   DraftBody,
+  StateBody,
   DescriptionPatchResult,
   DescriptionPayload,
   RabbitHoleDirection,
@@ -1662,6 +1664,13 @@ export const asDraftBody = (body: unknown): DraftBody => {
     throw new BadRequest("expected boolean property 'draft'");
   }
   return { draft: body.draft };
+};
+
+export const asStateBody = (body: unknown): StateBody => {
+  if (!isRecord(body) || (body.action !== "close" && body.action !== "reopen")) {
+    throw new BadRequest('expected property \'action\': "close" or "reopen"');
+  }
+  return { action: body.action };
 };
 
 export const asLoginBody = (body: unknown): LoginBody => {
@@ -6864,6 +6873,24 @@ export const startServer = async ({
   };
   /** `id`'s ref as the server sends it, carrying how it is served (`describeChange`). */
   const wire = (id: ChangeId): WireRef => wireRef(id, describeChange(id));
+
+  /**
+   * A checks answer for `session`: the observation `checks`, with the state changes the viewer
+   * may make from the state it observed (`stateActionsOf`), as the change is served.
+   */
+  const checksAnswer = (session: Session, checks: PrChecksPayload): PrChecksPayload => ({
+    ...checks,
+    stateActions: stateActionsOf(
+      {
+        state: checks.prState ?? WIRE_STATES[session.pr.state],
+        isDraft: checks.isDraft ?? session.pr.draft ?? false,
+        viewerCanUpdate: session.pr.viewerCanUpdate,
+      },
+      review.isGitHubSession(session)
+        ? hostCapabilities()
+        : describeChange(session.change).capabilities,
+    ),
+  });
   /** `wire`, or null for a GitHub PR no locator names (`wireRefOrNull`). */
   const wireOrNull = (id: ChangeId): WireRef | null => wireRefOrNull(id, describeChange(id));
   /**
@@ -12153,8 +12180,13 @@ export const startServer = async ({
      * untracked ref), so this never itself makes a `gh` call.
      */
     "GET checks": {
-      local: { read: async ({ session }) => sessionChecks(session.ledger.session) },
-      github: { session: (entry, ref): PrChecksPayload => poller.checks(ref) },
+      local: {
+        read: async ({ session }) =>
+          checksAnswer(session.ledger.session, sessionChecks(session.ledger.session)),
+      },
+      github: {
+        session: (entry, ref): PrChecksPayload => checksAnswer(entry.session, poller.checks(ref)),
+      },
     },
 
     /**
@@ -12628,7 +12660,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
         },
       },
     },
@@ -12666,7 +12698,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
         },
       },
     },
@@ -12700,7 +12732,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
         },
       },
     },
@@ -12729,7 +12761,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
         },
       },
     },
@@ -12758,7 +12790,38 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
+        },
+      },
+    },
+
+    /** Closes the PR (`{ action: "close" }`) or reopens it (`{ action: "reopen" }`). */
+    "POST review/state": {
+      needs: ["closeReopen"],
+      mutation: "github",
+      github: {
+        session: async (
+          { session },
+          ref,
+          _url,
+          body,
+          _scopes,
+          _op,
+          _req,
+          gh,
+          lease,
+        ): Promise<PrChecksPayload> => {
+          const { action } = asStateBody(body);
+          requireOnline();
+          let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
+          await withOwnMutation(ref, async () => {
+            await changeOperationsOf(session, gh!, hostCapabilities()).setClosed(
+              action === "close",
+            );
+            ackStamp = checksWriteStamp(ref, session, lease!);
+            await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+          });
+          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
         },
       },
     },
@@ -12787,7 +12850,7 @@ export const startServer = async ({
             ackStamp = checksWriteStamp(ref, session, lease!);
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
           });
-          return { ...poller.checks(ref), ackStamp };
+          return { ...checksAnswer(session, poller.checks(ref)), ackStamp };
         },
       },
     },

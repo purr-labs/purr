@@ -497,6 +497,8 @@ export interface ChangeOperations {
   setDescription(body: string): Promise<void>;
   /** Marks the change draft (`true`) or ready for review (`false`). Refused without `draftEdits`. */
   setDraft(draft: boolean): Promise<void>;
+  /** Closes the change (`true`) or reopens it (`false`). Refused without `closeReopen`. */
+  setClosed(closed: boolean): Promise<void>;
   /** The change's conversation events (submitted reviews and the like), oldest first. */
   timeline(): Promise<TimelineEventPayload[]>;
   /**
