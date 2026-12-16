@@ -236,6 +236,28 @@ const timeToColour =
           return true;
         })()`);
         if (discovered !== true) throw new Error(`${name}: discovery never answered`);
+        // §7's shape: one discovery request, after the diff's first paint; no scope list (the
+        // tab is closed). Request times are Date.now(); first colour is on the page's clock.
+        const shape = await evaluate(`(() => {
+          const requests = window.__purrPerf.requests();
+          const newest = requests.filter((r) => r.route === "artifacts/newest");
+          const firstDiff = requests.find((r) => r.route === "diff");
+          return {
+            newest: newest.length,
+            scoped: requests.filter((r) => r.route === "artifacts").length,
+            newestAt: newest[0]?.at ?? null,
+            firstDiffAt: firstDiff?.at ?? null,
+            firstColourAt: performance.timeOrigin + ${firstColourMs},
+          };
+        })()`);
+        if (shape.newest !== 1) throw new Error(`${name}: ${shape.newest} discovery requests`);
+        if (shape.scoped !== 0) throw new Error(`${name}: ${shape.scoped} scope-list requests`);
+        if (shape.firstDiffAt === null || shape.newestAt < shape.firstDiffAt) {
+          throw new Error(`${name}: discovery went out before the diff (${JSON.stringify(shape)})`);
+        }
+        console.error(
+          `${name}: discovery ${(shape.newestAt - shape.firstColourAt).toFixed(0)} ms after first colour, ${shape.newestAt - shape.firstDiffAt} ms after the first diff request`,
+        );
       }
       return { firstColourMs, switchColourMs };
     } finally {
@@ -246,6 +268,102 @@ const timeToColour =
       fs.rmSync(dir, { recursive: true, force: true });
     }
   };
+
+/**
+ * Commit stepping on the artifact PR: `]` through its four commits with nothing cached in the
+ * client (cold; from the second run on the server's artifact cache is warm, which is accepted),
+ * then `[` back to the head and `]` through them again (warm). Each step is settled in full (the
+ * scope changed, nothing fetching, the list's own answer, a quiet layout) before the next.
+ *
+ * - diffStepMs: context-switch's signal, the diff pane's last mutation after the key, from a
+ *   MutationObserver held through the whole step (a network gap can't end it early). Diff
+ *   mutations are told apart by their place under `.diff`, so a replaced pane still counts.
+ * - listReadyMs (tab open): the first frame at which the new scope's own list answer is in the
+ *   cache, the list isn't busy and nothing in the panel is marked stale.
+ * - readerReadyMs (tab open, unbudgeted): the first frame at which the reader shows the log's
+ *   version for the new scope (its heading names the commit).
+ *
+ * `artifactsTab: false` is the control: the Inspector stays open on Conversation.
+ */
+const commitStepping = ({ artifactsTab }) => String.raw`
+      await until(() => pane());
+      if (new URLSearchParams(location.hash.slice(1)).get("commit") !== null) throw new Error("not on the head scope: " + location.hash);
+      await setContext("3 lines");
+      await until(() => rows() > 0);
+      const tabOpen = ${artifactsTab};
+      if (tabOpen) {
+        await openArtifactsTab();
+        await openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll());
+      } else {
+        await restoreInspector();
+        if (artifactsTab()?.getAttribute("aria-selected") === "true") throw new Error("the Artifacts tab is open in the control");
+      }
+      await waitForObservationWindow(1000);
+      const root = document.querySelector("main[data-layout]");
+      const content = document.querySelector("section[data-content]");
+      const scopeOf = () => new URLSearchParams(location.hash.slice(1)).get("commit");
+      const diffSig = () => (pane()?.scrollHeight ?? 0) + "#" + [...(pane()?.querySelectorAll("tr[data-right-key], tr[data-left-key]") ?? [])].slice(0, 30).map((tr) => (tr.dataset.rightKey ?? "") + "/" + (tr.dataset.leftKey ?? "") + ":" + tr.textContent.slice(0, 80)).join("|");
+      const inDiff = (rec) => {
+        const el = rec.target.nodeType === 1 ? rec.target : rec.target.parentElement;
+        if (el && el.closest(".diff")) return true;
+        for (const n of rec.addedNodes) if (n.nodeType === 1 && (n.matches(".diff") || n.querySelector(".diff"))) return true;
+        return false;
+      };
+      // The log's version per scope: its heading names the commit (the head's is the last).
+      const logCommit = new Map([[null, 4]]);
+      const visited = [];
+      const step = async (key, coldIndex) => {
+        const from = scopeOf(); const sigBefore = diffSig();
+        const seq = window.__purrPerf.requests().at(-1)?.seq ?? 0;
+        let lastDiff = null;
+        const mo = new MutationObserver((list) => { const t = performance.now(); if (list.some(inDiff)) lastDiff = t; });
+        mo.observe(content, { subtree: true, childList: true, attributes: true, characterData: true });
+        const t0 = performance.now();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        // Frame-polled readiness of the list and the reader (tab open only).
+        const ready = tabOpen ? (async () => {
+          let listAt = null; let readerAt = null;
+          while (listAt === null || readerAt === null) {
+            const now = await frame();
+            if (now - t0 > 20000) throw new Error("the artifacts never settled for " + scopeOf() + " (list " + listAt + ", reader " + readerAt + ")");
+            const scope = scopeOf();
+            if (scope === from) continue;
+            if (coldIndex !== undefined && !logCommit.has(scope)) logCommit.set(scope, coldIndex + 1);
+            if (listAt === null) {
+              const list = artifactList(); const panel = document.querySelector("[data-artifacts-panel]");
+              if (list && !list.hasAttribute("aria-busy") && panel && !panel.querySelector("[data-stale]") &&
+                window.__purrPerf.entries().some((e) => e.queryKey[2] === "artifacts" && e.queryKey[3] === "scope" && e.queryKey[4] === (scope ?? "head") && e.dataArrived)) listAt = now - t0;
+            }
+            if (readerAt === null && reader()?.querySelector("h1")?.textContent.includes("commit " + logCommit.get(scope))) readerAt = now - t0;
+          }
+          return { listAt, readerAt };
+        })() : Promise.resolve({ listAt: null, readerAt: null });
+        await until(() => scopeOf() !== from, 5000);
+        const { listAt, readerAt } = await ready;
+        await until(() => window.__purrPerf.fetching() === 0 && (!tabOpen || (artifactList() && !artifactList().hasAttribute("aria-busy"))));
+        await quiet(root, 300);
+        mo.disconnect();
+        if (lastDiff === null) throw new Error("no diff mutation on the step to " + scopeOf());
+        if (rows() === 0 || diffSig() === sigBefore) throw new Error("the diff did not change on the step to " + scopeOf());
+        // The log has a version on every commit: the reader must still show it.
+        if (tabOpen && !readerTitle().includes(${JSON.stringify(ARTIFACT_LOG)})) throw new Error("the reader left the log at " + scopeOf() + ": " + readerTitle());
+        visited.push(scopeOf());
+        const listed = window.__purrPerf.requests(seq).some((r) => r.route === "artifacts");
+        return { diffMs: lastDiff - t0, listAt, readerAt, listed };
+      };
+      const cold = []; const warm = [];
+      for (let i = 0; i < 4; i++) { const s = await step("]", i); if (tabOpen && !s.listed) throw new Error("a cold step read no scope list"); cold.push(s); }
+      for (let i = 0; i < 4; i++) warm.push(await step("["));
+      for (let i = 0; i < 4; i++) warm.push(await step("]"));
+      if (new Set(visited.filter((v) => v !== null)).size < 4) throw new Error("stepped through fewer than 4 commits: " + visited.join(", "));
+      // The PR keeps its scope across tabs: back to the head, so the next run starts there.
+      while (scopeOf() !== null) await step("[");
+      await restoreInspector();
+      const max = (xs, f) => Math.max(...xs.map(f));
+      const all = [...cold, ...warm];
+      const diff = { diffStepMs: max(all, (s) => s.diffMs), coldDiffStepMs: max(cold, (s) => s.diffMs), warmDiffStepMs: max(warm, (s) => s.diffMs) };
+      if (!tabOpen) return diff;
+      return { ...diff, listReadyMs: max(all, (s) => s.listAt), coldListReadyMs: max(cold, (s) => s.listAt), warmListReadyMs: max(warm, (s) => s.listAt), readerReadyMs: max(all, (s) => s.readerAt) };`;
 
 export const SCENARIOS = [
   {
@@ -1115,46 +1233,17 @@ export const SCENARIOS = [
     run: timeToColour("artifacts-initial-load", { artifactsOnMainPr: true }),
   },
   {
-    // Commit stepping with the Artifacts tab open and the large log in the reader (spec §7):
-    // `]` through the four commits with nothing cached (cold), then `[` back to the head and `]`
-    // through them again (warm). A step lasts until the scope's own list has answered and the
-    // layout is quiet.
+    // Commit stepping with the Artifacts tab open and the large log in the reader (spec §7).
     name: "artifacts-commit-stepping",
     hash: ARTIFACT_HASH,
-    body: String.raw`
-      await until(() => pane());
-      if (new URLSearchParams(location.hash.slice(1)).get("commit") !== null) throw new Error("not on the head scope: " + location.hash);
-      await setContext("3 lines");
-      await until(() => rows() > 0);
-      await openArtifactsTab();
-      await openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll());
-      await waitForObservationWindow(1000);
-      const root = document.querySelector("main[data-layout]");
-      const scopeOf = () => new URLSearchParams(location.hash.slice(1)).get("commit");
-      const visited = new Set();
-      const step = async (key) => {
-        const from = scopeOf(); const seq = window.__purrPerf.requests().at(-1)?.seq ?? 0;
-        const t0 = performance.now();
-        document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-        await until(() => scopeOf() !== from, 5000);
-        await until(() => window.__purrPerf.fetching() === 0 && artifactList() && !artifactList().hasAttribute("aria-busy"));
-        const last = await quiet(root, 300);
-        // The log has a version on every commit: the reader must still show it.
-        if (!readerTitle().includes(${JSON.stringify(ARTIFACT_LOG)})) throw new Error("the reader left the log at " + scopeOf() + ": " + readerTitle());
-        visited.add(scopeOf());
-        const listed = window.__purrPerf.requests(seq).some((r) => r.route === "artifacts");
-        return { ms: last - t0, listed };
-      };
-      const cold = []; const warm = [];
-      for (let i = 0; i < 4; i++) { const s = await step("]"); if (!s.listed) throw new Error("a cold step read no scope list"); cold.push(s.ms); }
-      for (let i = 0; i < 4; i++) warm.push((await step("[")).ms);
-      for (let i = 0; i < 4; i++) warm.push((await step("]")).ms);
-      visited.delete(null);
-      if (visited.size < 4) throw new Error("stepped through fewer than 4 commits: " + [...visited].join(", "));
-      // The PR keeps its scope across tabs: back to the head, so the next run starts there.
-      while (scopeOf() !== null) await step("[");
-      await restoreInspector();
-      return { maxStepMs: Math.max(...cold, ...warm), coldMaxStepMs: Math.max(...cold), warmMaxStepMs: Math.max(...warm) };`,
+    body: commitStepping({ artifactsTab: true }),
+  },
+  {
+    // The control: the same steps with the Inspector open on Conversation (the same diff width),
+    // so diffStepMs here against the scenario above shows what the open tab costs the diff.
+    name: "artifacts-commit-stepping-control",
+    hash: ARTIFACT_HASH,
+    body: commitStepping({ artifactsTab: false }),
   },
   {
     // A large Markdown report opened and expanded in full (spec §7, §5.4): the 6,000-line log
@@ -1172,15 +1261,18 @@ export const SCENARIOS = [
       await openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll());
       const headings = () => reader().querySelectorAll("h2").length;
       const bounded = headings();
+      await quiet(reader(), 500);
+      const t0 = performance.now();
       showAll().click();
       await until(() => !showAll() && headings() > bounded && headings() >= 100);
-      await quiet(reader(), 500);`,
+      // Outside the scroll window: the expansion is timed on its own (reported, unbudgeted).
+      window.__showAllMs = (await quiet(reader(), 500)) - t0;`,
     body: String.raw`
       if (showAll() || reader().querySelectorAll("h2").length < 100) throw new Error("the log is not shown in full");
       const probe = await scrollProbe(100, 600);
       if (!reader() || reader().querySelectorAll("h2").length < 100) throw new Error("the log left the reader while scrolling");
       await restoreInspector();
-      return probe;`,
+      return { ...probe, showAllMs: window.__showAllMs };`,
   },
   {
     // Opening, resizing and closing the Inspector on the Artifacts tab with a focused diff line

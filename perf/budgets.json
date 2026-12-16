@@ -77,7 +77,11 @@
     "switchColourMs": 220
   },
   "artifacts-commit-stepping": {
-    "maxStepMs": 0
+    "diffStepMs": 150,
+    "listReadyMs": 0
+  },
+  "artifacts-commit-stepping-control": {
+    "diffStepMs": 150
   },
   "artifacts-large-markdown": {
     "maxFrameMs": 50,

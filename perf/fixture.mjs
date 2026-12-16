@@ -65,17 +65,24 @@ const fileText = (lines, seed) => {
   return Array.from({ length: lines }, (_, i) => codeLine(rand, i)).join("\n") + "\n";
 };
 
-/** The head version: every 23rd line rewritten, a line inserted every 211. */
-const changed = (text, seed) => {
+/**
+ * The head version: every 23rd line rewritten, a line inserted every 211. With `fraction` below
+ * 1, only the first `fraction` of the lines are (exactly as in the head version): a step on the
+ * way to it.
+ */
+const changed = (text, seed, fraction = 1) => {
   const rand = seeded(seed ^ 0x5bd1e995);
   const out = [];
-  text
-    .trimEnd()
-    .split("\n")
-    .forEach((line, i) => {
-      out.push(i % 23 === 7 ? codeLine(rand, i + 100_000) : line);
-      if (i % 211 === 0) out.push(codeLine(rand, i + 200_000));
-    });
+  const lines = text.trimEnd().split("\n");
+  const cut = Math.floor(lines.length * fraction);
+  lines.forEach((line, i) => {
+    if (i >= cut) {
+      out.push(line);
+      return;
+    }
+    out.push(i % 23 === 7 ? codeLine(rand, i + 100_000) : line);
+    if (i % 211 === 0) out.push(codeLine(rand, i + 200_000));
+  });
   return out.join("\n") + "\n";
 };
 
@@ -126,9 +133,13 @@ const markdownText = (sections, seed, isHead = false) => {
   return parts.join("\n") + "\n";
 };
 
-/** The artifact PR's commits, oldest first: which of #42's changed files each one changes. */
+/**
+ * The artifact PR's commits, oldest first: which of #42's changed files each one changes. The
+ * big file changes in every commit, a quarter of its head changes at a time (see the build), so
+ * a view of it differs at every commit.
+ */
 const ARTIFACT_PR_STEPS = [
-  { title: "Rework the engine core", owns: (rel) => rel === BIG_FILE },
+  { title: "Rework the engine core", owns: () => false },
   {
     title: "Rework the first half of the app",
     owns: (rel) => rel.startsWith(`${APP_DIR}/mod-`) && Number(rel.slice(-5, -3)) < 30,
@@ -327,14 +338,19 @@ export function buildFixture(dir, { extraPrs = 8 } = {}) {
   // #42's, and stepping its commits moves through four different diffs and artifact lists.
   git(clone, "checkout", "-qB", `pr-${ARTIFACT_PR}`, base);
   const artifactCommits = [];
-  ARTIFACT_PR_STEPS.forEach(({ title, owns }) => {
-    files.forEach(([rel], index) => {
-      if (owns(rel)) write(clone, rel, headText[index]);
+  ARTIFACT_PR_STEPS.forEach(({ title, owns }, step) => {
+    files.forEach(([rel, text], index) => {
+      if (rel === BIG_FILE) {
+        const fraction = (step + 1) / ARTIFACT_PR_STEPS.length;
+        write(clone, rel, fraction === 1 ? headText[index] : changed(text, index + 7, fraction));
+      } else if (owns(rel)) write(clone, rel, headText[index]);
     });
     git(clone, "commit", "-aqm", title);
     artifactCommits.push({ oid: git(clone, "rev-parse", "HEAD").trim(), messageHeadline: title });
   });
   const artifactHead = artifactCommits.at(-1).oid;
+  // Its final tree is #42's head (git exits non-zero, and this throws, if not).
+  git(clone, "diff", "--quiet", head, artifactHead);
   git(clone, "push", "-q", "origin", `${artifactHead}:refs/pull/${ARTIFACT_PR}/head`);
   git(clone, "checkout", "-qB", "main", base);
   const numstat = git(clone, "diff", "--numstat", base, head).trim().split("\n");
