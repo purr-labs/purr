@@ -10,8 +10,11 @@
  *
  * Size and memory (spec §5.3): the store has an aggregate byte bound across
  * PRs and selections and evicts the least recently used pages, so stepping
- * through 100 commits doesn't keep 100 copies of a large report. Bodies are
- * interned by fingerprint: a body on several pages is held and counted once.
+ * through 100 commits doesn't keep 100 copies of a large report. The real
+ * bound: 64 MB across pages, plus the newest page, which is always kept whole,
+ * so its artifacts stay readable and HTML previews can be served. A page holds
+ * at most 100 bodies. Bodies are interned by fingerprint: a body on several
+ * pages is held and counted once.
  */
 import type { ProviderArtifact } from "../providers/operations.ts";
 import { artifactFingerprint, isArtifactPageOf } from "./identity.ts";
