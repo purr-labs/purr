@@ -85,23 +85,29 @@ function MarkdownViews({
 }): ReactNode {
   // Markdown by default, the document as written (§5.11).
   const [view, setView] = useState<MarkdownView>("markdown");
+  // Compare, once shown, stays mounted (hidden) while the pair lasts: its images are never asked
+  // for again (minted assets are `no-store`, so a remount would reload them from scratch), so its
+  // height, and the scroll offset put back over it, holds.
+  const [compareKept, setCompareKept] = useState(false);
   // No pair, no Compare: the view is the Markdown while the pair is gone, and the choice is
   // dropped (adjusting state while rendering), so a pair that comes back never reopens Compare
   // unasked.
   if (compare === undefined && view === "compare") setView("markdown");
+  if (compare === undefined && compareKept) setCompareKept(false);
   const shown: MarkdownView = compare === undefined ? "markdown" : view;
-  // The Markdown's scroll position when Compare was chosen, put back (before paint) when the
-  // Markdown shows again. Compare starts where the switch left the reader.
-  const markdownTop = useRef<number | null>(null);
+  // Each view's scroll position, saved as the switch leaves it and put back (before paint) when
+  // it shows again (§3.1). Compare's first showing starts where the switch left the reader.
+  const tops = useRef<Record<MarkdownView, number | null>>({ markdown: null, compare: null });
   const choose = (next: MarkdownView): void => {
     if (next === shown) return;
-    if (next === "compare") markdownTop.current = scrollerRef.current?.scrollTop ?? null;
+    tops.current[shown] = scrollerRef.current?.scrollTop ?? null;
+    if (next === "compare") setCompareKept(true);
     setView(next);
   };
   useLayoutEffect(() => {
-    const top = markdownTop.current;
-    if (shown !== "markdown" || top === null) return;
-    markdownTop.current = null;
+    const top = tops.current[shown];
+    if (top === null) return;
+    tops.current[shown] = null;
     if (scrollerRef.current) scrollerRef.current.scrollTop = top;
   }, [shown, scrollerRef]);
   const comparing = shown === "compare" ? compare : undefined;
@@ -139,23 +145,25 @@ function MarkdownViews({
           </div>,
           toolbarSlot,
         )}
-      {comparing && (
-        <ImageCompareView
-          aria-label="Before and after images"
-          before={{
-            kind: "image",
-            src: comparing.before.src,
-            alt: comparing.before.alt || "Before",
-            label: "Before",
-          }}
-          after={{
-            kind: "image",
-            src: comparing.after.src,
-            alt: comparing.after.alt || "After",
-            label: "After",
-          }}
-          onImageError={retryImage}
-        />
+      {compare !== undefined && (comparing !== undefined || compareKept) && (
+        <div hidden={comparing === undefined}>
+          <ImageCompareView
+            aria-label="Before and after images"
+            before={{
+              kind: "image",
+              src: compare.before.src,
+              alt: compare.before.alt || "Before",
+              label: "Before",
+            }}
+            after={{
+              kind: "image",
+              src: compare.after.src,
+              alt: compare.after.alt || "After",
+              label: "After",
+            }}
+            onImageError={retryImage}
+          />
+        </div>
       )}
       <div hidden={comparing !== undefined}>{block}</div>
       {comparing === undefined && footer}

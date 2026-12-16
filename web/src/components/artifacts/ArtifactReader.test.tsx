@@ -1048,16 +1048,27 @@ describe("ArtifactReader", () => {
       expect(screen.getByLabelText("Before and after images")).toBeTruthy();
     });
 
-    it("each view keeps its own scroll position: back to Markdown restores where it was", async () => {
+    it("each view keeps its own scroll position, both ways, and Compare its loaded images", async () => {
       mintServer();
       renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
       const reader = screen.getByRole("region", { name: "Open artifact" });
       await screen.findByRole("radio", { name: "Compare" });
       reader.scrollTop = 300;
       await openCompare();
-      expect(screen.getByLabelText("Before and after images")).toBeTruthy();
+      const compare = screen.getByLabelText("Before and after images");
+      const image = within(compare).getAllByRole("img")[0]!;
       // Compare is shorter or scrolled: its own position.
       reader.scrollTop = 40;
+      fireEvent.click(screen.getByRole("radio", { name: "Markdown" }));
+      expect(reader.scrollTop).toBe(300);
+      expect(screen.getByLabelText("Before and after images").closest("[hidden]")).not.toBeNull();
+      // Back to Compare: where it was, over the same images (never reloaded, so its height, and
+      // the offset with it, holds).
+      fireEvent.click(screen.getByRole("radio", { name: "Compare" }));
+      expect(reader.scrollTop).toBe(40);
+      expect(within(screen.getByLabelText("Before and after images")).getAllByRole("img")[0]).toBe(
+        image,
+      );
       fireEvent.click(screen.getByRole("radio", { name: "Markdown" }));
       expect(reader.scrollTop).toBe(300);
     });
@@ -1104,7 +1115,8 @@ describe("ArtifactReader", () => {
         .find((img) => !compare.contains(img));
       expect(markdownImage?.closest("[hidden]")).not.toBeNull();
       fireEvent.click(screen.getByRole("radio", { name: "Markdown" }));
-      expect(screen.queryByLabelText("Before and after images")).toBeNull();
+      // Compare stays mounted, hidden, so going back never reloads its images.
+      expect(screen.getByLabelText("Before and after images").closest("[hidden]")).not.toBeNull();
       expect(screen.getByRole("img", { name: "old screen" }).closest("[hidden]")).toBeNull();
     });
 
