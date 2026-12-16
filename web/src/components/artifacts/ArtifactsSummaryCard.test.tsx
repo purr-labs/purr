@@ -1,7 +1,7 @@
 // The Conversation pane's Artifacts card: which artifacts it lists, when it hides, and how a row
 // hands the Artifacts tab the artifact to open (consumed once by the panel).
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import type { ArtifactSummary, ArtifactsPayload } from "@purr/api-types";
@@ -16,10 +16,11 @@ import {
   makeSession,
   renderWithData,
   resetUi,
+  testRef,
 } from "../../test/fixtures.tsx";
 import { queryClient } from "../../queryClient.ts";
 import { authKey } from "../../queries/keys.ts";
-import { setInspectorTab, useUi } from "../../store.ts";
+import { openArtifact, setInspectorTab, useUi } from "../../store.ts";
 import { ConversationPane } from "../ConversationPane.tsx";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
 import { ArtifactsSummaryCard } from "./ArtifactsSummaryCard.tsx";
@@ -154,18 +155,40 @@ describe("ArtifactsSummaryCard", () => {
     renderCard(FOUR);
     fireEvent.click(screen.getByRole("button", { name: "View all artifacts" }));
     expect(useUi.getState().inspector.tab).toBe("artifacts");
-    expect(useUi.getState().artifactsOpenKey).toBeNull();
+    expect(useUi.getState().artifactsOpenRequest).toBeNull();
   });
 
   it("a row opens that artifact in the tab (tab not yet mounted)", async () => {
     renderBoth(FOUR);
+    // Every content query the cache ever holds, even a transient one: the tab's default artifact
+    // (Oldest, a1) must never start a read while the card's pick is pending.
+    const contentKeys: string[] = [];
+    const stop = client.getQueryCache().subscribe((event) => {
+      const key = JSON.stringify(event.query.queryKey);
+      if (event.type === "added" && key.includes('"content"')) contentKeys.push(key);
+    });
+    onTestFinished(stop);
     fireEvent.click(screen.getByRole("button", { name: /Middle/ }));
     const reader = await screen.findByRole("heading", { level: 4, name: "Middle" });
     expect(reader).toBeTruthy();
     expect(useUi.getState().inspector.tab).toBe("artifacts");
-    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+    await waitFor(() => expect(useUi.getState().artifactsOpenRequest).toBeNull());
     // Not the tab's default (the first of the top group).
     expect(screen.queryByRole("heading", { level: 4, name: "Oldest" })).toBeNull();
+    expect(contentKeys.filter((key) => key.includes('"a1"'))).toEqual([]);
+    expect(contentKeys.some((key) => key.includes('"a4"'))).toBe(true);
+  });
+
+  it("a request made on another PR is ignored and cleared by this PR's panel", async () => {
+    // Asked on PR B, whose list never answered; the user is now on the fixture PR.
+    useUi.setState({ pr: testRef(9) });
+    openArtifact("a4");
+    expect(useUi.getState().artifactsOpenRequest?.locator).toBe("L9");
+    useUi.setState({ pr: fixtureRef });
+    renderBoth(FOUR);
+    expect(await screen.findByRole("heading", { level: 4, name: "Oldest" })).toBeTruthy();
+    await waitFor(() => expect(useUi.getState().artifactsOpenRequest).toBeNull());
+    expect(screen.queryByRole("heading", { level: 4, name: "Middle" })).toBeNull();
   });
 
   it("a second row click with the tab already mounted opens that one", async () => {
@@ -175,17 +198,17 @@ describe("ArtifactsSummaryCard", () => {
     // The card comes first in the document, the panel after it.
     fireEvent.click(screen.getAllByRole("button", { name: /Middle/ })[0]!);
     expect(await screen.findByRole("heading", { level: 4, name: "Middle" })).toBeTruthy();
-    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+    await waitFor(() => expect(useUi.getState().artifactsOpenRequest).toBeNull());
     fireEvent.click(screen.getAllByRole("button", { name: /Newest/ })[0]!);
     expect(await screen.findByRole("heading", { level: 4, name: "Newest" })).toBeTruthy();
-    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+    await waitFor(() => expect(useUi.getState().artifactsOpenRequest).toBeNull());
   });
 
   it("a key missing from the scope's list is cleared without opening anything", async () => {
     renderBoth(FOUR);
-    useUi.setState({ artifactsOpenKey: "gone" });
+    useUi.setState({ artifactsOpenRequest: { locator: fixtureRef.locator, key: "gone" } });
     setInspectorTab("artifacts");
-    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+    await waitFor(() => expect(useUi.getState().artifactsOpenRequest).toBeNull());
     // The tab's own default.
     expect(await screen.findByRole("heading", { level: 4, name: "Oldest" })).toBeTruthy();
   });
@@ -204,9 +227,14 @@ describe("ArtifactsSummaryCard", () => {
       "fetch",
       vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
     );
-    act(() => useUi.setState({ scope: "c2", artifactsOpenKey: "a4" }));
+    act(() =>
+      useUi.setState({
+        scope: "c2",
+        artifactsOpenRequest: { locator: fixtureRef.locator, key: "a4" },
+      }),
+    );
     await screen.findByRole("group", { name: "Artifact list" });
-    expect(useUi.getState().artifactsOpenKey).toBe("a4");
+    expect(useUi.getState().artifactsOpenRequest?.key).toBe("a4");
     expect(screen.queryByRole("heading", { level: 4, name: "Middle" })).toBeNull();
     const text = JSON.stringify(other);
     const response = new Response(text, {
@@ -218,7 +246,7 @@ describe("ArtifactsSummaryCard", () => {
     expect(
       await screen.findByRole("heading", { level: 4, name: "Middle, as the new scope names it" }),
     ).toBeTruthy();
-    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+    await waitFor(() => expect(useUi.getState().artifactsOpenRequest).toBeNull());
   });
 
   it("a list that fails to load clears the key", async () => {
@@ -235,8 +263,8 @@ describe("ArtifactsSummaryCard", () => {
     );
     client.setQueryData(authKey(), makeAuth());
     renderWithData(<ArtifactsPanel />, { client });
-    useUi.setState({ artifactsOpenKey: "a1" });
-    await waitFor(() => expect(useUi.getState().artifactsOpenKey).toBeNull());
+    useUi.setState({ artifactsOpenRequest: { locator: fixtureRef.locator, key: "a1" } });
+    await waitFor(() => expect(useUi.getState().artifactsOpenRequest).toBeNull());
   });
 
   it("sits in the Conversation pane, after the description and before the timeline rule", () => {

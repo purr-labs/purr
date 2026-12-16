@@ -741,10 +741,11 @@ export interface UiState extends PrSnapshot {
   /** Set by "Show" on a failed conversation comment; consumed and cleared on focus. */
   conversationReplyFocusRequest: boolean;
   /**
-   * The artifact a Conversation card row asked the Artifacts tab to open; the tab consumes it once
-   * its list answers, then clears it.
+   * The artifact a Conversation card row asked the Artifacts tab to open, with the PR it was asked
+   * on (a panel for another PR ignores and clears it); the tab consumes it once its list answers,
+   * then clears it.
    */
-  artifactsOpenKey: string | null;
+  artifactsOpenRequest: { locator: string; key: string } | null;
   /** The Notes panel — global like the PR selector, not per-tab UI state. */
   notesPanelOpen: boolean;
   /** The diff-search panel — global like the Notes panel, not per-tab UI state. */
@@ -1224,7 +1225,7 @@ export const useUi = create<UiState>(() => ({
   modalOpenerFallback: null,
   conversationFocusNonce: 0,
   conversationReplyFocusRequest: false,
-  artifactsOpenKey: null,
+  artifactsOpenRequest: null,
   notesPanelOpen: false,
   searchPanelOpen: false,
   find: {},
@@ -3107,13 +3108,15 @@ export const toggleConversation = (): void => {
 
 /** Opens the Artifacts tab on the artifact `key` (the tab consumes the key once). */
 export const openArtifact = (key: string): void => {
-  useUi.setState({ artifactsOpenKey: key });
+  const pr = useUi.getState().pr;
+  if (pr === null) return;
+  useUi.setState({ artifactsOpenRequest: { locator: pr.locator, key } });
   setInspectorTab("artifacts");
 };
 
 /** The Artifacts tab has consumed (or cannot find) the key `openArtifact` set. */
 export const clearArtifactsOpenKey = (): void => {
-  useUi.setState({ artifactsOpenKey: null });
+  useUi.setState({ artifactsOpenRequest: null });
 };
 
 /**

@@ -83,7 +83,10 @@ export const ArtifactsPanel = (): ReactNode => {
   const [pick, setPick] = useState<OpenPick | "closed" | null>(null);
 
   // A Conversation card row's request to open one artifact (consumed once, below).
-  const requestedKey = useUi((state) => state.artifactsOpenKey);
+  const request = useUi((state) => state.artifactsOpenRequest);
+  // A request made on another PR (left unanswered when the user moved on) is not this panel's.
+  const requestedKey = request !== null && request.locator === pr?.locator ? request.key : null;
+  const foreignRequest = request !== null && requestedKey === null;
 
   const artifactsPage = pr ? webUrl?.(`${prPagePath(pr)}/artifacts`) : undefined;
   const { data, error } = query;
@@ -98,12 +101,16 @@ export const ArtifactsPanel = (): ReactNode => {
   // surprise a later load.
   const placeholder = query.isPlaceholderData;
   useEffect(() => {
+    if (foreignRequest) {
+      clearArtifactsOpenKey();
+      return;
+    }
     if (requestedKey === null) return;
     if (data === undefined ? error === null : placeholder) return; // still loading
     const summary = data?.artifacts.find((artifact) => artifact.key === requestedKey);
     if (summary !== undefined) setPick({ key: summary.key, summary, newestIn: null });
     clearArtifactsOpenKey();
-  }, [requestedKey, data, error, placeholder]);
+  }, [foreignRequest, requestedKey, data, error, placeholder]);
 
   let body: ReactNode;
   let open: OpenPick | null = null;
