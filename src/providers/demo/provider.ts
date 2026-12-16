@@ -112,7 +112,7 @@ export const DEMO_COLUMN: ProviderCapabilities = {
  * Bumped when the stored state's shape changes. It is part of every change's name
  * (`demoChangeName`), so a bump names new changes and leaves the old ones' state as it was.
  */
-const STATE_VERSION = 4;
+const STATE_VERSION = 3;
 
 /**
  * The name `scenario`'s change goes by in its locators (`demo:local:<name>#<n>`): the scenario's
