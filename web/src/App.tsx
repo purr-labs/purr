@@ -84,6 +84,11 @@ import {
 import { useAccountRevision } from "./queries/account.ts";
 import { IdentityWriteQuestion } from "./components/IdentityWriteQuestion.tsx";
 import { OpenAsChoices, offersOpenAs, TabIdentityNotice } from "./components/TabIdentityNotice.tsx";
+import {
+  isResponseRefusal,
+  patHintOf,
+  ResponseRefusalText,
+} from "./components/ResponseRefusal.tsx";
 import { SignIn } from "./components/SignIn.tsx";
 import { BusyAnnouncer } from "./components/Spinner.tsx";
 import { CommitViewer } from "./components/CommitViewer.tsx";
@@ -138,7 +143,6 @@ import {
   useSession,
 } from "./queries.ts";
 import { persistGlobal, readGlobal } from "./lib/uiState.ts";
-import { patHintMessage } from "./lib/patHints.ts";
 import {
   bootstrapDiscoveryState,
   buildShortcutGateSnapshot,
@@ -1621,43 +1625,19 @@ const AppView = (): ReactNode => {
           "This repo's history download is finishing and is using the clone — this PR will open as soon as it does. You can stop the download in Settings → Storage."
         ) : isOwnershipError(session.error) ? (
           (session.error?.message ?? "This PR is open in another purr window.")
-        ) : session.error instanceof ApiError &&
-          session.error.code === "sso-required" &&
-          typeof session.error.payload.url === "string" ? (
-          <a href={session.error.payload.url} target="_blank" rel="noreferrer">
-            {session.error.message}
-          </a>
-        ) : session.error instanceof ApiError && session.error.code === "org-restricted" ? (
-          <>
-            {session.error.message}
-            {typeof session.error.payload.url === "string" ? (
-              <>
-                {" "}
-                <a href={session.error.payload.url} target="_blank" rel="noreferrer">
-                  Request approval
-                </a>
-                .
-              </>
-            ) : null}
-          </>
-        ) : session.error instanceof ApiError &&
-          session.error.code === "forbidden" &&
-          typeof session.error.payload.detail === "string" ? (
-          `${session.error.message} — ${session.error.payload.detail}`
+        ) : isResponseRefusal(session.error) ? (
+          <ResponseRefusalText error={session.error} />
         ) : isOfflineError(session.error) || isNetworkError(session.error) ? (
           "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
         ) : (
           ((session.error as Error | null)?.message ?? "unknown error")
         )}
       </p>
-      {session.error instanceof ApiError &&
-        (session.error.code === "not-found-or-inaccessible" ||
-          session.error.code === "forbidden") &&
-        typeof session.error.payload.hint === "string" && (
-          <p data-pr-loading-hint="" className={prLoadingHintClass}>
-            {patHintMessage(session.error.payload.hint)}
-          </p>
-        )}
+      {patHintOf(session.error) !== null && (
+        <p data-pr-loading-hint="" className={prLoadingHintClass}>
+          {patHintOf(session.error)}
+        </p>
+      )}
       {(session.error instanceof ApiError && session.error.code === "local-copy-gone") ||
       isSnapshotChangedError(session.error) ? (
         <SnapshotRefreshButton variant="default" size="md" />

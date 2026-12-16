@@ -89,11 +89,42 @@ describe("ArtifactsPanel", () => {
     expect(screen.queryByText(/Couldn't load artifacts/)).toBeNull();
   });
 
-  it("a forbidden list shows the server's refusal", async () => {
-    answerWith(403, { code: "forbidden", message: "Your token cannot read octo/purr" });
+  // The bodies below are what `src/responseErrors.ts` (`bodyOf(responseError(...))`) sends.
+  it("a forbidden list names GitHub's detail and the token's missing permission", async () => {
+    answerWith(403, {
+      error: "GitHub refused this request",
+      message: "GitHub refused this request",
+      code: "forbidden",
+      detail: "Resource not accessible by personal access token",
+      hint: "pull requests read",
+    });
     renderPanel();
-    expect(await screen.findByText("Your token cannot read octo/purr")).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "GitHub refused this request — Resource not accessible by personal access token",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("This token may be missing the “pull requests read” permission."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(screen.queryByText("No artifacts")).toBeNull();
+  });
+
+  it("an sso-required list links to the organization's authorization", async () => {
+    const url = "https://github.com/orgs/octo/sso?authorization_request=abc";
+    answerWith(403, {
+      error: "Authorize purr for octo's single sign-on.",
+      message: "Authorize purr for octo's single sign-on.",
+      code: "sso-required",
+      url,
+      org: "octo",
+    });
+    renderPanel();
+    const link = await screen.findByRole("link", {
+      name: "Authorize purr for octo's single sign-on.",
+    });
+    expect(link.getAttribute("href")).toBe(url);
   });
 
   it("shows 'Loading artifacts…' before the first answer", () => {

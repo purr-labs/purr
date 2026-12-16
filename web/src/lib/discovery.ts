@@ -228,7 +228,7 @@ export interface ReleaseHighlight {
 export const RELEASES: readonly ReleaseHighlight[] = [
   {
     id: "release-pr-artifacts",
-    version: "0.7.0",
+    version: "0.8.0",
     date: "Dec 2026",
     title: "PR artifacts",
     description:

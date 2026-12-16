@@ -14,6 +14,7 @@ import { prPagePath } from "../../lib/prRef.ts";
 import { useArtifacts } from "../../queries/artifacts.ts";
 import { useWebUrl } from "../../queries/auth.ts";
 import { selectDescribedPr, useUi } from "../../store.ts";
+import { isResponseRefusal, patHintOf, ResponseRefusalText } from "../ResponseRefusal.tsx";
 import { LoadingLine } from "../Spinner.tsx";
 import { ArtifactList } from "./ArtifactList.tsx";
 
@@ -71,9 +72,6 @@ const truncatedClass = css({
   gap: "1",
 });
 
-/** The codes whose refusal the server words itself (`responseError`): shown as it says. */
-const SERVER_WORDED_REFUSALS = new Set(["forbidden", "sso-required"]);
-
 const defaultOpen = (artifacts: readonly ArtifactSummary[]): OpenArtifact | null => {
   const first = groupArtifacts(artifacts)[0]?.items[0];
   return first ? { key: first.key, which: first.selected ? "selected" : "newest" } : null;
@@ -113,8 +111,18 @@ export const ArtifactsPanel = (): ReactNode => {
   let open: { artifact: ArtifactSummary; which: OpenArtifact["which"] } | null = null;
   if (code === ARTIFACTS_UNAVAILABLE_CODE) {
     body = <EmptyState compact>Artifacts aren't available for this repository</EmptyState>;
-  } else if (code !== undefined && SERVER_WORDED_REFUSALS.has(code)) {
-    body = <EmptyState compact>{error?.message}</EmptyState>;
+  } else if (isResponseRefusal(error)) {
+    // forbidden / sso-required (and an org's app restriction): the app's own refusal wording.
+    const hint = patHintOf(error);
+    body = (
+      <EmptyState compact>
+        <span>
+          <ResponseRefusalText error={error} />
+        </span>
+        {hint !== null && <span>{hint}</span>}
+        <Button onClick={() => void query.refetch()}>Try again</Button>
+      </EmptyState>
+    );
   } else if (data === undefined) {
     body =
       error === null ? (
