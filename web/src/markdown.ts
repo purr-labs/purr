@@ -705,6 +705,11 @@ const multilineImgBlockquotePlugin = (md: MarkdownItInstance): void => {
 };
 
 const matchedPictureSrc = new WeakMap<Element, string>();
+/**
+ * Per `<picture>`, its applicable sources so far: whether one resolved (the picture shows it, so
+ * its fallback is not held), and the first held candidate (the fallback's marker otherwise).
+ */
+const pictureCandidates = new WeakMap<Element, { resolved: boolean; held: string | null }>();
 
 /**
  * A `srcset` with each candidate resolved. Every candidate is offered to the resolver (one
@@ -742,10 +747,15 @@ const decorateRawElement = (
   const tag = element.tagName.toLowerCase();
 
   if (tag === "source") {
+    // Inert in a `<picture>` (the only place a source is allowed): never a URL left in the DOM.
+    element.removeAttribute("src");
     const srcset = element.getAttribute("srcset");
     let resolvedSrcset: string | null = null;
+    let heldCandidate: string | null = null;
     if (srcset !== null) {
-      resolvedSrcset = resolveSrcsetValue(srcset, resolveImageUrl).srcset;
+      const resolved = resolveSrcsetValue(srcset, resolveImageUrl);
+      resolvedSrcset = resolved.srcset;
+      heldCandidate = resolved.held;
       if (resolvedSrcset !== null) {
         element.setAttribute("srcset", resolvedSrcset);
       } else {
@@ -775,6 +785,16 @@ const decorateRawElement = (
             existingImg.removeAttribute(HELD_ATTR);
           }
         }
+      }
+    }
+    if (parent?.tagName.toLowerCase() === "picture") {
+      const prior = pictureCandidates.get(parent);
+      pictureCandidates.set(parent, {
+        resolved: (prior?.resolved ?? false) || resolvedSrcset !== null,
+        held: prior?.held ?? heldCandidate,
+      });
+      if (resolvedSrcset !== null) {
+        parent.querySelector("img")?.removeAttribute(HELD_ATTR);
       }
     }
   } else if (tag === "img") {
@@ -816,11 +836,14 @@ const decorateRawElement = (
     if (parent && matchedPictureSrc.has(parent)) {
       element.setAttribute("src", matchedPictureSrc.get(parent)!);
     }
-    if (element.hasAttribute("src") || element.hasAttribute("srcset")) {
-      // A picture's matched source gives a parser image a source too: it is no longer held.
+    const picture =
+      parent?.tagName.toLowerCase() === "picture" ? pictureCandidates.get(parent) : undefined;
+    if (element.hasAttribute("src") || element.hasAttribute("srcset") || picture?.resolved) {
+      // Something here loads (a picture's applicable source included): the image is not held.
       element.removeAttribute(HELD_ATTR);
-    } else if (held !== null) {
-      element.setAttribute(HELD_ATTR, heldKeyOf(held));
+    } else {
+      held ??= picture?.held ?? null;
+      if (held !== null) element.setAttribute(HELD_ATTR, heldKeyOf(held));
     }
   } else if (tag === "a") {
     if (resolveMention) {

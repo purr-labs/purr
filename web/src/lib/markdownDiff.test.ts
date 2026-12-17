@@ -2181,6 +2181,19 @@ describe("held images in the rendered diff", () => {
     expect(split.map((l) => l?.rightHtml ?? "").join("")).toContain(marker(B));
   });
 
+  it("a URL-only image edit beside unchanged prose keeps both images in unified", () => {
+    const model = diff(`Logo: ![logo](${A})\n`, `Logo: ![logo](${B})\n`);
+    const unified = model.lines.map((l) => l.unifiedHtml).join("");
+    expect(spans(unified, "del").join("")).toContain(marker(A));
+    expect(spans(unified, "ins").join("")).toContain(marker(B));
+  });
+
+  it("a formatting-only edit keeps its single rendering", () => {
+    const model = diff("Some **words** here\n", "Some *words* here\n");
+    const unified = model.lines.map((l) => l.unifiedHtml).join("");
+    expect(unified).not.toMatch(/<(?:del|ins)\b/);
+  });
+
   it("an unchanged held image compares equal", () => {
     const model = diff(`![logo](${A})\n\nold\n`, `![logo](${A})\n\nnew\n`);
     const img = model.lines.find((l) => l.unifiedHtml.includes("<img"));

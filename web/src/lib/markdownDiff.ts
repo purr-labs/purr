@@ -204,6 +204,9 @@ const sanitizeFileHtml = (html: string): string =>
 
 export { decodeHtmlText };
 
+/** A fragment's `<img>` tags, in order: what an equal-text edit compares to see an image change. */
+const imagesOf = (html: string): string => (html.match(/<img\b[^>]*>/g) ?? []).join("\n");
+
 export const tableRowFindText = (cells: readonly { html: string }[]): string =>
   cells.map((cell) => decodeHtmlText(cell.html)).join("\n");
 
@@ -273,7 +276,11 @@ export const composeIntralineHtml = (
   };
 
   if (leftPlain === rightPlain) {
-    if (leftInlineHtml !== rightInlineHtml && leftPlain.length === 0) {
+    // The same text: one rendering, unless what changed is an image (the old one must show).
+    if (
+      leftInlineHtml !== rightInlineHtml &&
+      (leftPlain.length === 0 || imagesOf(leftInlineHtml) !== imagesOf(rightInlineHtml))
+    ) {
       const delPart = leftInlineHtml ? `<del class="md-intraline-del">${leftInlineHtml}</del>` : "";
       const insPart = rightInlineHtml
         ? `<ins class="md-intraline-add">${rightInlineHtml}</ins>`

@@ -1109,6 +1109,50 @@ describe("held images", () => {
     expect(html).not.toContain("tracker.example");
   });
 
+  it("leaves a picture's held fallback unmarked when a plain source resolves", () => {
+    const [img] = imgs(
+      block(
+        '<picture><source srcset="https://raw.githubusercontent.com/o/r/main/a.png"><img src="https://tracker.example/fallback.png"></picture>',
+      ),
+    );
+    expect(img?.hasAttribute(HELD_ATTR)).toBe(false);
+  });
+
+  it("marks a picture's fallback with its held source when nothing else resolves", () => {
+    const [img] = imgs(
+      block(
+        '<picture><source srcset="https://tracker.example/a.png"><img alt="Diagram"></picture>',
+      ),
+    );
+    expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/a.png"));
+  });
+
+  it("prefers the fallback image's own held source for the marker", () => {
+    const [img] = imgs(
+      block(
+        '<picture><source srcset="https://tracker.example/a.png"><img src="https://tracker.example/b.png"></picture>',
+      ),
+    );
+    expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/b.png"));
+  });
+
+  it("drops a source's inert src attribute", () => {
+    const html = block(
+      '<picture><source src="https://tracker.example/a.png" srcset="https://cdn.ok/a.png"><img alt="x"></picture>',
+    );
+    expect(html).not.toContain("tracker.example");
+  });
+
+  it("unmarks a parser image a theme-matched source gives a source", () => {
+    const html = markdownFile(
+      '<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/o/r/d.png">![x](https://tracker.example/l.png)</picture>',
+      { theme: "dark", resolveImageUrl: holding },
+    ).html;
+    const [img] = imgs(html);
+    expect(img?.getAttribute("src")).toBe("https://raw.githubusercontent.com/o/r/d.png");
+    expect(img?.hasAttribute(HELD_ATTR)).toBe(false);
+  });
+
   it("drops held srcset candidates and keeps the rest unmarked", () => {
     const [img] = imgs(
       block('<img srcset="https://tracker.example/1.png 1x, https://cdn.ok/2.png 2x">'),
