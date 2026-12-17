@@ -255,3 +255,36 @@ void test("scoped: C's list cut short by a failed page leaves its absent artifac
   assert.equal(byKey.get("2")?.selected, null);
   assert.equal(byKey.get("2")?.selectedKnown, false);
 });
+
+void test("content: a version recovery just read is served even when the next page evicts it", async (t) => {
+  // Two pages whose bodies together exceed the bound: the commit page is stored first, then the
+  // `all` page evicts it. The version was read; it is not gone.
+  const store = createArtifactStore({ maxBytes: 1_500 });
+  let commitStored!: () => void;
+  const commitPageStored = new Promise<void>((resolve) => (commitStored = resolve));
+  const watched: ArtifactStore = {
+    ...store,
+    putPage(pageKey, page) {
+      store.putPage(pageKey, page);
+      if (pageKey.includes("|commit:")) commitStored();
+    },
+  };
+  const { service } = serviceOf(t, watched);
+  const C = "c".repeat(40);
+  const requested = art({ id: "77", commitOid: C, body: "requested:".padEnd(1_000, "x") });
+  const other = art({ id: "78", number: 5, body: "other:".padEnd(1_000, "y") });
+  const ops = {
+    artifactsPage: async (selection: ArtifactSelection): Promise<ArtifactsPageResult> => {
+      if (selection !== "all")
+        return { kind: "page", items: [requested], hasNext: false, validator: null };
+      await commitPageStored;
+      return { kind: "page", items: [other], hasNext: false, validator: null };
+    },
+    artifactHistoryPage: async () => ({ versions: [], hasNext: false }),
+  };
+  const fingerprint = artifactFingerprint(requested);
+  const content = await service.content(ops, PR_A, ctx(C), "77", fingerprint, mint);
+  // The bound held: the commit page was evicted.
+  assert.equal(store.byFingerprint(PR_A, fingerprint), undefined);
+  assert.equal(content.format === "html" && content.source, requested.body);
+});

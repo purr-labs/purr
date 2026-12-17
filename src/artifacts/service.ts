@@ -18,7 +18,7 @@ import type {
   ProviderArtifact,
 } from "../providers/operations.ts";
 import { ArtifactVersionGoneError } from "./errors.ts";
-import { artifactListKey } from "./identity.ts";
+import { artifactFingerprint, artifactListKey } from "./identity.ts";
 import { loadArtifactList, type LoadedList } from "./load.ts";
 import { createArtifactStore, type ArtifactStore } from "./store.ts";
 import { summarize, type RelationContext } from "./summaries.ts";
@@ -100,11 +100,12 @@ export const createArtifactService = (deps: {
     prKey: string,
     selection: ArtifactSelection,
     account: CacheAccount | undefined,
+    via: ArtifactStore = store,
   ): Promise<LoadedList> => {
     const key = artifactListKey(prKey, selection);
     const answer = await lists.get(
       key,
-      async () => ({ kind: "ok", value: await loadArtifactList(ops, store, key, selection) }),
+      async () => ({ kind: "ok", value: await loadArtifactList(ops, via, key, selection) }),
       account === undefined ? undefined : { account },
     );
     return answer.value;
@@ -168,13 +169,26 @@ export const createArtifactService = (deps: {
       let artifact = store.byFingerprint(prKey, fingerprint);
       if (artifact === undefined) {
         // Not held (never listed here, or evicted): read both lists again, once, past the cache.
+        // The version is kept as it is read, for this answer only: the second page stored may
+        // evict the first, and a version just read is not gone. (A page revalidated by a 304 was
+        // already stored, and the lookup above found the version on none of them.)
+        let read: ProviderArtifact | undefined;
+        const reading: ArtifactStore = {
+          page: (pageKey) => store.page(pageKey),
+          byFingerprint: (pr, fp) => store.byFingerprint(pr, fp),
+          bytes: () => store.bytes(),
+          putPage(pageKey, page) {
+            read ??= page.items.find((i) => i.id === key && artifactFingerprint(i) === fingerprint);
+            store.putPage(pageKey, page);
+          },
+        };
         lists.delete(artifactListKey(prKey, "all"));
         lists.delete(artifactListKey(prKey, { commit: ctx.commit }));
         await Promise.all([
-          newestList(ops, prKey, account),
-          listOf(ops, prKey, { commit: ctx.commit }, account),
+          listOf(ops, prKey, "all", account, reading),
+          listOf(ops, prKey, { commit: ctx.commit }, account, reading),
         ]);
-        artifact = store.byFingerprint(prKey, fingerprint);
+        artifact = read ?? store.byFingerprint(prKey, fingerprint);
       }
       // A fingerprint names one artifact's version: under another key it is not this one's.
       if (artifact === undefined || artifact.id !== key) throw new ArtifactVersionGoneError();
