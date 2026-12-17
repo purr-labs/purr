@@ -22,7 +22,7 @@ import {
   resolveRenderedCommentTarget,
   resolveRenderedMarkSpan,
 } from "./markdownDiff.ts";
-import { HELD_ATTR, heldKeyOf, type ResolvedImage } from "./heldImage.ts";
+import { imageKeyOf, type ResolvedImage } from "./heldImage.ts";
 import { sanitizeHtml } from "./sanitizeHtml.ts";
 import { sideLineLabel } from "./threads.ts";
 
@@ -232,7 +232,9 @@ describe("buildMarkdownDiff", () => {
     expect(model.lines).toHaveLength(1);
     const line = model.lines[0]!;
     expect(line.status).toBe("edited");
-    expect(line.unifiedHtml).toBe(sanitizeHtml(line.unifiedHtml));
+    expect(line.unifiedHtml).toBe(
+      sanitizeHtml(line.unifiedHtml, undefined, { keepImageKeys: true }),
+    );
     expect(line.unifiedHtml).toContain('<del class="md-intraline-del">');
     expect(line.unifiedHtml).toContain('<ins class="md-intraline-add">');
     expect(line.unifiedHtml).toContain("<code>");
@@ -2149,7 +2151,7 @@ describe("held images in the rendered diff", () => {
   const A = "https://tracker.example/a.png";
   const B = "https://tracker.example/b.png";
   const holding = (url: string): ResolvedImage =>
-    url.startsWith("https://tracker.example/") ? { held: { host: "tracker.example", url } } : url;
+    url.startsWith("https://tracker.example/") ? { held: { url } } : url;
   const diff = (base: string, head: string) =>
     buildMarkdownDiff({
       file: makeDiffFile(base, head),
@@ -2158,7 +2160,8 @@ describe("held images in the rendered diff", () => {
       leftContext: { filePath: "README.md", rev: "base", resolveImageUrl: holding },
       rightContext: { filePath: "README.md", rev: "head", resolveImageUrl: holding },
     });
-  const marker = (url: string): string => `${HELD_ATTR}="${heldKeyOf(url)}"`;
+  /** The end of a held image's mark: the key of the URL its Load offers. */
+  const marker = (url: string): string => ` ${imageKeyOf(url)}"`;
   /** The `<del>` and `<ins>` spans of a row's intraline markup. */
   const spans = (html: string, tag: "del" | "ins"): string[] => {
     const host = document.createElement("div");
@@ -2252,13 +2255,11 @@ describe("held images in the rendered diff", () => {
   });
 
   it("keeps its shape when the answers pick another candidate to offer", () => {
-    /** The first pass: every judged URL held with no host yet. */
-    const unjudged = (url: string): ResolvedImage => ({ held: { host: "", url } });
+    /** The first pass: no judged URL answered yet. */
+    const unjudged = (): ResolvedImage => null;
     /** The answer: a URL with userinfo blocked, the rest held. */
     const answered = (url: string): ResolvedImage =>
-      new URL(url).username !== ""
-        ? { held: { host: "", url } }
-        : { held: { host: "tracker.example", url } };
+      new URL(url).username !== "" ? null : { held: { url } };
     const base =
       '<img src="https://user@tracker.example/x" srcset="https://tracker.example/a.png 2x" alt="x">\n';
     const head = base.replace("a.png", "b.png");

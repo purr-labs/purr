@@ -309,28 +309,32 @@ describe("sanitizeHtml", () => {
 describe("held-image markers", () => {
   const KEY = "0123456789abcdef";
   it("strips a held marker by default", () => {
-    expect(sanitizeHtml(`<img alt="x" data-purr-held="${KEY}">`)).not.toContain("data-purr-held");
+    expect(sanitizeHtml(`<img alt="x" data-purr-image-key="${KEY}">`)).not.toContain(
+      "data-purr-image-key",
+    );
   });
   it("keeps a marker that offers another candidate", () => {
     const mark = `${KEY} fedcba9876543210`;
     expect(
-      sanitizeHtml(`<img alt="x" data-purr-held="${mark}">`, undefined, { keepHeldMarker: true }),
-    ).toContain(`data-purr-held="${mark}"`);
+      sanitizeHtml(`<img alt="x" data-purr-image-key="${mark}">`, undefined, {
+        keepImageKeys: true,
+      }),
+    ).toContain(`data-purr-image-key="${mark}"`);
   });
   it("keeps a well-formed marker on an <img> only when asked", () => {
-    const kept = sanitizeHtml(`<img alt="x" data-purr-held="${KEY}">`, undefined, {
-      keepHeldMarker: true,
+    const kept = sanitizeHtml(`<img alt="x" data-purr-image-key="${KEY}">`, undefined, {
+      keepImageKeys: true,
     });
-    expect(kept).toContain(`data-purr-held="${KEY}"`);
+    expect(kept).toContain(`data-purr-image-key="${KEY}"`);
     for (const bad of [
-      `<img data-purr-held="https://tracker.example/a.png">`,
-      `<img data-purr-held="0123456789ABCDEF">`,
-      `<span data-purr-held="${KEY}"></span>`,
-      `<img data-purr-held="${KEY} ${KEY} ${KEY}">`,
-      `<img data-purr-held="${KEY}  ${KEY}">`,
+      `<img data-purr-image-key="https://tracker.example/a.png">`,
+      `<img data-purr-image-key="0123456789ABCDEF">`,
+      `<span data-purr-image-key="${KEY}"></span>`,
+      `<img data-purr-image-key="${KEY} ${KEY} ${KEY}">`,
+      `<img data-purr-image-key="${KEY}  ${KEY}">`,
     ]) {
-      expect(sanitizeHtml(bad, undefined, { keepHeldMarker: true })).not.toContain(
-        "data-purr-held",
+      expect(sanitizeHtml(bad, undefined, { keepImageKeys: true })).not.toContain(
+        "data-purr-image-key",
       );
     }
   });

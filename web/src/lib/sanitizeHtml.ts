@@ -24,7 +24,7 @@ import type {
   UponSanitizeAttributeHookEvent,
   UponSanitizeElementHookEvent,
 } from "dompurify";
-import { HELD_ATTR, HELD_MARK } from "./heldImage.ts";
+import { IMAGE_KEY_ATTR, IMAGE_MARK } from "./heldImage.ts";
 
 /**
  * Fixed allowlist of HTML elements permitted in rendered markdown bodies.
@@ -400,11 +400,11 @@ export interface SanitizeHtmlOptions {
    */
   mode?: "comment" | "file";
   /**
-   * Keep a held image's marker (`HELD_ATTR`, matching `HELD_MARK`, on an `<img>`). Only for markup
-   * whose images all came from a first pass, which never lets an authored key through: never for
+   * Keep an image's mark (`IMAGE_KEY_ATTR`, matching `IMAGE_MARK`, on an `<img>`). Only for markup
+   * whose images all came from a first pass, which never lets an authored mark through: never for
    * raw authored HTML.
    */
-  keepHeldMarker?: true;
+  keepImageKeys?: true;
 }
 
 /**
@@ -415,17 +415,21 @@ export interface SanitizeHtmlOptions {
  */
 let activeDecorator: ElementDecorator | null = null;
 let activeMode: "comment" | "file" = "comment";
-let activeKeepHeld = false;
-/** The held keys stashed before DOMPurify drops every data-* attribute, put back after. */
-const pendingHeldKeys = new WeakMap<Element, string>();
+let activeKeepImageKeys = false;
+/** The image marks stashed before DOMPurify drops every data-* attribute, put back after. */
+const pendingImageMarks = new WeakMap<Element, string>();
 
 if (typeof purify.addHook === "function") {
   purify.addHook("beforeSanitizeAttributes", (node: Node) => {
-    if (!activeKeepHeld || !(node instanceof Element) || node.tagName.toLowerCase() !== "img") {
+    if (
+      !activeKeepImageKeys ||
+      !(node instanceof Element) ||
+      node.tagName.toLowerCase() !== "img"
+    ) {
       return;
     }
-    const key = node.getAttribute(HELD_ATTR);
-    if (key !== null && HELD_MARK.test(key)) pendingHeldKeys.set(node, key);
+    const key = node.getAttribute(IMAGE_KEY_ATTR);
+    if (key !== null && IMAGE_MARK.test(key)) pendingImageMarks.set(node, key);
   });
 }
 
@@ -464,10 +468,10 @@ if (typeof purify.addHook === "function") {
       }
     } else if (tag === "img") {
       node.setAttribute("referrerpolicy", "no-referrer");
-      const heldKey = pendingHeldKeys.get(node);
+      const heldKey = pendingImageMarks.get(node);
       if (heldKey !== undefined) {
-        node.setAttribute(HELD_ATTR, heldKey);
-        pendingHeldKeys.delete(node);
+        node.setAttribute(IMAGE_KEY_ATTR, heldKey);
+        pendingImageMarks.delete(node);
       }
     }
   });
@@ -484,12 +488,12 @@ export const sanitizeHtml = (
   }
   activeDecorator = decorate ?? null;
   activeMode = options?.mode ?? "comment";
-  activeKeepHeld = options?.keepHeldMarker === true;
+  activeKeepImageKeys = options?.keepImageKeys === true;
   try {
     return purify.sanitize(html, SANITIZE_CONFIG);
   } finally {
     activeDecorator = null;
     activeMode = "comment";
-    activeKeepHeld = false;
+    activeKeepImageKeys = false;
   }
 };

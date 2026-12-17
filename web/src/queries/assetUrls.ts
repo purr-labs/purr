@@ -18,7 +18,7 @@ import {
   type PrLocated,
 } from "@purr/api-types";
 import { api, ApiError } from "../api.ts";
-import { heldKeyOf, type ResolvedImage } from "../lib/heldImage.ts";
+import { imageKeyOf, type ResolvedImage } from "../lib/heldImage.ts";
 import type { ReadScope } from "../lib/prRef.ts";
 import { useReadScope } from "../lib/readScope.tsx";
 import { refreshActing } from "./acting.ts";
@@ -172,7 +172,7 @@ export interface MintedRender<T> {
 /** One block's held images: those it leaves unloaded until the reader asks. */
 export interface BlockImages {
   /**
-   * Held (and unavailable) images of this render, by `heldKeyOf(url)`: `host` is the host a held
+   * Held (and unavailable) images of this render, by `imageKeyOf(url)`: `host` is the host a held
    * one loads from, null for one unavailable (its dispositions could not be read).
    */
   readonly byKey: ReadonlyMap<string, { url: string; host: string | null }>;
@@ -198,9 +198,8 @@ const NO_KEYS: ReadonlySet<string> = new Set();
  * Renders content whose images the server judges: `render` runs with an image resolver, first
  * leaving every judged image without a source while its URL is collected, then, once the
  * PR's dispositions for them are in, mapping each (`minted` to its token URL, `direct` as
- * written, `held` to a held image until the reader loads it, `blocked` to a keyed image that
- * offers nothing; when the
- * dispositions cannot be read, each is unavailable). Under the global scope the URLs are judged for no change
+ * written, `held` to a held image until the reader loads it, `blocked` to none; when the
+ * dispositions cannot be read, each is held as unavailable, offering Retry). Under the global scope the URLs are judged for no change
  * (`globalAssetUrlsQuery`), and none is minted. Content with no judged image renders once and
  * asks nothing.
  * `incarnation` is the content's (`ContentIncarnation`, or the PR's current one for text
@@ -225,9 +224,7 @@ export const useMintedRender = <T>(
         },
         (url) => {
           judged.add(url);
-          // Keyed as the held image it may become, so the answer changes no markup's shape (a
-          // rendered diff pairs its images by key); nothing is offered for it (`byKey` is empty).
-          return { held: { host: "", url } };
+          return null;
         },
       ),
     );
@@ -271,21 +268,19 @@ export const useMintedRender = <T>(
     const rendered = render(
       resolverOf(relative, (url): ResolvedImage => {
         if (unavailable) {
-          byKey.set(heldKeyOf(url), { url, host: null });
-          return { held: { host: "", url } };
+          byKey.set(imageKeyOf(url), { url, host: null });
+          return { held: { url, unavailable: true } };
         }
         const disposition = byUrl.get(url);
         if (disposition?.kind === "minted") return disposition.url;
         if (disposition?.kind === "direct") return url;
         if (disposition?.kind === "held") {
-          const key = heldKeyOf(url);
+          const key = imageKeyOf(url);
           if (loaded.has(key)) return url;
           byKey.set(key, { url, host: disposition.host });
-          return { held: { host: disposition.host, url } };
+          return { held: { url } };
         }
-        // Blocked: never loaded, and nothing offered (`byKey` has no entry), yet still keyed as
-        // in the first pass, so the markup keeps its shape (a rendered diff pairs images by key).
-        return { held: { host: "", url } };
+        return null;
       }),
     );
     return { rendered, byKey };

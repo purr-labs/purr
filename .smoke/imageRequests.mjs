@@ -313,7 +313,8 @@ const main = async () => {
           alt: el.getAttribute("alt") ?? el.parentElement?.querySelector("img")?.getAttribute("alt"),
           src: el.getAttribute("src"),
           srcset: el.getAttribute("srcset"),
-          held: el.getAttribute("data-purr-held"),
+          // A held image's mark carries a second key: the URL its Load offers.
+          held: (el.getAttribute("data-purr-image-key") ?? "").includes(" "),
         }))`);
     const fail = (message) => failures.push(message);
     const own = (url) => url.startsWith(`${origin}/`);
@@ -339,7 +340,7 @@ const main = async () => {
               : want === "unset"
                 ? el.src === null
                 : want === "held"
-                  ? el.src === null && el.held !== null
+                  ? el.src === null && el.held
                   : el.src === want;
         if (!ok) fail(`${surface}: <img alt="${alt}"> is ${el.src}, expected ${want}`);
       }

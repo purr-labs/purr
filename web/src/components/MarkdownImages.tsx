@@ -1,6 +1,7 @@
 /**
  * The images of a rendered Markdown block, after the HTML is in the DOM: a notice in place of each
- * held image (`HELD_ATTR`) offering Load, or Retry when the block's dispositions could not be read,
+ * held image (its mark's offered key, in `byKey`) offering Load, or Retry when the block's
+ * dispositions could not be read,
  * and recovery for an image that fails to load (one re-mint, then a failure box). Shared by every
  * surface that renders Markdown through `useMintedRender`.
  */
@@ -17,7 +18,7 @@ import { createPortal } from "react-dom";
 import { ImageOff } from "lucide-react";
 import { css } from "styled-system/css";
 import { Button, Text } from "@/ui";
-import { HELD_ATTR, HELD_MARK, offeredKeyOf, heldKeyOf } from "../lib/heldImage.ts";
+import { IMAGE_KEY_ATTR, offeredKeyOf, imageKeyOf } from "../lib/heldImage.ts";
 import type { BlockImages, MintedRender } from "../queries/assetUrls.ts";
 
 // Fills its slot (`.comment-image-held`, prose.css): the unresolved image's box, so one line.
@@ -117,19 +118,19 @@ export const useHeldNotices = (
   html: unknown,
   images: BlockImages | null,
 ): ReactNode => {
-  // A slot right after each held image this block knows, the image hidden while its notice
-  // stands in. An authored or stale key names nothing in `byKey`, and gets nothing.
+  // A slot right after each held image this block knows (its mark's offered key is in `byKey`),
+  // the image hidden while its notice stands in.
   const [held, setHeld] = useState(NO_HELD);
   const byKey = images?.byKey;
   useLayoutEffect(() => {
     const container = containerRef.current;
     const made: { slot: HeldSlot; img: HTMLImageElement }[] = [];
-    for (const img of container?.querySelectorAll<HTMLImageElement>(`img[${HELD_ATTR}]`) ?? []) {
-      // The candidate its Load offers: the marker's last key.
-      const mark = img.getAttribute(HELD_ATTR) ?? "";
-      const key = HELD_MARK.test(mark) ? offeredKeyOf(mark) : "";
-      const image = key === "" ? undefined : byKey?.get(key);
-      if (image === undefined || !ownedBy(img, container!)) continue;
+    for (const img of container?.querySelectorAll<HTMLImageElement>(`img[${IMAGE_KEY_ATTR}]`) ??
+      []) {
+      // The URL its Load offers: the mark's second key.
+      const key = offeredKeyOf(img.getAttribute(IMAGE_KEY_ATTR) ?? "");
+      const image = key === null ? undefined : byKey?.get(key);
+      if (key === null || image === undefined || !ownedBy(img, container!)) continue;
       const slot = document.createElement("span");
       slot.className = "comment-image-held";
       img.after(slot);
@@ -221,7 +222,7 @@ export const useImageRecovery = (
       if (fallback !== null) {
         const slot = document.createElement("span");
         errorBox.append(slot);
-        const key = heldKeyOf(fallback.url);
+        const key = imageKeyOf(fallback.url);
         setFallbacks((prior) => ({
           html,
           slots: prior.html === html ? [...prior.slots, { slot, key }] : [{ slot, key }],

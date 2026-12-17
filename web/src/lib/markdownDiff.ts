@@ -195,45 +195,26 @@ export interface MarkdownDiffModel {
 
 /**
  * The diff's later sanitize pass. It only ever receives a side's already-rendered HTML (inline
- * markup or a table cell, sanitized by the first pass) wrapped in diff markup, so every held key in
- * it was put there by the first pass, which drops any authored one; it is kept. Raw authored HTML
- * must never reach it.
+ * markup or a table cell, sanitized by the first pass) wrapped in diff markup, so every image key
+ * in it was put there by the first pass, which drops any authored one; it is kept. Raw authored
+ * HTML must never reach it.
  */
 const sanitizeFileHtml = (html: string): string =>
-  sanitizeHtml(html, undefined, { mode: "file", keepHeldMarker: true });
-
-export { decodeHtmlText };
-
-/** The URL as written for a URL either side resolved it to (a repository image's carries the
- * side's revision): an image is the same on both sides when it was written the same. */
-type ImageIdentity = (resolvedUrl: string) => string;
+  sanitizeHtml(html, undefined, { mode: "file", keepImageKeys: true });
 
 /**
- * The fragment with each image source (`<img>` and `<source>`, `src` and `srcset`) as written:
- * the two sides compare equal where only their revisions differ.
+ * A fragment as an equal-text edit compares it: its images by their keys (their URLs as written),
+ * without the sources a render resolved, which carry each side's revision and differ before the
+ * server's answers and after.
  */
-const asWritten = (html: string, identity: ImageIdentity | undefined): string => {
-  if (identity === undefined || !/<(?:img|source)\b/.test(html)) return html;
-  const template = document.createElement("template");
-  template.innerHTML = html;
-  for (const el of template.content.querySelectorAll("img, source")) {
-    const src = el.getAttribute("src");
-    if (src !== null) el.setAttribute("src", identity(src));
-    const srcset = el.getAttribute("srcset");
-    if (srcset !== null) {
-      const written = srcset.split(",").map((candidate) => {
-        const [url = "", ...rest] = candidate.trim().split(/\s+/);
-        return [identity(url), ...rest].join(" ");
-      });
-      el.setAttribute("srcset", written.join(", "));
-    }
-  }
-  return template.innerHTML;
-};
+const comparable = (html: string): string =>
+  html.replace(/<(?:img|source)\b[^>]*>/g, (tag) => tag.replace(/\s(?:src|srcset)="[^"]*"/g, ""));
 
-/** A fragment's images and picture sources, in order: what an equal-text edit compares. */
+/** A fragment's images and picture sources, in order. */
 const imagesOf = (html: string): string =>
   (html.match(/<(?:img|source)\b[^>]*>/g) ?? []).join("\n");
+
+export { decodeHtmlText };
 
 export const tableRowFindText = (cells: readonly { html: string }[]): string =>
   cells.map((cell) => decodeHtmlText(cell.html)).join("\n");
@@ -283,7 +264,6 @@ export const composeIntralineHtml = (
     rightOpen: string;
     rightClose: string;
   },
-  imageIdentity?: ImageIdentity,
 ): {
   unifiedHtml: string;
   leftHtml: string;
@@ -305,14 +285,11 @@ export const composeIntralineHtml = (
   };
 
   if (leftPlain === rightPlain) {
-    // The same text: one rendering, unless something besides text changed with no text to
-    // carry it, or an image changed (the old one must show). Image sources compare as written.
-    const leftWritten = asWritten(leftInlineHtml, imageIdentity);
-    const rightWritten = asWritten(rightInlineHtml, imageIdentity);
-    if (
-      leftWritten !== rightWritten &&
-      (leftPlain.length === 0 || imagesOf(leftWritten) !== imagesOf(rightWritten))
-    ) {
+    // The same text: one rendering, unless something besides text changed with no text to carry
+    // it, or an image changed (the old one must show).
+    const left = comparable(leftInlineHtml);
+    const right = comparable(rightInlineHtml);
+    if (left !== right && (leftPlain.length === 0 || imagesOf(left) !== imagesOf(right))) {
       const delPart = leftInlineHtml ? `<del class="md-intraline-del">${leftInlineHtml}</del>` : "";
       const insPart = rightInlineHtml
         ? `<ins class="md-intraline-add">${rightInlineHtml}</ins>`
@@ -519,25 +496,16 @@ const parseSideBlocks = (
   context?: MarkdownSideContext,
   theme?: "light" | "dark",
   changedLinesSet?: ReadonlySet<number>,
-  written?: Map<string, string>,
 ): { blocks: SideBlockRaw[]; fences: RenderableFence[]; sourceLines: string[] } => {
   const sourceLines = splitSourceLines(text);
   if (!text || sourceLines.length === 0) {
     return { blocks: [], fences: [], sourceLines };
   }
 
-  const resolve = context?.resolveImageUrl;
   const fileOptions: MarkdownFileOptions = {
     filePath: context?.filePath,
     theme,
-    resolveImageUrl:
-      resolve === undefined || written === undefined
-        ? resolve
-        : (url) => {
-            const resolved = resolve(url);
-            if (typeof resolved === "string" && !written.has(resolved)) written.set(resolved, url);
-            return resolved;
-          },
+    resolveImageUrl: context?.resolveImageUrl,
     resolveLinkUrl: context?.resolveLinkUrl,
   };
 
@@ -1758,7 +1726,6 @@ const pairTableCells = (
   leftCells: readonly { html: string; text: string; align: string | null; isHeader: boolean }[],
   rightCells: readonly { html: string; text: string; align: string | null; isHeader: boolean }[],
   whitespace: WhitespaceMarks,
-  imageIdentity: ImageIdentity,
 ): {
   unifiedCells: RenderedTableCell[];
   leftCells: RenderedTableCell[];
@@ -1784,13 +1751,7 @@ const pairTableCells = (
         leftOut.push(cell);
         rightOut.push(cell);
       } else {
-        const composed = composeIntralineHtml(
-          lc.html,
-          rc.html,
-          whitespace,
-          undefined,
-          imageIdentity,
-        );
+        const composed = composeIntralineHtml(lc.html, rc.html, whitespace);
         unifiedCells.push({
           html: composed.unifiedHtml,
           text: rc.text,
@@ -1838,13 +1799,7 @@ const pairTableCells = (
         leftOut.push(cell);
         rightOut.push(cell);
       } else {
-        const composed = composeIntralineHtml(
-          lc.html,
-          rc.html,
-          whitespace,
-          undefined,
-          imageIdentity,
-        );
+        const composed = composeIntralineHtml(lc.html, rc.html, whitespace);
         unifiedCells.push({
           html: composed.unifiedHtml,
           text: rc.text,
@@ -2307,17 +2262,12 @@ export const buildMarkdownDiff = (input: {
   const rawRightLines = splitSourceLines(headText);
   const alignment = buildDiffAlignment(file, rawLeftLines.length, rawRightLines.length);
 
-  // Each side's resolved image URLs, to the URL as written: a repository image resolves at its
-  // side's revision, yet is the same image when written the same.
-  const written = new Map<string, string>();
-  const imageIdentity: ImageIdentity = (url) => written.get(url) ?? url;
   const leftParsed = parseSideBlocks(
     baseText,
     "L",
     leftContext ?? (file.oldPath ? { filePath: file.oldPath, rev: "" } : undefined),
     theme,
     alignment.changedLeft,
-    written,
   );
   const rightParsed = parseSideBlocks(
     headText,
@@ -2325,7 +2275,6 @@ export const buildMarkdownDiff = (input: {
     rightContext ?? (file.path ? { filePath: file.path, rev: "" } : undefined),
     theme,
     alignment.changedRight,
-    written,
   );
 
   const leftBlocks = leftParsed.blocks;
@@ -2499,12 +2448,7 @@ export const buildMarkdownDiff = (input: {
                 status: "unchanged",
               })),
             }
-          : pairTableCells(
-              lRaw.tableRowMeta.cells,
-              rRaw.tableRowMeta.cells,
-              whitespace,
-              imageIdentity,
-            );
+          : pairTableCells(lRaw.tableRowMeta.cells, rRaw.tableRowMeta.cells, whitespace);
 
       const unifiedHtml =
         status === "unchanged" ? rRaw.html : renderTableRowHtml(pairedCells.unifiedCells);
@@ -2562,18 +2506,12 @@ export const buildMarkdownDiff = (input: {
             oldSegments: [] as readonly Segment[],
             newSegments: [] as readonly Segment[],
           }
-        : composeIntralineHtml(
-            lRaw.inlineHtml,
-            rRaw.inlineHtml,
-            whitespace,
-            {
-              leftOpen: lRaw.wrapOpen,
-              leftClose: lRaw.wrapClose,
-              rightOpen: rRaw.wrapOpen,
-              rightClose: rRaw.wrapClose,
-            },
-            imageIdentity,
-          );
+        : composeIntralineHtml(lRaw.inlineHtml, rRaw.inlineHtml, whitespace, {
+            leftOpen: lRaw.wrapOpen,
+            leftClose: lRaw.wrapClose,
+            rightOpen: rRaw.wrapOpen,
+            rightClose: rRaw.wrapClose,
+          });
 
     const headingId = rRaw.headingId ?? lRaw.headingId ?? null;
     const lineObj: RenderedMarkdownLine = {

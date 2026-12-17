@@ -2806,7 +2806,7 @@ describe("DiffPane rendered markdown: held images", () => {
     await waitFor(() => expect(document.querySelector("th[data-side='LEFT']")).toBeNull());
     await waitFor(() => expect(notices()).toHaveLength(2));
     // One notice right after each held image, never two.
-    for (const img of document.querySelectorAll("img[data-purr-held]")) {
+    for (const img of document.querySelectorAll("img[data-purr-image-key]")) {
       expect(img.nextElementSibling?.querySelectorAll("[data-held-image-notice]")).toHaveLength(1);
     }
   });

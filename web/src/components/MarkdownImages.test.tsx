@@ -7,7 +7,7 @@ import type {
   CheckAnnotationsPayload,
   ChecksRollupPayload,
 } from "@purr/api-types";
-import { HELD_ATTR } from "../lib/heldImage.ts";
+import { IMAGE_KEY_ATTR } from "../lib/heldImage.ts";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { ReadScopeProvider } from "../lib/readScope.tsx";
 import { queryClient } from "../queryClient.ts";
@@ -262,7 +262,7 @@ describe("useMarkdownImages", () => {
   };
 
   it("an unknown key gets no notice", () => {
-    render(<Host html={`<img ${HELD_ATTR}="0123456789abcdef" alt="x">`} />);
+    render(<Host html={`<img ${IMAGE_KEY_ATTR}="0123456789abcdef" alt="x">`} />);
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.queryByText(/Image from|Image unavailable/)).toBeNull();
   });
@@ -270,6 +270,8 @@ describe("useMarkdownImages", () => {
 
 describe("useMarkdownImages ownership", () => {
   const KEY = "0123456789abcdef";
+  /** A held image's mark: its own key, then the key its Load offers. */
+  const MARK = `fedcba9876543210 ${KEY}`;
   const images = (load: (key: string) => void = () => {}): BlockImages => ({
     byKey: new Map([[KEY, { url: HELD, host: "tracker.example" }]]),
     load,
@@ -304,8 +306,8 @@ describe("useMarkdownImages ownership", () => {
   };
 
   it("re-installs a notice when its HTML is replaced", () => {
-    const one = `<p>one</p><img ${HELD_ATTR}="${KEY}" alt="a">`;
-    const two = `<p>two</p><img ${HELD_ATTR}="${KEY}" alt="a">`;
+    const one = `<p>one</p><img ${IMAGE_KEY_ATTR}="${MARK}" alt="a">`;
+    const two = `<p>two</p><img ${IMAGE_KEY_ATTR}="${MARK}" alt="a">`;
     const blockImages = images();
     const view = render(<Region html={one} blockImages={blockImages} />);
     expect(screen.getAllByRole("button", { name: "Load" })).toHaveLength(1);
@@ -329,7 +331,7 @@ describe("useMarkdownImages ownership", () => {
     // threads): its own block, with the same URL.
     const Inner = (): ReactNode => (
       <Region
-        html={`<img ${HELD_ATTR}="${KEY}" alt="c"><img class="comment-image" src="/x.png" alt="m">`}
+        html={`<img ${IMAGE_KEY_ATTR}="${MARK}" alt="c"><img class="comment-image" src="/x.png" alt="m">`}
         blockImages={innerImages}
         retryImage={innerRetry}
       />

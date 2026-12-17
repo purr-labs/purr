@@ -9,7 +9,14 @@ import type { AssetUrlDisposition } from "@purr/api-types";
 import { escapeRegexLiteral } from "@purr/symbols";
 import { CommentBody } from "../components/DiffPane.tsx";
 import { MarkdownEditor } from "../components/MarkdownEditor.tsx";
-import { HELD_ATTR, heldKeyOf, isHeldImage, type ResolvedImage } from "../lib/heldImage.ts";
+import {
+  IMAGE_KEY_ATTR,
+  offeredKeyOf,
+  imageKeyOf,
+  imageKeyOfCandidates,
+  isHeldImage,
+  type ResolvedImage,
+} from "../lib/heldImage.ts";
 import { ReadScopeProvider } from "../lib/readScope.tsx";
 import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 import { markdown, markdownFile } from "../markdown.ts";
@@ -19,6 +26,13 @@ import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
 import { assetUrlsQuery, useMintedRender } from "./assetUrls.ts";
 import { authKey, resolvePrKey } from "./keys.ts";
+
+/** An image's key from its candidate URLs as written, in order (as the renderer computes it). */
+const imageKeyOfUrls = (urls: readonly string[]): string =>
+  imageKeyOfCandidates(urls.map(imageKeyOf));
+/** The key of the URL an image's Load offers, or null when it offers none. */
+const offered = (img: Element | null | undefined): string | null =>
+  offeredKeyOf(img?.getAttribute(IMAGE_KEY_ATTR) ?? "");
 
 const ATTACHMENT = "https://github.com/user-attachments/assets/a";
 const EXTERNAL = "https://example.com/b.png";
@@ -461,10 +475,8 @@ describe("a draft's preview", () => {
 });
 
 describe("a render is settled", () => {
-  /** One resolved image as the probe shows it: one keyed with no host loads nothing, offering
-   * nothing (blocked), or only a Retry (unavailable; told apart by `byKey`). */
-  const shown = (r: ResolvedImage): string =>
-    isHeldImage(r) ? (r.held.host === "" ? "unloaded" : `held:${r.held.host}`) : (r ?? "none");
+  /** One resolved image as the probe shows it. */
+  const shown = (r: ResolvedImage): string => (isHeldImage(r) ? "held" : (r ?? "none"));
   /** Resolves `srcs` through `useMintedRender`, showing each source and whether it settled. */
   const Probe = ({
     srcs,
@@ -490,7 +502,7 @@ describe("a render is settled", () => {
     });
     expect(settled()).toBe("false");
     await waitFor(() => expect(settled()).toBe("true"));
-    expect(screen.getByText(/\?n=1 unloaded$/)).toBeTruthy();
+    expect(screen.getByText(/\?n=1 none$/)).toBeTruthy();
   });
 
   it("once the request for their answer has failed", async () => {
@@ -501,7 +513,8 @@ describe("a render is settled", () => {
     renderWithData(<Probe srcs={[ATTACHMENT]} incarnation="i1" />, { client: freshClient() });
     expect(settled()).toBe("false");
     await waitFor(() => expect(settled()).toBe("true"));
-    expect(screen.getByText("unloaded")).toBeTruthy();
+    // Held as unavailable: offered a Retry.
+    expect(screen.getByText("held")).toBeTruthy();
   });
 
   it("not while the content's incarnation is unknown, judged or relative", () => {
@@ -528,7 +541,7 @@ describe("a render is settled", () => {
 
 describe("held images", () => {
   const HELD = "https://tracker.example/p.gif";
-  const KEY = heldKeyOf(HELD);
+  const KEY = imageKeyOf(HELD);
 
   it("a held image renders source-less with its marker", async () => {
     const net = server(byKind);
@@ -536,7 +549,7 @@ describe("held images", () => {
       client: freshClient(),
     });
     await waitFor(() => expect(net.mints).toHaveLength(1));
-    await waitFor(() => expect(images()[0]?.getAttribute(HELD_ATTR)).toBe(KEY));
+    await waitFor(() => expect(offered(images()[0])).toBe(KEY));
     expect(images()[0]?.hasAttribute("src")).toBe(false);
   });
 
@@ -584,9 +597,9 @@ describe("held images", () => {
     );
     fireEvent.click(await screen.findByText("one tracker.example"));
     await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
-    expect(imgIn("one")?.hasAttribute(HELD_ATTR)).toBe(false);
+    expect(offered(imgIn("one"))).toBeNull();
     expect(imgIn("two")?.hasAttribute("src")).toBe(false);
-    expect(imgIn("two")?.getAttribute(HELD_ATTR)).toBe(KEY);
+    expect(offered(imgIn("two"))).toBe(KEY);
   });
 
   it("consent survives an unrelated re-render and resets on new content", async () => {
@@ -602,7 +615,7 @@ describe("held images", () => {
     expect(imgIn("one")?.getAttribute("src")).toBe(HELD);
     // New content (another set of images) asks again.
     view.rerender(<Block id="one" text={`![t](${HELD}) ![u](https://tracker.example/q.gif)`} />);
-    await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY));
+    await waitFor(() => expect(offered(imgIn("one"))).toBe(KEY));
     expect(imgIn("one")?.hasAttribute("src")).toBe(false);
   });
 
@@ -615,9 +628,9 @@ describe("held images", () => {
     fireEvent.click(await screen.findByText("one tracker.example"));
     await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
     view.rerender(<Block id="one" text={`![u](${OTHER})`} />);
-    await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(heldKeyOf(OTHER)));
+    await waitFor(() => expect(offered(imgIn("one"))).toBe(imageKeyOf(OTHER)));
     view.rerender(<Block id="one" text={`![t](${HELD})`} />);
-    await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY));
+    await waitFor(() => expect(offered(imgIn("one"))).toBe(KEY));
     expect(imgIn("one")?.hasAttribute("src")).toBe(false);
   });
 
@@ -629,9 +642,9 @@ describe("held images", () => {
     fireEvent.click(await screen.findByText("one tracker.example"));
     await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
     view.rerender(<Block id="one" text={`![t](${HELD})`} incarnation="i2" />);
-    await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY));
+    await waitFor(() => expect(offered(imgIn("one"))).toBe(KEY));
     view.rerender(<Block id="one" text={`![t](${HELD})`} />);
-    await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY));
+    await waitFor(() => expect(offered(imgIn("one"))).toBe(KEY));
     expect(imgIn("one")?.hasAttribute("src")).toBe(false);
   });
 
@@ -654,7 +667,7 @@ describe("held images", () => {
     );
   });
 
-  it("a blocked image keeps its key, so two blocked images stay two, offering nothing", async () => {
+  it("blocked images keep their keys, so two stay two, offering nothing", async () => {
     const net = server(byKind);
     const a = `${window.location.origin}/a.png`;
     const b = `${window.location.origin}/b.png`;
@@ -663,14 +676,14 @@ describe("held images", () => {
     // Answered: the dispositions are in (one request, and the block has rendered them).
     await new Promise((settle) => setTimeout(settle, 0));
     const marks = [...screen.getByTestId("one").querySelectorAll("img")].map((img) =>
-      img.getAttribute(HELD_ATTR),
+      img.getAttribute(IMAGE_KEY_ATTR),
     );
-    expect(marks).toEqual([heldKeyOf(a), heldKeyOf(b)]);
+    expect(marks).toEqual([imageKeyOfUrls([a]), imageKeyOfUrls([b])]);
     expect(screen.getByTestId("one").querySelectorAll("img[src]")).toHaveLength(0);
     expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
 
-  it("the first pass already keys each judged image, offering nothing", async () => {
+  it("the first pass already keys each judged image by its URL as written, offering nothing", async () => {
     let answer = (): void => {};
     const answered = new Promise<void>((resolve) => {
       answer = resolve;
@@ -685,8 +698,9 @@ describe("held images", () => {
       }),
     );
     renderWithData(<Block id="one" text={`![t](${HELD})`} />, { client: freshClient() });
-    // Unjudged: keyed like the held image it may become, so the swap changes no markup's shape.
-    expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY);
+    // Unjudged: keyed by its URL as written, as it will be once answered, offering nothing yet.
+    expect(imgIn("one")?.getAttribute(IMAGE_KEY_ATTR)).toBe(imageKeyOfUrls([HELD]));
+    expect(offered(imgIn("one"))).toBeNull();
     expect(imgIn("one")?.hasAttribute("src")).toBe(false);
     expect(screen.queryByRole("button")).toBeNull();
     answer();
