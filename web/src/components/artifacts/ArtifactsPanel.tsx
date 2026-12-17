@@ -88,8 +88,8 @@ export const ArtifactsPanel = (): ReactNode => {
   const query = useArtifacts(scope, true);
   // null until the first list names a default; "closed" after Close, until a row is opened.
   const [pick, setPick] = useState<OpenPick | "closed" | null>(null);
-  // A deliberate pick or close is newer than any Conversation card request still waiting for its
-  // list (below), so it consumes that request: the request's answer must not replace it.
+  // A deliberate pick, close or version switch is newer than any Conversation card request still
+  // waiting for its list (below), so it consumes that request: its answer must not replace it.
   // Stable, so the reader's memoized body (and an HTML frame's Escape handler) keeps its props.
   const closeReader = useCallback(() => {
     clearArtifactsOpenKey();
@@ -257,7 +257,10 @@ export const ArtifactsPanel = (): ReactNode => {
         payload={data}
         stale={stale}
         onClose={closeReader}
-        onShow={(which) => setPick({ ...shown, newestIn: which === "newest" ? scope : null })}
+        onShow={(which) => {
+          clearArtifactsOpenKey();
+          setPick({ ...shown, newestIn: which === "newest" ? scope : null });
+        }}
         bar={switcher ?? undefined}
       />
     ) : null;

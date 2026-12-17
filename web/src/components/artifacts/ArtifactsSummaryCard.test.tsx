@@ -276,9 +276,9 @@ describe("ArtifactsSummaryCard", () => {
    * Discovery has found a5 since the scope list (FOUR) was cached; the tab's refetch of that list is
    * held until `answer` is called with the list that holds a5.
    */
-  const renderWithHeldRefetch = () => {
+  const renderWithHeldRefetch = (cached: ArtifactsPayload = FOUR) => {
     const fresh = art("a5", "Fresh report", "2026-03-05T00:00:00Z");
-    const five = makeArtifactsPayload([...FOUR.artifacts, fresh]);
+    const five = makeArtifactsPayload([...cached.artifacts, fresh]);
     client.setQueryData(authKey(), makeAuth());
     let release: (response: Response) => void = () => {};
     vi.stubGlobal(
@@ -291,7 +291,7 @@ describe("ArtifactsSummaryCard", () => {
     );
     renderWithData(<CardAndTab />, {
       client,
-      artifacts: { newest: five, byScope: { head: FOUR } },
+      artifacts: { newest: five, byScope: { head: cached } },
     });
     const answer = async () => {
       const text = JSON.stringify(five);
@@ -342,6 +342,41 @@ describe("ArtifactsSummaryCard", () => {
     await answer();
     expect(screen.queryByRole("heading", { level: 4, name: "Fresh report" })).toBeNull();
     expect(screen.queryByRole("heading", { level: 4 })).toBeNull();
+    expect(useUi.getState().artifactsOpenRequest).toBeNull();
+  });
+
+  it("View latest version while a card row's request waits for the refetch consumes the request", async () => {
+    // The tab is open on its default, Oldest, whose newest version is newer than the selected one.
+    const withNewer = makeArtifactsPayload([
+      makeArtifact({
+        key: "a1",
+        number: 1,
+        selected: makeArtifactVersion({
+          fingerprint: "SEL",
+          title: "Oldest",
+          updatedAt: "2026-03-01T00:00:00Z",
+        }),
+        newest: makeArtifactVersion({
+          fingerprint: "NEW",
+          title: "Oldest v2",
+          updatedAt: "2026-03-01T00:00:00Z",
+        }),
+      }),
+      ...FOUR.artifacts.slice(1),
+    ]);
+    setInspectorTab("artifacts");
+    const { answer } = renderWithHeldRefetch(withNewer);
+    expect(await screen.findByRole("heading", { level: 4, name: "Oldest" })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: /Fresh report/ })[0]!);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(useUi.getState().artifactsOpenRequest?.key).toBe("a5");
+    fireEvent.click(screen.getByRole("button", { name: "View latest version" }));
+    expect(await screen.findByRole("heading", { level: 4, name: "Oldest v2" })).toBeTruthy();
+    await answer();
+    expect(screen.getByRole("heading", { level: 4, name: "Oldest v2" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { level: 4, name: "Fresh report" })).toBeNull();
     expect(useUi.getState().artifactsOpenRequest).toBeNull();
   });
 
