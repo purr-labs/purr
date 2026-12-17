@@ -1,5 +1,5 @@
 import { prApiPath } from "@purr/api-types";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useIsFetching,
   useQuery,
@@ -229,7 +229,8 @@ const diffAnswered = (
  * - With `snapshotId` too (the reader's content) it latches per snapshot as well, on that
  *   snapshot's diff: a Refresh keeps the PR and scope, and a refreshed list naming a new version
  *   would otherwise start its body alongside the new snapshot's diff. The lists don't pass it
- *   (spec §7's stated exception: their small reads may overlap a Refresh's diff). A quiet answer
+ *   and judge once (spec §7's stated exception: their small reads may overlap a Refresh's diff,
+ *   or a diff that replaces a pending one, e.g. a context switch on a cold step). A quiet answer
  *   (no pending diff fetched or observed) is judged twice, the second time in the next commit's
  *   effect: the commit that names the new snapshot also renders the diff pane, whose `useQuery`
  *   creates the new diff then but subscribes (and starts it) only in its own effect, which may
@@ -254,15 +255,20 @@ const useDiffAnswered = (pr: PrLocated | null, scope?: string, snapshotId?: stri
     ref === null ? null : [ref, scope, snapshotId].filter((part) => part !== undefined).join("\n");
   // The PR whose diff has answered: the gate stays open for it, and closes for another.
   const [answeredFor, setAnsweredFor] = useState<string | null>(null);
-  // With `snapshotId`: the key a quiet answer was last seen for, to judge again next commit. A
-  // fresh object each time, so a quiet answer the subscription sees re-runs the effect even when
-  // an earlier one was for the same key.
+  // With `snapshotId`: a quiet answer seen for a key, to judge again next commit. Each is a fresh
+  // object, and the signal is the object itself: it confirms a quiet answer only in the first
+  // effect run after it was set, then it is used up (`judgedQuiet`). A later run for another
+  // reason (a file switch) that finds the cache quiet for a moment confirms afresh, a commit later.
   const [quietFor, setQuietFor] = useState<{ key: string } | null>(null);
+  // The `quietFor` the effect last judged with: once judged, it confirms nothing more.
+  const judgedQuiet = useRef<{ key: string } | null>(null);
   const open = key !== null && answeredFor === key;
   useEffect(() => {
     if (open || key === null || ref === null || !booted) return undefined;
     const answer = diffAnswered(client, ref, path, scope, snapshotId);
-    if (answer === "quiet" && snapshotId !== undefined && quietFor?.key !== key) {
+    const confirming = quietFor !== judgedQuiet.current && quietFor?.key === key;
+    judgedQuiet.current = quietFor;
+    if (answer === "quiet" && snapshotId !== undefined && !confirming) {
       setQuietFor({ key });
       return undefined;
     }

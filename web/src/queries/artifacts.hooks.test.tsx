@@ -577,6 +577,53 @@ describe("scope reads after the scope's diff", () => {
     await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
   });
 
+  /** A diff pane keyed by the shown path, so a file switch remounts it (as folder sections do). */
+  const settleByPath = new Map<string, () => void>();
+  const PathPane = ({ path }: { path: string }) => {
+    const snapshot = useSnapshotId(fixtureRef, { enabled: false }) ?? "s1";
+    useQuery({
+      queryKey: diffKey(fixtureRef, snapshot, "head", path, 12, false),
+      queryFn: ({ signal }) =>
+        snapshot === "s2"
+          ? new Promise<unknown>((resolve, reject) => {
+              signal.addEventListener("abort", () => reject(new Error("aborted")));
+              settleByPath.set(path, () => resolve({ hunks: [] }));
+            })
+          : Promise.resolve({ hunks: [] }),
+      retry: false,
+    });
+    return null;
+  };
+  const KeyedPane = () => {
+    const path = useUi((state) => state.path) ?? "none";
+    return <PathPane key={path} path={path} />;
+  };
+
+  // A quiet answer confirmed once is used up: a later effect run (a file switch) that finds the
+  // cache quiet for a moment (the old pane's diff reverted in the unmount phase, after the gate's
+  // cleanup; the new pane not yet subscribed) must confirm it afresh, a commit later.
+  it("after a Refresh, a file switch that remounts the pane doesn't open content early", async () => {
+    settleByPath.clear();
+    const view = renderWithData(
+      <>
+        <SnapshotContentProbe />
+        <KeyedPane />
+      </>,
+      { client: queryClient, session: atS1 },
+    );
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
+    await new Promise((r) => setTimeout(r, 100));
+    const newVersion = () => requests.filter((url) => url.includes(`fingerprint=${FP_S2}`));
+    expect(newVersion()).toEqual([]);
+    act(() => useUi.setState({ path: "src/other.ts" }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(newVersion()).toEqual([]);
+    settleByPath.get("src/other.ts")?.();
+    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+    expect(newVersion()).toHaveLength(1);
+  });
+
   it("content is read when no path is shown", async () => {
     useUi.setState({ path: null });
     const view = renderWithData(<SnapshotContentProbe />, { client: queryClient, session: atS1 });
