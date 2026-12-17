@@ -1523,8 +1523,7 @@ export interface AssetUrlsBody {
 
 /**
  * One URL's disposition from `POST /api/pr/<change>/asset-urls`:
- * - `minted`: an asset purr reads as the PR's identity, through `url`; `directFallback` names the
- *   host the reader may load the image from as written when purr's read fails;
+ * - `minted`: an asset purr reads as the PR's identity, through `url`;
  * - `direct`: GitHub's own public user content, read with no token; the browser loads it as written;
  * - `held`: any other `http(s)` image, on `host`; loaded only when the reader asks, since loading it
  *   tells that host the reader's address;
@@ -1532,7 +1531,7 @@ export interface AssetUrlsBody {
  *   (never loaded).
  */
 export type AssetUrlDisposition =
-  | { kind: "minted"; url: string; directFallback?: { host: string } }
+  | { kind: "minted"; url: string }
   | { kind: "direct" }
   | { kind: "held"; host: string }
   | { kind: "blocked" };

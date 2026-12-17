@@ -247,7 +247,6 @@ describe("useMarkdownImages", () => {
     byKey: new Map(),
     load: () => {},
     retryDispositions: () => {},
-    fallbackOf: () => null,
   };
   const Host = ({ html }: { html: string }): ReactNode => {
     const ref = useRef<HTMLDivElement | null>(null);
@@ -276,7 +275,6 @@ describe("useMarkdownImages ownership", () => {
     byKey: new Map([[KEY, { url: HELD, host: "tracker.example" }]]),
     load,
     retryDispositions: () => {},
-    fallbackOf: () => null,
   });
   const Region = ({
     html,

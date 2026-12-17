@@ -3502,7 +3502,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   // block); the rows own their held images' notices (`BlockImagesContext`). The listener is
   // re-attached when the model or layout gives the rows new HTML.
   const imagesDom = useMemo(() => ({ model, isSplit }), [model, isSplit]);
-  const imageRecovery = useImageRecovery(wrapRef, imagesDom, mintedModel);
+  useImageRecovery(wrapRef, imagesDom, mintedModel);
 
   // Past the server's size limit a side has no text to render: say so instead.
   const tooLargeBlob =
@@ -3569,7 +3569,6 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
               {moveStatusBanner}
               {fileThreads}
               {renderedRawToolbar}
-              {imageRecovery}
               <div className="diff-table-wrap" ref={setCombinedWrapRef} onClick={handleTableClick}>
                 <DiffTableWithMarks
                   shown={shownForMarks}

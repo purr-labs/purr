@@ -180,8 +180,6 @@ export interface BlockImages {
   readonly load: (key: string) => void;
   /** Asks the server for this render's dispositions again (the "unavailable" Retry). */
   readonly retryDispositions: () => void;
-  /** `directFallback` host for a minted URL (by minted src), if the server allowed one. */
-  readonly fallbackOf: (mintedSrc: string) => { host: string; url: string } | null;
 }
 
 /** The keys the reader has loaded, for the content (its judged URLs, read under `incarnation`). */
@@ -325,21 +323,9 @@ export const useMintedRender = <T>(
   const retryDispositions = useCallback(() => {
     void client.refetchQueries({ queryKey: query.queryKey, exact: true });
   }, [client, query]);
-  const fallbackOf = useCallback(
-    (mintedSrc: string): { host: string; url: string } | null => {
-      const at = dispositions?.findIndex((d) => d.kind === "minted" && d.url === mintedSrc) ?? -1;
-      const disposition = dispositions?.[at];
-      const url = first.urls[at];
-      if (disposition?.kind !== "minted" || !disposition.directFallback || url === undefined) {
-        return null;
-      }
-      return { host: disposition.directFallback.host, url };
-    },
-    [dispositions, first.urls],
-  );
   const images = useMemo(
-    (): BlockImages => ({ byKey: second.byKey, load, retryDispositions, fallbackOf }),
-    [second.byKey, load, retryDispositions, fallbackOf],
+    (): BlockImages => ({ byKey: second.byKey, load, retryDispositions }),
+    [second.byKey, load, retryDispositions],
   );
   const settled = answered && !(first.readsRelative && relativePending);
   return { rendered: second.rendered, retryImage, settled, images };

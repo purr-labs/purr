@@ -18,7 +18,7 @@ import { createPortal } from "react-dom";
 import { ImageOff } from "lucide-react";
 import { css } from "styled-system/css";
 import { Button, Text } from "@/ui";
-import { IMAGE_KEY_ATTR, offeredKeyOf, imageKeyOf } from "../lib/heldImage.ts";
+import { IMAGE_KEY_ATTR, offeredKeyOf } from "../lib/heldImage.ts";
 import type { BlockImages, MintedRender } from "../queries/assetUrls.ts";
 
 // Fills its slot (`.comment-image-held`, prose.css): the unresolved image's box, so one line.
@@ -87,16 +87,10 @@ interface HeldSlot {
   readonly alt: string;
 }
 
-interface FallbackSlot {
-  readonly slot: HTMLElement;
-  readonly key: string;
-}
-
 const NO_HELD: readonly HeldSlot[] = [];
 
 /** A block's images, for the parts of it that own their own HTML (the rendered diff's rows). */
 export const BlockImagesContext = createContext<BlockImages | null>(null);
-const NO_FALLBACKS: readonly FallbackSlot[] = [];
 
 /**
  * Marks a block's container: its images are its own. A block rendered inside another's container
@@ -171,11 +165,10 @@ export const useHeldNotices = (
 export const useImageRecovery = (
   containerRef: RefObject<HTMLElement | null>,
   html: unknown,
-  minted: Pick<MintedRender<unknown>, "images" | "retryImage">,
-): ReactNode => {
+  minted: Pick<MintedRender<unknown>, "retryImage">,
+): void => {
   const latest = useRef(minted);
   latest.current = minted;
-  const { images } = minted;
   // Before any notice scan of this commit (a component's layout effects run in order).
   useLayoutEffect(() => {
     const el = containerRef.current;
@@ -183,10 +176,6 @@ export const useImageRecovery = (
     el.setAttribute(OWNER_ATTR, "");
     return () => el.removeAttribute(OWNER_ATTR);
   }, [containerRef, html]);
-  const [fallbacks, setFallbacks] = useState<{ html: unknown; slots: readonly FallbackSlot[] }>({
-    html,
-    slots: NO_FALLBACKS,
-  });
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return undefined;
@@ -218,32 +207,12 @@ export const useImageRecovery = (
       const message = document.createElement("span");
       message.textContent = `Failed to load image${altText}`;
       errorBox.append(message);
-      const fallback = latest.current.images.fallbackOf(src);
-      if (fallback !== null) {
-        const slot = document.createElement("span");
-        errorBox.append(slot);
-        const key = imageKeyOf(fallback.url);
-        setFallbacks((prior) => ({
-          html,
-          slots: prior.html === html ? [...prior.slots, { slot, key }] : [{ slot, key }],
-        }));
-      }
       target.parentNode?.insertBefore(errorBox, target.nextSibling);
       target.style.display = "none";
     };
     el.addEventListener("error", handleError, true);
     return () => el.removeEventListener("error", handleError, true);
   }, [containerRef, html]);
-  if (fallbacks.html !== html || fallbacks.slots.length === 0) return null;
-  return fallbacks.slots.map(({ slot, key }, at) =>
-    createPortal(
-      <Button size="sm" onClick={inside(() => images.load(key))}>
-        Load
-      </Button>,
-      slot,
-      `fallback:${at}`,
-    ),
-  );
 };
 
 /**
@@ -255,12 +224,6 @@ export const useMarkdownImages = (
   html: unknown,
   minted: Pick<MintedRender<unknown>, "images" | "retryImage">,
 ): ReactNode => {
-  const recovery = useImageRecovery(containerRef, html, minted);
-  const notices = useHeldNotices(containerRef, html, minted.images);
-  return recovery === null && notices === null ? null : (
-    <>
-      {notices}
-      {recovery}
-    </>
-  );
+  useImageRecovery(containerRef, html, minted);
+  return useHeldNotices(containerRef, html, minted.images);
 };
