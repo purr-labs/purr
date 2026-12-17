@@ -960,6 +960,42 @@ describe("ArtifactReader", () => {
       expect(shown).toContain(HELD_AFTER);
     });
 
+    it("Compare says the images couldn't be loaded when one of a held pair is blocked", async () => {
+      const HELD_BEFORE = "https://tracker.example/old.png";
+      const HELD_AFTER = "https://tracker.example/new.png";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (!url.endsWith("/asset-urls"))
+            return Promise.resolve(new Response("{}", { status: 404 }));
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
+          const { urls } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+            urls: string[];
+          };
+          const text = JSON.stringify({
+            urls: urls.map((u) =>
+              u === HELD_BEFORE ? { kind: "blocked" } : { kind: "held", host: "tracker.example" },
+            ),
+          });
+          const response = new Response(text, { status: 200 });
+          response.json = () => Promise.resolve(JSON.parse(text));
+          return Promise.resolve(response);
+        }),
+      );
+      renderReader(twoVersions(), {
+        content: [
+          markdownContent(
+            FP_SEL,
+            `# Visual report\n\n## Before\n\n![old screen](${HELD_BEFORE})\n\n## After\n\n![new screen](${HELD_AFTER})\n`,
+          ),
+        ],
+      });
+      const compare = await screen.findByRole("radio", { name: "Compare" });
+      await waitFor(() => expect(compare.getAttribute("title")).toBe("Images couldn't be loaded"));
+    });
+
     it("the Markdown / Compare switch is the HTML Source / Preview switch's size", async () => {
       // One toolbar row height for every artifact: stepping between them moves no body.
       heldMintServer();

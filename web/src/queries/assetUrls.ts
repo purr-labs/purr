@@ -161,9 +161,8 @@ export interface MintedRender<T> {
   readonly retryImage: (src: string) => boolean;
   /**
    * Every image has its final answer: the server's dispositions are in (or their request
-   * failed), relative images have the session they resolve against, and no image is held for
-   * the reader's Load. An image with no source once settled is not coming (blocked, or not
-   * loadable).
+   * failed), and relative images have the session they resolve against. An image with no
+   * source once settled is not coming (blocked, not loadable), or waits for the reader (held).
    */
   readonly settled: boolean;
   /** This render's held and unavailable images, and the reader's answers to them. */
@@ -187,7 +186,8 @@ export interface BlockImages {
 
 /** The keys the reader has loaded, for the content (its judged URLs, read under `incarnation`). */
 interface Consent {
-  readonly urls: readonly string[];
+  /** The content's judged URLs, by value: a new render of the same content keeps the Loads. */
+  readonly content: string;
   readonly incarnation: string | null | undefined;
   readonly keys: ReadonlySet<string>;
 }
@@ -224,7 +224,9 @@ export const useMintedRender = <T>(
         },
         (url) => {
           judged.add(url);
-          return null;
+          // Keyed as the held image it may become, so the answer changes no markup's shape (a
+          // rendered diff pairs its images by key); nothing is offered for it (`byKey` is empty).
+          return { held: { host: "", url } };
         },
       ),
     );
@@ -251,8 +253,10 @@ export const useMintedRender = <T>(
   // incarnation asks again. Kept beside what it was given for, so it is dropped in render, never
   // in an effect.
   const [consent, setConsent] = useState<Consent | null>(null);
+  // Judged URLs are parsed hrefs: none holds a newline.
+  const content = first.urls.join("\n");
   const loaded =
-    consent !== null && consent.urls === first.urls && consent.incarnation === incarnation
+    consent !== null && consent.content === content && consent.incarnation === incarnation
       ? consent.keys
       : NO_KEYS;
   const unavailable = dispositions === undefined && isError && judging;
@@ -312,12 +316,12 @@ export const useMintedRender = <T>(
     (key: string) =>
       setConsent((prior) => {
         const keys =
-          prior !== null && prior.urls === first.urls && prior.incarnation === incarnation
+          prior !== null && prior.content === content && prior.incarnation === incarnation
             ? prior.keys
             : NO_KEYS;
-        return { urls: first.urls, incarnation, keys: new Set([...keys, key]) };
+        return { content, incarnation, keys: new Set([...keys, key]) };
       }),
-    [first.urls, incarnation],
+    [content, incarnation],
   );
   const retryDispositions = useCallback(() => {
     void client.refetchQueries({ queryKey: query.queryKey, exact: true });
@@ -338,8 +342,6 @@ export const useMintedRender = <T>(
     (): BlockImages => ({ byKey: second.byKey, load, retryDispositions, fallbackOf }),
     [second.byKey, load, retryDispositions, fallbackOf],
   );
-  // A held image's answer is the reader's: until they Load it, it may still come.
-  const waitsForReader = [...second.byKey.values()].some((image) => image.host !== null);
-  const settled = answered && !(first.readsRelative && relativePending) && !waitsForReader;
+  const settled = answered && !(first.readsRelative && relativePending);
   return { rendered: second.rendered, retryImage, settled, images };
 };

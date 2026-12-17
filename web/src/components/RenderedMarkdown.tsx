@@ -257,7 +257,14 @@ export const RenderedMarkdown = ({
     </>
   );
   return withCompare
-    ? withCompare(block, rendered.compare, retryImage, rendered.compareFound === true, settled)
+    ? withCompare(
+        block,
+        rendered.compare,
+        retryImage,
+        rendered.compareFound === true,
+        // A pair waiting on the reader's Load has not failed.
+        settled && rendered.compareHeld !== true,
+      )
     : block;
 };
 

@@ -105,6 +105,11 @@ export interface MarkdownRendered {
    * before the images' sources are.
    */
   compareFound?: true;
+  /**
+   * The pair has no `compare` because one of its images is held: it waits for the reader's Load,
+   * not failed.
+   */
+  compareHeld?: true;
 }
 
 export type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
@@ -282,7 +287,11 @@ const imageRule: RendererRule = (tokens, idx, options, env, self) => {
   if (renderEnv?.imgNonce) {
     token.attrSet("data-purr-img", renderEnv.imgNonce);
     // Kept through the sanitizer only beside this render's nonce (see the hooks above).
-    if (isHeldImage(finalSrc)) token.attrSet(HELD_ATTR, heldKeyOf(finalSrc.held.url));
+    if (isHeldImage(finalSrc)) {
+      token.attrSet(HELD_ATTR, heldKeyOf(finalSrc.held.url));
+      // Read by the Before/After pair: held for the reader (a host), or not yet answered.
+      token.meta = { ...token.meta, heldHost: finalSrc.held.host };
+    }
   }
 
   token.attrSet("class", "comment-image");
@@ -1264,8 +1273,14 @@ const renderComment = (
     ).trim();
     if (env.compareImages === undefined) return { html, fences };
     const compare = comparePairOf(env.compareImages);
-    return compare
-      ? { html, fences, compare, compareFound: true }
+    if (compare) return { html, fences, compare, compareFound: true };
+    // Waiting on the reader only while every image of the pair can still show: one held, and
+    // none without a source that is not held (blocked, which no Load brings).
+    const pair = [env.compareImages.before, env.compareImages.after];
+    const heldFor = (t: Token): boolean =>
+      typeof t.meta?.heldHost === "string" && t.meta.heldHost !== "";
+    return pair.some(heldFor) && pair.every((t) => heldFor(t) || Boolean(t.attrGet("src")))
+      ? { html, fences, compareFound: true, compareHeld: true }
       : { html, fences, compareFound: true };
   } finally {
     activeParserImgNonce = null;

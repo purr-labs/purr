@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
-import { useRef, type ReactElement, type ReactNode } from "react";
+import { useMemo, useRef, type ReactElement, type ReactNode } from "react";
 import type {
   AssetUrlDisposition,
   CheckAnnotationsPayload,
@@ -204,7 +204,8 @@ describe("held images on every surface", () => {
       />,
       { client: freshClient() },
     );
-    const img = (): HTMLImageElement | null => document.querySelector("img.comment-image");
+    const img = (): HTMLImageElement | null =>
+      document.querySelector("[data-suggestion-prose] img");
     await waitFor(() => expect(img()?.getAttribute("src")).toMatch(/^\/api\/pr\/L1\/asset/));
     const first = img()!;
     fireEvent.error(first);
@@ -241,5 +242,87 @@ describe("useMarkdownImages", () => {
     render(<Host html={`<img ${HELD_ATTR}="0123456789abcdef" alt="x">`} />);
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.queryByText(/Image from|Image unavailable/)).toBeNull();
+  });
+});
+
+describe("useMarkdownImages ownership", () => {
+  const KEY = "0123456789abcdef";
+  const images = (load: (key: string) => void = () => {}): BlockImages => ({
+    byKey: new Map([[KEY, { url: HELD, host: "tracker.example" }]]),
+    load,
+    retryDispositions: () => {},
+    fallbackOf: () => null,
+  });
+  const Region = ({
+    html,
+    blockImages,
+    retryImage = () => false,
+    children,
+  }: {
+    html: string;
+    blockImages: BlockImages;
+    retryImage?: (src: string) => boolean;
+    children?: ReactNode;
+  }): ReactNode => {
+    // The region's container holds its HTML and anything nested in it (as the rendered diff's
+    // wrapper holds threads).
+    const ref = useRef<HTMLElement | null>(null);
+    // Memoized as every surface does: React re-sets the HTML whenever this object changes.
+    const inner = useMemo(() => ({ __html: html }), [html]);
+    const notices = useMarkdownImages(ref, inner, { images: blockImages, retryImage });
+    return (
+      <section ref={ref}>
+        {/* oxlint-disable-next-line react/no-danger -- fixed markup under test */}
+        <div dangerouslySetInnerHTML={inner} />
+        {notices}
+        {children}
+      </section>
+    );
+  };
+
+  it("re-installs a notice when its HTML is replaced", () => {
+    const one = `<p>one</p><img ${HELD_ATTR}="${KEY}" alt="a">`;
+    const two = `<p>two</p><img ${HELD_ATTR}="${KEY}" alt="a">`;
+    const blockImages = images();
+    const view = render(<Region html={one} blockImages={blockImages} />);
+    expect(screen.getAllByRole("button", { name: "Load" })).toHaveLength(1);
+    view.rerender(<Region html={two} blockImages={blockImages} />);
+    expect(screen.getAllByRole("button", { name: "Load" })).toHaveLength(1);
+    expect(document.querySelector("img")?.hidden).toBe(true);
+  });
+
+  it("an outer region leaves a nested region's images to it", () => {
+    const outerRetry = vi.fn(() => false);
+    const innerRetry = vi.fn(() => false);
+    const innerLoad = vi.fn();
+    const outerLoad = vi.fn();
+    const outerHtml = "<p>file</p>";
+    const outerImages = images(outerLoad);
+    const innerImages = images(innerLoad);
+    const view = render(
+      <Region html={outerHtml} blockImages={outerImages} retryImage={outerRetry} />,
+    );
+    // A comment rendered inside the outer region's container (as the rendered diff's rows hold
+    // threads): its own block, with the same URL.
+    const Inner = (): ReactNode => (
+      <Region
+        html={`<img ${HELD_ATTR}="${KEY}" alt="c"><img class="comment-image" src="/x.png" alt="m">`}
+        blockImages={innerImages}
+        retryImage={innerRetry}
+      />
+    );
+    view.rerender(
+      <Region html={outerHtml} blockImages={outerImages} retryImage={outerRetry}>
+        <Inner />
+      </Region>,
+    );
+    const loads = screen.getAllByRole("button", { name: "Load" });
+    expect(loads).toHaveLength(1);
+    fireEvent.click(loads[0]!);
+    expect(innerLoad).toHaveBeenCalledTimes(1);
+    expect(outerLoad).not.toHaveBeenCalled();
+    fireEvent.error(screen.getByAltText("m"));
+    expect(innerRetry).toHaveBeenCalledTimes(1);
+    expect(outerRetry).not.toHaveBeenCalled();
   });
 });

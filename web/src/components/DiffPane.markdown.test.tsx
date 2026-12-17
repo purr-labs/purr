@@ -2671,6 +2671,8 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
 });
 
 describe("DiffPane rendered markdown: held images", () => {
+  const HELD = "https://tracker.example/p.gif";
+  let uninstall = (): void => {};
   beforeEach(() => {
     queryClient.clear();
     resetNav();
@@ -2680,63 +2682,106 @@ describe("DiffPane rendered markdown: held images", () => {
       booted: true,
       panels: { active: "main", panels: [{ id: "main", path: MD_PATH, dir: null }] },
     });
+    uninstall = installPrScope();
+    queryClient.setQueryData(
+      actingKey(fixtureRef),
+      adoptActing(
+        fixtureRef,
+        {
+          identityKey: "u",
+          login: "u",
+          revision: "r",
+          notice: null,
+          choices: [],
+          scopes: { repo: { key: "o/r", label: "o/r" }, owner: { key: "o", label: "o" } },
+        },
+        "i1",
+      ),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (!path.endsWith("/asset-urls")) {
+          return Promise.resolve(new Response("{}", { status: 404 }));
+        }
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+          urls: string[];
+        };
+        const text = JSON.stringify({
+          urls: body.urls.map((url) =>
+            new URL(url).hostname === "tracker.example"
+              ? { kind: "held", host: "tracker.example" }
+              : { kind: "blocked" },
+          ),
+        });
+        return Promise.resolve(
+          new Response(text, { status: 200, headers: { "content-type": "application/json" } }),
+        );
+      }),
+    );
   });
   afterEach(() => {
+    uninstall();
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
+  /** The file with a paragraph holding the held image appended to both sides. */
+  const seedWithImage = (): void => {
+    const withImage = (text: string): string => `${text}\nLogo ![t](${HELD}) here\n`;
+    seedMdBlobs(withImage(BASE_MD), withImage(HEAD_MD));
+  };
+  const notices = (): Element[] => [...document.querySelectorAll("[data-held-image-notice]")];
+
   it("shows 'Image from tracker.example' with Load in place of a held image", async () => {
-    const HELD = "https://tracker.example/p.gif";
-    const uninstall = installPrScope();
-    try {
-      queryClient.setQueryData(
-        actingKey(fixtureRef),
-        adoptActing(
-          fixtureRef,
-          {
-            identityKey: "u",
-            login: "u",
-            revision: "r",
-            notice: null,
-            choices: [],
-            scopes: { repo: { key: "o/r", label: "o/r" }, owner: { key: "o", label: "o" } },
-          },
-          "i1",
-        ),
-      );
-      vi.stubGlobal(
-        "fetch",
-        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-          const path =
-            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-          if (!path.endsWith("/asset-urls")) {
-            return Promise.resolve(new Response("{}", { status: 404 }));
-          }
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
-          const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
-            urls: string[];
-          };
-          const text = JSON.stringify({
-            urls: body.urls.map((url) =>
-              new URL(url).hostname === "tracker.example"
-                ? { kind: "held", host: "tracker.example" }
-                : { kind: "blocked" },
-            ),
-          });
-          return Promise.resolve(
-            new Response(text, { status: 200, headers: { "content-type": "application/json" } }),
-          );
-        }),
-      );
-      const withImage = (text: string): string => `${text}\n![t](${HELD})\n`;
-      seedMdBlobs(withImage(BASE_MD), withImage(HEAD_MD));
-      renderMdPane();
-      expect(await screen.findByText("Image from tracker.example")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Load" })).toBeTruthy();
-    } finally {
-      uninstall();
+    seedWithImage();
+    renderMdPane();
+    expect(await screen.findByText("Image from tracker.example")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Load" })).toBeTruthy();
+  });
+
+  it("keeps the notice when Find marks the image's row", async () => {
+    seedWithImage();
+    renderMdPane();
+    await screen.findByText("Image from tracker.example");
+    act(() => {
+      findController("main").open("here");
+    });
+    await waitFor(() => expect(document.querySelector("mark")).not.toBeNull());
+    await waitFor(() => expect(notices()).toHaveLength(1));
+    expect(notices()[0]?.isConnected).toBe(true);
+    act(() => {
+      findController("main").close();
+    });
+    await waitFor(() => expect(document.querySelector("mark")).toBeNull());
+    expect(notices()).toHaveLength(1);
+  });
+
+  it("leaves a review thread's image to the thread: one notice for each image", async () => {
+    seedWithImage();
+    const thread = makeThread({
+      id: "t-img",
+      path: MD_PATH,
+      side: "RIGHT",
+      line: 10,
+      originalLine: 10,
+      comments: [makeComment({ id: "c-img", body: `See ![c](${HELD})` })],
+    });
+    renderMdPane({ review: makeReview({ threads: [thread] }) });
+    await waitFor(() => expect(notices()).toHaveLength(2));
+    // A layout switch rebuilds the rows with the thread already mounted.
+    act(() => setView("split"));
+    await waitFor(() => expect(document.querySelector("th[data-side='LEFT']")).not.toBeNull());
+    act(() => setView("unified"));
+    await waitFor(() => expect(document.querySelector("th[data-side='LEFT']")).toBeNull());
+    await waitFor(() => expect(notices()).toHaveLength(2));
+    // One notice right after each held image, never two.
+    for (const img of document.querySelectorAll("img[data-purr-held]")) {
+      expect(img.nextElementSibling?.querySelectorAll("[data-held-image-notice]")).toHaveLength(1);
     }
   });
 });

@@ -58,7 +58,8 @@ const lateServer = (): { release: () => void } => {
 };
 
 /** The rendered comment's markup at one stage. */
-const snapshot = (): string => document.querySelector(".comment-body")!.outerHTML;
+const snapshot = (): string =>
+  document.querySelector("img")!.closest("div")!.parentElement!.outerHTML;
 
 const page = (markup: string): string => {
   const stylesDir = join(dirname(__filename), "..", "styles");
@@ -66,7 +67,7 @@ const page = (markup: string): string => {
     .map((f) => readFileSync(join(stylesDir, f), "utf8"))
     .join("\n");
   return `<!doctype html><html data-theme="light"><head><meta charset="utf-8" />
-<style>${css}</style><style>body { margin: 0; } .comment-body { width: 600px; }</style>
+<style>${css}</style><style>body { margin: 0; width: 600px; }</style>
 </head><body>${markup}</body></html>`;
 };
 
@@ -90,7 +91,7 @@ describe("held images in a real browser", () => {
       { client },
     );
     // 1. Unresolved: the server has not answered.
-    await waitFor(() => expect(document.querySelector(".comment-body img")).not.toBeNull());
+    await waitFor(() => expect(document.querySelector("img")).not.toBeNull());
     const unresolved = snapshot();
     // 2. Held.
     net.release();
@@ -98,9 +99,7 @@ describe("held images in a real browser", () => {
     const held = snapshot();
     // 3. Loaded.
     fireEvent.click(load);
-    await waitFor(() =>
-      expect(document.querySelector(".comment-body img")?.getAttribute("src")).toBe(HELD),
-    );
+    await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).toBe(HELD));
     const loaded = snapshot();
     // The URL reaches no attribute until Load (the notice names only its host).
     expect(unresolved).not.toContain(HELD);
@@ -149,7 +148,7 @@ describe("held images in a real browser", () => {
           {
             returnByValue: true,
             expression: `(() => {
-              const p = [...document.querySelectorAll(".comment-body p")];
+              const p = [...document.querySelectorAll("p")];
               const top = (text) => p.find((el) => el.textContent.includes(text)).getBoundingClientRect().top;
               return { above: top("Above the image"), below: top("Below the image") };
             })()`,

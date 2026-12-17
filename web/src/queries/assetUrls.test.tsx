@@ -503,15 +503,6 @@ describe("a render is settled", () => {
     expect(screen.getByText("unavailable")).toBeTruthy();
   });
 
-  it("not while an image is held for the reader's Load", async () => {
-    server(byKind);
-    renderWithData(<Probe srcs={["https://tracker.example/p.gif"]} incarnation="i1" />, {
-      client: freshClient(),
-    });
-    await waitFor(() => expect(screen.getByText("held:tracker.example")).toBeTruthy());
-    expect(settled()).toBe("false");
-  });
-
   it("not while the content's incarnation is unknown, judged or relative", () => {
     server(byKind);
     renderWithData(<Probe srcs={[ATTACHMENT]} incarnation={undefined} />, {
@@ -549,10 +540,19 @@ describe("held images", () => {
   });
 
   /** A block rendered through `useMintedRender`, with a button that loads each held image. */
-  const Block = ({ id, text }: { id: string; text: string }): React.ReactNode => {
+  const Block = ({
+    id,
+    text,
+    salt = 0,
+  }: {
+    id: string;
+    text: string;
+    /** A render dependency that is no content: a new resolver, a theme. */
+    salt?: number;
+  }): React.ReactNode => {
     const { rendered, images: held } = useMintedRender(
       (resolve) => markdown(text, undefined, resolve).html,
-      [text],
+      [text, salt],
       "i1",
     );
     return (
@@ -594,9 +594,37 @@ describe("held images", () => {
     await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
     view.rerender(<Block id="one" text={`![t](${HELD})`} />);
     expect(imgIn("one")?.getAttribute("src")).toBe(HELD);
-    view.rerender(<Block id="one" text={`![t](${HELD}) more`} />);
+    // A new render dependency that is no content (a mention resolver, the theme) keeps it.
+    view.rerender(<Block id="one" text={`![t](${HELD})`} salt={1} />);
+    expect(imgIn("one")?.getAttribute("src")).toBe(HELD);
+    // New content (another set of images) asks again.
+    view.rerender(<Block id="one" text={`![t](${HELD}) ![u](https://tracker.example/q.gif)`} />);
     await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY));
     expect(imgIn("one")?.hasAttribute("src")).toBe(false);
+  });
+
+  it("the first pass already keys each judged image, offering nothing", async () => {
+    let answer = (): void => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const net = server(byKind);
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (...args: Parameters<typeof fetch>) => {
+        await answered;
+        return stubbed(...args);
+      }),
+    );
+    renderWithData(<Block id="one" text={`![t](${HELD})`} />, { client: freshClient() });
+    // Unjudged: keyed like the held image it may become, so the swap changes no markup's shape.
+    expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY);
+    expect(imgIn("one")?.hasAttribute("src")).toBe(false);
+    expect(screen.queryByRole("button")).toBeNull();
+    answer();
+    await screen.findByText("one tracker.example");
+    expect(net.mints).toHaveLength(1);
   });
 
   it("a failed dispositions request marks judged images unavailable", async () => {

@@ -5,6 +5,7 @@
  * surface that renders Markdown through `useMintedRender`.
  */
 import {
+  createContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -17,7 +18,7 @@ import { ImageOff } from "lucide-react";
 import { css } from "styled-system/css";
 import { Button, Text } from "@/ui";
 import { HELD_ATTR, HELD_KEY, heldKeyOf } from "../lib/heldImage.ts";
-import type { MintedRender } from "../queries/assetUrls.ts";
+import type { BlockImages, MintedRender } from "../queries/assetUrls.ts";
 
 // Fills its slot (`.comment-image-held`, prose.css): the unresolved image's box, so one line.
 const noticeClass = css({
@@ -91,31 +92,42 @@ interface FallbackSlot {
 }
 
 const NO_HELD: readonly HeldSlot[] = [];
+
+/** A block's images, for the parts of it that own their own HTML (the rendered diff's rows). */
+export const BlockImagesContext = createContext<BlockImages | null>(null);
 const NO_FALLBACKS: readonly FallbackSlot[] = [];
 
 /**
- * The block's image notices and recovery. `html` is the value whose change means the container's
- * DOM was replaced; the returned node goes right after the container, like `useFenceHighlight`'s.
+ * Marks a block's container: its images are its own. A block rendered inside another's container
+ * (a review thread inside the rendered diff) owns its images, and the outer block leaves them be.
  */
-export const useMarkdownImages = (
+const OWNER_ATTR = "data-markdown-images";
+
+/** `img` belongs to the block whose container is the nearest marked one around `container`. */
+const ownedBy = (img: Element, container: Element): boolean =>
+  img.closest(`[${OWNER_ATTR}]`) === container.closest(`[${OWNER_ATTR}]`);
+
+/**
+ * Notices for the held images in `containerRef`'s HTML. `html` is the value whose change means
+ * that HTML was replaced (React re-sets it whenever its `{ __html }` object changes, so callers
+ * memoize it). The returned portals go anywhere in the caller's tree.
+ */
+export const useHeldNotices = (
   containerRef: RefObject<HTMLElement | null>,
   html: unknown,
-  minted: Pick<MintedRender<unknown>, "images" | "retryImage">,
+  images: BlockImages | null,
 ): ReactNode => {
-  const { images } = minted;
-  const latest = useRef(minted);
-  latest.current = minted;
-
   // A slot right after each held image this block knows, the image hidden while its notice
   // stands in. An authored or stale key names nothing in `byKey`, and gets nothing.
   const [held, setHeld] = useState(NO_HELD);
+  const byKey = images?.byKey;
   useLayoutEffect(() => {
     const container = containerRef.current;
     const made: { slot: HeldSlot; img: HTMLImageElement }[] = [];
     for (const img of container?.querySelectorAll<HTMLImageElement>(`img[${HELD_ATTR}]`) ?? []) {
       const key = img.getAttribute(HELD_ATTR) ?? "";
-      const image = HELD_KEY.test(key) ? images.byKey.get(key) : undefined;
-      if (image === undefined) continue;
+      const image = HELD_KEY.test(key) ? byKey?.get(key) : undefined;
+      if (image === undefined || !ownedBy(img, container!)) continue;
       const slot = document.createElement("span");
       slot.className = "comment-image-held";
       img.after(slot);
@@ -129,13 +141,45 @@ export const useMarkdownImages = (
         img.hidden = false;
       }
     };
-  }, [containerRef, html, images.byKey]);
+  }, [containerRef, html, byKey]);
+  if (images === null || held.length === 0) return null;
+  return held.map(({ slot, key, host, alt }, at) =>
+    createPortal(
+      <HeldImageNotice
+        host={host}
+        alt={alt}
+        onLoad={() => images.load(key)}
+        onRetry={images.retryDispositions}
+      />,
+      slot,
+      `held:${at}`,
+    ),
+  );
+};
 
-  // A failed image: asked for once more, then loads again once before it shows as failed. A
-  // re-mint under the same binding answers the same URL (signing is deterministic), so the HTML
-  // doesn't change: the image loads again in a new element (an unchanged source asks the browser
-  // for nothing). The mark rides on the element and lives as long as this HTML; new HTML (a new
-  // binding's sources) starts over.
+/**
+ * Recovery for a block's failed images, owning the images in `containerRef` (all but those of a
+ * block nested in it). A failed image is asked for once more, then loads again once before it
+ * shows as failed. A re-mint under the same binding answers the same URL (signing is
+ * deterministic), so the HTML doesn't change: the image loads again in a new element (an
+ * unchanged source asks the browser for nothing). The mark rides on the element and lives as
+ * long as this HTML; new HTML (a new binding's sources) starts over.
+ */
+export const useImageRecovery = (
+  containerRef: RefObject<HTMLElement | null>,
+  html: unknown,
+  minted: Pick<MintedRender<unknown>, "images" | "retryImage">,
+): ReactNode => {
+  const latest = useRef(minted);
+  latest.current = minted;
+  const { images } = minted;
+  // Before any notice scan of this commit (a component's layout effects run in order).
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return undefined;
+    el.setAttribute(OWNER_ATTR, "");
+    return () => el.removeAttribute(OWNER_ATTR);
+  }, [containerRef, html]);
   const [fallbacks, setFallbacks] = useState<{ html: unknown; slots: readonly FallbackSlot[] }>({
     html,
     slots: NO_FALLBACKS,
@@ -145,7 +189,11 @@ export const useMarkdownImages = (
     if (!el) return undefined;
     const handleError = (e: Event): void => {
       const target = e.target;
-      if (!(target instanceof HTMLImageElement) || !target.classList.contains("comment-image")) {
+      if (
+        !(target instanceof HTMLImageElement) ||
+        !target.classList.contains("comment-image") ||
+        target.closest(`[${OWNER_ATTR}]`) !== el
+      ) {
         return;
       }
       const src = target.getAttribute("src") ?? "";
@@ -183,35 +231,33 @@ export const useMarkdownImages = (
     el.addEventListener("error", handleError, true);
     return () => el.removeEventListener("error", handleError, true);
   }, [containerRef, html]);
-
-  const notices = held.map(({ slot, key, host, alt }, at) =>
+  if (fallbacks.html !== html || fallbacks.slots.length === 0) return null;
+  return fallbacks.slots.map(({ slot, key }, at) =>
     createPortal(
-      <HeldImageNotice
-        host={host}
-        alt={alt}
-        onLoad={() => images.load(key)}
-        onRetry={images.retryDispositions}
-      />,
+      <Button size="sm" onClick={inside(() => images.load(key))}>
+        Load
+      </Button>,
       slot,
-      `held:${at}`,
+      `fallback:${at}`,
     ),
   );
-  const loads =
-    fallbacks.html === html
-      ? fallbacks.slots.map(({ slot, key }, at) =>
-          createPortal(
-            <Button size="sm" onClick={inside(() => images.load(key))}>
-              Load
-            </Button>,
-            slot,
-            `fallback:${at}`,
-          ),
-        )
-      : [];
-  return notices.length === 0 && loads.length === 0 ? null : (
+};
+
+/**
+ * One block's images, where its container holds all its HTML: recovery and held notices. The
+ * returned node goes right after the container, like `useFenceHighlight`'s.
+ */
+export const useMarkdownImages = (
+  containerRef: RefObject<HTMLElement | null>,
+  html: unknown,
+  minted: Pick<MintedRender<unknown>, "images" | "retryImage">,
+): ReactNode => {
+  const recovery = useImageRecovery(containerRef, html, minted);
+  const notices = useHeldNotices(containerRef, html, minted.images);
+  return recovery === null && notices === null ? null : (
     <>
       {notices}
-      {loads}
+      {recovery}
     </>
   );
 };
