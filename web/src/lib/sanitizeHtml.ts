@@ -83,6 +83,19 @@ const ALLOWED_TAGS: string[] = [
 ];
 
 /**
+ * The ids footnotes carry (`user-content-fn-1-<doc>`, `user-content-fnref-1-<doc>:2`, as on GitHub; `<doc>` is per rendered block), and
+ * the in-page links that point at them. Nothing else outside the
+ * `user-content-` slug rule may be an id.
+ */
+const FOOTNOTE_ID = "user-content-fn(?:ref)?-\\d+-[a-z0-9]{1,32}(?::\\d+)?";
+const FOOTNOTE_ID_RE = new RegExp(`^${FOOTNOTE_ID}$`);
+const FOOTNOTE_HREF_RE = new RegExp(`^#${FOOTNOTE_ID}$`);
+
+/** The id a footnote reference or backlink (`href="#user-content-fn…"`) points at, or null. */
+export const footnoteHrefTarget = (href: string): string | null =>
+  FOOTNOTE_HREF_RE.test(href) ? href.slice(1) : null;
+
+/**
  * Permitted attributes across all elements.
  *
  * Event handlers (onerror, onload, onclick, etc.) are strictly excluded.
@@ -293,7 +306,10 @@ if (typeof purify.addHook === "function") {
       }
 
       if (hookEvent.attrName === "id") {
-        if (!/^user-content-[\p{L}\p{M}\p{N}_-]+$/u.test(hookEvent.attrValue)) {
+        if (
+          !/^user-content-[\p{L}\p{M}\p{N}_-]+$/u.test(hookEvent.attrValue) &&
+          !FOOTNOTE_ID_RE.test(hookEvent.attrValue)
+        ) {
           hookEvent.keepAttr = false;
         }
       }
@@ -414,7 +430,11 @@ if (typeof purify.addHook === "function") {
     const tag = node.tagName.toLowerCase();
     if (tag === "a") {
       const href = node.getAttribute("href");
-      if (activeMode === "file" && (href === null || href.startsWith("#"))) {
+      if (href !== null && footnoteHrefTarget(href) !== null) {
+        // A footnote reference or backlink moves within the page in every mode.
+        node.removeAttribute("target");
+        node.removeAttribute("rel");
+      } else if (activeMode === "file" && (href === null || href.startsWith("#"))) {
         node.removeAttribute("target");
         node.removeAttribute("rel");
       } else {

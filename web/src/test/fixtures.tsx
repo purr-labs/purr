@@ -10,6 +10,7 @@ import { render, type RenderResult } from "@testing-library/react";
 import { LucideProvider } from "lucide-react";
 import { expect, vi } from "vitest";
 import { queryClient } from "../queryClient.ts";
+import { actingKey, installPrScope, type ActingAnswer } from "../queries/acting.ts";
 import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 import type {
   AuthPayload,
@@ -46,6 +47,10 @@ import type {
   DiffResponse,
   DependencyChangesPayload,
   PrLocated,
+  ArtifactContentPayload,
+  ArtifactSummary,
+  ArtifactsPayload,
+  ArtifactVersionRef,
 } from "@purr/api-types";
 import { parsePrApiPath } from "@purr/api-types";
 
@@ -76,7 +81,7 @@ import {
   statusKey,
 } from "../queries.ts";
 import { rangeViewQuery, registerRequestedRangeScope } from "../queries/range.ts";
-import { authKey } from "../queries/keys.ts";
+import { artifactContentKey, artifactsKey, artifactsNewestKey, authKey } from "../queries/keys.ts";
 import { useUi, type UiState } from "../store.ts";
 import type { PrTab } from "../lib/prRef.ts";
 
@@ -280,6 +285,7 @@ export const GITHUB_CAPABILITIES: ProviderCapabilities = {
   reviewEdits: true,
   commitChecks: true,
   people: true,
+  artifacts: true,
 };
 
 /**
@@ -885,6 +891,7 @@ const initialUi = (): Partial<UiState> => ({
   lightboxImage: null,
   booted: true,
   showCiAnnotations: true,
+  artifactPreviewByDefault: false,
   showDependencyInsights: true,
   markdownDiffMode: "rendered",
   svgDiffMode: "rendered",
@@ -1124,6 +1131,52 @@ export const clientOnOrigin = (webOrigin: string | undefined): QueryClient => {
   return client;
 };
 
+/** A fingerprint as the server mints it: 22 URL-safe characters. */
+export const ARTIFACT_FINGERPRINT_FIXTURE = "AAAAAAAAAAAAAAAAAAAAAA";
+
+export const makeArtifactVersion = (
+  overrides: Partial<ArtifactVersionRef> = {},
+): ArtifactVersionRef => ({
+  fingerprint: ARTIFACT_FINGERPRINT_FIXTURE,
+  title: "Report",
+  revision: null,
+  relation: "this-commit",
+  commitsBehind: 0,
+  // As the server answers with the whole commit list loaded: a session commit's version is selectable.
+  selectable:
+    (overrides.revision ?? null) !== null &&
+    (overrides.relation ?? "this-commit") !== "newer-upstream" &&
+    overrides.relation !== "unknown-commit",
+  createdBy: { login: "octocat", isBot: false },
+  updatedBy: null,
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: null,
+  size: 12,
+  ...overrides,
+});
+
+export const makeArtifact = (overrides: Partial<ArtifactSummary> = {}): ArtifactSummary => ({
+  key: "art1",
+  number: 1,
+  format: "markdown",
+  selected: null,
+  selectedKnown: true,
+  newest: makeArtifactVersion(),
+  webUrl: null,
+  ...overrides,
+});
+
+export const makeArtifactsPayload = (
+  artifacts: readonly ArtifactSummary[],
+  overrides: Partial<ArtifactsPayload> = {},
+): ArtifactsPayload => ({
+  commit: "head-sha",
+  displayedHead: "head-sha",
+  artifacts,
+  truncated: false,
+  ...overrides,
+});
+
 export const renderWithData = (
   ui: ReactElement,
   {
@@ -1137,6 +1190,7 @@ export const renderWithData = (
     mergeBox,
     connectivity = onlineConnectivity,
     annotations = emptyAnnotations,
+    artifacts,
     client: suppliedClient,
   }: {
     session?: SessionPayload;
@@ -1161,6 +1215,14 @@ export const renderWithData = (
     connectivity?: ConnectivityPayload;
     /** Seeds CI check annotations for the head. */
     annotations?: CheckAnnotationsPayload;
+    /** Seeds the PR's artifact lists (newest, by scope) and the versions' content. */
+    artifacts?: {
+      newest?: ArtifactsPayload;
+      byScope?: Record<string, ArtifactsPayload>;
+      content?: ArtifactContentPayload[];
+      /** The binding incarnation `content` was read under (null: none, an unscoped test's). */
+      incarnation?: string | null;
+    };
     /**
      * The client to seed and render against. Supply one when the test needs to
      * change cached data AFTER the first render — the merge box's §3.4 case, where
@@ -1215,6 +1277,21 @@ export const renderWithData = (
     dependencyChangesKey(fixtureRef, sid, "head", session?.base, session?.head),
     emptyDependencyChanges,
   );
+  if (artifacts?.newest) client.setQueryData(artifactsNewestKey(fixtureRef), artifacts.newest);
+  for (const [scope, list] of Object.entries(artifacts?.byScope ?? {})) {
+    client.setQueryData(artifactsKey(fixtureRef, scope), list);
+  }
+  for (const content of artifacts?.content ?? []) {
+    client.setQueryData(
+      artifactContentKey(
+        fixtureRef,
+        content.key,
+        content.fingerprint,
+        artifacts?.incarnation ?? null,
+      ),
+      content,
+    );
+  }
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>
       <PrRevisionProvider>
@@ -1396,4 +1473,29 @@ export const diffAt = <D,>(client: QueryClient, scope: string, diff: D): D => {
   const view = client.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, sid, scope, ws));
   const revs = scopeDiffRevs({ ...session, ranges: view ? { [scope]: view } : {} }, scope);
   return revs ? { ...diff, revs } : diff;
+};
+
+/**
+ * PR scoping as the app installs it, with `fixtureRef`'s acting answer (in the shared
+ * `queryClient`, which a test then renders against) naming binding incarnation `incarnation`.
+ * `usePrIncarnation(fixtureRef)` then yields it, so content seeded with `artifacts.incarnation`
+ * sits under the key the reader computes, not under "none". Returns the uninstall.
+ */
+export const scopeFixturePrTo = (incarnation: string): (() => void) => {
+  const uninstall = installPrScope();
+  const acting: ActingAnswer = {
+    identityKey: "u-octocat",
+    login: "octocat",
+    revision: "rev-octocat",
+    notice: null,
+    choices: [],
+    scopes: {
+      repo: { key: fixtureRef.repoPath, label: fixtureRef.repoPath },
+      owner: { key: fixtureRef.repoOwner, label: fixtureRef.repoOwner },
+    },
+    previousRevision: null,
+    incarnation,
+  };
+  queryClient.setQueryData(actingKey(fixtureRef), acting);
+  return uninstall;
 };

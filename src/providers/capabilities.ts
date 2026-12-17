@@ -27,6 +27,7 @@ const GITHUB: ProviderCapabilities = {
   reviewEdits: true,
   commitChecks: true,
   people: true,
+  artifacts: true,
 };
 
 /**
@@ -58,6 +59,7 @@ export const NO_CAPABILITIES: ProviderCapabilities = {
   reviewEdits: false,
   commitChecks: false,
   people: false,
+  artifacts: false,
 };
 
 /** Where a server looks capabilities up: by host, which names its provider and so its column. */

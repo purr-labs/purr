@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Check, ChevronDown, Search, Settings, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Code, Eye, Search, Settings, Trash2, X } from "lucide-react";
 import { css } from "styled-system/css";
 import { ButtonProgress } from "../components/Spinner.tsx";
 import { shortcutText } from "../lib/shortcuts.ts";
@@ -8,6 +8,7 @@ import {
   Box,
   Button,
   Chip,
+  ChipButton,
   EmptyState,
   Grid,
   HStack,
@@ -57,19 +58,6 @@ const labelCellClass = css({
   fontFamily: "mono",
   fontSize: "small",
   color: "text.muted",
-});
-
-const chipTriggerClass = css({
-  display: "inline-flex",
-  padding: "0",
-  border: "none",
-  borderRadius: "full",
-  background: "transparent",
-  color: "inherit",
-  font: "[inherit]",
-  "&:disabled": {
-    opacity: "0.55",
-  },
 });
 
 const surfaceBandStyles = {
@@ -147,9 +135,13 @@ export function UiGallery(): ReactNode {
               ))}
               <HStack gap="3">
                 <span className={labelCellClass}>pill / xs</span>
-                <Button variant="ghost" size="xs" shape="pill" aria-label="Syntax help">
-                  ?
-                </Button>
+                <IconButton
+                  variant="ghost"
+                  size="xs"
+                  shape="pill"
+                  aria-label="Syntax help"
+                  icon="?"
+                />
                 <IconButton variant="ghost" aria-label="Search" icon={<Search size={14} />} />
                 <IconButton
                   variant="danger"
@@ -197,29 +189,13 @@ export function UiGallery(): ReactNode {
                 <Chip truncate>a-chip-whose-text-is-clipped-when-it-has-no-room</Chip>
               </div>
               <HStack gap="2">
-                <button
-                  type="button"
-                  className={chipTriggerClass}
-                  data-gallery-chip="interactive-rest"
-                >
-                  <Chip interactive>octocat</Chip>
-                </button>
-                <button
-                  type="button"
-                  className={chipTriggerClass}
-                  data-popup-open=""
-                  data-gallery-chip="interactive-open"
-                >
-                  <Chip interactive>octocat (open)</Chip>
-                </button>
-                <button
-                  type="button"
+                <ChipButton data-gallery-chip="interactive-rest">octocat</ChipButton>
+                <ChipButton data-popup-open="" data-gallery-chip="interactive-open">
+                  octocat (open)
+                </ChipButton>
+                <ChipButton disabled data-gallery-chip="interactive-disabled">
                   disabled
-                  className={chipTriggerClass}
-                  data-gallery-chip="interactive-disabled"
-                >
-                  <Chip interactive>disabled</Chip>
-                </button>
+                </ChipButton>
               </HStack>
             </Stack>
           </div>
@@ -282,6 +258,23 @@ export function UiGallery(): ReactNode {
                   options={[
                     { value: "split", label: "3" },
                     { value: "unified", label: "Full" },
+                  ]}
+                />
+                <Segmented
+                  aria-label="Icon segmented"
+                  value={seg}
+                  onValueChange={setSeg}
+                  options={[
+                    {
+                      value: "split",
+                      label: "Source",
+                      icon: <Code size={14} aria-hidden="true" />,
+                    },
+                    {
+                      value: "unified",
+                      label: "Preview",
+                      icon: <Eye size={14} aria-hidden="true" />,
+                    },
                   ]}
                 />
               </HStack>

@@ -98,6 +98,28 @@ const scenarioSchema = z.strictObject({
     }),
   ),
   conversation: z.array(commentSchema).default([]),
+  artifacts: z
+    .array(
+      z.strictObject({
+        id: seededId,
+        number: z.number().int().positive(),
+        name: nonEmpty,
+        format: z.enum(["markdown", "html"]),
+        // Oldest first.
+        versions: z
+          .array(
+            z.strictObject({
+              body: z.string(),
+              author: login,
+              at: instant,
+              // An index into the change's commits; null: the whole PR.
+              commit: z.number().int().nonnegative().nullable(),
+            }),
+          )
+          .min(1),
+      }),
+    )
+    .default([]),
   inboxThreads: z.array(seededId).min(1, "names no thread: the tour has nothing to work through"),
   targets: z.strictObject({
     movedSource: placeSchema,
@@ -200,6 +222,23 @@ export interface DemoTargets {
   readonly definition: DemoPlace | null;
 }
 
+export interface DemoArtifactVersion {
+  readonly body: string;
+  readonly author: string;
+  readonly at: string;
+  /** The index of the change's commit it is for (0 is the oldest); null: the whole PR. */
+  readonly commit: number | null;
+}
+
+/** One artifact a scenario's change carries; its versions are oldest first. */
+export interface DemoArtifact {
+  readonly id: string;
+  readonly number: number;
+  readonly name: string;
+  readonly format: "markdown" | "html";
+  readonly versions: readonly DemoArtifactVersion[];
+}
+
 /** One scenario, read and checked. */
 export interface DemoScenario {
   /** Its stable opaque identity: the directory's name. */
@@ -236,6 +275,8 @@ export interface DemoScenario {
   }[];
   readonly threads: readonly DemoSeededThread[];
   readonly conversation: readonly DemoSeededComment[];
+  /** The change's artifacts, each version tied to a commit by its index (`artifacts` in the metadata). */
+  readonly artifacts: readonly DemoArtifact[];
   readonly inboxThreads: readonly string[];
   readonly targets: DemoTargets;
   readonly names: Readonly<Record<string, string>>;
@@ -672,7 +713,22 @@ export const loadDemoScenario = async (dir: string): Promise<DemoScenario> => {
     ...meta.threads.flatMap((thread) => [thread.id, thread.comment.id]),
     ...meta.conversation.map((comment) => comment.id),
     ...meta.reviews.map((review) => review.id),
+    ...meta.artifacts.map((artifact) => artifact.id),
   ];
+  const artifactNumbers = new Set<number>();
+  for (const artifact of meta.artifacts) {
+    if (artifactNumbers.has(artifact.number)) {
+      problemAt("artifacts")(`${artifact.number} numbers more than one artifact`);
+    }
+    artifactNumbers.add(artifact.number);
+    for (const version of artifact.versions) {
+      if (version.commit !== null && version.commit >= history.change.length) {
+        problemAt(`artifacts.${artifact.id}`)(
+          `names commit ${version.commit}, but the change has ${history.change.length}`,
+        );
+      }
+    }
+  }
   for (const seededIdValue of new Set(seeded)) {
     if (seeded.filter((other) => other === seededIdValue).length > 1) {
       problemAt("ids")(`${seededIdValue} names more than one thing`);
@@ -728,6 +784,7 @@ export const loadDemoScenario = async (dir: string): Promise<DemoScenario> => {
     reviews: meta.reviews,
     threads,
     conversation: meta.conversation,
+    artifacts: meta.artifacts,
     inboxThreads: meta.inboxThreads,
     targets: {
       movedSource,

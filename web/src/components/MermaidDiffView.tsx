@@ -3,6 +3,7 @@ import type { DiffFile, DiffResponse } from "@purr/api-types";
 import { GitCompareArrows, Link2 } from "lucide-react";
 import { css, cva } from "styled-system/css";
 import { Badge, Button, Notice, Segmented, Toggle } from "@/ui";
+import { formatBytes } from "../lib/storageFormat.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { PLACEHOLDER_ATTRIBUTE, usePlaceBlock } from "../lib/placeKeeper.ts";
 import {
@@ -154,11 +155,17 @@ export const MermaidDiffView = memo(function MermaidDiffView({
   });
 
   const beforeText = useMemo(
-    () => (hasBefore && beforeBlob.data ? beforeBlob.data.lines.join("\n") : null),
+    () =>
+      hasBefore && beforeBlob.data && !beforeBlob.data.tooLarge
+        ? beforeBlob.data.lines.join("\n")
+        : null,
     [hasBefore, beforeBlob.data],
   );
   const afterText = useMemo(
-    () => (hasAfter && afterBlob.data ? afterBlob.data.lines.join("\n") : null),
+    () =>
+      hasAfter && afterBlob.data && !afterBlob.data.tooLarge
+        ? afterBlob.data.lines.join("\n")
+        : null,
     [hasAfter, afterBlob.data],
   );
 
@@ -167,7 +174,12 @@ export const MermaidDiffView = memo(function MermaidDiffView({
     (hasBefore && beforeBlob.isError ? beforeBlob.error : null) ??
     (hasAfter && afterBlob.isError ? afterBlob.error : null);
 
-  const is2Up = !isLoading && !fetchError && beforeText !== null && afterText !== null;
+  // Past the server's size limit a side has no text to draw: say so instead.
+  const tooLargeBlob =
+    (hasBefore && beforeBlob.data?.tooLarge ? beforeBlob.data : null) ??
+    (hasAfter && afterBlob.data?.tooLarge ? afterBlob.data : null);
+  const blocked = fetchError !== null || tooLargeBlob !== null;
+  const is2Up = !isLoading && !blocked && beforeText !== null && afterText !== null;
   const [syncZoom, setSyncZoom] = useState(true);
   const syncGroup = useMemo(() => createPanZoomSyncGroup(), []);
   const semanticDiff = useMermaidSemanticDiff(beforeText, afterText);
@@ -241,6 +253,10 @@ export const MermaidDiffView = memo(function MermaidDiffView({
         </Notice>
       )}
 
+      {!isLoading && !fetchError && tooLargeBlob && (
+        <Notice>Too large to render here ({formatBytes(tooLargeBlob.size)})</Notice>
+      )}
+
       {is2Up && (
         <div className={canvas2UpClass} data-mermaid-diff-2up="">
           <div className={paneClass} data-mermaid-diff-side="before">
@@ -284,7 +300,7 @@ export const MermaidDiffView = memo(function MermaidDiffView({
         </div>
       )}
 
-      {!isLoading && !fetchError && beforeText === null && afterText !== null && (
+      {!isLoading && !blocked && beforeText === null && afterText !== null && (
         <div data-mermaid-diff-side="after">
           <MermaidDiagram
             source={afterText}
@@ -298,7 +314,7 @@ export const MermaidDiffView = memo(function MermaidDiffView({
         </div>
       )}
 
-      {!isLoading && !fetchError && beforeText !== null && afterText === null && (
+      {!isLoading && !blocked && beforeText !== null && afterText === null && (
         <div data-mermaid-diff-side="before">
           <MermaidDiagram
             source={beforeText}

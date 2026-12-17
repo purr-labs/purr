@@ -114,7 +114,7 @@ const MARKDOWN_RENDERERS: Readonly<Record<string, string>> = {
   "components/ChecksIndicator.tsx": "a check run's summary, on a PR and in browse",
   "components/MarkdownEditor.tsx": "a comment's preview",
   "components/SuggestionDiff.tsx": "a suggestion's prose",
-  "components/DiffPane.tsx": "a comment's body",
+  "components/RenderedMarkdown.tsx": "a comment's body",
   "components/MarkdownDiffView.tsx": "a Markdown file's rendered diff",
 };
 
@@ -124,12 +124,20 @@ const SHOWN = /^components\//;
 it("every surface that renders content Markdown has its images judged by the server", () => {
   const files = productionFiles();
   const users = files.filter((file) =>
-    /\b(?:markdown|buildMarkdownDiff|createMarkdownFileRenderer|markdownFile)\(/.test(code(file)),
+    /\b(?:markdown|markdownBlock|buildMarkdownDiff|createMarkdownFileRenderer|markdownFile)\(/.test(
+      code(file),
+    ),
   );
   expect(users, "a content Markdown renderer outside its allowlist").toEqual(
     users.filter((file) => file in MARKDOWN_RENDERERS),
   );
   expect(Object.keys(MARKDOWN_RENDERERS).toSorted(), "allowed but unused").toEqual(users);
+  // The block-less `markdown()` names footnote ids by the source, so two equal
+  // blocks on one page would share ids: shown content goes through `markdownBlock`.
+  expect(
+    files.filter((file) => file !== "markdown.ts" && /\bmarkdown\(/.test(code(file))),
+    "a shown surface renders through the block-less markdown()",
+  ).toEqual([]);
   for (const file of users.filter((user) => SHOWN.test(user))) {
     expect(code(file), `${file} renders Markdown without judging its images`).toMatch(
       /\buseMintedRender\(/,

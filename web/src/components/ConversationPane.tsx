@@ -51,6 +51,7 @@ import {
   updateSubmittedReview,
 } from "../actions.ts";
 import { isPrAuthor } from "../lib/author.ts";
+import { ArtifactsSummaryCard } from "./artifacts/ArtifactsSummaryCard.tsx";
 import { CommentControls, insertMarkdownQuote } from "./CommentControls.tsx";
 import {
   CommentBody,
@@ -1414,6 +1415,7 @@ const Overview = ({ overviewClass }: { overviewClass: string }): ReactNode => {
   return (
     <div data-overview="" className={overviewClass}>
       <PrDescription onQuoteReply={quoteReply} />
+      <ArtifactsSummaryCard />
       <div className={convoClasses.hrWrap}>
         <hr className={convoClasses.hr} />
       </div>

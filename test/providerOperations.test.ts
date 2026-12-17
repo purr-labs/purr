@@ -129,6 +129,7 @@ const ALL_ON: ProviderCapabilities = {
   reviewEdits: true,
   commitChecks: true,
   people: true,
+  artifacts: true,
 };
 
 /**

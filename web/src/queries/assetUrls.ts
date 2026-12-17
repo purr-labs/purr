@@ -6,7 +6,7 @@
 // change (a commit tab opened with no PR, browse), the server judges them with no account and
 // mints none.
 
-import { useCallback, useMemo, type DependencyList } from "react";
+import { useCallback, useMemo, useRef, type DependencyList } from "react";
 import { useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import {
   GLOBAL_ASSET_URLS_ROUTE,
@@ -22,7 +22,7 @@ import type { ReadScope } from "../lib/prRef.ts";
 import { useReadScope } from "../lib/readScope.tsx";
 import { refreshActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { assetUrlsKey, globalAssetUrlsKey } from "./keys.ts";
+import { assetUrlsKey, globalAssetUrlsKey, prKey } from "./keys.ts";
 import { repoRawUrl } from "./raw.ts";
 import { useSessionImageBase } from "./session.ts";
 
@@ -127,14 +127,15 @@ const resolverOf =
 /**
  * The relative-image reader for content under `scope`: the change's own file at its head,
  * through the scoped repo read, carrying the content's incarnation so the server refuses it
- * once that binding has ended. Null while the change's session is not known.
+ * once that binding has ended. Null while the change's session is not known (`pending`).
  */
 const useRelativeImages = (
   scope: ReadScope,
   incarnation: string | null | undefined,
-): ((path: string) => string | null) => {
+): { resolve: (path: string) => string | null; pending: boolean } => {
   const base = useSessionImageBase(scope.kind === "pr" ? scope.pr : null);
-  return useCallback(
+  const pending = scope.kind === "pr" && (base === undefined || incarnation === undefined);
+  const resolve = useCallback(
     (path: string) => {
       if (scope.kind !== "pr" || base === undefined || incarnation === undefined || !path) {
         return null;
@@ -143,16 +144,23 @@ const useRelativeImages = (
     },
     [scope, base, incarnation],
   );
+  return { resolve, pending };
 };
 
 export interface MintedRender<T> {
   readonly rendered: T;
   /**
    * For an image that failed to load: asks for its mint once more (a token can expire, or
-   * its binding end, between minting and loading). False once it already has, or when the
-   * image was not minted; the image then shows as failed.
+   * its binding end, between minting and loading). Once per image: false once that image
+   * already has, or when it was not minted; the image then shows as failed.
    */
   readonly retryImage: (src: string) => boolean;
+  /**
+   * Every image has its final answer: the server's dispositions are in (or their request
+   * failed), and relative images have the session they resolve against. An image with no
+   * source once settled is not coming (blocked, or not loadable).
+   */
+  readonly settled: boolean;
 }
 
 /**
@@ -172,16 +180,23 @@ export const useMintedRender = <T>(
 ): MintedRender<T> => {
   const scope = useReadScope();
   const client = useQueryClient();
-  const relative = useRelativeImages(scope, incarnation);
+  const { resolve: relative, pending: relativePending } = useRelativeImages(scope, incarnation);
   const first = useMemo(() => {
     const judged = new Set<string>();
+    let readsRelative = false;
     const rendered = render(
-      resolverOf(relative, (url) => {
-        judged.add(url);
-        return null;
-      }),
+      resolverOf(
+        (path) => {
+          readsRelative = true;
+          return relative(path);
+        },
+        (url) => {
+          judged.add(url);
+          return null;
+        },
+      ),
     );
-    return { rendered, urls: [...judged] };
+    return { rendered, urls: [...judged], readsRelative };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- `render` is described by `deps`
   }, [relative, ...deps]);
   const pr = scope.kind === "pr" ? scope.pr : null;
@@ -197,7 +212,10 @@ export const useMintedRender = <T>(
           : NO_DISPOSITIONS,
     [minting, judging, pr, incarnation, first.urls],
   );
-  const { data: dispositions } = useQuery(query);
+  const { data: dispositions, isError } = useQuery(query);
+  // Unjudged when the change's incarnation is not known yet: those images still wait.
+  const answered = first.urls.length === 0 || (judging && (dispositions !== undefined || isError));
+  const settled = answered && !(first.readsRelative && relativePending);
   const rendered = useMemo(() => {
     if (dispositions === undefined || !judging) return first.rendered;
     const byUrl = new Map(first.urls.map((url, at) => [url, dispositions[at]] as const));
@@ -211,17 +229,30 @@ export const useMintedRender = <T>(
     );
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the first pass carries `deps`
   }, [first, dispositions, judging]);
+  // The images (by the URL as written) that have had their one re-mint under this mint. Per
+  // image, not per query: one image's re-mint must not use up another's. Keyed by the written
+  // URL, not the minted one, so a re-mint that answers a new URL still counts for the same image;
+  // a new mint (another PR or incarnation) starts afresh, and nothing else does: not the query
+  // options object being rebuilt (Show all renders again with the same images), nor its URL list
+  // growing, as each written URL keeps its own entry. The set lives with this mount, not the cached
+  // query, so a remount starts afresh too: an image that stays broken costs one asset-urls read
+  // per mount that shows it (a virtualized comment row, each time it scrolls back in), never a
+  // loop, since each mount re-mints it at most once.
+  const mint = minting ? `${prKey(pr)}\n${incarnation ?? ""}` : null;
+  const reminted = useRef<{ mint: string | null; urls: Set<string> } | null>(null);
   const retryImage = useCallback(
     (src: string): boolean => {
-      if (!minting || !dispositions?.some((d) => d.kind === "minted" && d.url === src)) {
-        return false;
-      }
-      // TanStack's own count: one re-mint per mint, however often the row remounts.
-      if ((client.getQueryState(query.queryKey)?.dataUpdateCount ?? 0) > 1) return false;
+      const at = minting
+        ? (dispositions?.findIndex((d) => d.kind === "minted" && d.url === src) ?? -1)
+        : -1;
+      const written = first.urls[at];
+      if (reminted.current?.mint !== mint) reminted.current = { mint, urls: new Set() };
+      if (written === undefined || reminted.current.urls.has(written)) return false;
+      reminted.current.urls.add(written);
       void client.refetchQueries({ queryKey: query.queryKey, exact: true });
       return true;
     },
-    [client, minting, dispositions, query.queryKey],
+    [client, minting, dispositions, first.urls, query, mint],
   );
-  return { rendered, retryImage };
+  return { rendered, retryImage, settled };
 };

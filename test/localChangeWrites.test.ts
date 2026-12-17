@@ -1756,6 +1756,18 @@ void test("a local change is advertised only the capabilities whose routes it is
     reviewEdits: false,
     commitChecks: false,
     people: false,
+    // Every artifact route has a local handler, so the provider's own column decides: this
+    // double declares it. A built-in local provider without it (the demo) is not advertised it.
+    artifacts: true,
+  });
+  // Served, not merely advertised: the provider's (empty) artifacts read through its own handler.
+  const listed = await fetch(`${base}${PATH}/artifacts`);
+  assert.equal(listed.status, 200, await listed.clone().text());
+  assert.deepEqual(await listed.json(), {
+    commit: (await sessionOf(base)).head,
+    displayedHead: (await sessionOf(base)).head,
+    artifacts: [],
+    truncated: false,
   });
   // Not offered, and not served: the merge box's read answers as unsupported, never as a box.
   const box = await answer(await fetch(`${base}${PATH}/merge`), 404);
@@ -1793,6 +1805,8 @@ const PATTERN_TAILS: Readonly<Record<string, string>> = {
   "GET review/ops/:id": "review/ops/some-op",
   "POST :provider/:operation": `${TEST_PROVIDER}/reset`,
   "GET asset/:token": "asset/a.b",
+  "GET artifacts/:key/content": "artifacts/123/content",
+  "GET artifact-frame/:token": "artifact-frame/x.y",
   "GET repo/:owner/:repo/*": "repo/local/sandbox/blob?path=a.ts&rev=HEAD",
   "POST repo/:owner/:repo/*": "repo/local/sandbox/blob",
   "GET user/:login": "user/octocat",

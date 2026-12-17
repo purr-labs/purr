@@ -105,6 +105,8 @@ export type KeyArea =
   | "status"
   | "checks"
   | "commit-checks"
+  | "artifacts"
+  | "artifact-content"
   | "merge"
   | "merge-operations"
   | "annotations"
@@ -245,6 +247,7 @@ export const keyArea = (queryKey: readonly unknown[]): KeyArea | null => {
       if (sub === "insight") return "dependency-insight";
       return null;
     }
+    if (tag === "artifacts") return queryKey[3] === "content" ? "artifact-content" : "artifacts";
     if (tag === "repo") {
       const sub = queryKey[4];
       return typeof sub === "string" ? (TAG_TO_AREA[sub] ?? null) : null;
@@ -632,6 +635,33 @@ export const checksKey = (ref: PrLocated | string) =>
 export const checksPrefix = (ref: PrLocated | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "checks"] as const;
 
+/** Every artifacts answer of a PR, whichever account read it (an invalidation's filter). */
+export const artifactsPrefix = (ref: PrLocated | string) =>
+  ["pr", typeof ref === "string" ? ref : prKey(ref), "artifacts"] as const;
+export const artifactsNewestKey = (ref: PrLocated | string) =>
+  accountKey([...artifactsPrefix(ref), "newest"] as const);
+export const artifactsKey = (ref: PrLocated | string, scope: string) =>
+  accountKey([...artifactsPrefix(ref), "scope", scope || "head"] as const);
+/**
+ * One version's content, as read under the binding incarnation `incarnation` (null: none). The
+ * answer's `previewToken` is bound to that incarnation, so a PR whose binding moves reads its
+ * content again under a key of its own, whatever its revision.
+ */
+export const artifactContentKey = (
+  ref: PrLocated | string,
+  key: string,
+  fingerprint: string,
+  incarnation: string | null,
+) =>
+  accountKey([
+    ...artifactsPrefix(ref),
+    "content",
+    key,
+    fingerprint,
+    incarnation ?? "none",
+  ] as const);
+export const artifactsDisabledKey = () => ["pr", "none", "artifacts"] as const;
+
 export const commitChecksKey = (ref: PrLocated | string, snapshotId: string) =>
   accountKey([
     "pr",
@@ -949,6 +979,19 @@ export const diffKey = (
     hideWhitespace,
   ] as const;
 export const diffKeyPath = (key: ReturnType<typeof diffKey>): string => key[5];
+/**
+ * `diffKeyPath` for a key read back from the cache (typed `QueryKey`): the path of a `diffKey`,
+ * or null for any other key under `diffPrefix` (a `diffBulkKey` is one longer).
+ */
+export const diffPathOfKey = (key: readonly unknown[]): string | null => {
+  const path = key[5];
+  return key.length === 8 && key[2] === "diff" && typeof path === "string" ? path : null;
+};
+/** A `diffKey`'s scope, read back from the cache; null for any other key under `diffPrefix`. */
+export const diffScopeOfKey = (key: readonly unknown[]): string | null => {
+  const scope = key[4];
+  return key.length === 8 && key[2] === "diff" && typeof scope === "string" ? scope : null;
+};
 export const diffPrefix = (pr: PrLocated | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof pr === "string" ? pr : prKey(pr), "diff", snapshotId] as const)

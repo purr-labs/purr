@@ -227,6 +227,15 @@ export interface ReleaseHighlight {
 
 export const RELEASES: readonly ReleaseHighlight[] = [
   {
+    id: "release-pr-artifacts",
+    version: "0.8.0",
+    date: "Dec 2026",
+    title: "PR artifacts",
+    description:
+      "Read the reports and documents attached to a pull request in the Inspector's Artifacts tab, grouped by the commit you are reviewing.",
+    shortcutIds: ["global.commands"],
+  },
+  {
     id: "release-github-identities",
     version: "0.2.1",
     date: "Nov 2026",

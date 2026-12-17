@@ -893,6 +893,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     beginObservation: store.beginObservation,
     observe: store.observe,
     statusRecord: store.statusRecord,
+    upstreamHead: (ref) => store.statusRecord(ref)?.value.headOid ?? null,
     identityRecord: store.identityRecord,
     identityTier: identityTierMgr.tier,
 

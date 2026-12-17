@@ -7,7 +7,15 @@ import os from "node:os";
 import path from "node:path";
 
 import { getFreePort } from "../.smoke/cdp.mjs";
-import { APP_DIR, BIG_FILE, BIG_MD, LOCKFILE, bootFixture } from "./fixture.mjs";
+import {
+  APP_DIR,
+  ARTIFACT_LOG,
+  ARTIFACT_PR,
+  BIG_FILE,
+  BIG_MD,
+  LOCKFILE,
+  bootFixture,
+} from "./fixture.mjs";
 import { fullPrefetchMatchesObservedView } from "./prefetchAuthority.mjs";
 
 /** The fixture PR's locator (the server's name for it), as a hash `pr=` value. */
@@ -15,6 +23,10 @@ const locatorOf = (number) => `github:github.com:octo/smoke#${number}`;
 const PR = encodeURIComponent(locatorOf(42));
 const hashFor = ({ file, dir }) =>
   `#pr=${PR}&file=${encodeURIComponent(file)}&view=split${dir === undefined ? "" : `&dir=${encodeURIComponent(dir)}`}`;
+/** The artifact PR (#43: #42's change in four commits, with artifacts) on the big file. */
+const ARTIFACT_HASH = `#pr=${encodeURIComponent(locatorOf(ARTIFACT_PR))}&file=${encodeURIComponent(BIG_FILE)}&view=split`;
+/** The Inspector's minimum width (`INSPECTOR_WIDTH_MIN` in `web/src/App.tsx`). */
+const INSPECTOR_MIN_PX = 280;
 
 /**
  * In-page helpers, prepended to every scenario body. The context setting
@@ -87,6 +99,56 @@ const scrollProbe = async (pxPerFrame, maxFrames) => {
   await wait(300); po.disconnect();
   return { scrolledPx: sc.scrollTop - startTop, maxFrameMs: Math.max(0, ...intervals), p95FrameMs: pct(intervals, 0.95), longFrames: loaf.filter((f) => f.duration > 50).length, maxMountedRows: maxRows };
 };
+/** The Inspector's Artifacts tab, its list, a row by name, and the open reader (spec §5.4). */
+const artifactsTab = () => document.querySelector('[role="tab"][aria-label^="Artifacts"]');
+const artifactList = () => document.querySelector('[role="group"][aria-label="Artifact list"]');
+const artifactRow = (name) => [...document.querySelectorAll("[data-artifact-key]")].find((b) => b.textContent.includes(name));
+const reader = () => document.querySelector('section[aria-label="Open artifact"]');
+/**
+ * While an artifact is open the list folds into the switcher's bar (spec §5.4): its trigger opens
+ * the same list in a popover, mounted only while open. The bar carries the list's busy and stale
+ * cues, so "the list" below is whichever of the two shows.
+ */
+const artifactSwitcher = () => document.querySelector('[role="group"][aria-label="Artifact switcher"]');
+const switcherTrigger = () => artifactSwitcher()?.querySelector('button[aria-label^="Switch artifact:"]') ?? null;
+const switcherPopover = () => document.querySelector('[role="dialog"][aria-label="All artifacts"]');
+const listOrBar = () => artifactList() ?? artifactSwitcher();
+/** Opens the switcher's popover; resolves once its list is in. */
+const openSwitcher = async () => { if (!artifactList()) { switcherTrigger().click(); await until(() => switcherPopover() && artifactList()); } };
+/** Escape from inside the popover; resolves once it is gone and focus is back on the trigger. */
+const closeSwitcher = async () => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await until(() => !switcherPopover() && document.activeElement === switcherTrigger()); };
+/** The open artifact's title: its heading wraps the switcher's trigger, named by the title (F10). */
+const readerTitle = () => { const heading = artifactSwitcher()?.querySelector('[role="heading"][aria-level="4"]'); return document.getElementById(heading?.getAttribute("aria-labelledby") ?? "")?.textContent ?? ""; };
+/** Close: the switcher bar's last control, outside the reader's scroller (F10). */
+const closeButton = () => artifactSwitcher()?.querySelector('button[aria-label="Close artifact"]') ?? null;
+const showAll = () => [...(reader()?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim().startsWith("Show all"));
+/**
+ * Throws when the artifact list scrolls sideways: a control wider than its box (a text button in
+ * the 22px xs icon square, item 5) pushes the list's scroll width past its client width.
+ */
+const assertNoListOverflow = (where) => { const sc = document.querySelector("[data-artifact-list-scroll]"); if (!sc) throw new Error("no artifact list at " + where); if (sc.scrollWidth > sc.clientWidth) throw new Error("the artifact list overflows sideways at " + where + ": scrollWidth " + sc.scrollWidth + " > clientWidth " + sc.clientWidth); };
+/** The author filter's trigger: the filter row's menu button (its shown text is the picked author). */
+const authorTrigger = () => document.querySelector('[data-artifact-list-scroll] [aria-haspopup="menu"]');
+/** Picks an author in the list's filter (null for "Any author"); resolves once the trigger shows it. */
+const pickAuthor = async (pick) => { await until(() => authorTrigger()); authorTrigger().click(); await until(() => document.querySelector('[role="menuitemradio"]')); const items = [...document.querySelectorAll('[role="menuitemradio"]')]; const item = pick === null ? items[0] : pick(items.slice(1).map((i) => i.textContent.trim())); const el = typeof item === "string" ? items.find((i) => i.textContent.trim() === item) : item; el.click(); const want = el.textContent.trim(); await until(() => authorTrigger().textContent.trim() === want && !document.querySelector('[role="menuitemradio"]')); };
+/** The longest login in the author menu: the widest the filter row gets. */
+const longestAuthor = (logins) => logins.reduce((a, b) => (b.length > a.length ? b : a));
+const openArtifactsTab = async () => { await until(() => artifactsTab()); if (artifactsTab().getAttribute("aria-selected") !== "true") artifactsTab().click(); await until(() => listOrBar() && !listOrBar().hasAttribute("aria-busy")); };
+/**
+ * Opens the named artifact from the list, or from the switcher's popover while another is open;
+ * resolves once its body has rendered (ready) and the popover is gone.
+ */
+const openArtifact = async (name, ready) => {
+  await until(() => artifactRow(name) || switcherTrigger());
+  const shown = (switcherTrigger()?.getAttribute("aria-label") ?? "").startsWith("Switch artifact: " + name + ",");
+  if (!shown && artifactRow(name)?.getAttribute("aria-current") !== "true") {
+    if (!artifactRow(name)) { await openSwitcher(); await until(() => artifactRow(name)); }
+    artifactRow(name).click();
+  }
+  await until(() => readerTitle().includes(name) && ready() && !switcherPopover());
+};
+/** Back to the Inspector's default (open, on Conversation), as every other scenario expects it. */
+const restoreInspector = async () => { const convo = document.querySelector('[role="tablist"][aria-label="Inspector tabs"] [role="tab"][aria-label^="Conversation"]'); if (convo && convo.getAttribute("aria-selected") !== "true") { convo.click(); await wait(300); } };
 const waitForObservationWindow = async (idleMs = 2000, timeoutMs = 25000) => {
   await until(() => window.__purrPerf && window.__purrPerf.fetching() === 0, timeoutMs);
   let lastSeq = window.__purrPerf.requests().at(-1)?.seq ?? 0;
@@ -121,6 +183,311 @@ export const POINTER_OVER_GUTTER = String.raw`(() => {
   window.__perfPointer = { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
   return window.__perfPointer;
 })()`;
+
+/**
+ * The initial load, timed to the first highlighted line of the big file, then a file switch.
+ * `root` is the checkout being measured (HEAD, or the base with --base); each run boots its own
+ * fixture from it, so the highlight cache starts cold. `artifactsOnMainPr`: the PR carries
+ * artifacts, so discovery (spec §7) answers with them during the load.
+ */
+const timeToColour =
+  (name, { artifactsOnMainPr = false } = {}) =>
+  async ({ chrome, root }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-ttc-"));
+    let server;
+    let tabTargetId;
+    try {
+      server = await bootFixture({
+        root,
+        port: await getFreePort(),
+        dir: path.join(dir, "fixture"),
+        artifactsOnMainPr,
+      });
+      const { targetId, sessionId } = await chrome.createTarget();
+      tabTargetId = targetId;
+      const send = (method, params) => chrome.send(method, params, sessionId);
+      await send("Page.enable");
+      await send("Runtime.enable");
+      await send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      const evaluate = async (expression) => {
+        const res = await send("Runtime.evaluate", {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+          timeout: 180_000,
+        });
+        if (res.exceptionDetails)
+          throw new Error(
+            `${name}: ${res.exceptionDetails.exception?.description ?? res.exceptionDetails.text}`,
+          );
+        return res.result.value;
+      };
+
+      const navUrl = `${server.url}${hashFor({ file: BIG_FILE })}`;
+      await send("Page.navigate", { url: navUrl });
+      let ready = null;
+      for (let i = 0; i < 200 && !ready; i++) {
+        await new Promise((r) => setTimeout(r, 25));
+        ready = await evaluate("document.readyState !== 'loading' ? true : null").catch(() => null);
+      }
+      const selBig = `table[data-path="${BIG_FILE}"] [class*="hl-"], table[data-path="${BIG_FILE}"] [class*="hljs-"]`;
+      const firstColourMs = await evaluate(`new Promise((resolve) => {
+        const started = performance.now();
+        const tick = () => {
+          if (document.querySelector(${JSON.stringify(selBig)})) return resolve(performance.now());
+          if (performance.now() - started > 60000) return resolve(null);
+          requestAnimationFrame(tick);
+        };
+        tick();
+      })`);
+      if (firstColourMs === null) {
+        throw new Error(`${name}: timeout waiting for first colour on ${BIG_FILE}`);
+      }
+
+      const switchFile = `${APP_DIR}/mod-11.ts`;
+      const selSwitch = `table[data-path="${switchFile}"] [class*="hl-"], table[data-path="${switchFile}"] [class*="hljs-"]`;
+      const switchColourMs = await evaluate(`(async () => {
+        const t0 = performance.now();
+        location.hash = ${JSON.stringify(hashFor({ file: switchFile }))};
+        const t = await new Promise((resolve) => {
+          const started = performance.now();
+          const tick = () => {
+            if (document.querySelector(${JSON.stringify(selSwitch)})) return resolve(performance.now());
+            if (performance.now() - started > 60000) return resolve(null);
+            requestAnimationFrame(tick);
+          };
+          tick();
+        });
+        return t === null ? null : t - t0;
+      })()`);
+      if (switchColourMs === null) {
+        throw new Error(`${name}: timeout waiting for switch colour on ${switchFile}`);
+      }
+
+      if (artifactsOnMainPr) {
+        // Discovery must have answered, or this measured the load without it.
+        const discovered = await evaluate(`(async () => { ${HELPERS}
+          await until(() => artifactsTab()?.getAttribute("aria-label") === "Artifacts, 3 artifacts", 30000);
+          return true;
+        })()`);
+        if (discovered !== true) throw new Error(`${name}: discovery never answered`);
+        // §7's shape: one discovery request, after the diff's first paint; no scope list (the
+        // tab is closed). Request times are Date.now(); first colour is on the page's clock.
+        const shape = await evaluate(`(() => {
+          const requests = window.__purrPerf.requests();
+          const newest = requests.filter((r) => r.route === "artifacts/newest");
+          const firstDiff = requests.find((r) => r.route === "diff");
+          return {
+            newest: newest.length,
+            scoped: requests.filter((r) => r.route === "artifacts").length,
+            newestAt: newest[0]?.at ?? null,
+            firstDiffAt: firstDiff?.at ?? null,
+            firstColourAt: performance.timeOrigin + ${firstColourMs},
+          };
+        })()`);
+        if (shape.newest !== 1) throw new Error(`${name}: ${shape.newest} discovery requests`);
+        if (shape.scoped !== 0) throw new Error(`${name}: ${shape.scoped} scope-list requests`);
+        if (shape.firstDiffAt === null || shape.newestAt < shape.firstDiffAt) {
+          throw new Error(`${name}: discovery went out before the diff (${JSON.stringify(shape)})`);
+        }
+        console.error(
+          `${name}: discovery ${(shape.newestAt - shape.firstColourAt).toFixed(0)} ms after first colour, ${shape.newestAt - shape.firstDiffAt} ms after the first diff request`,
+        );
+      }
+      return { firstColourMs, switchColourMs };
+    } finally {
+      if (tabTargetId) {
+        await chrome.send("Target.closeTarget", { targetId: tabTargetId }).catch(() => {});
+      }
+      await server?.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+/**
+ * Commit stepping on the artifact PR: `]` through its four commits with nothing cached in the
+ * client (cold; from the second run on the server's artifact cache is warm, which is accepted),
+ * then `[` back to the head and `]` through them again (warm). Each step is settled in full (the
+ * scope changed, nothing fetching, the list's own answer, a quiet layout) before the next.
+ *
+ * With the tab open the list and the reader no longer show together (spec §5.4: an open artifact
+ * folds the list into the switcher's bar), so the tab-open scenario steps twice, each pass in a
+ * freshly loaded page so that both have cold steps: once with the full list and no artifact open
+ * (`fullList`), once with the log open under the bar. See `artifactsCommitStepping`.
+ *
+ * - coldDiffStepMs / warmDiffStepMs (budgeted; diffStepMs, their max, is reported unbudgeted):
+ *   context-switch's signal, the diff pane's last mutation after the key, from a
+ *   MutationObserver held through the whole step (a network gap can't end it early). Diff
+ *   mutations are told apart by their place under `.diff`, so a replaced pane still counts.
+ * - listReadyMs (full-list pass): the first frame at which the new scope's own list answer is in
+ *   the cache and the full list's cues say so (not busy, no row's relation marked stale). It times
+ *   the whole list rendering, every row, never the lighter bar.
+ * - readerReadyMs (log-open pass, unbudgeted): the first frame at which the reader shows the log's
+ *   version for the new scope (its heading names the commit).
+ *
+ * `artifactsTab: false` is the control: the Inspector stays open on Conversation.
+ */
+const commitStepping = ({ artifactsTab, fullList = false }) => String.raw`
+      await until(() => pane());
+      if (new URLSearchParams(location.hash.slice(1)).get("commit") !== null) throw new Error("not on the head scope: " + location.hash);
+      await setContext("3 lines");
+      await until(() => rows() > 0);
+      const tabOpen = ${artifactsTab};
+      // Which pass of the tab-open scenario: the full list (no artifact open), or the log open.
+      const listPass = tabOpen && ${fullList};
+      const readerPass = tabOpen && !listPass;
+      if (listPass) {
+        await openArtifactsTab();
+        // The tab opens on its first artifact: Close it, so the full list shows and stays.
+        await until(() => artifactList() || reader());
+        closeButton()?.click();
+        await until(() => artifactList() && !reader() && !artifactSwitcher());
+      } else if (readerPass) {
+        await openArtifactsTab();
+        await openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll());
+      } else {
+        await restoreInspector();
+        if (artifactsTab()?.getAttribute("aria-selected") === "true") throw new Error("the Artifacts tab is open in the control");
+      }
+      await waitForObservationWindow(1000);
+      const root = document.querySelector("main[data-layout]");
+      const content = document.querySelector("section[data-content]");
+      const scopeOf = () => new URLSearchParams(location.hash.slice(1)).get("commit");
+      const diffSig = () => (pane()?.scrollHeight ?? 0) + "#" + [...(pane()?.querySelectorAll("tr[data-right-key], tr[data-left-key]") ?? [])].slice(0, 30).map((tr) => (tr.dataset.rightKey ?? "") + "/" + (tr.dataset.leftKey ?? "") + ":" + tr.textContent.slice(0, 80)).join("|");
+      const inDiff = (rec) => {
+        const el = rec.target.nodeType === 1 ? rec.target : rec.target.parentElement;
+        if (el && el.closest(".diff")) return true;
+        for (const n of rec.addedNodes) if (n.nodeType === 1 && (n.matches(".diff") || n.querySelector(".diff"))) return true;
+        return false;
+      };
+      // A row chunk going back to its placeholder (lib/chunkRecycler.ts): the band's housekeeping
+      // after the step, flushed on an animation frame and rendered at default priority, which
+      // React does not let interrupt the reader's transition. Such a flush that lands while the
+      // transition yields renders right after the reader's commit, in the same task, beside the
+      // sync update the new body schedules as it mounts (useMentionHovercards' ref), so it can
+      // share the swap's observer batch or follow it. It is not the step's diff render.
+      const recycled = (rec) => rec.target.nodeType === 1 && rec.target.matches("tbody.row-chunk-placeholder");
+      // The log's version per scope: its heading names the commit (the head's is the last).
+      const logCommit = new Map([[null, 4]]);
+      const visited = [];
+      const step = async (key, coldIndex) => {
+        const from = scopeOf(); const sigBefore = diffSig();
+        const seq = window.__purrPerf.requests().at(-1)?.seq ?? 0;
+        let lastDiff = null;
+        const mo = new MutationObserver((list) => { const t = performance.now(); if (list.some(inDiff)) lastDiff = t; });
+        mo.observe(content, { subtree: true, childList: true, attributes: true, characterData: true });
+        // The reader body's own changes (not its header, not the stale mark on its wrapper), and
+        // whether one ever arrives in the same observer batch as the step's diff render (recycling
+        // aside). One batch is one task: a commit, and any React flushes synchronously after it.
+        // Spec §7 keeps the reader's swap out of the diff's commit.
+        let readerBodyAt = null; let bodyWithDiff = false; let lastStepDiff = null;
+        const inStepDiff = (rec) => inDiff(rec) && !recycled(rec);
+        const inBody = (rec) => {
+          const el = rec.target.nodeType === 1 ? rec.target : rec.target.parentElement;
+          const body = el?.closest("[data-artifact-content]");
+          return body != null && !(rec.type === "attributes" && rec.target === body);
+        };
+        const order = new MutationObserver((list) => {
+          const t = performance.now();
+          const body = list.some(inBody);
+          const diff = list.some(inStepDiff);
+          if (body) readerBodyAt = t;
+          if (diff) lastStepDiff = t;
+          if (body && diff) bodyWithDiff = true;
+        });
+        if (readerPass) order.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+        const t0 = performance.now();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        // Frame-polled readiness of the full list (list pass) or the reader (log-open pass).
+        const ready = tabOpen ? (async () => {
+          let listAt = null; let readerAt = null;
+          while (listPass ? listAt === null : readerAt === null) {
+            const now = await frame();
+            if (now - t0 > 20000) throw new Error("the artifacts never settled for " + scopeOf() + " (list " + listAt + ", reader " + readerAt + ")");
+            const scope = scopeOf();
+            if (scope === from) continue;
+            if (coldIndex !== undefined && !logCommit.has(scope)) logCommit.set(scope, coldIndex + 1);
+            if (listPass && listAt === null) {
+              // The full list's own readiness (see listReadyMs): never the bar.
+              const list = artifactList();
+              if (!list || reader()) throw new Error("the full list did not stay on the step to " + scope);
+              if (list && !list.hasAttribute("aria-busy") && !list.querySelector("[data-stale]") &&
+                window.__purrPerf.entries().some((e) => e.queryKey[2] === "artifacts" && e.queryKey[3] === "scope" && e.queryKey[4] === (scope ?? "head") && e.dataArrived)) listAt = now - t0;
+            }
+            if (readerPass && readerAt === null && reader()?.querySelector("h1")?.textContent.includes("commit " + logCommit.get(scope))) readerAt = now - t0;
+          }
+          return { listAt, readerAt };
+        })() : Promise.resolve({ listAt: null, readerAt: null });
+        await until(() => scopeOf() !== from, 5000);
+        const { listAt, readerAt } = await ready;
+        await until(() => window.__purrPerf.fetching() === 0 && (!tabOpen || (listOrBar() && !listOrBar().hasAttribute("aria-busy"))));
+        await quiet(root, 300);
+        mo.disconnect(); order.disconnect();
+        if (lastDiff === null) throw new Error("no diff mutation on the step to " + scopeOf());
+        if (rows() === 0 || diffSig() === sigBefore) throw new Error("the diff did not change on the step to " + scopeOf());
+        // The log has a version on every commit: the reader must still show it.
+        if (readerPass && !readerTitle().includes(${JSON.stringify(ARTIFACT_LOG)})) throw new Error("the reader left the log at " + scopeOf() + ": " + readerTitle());
+        visited.push(scopeOf());
+        const listed = window.__purrPerf.requests(seq).some((r) => r.route === "artifacts");
+        return { diffMs: lastDiff - t0, listAt, readerAt, listed, readerBodyAt, lastStepDiff, bodyWithDiff, to: scopeOf() };
+      };
+      const cold = []; const warm = [];
+      for (let i = 0; i < 4; i++) { const s = await step("]", i); if (tabOpen && !s.listed) throw new Error("a cold step read no scope list"); cold.push(s); }
+      for (let i = 0; i < 4; i++) warm.push(await step("["));
+      for (let i = 0; i < 4; i++) warm.push(await step("]"));
+      // Every warm step swaps the log's version (one per commit): that swap must land after the
+      // step's diff render (its last mutation, chunk recycling aside), in a commit of its own (spec
+      // §7). A batching regression would put it back in the diff's commit, which a ~150 ms budget
+      // against a ~115 ms control misses.
+      if (readerPass) {
+        for (const s of warm) {
+          if (s.readerBodyAt === null) throw new Error("the reader's body did not change on the warm step to " + s.to);
+          if (s.lastStepDiff === null) throw new Error("no diff mutation but chunk recycling on the warm step to " + s.to);
+          if (s.bodyWithDiff) throw new Error("the reader's body changed in the same commit as the diff on the warm step to " + s.to);
+          if (s.readerBodyAt <= s.lastStepDiff) throw new Error("the reader's body changed before the diff's last mutation on the warm step to " + s.to + " (" + Math.round(s.readerBodyAt - s.lastStepDiff) + " ms)");
+        }
+      }
+      if (new Set(visited.filter((v) => v !== null)).size < 4) throw new Error("stepped through fewer than 4 commits: " + visited.join(", "));
+      // The PR keeps its scope across tabs: back to the head, so the next run starts there.
+      while (scopeOf() !== null) await step("[");
+      await restoreInspector();
+      const max = (xs, f) => Math.max(...xs.map(f));
+      const all = [...cold, ...warm];
+      const diff = { diffStepMs: max(all, (s) => s.diffMs), coldDiffStepMs: max(cold, (s) => s.diffMs), warmDiffStepMs: max(warm, (s) => s.diffMs) };
+      if (listPass) return { ...diff, listReadyMs: max(all, (s) => s.listAt), coldListReadyMs: max(cold, (s) => s.listAt), warmListReadyMs: max(warm, (s) => s.listAt) };
+      if (readerPass) return { ...diff, readerReadyMs: max(all, (s) => s.readerAt) };
+      return diff;`;
+
+/**
+ * The tab-open stepping scenario's two passes (see commitStepping), each in a freshly loaded page
+ * so the client cache starts empty: the full list first, then the log open under the bar. The
+ * diff's step times are the worse of the two passes; listReadyMs comes from the first,
+ * readerReadyMs from the second.
+ */
+const artifactsCommitStepping = async ({ send, evaluate, url }) => {
+  const pass = (body) => evaluate(`(async () => { ${HELPERS}\n${body}\n})()`);
+  const list = await pass(commitStepping({ artifactsTab: true, fullList: true }));
+  // A fresh document: nothing in the client's cache, so the log-open pass has its own cold steps.
+  await send("Page.navigate", { url: "about:blank" });
+  await send("Page.navigate", { url: `${url}${ARTIFACT_HASH}` });
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  const withReader = await pass(commitStepping({ artifactsTab: true }));
+  const worse = (metric) => Math.max(list[metric], withReader[metric]);
+  return {
+    diffStepMs: worse("diffStepMs"),
+    coldDiffStepMs: worse("coldDiffStepMs"),
+    warmDiffStepMs: worse("warmDiffStepMs"),
+    listReadyMs: list.listReadyMs,
+    coldListReadyMs: list.coldListReadyMs,
+    warmListReadyMs: list.warmListReadyMs,
+    readerReadyMs: withReader.readerReadyMs,
+  };
+};
 
 export const SCENARIOS = [
   {
@@ -981,94 +1348,318 @@ export const SCENARIOS = [
   },
   {
     name: "time-to-colour",
-    // `root` is the checkout being measured (HEAD, or the base with --base); each
-    // run boots its own fixture from it, so the highlight cache starts cold.
-    run: async ({ chrome, root }) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-ttc-"));
-      let server;
-      let tabTargetId;
-      try {
-        server = await bootFixture({
-          root,
-          port: await getFreePort(),
-          dir: path.join(dir, "fixture"),
-        });
-        const { targetId, sessionId } = await chrome.createTarget();
-        tabTargetId = targetId;
-        const send = (method, params) => chrome.send(method, params, sessionId);
-        await send("Page.enable");
-        await send("Runtime.enable");
-        await send("Emulation.setDeviceMetricsOverride", {
-          width: 1440,
-          height: 900,
-          deviceScaleFactor: 1,
-          mobile: false,
-        });
-        const evaluate = async (expression) => {
-          const res = await send("Runtime.evaluate", {
-            expression,
-            awaitPromise: true,
-            returnByValue: true,
-            timeout: 180_000,
-          });
-          if (res.exceptionDetails)
-            throw new Error(
-              `time-to-colour: ${res.exceptionDetails.exception?.description ?? res.exceptionDetails.text}`,
-            );
-          return res.result.value;
+    run: timeToColour("time-to-colour"),
+  },
+  {
+    // The initial load with discovery answering (spec §7): time-to-colour's measurement, on a
+    // fixture whose PR carries artifacts. Its budgets are time-to-colour's, which must still hold.
+    name: "artifacts-initial-load",
+    run: timeToColour("artifacts-initial-load", { artifactsOnMainPr: true }),
+  },
+  {
+    // Commit stepping with the Artifacts tab open and the large log in the reader (spec §7).
+    name: "artifacts-commit-stepping",
+    hash: ARTIFACT_HASH,
+    run: artifactsCommitStepping,
+  },
+  {
+    // The control: the same steps with the Inspector open on Conversation (the same diff width),
+    // so coldDiffStepMs / warmDiffStepMs here against the scenario above show what the open tab
+    // costs the diff.
+    name: "artifacts-commit-stepping-control",
+    hash: ARTIFACT_HASH,
+    body: commitStepping({ artifactsTab: false }),
+  },
+  {
+    // A large Markdown report opened and expanded in full (spec §7, §5.4): the 6,000-line log
+    // with "Show all", then the diff scrolled under it. Measures whether the reader's DOM slows
+    // diff scrolling; budgets follow markdown-scroll's.
+    name: "artifacts-large-markdown",
+    hash: ARTIFACT_HASH,
+    heap: true,
+    setup: String.raw`
+      await until(() => pane());
+      await loadAllInView();
+      await setContext("Full");
+      await until(() => rows() > 0);
+      await openArtifactsTab();
+      await openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll());
+      const headings = () => reader().querySelectorAll("h2").length;
+      const bounded = headings();
+      await quiet(reader(), 500);
+      const t0 = performance.now();
+      showAll().click();
+      await until(() => !showAll() && headings() > bounded && headings() >= 100);
+      // Outside the scroll window: the expansion is timed on its own (reported, unbudgeted).
+      window.__showAllMs = (await quiet(reader(), 500)) - t0;`,
+    body: String.raw`
+      if (showAll() || reader().querySelectorAll("h2").length < 100) throw new Error("the log is not shown in full");
+      const probe = await scrollProbe(100, 600);
+      if (!reader() || reader().querySelectorAll("h2").length < 100) throw new Error("the log left the reader while scrolling");
+      await restoreInspector();
+      return { ...probe, showAllMs: window.__showAllMs };`,
+  },
+  {
+    // Opening, resizing and closing the Inspector on the Artifacts tab with a focused diff line
+    // (spec §7, AGENTS.md §3.1): the line must not move. Measured as context-switch measures,
+    // after each change settles; the resize is a real pointer drag of the handle.
+    name: "artifacts-inspector-drift",
+    hash: ARTIFACT_HASH,
+    run: async ({ send, evaluate }) => {
+      const page = (body) => evaluate(`(async () => { ${HELPERS}\n${body}\n})()`);
+      await page(String.raw`
+        await until(() => pane());
+        await loadAllInView();
+        await setContext("3 lines");
+        await until(() => rows() > 0);
+        const toggle = () => document.getElementById("insp-toggle");
+        // Start closed: from another tab, the toolbar toggle first returns to Conversation.
+        for (let i = 0; i < 2 && document.querySelector("aside[data-inspector]"); i++) { toggle().click(); await wait(500); }
+        if (document.querySelector("aside[data-inspector]")) throw new Error("the Inspector did not close");
+        const sc = pane(); await heightSettled(sc, 1000);
+        sc.scrollTop = Math.round(sc.scrollHeight * 0.4); await wait(1000);
+        const top = () => sc.getBoundingClientRect().top;
+        const row = [...document.querySelectorAll("tr[data-right-key]")].find((tr) => { const t = tr.getBoundingClientRect().top - top(); return t > 200 && t < 500; });
+        const cell = row.querySelector('td.num[data-side="RIGHT"]') ?? row.querySelector("td.num");
+        cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); cell.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })); cell.click();
+        await wait(400);
+        const key = row.dataset.rightKey;
+        window.__drift = { max: 0, steps: [] };
+        window.__driftAt = () => { const tr = document.querySelector('tr[data-right-key="' + key + '"]'); if (!tr) throw new Error("the focused line left the document"); return tr.getBoundingClientRect().top - top(); };
+        window.__driftChange = async (label, change) => {
+          const before = window.__driftAt();
+          await change();
+          await quiet(sc, 300);
+          const drift = Math.abs(window.__driftAt() - before);
+          window.__drift.max = Math.max(window.__drift.max, drift);
+          window.__drift.steps.push(label + ":" + drift.toFixed(2));
         };
-
-        const navUrl = `${server.url}${hashFor({ file: BIG_FILE })}`;
-        await send("Page.navigate", { url: navUrl });
-        let ready = null;
-        for (let i = 0; i < 200 && !ready; i++) {
-          await new Promise((r) => setTimeout(r, 25));
-          ready = await evaluate("document.readyState !== 'loading' ? true : null").catch(
-            () => null,
-          );
-        }
-        const selBig = `table[data-path="${BIG_FILE}"] [class*="hl-"], table[data-path="${BIG_FILE}"] [class*="hljs-"]`;
-        const firstColourMs = await evaluate(`new Promise((resolve) => {
-          const started = performance.now();
-          const tick = () => {
-            if (document.querySelector(${JSON.stringify(selBig)})) return resolve(performance.now());
-            if (performance.now() - started > 60000) return resolve(null);
-            requestAnimationFrame(tick);
+        // Close (F10: the switcher bar's, outside the reader's scroller; it replaced F7's sticky
+        // title row) stays visible and in place while the reader scrolls: from the reader's top to
+        // where it was scrolled, Close's box is unchanged (0 px), on screen, and Close is what is
+        // under its centre (nothing covers it). A move is folded into readerDriftPx.
+        window.__checkCloseInPlace = async (where) => {
+          const r = reader(); const close = closeButton();
+          if (!close) throw new Error("no Close artifact in the switcher's bar at " + where);
+          if (r.contains(close)) throw new Error("Close is inside the reader's scroller at " + where);
+          const scrolled = r.scrollTop;
+          if (scrolled <= 0) throw new Error("the reader is not scrolled for the Close check at " + where);
+          const at = () => { const b = close.getBoundingClientRect(); return { top: b.top, left: b.left, width: b.width, height: b.height }; };
+          const visible = (label) => {
+            const b = close.getBoundingClientRect();
+            if (b.width === 0 || b.height === 0 || b.bottom <= 0 || b.top >= innerHeight || b.right <= 0 || b.left >= innerWidth) throw new Error("Close is off screen " + label + " at " + where + ": " + JSON.stringify(at()));
+            const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+            if (!hit || !close.contains(hit)) throw new Error("Close is covered " + label + " at " + where + " by " + (hit?.outerHTML.slice(0, 80) ?? "nothing"));
           };
-          tick();
-        })`);
-        if (firstColourMs === null) {
-          throw new Error("time-to-colour: timeout waiting for first colour on " + BIG_FILE);
-        }
-
-        const switchFile = `${APP_DIR}/mod-11.ts`;
-        const selSwitch = `table[data-path="${switchFile}"] [class*="hl-"], table[data-path="${switchFile}"] [class*="hljs-"]`;
-        const switchColourMs = await evaluate(`(async () => {
-          const t0 = performance.now();
-          location.hash = ${JSON.stringify(hashFor({ file: switchFile }))};
-          const t = await new Promise((resolve) => {
-            const started = performance.now();
-            const tick = () => {
-              if (document.querySelector(${JSON.stringify(selSwitch)})) return resolve(performance.now());
-              if (performance.now() - started > 60000) return resolve(null);
-              requestAnimationFrame(tick);
-            };
-            tick();
+          visible("(scrolled)");
+          const before = at();
+          r.scrollTop = 0;
+          await quiet(r, 100);
+          if (r.scrollTop !== 0) throw new Error("the reader did not scroll to its top at " + where);
+          visible("(at the top)");
+          const top = at();
+          r.scrollTop = scrolled;
+          await quiet(r, 100);
+          visible("(scrolled back)");
+          const back = at();
+          const moved = Math.max(...["top", "left", "width", "height"].map((k) => Math.max(Math.abs(top[k] - before[k]), Math.abs(back[k] - before[k]))));
+          window.__drift.readerMax = Math.max(window.__drift.readerMax ?? 0, moved);
+          if (moved > 0) throw new Error("Close moved while the reader scrolled at " + where + ": " + JSON.stringify({ before, top, back }));
+        };
+        // The reader card at the Inspector's current width (F10): nothing in the reader scrolls
+        // sideways. The log's prose holds a 40-character sha (it wraps, overflow-wrap: anywhere);
+        // its code blocks keep their own horizontal scroll (white-space: pre, wider than the card at
+        // the narrowest width).
+        window.__checkCard = (where) => {
+          const r = reader();
+          const card = r.querySelector("[data-artifact-card]");
+          const prose = r.querySelector("[data-artifact-prose]");
+          if (!card || !prose) throw new Error("no reader card with prose at " + where);
+          for (const [name, el] of [["the reader", r], ["the card", card], ["the card's content", r.querySelector("[data-artifact-content]")], ["the prose", prose]]) {
+            if (el.scrollWidth > el.clientWidth) throw new Error(name + " overflows sideways at " + where + ": scrollWidth " + el.scrollWidth + " > clientWidth " + el.clientWidth);
+          }
+          const token = [...prose.querySelectorAll("p")].find((p) => /[0-9a-f]{40}/.test(p.textContent));
+          if (!token) throw new Error("no long-token paragraph in the log at " + where);
+          if (token.getBoundingClientRect().right > card.getBoundingClientRect().right) throw new Error("the long token pokes out of the card at " + where);
+          // A table scrolls on its own: its cells keep their words whole (one line box for one word).
+          const cell = [...prose.querySelectorAll("td")].find((td) => td.textContent.trim() === "CheckoutButtonSuite");
+          if (!cell) throw new Error("no table cell in the log at " + where);
+          const words = document.createRange(); words.selectNodeContents(cell);
+          if (words.getClientRects().length !== 1) throw new Error("a table cell's word broke across lines at " + where + ": " + words.getClientRects().length + " line boxes");
+          const pre = prose.querySelector("pre");
+          if (!pre || getComputedStyle(pre).whiteSpace !== "pre" || !["auto", "scroll"].includes(getComputedStyle(pre).overflowX) || pre.scrollWidth <= pre.clientWidth) throw new Error("the log's code block no longer scrolls on its own at " + where);
+        };
+        // Switching artifacts (F10): the steppers walk to the last artifact and back to the log;
+        // the switcher's bar and the reader's top never move (the byline is one fixed-height
+        // line, a bot badge or not), and the focused diff line doesn't either (maxDriftPx).
+        window.__checkStepping = async (where) => {
+          const bar = artifactSwitcher();
+          const place = () => { const b = bar.getBoundingClientRect(); const rt = reader().getBoundingClientRect(); return { bar: b.top, barHeight: b.height, reader: rt.top }; };
+          const before = place();
+          const stepper = (label) => bar.querySelector('button[aria-label="' + label + '"]');
+          const title = () => switcherTrigger().getAttribute("aria-label");
+          let steps = 0;
+          const step = async (label) => {
+            const from = title();
+            await window.__driftChange("step-" + label, async () => {
+              stepper(label).click();
+              await until(() => title() !== from && reader() && reader().querySelector("[data-artifact-content]") && !reader().querySelector("[data-artifact-content]").textContent.includes("Loading artifact"));
+            });
+            const now = place();
+            const moved = Math.max(Math.abs(now.bar - before.bar), Math.abs(now.barHeight - before.barHeight), Math.abs(now.reader - before.reader));
+            window.__drift.readerMax = Math.max(window.__drift.readerMax ?? 0, moved);
+            if (moved > 0) throw new Error("switching artifacts moved the reader (" + from + " -> " + title() + ") at " + where + ": " + JSON.stringify(before) + " -> " + JSON.stringify(now));
+            steps++;
+          };
+          while (stepper("Next artifact").getAttribute("aria-disabled") !== "true") await step("Next artifact");
+          while (!readerTitle().includes(${JSON.stringify(ARTIFACT_LOG)})) await step("Previous artifact");
+          if (steps < 2) throw new Error("stepping visited too few artifacts at " + where + ": " + steps);
+          await until(() => showAll());
+        };
+        // The switcher (spec §5.4) at the Inspector's current width: its bar and its popover's list
+        // never scroll sideways, and the popover overlays the reader without moving it (0 px: the
+        // reader's scrollTop and scroll extent are unchanged by opening and closing it).
+        // inPopover runs while the popover is open.
+        window.__checkSwitcher = async (where, inPopover) => {
+          const bar = artifactSwitcher();
+          if (!bar) throw new Error("no switcher bar at " + where);
+          if (bar.scrollWidth > bar.clientWidth) throw new Error("the switcher bar overflows sideways at " + where + ": scrollWidth " + bar.scrollWidth + " > clientWidth " + bar.clientWidth);
+          const r = reader();
+          r.scrollTop = Math.min(600, r.scrollHeight - r.clientHeight);
+          await quiet(r, 200);
+          if (r.scrollTop <= 0) throw new Error("the reader does not scroll at " + where);
+          await window.__checkCloseInPlace(where);
+          const at = () => ({ top: r.scrollTop, height: r.scrollHeight });
+          const before = at();
+          const same = (label) => {
+            const now = at();
+            const moved = Math.max(Math.abs(now.top - before.top), Math.abs(now.height - before.height));
+            window.__drift.readerMax = Math.max(window.__drift.readerMax ?? 0, moved);
+            if (moved > 0) throw new Error("the switcher's popover moved the reader on " + label + " at " + where + ": scrollTop " + before.top + " -> " + now.top + ", scrollHeight " + before.height + " -> " + now.height);
+          };
+          await window.__driftChange("popover-open", openSwitcher);
+          same("open");
+          assertNoListOverflow(where + ", in the switcher's popover");
+          // Lined up with the bar's row (trigger, steppers and Close: the popover's anchor), inside the panel (not pushed past the
+          // Inspector's edge, the viewport's, and back by the collision padding).
+          const box = switcherPopover().getBoundingClientRect(); const rowBox = artifactSwitcher().firstElementChild.getBoundingClientRect();
+          if (Math.abs(box.left - rowBox.left) > 1 || Math.abs(box.right - rowBox.right) > 1) throw new Error("the switcher's popover is not lined up with its bar at " + where + ": popover " + box.left + "-" + box.right + ", bar " + rowBox.left + "-" + rowBox.right);
+          if (inPopover) await inPopover();
+          same("its use");
+          await window.__driftChange("popover-close", closeSwitcher);
+          same("close");
+          window.__checkCard(where);
+          await window.__checkStepping(where);
+        };
+        // The full list (no artifact open) at the Inspector's current width: Close the reader so the
+        // list shows, check it never scrolls sideways (inFull runs while it shows), then reopen the
+        // log as it was.
+        window.__checkFullList = async (where, inFull) => {
+          await window.__driftChange("reader-close", async () => {
+            const close = closeButton();
+            if (!close) throw new Error("no Close artifact button at " + where);
+            close.click();
+            await until(() => artifactList() && !artifactSwitcher() && !reader());
           });
-          return t === null ? null : t - t0;
-        })()`);
-        if (switchColourMs === null) {
-          throw new Error("time-to-colour: timeout waiting for switch colour on " + switchFile);
+          assertNoListOverflow(where + ", the full list");
+          if (inFull) await inFull();
+          await window.__driftChange("reader-reopen", () => openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll()));
+        };`);
+      const handle = () =>
+        page(String.raw`
+          const r = document.querySelector('[data-resize-handle="inspector"]').getBoundingClientRect();
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };`);
+      /** A real drag of the Inspector's handle by `dx`, in steps, then a settle measured in-page. */
+      const drag = async (label, dx) => {
+        await page(String.raw`window.__driftBefore = window.__driftAt();`);
+        const { x, y } = await handle();
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+        await send("Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x,
+          y,
+          button: "left",
+          clickCount: 1,
+        });
+        for (let i = 1; i <= 10; i++) {
+          await send("Input.dispatchMouseEvent", {
+            type: "mouseMoved",
+            x: x + Math.round((dx * i) / 10),
+            y,
+            button: "left",
+            buttons: 1,
+          });
+          await new Promise((r) => setTimeout(r, 16));
         }
-
-        return { firstColourMs, switchColourMs };
-      } finally {
-        if (tabTargetId) {
-          await chrome.send("Target.closeTarget", { targetId: tabTargetId }).catch(() => {});
-        }
-        await server?.stop();
-        fs.rmSync(dir, { recursive: true, force: true });
+        await send("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: x + dx,
+          y,
+          button: "left",
+          clickCount: 1,
+        });
+        await page(String.raw`
+          await quiet(pane(), 300);
+          const drift = Math.abs(window.__driftAt() - window.__driftBefore);
+          window.__drift.max = Math.max(window.__drift.max, drift);
+          window.__drift.steps.push(${JSON.stringify(label)} + ":" + drift.toFixed(2));`);
+      };
+      for (let round = 0; round < 2; round++) {
+        await page(String.raw`
+          const toggle = () => document.getElementById("insp-toggle");
+          await window.__driftChange("open", async () => { toggle().click(); await until(() => artifactsTab()); });
+          await window.__driftChange("tab", () => openArtifactsTab());
+          await window.__driftChange("reader", () => openArtifact(${JSON.stringify(ARTIFACT_LOG)}, () => showAll()));
+          const defaultWidth = "the default Inspector width (" + document.querySelector("aside[data-inspector]").getBoundingClientRect().width + "px)";
+          await window.__checkSwitcher(defaultWidth);
+          await window.__checkFullList(defaultWidth);`);
+        const before = await page(
+          String.raw`return document.querySelector("aside[data-inspector]").getBoundingClientRect().width;`,
+        );
+        await drag("widen", -160);
+        const widened = await page(
+          String.raw`return document.querySelector("aside[data-inspector]").getBoundingClientRect().width;`,
+        );
+        if (widened < before + 100)
+          throw new Error(`the drag did not resize the Inspector: ${before} -> ${widened}`);
+        await drag("narrow", 80);
+        // To the Inspector's minimum width, where the list's filter row is tightest, with the
+        // longest author picked: the widest the author trigger gets.
+        await drag("narrowest", 400);
+        await page(String.raw`
+          const width = document.querySelector("aside[data-inspector]").getBoundingClientRect().width;
+          if (width > ${INSPECTOR_MIN_PX} + 1) throw new Error("the narrowest drag left the Inspector at " + width + "px, above its ${INSPECTOR_MIN_PX}px minimum");
+          // The filter row with the longest author picked, in the popover's list and the full one.
+          const longestPicked = async (place) => {
+            await pickAuthor(longestAuthor);
+            const where = "the narrowest Inspector (" + width + "px), " + place + ", with the author " + authorTrigger().textContent.trim();
+            assertNoListOverflow(where);
+            // The row can stick out into the list's padding before the list itself scrolls.
+            const row = authorTrigger().parentElement;
+            if (row.scrollWidth > row.clientWidth) throw new Error("the artifact filter row overflows at " + where + ": scrollWidth " + row.scrollWidth + " > clientWidth " + row.clientWidth);
+            await pickAuthor(null);
+          };
+          await window.__checkSwitcher("the narrowest Inspector (" + width + "px)", async () => {
+            await longestPicked("in the switcher's popover");
+            if (!switcherPopover()) throw new Error("picking an author closed the switcher's popover");
+          });
+          await window.__checkFullList("the narrowest Inspector (" + width + "px)", () => longestPicked("the full list"));`);
+        await page(String.raw`
+          await window.__driftChange("reset", async () => { document.querySelector('[data-resize-handle="inspector"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await wait(100); });
+          const toggle = () => document.getElementById("insp-toggle");
+          // From the Artifacts tab the toggle returns to Conversation, then closes.
+          await window.__driftChange("to-conversation", async () => { toggle().click(); await until(() => artifactsTab()?.getAttribute("aria-selected") === "false"); });
+          await window.__driftChange("close", async () => { toggle().click(); await until(() => !document.querySelector("aside[data-inspector]")); });`);
       }
+      const result = await page(String.raw`
+        document.getElementById("insp-toggle").click();
+        await until(() => document.querySelector("aside[data-inspector]"));
+        return window.__drift;`);
+      // readerDriftPx (unbudgeted; any non-zero value already threw): the reader's largest scrollTop
+      // or scroll-extent change across the switcher popover's open and close, Close's largest move
+      // while the reader scrolls, and the bar's or the reader's largest move as the steppers switch
+      // artifacts.
+      return { maxDriftPx: result.max, readerDriftPx: result.readerMax ?? 0 };
     },
   },
 ];

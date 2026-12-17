@@ -29,6 +29,7 @@ export {
   type ButtonSize,
   type ButtonVariant,
   type IconButtonProps,
+  type IconButtonSize,
 } from "./Button/Button.tsx";
 export {
   Chip,
@@ -38,6 +39,7 @@ export {
   type ChipTone,
   type PillProps,
 } from "./Chip/Chip.tsx";
+export { ChipButton, type ChipButtonProps } from "./Chip/ChipButton.tsx";
 export { EmptyState, type EmptyStateProps } from "./EmptyState/EmptyState.tsx";
 export { Notice, type NoticeProps } from "./Notice/Notice.tsx";
 export { Kbd, type KbdProps, type KbdVariant } from "./Kbd/Kbd.tsx";

@@ -75,6 +75,7 @@ import { focusOn, lineDraftKey, useUi, type RenderedDiffViewMode } from "../stor
 import { useTheme } from "../theme.ts";
 import { css, cva } from "styled-system/css";
 import { Badge, Button, Notice, Segmented, Toggle } from "@/ui";
+import { formatBytes } from "../lib/storageFormat.ts";
 import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import { MermaidHighlightDiffToggle } from "./MermaidDiffView.tsx";
 import {
@@ -93,8 +94,6 @@ import {
   EMPTY_PLACED_DRAFTS,
   GUTTER_WIDTH,
   GutterCell,
-  handleCommentLinkClick,
-  handleMarkdownImageClick,
   hasFindCurrent,
   hasOccurrenceMark,
   HunkHead,
@@ -119,6 +118,7 @@ import {
   useSplitTableWidth,
   type PlacementFile,
 } from "./DiffPane.tsx";
+import { handleCommentLinkClick, handleMarkdownImageClick } from "./RenderedMarkdown.tsx";
 import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 import { useReadScope } from "../lib/readScope.tsx";
 import { judgedImageUrl, useMintedRender, type ImageResolve } from "../queries/assetUrls.ts";
@@ -3030,11 +3030,17 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   } | null>(null);
 
   const baseText = useMemo(
-    () => (hasBefore && beforeBlob.data ? `${beforeBlob.data.lines.join("\n")}\n` : null),
+    () =>
+      hasBefore && beforeBlob.data && !beforeBlob.data.tooLarge
+        ? `${beforeBlob.data.lines.join("\n")}\n`
+        : null,
     [hasBefore, beforeBlob.data],
   );
   const headText = useMemo(
-    () => (hasAfter && afterBlob.data ? `${afterBlob.data.lines.join("\n")}\n` : null),
+    () =>
+      hasAfter && afterBlob.data && !afterBlob.data.tooLarge
+        ? `${afterBlob.data.lines.join("\n")}\n`
+        : null,
     [hasAfter, afterBlob.data],
   );
 
@@ -3443,6 +3449,37 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     [model, isSplit, path, panelId, linkContext, placeKeeper],
   );
 
+  // The rendered/raw mode is global, so every state of this view keeps the toggle: a file that
+  // can't render here (too large, failed to load) can still be read as its raw diff.
+  const renderedRawToolbar = (
+    <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
+      <Segmented<RenderedDiffViewMode>
+        value="rendered"
+        onValueChange={onRenderedModeChange}
+        options={RENDERED_VIEW_OPTIONS}
+        size="mini"
+        aria-label="Markdown diff view"
+      />
+    </div>
+  );
+
+  // Past the server's size limit a side has no text to render: say so instead.
+  const tooLargeBlob =
+    (hasBefore && beforeBlob.data?.tooLarge ? beforeBlob.data : null) ??
+    (hasAfter && afterBlob.data?.tooLarge ? afterBlob.data : null);
+  if (tooLargeBlob) {
+    return (
+      <PlacementsProvider file={file} revs={revs}>
+        {banner}
+        {modeChangedNote}
+        {moveStatusBanner}
+        {fileThreads}
+        {renderedRawToolbar}
+        <Notice>Too large to render here ({formatBytes(tooLargeBlob.size)})</Notice>
+      </PlacementsProvider>
+    );
+  }
+
   if ((hasBefore && beforeBlob.isError) || (hasAfter && afterBlob.isError)) {
     const err = beforeBlob.error ?? afterBlob.error;
     return (
@@ -3451,6 +3488,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
         {modeChangedNote}
         {moveStatusBanner}
         {fileThreads}
+        {renderedRawToolbar}
         <Notice>
           <span>
             Couldn&apos;t load markdown file: {err instanceof Error ? err.message : "unknown error"}
@@ -3488,15 +3526,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
             {modeChangedNote}
             {moveStatusBanner}
             {fileThreads}
-            <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
-              <Segmented<RenderedDiffViewMode>
-                value="rendered"
-                onValueChange={onRenderedModeChange}
-                options={RENDERED_VIEW_OPTIONS}
-                size="mini"
-                aria-label="Markdown diff view"
-              />
-            </div>
+            {renderedRawToolbar}
             <div className="diff-table-wrap" ref={setCombinedWrapRef} onClick={handleTableClick}>
               <DiffTableWithMarks
                 shown={shownForMarks}

@@ -3,7 +3,7 @@
 // proxy URL is never loaded, and a failed minted image is asked for once more.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import type { AssetUrlDisposition } from "@purr/api-types";
 import { escapeRegexLiteral } from "@purr/symbols";
@@ -16,7 +16,7 @@ import { fixtureRef, makeAuth, renderWithData, resetUi } from "../test/fixtures.
 import { queryClient } from "../queryClient.ts";
 import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
-import { assetUrlsQuery } from "./assetUrls.ts";
+import { assetUrlsQuery, useMintedRender } from "./assetUrls.ts";
 import { authKey, resolvePrKey } from "./keys.ts";
 
 const ATTACHMENT = "https://github.com/user-attachments/assets/a";
@@ -29,8 +29,15 @@ interface Minting {
   urls: string[];
 }
 
-/** Answers `asset-urls` by URL; records every request, mints included. */
-const server = (dispose: (url: string) => AssetUrlDisposition) => {
+/**
+ * Answers `asset-urls` by URL; records every request, mints included. Each mint is told apart
+ * (`?n=`) unless `deterministic`, which signs as the server does: a re-mint under the same
+ * binding answers the same URL.
+ */
+const server = (
+  dispose: (url: string) => AssetUrlDisposition,
+  { deterministic = false }: { deterministic?: boolean } = {},
+) => {
   const requests: string[] = [];
   const mints: Minting[] = [];
   /** The account each judging request named. */
@@ -53,7 +60,7 @@ const server = (dispose: (url: string) => AssetUrlDisposition) => {
         minted++;
         const urls = body.urls.map((url) => {
           const answer = dispose(url);
-          return answer.kind === "minted"
+          return answer.kind === "minted" && !deterministic
             ? { ...answer, url: `${answer.url}?n=${minted}` }
             : answer;
         });
@@ -256,6 +263,115 @@ describe("a comment's images", () => {
     expect(net.mints).toHaveLength(2);
     expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
   });
+
+  it("load a failed minted image again once when its re-mint answers the same URL, then show it as failed", async () => {
+    const net = server(byKind, { deterministic: true });
+    renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.hasAttribute("src")).toBe(true));
+    const failed = images()[0]!;
+    const src = failed.getAttribute("src");
+    fireEvent.error(failed);
+    await waitFor(() => expect(net.mints).toHaveLength(2));
+    // The same URL again: the body's HTML is unchanged, so the image must load again in a new
+    // element (an unchanged source asks the browser for nothing) rather than stay broken.
+    expect(images()).toHaveLength(1);
+    expect(images()[0]).not.toBe(failed);
+    expect(images()[0]?.getAttribute("src")).toBe(src);
+    expect(screen.queryByText(/Failed to load image/)).toBeNull();
+    fireEvent.error(images()[0]!);
+    expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(net.mints).toHaveLength(2);
+  });
+
+  it("give each failed minted image its own re-mint: a second image failing after the first's re-mint loads again too", async () => {
+    // Signing is deterministic: every re-mint answers the same URLs.
+    const second = `${ATTACHMENT}-two`;
+    const net = server(byKind, { deterministic: true });
+    renderWithData(
+      <CommentBody text={`![one](${ATTACHMENT}) ![two](${second})`} incarnation="i1" />,
+      { client: freshClient() },
+    );
+    await waitFor(() => expect(images().every((img) => img.hasAttribute("src"))).toBe(true));
+    const one = screen.getByAltText("one");
+    fireEvent.error(one);
+    await waitFor(() => expect(net.mints).toHaveLength(2));
+    expect(screen.getByAltText("one")).not.toBe(one);
+    fireEvent.error(screen.getByAltText("one"));
+    expect(screen.getByText(/Failed to load image "one"/)).toBeTruthy();
+    // The second image's first failure: its own retry, not refused because the first had one.
+    const two = screen.getByAltText("two");
+    const src = two.getAttribute("src");
+    fireEvent.error(two);
+    await waitFor(() => expect(net.mints).toHaveLength(3));
+    expect(screen.getByAltText("two")).not.toBe(two);
+    expect(screen.getByAltText("two").getAttribute("src")).toBe(src);
+    expect(screen.queryByText(/Failed to load image "two"/)).toBeNull();
+    fireEvent.error(screen.getByAltText("two"));
+    expect(screen.getByText(/Failed to load image "two"/)).toBeTruthy();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(net.mints).toHaveLength(3);
+  });
+
+  it("give an image read under a new incarnation its own re-mint again", async () => {
+    const net = server(byKind);
+    const view = renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
+    view.rerender(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i2" />);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=3"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=4"));
+    expect(net.mints.map((m) => m.incarnation)).toEqual(["i1", "i1", "i2", "i2"]);
+    expect(screen.queryByText(/Failed to load image/)).toBeNull();
+  });
+
+  it("keep an image's one re-mint used when the same mount renders more of its content", async () => {
+    // "Show all" in a long report renders again with the same images: the dispositions query
+    // is built anew under the same mint, which must not hand the image a second re-mint.
+    // Signing is deterministic, as the server's: the re-mint answers the same URL.
+    const net = server(byKind, { deterministic: true });
+    const view = renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.hasAttribute("src")).toBe(true));
+    const failed = images()[0]!;
+    fireEvent.error(failed);
+    await waitFor(() => expect(net.mints).toHaveLength(2));
+    await waitFor(() => expect(images()[0]).not.toBe(failed));
+    view.rerender(<CommentBody text={`![shot](${ATTACHMENT})\n\nThe rest.`} incarnation="i1" />);
+    await waitFor(() => expect(screen.getByText("The rest.")).toBeTruthy());
+    fireEvent.error(images()[0]!);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(net.mints).toHaveLength(2);
+    expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
+  });
+
+  it("load a failed minted image again only once, even before its re-mint answers", async () => {
+    const net = server(byKind, { deterministic: true });
+    renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.hasAttribute("src")).toBe(true));
+    fireEvent.error(images()[0]!);
+    fireEvent.error(images()[0]!);
+    expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(net.mints).toHaveLength(2);
+  });
 });
 
 describe("minting", () => {
@@ -339,5 +455,67 @@ describe("a draft's preview", () => {
     } finally {
       uninstall();
     }
+  });
+});
+
+describe("a render is settled", () => {
+  /** Resolves `srcs` through `useMintedRender`, showing each source and whether it settled. */
+  const Probe = ({
+    srcs,
+    incarnation,
+  }: {
+    srcs: readonly string[];
+    incarnation: string | null | undefined;
+  }): React.ReactNode => {
+    const { rendered, settled } = useMintedRender(
+      (resolve) => srcs.map((src) => resolve(src) ?? "none").join(" "),
+      [srcs.join(" ")],
+      incarnation,
+    );
+    return <output data-settled={String(settled)}>{rendered}</output>;
+  };
+  const settled = (): string | null =>
+    document.querySelector("output")?.getAttribute("data-settled") ?? null;
+
+  it("once the server has answered its judged images, blocked ones included", async () => {
+    server(byKind);
+    renderWithData(<Probe srcs={[ATTACHMENT, LEGACY]} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    expect(settled()).toBe("false");
+    await waitFor(() => expect(settled()).toBe("true"));
+    expect(screen.getByText(/\?n=1 none$/)).toBeTruthy();
+  });
+
+  it("once the request for their answer has failed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response("{}", { status: 403 }))),
+    );
+    renderWithData(<Probe srcs={[ATTACHMENT]} incarnation="i1" />, { client: freshClient() });
+    expect(settled()).toBe("false");
+    await waitFor(() => expect(settled()).toBe("true"));
+    expect(screen.getByText("none")).toBeTruthy();
+  });
+
+  it("not while the content's incarnation is unknown, judged or relative", () => {
+    server(byKind);
+    renderWithData(<Probe srcs={[ATTACHMENT]} incarnation={undefined} />, {
+      client: freshClient(),
+    });
+    expect(settled()).toBe("false");
+    cleanup();
+    renderWithData(<Probe srcs={["./docs/r.png"]} incarnation={undefined} />, {
+      client: freshClient(),
+    });
+    expect(settled()).toBe("false");
+  });
+
+  it("at once with only relative images or none", () => {
+    renderWithData(<Probe srcs={["./docs/r.png"]} incarnation="i1" />, { client: freshClient() });
+    expect(settled()).toBe("true");
+    cleanup();
+    renderWithData(<Probe srcs={[]} incarnation={undefined} />, { client: freshClient() });
+    expect(settled()).toBe("true");
   });
 });

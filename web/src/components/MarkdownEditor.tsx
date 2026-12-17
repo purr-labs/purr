@@ -40,7 +40,8 @@ import { Bold, Code, Diff, ImagePlus, Italic, Link, List, Quote } from "lucide-r
 import { cx, sva } from "styled-system/css";
 
 import { IconButton, Segmented, Tooltip } from "@/ui";
-import { markdown, type MarkdownFence } from "../markdown.ts";
+import { markdownBlock, type MarkdownFence } from "../markdown.ts";
+import { useFootnoteBlock } from "../lib/useFootnoteBlock.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { applyLink, prefixLines, wrapCode, wrapSelection } from "../lib/markdownEditing.ts";
 import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
@@ -353,12 +354,13 @@ export const MarkdownEditor = ({
       : toolbarActions;
   const liveText = nodeRef.current?.value ?? defaultValue;
   const isPlainPreview = tab === "preview" && Boolean(liveText.trim()) && !hasSuggestion(liveText);
+  const { footnoteDocId, followFootnote } = useFootnoteBlock();
   const { rendered: renderedPreview } = useMintedRender(
     (resolveImageUrl) =>
       isPlainPreview
-        ? markdown(liveText, resolveMentionUrl, resolveImageUrl, repo, webUrl)
+        ? markdownBlock(liveText, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl)
         : { html: "", fences: EMPTY_FENCES },
-    [isPlainPreview, liveText, resolveMentionUrl, repo, webUrl],
+    [isPlainPreview, liveText, footnoteDocId, resolveMentionUrl, repo, webUrl],
     incarnation,
   );
   const previewHtml = useMemo(() => ({ __html: renderedPreview.html }), [renderedPreview.html]);
@@ -520,7 +522,9 @@ export const MarkdownEditor = ({
                   // See the module doc above: `markdown()` is the same pipeline
                   // every posted comment renders through — no new sink.
                   dangerouslySetInnerHTML={previewHtml}
-                  onClick={handlePreviewClick}
+                  onClick={(event) => {
+                    if (!followFootnote(event, previewRef.current)) handlePreviewClick(event);
+                  }}
                 />
                 {fenceHighlighters}
               </>

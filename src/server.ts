@@ -194,6 +194,7 @@ import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
 import { createUserProfileProvider } from "./userProfile.ts";
 import { createAssetTokens } from "./assetTokens.ts";
+import { createSignedTokens } from "./signedTokens.ts";
 import { BindingGoneError, guardScopedRead, type ScopedReadGuard } from "./scopedReadGuard.ts";
 import {
   asEnableAutoMergeBody,
@@ -460,6 +461,8 @@ import type {
   OperationStatus,
   WriteReceipt,
   WriteRefusalCode,
+  ArtifactsPayload,
+  ArtifactContentPayload,
 } from "@purr/api-types";
 import {
   ChangeRefusedError,
@@ -542,6 +545,16 @@ import {
   setWhitespaceMode,
 } from "./whitespaceMode.ts";
 import { movedSinceReview } from "./movedSinceReview.ts";
+import { ArtifactsUnavailableError, ArtifactVersionGoneError } from "./artifacts/errors.ts";
+import { createArtifactService } from "./artifacts/service.ts";
+import {
+  ARTIFACT_FRAME_EXPIRED_HTML,
+  ARTIFACT_FRAME_HEADERS,
+  insertFrameHelper,
+  isFrameToken,
+  type FrameToken,
+} from "./artifacts/frame.ts";
+import type { RelationContext } from "./artifacts/summaries.ts";
 import { accountIdentities, getUsagePayload, recordDisclosure, setOptOut } from "./usage.ts";
 import {
   MAX_DIFF_BULK_PATHS,
@@ -565,6 +578,8 @@ import {
   isThemePref,
   parsePrApiPath,
   PROVIDER_UNREACHABLE_CODE,
+  ARTIFACTS_UNAVAILABLE_CODE,
+  ARTIFACT_VERSION_GONE_CODE,
   CLIENT_OUTDATED,
   CLIENT_PROTOCOL,
   CLIENT_PROTOCOL_HEADER,
@@ -699,6 +714,40 @@ export { BadRequest };
 
 /** Thrown when a requested resource is not found; mapped to an HTTP 404. */
 class NotFound extends Error {}
+
+/**
+ * The PR and repository `GET blob` routes' payload: `path` at `resolved`, or,
+ * past `git.MAX_BLOB_VIEW_BYTES`, its size and `tooLarge` with no content.
+ */
+const blobPayloadAt = async (
+  dir: string,
+  at: { owner: string; repo: string; rev: string; resolved: string; path: string },
+): Promise<BlobPayload> => {
+  const blob = await git.fileBlobAt(at.resolved, at.path, dir);
+  if (!blob) throw new NotFound(`file not found: ${at.path} at ${at.rev}`);
+  const head = { owner: at.owner, repo: at.repo, rev: at.rev, oid: at.resolved, path: at.path };
+  if (blob.tooLarge) return { ...head, tooLarge: true, size: blob.size };
+  return {
+    ...head,
+    tooLarge: false,
+    content: blob.content,
+    lines: blob.lines,
+    totalLines: blob.totalLines,
+    binary: blob.binary,
+    size: blob.size,
+  };
+};
+
+/**
+ * Whole-file blame (`all=true`) reads and blames all of `path`: refused past
+ * the file view's limit, by the same size check `GET blob` makes.
+ */
+const refuseTooLargeForView = async (rev: string, path: string, dir: string): Promise<void> => {
+  const sized = await git.viewableBlobAt(rev, path, dir);
+  if (sized?.tooLarge) {
+    throw new BadRequest(`${path} is too large to blame whole (${sized.size} bytes)`);
+  }
+};
 
 /** Thrown when an outbox mutation encounters a conflict; mapped to HTTP 409. */
 export class OutboxConflictError extends Error {
@@ -2116,6 +2165,11 @@ export const appCsp = (html: string): string =>
     "img-src 'self' data: blob: https: http:",
     "font-src 'self' data:",
     "connect-src 'self'",
+    // HTML artifacts' frame documents, served by purr itself (`artifact-frame/:token`). This is
+    // also the wall against an artifact frame navigating itself to an external page (spec §5.6):
+    // browsers check a child frame's every navigation against it, so a late or mid-parse
+    // navigation the frame's second-`load` guard never sees is still refused. Never widen it.
+    "frame-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
@@ -2697,6 +2751,16 @@ export const mentionParticipants = async (
 const USER_PATH = /^\/api\/user\/([^/]+)$/;
 /** `GET /api/pr/<change>/asset/:token`: an asset read through a URL minted for the PR. */
 const ASSET_TAIL = /^asset\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+/** `GET /api/pr/<change>/artifact-frame/:token`: an HTML artifact's sandboxed frame document. */
+const ARTIFACT_FRAME_TAIL = /^artifact-frame\/([A-Za-z0-9_.-]{1,2048})$/;
+/** A local change's frame tokens' incarnation: it has no binding. */
+const LOCAL_FRAME_INCARNATION = "local";
+/** `GET /api/pr/<change>/artifacts/:key/content`: one artifact version's content. */
+const ARTIFACT_CONTENT_TAIL = /^artifacts\/([0-9A-Za-z_-]{1,64})\/content$/;
+/** The same tail where it ends a request's path. */
+const ARTIFACT_CONTENT_PATH_END = /\/artifacts\/([0-9A-Za-z_-]{1,64})\/content$/;
+/** An artifact version's fingerprint, as the server mints it (`artifactFingerprint`). */
+const ARTIFACT_FINGERPRINT = /^[A-Za-z0-9_-]{22}$/;
 /**
  * A scoped read's bytes (a minted asset, a raw file): never stored, so every reuse asks again and
  * its binding is checked again. Nothing here can tell whether the bytes behind a mutable asset
@@ -3141,8 +3205,10 @@ interface RouteChange {
 }
 
 /**
- * A route any change is served through, whichever provider serves it: it reads or writes only
- * purr's own work on the change's session and clone, never its provider.
+ * A route any change is served through, whichever provider serves it: it reads or writes purr's
+ * own work on the change's session and clone, or reads through the change's provider operations
+ * as its session names them (the artifact routes, `artifactReadOf`), never a provider of its own
+ * choosing.
  */
 type ChangeHandle = (
   change: RouteChange,
@@ -3925,6 +3991,8 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET range": ["query.since", "query.from+to"],
   "GET annotations": ["query.scope"],
   "GET dependencies": ["query.scope"],
+  "GET artifacts": ["query.scope"],
+  "GET artifacts/:key/content": ["query.scope"],
   "GET line-history": ["query.scope"],
   "GET marks": ["query.scope"],
   "GET search": ["query.scope"],
@@ -6291,7 +6359,7 @@ export const startServer = async ({
     traceRabbitHole(request, {
       fileText: async (commit, filePath) => {
         const blob = await git.fileBlobAt(commit, filePath, dir);
-        if (!blob || blob.binary) return null;
+        if (!blob || blob.tooLarge || blob.binary) return null;
         return blob.content;
       },
       fileBlobOid: async (commit, filePath) => {
@@ -6400,7 +6468,7 @@ export const startServer = async ({
     findDefinitions(request, {
       fileText: async (commit, filePath) => {
         const blob = await git.fileBlobAt(commit, filePath, dir);
-        if (!blob || blob.binary) return null;
+        if (!blob || blob.tooLarge || blob.binary) return null;
         return blob.content;
       },
       outlineFor: explicitOutlineFor ?? outlineForIn(dir, session),
@@ -8501,6 +8569,67 @@ export const startServer = async ({
     accountOf: (session) => ctxOf(session).account,
     scope: serverDisposerScope,
   });
+  // PR artifacts (spec §5.3): shared caches of successful provider data, loaded as the serving
+  // account; the page store is byte-bounded across PRs.
+  const artifacts = createArtifactService({ account, scope: serverDisposerScope });
+  /**
+   * What an artifact route reads `change` through, and judges it against: its provider's
+   * operations, the account serving it (none for a local change), and the relation context with
+   * `commit` as C. C is always the displayed review's commit (spec §5.2): the scope's, or the
+   * session's head, never GitHub's live head, which is only the upstream head a version can be
+   * newer than.
+   */
+  const artifactReadOf = (change: RouteChange, commit: string) => {
+    const { session } = change;
+    const ctx = (upstreamHead: string | null): RelationContext => ({
+      commit,
+      displayedHead: resolvedHeadScope(session).right,
+      sessionCommits: session.pr.commits.map((c) => c.oid),
+      commitsComplete: !session.commitsPaging,
+      upstreamHead,
+    });
+    if (review.isGitHubSession(session) && change.id.kind === "github") {
+      const served = ctxOf(session);
+      return {
+        ops: changeOperationsOf(session, served.github, hostCapabilities()),
+        account: served.account,
+        ctx: ctx(poller.upstreamHead(change.id.ref)),
+      };
+    }
+    if (review.isGitHubSession(session)) throw new Error("a GitHub session on a local change");
+    return { ops: session.source.operations, account: undefined, ctx: ctx(null) };
+  };
+  /** The tokens HTML artifacts' frame URLs carry (`artifact-frame/:token`): purr's, never GitHub's. */
+  const frameTokens = createSignedTokens(isFrameToken);
+  /**
+   * How content read on change `id` mints its preview tokens: bound to the change and the binding
+   * incarnation it is read under (a scoped read's, as it stands; its answer is refused if that
+   * moves before it is delivered). A local change has no binding: its tokens name a constant.
+   */
+  const previewMinter = (id: ChangeRef): ((fingerprint: string, key: string) => string) => {
+    const incarnation =
+      id.kind === "github" ? bindings.incarnationOf(id.ref)?.incarnation : LOCAL_FRAME_INCARNATION;
+    if (incarnation === undefined) throw new BindingGoneError();
+    const change = changeKey(id);
+    return (fingerprint, key) => frameTokens.mint({ change, incarnation, key, fingerprint });
+  };
+  /**
+   * Answers frame token `named` once its change and incarnation are checked: the stored version
+   * as a sandboxed document, or the expired page once the store no longer holds it. Nothing is
+   * asked of GitHub.
+   */
+  const answerArtifactFrame = (res: ServerResponse, named: FrameToken): void => {
+    // Looked up in the token's own change only: another PR's version is "expired", like an
+    // evicted one, and never says it exists elsewhere.
+    const stored = artifacts.body(named.change, named.fingerprint);
+    if (stored === undefined || stored.id !== named.key) {
+      res.writeHead(410, { "content-type": "text/html; charset=utf-8", ...ARTIFACT_FRAME_HEADERS });
+      res.end(ARTIFACT_FRAME_EXPIRED_HTML);
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...ARTIFACT_FRAME_HEADERS });
+    res.end(insertFrameHelper(stored.body));
+  };
   // Per-PR state and the per-PR reset, defined before the first open: the bindings' `leave`
   // hook and the session manager's `onSuperseded` (created earlier) call into these.
   /**
@@ -9087,20 +9216,8 @@ export const startServer = async ({
       const rev = requireString(url.searchParams.get("rev"), "rev");
       const resolved = await resolveRev(dir, rev);
       if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-      const blob = await git.fileBlobAt(resolved, path, dir);
-      if (!blob) throw new NotFound(`file not found: ${path} at ${rev}`);
-      return sendJson(res, 200, {
-        owner,
-        repo,
-        rev,
-        oid: resolved,
-        path,
-        content: blob.content,
-        lines: blob.lines,
-        totalLines: blob.totalLines,
-        binary: blob.binary,
-        size: blob.size,
-      });
+      const payload: BlobPayload = await blobPayloadAt(dir, { owner, repo, rev, resolved, path });
+      return sendJson(res, 200, payload);
     }
 
     if (tail === "line-before") {
@@ -9142,6 +9259,7 @@ export const startServer = async ({
       let from = 1;
       let to = 1;
       if (isAll) {
+        await refuseTooLargeForView(resolved, path, dir);
         const fileLines = git.blobLineArray(await git.fileContentAt(resolved, path, dir));
         to = Math.max(1, fileLines.length);
       } else {
@@ -10360,6 +10478,38 @@ export const startServer = async ({
       },
     },
 
+    // An HTML artifact's frame document, through a token its content read minted: only for the
+    // change and binding incarnation it names, and only while the store holds its version.
+    "GET artifact-frame/:token": {
+      needs: ["artifacts"],
+      match: matching(ARTIFACT_FRAME_TAIL),
+      scopedRead: true,
+      offeredWhen: "account",
+      github: {
+        direct: async ({ res, ref, params, scopedRead }) => {
+          const named = frameTokens.redeem(params[1] ?? "");
+          if (named === null || named.change !== legacyKey(ref)) {
+            return sendJson(res, 404, { error: "no such artifact preview" });
+          }
+          if (scopedRead?.incarnation !== named.incarnation) throw new BindingGoneError();
+          answerArtifactFrame(res, named);
+        },
+      },
+      local: {
+        read: async ({ res, id, params }) => {
+          const named = frameTokens.redeem(params[1] ?? "");
+          if (
+            named === null ||
+            named.change !== changeKey(id) ||
+            named.incarnation !== LOCAL_FRAME_INCARNATION
+          ) {
+            return sendJson(res, 404, { error: "no such artifact preview" });
+          }
+          answerArtifactFrame(res, named);
+        },
+      },
+    },
+
     // A repo read of the change's own repository, in its session's clone.
     "GET repo/:owner/:repo/*": repoRoute,
     "POST repo/:owner/:repo/*": repoRoute,
@@ -10768,6 +10918,7 @@ export const startServer = async ({
       let from: number;
       let to: number;
       if (isAll) {
+        await refuseTooLargeForView(rev, path, entry.session.dir);
         const fileLines = git.blobLineArray(await git.fileContentAt(rev, path, entry.session.dir));
         from = 1;
         to = Math.max(1, fileLines.length);
@@ -10916,20 +11067,13 @@ export const startServer = async ({
       const rev = requireString(url.searchParams.get("rev"), "rev");
       const resolved = await resolveRev(entry.session.dir, rev);
       if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-      const blob = await git.fileBlobAt(resolved, path, entry.session.dir);
-      if (!blob) throw new NotFound(`file not found: ${path} at ${rev}`);
-      return {
+      return blobPayloadAt(entry.session.dir, {
         owner: entry.display.owner,
         repo: entry.display.repo,
         rev,
-        oid: resolved,
+        resolved,
         path,
-        content: blob.content,
-        lines: blob.lines,
-        totalLines: blob.totalLines,
-        binary: blob.binary,
-        size: blob.size,
-      };
+      });
     }),
 
     "GET commit": changeRoute(async (entry, url): Promise<CommitDetailPayload> => {
@@ -12246,6 +12390,55 @@ export const startServer = async ({
         };
       },
     ),
+
+    /**
+     * The scope's artifacts (spec §5.3): C's versions joined with each one's newest. C is the
+     * scope's commit (its `to` for a range; the session's head for `All changes`).
+     */
+    "GET artifacts": {
+      needs: ["artifacts"],
+      ...changeRoute(async (change, _url, _body, scopes): Promise<ArtifactsPayload> => {
+        const C = scopeFor(change.session, scopes, "query.scope").right;
+        const read = artifactReadOf(change, C);
+        return await artifacts.scoped(read.ops, changeKey(change.id), read.ctx, read.account);
+      }),
+    },
+
+    /** Discovery: each artifact's newest version, judged against the displayed head. */
+    "GET artifacts/newest": {
+      needs: ["artifacts"],
+      ...changeRoute(async (change): Promise<ArtifactsPayload> => {
+        const read = artifactReadOf(change, resolvedHeadScope(change.session).right);
+        return await artifacts.newest(read.ops, changeKey(change.id), read.ctx, read.account);
+      }),
+    },
+
+    /** One exact version's content, by its fingerprint; a version gone upstream answers 409. */
+    "GET artifacts/:key/content": {
+      needs: ["artifacts"],
+      match: matching(ARTIFACT_CONTENT_TAIL),
+      scopedRead: true,
+      ...changeRoute(async (change, url, _body, scopes): Promise<ArtifactContentPayload> => {
+        // The tail its `match` admitted ends the path: a change handle is given no captures.
+        const key = ARTIFACT_CONTENT_PATH_END.exec(url.pathname)?.[1];
+        const fingerprint = url.searchParams.get("fingerprint") ?? "";
+        if (key === undefined) throw new BadRequest("not an artifact key");
+        if (!ARTIFACT_FINGERPRINT.test(fingerprint)) {
+          throw new BadRequest("fingerprint must be an artifact version's fingerprint");
+        }
+        const C = scopeFor(change.session, scopes, "query.scope").right;
+        const read = artifactReadOf(change, C);
+        return await artifacts.content(
+          read.ops,
+          changeKey(change.id),
+          read.ctx,
+          key,
+          fingerprint,
+          previewMinter(change.id),
+          read.account,
+        );
+      }),
+    },
 
     /**
      * Package insight data for an added or changed dependency.
@@ -14954,6 +15147,14 @@ export const startServer = async ({
       }
       if (error instanceof UnsupportedCapabilityError || error instanceof UnservedOperationError) {
         return sendJson(res, 404, { error: error.message, code: error.code });
+      }
+      // The provider's artifacts endpoint answered 404/410 (preview off, GHES, not rolled out):
+      // its own code, never the route's `unsupported` above (spec §5.8).
+      if (error instanceof ArtifactsUnavailableError) {
+        return sendJson(res, 404, { error: error.message, code: ARTIFACTS_UNAVAILABLE_CODE });
+      }
+      if (error instanceof ArtifactVersionGoneError) {
+        return sendJson(res, 409, { error: error.message, code: ARTIFACT_VERSION_GONE_CODE });
       }
       if (error instanceof ChangeRefusedError) {
         const { status, code, error: refusedWith } = error.refusal;

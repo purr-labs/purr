@@ -175,6 +175,37 @@ void test("Accept header override and allowlisted headers kept, non-allowlisted 
   assert.equal(headers.get("User-Agent"), "purr/0.2.0");
 });
 
+void test("If-None-Match is sent on GET and dropped on other methods", async () => {
+  const seen: Record<string, string | null> = {};
+  const transport = fetchGitHubTransport({
+    isCurrent: () => true,
+    fetch: async (_input, init) => {
+      seen[String(init?.method)] = new Headers(init?.headers).get("If-None-Match");
+      return new Response(null, { status: 304, headers: { etag: '"abc"' } });
+    },
+    version: "0.2.0",
+  });
+  const lease = makeMockLease();
+  const headers = { "If-None-Match": '"abc"' };
+  await transport(lease, {
+    method: "GET",
+    endpoint: "rest",
+    path: "/repos/o/r",
+    write: false,
+    headers,
+  });
+  await transport(lease, {
+    method: "POST",
+    endpoint: "rest",
+    path: "/repos/o/r/issues",
+    write: true,
+    headers,
+    body: "{}",
+  });
+  assert.equal(seen["GET"], '"abc"');
+  assert.equal(seen["POST"], null);
+});
+
 void test("dangerous and invalid paths are rejected without fetch", async () => {
   let fetchCount = 0;
   const mockFetch: typeof fetch = async () => {

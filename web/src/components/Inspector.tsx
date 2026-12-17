@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, type ReactNode, type RefObject } from "react";
-import { Route, X } from "lucide-react";
+import { FileStack, Route, X } from "lucide-react";
 import { css, cx, sva } from "styled-system/css";
 
 import { Button, IconButton, Kbd, Text, Tooltip } from "@/ui";
@@ -8,7 +8,11 @@ import { resolveDrafts } from "../lib/drafts.ts";
 import { inboxProgress } from "../lib/inbox.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { useNotes, useReview, useSession } from "../queries.ts";
+import { useArtifactsNewest } from "../queries/artifacts.ts";
+import { prKey } from "../queries/keys.ts";
+import { useCapability } from "../queries/session.ts";
 import { dismissDiscoveryHint, setInspectorTab, useUi, type InspectorTab } from "../store.ts";
+import { ArtifactsPanel } from "./artifacts/ArtifactsPanel.tsx";
 import { ConversationPane, conversationAriaLabel } from "./ConversationPane.tsx";
 import { InboxPanel } from "./InboxPanel.tsx";
 import { NotesPanel } from "./NotesPanel.tsx";
@@ -147,13 +151,43 @@ const inboxHintActionsClass = css({
   alignItems: "center",
 });
 
+/**
+ * The Artifacts tab, with the number of the PR's artifacts (discovery's newest list) as a quiet
+ * badge. Mounted only where the PR's provider serves artifacts, so nothing is read elsewhere.
+ */
+const ArtifactsTab = ({ selected }: { selected: boolean }): ReactNode => {
+  const count = useArtifactsNewest().data?.artifacts.length ?? 0;
+  return (
+    <Tooltip content="Artifacts — reports and documents attached to this PR">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={selected}
+        aria-label={`Artifacts${count > 0 ? `, ${count} artifact${count === 1 ? "" : "s"}` : ""}`}
+        className={inspectorClasses.tab}
+        onClick={() => setInspectorTab("artifacts")}
+      >
+        <FileStack size={16} aria-hidden="true" />
+        {count > 0 && (
+          <span className={cx(inspectorClasses.badge, inspectorClasses.badgeQuiet)}>{count}</span>
+        )}
+      </button>
+    </Tooltip>
+  );
+};
+
 export interface InspectorProps {
   width?: number;
   paneRef?: RefObject<HTMLElement | null>;
 }
 
 export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode => {
-  const activeTab: InspectorTab = useUi((state) => state.inspector.tab);
+  const storedTab: InspectorTab = useUi((state) => state.inspector.tab);
+  const artifactsOffered = useCapability("artifacts");
+  // A tab left on Artifacts shows Conversation for a PR whose provider has none.
+  const activeTab: InspectorTab =
+    storedTab === "artifacts" && !artifactsOffered ? "convo" : storedTab;
+  const pr = useUi((state) => state.pr);
   const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
   const dismissedHints = useUi((state) => state.dismissedHints);
   const drafts = useUi((state) => state.drafts);
@@ -270,6 +304,7 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
             )}
           </button>
         </Tooltip>
+        {artifactsOffered && <ArtifactsTab selected={activeTab === "artifacts"} />}
       </div>
 
       {showInboxHint && (
@@ -306,6 +341,7 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
       {activeTab === "notes" && (
         <NotesPanel open={true} inInspector onClose={() => setInspectorTab("convo")} />
       )}
+      {activeTab === "artifacts" && pr && <ArtifactsPanel key={prKey(pr)} />}
       {activeTab === "rabbit" && (
         <Suspense fallback={null}>
           <LazyRabbitHoleInspectorPanel />

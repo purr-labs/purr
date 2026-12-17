@@ -18,7 +18,8 @@ import {
   TooltipAncestorsContext,
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
-import { markdown } from "../markdown.ts";
+import { markdownBlock } from "../markdown.ts";
+import { useFootnoteBlock } from "../lib/useFootnoteBlock.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { useMentionUrlResolver } from "../queries.ts";
 import { useMintedRender } from "../queries/assetUrls.ts";
@@ -410,9 +411,11 @@ const CheckRunDetails = ({
   const resolveMentionUrl = useMentionUrlResolver();
   const webUrl = useWebUrl();
   const incarnation = useChecksIncarnation();
+  const { footnoteDocId, followFootnote } = useFootnoteBlock();
   const { rendered } = useMintedRender(
-    (resolveImageUrl) => markdown(content, resolveMentionUrl, resolveImageUrl, undefined, webUrl),
-    [content, resolveMentionUrl, webUrl],
+    (resolveImageUrl) =>
+      markdownBlock(content, footnoteDocId, resolveMentionUrl, resolveImageUrl, undefined, webUrl),
+    [content, footnoteDocId, resolveMentionUrl, webUrl],
     incarnation,
   );
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
@@ -427,6 +430,9 @@ const CheckRunDetails = ({
           ref={bodyRef}
           className={cx(checksDetailsBodyClass, "comment-body")}
           dangerouslySetInnerHTML={html}
+          onClick={(event) => {
+            followFootnote(event, bodyRef.current);
+          }}
         />
       </div>
       {fenceHighlighters}

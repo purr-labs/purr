@@ -28,10 +28,12 @@ const pkgVersion: string = (() => {
 
 /**
  * Test files that cannot run inside a VM context and keep the ordinary
- * per-file worker: a real Vite/Rolldown production build.
+ * per-file worker: a real Vite/Rolldown production build, or Panda's native
+ * compiler (its config loader bundles with Rolldown too).
  */
 const NEEDS_FULL_WORKER = [
   "src/test/Scratch.test.tsx",
+  "src/ui/Button/buttonRecipeCss.test.ts",
   "src/multiIdentityChunk.test.ts",
   "src/lib/mermaid.real.test.ts",
 ];

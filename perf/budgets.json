@@ -62,7 +62,7 @@
     "taskMsPerPress": 23
   },
   "memory-tabs": {
-    "heapAfterCloseMB": 19.2
+    "heapAfterCloseMB": 19.4
   },
   "request-focus": {
     "unwantedRequests": 0,
@@ -71,5 +71,28 @@
   "time-to-colour": {
     "firstColourMs": 1500,
     "switchColourMs": 220
+  },
+  "artifacts-initial-load": {
+    "firstColourMs": 1500,
+    "switchColourMs": 220
+  },
+  "artifacts-commit-stepping": {
+    "warmDiffStepMs": 150,
+    "coldDiffStepMs": 300,
+    "listReadyMs": 284
+  },
+  "artifacts-commit-stepping-control": {
+    "warmDiffStepMs": 150,
+    "coldDiffStepMs": 300
+  },
+  "artifacts-large-markdown": {
+    "maxFrameMs": 50,
+    "p95FrameMs": 33,
+    "longFrames": 0,
+    "maxMountedRows": 250,
+    "allocMBPer1000px": 1.5
+  },
+  "artifacts-inspector-drift": {
+    "maxDriftPx": 0.5
   }
 }

@@ -13,6 +13,11 @@ import {
   DEMO_PROVIDER,
   newOperationId,
 } from "@purr/api-types";
+import {
+  ARTIFACT_FRAME_CSP,
+  FRAME_HELPER_SCRIPT,
+  insertFrameHelper,
+} from "../src/artifacts/frame.ts";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
 import { RELEASED_OPERATIONS_MAX_AGE_MS } from "../src/operations.ts";
 import type { LocalProviderRegistration } from "../src/providers/dispatch.ts";
@@ -82,6 +87,11 @@ interface Answer {
   timeline?: { type: string; mergeRefName?: string }[];
   hunks?: unknown[];
   files?: { path: string }[];
+  artifacts?: ListedArtifact[];
+  format?: string;
+  source?: string;
+  previewToken?: string;
+  body?: string;
 }
 
 /** TypeScript's scenario's origin, as the provider builds it. */
@@ -192,6 +202,113 @@ void test("the demo's change opens with no account: three commits, its reviewers
       { path: "src/auth/validator.ts", isResolved: true },
     ],
   );
+});
+
+void test("demo PR advertises artifacts", async (t) => {
+  ownStorage(t);
+  const { base } = await serve(t);
+  assert.equal(DEMO_COLUMN.artifacts, true);
+  assert.equal((await get(base, "/session")).capabilities?.artifacts, true);
+});
+
+interface ListedArtifact {
+  key: string;
+  number: number | null;
+  format: string;
+  selected: { fingerprint: string; relation: string; createdBy: { isBot: boolean } | null } | null;
+  newest: { fingerprint: string; relation: string; title: string };
+  webUrl: string | null;
+}
+const listed = async (base: string, tail: string): Promise<ListedArtifact[]> =>
+  (await get(base, tail)).artifacts ?? [];
+
+void test("demo artifacts list at head and at commit 0", async (t) => {
+  ownStorage(t);
+  const { base } = await serve(t);
+  const commits = ((await get(base, "/session")).commits ?? []).map(({ oid }) => oid);
+  const at = (rows: ListedArtifact[], number: number): ListedArtifact => {
+    const row = rows.find((candidate) => candidate.number === number);
+    assert.ok(row, `artifact ${number}`);
+    return row;
+  };
+
+  const head = await listed(base, "/artifacts?scope=head");
+  assert.deepEqual(
+    head.map((row) => [row.number, row.format, row.newest.title]),
+    [
+      [1, "markdown", "Review guide"],
+      [2, "html", "Visual diff"],
+    ],
+  );
+  assert.equal(at(head, 1).selected?.relation, "pr-wide");
+  assert.equal(at(head, 2).selected?.relation, "this-commit");
+  assert.equal(at(head, 1).webUrl, null);
+  assert.equal(at(head, 1).selected?.createdBy?.isBot, false);
+
+  // Commit 0: the guide is PR-wide (its last unassociated version), the visual diff its v1.
+  const first = await listed(base, `/artifacts?scope=${commits[0]}`);
+  assert.equal(at(first, 1).selected?.relation, "pr-wide");
+  assert.equal(at(first, 2).selected?.relation, "this-commit");
+  assert.notEqual(at(first, 2).selected?.fingerprint, at(head, 2).selected?.fingerprint);
+  // A commit no version names, and no unassociated version of the artifact: no selected version.
+  const middle = await listed(base, `/artifacts?scope=${commits[1]}`);
+  assert.equal(at(middle, 2).selected, null);
+  assert.equal(at(middle, 1).selected?.relation, "pr-wide");
+
+  // The newest list names each artifact's last version.
+  const newest = await listed(base, "/artifacts/newest");
+  assert.equal(at(newest, 2).newest.fingerprint, at(head, 2).selected?.fingerprint);
+});
+
+void test("demo html content has source and a previewToken", async (t) => {
+  ownStorage(t);
+  const { base } = await serve(t);
+  const rows = await listed(base, "/artifacts?scope=head");
+  const html = rows.find((row) => row.format === "html");
+  assert.ok(html?.selected);
+  const content = await get(
+    base,
+    `/artifacts/${encodeURIComponent(html.key)}/content?fingerprint=${html.selected.fingerprint}`,
+  );
+  assert.equal(content.format, "html");
+  const source = content.source ?? "";
+  assert.match(source, /^<!doctype html>/i);
+  assert.ok(!/<script/i.test(source));
+  assert.equal(typeof content.previewToken, "string");
+  assert.notEqual(content.previewToken, "");
+
+  const guide = rows.find((row) => row.format === "markdown");
+  assert.ok(guide?.selected);
+  const md = await get(
+    base,
+    `/artifacts/${encodeURIComponent(guide.key)}/content?fingerprint=${guide.selected.fingerprint}`,
+  );
+  assert.match(md.body ?? "", /> \[!NOTE\]/);
+  assert.match(md.body ?? "", /\[\^1\]/);
+});
+
+void test("demo html preview token opens its frame document; a forged one, or one for another change, does not", async (t) => {
+  ownStorage(t);
+  const { base } = await serve(t);
+  const rows = await listed(base, "/artifacts?scope=head");
+  const html = rows.find((row) => row.format === "html");
+  assert.ok(html?.selected);
+  const content = await get(
+    base,
+    `/artifacts/${encodeURIComponent(html.key)}/content?fingerprint=${html.selected.fingerprint}`,
+  );
+  const frame = await fetch(`${base}${PATH}/artifact-frame/${content.previewToken}`);
+  const doc = await frame.text();
+  assert.equal(frame.status, 200, doc);
+  assert.equal(frame.headers.get("content-security-policy"), ARTIFACT_FRAME_CSP);
+  assert.equal(doc, insertFrameHelper(content.source ?? ""));
+  assert.ok(doc.indexOf(FRAME_HELPER_SCRIPT) > 0, "after the doctype");
+  const forged = await fetch(`${base}${PATH}/artifact-frame/${content.previewToken}x`);
+  assert.equal(forged.status, 404, await forged.text());
+  // The change a reset makes in its place is another change: the token names the first.
+  await answer(await post(base, "/demo/reset", {}));
+  const elsewhere = await fetch(`${base}${NEXT_PATH}/artifact-frame/${content.previewToken}`);
+  assert.equal(elsewhere.status, 404, await elsewhere.text());
 });
 
 void test("the same content makes the same commits on every machine", async (t) => {

@@ -888,6 +888,15 @@ describe("SearchPanel", () => {
       }
     });
 
+    // The `?` is the pill's icon: the xs icon square, round, 22x22 (as a text Button it was sm).
+    it("the '?' help pill is the xs round icon button", () => {
+      renderPanel();
+      const help = screen.getByRole("button", { name: "Search syntax help" });
+      expect(help.getAttribute("data-size")).toBe("xs");
+      expect(help.className).toContain("ui-btn--shape_pill");
+      expect(help.querySelector("[data-button-icon]")?.textContent).toBe("?");
+    });
+
     it("Escape closes the path crumb menu before the sheet and restores focus to trigger (item 3)", () => {
       renderPanel();
       const trigger = screen.getByRole("button", { name: /^Search path/ });

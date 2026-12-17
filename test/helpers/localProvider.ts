@@ -128,6 +128,7 @@ export const LOCAL_TEST_COLUMN: ProviderCapabilities = {
   reviewEdits: false,
   commitChecks: false,
   people: false,
+  artifacts: false,
 };
 
 /**
@@ -971,6 +972,14 @@ export const createLocalProvider = ({
       markViewed: async (path, on) => {
         requireCapability(capabilities, "reviewedFiles");
         viewed[path] = on ? "VIEWED" : "UNVIEWED";
+      },
+      artifactsPage: async () => {
+        requireCapability(capabilities, "artifacts");
+        return { kind: "page", items: [], hasNext: false, validator: null };
+      },
+      artifactHistoryPage: async () => {
+        requireCapability(capabilities, "artifacts");
+        return { versions: [], hasNext: false };
       },
       requestReview: async (login) => {
         requested = toggled(requested, login, true);

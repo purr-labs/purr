@@ -76,6 +76,8 @@ const renderMarkdownDiff = (
   headMd: string,
   view: "unified" | "split" = "unified",
   hunks?: DiffResponse["files"][number]["hunks"],
+  // `null`: the head side fails to load.
+  headBlob?: BlobPayload | null,
 ): ReturnType<typeof render> => {
   const diff: DiffResponse = {
     revs: { left: "base111", right: "head222" },
@@ -129,11 +131,96 @@ const renderMarkdownDiff = (
 
   stubBlobFetch({
     "rev=base111": makeBlobPayload(path, "base111", baseMd),
-    "rev=head222": makeBlobPayload(path, "head222", headMd),
+    ...(headBlob === null
+      ? {}
+      : { "rev=head222": headBlob ?? makeBlobPayload(path, "head222", headMd) }),
   });
 
   return render(<DiffPane />, { wrapper });
 };
+
+describe("MarkdownDiffView past the server's size limit", () => {
+  afterEach(() => {
+    cleanup();
+    queryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  // A side that comes back `tooLarge` has no lines to render: the view says so instead.
+  it("says a side past the server's size limit is too large to render", async () => {
+    renderMarkdownDiff("docs/README.md", "# Doc\n", "", "unified", undefined, {
+      owner: "octo",
+      repo: "purr",
+      rev: "head222",
+      oid: "head222",
+      path: "docs/README.md",
+      tooLarge: true,
+      size: 6 * 1024 * 1024,
+    });
+
+    await waitFor(() => expect(screen.getByText("Too large to render here (6.0 MB)")).toBeTruthy());
+    expect(screen.queryByText("Doc")).toBeNull();
+  });
+
+  // The rendered/raw mode is global, so the too-large notice keeps the toggle: a reader in
+  // rendered mode can still switch this file to its raw diff.
+  it("keeps the Rendered/Raw toggle on a too-large side, and Raw shows the raw diff", async () => {
+    const { container } = renderMarkdownDiff(
+      "docs/README.md",
+      "# Doc\n",
+      "",
+      "unified",
+      undefined,
+      {
+        owner: "octo",
+        repo: "purr",
+        rev: "head222",
+        oid: "head222",
+        path: "docs/README.md",
+        tooLarge: true,
+        size: 6 * 1024 * 1024,
+      },
+    );
+
+    await waitFor(() => expect(screen.getByText("Too large to render here (6.0 MB)")).toBeTruthy());
+    fireEvent.click(screen.getByRole("radio", { name: "Raw" }));
+    expect(useUi.getState().markdownDiffMode).toBe("raw");
+    await waitFor(() => {
+      expect(screen.queryByText("Too large to render here (6.0 MB)")).toBeNull();
+      expect(container.querySelector("[data-md-rendered]")).toBeNull();
+      expect(container.textContent).toContain("# Doc");
+    });
+  });
+});
+
+describe("MarkdownDiffView when a side fails to load", () => {
+  afterEach(() => {
+    cleanup();
+    queryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the Rendered/Raw toggle beside the load error, and Raw shows the raw diff", async () => {
+    const { container } = renderMarkdownDiff(
+      "docs/README.md",
+      "# Doc\n",
+      "",
+      "unified",
+      undefined,
+      null,
+    );
+
+    await waitFor(() => expect(screen.getByText(/Couldn't load markdown file/)).toBeTruthy(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "Raw" }));
+    expect(useUi.getState().markdownDiffMode).toBe("raw");
+    await waitFor(() => {
+      expect(screen.queryByText(/Couldn't load markdown file/)).toBeNull();
+      expect(container.textContent).toContain("# Doc");
+    });
+  });
+});
 
 describe("buildMarkdownDiff mermaid fence metadata", () => {
   it("marks mermaid fences with isMermaid/leftIsMermaid while leaving other fences untouched", () => {

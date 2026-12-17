@@ -37,6 +37,9 @@ import type { GitHubSession } from "../src/review.ts";
 import type { SessionEntry } from "../src/sessions.ts";
 import { withLedger } from "./helpers/ledger.ts";
 
+/** A `GET blob` answer within the file view's size limit. */
+type ShownBlob = Extract<BlobPayload, { content: string }>;
+
 /* ------------------------------------------------------------- validators */
 
 void test("requireLineRange: rejects missing/reversed/oversized ranges, accepts a good one", () => {
@@ -335,10 +338,11 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
   // Blob endpoint in PR route
   const blobRes = await fetch(`${pr}/blob?path=src%2Fapp.ts&rev=${midOid}`);
   assert.equal(blobRes.status, 200);
-  const blob = await json<BlobPayload>(blobRes);
+  const blob = await json<ShownBlob>(blobRes);
   assert.equal(blob.lines.length, 3);
   assert.equal(blob.lines[1], "line two");
   assert.equal(blob.binary, false);
+  assert.equal(blob.tooLarge, false, "a file under the limit is shown whole");
 
   // Commit endpoint in PR route
   const commitRes = await fetch(`${pr}/commit?oid=${midOid}`);
@@ -379,7 +383,7 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
     `${base}/api/repos/octo/blamesmoke/blob?path=src%2Fapp.ts&rev=${headOid}`,
   );
   assert.equal(repoBlobRes.status, 200);
-  const repoBlob = await json<BlobPayload>(repoBlobRes);
+  const repoBlob = await json<ShownBlob>(repoBlobRes);
   assert.equal(repoBlob.lines[1], "CHANGED");
 
   // Path traversal, NUL, and empty paths in blob route are rejected with 400

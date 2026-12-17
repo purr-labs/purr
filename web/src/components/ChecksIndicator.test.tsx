@@ -228,4 +228,43 @@ describe("ChecksIndicator", () => {
     // A rooted URL is the server's to judge (purr's own origin: blocked), never loaded as written.
     expect(src).toBeNull();
   });
+
+  it("a footnote click in a check summary stays in the summary: no hash change, the PR stays open", () => {
+    const ref = testRef(1, { repoPath: "o/r" });
+    useUi.setState({ pr: ref, routeSettled: true });
+    queryClient.setQueryData(sessionQuery(ref).queryKey, makeSession({ snapshotId: "snap-1" }));
+    const checkItem = check({ name: "test-run", checkKey: "test-run" });
+    const rollup: ChecksRollupPayload = { overall: "failure", checks: [checkItem] };
+    const annotationsData: CheckAnnotationsPayload = {
+      scope: "head",
+      view: "head0000",
+      head: "head0000",
+      items: [],
+      runs: [
+        {
+          checkKey: "test-run",
+          checkName: "test-run",
+          workflowName: null,
+          checkUrl: "https://github.com/o/r/actions/runs/1",
+          conclusion: "FAILURE",
+          title: null,
+          summary: "see[^1]\n\n[^1]: the note",
+          text: null,
+          annotationCount: 0,
+        },
+      ],
+      truncated: [],
+      loading: false,
+    };
+    const { container } = render(
+      <ChecksIndicator rollup={rollup} annotationsData={annotationsData} />,
+    );
+    fireEvent.mouseEnter(findChip(container));
+    window.location.hash = "";
+    const before = useUi.getState();
+    const link = container.ownerDocument.querySelector("sup a")!;
+    expect(fireEvent.click(link)).toBe(false); // preventDefault was called
+    expect(window.location.hash).toBe("");
+    expect(useUi.getState()).toBe(before);
+  });
 });

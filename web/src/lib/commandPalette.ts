@@ -25,6 +25,7 @@ import {
   openHelpTab,
   openNoteForm,
   setIdentityMenuOpenFor,
+  setInspectorTab,
   setShowDiscoveryHints,
   setShowKeybar,
   showLanding,
@@ -192,6 +193,17 @@ export const STANDALONE_COMMANDS = [
           ? "Open a pull request first"
           : "Wait for this PR's writes to finish",
     run: openActiveIdentityMenu,
+  },
+  {
+    id: "pr.openArtifacts",
+    section: "Global",
+    order: 72,
+    title: "Open artifacts",
+    keywords: ["artifacts", "reports", "documents", "attachments", "inspector"],
+    scope: "pr",
+    // Listed only where the PR's provider serves artifacts, as the Inspector tab is.
+    listed: () => sessionOffers("artifacts"),
+    run: () => setInspectorTab("artifacts"),
   },
   {
     id: "pr.toggleHideReviewed",

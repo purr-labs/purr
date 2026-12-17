@@ -136,6 +136,16 @@ export const sheetRecipe = sva({
           borderTopWidth: "1px",
         },
       },
+      // Near the whole viewport below the toolbar, at a fixed height its content can fill: an
+      // expanded preview (an HTML artifact's frame) rather than a form.
+      large: {
+        popup: {
+          width: "[calc(100vw - 48px)]",
+          maxWidth: "[calc(100vw - 48px)]",
+          height: "[calc(100vh - var(--toolbar-h) - 24px)]",
+          minHeight: "[0]",
+        },
+      },
       review: {
         popup: {
           left: "auto",
@@ -154,7 +164,7 @@ export const sheetRecipe = sva({
   },
 });
 
-export type SheetVariant = "drop" | "help" | "settings" | "review";
+export type SheetVariant = "drop" | "help" | "settings" | "review" | "large";
 export type SheetDismiss = "stack" | "keymap" | "none";
 export type SheetTrap = "manual" | "none";
 

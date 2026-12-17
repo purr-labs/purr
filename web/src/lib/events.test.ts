@@ -26,6 +26,9 @@ import { ensureActing, installPrScope } from "../queries/acting.ts";
 import { authQuery } from "../queries/auth.ts";
 import { setAccountRevision } from "../api.ts";
 import {
+  artifactContentKey,
+  artifactsKey,
+  artifactsNewestKey,
   bootKey,
   identityQueryKey,
   statusKey,
@@ -831,6 +834,18 @@ describe("handleStatusChanged", () => {
 
     expect(handleStatusChanged(JSON.stringify(fixtureRef))).toBe(true);
     expect(client.getQueryState(statusKey(fixtureRef))?.isInvalidated).toBe(true);
+  });
+
+  it("marks an open tab's artifact lists stale, and never a version's content", () => {
+    const client = newClient();
+    useUi.setState({ tabs: [fixtureRef], pr: fixtureRef });
+    const lists = [artifactsNewestKey(fixtureRef), artifactsKey(fixtureRef, "head")];
+    const content = artifactContentKey(fixtureRef, "k1", "AAAAAAAAAAAAAAAAAAAAAA", null);
+    for (const key of [...lists, content]) client.setQueryData(key, {});
+
+    expect(handleStatusChanged(JSON.stringify(fixtureRef))).toBe(true);
+    for (const key of lists) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(content)?.isInvalidated).toBe(false);
   });
 
   it("reads the landing data again when it offers the change, and only then", () => {

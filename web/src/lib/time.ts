@@ -86,6 +86,17 @@ const gmtOffset = (date: Date): string => {
     : `GMT${sign}${hours}:${String(minutes).padStart(2, "0")}`;
 };
 
+/** A calendar date as GitHub writes it, e.g. "Sep 1, 2026". Empty for unparseable input. */
+export const exactDate = (iso: string): string => {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(date);
+};
+
 /**
  * GitHub's exact-time tooltip format, e.g. "Sep 1, 2026, 10:23 AM GMT+0" —
  * the title attribute paired with `relativeTimeLong`'s display text. Empty
@@ -94,11 +105,7 @@ const gmtOffset = (date: Date): string => {
 export const exactTime = (iso: string): string => {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  const datePart = new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
+  const datePart = exactDate(iso);
   const timePart = new Intl.DateTimeFormat("en-US", {
     hour: "numeric",
     minute: "2-digit",

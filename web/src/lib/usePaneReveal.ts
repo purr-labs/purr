@@ -8,22 +8,13 @@ import { useIsFetching, useQueryClient, type QueryClient } from "@tanstack/react
 import { useShallow } from "zustand/react/shallow";
 
 import { ackRequest, LANDING_DEADLINE_MS } from "../navTransaction.ts";
-import { diffKey, rangeViewsKey } from "../queries.ts";
+import { rangeViewsKey } from "../queries.ts";
+import { shownDiffKey } from "../queries/shownDiffKey.ts";
 import { isFetchedScope } from "./scope.ts";
-import { effectiveContext, toast, useUi } from "../store.ts";
+import { toast, useUi } from "../store.ts";
 import { queryLineElement } from "./panels.ts";
 import type { PlaceKeeper } from "./placeKeeper.ts";
 import { whenPresent } from "./whenPresent.ts";
-
-/** `path`'s diff query key for the current scope and context (null outside a PR). */
-const currentDiffKey = (
-  st: ReturnType<typeof useUi.getState>,
-  snapshotId: string,
-  path: string,
-): readonly unknown[] | null =>
-  st.pr === null
-    ? null
-    : diffKey(st.pr, snapshotId, st.scope, path, effectiveContext(st), st.hideWhitespace);
 
 const NO_KEY: readonly unknown[] = ["no-view"];
 
@@ -34,7 +25,7 @@ const NO_KEY: readonly unknown[] = ["no-view"];
  * re-renders when a fetch ends, even one that returned the same data.
  */
 export const useViewFetching = (snapshotId: string, path: string): boolean => {
-  const diff = useUi(useShallow((st) => currentDiffKey(st, snapshotId, path)));
+  const diff = useUi(useShallow((st) => shownDiffKey(st, snapshotId, path)));
   const range = useUi(
     useShallow((st) =>
       st.pr !== null && isFetchedScope(st.scope)
@@ -57,7 +48,7 @@ export const isDiffReady = (
   snapshotId: string,
   path: string,
 ): boolean => {
-  const key = currentDiffKey(useUi.getState(), snapshotId, path);
+  const key = shownDiffKey(useUi.getState(), snapshotId, path);
   if (key === null) return true;
   const qState = queryClient.getQueryState(key);
   return (

@@ -47,6 +47,10 @@ import {
   clonePrefix,
   commentAnchorKey,
   commentAnchorPrefix,
+  artifactContentKey,
+  artifactsKey,
+  artifactsNewestKey,
+  artifactsPrefix,
   commitChecksKey,
   commitChecksPrefix,
   commitDetailKey,
@@ -61,7 +65,9 @@ import {
   dependencyScreenBatchKey,
   dependencyScreensPrefix,
   diffKey,
+  diffBulkKey,
   diffKeyPath,
+  diffPathOfKey,
   diffPrefix,
   excerptKey,
   excerptPrefix,
@@ -350,6 +356,9 @@ describe("Contract 1 hierarchical query key shapes", () => {
       true,
     ]);
     expect(diffKeyPath(diffKey(pr, "snap-1", "head", "file.ts", 3, true))).toBe("file.ts");
+    expect(diffPathOfKey(diffKey(pr, "snap-1", "head", "file.ts", 3, true))).toBe("file.ts");
+    expect(diffPathOfKey(diffBulkKey(pr, "snap-1", "head", ["file.ts"], 3, true))).toBeNull();
+    expect(diffPathOfKey(diffPrefix(pr, "snap-1"))).toBeNull();
     expect(diffPrefix(pr)).toEqual(["pr", "L42", "diff"]);
     expect(diffPrefix(pr, "snap-1")).toEqual(["pr", "L42", "diff", "snap-1"]);
     expect(movesKey(pr, "snap-1", "head")).toEqual([
@@ -992,6 +1001,34 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "checksPrefix",
       key: checksPrefix(pr),
       expectedArea: "checks",
+      expectedPr: "L42",
+      expectedScope: null,
+    },
+    {
+      name: "artifactsNewestKey",
+      key: artifactsNewestKey(pr),
+      expectedArea: "artifacts",
+      expectedPr: "L42",
+      expectedScope: null,
+    },
+    {
+      name: "artifactsKey",
+      key: artifactsKey(pr, "head"),
+      expectedArea: "artifacts",
+      expectedPr: "L42",
+      expectedScope: null,
+    },
+    {
+      name: "artifactsPrefix",
+      key: artifactsPrefix(pr),
+      expectedArea: "artifacts",
+      expectedPr: "L42",
+      expectedScope: null,
+    },
+    {
+      name: "artifactContentKey",
+      key: artifactContentKey(pr, "k1", "fp", null),
+      expectedArea: "artifact-content",
       expectedPr: "L42",
       expectedScope: null,
     },

@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type {
   HighlightPayload,
   HighlightSnippetsBody,
   HighlightSnippetsPayload,
 } from "@purr/api-types";
 
+import { useUi } from "../store.ts";
 import { queryClient } from "../queryClient.ts";
 import { highlightKey, highlightSnippetKey } from "../queries/keys.ts";
 import { SuggestionBody, SuggestionDiff, suggestionRecipe } from "./SuggestionDiff.tsx";
@@ -115,6 +116,24 @@ describe("SuggestionDiff", () => {
     expect(raw.table["& :where(td)"]).toMatchObject({ paddingInline: "3" });
     expect(raw.table).not.toHaveProperty("& td");
     expect(raw.sign).toMatchObject({ paddingInline: "1" });
+  });
+});
+
+describe("SuggestionBody footnotes", () => {
+  it("a footnote click in prose stays in the block: no hash change, the PR stays open", () => {
+    renderWithData(
+      <SuggestionBody
+        incarnation={null}
+        text={"see[^1]\n\n[^1]: the note\n\n```suggestion\nconst better = 1;\n```"}
+        anchor={{ lines: ["const worse = 1;"], firstLine: 1 }}
+      />,
+    );
+    window.location.hash = "";
+    const before = useUi.getState();
+    const ref = document.querySelector("[data-suggestion-prose] sup a")!;
+    expect(fireEvent.click(ref)).toBe(false); // preventDefault was called
+    expect(window.location.hash).toBe("");
+    expect(useUi.getState()).toBe(before);
   });
 });
 

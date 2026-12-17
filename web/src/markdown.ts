@@ -1,4 +1,5 @@
 import MarkdownIt, {
+  type Env,
   type MarkdownIt as MarkdownItInstance,
   type RendererRule,
   type StateBlock,
@@ -55,6 +56,7 @@ addProseSanitizeHook("afterSanitizeAttributes", (node) => {
 
 import { isValidUsername, type WebUrlBuilder } from "@purr/github-refs";
 import { escapeHtml, escapeHtmlWithSwatches, languageForFence } from "@purr/highlight";
+import footnotePlugin from "markdown-it-footnote";
 import { githubPipeline, isLinkedTextToken } from "./lib/githubPipeline.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { isMermaidFenceInfo } from "./lib/mermaid.ts";
@@ -66,9 +68,26 @@ export interface MarkdownFence {
   mermaid?: boolean;
 }
 
+/** One image of a recognised Before/After pair: its rendered source and alt text. */
+export interface MarkdownCompareImage {
+  src: string;
+  alt: string;
+}
+
 export interface MarkdownRendered {
   html: string;
   fences: MarkdownFence[];
+  /**
+   * The document's one Before/After image pair (spec §5.11), with the sources the render gave
+   * them. Only looked for when the block asks (`MarkdownBlockOptions.recognizeCompare`).
+   */
+  compare?: { before: MarkdownCompareImage; after: MarkdownCompareImage };
+  /**
+   * The document holds that one pair, whether or not the render has given both images a source
+   * yet (`compare` waits for both). Known from the first render pass, so the switch is laid out
+   * before the images' sources are.
+   */
+  compareFound?: true;
 }
 
 export type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
@@ -207,6 +226,8 @@ interface RenderEnv {
   resolveImageUrl?: (url: string) => string | null;
   fences?: MarkdownFence[];
   imgNonce?: string;
+  /** The Before/After pair's image tokens, when `comparePairPlugin` found one. */
+  compareImages?: { before: Token; after: Token };
 }
 
 const isRenderEnv = (env: unknown): env is RenderEnv =>
@@ -807,7 +828,222 @@ interface MarkdownParserOptions {
   resolveMention?: (login: string) => string | undefined;
   /** The repository bare `#123` references name (`owner/name`). */
   repo?: string;
+  /** Word a bare user-attachment paragraph as "Video/Attachment · Open on GitHub" (artifacts, §5.5). */
+  labelVideoLinks?: boolean;
+  /** Look for a Before/After image pair (`comparePairPlugin`; artifacts, §5.11). */
+  recognizeCompare?: boolean;
+  /**
+   * Parse `[^1]` footnotes (default on). The rendered file diff turns this off:
+   * it shows each block at its own source lines, where a footnote would link to
+   * a note it never renders as one, and its count-from-the-top number would
+   * change an unchanged line when a ref is added above it.
+   */
+  footnotes?: boolean;
 }
+
+/** A GitHub user-attachment upload's URL. */
+const USER_ATTACHMENT_RE =
+  /^https:\/\/github\.com\/user-attachments\/assets\/[^\s?#]+(?:[?#]\S*)?$/i;
+
+/** An attachment URL whose path names a video. */
+const VIDEO_PATH_RE = /\.(?:mp4|mov|webm)$/i;
+
+/** What a user-attachment video reads as until purr can play it (spec §5.5, milestone 2). */
+export const VIDEO_LINK_TEXT = "Video · Open on GitHub";
+
+/** What any other bare user attachment reads as (spec §5.5). */
+export const ATTACHMENT_LINK_TEXT = "Attachment · Open on GitHub";
+
+/** Whitespace-only text and line breaks, which do not count as a paragraph's content. */
+const isBlankInline = (token: Token): boolean =>
+  token.type === "softbreak" ||
+  token.type === "hardbreak" ||
+  (token.type === "text" && !/\S/.test(token.content));
+
+/**
+ * Words a paragraph that is nothing but one bare user-attachment autolink (linkify or `<…>`, its
+ * text its href): "Video · Open on GitHub" when the URL's path ends in a video extension, else
+ * "Attachment · Open on GitHub". GitHub writes an upload that is not an image as such a
+ * paragraph; an image (`![…](…)`) is never touched, and a URL in running text stays an ordinary
+ * link. The href is kept: purr never embeds the upload.
+ */
+const labelVideoLinksPlugin = (md: MarkdownItInstance): void => {
+  md.core.ruler.push("label_attachment_links", (state: StateCore): void => {
+    const tokens = state.tokens;
+    for (let k = 1; k < tokens.length; k++) {
+      const block = tokens[k]!;
+      if (block.type !== "inline" || tokens[k - 1]!.type !== "paragraph_open") continue;
+      const content = (block.children ?? []).filter((token) => !isBlankInline(token));
+      const [open, text, close, ...more] = content;
+      if (!open || !text || !close || more.length > 0) continue;
+      if (open.type !== "link_open" || text.type !== "text" || close.type !== "link_close")
+        continue;
+      if (open.markup !== "linkify" && open.markup !== "autolink") continue;
+      const href = String(open.attrGet("href") ?? "");
+      if (text.content !== href || !USER_ATTACHMENT_RE.test(href)) continue;
+      const path = new URL(href).pathname;
+      text.content = VIDEO_PATH_RE.test(path) ? VIDEO_LINK_TEXT : ATTACHMENT_LINK_TEXT;
+    }
+  });
+};
+
+/** A heading's or table cell's text, as the compare shapes match it. */
+const compareLabel = (inline: Token | undefined): "before" | "after" | null => {
+  if (inline?.type !== "inline") return null;
+  const text = (inline.children ?? [])
+    .map((child) => (child.type === "text" || child.type === "code_inline" ? child.content : ""))
+    .join("")
+    .trim()
+    .toLowerCase();
+  return text === "before" || text === "after" ? text : null;
+};
+
+const RAW_IMG_RE = /<img\b/i;
+
+/**
+ * The one Markdown image in `tokens`, or null when there is none, more than one, or any raw-HTML
+ * `<img>` (only `![alt](url)` counts, spec §5.11).
+ */
+const soleImage = (tokens: readonly Token[]): Token | null => {
+  let image: Token | null = null;
+  for (const token of tokens) {
+    if (token.type === "html_block" && RAW_IMG_RE.test(token.content)) return null;
+    for (const child of token.children ?? []) {
+      if (child.type === "html_inline" && RAW_IMG_RE.test(child.content)) return null;
+      if (child.type !== "image") continue;
+      if (image !== null) return null;
+      image = child;
+    }
+  }
+  return image;
+};
+
+/** A complete pair the document holds: its two images, or null when its pair is ambiguous. */
+type ComparePair = { before: Token; after: Token } | null;
+
+/**
+ * Finds a Before/After image pair in two shapes (spec §5.11): (a) headings whose text is exactly
+ * "Before" and "After" (any level, case-insensitive), each followed by exactly one image before
+ * the next heading; (b) a table whose header row is exactly `Before | After` with one body row
+ * of one image per cell. Only a complete image pair counts: a heading or table of the shape
+ * without its images (none, a missing, a third or a raw-HTML one) is just a heading or a table,
+ * and neither matches nor cancels another pair. Exactly one complete pair, or nothing: two
+ * complete pairs (a heading pair and a table, more than one complete Before or After heading, or
+ * a table with more than one row of images) mean no pair. A `Before | After` table's images are
+ * the table's own, never counted in the heading section around it. The two image
+ * tokens go into the env; the render then gives them their final sources (`imageRule`), which
+ * `renderComment` reads. Runs on the parse the render already does, never a second one.
+ */
+const comparePairPlugin = (md: MarkdownItInstance): void => {
+  md.core.ruler.push("compare_pair", (state: StateCore): void => {
+    const tokens = state.tokens;
+    const shapes: ComparePair[] = [];
+    // The tokens of every `Before | After` table, complete or not: its images are the table's,
+    // never a heading section's.
+    const inShapeTable = new Set<Token>();
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i]!.type !== "table_open") continue;
+      let close = i + 1;
+      while (close < tokens.length && tokens[close]!.type !== "table_close") close++;
+      const table = tokens.slice(i + 1, close);
+      const headCells = [];
+      const rows: Token[][][] = [];
+      let section: "head" | "body" | null = null;
+      for (let k = 0; k < table.length; k++) {
+        const cell = table[k]!;
+        if (cell.type === "thead_open") section = "head";
+        else if (cell.type === "tbody_open") section = "body";
+        else if (cell.type === "tr_open" && section === "body") rows.push([]);
+        else if (cell.type === "th_open" && section === "head") headCells.push(table[k + 1]);
+        else if (cell.type === "td_open" && section === "body") {
+          rows[rows.length - 1]?.push([table[k + 1]!]);
+        }
+      }
+      const shaped =
+        headCells.length === 2 &&
+        compareLabel(headCells[0]) === "before" &&
+        compareLabel(headCells[1]) === "after";
+      if (shaped) {
+        for (const t of table) inShapeTable.add(t);
+        // Complete when every body cell holds its one image: one row is a pair, more are
+        // several pairs (ambiguous). A table missing any image is just a table.
+        const images = rows.map((cells) =>
+          cells.length === 2 ? [soleImage(cells[0]!), soleImage(cells[1]!)] : [null, null],
+        );
+        const [row, ...more] = images;
+        if (row && images.every(([before, after]) => before !== null && after !== null)) {
+          shapes.push(more.length === 0 ? { before: row[0]!, after: row[1]! } : null);
+        }
+      }
+      i = close;
+    }
+    // The images of the complete Before and After heading sections.
+    const headings: { before: Token[]; after: Token[] } = { before: [], after: [] };
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i]!.type !== "heading_open") continue;
+      const label = compareLabel(tokens[i + 1]);
+      if (label === null) continue;
+      let end = i + 3;
+      while (end < tokens.length && tokens[end]!.type !== "heading_open") end++;
+      const image = soleImage(tokens.slice(i + 3, end).filter((t) => !inShapeTable.has(t)));
+      if (image !== null) headings[label].push(image);
+    }
+    const { before, after } = headings;
+    if (before.length > 0 && after.length > 0) {
+      shapes.push(
+        before.length === 1 && after.length === 1 ? { before: before[0]!, after: after[0]! } : null,
+      );
+    }
+    const [pair, ...others] = shapes;
+    if (pair && others.length === 0 && isRenderEnv(state.env)) state.env.compareImages = pair;
+  });
+};
+
+/**
+ * Footnote ids follow GitHub's body_html shape, `user-content-fn-<n>-<doc>` and
+ * `user-content-fnref-<n>-<doc>[:m]`, where `<doc>` is per rendered document.
+ * Every comment and artifact on a page is its own document, so a bare `fn1`
+ * would make the second block's `[^1]` jump to the first block's note.
+ *
+ * Unlike GitHub's random suffix, `<doc>` is deterministic: the caller's own
+ * (`RenderedMarkdown` passes a `useId`), else a hash of the source. A random one
+ * would make equal renders differ, and callers memoise on the output string, so
+ * a re-render would reset the block's DOM for nothing.
+ *
+ * The plugin builds each id as `fn<name>` / `fnref<name>`, so the
+ * `user-content-` prefix is added to the plugin's own output (the footnote text
+ * itself is untouched).
+ */
+const normalizeFootnoteDocId = (raw: string): string => raw.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** FNV-1a of `text`, in base 36. */
+const hashFootnoteDocId = (text: string): string => {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return hash.toString(36);
+};
+
+const prefixFootnoteIds = (md: MarkdownItInstance): void => {
+  md.core.ruler.push("footnote_doc_id", (state: StateCore): void => {
+    const given =
+      typeof state.env.docId === "string" ? normalizeFootnoteDocId(state.env.docId) : "";
+    state.env.docId = given === "" ? hashFootnoteDocId(state.src) : given;
+  });
+  md.renderer.rules.footnote_anchor_name = (tokens, idx, _options, env) => {
+    const meta: unknown = tokens[idx]?.meta;
+    const id = typeof meta === "object" && meta !== null && "id" in meta ? Number(meta.id) : 0;
+    const doc: unknown = env?.docId;
+    return `-${String(id + 1)}-${typeof doc === "string" ? doc : ""}`;
+  };
+  for (const name of ["footnote_ref", "footnote_open", "footnote_anchor"]) {
+    const original = md.renderer.rules[name];
+    if (!original) continue;
+    md.renderer.rules[name] = (...args) =>
+      original(...args).replace(/\b(id|href)="(#?)(fn(?:ref)?-)/g, '$1="$2user-content-$3');
+  }
+};
 
 export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownItInstance => {
   const isFileMode = options.mode === "file";
@@ -876,23 +1112,28 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
   // Task lists (- [ ] / - [x])
   md.use(taskListPlugin);
 
-  if (isFileMode) {
-    md.renderer.rules.alert_open = (tokens, idx) =>
-      `<div class="markdown-alert markdown-alert-${tokens[idx]!.info}">`;
-    md.renderer.rules.alert_close = () => "</div>\n";
-    md.renderer.rules.paragraph_close = (tokens, idx, renderOptions, _env, self) => {
-      const meta = tokens[idx]?.meta;
-      if (isAlertTokenMeta(meta) && meta.inAlert) {
-        return "</p>";
-      }
-      return self.renderToken(tokens, idx, renderOptions);
-    };
+  // GitHub alerts (`> [!NOTE]`) and footnotes render in both modes, as on GitHub.
+  md.renderer.rules.alert_open = (tokens, idx) =>
+    `<div class="markdown-alert markdown-alert-${tokens[idx]!.info}">`;
+  md.renderer.rules.alert_close = () => "</div>\n";
+  md.renderer.rules.paragraph_close = (tokens, idx, renderOptions, _env, self) => {
+    const meta = tokens[idx]?.meta;
+    if (isAlertTokenMeta(meta) && meta.inAlert) {
+      return "</p>";
+    }
+    return self.renderToken(tokens, idx, renderOptions);
+  };
 
+  if (isFileMode) {
     md.use(frontMatterPlugin);
-    md.use(githubAlertsPlugin);
   } else {
     // Headings close in comment mode: don't emit trailing \n
     md.renderer.rules.heading_close = (tokens, idx) => `</${tokens[idx]!.tag}>`;
+  }
+  md.use(githubAlertsPlugin);
+  if (options.footnotes !== false) {
+    md.use(footnotePlugin);
+    prefixFootnoteIds(md);
   }
 
   // Apply GitHub pipeline decorations (emojis, autolinks, and in comment mode issue/PR refs & mentions)
@@ -906,6 +1147,8 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
   if (isFileMode) {
     md.use(headingSlugsPlugin);
   }
+  if (options.labelVideoLinks) labelVideoLinksPlugin(md);
+  if (options.recognizeCompare) comparePairPlugin(md);
 
   return md;
 };
@@ -918,12 +1161,14 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
  *   2. decorate (githubPipeline plugin) -> untrusted HTML
  *   3. sanitize (sanitizeHtml) LAST -> safe HTML
  */
-export const markdown = (
+const renderComment = (
   text: string,
+  footnoteDocId: string | undefined,
   resolveUrl?: (login: string) => string | undefined,
   resolveImageUrl?: (url: string) => string | null,
   repo?: string,
   webUrl?: WebUrlBuilder,
+  blockOptions: MarkdownBlockOptions = {},
 ): MarkdownRendered => {
   if (!text) return { html: "", fences: [] };
 
@@ -933,10 +1178,23 @@ export const markdown = (
     resolveUrl ?? ((login: string) => resolveMentionUrl(login, NO_PARTICIPANT_KINDS, webUrl));
   const fences: MarkdownFence[] = [];
   const imgNonce = `${++parserImgNonceSeq}-${Math.random().toString(36).slice(2)}`;
-  const md = createMarkdownParser({ mode: "comment", webUrl, resolveMention, repo });
+  const md = createMarkdownParser({
+    mode: "comment",
+    webUrl,
+    resolveMention,
+    repo,
+    labelVideoLinks: blockOptions.labelVideoLinks,
+    recognizeCompare: blockOptions.recognizeCompare,
+  });
   // Raw-HTML decoration rides the sanitizer's element walk (see
   // `decorateRawElement`), so there is no second parse of the document here.
-  const untrustedHtml = md.render(text, { resolveImageUrl, fences, imgNonce });
+  const env: Env & RenderEnv = {
+    resolveImageUrl,
+    fences,
+    imgNonce,
+    docId: footnoteDocId,
+  };
+  const untrustedHtml = md.render(text, env);
   activeParserImgNonce = imgNonce;
   try {
     // Trimmed: markdown-it terminates every block with a newline, so the result
@@ -946,11 +1204,74 @@ export const markdown = (
     const html = sanitizeHtml(untrustedHtml, (element) =>
       decorateRawElement(element, resolveImageUrl, resolveMention, undefined, false),
     ).trim();
-    return { html, fences };
+    if (env.compareImages === undefined) return { html, fences };
+    const compare = comparePairOf(env.compareImages);
+    return compare
+      ? { html, fences, compare, compareFound: true }
+      : { html, fences, compareFound: true };
   } finally {
     activeParserImgNonce = null;
   }
 };
+
+/**
+ * The pair's images as the render left them: `imageRule` has set each token's final source, or
+ * removed it for an image the view doesn't show (blocked, not yet judged, a refused scheme), in
+ * which case there is no compare.
+ */
+const comparePairOf = (
+  images: RenderEnv["compareImages"],
+): MarkdownRendered["compare"] | undefined => {
+  const before = images?.before.attrGet("src");
+  const after = images?.after.attrGet("src");
+  if (!images || typeof before !== "string" || typeof after !== "string" || !before || !after) {
+    return undefined;
+  }
+  return {
+    before: { src: before, alt: String(images.before.attrGet("alt") ?? "") },
+    after: { src: after, alt: String(images.after.attrGet("alt") ?? "") },
+  };
+};
+
+/** How one surface's blocks differ from a comment's. */
+export interface MarkdownBlockOptions {
+  /** See `MarkdownParserOptions.labelVideoLinks`. */
+  labelVideoLinks?: boolean;
+  /** See `MarkdownParserOptions.recognizeCompare`; the result's `compare`. */
+  recognizeCompare?: boolean;
+}
+
+/**
+ * Renders one block of content on a page (a comment, a suggestion's prose, a
+ * check's output, an artifact) as safe HTML. `footnoteDocId` names that block's
+ * footnote ids, so two blocks on one page never share one: pass the id from
+ * `useFootnoteBlock` (stable per mounted block). It is required, so a new
+ * caller cannot silently fall back to ids named by the source.
+ */
+export const markdownBlock = (
+  text: string,
+  footnoteDocId: string,
+  resolveUrl?: (login: string) => string | undefined,
+  resolveImageUrl?: (url: string) => string | null,
+  repo?: string,
+  webUrl?: WebUrlBuilder,
+  blockOptions?: MarkdownBlockOptions,
+): MarkdownRendered =>
+  renderComment(text, footnoteDocId, resolveUrl, resolveImageUrl, repo, webUrl, blockOptions);
+
+/**
+ * `markdownBlock` for a render with no block identity (tests, one-off string
+ * conversion): footnote ids are named by a hash of the source, so two equal
+ * sources share ids. Never use it where a rendered result is shown on a page;
+ * the production-source census (`scopeCensus.test.ts`) enforces that.
+ */
+export const markdown = (
+  text: string,
+  resolveUrl?: (login: string) => string | undefined,
+  resolveImageUrl?: (url: string) => string | null,
+  repo?: string,
+  webUrl?: WebUrlBuilder,
+): MarkdownRendered => renderComment(text, undefined, resolveUrl, resolveImageUrl, repo, webUrl);
 
 const createFileImageResolver = (
   options?: MarkdownFileOptions,
@@ -1005,7 +1326,7 @@ const isPureFormattedInline = (inlineToken: Token): boolean => {
 export const createMarkdownFileRenderer = (
   options?: MarkdownFileOptions,
 ): MarkdownFileTokenRenderer => {
-  const md = createMarkdownParser({ mode: "file" });
+  const md = createMarkdownParser({ mode: "file", footnotes: false });
   const resolveImageUrl = createFileImageResolver(options);
   const sanitizeWithFileDecorations = (untrustedHtml: string, imgNonce: string): string => {
     activeParserImgNonce = imgNonce;

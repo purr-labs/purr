@@ -11,6 +11,10 @@ const emptyStateRecipe = cva({
     gap: "2",
     color: "text.muted",
     fontSize: "caption",
+    // A server message can carry a full oid or a long path; it wraps in a narrow pane. It
+    // inherits, so a message a caller wraps in its own <span> wraps too. Buttons keep their words
+    // whole regardless: the button recipe is `whiteSpace: nowrap`.
+    overflowWrap: "anywhere",
   },
   variants: {
     compact: {

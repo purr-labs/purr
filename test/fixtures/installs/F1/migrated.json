@@ -398,7 +398,8 @@
           "assignees": true,
           "reviewEdits": true,
           "commitChecks": true,
-          "people": true
+          "people": true,
+          "artifacts": true
         },
         "providerName": "GitHub"
       },
@@ -424,7 +425,8 @@
         "assignees": true,
         "reviewEdits": true,
         "commitChecks": true,
-        "people": true
+        "people": true,
+        "artifacts": true
       },
       "connection": "github",
       "statusPolled": true

@@ -3,7 +3,7 @@ import { escapeHtml } from "@purr/highlight";
 
 import { webUrl } from "@purr/github-refs";
 
-import { markdown as renderMarkdown, markdownFile } from "./markdown.ts";
+import { markdown as renderMarkdown, markdownBlock, markdownFile } from "./markdown.ts";
 import { parseHash } from "./lib/hash.ts";
 import { useUi } from "./store.ts";
 
@@ -894,5 +894,163 @@ describe("markdown", () => {
       expect(html).toContain("@octocat fixed #187 (cli/cli#9)");
       expect(html).not.toContain("mention-link");
     });
+  });
+});
+
+describe("comment markdown parity with file mode", () => {
+  it("comment mode renders GitHub alerts", () => {
+    const { html } = renderMarkdown("> [!NOTE]\n> hi");
+    expect(html).toContain('class="markdown-alert markdown-alert-note"');
+    expect(html).not.toContain("[!NOTE]");
+  });
+
+  it("file mode still renders GitHub alerts", () => {
+    expect(markdownFile("> [!WARNING]\n> hi").html).toContain("markdown-alert-warning");
+  });
+
+  it("footnotes follow GitHub's fn-<n>-<doc> shape, with in-page links and no target", () => {
+    const { html } = renderMarkdown("a[^1]\n\n[^1]: b");
+    const doc = /id="user-content-fn-1-([a-z0-9]+)"/.exec(html)?.[1];
+    expect(doc).toBeDefined();
+    expect(html).toContain(`id="user-content-fnref-1-${doc}"`);
+    expect(html).toMatch(new RegExp(`href="#user-content-fn-1-${doc}"(?![^>]*target)`));
+    expect(html).toMatch(new RegExp(`href="#user-content-fnref-1-${doc}"(?![^>]*target)`));
+  });
+
+  it("footnote ids are named by the caller's document id, else by the source", () => {
+    const text = "a[^1]\n\n[^1]: b";
+    const idsOf = (html: string) =>
+      [...html.matchAll(/id="(user-content-fn[^"]*)"/g)].map((m) => m[1]);
+    const withDoc = (doc: string) => idsOf(markdownBlock(text, doc).html);
+    expect(withDoc("r1")).toEqual(["user-content-fnref-1-r1", "user-content-fn-1-r1"]);
+    expect(withDoc("_R_2_")).toEqual(["user-content-fnref-1-r2", "user-content-fn-1-r2"]);
+    // Deterministic: the same render is the same string, so callers' memoisation holds.
+    expect(renderMarkdown(text).html).toBe(renderMarkdown(text).html);
+    expect(idsOf(renderMarkdown(text).html)).not.toEqual(
+      idsOf(renderMarkdown("x[^1]\n\n[^1]: y").html),
+    );
+  });
+
+  it("footnotes render in file mode too, with no target", () => {
+    const { html } = markdownFile("a[^1]\n\n[^1]: b");
+    expect(html).toMatch(/id="user-content-fn-1-[a-z0-9]+"/);
+    expect(html).toMatch(/href="#user-content-fn-1-[a-z0-9]+"(?![^>]*target)/);
+  });
+
+  it("a second reference to a footnote keeps its sub-id", () => {
+    const { html } = renderMarkdown("a[^1] b[^1]\n\n[^1]: c");
+    expect(html).toMatch(/id="user-content-fnref-1-[a-z0-9]+:1"/);
+    expect(html).toMatch(/href="#user-content-fnref-1-[a-z0-9]+:1"/);
+  });
+
+  it("a footnote body is sanitised", () => {
+    const { html } = renderMarkdown("a[^1]\n\n[^1]: <script>x</script>");
+    expect(html).not.toContain("<script");
+  });
+
+  it("an ordinary in-page link in a comment still opens a new tab", () => {
+    expect(renderMarkdown("[x](#top)").html).toContain('target="_blank"');
+  });
+
+  it("an in-page link to a non-footnote id keeps its target", () => {
+    for (const id of [
+      "user-content-fnx",
+      "user-content-fn1",
+      "user-content-fn-abcdefgh-1",
+      "user-content-fn-1",
+      "user-content-fn-1-",
+      "user-content-fn-1-ABCD",
+      "user-content-fn-1-abcd:x",
+      "user-content-fn-1-abcd-2",
+    ]) {
+      expect(renderMarkdown(`[x](#${id})`).html, id).toContain('target="_blank"');
+    }
+  });
+
+  it("only footnote-shaped ids survive in raw HTML, beyond the existing user-content slugs", () => {
+    const html = renderMarkdown(
+      [
+        '<p id="user-content-fn-3-abcd1234">a</p>',
+        '<p id="user-content-fnref-3-abcd1234:2">b</p>',
+        '<p id="user-content-fn-3-abcd1234:x">c</p>',
+        '<p id="user-content-fn-3-abcd1234:">d</p>',
+        '<p id="user-content-fn-3:1">e</p>',
+        '<p id="fn-3-abcd1234">f</p>',
+        '<p id="fnref-3-abcd1234">g</p>',
+        '<p id="user-content-fn-3-abcd1234 x">h</p>',
+        '<p id="user-content-fn-3-ABCD1234:1">i</p>',
+        '<p id="user-content-fn-abcd1234-3:1">j</p>',
+        '<p id="body">k</p>',
+      ].join("\n"),
+    ).html;
+    expect(html).toContain('id="user-content-fn-3-abcd1234"');
+    expect(html).toContain('id="user-content-fnref-3-abcd1234:2"');
+    for (const bad of [
+      "1234:x",
+      '1234:"',
+      "fn-3:1",
+      'id="fn-',
+      'id="fnref-',
+      "1234 x",
+      "ABCD1234",
+      "abcd1234-3:1",
+      'id="body"',
+    ])
+      expect(html, bad).not.toContain(bad);
+  });
+});
+
+describe("user-attachment links (artifacts)", () => {
+  const asset = "https://github.com/user-attachments/assets/0f1e2d3c-aaaa-bbbb-cccc-123456789abc";
+  const label = (text: string): string =>
+    markdownBlock(text, "doc", undefined, undefined, undefined, undefined, {
+      labelVideoLinks: true,
+    }).html;
+
+  it("an image of an asset renders as an <img>, not relabelled", () => {
+    const html = label(`![](${asset})`);
+    expect(html).toContain("<img");
+    expect(html).not.toContain("Open on GitHub");
+  });
+
+  it("a bare-paragraph asset with no extension reads 'Attachment · Open on GitHub'", () => {
+    for (const text of [asset, `<${asset}>`, `Intro\n\n  ${asset}  \n\nOutro`]) {
+      const html = label(text);
+      expect(html).toContain(`<a href="${asset}"`);
+      expect(html).toContain(">Attachment · Open on GitHub</a>");
+      expect(html).not.toContain("Video · Open on GitHub");
+    }
+  });
+
+  it("a bare-paragraph video asset reads 'Video · Open on GitHub'", () => {
+    for (const url of [`${asset}.mp4`, `${asset}.MOV`, `${asset}.webm`]) {
+      for (const text of [url, `<${url}>`]) {
+        const html = label(text);
+        expect(html).toContain(`href="${url}"`);
+        expect(html).toContain(">Video · Open on GitHub</a>");
+        expect(html).not.toContain("<video");
+      }
+    }
+  });
+
+  it("an asset URL in running text stays a plain link with its URL as text", () => {
+    for (const url of [asset, `${asset}.mp4`]) {
+      const html = label(`see ${url} here`);
+      expect(html).toContain(`>${url}</a>`);
+      expect(html).not.toContain("Open on GitHub");
+    }
+  });
+
+  it("keeps an author's own link words and other hosts", () => {
+    expect(label(`[the demo](${asset})`)).toContain(">the demo</a>");
+    expect(label("https://example.com/user-attachments/assets/abc.mp4")).not.toContain(
+      "Open on GitHub",
+    );
+  });
+
+  it("comments are unchanged: the bare link reads as its URL", () => {
+    const html = markdownBlock(asset, "doc").html;
+    expect(html).toContain(`>${asset}</a>`);
+    expect(html).not.toContain("Open on GitHub");
   });
 });

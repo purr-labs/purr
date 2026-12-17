@@ -246,6 +246,14 @@
   --find-current-bg: color-mix(in srgb, var(--accent) 33%, var(--bg));
 }
 
+/* The Canvas colours Chrome paints behind an HTML artifact's frame whose used colour scheme
+   differs from the frame element's (spec §5.6). purr paints them itself, so every engine shows
+   what Chrome shows; they belong to the artifact's scheme, not purr's theme, so one value each. */
+:root {
+  --frame-canvas-light: #ffffff;
+  --frame-canvas-dark: #121212;
+}
+
 /* Shared loader and chip-cluster spacing tokens */
 :root {
   --loading-gap: 8px;

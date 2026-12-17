@@ -740,6 +740,12 @@ export interface UiState extends PrSnapshot {
   conversationFocusNonce: number;
   /** Set by "Show" on a failed conversation comment; consumed and cleared on focus. */
   conversationReplyFocusRequest: boolean;
+  /**
+   * The artifact a Conversation card row asked the Artifacts tab to open, with the PR it was asked
+   * on (a panel for another PR ignores and clears it); the tab consumes it once its list answers,
+   * then clears it.
+   */
+  artifactsOpenRequest: { locator: string; key: string } | null;
   /** The Notes panel — global like the PR selector, not per-tab UI state. */
   notesPanelOpen: boolean;
   /** The diff-search panel — global like the Notes panel, not per-tab UI state. */
@@ -775,6 +781,8 @@ export interface UiState extends PrSnapshot {
   toast: ToastState | null;
   /** Whether to show CI annotations directly in the diff; persisted, default true. */
   showCiAnnotations: boolean;
+  /** Whether an HTML artifact opens in Preview, running its scripts; persisted globally, default false. */
+  artifactPreviewByDefault: boolean;
   /** Whether to show dependency insights in the diff; persisted, default true. */
   showDependencyInsights: boolean;
   /** Rendered vs raw diff mode for Markdown files; persisted, applies globally. */
@@ -1217,6 +1225,7 @@ export const useUi = create<UiState>(() => ({
   modalOpenerFallback: null,
   conversationFocusNonce: 0,
   conversationReplyFocusRequest: false,
+  artifactsOpenRequest: null,
   notesPanelOpen: false,
   searchPanelOpen: false,
   find: {},
@@ -1231,6 +1240,7 @@ export const useUi = create<UiState>(() => ({
   searchCtx: initialSearchCtx(),
   toast: null,
   showCiAnnotations: readGlobal().showCiAnnotations ?? true,
+  artifactPreviewByDefault: saved.artifactPreviewByDefault ?? false,
   showDependencyInsights: readGlobal().showDependencyInsights ?? true,
   markdownDiffMode: initialMarkdownDiffMode(),
   svgDiffMode: initialSvgDiffMode(),
@@ -3096,6 +3106,19 @@ export const toggleConversation = (): void => {
   });
 };
 
+/** Opens the Artifacts tab on the artifact `key` (the tab consumes the key once). */
+export const openArtifact = (key: string): void => {
+  const pr = useUi.getState().pr;
+  if (pr === null) return;
+  useUi.setState({ artifactsOpenRequest: { locator: pr.locator, key } });
+  setInspectorTab("artifacts");
+};
+
+/** The Artifacts tab has consumed (or cannot find) the key `openArtifact` set. */
+export const clearArtifactsOpenKey = (): void => {
+  useUi.setState({ artifactsOpenRequest: null });
+};
+
 /**
  * Sets the active tab on the Inspector and ensures it is open.
  */
@@ -3959,6 +3982,12 @@ export const setShowKeybar = (showKeybar: boolean): void => {
   if (useUi.getState().showKeybar === showKeybar) return;
   useUi.setState({ showKeybar });
   persistGlobal({ showKeybar });
+};
+
+export const setArtifactPreviewByDefault = (artifactPreviewByDefault: boolean): void => {
+  if (useUi.getState().artifactPreviewByDefault === artifactPreviewByDefault) return;
+  useUi.setState({ artifactPreviewByDefault });
+  persistGlobal({ artifactPreviewByDefault });
 };
 
 export const setShowDiscoveryHints = (showDiscoveryHints: boolean): void => {

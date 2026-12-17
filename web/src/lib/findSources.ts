@@ -204,7 +204,7 @@ export const matchExists = (
     {
       path: file.path,
       hunks: file.hunks ?? [],
-      lines: file.blob?.lines,
+      lines: file.blob && !file.blob.tooLarge ? file.blob.lines : undefined,
       whitespace: file.whitespace,
       renderedFind: file.renderedFind,
     },
@@ -227,7 +227,7 @@ export const findFilesOf = (sources: FindSources): { files: FindFile[]; notLoade
     files.push({
       path: s.path,
       hunks: s.hunks ?? [],
-      lines: s.blob?.lines,
+      lines: s.blob && !s.blob.tooLarge ? s.blob.lines : undefined,
       whitespace: s.whitespace,
       renderedFind: s.renderedFind,
     });

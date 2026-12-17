@@ -21,6 +21,7 @@ import { Toolbar } from "./components/Toolbar.tsx";
 import { ReviewBar } from "./components/ReviewBar.tsx";
 import { Help } from "./components/Help.tsx";
 import { InboxPanel } from "./components/InboxPanel.tsx";
+import { Inspector } from "./components/Inspector.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
 import { COMMAND_HANDLERS, filterPaletteCommands } from "./lib/commandPalette.ts";
 import { useUi } from "./store.ts";
@@ -32,6 +33,8 @@ import {
   capabilitiesWith,
   emptyAnnotations,
   fixtureRef,
+  makeArtifact,
+  makeArtifactsPayload,
   makeAuth,
   makeComment,
   makeReview,
@@ -218,6 +221,20 @@ const ROWS: Row[] = [
       renderWithData(<InboxPanel />, { session, review });
     },
     surface: () => screen.queryAllByRole("button", { name: "Pending" }),
+  },
+  {
+    capability: "artifacts",
+    // The Inspector's tab and the palette's "Open artifacts".
+    render: (capabilities) => {
+      const session = makeSession({ capabilities });
+      queryClient.setQueryData(sessionKey(fixtureRef), session);
+      renderWithData(<Inspector width={320} />, {
+        session,
+        artifacts: { newest: makeArtifactsPayload([makeArtifact()]) },
+      });
+    },
+    surface: () => screen.queryAllByRole("tab", { name: /Artifacts/ }),
+    commands: { query: "artifacts", ids: ["pr.openArtifacts"] },
   },
   {
     capability: "draftState",

@@ -58,12 +58,17 @@ import {
   type LocalReviewWrites,
   type LocalSource,
   type NewComment,
+  type ArtifactSelection,
+  type ProviderArtifact,
+  type ProviderArtifactVersion,
 } from "../operations.ts";
 import { createDemoDependencyInsight } from "./dependencySample.ts";
 import { demoRepository, shownIn, type DemoRepository } from "./repository.ts";
 import {
   discoverDemoScenarios,
   demoScenariosDir,
+  type DemoArtifact,
+  type DemoArtifactVersion,
   type DemoPlace,
   type DemoScenario,
   type DemoSeededComment,
@@ -79,7 +84,8 @@ export const DEMO_NUMBER = 1;
  * The demo's column: reviews batch and comments take reactions. Nothing else a GitHub host
  * offers is here: no merge box (the demo merges through its own `merge` operation), Viewed
  * flags, queues, auto-merge, stacks, CI annotations, branch updates, drafts, uploads, review
- * requests, assignees, review edits, per-commit checks or people.
+ * requests, assignees, review edits, per-commit checks or people. It does read PR artifacts,
+ * which a scenario writes.
  */
 export const DEMO_COLUMN: ProviderCapabilities = {
   reviewedFiles: false,
@@ -100,6 +106,7 @@ export const DEMO_COLUMN: ProviderCapabilities = {
   reviewEdits: false,
   commitChecks: false,
   people: false,
+  artifacts: true,
 };
 
 /**
@@ -350,6 +357,57 @@ export interface DemoProviderOptions {
   /** Where the scenarios are read from (`demoScenariosDir`, when not given). */
   readonly scenariosDir?: string;
 }
+
+/** The commit a version is for, among the change's commits (oldest first); null: the whole PR. */
+const commitOidOf = (version: DemoArtifactVersion, oids: readonly string[]): string | null =>
+  version.commit === null ? null : (oids[version.commit] ?? null);
+
+/**
+ * The version `selection` reads, by GitHub's rule: all asks the last; a commit asks the last
+ * version made for it, else the last made for no commit, else nothing.
+ */
+const selectedVersion = (
+  artifact: DemoArtifact,
+  selection: ArtifactSelection,
+  oids: readonly string[],
+): number | null => {
+  const last = artifact.versions.length - 1;
+  if (selection === "all") return last;
+  const oidAt = (index: number): string | null => {
+    const version = artifact.versions[index];
+    return version === undefined ? null : commitOidOf(version, oids);
+  };
+  const indexes = artifact.versions.map((_, index) => index);
+  return (
+    indexes.findLast((index) => oidAt(index) === selection.commit) ??
+    indexes.findLast((index) => artifact.versions[index]?.commit === null) ??
+    null
+  );
+};
+
+/** The artifact as of its version at `index`. */
+const artifactOf = (
+  artifact: DemoArtifact,
+  index: number,
+  oids: readonly string[],
+): ProviderArtifact => {
+  const first = artifact.versions[0];
+  const version = artifact.versions[index];
+  if (first === undefined || version === undefined) throw new Error("no such artifact version");
+  return {
+    id: artifact.id,
+    number: artifact.number,
+    format: artifact.format,
+    name: artifact.name,
+    body: version.body,
+    commitOid: commitOidOf(version, oids),
+    creator: { login: first.author, isBot: false },
+    updatedBy: { login: version.author, isBot: false },
+    createdAt: first.at,
+    updatedAt: version.at,
+    webUrl: null,
+  };
+};
 
 /** A scenario's active change: the highest-numbered one with stored state, else the first. */
 const activeNumber = (scenario: DemoScenario): number =>
@@ -858,6 +916,31 @@ const openDemoChange = async (
     },
     markViewed: async () => {
       requireCapability(capabilities, "reviewedFiles");
+    },
+    artifactsPage: async (selection) => {
+      requireCapability(capabilities, "artifacts");
+      const oids = await commits(head());
+      const items: ProviderArtifact[] = [];
+      for (const artifact of scenario.artifacts) {
+        const picked = selectedVersion(artifact, selection, oids);
+        if (picked !== null) items.push(artifactOf(artifact, picked, oids));
+      }
+      return { kind: "page", items, hasNext: false, validator: null };
+    },
+    artifactHistoryPage: async (artifactNumber) => {
+      requireCapability(capabilities, "artifacts");
+      const artifact = scenario.artifacts.find((candidate) => candidate.number === artifactNumber);
+      if (artifact === undefined) return { versions: [], hasNext: false };
+      const oids = await commits(head());
+      const versions = artifact.versions.map((version, index): ProviderArtifactVersion => ({
+        version: index + 1,
+        name: artifact.name,
+        body: version.body,
+        commitOid: commitOidOf(version, oids),
+        createdAt: version.at,
+        author: { login: version.author, isBot: false },
+      }));
+      return { versions: versions.toReversed(), hasNext: false };
     },
     // The demo has no merge box: it merges through its own `merge` operation.
     mergeGate: async () => {

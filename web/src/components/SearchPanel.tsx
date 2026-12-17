@@ -42,7 +42,7 @@ import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useCommitDetail, useSearch, useSession } from "../queries.ts";
 import { SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
 import { css, sva } from "styled-system/css";
-import { Button, Kbd, Segmented, Sheet, SheetKeys, Text } from "@/ui";
+import { Button, IconButton, Kbd, Segmented, Sheet, SheetKeys, Text } from "@/ui";
 import { formatChord, matchesShortcut, shortcutText } from "../lib/shortcuts.ts";
 import { CommitIcon, FileIcon, FolderIcon } from "./icons.tsx";
 import { LoadingLine } from "./Spinner.tsx";
@@ -945,15 +945,14 @@ export const SearchPanel = (): ReactNode => {
           layer="popover"
           content="Case-insensitive substring by default. Wrap in /regex/ for a case-sensitive JavaScript regex, /regex/i for case-insensitive — the same in every mode."
         >
-          <Button
+          <IconButton
             variant="ghost"
             size="xs"
             shape="pill"
             tabIndex={0}
             aria-label="Search syntax help"
-          >
-            ?
-          </Button>
+            icon="?"
+          />
         </Tooltip>
       </div>
       <div className={searchLinesClass}>

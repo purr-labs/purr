@@ -1014,18 +1014,28 @@ export interface BlameLine {
 }
 
 /** The GET .../blob response: full file content at an arbitrary commit/rev. */
-export interface BlobPayload {
+/**
+ * One file at one revision for the file view. Past the server's size limit it
+ * is `tooLarge`: its size in bytes, and no content or lines.
+ */
+export type BlobPayload = {
   owner: string;
   repo: string;
   rev: string;
   oid: string;
   path: string;
-  content: string;
-  lines: string[];
-  totalLines: number;
-  binary: boolean;
   size: number;
-}
+} & (
+  | {
+      /** Absent reads as false (the server always sends it). */
+      tooLarge?: false;
+      content: string;
+      lines: string[];
+      totalLines: number;
+      binary: boolean;
+    }
+  | { tooLarge: true }
+);
 
 /**
  * Where a commit view sits in one line's history: the walk it came from and
@@ -1363,6 +1373,8 @@ export const PROVIDER_CAPABILITY_NAMES = [
   "commitChecks",
   /** The provider's people: who can be @-mentioned, and the profile a name's hovercard shows. */
   "people",
+  /** Pull request artifacts: read the documents attached to a PR. */
+  "artifacts",
 ] as const;
 
 export type ProviderCapability = (typeof PROVIDER_CAPABILITY_NAMES)[number];
@@ -1383,6 +1395,110 @@ export const UNSUPPORTED_CODE = "unsupported";
 
 /** The `code` a route answers (503) when a local provider cannot be reached: its error names it. */
 export const PROVIDER_UNREACHABLE_CODE = "provider-unreachable";
+
+/** How an artifact's content is shown: rendered Markdown, a sandboxed HTML frame, or not at all. */
+export type ArtifactFormat = "markdown" | "html" | "unsupported";
+
+/** How a version relates to the commit the list was judged against. */
+export type ArtifactRelation =
+  | "this-commit"
+  | "pr-wide"
+  | "other-commit"
+  | "newer-upstream"
+  | "unknown-commit";
+
+export interface ArtifactActor {
+  readonly login: string;
+  readonly isBot: boolean;
+}
+
+export interface ArtifactVersionRef {
+  readonly fingerprint: string;
+  readonly title: string;
+  readonly revision: string | null;
+  readonly relation: ArtifactRelation;
+  /**
+   * `other-commit`: how many commits the revision is behind the list's commit. `this-commit`:
+   * how many the list's commit is behind the displayed head. Null otherwise, at the head, or when
+   * the session's commits don't say.
+   */
+  readonly commitsBehind: number | null;
+  /**
+   * Whether the revision's commit scope can be selected now: the session's loaded commit list holds
+   * it. Apart from `relation`: while commit paging is incomplete the displayed head is a session
+   * commit (`other-commit`) the list doesn't hold yet, and selecting it would serve nothing.
+   */
+  readonly selectable: boolean;
+  readonly createdBy: ArtifactActor | null;
+  readonly updatedBy: ArtifactActor | null;
+  readonly createdAt: string | null;
+  readonly updatedAt: string | null;
+  readonly size: number;
+}
+
+export interface ArtifactSummary {
+  readonly key: string;
+  readonly number: number | null;
+  readonly format: ArtifactFormat;
+  /**
+   * The version for the scope's commit; null when it has none, or when the scope's list doesn't
+   * say (`selectedKnown`). Always null in the newest list.
+   */
+  readonly selected: ArtifactVersionRef | null;
+  /**
+   * Whether `selected` is the answer: true when it is a version, or when the scope's list was read
+   * whole and holds none ("No version for this commit"). False when that list was cut short (a
+   * page failed, or the paging cap) and doesn't hold this artifact: `selected: null` then says
+   * nothing about the commit. Always false in the newest list, which reads no commit's list.
+   */
+  readonly selectedKnown: boolean;
+  /**
+   * The artifact's newest version: the later (by `updatedAt`) of the `all` list's and the scope's,
+   * so a cached `all` list older than the scope's never offers an older version as the latest.
+   */
+  readonly newest: ArtifactVersionRef;
+  readonly webUrl: string | null;
+}
+
+export interface ArtifactsPayload {
+  /** The commit the relations were judged against (`C`; the displayed head for the newest list). */
+  readonly commit: string;
+  readonly displayedHead: string;
+  readonly artifacts: readonly ArtifactSummary[];
+  /**
+   * A list was cut short (a page failed, or the paging cap): an artifact absent from `artifacts`
+   * may still exist, so absence is not deletion.
+   */
+  readonly truncated: boolean;
+}
+
+/**
+ * One artifact version's content. An HTML preview carries a `previewToken`, not a URL: the
+ * client builds the URL with `prApiPath(ref)`, so the server never spells a client URL shape.
+ */
+export type ArtifactContentPayload = {
+  readonly key: string;
+  readonly fingerprint: string;
+  readonly version: number | null;
+  readonly tooLarge: boolean;
+} & (
+  | { readonly format: "markdown"; readonly body: string | null }
+  | {
+      readonly format: "html";
+      readonly source: string | null;
+      readonly previewToken: string | null;
+    }
+  | { readonly format: "unsupported" }
+);
+
+/** The `code` a route answers with when the PR's artifacts cannot be read right now. */
+export const ARTIFACTS_UNAVAILABLE_CODE = "artifacts-unavailable";
+
+/** The `code` a route answers with when the requested artifact version no longer exists. */
+export const ARTIFACT_VERSION_GONE_CODE = "artifact-version-gone";
+
+/** The most bytes of an artifact's body the server reads and sends. */
+export const MAX_ARTIFACT_BODY_BYTES = 5 * 1024 * 1024;
 
 /**
  * The headers a scoped read's answer carries: the identity key of the user its PR's binding

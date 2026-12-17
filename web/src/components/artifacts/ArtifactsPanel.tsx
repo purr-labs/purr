@@ -1,0 +1,333 @@
+// The Inspector's Artifacts tab: the PR's artifacts judged against the displayed commit (spec
+// §5.4), in the states that must not look alike (§5.8). The Inspector mounts one per PR (keyed by
+// its locator), so what is open and the filter start afresh for each PR. While an artifact is
+// open, the list folds into the switcher's bar and the reader takes the rest of the height.
+
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { css, sva } from "styled-system/css";
+import {
+  ARTIFACTS_UNAVAILABLE_CODE,
+  type ArtifactSummary,
+  type SessionPayload,
+} from "@purr/api-types";
+
+import { Button, EmptyState, Notice } from "@/ui";
+import { ApiError } from "../../api.ts";
+import { answeredForOtherHead, groupArtifacts } from "../../lib/artifacts.ts";
+import { openInBrowser } from "../../lib/openInBrowser.ts";
+import { prPagePath } from "../../lib/prRef.ts";
+import { useArtifacts } from "../../queries/artifacts.ts";
+import { useWebUrl } from "../../queries/auth.ts";
+import { useSessionFlag } from "../../queries/session.ts";
+import { clearArtifactsOpenKey, selectDescribedPr, useUi } from "../../store.ts";
+import { isResponseRefusal, patHintOf, ResponseRefusalText } from "../ResponseRefusal.tsx";
+import { LoadingLine } from "../Spinner.tsx";
+import { ArtifactList, NO_ARTIFACT_FILTER, type ArtifactFilter } from "./ArtifactList.tsx";
+import { ArtifactReader } from "./ArtifactReader.tsx";
+import { ArtifactSwitcher } from "./ArtifactSwitcher.tsx";
+
+/**
+ * The open artifact. Which of its versions shows is derived from the row as it stands for the
+ * scope (the commit's own, else the newest as missing evidence), except after an explicit "View
+ * latest version", which holds only for the scope it was picked in. `summary` is the row as it was
+ * opened: the reader re-picks it by key from the list as it stands.
+ */
+interface OpenPick {
+  key: string;
+  summary: ArtifactSummary;
+  /** The scope "View latest version" was picked in; null when it was not. */
+  newestIn: string | null;
+}
+
+const panelRecipe = sva({
+  slots: ["panel", "header", "title", "list", "notice"],
+  base: {
+    panel: {
+      display: "flex",
+      flexDirection: "column",
+      flex: "[1]",
+      minHeight: "[0]",
+    },
+    header: {
+      flex: "none",
+      paddingTop: "4.5",
+      paddingBottom: "3",
+      paddingInline: "5",
+    },
+    title: {
+      fontSize: "body",
+      fontWeight: "semibold",
+    },
+    list: {
+      flex: "[0 1 auto]",
+      minHeight: "[0]",
+      overflowY: "auto",
+      paddingInline: "4",
+      paddingBottom: "3",
+    },
+    notice: {
+      flex: "none",
+      paddingInline: "4",
+      paddingBottom: "3",
+    },
+  },
+});
+
+const classes = panelRecipe();
+
+const noticeLineClass = css({
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "1",
+});
+
+const defaultOpen = (artifacts: readonly ArtifactSummary[]): ArtifactSummary | null =>
+  groupArtifacts(artifacts)[0]?.items[0] ?? null;
+
+export const ArtifactsPanel = (): ReactNode => {
+  const scope = useUi((state) => state.scope);
+  const pr = useUi(selectDescribedPr);
+  const webUrl = useWebUrl();
+  // The panel shows only while its tab does, so the scope's list is read only then.
+  const query = useArtifacts(scope, true);
+  // null until the first list names a default; "closed" after Close, until a row is opened.
+  const [pick, setPick] = useState<OpenPick | "closed" | null>(null);
+  // A deliberate pick, close or version switch is newer than any Conversation card request still
+  // waiting for its list (below), so it consumes that request: its answer must not replace it.
+  // Stable, so the reader's memoized body (and an HTML frame's Escape handler) keeps its props.
+  const closeReader = useCallback(() => {
+    clearArtifactsOpenKey();
+    setPick("closed");
+  }, []);
+  // The list's filter, here so it outlives the switcher's popover (its list mounts only while
+  // open) and carries between the popover and the full list.
+  const [filter, setFilter] = useState<ArtifactFilter>(NO_ARTIFACT_FILTER);
+  const openRow = (picked: ArtifactSummary): void => {
+    clearArtifactsOpenKey();
+    setPick({ key: picked.key, summary: picked, newestIn: null });
+  };
+
+  // A Conversation card row's request to open one artifact (consumed once, below).
+  const request = useUi((state) => state.artifactsOpenRequest);
+  // A request made on another PR (left unanswered when the user moved on) is not this panel's.
+  const requestedKey = request !== null && request.locator === pr?.locator ? request.key : null;
+  const foreignRequest = request !== null && requestedKey === null;
+
+  const artifactsPage = pr ? webUrl?.(`${prPagePath(pr)}/artifacts`) : undefined;
+  const { data, error } = query;
+  // Another scope's answer standing in while this scope's loads. Not PrBrowser's `isFetching &&`
+  // rule: on a cold step the list is disabled until the new scope's diff answers
+  // (`useDiffAnswered`), so it shows the placeholder without fetching. Placeholder data exists
+  // only while the query is pending (an errored query has none). An answer whose refetch failed
+  // (TanStack keeps it beside the error) is stale too, but only when it was answered for another
+  // head than the session's: after a Refresh it names the old head's relations ("Current
+  // commit"). A failed poll at the same head leaves a correct answer, so nothing dims (offline has
+  // the app's indicator). The reader and the list take this one flag.
+  const placeholder = query.isPlaceholderData;
+  const listed = query.data;
+  const otherHead = useSessionFlag(
+    useCallback(
+      (session: SessionPayload): boolean =>
+        listed !== undefined && answeredForOtherHead(listed, session),
+      [listed],
+    ),
+  );
+  const refreshFailed = query.isRefetchError && otherHead;
+  const stale = placeholder || refreshFailed;
+  // `aria-busy` only while what is shown is being replaced: a placeholder standing in, or a read
+  // (Retry) running for a muted answer. A failed refresh stays muted (`stale`) but is not busy,
+  // and a background poll of a current answer never marks it busy.
+  const busy = placeholder || (stale && query.isFetching);
+  const code = error instanceof ApiError ? error.code : undefined;
+  const { isFetchedAfterMount } = query;
+
+  // Consume the requested key against this scope's own list (never another scope's placeholder):
+  // pick its row as soon as the list has it. A list that lacks it may be older than the
+  // discovery answer the card row came from (a list cached on an earlier visit, refetched as the
+  // tab mounts), so the key is cleared only once a read made since the tab mounted has settled
+  // without it (a row gone upstream leaves the tab's default, with no notice), or failed, so it
+  // can't surprise a later load. Clearing the store is the one side effect, so this is an effect
+  // and not a render-time adjustment.
+  useEffect(() => {
+    if (foreignRequest) {
+      clearArtifactsOpenKey();
+      return;
+    }
+    if (requestedKey === null || placeholder) return;
+    const summary = data?.artifacts.find((artifact) => artifact.key === requestedKey);
+    if (summary !== undefined) setPick({ key: summary.key, summary, newestIn: null });
+    else if (!isFetchedAfterMount) return; // a fresher answer is on its way
+    clearArtifactsOpenKey();
+  }, [foreignRequest, requestedKey, data, placeholder, isFetchedAfterMount]);
+
+  let body: ReactNode;
+  let switcher: ((title: string) => ReactNode) | null = null;
+  let notices: ReactNode = null;
+  let open: OpenPick | null = null;
+  if (code === ARTIFACTS_UNAVAILABLE_CODE) {
+    body = <EmptyState compact>Artifacts aren't available for this repository</EmptyState>;
+  } else if (isResponseRefusal(error)) {
+    // forbidden / sso-required (and an org's app restriction): the app's own refusal wording.
+    const hint = patHintOf(error);
+    body = (
+      <EmptyState compact>
+        <span>
+          <ResponseRefusalText error={error} />
+        </span>
+        {hint !== null && <span>{hint}</span>}
+        <Button onClick={() => void query.refetch()}>Try again</Button>
+      </EmptyState>
+    );
+  } else if (data === undefined) {
+    body =
+      error === null ? (
+        <LoadingLine text="Loading artifacts…" size="sm" inline inset="sm" />
+      ) : (
+        <EmptyState compact>
+          <span>Couldn't load artifacts — {error.message}</span>
+          <Button onClick={() => void query.refetch()}>Retry</Button>
+        </EmptyState>
+      );
+  } else {
+    // An answer for another head whose refresh failed keeps its rows, marked stale (above), and
+    // says so here.
+    if (pick === null) {
+      // The tab opens on the first artifact of the top group (spec §5.4), and it stays open
+      // through later answers: one deleted upstream says so rather than another opening in its
+      // place. Set while rendering, as React's "adjusting state when a prop changes" pattern does.
+      const first = defaultOpen(data.artifacts);
+      // Not while a card row's request is pending: it names what opens instead.
+      if (first !== null && requestedKey === null)
+        setPick({ key: first.key, summary: first, newestIn: null });
+    } else if (pick !== "closed") {
+      if (pick.newestIn !== null && pick.newestIn !== scope) {
+        // A "View latest version" pick lasts only for the scope it was made in.
+        setPick({ ...pick, newestIn: null });
+      }
+      open = pick;
+    }
+    // Above the full list, or above the switcher's bar while the list is folded: always in
+    // sight, since they say the list (and the bar's "n of m") is out of date or incomplete.
+    const refresh = refreshFailed ? (
+      <Notice>
+        <span className={noticeLineClass}>
+          Couldn't refresh the artifacts list
+          {" · "}
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            Retry
+          </Button>
+        </span>
+      </Notice>
+    ) : null;
+    const cutShort = data.truncated ? (
+      <Notice>
+        <span className={noticeLineClass}>
+          Some artifacts couldn't be loaded
+          {artifactsPage !== undefined && (
+            <>
+              {" · "}
+              <Button variant="ghost" size="sm" onClick={() => openInBrowser(artifactsPage)}>
+                Open on GitHub
+              </Button>
+            </>
+          )}
+        </span>
+      </Notice>
+    ) : null;
+    notices =
+      refresh !== null || cutShort !== null ? (
+        <>
+          {refresh}
+          {cutShort}
+        </>
+      ) : null;
+    // The list: the full one with nothing open, else the switcher popover's.
+    const list = (onPick: (artifact: ArtifactSummary) => void): ReactNode => (
+      <>
+        {data.artifacts.length === 0 ? (
+          data.truncated ? null : (
+            <EmptyState compact>No artifacts</EmptyState>
+          )
+        ) : (
+          <ArtifactList
+            payload={data}
+            stale={stale}
+            busy={busy}
+            openKey={open?.key ?? null}
+            onOpen={onPick}
+            filter={filter}
+            onFilterChange={setFilter}
+          />
+        )}
+      </>
+    );
+    if (open === null)
+      body = (
+        <>
+          {notices}
+          {list(openRow)}
+        </>
+      );
+    else {
+      const opened = open;
+      // Rendered by the reader, handed the title of the version it shows.
+      switcher = (title) => (
+        <ArtifactSwitcher
+          payload={data}
+          stale={stale}
+          busy={busy}
+          openKey={opened.key}
+          openSummary={opened.summary}
+          title={title}
+          onOpen={openRow}
+          onClose={closeReader}
+          list={list}
+        />
+      );
+    }
+  }
+
+  const shown = open;
+  // Not keyed: the reader keys its own body by the artifact (another artifact is another
+  // document), and its switcher bar lives through artifact switches.
+  const reader =
+    shown !== null && data !== undefined ? (
+      <ArtifactReader
+        summary={shown.summary}
+        which={shown.newestIn === scope ? "newest" : "selected"}
+        payload={data}
+        stale={stale}
+        busy={busy}
+        onClose={closeReader}
+        onShow={(which) => {
+          clearArtifactsOpenKey();
+          setPick({ ...shown, newestIn: which === "newest" ? scope : null });
+        }}
+        bar={switcher ?? undefined}
+      />
+    ) : null;
+
+  return (
+    <section aria-label="Artifacts" data-artifacts-panel="" className={classes.panel}>
+      <header className={classes.header}>
+        <div role="heading" aria-level={3} className={classes.title}>
+          Artifacts
+        </div>
+      </header>
+      {switcher === null ? (
+        <div data-artifact-list-scroll="" className={classes.list}>
+          {body}
+        </div>
+      ) : (
+        notices !== null && <div className={classes.notice}>{notices}</div>
+      )}
+      {reader}
+    </section>
+  );
+};
