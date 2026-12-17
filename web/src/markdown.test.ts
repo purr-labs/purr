@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { escapeHtml } from "@purr/highlight";
 
 import { webUrl } from "@purr/github-refs";
@@ -1151,6 +1151,62 @@ describe("held images", () => {
     const [img] = imgs(html);
     expect(img?.getAttribute("src")).toBe("https://raw.githubusercontent.com/o/r/d.png");
     expect(img?.hasAttribute(HELD_ATTR)).toBe(false);
+  });
+
+  describe("a comment's picture, whose media the browser decides", () => {
+    /** The browser's color scheme: only a `dark` query matches under `dark`. */
+    const scheme = (dark: boolean): void => {
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: /prefers-color-scheme:\s*dark/.test(query) ? dark : /light/.test(query) && !dark,
+      }));
+    };
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+    const DARK_LOADS =
+      '<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/o/r/main/dark.png"><img src="https://tracker.example/light.png"></picture>';
+
+    it("marks the held fallback when the resolved source's media does not apply", () => {
+      scheme(false);
+      const [img] = imgs(block(DARK_LOADS));
+      expect(img?.hasAttribute("src")).toBe(false);
+      expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/light.png"));
+      expect(img?.classList.contains("comment-image-sourced")).toBe(false);
+    });
+
+    it("leaves the fallback to the resolved source whose media applies", () => {
+      scheme(true);
+      const [img] = imgs(block(DARK_LOADS));
+      expect(img?.hasAttribute(HELD_ATTR)).toBe(false);
+      expect(img?.classList.contains("comment-image-sourced")).toBe(true);
+    });
+
+    it("offers no Load for a held source whose media does not apply", () => {
+      scheme(false);
+      const [img] = imgs(
+        block(
+          '<picture><source media="(prefers-color-scheme: dark)" srcset="https://tracker.example/dark.png"><img alt="x"></picture>',
+        ),
+      );
+      expect(img?.hasAttribute(HELD_ATTR)).toBe(false);
+    });
+  });
+
+  it("marks an image a picture's resolved source loads, so it is sized as loaded", () => {
+    const [img] = imgs(
+      block('<picture><source srcset="https://cdn.ok/a.png"><img alt="Diagram"></picture>'),
+    );
+    expect(img?.classList.contains("comment-image-sourced")).toBe(true);
+  });
+
+  it("never keeps an authored sourced class on an image nothing loads", () => {
+    const [img] = imgs(
+      block(
+        '<picture><source srcset="https://tracker.example/a.png"><img class="comment-image-sourced" alt="x"></picture>',
+      ),
+    );
+    expect(img?.classList.contains("comment-image-sourced")).toBe(false);
+    expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/a.png"));
   });
 
   it("drops held srcset candidates and keeps the rest unmarked", () => {

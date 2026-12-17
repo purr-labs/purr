@@ -746,6 +746,20 @@ const resolveSrcsetValue = (
   return { srcset: resolved.length > 0 ? resolved.join(", ") : null, held };
 };
 
+/**
+ * Whether the browser would consider this `<source>` (a picture's candidate): one with no
+ * `media`, or whose media matches now. A theme's sources were already settled by the file's
+ * theme (their `media` removed, or the source dropped).
+ */
+const sourceApplies = (source: Element): boolean => {
+  const media = source.getAttribute("media")?.trim() ?? "";
+  if (media === "") return true;
+  return typeof matchMedia === "function" && matchMedia(media).matches;
+};
+
+/** On an image a picture's resolved source loads: sized as the loaded image, not a placeholder. */
+const SOURCED_CLASS = "comment-image-sourced";
+
 const decorateRawElement = (
   element: Element,
   resolveImageUrl?: (url: string) => ResolvedImage,
@@ -796,14 +810,18 @@ const decorateRawElement = (
         }
       }
     }
-    if (parent?.tagName.toLowerCase() === "picture") {
+    if (parent?.tagName.toLowerCase() === "picture" && sourceApplies(element)) {
+      // Only a source the browser would use decides the fallback: one whose media does not
+      // apply neither loads in its place nor gives it a Load (loading it would show nothing).
       const prior = pictureCandidates.get(parent);
       pictureCandidates.set(parent, {
         resolved: (prior?.resolved ?? false) || resolvedSrcset !== null,
         held: prior?.held ?? heldCandidate,
       });
       if (resolvedSrcset !== null) {
-        parent.querySelector("img")?.removeAttribute(HELD_ATTR);
+        const img = parent.querySelector("img");
+        img?.removeAttribute(HELD_ATTR);
+        img?.classList.add(SOURCED_CLASS);
       }
     }
   } else if (tag === "img") {
@@ -847,6 +865,8 @@ const decorateRawElement = (
     }
     const picture =
       parent?.tagName.toLowerCase() === "picture" ? pictureCandidates.get(parent) : undefined;
+    // Only purr says a picture's source loads this image: an authored claim is dropped.
+    element.classList.toggle(SOURCED_CLASS, picture?.resolved === true);
     if (element.hasAttribute("src") || element.hasAttribute("srcset") || picture?.resolved) {
       // Something here loads (a picture's applicable source included): the image is not held.
       element.removeAttribute(HELD_ATTR);

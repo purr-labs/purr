@@ -165,6 +165,7 @@ const ADD_URI_SAFE_ATTR: string[] = [
 const ALLOWED_EXACT_CLASSES = new Set<string>([
   SWATCH_CLASS,
   "comment-image",
+  "comment-image-sourced",
   "task-list-item",
   "task-list-item-checkbox",
   "contains-task-list",

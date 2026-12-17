@@ -77,8 +77,9 @@
   border-radius: var(--r-control);
 }
 
-/* An image with no source yet (unresolved, or not loaded) holds the placeholder's height. */
-.comment-image:not([src]):not([srcset]) {
+/* An image with no source yet (unresolved, or not loaded) holds the placeholder's height; one a
+   picture's source loads is sized as that image. */
+.comment-image:not([src]):not([srcset]):not(.comment-image-sourced) {
   box-sizing: border-box;
   block-size: var(--image-placeholder-h);
 }
