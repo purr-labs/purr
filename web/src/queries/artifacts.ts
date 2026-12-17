@@ -235,7 +235,9 @@ const diffAnswered = (
  *   creates the new diff then but subscribes (and starts it) only in its own effect, which may
  *   run after this one. By the next commit every effect of the first has run, so the new diff is
  *   fetching and is waited for, whatever the tree order; a view that requests no diff is still
- *   quiet and opens, one render later.
+ *   quiet and opens, one render later. A quiet answer the cache subscription sees is confirmed
+ *   the same way: replacing a pending diff (a context switch before it answers) leaves the cache
+ *   quiet for a moment, between TanStack reverting the old query and observing the new one.
  *
  * A diff that errors opens it too. Checked after commit (content's quiet answer a commit later).
  * A dependent query's `enabled`, as TanStack's docs show; the cache subscription is how TanStack's
@@ -252,14 +254,16 @@ const useDiffAnswered = (pr: PrLocated | null, scope?: string, snapshotId?: stri
     ref === null ? null : [ref, scope, snapshotId].filter((part) => part !== undefined).join("\n");
   // The PR whose diff has answered: the gate stays open for it, and closes for another.
   const [answeredFor, setAnsweredFor] = useState<string | null>(null);
-  // With `snapshotId`: the key a quiet answer was first seen for, to judge again next commit.
-  const [quietFor, setQuietFor] = useState<string | null>(null);
+  // With `snapshotId`: the key a quiet answer was last seen for, to judge again next commit. A
+  // fresh object each time, so a quiet answer the subscription sees re-runs the effect even when
+  // an earlier one was for the same key.
+  const [quietFor, setQuietFor] = useState<{ key: string } | null>(null);
   const open = key !== null && answeredFor === key;
   useEffect(() => {
     if (open || key === null || ref === null || !booted) return undefined;
     const answer = diffAnswered(client, ref, path, scope, snapshotId);
-    if (answer === "quiet" && snapshotId !== undefined && quietFor !== key) {
-      setQuietFor(key);
+    if (answer === "quiet" && snapshotId !== undefined && quietFor?.key !== key) {
+      setQuietFor({ key });
       return undefined;
     }
     if (answer) {
@@ -267,7 +271,11 @@ const useDiffAnswered = (pr: PrLocated | null, scope?: string, snapshotId?: stri
       return undefined;
     }
     return client.getQueryCache().subscribe(() => {
-      if (diffAnswered(client, ref, path, scope, snapshotId)) setAnsweredFor(key);
+      const later = diffAnswered(client, ref, path, scope, snapshotId);
+      // A quiet moment here may be a pending diff being replaced (its old query reverted, the
+      // new one not yet observed): content confirms it in the next commit, as above.
+      if (later === "quiet" && snapshotId !== undefined) setQuietFor({ key });
+      else if (later) setAnsweredFor(key);
     });
   }, [client, key, ref, booted, path, open, scope, snapshotId, quietFor]);
   return open;

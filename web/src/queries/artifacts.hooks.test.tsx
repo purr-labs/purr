@@ -493,6 +493,90 @@ describe("scope reads after the scope's diff", () => {
     await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
   });
 
+  /**
+   * The diff pane with a context the test switches (12 lines, then Full), as `useQuery` reads
+   * it: a new key's query is created in render, and in its effect the observer leaves the old
+   * query (cancelled with a revert, since the fetch reads its signal: pending and idle again)
+   * before it joins and fetches the new one. Every s2 diff is held until `settleS2Context`.
+   */
+  let setContext: (context: number) => void = () => {};
+  let hidePane: () => void = () => {};
+  const settleS2Context = new Map<number, () => void>();
+  const SwitchingDiffPaneProbe = () => {
+    const snapshot = useSnapshotId(fixtureRef, { enabled: false }) ?? "s1";
+    const [context, setState] = useState(12);
+    setContext = setState;
+    useQuery({
+      queryKey: diffKey(fixtureRef, snapshot, "head", DIFF_PATH, context, false),
+      queryFn: ({ signal }) =>
+        snapshot === "s2"
+          ? new Promise<unknown>((resolve, reject) => {
+              signal.addEventListener("abort", () => reject(new Error("aborted")));
+              settleS2Context.set(context, () => resolve({ hunks: [] }));
+            })
+          : Promise.resolve({ hunks: [] }),
+      retry: false,
+    });
+    return null;
+  };
+  const HideablePane = () => {
+    const [shown, setShown] = useState(true);
+    hidePane = () => setShown(false);
+    return shown ? <SwitchingDiffPaneProbe /> : null;
+  };
+
+  // Replacing a pending diff under the same snapshot and scope leaves the cache quiet for a
+  // moment (the old query reverted, the new one not yet observed); content must not start then.
+  for (const order of ["after", "before"] as const) {
+    it(`after a Refresh, content waits for a pending diff replaced under the same snapshot (pane ${order} the reader)`, async () => {
+      settleS2Context.clear();
+      const view = renderWithData(
+        order === "after" ? (
+          <>
+            <SnapshotContentProbe />
+            <SwitchingDiffPaneProbe />
+          </>
+        ) : (
+          <>
+            <SwitchingDiffPaneProbe />
+            <SnapshotContentProbe />
+          </>
+        ),
+        { client: queryClient, session: atS1 },
+      );
+      await waitFor(() => expect(view.container.textContent).toBe(FP));
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
+      await new Promise((r) => setTimeout(r, 100));
+      const newVersion = () => requests.filter((url) => url.includes(`fingerprint=${FP_S2}`));
+      expect(newVersion()).toEqual([]);
+      act(() => setContext(Number.MAX_SAFE_INTEGER));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(newVersion()).toEqual([]);
+      settleS2Context.get(Number.MAX_SAFE_INTEGER)?.();
+      await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+      expect(newVersion()).toHaveLength(1);
+    });
+  }
+
+  // The subscription's quiet answer is confirmed a commit later, never ignored: a pending diff
+  // that nothing replaces (its pane closed) still lets content be read.
+  it("after a Refresh, content is read once the pending diff's pane goes away", async () => {
+    settleS2Context.clear();
+    const view = renderWithData(
+      <>
+        <SnapshotContentProbe />
+        <HideablePane />
+      </>,
+      { client: queryClient, session: atS1 },
+    );
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(requests.filter((url) => url.includes(`fingerprint=${FP_S2}`))).toEqual([]);
+    act(() => hidePane());
+    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+  });
+
   it("content is read when no path is shown", async () => {
     useUi.setState({ path: null });
     const view = renderWithData(<SnapshotContentProbe />, { client: queryClient, session: atS1 });
