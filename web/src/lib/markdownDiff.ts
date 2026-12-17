@@ -193,7 +193,14 @@ export interface MarkdownDiffModel {
   hunkLookupCount: number;
 }
 
-const sanitizeFileHtml = (html: string): string => sanitizeHtml(html, undefined, { mode: "file" });
+/**
+ * The diff's later sanitize pass. It only ever receives a side's already-rendered HTML (inline
+ * markup or a table cell, sanitized by the first pass) wrapped in diff markup, so every held key in
+ * it was put there by the first pass, which drops any authored one; it is kept. Raw authored HTML
+ * must never reach it.
+ */
+const sanitizeFileHtml = (html: string): string =>
+  sanitizeHtml(html, undefined, { mode: "file", keepHeldMarker: true });
 
 export { decodeHtmlText };
 

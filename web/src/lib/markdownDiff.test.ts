@@ -22,6 +22,7 @@ import {
   resolveRenderedCommentTarget,
   resolveRenderedMarkSpan,
 } from "./markdownDiff.ts";
+import { HELD_ATTR, heldKeyOf, type ResolvedImage } from "./heldImage.ts";
 import { sanitizeHtml } from "./sanitizeHtml.ts";
 import { sideLineLabel } from "./threads.ts";
 
@@ -2141,5 +2142,68 @@ describe("buildSplitMarkdownRows (Part 3)", () => {
     expect(fenceRows[4]?.right?.fenceMeta?.codeText).toBe("}");
     expect(fenceRows[4]?.left?.fenceMeta?.isLastLine).toBe(true);
     expect(fenceRows[4]?.right?.fenceMeta?.isLastLine).toBe(true);
+  });
+});
+
+describe("held images in the rendered diff", () => {
+  const A = "https://tracker.example/a.png";
+  const B = "https://tracker.example/b.png";
+  const holding = (url: string): ResolvedImage =>
+    url.startsWith("https://tracker.example/") ? { held: { host: "tracker.example", url } } : url;
+  const diff = (base: string, head: string) =>
+    buildMarkdownDiff({
+      file: makeDiffFile(base, head),
+      baseText: base,
+      headText: head,
+      leftContext: { filePath: "README.md", rev: "base", resolveImageUrl: holding },
+      rightContext: { filePath: "README.md", rev: "head", resolveImageUrl: holding },
+    });
+  const marker = (url: string): string => `${HELD_ATTR}="${heldKeyOf(url)}"`;
+  /** The `<del>` and `<ins>` spans of a row's intraline markup. */
+  const spans = (html: string, tag: "del" | "ins"): string[] => {
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    return [...host.querySelectorAll(tag)].map((el) => el.innerHTML);
+  };
+
+  it("a changed held image URL with the same alt shows both sides", () => {
+    const model = diff(`![logo](${A})\n`, `![logo](${B})\n`);
+    const changed = model.lines.filter((l) => l.status !== "unchanged");
+    const left = changed.map((l) => l.leftHtml ?? "").join("");
+    const right = changed.map((l) => l.rightHtml ?? "").join("");
+    expect(left).toContain(marker(A));
+    expect(right).toContain(marker(B));
+    const unified = changed.map((l) => l.unifiedHtml).join("");
+    expect(spans(unified, "del").join("")).toContain(marker(A));
+    expect(spans(unified, "ins").join("")).toContain(marker(B));
+    const split = model.splitRows.flatMap((r) => [r.left, r.right]);
+    expect(split.map((l) => l?.leftHtml ?? "").join("")).toContain(marker(A));
+    expect(split.map((l) => l?.rightHtml ?? "").join("")).toContain(marker(B));
+  });
+
+  it("an unchanged held image compares equal", () => {
+    const model = diff(`![logo](${A})\n\nold\n`, `![logo](${A})\n\nnew\n`);
+    const img = model.lines.find((l) => l.unifiedHtml.includes("<img"));
+    expect(img?.status).toBe("unchanged");
+    expect(img?.unifiedHtml).toContain(marker(A));
+    expect(img?.unifiedHtml).not.toMatch(/<(?:del|ins)\b/);
+  });
+
+  it("a held image in a changed table cell keeps its marker", () => {
+    const model = diff(
+      `| a | b |\n| - | - |\n| x | ![logo](${A}) |\n`,
+      `| a | b |\n| - | - |\n| x | gone |\n`,
+    );
+    const unified = model.lines.map((l) => l.unifiedHtml).join("");
+    expect(unified).toContain(marker(A));
+  });
+
+  it("a changed paragraph with a held image keeps its marker in intraline markup", () => {
+    const model = diff(`Run old ![i](${A}) here\n`, `Run new ![i](${A}) here\n`);
+    expect(model.lines).toHaveLength(1);
+    const line = model.lines[0]!;
+    expect(line.status).toBe("edited");
+    expect(line.unifiedHtml).toContain('<del class="md-intraline-del">');
+    expect(line.unifiedHtml).toContain(marker(A));
   });
 });

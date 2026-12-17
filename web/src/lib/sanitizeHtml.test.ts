@@ -305,3 +305,25 @@ describe("sanitizeHtml", () => {
     });
   });
 });
+
+describe("held-image markers", () => {
+  const KEY = "0123456789abcdef";
+  it("strips a held marker by default", () => {
+    expect(sanitizeHtml(`<img alt="x" data-purr-held="${KEY}">`)).not.toContain("data-purr-held");
+  });
+  it("keeps a well-formed marker on an <img> only when asked", () => {
+    const kept = sanitizeHtml(`<img alt="x" data-purr-held="${KEY}">`, undefined, {
+      keepHeldMarker: true,
+    });
+    expect(kept).toContain(`data-purr-held="${KEY}"`);
+    for (const bad of [
+      `<img data-purr-held="https://tracker.example/a.png">`,
+      `<img data-purr-held="0123456789ABCDEF">`,
+      `<span data-purr-held="${KEY}"></span>`,
+    ]) {
+      expect(sanitizeHtml(bad, undefined, { keepHeldMarker: true })).not.toContain(
+        "data-purr-held",
+      );
+    }
+  });
+});

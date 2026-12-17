@@ -24,6 +24,7 @@ import type {
   UponSanitizeAttributeHookEvent,
   UponSanitizeElementHookEvent,
 } from "dompurify";
+import { HELD_ATTR, HELD_KEY } from "./heldImage.ts";
 
 /**
  * Fixed allowlist of HTML elements permitted in rendered markdown bodies.
@@ -397,6 +398,12 @@ export interface SanitizeHtmlOptions {
    * so clicking a `#fragment` link in a comment never mutates the app window's hash route.
    */
   mode?: "comment" | "file";
+  /**
+   * Keep a held image's key (`HELD_ATTR`, matching `HELD_KEY`, on an `<img>`). Only for markup
+   * whose images all came from a first pass, which never lets an authored key through: never for
+   * raw authored HTML.
+   */
+  keepHeldMarker?: true;
 }
 
 /**
@@ -407,6 +414,19 @@ export interface SanitizeHtmlOptions {
  */
 let activeDecorator: ElementDecorator | null = null;
 let activeMode: "comment" | "file" = "comment";
+let activeKeepHeld = false;
+/** The held keys stashed before DOMPurify drops every data-* attribute, put back after. */
+const pendingHeldKeys = new WeakMap<Element, string>();
+
+if (typeof purify.addHook === "function") {
+  purify.addHook("beforeSanitizeAttributes", (node: Node) => {
+    if (!activeKeepHeld || !(node instanceof Element) || node.tagName.toLowerCase() !== "img") {
+      return;
+    }
+    const key = node.getAttribute(HELD_ATTR);
+    if (key !== null && HELD_KEY.test(key)) pendingHeldKeys.set(node, key);
+  });
+}
 
 if (typeof purify.addHook === "function") {
   purify.addHook("afterSanitizeAttributes", (node: Node) => {
@@ -443,6 +463,11 @@ if (typeof purify.addHook === "function") {
       }
     } else if (tag === "img") {
       node.setAttribute("referrerpolicy", "no-referrer");
+      const heldKey = pendingHeldKeys.get(node);
+      if (heldKey !== undefined) {
+        node.setAttribute(HELD_ATTR, heldKey);
+        pendingHeldKeys.delete(node);
+      }
     }
   });
 }
@@ -458,10 +483,12 @@ export const sanitizeHtml = (
   }
   activeDecorator = decorate ?? null;
   activeMode = options?.mode ?? "comment";
+  activeKeepHeld = options?.keepHeldMarker === true;
   try {
     return purify.sanitize(html, SANITIZE_CONFIG);
   } finally {
     activeDecorator = null;
     activeMode = "comment";
+    activeKeepHeld = false;
   }
 };
