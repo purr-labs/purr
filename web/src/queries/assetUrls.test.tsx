@@ -503,6 +503,15 @@ describe("a render is settled", () => {
     expect(screen.getByText("unavailable")).toBeTruthy();
   });
 
+  it("not while an image is held for the reader's Load", async () => {
+    server(byKind);
+    renderWithData(<Probe srcs={["https://tracker.example/p.gif"]} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(screen.getByText("held:tracker.example")).toBeTruthy());
+    expect(settled()).toBe("false");
+  });
+
   it("not while the content's incarnation is unknown, judged or relative", () => {
     server(byKind);
     renderWithData(<Probe srcs={[ATTACHMENT]} incarnation={undefined} />, {

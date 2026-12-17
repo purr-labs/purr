@@ -161,8 +161,9 @@ export interface MintedRender<T> {
   readonly retryImage: (src: string) => boolean;
   /**
    * Every image has its final answer: the server's dispositions are in (or their request
-   * failed), and relative images have the session they resolve against. An image with no
-   * source once settled is not coming (blocked, or not loadable).
+   * failed), relative images have the session they resolve against, and no image is held for
+   * the reader's Load. An image with no source once settled is not coming (blocked, or not
+   * loadable).
    */
   readonly settled: boolean;
   /** This render's held and unavailable images, and the reader's answers to them. */
@@ -246,7 +247,6 @@ export const useMintedRender = <T>(
   const { data: dispositions, isError } = useQuery(query);
   // Unjudged when the change's incarnation is not known yet: those images still wait.
   const answered = first.urls.length === 0 || (judging && (dispositions !== undefined || isError));
-  const settled = answered && !(first.readsRelative && relativePending);
   // The reader's Loads, for this content only: new content (its judged URLs) or another
   // incarnation asks again. Kept beside what it was given for, so it is dropped in render, never
   // in an effect.
@@ -338,5 +338,8 @@ export const useMintedRender = <T>(
     (): BlockImages => ({ byKey: second.byKey, load, retryDispositions, fallbackOf }),
     [second.byKey, load, retryDispositions, fallbackOf],
   );
+  // A held image's answer is the reader's: until they Load it, it may still come.
+  const waitsForReader = [...second.byKey.values()].some((image) => image.host !== null);
+  const settled = answered && !(first.readsRelative && relativePending) && !waitsForReader;
   return { rendered: second.rendered, retryImage, settled, images };
 };
