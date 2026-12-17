@@ -249,16 +249,17 @@ export const useMintedRender = <T>(
   const { data: dispositions, isError } = useQuery(query);
   // Unjudged when the change's incarnation is not known yet: those images still wait.
   const answered = first.urls.length === 0 || (judging && (dispositions !== undefined || isError));
-  // The reader's Loads, for this content only: new content (its judged URLs) or another
-  // incarnation asks again. Kept beside what it was given for, so it is dropped in render, never
-  // in an effect.
+  // The reader's Loads, for this content only: new content (the set of its judged URLs) or
+  // another incarnation asks again, and returning to the earlier content asks again too. Kept
+  // beside what it was given for, so it is dropped in render, never in an effect.
   const [consent, setConsent] = useState<Consent | null>(null);
-  // Judged URLs are parsed hrefs: none holds a newline.
-  const content = first.urls.join("\n");
-  const loaded =
-    consent !== null && consent.content === content && consent.incarnation === incarnation
-      ? consent.keys
-      : NO_KEYS;
+  // Judged URLs are parsed hrefs: none holds a newline. Sorted: the same images reordered are
+  // the same content.
+  const content = useMemo(() => first.urls.toSorted().join("\n"), [first.urls]);
+  const current =
+    consent !== null && consent.content === content && consent.incarnation === incarnation;
+  if (consent !== null && !current) setConsent(null);
+  const loaded = current ? consent.keys : NO_KEYS;
   const unavailable = dispositions === undefined && isError && judging;
   const second = useMemo(() => {
     const byKey = new Map<string, { url: string; host: string | null }>();

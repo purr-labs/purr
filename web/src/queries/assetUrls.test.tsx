@@ -544,16 +544,18 @@ describe("held images", () => {
     id,
     text,
     salt = 0,
+    incarnation = "i1",
   }: {
     id: string;
     text: string;
+    incarnation?: string;
     /** A render dependency that is no content: a new resolver, a theme. */
     salt?: number;
   }): React.ReactNode => {
     const { rendered, images: held } = useMintedRender(
       (resolve) => markdown(text, undefined, resolve).html,
       [text, salt],
-      "i1",
+      incarnation,
     );
     return (
       <section data-testid={id}>
@@ -601,6 +603,54 @@ describe("held images", () => {
     view.rerender(<Block id="one" text={`![t](${HELD}) ![u](https://tracker.example/q.gif)`} />);
     await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY));
     expect(imgIn("one")?.hasAttribute("src")).toBe(false);
+  });
+
+  it("consent given up for other content does not come back with the first", async () => {
+    server(byKind);
+    const OTHER = "https://tracker.example/q.gif";
+    const view = renderWithData(<Block id="one" text={`![t](${HELD})`} />, {
+      client: freshClient(),
+    });
+    fireEvent.click(await screen.findByText("one tracker.example"));
+    await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
+    view.rerender(<Block id="one" text={`![u](${OTHER})`} />);
+    await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(heldKeyOf(OTHER)));
+    view.rerender(<Block id="one" text={`![t](${HELD})`} />);
+    await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY));
+    expect(imgIn("one")?.hasAttribute("src")).toBe(false);
+  });
+
+  it("consent given up for another incarnation does not come back with the first", async () => {
+    server(byKind);
+    const view = renderWithData(<Block id="one" text={`![t](${HELD})`} />, {
+      client: freshClient(),
+    });
+    fireEvent.click(await screen.findByText("one tracker.example"));
+    await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
+    view.rerender(<Block id="one" text={`![t](${HELD})`} incarnation="i2" />);
+    await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY));
+    view.rerender(<Block id="one" text={`![t](${HELD})`} />);
+    await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY));
+    expect(imgIn("one")?.hasAttribute("src")).toBe(false);
+  });
+
+  it("consent is for the set of images: reordering them keeps it", async () => {
+    server(byKind);
+    const OTHER = "https://tracker.example/q.gif";
+    const view = renderWithData(<Block id="one" text={`![t](${HELD}) ![u](${OTHER})`} />, {
+      client: freshClient(),
+    });
+    // The first button is the first image's: HELD.
+    const [first] = await screen.findAllByText("one tracker.example");
+    if (first === undefined) throw new Error("no Load");
+    fireEvent.click(first);
+    await waitFor(() =>
+      expect(screen.getByTestId("one").querySelector(`img[src="${HELD}"]`)).not.toBeNull(),
+    );
+    view.rerender(<Block id="one" text={`![u](${OTHER}) ![t](${HELD})`} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("one").querySelector(`img[src="${HELD}"]`)).not.toBeNull(),
+    );
   });
 
   it("the first pass already keys each judged image, offering nothing", async () => {
