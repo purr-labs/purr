@@ -571,6 +571,69 @@ describe("what wins the active tab", () => {
   );
 
   /**
+   * `purr <pr>` with no tab to restore: the splash holds until the CLI's PR is open. Settling
+   * the route on the boot answer's own render would mount the landing first, for one commit,
+   * and its browser asks for its lists before the PR replaces it.
+   */
+  it(
+    "`purr <pr>` with nothing restored opens its PR without mounting the landing first",
+    async () => {
+      const requested: string[] = [];
+      const store = await bootStore({ global: {}, session: { tabs: [] } });
+      expect(store.restoredActiveTab).toBe(false);
+      const { App } = await import("./App.tsx");
+      const { emptyReview, makeAuth, makeSession } = await import("./test/fixtures.tsx");
+      const { reviewKey } = await import("./queries.ts");
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(reviewKey(prC), emptyReview);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((path: string) => {
+          requested.push(path);
+          if (path === "/api/boot") {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  initialPr: prC,
+                  currentRepo: null,
+                  viewer: null,
+                  historyPolicy: "eager",
+                  localChanges: [],
+                  state: "signed-in",
+                } satisfies BootPayload),
+              ),
+            );
+          }
+          if (path === "/api/auth")
+            return Promise.resolve(new Response(JSON.stringify(makeAuth())));
+          if (path.includes("/session")) {
+            return Promise.resolve(
+              new Response(JSON.stringify(makeSession({ repo: prC.repoPath, ref: prC }))),
+            );
+          }
+          return Promise.resolve(new Response("{}", { status: 404 }));
+        }),
+      );
+      render(
+        <QueryClientProvider client={client}>
+          <App />
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() =>
+        expect(requested.some((path) => path.includes("/api/pr/L9/session"))).toBe(true),
+      );
+      expect(store.useUi.getState().pr).toEqual(prC);
+      // The landing's own reads: its PR lists.
+      const landing = /^\/api\/prs\/(?:recent|browse)\b/;
+      expect(requested.filter((path) => landing.test(path))).toEqual([]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  /**
    * A boot that fails, or accepts the connection and then never answers, must not
    * wedge the app. `usePrRoute` waits for `boot.isError || boot.data`, so before
    * `BOOT_TIMEOUT_MS` a stalled boot left `routeSettled` false and the restored tab

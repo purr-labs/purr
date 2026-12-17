@@ -484,12 +484,22 @@ const usePrRoute = (): boolean => {
 
   // A boot link still being read is not settled, whatever the boot query holds: the hash
   // keeps naming the link (its `commit=` included) until the PR it names opens. Once settled,
-  // the route stays settled: a later link is read with the view in place. Any boot answer
-  // settles it in the render that receives it: `applied`, set by the effect below, can't be the
-  // signal, as nothing need render again after it is set (an answer naming the tab already active
-  // changes nothing in the store).
+  // the route stays settled: a later link is read with the view in place. A boot answer that
+  // names the PR already active settles it at once: applying it (the effect below) changes no
+  // value this hook reads, so no later render would see `applied`. One naming another PR waits
+  // for that render, which `openPr` brings by changing `pr`: settling sooner would mount the
+  // landing (no PR yet) for a commit.
   const everSettled = useRef(false);
-  if (!linkPending && (applied.current || boot.isError || boot.data !== undefined)) {
+  if (
+    !linkPending &&
+    (applied.current ||
+      boot.isError ||
+      (boot.data !== undefined &&
+        (initialPr === null ||
+          !isSignedIn ||
+          launchError !== null ||
+          initialPr.locator === pr?.locator)))
+  ) {
     everSettled.current = true;
   }
   const settled = everSettled.current;
@@ -518,16 +528,13 @@ const usePrRoute = (): boolean => {
   // answer lands, and until then its session — a synchronous git clone on the
   // server, for a repo `purr <pr>` may be about to override — must not be
   // requested.
-  // A boot answer applied by the effect above lands in the same render as this
-  // write (React batches updates made in effects), so a CLI PR is active by the
-  // time the route is published; "requests no PR-scoped data for a restored tab"
-  // in bootRestore.test.tsx pins it.
   useEffect(() => {
     if (settled) useUi.setState({ routeSettled: true });
   }, [settled]);
-  // Settled once the route was answered (a deep link, or a closed last tab
-  // landing here), the boot answer is in, or the boot call failed and whatever
-  // is restored is all there is to show.
+  // Settled once the route was answered (a deep link, the boot answer applied,
+  // or a closed last tab landing here), the boot answer is in and names no PR or
+  // the one already active, or the boot call failed and whatever is restored is
+  // all there is to show.
   // While the boot query is still deciding, nothing renders — so neither the
   // landing nor a restored tab flashes before the fast path gets its say.
   //
