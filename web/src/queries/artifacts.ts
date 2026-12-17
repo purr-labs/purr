@@ -34,8 +34,10 @@ import {
   prKey,
   prOfKey,
 } from "./keys.ts";
+import { useShallow } from "zustand/react/shallow";
 import { useUi } from "../store.ts";
 import { useCapability, useRoutedPr, useSnapshotId } from "./session.ts";
+import { shownDiffKey } from "./shownDiffKey.ts";
 
 export { invalidateArtifactLists };
 
@@ -184,7 +186,9 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
  * split panel's) does not, so a shown path with no diff query of its own (an empty view, a gated
  * large or generated file) opens once the pending ones settle. A pending diff that nothing
  * observes or fetches is not waited for. With `snapshotId`, only that snapshot's diffs count, so
- * an older snapshot's settled diff doesn't answer for the new one.
+ * an older snapshot's settled diff doesn't answer for the new one, and `shown` is the pane's own
+ * diff key (`shownDiffKey`): another context's or whitespace mode's settled diff of the same file
+ * doesn't answer for it.
  */
 const diffAnswered = (
   client: QueryClient,
@@ -192,18 +196,20 @@ const diffAnswered = (
   path: string | null,
   scope?: string,
   snapshotId?: string,
+  shown?: QueryKey | null,
 ): "settled" | "quiet" | false => {
-  const diffs = client
-    .getQueryCache()
+  const cache = client.getQueryCache();
+  const diffs = cache
     .findAll({ queryKey: diffPrefix(pr, snapshotId) })
     .filter((query) => scope === undefined || diffScopeOfKey(query.queryKey) === scope);
-  if (
-    diffs.some(
-      (query) => diffPathOfKey(query.queryKey) === path && query.state.status !== "pending",
-    )
-  ) {
-    return "settled";
-  }
+  const settled =
+    snapshotId === undefined
+      ? diffs.some(
+          (query) => diffPathOfKey(query.queryKey) === path && query.state.status !== "pending",
+        )
+      : shown != null &&
+        (cache.find({ queryKey: shown, exact: true })?.state.status ?? "pending") !== "pending";
+  if (settled) return "settled";
   return diffs.some(
     (query) =>
       query.state.status === "pending" &&
@@ -250,6 +256,14 @@ const useDiffAnswered = (pr: PrLocated | null, scope?: string, snapshotId?: stri
   const booted = useUi((state) => state.booted);
   const path = useUi((state) => state.path);
   const ref = pr === null ? null : prKey(pr);
+  // With `snapshotId` (content): the diff key the pane reads for the shown path.
+  const shown = useUi(
+    useShallow((state) =>
+      snapshotId === undefined || state.path === null
+        ? null
+        : shownDiffKey(state, snapshotId, state.path),
+    ),
+  );
   // What the gate latches for: the PR, or the PR and scope (and snapshot).
   const key =
     ref === null ? null : [ref, scope, snapshotId].filter((part) => part !== undefined).join("\n");
@@ -265,7 +279,7 @@ const useDiffAnswered = (pr: PrLocated | null, scope?: string, snapshotId?: stri
   const open = key !== null && answeredFor === key;
   useEffect(() => {
     if (open || key === null || ref === null || !booted) return undefined;
-    const answer = diffAnswered(client, ref, path, scope, snapshotId);
+    const answer = diffAnswered(client, ref, path, scope, snapshotId, shown);
     const confirming = quietFor !== judgedQuiet.current && quietFor?.key === key;
     judgedQuiet.current = quietFor;
     if (answer === "quiet" && snapshotId !== undefined && !confirming) {
@@ -277,13 +291,13 @@ const useDiffAnswered = (pr: PrLocated | null, scope?: string, snapshotId?: stri
       return undefined;
     }
     return client.getQueryCache().subscribe(() => {
-      const later = diffAnswered(client, ref, path, scope, snapshotId);
+      const later = diffAnswered(client, ref, path, scope, snapshotId, shown);
       // A quiet moment here may be a pending diff being replaced (its old query reverted, the
       // new one not yet observed): content confirms it in the next commit, as above.
       if (later === "quiet" && snapshotId !== undefined) setQuietFor({ key });
       else if (later) setAnsweredFor(key);
     });
-  }, [client, key, ref, booted, path, open, scope, snapshotId, quietFor]);
+  }, [client, key, ref, booted, path, open, scope, snapshotId, shown, quietFor]);
   return open;
 };
 
