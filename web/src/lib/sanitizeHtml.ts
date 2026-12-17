@@ -24,7 +24,7 @@ import type {
   UponSanitizeAttributeHookEvent,
   UponSanitizeElementHookEvent,
 } from "dompurify";
-import { HELD_ATTR, HELD_KEY } from "./heldImage.ts";
+import { HELD_ATTR, HELD_MARK } from "./heldImage.ts";
 
 /**
  * Fixed allowlist of HTML elements permitted in rendered markdown bodies.
@@ -400,7 +400,7 @@ export interface SanitizeHtmlOptions {
    */
   mode?: "comment" | "file";
   /**
-   * Keep a held image's key (`HELD_ATTR`, matching `HELD_KEY`, on an `<img>`). Only for markup
+   * Keep a held image's marker (`HELD_ATTR`, matching `HELD_MARK`, on an `<img>`). Only for markup
    * whose images all came from a first pass, which never lets an authored key through: never for
    * raw authored HTML.
    */
@@ -425,7 +425,7 @@ if (typeof purify.addHook === "function") {
       return;
     }
     const key = node.getAttribute(HELD_ATTR);
-    if (key !== null && HELD_KEY.test(key)) pendingHeldKeys.set(node, key);
+    if (key !== null && HELD_MARK.test(key)) pendingHeldKeys.set(node, key);
   });
 }
 

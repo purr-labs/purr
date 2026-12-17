@@ -15,8 +15,19 @@ export type ResolvedImage = string | HeldImage | null;
 /** The attribute naming a held image's key on its source-less `<img>`. */
 export const HELD_ATTR = "data-purr-held";
 
-/** A key's shape: anything else in the attribute is dropped by every sanitize pass. */
+/** A key's shape. */
 export const HELD_KEY = /^[0-9a-f]{16}$/;
+
+/**
+ * A marker's shape: the image's key (from all its held candidates, so the same in every pass:
+ * two images with one key have the same candidates, and so offer the same), then, when its Load
+ * offers another candidate, that candidate's key. Anything else in the attribute is dropped by
+ * every sanitize pass.
+ */
+export const HELD_MARK = /^[0-9a-f]{16}(?: [0-9a-f]{16})?$/;
+
+/** The key a marker's Load offers: its second key, or its only one. */
+export const offeredKeyOf = (mark: string): string => mark.split(" ").at(-1) ?? "";
 
 const hex8 = (n: number): string => (n >>> 0).toString(16).padStart(8, "0");
 

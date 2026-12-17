@@ -1067,6 +1067,9 @@ describe("held images", () => {
   };
   const block = (text: string) =>
     markdownBlock(text, "doc", undefined, holding, undefined, GITHUB).html;
+  /** The key an image's Load offers: its marker's last key (its only one, mostly). */
+  const offeredKey = (img: Element | undefined): string | undefined =>
+    img?.getAttribute(HELD_ATTR)?.split(" ").at(-1);
 
   it("renders a held Markdown image with no source and its key", () => {
     const html = block("![a](https://tracker.example/p.gif)");
@@ -1127,13 +1130,15 @@ describe("held images", () => {
     expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/a.png"));
   });
 
-  it("prefers the fallback image's own held source for the marker", () => {
+  it("offers the fallback image's own held source, keyed by all its candidates", () => {
     const [img] = imgs(
       block(
         '<picture><source srcset="https://tracker.example/a.png"><img src="https://tracker.example/b.png"></picture>',
       ),
     );
-    expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/b.png"));
+    const own = heldKeyOf("https://tracker.example/b.png");
+    const source = heldKeyOf("https://tracker.example/a.png");
+    expect(img?.getAttribute(HELD_ATTR)).toBe(`${heldKeyOf(`${own} ${source}`)} ${own}`);
   });
 
   it("drops a source's inert src attribute", () => {
@@ -1225,7 +1230,7 @@ describe("held images", () => {
         GITHUB,
       ).html,
     );
-    expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/valid.png"));
+    expect(offeredKey(img)).toBe(heldKeyOf("https://tracker.example/valid.png"));
     const [second] = imgs(
       markdownBlock(
         '<img srcset="https://user@tracker.example/blocked.png 1x, https://tracker.example/valid.png 2x">',
@@ -1236,7 +1241,25 @@ describe("held images", () => {
         GITHUB,
       ).html,
     );
-    expect(second?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/valid.png"));
+    expect(offeredKey(second)).toBe(heldKeyOf("https://tracker.example/valid.png"));
+  });
+
+  it("offers a picture's held source over a blocked Markdown fallback", () => {
+    const withBlocked = (url: string): ResolvedImage =>
+      new URL(url).username !== ""
+        ? { held: { host: "", url } }
+        : { held: { host: "tracker.example", url } };
+    const [img] = imgs(
+      markdownBlock(
+        '<picture><source srcset="https://tracker.example/valid.png">![x](https://user@tracker.example/blocked.png)</picture>',
+        "doc",
+        undefined,
+        withBlocked,
+        undefined,
+        GITHUB,
+      ).html,
+    );
+    expect(offeredKey(img)).toBe(heldKeyOf("https://tracker.example/valid.png"));
   });
 
   it("drops held srcset candidates and keeps the rest unmarked", () => {

@@ -311,6 +311,12 @@ describe("held-image markers", () => {
   it("strips a held marker by default", () => {
     expect(sanitizeHtml(`<img alt="x" data-purr-held="${KEY}">`)).not.toContain("data-purr-held");
   });
+  it("keeps a marker that offers another candidate", () => {
+    const mark = `${KEY} fedcba9876543210`;
+    expect(
+      sanitizeHtml(`<img alt="x" data-purr-held="${mark}">`, undefined, { keepHeldMarker: true }),
+    ).toContain(`data-purr-held="${mark}"`);
+  });
   it("keeps a well-formed marker on an <img> only when asked", () => {
     const kept = sanitizeHtml(`<img alt="x" data-purr-held="${KEY}">`, undefined, {
       keepHeldMarker: true,
@@ -320,6 +326,8 @@ describe("held-image markers", () => {
       `<img data-purr-held="https://tracker.example/a.png">`,
       `<img data-purr-held="0123456789ABCDEF">`,
       `<span data-purr-held="${KEY}"></span>`,
+      `<img data-purr-held="${KEY} ${KEY} ${KEY}">`,
+      `<img data-purr-held="${KEY}  ${KEY}">`,
     ]) {
       expect(sanitizeHtml(bad, undefined, { keepHeldMarker: true })).not.toContain(
         "data-purr-held",

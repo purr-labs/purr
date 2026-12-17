@@ -2251,6 +2251,31 @@ describe("held images in the rendered diff", () => {
     });
   });
 
+  it("keeps its shape when the answers pick another candidate to offer", () => {
+    /** The first pass: every judged URL held with no host yet. */
+    const unjudged = (url: string): ResolvedImage => ({ held: { host: "", url } });
+    /** The answer: a URL with userinfo blocked, the rest held. */
+    const answered = (url: string): ResolvedImage =>
+      new URL(url).username !== ""
+        ? { held: { host: "", url } }
+        : { held: { host: "tracker.example", url } };
+    const base =
+      '<img src="https://user@tracker.example/x" srcset="https://tracker.example/a.png 2x" alt="x">\n';
+    const head = base.replace("a.png", "b.png");
+    const count = (resolve: (url: string) => ResolvedImage): number =>
+      buildMarkdownDiff({
+        file: makeDiffFile(base, head),
+        baseText: base,
+        headText: head,
+        leftContext: { filePath: "README.md", rev: "base", resolveImageUrl: resolve },
+        rightContext: { filePath: "README.md", rev: "head", resolveImageUrl: resolve },
+      })
+        .lines.map((l) => l.unifiedHtml)
+        .join("")
+        .match(/<img\b/g)?.length ?? 0;
+    expect(count(answered)).toBe(count(unjudged));
+  });
+
   it("an unchanged held image compares equal", () => {
     const model = diff(`![logo](${A})\n\nold\n`, `![logo](${A})\n\nnew\n`);
     const img = model.lines.find((l) => l.unifiedHtml.includes("<img"));

@@ -20,8 +20,10 @@ const pendingOlStart = new WeakMap<Node, string>();
 const trustedParserImages = new WeakSet<Element>();
 /** The source line of each task checkbox the parser emitted, put back after sanitizing. */
 const pendingTaskLine = new WeakMap<Element, string>();
-/** The held-image key of each image the parser itself emitted, put back after sanitizing. */
-const pendingHeldKey = new WeakMap<Element, string>();
+/** The held candidate of each image the parser itself emitted, put back after sanitizing. */
+const pendingHeldKey = new WeakMap<Element, HeldCandidate>();
+/** Set by the parser beside a held image's key when its Load is offered (a host to load from). */
+const HELD_OFFERED_ATTR = "data-purr-held-offered";
 /** The current render's nonce: marks the images and task checkboxes the parser itself emitted. */
 let activeParserImgNonce: string | null = null;
 let parserImgNonceSeq = 0;
@@ -42,7 +44,9 @@ addProseSanitizeHook("beforeSanitizeAttributes", (node) => {
     trustedParserImages.add(node);
     // The sanitizer drops every data-* attribute: only the parser's own key survives it.
     const key = node.getAttribute(HELD_ATTR);
-    if (key !== null && HELD_KEY.test(key)) pendingHeldKey.set(node, key);
+    if (key !== null && HELD_KEY.test(key)) {
+      pendingHeldKey.set(node, { key, offered: node.getAttribute(HELD_OFFERED_ATTR) === "1" });
+    }
   } else if (
     tag === "input" &&
     activeParserImgNonce !== null &&
@@ -55,9 +59,10 @@ addProseSanitizeHook("beforeSanitizeAttributes", (node) => {
 });
 
 addProseSanitizeHook("afterSanitizeAttributes", (node) => {
-  const heldKey = pendingHeldKey.get(node);
-  if (heldKey !== undefined && node instanceof Element) {
-    node.setAttribute(HELD_ATTR, heldKey);
+  // Normally the decorator has taken the parser's candidate into the image's marker already.
+  const held = pendingHeldKey.get(node);
+  if (held !== undefined && node instanceof Element) {
+    node.setAttribute(HELD_ATTR, held.key);
     pendingHeldKey.delete(node);
   }
   const line = pendingTaskLine.get(node);
@@ -290,6 +295,7 @@ const imageRule: RendererRule = (tokens, idx, options, env, self) => {
     // Kept through the sanitizer only beside this render's nonce (see the hooks above).
     if (isHeldImage(finalSrc)) {
       token.attrSet(HELD_ATTR, heldKeyOf(finalSrc.held.url));
+      if (finalSrc.held.host !== "") token.attrSet(HELD_OFFERED_ATTR, "1");
       // Read by the Before/After pair: held for the reader (a host), or not yet answered.
       token.meta = { ...token.meta, heldHost: finalSrc.held.host };
     }
@@ -716,44 +722,59 @@ const multilineImgBlockquotePlugin = (md: MarkdownItInstance): void => {
 
 const matchedPictureSrc = new WeakMap<Element, string>();
 
-type HeldCandidate = HeldImage["held"];
+/** A held candidate of an image: its key, and whether its Load is offered (it has a host). */
+interface HeldCandidate {
+  readonly key: string;
+  readonly offered: boolean;
+}
+const candidateOf = (held: HeldImage["held"]): HeldCandidate => ({
+  key: heldKeyOf(held.url),
+  offered: held.host !== "",
+});
+
 /**
- * The held candidate an image's marker names: the earlier, unless only the later can be loaded
- * (one with no host, blocked or not yet judged, offers nothing; it keys the image only).
+ * The marker of an image left with nothing to load, from its held candidates in order: its key
+ * covers them all, so it is the same before the answers and after (a rendered diff pairs images
+ * by it); the first candidate whose Load is offered (the first, if none is) follows it when that
+ * is another key.
  */
-const preferHeld = (
-  earlier: HeldCandidate | null,
-  later: HeldCandidate | null,
-): HeldCandidate | null =>
-  earlier === null || (earlier.host === "" && later !== null && later.host !== "")
-    ? later
-    : earlier;
+const heldMarkOf = (candidates: readonly HeldCandidate[]): string | null => {
+  const first = candidates[0];
+  if (first === undefined) return null;
+  const imageKey =
+    candidates.length === 1 ? first.key : heldKeyOf(candidates.map((c) => c.key).join(" "));
+  const offered = (candidates.find((c) => c.offered) ?? first).key;
+  return offered === imageKey ? imageKey : `${imageKey} ${offered}`;
+};
 /**
  * Per `<picture>`, its applicable sources so far: whether one resolved (the picture shows it, so
- * its fallback is not held), and its held candidate (the fallback's marker otherwise).
+ * its fallback is not held), and their held candidates (for the fallback's marker otherwise).
  */
-const pictureCandidates = new WeakMap<Element, { resolved: boolean; held: HeldCandidate | null }>();
+const pictureCandidates = new WeakMap<
+  Element,
+  { resolved: boolean; held: readonly HeldCandidate[] }
+>();
 
 /**
  * A `srcset` with each candidate resolved. Every candidate is offered to the resolver (one
  * it answers null for, unresolved or refused, must not hide the ones after it from a
  * resolver that collects them); `srcset` keeps the candidates that resolved, and is null when
- * none did. A held candidate is dropped; `held` names the one to offer (`preferHeld`), for a
- * marker on an `<img>` left with nothing to load.
+ * none did. A held candidate is dropped; `held` lists them, for the marker of an `<img>` left
+ * with nothing to load.
  */
 const resolveSrcsetValue = (
   srcset: string,
   resolveImageUrl?: (url: string) => ResolvedImage,
-): { srcset: string | null; held: HeldCandidate | null } => {
+): { srcset: string | null; held: HeldCandidate[] } => {
   const candidates = srcset.split(",");
   const resolved: string[] = [];
-  let held: HeldCandidate | null = null;
+  const held: HeldCandidate[] = [];
   for (const candidate of candidates) {
     const parts = candidate.trim().split(/\s+/).filter(Boolean);
     const url = parts[0] ?? "";
     if (!url || !isAllowedScheme(url)) continue;
     const nextUrl = resolveImageUrl ? resolveImageUrl(url) : url;
-    if (isHeldImage(nextUrl)) held = preferHeld(held, nextUrl.held);
+    if (isHeldImage(nextUrl)) held.push(candidateOf(nextUrl.held));
     if (typeof nextUrl !== "string" || !isAllowedScheme(nextUrl)) continue;
     resolved.push([nextUrl, ...parts.slice(1)].join(" "));
   }
@@ -788,11 +809,11 @@ const decorateRawElement = (
     element.removeAttribute("src");
     const srcset = element.getAttribute("srcset");
     let resolvedSrcset: string | null = null;
-    let heldCandidate: HeldCandidate | null = null;
+    let heldCandidates: readonly HeldCandidate[] = [];
     if (srcset !== null) {
       const resolved = resolveSrcsetValue(srcset, resolveImageUrl);
       resolvedSrcset = resolved.srcset;
-      heldCandidate = resolved.held;
+      heldCandidates = resolved.held;
       if (resolvedSrcset !== null) {
         element.setAttribute("srcset", resolvedSrcset);
       } else {
@@ -830,7 +851,7 @@ const decorateRawElement = (
       const prior = pictureCandidates.get(parent);
       pictureCandidates.set(parent, {
         resolved: (prior?.resolved ?? false) || resolvedSrcset !== null,
-        held: preferHeld(prior?.held ?? null, heldCandidate),
+        held: [...(prior?.held ?? []), ...heldCandidates],
       });
       if (resolvedSrcset !== null) {
         const img = parent.querySelector("img");
@@ -839,9 +860,14 @@ const decorateRawElement = (
       }
     }
   } else if (tag === "img") {
-    // The held URL among this image's own source and candidates to offer: its marker, when it is
-    // left with nothing to load.
-    let held: HeldCandidate | null = null;
+    // This image's own held candidates (its source's, then its srcset's): with its picture's, its
+    // marker, when it is left with nothing to load.
+    const held: HeldCandidate[] = [];
+    const parsed = pendingHeldKey.get(element);
+    if (parsed !== undefined) {
+      held.push(parsed);
+      pendingHeldKey.delete(element);
+    }
     if (!trustedParserImages.has(element)) {
       const src = element.getAttribute("src");
       if (src !== null) {
@@ -853,7 +879,7 @@ const decorateRawElement = (
           if (typeof nextSrc === "string" && isAllowedScheme(nextSrc)) {
             element.setAttribute("src", nextSrc);
           } else {
-            if (isHeldImage(nextSrc)) held = nextSrc.held;
+            if (isHeldImage(nextSrc)) held.push(candidateOf(nextSrc.held));
             element.removeAttribute("src");
           }
         } else {
@@ -863,7 +889,7 @@ const decorateRawElement = (
       const srcset = element.getAttribute("srcset");
       if (srcset !== null) {
         const resolvedSrcset = resolveSrcsetValue(srcset, resolveImageUrl);
-        held = preferHeld(held, resolvedSrcset.held);
+        held.push(...resolvedSrcset.held);
         if (resolvedSrcset.srcset !== null) {
           element.setAttribute("srcset", resolvedSrcset.srcset);
         } else {
@@ -885,8 +911,9 @@ const decorateRawElement = (
       // Something here loads (a picture's applicable source included): the image is not held.
       element.removeAttribute(HELD_ATTR);
     } else {
-      held = preferHeld(held, picture?.held ?? null);
-      if (held !== null) element.setAttribute(HELD_ATTR, heldKeyOf(held.url));
+      const mark = heldMarkOf([...held, ...(picture?.held ?? [])]);
+      if (mark !== null) element.setAttribute(HELD_ATTR, mark);
+      else element.removeAttribute(HELD_ATTR);
     }
   } else if (tag === "a") {
     if (resolveMention) {

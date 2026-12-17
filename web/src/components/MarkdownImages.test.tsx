@@ -33,6 +33,8 @@ const byKind = (url: string): AssetUrlDisposition => {
   if (url.startsWith("https://github.com/user-attachments/")) {
     return { kind: "minted", url: `/api/pr/L1/asset/${encodeURIComponent(url.slice(-4))}` };
   }
+  // As the server: a URL carrying userinfo is blocked.
+  if (new URL(url).username !== "") return { kind: "blocked" };
   if (new URL(url).hostname === "tracker.example") return { kind: "held", host: "tracker.example" };
   return { kind: "direct" };
 };
@@ -181,6 +183,27 @@ describe("held images on every surface", () => {
     await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).toBe(HELD));
     expect(screen.queryByText("Image from tracker.example")).toBeNull();
     expect(document.querySelector("img")?.hidden).toBe(false);
+  });
+
+  it.each([
+    [
+      "a blocked source",
+      `<img alt="t" src="https://user@tracker.example/x.png" srcset="${HELD} 2x">`,
+    ],
+    [
+      "a blocked Markdown fallback",
+      `<picture><source srcset="${HELD}">![t](https://user@tracker.example/x.png)</picture>`,
+    ],
+  ])("offers the held candidate beside %s, and loads it", async (_what, text) => {
+    server();
+    renderWithData(global(<CommentBody text={text} incarnation={null} />), {
+      client: freshClient(),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Load" }));
+    await waitFor(() =>
+      expect(document.querySelector(`[srcset^="${HELD}"], img[src="${HELD}"]`)).not.toBeNull(),
+    );
+    expect(document.querySelectorAll("img[src*='user@'], [srcset*='user@']")).toHaveLength(0);
   });
 
   it("a failed dispositions request shows Retry, and Retry asks again", async () => {

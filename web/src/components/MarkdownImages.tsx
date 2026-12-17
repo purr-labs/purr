@@ -17,7 +17,7 @@ import { createPortal } from "react-dom";
 import { ImageOff } from "lucide-react";
 import { css } from "styled-system/css";
 import { Button, Text } from "@/ui";
-import { HELD_ATTR, HELD_KEY, heldKeyOf } from "../lib/heldImage.ts";
+import { HELD_ATTR, HELD_MARK, offeredKeyOf, heldKeyOf } from "../lib/heldImage.ts";
 import type { BlockImages, MintedRender } from "../queries/assetUrls.ts";
 
 // Fills its slot (`.comment-image-held`, prose.css): the unresolved image's box, so one line.
@@ -125,8 +125,10 @@ export const useHeldNotices = (
     const container = containerRef.current;
     const made: { slot: HeldSlot; img: HTMLImageElement }[] = [];
     for (const img of container?.querySelectorAll<HTMLImageElement>(`img[${HELD_ATTR}]`) ?? []) {
-      const key = img.getAttribute(HELD_ATTR) ?? "";
-      const image = HELD_KEY.test(key) ? byKey?.get(key) : undefined;
+      // The candidate its Load offers: the marker's last key.
+      const mark = img.getAttribute(HELD_ATTR) ?? "";
+      const key = HELD_MARK.test(mark) ? offeredKeyOf(mark) : "";
+      const image = key === "" ? undefined : byKey?.get(key);
       if (image === undefined || !ownedBy(img, container!)) continue;
       const slot = document.createElement("span");
       slot.className = "comment-image-held";
