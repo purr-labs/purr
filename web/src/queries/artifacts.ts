@@ -178,13 +178,13 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
 };
 
 /**
- * Whether the PR's diff (in `scope`, when given) has answered: the shown file's diff has settled
- * (data or an error), or no diff is pending that something fetches or observes. Only a pending
- * diff blocks: a settled one (another folder section's, a split panel's) does not, so a shown
- * path with no diff query of its own (an empty view, a gated large or generated file) opens once
- * the pending ones settle. A pending diff that nothing observes or fetches is not waited for.
- * With `snapshotId`, only that snapshot's diffs count, so an older snapshot's settled diff doesn't
- * answer for the new one.
+ * Whether the PR's diff (in `scope`, when given) has answered: `"settled"` when the shown file's
+ * diff has settled (data or an error), `"quiet"` when no diff is pending that something fetches
+ * or observes, else false. Only a pending diff blocks: a settled one (another folder section's, a
+ * split panel's) does not, so a shown path with no diff query of its own (an empty view, a gated
+ * large or generated file) opens once the pending ones settle. A pending diff that nothing
+ * observes or fetches is not waited for. With `snapshotId`, only that snapshot's diffs count, so
+ * an older snapshot's settled diff doesn't answer for the new one.
  */
 const diffAnswered = (
   client: QueryClient,
@@ -192,21 +192,25 @@ const diffAnswered = (
   path: string | null,
   scope?: string,
   snapshotId?: string,
-): boolean => {
+): "settled" | "quiet" | false => {
   const diffs = client
     .getQueryCache()
     .findAll({ queryKey: diffPrefix(pr, snapshotId) })
     .filter((query) => scope === undefined || diffScopeOfKey(query.queryKey) === scope);
-  return (
+  if (
     diffs.some(
       (query) => diffPathOfKey(query.queryKey) === path && query.state.status !== "pending",
-    ) ||
-    !diffs.some(
-      (query) =>
-        query.state.status === "pending" &&
-        (query.state.fetchStatus === "fetching" || query.getObserversCount() > 0),
     )
-  );
+  ) {
+    return "settled";
+  }
+  return diffs.some(
+    (query) =>
+      query.state.status === "pending" &&
+      (query.state.fetchStatus === "fetching" || query.getObserversCount() > 0),
+  )
+    ? false
+    : "quiet";
 };
 
 /**
@@ -225,9 +229,15 @@ const diffAnswered = (
  * - With `snapshotId` too (the reader's content) it latches per snapshot as well, on that
  *   snapshot's diff: a Refresh keeps the PR and scope, and a refreshed list naming a new version
  *   would otherwise start its body alongside the new snapshot's diff. The lists don't pass it
- *   (spec §7's stated exception: their small reads may overlap a Refresh's diff).
+ *   (spec §7's stated exception: their small reads may overlap a Refresh's diff). A quiet answer
+ *   (no pending diff fetched or observed) is judged twice, the second time in the next commit's
+ *   effect: the commit that names the new snapshot also renders the diff pane, whose `useQuery`
+ *   creates the new diff then but subscribes (and starts it) only in its own effect, which may
+ *   run after this one. By the next commit every effect of the first has run, so the new diff is
+ *   fetching and is waited for, whatever the tree order; a view that requests no diff is still
+ *   quiet and opens, one render later.
  *
- * A diff that errors opens it too. Checked after commit, when the diff's own query is subscribed.
+ * A diff that errors opens it too. Checked after commit (content's quiet answer a commit later).
  * A dependent query's `enabled`, as TanStack's docs show; the cache subscription is how TanStack's
  * own hooks (`useIsFetching`) watch it, as there is no hook for "some query under this prefix has
  * settled".
@@ -242,17 +252,24 @@ const useDiffAnswered = (pr: PrLocated | null, scope?: string, snapshotId?: stri
     ref === null ? null : [ref, scope, snapshotId].filter((part) => part !== undefined).join("\n");
   // The PR whose diff has answered: the gate stays open for it, and closes for another.
   const [answeredFor, setAnsweredFor] = useState<string | null>(null);
+  // With `snapshotId`: the key a quiet answer was first seen for, to judge again next commit.
+  const [quietFor, setQuietFor] = useState<string | null>(null);
   const open = key !== null && answeredFor === key;
   useEffect(() => {
     if (open || key === null || ref === null || !booted) return undefined;
-    if (diffAnswered(client, ref, path, scope, snapshotId)) {
+    const answer = diffAnswered(client, ref, path, scope, snapshotId);
+    if (answer === "quiet" && snapshotId !== undefined && quietFor !== key) {
+      setQuietFor(key);
+      return undefined;
+    }
+    if (answer) {
       setAnsweredFor(key);
       return undefined;
     }
     return client.getQueryCache().subscribe(() => {
       if (diffAnswered(client, ref, path, scope, snapshotId)) setAnsweredFor(key);
     });
-  }, [client, key, ref, booted, path, open, scope, snapshotId]);
+  }, [client, key, ref, booted, path, open, scope, snapshotId, quietFor]);
   return open;
 };
 

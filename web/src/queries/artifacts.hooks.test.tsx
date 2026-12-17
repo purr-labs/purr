@@ -1,8 +1,9 @@
 // The artifact hooks read only while their surface shows, and only for the routed PR.
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { waitFor } from "@testing-library/react";
-import { QueryObserver } from "@tanstack/react-query";
+import { act, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { QueryObserver, useQuery } from "@tanstack/react-query";
 import {
   fixtureRef,
   makeArtifact,
@@ -424,6 +425,101 @@ describe("scope reads after the scope's diff", () => {
     settle(true);
     await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
     expect(newVersion()).toHaveLength(1);
+  });
+
+  /**
+   * The diff pane's diff of the shown file for the session's snapshot: created while it renders
+   * and subscribed only in its effects, as `useQuery` does. The s2 diff is held until `settleS2`.
+   */
+  let settleS2: (ok?: boolean) => void = () => {};
+  const DiffPaneProbe = () => {
+    const snapshot = useSnapshotId(fixtureRef, { enabled: false }) ?? "s1";
+    useQuery({
+      queryKey: diffKey(fixtureRef, snapshot, "head", DIFF_PATH, 3, false),
+      queryFn: () =>
+        snapshot === "s2"
+          ? new Promise<unknown>((resolve, reject) => {
+              settleS2 = (ok = true) =>
+                ok ? resolve({ hunks: [] }) : reject(new Error("diff failed"));
+            })
+          : Promise.resolve({ hunks: [] }),
+      retry: false,
+    });
+    return null;
+  };
+
+  // A Refresh's new diff is created in the diff pane's render and subscribed in its effects; the
+  // gate must wait for it whichever of the two the tree renders (and runs effects for) first.
+  for (const order of ["after", "before"] as const) {
+    it(`after a Refresh, content waits for the new diff the diff pane renders ${order} the reader`, async () => {
+      const view = renderWithData(
+        order === "after" ? (
+          <>
+            <SnapshotContentProbe />
+            <DiffPaneProbe />
+          </>
+        ) : (
+          <>
+            <DiffPaneProbe />
+            <SnapshotContentProbe />
+          </>
+        ),
+        { client: queryClient, session: atS1 },
+      );
+      await waitFor(() => expect(view.container.textContent).toBe(FP));
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
+      await new Promise((r) => setTimeout(r, 100));
+      const newVersion = () => requests.filter((url) => url.includes(`fingerprint=${FP_S2}`));
+      expect(newVersion()).toEqual([]);
+      settleS2();
+      await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+      expect(newVersion()).toHaveLength(1);
+    });
+  }
+
+  // The confirming second judgment must never hold content for good.
+  it("after a Refresh, content is read once the new snapshot's diff errors", async () => {
+    const view = renderWithData(
+      <>
+        <SnapshotContentProbe />
+        <DiffPaneProbe />
+      </>,
+      { client: queryClient, session: atS1 },
+    );
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
+    await new Promise((r) => setTimeout(r, 100));
+    settleS2(false);
+    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+  });
+
+  it("content is read when no path is shown", async () => {
+    useUi.setState({ path: null });
+    const view = renderWithData(<SnapshotContentProbe />, { client: queryClient, session: atS1 });
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+  });
+
+  it("content is read when the shown path's diff is never requested", async () => {
+    const view = renderWithData(<SnapshotContentProbe />, { client: queryClient, session: atS1 });
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+  });
+
+  it("content is read once a session that was unknown becomes known", async () => {
+    // While the session is unknown nothing is read at all (the artifacts capability is the
+    // session's); the gate must then open for the session's snapshot, not stay closed.
+    let show = () => {};
+    const Later = () => {
+      const [shown, setShown] = useState(false);
+      show = () => setShown(true);
+      return shown ? <SnapshotContentProbe /> : null;
+    };
+    const view = renderWithData(<Later />, { client: queryClient, session: atS1 });
+    await queryClient.resetQueries({ queryKey: sessionKey(fixtureRef) });
+    expect(queryClient.getQueryData(sessionKey(fixtureRef))).toBeUndefined();
+    act(() => show());
+    await new Promise((r) => setTimeout(r, 50));
+    queryClient.setQueryData(sessionKey(fixtureRef), atS1);
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
   });
 
   it("a step's diff that errors still lets its list and content be read", async () => {
