@@ -2194,6 +2194,44 @@ describe("held images in the rendered diff", () => {
     expect(unified).not.toMatch(/<(?:del|ins)\b/);
   });
 
+  describe("a repository image, which each side resolves at its own revision", () => {
+    const atRev =
+      (rev: string) =>
+      (url: string): ResolvedImage =>
+        /^[a-z]+:/i.test(url) ? url : `https://raw.example/${rev}/${url.replace(/^\.?\//, "")}`;
+    const relDiff = (base: string, head: string) =>
+      buildMarkdownDiff({
+        file: makeDiffFile(base, head),
+        baseText: base,
+        headText: head,
+        leftContext: { filePath: "README.md", rev: "base", resolveImageUrl: atRev("base") },
+        rightContext: { filePath: "README.md", rev: "head", resolveImageUrl: atRev("head") },
+      });
+
+    it("is the same image on both sides of a formatting-only edit", () => {
+      const model = relDiff("Some **words** ![d](./d.png)\n", "Some *words* ![d](./d.png)\n");
+      const unified = model.lines.map((l) => l.unifiedHtml).join("");
+      expect(unified).not.toMatch(/<(?:del|ins)\b/);
+      expect(unified.match(/<img\b/g)).toHaveLength(1);
+    });
+
+    it("is the same image in a table row's formatting-only edit", () => {
+      const model = relDiff(
+        "| a | b |\n| - | - |\n| **x** | ![d](./d.png) |\n",
+        "| a | b |\n| - | - |\n| *x* | ![d](./d.png) |\n",
+      );
+      const unified = model.lines.map((l) => l.unifiedHtml).join("");
+      expect(unified.match(/<img\b/g)).toHaveLength(1);
+    });
+
+    it("still shows both images when the path changes", () => {
+      const model = relDiff("Logo: ![d](./a.png)\n", "Logo: ![d](./b.png)\n");
+      const unified = model.lines.map((l) => l.unifiedHtml).join("");
+      expect(spans(unified, "del").join("")).toContain("base/a.png");
+      expect(spans(unified, "ins").join("")).toContain("head/b.png");
+    });
+  });
+
   it("an unchanged held image compares equal", () => {
     const model = diff(`![logo](${A})\n\nold\n`, `![logo](${A})\n\nnew\n`);
     const img = model.lines.find((l) => l.unifiedHtml.includes("<img"));
