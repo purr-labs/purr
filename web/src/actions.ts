@@ -171,6 +171,7 @@ import {
   parseScope,
   rangeViewOf,
   scopeRevs,
+  sessionHasCommit,
   sinceScopeOf,
   type SessionWithRanges,
 } from "./lib/scope.ts";
@@ -832,7 +833,7 @@ export const pruneScopeMemory = (session: SessionWithRanges): void => {
 export const leaveDroppedCommitScope = (session: SessionPayload): boolean => {
   const { scope } = useUi.getState();
   if (scope === "head" || isFetchedScope(scope)) return false;
-  if (session.commits.some((commit) => commit.oid === scope)) return false;
+  if (sessionHasCommit(session, scope)) return false;
   toast(`Commit ${scope.slice(0, 7)} is no longer in this PR — showing All changes`);
   switchScope("head");
   return true;

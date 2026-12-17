@@ -21,6 +21,8 @@ import {
   makeArtifactVersion,
   makeArtifactsPayload,
   makeAuth,
+  makeCommit,
+  makeSession,
   renderWithData,
   resetUi,
   scopeFixturePrTo,
@@ -83,6 +85,10 @@ const NEW = "1234abc".padEnd(40, "0");
 const FP_SEL = "SELSELSELSELSELSELSEL1";
 const FP_NEW = "NEWNEWNEWNEWNEWNEWNEW1";
 
+/** The tab's session as the reader sees it with the PR's whole commit list loaded. */
+const sessionHolding = (...oids: string[]) =>
+  makeSession({ commits: oids.map((oid) => makeCommit({ oid })) });
+
 const markdownContent = (
   fingerprint: string,
   body: string | null,
@@ -128,12 +134,14 @@ const renderReader = (
     payload = makeArtifactsPayload([summary]),
     onClose = vi.fn(),
     onShow = vi.fn(),
+    session = sessionHolding(OLD, HEAD, NEW),
   }: {
     which?: "selected" | "newest";
     content?: ArtifactContentPayload[];
     payload?: ArtifactsPayload;
     onClose?: () => void;
     onShow?: (which: "selected" | "newest") => void;
+    session?: ReturnType<typeof makeSession>;
   } = {},
 ) =>
   renderWithData(
@@ -144,7 +152,7 @@ const renderReader = (
       onClose={onClose}
       onShow={onShow}
     />,
-    { client, artifacts: { content } },
+    { client, session, artifacts: { content } },
   );
 
 const renderPanel = (
@@ -497,6 +505,21 @@ describe("ArtifactReader", () => {
     const card = screen.getByRole("region", { name: "Open artifact" });
     expect(within(card).getByText("1234abc")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: /Review commit/ })).toBeNull();
+  });
+
+  it("a commit the server can serve but this tab's session hasn't loaded yet is a plain chip", async () => {
+    // Commit paging: the server's list (which judged `selectable`) is ahead of the tab's session,
+    // which lacks OLD. Selecting it would land on a scope the tab can't show and toast "no longer
+    // in this PR", so the chip stays plain.
+    renderReader(twoVersions(), {
+      content: [markdownContent(FP_SEL, "Body")],
+      session: sessionHolding(HEAD, NEW),
+    });
+    expect(await screen.findByText("Body")).toBeTruthy();
+    const card = screen.getByRole("region", { name: "Open artifact" });
+    expect(within(card).getByText("0ef5e5f")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: /Review commit/ })).toBeNull();
+    expect(useUi.getState().toast).toBeNull();
   });
 
   it("no commit chip for a PR-wide or newer-push version", () => {

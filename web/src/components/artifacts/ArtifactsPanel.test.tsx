@@ -11,6 +11,8 @@ import {
   makeArtifactVersion,
   makeArtifactsPayload,
   makeAuth,
+  makeCommit,
+  makeSession,
   renderWithData,
   resetUi,
   testRef,
@@ -44,11 +46,17 @@ const answerWith = (status: number, body: unknown): void => {
 
 let client: QueryClient;
 
-/** Renders signed in against `client` (no retries), so a test can refetch what the panel shows. */
-const renderPanel = (head?: ArtifactsPayload) => {
+/**
+ * Renders signed in against `client` (no retries), so a test can refetch what the panel shows;
+ * the tab's session holds `commits` (its default one commit when omitted).
+ */
+const renderPanel = (head?: ArtifactsPayload, commits?: readonly string[]) => {
   client.setQueryData(authKey(), makeAuth());
   return renderWithData(<ArtifactsPanel />, {
     client,
+    ...(commits
+      ? { session: makeSession({ commits: commits.map((oid) => makeCommit({ oid })) }) }
+      : {}),
     ...(head ? { artifacts: { byScope: { head } } } : {}),
   });
 };
@@ -301,7 +309,7 @@ describe("ArtifactsPanel", () => {
       selected: makeArtifactVersion({ title: "Guide", relation: "other-commit", revision: OLD }),
     });
     const pending = pendingFetch();
-    renderPanel(makeArtifactsPayload([row]));
+    renderPanel(makeArtifactsPayload([row]), [OLD, C2]);
     // The open artifact folds the list into the switcher's bar, which carries the list's cues.
     const bar = await screen.findByRole("group", { name: "Artifact switcher" });
     expect(bar.getAttribute("aria-busy")).toBeNull();
@@ -342,7 +350,7 @@ describe("ArtifactsPanel", () => {
     });
     const pending = pendingFetch();
     act(() => useUi.setState({ path: DIFF_PATH }));
-    renderPanel(makeArtifactsPayload([row]));
+    renderPanel(makeArtifactsPayload([row]), [OLD, C2]);
     // The open artifact folds the list into the switcher's bar, which carries the list's cues.
     const bar = await screen.findByRole("group", { name: "Artifact switcher" });
     expect(bar.getAttribute("aria-busy")).toBeNull();

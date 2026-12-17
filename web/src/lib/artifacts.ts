@@ -200,7 +200,8 @@ export const hasText = (text: string | null | undefined): text is string =>
 /**
  * The reader card's head: §5.2's relation in compact form (spec §5.4, F10). `label` is its words;
  * `commit` a sha shown as a chip, a button selecting that commit's scope when `reviewable` (the
- * server says it is `selectable` now, and it is not the commit the list was judged against);
+ * server says it is `selectable` now, this tab's session holds it (`inSession`), and it is not the
+ * commit the list was judged against);
  * `behind` "(n commits behind)" where §5.2's wording gives a count.
  */
 export interface HeadRelation {
@@ -210,7 +211,11 @@ export interface HeadRelation {
   behind: string | null;
 }
 
-export const headRelation = (ref: ArtifactVersionRef, payload: ArtifactsPayload): HeadRelation => {
+export const headRelation = (
+  ref: ArtifactVersionRef,
+  payload: ArtifactsPayload,
+  inSession: boolean,
+): HeadRelation => {
   const atHead = payload.commit === payload.displayedHead;
   const none: HeadRelation = { label: null, commit: null, reviewable: false, behind: null };
   if (ref.revision === null) {
@@ -220,7 +225,8 @@ export const headRelation = (ref: ArtifactVersionRef, payload: ArtifactsPayload)
   const commit = ref.revision;
   // A commit the session can't serve yet (paging incomplete), or the one under review already,
   // would select nothing new: plain, not a button.
-  const reviewable = ref.selectable && commit !== payload.commit;
+  // `inSession`: the tab's own navigability check on its own data, not a copy of the server's (§5).
+  const reviewable = ref.selectable && inSession && commit !== payload.commit;
   const behind = ref.commitsBehind === null ? null : `(${commits(ref.commitsBehind)} behind)`;
   const words: Record<ArtifactVersionRef["relation"], () => HeadRelation> = {
     "this-commit": () =>

@@ -6,6 +6,7 @@
 import {
   memo,
   startTransition,
+  useCallback,
   useDeferredValue,
   useEffect,
   useLayoutEffect,
@@ -22,6 +23,7 @@ import {
   type ArtifactSummary,
   type ArtifactVersionRef,
   type ArtifactsPayload,
+  type SessionPayload,
 } from "@purr/api-types";
 
 import { Button, Chip, ChipButton, EmptyState, IconButton, Menu, Notice } from "@/ui";
@@ -38,7 +40,9 @@ import {
 } from "../../lib/artifacts.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
+import { sessionHasCommit } from "../../lib/scope.ts";
 import { useArtifactContent, useArtifactListsFetching } from "../../queries/artifacts.ts";
+import { useSessionFlag } from "../../queries/session.ts";
 import { toast, useUi } from "../../store.ts";
 import { LoadingLine } from "../Spinner.tsx";
 import { ArtifactByline } from "./ArtifactList.tsx";
@@ -297,7 +301,15 @@ const HeadRelationView = ({
   version: ArtifactVersionRef;
   payload: ArtifactsPayload;
 }): ReactNode => {
-  const { label, commit, reviewable, behind } = headRelation(version, payload);
+  const revision = version.revision;
+  const inSession = useSessionFlag(
+    useCallback(
+      (session: SessionPayload): boolean =>
+        revision !== null && sessionHasCommit(session, revision),
+      [revision],
+    ),
+  );
+  const { label, commit, reviewable, behind } = headRelation(version, payload, inSession);
   return (
     <>
       {label !== null && <span>{label}</span>}

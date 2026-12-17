@@ -201,24 +201,30 @@ describe("headRelation (the reader card's head, F10)", () => {
   const none = { label: null, commit: null, reviewable: false, behind: null };
 
   it("the commit's own version: 'Current commit' at the head, a plain chip and count off it", () => {
-    expect(headRelation(at("this-commit", { revision: HEAD }), atHead)).toEqual({
+    expect(headRelation(at("this-commit", { revision: HEAD }), atHead, true)).toEqual({
       ...none,
       label: "Current commit",
     });
     // Already the commit under review: a chip selecting it would do nothing, so it is no button.
-    expect(headRelation(at("this-commit", { revision: C, commitsBehind: 3 }), older)).toEqual({
-      ...none,
-      commit: C,
-      reviewable: false,
-      behind: "(3 commits behind)",
-    });
-    expect(headRelation(at("this-commit", { revision: C, commitsBehind: 1 }), older)).toEqual({
-      ...none,
-      commit: C,
-      reviewable: false,
-      behind: "(1 commit behind)",
-    });
-    expect(headRelation(at("this-commit", { revision: C, commitsBehind: null }), older)).toEqual({
+    expect(headRelation(at("this-commit", { revision: C, commitsBehind: 3 }), older, true)).toEqual(
+      {
+        ...none,
+        commit: C,
+        reviewable: false,
+        behind: "(3 commits behind)",
+      },
+    );
+    expect(headRelation(at("this-commit", { revision: C, commitsBehind: 1 }), older, true)).toEqual(
+      {
+        ...none,
+        commit: C,
+        reviewable: false,
+        behind: "(1 commit behind)",
+      },
+    );
+    expect(
+      headRelation(at("this-commit", { revision: C, commitsBehind: null }), older, true),
+    ).toEqual({
       ...none,
       commit: C,
       reviewable: false,
@@ -227,15 +233,19 @@ describe("headRelation (the reader card's head, F10)", () => {
 
   it("another commit's: its chip, with the count only where the sentence gives one", () => {
     const other = (n: number | null) => at("other-commit", { revision: OLD, commitsBehind: n });
-    expect(headRelation(other(3), atHead)).toEqual({
+    expect(headRelation(other(3), atHead, true)).toEqual({
       ...none,
       commit: OLD,
       reviewable: true,
       behind: "(3 commits behind)",
     });
-    expect(headRelation(other(null), atHead)).toEqual({ ...none, commit: OLD, reviewable: true });
+    expect(headRelation(other(null), atHead, true)).toEqual({
+      ...none,
+      commit: OLD,
+      reviewable: true,
+    });
     // "From 0ef5e5f" for an older commit: no count.
-    expect(headRelation(other(3), older)).toEqual({ ...none, commit: OLD, reviewable: true });
+    expect(headRelation(other(3), older, true)).toEqual({ ...none, commit: OLD, reviewable: true });
   });
 
   it("a commit the session's loaded list doesn't hold yet gets a plain chip, whatever its relation", () => {
@@ -245,20 +255,26 @@ describe("headRelation (the reader card's head, F10)", () => {
       revision: HEAD,
       selectable: false,
     });
-    expect(headRelation(head, older)).toEqual({ ...none, commit: HEAD, reviewable: false });
+    expect(headRelation(head, older, true)).toEqual({ ...none, commit: HEAD, reviewable: false });
+  });
+
+  it("a commit the server can select but this tab's session doesn't hold gets a plain chip", () => {
+    // Commit paging: the server's list is ahead of the tab's session.
+    const other = at("other-commit", { revision: OLD, commitsBehind: null });
+    expect(headRelation(other, atHead, false)).toEqual({ ...none, commit: OLD, reviewable: false });
   });
 
   it("'PR-wide', 'Newer push' with a plain chip, and an unknown commit's chip alone", () => {
-    expect(headRelation(at("pr-wide", { revision: null }), atHead)).toEqual({
+    expect(headRelation(at("pr-wide", { revision: null }), atHead, true)).toEqual({
       ...none,
       label: "PR-wide",
     });
-    expect(headRelation(at("newer-upstream"), atHead)).toEqual({
+    expect(headRelation(at("newer-upstream"), atHead, true)).toEqual({
       ...none,
       label: "Newer push",
       commit: OLD,
     });
-    expect(headRelation(at("unknown-commit"), atHead)).toEqual({ ...none, commit: OLD });
+    expect(headRelation(at("unknown-commit"), atHead, true)).toEqual({ ...none, commit: OLD });
   });
 });
 
