@@ -626,7 +626,9 @@ describe("scope reads after the scope's diff", () => {
 
   // The diff the pane shows is the one for the tab's context and whitespace mode: another
   // mode's settled diff of the same file (cached from an earlier visit) doesn't answer for it.
-  for (const change of ["context", "whitespace"] as const) {
+  // "context override": the session's one-off context (`contextOverride`, as `cycleContext` sets
+  // it) is what the pane reads, over the persisted `context`.
+  for (const change of ["context", "context override", "whitespace"] as const) {
     it(`content waits for the shown ${change} mode's pending diff, not another mode's settled one`, async () => {
       // Visited with 3 lines of context, whitespace shown: that diff is cached.
       queryClient.setQueryData(diffKey(fixtureRef, "s1", "head", DIFF_PATH, 3, false), {
@@ -634,10 +636,18 @@ describe("scope reads after the scope's diff", () => {
       });
       // Back with 12 lines (or whitespace hidden): its diff is in flight.
       const settle =
-        change === "context"
-          ? diffInFlight("head", "s1", 12, false)
-          : diffInFlight("head", "s1", 3, true);
-      act(() => useUi.setState(change === "context" ? { context: 12 } : { hideWhitespace: true }));
+        change === "whitespace"
+          ? diffInFlight("head", "s1", 3, true)
+          : diffInFlight("head", "s1", 12, false);
+      act(() =>
+        useUi.setState(
+          change === "context"
+            ? { context: 12 }
+            : change === "context override"
+              ? { context: 3, contextOverride: 12 }
+              : { hideWhitespace: true },
+        ),
+      );
       const view = renderWithData(<SnapshotContentProbe />, { client: queryClient, session: atS1 });
       await new Promise((r) => setTimeout(r, 100));
       const read = () => requests.filter((url) => url.includes(`fingerprint=${FP}`));
