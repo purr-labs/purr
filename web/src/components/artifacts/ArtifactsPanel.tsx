@@ -88,13 +88,20 @@ export const ArtifactsPanel = (): ReactNode => {
   const query = useArtifacts(scope, true);
   // null until the first list names a default; "closed" after Close, until a row is opened.
   const [pick, setPick] = useState<OpenPick | "closed" | null>(null);
+  // A deliberate pick or close is newer than any Conversation card request still waiting for its
+  // list (below), so it consumes that request: the request's answer must not replace it.
   // Stable, so the reader's memoized body (and an HTML frame's Escape handler) keeps its props.
-  const closeReader = useCallback(() => setPick("closed"), []);
+  const closeReader = useCallback(() => {
+    clearArtifactsOpenKey();
+    setPick("closed");
+  }, []);
   // The list's filter, here so it outlives the switcher's popover (its list mounts only while
   // open) and carries between the popover and the full list.
   const [filter, setFilter] = useState<ArtifactFilter>(NO_ARTIFACT_FILTER);
-  const openRow = (picked: ArtifactSummary): void =>
+  const openRow = (picked: ArtifactSummary): void => {
+    clearArtifactsOpenKey();
     setPick({ key: picked.key, summary: picked, newestIn: null });
+  };
 
   // A Conversation card row's request to open one artifact (consumed once, below).
   const request = useUi((state) => state.artifactsOpenRequest);

@@ -272,6 +272,79 @@ describe("ArtifactsSummaryCard", () => {
     expect(screen.queryByRole("heading", { level: 4, name: "Oldest" })).toBeNull();
   });
 
+  /**
+   * Discovery has found a5 since the scope list (FOUR) was cached; the tab's refetch of that list is
+   * held until `answer` is called with the list that holds a5.
+   */
+  const renderWithHeldRefetch = () => {
+    const fresh = art("a5", "Fresh report", "2026-03-05T00:00:00Z");
+    const five = makeArtifactsPayload([...FOUR.artifacts, fresh]);
+    client.setQueryData(authKey(), makeAuth());
+    let release: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) =>
+        urlOf(input).includes("/artifacts?scope=")
+          ? new Promise<Response>((resolve) => (release = resolve))
+          : new Promise<Response>(() => {}),
+      ),
+    );
+    renderWithData(<CardAndTab />, {
+      client,
+      artifacts: { newest: five, byScope: { head: FOUR } },
+    });
+    const answer = async () => {
+      const text = JSON.stringify(five);
+      const response = new Response(text, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+      response.json = () => Promise.resolve(JSON.parse(text));
+      await act(async () => release(response));
+      // Let the answer land and any effect it triggers run.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    };
+    return { answer };
+  };
+
+  it("a manual pick while a card row's request waits for the refetch consumes the request", async () => {
+    const { answer } = renderWithHeldRefetch();
+    fireEvent.click(screen.getByRole("button", { name: /Fresh report/ }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(useUi.getState().artifactsOpenRequest?.key).toBe("a5");
+    // The cached list stays interactive: the user picks Middle from it (the panel's row comes after
+    // the card's).
+    const middle = screen.getAllByRole("button", { name: /Middle/ });
+    fireEvent.click(middle[middle.length - 1]!);
+    expect(await screen.findByRole("heading", { level: 4, name: "Middle" })).toBeTruthy();
+    await answer();
+    expect(screen.getByRole("heading", { level: 4, name: "Middle" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { level: 4, name: "Fresh report" })).toBeNull();
+    expect(useUi.getState().artifactsOpenRequest).toBeNull();
+  });
+
+  it("closing the reader while a card row's request waits for the refetch consumes the request", async () => {
+    // The tab is open on its default while its mount refetch is held.
+    setInspectorTab("artifacts");
+    const { answer } = renderWithHeldRefetch();
+    expect(await screen.findByRole("heading", { level: 4, name: "Oldest" })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: /Fresh report/ })[0]!);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(useUi.getState().artifactsOpenRequest?.key).toBe("a5");
+    fireEvent.click(screen.getByRole("button", { name: "Close artifact" }));
+    expect(screen.queryByRole("heading", { level: 4, name: "Oldest" })).toBeNull();
+    await answer();
+    expect(screen.queryByRole("heading", { level: 4, name: "Fresh report" })).toBeNull();
+    expect(screen.queryByRole("heading", { level: 4 })).toBeNull();
+    expect(useUi.getState().artifactsOpenRequest).toBeNull();
+  });
+
   it("a key missing from the scope's list, read again since the tab mounted, is cleared without opening anything", async () => {
     // The tab reads its list again as it mounts; that answer lacks the key too.
     const text = JSON.stringify(FOUR);
