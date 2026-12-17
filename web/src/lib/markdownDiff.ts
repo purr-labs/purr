@@ -209,30 +209,31 @@ export { decodeHtmlText };
 type ImageIdentity = (resolvedUrl: string) => string;
 
 /**
- * A fragment's images, in order, each with its sources as written: what an equal-text edit
- * compares to see an image change.
+ * The fragment with each image source (`<img>` and `<source>`, `src` and `srcset`) as written:
+ * the two sides compare equal where only their revisions differ.
  */
-const imagesOf = (html: string, identity: ImageIdentity | undefined): string => {
-  const tags = html.match(/<img\b[^>]*>/g) ?? [];
-  if (identity === undefined || tags.length === 0) return tags.join("\n");
+const asWritten = (html: string, identity: ImageIdentity | undefined): string => {
+  if (identity === undefined || !/<(?:img|source)\b/.test(html)) return html;
   const template = document.createElement("template");
-  template.innerHTML = tags.join("");
-  return [...template.content.querySelectorAll("img")]
-    .map((img) => {
-      const src = img.getAttribute("src");
-      if (src !== null) img.setAttribute("src", identity(src));
-      const srcset = img.getAttribute("srcset");
-      if (srcset !== null) {
-        const written = srcset.split(",").map((candidate) => {
-          const [url = "", ...rest] = candidate.trim().split(/\s+/);
-          return [identity(url), ...rest].join(" ");
-        });
-        img.setAttribute("srcset", written.join(", "));
-      }
-      return img.outerHTML;
-    })
-    .join("\n");
+  template.innerHTML = html;
+  for (const el of template.content.querySelectorAll("img, source")) {
+    const src = el.getAttribute("src");
+    if (src !== null) el.setAttribute("src", identity(src));
+    const srcset = el.getAttribute("srcset");
+    if (srcset !== null) {
+      const written = srcset.split(",").map((candidate) => {
+        const [url = "", ...rest] = candidate.trim().split(/\s+/);
+        return [identity(url), ...rest].join(" ");
+      });
+      el.setAttribute("srcset", written.join(", "));
+    }
+  }
+  return template.innerHTML;
 };
+
+/** A fragment's images and picture sources, in order: what an equal-text edit compares. */
+const imagesOf = (html: string): string =>
+  (html.match(/<(?:img|source)\b[^>]*>/g) ?? []).join("\n");
 
 export const tableRowFindText = (cells: readonly { html: string }[]): string =>
   cells.map((cell) => decodeHtmlText(cell.html)).join("\n");
@@ -304,12 +305,13 @@ export const composeIntralineHtml = (
   };
 
   if (leftPlain === rightPlain) {
-    // The same text: one rendering, unless what changed is an image (the old one must show).
-    // Without the URLs as written, an image-only edit shows both sides.
+    // The same text: one rendering, unless something besides text changed with no text to
+    // carry it, or an image changed (the old one must show). Image sources compare as written.
+    const leftWritten = asWritten(leftInlineHtml, imageIdentity);
+    const rightWritten = asWritten(rightInlineHtml, imageIdentity);
     if (
-      leftInlineHtml !== rightInlineHtml &&
-      ((leftPlain.length === 0 && imageIdentity === undefined) ||
-        imagesOf(leftInlineHtml, imageIdentity) !== imagesOf(rightInlineHtml, imageIdentity))
+      leftWritten !== rightWritten &&
+      (leftPlain.length === 0 || imagesOf(leftWritten) !== imagesOf(rightWritten))
     ) {
       const delPart = leftInlineHtml ? `<del class="md-intraline-del">${leftInlineHtml}</del>` : "";
       const insPart = rightInlineHtml

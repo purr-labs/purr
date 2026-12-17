@@ -1209,6 +1209,36 @@ describe("held images", () => {
     expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/a.png"));
   });
 
+  it("offers the held candidate, not a blocked one before it", () => {
+    /** Holds `tracker.example`; a URL with userinfo is blocked (kept keyed, host ""). */
+    const withBlocked = (url: string): ResolvedImage =>
+      new URL(url).username !== ""
+        ? { held: { host: "", url } }
+        : { held: { host: "tracker.example", url } };
+    const [img] = imgs(
+      markdownBlock(
+        '<img src="https://user@tracker.example/blocked.png" srcset="https://tracker.example/valid.png 2x">',
+        "doc",
+        undefined,
+        withBlocked,
+        undefined,
+        GITHUB,
+      ).html,
+    );
+    expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/valid.png"));
+    const [second] = imgs(
+      markdownBlock(
+        '<img srcset="https://user@tracker.example/blocked.png 1x, https://tracker.example/valid.png 2x">',
+        "doc",
+        undefined,
+        withBlocked,
+        undefined,
+        GITHUB,
+      ).html,
+    );
+    expect(second?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/valid.png"));
+  });
+
   it("drops held srcset candidates and keeps the rest unmarked", () => {
     const [img] = imgs(
       block('<img srcset="https://tracker.example/1.png 1x, https://cdn.ok/2.png 2x">'),

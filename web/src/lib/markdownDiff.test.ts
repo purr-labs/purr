@@ -2224,6 +2224,25 @@ describe("held images in the rendered diff", () => {
       expect(unified.match(/<img\b/g)).toHaveLength(1);
     });
 
+    it.each([
+      [
+        "a picture's source",
+        '<picture><source srcset="./a.png"><img alt="x"></picture>\n',
+        '<picture><source srcset="./b.png"><img alt="x"></picture>\n',
+      ],
+      [
+        "the link around an image",
+        "[![x](./same.png)](https://site.example/a)\n",
+        "[![x](./same.png)](https://site.example/b)\n",
+      ],
+      ["a raw checkbox", '<input type="checkbox" checked>\n', '<input type="checkbox">\n'],
+    ])("still shows both sides when only %s changes", (_what, base, head) => {
+      const model = relDiff(base, head);
+      const unified = model.lines.map((l) => l.unifiedHtml).join("");
+      expect(spans(unified, "del").join("")).not.toBe("");
+      expect(spans(unified, "ins").join("")).not.toBe("");
+    });
+
     it("still shows both images when the path changes", () => {
       const model = relDiff("Logo: ![d](./a.png)\n", "Logo: ![d](./b.png)\n");
       const unified = model.lines.map((l) => l.unifiedHtml).join("");
