@@ -85,6 +85,7 @@ const popupScrollClass = css({
 export const ArtifactSwitcher = ({
   payload,
   stale,
+  busy,
   openKey,
   openSummary,
   title,
@@ -93,8 +94,10 @@ export const ArtifactSwitcher = ({
   list,
 }: {
   payload: ArtifactsPayload;
-  /** `payload` is another scope's answer standing in while this one's loads. */
+  /** `payload` may not describe the scope now: its words are muted (`ArtifactList`'s `stale`). */
   stale: boolean;
+  /** A placeholder stands in or a read is running: the bar is `aria-busy`. */
+  busy: boolean;
   openKey: string;
   /** The open artifact as it was opened: its title when the list no longer has it. */
   openSummary: ArtifactSummary;
@@ -135,7 +138,7 @@ export const ArtifactSwitcher = ({
     <div
       role="group"
       aria-label="Artifact switcher"
-      aria-busy={stale || undefined}
+      aria-busy={busy || undefined}
       className={barClass}
     >
       <div ref={rowRef} className={barRowClass}>

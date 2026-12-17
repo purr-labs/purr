@@ -315,6 +315,7 @@ const AuthorFilter = ({
 export const ArtifactList = ({
   payload,
   stale = false,
+  busy = false,
   openKey,
   onOpen,
   filter,
@@ -322,10 +323,12 @@ export const ArtifactList = ({
 }: {
   payload: ArtifactsPayload;
   /**
-   * `payload` is the last scope's answer standing in while this scope's loads (TanStack's
-   * placeholder data): the list is busy and its relations are muted, as the PR browser does.
+   * `payload` may not describe the scope now (another scope's answer standing in, or an old
+   * head's whose refresh failed): its relations are muted, as the PR browser does.
    */
   stale?: boolean;
+  /** A placeholder stands in or a read is running: the list is `aria-busy`. */
+  busy?: boolean;
   openKey: string | null;
   onOpen: (artifact: ArtifactSummary) => void;
   filter: ArtifactFilter;
@@ -372,7 +375,7 @@ export const ArtifactList = ({
           )}
         </div>
       </div>
-      <div role="group" aria-label="Artifact list" aria-busy={stale || undefined}>
+      <div role="group" aria-label="Artifact list" aria-busy={busy || undefined}>
         {groups.length === 0 ? (
           <EmptyState compact>No artifacts match your search</EmptyState>
         ) : (

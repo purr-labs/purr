@@ -435,6 +435,7 @@ describe("ArtifactReader", () => {
         which="selected"
         payload={makeArtifactsPayload([summary])}
         stale
+        busy
         onClose={vi.fn()}
         onShow={vi.fn()}
       />,

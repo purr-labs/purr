@@ -202,9 +202,18 @@ describe("ArtifactsPanel", () => {
     expect(within(reader).getByText("Current commit").closest("[data-stale]")).not.toBeNull();
     const content = reader.querySelector("[data-artifact-content]");
     expect(content?.hasAttribute("data-stale")).toBe(true);
-    expect(content?.getAttribute("aria-busy")).toBe("true");
+    // Muted, but nothing is loading once the read has failed: not busy.
+    expect(content?.hasAttribute("aria-busy")).toBe(false);
     const bar = screen.getByRole("group", { name: "Artifact switcher" });
-    expect(bar.getAttribute("aria-busy")).toBe("true");
+    expect(bar.hasAttribute("aria-busy")).toBe(false);
+    expect(within(bar).getByText("1 of 1").closest("[data-stale]")).not.toBeNull();
+    fireEvent.click(within(bar).getByRole("button", { name: /^Switch artifact: Guide/ }));
+    const pop = await screen.findByRole("dialog", { name: "All artifacts" });
+    expect(
+      within(pop).getByRole("group", { name: "Artifact list" }).hasAttribute("aria-busy"),
+    ).toBe(false);
+    fireEvent.keyDown(pop, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "All artifacts" })).toBeNull());
 
     // Retry reads the list again; the new head's answer clears the mark and the note.
     answerWith(200, makeArtifactsPayload([row], { commit: NEW_HEAD, displayedHead: NEW_HEAD }));

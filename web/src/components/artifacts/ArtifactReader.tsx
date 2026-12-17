@@ -423,6 +423,7 @@ const ReaderBody = ({
   version,
   payload,
   stale,
+  busy,
   onClose,
   onShow,
   scrollerRef,
@@ -435,6 +436,7 @@ const ReaderBody = ({
   version: ArtifactVersionRef;
   payload: ArtifactsPayload;
   stale: boolean;
+  busy: boolean;
   onClose: () => void;
   onShow: (which: ArtifactWhich) => void;
   scrollerRef: RefObject<HTMLElement | null>;
@@ -559,7 +561,7 @@ const ReaderBody = ({
             className={(flushBody(data) ? flushClasses : classes).content}
             data-artifact-content=""
             data-stale={staleMark}
-            aria-busy={muted || undefined}
+            aria-busy={busy || swapping || undefined}
           >
             {content}
           </div>
@@ -580,6 +582,7 @@ export const ArtifactReader = ({
   which,
   payload,
   stale = false,
+  busy = false,
   onClose,
   onShow,
   bar,
@@ -587,8 +590,13 @@ export const ArtifactReader = ({
   summary: ArtifactSummary;
   which: ArtifactWhich;
   payload: ArtifactsPayload;
-  /** `payload` is another scope's answer standing in while this one's loads. */
+  /**
+   * `payload` may not describe the scope now (another scope's answer standing in, or an old
+   * head's whose refresh failed): everything describing the shown version is muted.
+   */
   stale?: boolean;
+  /** A placeholder stands in or a read is running: the content is `aria-busy`. */
+  busy?: boolean;
   onClose: () => void;
   onShow: (which: ArtifactWhich) => void;
   /** The switcher's bar, given the shown version's title: it changes in the content's commit. */
@@ -637,6 +645,7 @@ export const ArtifactReader = ({
             version={version}
             payload={payload}
             stale={stale}
+            busy={busy}
             onClose={onClose}
             onShow={onShow}
             scrollerRef={scrollerRef}

@@ -135,6 +135,10 @@ export const ArtifactsPanel = (): ReactNode => {
   );
   const refreshFailed = query.isRefetchError && otherHead;
   const stale = placeholder || refreshFailed;
+  // `aria-busy` only while what is shown is being replaced: a placeholder standing in, or a read
+  // (Retry) running for a muted answer. A failed refresh stays muted (`stale`) but is not busy,
+  // and a background poll of a current answer never marks it busy.
+  const busy = placeholder || (stale && query.isFetching);
   const code = error instanceof ApiError ? error.code : undefined;
   const { isFetchedAfterMount } = query;
 
@@ -254,6 +258,7 @@ export const ArtifactsPanel = (): ReactNode => {
           <ArtifactList
             payload={data}
             stale={stale}
+            busy={busy}
             openKey={open?.key ?? null}
             onOpen={onPick}
             filter={filter}
@@ -276,6 +281,7 @@ export const ArtifactsPanel = (): ReactNode => {
         <ArtifactSwitcher
           payload={data}
           stale={stale}
+          busy={busy}
           openKey={opened.key}
           openSummary={opened.summary}
           title={title}
@@ -297,6 +303,7 @@ export const ArtifactsPanel = (): ReactNode => {
         which={shown.newestIn === scope ? "newest" : "selected"}
         payload={data}
         stale={stale}
+        busy={busy}
         onClose={closeReader}
         onShow={(which) => {
           clearArtifactsOpenKey();
