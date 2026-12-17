@@ -218,8 +218,9 @@ void test("a PR's asset is read through a URL minted for its binding, and asked 
   assert.equal(session.status, 200);
   const incarnation = incarnationOf(session);
   const ownOrigin = new URL(s.pr).origin;
-  // Each URL gets one disposition: minted for an asset, direct for another origin's http(s) URL,
-  // blocked for purr's own origin (legacy proxy included), non-http(s) schemes and bad URLs.
+  // Each URL gets one disposition: minted for an asset, held (for the reader's Load) for another
+  // origin's http(s) URL, blocked for purr's own origin (legacy proxy included), non-http(s)
+  // schemes and bad URLs.
   const res = await mint(s, incarnation, [
     ATTACHMENT,
     "https://evil.example/x.png",
@@ -237,9 +238,9 @@ void test("a PR's asset is read through a URL minted for its binding, and asked 
   assert.equal(urls[0]?.kind, "minted");
   assert.ok(urls[0].url.startsWith(`${new URL(s.pr).pathname}/asset/`), urls[0].url);
   assert.deepEqual(urls.slice(1), [
-    { kind: "direct" },
-    { kind: "direct" },
-    { kind: "direct" },
+    { kind: "held", host: "evil.example" },
+    { kind: "held", host: "github.com" },
+    { kind: "held", host: "api.github.com" },
     { kind: "blocked" },
     { kind: "blocked" },
     { kind: "blocked" },
