@@ -9,7 +9,7 @@ import type { AssetUrlDisposition } from "@purr/api-types";
 import { escapeRegexLiteral } from "@purr/symbols";
 import { CommentBody } from "../components/DiffPane.tsx";
 import { MarkdownEditor } from "../components/MarkdownEditor.tsx";
-import { isHeldImage, type ResolvedImage } from "../lib/heldImage.ts";
+import { HELD_ATTR, heldKeyOf, isHeldImage, type ResolvedImage } from "../lib/heldImage.ts";
 import { ReadScopeProvider } from "../lib/readScope.tsx";
 import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 import { markdown, markdownFile } from "../markdown.ts";
@@ -84,6 +84,7 @@ const byKind = (url: string): AssetUrlDisposition => {
     return { kind: "minted", url: `/api/pr/L1/asset/${encodeURIComponent(url.slice(-4))}` };
   }
   if (new URL(url).origin === window.location.origin) return { kind: "blocked" };
+  if (new URL(url).hostname === "tracker.example") return { kind: "held", host: "tracker.example" };
   return { kind: "direct" };
 };
 
@@ -462,7 +463,7 @@ describe("a draft's preview", () => {
 describe("a render is settled", () => {
   /** One resolved image as the probe shows it. */
   const shown = (r: ResolvedImage): string =>
-    isHeldImage(r) ? `held:${r.held.host}` : (r ?? "none");
+    isHeldImage(r) ? (r.held.host === "" ? "unavailable" : `held:${r.held.host}`) : (r ?? "none");
   /** Resolves `srcs` through `useMintedRender`, showing each source and whether it settled. */
   const Probe = ({
     srcs,
@@ -499,7 +500,7 @@ describe("a render is settled", () => {
     renderWithData(<Probe srcs={[ATTACHMENT]} incarnation="i1" />, { client: freshClient() });
     expect(settled()).toBe("false");
     await waitFor(() => expect(settled()).toBe("true"));
-    expect(screen.getByText("none")).toBeTruthy();
+    expect(screen.getByText("unavailable")).toBeTruthy();
   });
 
   it("not while the content's incarnation is unknown, judged or relative", () => {
@@ -521,5 +522,97 @@ describe("a render is settled", () => {
     cleanup();
     renderWithData(<Probe srcs={[]} incarnation={undefined} />, { client: freshClient() });
     expect(settled()).toBe("true");
+  });
+});
+
+describe("held images", () => {
+  const HELD = "https://tracker.example/p.gif";
+  const KEY = heldKeyOf(HELD);
+
+  it("a held image renders source-less with its marker", async () => {
+    const net = server(byKind);
+    renderWithData(<CommentBody text={`![t](${HELD})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(net.mints).toHaveLength(1));
+    await waitFor(() => expect(images()[0]?.getAttribute(HELD_ATTR)).toBe(KEY));
+    expect(images()[0]?.hasAttribute("src")).toBe(false);
+  });
+
+  /** A block rendered through `useMintedRender`, with a button that loads each held image. */
+  const Block = ({ id, text }: { id: string; text: string }): React.ReactNode => {
+    const { rendered, images: held } = useMintedRender(
+      (resolve) => markdown(text, undefined, resolve).html,
+      [text],
+      "i1",
+    );
+    return (
+      <section data-testid={id}>
+        {/* oxlint-disable-next-line react/no-danger -- sanitized markdown under test */}
+        <div dangerouslySetInnerHTML={{ __html: rendered }} />
+        {[...held.byKey].map(([key, image]) => (
+          <button key={key} type="button" onClick={() => held.load(key)}>
+            {`${id} ${image.host ?? "unavailable"}`}
+          </button>
+        ))}
+      </section>
+    );
+  };
+  const imgIn = (id: string): HTMLImageElement | null =>
+    screen.getByTestId(id).querySelector("img");
+
+  it("load() gives that URL its source in this block only", async () => {
+    server(byKind);
+    renderWithData(
+      <>
+        <Block id="one" text={`![t](${HELD})`} />
+        <Block id="two" text={`![t](${HELD})`} />
+      </>,
+      { client: freshClient() },
+    );
+    fireEvent.click(await screen.findByText("one tracker.example"));
+    await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
+    expect(imgIn("one")?.hasAttribute(HELD_ATTR)).toBe(false);
+    expect(imgIn("two")?.hasAttribute("src")).toBe(false);
+    expect(imgIn("two")?.getAttribute(HELD_ATTR)).toBe(KEY);
+  });
+
+  it("consent survives an unrelated re-render and resets on new content", async () => {
+    server(byKind);
+    const client = freshClient();
+    const view = renderWithData(<Block id="one" text={`![t](${HELD})`} />, { client });
+    fireEvent.click(await screen.findByText("one tracker.example"));
+    await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
+    view.rerender(<Block id="one" text={`![t](${HELD})`} />);
+    expect(imgIn("one")?.getAttribute("src")).toBe(HELD);
+    view.rerender(<Block id="one" text={`![t](${HELD}) more`} />);
+    await waitFor(() => expect(imgIn("one")?.getAttribute(HELD_ATTR)).toBe(KEY));
+    expect(imgIn("one")?.hasAttribute("src")).toBe(false);
+  });
+
+  it("a failed dispositions request marks judged images unavailable", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        asked.push(
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        );
+        return Promise.resolve(new Response("{}", { status: 403 }));
+      }),
+    );
+    let retry: (() => void) | null = null;
+    const Failing = (): React.ReactNode => {
+      const { images: held } = useMintedRender((resolve) => resolve(HELD), [HELD], "i1");
+      retry = held.retryDispositions;
+      return <output>{[...held.byKey].map(([k, v]) => `${k}=${v.url}|${String(v.host)}`)}</output>;
+    };
+    renderWithData(<Failing />, { client: freshClient() });
+    await waitFor(() => expect(screen.getByText(`${KEY}=${HELD}|null`)).toBeTruthy());
+    const before = asked.filter((p) => p.endsWith("/asset-urls")).length;
+    act(() => retry?.());
+    await waitFor(() =>
+      expect(asked.filter((p) => p.endsWith("/asset-urls")).length).toBe(before + 1),
+    );
   });
 });

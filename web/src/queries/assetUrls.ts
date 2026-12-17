@@ -6,7 +6,7 @@
 // change (a commit tab opened with no PR, browse), the server judges them with no account and
 // mints none.
 
-import { useCallback, useMemo, useRef, type DependencyList } from "react";
+import { useCallback, useMemo, useRef, useState, type DependencyList } from "react";
 import { useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import {
   GLOBAL_ASSET_URLS_ROUTE,
@@ -18,7 +18,7 @@ import {
   type PrLocated,
 } from "@purr/api-types";
 import { api, ApiError } from "../api.ts";
-import type { ResolvedImage } from "../lib/heldImage.ts";
+import { heldKeyOf, type ResolvedImage } from "../lib/heldImage.ts";
 import type { ReadScope } from "../lib/prRef.ts";
 import { useReadScope } from "../lib/readScope.tsx";
 import { refreshActing } from "./acting.ts";
@@ -118,7 +118,7 @@ const NO_DISPOSITIONS: DispositionsQuery = {
 };
 
 /** How a render pass answers the images the server judges. */
-type Judge = (judged: string) => string | null;
+type Judge = (judged: string) => ResolvedImage;
 
 const resolverOf =
   (relative: (path: string) => string | null, judge: Judge): ImageResolve =>
@@ -165,13 +165,40 @@ export interface MintedRender<T> {
    * source once settled is not coming (blocked, or not loadable).
    */
   readonly settled: boolean;
+  /** This render's held and unavailable images, and the reader's answers to them. */
+  readonly images: BlockImages;
 }
+
+/** One block's held images: those it leaves unloaded until the reader asks. */
+export interface BlockImages {
+  /**
+   * Held (and unavailable) images of this render, by `heldKeyOf(url)`: `host` is the host a held
+   * one loads from, null for one unavailable (its dispositions could not be read).
+   */
+  readonly byKey: ReadonlyMap<string, { url: string; host: string | null }>;
+  /** Loads every image with this key in this block, as written. */
+  readonly load: (key: string) => void;
+  /** Asks the server for this render's dispositions again (the "unavailable" Retry). */
+  readonly retryDispositions: () => void;
+  /** `directFallback` host for a minted URL (by minted src), if the server allowed one. */
+  readonly fallbackOf: (mintedSrc: string) => { host: string; url: string } | null;
+}
+
+/** The keys the reader has loaded, for the content (its judged URLs, read under `incarnation`). */
+interface Consent {
+  readonly urls: readonly string[];
+  readonly incarnation: string | null | undefined;
+  readonly keys: ReadonlySet<string>;
+}
+
+const NO_KEYS: ReadonlySet<string> = new Set();
 
 /**
  * Renders content whose images the server judges: `render` runs with an image resolver, first
  * leaving every judged image without a source while its URL is collected, then, once the
  * PR's dispositions for them are in, mapping each (`minted` to its token URL, `direct` as
- * written, `blocked` to none). Under the global scope the URLs are judged for no change
+ * written, `held` to a held image until the reader loads it, `blocked` to none; when the
+ * dispositions cannot be read, each is unavailable). Under the global scope the URLs are judged for no change
  * (`globalAssetUrlsQuery`), and none is minted. Content with no judged image renders once and
  * asks nothing.
  * `incarnation` is the content's (`ContentIncarnation`, or the PR's current one for text
@@ -220,19 +247,42 @@ export const useMintedRender = <T>(
   // Unjudged when the change's incarnation is not known yet: those images still wait.
   const answered = first.urls.length === 0 || (judging && (dispositions !== undefined || isError));
   const settled = answered && !(first.readsRelative && relativePending);
-  const rendered = useMemo(() => {
-    if (dispositions === undefined || !judging) return first.rendered;
-    const byUrl = new Map(first.urls.map((url, at) => [url, dispositions[at]] as const));
-    return render(
-      resolverOf(relative, (url) => {
+  // The reader's Loads, for this content only: new content (its judged URLs) or another
+  // incarnation asks again. Kept beside what it was given for, so it is dropped in render, never
+  // in an effect.
+  const [consent, setConsent] = useState<Consent | null>(null);
+  const loaded =
+    consent !== null && consent.urls === first.urls && consent.incarnation === incarnation
+      ? consent.keys
+      : NO_KEYS;
+  const unavailable = dispositions === undefined && isError && judging;
+  const second = useMemo(() => {
+    const byKey = new Map<string, { url: string; host: string | null }>();
+    if ((dispositions === undefined && !unavailable) || !judging) {
+      return { rendered: first.rendered, byKey };
+    }
+    const byUrl = new Map(first.urls.map((url, at) => [url, dispositions?.[at]] as const));
+    const rendered = render(
+      resolverOf(relative, (url): ResolvedImage => {
+        if (unavailable) {
+          byKey.set(heldKeyOf(url), { url, host: null });
+          return { held: { host: "", url } };
+        }
         const disposition = byUrl.get(url);
         if (disposition?.kind === "minted") return disposition.url;
         if (disposition?.kind === "direct") return url;
+        if (disposition?.kind === "held") {
+          const key = heldKeyOf(url);
+          if (loaded.has(key)) return url;
+          byKey.set(key, { url, host: disposition.host });
+          return { held: { host: disposition.host, url } };
+        }
         return null;
       }),
     );
+    return { rendered, byKey };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the first pass carries `deps`
-  }, [first, dispositions, judging]);
+  }, [first, dispositions, judging, unavailable, loaded]);
   // The images (by the URL as written) that have had their one re-mint under this mint. Per
   // image, not per query: one image's re-mint must not use up another's. Keyed by the written
   // URL, not the minted one, so a re-mint that answers a new URL still counts for the same image;
@@ -258,5 +308,35 @@ export const useMintedRender = <T>(
     },
     [client, minting, dispositions, first.urls, query, mint],
   );
-  return { rendered, retryImage, settled };
+  const load = useCallback(
+    (key: string) =>
+      setConsent((prior) => {
+        const keys =
+          prior !== null && prior.urls === first.urls && prior.incarnation === incarnation
+            ? prior.keys
+            : NO_KEYS;
+        return { urls: first.urls, incarnation, keys: new Set([...keys, key]) };
+      }),
+    [first.urls, incarnation],
+  );
+  const retryDispositions = useCallback(() => {
+    void client.refetchQueries({ queryKey: query.queryKey, exact: true });
+  }, [client, query]);
+  const fallbackOf = useCallback(
+    (mintedSrc: string): { host: string; url: string } | null => {
+      const at = dispositions?.findIndex((d) => d.kind === "minted" && d.url === mintedSrc) ?? -1;
+      const disposition = dispositions?.[at];
+      const url = first.urls[at];
+      if (disposition?.kind !== "minted" || !disposition.directFallback || url === undefined) {
+        return null;
+      }
+      return { host: disposition.directFallback.host, url };
+    },
+    [dispositions, first.urls],
+  );
+  const images = useMemo(
+    (): BlockImages => ({ byKey: second.byKey, load, retryDispositions, fallbackOf }),
+    [second.byKey, load, retryDispositions, fallbackOf],
+  );
+  return { rendered: second.rendered, retryImage, settled, images };
 };
