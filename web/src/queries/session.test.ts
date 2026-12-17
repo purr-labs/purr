@@ -256,6 +256,64 @@ describe("session query definition and lifecycle adoption", () => {
       expect(listUrls(fetchMock)).toHaveLength(2);
     });
 
+    it("a first list read still in flight on the old head is dropped and read again after a refresh", async () => {
+      // Nothing cached yet, so TanStack would reuse the running read (cancelRefetch cancels only
+      // a query that has data) and its old-head answer would clear the invalidation.
+      queryClient.setQueryData(
+        sessionQuery(fixtureRef).queryKey,
+        makeSession({ snapshotId: "snap-a", head: "a".repeat(40) }),
+      );
+      const listedAt = (head: string): ArtifactsPayload => ({
+        commit: head,
+        displayedHead: head,
+        artifacts: [],
+        truncated: false,
+      });
+      const oldHead = "a".repeat(40);
+      const newHead = "b".repeat(40);
+      const heldReads: Array<() => void> = [];
+      const fetchMock = vi.fn(async (url: string | URL) => {
+        const isList = String(url).includes("/artifacts");
+        // The first read of each list answers for the old head, and only when released.
+        const held = isList && heldReads.length < 2;
+        if (held) await new Promise<void>((resolve) => heldReads.push(resolve));
+        const head = held ? oldHead : newHead;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () =>
+            isList ? listedAt(head) : makeSession({ snapshotId: "snap-b", head: newHead }),
+        };
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const scoped = artifactsQuery(fixtureRef, "head");
+      const newest = artifactsNewestQuery(fixtureRef);
+      const lists = [scoped.queryKey, newest.queryKey];
+      const unsubscribe = [
+        new QueryObserver(queryClient, { ...scoped, staleTime: Infinity }).subscribe(() => {}),
+        new QueryObserver(queryClient, { ...newest, staleTime: Infinity }).subscribe(() => {}),
+      ];
+      try {
+        await vi.waitFor(() => expect(heldReads).toHaveLength(2));
+        // The refresh joins the shown reads it invalidated, so it settles only once they answer.
+        const refreshed = refreshPr(fixtureRef, false, { quiet: true });
+        await vi.waitFor(() =>
+          expect(queryClient.getQueryData(sessionQuery(fixtureRef).queryKey)?.head).toBe(newHead),
+        );
+        for (const release of heldReads) release();
+        await refreshed;
+        await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      } finally {
+        for (const stop of unsubscribe) stop();
+      }
+      expect(listUrls(fetchMock)).toHaveLength(4);
+      for (const key of lists) {
+        expect(queryClient.getQueryData<ArtifactsPayload>(key)?.displayedHead).toBe(newHead);
+        expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+      }
+    });
+
     it("a refresh that keeps the head and snapshot leaves the artifact lists alone", async () => {
       const { fetchMock, lists } = await refreshWithListsOpen({
         snapshotId: "snap-a",
