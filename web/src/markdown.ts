@@ -750,10 +750,7 @@ const heldMarkOf = (candidates: readonly HeldCandidate[]): string | null => {
  * Per `<picture>`, its applicable sources so far: whether one resolved (the picture shows it, so
  * its fallback is not held), and their held candidates (for the fallback's marker otherwise).
  */
-const pictureCandidates = new WeakMap<
-  Element,
-  { resolved: boolean; held: readonly HeldCandidate[] }
->();
+const pictureCandidates = new WeakMap<Element, { resolved: boolean; held: HeldCandidate[] }>();
 
 /**
  * A `srcset` with each candidate resolved. Every candidate is offered to the resolver (one
@@ -848,11 +845,11 @@ const decorateRawElement = (
     if (parent?.tagName.toLowerCase() === "picture" && sourceApplies(element)) {
       // Only a source the browser would use decides the fallback: one whose media does not
       // apply neither loads in its place nor gives it a Load (loading it would show nothing).
-      const prior = pictureCandidates.get(parent);
-      pictureCandidates.set(parent, {
-        resolved: (prior?.resolved ?? false) || resolvedSrcset !== null,
-        held: [...(prior?.held ?? []), ...heldCandidates],
-      });
+      // One record per picture, grown in place: a picture with many sources stays linear.
+      const candidates = pictureCandidates.get(parent) ?? { resolved: false, held: [] };
+      candidates.resolved ||= resolvedSrcset !== null;
+      candidates.held.push(...heldCandidates);
+      pictureCandidates.set(parent, candidates);
       if (resolvedSrcset !== null) {
         const img = parent.querySelector("img");
         img?.removeAttribute(HELD_ATTR);

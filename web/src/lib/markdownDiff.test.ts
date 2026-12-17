@@ -2273,7 +2273,9 @@ describe("held images in the rendered diff", () => {
         .lines.map((l) => l.unifiedHtml)
         .join("")
         .match(/<img\b/g)?.length ?? 0;
-    expect(count(answered)).toBe(count(unjudged));
+    // Two images (the candidates differ) before the answers and after.
+    expect(count(unjudged)).toBe(2);
+    expect(count(answered)).toBe(2);
   });
 
   it("an unchanged held image compares equal", () => {
