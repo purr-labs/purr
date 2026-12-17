@@ -295,7 +295,9 @@ export type ColorScheme = "light" | "dark";
 export type FrameMessage =
   | { type: "link"; href: string }
   | { type: "escape" }
-  | { type: "scheme"; scheme: ColorScheme };
+  | { type: "scheme"; scheme: ColorScheme }
+  /** The frame route's expired page: the version left the server's store. */
+  | { type: "expired" };
 
 /** Longer `color-scheme` values count as light: no real declaration comes close. */
 const MAX_SCHEME_LENGTH = 256;
@@ -368,7 +370,8 @@ const usedScheme = (root: unknown, metas: unknown, prefersDark: boolean): ColorS
  * `event` as a frame message, or null. Only `frame`'s own window is heard, and every message is
  * untrusted: a link must parse as an absolute `http:` or `https:` URL, and is returned parsed; a
  * scheme report needs a boolean `prefersDark`, and any scheme it doesn't know counts as light (a
- * lying frame only picks its own backdrop).
+ * lying frame only picks its own backdrop). An expiry report carries nothing; a lying frame only
+ * hides itself behind the parent's notice, whose one Reload waits for a click.
  */
 export const parseFrameMessage = (
   event: MessageEvent,
@@ -378,6 +381,7 @@ export const parseFrameMessage = (
   const data: unknown = event.data;
   if (typeof data !== "object" || data === null || !("type" in data)) return null;
   if (data.type === "purr-artifact-escape") return { type: "escape" };
+  if (data.type === "purr-artifact-expired") return { type: "expired" };
   if (data.type === "purr-artifact-scheme") {
     if (!("prefersDark" in data) || typeof data.prefersDark !== "boolean") return null;
     const root = "scheme" in data ? data.scheme : undefined;

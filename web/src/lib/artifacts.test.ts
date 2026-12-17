@@ -357,6 +357,12 @@ describe("parseFrameMessage", () => {
     });
   });
 
+  it("accepts the expired page's report from the frame only", () => {
+    const data = { type: "purr-artifact-expired" };
+    expect(parseFrameMessage(from(frame, data), frame)).toEqual({ type: "expired" });
+    expect(parseFrameMessage(from(other, data), frame)).toBeNull();
+  });
+
   it("ignores another source, and anything when there is no frame", () => {
     const data = { type: "purr-artifact-escape" };
     expect(parseFrameMessage(from(other, data), frame)).toBeNull();

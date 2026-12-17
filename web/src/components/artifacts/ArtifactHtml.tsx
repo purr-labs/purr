@@ -237,6 +237,14 @@ const GuardedFrame = ({
 type StripState = Omit<Extract<FrameLinkAction, { kind: "strip" }>, "kind">;
 
 /**
+ * The preview as its frame route answers it: `live`; `expired`, its page saying the version left
+ * the server's store, with Reload offered; `reloading`, while Reload reads the content again;
+ * `unavailable`, expired again after the one Reload (a version whose page is always evicted would
+ * expire again, so Reload is not offered twice).
+ */
+type PreviewState = "live" | "expired" | "reloading" | "unavailable";
+
+/**
  * "Open {href}? · Open · Dismiss": the only way a frame's link leaves this PR's diff. When purr can
  * open the link itself (another PR, or a file at one of this PR's commits that the diff doesn't
  * show), "Open in purr" too. Each acts only on its click; the full destination is shown, and it is
@@ -289,17 +297,27 @@ export const ArtifactHtml = ({
   source,
   previewToken,
   onClose,
+  onReload,
 }: {
   name: string;
   source: string;
   previewToken: string;
   /** Closes the reader: a frame's Escape when no expanded preview is open. */
   onClose: () => void;
+  /**
+   * Reads this version's content again (the reader's `refetch`): the server stores the version
+   * again and answers a token for it. Resolves once the read has settled, saying whether it failed.
+   */
+  onReload: () => Promise<{ isError: boolean }>;
 }): ReactNode => {
   const previewByDefault = useUi((state) => state.artifactPreviewByDefault);
   const [view, setView] = useState<HtmlView>(() => (previewByDefault ? "preview" : "source"));
   const [expanded, setExpanded] = useState(false);
   const [strip, setStrip] = useState<StripState | null>(null);
+  const [preview, setPreview] = useState<{ state: PreviewState; reloads: number }>({
+    state: "live",
+    reloads: 0,
+  });
   const descriptionId = useId();
   const pr = useRoutedPr();
   const linkContext = useCommentLinkContext();
@@ -320,6 +338,10 @@ export const ArtifactHtml = ({
     if (message.type === "escape") {
       if (expanded) setExpanded(false);
       else onClose();
+      return;
+    }
+    if (message.type === "expired") {
+      setPreview((now) => ({ ...now, state: now.reloads > 0 ? "unavailable" : "expired" }));
       return;
     }
     const action = frameLinkAction(message.href, linkContext);
@@ -343,6 +365,43 @@ export const ArtifactHtml = ({
     window.addEventListener("message", listener);
     return () => window.removeEventListener("message", listener);
   }, [framed]);
+
+  const reload = (): void => {
+    setPreview((now) => ({ ...now, state: "reloading" }));
+    // A read that failed counts for nothing: the old token would expire again, so Reload stays.
+    void onReload().then(({ isError }) =>
+      setPreview((now) =>
+        isError ? { ...now, state: "expired" } : { state: "live", reloads: now.reloads + 1 },
+      ),
+    );
+  };
+  // In the frame's place, the parent's own words: the expired page is not trusted to say them.
+  // The frame is unmounted meanwhile, so the one after Reload is a new load, even when the read
+  // answers the same token (it is minted from the version, not per read).
+  const previewNotice =
+    preview.state === "live" ? null : (
+      <Notice>
+        {preview.state === "unavailable" ? (
+          <span>The preview isn't available for this version</span>
+        ) : (
+          <span className={rowClass}>
+            <span>This preview expired</span>
+            <span aria-hidden="true">·</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={preview.state === "reloading"}
+              onClick={reload}
+            >
+              Reload
+            </Button>
+          </span>
+        )}
+      </Notice>
+    );
+  const frameIn = (frameRef: RefObject<HTMLIFrameElement | null>): ReactNode =>
+    previewNotice ??
+    (src !== null && <GuardedFrame key={src} src={src} title={title} frameRef={frameRef} />);
 
   const stripNode =
     strip === null ? null : (
@@ -421,9 +480,7 @@ export const ArtifactHtml = ({
               </Text>
             </div>
           ) : (
-            src !== null && (
-              <GuardedFrame key={src} src={src} title={title} frameRef={inlineFrame} />
-            )
+            frameIn(inlineFrame)
           )}
         </div>
       )}
@@ -442,7 +499,7 @@ export const ArtifactHtml = ({
             F6) to leave the preview.
           </Text>
           {expanded && stripNode}
-          {src !== null && <GuardedFrame key={src} src={src} title={title} frameRef={sheetFrame} />}
+          {frameIn(sheetFrame)}
         </div>
       </Sheet>
     </div>

@@ -250,6 +250,11 @@ export const insertFrameHelper = (html: string): string => {
     : `${html.slice(0, at)}${FRAME_HELPER_SCRIPT}${html.slice(at)}`;
 };
 
-/** The page a frame whose version left the store answers (410). */
+/**
+ * The page a frame whose version left the store answers (410). It tells the parent as
+ * `purr-artifact-expired`, and the parent puts its own notice and Reload in its place: Reload
+ * reads the version's content again, which stores it again (spec §5.6).
+ */
 export const ARTIFACT_FRAME_EXPIRED_HTML =
-  "<!doctype html><p>This preview expired. Close it and open the artifact again.</p>";
+  "<!doctype html><p>This preview expired.</p>" +
+  '<script>parent.postMessage({ type: "purr-artifact-expired" }, "*");</script>';

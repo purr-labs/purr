@@ -81,6 +81,8 @@ vi.mock("../../queries.ts", async (importOriginal) => {
 });
 
 const SOURCE = "<!doctype html><h1>Visual diff</h1>";
+/** A Reload that reads nothing: the tests of the frame alone, not of its content's read. */
+const reloadNothing = (): Promise<{ isError: boolean }> => Promise.resolve({ isError: false });
 const TOKEN = "tok-1";
 
 const renderHtml = (
@@ -93,6 +95,7 @@ const renderHtml = (
       source={props.source ?? SOURCE}
       previewToken={props.previewToken ?? TOKEN}
       onClose={onClose}
+      onReload={reloadNothing}
     />,
   );
   return { ...view, onClose };
@@ -494,7 +497,13 @@ describe("ArtifactHtml", () => {
     const frame = showPreview();
     fireEvent.load(frame);
     view.rerender(
-      <ArtifactHtml name="Visual diff" source={SOURCE} previewToken="tok-2" onClose={vi.fn()} />,
+      <ArtifactHtml
+        name="Visual diff"
+        source={SOURCE}
+        previewToken="tok-2"
+        onClose={vi.fn()}
+        onReload={reloadNothing}
+      />,
     );
     const next = frameOf();
     expect(next.getAttribute("src")).toBe(artifactFrameUrl(fixtureRef, "tok-2"));
@@ -584,7 +593,13 @@ describe("ArtifactHtml", () => {
       },
     );
     renderWithData(
-      <ArtifactHtml name="Visual diff" source={source} previewToken={TOKEN} onClose={vi.fn()} />,
+      <ArtifactHtml
+        name="Visual diff"
+        source={source}
+        previewToken={TOKEN}
+        onClose={vi.fn()}
+        onReload={reloadNothing}
+      />,
       { client },
     );
     const pre = await screen.findByText(
@@ -610,7 +625,13 @@ describe("ArtifactHtml", () => {
       { status: "ok", lines: ['<span class="hl-tag">&lt;h1&gt;</span>Visual diff'] },
     );
     renderWithData(
-      <ArtifactHtml name="Visual diff" source={source} previewToken={TOKEN} onClose={vi.fn()} />,
+      <ArtifactHtml
+        name="Visual diff"
+        source={source}
+        previewToken={TOKEN}
+        onClose={vi.fn()}
+        onReload={reloadNothing}
+      />,
       { client },
     );
     const pre = await screen.findByText(
@@ -717,7 +738,13 @@ describe("ArtifactHtml", () => {
       report(showPreview(), "dark", false);
       expect(backdropOf(frameOf())).toBeNull();
       view.rerender(
-        <ArtifactHtml name="Visual diff" source={SOURCE} previewToken="tok-2" onClose={vi.fn()} />,
+        <ArtifactHtml
+          name="Visual diff"
+          source={SOURCE}
+          previewToken="tok-2"
+          onClose={vi.fn()}
+          onReload={reloadNothing}
+        />,
       );
       expect(backdropOf(frameOf())).toBe("light");
     });
@@ -882,6 +909,100 @@ describe("ArtifactHtml in the reader", () => {
     );
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("region", { name: "Open artifact" })).toBeTruthy();
+  });
+
+  /** Answers each content read with a freshly minted token (tok-2, tok-3, …); counts the reads. */
+  const mintOnRead = (sameToken = false, status = 200): { reads: () => number } => {
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const fresh = url.includes("/content?");
+        if (fresh) reads += 1;
+        const text = JSON.stringify(
+          fresh
+            ? { ...content, previewToken: sameToken ? TOKEN : `tok-${reads + 1}` }
+            : { error: `unexpected ${url}` },
+        );
+        const response = new Response(text, {
+          status: fresh ? status : 404,
+          headers: { "content-type": "application/json", "x-purr-incarnation": INCARNATION },
+        });
+        response.json = () => Promise.resolve(JSON.parse(text));
+        return Promise.resolve(response);
+      }),
+    );
+    return { reads: () => reads };
+  };
+  const EXPIRED = { type: "purr-artifact-expired" };
+  const frameSrc = (): string | null =>
+    screen.queryByTitle<HTMLIFrameElement>("Artifact: Visual diff")?.getAttribute("src") ?? null;
+
+  it("an expired preview offers Reload, which reads the content again and frames its new token", async () => {
+    const { reads } = mintOnRead();
+    renderReader();
+    const frame = await screen.findByTitle<HTMLIFrameElement>("Artifact: Visual diff");
+    expect(frameSrc()).toBe(artifactFrameUrl(fixtureRef, TOKEN));
+    // The version left the server's store: the frame's expired page says so.
+    post(frame.contentWindow, EXPIRED);
+    expect(screen.getByText("This preview expired")).toBeTruthy();
+    expect(frameSrc()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(frameSrc()).toBe(artifactFrameUrl(fixtureRef, "tok-2")));
+    expect(reads()).toBe(1);
+    expect(screen.queryByText("This preview expired")).toBeNull();
+  });
+
+  it("a Reload whose read answers the same token (minted from the version) still frames it anew", async () => {
+    const { reads } = mintOnRead(true);
+    renderReader();
+    const before = await screen.findByTitle<HTMLIFrameElement>("Artifact: Visual diff");
+    post(before.contentWindow, EXPIRED);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(frameSrc()).toBe(artifactFrameUrl(fixtureRef, TOKEN)));
+    expect(screen.getByTitle("Artifact: Visual diff")).not.toBe(before);
+    expect(reads()).toBe(1);
+    expect(screen.queryByText("This preview expired")).toBeNull();
+  });
+
+  it("a Reload whose read fails counts for nothing: Reload is offered again", async () => {
+    // A refusal, not retried (a 5xx is retried with backoff first).
+    const { reads } = mintOnRead(false, 400);
+    renderReader();
+    const frame = await screen.findByTitle<HTMLIFrameElement>("Artifact: Visual diff");
+    post(frame.contentWindow, EXPIRED);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Reload" }).hasAttribute("disabled")).toBe(false),
+    );
+    expect(reads()).toBeGreaterThan(0);
+    expect(screen.getByText("This preview expired")).toBeTruthy();
+    expect(screen.queryByText("The preview isn't available for this version")).toBeNull();
+  });
+
+  it("a preview still expired after one Reload isn't offered Reload again; Source and Copy still work", async () => {
+    const { reads } = mintOnRead();
+    renderReader();
+    post(
+      (await screen.findByTitle<HTMLIFrameElement>("Artifact: Visual diff")).contentWindow,
+      EXPIRED,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(frameSrc()).toBe(artifactFrameUrl(fixtureRef, "tok-2")));
+    // Evicted again (its page always is): no second Reload, which would loop.
+    post(screen.getByTitle<HTMLIFrameElement>("Artifact: Visual diff").contentWindow, EXPIRED);
+    expect(screen.getByText("The preview isn't available for this version")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
+    expect(frameSrc()).toBeNull();
+    expect(reads()).toBe(1);
+    // The source is the content answer's own: still shown, still copied.
+    expect(screen.getByRole("button", { name: "Copy contents" }).hasAttribute("disabled")).toBe(
+      false,
+    );
+    fireEvent.click(screen.getByRole("radio", { name: "Source" }));
+    expect(document.querySelector("[data-artifact-source]")?.textContent).toContain("Visual diff");
   });
 
   it("the reader's Escape still closes it, and the frame's own Close is the reader's", async () => {

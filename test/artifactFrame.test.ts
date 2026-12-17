@@ -545,7 +545,9 @@ void test("evicted body → 410 expired page", async (t) => {
   const body = await res.text();
   assert.equal(res.status, 410, body);
   assert.equal(res.headers.get("content-type"), "text/html; charset=utf-8");
-  assert.ok(body.includes("This preview expired. Close it and open the artifact again."), body);
+  assert.ok(body.includes("This preview expired."), body);
+  // The parent puts its own notice and Reload in the page's place (spec §5.6).
+  assert.ok(body.includes('parent.postMessage({ type: "purr-artifact-expired" }, "*")'), body);
   assert.equal(res.headers.get("content-security-policy"), ARTIFACT_FRAME_CSP);
   assert.ok(!body.includes("v1"));
 });

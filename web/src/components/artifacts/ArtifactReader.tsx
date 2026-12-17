@@ -237,6 +237,7 @@ const ContentBody = memo(function ContentBody({
   title,
   size,
   onClose,
+  onReload,
   toolbarSlot,
   scrollerRef,
 }: {
@@ -245,6 +246,8 @@ const ContentBody = memo(function ContentBody({
   title: string;
   size: number;
   onClose: () => void;
+  /** Reads the version's content again: an expired HTML preview's recovery. */
+  onReload: () => Promise<{ isError: boolean }>;
   /** The card's slot for a Markdown artifact's toolbar row, above the body. */
   toolbarSlot: HTMLElement | null;
   scrollerRef: RefObject<HTMLElement | null>;
@@ -279,6 +282,7 @@ const ContentBody = memo(function ContentBody({
       source={data.source ?? ""}
       previewToken={data.previewToken}
       onClose={onClose}
+      onReload={onReload}
     />
   );
 });
@@ -472,6 +476,9 @@ const ReaderBody = ({
         title={version.title}
         size={version.size}
         onClose={onClose}
+        // TanStack's `refetch` of this version's content (stable for the observer, so the memoized
+        // body keeps its props): its new answer carries a token for the version stored again.
+        onReload={query.refetch}
         toolbarSlot={toolbarSlot}
         scrollerRef={scrollerRef}
       />
