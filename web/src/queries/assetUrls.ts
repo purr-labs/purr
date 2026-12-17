@@ -22,7 +22,7 @@ import type { ReadScope } from "../lib/prRef.ts";
 import { useReadScope } from "../lib/readScope.tsx";
 import { refreshActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { assetUrlsKey, globalAssetUrlsKey } from "./keys.ts";
+import { assetUrlsKey, globalAssetUrlsKey, prKey } from "./keys.ts";
 import { repoRawUrl } from "./raw.ts";
 import { useSessionImageBase } from "./session.ts";
 
@@ -232,24 +232,27 @@ export const useMintedRender = <T>(
   // The images (by the URL as written) that have had their one re-mint under this mint. Per
   // image, not per query: one image's re-mint must not use up another's. Keyed by the written
   // URL, not the minted one, so a re-mint that answers a new URL still counts for the same image;
-  // a new mint (another incarnation) starts afresh. The set lives with this mount, not the cached
+  // a new mint (another PR or incarnation) starts afresh, and nothing else does: not the query
+  // options object being rebuilt (Show all renders again with the same images), nor its URL list
+  // growing, as each written URL keeps its own entry. The set lives with this mount, not the cached
   // query, so a remount starts afresh too: an image that stays broken costs one asset-urls read
   // per mount that shows it (a virtualized comment row, each time it scrolls back in), never a
   // loop, since each mount re-mints it at most once.
-  const reminted = useRef<{ query: DispositionsQuery; urls: Set<string> } | null>(null);
+  const mint = minting ? `${prKey(pr)}\n${incarnation ?? ""}` : null;
+  const reminted = useRef<{ mint: string | null; urls: Set<string> } | null>(null);
   const retryImage = useCallback(
     (src: string): boolean => {
       const at = minting
         ? (dispositions?.findIndex((d) => d.kind === "minted" && d.url === src) ?? -1)
         : -1;
       const written = first.urls[at];
-      if (reminted.current?.query !== query) reminted.current = { query, urls: new Set() };
+      if (reminted.current?.mint !== mint) reminted.current = { mint, urls: new Set() };
       if (written === undefined || reminted.current.urls.has(written)) return false;
       reminted.current.urls.add(written);
       void client.refetchQueries({ queryKey: query.queryKey, exact: true });
       return true;
     },
-    [client, minting, dispositions, first.urls, query],
+    [client, minting, dispositions, first.urls, query, mint],
   );
   return { rendered, retryImage, settled };
 };

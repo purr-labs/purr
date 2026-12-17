@@ -335,6 +335,26 @@ describe("a comment's images", () => {
     expect(screen.queryByText(/Failed to load image/)).toBeNull();
   });
 
+  it("keep an image's one re-mint used when the same mount renders more of its content", async () => {
+    // "Show all" in a long report renders again with the same images: the dispositions query
+    // is built anew under the same mint, which must not hand the image a second re-mint.
+    const net = server(byKind);
+    const view = renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
+    view.rerender(<CommentBody text={`![shot](${ATTACHMENT})\n\nThe rest.`} incarnation="i1" />);
+    await waitFor(() => expect(screen.getByText("The rest.")).toBeTruthy());
+    fireEvent.error(images()[0]!);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(net.mints).toHaveLength(2);
+    expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
+  });
+
   it("load a failed minted image again only once, even before its re-mint answers", async () => {
     const net = server(byKind, { deterministic: true });
     renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
