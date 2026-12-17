@@ -5,15 +5,20 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { css, sva } from "styled-system/css";
-import { ARTIFACTS_UNAVAILABLE_CODE, type ArtifactSummary } from "@purr/api-types";
+import {
+  ARTIFACTS_UNAVAILABLE_CODE,
+  type ArtifactSummary,
+  type SessionPayload,
+} from "@purr/api-types";
 
 import { Button, EmptyState, Notice } from "@/ui";
 import { ApiError } from "../../api.ts";
-import { groupArtifacts } from "../../lib/artifacts.ts";
+import { answeredForOtherHead, groupArtifacts } from "../../lib/artifacts.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
 import { prPagePath } from "../../lib/prRef.ts";
 import { useArtifacts } from "../../queries/artifacts.ts";
 import { useWebUrl } from "../../queries/auth.ts";
+import { useSessionFlag } from "../../queries/session.ts";
 import { clearArtifactsOpenKey, selectDescribedPr, useUi } from "../../store.ts";
 import { isResponseRefusal, patHintOf, ResponseRefusalText } from "../ResponseRefusal.tsx";
 import { LoadingLine } from "../Spinner.tsx";
@@ -115,10 +120,20 @@ export const ArtifactsPanel = (): ReactNode => {
   // rule: on a cold step the list is disabled until the new scope's diff answers
   // (`useDiffAnswered`), so it shows the placeholder without fetching. Placeholder data exists
   // only while the query is pending (an errored query has none). An answer whose refetch failed
-  // (TanStack keeps it beside the error) is stale too: after a Refresh it names the old head's
-  // relations ("Current commit"). The reader and the list take this one flag.
+  // (TanStack keeps it beside the error) is stale too, but only when it was answered for another
+  // head than the session's: after a Refresh it names the old head's relations ("Current
+  // commit"). A failed poll at the same head leaves a correct answer, so nothing dims (offline has
+  // the app's indicator). The reader and the list take this one flag.
   const placeholder = query.isPlaceholderData;
-  const refreshFailed = query.isRefetchError;
+  const listed = query.data;
+  const otherHead = useSessionFlag(
+    useCallback(
+      (session: SessionPayload): boolean =>
+        listed !== undefined && answeredForOtherHead(listed, session),
+      [listed],
+    ),
+  );
+  const refreshFailed = query.isRefetchError && otherHead;
   const stale = placeholder || refreshFailed;
   const code = error instanceof ApiError ? error.code : undefined;
   const { isFetchedAfterMount } = query;
@@ -171,8 +186,8 @@ export const ArtifactsPanel = (): ReactNode => {
         </EmptyState>
       );
   } else {
-    // An answer that failed to refresh (a Refresh's read answered 500, or offline) keeps its
-    // rows, marked stale (above), and says so here.
+    // An answer for another head whose refresh failed keeps its rows, marked stale (above), and
+    // says so here.
     if (pick === null) {
       // The tab opens on the first artifact of the top group (spec §5.4), and it stays open
       // through later answers: one deleted upstream says so rather than another opening in its

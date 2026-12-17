@@ -8,6 +8,7 @@ import type {
   ArtifactSummary,
   ArtifactVersionRef,
   ArtifactsPayload,
+  SessionPayload,
 } from "@purr/api-types";
 
 import {
@@ -196,6 +197,14 @@ export const newerPushSentence = (revision: string): string =>
  */
 export const hasText = (text: string | null | undefined): text is string =>
   text !== null && text !== undefined && /\S/.test(text);
+
+/**
+ * Whether `payload` was answered for another head than this tab's session holds (a Refresh's
+ * list read failed, so TanStack keeps the old head's answer).
+ * An identity check of the server's answer against the tab's own session, like `sessionHasCommit`; not a re-decision of any relation.
+ */
+export const answeredForOtherHead = (payload: ArtifactsPayload, session: SessionPayload): boolean =>
+  payload.displayedHead !== session.head;
 
 /**
  * The reader card's head: §5.2's relation in compact form (spec §5.4, F10). `label` is its words;

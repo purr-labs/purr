@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { ArtifactRelation } from "@purr/api-types";
 import type { CommentLinkContext } from "./commentLinkTarget.ts";
 
-import { makeArtifact, makeArtifactVersion, makeArtifactsPayload } from "../test/fixtures.tsx";
+import {
+  makeArtifact,
+  makeArtifactVersion,
+  makeArtifactsPayload,
+  makeSession,
+} from "../test/fixtures.tsx";
 import {
   ARTIFACT_GROUP_LABELS,
   ARTIFACT_MARKDOWN_PREVIEW_CHARS,
@@ -14,6 +19,7 @@ import {
   markdownPrefix,
   missingEvidence,
   parseFrameMessage,
+  answeredForOtherHead,
   relationPill,
   headRelation,
   hasText,
@@ -332,6 +338,16 @@ describe("markdownPrefix", () => {
     expect(truncated).toBe(true);
     expect(prefix.length).toBeLessThanOrEqual(ARTIFACT_MARKDOWN_PREVIEW_CHARS);
     expect(prefix).toBe(line.repeat(64).slice(0, -1));
+  });
+});
+
+describe("answeredForOtherHead", () => {
+  it("compares the answer's displayed head with the session's, by identity", () => {
+    const session = makeSession({ head: "head-sha" });
+    expect(answeredForOtherHead(makeArtifactsPayload([]), session)).toBe(false);
+    expect(
+      answeredForOtherHead(makeArtifactsPayload([], { displayedHead: "old-head" }), session),
+    ).toBe(true);
   });
 });
 

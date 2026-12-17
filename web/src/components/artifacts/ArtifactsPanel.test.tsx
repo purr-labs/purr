@@ -19,7 +19,7 @@ import {
 } from "../../test/fixtures.tsx";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { queryClient } from "../../queryClient.ts";
-import { artifactsKey, authKey, diffKey } from "../../queries/keys.ts";
+import { artifactsKey, authKey, diffKey, sessionKey } from "../../queries/keys.ts";
 import { OfflineError } from "../../api.ts";
 import { useUi } from "../../store.ts";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
@@ -168,7 +168,8 @@ describe("ArtifactsPanel", () => {
     expect(screen.queryByText(/Couldn't load artifacts/)).toBeNull();
   });
 
-  it("after a Refresh whose list read fails, the shown version is stale and says it couldn't be refreshed", async () => {
+  /** The panel on a list answered for the session's head, with failing reads retried at once. */
+  const refetchFailing = async () => {
     const row = makeArtifact({
       selected: makeArtifactVersion({ title: "Guide", relation: "this-commit" }),
     });
@@ -180,11 +181,22 @@ describe("ArtifactsPanel", () => {
     const reader = await screen.findByRole("region", { name: "Open artifact" });
     expect(within(reader).getByText("Current commit").closest("[data-stale]")).toBeNull();
     expect(screen.queryByText(/Couldn't refresh the artifacts list/)).toBeNull();
-
-    // A Refresh to another head marks the lists stale (`invalidateArtifactLists`); the read
-    // fails, and TanStack keeps the old head's answer beside the error.
+    return { row, reader };
+  };
+  const failNextRead = (): void => {
     answerWith(500, { error: "upstream exploded" });
     act(() => void client.invalidateQueries({ queryKey: artifactsKey(fixtureRef, "head") }));
+  };
+
+  it("after a Refresh whose list read fails, the shown version is stale and says it couldn't be refreshed", async () => {
+    const NEW_HEAD = "bbbbbbb".padEnd(40, "0");
+    const { row, reader } = await refetchFailing();
+    // A Refresh adopts a session at another head and marks the lists stale
+    // (`invalidateArtifactLists`); the read fails, and TanStack keeps the old head's answer.
+    act(() => {
+      client.setQueryData(sessionKey(fixtureRef), makeSession({ head: NEW_HEAD }));
+    });
+    failNextRead();
     const note = await screen.findByText(/Couldn't refresh the artifacts list/);
     // The old head's "Current commit" is muted with the rest of the shown version, not current.
     expect(within(reader).getByText("Current commit").closest("[data-stale]")).not.toBeNull();
@@ -194,8 +206,8 @@ describe("ArtifactsPanel", () => {
     const bar = screen.getByRole("group", { name: "Artifact switcher" });
     expect(bar.getAttribute("aria-busy")).toBe("true");
 
-    // Retry reads the list again; an answer clears the mark and the note.
-    answerWith(200, makeArtifactsPayload([row]));
+    // Retry reads the list again; the new head's answer clears the mark and the note.
+    answerWith(200, makeArtifactsPayload([row], { commit: NEW_HEAD, displayedHead: NEW_HEAD }));
     const notice = note.closest<HTMLElement>("[data-notice]");
     expect(notice).not.toBeNull();
     fireEvent.click(within(notice!).getByRole("button", { name: "Retry" }));
@@ -203,6 +215,23 @@ describe("ArtifactsPanel", () => {
       expect(screen.queryByText(/Couldn't refresh the artifacts list/)).toBeNull(),
     );
     expect(within(reader).getByText("Current commit").closest("[data-stale]")).toBeNull();
+  });
+
+  it("a failed poll at the same head leaves the shown version as it is: not stale, no note", async () => {
+    const { reader } = await refetchFailing();
+    failNextRead();
+    await waitFor(() =>
+      expect(
+        client.getQueryState(artifactsKey(fixtureRef, "head"))?.fetchFailureCount,
+      ).toBeGreaterThan(0),
+    );
+    await waitFor(() =>
+      expect(client.getQueryState(artifactsKey(fixtureRef, "head"))?.status).toBe("error"),
+    );
+    // The answer is still this session's: correct, so nothing dims (offline has its indicator).
+    expect(screen.queryByText(/Couldn't refresh the artifacts list/)).toBeNull();
+    expect(within(reader).getByText("Current commit").closest("[data-stale]")).toBeNull();
+    expect(reader.querySelector("[data-artifact-content]")?.hasAttribute("data-stale")).toBe(false);
   });
 
   it("missing row says 'No version for c1f7f3f · last published for 0ef5e5f'", async () => {
