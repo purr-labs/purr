@@ -260,6 +260,9 @@
   --loading-gap-tight: 5px;
   --loading-inset: 0px;
   --skeleton-row-height: 32px;
+  /* An image with no source yet, and the notice that stands in for a held one: one height, so
+     an image turning held moves nothing (§3.1). */
+  --image-placeholder-h: 32px;
   --chip-cluster-gap: 4px;
   --chip-cluster-offset: 8px;
 }

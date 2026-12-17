@@ -19,13 +19,15 @@ import { Button, Text } from "@/ui";
 import { HELD_ATTR, HELD_KEY, heldKeyOf } from "../lib/heldImage.ts";
 import type { MintedRender } from "../queries/assetUrls.ts";
 
+// Fills its slot (`.comment-image-held`, prose.css): the unresolved image's box, so one line.
 const noticeClass = css({
+  boxSizing: "border-box",
   display: "flex",
   alignItems: "center",
-  flexWrap: "wrap",
   gap: "3",
-  paddingBlock: "2",
+  height: "imagePlaceholderH",
   paddingInline: "4",
+  overflow: "hidden",
   background: "bg.sunken",
   borderWidth: "1px",
   borderStyle: "solid",
@@ -115,6 +117,7 @@ export const useMarkdownImages = (
       const image = HELD_KEY.test(key) ? images.byKey.get(key) : undefined;
       if (image === undefined) continue;
       const slot = document.createElement("span");
+      slot.className = "comment-image-held";
       img.after(slot);
       img.hidden = true;
       made.push({ slot: { slot, key, host: image.host, alt: img.alt }, img });

@@ -77,6 +77,26 @@
   border-radius: var(--r-control);
 }
 
+/* An image with no source yet (unresolved, or not loaded) holds the placeholder's height. */
+.comment-image:not([src]):not([srcset]) {
+  box-sizing: border-box;
+  block-size: var(--image-placeholder-h);
+}
+
+/* A held image, hidden while its notice stands in: `display: block` above would show it. */
+.comment-image[hidden] {
+  display: none;
+}
+
+/* The slot a held image's notice fills: the image's own box (block, margins, height), so the
+   swap moves nothing. Built outside React, beside the image. */
+.comment-image-held {
+  display: block;
+  margin: 6px 0;
+  block-size: var(--image-placeholder-h);
+  max-width: 100%;
+}
+
 .comment-image-error-box {
   display: flex;
   align-items: center;
