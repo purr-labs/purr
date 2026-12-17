@@ -26,11 +26,35 @@ describe("parseSrcset", () => {
     ]);
   });
 
-  it("keeps a comma inside a descriptor's parentheses", () => {
+  it("keeps a comma inside a descriptor's parentheses to that candidate", () => {
+    // The parenthesised token is no valid descriptor, so a browser drops that candidate.
     expect(parseSrcset("a.png 100w (x, y), b.png 2x")).toEqual([
-      { url: "a.png", descriptor: "100w (x, y)" },
       { url: "b.png", descriptor: "2x" },
     ]);
+  });
+
+  it.each([
+    ["a zero width", "a.png 0w"],
+    ["two densities", "a.png 1x 2x"],
+    ["a width and a density", "a.png 100w 2x"],
+    ["a negative density", "a.png -1x"],
+    ["a height without a width", "a.png 50h"],
+    ["a malformed number", "a.png 1.x"],
+    ["an unknown descriptor", "a.png 2q"],
+  ])("drops a candidate a browser drops: %s", (_what, value) => {
+    expect(parseSrcset(`${value}, b.png 1x`)).toEqual([{ url: "b.png", descriptor: "1x" }]);
+  });
+
+  it.each([["1.5x"], ["100w"], ["100w 50h"], ["2e0x"], ["0x"]])(
+    "keeps a valid descriptor: %s",
+    (descriptor) => {
+      expect(parseSrcset(`a.png ${descriptor}`)).toEqual([{ url: "a.png", descriptor }]);
+    },
+  );
+
+  it("separates descriptors by ASCII whitespace only", () => {
+    expect(parseSrcset("a.png\u00a02x")).toEqual([{ url: "a.png\u00a02x", descriptor: "" }]);
+    expect(parseSrcset("a.png 2x\u00a0")).toEqual([]);
   });
 
   it("reads nothing from blank or comma-only input", () => {

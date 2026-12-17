@@ -12,6 +12,59 @@ export interface SrcsetCandidate {
 
 const SPACE = /[\t\n\f\r ]/;
 
+const INTEGER = /^\d+$/;
+const FLOAT = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+/**
+ * A candidate's descriptor tokens (split on ASCII whitespace outside parentheses) as one
+ * descriptor, or null when a browser drops the candidate: an unknown token, a repeated or
+ * conflicting one (`1x 2x`, `100w 2x`), a width or height that is no positive integer, a negative
+ * density, or a height with no width.
+ */
+const descriptorOf = (text: string): string | null => {
+  const tokens: string[] = [];
+  let token = "";
+  let inParens = false;
+  for (const c of text) {
+    if (inParens) {
+      token += c;
+      if (c === ")") inParens = false;
+    } else if (SPACE.test(c)) {
+      if (token !== "") tokens.push(token);
+      token = "";
+    } else {
+      token += c;
+      if (c === "(") inParens = true;
+    }
+  }
+  if (token !== "") tokens.push(token);
+  let width = false;
+  let density = false;
+  let height = false;
+  for (const t of tokens) {
+    const value = t.slice(0, -1);
+    switch (t.at(-1)) {
+      case "w":
+        if (width || density || !INTEGER.test(value) || Number(value) === 0) return null;
+        width = true;
+        break;
+      case "x":
+        if (width || density || height || !FLOAT.test(value) || Number(value) < 0) return null;
+        density = true;
+        break;
+      case "h":
+        if (height || density || !INTEGER.test(value) || Number(value) === 0) return null;
+        height = true;
+        break;
+      default:
+        return null;
+    }
+  }
+  if (height && !width) return null;
+  return tokens.join(" ");
+};
+
+/** The candidates a browser reads from `value`, in order: the ones it would choose among. */
 export const parseSrcset = (value: string): SrcsetCandidate[] => {
   const candidates: SrcsetCandidate[] = [];
   let at = 0;
@@ -21,12 +74,12 @@ export const parseSrcset = (value: string): SrcsetCandidate[] => {
     const start = at;
     while (at < value.length && !SPACE.test(value[at]!)) at++;
     let url = value.slice(start, at);
-    let descriptor = "";
+    let descriptor: string | null = "";
     if (url.endsWith(",")) {
       // A URL ending in commas ends its candidate, with no descriptor.
       url = url.replace(/,+$/, "");
     } else {
-      // The descriptor runs to the next comma outside parentheses.
+      // The descriptors run to the next comma outside parentheses.
       const from = at;
       let inParens = false;
       while (at < value.length) {
@@ -40,14 +93,10 @@ export const parseSrcset = (value: string): SrcsetCandidate[] => {
         }
         at++;
       }
-      descriptor = value
-        .slice(from, at)
-        .trim()
-        .split(/[\t\n\f\r ]+/)
-        .join(" ");
+      descriptor = descriptorOf(value.slice(from, at));
       at++;
     }
-    if (url !== "") candidates.push({ url, descriptor });
+    if (url !== "" && descriptor !== null) candidates.push({ url, descriptor });
   }
   return candidates;
 };

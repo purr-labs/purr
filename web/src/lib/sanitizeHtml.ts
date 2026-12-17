@@ -25,7 +25,7 @@ import type {
   UponSanitizeElementHookEvent,
 } from "dompurify";
 import { IMAGE_KEY_ATTR, IMAGE_MARK } from "./heldImage.ts";
-import { parseSrcset } from "./srcset.ts";
+import { parseSrcset, serializeSrcset } from "./srcset.ts";
 
 /**
  * Fixed allowlist of HTML elements permitted in rendered markdown bodies.
@@ -300,6 +300,9 @@ if (typeof purify.addHook === "function") {
         const valid = candidates.length > 0 && candidates.every(({ url }) => isAllowedUrl(url));
         if (!valid) {
           hookEvent.keepAttr = false;
+        } else {
+          // Only the candidates checked here (a browser drops the rest) stay in the attribute.
+          hookEvent.attrValue = serializeSrcset(candidates);
         }
       }
 

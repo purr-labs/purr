@@ -286,6 +286,9 @@ describe("sanitizeHtml", () => {
       );
       const hidden = parse('<img srcset="https://x.test/a.png 1x,data:image/png;base64,AA 2x">');
       expect(hidden.querySelector("img")?.hasAttribute("srcset")).toBe(false);
+      // A candidate a browser drops (its descriptor is invalid) leaves nothing unchecked behind.
+      const dropped = parse('<img srcset="javascript:alert(1) 0w, https://x.test/b.png 1x">');
+      expect(dropped.querySelector("img")?.getAttribute("srcset")).toBe("https://x.test/b.png 1x");
       expect(badSecond.querySelector("source")?.hasAttribute("media")).toBe(false);
     });
 

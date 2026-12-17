@@ -1282,6 +1282,13 @@ describe("held images", () => {
     expect(offered(img)).toBe(imageKeyOf("https://tracker.example/w_100,h_200/p.png"));
   });
 
+  it("offers the srcset candidate a browser would use, past one with an invalid descriptor", () => {
+    const [img] = imgs(
+      block('<img srcset="https://tracker.example/a.png 0w, https://tracker.example/b.png 1x">'),
+    );
+    expect(offered(img)).toBe(imageKeyOf("https://tracker.example/b.png"));
+  });
+
   it("drops held srcset candidates and keeps the rest unmarked", () => {
     const [img] = imgs(
       block('<img srcset="https://tracker.example/1.png 1x, https://cdn.ok/2.png 2x">'),
