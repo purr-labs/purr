@@ -1160,6 +1160,61 @@ describe("ArtifactReader", () => {
       expect(within(compare).getByRole("button", { name: "Retry" })).toBeTruthy();
       expect(net.mints()).toBe(2);
     });
+
+    it.each(["2-Up", "Swipe", "Onion Skin"])(
+      "Before, then After, each fail: each re-mints once and loads again, then shows as failed with Retry (%s)",
+      async (mode) => {
+        // Every re-mint answers the same URLs (signing is deterministic).
+        const net = mintServer();
+        const keyWarnings = vi.spyOn(console, "error");
+        onTestFinished(() => keyWarnings.mockRestore());
+        renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+        await openCompare();
+        const compare = screen.getByLabelText("Before and after images");
+        fireEvent.click(within(compare).getByRole("radio", { name: mode }));
+        const image = (alt: string): HTMLElement => {
+          const found = within(compare).getAllByAltText(alt);
+          // One element per side: a retried image never leaves its old element behind.
+          expect(found).toHaveLength(1);
+          return found[0]!;
+        };
+        const failures = (): HTMLElement[] => within(compare).queryAllByText(/^Failed to load/);
+        for (const [alt, mints] of [
+          ["old screen", 2],
+          ["new screen", 3],
+        ] as const) {
+          const first = image(alt);
+          const src = first.getAttribute("src");
+          const shown = failures().length;
+          fireEvent.error(first);
+          await waitFor(() => expect(net.mints()).toBe(mints));
+          // Its own re-mint, whichever side failed before it: loaded again in a new element.
+          const again = image(alt);
+          expect(again).not.toBe(first);
+          expect(again.getAttribute("src")).toBe(src);
+          expect(failures()).toHaveLength(shown);
+          fireEvent.error(again);
+          expect(failures().length).toBeGreaterThan(0);
+          expect(within(compare).getAllByRole("button", { name: "Retry" }).length).toBeGreaterThan(
+            0,
+          );
+        }
+        expect(net.mints()).toBe(3);
+        // Retry loads both failed images again, in new elements.
+        const before = image("old screen");
+        const after = image("new screen");
+        for (const retry of within(compare).getAllByRole("button", { name: "Retry" })) {
+          fireEvent.click(retry);
+        }
+        expect(failures()).toHaveLength(0);
+        expect(image("old screen")).not.toBe(before);
+        expect(image("new screen")).not.toBe(after);
+        const sameKey = keyWarnings.mock.calls.filter((call) =>
+          call.some((arg) => String(arg).includes("same key")),
+        );
+        expect(sameKey).toEqual([]);
+      },
+    );
   });
 
   it("bare user attachments read as links: Video or Attachment, never a <video>", async () => {

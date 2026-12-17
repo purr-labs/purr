@@ -269,6 +269,19 @@ const imageErrorClass = css({
 
 // Built once: shared by every load-failure message below.
 const WARNING_ICON = <TriangleAlert size={14} className={warningIconClass} aria-hidden="true" />;
+
+/** A failed image's message and its Retry: 2-Up's per pane, Swipe and Onion Skin's per stack. */
+const ImageFailed = ({ message, onRetry }: { message: string; onRetry: () => void }): ReactNode => (
+  <div className={imageErrorClass}>
+    <span>
+      {WARNING_ICON}
+      {message}
+    </span>
+    <Button variant="ghost" size="sm" onClick={onRetry}>
+      Retry
+    </Button>
+  </div>
+);
 export const RENDERED_VIEW_OPTIONS: ReadonlyArray<SegmentedOption<RenderedDiffViewMode>> = [
   { value: "rendered", label: "Rendered" },
   { value: "raw", label: "Raw" },
@@ -457,6 +470,11 @@ export const ImageCompareView = ({
     setAfterError(false);
     setAfterAttempt((n) => n + 1);
   };
+  // The stack's one Retry: whichever of its images failed.
+  const retryFailed = (): void => {
+    if (beforeError) retryBefore();
+    if (afterError) retryAfter();
+  };
   const loadBefore = (e: SyntheticEvent<HTMLImageElement>): void => {
     setBeforeLoaded(true);
     setBeforeDims({
@@ -494,19 +512,16 @@ export const ImageCompareView = ({
         </div>
       )}
       {(beforeError || afterError) && (
-        <div className={imageErrorClass}>
-          <span>
-            {WARNING_ICON}
-            Failed to load comparison image
-          </span>
-        </div>
+        <ImageFailed message="Failed to load comparison image" onRetry={retryFailed} />
       )}
     </>
   );
 
+  // Swipe and Onion Skin stack both images in one parent: side-qualified keys, so retrying one
+  // side never gives the two siblings the same key.
   const stackBase = (
     <img
-      key={beforeAttempt}
+      key={`before-${beforeAttempt}`}
       src={beforeUrl ?? undefined}
       alt={beforeAlt}
       referrerPolicy="no-referrer"
@@ -547,17 +562,7 @@ export const ImageCompareView = ({
               <span>Loading image…</span>
             </div>
           )}
-          {error && (
-            <div className={imageErrorClass}>
-              <span>
-                {WARNING_ICON}
-                Failed to load image
-              </span>
-              <Button variant="ghost" size="sm" onClick={onRetry}>
-                Retry
-              </Button>
-            </div>
-          )}
+          {error && <ImageFailed message="Failed to load image" onRetry={onRetry} />}
           <img
             key={attempt}
             src={side.src ?? undefined}
@@ -681,7 +686,7 @@ export const ImageCompareView = ({
           <div className={stackCanvasRecipe({ fit: isFit })} style={stackStyle}>
             {stackBase}
             <img
-              key={afterAttempt}
+              key={`after-${afterAttempt}`}
               src={afterUrl ?? undefined}
               alt={afterAlt}
               referrerPolicy="no-referrer"
@@ -710,7 +715,7 @@ export const ImageCompareView = ({
           <div className={stackCanvasRecipe({ fit: isFit })} style={stackStyle}>
             {stackBase}
             <img
-              key={afterAttempt}
+              key={`after-${afterAttempt}`}
               src={afterUrl ?? undefined}
               alt={afterAlt}
               referrerPolicy="no-referrer"
