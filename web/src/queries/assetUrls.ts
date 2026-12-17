@@ -232,7 +232,10 @@ export const useMintedRender = <T>(
   // The images (by the URL as written) that have had their one re-mint under this mint. Per
   // image, not per query: one image's re-mint must not use up another's. Keyed by the written
   // URL, not the minted one, so a re-mint that answers a new URL still counts for the same image;
-  // a new mint (another incarnation) starts afresh, as does a remount.
+  // a new mint (another incarnation) starts afresh. The set lives with this mount, not the cached
+  // query, so a remount starts afresh too: an image that stays broken costs one asset-urls read
+  // per mount that shows it (a virtualized comment row, each time it scrolls back in), never a
+  // loop, since each mount re-mints it at most once.
   const reminted = useRef<{ query: DispositionsQuery; urls: Set<string> } | null>(null);
   const retryImage = useCallback(
     (src: string): boolean => {
