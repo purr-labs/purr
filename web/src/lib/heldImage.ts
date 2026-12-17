@@ -26,9 +26,9 @@ export const IMAGE_KEY_ATTR = "data-purr-image-key";
 export const IMAGE_KEY = /^[0-9a-f]{16}$/;
 
 /**
- * A mark's shape: the image's key (a key of its candidates' keys, so never a URL's own), then,
- * when it is held, the key of the URL its Load offers. Anything else in the attribute is dropped
- * by every sanitize pass.
+ * A mark's shape: the image's key (a key of its candidates' keys), then, when it is held, the key
+ * of the URL its Load offers. Only the second key is ever looked up as a URL's (`offeredKeyOf`).
+ * Anything else in the attribute is dropped by every sanitize pass.
  */
 export const IMAGE_MARK = /^[0-9a-f]{16}(?: [0-9a-f]{16})?$/;
 

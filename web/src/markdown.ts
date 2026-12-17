@@ -21,7 +21,10 @@ const pendingOlStart = new WeakMap<Node, string>();
 const trustedParserImages = new WeakSet<Element>();
 /** The source line of each task checkbox the parser emitted, put back after sanitizing. */
 const pendingTaskLine = new WeakMap<Element, string>();
-/** The candidate of each image the parser itself emitted, read past the sanitizer. */
+/**
+ * The candidate of each image the parser itself emitted, read past the sanitizer by the
+ * decorator (every render that marks parser images passes `decorateRawElement`).
+ */
 const pendingImageCandidate = new WeakMap<Element, ImageCandidate>();
 /** Set by the parser beside an image's key when it is held: the key its Load offers. */
 const IMAGE_HELD_ATTR = "data-purr-image-held";
@@ -64,12 +67,6 @@ addProseSanitizeHook("beforeSanitizeAttributes", (node) => {
 });
 
 addProseSanitizeHook("afterSanitizeAttributes", (node) => {
-  // Normally the decorator has taken the parser's candidate into the image's mark already.
-  const parsed = pendingImageCandidate.get(node);
-  if (parsed !== undefined && node instanceof Element) {
-    node.setAttribute(IMAGE_KEY_ATTR, parsed.key);
-    pendingImageCandidate.delete(node);
-  }
   const line = pendingTaskLine.get(node);
   if (line !== undefined && node instanceof Element) {
     node.setAttribute("data-task-line", line);
