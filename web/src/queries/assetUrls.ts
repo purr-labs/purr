@@ -6,7 +6,7 @@
 // change (a commit tab opened with no PR, browse), the server judges them with no account and
 // mints none.
 
-import { useCallback, useMemo, type DependencyList } from "react";
+import { useCallback, useMemo, useRef, type DependencyList } from "react";
 import { useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import {
   GLOBAL_ASSET_URLS_ROUTE,
@@ -151,8 +151,8 @@ export interface MintedRender<T> {
   readonly rendered: T;
   /**
    * For an image that failed to load: asks for its mint once more (a token can expire, or
-   * its binding end, between minting and loading). False once it already has, or when the
-   * image was not minted; the image then shows as failed.
+   * its binding end, between minting and loading). Once per image: false once that image
+   * already has, or when it was not minted; the image then shows as failed.
    */
   readonly retryImage: (src: string) => boolean;
   /**
@@ -229,17 +229,24 @@ export const useMintedRender = <T>(
     );
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the first pass carries `deps`
   }, [first, dispositions, judging]);
+  // The images (by the URL as written) that have had their one re-mint under this mint. Per
+  // image, not per query: one image's re-mint must not use up another's. Keyed by the written
+  // URL, not the minted one, so a re-mint that answers a new URL still counts for the same image;
+  // a new mint (another incarnation) starts afresh, as does a remount.
+  const reminted = useRef<{ query: DispositionsQuery; urls: Set<string> } | null>(null);
   const retryImage = useCallback(
     (src: string): boolean => {
-      if (!minting || !dispositions?.some((d) => d.kind === "minted" && d.url === src)) {
-        return false;
-      }
-      // TanStack's own count: one re-mint per mint, however often the row remounts.
-      if ((client.getQueryState(query.queryKey)?.dataUpdateCount ?? 0) > 1) return false;
+      const at = minting
+        ? (dispositions?.findIndex((d) => d.kind === "minted" && d.url === src) ?? -1)
+        : -1;
+      const written = first.urls[at];
+      if (reminted.current?.query !== query) reminted.current = { query, urls: new Set() };
+      if (written === undefined || reminted.current.urls.has(written)) return false;
+      reminted.current.urls.add(written);
       void client.refetchQueries({ queryKey: query.queryKey, exact: true });
       return true;
     },
-    [client, minting, dispositions, query.queryKey],
+    [client, minting, dispositions, first.urls, query],
   );
   return { rendered, retryImage, settled };
 };

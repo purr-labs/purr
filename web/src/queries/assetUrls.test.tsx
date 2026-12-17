@@ -288,6 +288,53 @@ describe("a comment's images", () => {
     expect(net.mints).toHaveLength(2);
   });
 
+  it("give each failed minted image its own re-mint: a second image failing after the first's re-mint loads again too", async () => {
+    // Signing is deterministic: every re-mint answers the same URLs.
+    const second = `${ATTACHMENT}-two`;
+    const net = server(byKind, { deterministic: true });
+    renderWithData(
+      <CommentBody text={`![one](${ATTACHMENT}) ![two](${second})`} incarnation="i1" />,
+      { client: freshClient() },
+    );
+    await waitFor(() => expect(images().every((img) => img.hasAttribute("src"))).toBe(true));
+    const one = screen.getByAltText("one");
+    fireEvent.error(one);
+    await waitFor(() => expect(net.mints).toHaveLength(2));
+    expect(screen.getByAltText("one")).not.toBe(one);
+    fireEvent.error(screen.getByAltText("one"));
+    expect(screen.getByText(/Failed to load image "one"/)).toBeTruthy();
+    // The second image's first failure: its own retry, not refused because the first had one.
+    const two = screen.getByAltText("two");
+    const src = two.getAttribute("src");
+    fireEvent.error(two);
+    await waitFor(() => expect(net.mints).toHaveLength(3));
+    expect(screen.getByAltText("two")).not.toBe(two);
+    expect(screen.getByAltText("two").getAttribute("src")).toBe(src);
+    expect(screen.queryByText(/Failed to load image "two"/)).toBeNull();
+    fireEvent.error(screen.getByAltText("two"));
+    expect(screen.getByText(/Failed to load image "two"/)).toBeTruthy();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(net.mints).toHaveLength(3);
+  });
+
+  it("give an image read under a new incarnation its own re-mint again", async () => {
+    const net = server(byKind);
+    const view = renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
+    view.rerender(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i2" />);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=3"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=4"));
+    expect(net.mints.map((m) => m.incarnation)).toEqual(["i1", "i1", "i2", "i2"]);
+    expect(screen.queryByText(/Failed to load image/)).toBeNull();
+  });
+
   it("load a failed minted image again only once, even before its re-mint answers", async () => {
     const net = server(byKind, { deterministic: true });
     renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
