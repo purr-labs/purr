@@ -198,7 +198,8 @@ const NO_KEYS: ReadonlySet<string> = new Set();
  * Renders content whose images the server judges: `render` runs with an image resolver, first
  * leaving every judged image without a source while its URL is collected, then, once the
  * PR's dispositions for them are in, mapping each (`minted` to its token URL, `direct` as
- * written, `held` to a held image until the reader loads it, `blocked` to none; when the
+ * written, `held` to a held image until the reader loads it, `blocked` to a keyed image that
+ * offers nothing; when the
  * dispositions cannot be read, each is unavailable). Under the global scope the URLs are judged for no change
  * (`globalAssetUrlsQuery`), and none is minted. Content with no judged image renders once and
  * asks nothing.
@@ -282,7 +283,9 @@ export const useMintedRender = <T>(
           byKey.set(key, { url, host: disposition.host });
           return { held: { host: disposition.host, url } };
         }
-        return null;
+        // Blocked: never loaded, and nothing offered (`byKey` has no entry), yet still keyed as
+        // in the first pass, so the markup keeps its shape (a rendered diff pairs images by key).
+        return { held: { host: "", url } };
       }),
     );
     return { rendered, byKey };

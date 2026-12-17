@@ -461,9 +461,10 @@ describe("a draft's preview", () => {
 });
 
 describe("a render is settled", () => {
-  /** One resolved image as the probe shows it. */
+  /** One resolved image as the probe shows it: one keyed with no host loads nothing, offering
+   * nothing (blocked), or only a Retry (unavailable; told apart by `byKey`). */
   const shown = (r: ResolvedImage): string =>
-    isHeldImage(r) ? (r.held.host === "" ? "unavailable" : `held:${r.held.host}`) : (r ?? "none");
+    isHeldImage(r) ? (r.held.host === "" ? "unloaded" : `held:${r.held.host}`) : (r ?? "none");
   /** Resolves `srcs` through `useMintedRender`, showing each source and whether it settled. */
   const Probe = ({
     srcs,
@@ -489,7 +490,7 @@ describe("a render is settled", () => {
     });
     expect(settled()).toBe("false");
     await waitFor(() => expect(settled()).toBe("true"));
-    expect(screen.getByText(/\?n=1 none$/)).toBeTruthy();
+    expect(screen.getByText(/\?n=1 unloaded$/)).toBeTruthy();
   });
 
   it("once the request for their answer has failed", async () => {
@@ -500,7 +501,7 @@ describe("a render is settled", () => {
     renderWithData(<Probe srcs={[ATTACHMENT]} incarnation="i1" />, { client: freshClient() });
     expect(settled()).toBe("false");
     await waitFor(() => expect(settled()).toBe("true"));
-    expect(screen.getByText("unavailable")).toBeTruthy();
+    expect(screen.getByText("unloaded")).toBeTruthy();
   });
 
   it("not while the content's incarnation is unknown, judged or relative", () => {
@@ -651,6 +652,22 @@ describe("held images", () => {
     await waitFor(() =>
       expect(screen.getByTestId("one").querySelector(`img[src="${HELD}"]`)).not.toBeNull(),
     );
+  });
+
+  it("a blocked image keeps its key, so two blocked images stay two, offering nothing", async () => {
+    const net = server(byKind);
+    const a = `${window.location.origin}/a.png`;
+    const b = `${window.location.origin}/b.png`;
+    renderWithData(<Block id="one" text={`![a](${a}) ![b](${b})`} />, { client: freshClient() });
+    await waitFor(() => expect(net.mints).toHaveLength(1));
+    // Answered: the dispositions are in (one request, and the block has rendered them).
+    await new Promise((settle) => setTimeout(settle, 0));
+    const marks = [...screen.getByTestId("one").querySelectorAll("img")].map((img) =>
+      img.getAttribute(HELD_ATTR),
+    );
+    expect(marks).toEqual([heldKeyOf(a), heldKeyOf(b)]);
+    expect(screen.getByTestId("one").querySelectorAll("img[src]")).toHaveLength(0);
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
 
   it("the first pass already keys each judged image, offering nothing", async () => {
