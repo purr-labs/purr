@@ -2761,6 +2761,32 @@ describe("DiffPane rendered markdown: held images", () => {
     expect(notices()).toHaveLength(1);
   });
 
+  it.each(["unified", "split"] as const)(
+    "keeps a table's notice when Find changes only the query's case (%s)",
+    async (view) => {
+      const withTable = (text: string): string =>
+        `${text}\n| Name | Mark |\n| --- | --- |\n| Logo | ![t](${HELD}) |\n`;
+      seedMdBlobs(withTable(BASE_MD), withTable(HEAD_MD));
+      act(() => setView(view));
+      renderMdPane();
+      await screen.findAllByText("Image from tracker.example");
+      const loads = (): number =>
+        screen.queryAllByRole("button", { name: "Load" }).filter((b) => b.isConnected).length;
+      const before = loads();
+      expect(before).toBeGreaterThan(0);
+      act(() => {
+        findController("main").open("logo");
+      });
+      await waitFor(() => expect(document.querySelector("td mark")).not.toBeNull());
+      act(() => {
+        findController("main").open("Logo");
+      });
+      await waitFor(() => expect(document.querySelector("td mark")).not.toBeNull());
+      await waitFor(() => expect(notices().filter((n) => n.isConnected)).toHaveLength(before));
+      expect(loads()).toBe(before);
+    },
+  );
+
   it("leaves a review thread's image to the thread: one notice for each image", async () => {
     seedWithImage();
     const thread = makeThread({

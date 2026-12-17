@@ -1724,7 +1724,13 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
   );
   // The row owns its HTML's held images: mounted, recycled and re-marked (Find) with it.
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const heldNotices = useHeldNotices(contentRef, html, useContext(BlockImagesContext));
+  // Its identity is what writes the DOM: the cell objects for a table (Find can make new ones
+  // for the same joined HTML), the HTML otherwise.
+  const heldNotices = useHeldNotices(
+    contentRef,
+    tableCellsInner ?? html,
+    useContext(BlockImagesContext),
+  );
 
   const rowTone =
     line.status === "added"
@@ -2188,7 +2194,13 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
     [tableCellsHtml],
   );
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const heldNotices = useHeldNotices(contentRef, html, useContext(BlockImagesContext));
+  // Its identity is what writes the DOM: the cell objects for a table (Find can make new ones
+  // for the same joined HTML), the HTML otherwise.
+  const heldNotices = useHeldNotices(
+    contentRef,
+    tableCellsInner ?? html,
+    useContext(BlockImagesContext),
+  );
 
   if (!line) {
     return (
