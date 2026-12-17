@@ -35,7 +35,7 @@ import {
   prOfKey,
 } from "./keys.ts";
 import { useUi } from "../store.ts";
-import { useCapability, useRoutedPr } from "./session.ts";
+import { useCapability, useRoutedPr, useSnapshotId } from "./session.ts";
 
 export { invalidateArtifactLists };
 
@@ -183,16 +183,19 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
  * diff blocks: a settled one (another folder section's, a split panel's) does not, so a shown
  * path with no diff query of its own (an empty view, a gated large or generated file) opens once
  * the pending ones settle. A pending diff that nothing observes or fetches is not waited for.
+ * With `snapshotId`, only that snapshot's diffs count, so an older snapshot's settled diff doesn't
+ * answer for the new one.
  */
 const diffAnswered = (
   client: QueryClient,
   pr: string,
   path: string | null,
   scope?: string,
+  snapshotId?: string,
 ): boolean => {
   const diffs = client
     .getQueryCache()
-    .findAll({ queryKey: diffPrefix(pr) })
+    .findAll({ queryKey: diffPrefix(pr, snapshotId) })
     .filter((query) => scope === undefined || diffScopeOfKey(query.queryKey) === scope);
   return (
     diffs.some(
@@ -219,32 +222,37 @@ const diffAnswered = (
  *   and their render and transfer delayed it ~20-25 ms (measured, `artifacts-commit-stepping`).
  *   A scope whose diff is cached opens at once, and a disabled query still shows what its key has
  *   cached, so a warm step shows its list and content with no delay.
+ * - With `snapshotId` too (the reader's content) it latches per snapshot as well, on that
+ *   snapshot's diff: a Refresh keeps the PR and scope, and a refreshed list naming a new version
+ *   would otherwise start its body alongside the new snapshot's diff. The lists don't pass it
+ *   (spec §7's stated exception: their small reads may overlap a Refresh's diff).
  *
  * A diff that errors opens it too. Checked after commit, when the diff's own query is subscribed.
  * A dependent query's `enabled`, as TanStack's docs show; the cache subscription is how TanStack's
  * own hooks (`useIsFetching`) watch it, as there is no hook for "some query under this prefix has
  * settled".
  */
-const useDiffAnswered = (pr: PrLocated | null, scope?: string): boolean => {
+const useDiffAnswered = (pr: PrLocated | null, scope?: string, snapshotId?: string): boolean => {
   const client = useQueryClient();
   const booted = useUi((state) => state.booted);
   const path = useUi((state) => state.path);
   const ref = pr === null ? null : prKey(pr);
-  // What the gate latches for: the PR, or the PR and scope.
-  const key = ref === null ? null : scope === undefined ? ref : `${ref}\n${scope}`;
+  // What the gate latches for: the PR, or the PR and scope (and snapshot).
+  const key =
+    ref === null ? null : [ref, scope, snapshotId].filter((part) => part !== undefined).join("\n");
   // The PR whose diff has answered: the gate stays open for it, and closes for another.
   const [answeredFor, setAnsweredFor] = useState<string | null>(null);
   const open = key !== null && answeredFor === key;
   useEffect(() => {
     if (open || key === null || ref === null || !booted) return undefined;
-    if (diffAnswered(client, ref, path, scope)) {
+    if (diffAnswered(client, ref, path, scope, snapshotId)) {
       setAnsweredFor(key);
       return undefined;
     }
     return client.getQueryCache().subscribe(() => {
-      if (diffAnswered(client, ref, path, scope)) setAnsweredFor(key);
+      if (diffAnswered(client, ref, path, scope, snapshotId)) setAnsweredFor(key);
     });
-  }, [client, key, ref, booted, path, open, scope]);
+  }, [client, key, ref, booted, path, open, scope, snapshotId]);
   return open;
 };
 
@@ -281,8 +289,10 @@ export const useArtifactContent = (
       artifactContentQuery(ref, scope, key, fingerprint, incarnation ?? null),
     [scope, key, fingerprint, incarnation],
   );
-  // Read once the scope's diff has answered (`useDiffAnswered`); a cached version still shows.
-  const diffDone = useDiffAnswered(pr, scope);
+  // Read once the scope's diff in the session's current snapshot has answered
+  // (`useDiffAnswered`); a cached version still shows.
+  const snapshotId = useSnapshotId(pr, { enabled: false });
+  const diffDone = useDiffAnswered(pr, scope, snapshotId);
   return useRoutedArtifacts(def, incarnation !== undefined && diffDone);
 };
 

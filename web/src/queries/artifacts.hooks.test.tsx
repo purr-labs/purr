@@ -7,6 +7,7 @@ import {
   fixtureRef,
   makeArtifact,
   makeArtifactsPayload,
+  makeSession,
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
@@ -15,9 +16,10 @@ import { resetAccountRevisionForTests } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
-import { artifactsKey, artifactsNewestKey, diffKey, resolvePrKey } from "./keys.ts";
+import { artifactsKey, artifactsNewestKey, diffKey, resolvePrKey, sessionKey } from "./keys.ts";
 import { ARTIFACT_FINGERPRINT_FIXTURE as FP } from "../test/fixtures.tsx";
 import { useArtifactContent, useArtifacts, useArtifactsNewest } from "./artifacts.ts";
+import { useSnapshotId } from "./session.ts";
 
 const Probe = ({ enabled }: { enabled: boolean }) => {
   const list = useArtifacts("head", enabled);
@@ -301,6 +303,15 @@ const ScopeProbe = () => {
   );
 };
 
+const FP_S2 = "S2S2S2S2S2S2S2S2S2S2S2";
+
+/** The reader's content on head, for the version the session's snapshot lists. */
+const SnapshotContentProbe = () => {
+  const snapshot = useSnapshotId(fixtureRef, { enabled: false });
+  const content = useArtifactContent("head", "art1", snapshot === "s2" ? FP_S2 : FP);
+  return <p>{content.data?.fingerprint ?? "-"}</p>;
+};
+
 /** A step's scope list and content wait for that scope's diff (spec §7). */
 describe("scope reads after the scope's diff", () => {
   let uninstall: () => void;
@@ -310,19 +321,21 @@ describe("scope reads after the scope's diff", () => {
   const stops: (() => void)[] = [];
 
   /** `scope`'s diff of the shown file, observed (as the diff pane does) and in flight. */
-  const diffInFlight = (scope: string) => {
+  const diffInFlight = (scope: string, snapshotId = "s1") => {
     let settle!: (ok: boolean) => void;
     const answer = new Promise<unknown>((resolve, reject) => {
       settle = (ok) => (ok ? resolve({ hunks: [] }) : reject(new Error("diff failed")));
     });
     const observer = new QueryObserver(queryClient, {
-      queryKey: diffKey(fixtureRef, "s1", scope, DIFF_PATH, 3, false),
+      queryKey: diffKey(fixtureRef, snapshotId, scope, DIFF_PATH, 3, false),
       queryFn: () => answer,
       retry: false,
     });
     stops.push(observer.subscribe(() => {}));
     return settle;
   };
+  /** The session the diffs above were read under. */
+  const atS1 = makeSession({ snapshotId: "s1" });
   const forScope = (scope: string) =>
     requests.filter((url) => url.includes(`scope=${scope}`) && !url.includes("/newest"));
 
@@ -379,7 +392,7 @@ describe("scope reads after the scope's diff", () => {
   /** On the head scope with its reads done, then a step to C2 whose diff is in flight. */
   const stepWithDiffInFlight = async () => {
     diffInFlight("head")(true);
-    const view = renderWithData(<ScopeProbe />, { client: queryClient });
+    const view = renderWithData(<ScopeProbe />, { client: queryClient, session: atS1 });
     await waitFor(() => expect(view.container.textContent).toBe(`head/${FP}`));
     const settle = diffInFlight(C2);
     useUi.setState({ scope: C2 });
@@ -395,6 +408,22 @@ describe("scope reads after the scope's diff", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(forScope(C2).filter((url) => url.includes("/content"))).toHaveLength(1);
     expect(forScope(C2).filter((url) => !url.includes("/content"))).toHaveLength(1);
+  });
+
+  it("after a Refresh, a new version's content waits for the new snapshot's diff, not the old one's", async () => {
+    // The reader on head, its snapshot's diff answered; a Refresh then adopts snapshot s2, whose
+    // refreshed list names a new version of the open artifact (the probe picks it by snapshot).
+    diffInFlight("head")(true);
+    const view = renderWithData(<SnapshotContentProbe />, { client: queryClient, session: atS1 });
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+    const settle = diffInFlight("head", "s2");
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
+    await new Promise((r) => setTimeout(r, 100));
+    const newVersion = () => requests.filter((url) => url.includes(`fingerprint=${FP_S2}`));
+    expect(newVersion()).toEqual([]);
+    settle(true);
+    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+    expect(newVersion()).toHaveLength(1);
   });
 
   it("a step's diff that errors still lets its list and content be read", async () => {
