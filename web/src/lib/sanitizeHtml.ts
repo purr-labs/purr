@@ -25,6 +25,7 @@ import type {
   UponSanitizeElementHookEvent,
 } from "dompurify";
 import { IMAGE_KEY_ATTR, IMAGE_MARK } from "./heldImage.ts";
+import { parseSrcset } from "./srcset.ts";
 
 /**
  * Fixed allowlist of HTML elements permitted in rendered markdown bodies.
@@ -295,13 +296,8 @@ if (typeof purify.addHook === "function") {
       }
 
       if (hookEvent.attrName === "srcset") {
-        const candidates = hookEvent.attrValue.split(",");
-        const valid =
-          candidates.length > 0 &&
-          candidates.every((candidate) => {
-            const url = candidate.trim().split(/\s+/)[0] ?? "";
-            return url.length > 0 && isAllowedUrl(url);
-          });
+        const candidates = parseSrcset(hookEvent.attrValue);
+        const valid = candidates.length > 0 && candidates.every(({ url }) => isAllowedUrl(url));
         if (!valid) {
           hookEvent.keepAttr = false;
         }

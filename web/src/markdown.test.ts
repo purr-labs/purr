@@ -1149,7 +1149,8 @@ describe("held images", () => {
     const own = "https://tracker.example/b.png";
     expect(offered(img)).toBe(imageKeyOf(own));
     expect(img?.getAttribute(IMAGE_KEY_ATTR)?.split(" ")[0]).toBe(
-      imageKeyOfUrls([own, "https://tracker.example/a.png"]),
+      // A srcset entry is named with its place and descriptor (none here).
+      imageKeyOfUrls([own, "srcset 0 https://tracker.example/a.png "]),
     );
   });
 
@@ -1268,6 +1269,17 @@ describe("held images", () => {
       ).html,
     );
     expect(offered(img)).toBe(imageKeyOf("https://tracker.example/valid.png"));
+  });
+
+  it("keeps a srcset URL with a comma whole", () => {
+    const [img] = imgs(block('<img srcset="https://cdn.ok/resize/w_100,h_200/photo.png 1x">'));
+    expect(img?.getAttribute("srcset")).toBe("https://cdn.ok/resize/w_100,h_200/photo.png 1x");
+  });
+
+  it("offers a held srcset URL with a comma whole", () => {
+    const [img] = imgs(block('<img srcset="https://tracker.example/w_100,h_200/p.png 1x">'));
+    expect(img?.hasAttribute("srcset")).toBe(false);
+    expect(offered(img)).toBe(imageKeyOf("https://tracker.example/w_100,h_200/p.png"));
   });
 
   it("drops held srcset candidates and keeps the rest unmarked", () => {

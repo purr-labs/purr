@@ -15,6 +15,7 @@ import {
   type ResolvedImage,
 } from "./lib/heldImage.ts";
 import { addProseSanitizeHook, sanitizeHtml } from "./lib/sanitizeHtml.ts";
+import { parseSrcset, serializeSrcset, type SrcsetCandidate } from "./lib/srcset.ts";
 
 const pendingOlStart = new WeakMap<Node, string>();
 const trustedParserImages = new WeakSet<Element>();
@@ -724,14 +725,17 @@ const multilineImgBlockquotePlugin = (md: MarkdownItInstance): void => {
   );
 };
 
-/** One candidate URL of an image: its key (the URL as written), and, held, the key it is offered by. */
+/**
+ * One candidate URL of an image: its key (the candidate as written: a `src`'s URL, or a `srcset`
+ * entry with its place and descriptor), and, held, the key it is offered by.
+ */
 interface ImageCandidate {
   readonly key: string;
   /** Held for the reader: the key of the URL as judged, which its Load (or Retry) offers. */
   readonly offered: string | null;
 }
-const candidateOf = (written: string, answer: ResolvedImage): ImageCandidate => ({
-  key: imageKeyOf(written),
+const candidateOf = (asWritten: string, answer: ResolvedImage): ImageCandidate => ({
+  key: imageKeyOf(asWritten),
   offered: isHeldImage(answer) ? imageKeyOf(answer.held.url) : null,
 });
 
@@ -768,18 +772,17 @@ const resolveSrcsetValue = (
   srcset: string,
   resolveImageUrl?: (url: string) => ResolvedImage,
 ): { srcset: string | null; candidates: ImageCandidate[] } => {
-  const resolved: string[] = [];
+  const resolved: SrcsetCandidate[] = [];
   const candidates: ImageCandidate[] = [];
-  for (const candidate of srcset.split(",")) {
-    const parts = candidate.trim().split(/\s+/).filter(Boolean);
-    const url = parts[0] ?? "";
-    if (!url || !isAllowedScheme(url)) continue;
+  for (const [at, { url, descriptor }] of parseSrcset(srcset).entries()) {
+    if (!isAllowedScheme(url)) continue;
     const nextUrl = resolveImageUrl ? resolveImageUrl(url) : url;
-    candidates.push(candidateOf(url, nextUrl));
+    // Its place and descriptor name it too: which image shows depends on both.
+    candidates.push(candidateOf(`srcset ${at} ${url} ${descriptor}`, nextUrl));
     if (typeof nextUrl !== "string" || !isAllowedScheme(nextUrl)) continue;
-    resolved.push([nextUrl, ...parts.slice(1)].join(" "));
+    resolved.push({ url: nextUrl, descriptor });
   }
-  return { srcset: resolved.length > 0 ? resolved.join(", ") : null, candidates };
+  return { srcset: resolved.length > 0 ? serializeSrcset(resolved) : null, candidates };
 };
 
 const COLOR_SCHEME_MEDIA = /prefers-color-scheme:\s*(dark|light)/i;
@@ -833,7 +836,7 @@ const decorateRawElement = (
         return;
       }
       element.removeAttribute("media");
-      const firstUrl = resolved?.srcset?.split(",")[0]?.trim().split(/\s+/)[0] ?? "";
+      const firstUrl = parseSrcset(resolved?.srcset ?? "")[0]?.url ?? "";
       if (firstUrl && isAllowedScheme(firstUrl)) {
         picture.matchedSrc = firstUrl;
         const existingImg = parent.querySelector("img");

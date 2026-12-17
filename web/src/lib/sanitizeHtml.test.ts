@@ -278,6 +278,14 @@ describe("sanitizeHtml", () => {
         '<picture><source media="all" srcset="https://x.test/ok.png 1x, javascript:alert(1) 2x"></picture>',
       );
       expect(badSecond.querySelector("source")?.hasAttribute("srcset")).toBe(false);
+      // A comma belongs to the URL it sits in, as a browser reads it: neither a reason to drop
+      // a valid URL nor a way past the check.
+      const comma = "https://x.test/a.png?q=1,javascript:x 1x";
+      expect(parse(`<img srcset="${comma}">`).querySelector("img")?.getAttribute("srcset")).toBe(
+        comma,
+      );
+      const hidden = parse('<img srcset="https://x.test/a.png 1x,data:image/png;base64,AA 2x">');
+      expect(hidden.querySelector("img")?.hasAttribute("srcset")).toBe(false);
       expect(badSecond.querySelector("source")?.hasAttribute("media")).toBe(false);
     });
 

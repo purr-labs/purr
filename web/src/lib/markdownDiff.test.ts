@@ -2239,6 +2239,16 @@ describe("held images in the rendered diff", () => {
         "[![x](./same.png)](https://site.example/b)\n",
       ],
       ["a raw checkbox", '<input type="checkbox" checked>\n', '<input type="checkbox">\n'],
+      [
+        "an image's srcset descriptors",
+        '<img srcset="./a.png 1x, ./b.png 2x" alt="x">\n',
+        '<img srcset="./a.png 2x, ./b.png 1x" alt="x">\n',
+      ],
+      [
+        "how a picture's candidates split between its sources",
+        '<picture><source srcset="./a.png 1x, ./b.png 2x"><source srcset="./c.png"><img alt="x"></picture>\n',
+        '<picture><source srcset="./a.png 1x"><source srcset="./b.png 2x, ./c.png"><img alt="x"></picture>\n',
+      ],
     ])("still shows both sides when only %s changes", (_what, base, head) => {
       const model = relDiff(base, head);
       const unified = model.lines.map((l) => l.unifiedHtml).join("");
