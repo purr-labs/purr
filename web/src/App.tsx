@@ -484,13 +484,21 @@ const usePrRoute = (): boolean => {
 
   // A boot link still being read is not settled, whatever the boot query holds: the hash
   // keeps naming the link (its `commit=` included) until the PR it names opens. Once settled,
-  // the route stays settled: a later link is read with the view in place.
+  // the route stays settled: a later link is read with the view in place. A boot answer naming
+  // the PR already active settles it at once: applying it (the effect below) can leave every
+  // value this hook reads unchanged, so no later render need come to see `applied`. A signed-in
+  // answer naming another PR waits for the render `openPr` brings by changing `pr`, keeping the
+  // splash until then: settling sooner would mount the landing (no PR yet) for a commit.
   const everSettled = useRef(false);
   if (
     !linkPending &&
     (applied.current ||
       boot.isError ||
-      (boot.data !== undefined && (initialPr === null || !isSignedIn || launchError !== null)))
+      (boot.data !== undefined &&
+        (initialPr === null ||
+          !isSignedIn ||
+          launchError !== null ||
+          initialPr.locator === pr?.locator)))
   ) {
     everSettled.current = true;
   }
@@ -524,8 +532,9 @@ const usePrRoute = (): boolean => {
     if (settled) useUi.setState({ routeSettled: true });
   }, [settled]);
   // Settled once the route was answered (a deep link, the boot answer applied,
-  // or a closed last tab landing here), the boot answer is in and named no PR,
-  // or the boot call failed and whatever is restored is all there is to show.
+  // or a closed last tab landing here), the boot answer is in and names no PR or
+  // the one already active, or the boot call failed and whatever is restored is
+  // all there is to show.
   // While the boot query is still deciding, nothing renders — so neither the
   // landing nor a restored tab flashes before the fast path gets its say.
   //
