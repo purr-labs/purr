@@ -498,6 +498,79 @@ describe("what wins the active tab", () => {
   );
 
   /**
+   * `purr <pr>` naming the tab that is ALREADY the restored active one changes nothing in the
+   * store when it is applied. When `/api/boot` is the last answer to arrive (a cold server), no
+   * later render came to read that it had been applied, and the tab sat on "Opening…" with its
+   * session never asked for.
+   */
+  it(
+    "`purr <pr>` naming the restored active tab settles the route even when boot answers last",
+    async () => {
+      const requested: string[] = [];
+      const store = await bootStore(savedTwoTabs);
+      expect(store.restoredActiveTab).toBe(true);
+      const { App } = await import("./App.tsx");
+      const { emptyReview, makeAuth, makeSession } = await import("./test/fixtures.tsx");
+      const { recentPrsKey, reviewKey } = await import("./queries.ts");
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(recentPrsKey(), { prs: [] });
+      for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
+      let answerBoot: () => void = () => undefined;
+      const bootAnswered = new Promise<void>((resolve) => {
+        answerBoot = resolve;
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((path: string) => {
+          requested.push(path);
+          if (path === "/api/boot") {
+            return bootAnswered.then(
+              () =>
+                new Response(
+                  JSON.stringify({
+                    initialPr: prB,
+                    currentRepo: null,
+                    viewer: null,
+                    historyPolicy: "eager",
+                    localChanges: [],
+                    state: "signed-in",
+                  } satisfies BootPayload),
+                ),
+            );
+          }
+          if (path === "/api/auth")
+            return Promise.resolve(new Response(JSON.stringify(makeAuth())));
+          if (path.includes("/session")) {
+            return Promise.resolve(
+              new Response(JSON.stringify(makeSession({ repo: prB.repoPath, ref: prB }))),
+            );
+          }
+          return Promise.resolve(new Response("{}", { status: 404 }));
+        }),
+      );
+      render(
+        <QueryClientProvider client={client}>
+          <App />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(requested).toContain("/api/boot"));
+      // Everything else answers first: boot is the last word.
+      await waitFor(() => expect(client.isFetching()).toBe(1));
+      answerBoot();
+
+      await waitFor(() => expect(store.useUi.getState().routeSettled).toBe(true));
+      await waitFor(() =>
+        expect(requested.some((path) => path.includes("/api/pr/L3/session"))).toBe(true),
+      );
+      expect(store.useUi.getState().pr).toEqual(prB);
+      expect(store.useUi.getState().tabs).toEqual([prA, prB]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  /**
    * A boot that fails, or accepts the connection and then never answers, must not
    * wedge the app. `usePrRoute` waits for `boot.isError || boot.data`, so before
    * `BOOT_TIMEOUT_MS` a stalled boot left `routeSettled` false and the restored tab
