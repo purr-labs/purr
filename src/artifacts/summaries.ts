@@ -55,6 +55,7 @@ const refOf = (a: ListedArtifact, ctx: RelationContext): ArtifactVersionRef => (
   title: a.name,
   revision: a.commitOid,
   ...relationOf(a.commitOid, ctx),
+  selectable: a.commitOid !== null && ctx.sessionCommits.includes(a.commitOid),
   createdBy: a.creator,
   updatedBy: a.updatedBy,
   createdAt: a.createdAt,

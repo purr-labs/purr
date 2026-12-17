@@ -238,6 +238,16 @@ describe("headRelation (the reader card's head, F10)", () => {
     expect(headRelation(other(3), older)).toEqual({ ...none, commit: OLD, reviewable: true });
   });
 
+  it("a commit the session's loaded list doesn't hold yet gets a plain chip, whatever its relation", () => {
+    // Paging incomplete: the displayed head is `other-commit` from an older C, but not selectable.
+    const head = makeArtifactVersion({
+      relation: "other-commit",
+      revision: HEAD,
+      selectable: false,
+    });
+    expect(headRelation(head, older)).toEqual({ ...none, commit: HEAD, reviewable: false });
+  });
+
   it("'PR-wide', 'Newer push' with a plain chip, and an unknown commit's chip alone", () => {
     expect(headRelation(at("pr-wide", { revision: null }), atHead)).toEqual({
       ...none,

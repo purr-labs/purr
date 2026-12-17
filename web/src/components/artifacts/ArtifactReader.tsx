@@ -313,8 +313,8 @@ const HeadRelationView = ({
               {shortOid(commit)}
             </ChipButton>
           ) : (
-            // Not in the session (a newer push, an unknown commit), or the commit under review
-            // already: nothing to review.
+            // Not in the session's loaded commits (a newer push, an unknown commit, the head while
+            // paging), or the commit under review already: nothing to review.
             <Chip mono>{shortOid(commit)}</Chip>
           )}
         </>

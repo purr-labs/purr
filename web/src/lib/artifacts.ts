@@ -200,8 +200,8 @@ export const hasText = (text: string | null | undefined): text is string =>
 /**
  * The reader card's head: §5.2's relation in compact form (spec §5.4, F10). `label` is its words;
  * `commit` a sha shown as a chip, a button selecting that commit's scope when `reviewable` (the
- * commit is in the session and not the one the list was judged against); `behind` "(n commits
- * behind)" where §5.2's wording gives a count.
+ * server says it is `selectable` now, and it is not the commit the list was judged against);
+ * `behind` "(n commits behind)" where §5.2's wording gives a count.
  */
 export interface HeadRelation {
   label: string | null;
@@ -218,8 +218,9 @@ export const headRelation = (ref: ArtifactVersionRef, payload: ArtifactsPayload)
     return { ...none, label: atHead ? "Current commit" : "This commit" };
   }
   const commit = ref.revision;
-  // A chip for the commit under review already would select nothing new: plain, not a button.
-  const reviewable = commit !== payload.commit;
+  // A commit the session can't serve yet (paging incomplete), or the one under review already,
+  // would select nothing new: plain, not a button.
+  const reviewable = ref.selectable && commit !== payload.commit;
   const behind = ref.commitsBehind === null ? null : `(${commits(ref.commitsBehind)} behind)`;
   const words: Record<ArtifactVersionRef["relation"], () => HeadRelation> = {
     "this-commit": () =>

@@ -243,3 +243,29 @@ void test("summarize: C's list cut short says nothing about an artifact it does 
   // Discovery reads no commit list: nothing is known of C's versions.
   assert.equal(byNumber(summarize(null, NEWEST, ctx(HEAD)), 1).selectedKnown, false);
 });
+
+void test("summarize: a version's commit is selectable only when the session's loaded commit list holds it", () => {
+  // Paging incomplete, C2 selected: a version at the displayed head is `other-commit` (the head is a
+  // session commit), but the loaded list lacks it, so its commit scope can't be served yet.
+  const partial = ctx(C2, { sessionCommits: [C1, C2], commitsComplete: false });
+  const out = summarize([at(4, C2), at(5, C1)], NEWEST, partial);
+  assert.equal(byNumber(out, 1).newest.relation, "other-commit");
+  assert.equal(byNumber(out, 1).newest.selectable, false);
+  assert.equal(byNumber(out, 5).selected?.selectable, true);
+  assert.equal(byNumber(out, 4).selected?.selectable, true);
+  // A PR-wide version has no commit to select.
+  assert.equal(byNumber(out, 2).newest.selectable, false);
+  // Paging complete: the head is loaded, so it is selectable.
+  const whole = summarize([at(4, C2)], NEWEST, ctx(C2));
+  assert.equal(byNumber(whole, 1).newest.selectable, true);
+  // An upstream or unknown commit is never selectable.
+  const up = "f".repeat(40);
+  const upstream = summarize(
+    null,
+    [art(1, up), art(3, "a".repeat(40))],
+    ctx(HEAD, { upstreamHead: up }),
+  );
+  assert.equal(byNumber(upstream, 1).newest.relation, "newer-upstream");
+  assert.equal(byNumber(upstream, 1).newest.selectable, false);
+  assert.equal(byNumber(upstream, 3).newest.selectable, false);
+});

@@ -1423,6 +1423,12 @@ export interface ArtifactVersionRef {
    * the session's commits don't say.
    */
   readonly commitsBehind: number | null;
+  /**
+   * Whether the revision's commit scope can be selected now: the session's loaded commit list holds
+   * it. Apart from `relation`: while commit paging is incomplete the displayed head is a session
+   * commit (`other-commit`) the list doesn't hold yet, and selecting it would serve nothing.
+   */
+  readonly selectable: boolean;
   readonly createdBy: ArtifactActor | null;
   readonly updatedBy: ArtifactActor | null;
   readonly createdAt: string | null;

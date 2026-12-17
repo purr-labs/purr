@@ -1142,6 +1142,11 @@ export const makeArtifactVersion = (
   revision: null,
   relation: "this-commit",
   commitsBehind: 0,
+  // As the server answers with the whole commit list loaded: a session commit's version is selectable.
+  selectable:
+    (overrides.revision ?? null) !== null &&
+    (overrides.relation ?? "this-commit") !== "newer-upstream" &&
+    overrides.relation !== "unknown-commit",
   createdBy: { login: "octocat", isBot: false },
   updatedBy: null,
   createdAt: "2026-01-01T00:00:00Z",

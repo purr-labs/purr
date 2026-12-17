@@ -479,6 +479,26 @@ describe("ArtifactReader", () => {
     expect(selectCommit).toHaveBeenCalledWith(NEW);
   });
 
+  it("a commit the session hasn't loaded yet is a plain chip, not a button", async () => {
+    // Commit paging incomplete, an older commit selected: the newest version is at the displayed
+    // head, `other-commit`, but the loaded commit list lacks it, so selecting it would serve nothing.
+    const head = makeArtifactVersion({
+      fingerprint: FP_SEL,
+      relation: "other-commit",
+      revision: NEW,
+      selectable: false,
+    });
+    const row = makeArtifact({ selected: null, newest: head });
+    renderReader(row, {
+      payload: makeArtifactsPayload([row], { commit: OLD, displayedHead: NEW }),
+      content: [markdownContent(FP_SEL, "Body")],
+    });
+    expect(await screen.findByText("Body")).toBeTruthy();
+    const card = screen.getByRole("region", { name: "Open artifact" });
+    expect(within(card).getByText("1234abc")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: /Review commit/ })).toBeNull();
+  });
+
   it("no commit chip for a PR-wide or newer-push version", () => {
     for (const relation of ["pr-wide", "newer-upstream", "unknown-commit"] as const) {
       const version = makeArtifactVersion({
