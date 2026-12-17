@@ -245,7 +245,7 @@ void test("images on a surface that reads for no change are judged with no accou
   assert.equal(res.headers.get("x-purr-account"), null, "no account is stamped");
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
   assert.deepEqual(((await res.json()) as AssetUrlsPayload).urls, [
-    { kind: "direct" },
+    { kind: "held", host: "images.example.test" },
     // An attachment is read with an account's token: with no change, none is chosen.
     { kind: "blocked" },
     // GitHub's public user content is read with no token: loaded as written, as before.

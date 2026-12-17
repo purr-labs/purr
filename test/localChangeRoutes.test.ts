@@ -405,7 +405,7 @@ void test("a local change's hovercard and asset redemption are unserved, with no
   await w.assertUntouched();
 });
 
-void test("a local change's asset-urls answers direct or blocked with no account read and never mints", async (t) => {
+void test("a local change's asset-urls answers held or blocked with no account read and never mints", async (t) => {
   const w = await world(t);
   await w.mark();
   const res = await fetch(`${w.base}${PATH}/asset-urls`, {
@@ -416,6 +416,8 @@ void test("a local change's asset-urls answers direct or blocked with no account
       urls: [
         "https://github.com/user-attachments/assets/x",
         "https://example.com/photo.png",
+        "https://raw.githubusercontent.com/o/r/main/x.png",
+        "https://user:pw@example.com/photo.png",
         `${w.base}/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx`,
         `${w.base}/api/session`,
         "javascript:alert(1)",
@@ -428,8 +430,12 @@ void test("a local change's asset-urls answers direct or blocked with no account
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
   const payload = (await res.json()) as { urls: { kind: string }[] };
   assert.deepEqual(payload.urls, [
+    // An attachment is read with an account's token: a local change has none to choose.
+    { kind: "blocked" },
+    { kind: "held", host: "example.com" },
+    // GitHub's public user content is read with no token: loaded as written.
     { kind: "direct" },
-    { kind: "direct" },
+    { kind: "blocked" },
     { kind: "blocked" },
     { kind: "blocked" },
     { kind: "blocked" },

@@ -3601,29 +3601,32 @@ const classifyAssetUrl = (
   if (target.protocol !== "http:" && target.protocol !== "https:") {
     return { kind: "blocked" };
   }
-  if (isRequestOrigin(target, hostHeader)) {
+  // A user name or password in an image URL is a credential sent to whoever serves it.
+  if (target.username !== "" || target.password !== "" || isRequestOrigin(target, hostHeader)) {
     return { kind: "blocked" };
   }
   const minted = mint?.(target) ?? null;
   if (minted !== null) return { kind: "minted", url: minted };
-  return { kind: "direct" };
+  return { kind: "held", host: target.hostname };
 };
 
 /** `POST /api/asset-urls`: content images judged for no change, with no account. */
 const GLOBAL_ASSET_URLS_PATH = /^\/api\/asset-urls$/;
 
 /**
- * An image URL on a surface that reads for no change: `direct` when any change would load it as
- * written, with no token (GitHub's public user content among them: `assetEntry` sends it none).
- * An asset read with an account's token (an attachment, judged for its own host as a change on
- * that host would) is `blocked`: with no change there is no identity to read it as, and none is
- * chosen.
+ * An image URL judged with no account (a local change, or a surface that reads for no change):
+ * `direct` for GitHub's public user content, which any change loads as written with no token
+ * (`assetEntry` sends it none). An asset read with an account's token (an attachment, judged for
+ * its own host as a change on that host would) is `blocked`: there is no identity to read it as,
+ * and none is chosen. Any other image is `held` for the reader's own Load.
  */
 const accountFreeAssetUrl = (text: string, hostHeader: string | undefined): AssetUrlDisposition => {
   const judged = classifyAssetUrl(text, hostHeader);
-  if (judged.kind !== "direct") return judged;
+  if (judged.kind !== "held") return judged;
   const target = new URL(text);
-  return assetEntry(target, target.hostname)?.sendToken === true ? { kind: "blocked" } : judged;
+  const entry = assetEntry(target, target.hostname);
+  if (entry === null) return judged;
+  return entry.sendToken ? { kind: "blocked" } : { kind: "direct" };
 };
 
 /** `POST /api/asset-urls`' body: at most `MAX_ASSET_URLS` URLs. */
@@ -10454,7 +10457,7 @@ export const startServer = async ({
       local: {
         unadmitted: async ({ req, body }): Promise<AssetUrlsPayload> => {
           const asked = asAssetUrlsBody(body);
-          return { urls: asked.urls.map((text) => classifyAssetUrl(text, req.headers.host)) };
+          return { urls: asked.urls.map((text) => accountFreeAssetUrl(text, req.headers.host)) };
         },
       },
     },

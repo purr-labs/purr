@@ -608,13 +608,30 @@ const startAssetReads = async (
   return { base: started.base, server: started.server, dispositions, minted };
 };
 
+void test("third-party images are held with their host, and a URL carrying userinfo is blocked", async (t) => {
+  const s = await startAssetReads(t);
+  const got = await s.dispositions([
+    "https://tracker.example/p.gif",
+    "http://tracker.example:8080/a.png",
+    "https://user:pw@tracker.example/p.gif",
+    "https://user@tracker.example/p.gif",
+    "https://github.com/user-attachments/assets/abc",
+  ]);
+  assert.deepEqual(got[0], { kind: "held", host: "tracker.example" });
+  assert.deepEqual(got[1], { kind: "held", host: "tracker.example" });
+  assert.deepEqual(got[2], { kind: "blocked" });
+  assert.deepEqual(got[3], { kind: "blocked" });
+  assert.equal(got[4]?.kind, "minted");
+});
+
 void test("a URL that is no asset is never minted, and an unknown token reads nothing", async (t) => {
   const s = await startAssetReads(t);
   const base = s.base;
 
   // A lookalike that merely ENDS in an allowed domain passed a suffix test, and the GitHub
   // token went with the request. Neither it, nor any other URL that is no asset, is minted:
-  // another origin's URL loads as written (with no token), and a malformed one is not loaded.
+  // another origin's URL is held for the reader's own Load (it is never loaded unasked), and a
+  // malformed one is not loaded.
   assert.deepEqual(
     await s.dispositions([
       "not-a-url",
@@ -626,11 +643,11 @@ void test("a URL that is no asset is never minted, and an unknown token reads no
     ]),
     [
       { kind: "blocked" },
-      { kind: "direct" },
-      { kind: "direct" },
-      { kind: "direct" },
-      { kind: "direct" },
-      { kind: "direct" },
+      { kind: "held", host: "evil.example" },
+      { kind: "held", host: "attacker-github.com" },
+      { kind: "held", host: "evilgithubusercontent.com" },
+      { kind: "held", host: "api.github.com" },
+      { kind: "held", host: "bkt.s3.amazonaws.com" },
     ],
   );
 
@@ -1207,9 +1224,9 @@ void test("a minted asset read as a tenant account sends its token to its own at
   assert.equal(recordedCalls[1]?.url, "https://private-user-images.githubusercontent.com/x.png");
   assert.equal(recordedCalls[1]?.headers.get("authorization"), null);
 
-  // Another tenant's attachment is never minted: it loads as written, with no token.
+  // Another tenant's attachment is never minted: it is held for the reader's Load, with no token.
   assert.deepEqual(await s.dispositions(["https://other.ghe.com/user-attachments/assets/x"]), [
-    { kind: "direct" },
+    { kind: "held", host: "other.ghe.com" },
   ]);
 });
 
