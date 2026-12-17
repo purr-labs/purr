@@ -1,0 +1,214 @@
+/**
+ * The images of a rendered Markdown block, after the HTML is in the DOM: a notice in place of each
+ * held image (`HELD_ATTR`) offering Load, or Retry when the block's dispositions could not be read,
+ * and recovery for an image that fails to load (one re-mint, then a failure box). Shared by every
+ * surface that renders Markdown through `useMintedRender`.
+ */
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
+import { ImageOff } from "lucide-react";
+import { css } from "styled-system/css";
+import { Button, Text } from "@/ui";
+import { HELD_ATTR, HELD_KEY, heldKeyOf } from "../lib/heldImage.ts";
+import type { MintedRender } from "../queries/assetUrls.ts";
+
+const noticeClass = css({
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "3",
+  paddingBlock: "2",
+  paddingInline: "4",
+  background: "bg.sunken",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  borderRadius: "md",
+  color: "text.muted",
+  maxWidth: "full",
+});
+
+const iconClass = css({ flex: "none" });
+
+/** Runs `act` for a click inside rendered Markdown, which may sit inside a link. */
+const inside =
+  (act: () => void) =>
+  (event: React.MouseEvent): void => {
+    // Never the link's navigation, nor the block's own click handling (lightbox, links).
+    event.preventDefault();
+    event.stopPropagation();
+    act();
+  };
+
+/** In place of a held image: the host it would load from, or that it is unavailable. */
+export const HeldImageNotice = ({
+  host,
+  alt,
+  onLoad,
+  onRetry,
+}: {
+  /** The host the image loads from; null when its disposition could not be read. */
+  host: string | null;
+  alt: string;
+  onLoad: () => void;
+  onRetry: () => void;
+}): ReactNode => (
+  <span className={noticeClass} data-held-image-notice="">
+    <ImageOff size={14} aria-hidden="true" className={iconClass} />
+    <Text size="caption" tone="muted">
+      {host === null ? "Image unavailable" : `Image from ${host}`}
+    </Text>
+    {alt !== "" && (
+      <Text size="caption" tone="muted" truncate>
+        {alt}
+      </Text>
+    )}
+    <Button size="sm" onClick={inside(host === null ? onRetry : onLoad)}>
+      {host === null ? "Retry" : "Load"}
+    </Button>
+  </span>
+);
+
+interface HeldSlot {
+  readonly slot: HTMLElement;
+  readonly key: string;
+  readonly host: string | null;
+  readonly alt: string;
+}
+
+interface FallbackSlot {
+  readonly slot: HTMLElement;
+  readonly key: string;
+}
+
+const NO_HELD: readonly HeldSlot[] = [];
+const NO_FALLBACKS: readonly FallbackSlot[] = [];
+
+/**
+ * The block's image notices and recovery. `html` is the value whose change means the container's
+ * DOM was replaced; the returned node goes right after the container, like `useFenceHighlight`'s.
+ */
+export const useMarkdownImages = (
+  containerRef: RefObject<HTMLElement | null>,
+  html: unknown,
+  minted: Pick<MintedRender<unknown>, "images" | "retryImage">,
+): ReactNode => {
+  const { images } = minted;
+  const latest = useRef(minted);
+  latest.current = minted;
+
+  // A slot right after each held image this block knows, the image hidden while its notice
+  // stands in. An authored or stale key names nothing in `byKey`, and gets nothing.
+  const [held, setHeld] = useState(NO_HELD);
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const made: { slot: HeldSlot; img: HTMLImageElement }[] = [];
+    for (const img of container?.querySelectorAll<HTMLImageElement>(`img[${HELD_ATTR}]`) ?? []) {
+      const key = img.getAttribute(HELD_ATTR) ?? "";
+      const image = HELD_KEY.test(key) ? images.byKey.get(key) : undefined;
+      if (image === undefined) continue;
+      const slot = document.createElement("span");
+      img.after(slot);
+      img.hidden = true;
+      made.push({ slot: { slot, key, host: image.host, alt: img.alt }, img });
+    }
+    setHeld(made.length === 0 ? NO_HELD : made.map((m) => m.slot));
+    return () => {
+      for (const { slot, img } of made) {
+        slot.slot.remove();
+        img.hidden = false;
+      }
+    };
+  }, [containerRef, html, images.byKey]);
+
+  // A failed image: asked for once more, then loads again once before it shows as failed. A
+  // re-mint under the same binding answers the same URL (signing is deterministic), so the HTML
+  // doesn't change: the image loads again in a new element (an unchanged source asks the browser
+  // for nothing). The mark rides on the element and lives as long as this HTML; new HTML (a new
+  // binding's sources) starts over.
+  const [fallbacks, setFallbacks] = useState<{ html: unknown; slots: readonly FallbackSlot[] }>({
+    html,
+    slots: NO_FALLBACKS,
+  });
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return undefined;
+    const handleError = (e: Event): void => {
+      const target = e.target;
+      if (!(target instanceof HTMLImageElement) || !target.classList.contains("comment-image")) {
+        return;
+      }
+      const src = target.getAttribute("src") ?? "";
+      if (!target.dataset.reloaded && latest.current.retryImage(src)) {
+        const again = target.cloneNode(false);
+        if (again instanceof HTMLImageElement) {
+          again.dataset.reloaded = "true";
+          target.replaceWith(again);
+        }
+        return;
+      }
+      if (target.dataset.hasError) return;
+      target.dataset.hasError = "true";
+      const altText = target.alt ? ` "${target.alt}"` : "";
+      const errorBox = document.createElement("div");
+      errorBox.className = "comment-image-error-box";
+      // A DOM attribute reads back decoded, so `alt` must only ever reach the DOM as text. The
+      // warning icon is the box's own `::before` (prose.css): this box is built outside React.
+      const message = document.createElement("span");
+      message.textContent = `Failed to load image${altText}`;
+      errorBox.append(message);
+      const fallback = latest.current.images.fallbackOf(src);
+      if (fallback !== null) {
+        const slot = document.createElement("span");
+        errorBox.append(slot);
+        const key = heldKeyOf(fallback.url);
+        setFallbacks((prior) => ({
+          html,
+          slots: prior.html === html ? [...prior.slots, { slot, key }] : [{ slot, key }],
+        }));
+      }
+      target.parentNode?.insertBefore(errorBox, target.nextSibling);
+      target.style.display = "none";
+    };
+    el.addEventListener("error", handleError, true);
+    return () => el.removeEventListener("error", handleError, true);
+  }, [containerRef, html]);
+
+  const notices = held.map(({ slot, key, host, alt }, at) =>
+    createPortal(
+      <HeldImageNotice
+        host={host}
+        alt={alt}
+        onLoad={() => images.load(key)}
+        onRetry={images.retryDispositions}
+      />,
+      slot,
+      `held:${at}`,
+    ),
+  );
+  const loads =
+    fallbacks.html === html
+      ? fallbacks.slots.map(({ slot, key }, at) =>
+          createPortal(
+            <Button size="sm" onClick={inside(() => images.load(key))}>
+              Load
+            </Button>,
+            slot,
+            `fallback:${at}`,
+          ),
+        )
+      : [];
+  return notices.length === 0 && loads.length === 0 ? null : (
+    <>
+      {notices}
+      {loads}
+    </>
+  );
+};

@@ -123,6 +123,7 @@ import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 import { useReadScope } from "../lib/readScope.tsx";
 import { judgedImageUrl, useMintedRender, type ImageResolve } from "../queries/assetUrls.ts";
 import type { ResolvedImage } from "../lib/heldImage.ts";
+import { useMarkdownImages } from "./MarkdownImages.tsx";
 import { useNoAccount, usePrIncarnation } from "../queries/acting.ts";
 import { changeRawUrl, repoRawUrl } from "../queries/raw.ts";
 
@@ -3080,7 +3081,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     [rawImage, repoBaseUrl],
   );
 
-  const { rendered: model } = useMintedRender(
+  const mintedModel = useMintedRender(
     (resolve): MarkdownDiffModel | null =>
       isWaitingForBlobs
         ? null
@@ -3095,6 +3096,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     [isWaitingForBlobs, file, baseText, headText, sideContext, revs.left, revs.right, theme],
     incarnation,
   );
+  const model = mintedModel.rendered;
 
   const rawSnippetTarget = useHighlightSnippetsTarget();
   const snippetTarget = useMemo(
@@ -3464,6 +3466,10 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     </div>
   );
 
+  // The rows' HTML is replaced whenever the model is, and when the layout switches.
+  const imagesDom = useMemo(() => ({ model, isSplit }), [model, isSplit]);
+  const imageNotices = useMarkdownImages(wrapRef, imagesDom, mintedModel);
+
   // Past the server's size limit a side has no text to render: say so instead.
   const tooLargeBlob =
     (hasBefore && beforeBlob.data?.tooLarge ? beforeBlob.data : null) ??
@@ -3528,6 +3534,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
             {moveStatusBanner}
             {fileThreads}
             {renderedRawToolbar}
+            {imageNotices}
             <div className="diff-table-wrap" ref={setCombinedWrapRef} onClick={handleTableClick}>
               <DiffTableWithMarks
                 shown={shownForMarks}

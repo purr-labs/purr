@@ -20,6 +20,7 @@ import { toggleTaskLine } from "../lib/taskList.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { useCommentLinkContext, useCommentRepo, useMentionUrlResolver } from "../queries.ts";
 import { useMintedRender } from "../queries/assetUrls.ts";
+import { useMarkdownImages } from "./MarkdownImages.tsx";
 import { useWebUrl } from "../queries/auth.ts";
 import { openLightbox, toast } from "../store.ts";
 import type { MentionHovercards } from "./Hovercard.tsx";
@@ -155,7 +156,7 @@ export const RenderedMarkdown = ({
   // Per mounted block, so its footnote ids never collide with another block's on the page.
   const { footnoteDocId, followFootnote } = useFootnoteBlock();
   const recognizeCompare = withCompare !== undefined;
-  const { rendered, retryImage, settled } = useMintedRender(
+  const minted = useMintedRender(
     (resolveImageUrl) =>
       markdownBlock(text, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl, {
         labelVideoLinks,
@@ -164,50 +165,11 @@ export const RenderedMarkdown = ({
     [text, resolveMentionUrl, repo, webUrl, footnoteDocId, labelVideoLinks, recognizeCompare],
     incarnation,
   );
-  const retryImageRef = useRef(retryImage);
-  retryImageRef.current = retryImage;
+  const { rendered, retryImage, settled } = minted;
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const localRef = useRef<HTMLDivElement | null>(null);
   const fenceHighlighters = useFenceHighlight(localRef, rendered.fences, html);
-
-  useEffect(() => {
-    const el = localRef.current;
-    if (!el) return undefined;
-    const handleError = (e: Event): void => {
-      const target = e.target;
-      if (target instanceof HTMLImageElement && target.classList.contains("comment-image")) {
-        // A minted image is asked for once more, then loads again once before it shows as
-        // failed. A re-mint under the same binding answers the same URL (signing is
-        // deterministic), so the HTML doesn't change: the image loads again in a new element
-        // (an unchanged source asks the browser for nothing). The mark rides on the element and
-        // lives as long as this HTML; new HTML (a new binding's sources) starts over.
-        if (!target.dataset.reloaded && retryImageRef.current(target.getAttribute("src") ?? "")) {
-          const again = target.cloneNode(false);
-          if (again instanceof HTMLImageElement) {
-            again.dataset.reloaded = "true";
-            target.replaceWith(again);
-          }
-          return;
-        }
-        if (!target.dataset.hasError) {
-          target.dataset.hasError = "true";
-          const altText = target.alt ? ` "${target.alt}"` : "";
-          const errorBox = document.createElement("div");
-          errorBox.className = "comment-image-error-box";
-          // A DOM attribute reads back decoded, so `alt` must only ever reach
-          // the DOM as text. The warning icon is the box's own `::before`
-          // (conversation.css) — this box is built outside React.
-          const message = document.createElement("span");
-          message.textContent = `Failed to load image${altText}`;
-          errorBox.append(message);
-          target.parentNode?.insertBefore(errorBox, target.nextSibling);
-          target.style.display = "none";
-        }
-      }
-    };
-    el.addEventListener("error", handleError, true);
-    return () => el.removeEventListener("error", handleError, true);
-  }, []);
+  const imageNotices = useMarkdownImages(localRef, html, minted);
 
   const setRefs = useCallback(
     (node: HTMLDivElement | null) => {
@@ -291,6 +253,7 @@ export const RenderedMarkdown = ({
     <>
       <div ref={setRefs} dangerouslySetInnerHTML={html} onClick={onClick} {...rest} />
       {fenceHighlighters}
+      {imageNotices}
     </>
   );
   return withCompare

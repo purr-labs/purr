@@ -27,6 +27,7 @@ import {
   type CachedHighlightSnippet,
 } from "../queries/highlightSnippets.ts";
 import { diffKey, marksKey } from "../queries.ts";
+import { actingKey, adoptActing, installPrScope } from "../queries/acting.ts";
 import { authKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { setOccurrence, setView, useUi } from "../store.ts";
@@ -2665,6 +2666,77 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       }
     } finally {
       styleEl.remove();
+    }
+  });
+});
+
+describe("DiffPane rendered markdown: held images", () => {
+  beforeEach(() => {
+    queryClient.clear();
+    resetNav();
+    resetUi({
+      scope: "head",
+      path: MD_PATH,
+      booted: true,
+      panels: { active: "main", panels: [{ id: "main", path: MD_PATH, dir: null }] },
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows 'Image from tracker.example' with Load in place of a held image", async () => {
+    const HELD = "https://tracker.example/p.gif";
+    const uninstall = installPrScope();
+    try {
+      queryClient.setQueryData(
+        actingKey(fixtureRef),
+        adoptActing(
+          fixtureRef,
+          {
+            identityKey: "u",
+            login: "u",
+            revision: "r",
+            notice: null,
+            choices: [],
+            scopes: { repo: { key: "o/r", label: "o/r" }, owner: { key: "o", label: "o" } },
+          },
+          "i1",
+        ),
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const path =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (!path.endsWith("/asset-urls")) {
+            return Promise.resolve(new Response("{}", { status: 404 }));
+          }
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
+          const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+            urls: string[];
+          };
+          const text = JSON.stringify({
+            urls: body.urls.map((url) =>
+              new URL(url).hostname === "tracker.example"
+                ? { kind: "held", host: "tracker.example" }
+                : { kind: "blocked" },
+            ),
+          });
+          return Promise.resolve(
+            new Response(text, { status: 200, headers: { "content-type": "application/json" } }),
+          );
+        }),
+      );
+      const withImage = (text: string): string => `${text}\n![t](${HELD})\n`;
+      seedMdBlobs(withImage(BASE_MD), withImage(HEAD_MD));
+      renderMdPane();
+      expect(await screen.findByText("Image from tracker.example")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Load" })).toBeTruthy();
+    } finally {
+      uninstall();
     }
   });
 });
