@@ -1009,11 +1009,12 @@ const compareLabel = (inline: Token | undefined): "before" | "after" | null => {
   return text === "before" || text === "after" ? text : null;
 };
 
-const RAW_IMG_RE = /<img\b/i;
+/** Raw HTML that shows an image: an `<img>`, or a `<picture>` (whose source the browser picks). */
+const RAW_IMG_RE = /<(?:img|picture|source)\b/i;
 
 /**
  * The one Markdown image in `tokens`, or null when there is none, more than one, or any raw-HTML
- * `<img>` (only `![alt](url)` counts, spec §5.11).
+ * image (only `![alt](url)` counts, spec §5.11; one inside a `<picture>` may not be what shows).
  */
 const soleImage = (tokens: readonly Token[]): Token | null => {
   let image: Token | null = null;

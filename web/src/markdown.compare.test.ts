@@ -136,6 +136,24 @@ describe("Before/After compare recognition", () => {
     ).toBeUndefined();
   });
 
+  it("a Markdown image inside a raw <picture> means no pair: the browser picks what it shows", () => {
+    // The picture's source shows (minted) while its Markdown fallback is held: a pair of the
+    // fallback would wait on a Load the page never offers.
+    const resolve = (url: string) => (url === C ? { held: { url } } : mint(url));
+    const rendered = markdownBlock(
+      `## Before\n\n<picture><source srcset="${A}">![old](${C})</picture>\n\n## After\n\n![new](${B})\n`,
+      "doc",
+      undefined,
+      resolve,
+      undefined,
+      undefined,
+      { recognizeCompare: true },
+    );
+    expect(rendered.compare).toBeUndefined();
+    expect(rendered.compareFound).toBeUndefined();
+    expect(rendered.compareHeld).toBeUndefined();
+  });
+
   it("an image the view doesn't show (blocked, data:) means no compare", () => {
     const blockA = (url: string): string | null => (url === A ? null : mint(url));
     expect(
