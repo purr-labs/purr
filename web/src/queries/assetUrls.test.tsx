@@ -338,13 +338,16 @@ describe("a comment's images", () => {
   it("keep an image's one re-mint used when the same mount renders more of its content", async () => {
     // "Show all" in a long report renders again with the same images: the dispositions query
     // is built anew under the same mint, which must not hand the image a second re-mint.
-    const net = server(byKind);
+    // Signing is deterministic, as the server's: the re-mint answers the same URL.
+    const net = server(byKind, { deterministic: true });
     const view = renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
       client: freshClient(),
     });
-    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
-    fireEvent.error(images()[0]!);
-    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
+    await waitFor(() => expect(images()[0]?.hasAttribute("src")).toBe(true));
+    const failed = images()[0]!;
+    fireEvent.error(failed);
+    await waitFor(() => expect(net.mints).toHaveLength(2));
+    await waitFor(() => expect(images()[0]).not.toBe(failed));
     view.rerender(<CommentBody text={`![shot](${ATTACHMENT})\n\nThe rest.`} incarnation="i1" />);
     await waitFor(() => expect(screen.getByText("The rest.")).toBeTruthy());
     fireEvent.error(images()[0]!);
