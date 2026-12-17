@@ -484,11 +484,11 @@ const usePrRoute = (): boolean => {
 
   // A boot link still being read is not settled, whatever the boot query holds: the hash
   // keeps naming the link (its `commit=` included) until the PR it names opens. Once settled,
-  // the route stays settled: a later link is read with the view in place. A boot answer that
-  // names the PR already active settles it at once: applying it (the effect below) changes no
-  // value this hook reads, so no later render would see `applied`. One naming another PR waits
-  // for that render, which `openPr` brings by changing `pr`: settling sooner would mount the
-  // landing (no PR yet) for a commit.
+  // the route stays settled: a later link is read with the view in place. A boot answer naming
+  // the PR already active settles it at once: applying it (the effect below) can leave every
+  // value this hook reads unchanged, so no later render need come to see `applied`. A signed-in
+  // answer naming another PR waits for the render `openPr` brings by changing `pr`, keeping the
+  // splash until then: settling sooner would mount the landing (no PR yet) for a commit.
   const everSettled = useRef(false);
   if (
     !linkPending &&
