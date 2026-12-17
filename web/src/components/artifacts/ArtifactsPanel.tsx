@@ -70,7 +70,7 @@ const panelRecipe = sva({
 
 const classes = panelRecipe();
 
-const truncatedClass = css({
+const noticeLineClass = css({
   display: "flex",
   alignItems: "center",
   flexWrap: "wrap",
@@ -114,9 +114,12 @@ export const ArtifactsPanel = (): ReactNode => {
   // Another scope's answer standing in while this scope's loads. Not PrBrowser's `isFetching &&`
   // rule: on a cold step the list is disabled until the new scope's diff answers
   // (`useDiffAnswered`), so it shows the placeholder without fetching. Placeholder data exists
-  // only while the query is pending (an errored query has none), so it alone says "stale". The
-  // reader and the list take this one flag.
-  const stale = query.isPlaceholderData;
+  // only while the query is pending (an errored query has none). An answer whose refetch failed
+  // (TanStack keeps it beside the error) is stale too: after a Refresh it names the old head's
+  // relations ("Current commit"). The reader and the list take this one flag.
+  const placeholder = query.isPlaceholderData;
+  const refreshFailed = query.isRefetchError;
+  const stale = placeholder || refreshFailed;
   const code = error instanceof ApiError ? error.code : undefined;
   const { isFetchedAfterMount } = query;
 
@@ -132,16 +135,16 @@ export const ArtifactsPanel = (): ReactNode => {
       clearArtifactsOpenKey();
       return;
     }
-    if (requestedKey === null || stale) return;
+    if (requestedKey === null || placeholder) return;
     const summary = data?.artifacts.find((artifact) => artifact.key === requestedKey);
     if (summary !== undefined) setPick({ key: summary.key, summary, newestIn: null });
     else if (!isFetchedAfterMount) return; // a fresher answer is on its way
     clearArtifactsOpenKey();
-  }, [foreignRequest, requestedKey, data, stale, isFetchedAfterMount]);
+  }, [foreignRequest, requestedKey, data, placeholder, isFetchedAfterMount]);
 
   let body: ReactNode;
   let switcher: ((title: string) => ReactNode) | null = null;
-  let truncated: ReactNode = null;
+  let notices: ReactNode = null;
   let open: OpenPick | null = null;
   if (code === ARTIFACTS_UNAVAILABLE_CODE) {
     body = <EmptyState compact>Artifacts aren't available for this repository</EmptyState>;
@@ -168,8 +171,8 @@ export const ArtifactsPanel = (): ReactNode => {
         </EmptyState>
       );
   } else {
-    // An answer that failed to refresh (offline, say) keeps its rows: the app's offline
-    // indicator says they may be stale.
+    // An answer that failed to refresh (a Refresh's read answered 500, or offline) keeps its
+    // rows, marked stale (above), and says so here.
     if (pick === null) {
       // The tab opens on the first artifact of the top group (spec §5.4), and it stays open
       // through later answers: one deleted upstream says so rather than another opening in its
@@ -186,10 +189,26 @@ export const ArtifactsPanel = (): ReactNode => {
       open = pick;
     }
     // Above the full list, or above the switcher's bar while the list is folded: always in
-    // sight, since it says the list (and the bar's "n of m") is incomplete.
-    truncated = data.truncated ? (
+    // sight, since they say the list (and the bar's "n of m") is out of date or incomplete.
+    const refresh = refreshFailed ? (
       <Notice>
-        <span className={truncatedClass}>
+        <span className={noticeLineClass}>
+          Couldn't refresh the artifacts list
+          {" · "}
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            Retry
+          </Button>
+        </span>
+      </Notice>
+    ) : null;
+    const cutShort = data.truncated ? (
+      <Notice>
+        <span className={noticeLineClass}>
           Some artifacts couldn't be loaded
           {artifactsPage !== undefined && (
             <>
@@ -202,6 +221,13 @@ export const ArtifactsPanel = (): ReactNode => {
         </span>
       </Notice>
     ) : null;
+    notices =
+      refresh !== null || cutShort !== null ? (
+        <>
+          {refresh}
+          {cutShort}
+        </>
+      ) : null;
     // The list: the full one with nothing open, else the switcher popover's.
     const list = (onPick: (artifact: ArtifactSummary) => void): ReactNode => (
       <>
@@ -224,7 +250,7 @@ export const ArtifactsPanel = (): ReactNode => {
     if (open === null)
       body = (
         <>
-          {truncated}
+          {notices}
           {list(openRow)}
         </>
       );
@@ -277,7 +303,7 @@ export const ArtifactsPanel = (): ReactNode => {
           {body}
         </div>
       ) : (
-        truncated !== null && <div className={classes.notice}>{truncated}</div>
+        notices !== null && <div className={classes.notice}>{notices}</div>
       )}
       {reader}
     </section>

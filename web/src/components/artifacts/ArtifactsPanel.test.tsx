@@ -168,6 +168,43 @@ describe("ArtifactsPanel", () => {
     expect(screen.queryByText(/Couldn't load artifacts/)).toBeNull();
   });
 
+  it("after a Refresh whose list read fails, the shown version is stale and says it couldn't be refreshed", async () => {
+    const row = makeArtifact({
+      selected: makeArtifactVersion({ title: "Guide", relation: "this-commit" }),
+    });
+    // A 500 is retried quickly (`defineQuery`); without the backoff the test needn't wait it out.
+    client = new QueryClient({
+      defaultOptions: { queries: { retryDelay: 0, staleTime: Infinity, gcTime: Infinity } },
+    });
+    renderPanel(makeArtifactsPayload([row]));
+    const reader = await screen.findByRole("region", { name: "Open artifact" });
+    expect(within(reader).getByText("Current commit").closest("[data-stale]")).toBeNull();
+    expect(screen.queryByText(/Couldn't refresh the artifacts list/)).toBeNull();
+
+    // A Refresh to another head marks the lists stale (`invalidateArtifactLists`); the read
+    // fails, and TanStack keeps the old head's answer beside the error.
+    answerWith(500, { error: "upstream exploded" });
+    act(() => void client.invalidateQueries({ queryKey: artifactsKey(fixtureRef, "head") }));
+    const note = await screen.findByText(/Couldn't refresh the artifacts list/);
+    // The old head's "Current commit" is muted with the rest of the shown version, not current.
+    expect(within(reader).getByText("Current commit").closest("[data-stale]")).not.toBeNull();
+    const content = reader.querySelector("[data-artifact-content]");
+    expect(content?.hasAttribute("data-stale")).toBe(true);
+    expect(content?.getAttribute("aria-busy")).toBe("true");
+    const bar = screen.getByRole("group", { name: "Artifact switcher" });
+    expect(bar.getAttribute("aria-busy")).toBe("true");
+
+    // Retry reads the list again; an answer clears the mark and the note.
+    answerWith(200, makeArtifactsPayload([row]));
+    const notice = note.closest<HTMLElement>("[data-notice]");
+    expect(notice).not.toBeNull();
+    fireEvent.click(within(notice!).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.queryByText(/Couldn't refresh the artifacts list/)).toBeNull(),
+    );
+    expect(within(reader).getByText("Current commit").closest("[data-stale]")).toBeNull();
+  });
+
   it("missing row says 'No version for c1f7f3f · last published for 0ef5e5f'", async () => {
     renderPanel(
       makeArtifactsPayload(
