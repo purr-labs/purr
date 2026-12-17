@@ -9,6 +9,7 @@ import type { AssetUrlDisposition } from "@purr/api-types";
 import { escapeRegexLiteral } from "@purr/symbols";
 import { CommentBody } from "../components/DiffPane.tsx";
 import { MarkdownEditor } from "../components/MarkdownEditor.tsx";
+import { isHeldImage, type ResolvedImage } from "../lib/heldImage.ts";
 import { ReadScopeProvider } from "../lib/readScope.tsx";
 import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 import { markdown, markdownFile } from "../markdown.ts";
@@ -459,6 +460,9 @@ describe("a draft's preview", () => {
 });
 
 describe("a render is settled", () => {
+  /** One resolved image as the probe shows it. */
+  const shown = (r: ResolvedImage): string =>
+    isHeldImage(r) ? `held:${r.held.host}` : (r ?? "none");
   /** Resolves `srcs` through `useMintedRender`, showing each source and whether it settled. */
   const Probe = ({
     srcs,
@@ -468,7 +472,7 @@ describe("a render is settled", () => {
     incarnation: string | null | undefined;
   }): React.ReactNode => {
     const { rendered, settled } = useMintedRender(
-      (resolve) => srcs.map((src) => resolve(src) ?? "none").join(" "),
+      (resolve) => srcs.map((src) => shown(resolve(src))).join(" "),
       [srcs.join(" ")],
       incarnation,
     );

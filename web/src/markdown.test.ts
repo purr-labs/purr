@@ -5,6 +5,7 @@ import { webUrl } from "@purr/github-refs";
 
 import { markdown as renderMarkdown, markdownBlock, markdownFile } from "./markdown.ts";
 import { parseHash } from "./lib/hash.ts";
+import { HELD_ATTR, heldKeyOf, type ResolvedImage } from "./lib/heldImage.ts";
 import { useUi } from "./store.ts";
 
 const GITHUB = (path: string): string => webUrl("https://github.com", path);
@@ -1052,5 +1053,67 @@ describe("user-attachment links (artifacts)", () => {
     const html = markdownBlock(asset, "doc").html;
     expect(html).toContain(`>${asset}</a>`);
     expect(html).not.toContain("Open on GitHub");
+  });
+});
+
+describe("held images", () => {
+  /** Holds every `tracker.example` image; loads any other as written. */
+  const holding = (url: string): ResolvedImage =>
+    new URL(url).hostname === "tracker.example" ? { held: { host: "tracker.example", url } } : url;
+  const imgs = (html: string): HTMLImageElement[] => {
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    return [...host.querySelectorAll("img")];
+  };
+  const block = (text: string) =>
+    markdownBlock(text, "doc", undefined, holding, undefined, GITHUB).html;
+
+  it("renders a held Markdown image with no source and its key", () => {
+    const html = block("![a](https://tracker.example/p.gif)");
+    const [img] = imgs(html);
+    expect(img?.hasAttribute("src")).toBe(false);
+    expect(img?.getAttribute("alt")).toBe("a");
+    expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/p.gif"));
+    expect(html).not.toContain("tracker.example");
+  });
+
+  it("marks a held raw <img> the same way", () => {
+    const html = block('<img src="https://tracker.example/p.gif">');
+    const [img] = imgs(html);
+    expect(img?.hasAttribute("src")).toBe(false);
+    expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/p.gif"));
+    expect(html).not.toContain("tracker.example");
+  });
+
+  it("strips an authored key from an image that loads", () => {
+    const [img] = imgs(
+      block('<img data-purr-held="0123456789abcdef" src="https://ok.example/x.png">'),
+    );
+    expect(img?.getAttribute("src")).toBe("https://ok.example/x.png");
+    expect(img?.hasAttribute(HELD_ATTR)).toBe(false);
+  });
+
+  it("strips an authored key from an image with no source", () => {
+    const [img] = imgs(block('<img data-purr-held="0123456789abcdef" alt="x">'));
+    expect(img?.hasAttribute(HELD_ATTR)).toBe(false);
+  });
+
+  it("marks a picture's held fallback when the theme's source is dropped", () => {
+    const html = markdownFile(
+      '<picture><source srcset="https://tracker.example/d.png" media="(prefers-color-scheme: dark)"><img src="https://tracker.example/l.png"></picture>',
+      { theme: "light", resolveImageUrl: holding },
+    ).html;
+    const [img] = imgs(html);
+    expect(img?.hasAttribute("src")).toBe(false);
+    expect(img?.getAttribute(HELD_ATTR)).toBe(heldKeyOf("https://tracker.example/l.png"));
+    expect(html).not.toContain("tracker.example");
+  });
+
+  it("drops held srcset candidates and keeps the rest unmarked", () => {
+    const [img] = imgs(
+      block('<img srcset="https://tracker.example/1.png 1x, https://cdn.ok/2.png 2x">'),
+    );
+    expect(img?.getAttribute("srcset")).toBe("https://cdn.ok/2.png 2x");
+    expect(img?.hasAttribute(HELD_ATTR)).toBe(false);
   });
 });

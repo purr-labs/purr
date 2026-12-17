@@ -12,12 +12,13 @@ import { decodeHtmlText, markRanges, sliceHtml } from "./markRanges.ts";
 import { isMermaidFenceInfo } from "./mermaid.ts";
 import type { Coverage, WriteBounds } from "./reviewProgress.ts";
 import { isLineCovered } from "./reviewProgress.ts";
+import type { ResolvedImage } from "./heldImage.ts";
 import { sanitizeHtml } from "./sanitizeHtml.ts";
 
 export interface MarkdownSideContext {
   filePath: string;
   rev: string;
-  resolveImageUrl?: (repoRelativeOrRawUrl: string) => string | null;
+  resolveImageUrl?: (repoRelativeOrRawUrl: string) => ResolvedImage;
   resolveLinkUrl?: (repoRelativePath: string, hash: string) => string | null;
 }
 

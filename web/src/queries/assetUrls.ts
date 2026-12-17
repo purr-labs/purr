@@ -18,6 +18,7 @@ import {
   type PrLocated,
 } from "@purr/api-types";
 import { api, ApiError } from "../api.ts";
+import type { ResolvedImage } from "../lib/heldImage.ts";
 import type { ReadScope } from "../lib/prRef.ts";
 import { useReadScope } from "../lib/readScope.tsx";
 import { refreshActing } from "./acting.ts";
@@ -26,8 +27,11 @@ import { assetUrlsKey, globalAssetUrlsKey, prKey } from "./keys.ts";
 import { repoRawUrl } from "./raw.ts";
 import { useSessionImageBase } from "./session.ts";
 
-/** Resolves an image URL as written for one render pass; null leaves it with no source. */
-export type ImageResolve = (url: string) => string | null;
+/**
+ * Resolves an image URL as written for one render pass; null leaves it with no source, and a held
+ * answer leaves it with none but its key.
+ */
+export type ImageResolve = (url: string) => ResolvedImage;
 
 /** A URL with a scheme, or rooted at an origin: the server judges it, never the client. */
 const JUDGED = /^(?:[a-z][a-z0-9+.-]*:|\/)/i;

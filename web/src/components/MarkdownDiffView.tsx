@@ -122,6 +122,7 @@ import { handleCommentLinkClick, handleMarkdownImageClick } from "./RenderedMark
 import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 import { useReadScope } from "../lib/readScope.tsx";
 import { judgedImageUrl, useMintedRender, type ImageResolve } from "../queries/assetUrls.ts";
+import type { ResolvedImage } from "../lib/heldImage.ts";
 import { useNoAccount, usePrIncarnation } from "../queries/acting.ts";
 import { changeRawUrl, repoRawUrl } from "../queries/raw.ts";
 
@@ -3068,7 +3069,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
         ? {
             filePath,
             rev,
-            resolveImageUrl: (p: string): string | null =>
+            resolveImageUrl: (p: string): ResolvedImage =>
               judgedImageUrl(p) !== null ? resolve(p) : rawImage(p, rev),
             resolveLinkUrl: (p: string, hash: string): string | null =>
               repoBaseUrl === null
