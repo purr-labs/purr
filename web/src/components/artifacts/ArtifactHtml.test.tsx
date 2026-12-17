@@ -982,6 +982,31 @@ describe("ArtifactHtml in the reader", () => {
     expect(screen.queryByText("The preview isn't available for this version")).toBeNull();
   });
 
+  it("a reloaded preview that loaded live gets Reload again when it expires later", async () => {
+    const { reads } = mintOnRead();
+    renderReader();
+    post(
+      (await screen.findByTitle<HTMLIFrameElement>("Artifact: Visual diff")).contentWindow,
+      EXPIRED,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(frameSrc()).toBe(artifactFrameUrl(fixtureRef, "tok-2")));
+    // The real page loaded: its helper reports the document's scheme (the expired page has none).
+    const live = screen.getByTitle<HTMLIFrameElement>("Artifact: Visual diff");
+    post(live.contentWindow, {
+      type: "purr-artifact-scheme",
+      scheme: "normal",
+      metas: [],
+      prefersDark: false,
+    });
+    // Evicted again, hours later: that is not the loop, so Reload is offered again.
+    post(live.contentWindow, EXPIRED);
+    expect(screen.queryByText("The preview isn't available for this version")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(frameSrc()).toBe(artifactFrameUrl(fixtureRef, "tok-3")));
+    expect(reads()).toBe(2);
+  });
+
   it("a preview still expired after one Reload isn't offered Reload again; Source and Copy still work", async () => {
     const { reads } = mintOnRead();
     renderReader();

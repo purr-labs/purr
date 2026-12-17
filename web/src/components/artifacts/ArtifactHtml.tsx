@@ -239,8 +239,9 @@ type StripState = Omit<Extract<FrameLinkAction, { kind: "strip" }>, "kind">;
 /**
  * The preview as its frame route answers it: `live`; `expired`, its page saying the version left
  * the server's store, with Reload offered; `reloading`, while Reload reads the content again;
- * `unavailable`, expired again after the one Reload (a version whose page is always evicted would
- * expire again, so Reload is not offered twice).
+ * `unavailable`, expired again after a Reload before its frame loaded live (a version whose page
+ * is always evicted would expire again, so Reload is not offered twice). `reloads` counts Reloads
+ * since the last live load.
  */
 type PreviewState = "live" | "expired" | "reloading" | "unavailable";
 
@@ -333,8 +334,15 @@ export const ArtifactHtml = ({
     const message =
       parseFrameMessage(event, inlineFrame.current?.contentWindow ?? null) ??
       parseFrameMessage(event, sheetFrame.current?.contentWindow ?? null);
-    // A scheme report is the frame's own (`GuardedFrame`).
-    if (message === null || message.type === "scheme") return;
+    if (message === null) return;
+    if (message.type === "scheme") {
+      // The scheme is the frame's own business (`GuardedFrame`); here it says the page loaded
+      // live (only the helper of a real artifact page reports it, never the expired page). A
+      // reloaded frame that loaded live has its Reload back: only an expiry before that is the
+      // loop the one-Reload limit stops.
+      setPreview((now) => (now.reloads === 0 ? now : { ...now, reloads: 0 }));
+      return;
+    }
     if (message.type === "escape") {
       if (expanded) setExpanded(false);
       else onClose();
