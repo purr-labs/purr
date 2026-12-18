@@ -56,6 +56,7 @@ import {
   isValidLogin,
   parseGithubLink,
 } from "@purr/github-refs";
+import { camoEligibleHref, createCamoResolver, type CamoResolver } from "./camo.ts";
 
 import * as git from "./git.ts";
 import { terminalSafe } from "./terminalText.ts";
@@ -8389,6 +8390,21 @@ export const startServer = async ({
   });
   /** The tokens of the asset URLs minted for PRs (`POST …/asset-urls`), this process's own. */
   const assetTokens = createAssetTokens();
+  /** Each identity context's camo resolver (`camo.ts`), cached in its scope, built on first use. */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each identity context's camo resolver, built on its first published image
+  const camoResolvers = new WeakMap<IdentityContext, CamoResolver>();
+  const camoResolverOf = (context: IdentityContext): CamoResolver => {
+    const known = camoResolvers.get(context);
+    if (known) return known;
+    const made = createCamoResolver({
+      renderMarkdownHtml: context.github.renderMarkdownHtml,
+      account: context.account,
+      scope: context.scope,
+      host: () => context.account.host().host,
+    });
+    camoResolvers.set(context, made);
+    return made;
+  };
   /**
    * Each identity context's own profile reads, for a PR's scoped hovercard: read with that
    * context's account, cached in its scope (the same 10-minute cache per login), for the user
@@ -10443,17 +10459,41 @@ export const startServer = async ({
           if (scopedRead?.incarnation !== asked.incarnation) throw new BindingGoneError();
           const prefix = url.pathname.slice(0, -"asset-urls".length);
           const host = live.account.host().host;
+          const mintUrl = (target: string): string =>
+            `${prefix}asset/${assetTokens.mint({
+              url: target,
+              change: legacyKey(ref),
+              incarnation: asked.incarnation,
+            })}`;
           const urls = asked.urls.map((text) =>
-            classifyAssetUrl(text, req.headers.host, (target) => {
-              if (!assetEntry(target, host)) return null;
-              const token = assetTokens.mint({
-                url: target.toString(),
-                change: legacyKey(ref),
-                incarnation: asked.incarnation,
-              });
-              return `${prefix}asset/${token}`;
-            }),
+            classifyAssetUrl(text, req.headers.host, (target) =>
+              assetEntry(target, host) ? mintUrl(target.toString()) : null,
+            ),
           );
+          // Published content's held images go through GitHub's camo, when GitHub signs one for
+          // exactly that href; unpublished content's are never sent to GitHub.
+          const camoHrefs = new Map<number, string>();
+          if (asked.source === "published") {
+            urls.forEach((judged, at) => {
+              if (judged.kind !== "held") return;
+              const href = camoEligibleHref(new URL(asked.urls[at]!));
+              if (href !== null) camoHrefs.set(at, href);
+            });
+          }
+          if (camoHrefs.size > 0) {
+            const camo = await camoResolverOf(live).resolve([...camoHrefs.values()]);
+            for (const [at, href] of camoHrefs) {
+              const camoUrl = camo.get(href);
+              const judged = urls[at]!;
+              if (camoUrl === undefined || judged.kind !== "held") continue;
+              if (assetEntry(new URL(camoUrl), host)?.sendToken !== false) continue;
+              urls[at] = {
+                kind: "minted",
+                url: mintUrl(camoUrl),
+                directFallback: { host: judged.host },
+              };
+            }
+          }
           return sendJson<AssetUrlsPayload>(res, 200, { urls });
         },
       },

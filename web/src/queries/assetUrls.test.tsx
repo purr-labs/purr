@@ -305,6 +305,46 @@ describe("a comment's images", () => {
     expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
   });
 
+  it("offer a failed camo image's own URL on the reader's Load, once its re-mint failed too", async () => {
+    const TRACKER = "https://tracker.example/p.png";
+    const net = server((url) =>
+      url === TRACKER
+        ? {
+            kind: "minted",
+            url: "/api/pr/L1/asset/camo",
+            directFallback: { host: "tracker.example" },
+          }
+        : byKind(url),
+    );
+    renderWithData(<CommentBody source="published" text={`![p](${TRACKER})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
+    // Nothing is offered while purr can still read it.
+    expect(screen.queryByRole("button", { name: "Load" })).toBeNull();
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(screen.getByText(/Failed to load image "p"/)).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Load" }));
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toBe(TRACKER));
+    expect(net.mints).toHaveLength(2);
+  });
+
+  it("offer no Load for a failed minted image the server gave no fallback", async () => {
+    server(byKind);
+    renderWithData(
+      <CommentBody source="published" text={`![shot](${ATTACHMENT})`} incarnation="i1" />,
+      { client: freshClient() },
+    );
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Load" })).toBeNull();
+  });
+
   it("load a failed minted image again once when its re-mint answers the same URL, then show it as failed", async () => {
     const net = server(byKind, { deterministic: true });
     renderWithData(

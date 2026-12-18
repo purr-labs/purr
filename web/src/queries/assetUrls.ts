@@ -187,6 +187,11 @@ export interface BlockImages {
   readonly load: (key: string) => void;
   /** Asks the server for this render's dispositions again (the "unavailable" Retry). */
   readonly retryDispositions: () => void;
+  /**
+   * For an image loaded through `mintedSrc` that failed: the key its Load offers (the image as
+   * written), when the server allowed one (`directFallback`, camo only); else null.
+   */
+  readonly fallbackOf: (mintedSrc: string) => string | null;
 }
 
 /** The keys the reader has loaded, for the content (its judged URLs, read under `incarnation`). */
@@ -279,7 +284,11 @@ export const useMintedRender = <T>(
           return { held: { url, unavailable: true } };
         }
         const disposition = byUrl.get(url);
-        if (disposition?.kind === "minted") return disposition.url;
+        if (disposition?.kind === "minted") {
+          // A camo read the reader chose to replace with the image as written (its fallback).
+          if (disposition.directFallback && loaded.has(imageKeyOf(url))) return url;
+          return disposition.url;
+        }
         if (disposition?.kind === "direct") return url;
         if (disposition?.kind === "held") {
           const key = imageKeyOf(url);
@@ -332,9 +341,20 @@ export const useMintedRender = <T>(
   const retryDispositions = useCallback(() => {
     void client.refetchQueries({ queryKey: query.queryKey, exact: true });
   }, [client, query]);
+  const fallbackOf = useCallback(
+    (mintedSrc: string): string | null => {
+      const at =
+        dispositions?.findIndex(
+          (d) => d.kind === "minted" && d.directFallback !== undefined && d.url === mintedSrc,
+        ) ?? -1;
+      const written = first.urls[at];
+      return written === undefined ? null : imageKeyOf(written);
+    },
+    [dispositions, first.urls],
+  );
   const images = useMemo(
-    (): BlockImages => ({ byKey: second.byKey, load, retryDispositions }),
-    [second.byKey, load, retryDispositions],
+    (): BlockImages => ({ byKey: second.byKey, load, retryDispositions, fallbackOf }),
+    [second.byKey, load, retryDispositions, fallbackOf],
   );
   const settled = answered && !(first.readsRelative && relativePending);
   return { rendered: second.rendered, retryImage, settled, images };

@@ -44,7 +44,11 @@ import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { createGitHub } from "../src/github.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
-import { createFakeGitHubEngine } from "./helpers/fakeGitHubEngine.ts";
+import {
+  createFakeGitHubEngine,
+  type FakeAnswer,
+  type FakeRecordedRequest,
+} from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { builtLocator } from "./helpers/builtKeys.ts";
 import {
@@ -588,12 +592,12 @@ const startAssetReads = async (
   assert.equal(session.status, 200, await session.clone().text());
   const incarnation = session.headers.get(BINDING_INCARNATION_HEADER);
   assert.ok(incarnation, "the session names its binding incarnation");
-  /** How the PR's binding answers each of `urls`. */
-  const dispositions = async (urls: string[]): Promise<AssetUrlDisposition[]> => {
+  /** How the PR's binding answers each of `urls`, for content from `source` (sent as given). */
+  const dispositions = async (urls: string[], source?: unknown): Promise<AssetUrlDisposition[]> => {
     const res = await fetch(`${started.pr}/asset-urls`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ incarnation, urls }),
+      body: JSON.stringify({ incarnation, urls, ...(source !== undefined ? { source } : {}) }),
     });
     assert.equal(res.status, 200, await res.clone().text());
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
@@ -605,8 +609,105 @@ const startAssetReads = async (
     assert.equal(entry?.kind, "minted", url);
     return `${started.base}${entry.url}`;
   };
-  return { base: started.base, server: started.server, dispositions, minted };
+  return { base: started.base, server: started.server, gh: started.gh, dispositions, minted };
 };
+
+const HMAC = "f".repeat(40);
+const camoOf = (href: string): string =>
+  `https://camo.githubusercontent.com/${HMAC}/${Buffer.from(href, "utf8").toString("hex")}`;
+
+/** GitHub's `POST /markdown`: each `![](<href>)` paragraph as its camo image. */
+const renderCamo = (request: FakeRecordedRequest): FakeAnswer => {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own request body
+  const { text } = request.body as { text: string };
+  const html = [...text.matchAll(/!\[\]\(<([^>]*)>\)/g)]
+    .map(([, href]) => `<p><img src="${camoOf(href!.replaceAll("&amp;", "&"))}" alt=""></p>`)
+    .join("\n");
+  return { status: 200, body: html, headers: { "content-type": "text/html" } };
+};
+
+/** The `/markdown` calls `gh` was asked. */
+const markdownCalls = (gh: FakeGitHub) => gh.requests().filter((r) => r.path === "/markdown");
+
+void test("published third-party images mint through camo, read with no token", async (t) => {
+  const s = await startAssetReads(t);
+  s.gh.respondAlways("markdown", renderCamo);
+  const [got] = await s.dispositions(["https://tracker.example/p.gif#top"], "published");
+  assert.equal(got?.kind, "minted");
+  assert.deepEqual(got?.kind === "minted" && got.directFallback, { host: "tracker.example" });
+  const [request] = markdownCalls(s.gh);
+  assert.equal(request?.method, "POST");
+  assert.equal(request?.endpoint, "rest");
+
+  const calls: { url: string; headers: Headers }[] = [];
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.startsWith(s.base)) return originalFetch(input, init);
+    calls.push({ url, headers: new Headers(init?.headers) });
+    return new Response(PNG, { status: 200, headers: { "content-type": "image/png" } });
+  });
+  const res = await fetch(`${s.base}${got?.kind === "minted" ? got.url : ""}`);
+  assert.equal(res.status, 200);
+  // purr reads camo, never the image's own host, and sends camo no token.
+  assert.deepEqual(
+    calls.map((c) => c.url),
+    [camoOf("https://tracker.example/p.gif")],
+  );
+  assert.equal(calls[0]?.headers.get("authorization"), null);
+});
+
+void test("unpublished content, or a source that isn't exactly published, never calls /markdown", async (t) => {
+  const s = await startAssetReads(t);
+  s.gh.respondAlways("markdown", renderCamo);
+  for (const source of ["unpublished", undefined, "x", 1, "PUBLISHED"]) {
+    const [got] = await s.dispositions(["https://tracker.example/p.gif"], source);
+    assert.deepEqual(got, { kind: "held", host: "tracker.example" }, String(source));
+  }
+  assert.equal(markdownCalls(s.gh).length, 0);
+});
+
+void test("a /markdown failure answers held, and the next ask tries again", async (t) => {
+  const s = await startAssetReads(t);
+  s.gh.respondWhen("markdown", { status: 500, body: { message: "boom" } });
+  const [first] = await s.dispositions(["https://tracker.example/p.gif"], "published");
+  assert.deepEqual(first, { kind: "held", host: "tracker.example" });
+  s.gh.respondAlways("markdown", renderCamo);
+  const [second] = await s.dispositions(["https://tracker.example/p.gif"], "published");
+  assert.equal(second?.kind, "minted");
+  // Resolved once, then cached: a third ask calls nothing.
+  await s.dispositions(["https://tracker.example/p.gif"], "published");
+  assert.equal(markdownCalls(s.gh).length, 2);
+});
+
+void test("an image camo can't take stays held: a backslash, or over 2 KB", async (t) => {
+  const s = await startAssetReads(t);
+  s.gh.respondAlways("markdown", renderCamo);
+  const long = `https://tracker.example/${"x".repeat(2100)}`;
+  const got = await s.dispositions(["https://tracker.example/a?b=c\\d", long], "published");
+  assert.deepEqual(got, [
+    { kind: "held", host: "tracker.example" },
+    { kind: "held", host: "tracker.example" },
+  ]);
+  assert.equal(markdownCalls(s.gh).length, 0);
+});
+
+void test("a maximum-size source mints a path the server accepts", async (t) => {
+  const s = await startAssetReads(t);
+  s.gh.respondAlways("markdown", renderCamo);
+  const head = "https://tracker.example/";
+  const href = head + "x".repeat(2048 - head.length);
+  const [got] = await s.dispositions([href], "published");
+  assert.equal(got?.kind, "minted");
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.startsWith(s.base)) return originalFetch(input, init);
+    return new Response(PNG, { status: 200, headers: { "content-type": "image/png" } });
+  });
+  const res = await fetch(`${s.base}${got?.kind === "minted" ? got.url : ""}`);
+  assert.equal(res.status, 200);
+});
 
 void test("third-party images are held with their host, and a URL carrying userinfo is blocked", async (t) => {
   const s = await startAssetReads(t);
