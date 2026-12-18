@@ -8397,7 +8397,15 @@ export const startServer = async ({
     const known = camoResolvers.get(context);
     if (known) return known;
     const made = createCamoResolver({
-      renderMarkdownHtml: context.github.renderMarkdownHtml,
+      // One lease per resolution: every render asks as the account it was pinned to.
+      session: async () => {
+        const lease = await context.account.lease();
+        const pinned = context.github.withLease(lease);
+        return {
+          render: pinned.renderMarkdownHtml,
+          current: () => context.account.isCurrent(lease),
+        };
+      },
       account: context.account,
       scope: context.scope,
       host: () => context.account.host().host,
@@ -10471,9 +10479,10 @@ export const startServer = async ({
             ),
           );
           // Published content's held images go through GitHub's camo, when GitHub signs one for
-          // exactly that href; unpublished content's are never sent to GitHub.
+          // exactly that href; unpublished content's are never sent to GitHub. Camo is github.com's:
+          // another host's account is never asked.
           const camoHrefs = new Map<number, string>();
-          if (asked.source === "published") {
+          if (asked.source === "published" && host === "github.com") {
             urls.forEach((judged, at) => {
               if (judged.kind !== "held") return;
               const href = camoEligibleHref(new URL(asked.urls[at]!));
@@ -10484,14 +10493,9 @@ export const startServer = async ({
             const camo = await camoResolverOf(live).resolve([...camoHrefs.values()]);
             for (const [at, href] of camoHrefs) {
               const camoUrl = camo.get(href);
-              const judged = urls[at]!;
-              if (camoUrl === undefined || judged.kind !== "held") continue;
+              if (camoUrl === undefined) continue;
               if (assetEntry(new URL(camoUrl), host)?.sendToken !== false) continue;
-              urls[at] = {
-                kind: "minted",
-                url: mintUrl(camoUrl),
-                directFallback: { host: judged.host },
-              };
+              urls[at] = { kind: "minted", url: mintUrl(camoUrl) };
             }
           }
           return sendJson<AssetUrlsPayload>(res, 200, { urls });

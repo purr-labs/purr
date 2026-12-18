@@ -182,6 +182,7 @@ export const applyPendingReviewEdits = (
           .filter((thread) => thread.comments.length > 0),
       };
     } else if (edit.kind === "comment-change") {
+      // An edited body is purr's until GitHub reads it back (`bodyUnconfirmed`: `contentSource.ts`).
       const change = <T extends { id: string; body: string }>(items: T[]): T[] =>
         edit.body === undefined
           ? items.filter((item) => item.id !== edit.id)

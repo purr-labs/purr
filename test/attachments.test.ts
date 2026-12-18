@@ -634,7 +634,6 @@ void test("published third-party images mint through camo, read with no token", 
   s.gh.respondAlways("markdown", renderCamo);
   const [got] = await s.dispositions(["https://tracker.example/p.gif#top"], "published");
   assert.equal(got?.kind, "minted");
-  assert.deepEqual(got?.kind === "minted" && got.directFallback, { host: "tracker.example" });
   const [request] = markdownCalls(s.gh);
   assert.equal(request?.method, "POST");
   assert.equal(request?.endpoint, "rest");
@@ -665,6 +664,18 @@ void test("unpublished content, or a source that isn't exactly published, never 
     assert.deepEqual(got, { kind: "held", host: "tracker.example" }, String(source));
   }
   assert.equal(markdownCalls(s.gh).length, 0);
+});
+
+void test("an account on another GitHub host never calls /markdown: camo is github.com's", async (t) => {
+  // Hosts of its own: the clone cache is shared, per host, across this file's servers.
+  for (const host of ["camo-ghes.example", "camo.ghe.com"]) {
+    const gh = fakeGitHub(t);
+    gh.respondAlways("markdown", renderCamo);
+    const s = await startAssetReads(t, { gh, account: gh.fakeAccount({ host }) });
+    const [got] = await s.dispositions(["https://tracker.example/p.gif"], "published");
+    assert.deepEqual(got, { kind: "held", host: "tracker.example" }, host);
+    assert.equal(markdownCalls(gh).length, 0, host);
+  }
 });
 
 void test("a /markdown failure answers held, and the next ask tries again", async (t) => {

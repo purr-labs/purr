@@ -5,14 +5,14 @@
  * `POST /markdown`. An answer is trusted only where its camo URL decodes to exactly the href
  * asked for; anything else leaves that image held.
  */
+import { MAX_ASSET_URLS } from "@purr/api-types";
+
 import { createCache, type CacheAccount, type DisposerScope } from "./cache.ts";
 
 /** The largest source href sent: its hex doubles in the camo URL, which a minted token wraps. */
 export const MAX_CAMO_SOURCE_BYTES = 2048;
-/** The largest request document. */
+/** The largest request body, as sent (its JSON). */
 export const MAX_CAMO_BODY_BYTES = 262_144;
-/** The most images in one request document (`MAX_ASSET_URLS`, one block's worth). */
-const MAX_CAMO_IMAGES = 100;
 export const CAMO_HOST = "camo.githubusercontent.com";
 
 /**
@@ -38,19 +38,30 @@ export const camoEligibleHref = (url: URL): string | null => {
  */
 const imageParagraph = (href: string): string => `![](<${href.replaceAll("&", "&amp;")}>)`;
 
-/** `hrefs` in request documents: at most `MAX_CAMO_IMAGES` each, and `MAX_CAMO_BODY_BYTES`. */
+/** The request body for a document (`renderMarkdownHtml`'s). */
+const camoBody = (doc: string): string => JSON.stringify({ text: doc, mode: "gfm" });
+const EMPTY_BODY_BYTES = Buffer.byteLength(camoBody(""), "utf8");
+/** The bytes a JSON string's content takes in the body (its quotes aside). */
+const jsonBytesOf = (text: string): number => Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
+/** A paragraph's bytes in the body, with the separator before it. */
+const bodyBytesOf = (paragraph: string): number => jsonBytesOf(paragraph) + jsonBytesOf("\n\n");
+
+/**
+ * `hrefs` in request documents: at most `MAX_ASSET_URLS` images each (one block's worth), and a
+ * body of at most `MAX_CAMO_BODY_BYTES`.
+ */
 const camoBatches = (hrefs: readonly string[]): { doc: string; hrefs: string[] }[] => {
   const batches: { doc: string; hrefs: string[] }[] = [];
   let current: string[] = [];
-  let bytes = 0;
+  let bytes = EMPTY_BODY_BYTES;
   const close = (): void => {
     batches.push({ doc: current.map(imageParagraph).join("\n\n"), hrefs: current });
     current = [];
-    bytes = 0;
+    bytes = EMPTY_BODY_BYTES;
   };
   for (const href of hrefs) {
-    const size = Buffer.byteLength(imageParagraph(href), "utf8") + 2;
-    const full = current.length >= MAX_CAMO_IMAGES || bytes + size > MAX_CAMO_BODY_BYTES;
+    const size = bodyBytesOf(imageParagraph(href));
+    const full = current.length >= MAX_ASSET_URLS || bytes + size > MAX_CAMO_BODY_BYTES;
     if (current.length > 0 && full) close();
     current.push(href);
     bytes += size;
@@ -64,42 +75,26 @@ export const camoRequestDocs = (hrefs: readonly string[]): string[] =>
   camoBatches(hrefs).map((batch) => batch.doc);
 
 const IMG_SRC = /<img\b[^>]*?\ssrc="([^"]*)"/g;
-const CAMO_PATH = /^\/([0-9a-f]{40,64})\/((?:[0-9a-f]{2})+)$/;
-const UTF8 = new TextDecoder("utf-8", { fatal: true });
-
-/** The href a camo URL leads to, or null unless it is exactly camo's shape. */
-const camoDestination = (src: string): string | null => {
-  let url: URL;
-  try {
-    url = new URL(src);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "https:" || url.host !== CAMO_HOST || url.username || url.password) {
-    return null;
-  }
-  // `new URL` drops an empty `?` or `#`; the source as written must have neither.
-  if (url.search !== "" || url.hash !== "" || /[?#]/.test(src)) return null;
-  const path = CAMO_PATH.exec(url.pathname);
-  if (!path) return null;
-  try {
-    return UTF8.decode(Buffer.from(path[2]!, "hex"));
-  } catch {
-    return null;
-  }
-};
+/** Camo's shape, as written: matched on the raw source, never on a parsed (normalized) URL. */
+const CAMO_SRC = new RegExp(
+  `^https://${CAMO_HOST.replaceAll(".", "\\.")}/[0-9a-f]{40,64}/((?:[0-9a-f]{2})+)$`,
+);
 
 /**
  * The camo URL for each asked href, from one answer's HTML: every image's source is checked, and
- * one is taken only when it is exactly camo's shape and leads to an href asked for. An href two
- * different camo URLs lead to is taken from neither.
+ * one is taken only when it is exactly camo's shape and its path holds exactly the asked href's
+ * UTF-8 bytes. An href two different camo URLs lead to is taken from neither.
  */
 export const camoMatches = (html: string, asked: ReadonlySet<string>): Map<string, string> => {
+  const byHex = new Map(
+    [...asked].map((href) => [Buffer.from(href, "utf8").toString("hex"), href]),
+  );
   const found = new Map<string, string>();
   const conflicted = new Set<string>();
   for (const [, src] of html.matchAll(IMG_SRC)) {
-    const href = camoDestination(src!);
-    if (href === null || !asked.has(href)) continue;
+    const hex = CAMO_SRC.exec(src!)?.[1];
+    const href = hex === undefined ? undefined : byHex.get(hex);
+    if (href === undefined) continue;
     const prior = found.get(href);
     if (prior !== undefined && prior !== src) conflicted.add(href);
     else found.set(href, src!);
@@ -108,6 +103,12 @@ export const camoMatches = (html: string, asked: ReadonlySet<string>): Map<strin
   return found;
 };
 
+/** One account's view for a resolution: its renders, and whether it is still the one served. */
+export interface CamoSession {
+  render(text: string): Promise<string>;
+  current(): boolean;
+}
+
 export interface CamoResolver {
   /** The camo URL of each href it could resolve; never throws, and an href it can't is absent. */
   resolve(hrefs: readonly string[]): Promise<Map<string, string>>;
@@ -115,11 +116,12 @@ export interface CamoResolver {
 
 /**
  * One identity context's camo resolver: cached per account host and href (positive answers
- * only, never persisted), asking GitHub once per request document for the hrefs not cached, and
- * keeping an answer only while the account it was asked as is still the one served.
+ * only, never persisted), asking GitHub once per request document for the hrefs not cached. A
+ * resolution asks as one account throughout (`session`), and answers nothing once that account is
+ * no longer the one served.
  */
 export const createCamoResolver = (deps: {
-  renderMarkdownHtml: (text: string) => Promise<string>;
+  session: () => Promise<CamoSession>;
   account: CacheAccount;
   scope: DisposerScope;
   host: () => string;
@@ -137,6 +139,13 @@ export const createCamoResolver = (deps: {
   );
   return {
     resolve: async (hrefs) => {
+      const none = new Map<string, string>();
+      let session: CamoSession;
+      try {
+        session = await deps.session();
+      } catch {
+        return none;
+      }
       const host = deps.host();
       const keyOf = (href: string): string => `${host}\n${href}`;
       const resolved = new Map<string, string>();
@@ -147,22 +156,21 @@ export const createCamoResolver = (deps: {
         else misses.push(href);
       }
       for (const { doc, hrefs: batch } of camoBatches(misses)) {
-        const asked = new Set(batch);
-        const generation = deps.account.generation();
+        // Another account is served now: nothing more is asked, and nothing is answered.
+        if (!session.current()) return none;
         let html: string;
         try {
-          html = await deps.renderMarkdownHtml(doc);
+          html = await session.render(doc);
         } catch {
           continue;
         }
-        // Asked as an account no longer served: neither used nor kept.
-        if (deps.account.generation() !== generation) continue;
-        for (const [href, camo] of camoMatches(html, asked)) {
+        if (!session.current()) return none;
+        for (const [href, camo] of camoMatches(html, new Set(batch))) {
           cache.put(keyOf(href), { kind: "ok", value: camo });
           resolved.set(href, camo);
         }
       }
-      return resolved;
+      return session.current() ? resolved : none;
     },
   };
 };

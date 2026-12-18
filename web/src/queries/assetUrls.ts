@@ -187,11 +187,6 @@ export interface BlockImages {
   readonly load: (key: string) => void;
   /** Asks the server for this render's dispositions again (the "unavailable" Retry). */
   readonly retryDispositions: () => void;
-  /**
-   * For an image loaded through `mintedSrc` that failed: the key its Load offers (the image as
-   * written), when the server allowed one (`directFallback`, camo only); else null.
-   */
-  readonly fallbackOf: (mintedSrc: string) => string | null;
 }
 
 /** The keys the reader has loaded, for the content (its judged URLs, read under `incarnation`). */
@@ -247,14 +242,27 @@ export const useMintedRender = <T>(
   const minting = pr !== null && incarnation !== undefined && first.urls.length > 0;
   // With no change to read as, nothing is minted: the server judges the URLs for none.
   const judging = minting || (pr === null && first.urls.length > 0);
+  const mint = minting ? `${prKey(pr)}\n${incarnation ?? ""}` : null;
+  // The URLs this block has shown as published content, under this mint. An unconfirmed edit (a
+  // ticked task, a saved edit not yet read back) whose images all were is still asked for as
+  // published: GitHub already has every one of them, and its images stay as they were.
+  const [published, setPublished] = useState<{ mint: string; urls: ReadonlySet<string> } | null>(
+    null,
+  );
+  const known = published?.mint === mint ? published.urls : NO_KEYS;
+  if (mint !== null && source === "published" && first.urls.some((url) => !known.has(url))) {
+    setPublished({ mint, urls: new Set([...known, ...first.urls]) });
+  }
+  const asked: ContentSource =
+    source === "published" || first.urls.every((url) => known.has(url)) ? "published" : source;
   const query = useMemo(
     (): DispositionsQuery =>
       minting
-        ? assetUrlsQuery(pr, incarnation ?? "", first.urls, source)
+        ? assetUrlsQuery(pr, incarnation ?? "", first.urls, asked)
         : judging
           ? globalAssetUrlsQuery(first.urls)
           : NO_DISPOSITIONS,
-    [minting, judging, pr, incarnation, first.urls, source],
+    [minting, judging, pr, incarnation, first.urls, asked],
   );
   const { data: dispositions, isError } = useQuery(query);
   // Unjudged when the change's incarnation is not known yet: those images still wait.
@@ -284,11 +292,7 @@ export const useMintedRender = <T>(
           return { held: { url, unavailable: true } };
         }
         const disposition = byUrl.get(url);
-        if (disposition?.kind === "minted") {
-          // A camo read the reader chose to replace with the image as written (its fallback).
-          if (disposition.directFallback && loaded.has(imageKeyOf(url))) return url;
-          return disposition.url;
-        }
+        if (disposition?.kind === "minted") return disposition.url;
         if (disposition?.kind === "direct") return url;
         if (disposition?.kind === "held") {
           const key = imageKeyOf(url);
@@ -311,7 +315,6 @@ export const useMintedRender = <T>(
   // query, so a remount starts afresh too: an image that stays broken costs one asset-urls read
   // per mount that shows it (a virtualized comment row, each time it scrolls back in), never a
   // loop, since each mount re-mints it at most once.
-  const mint = minting ? `${prKey(pr)}\n${incarnation ?? ""}` : null;
   const reminted = useRef<{ mint: string | null; urls: Set<string> } | null>(null);
   const retryImage = useCallback(
     (src: string): boolean => {
@@ -341,20 +344,9 @@ export const useMintedRender = <T>(
   const retryDispositions = useCallback(() => {
     void client.refetchQueries({ queryKey: query.queryKey, exact: true });
   }, [client, query]);
-  const fallbackOf = useCallback(
-    (mintedSrc: string): string | null => {
-      const at =
-        dispositions?.findIndex(
-          (d) => d.kind === "minted" && d.directFallback !== undefined && d.url === mintedSrc,
-        ) ?? -1;
-      const written = first.urls[at];
-      return written === undefined ? null : imageKeyOf(written);
-    },
-    [dispositions, first.urls],
-  );
   const images = useMemo(
-    (): BlockImages => ({ byKey: second.byKey, load, retryDispositions, fallbackOf }),
-    [second.byKey, load, retryDispositions, fallbackOf],
+    (): BlockImages => ({ byKey: second.byKey, load, retryDispositions }),
+    [second.byKey, load, retryDispositions],
   );
   const settled = answered && !(first.readsRelative && relativePending);
   return { rendered: second.rendered, retryImage, settled, images };

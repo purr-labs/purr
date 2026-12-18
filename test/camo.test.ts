@@ -57,7 +57,11 @@ void test("the request splits at 100 hrefs and at the body cap", () => {
   const big = Array.from({ length: 200 }, (_, i) => `${hrefOfBytes(2000)}${i}`);
   const docs = camoRequestDocs(big);
   assert.ok(docs.length > 1);
-  for (const doc of docs) assert.ok(Buffer.byteLength(doc) <= MAX_CAMO_BODY_BYTES);
+  // The cap holds for the request body as sent, JSON and all: here JSON doubles each quote.
+  const quoted = Array.from({ length: 100 }, (_, i) => `https://a.example/${'"'.repeat(2500)}${i}`);
+  for (const doc of [...docs, ...camoRequestDocs(quoted)]) {
+    assert.ok(Buffer.byteLength(JSON.stringify({ text: doc, mode: "gfm" })) <= MAX_CAMO_BODY_BYTES);
+  }
   assert.equal(docs.join("\n\n").split("![](").length - 1, 200);
 });
 
@@ -77,6 +81,13 @@ void test("a camo URL is accepted only in its exact shape, for an asked href", (
     camoOf(href, "a".repeat(65)),
     `https://${CAMO_HOST}/${HMAC}/ff`,
     camoOf("https://a.example/other.png"),
+    // Bytes the asked href doesn't have, which a decoder would drop: a leading BOM.
+    `https://${CAMO_HOST}/${HMAC}/efbbbf${hex(href)}`,
+    // A path `new URL` would normalize to camo's shape.
+    `https://${CAMO_HOST}/x/../${HMAC}/${hex(href)}`,
+    `https://${CAMO_HOST}/${HMAC}/./${hex(href)}`,
+    `https://${CAMO_HOST.toUpperCase()}/${HMAC}/${hex(href)}`,
+    `https://${CAMO_HOST}:443/${HMAC}/${hex(href)}`,
   ]) {
     assert.equal(match(bad), undefined, bad);
   }
@@ -103,15 +114,22 @@ const fakeAccount = () => {
   return { account, bump: () => void (generation += 1) };
 };
 
+/** A session pinned to `account`'s generation now, rendering with `render`. */
+const sessionOf =
+  (account: CacheAccount, render: (text: string) => Promise<string>) => async () => {
+    const pinned = account.generation();
+    return { render, current: () => account.generation() === pinned };
+  };
+
 void test("the resolver asks once per href, and caches only what it matched", async () => {
   const href = "https://a.example/x.png";
   let calls = 0;
   const { account } = fakeAccount();
   const camo = createCamoResolver({
-    renderMarkdownHtml: async () => {
+    session: sessionOf(account, async () => {
       calls += 1;
       return img(camoOf(href));
-    },
+    }),
     account,
     scope: createDisposerScope(),
     host: () => "github.com",
@@ -126,10 +144,10 @@ void test("a failed render resolves nothing and caches nothing", async () => {
   let calls = 0;
   const { account } = fakeAccount();
   const camo = createCamoResolver({
-    renderMarkdownHtml: async () => {
+    session: sessionOf(account, async () => {
       calls += 1;
       throw new Error("offline");
-    },
+    }),
     account,
     scope: createDisposerScope(),
     host: () => "github.com",
@@ -144,11 +162,11 @@ void test("an account change during the render caches nothing", async () => {
   let calls = 0;
   const { account, bump } = fakeAccount();
   const camo = createCamoResolver({
-    renderMarkdownHtml: async () => {
+    session: sessionOf(account, async () => {
       calls += 1;
       bump();
       return img(camoOf(href));
-    },
+    }),
     account,
     scope: createDisposerScope(),
     host: () => "github.com",
@@ -156,6 +174,30 @@ void test("an account change during the render caches nothing", async () => {
   await camo.resolve([href]);
   await camo.resolve([href]);
   assert.equal(calls, 2);
+});
+
+void test("an account change stops a multi-batch resolution, even after a failed batch", async () => {
+  const hrefs = Array.from({ length: 150 }, (_, i) => `https://a.example/${i}.png`);
+  let calls = 0;
+  const { account, bump } = fakeAccount();
+  const camo = createCamoResolver({
+    session: sessionOf(account, async (doc) => {
+      calls += 1;
+      if (calls === 1) {
+        bump();
+        throw new Error("offline");
+      }
+      return hrefs
+        .filter((h) => doc.includes(`<${h}>`))
+        .map((h) => img(camoOf(h)))
+        .join("");
+    }),
+    account,
+    scope: createDisposerScope(),
+    host: () => "github.com",
+  });
+  assert.equal((await camo.resolve(hrefs)).size, 0);
+  assert.equal(calls, 1);
 });
 
 void test("renderMarkdownHtml posts to /markdown as a read with a timeout, and answers its HTML", async (t) => {

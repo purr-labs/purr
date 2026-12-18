@@ -1512,15 +1512,15 @@ export const BINDING_INCARNATION_HEADER = "X-Purr-Incarnation";
 export const MAX_ASSET_URLS = 100;
 
 /**
- * `POST /api/pr/<change>/asset-urls`: the asset URLs in content read under the PR's binding
- * incarnation `incarnation` (its answer's `BINDING_INCARNATION_HEADER`).
- */
-/**
  * Where content came from: `published` is text GitHub already has as shown (read back from it);
  * anything else (a draft, an outbox or optimistic comment) is `unpublished`.
  */
 export type ContentSource = "published" | "unpublished";
 
+/**
+ * `POST /api/pr/<change>/asset-urls`: the asset URLs in content read under the PR's binding
+ * incarnation `incarnation` (its answer's `BINDING_INCARNATION_HEADER`).
+ */
 export interface AssetUrlsBody {
   /** Opaque: compared whole, never parsed. */
   incarnation: string;
@@ -1531,9 +1531,7 @@ export interface AssetUrlsBody {
 
 /**
  * One URL's disposition from `POST /api/pr/<change>/asset-urls`:
- * - `minted`: an asset purr reads as the PR's identity, through `url`; `directFallback` (only on
- *   an image read through GitHub's camo) names the host the reader may load it from as written,
- *   on their own Load, when purr's read fails;
+ * - `minted`: an asset purr reads as the PR's identity, through `url`;
  * - `direct`: GitHub's own public user content, read with no token; the browser loads it as written;
  * - `held`: any other `http(s)` image, on `host`; loaded only when the reader asks, since loading it
  *   tells that host the reader's address;
@@ -1541,7 +1539,7 @@ export interface AssetUrlsBody {
  *   (never loaded).
  */
 export type AssetUrlDisposition =
-  | { kind: "minted"; url: string; directFallback?: { host: string } }
+  | { kind: "minted"; url: string }
   | { kind: "direct" }
   | { kind: "held"; host: string }
   | { kind: "blocked" };

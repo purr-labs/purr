@@ -48,7 +48,7 @@ function project<T extends SessionPayload>(
     const variables = state.variables;
     if (!variables || variables.closed || variables.account !== account) continue;
     if (state.status === "pending" && variables.body !== undefined) {
-      // Only purr has it until GitHub answers.
+      // Only purr has it until GitHub answers (`bodyUnconfirmed`: `contentSource.ts`).
       value = { ...value, pr: { ...value.pr, body: variables.body, bodyUnconfirmed: true } };
       continue;
     }

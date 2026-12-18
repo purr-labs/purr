@@ -208,6 +208,28 @@ describe("a comment's images", () => {
     expect(net.mints[0]?.urls).toEqual([EXTERNAL, dark, light]);
   });
 
+  it("keep a published comment's images through an unconfirmed edit GitHub already has every image of", async () => {
+    const CAMO = "https://tracker.example/p.png";
+    const net = server(
+      (url) => (url === CAMO ? { kind: "minted", url: "/api/pr/L1/asset/camo" } : byKind(url)),
+      { deterministic: true },
+    );
+    const text = (box: string, more = ""): string => `- [${box}] done\n\n![p](${CAMO})${more}`;
+    const view = renderWithData(
+      <CommentBody source="published" text={text(" ")} incarnation="i1" />,
+      { client: freshClient() },
+    );
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toBe("/api/pr/L1/asset/camo"));
+    // A ticked task: the same images, unconfirmed. They stay as they were, asked for nothing.
+    view.rerender(<CommentBody source="unpublished" text={text("x")} incarnation="i1" />);
+    expect(images()[0]?.getAttribute("src")).toBe("/api/pr/L1/asset/camo");
+    // An edit adding an image GitHub doesn't have: the block is asked for as unpublished.
+    const added = " ![q](https://tracker.example/q.png)";
+    view.rerender(<CommentBody source="unpublished" text={text("x", added)} incarnation="i1" />);
+    await waitFor(() => expect(net.mints).toHaveLength(2));
+    expect(net.mints.map((m) => m.source)).toEqual(["published", "unpublished"]);
+  });
+
   it("read under another incarnation mints again under it", async () => {
     const net = server(byKind);
     const client = freshClient();
@@ -303,46 +325,6 @@ describe("a comment's images", () => {
     });
     expect(net.mints).toHaveLength(2);
     expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
-  });
-
-  it("offer a failed camo image's own URL on the reader's Load, once its re-mint failed too", async () => {
-    const TRACKER = "https://tracker.example/p.png";
-    const net = server((url) =>
-      url === TRACKER
-        ? {
-            kind: "minted",
-            url: "/api/pr/L1/asset/camo",
-            directFallback: { host: "tracker.example" },
-          }
-        : byKind(url),
-    );
-    renderWithData(<CommentBody source="published" text={`![p](${TRACKER})`} incarnation="i1" />, {
-      client: freshClient(),
-    });
-    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
-    fireEvent.error(images()[0]!);
-    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
-    // Nothing is offered while purr can still read it.
-    expect(screen.queryByRole("button", { name: "Load" })).toBeNull();
-    fireEvent.error(images()[0]!);
-    await waitFor(() => expect(screen.getByText(/Failed to load image "p"/)).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Load" }));
-    await waitFor(() => expect(images()[0]?.getAttribute("src")).toBe(TRACKER));
-    expect(net.mints).toHaveLength(2);
-  });
-
-  it("offer no Load for a failed minted image the server gave no fallback", async () => {
-    server(byKind);
-    renderWithData(
-      <CommentBody source="published" text={`![shot](${ATTACHMENT})`} incarnation="i1" />,
-      { client: freshClient() },
-    );
-    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
-    fireEvent.error(images()[0]!);
-    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
-    fireEvent.error(images()[0]!);
-    await waitFor(() => expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy());
-    expect(screen.queryByRole("button", { name: "Load" })).toBeNull();
   });
 
   it("load a failed minted image again once when its re-mint answers the same URL, then show it as failed", async () => {
