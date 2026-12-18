@@ -6354,6 +6354,28 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       }
     };
 
+    /**
+     * `text` rendered as GitHub renders comments (`POST /markdown`, gfm), as HTML: the one way to
+     * have GitHub sign camo URLs for images (`camo.ts`). A read, on the account's fixed API path,
+     * spending a discretionary core point; never followed anywhere else.
+     */
+    const renderMarkdownHtml = async (text: string): Promise<string> => {
+      const refused = discretionaryRefusal("core", true);
+      if (refused) throw refused;
+      const lease = await getLease();
+      const res = await rest<unknown>(lease, {
+        method: "POST",
+        endpoint: "rest",
+        path: "/markdown",
+        write: false,
+        timeoutMs: 5000,
+        headers: { Accept: "text/html" },
+        body: JSON.stringify({ text, mode: "gfm" }),
+      });
+      if (typeof res.json !== "string") throw new Error("GitHub's /markdown answered no HTML");
+      return res.json;
+    };
+
     /** One page of an artifact's history: `{ artifact, versions, has_next_page }`, unvalidated. */
     const pullArtifactHistoryPage = async (
       repo: string,
@@ -7141,6 +7163,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repoPermission,
       reachRead,
       pullArtifactsPage,
+      renderMarkdownHtml,
       pullArtifactHistoryPage,
       repoInvolvement,
       pullRequest,
