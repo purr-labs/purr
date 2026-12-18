@@ -35,7 +35,9 @@ const NEEDS_FULL_WORKER = [
   "src/test/Scratch.test.tsx",
   "src/ui/Button/buttonRecipeCss.test.ts",
   "src/multiIdentityChunk.test.ts",
-  "src/lib/mermaid.real.test.ts",
+  "src/mermaidFrame/runtime.real.test.ts",
+  "src/mermaidFrame/build.test.ts",
+  "src/lib/mermaidFrame.browser.test.ts",
 ];
 
 /**

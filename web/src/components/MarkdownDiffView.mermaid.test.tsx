@@ -18,16 +18,10 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { DiffPane } from "./DiffPane.tsx";
+import { renderInFrame } from "../lib/mermaidFrame.ts";
 
-const initializeMock = vi.fn();
-const renderMock = vi.fn();
-
-vi.mock("mermaid", () => ({
-  default: {
-    initialize: (...args: unknown[]) => initializeMock(...args),
-    render: (...args: unknown[]) => renderMock(...args),
-  },
-}));
+// Mermaid renders in its frame, mocked for every test in `test/setup.ts`.
+const renderMock = vi.mocked(renderInFrame);
 
 const makeBlobPayload = (path: string, rev: string, text: string): BlobPayload => {
   const lines = text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n");
@@ -257,7 +251,6 @@ describe("MarkdownDiffView inline Mermaid diagrams", () => {
   beforeEach(() => {
     queryClient.clear();
     clearMermaidCache();
-    initializeMock.mockReset();
     renderMock.mockReset();
   });
 
@@ -268,9 +261,10 @@ describe("MarkdownDiffView inline Mermaid diagrams", () => {
   });
 
   it("renders an edited mermaid fence as 2-up Before/After in Unified mode and toggles inline source rows", async () => {
-    renderMock.mockImplementation(async (_id: string, source: string) => ({
-      svg: `<svg><text>${source.includes("C") ? "After Flow" : "Before Flow"}</text></svg>`,
-    }));
+    renderMock.mockImplementation(
+      async (source: string) =>
+        `<svg><text>${source.includes("C") ? "After Flow" : "Before Flow"}</text></svg>`,
+    );
 
     const baseMd = "# Architecture\n\n```mermaid\ngraph TD\n  A --> B\n```\n";
     const headMd = "# Architecture\n\n```mermaid\ngraph TD\n  A --> B\n  B --> C\n```\n";
@@ -302,9 +296,10 @@ describe("MarkdownDiffView inline Mermaid diagrams", () => {
   });
 
   it("renders Before on LEFT and After on RIGHT for edited mermaid fences in Split mode", async () => {
-    renderMock.mockImplementation(async (_id: string, source: string) => ({
-      svg: `<svg><text>${source.includes("C") ? "Split After" : "Split Before"}</text></svg>`,
-    }));
+    renderMock.mockImplementation(
+      async (source: string) =>
+        `<svg><text>${source.includes("C") ? "Split After" : "Split Before"}</text></svg>`,
+    );
 
     const baseMd = "# Architecture\n\n```mermaid\ngraph TD\n  A --> B\n```\n";
     const headMd = "# Architecture\n\n```mermaid\ngraph TD\n  A --> B\n  B --> C\n```\n";
@@ -324,9 +319,7 @@ describe("MarkdownDiffView inline Mermaid diagrams", () => {
   });
 
   it("renders an added mermaid fence with an Added diagram badge", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>Brand New Diagram</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>Brand New Diagram</text></svg>");
 
     const baseMd = "# Guide\n\nIntro paragraph.\n";
     const headMd = "# Guide\n\nIntro paragraph.\n\n```mermaid\ngraph LR\n  Start --> Finish\n```\n";
@@ -357,9 +350,10 @@ describe("MarkdownDiffView inline Mermaid diagrams", () => {
   });
 
   it("preserves surrounding list items and sibling fences when a Mermaid fence is nested inside a list (M4)", async () => {
-    renderMock.mockImplementation(async (_id: string, source: string) => ({
-      svg: `<svg><text>${source.includes("C") ? "Second Chart" : "First Chart"}</text></svg>`,
-    }));
+    renderMock.mockImplementation(
+      async (source: string) =>
+        `<svg><text>${source.includes("C") ? "Second Chart" : "First Chart"}</text></svg>`,
+    );
 
     const md = [
       "- Introduction",
@@ -391,9 +385,7 @@ describe("MarkdownDiffView inline Mermaid diagrams", () => {
   });
 
   it("keeps source code visible when a fence changes between mermaid and typescript (M5)", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>Old Diagram</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>Old Diagram</text></svg>");
 
     const baseMd = "# Change\n\n```mermaid\ngraph TD\n  A --> B\n```\n";
     const headMd = "# Change\n\n```ts\nexport const answer = 42;\n```\n";
@@ -421,9 +413,7 @@ describe("MarkdownDiffView inline Mermaid diagrams", () => {
   });
 
   it("collapses a large Mermaid diagram BEFORE chunking so it occupies one chunk instead of many empty chunks (M6)", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>Large Diagram</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>Large Diagram</text></svg>");
 
     const edges = Array.from({ length: 140 }, (_, i) => `  N${i} --> N${i + 1}`);
     const baseMd = `# Big\n\n\`\`\`mermaid\ngraph TD\n${edges.join("\n")}\n\`\`\`\n`;
@@ -467,9 +457,7 @@ describe("MarkdownDiffView inline Mermaid diagrams", () => {
   });
 
   it("expands inline Mermaid source for per-panel Find and restorePin and suppresses Hide source while forced (M1/M3/m2)", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>Diagram</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>Diagram</text></svg>");
 
     const baseMd = "# Architecture\n\n```mermaid\ngraph TD\n  A --> B\n```\n";
     const headMd = "# Architecture\n\n```mermaid\ngraph TD\n  A --> B\n  B --> C\n```\n";
@@ -526,9 +514,7 @@ describe("MarkdownDiffView inline Mermaid diagrams", () => {
   });
 
   it("retains restored Mermaid source after restorePin clears in Split view and allows manual collapse", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>Split Restored</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>Split Restored</text></svg>");
 
     const baseMd = "# Architecture\n\n```mermaid\ngraph TD\n  A --> B\n```\n";
     const headMd = "# Architecture\n\n```mermaid\ngraph TD\n  A --> B\n  B --> C\n```\n";

@@ -57,6 +57,8 @@ import {
   parseGithubLink,
 } from "@purr/github-refs";
 import { camoEligibleHref, createCamoResolver, type CamoResolver } from "./camo.ts";
+import { mermaidFrameHeaders } from "@purr/mermaid-frame";
+import { createMermaidFrameDocument } from "./mermaidFrameRoute.ts";
 
 import * as git from "./git.ts";
 import { terminalSafe } from "./terminalText.ts";
@@ -551,6 +553,7 @@ import { createArtifactService } from "./artifacts/service.ts";
 import {
   ARTIFACT_FRAME_EXPIRED_HTML,
   ARTIFACT_FRAME_HEADERS,
+  PERMISSIONS_POLICY,
   insertFrameHelper,
   isFrameToken,
   type FrameToken,
@@ -593,6 +596,15 @@ import {
 export { AuthAccountChangedError, SNAPSHOT_SPECIAL_ROUTES };
 
 const WEB_ROOT = fileURLToPath(new URL("../web/dist/", import.meta.url));
+
+/** The web build's Mermaid frame script, or null when it isn't built. */
+const readMermaidFrameScript = async (): Promise<string | null> => {
+  try {
+    return await readFile(join(WEB_ROOT, "mermaid-frame", "runtime.js"), "utf8");
+  } catch {
+    return null;
+  }
+};
 
 const LEGAL_FILES: Record<string, [string, string]> = {
   "EULA.md": ["../legal/EULA.md", "../EULA.md"],
@@ -2997,6 +3009,11 @@ export interface StartServerOptions {
   shellPlatform?: NodeJS.Platform;
   /** Base file URL for resolving `/legal/*` documents (defaults to `import.meta.url`; for tests). */
   legalBase?: string;
+  /**
+   * Reads the Mermaid render frame's script (`GET /api/mermaid-frame`), null when it isn't built.
+   * Defaults to the web build's `mermaid-frame/runtime.js`; for tests.
+   */
+  mermaidFrameScript?: () => Promise<string | null>;
   /**
    * Notified whenever `PUT /api/ui-state/global` stores a valid `ThemePref`
    * (`"light"`, `"dark"`, or `"system"`). Used by the desktop entry (`src/desktopMain.ts`)
@@ -5545,6 +5562,7 @@ export const startServer = async ({
   shell,
   shellPlatform,
   legalBase,
+  mermaidFrameScript = readMermaidFrameScript,
   onThemeChange,
   storage,
   deepen,
@@ -8388,6 +8406,8 @@ export const startServer = async ({
     account,
     scope: serverDisposerScope,
   });
+  /** The Mermaid render frame's document, built once from the web build's frame script. */
+  const mermaidFrame = createMermaidFrameDocument(mermaidFrameScript);
   /** The tokens of the asset URLs minted for PRs (`POST …/asset-urls`), this process's own. */
   const assetTokens = createAssetTokens();
   /** Each identity context's camo resolver (`camo.ts`), cached in its scope, built on first use. */
@@ -14202,6 +14222,26 @@ export const startServer = async ({
       } catch (err: unknown) {
         throw authRouteError(err);
       }
+    },
+
+    /** The Mermaid render frame's document, under its own policy (`@purr/mermaid-frame`). */
+    "GET /api/mermaid-frame": async (_url, _body, _signal, _req, res): Promise<void> => {
+      const frame = await mermaidFrame();
+      if (frame === null) {
+        const hint = 'the diagram renderer isn\'t built: run "bun run build:web"\n';
+        res.writeHead(503, {
+          "content-type": "text/plain; charset=utf-8",
+          "content-length": String(Buffer.byteLength(hint)),
+          "x-content-type-options": "nosniff",
+        });
+        res.end(hint);
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        ...mermaidFrameHeaders(frame.csp, PERMISSIONS_POLICY),
+      });
+      res.end(frame.html);
     },
 
     "GET /api/connectivity": (): ConnectivityPayload => {

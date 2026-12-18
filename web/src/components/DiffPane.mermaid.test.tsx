@@ -27,16 +27,10 @@ import {
 import { BlobPane } from "./BlobPane.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 import { MermaidDiffView } from "./MermaidDiffView.tsx";
+import { renderInFrame } from "../lib/mermaidFrame.ts";
 
-const initializeMock = vi.fn();
-const renderMock = vi.fn();
-
-vi.mock("mermaid", () => ({
-  default: {
-    initialize: (...args: unknown[]) => initializeMock(...args),
-    render: (...args: unknown[]) => renderMock(...args),
-  },
-}));
+// Mermaid renders in its frame, mocked for every test in `test/setup.ts`.
+const renderMock = vi.mocked(renderInFrame);
 
 const makeBlobPayload = (path: string, rev: string, lines: string[]): BlobPayload => {
   const content = `${lines.join("\n")}\n`;
@@ -130,7 +124,6 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
   beforeEach(() => {
     queryClient.clear();
     clearMermaidCache();
-    initializeMock.mockReset();
     renderMock.mockReset();
     setMermaidMode("rendered");
   });
@@ -206,9 +199,10 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
   });
 
   it("renders a modified .mmd file as 2-up Before/After diagrams and toggles cleanly to Raw", async () => {
-    renderMock.mockImplementation(async (_id: string, source: string) => ({
-      svg: `<svg><text>${source.includes("C") ? "After Graph" : "Before Graph"}</text></svg>`,
-    }));
+    renderMock.mockImplementation(
+      async (source: string) =>
+        `<svg><text>${source.includes("C") ? "After Graph" : "Before Graph"}</text></svg>`,
+    );
 
     const path = "docs/flow.mmd";
     const diff: DiffResponse = {
@@ -291,9 +285,7 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
   });
 
   it("reveals source rows below the diagram when a standalone .mmd file has a placed line thread or Find is open", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>Diagram With Feedback</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>Diagram With Feedback</text></svg>");
 
     const path = "docs/flow.mmd";
     const diff: DiffResponse = {
@@ -369,9 +361,7 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
   });
 
   it("reveals standalone .mmd source rows for Find-only and restorePin without threads or focus (M1/M3)", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>Searchable Diagram</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>Searchable Diagram</text></svg>");
 
     const path = "docs/flow.mmd";
     const diff: DiffResponse = {
@@ -465,9 +455,7 @@ describe("DiffPane standalone .mmd/.mermaid rendering", () => {
   });
 
   it("renders an added .mermaid file as a single diagram with an Added badge", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>New Diagram</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>New Diagram</text></svg>");
 
     const path = "docs/new.mermaid";
     const diff: DiffResponse = {
@@ -532,7 +520,6 @@ describe("BlobPane standalone .mmd/.mermaid rendering", () => {
   beforeEach(() => {
     queryClient.clear();
     clearMermaidCache();
-    initializeMock.mockReset();
     renderMock.mockReset();
   });
 
@@ -543,9 +530,7 @@ describe("BlobPane standalone .mmd/.mermaid rendering", () => {
   });
 
   it("renders a .mmd blob as a diagram by default and toggles to raw source lines", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>Blob Diagram</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>Blob Diagram</text></svg>");
 
     const path = "docs/arch.mmd";
     const rev = "abc1234567890000000000000000000000000000";
@@ -577,9 +562,7 @@ describe("BlobPane standalone .mmd/.mermaid rendering", () => {
   });
 
   it("opens in Raw mode when BlobPane targets a specific line on a .mmd file", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>Blob Diagram</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>Blob Diagram</text></svg>");
 
     const path = "docs/arch.mmd";
     const rev = "abc1234567890000000000000000000000000000";
@@ -663,7 +646,7 @@ describe("where a mermaid diff reads its two sides", () => {
     queryClient.clear();
     clearMermaidCache();
     renderMock.mockReset();
-    renderMock.mockResolvedValue({ svg: "<svg><text>Graph</text></svg>" });
+    renderMock.mockResolvedValue("<svg><text>Graph</text></svg>");
     setMermaidMode("rendered");
   });
 

@@ -58,6 +58,7 @@ const NOT_PR_DERIVED: Record<string, string> = {
   "GET /api/boot": "the app's start",
   "GET /api/connectivity": "the app's network state",
   "GET /api/events": "the event stream; each event names its change",
+  "GET /api/mermaid-frame": "the diagram renderer's static document",
   "GET /api/activity": "a list: each entry answers by its own change",
   "GET /api/prs/identity": "a list: each entry answers by its own change",
   "GET /api/prs/browse": "a list across PRs",

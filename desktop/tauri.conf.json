@@ -6,7 +6,7 @@
   "build": {
     "frontendDist": "splash",
     "beforeDevCommand": {
-      "script": "bun run build:desktop:server",
+      "script": "bun run build:web:frame && bun run build:desktop:server",
       "cwd": ".."
     },
     "beforeBuildCommand": {

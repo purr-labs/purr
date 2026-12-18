@@ -13,7 +13,9 @@ import {
   dedupeAndSortJsLicenses,
   enrichDualLicenses,
   fenceText,
+  loadAllWebLicenses,
   loadWebLicenses,
+  WEB_LICENSE_FILES,
   readCssImportedLicenses,
   readPackageLicense,
   renderNotices,
@@ -401,6 +403,33 @@ void describe("Notices review fixes", () => {
     await assert.rejects(
       () => loadWebLicenses(missingPath, { CI: "true" }),
       /missing web\/dist\/\.vite\/nonexistent-license\.json/,
+    );
+  });
+
+  test("1b. loadAllWebLicenses reads the app's and the Mermaid frame's licence files, each held to the same rule", async (t) => {
+    assert.deepEqual(
+      [...WEB_LICENSE_FILES],
+      ["web/dist/.vite/license.json", "web/dist/.vite/license-mermaid-frame.json"],
+    );
+    const dir = tmpDir(t, "purr-web-licenses-");
+    const app = join(dir, "app.json");
+    const frame = join(dir, "frame.json");
+    writeFileSync(
+      app,
+      JSON.stringify([{ name: "react", version: "19.0.0", identifier: "MIT", text: "" }]),
+    );
+    writeFileSync(
+      frame,
+      JSON.stringify([{ name: "mermaid", version: "12.4.1", identifier: "MIT", text: "" }]),
+    );
+    const all = await loadAllWebLicenses([app, frame], {});
+    assert.deepEqual(
+      all.map((entry) => entry.name),
+      ["react", "mermaid"],
+    );
+    await assert.rejects(
+      () => loadAllWebLicenses([app, join(dir, "missing.json")], { CI: "true" }),
+      /missing .*missing\.json/,
     );
   });
 

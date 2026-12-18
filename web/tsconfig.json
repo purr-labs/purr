@@ -17,5 +17,11 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "styled-system", "vite.config.ts", "../panda.config.ts"]
+  "include": [
+    "src",
+    "styled-system",
+    "vite.config.ts",
+    "mermaid-frame.vite.config.ts",
+    "../panda.config.ts"
+  ]
 }

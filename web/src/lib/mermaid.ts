@@ -1,18 +1,11 @@
 import DOMPurify, { type Config, type DOMPurify as DOMPurifyInstance } from "dompurify";
 import type { EffectiveTheme } from "./theme.ts";
+import { renderInFrame } from "./mermaidFrame.ts";
+import type { FrameThemeVariables } from "./mermaidFrameProtocol.ts";
 
 export interface MermaidThemeKey {
   effective: EffectiveTheme;
   family: string;
-}
-
-interface MermaidModule {
-  initialize: (config: Record<string, unknown>) => void;
-  render: (
-    id: string,
-    text: string,
-    svgContainingElement?: Element,
-  ) => Promise<{ svg: string; bindFunctions?: (element: Element) => void }>;
 }
 
 const MAX_CACHE_ENTRIES = 128;
@@ -42,8 +35,51 @@ const ALLOWED_LINK_URI_RE = /^https?:\/\//i;
 const ALLOWED_FRAGMENT_URI_RE = /^#[a-zA-Z0-9_.:-]+$/;
 const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
 const CSS_ESCAPE_RE = /\\([0-9a-fA-F]{1,6})\s?|\\([^\n\r\f0-9a-fA-F])/g;
-const DANGEROUS_STYLE_URL_RE = /url\(\s*['"]?\s*(?!#)/i;
-const DANGEROUS_STYLE_EXPR_RE = /expression\s*\(|@import|behavior\s*:|-moz-binding\s*:/i;
+const DANGEROUS_STYLE_EXPR_RE = /@import|behavior\s*:|-moz-binding\s*:/i;
+/**
+ * The CSS functions a diagram may call: colours, maths, transforms, the filters Mermaid writes
+ * (`drop-shadow` in git graph, sequence and theme rules, `brightness` in timeline), and `url()`
+ * naming a `#fragment` of the diagram. Anything else (`image-set`, `image`, `cross-fade`, `src`,
+ * a function no browser has yet) is refused, so a new way to name an image is refused too.
+ */
+const ALLOWED_CSS_FUNCTIONS = new Set([
+  "rgb",
+  "rgba",
+  "hsl",
+  "hsla",
+  "hwb",
+  "lab",
+  "lch",
+  "oklab",
+  "oklch",
+  "color",
+  "color-mix",
+  "var",
+  "calc",
+  "min",
+  "max",
+  "clamp",
+  "translate",
+  "translatex",
+  "translatey",
+  "translate3d",
+  "rotate",
+  "scale",
+  "scalex",
+  "scaley",
+  "matrix",
+  "skew",
+  "skewx",
+  "skewy",
+  "cubic-bezier",
+  "steps",
+  "drop-shadow",
+  "brightness",
+  "url",
+]);
+/** A character of a CSS identifier (escapes already decoded). */
+const CSS_IDENT_CHAR_RE = /[-\w\u0080-\uffff]/;
+const FRAGMENT_URL_ARG_RE = /^\s*['"]?\s*#/;
 
 const decodeCssForCheck = (raw: string): string =>
   raw.replace(CSS_COMMENT_RE, "").replace(CSS_ESCAPE_RE, (_match, hex?: string, ch?: string) => {
@@ -57,10 +93,42 @@ const decodeCssForCheck = (raw: string): string =>
     return ch ?? "";
   });
 
+/** The function a `(` calls: the identifier written right before it ("" for a bare parenthesis). */
+const cssFunctionNameBefore = (css: string, open: number): string => {
+  let start = open;
+  while (start > 0 && CSS_IDENT_CHAR_RE.test(css[start - 1]!)) start--;
+  return css.slice(start, open).toLowerCase();
+};
+
+/**
+ * Whether CSS text could reach outside the diagram: it calls a function not on the allowlist
+ * (nested calls included), or a `url()` naming anything but a `#fragment`. Comments and escapes
+ * are decoded first, so an escaped or commented-apart `url(` is read as the browser reads it.
+ */
 const hasDangerousCss = (raw: string): boolean => {
   const normalized = decodeCssForCheck(raw);
-  return DANGEROUS_STYLE_URL_RE.test(normalized) || DANGEROUS_STYLE_EXPR_RE.test(normalized);
+  if (DANGEROUS_STYLE_EXPR_RE.test(normalized)) return true;
+  for (let open = normalized.indexOf("("); open !== -1; open = normalized.indexOf("(", open + 1)) {
+    const name = cssFunctionNameBefore(normalized, open);
+    if (name === "") continue;
+    if (!ALLOWED_CSS_FUNCTIONS.has(name)) return true;
+    if (name === "url" && !FRAGMENT_URL_ARG_RE.test(normalized.slice(open + 1))) return true;
+  }
+  return false;
 };
+
+/** HTML attributes that fetch what they name; no diagram needs one. */
+const FETCHING_HTML_ATTRS = [
+  "background",
+  "poster",
+  "srcset",
+  "lowsrc",
+  "dynsrc",
+  "ping",
+  "action",
+  "formaction",
+  "data",
+];
 
 const getSvgPurify = (): DOMPurifyInstance => {
   if (svgPurify) return svgPurify;
@@ -90,9 +158,14 @@ const getSvgPurify = (): DOMPurifyInstance => {
           }
         }
       }
-      const style = node.getAttribute("style");
-      if (style !== null && hasDangerousCss(style)) {
-        node.removeAttribute("style");
+      // `style` and the presentation attributes (`fill`, `filter`, `mask`, `clip-path`,
+      // `marker-end`, …) are read as CSS, so each is held to the same allowlist. The URL
+      // attributes above keep their own rules; `aria-*` text is never read as CSS.
+      // A snapshot: removing from the live attribute map while walking it would skip the next.
+      for (const { name, value } of Array.from(node.attributes)) {
+        if (name === "href" || name === "xlink:href" || name === "src") continue;
+        if (name.startsWith("aria-") || !value.includes("(")) continue;
+        if (hasDangerousCss(value)) node.removeAttribute(name);
       }
     });
   }
@@ -141,7 +214,7 @@ const SVG_SANITIZE_CONFIG: Config = {
     "onblur",
     "onmouseenter",
     "onmouseleave",
-    "formaction",
+    ...FETCHING_HTML_ATTRS,
     "xlink:actuate",
     "xlink:show",
     "xlink:role",
@@ -329,8 +402,14 @@ export const sanitizeMermaidSvg = (svg: string): string => {
 
   const host = document.createElement("div");
   host.innerHTML = purified;
-  const rootSvg = host.querySelector("svg");
-  if (!rootSvg) return purified;
+  // The frame's answer is untrusted: anything but exactly one <svg> (whitespace around it aside)
+  // is refused, so no other markup reaches the page or the cache.
+  const rootSvg = host.firstElementChild;
+  const onlySvg =
+    host.childElementCount === 1 &&
+    rootSvg instanceof SVGSVGElement &&
+    [...host.childNodes].every((node) => node === rootSvg || !node.textContent?.trim());
+  if (!onlySvg) return "";
 
   const styleEls = host.querySelectorAll("style");
   if (styleEls.length === 0) return host.innerHTML;
@@ -447,7 +526,7 @@ const readCssVar = (name: string, fallback: string): string => {
   return value || fallback;
 };
 
-const buildThemeVariables = (effective: EffectiveTheme): Record<string, unknown> => {
+export const buildThemeVariables = (effective: EffectiveTheme): FrameThemeVariables => {
   const isDark = effective === "dark";
   const bg = readCssVar("--bg", isDark ? "#0d1117" : "#ffffff");
   const bgSunken = readCssVar("--bg-sunken", isDark ? "#161b22" : "#f6f8fa");
@@ -505,24 +584,6 @@ const buildThemeVariables = (effective: EffectiveTheme): Record<string, unknown>
   };
 };
 
-let mermaidPromise: Promise<MermaidModule> | null = null;
-
-const loadMermaid = (): Promise<MermaidModule> => {
-  if (!mermaidPromise) {
-    mermaidPromise = import("mermaid")
-      .then((mod) => {
-        const api = (mod.default ?? mod) as MermaidModule;
-        return api;
-      })
-      .catch((err) => {
-        // Allow retry if a transient dynamic import failure occurred.
-        mermaidPromise = null;
-        throw err;
-      });
-  }
-  return mermaidPromise;
-};
-
 const svgCache = new Map<string, string>();
 const cacheKeyFor = (source: string, theme: MermaidThemeKey): string =>
   `${theme.effective}:${theme.family}\0${source}`;
@@ -549,21 +610,18 @@ const putCachedMermaidSvg = (source: string, theme: MermaidThemeKey, svg: string
 
 export const clearMermaidCache = (): void => {
   svgCache.clear();
-  lastInitializedThemeKey = null;
 };
 
-let renderSeq = 0;
 let renderQueue: Promise<unknown> = Promise.resolve();
-let lastInitializedThemeKey: string | null = null;
 
 /**
  * Renders a Mermaid diagram to sanitized SVG markup.
  *
- * - Lazy-loads `mermaid` on first call (zero bundle cost when unused).
- * - Serializes `initialize` + `render` so concurrent renders with different
- *   themes cannot race on Mermaid's global config.
+ * - Renders in the isolated render frame (`mermaidFrame.ts`), which reaches no network, one
+ *   diagram at a time (Mermaid's config is global to the frame).
  * - Caches results in a bounded LRU keyed by `(effectiveTheme, family, source)`.
- * - Runs Mermaid with `securityLevel: "strict"` and post-sanitizes with DOMPurify.
+ * - The frame runs Mermaid with `securityLevel: "strict"`; its SVG is untrusted here, and is
+ *   sanitized with DOMPurify before anything shows it.
  */
 export const renderMermaidDiagram = (source: string, theme: MermaidThemeKey): Promise<string> => {
   const trimmed = source.trim();
@@ -576,61 +634,21 @@ export const renderMermaidDiagram = (source: string, theme: MermaidThemeKey): Pr
   }
 
   // Capture CSS custom property values synchronously at schedule time so a
-  // theme/family switch occurring while `import("mermaid")` or an earlier
-  // queued render is in flight cannot contaminate this theme's cache entry.
+  // theme/family switch occurring while the frame or an earlier queued render
+  // is in flight cannot contaminate this theme's cache entry.
   const themeVariables = buildThemeVariables(theme.effective);
-  const themeSig = JSON.stringify([theme.effective, theme.family, themeVariables]);
 
   const task = renderQueue.then(async (): Promise<string> => {
     const again = getCachedMermaidSvg(trimmed, theme);
     if (again !== null) return again;
 
-    const mermaid = await loadMermaid();
-    if (lastInitializedThemeKey !== themeSig) {
-      mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: "strict",
-        suppressErrorRendering: true,
-        theme: "base",
-        themeVariables,
-      });
-      lastInitializedThemeKey = themeSig;
+    const svg = await renderInFrame(trimmed, themeVariables);
+    const clean = sanitizeMermaidSvg(svg);
+    if (!clean.trim()) {
+      throw new Error("Mermaid rendered empty output");
     }
-
-    const id = `purr-mermaid-${++renderSeq}`;
-    // Render inside an out-of-flow fixed container so Mermaid's temporary
-    // measurement DOM never appends into document.body flow and causes a
-    // full-UI layout jump when an uncached diagram renders.
-    let scratch: HTMLDivElement | null = null;
-    if (typeof document !== "undefined" && document.body) {
-      scratch = document.createElement("div");
-      scratch.setAttribute("aria-hidden", "true");
-      scratch.style.position = "fixed";
-      scratch.style.left = "-100000px";
-      scratch.style.top = "0";
-      scratch.style.visibility = "hidden";
-      scratch.style.pointerEvents = "none";
-      scratch.style.overflow = "hidden";
-      document.body.append(scratch);
-    }
-    try {
-      const { svg } = scratch
-        ? await mermaid.render(id, trimmed, scratch)
-        : await mermaid.render(id, trimmed);
-      const clean = sanitizeMermaidSvg(svg);
-      if (!clean.trim()) {
-        throw new Error("Mermaid rendered empty output");
-      }
-      putCachedMermaidSvg(trimmed, theme, clean);
-      return clean;
-    } finally {
-      scratch?.remove();
-      // Mermaid can leave an orphaned element in document.body on parse failure.
-      if (typeof document !== "undefined") {
-        document.getElementById(id)?.remove();
-        document.getElementById(`d${id}`)?.remove();
-      }
-    }
+    putCachedMermaidSvg(trimmed, theme, clean);
+    return clean;
   });
 
   // Keep the queue advancing even if this render fails.
