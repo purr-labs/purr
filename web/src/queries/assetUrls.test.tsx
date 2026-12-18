@@ -327,6 +327,23 @@ describe("a comment's images", () => {
     expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
   });
 
+  it("offer no Load for a failed camo image: it fails as on GitHub, never loaded as written", async () => {
+    const TRACKER = "https://tracker.example/p.png";
+    server((url) =>
+      url === TRACKER ? { kind: "minted", url: "/api/pr/L1/asset/camo" } : byKind(url),
+    );
+    renderWithData(<CommentBody source="published" text={`![p](${TRACKER})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(screen.getByText(/Failed to load image "p"/)).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Load" })).toBeNull();
+    expect(images().some((img) => img.getAttribute("src") === TRACKER)).toBe(false);
+  });
+
   it("load a failed minted image again once when its re-mint answers the same URL, then show it as failed", async () => {
     const net = server(byKind, { deterministic: true });
     renderWithData(
