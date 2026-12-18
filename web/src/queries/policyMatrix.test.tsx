@@ -370,7 +370,10 @@ const entries: PolicyEntry[] = [
   },
   { name: "userProfileQuery", scoped: (scope) => userProfileQuery(scope, "user") },
   { name: "mentionableQuery", def: mentionableQuery(fixtureRef, "user") },
-  { name: "assetUrlsQuery", def: assetUrlsQuery(fixtureRef, "i1", ["https://x.test/a.png"]) },
+  {
+    name: "assetUrlsQuery",
+    def: assetUrlsQuery(fixtureRef, "i1", ["https://x.test/a.png"], "published"),
+  },
   { name: "globalAssetUrlsQuery", def: globalAssetUrlsQuery(["https://x.test/a.png"]) },
   { name: "mergeBoxQuery", def: mergeBoxQuery(fixtureRef) },
   { name: "mergeOperationsQuery", def: mergeOperationsQuery(fixtureRef) },

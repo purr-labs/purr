@@ -228,7 +228,9 @@ describe("a strip with a GitHub PR and a local change, relaunched", () => {
       w.queryClient.fetchQuery(w.userProfileQuery(w.prReadScope(localRef), "hubot")),
     ).resolves.toBeNull();
     await expect(
-      w.queryClient.fetchQuery(w.assetUrlsQuery(localRef, "", ["https://example.com/a.png"])),
+      w.queryClient.fetchQuery(
+        w.assetUrlsQuery(localRef, "", ["https://example.com/a.png"], "published"),
+      ),
     ).resolves.toEqual([{ kind: "direct" }]);
     expect(await w.acting.ensureActing(localRef)).toBeNull();
 

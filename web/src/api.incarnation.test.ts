@@ -337,7 +337,9 @@ describe("a rebind retires what the old binding read", () => {
     await ensureActing(ref);
     const scope = prReadScope(ref);
     const profile = userProfileKey(scope, "octo", "rev-work");
-    const minted = assetUrlsKey(ref, "i1", ["https://github.com/user-attachments/assets/x"]);
+    const minted = assetUrlsKey(ref, "i1", "published", [
+      "https://github.com/user-attachments/assets/x",
+    ]);
     const older = ["pr", prKey(ref), "session", "account:rev-old"];
     const other = ["pr", "test:L2", "session", "account:rev-old"];
     queryClient.setQueryData(profile, { login: "octo", name: "As A" });

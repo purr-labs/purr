@@ -3127,6 +3127,8 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
           }),
     [isWaitingForBlobs, file, baseText, headText, sideContext, revs.left, revs.right, theme],
     incarnation,
+    // Files at the change's revisions, read back from where it lives.
+    "published",
   );
   const model = mintedModel.rendered;
 

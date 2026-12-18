@@ -182,10 +182,13 @@ export const applyPendingReviewEdits = (
           .filter((thread) => thread.comments.length > 0),
       };
     } else if (edit.kind === "comment-change") {
+      // An edited body is purr's until GitHub reads it back (`bodyUnconfirmed`: `contentSource.ts`).
       const change = <T extends { id: string; body: string }>(items: T[]): T[] =>
         edit.body === undefined
           ? items.filter((item) => item.id !== edit.id)
-          : items.map((item) => (item.id === edit.id ? { ...item, body: edit.body! } : item));
+          : items.map((item) =>
+              item.id === edit.id ? { ...item, body: edit.body!, bodyUnconfirmed: true } : item,
+            );
       displayed = {
         ...displayed,
         conversation: change(displayed.conversation),
@@ -194,7 +197,7 @@ export const applyPendingReviewEdits = (
             ? displayed.timeline
             : displayed.timeline.map((event) =>
                 event.type === "review" && event.id === edit.id
-                  ? { ...event, body: edit.body! }
+                  ? { ...event, body: edit.body!, bodyUnconfirmed: true as const }
                   : event,
               ),
         threads: displayed.threads

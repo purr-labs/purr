@@ -42,6 +42,7 @@ interface Minting {
   path: string;
   incarnation: string;
   urls: string[];
+  source?: string;
 }
 
 /**
@@ -69,6 +70,7 @@ const server = (
         const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
           incarnation: string;
           urls: string[];
+          source?: string;
         };
         mints.push({ path, ...body });
         accounts.push(new Headers(init?.headers).get("x-purr-account"));
@@ -160,6 +162,7 @@ describe("a comment's images", () => {
     const net = server(byKind);
     renderWithData(
       <CommentBody
+        source="published"
         text={`![a](${ATTACHMENT}) ![b](${EXTERNAL}) ![c](${LEGACY})`}
         incarnation="i1"
       />,
@@ -176,6 +179,7 @@ describe("a comment's images", () => {
         path: "/api/pr/L1/asset-urls",
         incarnation: "i1",
         urls: [ATTACHMENT, EXTERNAL, `${window.location.origin}${LEGACY}`],
+        source: "published",
       },
     ]);
     expect(net.requests.some((path) => path.includes("/api/asset-proxy"))).toBe(false);
@@ -187,6 +191,7 @@ describe("a comment's images", () => {
     const net = server(byKind);
     renderWithData(
       <CommentBody
+        source="published"
         text={`<picture><source media="(prefers-color-scheme: dark)" srcset="${EXTERNAL} 1x, ${dark} 2x"><source media="(prefers-color-scheme: light)" srcset="${light}"><img src="${light}" alt="logo"></picture>`}
         incarnation="i1"
       />,
@@ -203,22 +208,54 @@ describe("a comment's images", () => {
     expect(net.mints[0]?.urls).toEqual([EXTERNAL, dark, light]);
   });
 
+  it("keep a published comment's images through an unconfirmed edit GitHub already has every image of", async () => {
+    const CAMO = "https://tracker.example/p.png";
+    const net = server(
+      (url) => (url === CAMO ? { kind: "minted", url: "/api/pr/L1/asset/camo" } : byKind(url)),
+      { deterministic: true },
+    );
+    const text = (box: string, more = ""): string => `- [${box}] done\n\n![p](${CAMO})${more}`;
+    const view = renderWithData(
+      <CommentBody source="published" text={text(" ")} incarnation="i1" />,
+      { client: freshClient() },
+    );
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toBe("/api/pr/L1/asset/camo"));
+    // A ticked task: the same images, unconfirmed. They stay as they were, asked for nothing.
+    view.rerender(<CommentBody source="unpublished" text={text("x")} incarnation="i1" />);
+    expect(images()[0]?.getAttribute("src")).toBe("/api/pr/L1/asset/camo");
+    // An edit adding an image GitHub doesn't have: the block is asked for as unpublished.
+    const added = " ![q](https://tracker.example/q.png)";
+    view.rerender(<CommentBody source="unpublished" text={text("x", added)} incarnation="i1" />);
+    await waitFor(() => expect(net.mints).toHaveLength(2));
+    expect(net.mints.map((m) => m.source)).toEqual(["published", "unpublished"]);
+  });
+
   it("read under another incarnation mints again under it", async () => {
     const net = server(byKind);
     const client = freshClient();
-    const view = renderWithData(<CommentBody text={`![a](${ATTACHMENT})`} incarnation="i1" />, {
-      client,
-    });
+    const view = renderWithData(
+      <CommentBody source="published" text={`![a](${ATTACHMENT})`} incarnation="i1" />,
+      {
+        client,
+      },
+    );
     await waitFor(() => expect(net.mints).toHaveLength(1));
-    view.rerender(<CommentBody text={`![a](${ATTACHMENT})`} incarnation="i2" />);
+    view.rerender(<CommentBody source="published" text={`![a](${ATTACHMENT})`} incarnation="i2" />);
     await waitFor(() => expect(net.mints.map((m) => m.incarnation)).toEqual(["i1", "i2"]));
   });
 
   it("of a change no account serves are judged too, and never minted", async () => {
     const net = server((url) => (url === EXTERNAL ? { kind: "direct" } : { kind: "blocked" }));
-    renderWithData(<CommentBody text={`![b](${EXTERNAL}) ![c](${LEGACY})`} incarnation={null} />, {
-      client: freshClient(),
-    });
+    renderWithData(
+      <CommentBody
+        source="published"
+        text={`![b](${EXTERNAL}) ![c](${LEGACY})`}
+        incarnation={null}
+      />,
+      {
+        client: freshClient(),
+      },
+    );
     await waitFor(() => expect(images()[0]?.getAttribute("src")).toBe(EXTERNAL));
     expect(images()[1]?.hasAttribute("src")).toBe(false);
     expect(net.mints[0]?.incarnation).toBe("");
@@ -230,7 +267,11 @@ describe("a comment's images", () => {
     const net = server((url) => (url === EXTERNAL ? { kind: "direct" } : { kind: "blocked" }));
     renderWithData(
       <ReadScopeProvider scope={GLOBAL_READ_SCOPE}>
-        <CommentBody text={`![b](${EXTERNAL}) ![a](${ATTACHMENT})`} incarnation={null} />
+        <CommentBody
+          source="published"
+          text={`![b](${EXTERNAL}) ![a](${ATTACHMENT})`}
+          incarnation={null}
+        />
       </ReadScopeProvider>,
       { client: freshClient() },
     );
@@ -245,16 +286,19 @@ describe("a comment's images", () => {
 
   it("are not asked for while the content's incarnation is unknown", () => {
     const net = server(byKind);
-    renderWithData(<CommentBody text={`![a](${ATTACHMENT})`} incarnation={undefined} />, {
-      client: freshClient(),
-    });
+    renderWithData(
+      <CommentBody source="published" text={`![a](${ATTACHMENT})`} incarnation={undefined} />,
+      {
+        client: freshClient(),
+      },
+    );
     expect(images()[0]?.hasAttribute("src")).toBe(false);
     expect(net.mints).toEqual([]);
   });
 
   it("read a relative image from the change's head, under the content's incarnation", () => {
     const net = server(byKind);
-    renderWithData(<CommentBody text="![r](./docs/r.png)" incarnation="i1" />, {
+    renderWithData(<CommentBody source="published" text="![r](./docs/r.png)" incarnation="i1" />, {
       client: freshClient(),
     });
     expect(images()[0]?.getAttribute("src")).toBe(
@@ -265,9 +309,12 @@ describe("a comment's images", () => {
 
   it("ask for a failed minted image once more, then show it as failed", async () => {
     const net = server(byKind);
-    renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
-      client: freshClient(),
-    });
+    renderWithData(
+      <CommentBody source="published" text={`![shot](${ATTACHMENT})`} incarnation="i1" />,
+      {
+        client: freshClient(),
+      },
+    );
     await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
     fireEvent.error(images()[0]!);
     await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
@@ -280,11 +327,31 @@ describe("a comment's images", () => {
     expect(screen.getByText(/Failed to load image "shot"/)).toBeTruthy();
   });
 
-  it("load a failed minted image again once when its re-mint answers the same URL, then show it as failed", async () => {
-    const net = server(byKind, { deterministic: true });
-    renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
+  it("offer no Load for a failed camo image: it fails as on GitHub, never loaded as written", async () => {
+    const TRACKER = "https://tracker.example/p.png";
+    server((url) =>
+      url === TRACKER ? { kind: "minted", url: "/api/pr/L1/asset/camo" } : byKind(url),
+    );
+    renderWithData(<CommentBody source="published" text={`![p](${TRACKER})`} incarnation="i1" />, {
       client: freshClient(),
     });
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
+    fireEvent.error(images()[0]!);
+    await waitFor(() => expect(screen.getByText(/Failed to load image "p"/)).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Load" })).toBeNull();
+    expect(images().some((img) => img.getAttribute("src") === TRACKER)).toBe(false);
+  });
+
+  it("load a failed minted image again once when its re-mint answers the same URL, then show it as failed", async () => {
+    const net = server(byKind, { deterministic: true });
+    renderWithData(
+      <CommentBody source="published" text={`![shot](${ATTACHMENT})`} incarnation="i1" />,
+      {
+        client: freshClient(),
+      },
+    );
     await waitFor(() => expect(images()[0]?.hasAttribute("src")).toBe(true));
     const failed = images()[0]!;
     const src = failed.getAttribute("src");
@@ -309,7 +376,11 @@ describe("a comment's images", () => {
     const second = `${ATTACHMENT}-two`;
     const net = server(byKind, { deterministic: true });
     renderWithData(
-      <CommentBody text={`![one](${ATTACHMENT}) ![two](${second})`} incarnation="i1" />,
+      <CommentBody
+        source="published"
+        text={`![one](${ATTACHMENT}) ![two](${second})`}
+        incarnation="i1"
+      />,
       { client: freshClient() },
     );
     await waitFor(() => expect(images().every((img) => img.hasAttribute("src"))).toBe(true));
@@ -337,13 +408,18 @@ describe("a comment's images", () => {
 
   it("give an image read under a new incarnation its own re-mint again", async () => {
     const net = server(byKind);
-    const view = renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
-      client: freshClient(),
-    });
+    const view = renderWithData(
+      <CommentBody source="published" text={`![shot](${ATTACHMENT})`} incarnation="i1" />,
+      {
+        client: freshClient(),
+      },
+    );
     await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=1"));
     fireEvent.error(images()[0]!);
     await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=2"));
-    view.rerender(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i2" />);
+    view.rerender(
+      <CommentBody source="published" text={`![shot](${ATTACHMENT})`} incarnation="i2" />,
+    );
     await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=3"));
     fireEvent.error(images()[0]!);
     await waitFor(() => expect(images()[0]?.getAttribute("src")).toContain("?n=4"));
@@ -356,15 +432,24 @@ describe("a comment's images", () => {
     // is built anew under the same mint, which must not hand the image a second re-mint.
     // Signing is deterministic, as the server's: the re-mint answers the same URL.
     const net = server(byKind, { deterministic: true });
-    const view = renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
-      client: freshClient(),
-    });
+    const view = renderWithData(
+      <CommentBody source="published" text={`![shot](${ATTACHMENT})`} incarnation="i1" />,
+      {
+        client: freshClient(),
+      },
+    );
     await waitFor(() => expect(images()[0]?.hasAttribute("src")).toBe(true));
     const failed = images()[0]!;
     fireEvent.error(failed);
     await waitFor(() => expect(net.mints).toHaveLength(2));
     await waitFor(() => expect(images()[0]).not.toBe(failed));
-    view.rerender(<CommentBody text={`![shot](${ATTACHMENT})\n\nThe rest.`} incarnation="i1" />);
+    view.rerender(
+      <CommentBody
+        source="published"
+        text={`![shot](${ATTACHMENT})\n\nThe rest.`}
+        incarnation="i1"
+      />,
+    );
     await waitFor(() => expect(screen.getByText("The rest.")).toBeTruthy());
     fireEvent.error(images()[0]!);
     await act(async () => {
@@ -376,9 +461,12 @@ describe("a comment's images", () => {
 
   it("load a failed minted image again only once, even before its re-mint answers", async () => {
     const net = server(byKind, { deterministic: true });
-    renderWithData(<CommentBody text={`![shot](${ATTACHMENT})`} incarnation="i1" />, {
-      client: freshClient(),
-    });
+    renderWithData(
+      <CommentBody source="published" text={`![shot](${ATTACHMENT})`} incarnation="i1" />,
+      {
+        client: freshClient(),
+      },
+    );
     await waitFor(() => expect(images()[0]?.hasAttribute("src")).toBe(true));
     fireEvent.error(images()[0]!);
     fireEvent.error(images()[0]!);
@@ -427,7 +515,7 @@ describe("minting", () => {
         }),
       );
       await expect(
-        queryClient.fetchQuery(assetUrlsQuery(ref, "i1", [ATTACHMENT])),
+        queryClient.fetchQuery(assetUrlsQuery(ref, "i1", [ATTACHMENT], "published")),
       ).rejects.toMatchObject({ code: "binding-gone" });
       await waitFor(() => expect(calls).toContain("/api/pr/test%3AL9/acting"));
     } finally {
@@ -467,6 +555,8 @@ describe("a draft's preview", () => {
       expect(net.mints[0]).toMatchObject({
         path: "/api/pr/test%3AL2/asset-urls",
         incarnation: "i7",
+        // A draft is never sent to GitHub to render.
+        source: "unpublished",
       });
     } finally {
       uninstall();
@@ -489,6 +579,7 @@ describe("a render is settled", () => {
       (resolve) => srcs.map((src) => shown(resolve(src))).join(" "),
       [srcs.join(" ")],
       incarnation,
+      "published",
     );
     return <output data-settled={String(settled)}>{rendered}</output>;
   };
@@ -545,7 +636,7 @@ describe("held images", () => {
 
   it("a held image renders source-less with its marker", async () => {
     const net = server(byKind);
-    renderWithData(<CommentBody text={`![t](${HELD})`} incarnation="i1" />, {
+    renderWithData(<CommentBody source="published" text={`![t](${HELD})`} incarnation="i1" />, {
       client: freshClient(),
     });
     await waitFor(() => expect(net.mints).toHaveLength(1));
@@ -570,6 +661,7 @@ describe("held images", () => {
       (resolve) => markdown(text, undefined, resolve).html,
       [text, salt],
       incarnation,
+      "published",
     );
     return (
       <section data-testid={id}>
@@ -721,7 +813,12 @@ describe("held images", () => {
     );
     let retry: (() => void) | null = null;
     const Failing = (): React.ReactNode => {
-      const { images: held } = useMintedRender((resolve) => resolve(HELD), [HELD], "i1");
+      const { images: held } = useMintedRender(
+        (resolve) => resolve(HELD),
+        [HELD],
+        "i1",
+        "published",
+      );
       retry = held.retryDispositions;
       return <output>{[...held.byKey].map(([k, v]) => `${k}=${v.url}|${String(v.host)}`)}</output>;
     };

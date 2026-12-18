@@ -120,10 +120,15 @@ describe("held images on every surface", () => {
     };
     const Editor = (): ReactNode => <MarkdownEditor defaultValue={`![t](${HELD})`} />;
     const surfaces: [string, ReactNode, () => void][] = [
-      ["comment", <CommentBody text={`![t](${HELD})`} incarnation={null} />, () => {}],
+      [
+        "comment",
+        <CommentBody source="published" text={`![t](${HELD})`} incarnation={null} />,
+        () => {},
+      ],
       [
         "suggestion prose",
         <SuggestionBody
+          source="published"
           incarnation={null}
           text={`![t](${HELD})\n\`\`\`suggestion\nz\n\`\`\``}
           anchor={{ lines: ["y"], firstLine: 1 }}
@@ -159,7 +164,11 @@ describe("held images on every surface", () => {
       global(
         // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- a spy
         <div onClick={outer}>
-          <CommentBody text={`[![x](${HELD})](https://elsewhere.example)`} incarnation={null} />
+          <CommentBody
+            source="published"
+            text={`[![x](${HELD})](https://elsewhere.example)`}
+            incarnation={null}
+          />
         </div>,
       ),
       { client: freshClient() },
@@ -176,9 +185,12 @@ describe("held images on every surface", () => {
 
   it("Load replaces the notice with the image", async () => {
     server();
-    renderWithData(global(<CommentBody text={`![t](${HELD})`} incarnation={null} />), {
-      client: freshClient(),
-    });
+    renderWithData(
+      global(<CommentBody source="published" text={`![t](${HELD})`} incarnation={null} />),
+      {
+        client: freshClient(),
+      },
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Load" }));
     await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).toBe(HELD));
     expect(screen.queryByText("Image from tracker.example")).toBeNull();
@@ -196,7 +208,7 @@ describe("held images on every surface", () => {
     ],
   ])("offers the held candidate beside %s, and loads it", async (_what, text) => {
     server();
-    renderWithData(global(<CommentBody text={text} incarnation={null} />), {
+    renderWithData(global(<CommentBody source="published" text={text} incarnation={null} />), {
       client: freshClient(),
     });
     fireEvent.click(await screen.findByRole("button", { name: "Load" }));
@@ -208,9 +220,12 @@ describe("held images on every surface", () => {
 
   it("a failed dispositions request shows Retry, and Retry asks again", async () => {
     const net = server(403);
-    renderWithData(global(<CommentBody text={`![t](${HELD})`} incarnation={null} />), {
-      client: freshClient(),
-    });
+    renderWithData(
+      global(<CommentBody source="published" text={`![t](${HELD})`} incarnation={null} />),
+      {
+        client: freshClient(),
+      },
+    );
     expect(await screen.findByText("Image unavailable")).toBeTruthy();
     const before = net.asked();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -221,6 +236,7 @@ describe("held images on every surface", () => {
     server();
     renderWithData(
       <SuggestionBody
+        source="published"
         incarnation="i1"
         text={`![shot](${ATTACHMENT})\n\`\`\`suggestion\nz\n\`\`\``}
         anchor={{ lines: ["y"], firstLine: 1 }}

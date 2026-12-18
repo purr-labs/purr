@@ -418,6 +418,8 @@ const CheckRunDetails = ({
       markdownBlock(content, footnoteDocId, resolveMentionUrl, resolveImageUrl, undefined, webUrl),
     [content, footnoteDocId, resolveMentionUrl, webUrl],
     incarnation,
+    // A check run's details, read back from GitHub.
+    "published",
   );
   const { rendered } = minted;
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);

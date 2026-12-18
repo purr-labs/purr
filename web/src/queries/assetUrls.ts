@@ -13,7 +13,9 @@ import {
   MAX_ASSET_URLS,
   prApiPath,
   type AssetUrlDisposition,
+  type AssetUrlsBody,
   type AssetUrlsPayload,
+  type ContentSource,
   type GlobalAssetUrlsBody,
   type PrLocated,
 } from "@purr/api-types";
@@ -54,11 +56,12 @@ export const assetUrlsQuery = (
   pr: PrLocated,
   incarnation: string,
   urls: readonly string[],
+  source: ContentSource,
 ): QueryDef<AssetUrlDisposition[]> =>
   defineQuery<AssetUrlDisposition[]>({
     class: "resolution",
     account: "local",
-    queryKey: assetUrlsKey(pr, incarnation, urls),
+    queryKey: assetUrlsKey(pr, incarnation, source, urls),
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: async ({ signal }) => {
       const dispositions: AssetUrlDisposition[] = [];
@@ -66,7 +69,11 @@ export const assetUrlsQuery = (
         for (let at = 0; at < urls.length; at += MAX_ASSET_URLS) {
           const answer = await api<AssetUrlsPayload>(`${prApiPath(pr)}/asset-urls`, {
             method: "POST",
-            body: JSON.stringify({ incarnation, urls: urls.slice(at, at + MAX_ASSET_URLS) }),
+            body: JSON.stringify({
+              incarnation,
+              urls: urls.slice(at, at + MAX_ASSET_URLS),
+              source,
+            } satisfies AssetUrlsBody),
             signal,
           });
           dispositions.push(...answer.urls);
@@ -112,7 +119,7 @@ export const globalAssetUrlsQuery = (urls: readonly string[]): QueryDef<AssetUrl
 type DispositionsQuery = UseQueryOptions<AssetUrlDisposition[]>;
 
 const NO_DISPOSITIONS: DispositionsQuery = {
-  queryKey: assetUrlsKey("none", "", []),
+  queryKey: assetUrlsKey("none", "", "unpublished", []),
   enabled: false,
   queryFn: (): Promise<AssetUrlDisposition[]> => Promise.reject(new Error("nothing to mint")),
 };
@@ -201,12 +208,14 @@ const NO_KEYS: ReadonlySet<string> = new Set();
  * (`globalAssetUrlsQuery`), and none is minted. Content with no judged image renders once and
  * asks nothing.
  * `incarnation` is the content's (`ContentIncarnation`, or the PR's current one for text
- * not read from the server); undefined while unknown, when judged images wait.
+ * not read from the server); undefined while unknown, when judged images wait. `source` says
+ * whether GitHub already has the content as shown (`ContentSource`).
  */
 export const useMintedRender = <T>(
   render: (resolve: ImageResolve) => T,
   deps: DependencyList,
   incarnation: string | null | undefined,
+  source: ContentSource,
 ): MintedRender<T> => {
   const scope = useReadScope();
   const client = useQueryClient();
@@ -233,14 +242,27 @@ export const useMintedRender = <T>(
   const minting = pr !== null && incarnation !== undefined && first.urls.length > 0;
   // With no change to read as, nothing is minted: the server judges the URLs for none.
   const judging = minting || (pr === null && first.urls.length > 0);
+  const mint = minting ? `${prKey(pr)}\n${incarnation ?? ""}` : null;
+  // The URLs this block has shown as published content, under this mint. An unconfirmed edit (a
+  // ticked task, a saved edit not yet read back) whose images all were is still asked for as
+  // published: GitHub already has every one of them, and its images stay as they were.
+  const [published, setPublished] = useState<{ mint: string; urls: ReadonlySet<string> } | null>(
+    null,
+  );
+  const known = published?.mint === mint ? published.urls : NO_KEYS;
+  if (mint !== null && source === "published" && first.urls.some((url) => !known.has(url))) {
+    setPublished({ mint, urls: new Set([...known, ...first.urls]) });
+  }
+  const asked: ContentSource =
+    source === "published" || first.urls.every((url) => known.has(url)) ? "published" : source;
   const query = useMemo(
     (): DispositionsQuery =>
       minting
-        ? assetUrlsQuery(pr, incarnation ?? "", first.urls)
+        ? assetUrlsQuery(pr, incarnation ?? "", first.urls, asked)
         : judging
           ? globalAssetUrlsQuery(first.urls)
           : NO_DISPOSITIONS,
-    [minting, judging, pr, incarnation, first.urls],
+    [minting, judging, pr, incarnation, first.urls, asked],
   );
   const { data: dispositions, isError } = useQuery(query);
   // Unjudged when the change's incarnation is not known yet: those images still wait.
@@ -293,7 +315,6 @@ export const useMintedRender = <T>(
   // query, so a remount starts afresh too: an image that stays broken costs one asset-urls read
   // per mount that shows it (a virtualized comment row, each time it scrolls back in), never a
   // loop, since each mount re-mints it at most once.
-  const mint = minting ? `${prKey(pr)}\n${incarnation ?? ""}` : null;
   const reminted = useRef<{ mint: string | null; urls: Set<string> } | null>(null);
   const retryImage = useCallback(
     (src: string): boolean => {

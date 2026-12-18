@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { makeComment, makeConversationComment, makeReview, makeThread } from "../test/fixtures.tsx";
+import {
+  makeComment,
+  makeConversationComment,
+  makeReview,
+  makeThread,
+  makeTimelineReview,
+} from "../test/fixtures.tsx";
 import {
   applyPendingReviewEdits,
   isReviewEditConfirmed,
@@ -18,6 +24,23 @@ const reaction: PendingReviewEdit = {
 const resolve: PendingReviewEdit = { edit: { kind: "resolve", threadId: "t", resolved: true } };
 
 describe("pending review edits", () => {
+  it("marks a body a comment change replaced as unconfirmed, wherever it shows", () => {
+    const review = {
+      ...base,
+      conversation: [makeConversationComment({ id: "c" })],
+      timeline: [makeTimelineReview({ id: "c" })],
+    };
+    const shown = applyPendingReviewEdits(review, [
+      { edit: { kind: "comment-change", id: "c", body: "new" } },
+    ]);
+    expect(shown.conversation[0]?.bodyUnconfirmed).toBe(true);
+    expect(shown.threads[0]?.comments[0]?.bodyUnconfirmed).toBe(true);
+    const event = shown.timeline[0];
+    expect(event?.type === "review" && event.bodyUnconfirmed).toBe(true);
+    // Untouched content stays as GitHub has it.
+    expect(applyPendingReviewEdits(review, []).conversation[0]?.bodyUnconfirmed).toBeUndefined();
+  });
+
   it("keeps independent edits when another edit is removed", () => {
     const both = applyPendingReviewEdits(base, [reaction, resolve]);
     expect(both.threads[0]?.isResolved).toBe(true);

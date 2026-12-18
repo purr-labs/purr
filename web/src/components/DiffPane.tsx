@@ -1,4 +1,5 @@
 import { isTemporaryReviewComment } from "../lib/reviewEdits.ts";
+import { commentSource } from "../lib/contentSource.ts";
 /**
  * DiffPane — Main diff viewer for single-file and folder views.
  *
@@ -746,6 +747,7 @@ import type {
   CommentMode,
   CommentSeverity,
   CommitRefPayload,
+  ContentSource,
   DiffFile,
   DiffHunk,
   DiffLine,
@@ -1240,12 +1242,15 @@ const provenanceTitles = (
 export const CommentBody = ({
   text,
   incarnation,
+  source,
   url = null,
   onToggleTask,
 }: {
   text: string;
   /** The binding incarnation `text` was read under (`ContentIncarnation`). */
   incarnation: string | null | undefined;
+  /** Whether GitHub already has `text` as shown (`commentSource`). */
+  source: ContentSource;
   url?: string | null;
   /**
    * Saves `text` with one task-list item ticked or unticked (answering whether it saved).
@@ -1267,6 +1272,7 @@ export const CommentBody = ({
         <SuggestionBody
           text={text}
           incarnation={incarnation}
+          source={source}
           anchor={anchor}
           url={url}
           containerRef={containerRef}
@@ -1280,6 +1286,7 @@ export const CommentBody = ({
       <RenderedMarkdown
         text={text}
         incarnation={incarnation}
+        source={source}
         containerRef={containerRef}
         onToggleTask={onToggleTask}
         className="comment-body"
@@ -1824,6 +1831,7 @@ export const ThreadComment = ({
           <CommentBody
             text={comment.body}
             incarnation={incarnation}
+            source={commentSource(comment)}
             url={comment.pending ? null : comment.url}
             onToggleTask={
               comment.viewerCanUpdate

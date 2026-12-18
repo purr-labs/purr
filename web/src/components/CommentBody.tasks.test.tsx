@@ -20,7 +20,7 @@ afterEach(() => {
 
 describe("CommentBody task checkboxes", () => {
   it("stay disabled without onToggleTask", async () => {
-    renderWithData(<CommentBody text={TEXT} incarnation={null} />);
+    renderWithData(<CommentBody source="published" text={TEXT} incarnation={null} />);
     await waitFor(() => expect(boxes()).toHaveLength(2));
     expect(boxes().every((box) => box.disabled)).toBe(true);
   });
@@ -28,7 +28,9 @@ describe("CommentBody task checkboxes", () => {
   it("tick through onToggleTask, all disabled while it saves", async () => {
     const save = Promise.withResolvers<boolean>();
     const onToggleTask = vi.fn((_next: string) => save.promise);
-    renderWithData(<CommentBody text={TEXT} incarnation={null} onToggleTask={onToggleTask} />);
+    renderWithData(
+      <CommentBody source="published" text={TEXT} incarnation={null} onToggleTask={onToggleTask} />,
+    );
     await waitFor(() => expect(boxes().every((box) => !box.disabled)).toBe(true));
     fireEvent.click(boxes()[1]!);
     expect(onToggleTask).toHaveBeenCalledWith("- [ ] a\n- [x] b");
@@ -43,7 +45,9 @@ describe("CommentBody task checkboxes", () => {
 
   it("revert the tick and re-enable when the save fails", async () => {
     const onToggleTask = vi.fn(() => Promise.resolve(false));
-    renderWithData(<CommentBody text={TEXT} incarnation={null} onToggleTask={onToggleTask} />);
+    renderWithData(
+      <CommentBody source="published" text={TEXT} incarnation={null} onToggleTask={onToggleTask} />,
+    );
     await waitFor(() => expect(boxes().every((box) => !box.disabled)).toBe(true));
     fireEvent.click(boxes()[0]!);
     await waitFor(() => expect(boxes().every((box) => !box.disabled)).toBe(true));
@@ -52,7 +56,9 @@ describe("CommentBody task checkboxes", () => {
 
   it("revert the tick when the save throws", async () => {
     const onToggleTask = vi.fn(() => Promise.reject(new Error("offline")));
-    renderWithData(<CommentBody text={TEXT} incarnation={null} onToggleTask={onToggleTask} />);
+    renderWithData(
+      <CommentBody source="published" text={TEXT} incarnation={null} onToggleTask={onToggleTask} />,
+    );
     await waitFor(() => expect(boxes().every((box) => !box.disabled)).toBe(true));
     fireEvent.click(boxes()[0]!);
     await waitFor(() => expect(boxes().every((box) => !box.disabled)).toBe(true));

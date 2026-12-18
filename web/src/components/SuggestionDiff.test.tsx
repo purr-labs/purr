@@ -123,6 +123,7 @@ describe("SuggestionBody footnotes", () => {
   it("a footnote click in prose stays in the block: no hash change, the PR stays open", () => {
     renderWithData(
       <SuggestionBody
+        source="published"
         incarnation={null}
         text={"see[^1]\n\n[^1]: the note\n\n```suggestion\nconst better = 1;\n```"}
         anchor={{ lines: ["const worse = 1;"], firstLine: 1 }}
@@ -141,6 +142,7 @@ describe("SuggestionBody", () => {
   it("interleaves prose and the mini diff, in source order", () => {
     renderWithData(
       <SuggestionBody
+        source="published"
         incarnation={null}
         text={"nit: rename it\n\n```suggestion\nconst better = 1;\n```\n\nthanks!"}
         anchor={{ lines: ["const worse = 1;"], firstLine: 1 }}
@@ -167,6 +169,7 @@ describe("SuggestionBody", () => {
   it("renders a CRLF body (github.com's own) the same as an LF one", () => {
     renderWithData(
       <SuggestionBody
+        source="published"
         incarnation={null}
         text={"nit: rename it\r\n\r\n```suggestion\r\nconst better = 1;\r\n```"}
         anchor={{ lines: ["const worse = 1;"], firstLine: 1 }}
@@ -182,6 +185,7 @@ describe("SuggestionBody", () => {
   it("renders each of several suggestion blocks against the same anchored range", () => {
     renderWithData(
       <SuggestionBody
+        source="published"
         incarnation={null}
         text={"```suggestion\none\n```\nor:\n```suggestion\ntwo\n```"}
         anchor={{ lines: ["current"], firstLine: 1 }}
@@ -195,6 +199,7 @@ describe("SuggestionBody", () => {
   it("still renders prose markdown through the app's pipeline", () => {
     renderWithData(
       <SuggestionBody
+        source="published"
         incarnation={null}
         text={"see **this**\n```suggestion\nx\n```"}
         anchor={{ lines: ["y"], firstLine: 1 }}
@@ -209,6 +214,7 @@ describe("SuggestionBody", () => {
     // text in a `<td>` — an image marker inside the fence stays literal.
     renderWithData(
       <SuggestionBody
+        source="published"
         incarnation={null}
         text={"![shot](https://example.com/a.png)\n\n```suggestion\n![not an image](x.png)\n```"}
         anchor={{ lines: ["y"], firstLine: 1 }}
@@ -241,6 +247,7 @@ describe("SuggestionBody", () => {
 
     renderWithData(
       <SuggestionBody
+        source="published"
         incarnation={null}
         text={"```ts\nconst x = 1;\n```\n```suggestion\nz\n```"}
         anchor={{ lines: ["y"], firstLine: 1 }}
@@ -275,6 +282,7 @@ describe("SuggestionBody", () => {
       resetUi();
       const { unmount } = renderWithData(
         <SuggestionBody
+          source="published"
           incarnation={null}
           text={"cc @octocat, see cli/cli#9\n```suggestion\nz\n```"}
           anchor={{ lines: ["y"], firstLine: 1 }}
@@ -294,6 +302,7 @@ describe("SuggestionBody", () => {
     resetUi();
     renderWithData(
       <SuggestionBody
+        source="published"
         incarnation={null}
         text={"cc @claude\n```suggestion\nz\n```"}
         anchor={{ lines: ["y"], firstLine: 1 }}
@@ -562,6 +571,7 @@ describe("SuggestionDiff syntax highlighting", () => {
 
     renderWithData(
       <SuggestionBody
+        source="published"
         incarnation={null}
         text={`\`\`\`suggestion\n${hostileText}\n\`\`\``}
         anchor={{

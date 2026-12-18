@@ -363,6 +363,8 @@ export const MarkdownEditor = ({
         : { html: "", fences: EMPTY_FENCES },
     [isPlainPreview, liveText, footnoteDocId, resolveMentionUrl, repo, webUrl],
     incarnation,
+    // A draft: never sent to GitHub to render.
+    "unpublished",
   );
   const renderedPreview = mintedPreview.rendered;
   const previewHtml = useMemo(() => ({ __html: renderedPreview.html }), [renderedPreview.html]);
@@ -511,6 +513,7 @@ export const MarkdownEditor = ({
                 <SuggestionBody
                   text={liveText}
                   incarnation={incarnation}
+                  source="unpublished"
                   anchor={anchor}
                   className="comment-body"
                   delayMs={PREVIEW_HIGHLIGHT_DELAY_MS}
