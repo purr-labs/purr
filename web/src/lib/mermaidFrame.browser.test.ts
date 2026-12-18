@@ -87,7 +87,13 @@ const serve = async (
       res.writeHead(200, frame.headers);
       res.end(frame.html);
     } else if (url.pathname === "/framer") {
-      const target = `http://127.0.0.1:${url.searchParams.get("port")}${MERMAID_FRAME_PATH}`;
+      const port = Number(url.searchParams.get("port"));
+      if (!Number.isSafeInteger(port) || port <= 0 || port > 65_535) {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+      const target = `http://127.0.0.1:${port}${MERMAID_FRAME_PATH}`;
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(
         `<!doctype html><script>window.got = []; addEventListener("message", (e) => got.push(e.data));</script>` +

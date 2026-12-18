@@ -29,7 +29,9 @@ void test("the CSP allows only the script's own hash, no network, sandboxed", ()
 void test("the document's one inline script is the bundle, and the CSP names its sha256", async () => {
   const script = "console.log(1);\r\nconsole.log(2);\r";
   const { html, csp } = await mermaidFrameDocument(script);
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  // Every script element, however written: the bundle must be the only one, with no attributes.
+  assert.equal([...html.matchAll(/<script\b/gi)].length, 1);
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script\s*>/gi)];
   assert.equal(scripts.length, 1);
   const inline = scripts[0]![1]!;
   // The browser hashes the script as parsed: line endings normalized to LF.
