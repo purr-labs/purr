@@ -12,6 +12,7 @@
         "@purr/diff": "workspace:*",
         "@purr/github-refs": "workspace:*",
         "@purr/highlight": "workspace:*",
+        "@purr/mermaid-frame": "workspace:*",
         "@purr/scope": "workspace:*",
         "@purr/search-query": "workspace:*",
         "@purr/symbols": "workspace:*",
@@ -85,6 +86,10 @@
     },
     "packages/highlight": {
       "name": "@purr/highlight",
+      "version": "0.1.0",
+    },
+    "packages/mermaid-frame": {
+      "name": "@purr/mermaid-frame",
       "version": "0.1.0",
     },
     "packages/scope": {
@@ -515,6 +520,8 @@
     "@purr/github-refs": ["@purr/github-refs@workspace:packages/github-refs"],
 
     "@purr/highlight": ["@purr/highlight@workspace:packages/highlight"],
+
+    "@purr/mermaid-frame": ["@purr/mermaid-frame@workspace:packages/mermaid-frame"],
 
     "@purr/scope": ["@purr/scope@workspace:packages/scope"],
 

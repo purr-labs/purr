@@ -38,7 +38,7 @@ export const ARTIFACT_FRAME_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 
 /** Every powerful feature off. */
-const PERMISSIONS_POLICY = [
+export const PERMISSIONS_POLICY = [
   "camera",
   "microphone",
   "geolocation",
