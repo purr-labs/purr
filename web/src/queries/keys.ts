@@ -7,6 +7,7 @@ import type {
   LineHistoryStart,
   PrInvolvement,
   PrLocated,
+  ContentSource,
   RabbitHoleDirection,
   RabbitHoleReturnContext,
   SearchMode,
@@ -1638,8 +1639,17 @@ export const globalAssetUrlsKey = (urls: readonly string[]) =>
 export const assetUrlsKey = (
   ref: PrLocated | string,
   incarnation: string,
+  source: ContentSource,
   urls: readonly string[],
-) => ["pr", typeof ref === "string" ? ref : prKey(ref), "asset-urls", incarnation, urls] as const;
+) =>
+  [
+    "pr",
+    typeof ref === "string" ? ref : prKey(ref),
+    "asset-urls",
+    incarnation,
+    source,
+    urls,
+  ] as const;
 
 /** How text naming a PR is resolved: as a locator, or as text pasted into the finder. */
 export type Resolution = "locator" | "pasted";

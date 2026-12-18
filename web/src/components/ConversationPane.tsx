@@ -1,4 +1,5 @@
 import { isTemporaryReviewComment } from "../lib/reviewEdits.ts";
+import { commentSource } from "../lib/contentSource.ts";
 import {
   ArrowUp,
   Check,
@@ -466,6 +467,7 @@ const ConversationComment = ({
             <CommentBody
               text={comment.body}
               incarnation={incarnation}
+              source={commentSource(comment)}
               url={comment.url}
               onToggleTask={
                 comment.viewerCanUpdate
@@ -714,6 +716,7 @@ const TimelineReview = ({
             <CommentBody
               text={event.body}
               incarnation={incarnation}
+              source={commentSource(event)}
               onToggleTask={
                 canEdit ? (next) => updateSubmittedReview(event.id, next, event.body) : undefined
               }
@@ -1392,6 +1395,7 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
         <CommentBody
           text={session.pr.body ?? ""}
           incarnation={bodyIncarnation}
+          source={session.pr.bodyUnconfirmed ? "unpublished" : "published"}
           onToggleTask={canEditDescription ? tickTask : undefined}
         />
       )}

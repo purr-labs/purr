@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { markdownBlock, type MarkdownRendered } from "../markdown.ts";
+import type { ContentSource } from "@purr/api-types";
 import { useFootnoteBlock } from "../lib/useFootnoteBlock.ts";
 import { goToFileLine, openPrFromText, viewFileAtCommit } from "../actions.ts";
 import {
@@ -128,6 +129,7 @@ export const handleMarkdownImageClick = (e: React.MouseEvent<HTMLElement>): void
 export const RenderedMarkdown = ({
   text,
   incarnation,
+  source,
   containerRef,
   onToggleTask,
   labelVideoLinks = false,
@@ -137,6 +139,8 @@ export const RenderedMarkdown = ({
   text: string;
   /** The binding incarnation `text` was read under (`ContentIncarnation`). */
   incarnation: string | null | undefined;
+  /** Whether GitHub already has `text` as shown (`ContentSource`). */
+  source: ContentSource;
   containerRef: MentionHovercards["containerRef"];
   /** Saves `text` with one task ticked or unticked; answers whether it saved. */
   onToggleTask?: ((next: string) => Promise<boolean>) | undefined;
@@ -164,6 +168,7 @@ export const RenderedMarkdown = ({
       }),
     [text, resolveMentionUrl, repo, webUrl, footnoteDocId, labelVideoLinks, recognizeCompare],
     incarnation,
+    source,
   );
   const { rendered, retryImage, settled } = minted;
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);

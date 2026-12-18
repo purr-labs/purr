@@ -47,13 +47,19 @@ function project<T extends SessionPayload>(
   for (const state of states) {
     const variables = state.variables;
     if (!variables || variables.closed || variables.account !== account) continue;
+    if (state.status === "pending" && variables.body !== undefined) {
+      // Only purr has it until GitHub answers.
+      value = { ...value, pr: { ...value.pr, body: variables.body, bodyUnconfirmed: true } };
+      continue;
+    }
     const body =
-      state.status === "pending"
-        ? variables.body
-        : state.status === "success" && !includesLedgerRevision(data.stamp, state.result?.stamp)
-          ? state.result?.body
-          : undefined;
-    if (body !== undefined) value = { ...value, pr: { ...value.pr, body } };
+      state.status === "success" && !includesLedgerRevision(data.stamp, state.result?.stamp)
+        ? state.result?.body
+        : undefined;
+    if (body !== undefined) {
+      const { bodyUnconfirmed: _, ...pr } = value.pr;
+      value = { ...value, pr: { ...pr, body } };
+    }
   }
   return value;
 }

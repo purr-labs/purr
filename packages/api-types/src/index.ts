@@ -1515,10 +1515,18 @@ export const MAX_ASSET_URLS = 100;
  * `POST /api/pr/<change>/asset-urls`: the asset URLs in content read under the PR's binding
  * incarnation `incarnation` (its answer's `BINDING_INCARNATION_HEADER`).
  */
+/**
+ * Where content came from: `published` is text GitHub already has as shown (read back from it);
+ * anything else (a draft, an outbox or optimistic comment) is `unpublished`.
+ */
+export type ContentSource = "published" | "unpublished";
+
 export interface AssetUrlsBody {
   /** Opaque: compared whole, never parsed. */
   incarnation: string;
   urls: string[];
+  /** Absent or anything but `published` is read as `unpublished`. */
+  source?: ContentSource;
 }
 
 /**

@@ -4694,7 +4694,7 @@ describe("CommentBody mention resolution", () => {
   // and wrongly produce `apps/claude` here.
   it("resolves a mention using THIS PR's own participant data, not just the well-known-bots list", () => {
     resetUi();
-    renderWithData(<CommentBody incarnation={null} text="cc @claude" />, {
+    renderWithData(<CommentBody source="published" incarnation={null} text="cc @claude" />, {
       review: makeReview({
         threads: [
           makeThread({ comments: [makeComment({ author: "claude", authorIsBot: false })] }),
@@ -4716,7 +4716,7 @@ describe("CommentBody mention resolution", () => {
     ] as const) {
       resetUi();
       const { container, unmount } = renderWithData(
-        <CommentBody incarnation={null} text="cc @octocat, see cli/cli#9" />,
+        <CommentBody source="published" incarnation={null} text="cc @octocat, see cli/cli#9" />,
         { client: clientOnOrigin(origin) },
       );
       expect([...container.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(
@@ -4745,7 +4745,7 @@ describe("CommentBody mention resolution", () => {
     ] as const) {
       resetUi();
       const { container, unmount } = renderWithData(
-        <CommentBody incarnation={null} text="cc @copilot" />,
+        <CommentBody source="published" incarnation={null} text="cc @copilot" />,
         {
           client: clientOnOrigin("https://ghe.example:8443"),
           session: makeSession({ pr }),
@@ -4768,10 +4768,13 @@ describe("CommentBody mention resolution", () => {
     try {
       resetUi();
       const client = clientOnOrigin("https://github.com");
-      const { container } = renderWithData(<CommentBody incarnation={null} text="cc @ci-bot" />, {
-        client,
-        review: emptyReview,
-      });
+      const { container } = renderWithData(
+        <CommentBody source="published" incarnation={null} text="cc @ci-bot" />,
+        {
+          client,
+          review: emptyReview,
+        },
+      );
       const href = () => container.querySelector("a")?.getAttribute("href");
       expect(href()).toBe("https://github.com/ci-bot");
       await act(async () => {
@@ -4802,7 +4805,7 @@ describe("CommentBody mention resolution", () => {
 
   it("links a bot participant discovered on THIS pr to its own real GraphQL url, not the plain profile default", () => {
     resetUi();
-    renderWithData(<CommentBody incarnation={null} text="cc @custom-ci-bot" />, {
+    renderWithData(<CommentBody source="published" incarnation={null} text="cc @custom-ci-bot" />, {
       review: makeReview({
         conversation: [
           makeConversationComment({
@@ -5360,7 +5363,9 @@ const blobPermalink = (path: string, repo = "octo/purr", rev = "c1oid"): string 
 describe("CommentBody in-purr link navigation", () => {
   it("sends a blob permalink in this PR to the file and line, in-app", () => {
     resetUi();
-    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/widget.ts")} />);
+    renderWithData(
+      <CommentBody source="published" incarnation={null} text={blobPermalink("src/widget.ts")} />,
+    );
     expect(clickCommentLink()).toBe(false);
     // `focusLine` is a line KEY on the RIGHT (new) side — a permalink cites the
     // file's contents at a revision, not the pre-change text.
@@ -5370,7 +5375,9 @@ describe("CommentBody in-purr link navigation", () => {
   it("opens a file the PR didn't change in the file view at that commit and line", async () => {
     resetUi();
     // No diff section to land on, so purr's read-only file view at the cited commit (§5.9).
-    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/absent.ts")} />);
+    renderWithData(
+      <CommentBody source="published" incarnation={null} text={blobPermalink("src/absent.ts")} />,
+    );
     expect(clickCommentLink()).toBe(false);
     await waitFor(() =>
       expect(useUi.getState().panels.panels).toContainEqual(
@@ -5383,6 +5390,7 @@ describe("CommentBody in-purr link navigation", () => {
     resetUi();
     renderWithData(
       <CommentBody
+        source="published"
         incarnation={null}
         text={blobPermalink("src/widget.ts", "octo/purr", "base-sha")}
       />,
@@ -5397,7 +5405,9 @@ describe("CommentBody in-purr link navigation", () => {
 
   it("leaves a modifier click on a file the PR didn't change to the browser", () => {
     resetUi();
-    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/absent.ts")} />);
+    renderWithData(
+      <CommentBody source="published" incarnation={null} text={blobPermalink("src/absent.ts")} />,
+    );
     const link = document.querySelector("a")!;
     expect(fireEvent.click(link, { bubbles: true, button: 0, metaKey: true })).toBe(true);
     expect(useUi.getState().panels.panels.some((panel) => panel.kind === "blob")).toBe(false);
@@ -5408,6 +5418,7 @@ describe("CommentBody in-purr link navigation", () => {
     // Same shape, but at a commit outside this PR: nothing may be intercepted.
     renderWithData(
       <CommentBody
+        source="published"
         incarnation={null}
         text={blobPermalink("src/absent.ts", "octo/purr", "deadbeef0")}
       />,
@@ -5423,7 +5434,9 @@ describe("CommentBody in-purr link navigation", () => {
     // making `markdown()` depend on that would re-render every comment body
     // whenever commits or files refetch.
     resetUi();
-    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/widget.ts")} />);
+    renderWithData(
+      <CommentBody source="published" incarnation={null} text={blobPermalink("src/widget.ts")} />,
+    );
     expect(document.querySelector("a")?.classList.contains("in-purr-link")).toBe(true);
   });
 
@@ -5431,6 +5444,7 @@ describe("CommentBody in-purr link navigation", () => {
     resetUi();
     renderWithData(
       <CommentBody
+        source="published"
         incarnation={null}
         text={blobPermalink("src/absent.ts", "octo/purr", "deadbeef0")}
       />,
@@ -5441,7 +5455,11 @@ describe("CommentBody in-purr link navigation", () => {
   it("leaves a link to another repository alone", () => {
     resetUi();
     renderWithData(
-      <CommentBody incarnation={null} text={blobPermalink("src/widget.ts", "other/repo")} />,
+      <CommentBody
+        source="published"
+        incarnation={null}
+        text={blobPermalink("src/widget.ts", "other/repo")}
+      />,
     );
     expect(clickCommentLink()).toBe(true);
     expect(useUi.getState().focusLine).toBeNull();
@@ -5458,7 +5476,7 @@ describe("CommentBody renders long bodies in full", () => {
 
   it("renders markdown immediately, with no collapse to click through", () => {
     resetUi();
-    renderWithData(<CommentBody incarnation={null} text={longBody} />);
+    renderWithData(<CommentBody source="published" incarnation={null} text={longBody} />);
     expect(document.querySelector("details")).toBeNull();
     expect(document.querySelector(".comment-body h1")?.textContent).toBe("Heading");
     expect(document.querySelector(".comment-body code")?.textContent).toBe("inline");
@@ -5466,7 +5484,7 @@ describe("CommentBody renders long bodies in full", () => {
 
   it("does not show raw markdown source alongside the rendered body", () => {
     resetUi();
-    renderWithData(<CommentBody incarnation={null} text={longBody} />);
+    renderWithData(<CommentBody source="published" incarnation={null} text={longBody} />);
     expect(document.body.textContent).not.toContain("# Heading");
     expect(document.body.textContent).not.toContain("show all");
   });

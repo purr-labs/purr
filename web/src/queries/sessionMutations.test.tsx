@@ -21,6 +21,35 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("marks the description unconfirmed only while its write is in flight", async () => {
+  const client = queryClient;
+  client.clear();
+  const base = makeSession({ stamp: { epoch: 1, revision: 1 } });
+  client.setQueryData(sessionQuery(fixtureRef).queryKey, base);
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const { result, unmount } = renderHook(({ data }) => useSessionProjection(fixtureRef, data), {
+    wrapper,
+    initialProps: { data: base },
+  });
+  expect(result.current.pr.bodyUnconfirmed).toBeUndefined();
+  const response = Promise.withResolvers<{
+    body: string;
+    stamp: { epoch: number; revision: number };
+  }>();
+  const write = runDescriptionMutation(client, fixtureRef, "edited", () => response.promise);
+  await waitFor(() => expect(result.current.pr.body).toBe("edited"));
+  expect(result.current.pr.bodyUnconfirmed).toBe(true);
+  await act(async () => {
+    // GitHub has it now: its answer is published content.
+    response.resolve({ body: "edited", stamp: { epoch: 1, revision: 3 } });
+    await write;
+  });
+  await waitFor(() => expect(result.current.pr.bodyUnconfirmed).toBeUndefined());
+  expect(result.current.pr.body).toBe("edited");
+  unmount();
+});
+
 it("keeps a description edit across own refresh until a stamped session includes it", async () => {
   const client = queryClient;
   client.clear();

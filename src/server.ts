@@ -565,6 +565,7 @@ import {
   MAX_ASSET_URLS,
   type AssetUrlDisposition,
   type AssetUrlsBody,
+  type ContentSource,
   type AssetUrlsPayload,
   type GlobalAssetUrlsBody,
   SERVED_IDENTITY_HEADER,
@@ -3657,7 +3658,9 @@ const asAssetUrlsBody = (body: unknown): AssetUrlsBody => {
   if (body.urls.length > MAX_ASSET_URLS) {
     throw new BadRequest(`at most ${MAX_ASSET_URLS} urls`, "invalid-body");
   }
-  return { incarnation: body.incarnation, urls: body.urls };
+  // Anything but exactly "published" is unpublished: never sent to GitHub to render.
+  const source: ContentSource = body.source === "published" ? "published" : "unpublished";
+  return { incarnation: body.incarnation, urls: body.urls, source };
 };
 
 /** `{ ghAccount?: string }`; an absent body is `{}`. */

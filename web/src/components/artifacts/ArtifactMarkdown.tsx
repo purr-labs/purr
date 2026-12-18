@@ -225,6 +225,8 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
       <RenderedMarkdown
         text={showAll ? body : prefix}
         incarnation={incarnation}
+        // An artifact as GitHub stores it.
+        source="published"
         containerRef={containerRef}
         className="comment-body"
         labelVideoLinks

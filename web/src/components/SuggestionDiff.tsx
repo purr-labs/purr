@@ -36,6 +36,7 @@
 // pending or offline-outbox comment, which GitHub couldn't act on either).
 
 import { createContext, memo, useContext, useMemo, useRef, type ReactNode } from "react";
+import type { ContentSource } from "@purr/api-types";
 import { escapeHtml, escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
 import { css, cva, cx, sva } from "styled-system/css";
 import { button } from "styled-system/recipes";
@@ -197,10 +198,12 @@ export const useSuggestionAnchor = (): SuggestionAnchor | null =>
 const ProseSegment = ({
   text,
   incarnation,
+  source,
   delayMs,
 }: {
   text: string;
   incarnation: string | null | undefined;
+  source: ContentSource;
   delayMs?: number;
 }): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
@@ -212,6 +215,7 @@ const ProseSegment = ({
       markdownBlock(text, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl),
     [text, footnoteDocId, resolveMentionUrl, repo, webUrl],
     incarnation,
+    source,
   );
   const { rendered } = minted;
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
@@ -376,6 +380,8 @@ export interface SuggestionBodyProps {
   text: string;
   /** The binding incarnation `text` was read under, or the PR's current one for a draft. */
   incarnation: string | null | undefined;
+  /** Whether GitHub already has `text` as shown (`ContentSource`). */
+  source: ContentSource;
   /** The anchored range this comment's suggestions replace (see `SuggestionDiffProps.anchor`). */
   anchor?: SuggestionAnchor | null;
   url?: string | null;
@@ -394,6 +400,7 @@ export interface SuggestionBodyProps {
 export const SuggestionBody = ({
   text,
   incarnation,
+  source,
   anchor = null,
   url = null,
   containerRef,
@@ -409,6 +416,7 @@ export const SuggestionBody = ({
             key={index}
             text={segment.text}
             incarnation={incarnation}
+            source={source}
             delayMs={delayMs}
           />
         ) : (

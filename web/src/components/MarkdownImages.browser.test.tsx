@@ -86,7 +86,7 @@ describe("held images in a real browser", () => {
     client.setQueryData(authKey(), makeAuth());
     renderWithData(
       <ReadScopeProvider scope={GLOBAL_READ_SCOPE}>
-        <CommentBody text={BODY} incarnation={null} />
+        <CommentBody source="published" text={BODY} incarnation={null} />
       </ReadScopeProvider>,
       { client },
     );

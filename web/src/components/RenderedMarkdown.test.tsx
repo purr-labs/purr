@@ -7,7 +7,13 @@ import { useUi } from "../store.ts";
 const FOOTNOTE_TEXT = "see[^1]\n\n[^1]: the note";
 
 const block = (testId: string, text: string) => (
-  <RenderedMarkdown text={text} incarnation={null} containerRef={() => {}} data-testid={testId} />
+  <RenderedMarkdown
+    source="published"
+    text={text}
+    incarnation={null}
+    containerRef={() => {}}
+    data-testid={testId}
+  />
 );
 
 afterEach(() => {
@@ -87,6 +93,7 @@ describe("RenderedMarkdown re-render", () => {
     resetUi({ scope: "head", path: null, booted: true });
     const ui = (extra: string) => (
       <RenderedMarkdown
+        source="published"
         text={FOOTNOTE_TEXT}
         incarnation={null}
         containerRef={() => {}}
