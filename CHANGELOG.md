@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.8.0](https://github.com/purr-labs/purr/compare/v0.7.0...v0.8.0) (2026-12-18)
+
+
+### Features
+
+* **artifacts:** read GitHub PR artifacts beside the code (M1: the reader) ([#80](https://github.com/purr-labs/purr/issues/80)) ([4b4b93b](https://github.com/purr-labs/purr/commit/4b4b93b1d8caa0559ea2158f5d018816c8b604c7))
+* **assets:** load published third-party images through GitHub camo ([#85](https://github.com/purr-labs/purr/issues/85)) ([e2f5f7d](https://github.com/purr-labs/purr/commit/e2f5f7d66f29c4462a709c8e4285f493e135b5a8))
+* change a PR's state from the details popover's State badge ([#82](https://github.com/purr-labs/purr/issues/82)) ([9bd6e36](https://github.com/purr-labs/purr/commit/9bd6e3664e3ad22fbad3fe8f179ffe90fe3b26da))
+* mark PRs ready / convert to draft, and tick task-list checkboxes ([#75](https://github.com/purr-labs/purr/issues/75)) ([c81c9f7](https://github.com/purr-labs/purr/commit/c81c9f7176be01fe16f36f4b558469148ef508bc))
+* **markdown:** hold third-party images until the reader loads them ([#84](https://github.com/purr-labs/purr/issues/84)) ([e50425e](https://github.com/purr-labs/purr/commit/e50425ef756b4fd96bf626e1e14cd96efe423134))
+* **mermaid:** render every diagram in an isolated frame ([#86](https://github.com/purr-labs/purr/issues/86)) ([a45f41f](https://github.com/purr-labs/purr/commit/a45f41f689defb3d8762125eeb5439b27260f3a4))
+* **review:** show Copilot code review's comment severity ([#78](https://github.com/purr-labs/purr/issues/78)) ([e4fc787](https://github.com/purr-labs/purr/commit/e4fc787842dbe1a5cfb390ef0f38a1263150487e))
+
+
+### Bug Fixes
+
+* **boot:** settle the route when `purr <pr>` names the restored active tab ([#83](https://github.com/purr-labs/purr/issues/83)) ([a4b7a3d](https://github.com/purr-labs/purr/commit/a4b7a3daf9758d33caedf4521415fbd95a39178d))
+* **merge:** rebase stacks in isolation and push the branches atomically ([#81](https://github.com/purr-labs/purr/issues/81)) ([e275383](https://github.com/purr-labs/purr/commit/e275383f7d8014a25eb596c8bbdc2803ed825636))
+* **themes:** improve contrast across diffs and review controls ([#76](https://github.com/purr-labs/purr/issues/76)) ([7b45003](https://github.com/purr-labs/purr/commit/7b45003e35471372a6f7631d4a3e6dcb0535ba4b))
+
+
+### Performance Improvements
+
+* raise memory-tabs heapAfterCloseMB budget to 20.6 ([#87](https://github.com/purr-labs/purr/issues/87)) ([429ed25](https://github.com/purr-labs/purr/commit/429ed25f2b9eaef28a59dccffbb709fbd5baea08))
+
 ## [0.7.0](https://github.com/purr-labs/purr/compare/v0.6.0...v0.7.0) (2026-12-15)
 
 
