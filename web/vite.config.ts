@@ -37,6 +37,7 @@ const NEEDS_FULL_WORKER = [
   "src/multiIdentityChunk.test.ts",
   "src/mermaidFrame/runtime.real.test.ts",
   "src/mermaidFrame/build.test.ts",
+  "src/lib/mermaidFrame.browser.test.ts",
 ];
 
 /**
