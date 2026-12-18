@@ -10,16 +10,10 @@ import {
   sanitizeSvgStyleText,
   scopeSvgIds,
 } from "./mermaid.ts";
+import { renderInFrame } from "./mermaidFrame.ts";
 
-const initializeMock = vi.fn();
-const renderMock = vi.fn();
-
-vi.mock("mermaid", () => ({
-  default: {
-    initialize: (...args: unknown[]) => initializeMock(...args),
-    render: (...args: unknown[]) => renderMock(...args),
-  },
-}));
+// Mermaid renders in its frame, mocked for every test in `test/setup.ts`.
+const renderMock = vi.mocked(renderInFrame);
 
 describe("isMermaidFenceInfo", () => {
   it("recognizes mermaid fence info strings case-insensitively", () => {
@@ -145,7 +139,6 @@ describe("sanitizeMermaidSvg", () => {
 describe("renderMermaidDiagram", () => {
   beforeEach(() => {
     clearMermaidCache();
-    initializeMock.mockReset();
     renderMock.mockReset();
   });
 
@@ -153,24 +146,18 @@ describe("renderMermaidDiagram", () => {
     document.body.innerHTML = "";
   });
 
-  it("initializes with securityLevel strict, renders, sanitizes, and caches by theme + source", async () => {
-    renderMock.mockResolvedValue({
-      svg: '<svg><g onclick="alert(1)"><text>A -> B</text></g></svg>',
-    });
+  it("renders through the frame with this theme's variables, sanitizes, and caches by theme + source", async () => {
+    renderMock.mockResolvedValue('<svg><g onclick="alert(1)"><text>A -> B</text></g></svg>');
 
     const light = { effective: "light" as const, family: "github-light" };
     const first = await renderMermaidDiagram("graph TD\n  A --> B", light);
     expect(first).toContain("<svg>");
     expect(first).toContain("A -&gt; B");
     expect(first).not.toContain("onclick");
-    expect(initializeMock).toHaveBeenCalledTimes(1);
-    expect(initializeMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        startOnLoad: false,
-        securityLevel: "strict",
-        suppressErrorRendering: true,
-        theme: "base",
-      }),
+    expect(renderMock).toHaveBeenCalledTimes(1);
+    expect(renderMock).toHaveBeenCalledWith(
+      "graph TD\n  A --> B",
+      expect.objectContaining({ darkMode: false, fontSize: "13px" }),
     );
 
     // Cache hit avoids re-rendering.
@@ -179,26 +166,35 @@ describe("renderMermaidDiagram", () => {
     expect(second).toBe(first);
     expect(renderMock).toHaveBeenCalledTimes(1);
 
-    // Theme change re-initializes and re-renders.
+    // Another theme renders again, with its own variables.
     const dark = { effective: "dark" as const, family: "github-dark" };
     await renderMermaidDiagram("graph TD\n  A --> B", dark);
-    expect(initializeMock).toHaveBeenCalledTimes(2);
     expect(renderMock).toHaveBeenCalledTimes(2);
+    expect(renderMock).toHaveBeenLastCalledWith(
+      "graph TD\n  A --> B",
+      expect.objectContaining({ darkMode: true }),
+    );
   });
 
-  it("cleans up orphaned DOM nodes left by mermaid on render failure", async () => {
-    renderMock.mockImplementationOnce(async (id: string) => {
-      const orphan = document.createElement("div");
-      orphan.id = `d${id}`;
-      document.body.append(orphan);
-      throw new Error("Syntax error in text\n  at parser.js:12");
+  it("sanitizes the frame's SVG: an outside image reference never comes back", async () => {
+    renderMock.mockResolvedValue(
+      '<svg><image href="https://tracker.example/a.png" width="10" height="10"></image></svg>',
+    );
+    const svg = await renderMermaidDiagram("flowchart LR\n  A", {
+      effective: "light",
+      family: "github-light",
     });
+    expect(svg).not.toContain("tracker.example");
+  });
 
-    await expect(
-      renderMermaidDiagram("graph BROKEN", { effective: "light", family: "github-light" }),
-    ).rejects.toThrow("Syntax error in text");
-
-    expect(document.querySelector('[id^="dpurr-mermaid-"]')).toBeNull();
+  it("rejects with the frame's error, and the next render still runs", async () => {
+    renderMock.mockRejectedValueOnce(new Error("Syntax error in text"));
+    renderMock.mockResolvedValueOnce("<svg><text>Fine</text></svg>");
+    const light = { effective: "light" as const, family: "github-light" };
+    await expect(renderMermaidDiagram("graph BROKEN", light)).rejects.toThrow(
+      "Syntax error in text",
+    );
+    await expect(renderMermaidDiagram("graph TD\n  A", light)).resolves.toContain("Fine");
   });
 
   it("captures theme CSS variables synchronously at schedule time so rapid theme switches do not poison the cache", async () => {
@@ -208,15 +204,13 @@ describe("renderMermaidDiagram", () => {
     });
     const observedTextColors: string[] = [];
 
-    initializeMock.mockImplementation((cfg: { themeVariables?: { textColor?: string } }) => {
-      observedTextColors.push(cfg.themeVariables?.textColor ?? "");
-    });
-    renderMock
-      .mockImplementationOnce(async () => {
-        await firstGate;
-        return { svg: "<svg><text>First</text></svg>" };
-      })
-      .mockImplementationOnce(async () => ({ svg: "<svg><text>Second</text></svg>" }));
+    renderMock.mockImplementation(
+      async (_source: string, themeVariables: { textColor?: string }) => {
+        observedTextColors.push(themeVariables.textColor ?? "");
+        if (observedTextColors.length === 1) await firstGate;
+        return "<svg><text>Rendered</text></svg>";
+      },
+    );
 
     document.documentElement.style.setProperty("--text", "#111111");
     const light = { effective: "light" as const, family: "github-light" };

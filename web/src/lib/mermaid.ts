@@ -1,19 +1,11 @@
 import DOMPurify, { type Config, type DOMPurify as DOMPurifyInstance } from "dompurify";
 import type { EffectiveTheme } from "./theme.ts";
+import { renderInFrame } from "./mermaidFrame.ts";
 import type { FrameThemeVariables } from "./mermaidFrameProtocol.ts";
 
 export interface MermaidThemeKey {
   effective: EffectiveTheme;
   family: string;
-}
-
-interface MermaidModule {
-  initialize: (config: Record<string, unknown>) => void;
-  render: (
-    id: string,
-    text: string,
-    svgContainingElement?: Element,
-  ) => Promise<{ svg: string; bindFunctions?: (element: Element) => void }>;
 }
 
 const MAX_CACHE_ENTRIES = 128;
@@ -506,24 +498,6 @@ export const buildThemeVariables = (effective: EffectiveTheme): FrameThemeVariab
   };
 };
 
-let mermaidPromise: Promise<MermaidModule> | null = null;
-
-const loadMermaid = (): Promise<MermaidModule> => {
-  if (!mermaidPromise) {
-    mermaidPromise = import("mermaid")
-      .then((mod) => {
-        const api = (mod.default ?? mod) as MermaidModule;
-        return api;
-      })
-      .catch((err) => {
-        // Allow retry if a transient dynamic import failure occurred.
-        mermaidPromise = null;
-        throw err;
-      });
-  }
-  return mermaidPromise;
-};
-
 const svgCache = new Map<string, string>();
 const cacheKeyFor = (source: string, theme: MermaidThemeKey): string =>
   `${theme.effective}:${theme.family}\0${source}`;
@@ -550,21 +524,18 @@ const putCachedMermaidSvg = (source: string, theme: MermaidThemeKey, svg: string
 
 export const clearMermaidCache = (): void => {
   svgCache.clear();
-  lastInitializedThemeKey = null;
 };
 
-let renderSeq = 0;
 let renderQueue: Promise<unknown> = Promise.resolve();
-let lastInitializedThemeKey: string | null = null;
 
 /**
  * Renders a Mermaid diagram to sanitized SVG markup.
  *
- * - Lazy-loads `mermaid` on first call (zero bundle cost when unused).
- * - Serializes `initialize` + `render` so concurrent renders with different
- *   themes cannot race on Mermaid's global config.
+ * - Renders in the isolated render frame (`mermaidFrame.ts`), which reaches no network, one
+ *   diagram at a time (Mermaid's config is global to the frame).
  * - Caches results in a bounded LRU keyed by `(effectiveTheme, family, source)`.
- * - Runs Mermaid with `securityLevel: "strict"` and post-sanitizes with DOMPurify.
+ * - The frame runs Mermaid with `securityLevel: "strict"`; its SVG is untrusted here, and is
+ *   sanitized with DOMPurify before anything shows it.
  */
 export const renderMermaidDiagram = (source: string, theme: MermaidThemeKey): Promise<string> => {
   const trimmed = source.trim();
@@ -577,61 +548,21 @@ export const renderMermaidDiagram = (source: string, theme: MermaidThemeKey): Pr
   }
 
   // Capture CSS custom property values synchronously at schedule time so a
-  // theme/family switch occurring while `import("mermaid")` or an earlier
-  // queued render is in flight cannot contaminate this theme's cache entry.
+  // theme/family switch occurring while the frame or an earlier queued render
+  // is in flight cannot contaminate this theme's cache entry.
   const themeVariables = buildThemeVariables(theme.effective);
-  const themeSig = JSON.stringify([theme.effective, theme.family, themeVariables]);
 
   const task = renderQueue.then(async (): Promise<string> => {
     const again = getCachedMermaidSvg(trimmed, theme);
     if (again !== null) return again;
 
-    const mermaid = await loadMermaid();
-    if (lastInitializedThemeKey !== themeSig) {
-      mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: "strict",
-        suppressErrorRendering: true,
-        theme: "base",
-        themeVariables,
-      });
-      lastInitializedThemeKey = themeSig;
+    const svg = await renderInFrame(trimmed, themeVariables);
+    const clean = sanitizeMermaidSvg(svg);
+    if (!clean.trim()) {
+      throw new Error("Mermaid rendered empty output");
     }
-
-    const id = `purr-mermaid-${++renderSeq}`;
-    // Render inside an out-of-flow fixed container so Mermaid's temporary
-    // measurement DOM never appends into document.body flow and causes a
-    // full-UI layout jump when an uncached diagram renders.
-    let scratch: HTMLDivElement | null = null;
-    if (typeof document !== "undefined" && document.body) {
-      scratch = document.createElement("div");
-      scratch.setAttribute("aria-hidden", "true");
-      scratch.style.position = "fixed";
-      scratch.style.left = "-100000px";
-      scratch.style.top = "0";
-      scratch.style.visibility = "hidden";
-      scratch.style.pointerEvents = "none";
-      scratch.style.overflow = "hidden";
-      document.body.append(scratch);
-    }
-    try {
-      const { svg } = scratch
-        ? await mermaid.render(id, trimmed, scratch)
-        : await mermaid.render(id, trimmed);
-      const clean = sanitizeMermaidSvg(svg);
-      if (!clean.trim()) {
-        throw new Error("Mermaid rendered empty output");
-      }
-      putCachedMermaidSvg(trimmed, theme, clean);
-      return clean;
-    } finally {
-      scratch?.remove();
-      // Mermaid can leave an orphaned element in document.body on parse failure.
-      if (typeof document !== "undefined") {
-        document.getElementById(id)?.remove();
-        document.getElementById(`d${id}`)?.remove();
-      }
-    }
+    putCachedMermaidSvg(trimmed, theme, clean);
+    return clean;
   });
 
   // Keep the queue advancing even if this render fails.

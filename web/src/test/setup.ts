@@ -28,6 +28,17 @@ import { resetMovesSequenceForTests } from "../lib/moveContext.ts";
 import { queryClient } from "../queryClient.ts";
 import { nextEpochSnapshot } from "../queries/snapshot.ts";
 import * as streams from "node:stream/web";
+import { renderInFrame } from "../lib/mermaidFrame.ts";
+
+// Mermaid renders in a sandboxed frame jsdom cannot run, and this setup file
+// already loads `lib/mermaid.ts` (through `queries.ts`), so a test file's own
+// `vi.mock` would come too late to replace the frame it holds. Every test gets
+// this stand-in instead; a test about diagrams answers through
+// `vi.mocked(renderInFrame)`, and `lib/mermaidFrame.test.ts` unmocks it.
+vi.mock("../lib/mermaidFrame.ts", () => ({
+  renderInFrame: vi.fn(() => Promise.reject(new Error("No diagram renderer in tests"))),
+  disposeMermaidFrame: vi.fn(),
+}));
 
 // Pin the test runner's timezone before anything touches Date/Intl — several
 // tests (e.g. lib/time.test.ts's exactTime assertions) assert a literal GMT
@@ -52,6 +63,7 @@ if (!process.env.PURR_STATE_DIR || !process.env.PURR_CACHE_DIR) {
 
 afterEach(() => {
   cleanup();
+  vi.mocked(renderInFrame).mockReset();
   queryClient.clear();
   nextEpochSnapshot();
   vi.unstubAllGlobals();

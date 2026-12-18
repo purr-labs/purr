@@ -8,21 +8,14 @@ import { CommentBody } from "./DiffPane.tsx";
 import { ImageLightbox } from "./ImageLightbox.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { MermaidDiagram } from "./MermaidDiagram.tsx";
+import { renderInFrame } from "../lib/mermaidFrame.ts";
 
-const initializeMock = vi.fn();
-const renderMock = vi.fn();
-
-vi.mock("mermaid", () => ({
-  default: {
-    initialize: (...args: unknown[]) => initializeMock(...args),
-    render: (...args: unknown[]) => renderMock(...args),
-  },
-}));
+// Mermaid renders in its frame, mocked for every test in `test/setup.ts`.
+const renderMock = vi.mocked(renderInFrame);
 
 describe("MermaidDiagram & prose fence integration", () => {
   beforeEach(() => {
     clearMermaidCache();
-    initializeMock.mockReset();
     renderMock.mockReset();
     closeLightbox();
     useTheme.setState({
@@ -39,9 +32,9 @@ describe("MermaidDiagram & prose fence integration", () => {
   });
 
   it("renders a mermaid fence inside CommentBody, hides the raw pre, and toggles back to Source", async () => {
-    renderMock.mockResolvedValue({
-      svg: '<svg role="img" aria-label="flow"><text>Start -> End</text></svg>',
-    });
+    renderMock.mockResolvedValue(
+      '<svg role="img" aria-label="flow"><text>Start -> End</text></svg>',
+    );
 
     const body = "Intro\n\n```mermaid\ngraph TD\n  A[Start] --> B[End]\n```\n\nOutro";
     const { container } = renderWithData(
@@ -90,9 +83,7 @@ describe("MermaidDiagram & prose fence integration", () => {
   });
 
   it("opens the sanitized SVG in ImageLightbox when clicking Expand", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>Diagram Zoom</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>Diagram Zoom</text></svg>");
 
     render(
       <>
@@ -115,9 +106,7 @@ describe("MermaidDiagram & prose fence integration", () => {
   });
 
   it("renders mermaid diagrams inside MarkdownEditor Preview tab", async () => {
-    renderMock.mockResolvedValue({
-      svg: "<svg><text>Preview Diagram</text></svg>",
-    });
+    renderMock.mockResolvedValue("<svg><text>Preview Diagram</text></svg>");
 
     const { container } = renderWithData(
       <MarkdownEditor defaultValue={"```mermaid\ngraph TD\n  X --> Y\n```"} />,
@@ -134,8 +123,8 @@ describe("MermaidDiagram & prose fence integration", () => {
 
   it("re-renders with updated theme when app theme switches", async () => {
     renderMock
-      .mockResolvedValueOnce({ svg: "<svg><text>Light Render</text></svg>" })
-      .mockResolvedValueOnce({ svg: "<svg><text>Dark Render</text></svg>" });
+      .mockResolvedValueOnce("<svg><text>Light Render</text></svg>")
+      .mockResolvedValueOnce("<svg><text>Dark Render</text></svg>");
 
     const { container } = render(<MermaidDiagram source="graph TD\n  A --> B" />);
 
@@ -152,9 +141,9 @@ describe("MermaidDiagram & prose fence integration", () => {
   });
 
   it("assigns distinct SVG IDs when identical cached diagrams and lightbox are mounted simultaneously", async () => {
-    renderMock.mockResolvedValue({
-      svg: '<svg id="graph-1"><defs><marker id="arrow" /></defs><text>Same</text></svg>',
-    });
+    renderMock.mockResolvedValue(
+      '<svg id="graph-1"><defs><marker id="arrow" /></defs><text>Same</text></svg>',
+    );
 
     const { container } = render(
       <>
@@ -181,9 +170,9 @@ describe("MermaidDiagram & prose fence integration", () => {
   });
 
   it("maps clicks on rendered SVG nodes to their 1-based defining source line while keeping Copy source canonical", async () => {
-    renderMock.mockResolvedValue({
-      svg: '<svg id="g1"><g id="flowchart-Auth-2" class="node"><text>Valid Lease?</text></g><a href="https://example.com"><text>Docs</text></a></svg>',
-    });
+    renderMock.mockResolvedValue(
+      '<svg id="g1"><g id="flowchart-Auth-2" class="node"><text>Valid Lease?</text></g><a href="https://example.com"><text>Docs</text></a></svg>',
+    );
 
     const onSelectSourceLine = vi.fn();
     const canonicalSource = "flowchart LR\n  Client --> API\n  API --> Auth{Valid Lease?}";
