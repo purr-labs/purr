@@ -122,6 +122,8 @@ import { handleCommentLinkClick, handleMarkdownImageClick } from "./RenderedMark
 import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 import { useReadScope } from "../lib/readScope.tsx";
 import { judgedImageUrl, useMintedRender, type ImageResolve } from "../queries/assetUrls.ts";
+import type { ResolvedImage } from "../lib/heldImage.ts";
+import { BlockImagesContext, useHeldNotices, useImageRecovery } from "./MarkdownImages.tsx";
 import { useNoAccount, usePrIncarnation } from "../queries/acting.ts";
 import { changeRawUrl, repoRawUrl } from "../queries/raw.ts";
 
@@ -1714,6 +1716,21 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
         : renderDiffCellHtml(baseHtml, findText, marksKey),
     [tableCellsHtml, baseHtml, findText, marksKey],
   );
+  // Each cell's HTML object, memoized: a new object would make React re-set the cell (dropping
+  // its held-image notice) on every render of the row.
+  const tableCellsInner = useMemo(
+    () => tableCellsHtml?.map((cellHtml) => ({ __html: cellHtml })) ?? null,
+    [tableCellsHtml],
+  );
+  // The row owns its HTML's held images: mounted, recycled and re-marked (Find) with it.
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  // Its identity is what writes the DOM: the cell objects for a table (Find can make new ones
+  // for the same joined HTML), the HTML otherwise.
+  const heldNotices = useHeldNotices(
+    contentRef,
+    tableCellsInner ?? html,
+    useContext(BlockImagesContext),
+  );
 
   const rowTone =
     line.status === "added"
@@ -1792,6 +1809,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
           title={provenance}
         >
           <div
+            ref={contentRef}
             className={`md-line-content comment-body${
               line.quoteMeta?.alertKind
                 ? ` markdown-alert markdown-alert-${line.quoteMeta.alertKind}`
@@ -1831,7 +1849,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
                   <tbody>
                     <tr>
                       {line.tableMeta.unifiedCells.map((cell, cIdx) => {
-                        const markedCellHtml = tableCellsHtml?.[cIdx] ?? cell.html;
+                        const cellInner = tableCellsInner?.[cIdx] ?? { __html: cell.html };
                         const CellTag = cell.isHeader ? "th" : "td";
                         const cellClass =
                           cell.status === "added"
@@ -1850,7 +1868,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
                                 : undefined
                             }
                             className={cellClass}
-                            dangerouslySetInnerHTML={{ __html: markedCellHtml }}
+                            dangerouslySetInnerHTML={cellInner}
                           />
                         );
                       })}
@@ -1869,6 +1887,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
               />
             )}
             <NoteChips notes={lineNotes} dependencyItems={dependencyItems} />
+            {heldNotices}
           </div>
         </td>
       </tr>
@@ -2169,6 +2188,19 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
           : "",
     [tableCellsHtml, line, baseHtml, findText, marksKey],
   );
+  // As the unified row's: memoized cell HTML, and the side owns its held images.
+  const tableCellsInner = useMemo(
+    () => tableCellsHtml?.map((cellHtml) => ({ __html: cellHtml })) ?? null,
+    [tableCellsHtml],
+  );
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  // Its identity is what writes the DOM: the cell objects for a table (Find can make new ones
+  // for the same joined HTML), the HTML otherwise.
+  const heldNotices = useHeldNotices(
+    contentRef,
+    tableCellsInner ?? html,
+    useContext(BlockImagesContext),
+  );
 
   if (!line) {
     return (
@@ -2252,6 +2284,7 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
         title={provenance}
       >
         <div
+          ref={contentRef}
           className={`md-line-content comment-body${
             line.quoteMeta?.alertKind
               ? ` markdown-alert markdown-alert-${line.quoteMeta.alertKind}`
@@ -2289,7 +2322,7 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
                 <tbody>
                   <tr>
                     {tableCells.map((cell, cIdx) => {
-                      const markedCellHtml = tableCellsHtml?.[cIdx] ?? cell.html;
+                      const cellInner = tableCellsInner?.[cIdx] ?? { __html: cell.html };
                       const CellTag = cell.isHeader ? "th" : "td";
                       const cellClass =
                         cell.status === "added"
@@ -2308,7 +2341,7 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
                               : undefined
                           }
                           className={cellClass}
-                          dangerouslySetInnerHTML={{ __html: markedCellHtml }}
+                          dangerouslySetInnerHTML={cellInner}
                         />
                       );
                     })}
@@ -2324,6 +2357,7 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
             <RestoreSelection cell={{ kind: "diff", pane, path, side, line: number }} html={html} />
           )}
           <NoteChips notes={lineNotes} dependencyItems={dependencyItems} />
+          {heldNotices}
         </div>
       </td>
     </>
@@ -3068,7 +3102,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
         ? {
             filePath,
             rev,
-            resolveImageUrl: (p: string): string | null =>
+            resolveImageUrl: (p: string): ResolvedImage =>
               judgedImageUrl(p) !== null ? resolve(p) : rawImage(p, rev),
             resolveLinkUrl: (p: string, hash: string): string | null =>
               repoBaseUrl === null
@@ -3079,7 +3113,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     [rawImage, repoBaseUrl],
   );
 
-  const { rendered: model } = useMintedRender(
+  const mintedModel = useMintedRender(
     (resolve): MarkdownDiffModel | null =>
       isWaitingForBlobs
         ? null
@@ -3094,6 +3128,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     [isWaitingForBlobs, file, baseText, headText, sideContext, revs.left, revs.right, theme],
     incarnation,
   );
+  const model = mintedModel.rendered;
 
   const rawSnippetTarget = useHighlightSnippetsTarget();
   const snippetTarget = useMemo(
@@ -3463,6 +3498,12 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     </div>
   );
 
+  // Recovery for the file's images, the rows' (not the threads' within them, each its own
+  // block); the rows own their held images' notices (`BlockImagesContext`). The listener is
+  // re-attached when the model or layout gives the rows new HTML.
+  const imagesDom = useMemo(() => ({ model, isSplit }), [model, isSplit]);
+  useImageRecovery(wrapRef, imagesDom, mintedModel);
+
   // Past the server's size limit a side has no text to render: say so instead.
   const tooLargeBlob =
     (hasBefore && beforeBlob.data?.tooLarge ? beforeBlob.data : null) ??
@@ -3522,107 +3563,109 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
       <TableScrollStoreContext.Provider value={tableScrollStore}>
         <PlacementsProvider file={fullPlacementFile} revs={revs}>
           <DiffFileContext.Provider value={file}>
-            {banner}
-            {modeChangedNote}
-            {moveStatusBanner}
-            {fileThreads}
-            {renderedRawToolbar}
-            <div className="diff-table-wrap" ref={setCombinedWrapRef} onClick={handleTableClick}>
-              <DiffTableWithMarks
-                shown={shownForMarks}
-                scope={scope}
-                tablePath={path}
-                revs={revs}
-                source={source}
-                marksPayload={marksPayload}
-                renderedModel={renderedReviewModel}
-              >
-                <table
-                  ref={tableRef}
-                  className={`diff-table md-diff-table${isSplit ? " split" : ""}`}
-                  data-md-rendered=""
-                  data-path={path}
-                  data-old-path={file.oldPath ?? path}
-                  data-rev-left={revs.left}
-                  data-rev-right={revs.right}
-                  data-left-commit={file.leftCommit ?? undefined}
+            <BlockImagesContext.Provider value={mintedModel.images}>
+              {banner}
+              {modeChangedNote}
+              {moveStatusBanner}
+              {fileThreads}
+              {renderedRawToolbar}
+              <div className="diff-table-wrap" ref={setCombinedWrapRef} onClick={handleTableClick}>
+                <DiffTableWithMarks
+                  shown={shownForMarks}
+                  scope={scope}
+                  tablePath={path}
+                  revs={revs}
+                  source={source}
+                  marksPayload={marksPayload}
+                  renderedModel={renderedReviewModel}
                 >
-                  {isSplit ? (
-                    <>
-                      <SplitColgroup
-                        ratio={splitRatio}
-                        tableWidthPx={tableWidthPx}
-                        blameOpen={false}
-                        colgroupRef={colgroupRef}
-                      />
-                      <thead>
-                        <tr>
-                          <th
-                            colSpan={2}
-                            className={splitColHeaderRecipe({ side: "left" })}
-                            scope="col"
-                            data-side="LEFT"
-                          >
-                            BEFORE
-                          </th>
-                          <th
-                            colSpan={2}
-                            className={splitColHeaderRecipe({ side: "right" })}
-                            scope="col"
-                            data-side="RIGHT"
-                          >
-                            AFTER
-                          </th>
-                        </tr>
-                      </thead>
-                      <RenderedSplitRows
-                        file={file}
-                        path={path}
-                        docScope={mermaidDocScope}
-                        model={model}
-                        splitRows={splitRows}
-                        splitRatio={splitRatio}
-                        fenceHighlights={fenceHighlights}
-                        targetAnchor={revealAnchor ?? targetAnchor}
-                        noteGroups={noteGroups}
-                        ownerBySourceKey={ownerBySourceKey}
-                        expandedMermaidKeys={expandedMermaidKeys}
-                        onToggleMermaidSource={toggleMermaidSource}
-                        onRetainMermaidSource={retainMermaidSource}
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <colgroup>
-                        <col style={{ width: 64 }} />
-                        <col style={{ width: "calc(100% - 64px)" }} />
-                      </colgroup>
-                      <RenderedUnifiedRows
-                        path={path}
-                        docScope={mermaidDocScope}
-                        file={file}
-                        model={model}
-                        fenceHighlights={fenceHighlights}
-                        targetAnchor={revealAnchor ?? targetAnchor}
-                        noteGroups={noteGroups}
-                        ownerBySourceKey={ownerBySourceKey}
-                        expandedMermaidKeys={expandedMermaidKeys}
-                        onToggleMermaidSource={toggleMermaidSource}
-                        onRetainMermaidSource={retainMermaidSource}
-                      />
-                    </>
-                  )}
-                </table>
-              </DiffTableWithMarks>
-              {isSplit && (
-                <SplitResizeHandle
-                  ratio={splitRatio}
-                  onLiveRatio={paintSplitRatio}
-                  onChange={commitSplitRatio}
-                  onReset={() => commitSplitRatio(50)}
-                />
-              )}
-            </div>
+                  <table
+                    ref={tableRef}
+                    className={`diff-table md-diff-table${isSplit ? " split" : ""}`}
+                    data-md-rendered=""
+                    data-path={path}
+                    data-old-path={file.oldPath ?? path}
+                    data-rev-left={revs.left}
+                    data-rev-right={revs.right}
+                    data-left-commit={file.leftCommit ?? undefined}
+                  >
+                    {isSplit ? (
+                      <>
+                        <SplitColgroup
+                          ratio={splitRatio}
+                          tableWidthPx={tableWidthPx}
+                          blameOpen={false}
+                          colgroupRef={colgroupRef}
+                        />
+                        <thead>
+                          <tr>
+                            <th
+                              colSpan={2}
+                              className={splitColHeaderRecipe({ side: "left" })}
+                              scope="col"
+                              data-side="LEFT"
+                            >
+                              BEFORE
+                            </th>
+                            <th
+                              colSpan={2}
+                              className={splitColHeaderRecipe({ side: "right" })}
+                              scope="col"
+                              data-side="RIGHT"
+                            >
+                              AFTER
+                            </th>
+                          </tr>
+                        </thead>
+                        <RenderedSplitRows
+                          file={file}
+                          path={path}
+                          docScope={mermaidDocScope}
+                          model={model}
+                          splitRows={splitRows}
+                          splitRatio={splitRatio}
+                          fenceHighlights={fenceHighlights}
+                          targetAnchor={revealAnchor ?? targetAnchor}
+                          noteGroups={noteGroups}
+                          ownerBySourceKey={ownerBySourceKey}
+                          expandedMermaidKeys={expandedMermaidKeys}
+                          onToggleMermaidSource={toggleMermaidSource}
+                          onRetainMermaidSource={retainMermaidSource}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <colgroup>
+                          <col style={{ width: 64 }} />
+                          <col style={{ width: "calc(100% - 64px)" }} />
+                        </colgroup>
+                        <RenderedUnifiedRows
+                          path={path}
+                          docScope={mermaidDocScope}
+                          file={file}
+                          model={model}
+                          fenceHighlights={fenceHighlights}
+                          targetAnchor={revealAnchor ?? targetAnchor}
+                          noteGroups={noteGroups}
+                          ownerBySourceKey={ownerBySourceKey}
+                          expandedMermaidKeys={expandedMermaidKeys}
+                          onToggleMermaidSource={toggleMermaidSource}
+                          onRetainMermaidSource={retainMermaidSource}
+                        />
+                      </>
+                    )}
+                  </table>
+                </DiffTableWithMarks>
+                {isSplit && (
+                  <SplitResizeHandle
+                    ratio={splitRatio}
+                    onLiveRatio={paintSplitRatio}
+                    onChange={commitSplitRatio}
+                    onReset={() => commitSplitRatio(50)}
+                  />
+                )}
+              </div>
+            </BlockImagesContext.Provider>
           </DiffFileContext.Provider>
         </PlacementsProvider>
       </TableScrollStoreContext.Provider>

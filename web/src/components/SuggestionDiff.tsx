@@ -51,6 +51,7 @@ import { useCommentRepo, useMentionUrlResolver, type HighlightSide } from "../qu
 import { Tooltip } from "./Tooltip.tsx";
 import { useWebUrl } from "../queries/auth.ts";
 import { useMintedRender } from "../queries/assetUrls.ts";
+import { useMarkdownImages } from "./MarkdownImages.tsx";
 
 export const suggestionRecipe = sva({
   slots: ["root", "head", "table", "note", "num", "sign", "code"],
@@ -206,15 +207,17 @@ const ProseSegment = ({
   const repo = useCommentRepo();
   const webUrl = useWebUrl();
   const { footnoteDocId, followFootnote } = useFootnoteBlock();
-  const { rendered } = useMintedRender(
+  const minted = useMintedRender(
     (resolveImageUrl) =>
       markdownBlock(text, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl),
     [text, footnoteDocId, resolveMentionUrl, repo, webUrl],
     incarnation,
   );
+  const { rendered } = minted;
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const proseRef = useRef<HTMLDivElement | null>(null);
   const fenceHighlighters = useFenceHighlight(proseRef, rendered.fences, html, { delayMs });
+  const imageNotices = useMarkdownImages(proseRef, html, minted);
   return (
     <>
       <div
@@ -227,6 +230,7 @@ const ProseSegment = ({
         }}
       />
       {fenceHighlighters}
+      {imageNotices}
     </>
   );
 };

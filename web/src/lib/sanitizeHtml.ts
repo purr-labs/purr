@@ -24,6 +24,8 @@ import type {
   UponSanitizeAttributeHookEvent,
   UponSanitizeElementHookEvent,
 } from "dompurify";
+import { IMAGE_KEY_ATTR, IMAGE_MARK } from "./heldImage.ts";
+import { parseSrcset, serializeSrcset } from "./srcset.ts";
 
 /**
  * Fixed allowlist of HTML elements permitted in rendered markdown bodies.
@@ -164,6 +166,7 @@ const ADD_URI_SAFE_ATTR: string[] = [
 const ALLOWED_EXACT_CLASSES = new Set<string>([
   SWATCH_CLASS,
   "comment-image",
+  "comment-image-sourced",
   "task-list-item",
   "task-list-item-checkbox",
   "contains-task-list",
@@ -293,15 +296,13 @@ if (typeof purify.addHook === "function") {
       }
 
       if (hookEvent.attrName === "srcset") {
-        const candidates = hookEvent.attrValue.split(",");
-        const valid =
-          candidates.length > 0 &&
-          candidates.every((candidate) => {
-            const url = candidate.trim().split(/\s+/)[0] ?? "";
-            return url.length > 0 && isAllowedUrl(url);
-          });
+        const candidates = parseSrcset(hookEvent.attrValue);
+        const valid = candidates.length > 0 && candidates.every(({ url }) => isAllowedUrl(url));
         if (!valid) {
           hookEvent.keepAttr = false;
+        } else {
+          // Only the candidates checked here (a browser drops the rest) stay in the attribute.
+          hookEvent.attrValue = serializeSrcset(candidates);
         }
       }
 
@@ -397,6 +398,12 @@ export interface SanitizeHtmlOptions {
    * so clicking a `#fragment` link in a comment never mutates the app window's hash route.
    */
   mode?: "comment" | "file";
+  /**
+   * Keep an image's mark (`IMAGE_KEY_ATTR`, matching `IMAGE_MARK`, on an `<img>`). Only for markup
+   * whose images all came from a first pass, which never lets an authored mark through: never for
+   * raw authored HTML.
+   */
+  keepImageKeys?: true;
 }
 
 /**
@@ -407,6 +414,23 @@ export interface SanitizeHtmlOptions {
  */
 let activeDecorator: ElementDecorator | null = null;
 let activeMode: "comment" | "file" = "comment";
+let activeKeepImageKeys = false;
+/** The image marks stashed before DOMPurify drops every data-* attribute, put back after. */
+const pendingImageMarks = new WeakMap<Element, string>();
+
+if (typeof purify.addHook === "function") {
+  purify.addHook("beforeSanitizeAttributes", (node: Node) => {
+    if (
+      !activeKeepImageKeys ||
+      !(node instanceof Element) ||
+      node.tagName.toLowerCase() !== "img"
+    ) {
+      return;
+    }
+    const key = node.getAttribute(IMAGE_KEY_ATTR);
+    if (key !== null && IMAGE_MARK.test(key)) pendingImageMarks.set(node, key);
+  });
+}
 
 if (typeof purify.addHook === "function") {
   purify.addHook("afterSanitizeAttributes", (node: Node) => {
@@ -443,6 +467,11 @@ if (typeof purify.addHook === "function") {
       }
     } else if (tag === "img") {
       node.setAttribute("referrerpolicy", "no-referrer");
+      const heldKey = pendingImageMarks.get(node);
+      if (heldKey !== undefined) {
+        node.setAttribute(IMAGE_KEY_ATTR, heldKey);
+        pendingImageMarks.delete(node);
+      }
     }
   });
 }
@@ -458,10 +487,12 @@ export const sanitizeHtml = (
   }
   activeDecorator = decorate ?? null;
   activeMode = options?.mode ?? "comment";
+  activeKeepImageKeys = options?.keepImageKeys === true;
   try {
     return purify.sanitize(html, SANITIZE_CONFIG);
   } finally {
     activeDecorator = null;
     activeMode = "comment";
+    activeKeepImageKeys = false;
   }
 };

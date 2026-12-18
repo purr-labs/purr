@@ -1,11 +1,25 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { escapeHtml } from "@purr/highlight";
 
 import { webUrl } from "@purr/github-refs";
 
 import { markdown as renderMarkdown, markdownBlock, markdownFile } from "./markdown.ts";
 import { parseHash } from "./lib/hash.ts";
+import {
+  IMAGE_KEY_ATTR,
+  imageKeyOf,
+  imageKeyOfCandidates,
+  offeredKeyOf,
+  type ResolvedImage,
+} from "./lib/heldImage.ts";
 import { useUi } from "./store.ts";
+
+/** An image's key from its candidate URLs as written, in order (as the renderer computes it). */
+const imageKeyOfUrls = (urls: readonly string[]): string =>
+  imageKeyOfCandidates(urls.map(imageKeyOf));
+/** The key of the URL an image's Load offers, or null when it offers none. */
+const offered = (img: Element | null | undefined): string | null =>
+  offeredKeyOf(img?.getAttribute(IMAGE_KEY_ATTR) ?? "");
 
 const GITHUB = (path: string): string => webUrl("https://github.com", path);
 const ENTERPRISE = (path: string): string => webUrl("https://ghe.example:8443", path);
@@ -319,13 +333,13 @@ describe("markdown", () => {
   describe("images", () => {
     it("renders an image, not a link with a leading bang", () => {
       expect(markdown("![shot.png](https://x.test/a.png)").html).toBe(
-        '<p><img src="https://x.test/a.png" alt="shot.png" class="comment-image" loading="lazy" referrerpolicy="no-referrer"></p>',
+        `<p><img src="https://x.test/a.png" alt="shot.png" class="comment-image" loading="lazy" data-purr-image-key="${imageKeyOfUrls(["https://x.test/a.png"])}" referrerpolicy="no-referrer"></p>`,
       );
     });
 
     it("accepts an empty alt", () => {
       expect(markdown("![](https://x.test/a.png)").html).toBe(
-        '<p><img src="https://x.test/a.png" alt="" class="comment-image" loading="lazy" referrerpolicy="no-referrer"></p>',
+        `<p><img src="https://x.test/a.png" alt="" class="comment-image" loading="lazy" data-purr-image-key="${imageKeyOfUrls(["https://x.test/a.png"])}" referrerpolicy="no-referrer"></p>`,
       );
     });
 
@@ -407,7 +421,7 @@ describe("markdown", () => {
     it("keeps a URL containing balanced parens intact", () => {
       // Stopping at the first `)` truncated the src and spilled the tail as text.
       expect(markdown("![a](https://x.test/Screen_(1).png)").html).toBe(
-        '<p><img src="https://x.test/Screen_(1).png" alt="a" class="comment-image" loading="lazy" referrerpolicy="no-referrer"></p>',
+        `<p><img src="https://x.test/Screen_(1).png" alt="a" class="comment-image" loading="lazy" data-purr-image-key="${imageKeyOfUrls(["https://x.test/Screen_(1).png"])}" referrerpolicy="no-referrer"></p>`,
       );
     });
 
@@ -456,7 +470,7 @@ describe("markdown", () => {
 
       it("renders a mention alt as plain text, with no nested anchor", () => {
         expect(markdown("![@octocat](https://x.test/a.png)").html).toBe(
-          '<p><img src="https://x.test/a.png" alt="@octocat" class="comment-image" loading="lazy" referrerpolicy="no-referrer"></p>',
+          `<p><img src="https://x.test/a.png" alt="@octocat" class="comment-image" loading="lazy" data-purr-image-key="${imageKeyOfUrls(["https://x.test/a.png"])}" referrerpolicy="no-referrer"></p>`,
         );
       });
 
@@ -543,7 +557,7 @@ describe("markdown", () => {
       expect(img?.getAttribute("src")).toBe("https://x.test/a.png");
       expect(img?.hasAttribute("onload")).toBe(false);
       expect(img?.getAttributeNames().toSorted()).toEqual(
-        ["class", "loading", "referrerpolicy", "src"].toSorted(),
+        ["class", "data-purr-image-key", "loading", "referrerpolicy", "src"].toSorted(),
       );
     });
 
@@ -1052,5 +1066,234 @@ describe("user-attachment links (artifacts)", () => {
     const html = markdownBlock(asset, "doc").html;
     expect(html).toContain(`>${asset}</a>`);
     expect(html).not.toContain("Open on GitHub");
+  });
+});
+
+describe("held images", () => {
+  /** Holds every `tracker.example` image; loads any other as written. */
+  const holding = (url: string): ResolvedImage =>
+    new URL(url).hostname === "tracker.example" ? { held: { url } } : url;
+  const imgs = (html: string): HTMLImageElement[] => {
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    return [...host.querySelectorAll("img")];
+  };
+  const block = (text: string) =>
+    markdownBlock(text, "doc", undefined, holding, undefined, GITHUB).html;
+
+  it("renders a held Markdown image with no source and its key", () => {
+    const html = block("![a](https://tracker.example/p.gif)");
+    const [img] = imgs(html);
+    expect(img?.hasAttribute("src")).toBe(false);
+    expect(img?.getAttribute("alt")).toBe("a");
+    expect(offered(img)).toBe(imageKeyOf("https://tracker.example/p.gif"));
+    expect(html).not.toContain("tracker.example");
+  });
+
+  it("marks a held raw <img> the same way", () => {
+    const html = block('<img src="https://tracker.example/p.gif">');
+    const [img] = imgs(html);
+    expect(img?.hasAttribute("src")).toBe(false);
+    expect(offered(img)).toBe(imageKeyOf("https://tracker.example/p.gif"));
+    expect(html).not.toContain("tracker.example");
+  });
+
+  it("strips an authored key from an image that loads", () => {
+    const [img] = imgs(
+      block('<img data-purr-image-key="0123456789abcdef" src="https://ok.example/x.png">'),
+    );
+    expect(img?.getAttribute("src")).toBe("https://ok.example/x.png");
+    expect(offered(img)).toBeNull();
+  });
+
+  it("strips an authored key from an image with no source", () => {
+    const [img] = imgs(block('<img data-purr-image-key="0123456789abcdef" alt="x">'));
+    expect(offered(img)).toBeNull();
+  });
+
+  it("marks a picture's held fallback when the theme's source is dropped", () => {
+    const html = markdownFile(
+      '<picture><source srcset="https://tracker.example/d.png" media="(prefers-color-scheme: dark)"><img src="https://tracker.example/l.png"></picture>',
+      { theme: "light", resolveImageUrl: holding },
+    ).html;
+    const [img] = imgs(html);
+    expect(img?.hasAttribute("src")).toBe(false);
+    expect(offered(img)).toBe(imageKeyOf("https://tracker.example/l.png"));
+    expect(html).not.toContain("tracker.example");
+  });
+
+  it("leaves a picture's held fallback unmarked when a plain source resolves", () => {
+    const [img] = imgs(
+      block(
+        '<picture><source srcset="https://raw.githubusercontent.com/o/r/main/a.png"><img src="https://tracker.example/fallback.png"></picture>',
+      ),
+    );
+    expect(offered(img)).toBeNull();
+  });
+
+  it("marks a picture's fallback with its held source when nothing else resolves", () => {
+    const [img] = imgs(
+      block(
+        '<picture><source srcset="https://tracker.example/a.png"><img alt="Diagram"></picture>',
+      ),
+    );
+    expect(offered(img)).toBe(imageKeyOf("https://tracker.example/a.png"));
+  });
+
+  it("offers the fallback image's own held source, keyed by all its candidates", () => {
+    const [img] = imgs(
+      block(
+        '<picture><source srcset="https://tracker.example/a.png"><img src="https://tracker.example/b.png"></picture>',
+      ),
+    );
+    const own = "https://tracker.example/b.png";
+    expect(offered(img)).toBe(imageKeyOf(own));
+    expect(img?.getAttribute(IMAGE_KEY_ATTR)?.split(" ")[0]).toBe(
+      // A srcset entry is named with its place and descriptor (none here).
+      imageKeyOfUrls([own, "srcset 0 https://tracker.example/a.png "]),
+    );
+  });
+
+  it("drops a source's inert src attribute", () => {
+    const html = block(
+      '<picture><source src="https://tracker.example/a.png" srcset="https://cdn.ok/a.png"><img alt="x"></picture>',
+    );
+    expect(html).not.toContain("tracker.example");
+  });
+
+  it("unmarks a parser image a theme-matched source gives a source", () => {
+    const html = markdownFile(
+      '<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/o/r/d.png">![x](https://tracker.example/l.png)</picture>',
+      { theme: "dark", resolveImageUrl: holding },
+    ).html;
+    const [img] = imgs(html);
+    expect(img?.getAttribute("src")).toBe("https://raw.githubusercontent.com/o/r/d.png");
+    expect(offered(img)).toBeNull();
+  });
+
+  describe("a comment's picture, whose media the browser decides", () => {
+    /** The browser's color scheme: only a `dark` query matches under `dark`. */
+    const scheme = (dark: boolean): void => {
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: /prefers-color-scheme:\s*dark/.test(query) ? dark : /light/.test(query) && !dark,
+      }));
+    };
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+    const DARK_LOADS =
+      '<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/o/r/main/dark.png"><img src="https://tracker.example/light.png"></picture>';
+
+    it("marks the held fallback when the resolved source's media does not apply", () => {
+      scheme(false);
+      const [img] = imgs(block(DARK_LOADS));
+      expect(img?.hasAttribute("src")).toBe(false);
+      expect(offered(img)).toBe(imageKeyOf("https://tracker.example/light.png"));
+      expect(img?.classList.contains("comment-image-sourced")).toBe(false);
+    });
+
+    it("leaves the fallback to the resolved source whose media applies", () => {
+      scheme(true);
+      const [img] = imgs(block(DARK_LOADS));
+      expect(offered(img)).toBeNull();
+      expect(img?.classList.contains("comment-image-sourced")).toBe(true);
+    });
+
+    it("offers no Load for a held source whose media does not apply", () => {
+      scheme(false);
+      const [img] = imgs(
+        block(
+          '<picture><source media="(prefers-color-scheme: dark)" srcset="https://tracker.example/dark.png"><img alt="x"></picture>',
+        ),
+      );
+      expect(offered(img)).toBeNull();
+    });
+  });
+
+  it("marks an image a picture's resolved source loads, so it is sized as loaded", () => {
+    const [img] = imgs(
+      block('<picture><source srcset="https://cdn.ok/a.png"><img alt="Diagram"></picture>'),
+    );
+    expect(img?.classList.contains("comment-image-sourced")).toBe(true);
+  });
+
+  it("never keeps an authored sourced class on an image nothing loads", () => {
+    const [img] = imgs(
+      block(
+        '<picture><source srcset="https://tracker.example/a.png"><img class="comment-image-sourced" alt="x"></picture>',
+      ),
+    );
+    expect(img?.classList.contains("comment-image-sourced")).toBe(false);
+    expect(offered(img)).toBe(imageKeyOf("https://tracker.example/a.png"));
+  });
+
+  it("offers the held candidate, not a blocked one before it", () => {
+    /** Holds `tracker.example`; a URL with userinfo is blocked. */
+    const withBlocked = (url: string): ResolvedImage =>
+      new URL(url).username !== "" ? null : { held: { url } };
+    const [img] = imgs(
+      markdownBlock(
+        '<img src="https://user@tracker.example/blocked.png" srcset="https://tracker.example/valid.png 2x">',
+        "doc",
+        undefined,
+        withBlocked,
+        undefined,
+        GITHUB,
+      ).html,
+    );
+    expect(offered(img)).toBe(imageKeyOf("https://tracker.example/valid.png"));
+    const [second] = imgs(
+      markdownBlock(
+        '<img srcset="https://user@tracker.example/blocked.png 1x, https://tracker.example/valid.png 2x">',
+        "doc",
+        undefined,
+        withBlocked,
+        undefined,
+        GITHUB,
+      ).html,
+    );
+    expect(offered(second)).toBe(imageKeyOf("https://tracker.example/valid.png"));
+  });
+
+  it("offers a picture's held source over a blocked Markdown fallback", () => {
+    const withBlocked = (url: string): ResolvedImage =>
+      new URL(url).username !== "" ? null : { held: { url } };
+    const [img] = imgs(
+      markdownBlock(
+        '<picture><source srcset="https://tracker.example/valid.png">![x](https://user@tracker.example/blocked.png)</picture>',
+        "doc",
+        undefined,
+        withBlocked,
+        undefined,
+        GITHUB,
+      ).html,
+    );
+    expect(offered(img)).toBe(imageKeyOf("https://tracker.example/valid.png"));
+  });
+
+  it("keeps a srcset URL with a comma whole", () => {
+    const [img] = imgs(block('<img srcset="https://cdn.ok/resize/w_100,h_200/photo.png 1x">'));
+    expect(img?.getAttribute("srcset")).toBe("https://cdn.ok/resize/w_100,h_200/photo.png 1x");
+  });
+
+  it("offers a held srcset URL with a comma whole", () => {
+    const [img] = imgs(block('<img srcset="https://tracker.example/w_100,h_200/p.png 1x">'));
+    expect(img?.hasAttribute("srcset")).toBe(false);
+    expect(offered(img)).toBe(imageKeyOf("https://tracker.example/w_100,h_200/p.png"));
+  });
+
+  it("offers the srcset candidate a browser would use, past one with an invalid descriptor", () => {
+    const [img] = imgs(
+      block('<img srcset="https://tracker.example/a.png 0w, https://tracker.example/b.png 1x">'),
+    );
+    expect(offered(img)).toBe(imageKeyOf("https://tracker.example/b.png"));
+  });
+
+  it("drops held srcset candidates and keeps the rest unmarked", () => {
+    const [img] = imgs(
+      block('<img srcset="https://tracker.example/1.png 1x, https://cdn.ok/2.png 2x">'),
+    );
+    expect(img?.getAttribute("srcset")).toBe("https://cdn.ok/2.png 2x");
+    expect(offered(img)).toBeNull();
   });
 });

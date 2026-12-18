@@ -12,12 +12,13 @@ import { decodeHtmlText, markRanges, sliceHtml } from "./markRanges.ts";
 import { isMermaidFenceInfo } from "./mermaid.ts";
 import type { Coverage, WriteBounds } from "./reviewProgress.ts";
 import { isLineCovered } from "./reviewProgress.ts";
+import type { ResolvedImage } from "./heldImage.ts";
 import { sanitizeHtml } from "./sanitizeHtml.ts";
 
 export interface MarkdownSideContext {
   filePath: string;
   rev: string;
-  resolveImageUrl?: (repoRelativeOrRawUrl: string) => string | null;
+  resolveImageUrl?: (repoRelativeOrRawUrl: string) => ResolvedImage;
   resolveLinkUrl?: (repoRelativePath: string, hash: string) => string | null;
 }
 
@@ -192,7 +193,26 @@ export interface MarkdownDiffModel {
   hunkLookupCount: number;
 }
 
-const sanitizeFileHtml = (html: string): string => sanitizeHtml(html, undefined, { mode: "file" });
+/**
+ * The diff's later sanitize pass. It only ever receives a side's already-rendered HTML (inline
+ * markup or a table cell, sanitized by the first pass) wrapped in diff markup, so every image key
+ * in it was put there by the first pass, which drops any authored one; it is kept. Raw authored
+ * HTML must never reach it.
+ */
+const sanitizeFileHtml = (html: string): string =>
+  sanitizeHtml(html, undefined, { mode: "file", keepImageKeys: true });
+
+/**
+ * A fragment as an equal-text edit compares it: its images by their keys (their URLs as written),
+ * without the sources a render resolved, which carry each side's revision and differ before the
+ * server's answers and after.
+ */
+const comparable = (html: string): string =>
+  html.replace(/<(?:img|source)\b[^>]*>/g, (tag) => tag.replace(/\s(?:src|srcset)="[^"]*"/g, ""));
+
+/** A fragment's images and picture sources, in order. */
+const imagesOf = (html: string): string =>
+  (html.match(/<(?:img|source)\b[^>]*>/g) ?? []).join("\n");
 
 export { decodeHtmlText };
 
@@ -265,7 +285,11 @@ export const composeIntralineHtml = (
   };
 
   if (leftPlain === rightPlain) {
-    if (leftInlineHtml !== rightInlineHtml && leftPlain.length === 0) {
+    // The same text: one rendering, unless something besides text changed with no text to carry
+    // it, or an image changed (the old one must show).
+    const left = comparable(leftInlineHtml);
+    const right = comparable(rightInlineHtml);
+    if (left !== right && (leftPlain.length === 0 || imagesOf(left) !== imagesOf(right))) {
       const delPart = leftInlineHtml ? `<del class="md-intraline-del">${leftInlineHtml}</del>` : "";
       const insPart = rightInlineHtml
         ? `<ins class="md-intraline-add">${rightInlineHtml}</ins>`

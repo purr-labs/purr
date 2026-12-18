@@ -9,6 +9,14 @@ import type { AssetUrlDisposition } from "@purr/api-types";
 import { escapeRegexLiteral } from "@purr/symbols";
 import { CommentBody } from "../components/DiffPane.tsx";
 import { MarkdownEditor } from "../components/MarkdownEditor.tsx";
+import {
+  IMAGE_KEY_ATTR,
+  offeredKeyOf,
+  imageKeyOf,
+  imageKeyOfCandidates,
+  isHeldImage,
+  type ResolvedImage,
+} from "../lib/heldImage.ts";
 import { ReadScopeProvider } from "../lib/readScope.tsx";
 import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 import { markdown, markdownFile } from "../markdown.ts";
@@ -18,6 +26,13 @@ import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
 import { assetUrlsQuery, useMintedRender } from "./assetUrls.ts";
 import { authKey, resolvePrKey } from "./keys.ts";
+
+/** An image's key from its candidate URLs as written, in order (as the renderer computes it). */
+const imageKeyOfUrls = (urls: readonly string[]): string =>
+  imageKeyOfCandidates(urls.map(imageKeyOf));
+/** The key of the URL an image's Load offers, or null when it offers none. */
+const offered = (img: Element | null | undefined): string | null =>
+  offeredKeyOf(img?.getAttribute(IMAGE_KEY_ATTR) ?? "");
 
 const ATTACHMENT = "https://github.com/user-attachments/assets/a";
 const EXTERNAL = "https://example.com/b.png";
@@ -83,6 +98,7 @@ const byKind = (url: string): AssetUrlDisposition => {
     return { kind: "minted", url: `/api/pr/L1/asset/${encodeURIComponent(url.slice(-4))}` };
   }
   if (new URL(url).origin === window.location.origin) return { kind: "blocked" };
+  if (new URL(url).hostname === "tracker.example") return { kind: "held", host: "tracker.example" };
   return { kind: "direct" };
 };
 
@@ -459,6 +475,8 @@ describe("a draft's preview", () => {
 });
 
 describe("a render is settled", () => {
+  /** One resolved image as the probe shows it. */
+  const shown = (r: ResolvedImage): string => (isHeldImage(r) ? "held" : (r ?? "none"));
   /** Resolves `srcs` through `useMintedRender`, showing each source and whether it settled. */
   const Probe = ({
     srcs,
@@ -468,7 +486,7 @@ describe("a render is settled", () => {
     incarnation: string | null | undefined;
   }): React.ReactNode => {
     const { rendered, settled } = useMintedRender(
-      (resolve) => srcs.map((src) => resolve(src) ?? "none").join(" "),
+      (resolve) => srcs.map((src) => shown(resolve(src))).join(" "),
       [srcs.join(" ")],
       incarnation,
     );
@@ -495,7 +513,8 @@ describe("a render is settled", () => {
     renderWithData(<Probe srcs={[ATTACHMENT]} incarnation="i1" />, { client: freshClient() });
     expect(settled()).toBe("false");
     await waitFor(() => expect(settled()).toBe("true"));
-    expect(screen.getByText("none")).toBeTruthy();
+    // Held as unavailable: offered a Retry.
+    expect(screen.getByText("held")).toBeTruthy();
   });
 
   it("not while the content's incarnation is unknown, judged or relative", () => {
@@ -517,5 +536,201 @@ describe("a render is settled", () => {
     cleanup();
     renderWithData(<Probe srcs={[]} incarnation={undefined} />, { client: freshClient() });
     expect(settled()).toBe("true");
+  });
+});
+
+describe("held images", () => {
+  const HELD = "https://tracker.example/p.gif";
+  const KEY = imageKeyOf(HELD);
+
+  it("a held image renders source-less with its marker", async () => {
+    const net = server(byKind);
+    renderWithData(<CommentBody text={`![t](${HELD})`} incarnation="i1" />, {
+      client: freshClient(),
+    });
+    await waitFor(() => expect(net.mints).toHaveLength(1));
+    await waitFor(() => expect(offered(images()[0])).toBe(KEY));
+    expect(images()[0]?.hasAttribute("src")).toBe(false);
+  });
+
+  /** A block rendered through `useMintedRender`, with a button that loads each held image. */
+  const Block = ({
+    id,
+    text,
+    salt = 0,
+    incarnation = "i1",
+  }: {
+    id: string;
+    text: string;
+    incarnation?: string;
+    /** A render dependency that is no content: a new resolver, a theme. */
+    salt?: number;
+  }): React.ReactNode => {
+    const { rendered, images: held } = useMintedRender(
+      (resolve) => markdown(text, undefined, resolve).html,
+      [text, salt],
+      incarnation,
+    );
+    return (
+      <section data-testid={id}>
+        {/* oxlint-disable-next-line react/no-danger -- sanitized markdown under test */}
+        <div dangerouslySetInnerHTML={{ __html: rendered }} />
+        {[...held.byKey].map(([key, image]) => (
+          <button key={key} type="button" onClick={() => held.load(key)}>
+            {`${id} ${image.host ?? "unavailable"}`}
+          </button>
+        ))}
+      </section>
+    );
+  };
+  const imgIn = (id: string): HTMLImageElement | null =>
+    screen.getByTestId(id).querySelector("img");
+
+  it("load() gives that URL its source in this block only", async () => {
+    server(byKind);
+    renderWithData(
+      <>
+        <Block id="one" text={`![t](${HELD})`} />
+        <Block id="two" text={`![t](${HELD})`} />
+      </>,
+      { client: freshClient() },
+    );
+    fireEvent.click(await screen.findByText("one tracker.example"));
+    await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
+    expect(offered(imgIn("one"))).toBeNull();
+    expect(imgIn("two")?.hasAttribute("src")).toBe(false);
+    expect(offered(imgIn("two"))).toBe(KEY);
+  });
+
+  it("consent survives an unrelated re-render and resets on new content", async () => {
+    server(byKind);
+    const client = freshClient();
+    const view = renderWithData(<Block id="one" text={`![t](${HELD})`} />, { client });
+    fireEvent.click(await screen.findByText("one tracker.example"));
+    await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
+    view.rerender(<Block id="one" text={`![t](${HELD})`} />);
+    expect(imgIn("one")?.getAttribute("src")).toBe(HELD);
+    // A new render dependency that is no content (a mention resolver, the theme) keeps it.
+    view.rerender(<Block id="one" text={`![t](${HELD})`} salt={1} />);
+    expect(imgIn("one")?.getAttribute("src")).toBe(HELD);
+    // New content (another set of images) asks again.
+    view.rerender(<Block id="one" text={`![t](${HELD}) ![u](https://tracker.example/q.gif)`} />);
+    await waitFor(() => expect(offered(imgIn("one"))).toBe(KEY));
+    expect(imgIn("one")?.hasAttribute("src")).toBe(false);
+  });
+
+  it("consent given up for other content does not come back with the first", async () => {
+    server(byKind);
+    const OTHER = "https://tracker.example/q.gif";
+    const view = renderWithData(<Block id="one" text={`![t](${HELD})`} />, {
+      client: freshClient(),
+    });
+    fireEvent.click(await screen.findByText("one tracker.example"));
+    await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
+    view.rerender(<Block id="one" text={`![u](${OTHER})`} />);
+    await waitFor(() => expect(offered(imgIn("one"))).toBe(imageKeyOf(OTHER)));
+    view.rerender(<Block id="one" text={`![t](${HELD})`} />);
+    await waitFor(() => expect(offered(imgIn("one"))).toBe(KEY));
+    expect(imgIn("one")?.hasAttribute("src")).toBe(false);
+  });
+
+  it("consent given up for another incarnation does not come back with the first", async () => {
+    server(byKind);
+    const view = renderWithData(<Block id="one" text={`![t](${HELD})`} />, {
+      client: freshClient(),
+    });
+    fireEvent.click(await screen.findByText("one tracker.example"));
+    await waitFor(() => expect(imgIn("one")?.getAttribute("src")).toBe(HELD));
+    view.rerender(<Block id="one" text={`![t](${HELD})`} incarnation="i2" />);
+    await waitFor(() => expect(offered(imgIn("one"))).toBe(KEY));
+    view.rerender(<Block id="one" text={`![t](${HELD})`} />);
+    await waitFor(() => expect(offered(imgIn("one"))).toBe(KEY));
+    expect(imgIn("one")?.hasAttribute("src")).toBe(false);
+  });
+
+  it("consent is for the set of images: reordering them keeps it", async () => {
+    server(byKind);
+    const OTHER = "https://tracker.example/q.gif";
+    const view = renderWithData(<Block id="one" text={`![t](${HELD}) ![u](${OTHER})`} />, {
+      client: freshClient(),
+    });
+    // The first button is the first image's: HELD.
+    const [first] = await screen.findAllByText("one tracker.example");
+    if (first === undefined) throw new Error("no Load");
+    fireEvent.click(first);
+    await waitFor(() =>
+      expect(screen.getByTestId("one").querySelector(`img[src="${HELD}"]`)).not.toBeNull(),
+    );
+    view.rerender(<Block id="one" text={`![u](${OTHER}) ![t](${HELD})`} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("one").querySelector(`img[src="${HELD}"]`)).not.toBeNull(),
+    );
+  });
+
+  it("blocked images keep their keys, so two stay two, offering nothing", async () => {
+    const net = server(byKind);
+    const a = `${window.location.origin}/a.png`;
+    const b = `${window.location.origin}/b.png`;
+    renderWithData(<Block id="one" text={`![a](${a}) ![b](${b})`} />, { client: freshClient() });
+    await waitFor(() => expect(net.mints).toHaveLength(1));
+    // Answered: the dispositions are in (one request, and the block has rendered them).
+    await new Promise((settle) => setTimeout(settle, 0));
+    const marks = [...screen.getByTestId("one").querySelectorAll("img")].map((img) =>
+      img.getAttribute(IMAGE_KEY_ATTR),
+    );
+    expect(marks).toEqual([imageKeyOfUrls([a]), imageKeyOfUrls([b])]);
+    expect(screen.getByTestId("one").querySelectorAll("img[src]")).toHaveLength(0);
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+  });
+
+  it("the first pass already keys each judged image by its URL as written, offering nothing", async () => {
+    let answer = (): void => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const net = server(byKind);
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (...args: Parameters<typeof fetch>) => {
+        await answered;
+        return stubbed(...args);
+      }),
+    );
+    renderWithData(<Block id="one" text={`![t](${HELD})`} />, { client: freshClient() });
+    // Unjudged: keyed by its URL as written, as it will be once answered, offering nothing yet.
+    expect(imgIn("one")?.getAttribute(IMAGE_KEY_ATTR)).toBe(imageKeyOfUrls([HELD]));
+    expect(offered(imgIn("one"))).toBeNull();
+    expect(imgIn("one")?.hasAttribute("src")).toBe(false);
+    expect(screen.queryByRole("button")).toBeNull();
+    answer();
+    await screen.findByText("one tracker.example");
+    expect(net.mints).toHaveLength(1);
+  });
+
+  it("a failed dispositions request marks judged images unavailable", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        asked.push(
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        );
+        return Promise.resolve(new Response("{}", { status: 403 }));
+      }),
+    );
+    let retry: (() => void) | null = null;
+    const Failing = (): React.ReactNode => {
+      const { images: held } = useMintedRender((resolve) => resolve(HELD), [HELD], "i1");
+      retry = held.retryDispositions;
+      return <output>{[...held.byKey].map(([k, v]) => `${k}=${v.url}|${String(v.host)}`)}</output>;
+    };
+    renderWithData(<Failing />, { client: freshClient() });
+    await waitFor(() => expect(screen.getByText(`${KEY}=${HELD}|null`)).toBeTruthy());
+    const before = asked.filter((p) => p.endsWith("/asset-urls")).length;
+    act(() => retry?.());
+    await waitFor(() =>
+      expect(asked.filter((p) => p.endsWith("/asset-urls")).length).toBe(before + 1),
+    );
   });
 });

@@ -6,12 +6,28 @@ import MarkdownIt, {
   type StateCore,
   type Token,
 } from "markdown-it";
+import {
+  IMAGE_KEY,
+  IMAGE_KEY_ATTR,
+  imageKeyOf,
+  imageKeyOfCandidates,
+  isHeldImage,
+  type ResolvedImage,
+} from "./lib/heldImage.ts";
 import { addProseSanitizeHook, sanitizeHtml } from "./lib/sanitizeHtml.ts";
+import { parseSrcset, serializeSrcset, type SrcsetCandidate } from "./lib/srcset.ts";
 
 const pendingOlStart = new WeakMap<Node, string>();
 const trustedParserImages = new WeakSet<Element>();
 /** The source line of each task checkbox the parser emitted, put back after sanitizing. */
 const pendingTaskLine = new WeakMap<Element, string>();
+/**
+ * The candidate of each image the parser itself emitted, read past the sanitizer by the
+ * decorator (every render that marks parser images passes `decorateRawElement`).
+ */
+const pendingImageCandidate = new WeakMap<Element, ImageCandidate>();
+/** Set by the parser beside an image's key when it is held: the key its Load offers. */
+const IMAGE_HELD_ATTR = "data-purr-image-held";
 /** The current render's nonce: marks the images and task checkboxes the parser itself emitted. */
 let activeParserImgNonce: string | null = null;
 let parserImgNonceSeq = 0;
@@ -30,6 +46,15 @@ addProseSanitizeHook("beforeSanitizeAttributes", (node) => {
     node.getAttribute("data-purr-img") === activeParserImgNonce
   ) {
     trustedParserImages.add(node);
+    // The sanitizer drops every data-* attribute: only the parser's own key survives it.
+    const key = node.getAttribute(IMAGE_KEY_ATTR);
+    if (key !== null && IMAGE_KEY.test(key)) {
+      const offered = node.getAttribute(IMAGE_HELD_ATTR);
+      pendingImageCandidate.set(node, {
+        key,
+        offered: offered !== null && IMAGE_KEY.test(offered) ? offered : null,
+      });
+    }
   } else if (
     tag === "input" &&
     activeParserImgNonce !== null &&
@@ -88,6 +113,11 @@ export interface MarkdownRendered {
    * before the images' sources are.
    */
   compareFound?: true;
+  /**
+   * The pair has no `compare` because one of its images is held: it waits for the reader's Load,
+   * not failed.
+   */
+  compareHeld?: true;
 }
 
 export type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
@@ -99,9 +129,10 @@ export interface MarkdownFileOptions {
   theme?: "light" | "dark";
   /**
    * Resolves a repo-relative image path (already normalized relative to filePath) or an
-   * absolute URL; null leaves the image with no source.
+   * absolute URL; null leaves the image with no source, as does a held answer, which the reader
+   * is then offered (`IMAGE_KEY_ATTR`).
    */
-  resolveImageUrl?: (repoRelativeOrRawUrl: string) => string | null;
+  resolveImageUrl?: (repoRelativeOrRawUrl: string) => ResolvedImage;
   /**
    * Resolves a repo-relative file link (path normalized relative to filePath + optional #hash)
    * to its page on the host, or null when there is none yet (no web origin known). Without it,
@@ -223,7 +254,7 @@ const alignCellRule: RendererRule = (tokens, idx, options, _env, self) => {
 };
 
 interface RenderEnv {
-  resolveImageUrl?: (url: string) => string | null;
+  resolveImageUrl?: (url: string) => ResolvedImage;
   fences?: MarkdownFence[];
   imgNonce?: string;
   /** The Before/After pair's image tokens, when `comparePairPlugin` found one. */
@@ -253,7 +284,7 @@ const imageRule: RendererRule = (tokens, idx, options, env, self) => {
   const renderEnv = isRenderEnv(env) ? env : undefined;
   const resolver = renderEnv?.resolveImageUrl;
   const finalSrc = resolver ? resolver(rawSrc) : rawSrc;
-  if (finalSrc !== null && isAllowedScheme(finalSrc)) {
+  if (typeof finalSrc === "string" && isAllowedScheme(finalSrc)) {
     token.attrSet("src", finalSrc);
   } else if (token.attrs) {
     const srcIndex = token.attrIndex("src");
@@ -263,6 +294,13 @@ const imageRule: RendererRule = (tokens, idx, options, env, self) => {
   }
   if (renderEnv?.imgNonce) {
     token.attrSet("data-purr-img", renderEnv.imgNonce);
+    // Kept through the sanitizer only beside this render's nonce (see the hooks above).
+    if (rawSrc !== "") token.attrSet(IMAGE_KEY_ATTR, imageKeyOf(rawSrc));
+    if (isHeldImage(finalSrc)) {
+      token.attrSet(IMAGE_HELD_ATTR, imageKeyOf(finalSrc.held.url));
+      // Read by the Before/After pair: it waits for the reader's Load (not for a Retry).
+      if (finalSrc.held.unavailable !== true) token.meta = { ...token.meta, held: true };
+    }
   }
 
   token.attrSet("class", "comment-image");
@@ -684,34 +722,86 @@ const multilineImgBlockquotePlugin = (md: MarkdownItInstance): void => {
   );
 };
 
-const matchedPictureSrc = new WeakMap<Element, string>();
+/**
+ * One candidate URL of an image: its key (the candidate as written: a `src`'s URL, or a `srcset`
+ * entry with its place and descriptor), and, held, the key it is offered by.
+ */
+interface ImageCandidate {
+  readonly key: string;
+  /** Held for the reader: the key of the URL as judged, which its Load (or Retry) offers. */
+  readonly offered: string | null;
+}
+const candidateOf = (asWritten: string, answer: ResolvedImage): ImageCandidate => ({
+  key: imageKeyOf(asWritten),
+  offered: isHeldImage(answer) ? imageKeyOf(answer.held.url) : null,
+});
+
+/**
+ * An image's mark, from its candidates in order: a key of all their keys (as written, so the same
+ * in every pass), then, when nothing loads it, the first held candidate's offered key.
+ */
+const imageMarkOf = (candidates: readonly ImageCandidate[], loads: boolean): string | null => {
+  if (candidates.length === 0) return null;
+  const imageKey = imageKeyOfCandidates(candidates.map((c) => c.key));
+  const offered = loads ? null : (candidates.find((c) => c.offered !== null)?.offered ?? null);
+  return offered === null ? imageKey : `${imageKey} ${offered}`;
+};
+
+/**
+ * Per `<picture>`: its sources' candidates (all of them, for its image's key; held only where the
+ * source applies), whether an applicable source loads, and the theme-matched source's first URL
+ * (a file's theme decides its color-scheme sources).
+ */
+interface PictureRecord {
+  readonly candidates: ImageCandidate[];
+  loads: boolean;
+  matchedSrc?: string;
+}
+const pictures = new WeakMap<Element, PictureRecord>();
 
 /**
  * A `srcset` with each candidate resolved. Every candidate is offered to the resolver (one
  * it answers null for, unresolved or refused, must not hide the ones after it from a
- * resolver that collects them); the attribute keeps the candidates that resolved, and is
- * null when none did.
+ * resolver that collects them); `srcset` keeps the candidates that resolved, and is null when
+ * none did; `candidates` lists them all, as written.
  */
 const resolveSrcsetValue = (
   srcset: string,
-  resolveImageUrl?: (url: string) => string | null,
-): string | null => {
-  const candidates = srcset.split(",");
-  const resolved: string[] = [];
-  for (const candidate of candidates) {
-    const parts = candidate.trim().split(/\s+/).filter(Boolean);
-    const url = parts[0] ?? "";
-    if (!url || !isAllowedScheme(url)) continue;
+  resolveImageUrl?: (url: string) => ResolvedImage,
+): { srcset: string | null; candidates: ImageCandidate[] } => {
+  const resolved: SrcsetCandidate[] = [];
+  const candidates: ImageCandidate[] = [];
+  for (const [at, { url, descriptor }] of parseSrcset(srcset).entries()) {
+    if (!isAllowedScheme(url)) continue;
     const nextUrl = resolveImageUrl ? resolveImageUrl(url) : url;
-    if (nextUrl === null || !isAllowedScheme(nextUrl)) continue;
-    resolved.push([nextUrl, ...parts.slice(1)].join(" "));
+    // Its place and descriptor name it too: which image shows depends on both.
+    candidates.push(candidateOf(`srcset ${at} ${url} ${descriptor}`, nextUrl));
+    if (typeof nextUrl !== "string" || !isAllowedScheme(nextUrl)) continue;
+    resolved.push({ url: nextUrl, descriptor });
   }
-  return resolved.length > 0 ? resolved.join(", ") : null;
+  return { srcset: resolved.length > 0 ? serializeSrcset(resolved) : null, candidates };
 };
+
+const COLOR_SCHEME_MEDIA = /prefers-color-scheme:\s*(dark|light)/i;
+
+/**
+ * Whether the browser would use this `<source>` (a picture's candidate): one with no `media`, or
+ * whose media matches now; a color-scheme source by the file's theme, when there is one.
+ */
+const sourceApplies = (source: Element, theme: "light" | "dark" | undefined): boolean => {
+  const media = source.getAttribute("media")?.trim() ?? "";
+  if (media === "") return true;
+  const scheme = COLOR_SCHEME_MEDIA.exec(media);
+  if (theme !== undefined && scheme) return scheme[1]!.toLowerCase() === theme;
+  return typeof matchMedia === "function" && matchMedia(media).matches;
+};
+
+/** On an image a picture's resolved source loads: sized as the loaded image, not a placeholder. */
+const SOURCED_CLASS = "comment-image-sourced";
 
 const decorateRawElement = (
   element: Element,
-  resolveImageUrl?: (url: string) => string | null,
+  resolveImageUrl?: (url: string) => ResolvedImage,
   resolveMention?: (login: string) => string | undefined,
   fileOptions?: MarkdownFileOptions,
   isFileMode = false,
@@ -719,41 +809,51 @@ const decorateRawElement = (
   const tag = element.tagName.toLowerCase();
 
   if (tag === "source") {
+    // Inert in a `<picture>` (the only place a source is allowed): never a URL left in the DOM.
+    element.removeAttribute("src");
     const srcset = element.getAttribute("srcset");
-    let resolvedSrcset: string | null = null;
-    if (srcset !== null) {
-      resolvedSrcset = resolveSrcsetValue(srcset, resolveImageUrl);
-      if (resolvedSrcset !== null) {
-        element.setAttribute("srcset", resolvedSrcset);
-      } else {
-        element.removeAttribute("srcset");
+    const resolved = srcset === null ? null : resolveSrcsetValue(srcset, resolveImageUrl);
+    if (resolved?.srcset != null) element.setAttribute("srcset", resolved.srcset);
+    else element.removeAttribute("srcset");
+    const parent = element.parentElement;
+    if (parent?.tagName.toLowerCase() !== "picture") return;
+    const picture = pictures.get(parent) ?? { candidates: [], loads: false };
+    pictures.set(parent, picture);
+    const theme = fileOptions?.theme;
+    const applies = sourceApplies(element, theme);
+    // Every source names the image; only one the browser would use loads it or offers a Load
+    // (loading another would show nothing).
+    for (const candidate of resolved?.candidates ?? []) {
+      picture.candidates.push(applies ? candidate : { key: candidate.key, offered: null });
+    }
+    if (theme !== undefined && COLOR_SCHEME_MEDIA.test(element.getAttribute("media") ?? "")) {
+      // The file's theme settles its color-scheme sources: the other theme's go.
+      if (!applies) {
+        parent.removeChild(element);
+        return;
+      }
+      element.removeAttribute("media");
+      const firstUrl = parseSrcset(resolved?.srcset ?? "")[0]?.url ?? "";
+      if (firstUrl && isAllowedScheme(firstUrl)) {
+        picture.matchedSrc = firstUrl;
+        const existingImg = parent.querySelector("img");
+        if (existingImg?.classList.contains("comment-image")) {
+          existingImg.setAttribute("src", firstUrl);
+        }
       }
     }
-
-    const theme = fileOptions?.theme;
-    const parent = element.parentElement;
-    if (theme && parent?.tagName.toLowerCase() === "picture") {
-      const media = element.getAttribute("media") ?? "";
-      const schemeMatch = /prefers-color-scheme:\s*(dark|light)/i.exec(media);
-      if (schemeMatch) {
-        const sourceTheme = schemeMatch[1]!.toLowerCase();
-        if (sourceTheme !== theme) {
-          parent.removeChild(element);
-          return;
-        }
-        element.removeAttribute("media");
-        const activeSrcset = resolvedSrcset ?? "";
-        const firstUrl = activeSrcset.split(",")[0]?.trim().split(/\s+/)[0] ?? "";
-        if (firstUrl && isAllowedScheme(firstUrl)) {
-          matchedPictureSrc.set(parent, firstUrl);
-          const existingImg = parent.querySelector("img");
-          if (existingImg?.classList.contains("comment-image")) {
-            existingImg.setAttribute("src", firstUrl);
-          }
-        }
-      }
+    if (applies && resolved?.srcset != null) {
+      picture.loads = true;
+      parent.querySelector("img")?.classList.add(SOURCED_CLASS);
     }
   } else if (tag === "img") {
+    // This image's own candidates (its source, then its srcset's), then its picture's: its mark.
+    const candidates: ImageCandidate[] = [];
+    const parsed = pendingImageCandidate.get(element);
+    if (parsed !== undefined) {
+      candidates.push(parsed);
+      pendingImageCandidate.delete(element);
+    }
     if (!trustedParserImages.has(element)) {
       const src = element.getAttribute("src");
       if (src !== null) {
@@ -762,7 +862,8 @@ const decorateRawElement = (
         // covers what this sets.
         if (isAllowedScheme(src)) {
           const nextSrc = resolveImageUrl ? resolveImageUrl(src) : src;
-          if (nextSrc !== null && isAllowedScheme(nextSrc)) {
+          candidates.push(candidateOf(src, nextSrc));
+          if (typeof nextSrc === "string" && isAllowedScheme(nextSrc)) {
             element.setAttribute("src", nextSrc);
           } else {
             element.removeAttribute("src");
@@ -774,8 +875,9 @@ const decorateRawElement = (
       const srcset = element.getAttribute("srcset");
       if (srcset !== null) {
         const resolvedSrcset = resolveSrcsetValue(srcset, resolveImageUrl);
-        if (resolvedSrcset !== null) {
-          element.setAttribute("srcset", resolvedSrcset);
+        candidates.push(...resolvedSrcset.candidates);
+        if (resolvedSrcset.srcset !== null) {
+          element.setAttribute("srcset", resolvedSrcset.srcset);
         } else {
           element.removeAttribute("srcset");
         }
@@ -784,9 +886,15 @@ const decorateRawElement = (
       element.setAttribute("loading", "lazy");
     }
     const parent = element.parentElement;
-    if (parent && matchedPictureSrc.has(parent)) {
-      element.setAttribute("src", matchedPictureSrc.get(parent)!);
-    }
+    const picture = parent?.tagName.toLowerCase() === "picture" ? pictures.get(parent) : undefined;
+    if (picture?.matchedSrc !== undefined) element.setAttribute("src", picture.matchedSrc);
+    // Only purr says a picture's source loads this image: an authored claim is dropped.
+    element.classList.toggle(SOURCED_CLASS, picture?.loads === true);
+    const loads =
+      element.hasAttribute("src") || element.hasAttribute("srcset") || picture?.loads === true;
+    const mark = imageMarkOf([...candidates, ...(picture?.candidates ?? [])], loads);
+    if (mark !== null) element.setAttribute(IMAGE_KEY_ATTR, mark);
+    else element.removeAttribute(IMAGE_KEY_ATTR);
   } else if (tag === "a") {
     if (resolveMention) {
       const text = element.textContent ?? "";
@@ -898,11 +1006,12 @@ const compareLabel = (inline: Token | undefined): "before" | "after" | null => {
   return text === "before" || text === "after" ? text : null;
 };
 
-const RAW_IMG_RE = /<img\b/i;
+/** Raw HTML that shows an image: an `<img>`, or a `<picture>` (whose source the browser picks). */
+const RAW_IMG_RE = /<(?:img|picture|source)\b/i;
 
 /**
  * The one Markdown image in `tokens`, or null when there is none, more than one, or any raw-HTML
- * `<img>` (only `![alt](url)` counts, spec §5.11).
+ * image (only `![alt](url)` counts, spec §5.11; one inside a `<picture>` may not be what shows).
  */
 const soleImage = (tokens: readonly Token[]): Token | null => {
   let image: Token | null = null;
@@ -1165,7 +1274,7 @@ const renderComment = (
   text: string,
   footnoteDocId: string | undefined,
   resolveUrl?: (login: string) => string | undefined,
-  resolveImageUrl?: (url: string) => string | null,
+  resolveImageUrl?: (url: string) => ResolvedImage,
   repo?: string,
   webUrl?: WebUrlBuilder,
   blockOptions: MarkdownBlockOptions = {},
@@ -1206,8 +1315,13 @@ const renderComment = (
     ).trim();
     if (env.compareImages === undefined) return { html, fences };
     const compare = comparePairOf(env.compareImages);
-    return compare
-      ? { html, fences, compare, compareFound: true }
+    if (compare) return { html, fences, compare, compareFound: true };
+    // Waiting on the reader only while every image of the pair can still show: one held, and
+    // none without a source that is not held (blocked, which no Load brings).
+    const pair = [env.compareImages.before, env.compareImages.after];
+    const heldFor = (t: Token): boolean => t.meta?.held === true;
+    return pair.some(heldFor) && pair.every((t) => heldFor(t) || Boolean(t.attrGet("src")))
+      ? { html, fences, compareFound: true, compareHeld: true }
       : { html, fences, compareFound: true };
   } finally {
     activeParserImgNonce = null;
@@ -1252,7 +1366,7 @@ export const markdownBlock = (
   text: string,
   footnoteDocId: string,
   resolveUrl?: (login: string) => string | undefined,
-  resolveImageUrl?: (url: string) => string | null,
+  resolveImageUrl?: (url: string) => ResolvedImage,
   repo?: string,
   webUrl?: WebUrlBuilder,
   blockOptions?: MarkdownBlockOptions,
@@ -1268,26 +1382,28 @@ export const markdownBlock = (
 export const markdown = (
   text: string,
   resolveUrl?: (login: string) => string | undefined,
-  resolveImageUrl?: (url: string) => string | null,
+  resolveImageUrl?: (url: string) => ResolvedImage,
   repo?: string,
   webUrl?: WebUrlBuilder,
 ): MarkdownRendered => renderComment(text, undefined, resolveUrl, resolveImageUrl, repo, webUrl);
 
+/** A caller's answer as loaded: a held one passes through, a source only with an allowed scheme. */
+const allowedResolved = (resolved: ResolvedImage): ResolvedImage =>
+  typeof resolved === "string" && !isAllowedScheme(resolved) ? null : resolved;
+
 const createFileImageResolver = (
   options?: MarkdownFileOptions,
-): ((rawUrl: string) => string | null) => {
-  return (rawUrl: string): string | null => {
+): ((rawUrl: string) => ResolvedImage) => {
+  return (rawUrl: string): ResolvedImage => {
     if (!isAllowedScheme(rawUrl)) return null;
     // An absolute URL goes to the caller's resolver too, which decides whether it is loaded.
     if (isExternalSchemeUrl(rawUrl)) {
       if (!options?.resolveImageUrl) return rawUrl;
-      const resolved = options.resolveImageUrl(rawUrl);
-      return resolved !== null && isAllowedScheme(resolved) ? resolved : null;
+      return allowedResolved(options.resolveImageUrl(rawUrl));
     }
     const repoRel = resolveRepoRelativePath(options?.filePath ?? "", rawUrl);
     if (repoRel === null) return null;
-    const resolved = options?.resolveImageUrl ? options.resolveImageUrl(repoRel) : repoRel;
-    return resolved !== null && isAllowedScheme(resolved) ? resolved : null;
+    return allowedResolved(options?.resolveImageUrl ? options.resolveImageUrl(repoRel) : repoRel);
   };
 };
 

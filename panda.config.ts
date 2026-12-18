@@ -368,6 +368,7 @@ export default defineConfig({
         controlMd: { value: "28px" },
         browseRowH: { value: "34px" },
         skeletonRowH: { value: "var(--skeleton-row-height)" },
+        imagePlaceholderH: { value: "var(--image-placeholder-h)" },
         toolbarH: { value: "var(--toolbar-h)" },
         fileSectionHeadH: { value: "var(--file-section-head-h)" },
         renderedRawToolbarH: { value: "var(--rendered-raw-toolbar-h)" },

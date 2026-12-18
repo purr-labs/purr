@@ -23,6 +23,7 @@ import { useFootnoteBlock } from "../lib/useFootnoteBlock.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { useMentionUrlResolver } from "../queries.ts";
 import { useMintedRender } from "../queries/assetUrls.ts";
+import { useMarkdownImages } from "./MarkdownImages.tsx";
 import { useChecksIncarnation } from "../queries/checks.ts";
 import { Surface } from "@/ui";
 import { positionStyle } from "../ui/surface.ts";
@@ -412,15 +413,17 @@ const CheckRunDetails = ({
   const webUrl = useWebUrl();
   const incarnation = useChecksIncarnation();
   const { footnoteDocId, followFootnote } = useFootnoteBlock();
-  const { rendered } = useMintedRender(
+  const minted = useMintedRender(
     (resolveImageUrl) =>
       markdownBlock(content, footnoteDocId, resolveMentionUrl, resolveImageUrl, undefined, webUrl),
     [content, footnoteDocId, resolveMentionUrl, webUrl],
     incarnation,
   );
+  const { rendered } = minted;
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const fenceHighlighters = useFenceHighlight(bodyRef, rendered.fences, html);
+  const imageNotices = useMarkdownImages(bodyRef, html, minted);
   if (!content) return null;
   return (
     <details className={checksDetailsClass}>
@@ -436,6 +439,7 @@ const CheckRunDetails = ({
         />
       </div>
       {fenceHighlighters}
+      {imageNotices}
     </details>
   );
 };

@@ -17,6 +17,7 @@
 //   --remounts  shows the Markdown file again three times and counts the image requests each
 //               remount makes (whether a remounted image asks the server again)
 import cp from "node:child_process";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { ChromeClient, getFreePort } from "./cdp.mjs";
 
@@ -25,12 +26,15 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const ATTACHMENT = "https://github.com/user-attachments/assets/0f0e0d0c-shot";
 const DARK = "https://github.com/user-attachments/assets/1a1b1c1d-dark";
 const LIGHT = "https://github.com/user-attachments/assets/2a2b2c2d-light";
-const EXTERNAL = "https://images.example.test/purr.png"; // answered direct
+const EXTERNAL = "https://images.example.test/purr.png"; // held until the reader loads it
+const FAR = "https://images.example.test/far.png"; // held, near the end of a long file
+const REPORT_IMAGE = "https://images.example.test/report.png"; // held, in an artifact
 const EXTERNAL_2X = "https://images.example.test/purr@2x.png";
 const DIRECT_HOST = "https://images.example.test/";
 const PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 const GUIDE_ATTACHMENT = "https://github.com/user-attachments/assets/4a4b4c4d-guide";
+const SOURCED = "https://github.com/user-attachments/assets/5a5b5c5d-sourced";
 const REPLY_IMAGE = "https://github.com/user-attachments/assets/3a3b3c3d-reply";
 
 const commentBody = (origin) =>
@@ -44,6 +48,12 @@ const commentBody = (origin) =>
     "<picture>",
     `  <source media="(prefers-color-scheme: dark)" srcset="${DARK} 1x, ${EXTERNAL_2X} 2x">`,
     `  <img alt="themed" src="${LIGHT}">`,
+    "</picture>",
+    "",
+    // A picture whose fallback has no source of its own: the source loads it.
+    "<picture>",
+    `  <source srcset="${SOURCED}">`,
+    `  <img alt="sourced">`,
     "</picture>",
     "",
     `![legacy](${origin}/api/asset-proxy?url=${encodeURIComponent(ATTACHMENT)})`,
@@ -62,11 +72,51 @@ const guide = [
   "",
 ].join("\n");
 
+/** A file long enough that its rows mount as they scroll in, a held image near its end. */
+const LONG_PARAGRAPHS = 240;
+const long = [
+  "# Long",
+  "",
+  ...Array.from({ length: LONG_PARAGRAPHS }, (_, i) =>
+    i === LONG_PARAGRAPHS - 20 ? `![far](${FAR})\n` : `Paragraph ${i + 1} of the long file.\n`,
+  ),
+].join("\n");
+
+/** A Markdown artifact on #42 with a held image between two paragraphs. */
+const artifacts = {
+  42: [
+    {
+      id: 9101,
+      number: 1,
+      type: "generic",
+      name: "Image report",
+      versions: [
+        {
+          body: `# Image report\n\nAbove the image.\n\n![report chart](${REPORT_IMAGE})\n\nBelow the image.\n`,
+          commit_oid: null,
+          created_at: "2026-09-01T10:30:00Z",
+          actor: { login: "octocat", type: "User" },
+        },
+      ],
+    },
+  ],
+};
+
 const fixture = (origin) => ({
-  headFiles: { "docs/guide.md": guide, "docs/diagram.png": "not really a png\n" },
+  headFiles: {
+    "docs/guide.md": guide,
+    "docs/diagram.png": "not really a png\n",
+    "docs/long.md": long,
+  },
   files: [
     { path: "widget.txt", additions: 1, deletions: 0 },
     { path: "docs/guide.md", additions: 8, deletions: 0, changeType: "ADDED" },
+    {
+      path: "docs/long.md",
+      additions: long.split("\n").length,
+      deletions: 0,
+      changeType: "ADDED",
+    },
     { path: "docs/diagram.png", additions: 0, deletions: 0, changeType: "ADDED" },
   ],
   reviewThreads: [
@@ -195,6 +245,8 @@ const main = async () => {
   const port = await getFreePort();
   const origin = `http://127.0.0.1:${port}`;
   const server = await boot(port, JSON.stringify(fixture(origin)));
+  // Read by the fake GitHub's artifact routes on each request.
+  writeFileSync(path.join(ROOT, ".smoke", "run", "artifacts.json"), JSON.stringify(artifacts));
   const chrome = await ChromeClient.launch(path.join(ROOT, ".smoke", "run", "chrome-images"));
   const failures = [];
   try {
@@ -261,6 +313,8 @@ const main = async () => {
           alt: el.getAttribute("alt") ?? el.parentElement?.querySelector("img")?.getAttribute("alt"),
           src: el.getAttribute("src"),
           srcset: el.getAttribute("srcset"),
+          // A held image's mark carries a second key: the URL its Load offers.
+          held: (el.getAttribute("data-purr-image-key") ?? "").includes(" "),
         }))`);
     const fail = (message) => failures.push(message);
     const own = (url) => url.startsWith(`${origin}/`);
@@ -285,7 +339,9 @@ const main = async () => {
               ? RAW.test(el.src ?? "")
               : want === "unset"
                 ? el.src === null
-                : el.src === want;
+                : want === "held"
+                  ? el.src === null && el.held
+                  : el.src === want;
         if (!ok) fail(`${surface}: <img alt="${alt}"> is ${el.src}, expected ${want}`);
       }
     };
@@ -293,6 +349,55 @@ const main = async () => {
       `[...document.querySelectorAll(${JSON.stringify(`${within} img`)})].some((el) =>
         el.getAttribute("alt") === ${JSON.stringify(alt)} &&
         new RegExp(${JSON.stringify(pattern)}).test(el.getAttribute("src") ?? ""))`;
+
+    /** The held image's notice (by the image's alt) inside `within`, as an expression. */
+    const noticeOf = (within, alt) =>
+      `[...document.querySelectorAll(${JSON.stringify(`${within} [data-held-image-notice]`)})].find(
+        (n) => n.textContent.includes(${JSON.stringify(alt)}))`;
+    /** The viewport top of the deepest element whose text is exactly `text`. */
+    const topOfText = (text) =>
+      evaluate(`(() => {
+        const all = [...document.querySelectorAll("body *")].filter(
+          (el) => el.textContent.trim() === ${JSON.stringify(text)},
+        );
+        const el = all.find((e) => ![...e.children].some((c) => all.includes(c)));
+        return el ? el.getBoundingClientRect().top : null;
+      })()`);
+    const requestsFor = (url) => requests.filter((r) => r.url === url).length;
+    /**
+     * Loads a held image: nothing reaches its host before Load, exactly one request after, and
+     * the image takes the notice's place, moving nothing above it (the `above` text and the
+     * notice's own top stay where they were).
+     */
+    const loadHeld = async (surface, within, alt, url, above) => {
+      await waitFor(`${surface}: the notice for ${alt}`, `Boolean(${noticeOf(within, alt)})`);
+      await evaluate(`(${noticeOf(within, alt)}).scrollIntoView({ block: "center" })`);
+      await new Promise((r) => setTimeout(r, 500));
+      if (requestsFor(url) !== 0) fail(`${surface}: ${url} requested before Load`);
+      const aboveBefore = await topOfText(above);
+      const slotBefore = await evaluate(
+        `(${noticeOf(within, alt)}).parentElement.getBoundingClientRect().top`,
+      );
+      await evaluate(`(${noticeOf(within, alt)}).querySelector("button").click()`);
+      await waitFor(
+        `${surface}: ${alt} loaded`,
+        `[...document.querySelectorAll(${JSON.stringify(`${within} img`)})].some((el) =>
+          el.getAttribute("alt") === ${JSON.stringify(alt)} && el.getAttribute("src") === ${JSON.stringify(url)} && el.complete)`,
+      );
+      await new Promise((r) => setTimeout(r, 500));
+      const imgTop = await evaluate(
+        `[...document.querySelectorAll(${JSON.stringify(`${within} img`)})].find((el) =>
+          el.getAttribute("alt") === ${JSON.stringify(alt)}).getBoundingClientRect().top`,
+      );
+      const aboveAfter = await topOfText(above);
+      if (aboveBefore === null || aboveBefore !== aboveAfter) {
+        fail(`${surface}: "${above}" moved on Load: ${aboveBefore} → ${aboveAfter}`);
+      }
+      if (slotBefore !== imgTop)
+        fail(`${surface}: ${alt} at ${imgTop}, its notice at ${slotBefore}`);
+      if (requestsFor(url) !== 1)
+        fail(`${surface}: ${url} requested ${requestsFor(url)} times after Load`);
+    };
 
     // A review comment's Markdown, inline in the diff.
     recorder.surface = "comment";
@@ -303,17 +408,30 @@ const main = async () => {
     const comment = await images("[data-thread]");
     expectImages("comment", comment, {
       shot: "minted",
-      external: EXTERNAL,
+      external: "held",
       themed: "minted",
       legacy: "unset",
       "rooted legacy": "unset",
     });
     const source = comment.find((e) => e.tag === "source");
     const candidates = (source?.srcset ?? "").split(",").map((c) => c.trim().split(/\s+/)[0]);
-    if (!(candidates.length === 2 && MINTED.test(candidates[0]) && candidates[1] === EXTERNAL_2X)) {
+    // The held 2x candidate is dropped: the source keeps only what may load.
+    if (!(candidates.length === 1 && MINTED.test(candidates[0]))) {
       fail(`comment: <picture><source> srcset is ${source?.srcset}`);
     }
+    // The picture its source loads is sized as the loaded image, not as a placeholder.
+    await waitFor(
+      "the sourced picture",
+      `(() => { const img = [...document.querySelectorAll("[data-thread] img")].find((el) =>
+        el.getAttribute("alt") === "sourced"); return Boolean(img?.complete && img.currentSrc); })()`,
+    );
+    const sourcedHeight = await evaluate(`[...document.querySelectorAll("[data-thread] img")].find(
+      (el) => el.getAttribute("alt") === "sourced").getBoundingClientRect().height`);
+    // The 1×1 test image with its 1px border: far below the 32px placeholder.
+    if (!(sourcedHeight < 10)) fail(`comment: the sourced picture is ${sourcedHeight}px tall`);
     await settle();
+    recorder.surface = "comment-load";
+    await loadHeld("comment", "[data-thread]", "external", EXTERNAL, "The purr, before and after:");
 
     // A changed Markdown file, rendered.
     recorder.surface = "file";
@@ -322,8 +440,57 @@ const main = async () => {
     expectImages("file", await images(""), {
       diagram: "raw",
       attached: "minted",
-      external: EXTERNAL,
+      external: "held",
     });
+    await settle();
+
+    // A long rendered file: its rows mount as they scroll in; the held image near its end is
+    // reached by scrolling, then loaded there.
+    recorder.surface = "long";
+    await clickText("[data-file-tree] *", "long.md");
+    await waitFor(
+      "the long file",
+      `[...document.querySelectorAll("body *")].some((el) => el.textContent.trim() === "Paragraph 1 of the long file.")`,
+    );
+    for (let step = 0; step < 200; step++) {
+      if (await evaluate(`Boolean(${noticeOf("", "far")})`)) break;
+      await evaluate(`(() => {
+        const first = [...document.querySelectorAll("body *")].find(
+          (el) => el.textContent.trim() === "Paragraph 1 of the long file.",
+        );
+        let scroller = first;
+        while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 1 &&
+          /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+        if (!scroller) throw new Error("no scroller for the long file");
+        scroller.scrollTop += 600;
+        return true;
+      })()`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await loadHeld("long", "", "far", FAR, `Paragraph ${LONG_PARAGRAPHS - 21} of the long file.`);
+    await settle();
+
+    // A Markdown artifact in the Inspector's reader.
+    recorder.surface = "artifact";
+    await click('[role="tab"][aria-label^="Artifacts"]');
+    // A PR's only artifact opens in the reader at once; otherwise its row opens it.
+    const readerOpen = `Boolean(document.querySelector('section[aria-label="Open artifact"]'))`;
+    await waitFor(
+      "the artifact reader or row",
+      `${readerOpen} || [...document.querySelectorAll("[data-artifact-key]")].some((b) => b.textContent.includes("Image report"))`,
+      30_000,
+    );
+    if (!(await evaluate(readerOpen))) {
+      await evaluate(`[...document.querySelectorAll("[data-artifact-key]")].find((b) =>
+        b.textContent.includes("Image report")).click()`);
+    }
+    await loadHeld(
+      "artifact",
+      'section[aria-label="Open artifact"]',
+      "report chart",
+      REPORT_IMAGE,
+      "Above the image.",
+    );
     await settle();
 
     // Does an image remounted in the same page (a recycled row, a
@@ -362,7 +529,7 @@ const main = async () => {
     );
     expectImages("inbox", await images("[data-inbox-panel]"), {
       shot: "minted",
-      external: EXTERNAL,
+      external: "held",
       themed: "minted",
       legacy: "unset",
       "rooted legacy": "unset",
@@ -402,8 +569,10 @@ const main = async () => {
       if (r.type === "Image" && own(r.url) && p.startsWith("/api/")) {
         if (!MINTED.test(p) && !RAW.test(p)) fail(`content image from an unexpected route: ${p}`);
       }
-      if (r.type === "Image" && !own(r.url) && r.url.startsWith("https://images.example.test/")) {
-        if (r.url !== EXTERNAL && r.url !== EXTERNAL_2X) fail(`unexpected direct image: ${r.url}`);
+      if (r.type === "Image" && !own(r.url) && r.url.startsWith(DIRECT_HOST)) {
+        const loads = { [EXTERNAL]: "comment-load", [FAR]: "long", [REPORT_IMAGE]: "artifact" };
+        if (loads[r.url] !== r.surface)
+          fail(`held image requested unasked: ${r.url} (${r.surface})`);
       }
     }
     for (const surface of ["comment", "file", "inbox-reply"]) {
@@ -439,7 +608,7 @@ const main = async () => {
     process.exit(1);
   }
   console.log(
-    "ok: no legacy proxy, no global route, every content image minted, raw or judged direct",
+    "ok: no legacy proxy, no global route, every content image minted, raw or judged direct; held images load only on Load, once, moving nothing above",
   );
 };
 

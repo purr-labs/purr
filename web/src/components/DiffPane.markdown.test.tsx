@@ -27,6 +27,7 @@ import {
   type CachedHighlightSnippet,
 } from "../queries/highlightSnippets.ts";
 import { diffKey, marksKey } from "../queries.ts";
+import { actingKey, adoptActing, installPrScope } from "../queries/acting.ts";
 import { authKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { setOccurrence, setView, useUi } from "../store.ts";
@@ -2665,6 +2666,148 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       }
     } finally {
       styleEl.remove();
+    }
+  });
+});
+
+describe("DiffPane rendered markdown: held images", () => {
+  const HELD = "https://tracker.example/p.gif";
+  let uninstall = (): void => {};
+  beforeEach(() => {
+    queryClient.clear();
+    resetNav();
+    resetUi({
+      scope: "head",
+      path: MD_PATH,
+      booted: true,
+      panels: { active: "main", panels: [{ id: "main", path: MD_PATH, dir: null }] },
+    });
+    uninstall = installPrScope();
+    queryClient.setQueryData(
+      actingKey(fixtureRef),
+      adoptActing(
+        fixtureRef,
+        {
+          identityKey: "u",
+          login: "u",
+          revision: "r",
+          notice: null,
+          choices: [],
+          scopes: { repo: { key: "o/r", label: "o/r" }, owner: { key: "o", label: "o" } },
+        },
+        "i1",
+      ),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (!path.endsWith("/asset-urls")) {
+          return Promise.resolve(new Response("{}", { status: 404 }));
+        }
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+          urls: string[];
+        };
+        const text = JSON.stringify({
+          urls: body.urls.map((url) =>
+            new URL(url).hostname === "tracker.example"
+              ? { kind: "held", host: "tracker.example" }
+              : { kind: "blocked" },
+          ),
+        });
+        return Promise.resolve(
+          new Response(text, { status: 200, headers: { "content-type": "application/json" } }),
+        );
+      }),
+    );
+  });
+  afterEach(() => {
+    uninstall();
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  /** The file with a paragraph holding the held image appended to both sides. */
+  const seedWithImage = (): void => {
+    const withImage = (text: string): string => `${text}\nLogo ![t](${HELD}) here\n`;
+    seedMdBlobs(withImage(BASE_MD), withImage(HEAD_MD));
+  };
+  const notices = (): Element[] => [...document.querySelectorAll("[data-held-image-notice]")];
+
+  it("shows 'Image from tracker.example' with Load in place of a held image", async () => {
+    seedWithImage();
+    renderMdPane();
+    expect(await screen.findByText("Image from tracker.example")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Load" })).toBeTruthy();
+  });
+
+  it("keeps the notice when Find marks the image's row", async () => {
+    seedWithImage();
+    renderMdPane();
+    await screen.findByText("Image from tracker.example");
+    act(() => {
+      findController("main").open("here");
+    });
+    await waitFor(() => expect(document.querySelector("mark")).not.toBeNull());
+    await waitFor(() => expect(notices()).toHaveLength(1));
+    expect(notices()[0]?.isConnected).toBe(true);
+    act(() => {
+      findController("main").close();
+    });
+    await waitFor(() => expect(document.querySelector("mark")).toBeNull());
+    expect(notices()).toHaveLength(1);
+  });
+
+  it.each(["unified", "split"] as const)(
+    "keeps a table's notice when Find changes only the query's case (%s)",
+    async (view) => {
+      const withTable = (text: string): string =>
+        `${text}\n| Name | Mark |\n| --- | --- |\n| Logo | ![t](${HELD}) |\n`;
+      seedMdBlobs(withTable(BASE_MD), withTable(HEAD_MD));
+      act(() => setView(view));
+      renderMdPane();
+      await screen.findAllByText("Image from tracker.example");
+      const loads = (): number =>
+        screen.queryAllByRole("button", { name: "Load" }).filter((b) => b.isConnected).length;
+      const before = loads();
+      expect(before).toBeGreaterThan(0);
+      act(() => {
+        findController("main").open("logo");
+      });
+      await waitFor(() => expect(document.querySelector("td mark")).not.toBeNull());
+      act(() => {
+        findController("main").open("Logo");
+      });
+      await waitFor(() => expect(document.querySelector("td mark")).not.toBeNull());
+      await waitFor(() => expect(notices().filter((n) => n.isConnected)).toHaveLength(before));
+      expect(loads()).toBe(before);
+    },
+  );
+
+  it("leaves a review thread's image to the thread: one notice for each image", async () => {
+    seedWithImage();
+    const thread = makeThread({
+      id: "t-img",
+      path: MD_PATH,
+      side: "RIGHT",
+      line: 10,
+      originalLine: 10,
+      comments: [makeComment({ id: "c-img", body: `See ![c](${HELD})` })],
+    });
+    renderMdPane({ review: makeReview({ threads: [thread] }) });
+    await waitFor(() => expect(notices()).toHaveLength(2));
+    // A layout switch rebuilds the rows with the thread already mounted.
+    act(() => setView("split"));
+    await waitFor(() => expect(document.querySelector("th[data-side='LEFT']")).not.toBeNull());
+    act(() => setView("unified"));
+    await waitFor(() => expect(document.querySelector("th[data-side='LEFT']")).toBeNull());
+    await waitFor(() => expect(notices()).toHaveLength(2));
+    // One notice right after each held image, never two.
+    for (const img of document.querySelectorAll("img[data-purr-image-key]")) {
+      expect(img.nextElementSibling?.querySelectorAll("[data-held-image-notice]")).toHaveLength(1);
     }
   });
 });

@@ -278,6 +278,17 @@ describe("sanitizeHtml", () => {
         '<picture><source media="all" srcset="https://x.test/ok.png 1x, javascript:alert(1) 2x"></picture>',
       );
       expect(badSecond.querySelector("source")?.hasAttribute("srcset")).toBe(false);
+      // A comma belongs to the URL it sits in, as a browser reads it: neither a reason to drop
+      // a valid URL nor a way past the check.
+      const comma = "https://x.test/a.png?q=1,javascript:x 1x";
+      expect(parse(`<img srcset="${comma}">`).querySelector("img")?.getAttribute("srcset")).toBe(
+        comma,
+      );
+      const hidden = parse('<img srcset="https://x.test/a.png 1x,data:image/png;base64,AA 2x">');
+      expect(hidden.querySelector("img")?.hasAttribute("srcset")).toBe(false);
+      // A candidate a browser drops (its descriptor is invalid) leaves nothing unchecked behind.
+      const dropped = parse('<img srcset="javascript:alert(1) 0w, https://x.test/b.png 1x">');
+      expect(dropped.querySelector("img")?.getAttribute("srcset")).toBe("https://x.test/b.png 1x");
       expect(badSecond.querySelector("source")?.hasAttribute("media")).toBe(false);
     });
 
@@ -303,5 +314,39 @@ describe("sanitizeHtml", () => {
       expect(fileLink?.hasAttribute("target")).toBe(false);
       expect(fileLink?.hasAttribute("rel")).toBe(false);
     });
+  });
+});
+
+describe("held-image markers", () => {
+  const KEY = "0123456789abcdef";
+  it("strips a held marker by default", () => {
+    expect(sanitizeHtml(`<img alt="x" data-purr-image-key="${KEY}">`)).not.toContain(
+      "data-purr-image-key",
+    );
+  });
+  it("keeps a marker that offers another candidate", () => {
+    const mark = `${KEY} fedcba9876543210`;
+    expect(
+      sanitizeHtml(`<img alt="x" data-purr-image-key="${mark}">`, undefined, {
+        keepImageKeys: true,
+      }),
+    ).toContain(`data-purr-image-key="${mark}"`);
+  });
+  it("keeps a well-formed marker on an <img> only when asked", () => {
+    const kept = sanitizeHtml(`<img alt="x" data-purr-image-key="${KEY}">`, undefined, {
+      keepImageKeys: true,
+    });
+    expect(kept).toContain(`data-purr-image-key="${KEY}"`);
+    for (const bad of [
+      `<img data-purr-image-key="https://tracker.example/a.png">`,
+      `<img data-purr-image-key="0123456789ABCDEF">`,
+      `<span data-purr-image-key="${KEY}"></span>`,
+      `<img data-purr-image-key="${KEY} ${KEY} ${KEY}">`,
+      `<img data-purr-image-key="${KEY}  ${KEY}">`,
+    ]) {
+      expect(sanitizeHtml(bad, undefined, { keepImageKeys: true })).not.toContain(
+        "data-purr-image-key",
+      );
+    }
   });
 });

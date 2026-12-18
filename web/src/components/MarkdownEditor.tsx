@@ -47,6 +47,7 @@ import { applyLink, prefixLines, wrapCode, wrapSelection } from "../lib/markdown
 import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
 import { useCommentRepo, useMentionUrlResolver } from "../queries.ts";
 import { useMintedRender } from "../queries/assetUrls.ts";
+import { useMarkdownImages } from "./MarkdownImages.tsx";
 import { usePrIncarnation } from "../queries/acting.ts";
 import { useReadScope } from "../lib/readScope.tsx";
 import { openLightbox } from "../store.ts";
@@ -355,7 +356,7 @@ export const MarkdownEditor = ({
   const liveText = nodeRef.current?.value ?? defaultValue;
   const isPlainPreview = tab === "preview" && Boolean(liveText.trim()) && !hasSuggestion(liveText);
   const { footnoteDocId, followFootnote } = useFootnoteBlock();
-  const { rendered: renderedPreview } = useMintedRender(
+  const mintedPreview = useMintedRender(
     (resolveImageUrl) =>
       isPlainPreview
         ? markdownBlock(liveText, footnoteDocId, resolveMentionUrl, resolveImageUrl, repo, webUrl)
@@ -363,10 +364,12 @@ export const MarkdownEditor = ({
     [isPlainPreview, liveText, footnoteDocId, resolveMentionUrl, repo, webUrl],
     incarnation,
   );
+  const renderedPreview = mintedPreview.rendered;
   const previewHtml = useMemo(() => ({ __html: renderedPreview.html }), [renderedPreview.html]);
   const fenceHighlighters = useFenceHighlight(previewRef, renderedPreview.fences, previewHtml, {
     delayMs: PREVIEW_HIGHLIGHT_DELAY_MS,
   });
+  const imageNotices = useMarkdownImages(previewRef, previewHtml, mintedPreview);
 
   const applyToolbar = (action: ToolbarAction): void => {
     const node = nodeRef.current;
@@ -527,6 +530,7 @@ export const MarkdownEditor = ({
                   }}
                 />
                 {fenceHighlighters}
+                {imageNotices}
               </>
             )
           ) : (
