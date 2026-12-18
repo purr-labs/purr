@@ -134,6 +134,87 @@ describe("sanitizeMermaidSvg", () => {
     expect(sanitized).not.toContain("evil.example");
     expect(sanitized).toBe("#root-1 .a{color: red}");
   });
+
+  // CSS can fetch through more than `url()`: any function not on the allowlist is refused, so a
+  // way to name an image that this list never thought of is refused too.
+  it.each([
+    ["image-set", 'background-image: image-set("https://t.example/a.png" 1x)'],
+    ["-webkit-image-set", 'background-image: -webkit-image-set("https://t.example/a.png" 1x)'],
+    ["image()", 'background-image: image("https://t.example/a.png")'],
+    ["cross-fade", 'background-image: cross-fade(url(#a), "https://t.example/a.png", 50%)'],
+    ["src()", 'background-image: src("https://t.example/a.png")'],
+    ["an escaped image-set", 'background-image: \\69 mage-set("https://t.example/a.png" 1x)'],
+    ["a commented url", "cursor: url/**/(https://t.example/a.cur), auto"],
+    ["a cursor url", "cursor: url(https://t.example/a.cur), auto"],
+    [
+      "a nested image-set",
+      'background: color-mix(in srgb, red, image-set("https://t.example/a.png"))',
+    ],
+  ])("drops a declaration fetching through %s, in <style> and in style=", (_name, declaration) => {
+    const css = sanitizeSvgStyleText(`.a { ${declaration}; color: red; }`, "r");
+    expect(css).toBe("#r .a{color: red}");
+    const clean = sanitizeMermaidSvg(`<svg id="r"><rect style='${declaration}' /></svg>`);
+    expect(clean).not.toContain("t.example");
+    expect(clean).not.toContain("style=");
+  });
+
+  it("keeps the CSS Mermaid writes: colours, variables, maths, transforms, filters and #fragment urls", () => {
+    const kept = [
+      "fill: rgb(1, 2, 3)",
+      "stroke: hsl(120 50% 50% / 0.5)",
+      "fill: var(--x)",
+      "width: calc((100% - 2px) / 2)",
+      "marker-end: url(#arrow)",
+      'marker-start: url("#arrow-start")',
+      "transform: translate(1px, 2px) rotate(3deg) scale(1.5)",
+      "filter: drop-shadow(1px 1px 2px rgba(0, 0, 0, 0.3)) brightness(120%)",
+      "transition-timing-function: cubic-bezier(0.1, 0.7, 1, 0.1)",
+    ];
+    const css = sanitizeSvgStyleText(`.a { ${kept.join("; ")} }`, "r");
+    expect(css).toBe(`#r .a{${kept.join(";")}}`);
+    expect(
+      sanitizeSvgStyleText("@media (prefers-color-scheme: dark) { .a { color: #fff } }", "r"),
+    ).toBe("@media (prefers-color-scheme: dark){#r .a{color: #fff}}");
+  });
+
+  it("removes a presentation attribute that points outside, and keeps one pointing at a #fragment", () => {
+    const clean = sanitizeMermaidSvg(
+      [
+        '<svg id="r">',
+        '<rect id="fill" fill="url(https://t.example/a.svg#x)" />',
+        '<rect id="filter" filter="url(https://t.example/f.svg#x)" />',
+        '<rect id="mask" mask="url(&quot;https://t.example/m.svg#x&quot;)" />',
+        '<rect id="clip" clip-path="url(https://t.example/c.svg#x)" />',
+        '<path id="marker" marker-end="url(https://t.example/k.svg#x)" />',
+        '<rect id="set" fill="image-set(&quot;https://t.example/s.png&quot; 1x)" />',
+        '<rect id="pair" fill="url(https://t.example/p1.svg#x)" stroke="url(https://t.example/p2.svg#x)" />',
+        '<path id="local" marker-end="url(#arrow)" fill="rgb(1, 2, 3)" transform="translate(1, 2) rotate(3)" />',
+        '<a href="https://example.com"><text>Docs</text></a>',
+        "</svg>",
+      ].join(""),
+    );
+    expect(clean).not.toContain("t.example");
+    expect(clean).toContain('marker-end="url(#arrow)"');
+    expect(clean).toContain('fill="rgb(1, 2, 3)"');
+    expect(clean).toContain('transform="translate(1, 2) rotate(3)"');
+    expect(clean).toContain('href="https://example.com"');
+  });
+
+  it("removes the HTML attributes that fetch, inside foreignObject labels", () => {
+    const clean = sanitizeMermaidSvg(
+      [
+        '<svg id="r"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml">',
+        '<table background="https://t.example/b.png"><tbody><tr><td background="https://t.example/td.png">x</td></tr></tbody></table>',
+        '<div style="background:image-set(&quot;https://t.example/s.png&quot; 1x)">y</div>',
+        '<span lowsrc="https://t.example/l.png" dynsrc="https://t.example/d.png" srcset="https://t.example/s.png 1x" poster="https://t.example/p.png" ping="https://t.example/ping" data="https://t.example/o" action="https://t.example/a">z</span>',
+        "</div></foreignObject></svg>",
+      ].join(""),
+    );
+    expect(clean).not.toContain("t.example");
+    expect(clean).toContain(">x<");
+    expect(clean).toContain(">y<");
+    expect(clean).toContain(">z<");
+  });
 });
 
 describe("renderMermaidDiagram", () => {

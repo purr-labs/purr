@@ -35,8 +35,51 @@ const ALLOWED_LINK_URI_RE = /^https?:\/\//i;
 const ALLOWED_FRAGMENT_URI_RE = /^#[a-zA-Z0-9_.:-]+$/;
 const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
 const CSS_ESCAPE_RE = /\\([0-9a-fA-F]{1,6})\s?|\\([^\n\r\f0-9a-fA-F])/g;
-const DANGEROUS_STYLE_URL_RE = /url\(\s*['"]?\s*(?!#)/i;
-const DANGEROUS_STYLE_EXPR_RE = /expression\s*\(|@import|behavior\s*:|-moz-binding\s*:/i;
+const DANGEROUS_STYLE_EXPR_RE = /@import|behavior\s*:|-moz-binding\s*:/i;
+/**
+ * The CSS functions a diagram may call: colours, maths, transforms, the filters Mermaid writes
+ * (`drop-shadow` in git graph, sequence and theme rules, `brightness` in timeline), and `url()`
+ * naming a `#fragment` of the diagram. Anything else (`image-set`, `image`, `cross-fade`, `src`,
+ * a function no browser has yet) is refused, so a new way to name an image is refused too.
+ */
+const ALLOWED_CSS_FUNCTIONS = new Set([
+  "rgb",
+  "rgba",
+  "hsl",
+  "hsla",
+  "hwb",
+  "lab",
+  "lch",
+  "oklab",
+  "oklch",
+  "color",
+  "color-mix",
+  "var",
+  "calc",
+  "min",
+  "max",
+  "clamp",
+  "translate",
+  "translatex",
+  "translatey",
+  "translate3d",
+  "rotate",
+  "scale",
+  "scalex",
+  "scaley",
+  "matrix",
+  "skew",
+  "skewx",
+  "skewy",
+  "cubic-bezier",
+  "steps",
+  "drop-shadow",
+  "brightness",
+  "url",
+]);
+/** A character of a CSS identifier (escapes already decoded). */
+const CSS_IDENT_CHAR_RE = /[-\w\u0080-\uffff]/;
+const FRAGMENT_URL_ARG_RE = /^\s*['"]?\s*#/;
 
 const decodeCssForCheck = (raw: string): string =>
   raw.replace(CSS_COMMENT_RE, "").replace(CSS_ESCAPE_RE, (_match, hex?: string, ch?: string) => {
@@ -50,10 +93,42 @@ const decodeCssForCheck = (raw: string): string =>
     return ch ?? "";
   });
 
+/** The function a `(` calls: the identifier written right before it ("" for a bare parenthesis). */
+const cssFunctionNameBefore = (css: string, open: number): string => {
+  let start = open;
+  while (start > 0 && CSS_IDENT_CHAR_RE.test(css[start - 1]!)) start--;
+  return css.slice(start, open).toLowerCase();
+};
+
+/**
+ * Whether CSS text could reach outside the diagram: it calls a function not on the allowlist
+ * (nested calls included), or a `url()` naming anything but a `#fragment`. Comments and escapes
+ * are decoded first, so an escaped or commented-apart `url(` is read as the browser reads it.
+ */
 const hasDangerousCss = (raw: string): boolean => {
   const normalized = decodeCssForCheck(raw);
-  return DANGEROUS_STYLE_URL_RE.test(normalized) || DANGEROUS_STYLE_EXPR_RE.test(normalized);
+  if (DANGEROUS_STYLE_EXPR_RE.test(normalized)) return true;
+  for (let open = normalized.indexOf("("); open !== -1; open = normalized.indexOf("(", open + 1)) {
+    const name = cssFunctionNameBefore(normalized, open);
+    if (name === "") continue;
+    if (!ALLOWED_CSS_FUNCTIONS.has(name)) return true;
+    if (name === "url" && !FRAGMENT_URL_ARG_RE.test(normalized.slice(open + 1))) return true;
+  }
+  return false;
 };
+
+/** HTML attributes that fetch what they name; no diagram needs one. */
+const FETCHING_HTML_ATTRS = [
+  "background",
+  "poster",
+  "srcset",
+  "lowsrc",
+  "dynsrc",
+  "ping",
+  "action",
+  "formaction",
+  "data",
+];
 
 const getSvgPurify = (): DOMPurifyInstance => {
   if (svgPurify) return svgPurify;
@@ -83,9 +158,14 @@ const getSvgPurify = (): DOMPurifyInstance => {
           }
         }
       }
-      const style = node.getAttribute("style");
-      if (style !== null && hasDangerousCss(style)) {
-        node.removeAttribute("style");
+      // `style` and the presentation attributes (`fill`, `filter`, `mask`, `clip-path`,
+      // `marker-end`, …) are read as CSS, so each is held to the same allowlist. The URL
+      // attributes above keep their own rules; `aria-*` text is never read as CSS.
+      // A snapshot: removing from the live attribute map while walking it would skip the next.
+      for (const { name, value } of Array.from(node.attributes)) {
+        if (name === "href" || name === "xlink:href" || name === "src") continue;
+        if (name.startsWith("aria-") || !value.includes("(")) continue;
+        if (hasDangerousCss(value)) node.removeAttribute(name);
       }
     });
   }
@@ -134,7 +214,7 @@ const SVG_SANITIZE_CONFIG: Config = {
     "onblur",
     "onmouseenter",
     "onmouseleave",
-    "formaction",
+    ...FETCHING_HTML_ATTRS,
     "xlink:actuate",
     "xlink:show",
     "xlink:role",
