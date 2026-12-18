@@ -39,6 +39,11 @@ For hacking on the web UI, `bun run dev` starts the Vite dev server with hot
 reload; it proxies `/api` to a running purr server — start one on a fixed port
 (`purr <pr> --port 7777 --no-open`), or set `PURR_API` to its printed URL.
 
+Mermaid diagrams render in a sandboxed frame the purr server serves from the web
+build (`web/dist/mermaid-frame/runtime.js`), so the dev server needs it built
+once, and again after a Mermaid upgrade: `bun run build:web:frame` (`build:web`
+includes it). Without it, diagrams say the renderer is unavailable.
+
 Then, from inside a clone of whatever repo you're reviewing:
 
 ```

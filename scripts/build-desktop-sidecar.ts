@@ -680,8 +680,23 @@ export const loadWebLicenses = async (
   return JSON.parse(await readFile(webPath, "utf8"));
 };
 
+/** The web build's licence files: the app's, and the Mermaid render frame's (its own build). */
+export const WEB_LICENSE_FILES = [
+  "web/dist/.vite/license.json",
+  "web/dist/.vite/license-mermaid-frame.json",
+] as const;
+
+/** Every web build's licences, in order (each through `loadWebLicenses`). */
+export const loadAllWebLicenses = async (
+  paths: readonly string[] = WEB_LICENSE_FILES,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<LicenseEntry[]> => {
+  const lists = await Promise.all(paths.map((path) => loadWebLicenses(path, env)));
+  return lists.flat();
+};
+
 const assembleNotices = async (serverLicenses: LicenseEntry[]): Promise<void> => {
-  const webLicenses = await loadWebLicenses("web/dist/.vite/license.json");
+  const webLicenses = await loadAllWebLicenses();
   const cssLicenses = readCssImportedLicenses();
 
   const jsLicenses = applyMissingLicenseOverrides(
