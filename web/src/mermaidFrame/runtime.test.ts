@@ -178,6 +178,29 @@ describe("the frame runtime", () => {
     );
   });
 
+  it("replies with an initialization failure, and renders the next request", async () => {
+    const win = frameWindow();
+    const { api, rendered } = fakeMermaid(async (id) => ({ svg: `<svg id="${id}"/>` }));
+    let fail = true;
+    api.initialize = () => {
+      if (fail) {
+        fail = false;
+        throw new Error("Bad theme");
+      }
+    };
+    const { port, replied } = connect(win, api);
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a MessagePort's postMessage takes no target origin
+    port.postMessage(request(1));
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a MessagePort's postMessage takes no target origin
+    port.postMessage(request(2));
+    const replies = await replied(2);
+    expect(replies).toEqual([
+      { type: "purr-mermaid-result", id: 1, error: "Bad theme" },
+      { type: "purr-mermaid-result", id: 2, svg: '<svg id="purr-mermaid-2"/>' },
+    ]);
+    expect(rendered).toEqual(["flowchart LR\n A2"]);
+  });
+
   it("renders one request at a time, in order", async () => {
     const win = frameWindow();
     const started: number[] = [];

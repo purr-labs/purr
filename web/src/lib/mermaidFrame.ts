@@ -41,6 +41,8 @@ interface Frame {
   readonly waiting: Map<number, Waiting>;
   /** Drops the frame, rejecting everything waiting on it with `error`. */
   readonly drop: (error: Error) => void;
+  /** Why the frame was dropped; null while it stands. */
+  readonly dropped: () => Error | null;
 }
 
 /** The page's frame, while it stands. */
@@ -60,7 +62,7 @@ const makeFrame = (): Frame => {
   const waiting = new Map<number, Waiting>();
   let port: MessagePort | null = null;
   let loads = 0;
-  let dropped = false;
+  let dropped: Error | null = null;
   let markReady = (_port: MessagePort): void => {};
   let failReady = (_error: Error): void => {};
   const ready = new Promise<MessagePort>((resolve, reject) => {
@@ -105,7 +107,7 @@ const makeFrame = (): Frame => {
     waiting,
     drop: (error) => {
       if (dropped) return;
-      dropped = true;
+      dropped = error;
       if (current === frame) current = null;
       clearTimeout(readyTimer);
       window.removeEventListener("message", onMessage);
@@ -119,6 +121,7 @@ const makeFrame = (): Frame => {
       }
       waiting.clear();
     },
+    dropped: () => dropped,
   };
   const readyTimer = setTimeout(
     () => frame.drop(new Error("Diagram renderer unavailable")),
@@ -140,6 +143,9 @@ export const renderInFrame = async (
 ): Promise<string> => {
   const frame = current ?? (current = makeFrame());
   const port = await frame.ready;
+  // Dropped between `ready` and now (the await yields), it would never answer or time out.
+  const dropped = frame.dropped();
+  if (dropped) throw dropped;
   const id = ++lastId;
   return await new Promise<string>((resolve, reject) => {
     const timer = setTimeout(

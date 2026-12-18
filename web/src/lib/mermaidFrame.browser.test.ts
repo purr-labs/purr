@@ -270,9 +270,16 @@ describe("Mermaid diagrams in a real browser", () => {
   it("no diagram reaches an outside host: not while rendering, not once shown", async () => {
     outside.length = 0;
     const page = await open(`http://127.0.0.1:${strictPort}/`);
+    const hostCount = () =>
+      page.evaluate<number>(
+        `[...document.body.children].filter((el) => el.tagName === "DIV").length`,
+      );
     for (const [name, source] of CASES) {
+      const before = await hostCount();
       await page.evaluate(`purrMermaidTest.show(${JSON.stringify(source)}).then(() => true)`);
       await sleep(1_000);
+      // This case's own two mounts, inline and lightbox.
+      expect(await hostCount(), name).toBe(before + 2);
       const shown = await page.evaluate<{ svgs: number; nan: boolean }>(`(() => {
         const hosts = [...document.body.children].filter((el) => el.tagName === "DIV").slice(-2);
         return {
@@ -300,6 +307,9 @@ describe("Mermaid diagrams in a real browser", () => {
     const page = await open(`http://127.0.0.1:${strictPort}/`);
     const svg = await page.evaluate<string>(`purrMermaidTest.raw(${JSON.stringify(THEME_CSS)})`);
     expect(svg).toContain("image-set(");
+    // Rendering it in the frame sent nothing: what follows is the mount alone.
+    await sleep(1_000);
+    expect(outside).toEqual([]);
     await page.evaluate(`purrMermaidTest.mountUnsanitized(${JSON.stringify(svg)})`);
     expect(await leaves(/^https:\/\/tracker\.example\/f\.png/)).toBe(true);
   }, 60_000);
@@ -320,9 +330,17 @@ describe("Mermaid diagrams in a real browser", () => {
   }, 60_000);
 
   it("the frame says ready only to a page of its own origin", async () => {
-    const own = await open(`http://127.0.0.1:${strictPort}/framer?port=${strictPort}`);
+    // The foreign page first: by the time the own page's frame has said ready, the same
+    // document framed by the foreign page has had as long, and longer.
     const other = await open(`http://127.0.0.1:${openPort}/framer?port=${strictPort}`);
-    await sleep(2_000);
+    const own = await open(`http://127.0.0.1:${strictPort}/framer?port=${strictPort}`);
+    const start = Date.now();
+    while ((await own.evaluate<unknown[]>("window.got")).length === 0) {
+      if (Date.now() - start > 15_000)
+        throw new Error("the frame never said ready to its own page");
+      await sleep(50);
+    }
+    await sleep(250);
     expect(await own.evaluate<unknown[]>("window.got")).toEqual([{ type: "purr-mermaid-ready" }]);
     expect(await other.evaluate<unknown[]>("window.got")).toEqual([]);
   }, 60_000);

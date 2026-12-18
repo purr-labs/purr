@@ -402,8 +402,14 @@ export const sanitizeMermaidSvg = (svg: string): string => {
 
   const host = document.createElement("div");
   host.innerHTML = purified;
-  const rootSvg = host.querySelector("svg");
-  if (!rootSvg) return purified;
+  // The frame's answer is untrusted: anything but exactly one <svg> (whitespace around it aside)
+  // is refused, so no other markup reaches the page or the cache.
+  const rootSvg = host.firstElementChild;
+  const onlySvg =
+    host.childElementCount === 1 &&
+    rootSvg instanceof SVGSVGElement &&
+    [...host.childNodes].every((node) => node === rootSvg || !node.textContent?.trim());
+  if (!onlySvg) return "";
 
   const styleEls = host.querySelectorAll("style");
   if (styleEls.length === 0) return host.innerHTML;

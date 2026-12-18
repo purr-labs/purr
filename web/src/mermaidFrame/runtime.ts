@@ -29,24 +29,28 @@ export const startMermaidFrame = (win: Window, mermaid: MermaidApi): void => {
   let configured: string | null = null;
   let queue: Promise<void> = Promise.resolve();
 
+  /** Every failure (configuring, preparing or rendering) becomes this request's error reply. */
   const render = async ({ id, source, themeVariables }: FrameRequest): Promise<FrameReply> => {
-    const config = JSON.stringify(themeVariables);
-    if (configured !== config) {
-      mermaid.initialize(strictConfig(themeVariables));
-      configured = config;
-    }
     const domId = `purr-mermaid-${id}`;
     const doc = win.document;
-    const scratch = doc.createElement("div");
-    doc.body.append(scratch);
+    let scratch: HTMLDivElement | null = null;
     try {
+      const config = JSON.stringify(themeVariables);
+      if (configured !== config) {
+        // Recorded only once it took, so a failed configuration is tried again next time.
+        configured = null;
+        mermaid.initialize(strictConfig(themeVariables));
+        configured = config;
+      }
+      scratch = doc.createElement("div");
+      doc.body.append(scratch);
       const { svg } = await mermaid.render(domId, source, scratch);
       return { type: "purr-mermaid-result", id, svg };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return { type: "purr-mermaid-result", id, error: message.slice(0, MAX_FRAME_ERROR_CHARS) };
     } finally {
-      scratch.remove();
+      scratch?.remove();
       // Mermaid can leave an element behind on a parse failure.
       doc.getElementById(domId)?.remove();
       doc.getElementById(`d${domId}`)?.remove();
@@ -61,11 +65,14 @@ export const startMermaidFrame = (win: Window, mermaid: MermaidApi): void => {
     taken.addEventListener("message", (message: MessageEvent<unknown>) => {
       const request = parseFrameRequest(message.data);
       if (request === null) return;
-      queue = queue.then(async () => {
-        const reply = await render(request);
-        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a MessagePort's postMessage takes no target origin
-        taken.postMessage(reply);
-      });
+      queue = queue
+        .then(async () => {
+          const reply = await render(request);
+          // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a MessagePort's postMessage takes no target origin
+          taken.postMessage(reply);
+        })
+        // Nothing may stop the queue: the parent times out this request, and the next one runs.
+        .catch(() => {});
     });
     taken.start();
   });

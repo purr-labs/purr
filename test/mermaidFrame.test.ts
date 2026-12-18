@@ -132,6 +132,20 @@ void test("the frame script is read once, and a missing one is asked for again",
   assert.equal(reads, 2);
 });
 
+void test("requests arriving together share one read of the frame script", async (t) => {
+  let reads = 0;
+  const base = await serve(t, async () => {
+    reads += 1;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return "1;";
+  });
+  const answers = await Promise.all(
+    [1, 2, 3].map(async () => (await fetch(`${base}${MERMAID_FRAME_PATH}`)).status),
+  );
+  assert.deepEqual(answers, [200, 200, 200]);
+  assert.equal(reads, 1);
+});
+
 void test("only GET is served the document", async (t) => {
   const base = await serve(t, async () => "1;");
   const res = await fetch(`${base}${MERMAID_FRAME_PATH}`, { method: "POST" });

@@ -200,6 +200,20 @@ describe("sanitizeMermaidSvg", () => {
     expect(clean).toContain('href="https://example.com"');
   });
 
+  it.each([
+    ["no svg at all", "<p>Hello</p>"],
+    ["an svg after other markup", '<p>Hello</p><svg id="r"></svg>'],
+    ["an svg after text", 'Hello<svg id="r"></svg>'],
+    ["two svgs", '<svg id="a"></svg><svg id="b"></svg>'],
+    ["an svg inside HTML", '<div><svg id="r"></svg></div>'],
+  ])("returns nothing for markup that is not one svg: %s", (_name, markup) => {
+    expect(sanitizeMermaidSvg(markup)).toBe("");
+  });
+
+  it("keeps one svg with whitespace around it", () => {
+    expect(sanitizeMermaidSvg('\n <svg id="r"><g></g></svg>\n')).toContain('<svg id="r">');
+  });
+
   it("removes the HTML attributes that fetch, inside foreignObject labels", () => {
     const clean = sanitizeMermaidSvg(
       [

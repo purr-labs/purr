@@ -102,6 +102,22 @@ describe("the render frame", () => {
     await expect(again).rejects.toThrow();
   });
 
+  it("refuses a render asked of a ready frame dropped before the render was sent", async () => {
+    const { request, reply, rendering } = await connected();
+    reply({ type: "purr-mermaid-result", id: request.id, svg: "<svg/>" });
+    await rendering;
+    // Dropped in the same turn: before the render's continuation after `ready` runs.
+    const again = renderInFrame("flowchart LR\n B", THEME);
+    disposeMermaidFrame();
+    let outcome = "pending";
+    again.then(
+      () => (outcome = "resolved"),
+      (error: Error) => (outcome = error.message),
+    );
+    await settle();
+    expect(outcome).toBe("Diagram renderer closed");
+  });
+
   it("sends the render over the port once the frame is ready, and answers its SVG", async () => {
     const { request, reply, rendering } = await connected("graph TD\n X");
     expect(request).toEqual({

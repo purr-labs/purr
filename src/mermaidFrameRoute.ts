@@ -13,18 +13,21 @@ import { mermaidFrameDocument } from "@purr/mermaid-frame";
 export const createMermaidFrameDocument = (
   read: () => Promise<string | null>,
 ): (() => Promise<{ html: string; csp: string } | null>) => {
-  let built: Promise<{ html: string; csp: string }> | null = null;
-  return async () => {
-    if (built !== null) return await built;
+  // Held from the first request on, so requests arriving together share one read and build.
+  let pending: Promise<{ html: string; csp: string } | null> | null = null;
+  const build = async (): Promise<{ html: string; csp: string } | null> => {
     const script = await read().catch(() => null);
-    if (script === null) return null;
-    const attempt = mermaidFrameDocument(script);
-    built = attempt;
-    try {
-      return await attempt;
-    } catch {
-      built = null;
-      return null;
+    return script === null ? null : await mermaidFrameDocument(script).catch(() => null);
+  };
+  return async () => {
+    if (pending === null) {
+      const attempt = build();
+      pending = attempt;
+      // Only a built document is kept; a missing or failed one is asked for again next time.
+      void attempt.then((doc) => {
+        if (doc === null && pending === attempt) pending = null;
+      });
     }
+    return await pending;
   };
 };
