@@ -1,5 +1,6 @@
 import DOMPurify, { type Config, type DOMPurify as DOMPurifyInstance } from "dompurify";
 import type { EffectiveTheme } from "./theme.ts";
+import type { FrameThemeVariables } from "./mermaidFrameProtocol.ts";
 
 export interface MermaidThemeKey {
   effective: EffectiveTheme;
@@ -447,7 +448,7 @@ const readCssVar = (name: string, fallback: string): string => {
   return value || fallback;
 };
 
-const buildThemeVariables = (effective: EffectiveTheme): Record<string, unknown> => {
+export const buildThemeVariables = (effective: EffectiveTheme): FrameThemeVariables => {
   const isDark = effective === "dark";
   const bg = readCssVar("--bg", isDark ? "#0d1117" : "#ffffff");
   const bgSunken = readCssVar("--bg-sunken", isDark ? "#161b22" : "#f6f8fa");
