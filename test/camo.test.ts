@@ -88,6 +88,9 @@ void test("a camo URL is accepted only in its exact shape, for an asked href", (
     `https://${CAMO_HOST}/${HMAC}/./${hex(href)}`,
     `https://${CAMO_HOST.toUpperCase()}/${HMAC}/${hex(href)}`,
     `https://${CAMO_HOST}:443/${HMAC}/${hex(href)}`,
+    // Look-alike hosts: every character of the host is literal.
+    `https://camoXgithubusercontent.com/${HMAC}/${hex(href)}`,
+    `https://camo.githubusercontentXcom/${HMAC}/${hex(href)}`,
   ]) {
     assert.equal(match(bad), undefined, bad);
   }

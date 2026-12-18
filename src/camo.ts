@@ -75,9 +75,8 @@ export const camoRequestDocs = (hrefs: readonly string[]): string[] =>
 
 const IMG_SRC = /<img\b[^>]*?\ssrc="([^"]*)"/g;
 /** Camo's shape, as written: matched on the raw source, never on a parsed (normalized) URL. */
-const CAMO_SRC = new RegExp(
-  `^https://${CAMO_HOST.replaceAll(".", "\\.")}/[0-9a-f]{40,64}/((?:[0-9a-f]{2})+)$`,
-);
+const CAMO_PREFIX = `https://${CAMO_HOST}/`;
+const CAMO_PATH = /^[0-9a-f]{40,64}\/((?:[0-9a-f]{2})+)$/;
 
 /**
  * The camo URL for each asked href, from one answer's HTML: every image's source is checked, and
@@ -91,7 +90,9 @@ export const camoMatches = (html: string, asked: ReadonlySet<string>): Map<strin
   const found = new Map<string, string>();
   const conflicted = new Set<string>();
   for (const [, src] of html.matchAll(IMG_SRC)) {
-    const hex = CAMO_SRC.exec(src!)?.[1];
+    const hex = src!.startsWith(CAMO_PREFIX)
+      ? CAMO_PATH.exec(src!.slice(CAMO_PREFIX.length))?.[1]
+      : undefined;
     const href = hex === undefined ? undefined : byHex.get(hex);
     if (href === undefined) continue;
     const prior = found.get(href);
