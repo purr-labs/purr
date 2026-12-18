@@ -8,6 +8,7 @@
 import { MAX_ASSET_URLS } from "@purr/api-types";
 
 import { createCache, type CacheAccount, type DisposerScope } from "./cache.ts";
+import { markdownRenderBody } from "./github.ts";
 
 /** The largest source href sent: its hex doubles in the camo URL, which a minted token wraps. */
 export const MAX_CAMO_SOURCE_BYTES = 2048;
@@ -38,9 +39,7 @@ export const camoEligibleHref = (url: URL): string | null => {
  */
 const imageParagraph = (href: string): string => `![](<${href.replaceAll("&", "&amp;")}>)`;
 
-/** The request body for a document (`renderMarkdownHtml`'s). */
-const camoBody = (doc: string): string => JSON.stringify({ text: doc, mode: "gfm" });
-const EMPTY_BODY_BYTES = Buffer.byteLength(camoBody(""), "utf8");
+const EMPTY_BODY_BYTES = Buffer.byteLength(markdownRenderBody(""), "utf8");
 /** The bytes a JSON string's content takes in the body (its quotes aside). */
 const jsonBytesOf = (text: string): number => Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
 /** A paragraph's bytes in the body, with the separator before it. */

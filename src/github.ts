@@ -164,6 +164,9 @@ import type {
 } from "@purr/api-types";
 import { COMMENT_SEVERITIES } from "@purr/api-types";
 
+/** The `POST /markdown` request body for `text` (`renderMarkdownHtml`; `camo.ts` sizes it). */
+export const markdownRenderBody = (text: string): string => JSON.stringify({ text, mode: "gfm" });
+
 export type PrTarget = { repo: string; number: number; pullRequestId: string };
 
 export const RESOLVE_PR_LOCATION_QUERY = `query($id: ID!) {
@@ -6370,7 +6373,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         write: false,
         timeoutMs: 5000,
         headers: { Accept: "text/html" },
-        body: JSON.stringify({ text, mode: "gfm" }),
+        body: markdownRenderBody(text),
       });
       if (typeof res.json !== "string") throw new Error("GitHub's /markdown answered no HTML");
       return res.json;
