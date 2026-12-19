@@ -737,3 +737,15 @@ export const PlaceRow = (props: ComponentPropsWithoutRef<"tr">): ReactNode => {
   usePlaceBlock(ref, { kind: "block" });
   return createElement("tr", { ...props, ref });
 };
+
+/**
+ * A `div` that is a block of its own: one part of a document that changes
+ * height on its own (the Conversation pane's description, artifacts card,
+ * each comment and timeline event, the reply box). Its arrival, resize and
+ * departure wholly above the reader are corrected like any other block's.
+ */
+export const PlaceDiv = (props: ComponentPropsWithoutRef<"div">): ReactNode => {
+  const ref = useRef<HTMLDivElement>(null);
+  usePlaceBlock(ref, { kind: "block" });
+  return createElement("div", { ...props, ref });
+};
