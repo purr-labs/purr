@@ -1662,4 +1662,61 @@ export const SCENARIOS = [
       return { maxDriftPx: result.max, readerDriftPx: result.readerMax ?? 0 };
     },
   },
+  /**
+   * The Conversation pane holds the reader's line when content above it changes height: a part
+   * of the conversation growing and shrinking (as the artifacts card arriving or a description
+   * image loading does). In Chrome this is the browser's own scroll anchoring (the pane's place
+   * keeper watches only on engines without it), so the scenario guards that nothing turns it off
+   * or corrects a change twice. (A pane-width change is not held in Chrome, whose anchoring a
+   * width change on the pane suppresses; that predates the keeper and is a follow-up.) The reader's line is a spacer
+   * appended below the conversation and scrolled to just above the pane's top, so every part of
+   * the conversation is wholly above the reader whatever the fixture's conversation holds. (The
+   * Inspector remounts the pane on a tab switch; its scroll restore is
+   * ConversationPane.placeKeeper.test.tsx's.)
+   */
+  {
+    name: "conversation-drift",
+    hash: ARTIFACT_HASH,
+    run: async ({ evaluate }) => {
+      const result = await evaluate(
+        `(async () => { ${HELPERS}\n${String.raw`
+        await restoreInspector();
+        await until(() => document.querySelector("[data-conversation-pane] [data-conversation-block]"));
+        const sc = document.querySelector("[data-conversation-pane]");
+        await heightSettled(sc, 1000);
+        const parts = () => [...sc.querySelectorAll("[data-conversation-block]")];
+        const spacer = document.createElement("div");
+        spacer.style.height = "3000px";
+        spacer.style.flex = "none"; // the pane is a flex column
+        sc.append(spacer);
+        const paneTop = () => sc.getBoundingClientRect().top;
+        sc.scrollTop += spacer.getBoundingClientRect().top - paneTop() + 20;
+        await quiet(sc, 300);
+        if (parts().some((part) => part.getBoundingClientRect().bottom > paneTop())) throw new Error("a part of the conversation is not wholly above the reader: " + JSON.stringify({ scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight }));
+        const readerLine = () => spacer.getBoundingClientRect().top - paneTop();
+        const drift = { max: 0, steps: [] };
+        const change = async (label, act) => {
+          const before = readerLine();
+          await act();
+          await quiet(sc, 300);
+          const moved = Math.abs(readerLine() - before);
+          drift.max = Math.max(drift.max, moved);
+          drift.steps.push(label + ":" + moved.toFixed(2));
+        };
+        // Content growing inside a part, as an image loading or the card arriving does (a block's
+        // own padding would not be a content change).
+        const grown = (part, height) => { const extra = document.createElement("div"); extra.style.height = height + "px"; part.append(extra); return extra; };
+        const [description, card] = parts();
+        let extra = null;
+        await change("description-grow", async () => { extra = grown(description, 150); await wait(100); });
+        await change("description-shrink", async () => { extra.remove(); await wait(100); });
+        await change("card-grow", async () => { extra = grown(card, 120); await wait(100); });
+        await change("card-shrink", async () => { extra.remove(); await wait(100); });
+        spacer.remove();
+        return drift;
+      `}\n})()`,
+      );
+      return { maxDriftPx: result.max };
+    },
+  },
 ];

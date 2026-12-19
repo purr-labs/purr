@@ -94,5 +94,8 @@
   },
   "artifacts-inspector-drift": {
     "maxDriftPx": 0.5
+  },
+  "conversation-drift": {
+    "maxDriftPx": 0.5
   }
 }
