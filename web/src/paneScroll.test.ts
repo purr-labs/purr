@@ -41,7 +41,6 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     scrolls: "the move comparison's own body (its anchor restore); on the pane, through the keeper",
   },
   "lib/useListDrag.ts": { writes: 1, scrolls: "the dragged list's own scroller" },
-  "components/ConversationPane.tsx": { writes: 1, scrolls: "the conversation pane" },
   "components/InboxPanel.tsx": { writes: 1, scrolls: "the inbox list" },
   "components/BlobPane.tsx": { writes: 1, scrolls: "the blob view" },
   "components/SessionsMenu.tsx": { writes: 1, scrolls: "the sessions menu" },
