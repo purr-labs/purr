@@ -154,6 +154,20 @@ describe("ConversationPane and its place keeper", () => {
     expect(unwrapped[0]?.querySelector("hr")).not.toBeNull();
   });
 
+  it("the conversation document is the parts' registered root block", () => {
+    // A part arriving, leaving or being replaced above the reader is corrected only under a
+    // block the keeper already knows (as the diff pane's DocumentRoot): with no registered
+    // parent, a new part's first report is a baseline and a departure goes unplaced.
+    const { container } = renderPane(conversationReview());
+    const overview = container.querySelector("[data-overview]");
+    if (!overview) throw new Error("no conversation document");
+    expect(keeperCalls.registered.get(overview)?.kind).toBe("block");
+    for (const part of parts(container)) {
+      const parent = part.parentElement?.closest("[data-place-block]");
+      expect(parent).toBe(overview);
+    }
+  });
+
   it("registers the timeline-error notice as a block when the timeline failed", () => {
     const { container } = renderPane(makeReview({ timelineError: "boom" }));
     const notice = container.querySelector('[data-overview] [role="alert"]');

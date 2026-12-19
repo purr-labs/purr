@@ -1427,7 +1427,10 @@ const Overview = ({ overviewClass }: { overviewClass: string }): ReactNode => {
     insertMarkdownQuote(replyTextareaRef.current, conversationDraftKey(), body);
   };
   return (
-    <div data-overview="" className={overviewClass}>
+    // The document is the keeper's root block, as the diff pane's DocumentRoot: a part
+    // arriving, leaving or replaced above the reader is a change under a block the keeper
+    // knows, not a new baseline or an unplaced departure.
+    <PlaceDiv data-overview="" className={overviewClass}>
       <PlaceDiv data-conversation-block="">
         <PrDescription onQuoteReply={quoteReply} />
       </PlaceDiv>
@@ -1458,7 +1461,7 @@ const Overview = ({ overviewClass }: { overviewClass: string }): ReactNode => {
       <PlaceDiv data-conversation-block="">
         <ConversationReply textareaOutRef={replyTextareaRef} />
       </PlaceDiv>
-    </div>
+    </PlaceDiv>
   );
 };
 
@@ -1473,11 +1476,12 @@ const scrollMemory = new Map<string, number>();
 
 /**
  * Whether the engine keeps the reader's place itself (CSS scroll anchoring:
- * Chrome yes, WebKit no). Where it does, the pane's place keeper watches
- * nothing: the browser already corrects a change above the reader, and it
- * also holds the line through a reflow inside the comment being read (a
- * pane-width drag), which the keeper, correcting only blocks wholly above
- * the reader, can't. Both at once would correct a change twice.
+ * Chrome yes, WebKit before Safari 27 no). Where it does, the pane's place
+ * keeper watches nothing: the browser already corrects a change above the
+ * reader, and it also anchors inside the comment being read (an image
+ * loading above the reader's line in that comment), which the keeper,
+ * correcting only blocks wholly above the reader, can't. Both at once would
+ * correct a change twice.
  */
 const anchorsNatively = (): boolean =>
   typeof CSS !== "undefined" && CSS.supports("overflow-anchor", "auto");
