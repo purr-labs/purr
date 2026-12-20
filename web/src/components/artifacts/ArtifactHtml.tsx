@@ -7,7 +7,16 @@
 // link until it is acted on or dismissed; nothing else navigates the frame or purr. A frame that
 // loads again without its document answering for itself navigated itself, and is replaced.
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Code, Eye, Maximize2, Settings } from "lucide-react";
 import { css, cva } from "styled-system/css";
 import { MAX_HIGHLIGHT_SNIPPET_CHARS } from "@purr/api-types";
@@ -71,16 +80,20 @@ const stripClass = css({
   borderColor: "border.muted",
   borderRadius: "card",
   background: "bg.sunken",
-  fontSize: "small",
-  color: "text.muted",
 });
 
-/** The full destination, as data: a long unbroken URL wraps inside the strip, never clipped. */
+/**
+ * The full destination, as data: a long unbroken URL wraps inside the strip and is never clipped
+ * or elided. Past a few lines it scrolls in place, so the answers below stay in view, in the Expand
+ * sheet's fixed height too.
+ */
 const stripUrlClass = css({
   fontFamily: "mono",
   fontSize: "code",
   color: "text",
   overflowWrap: "anywhere",
+  maxHeight: "[6lh]",
+  overflowY: "auto",
 });
 
 /** The answers, right-aligned, Dismiss first and Open last, wrapping as a group. */
@@ -191,12 +204,25 @@ const HtmlSource = ({ source }: { source: string }): ReactNode => {
 /** How long a document has to answer the ping after an extra `load`. */
 const PING_TIMEOUT_MS = 1_000;
 
+/** A ping awaiting its pong, and the timer that gives up on it. */
+interface PendingPing {
+  readonly n: string;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+/** Drops the ping awaiting its pong, if any. */
+const clearPing = (ping: { current: PendingPing | null }): void => {
+  if (ping.current !== null) clearTimeout(ping.current.timer);
+  ping.current = null;
+};
+
 /**
  * The frame, guarded. A `load` after the first may be WebKit's for a same-document navigation (a
  * `#part` link, `location.hash`), so the frame's document is asked: purr pings it, and its helper
- * answers with the nonce of its first hello. No such answer within `PING_TIMEOUT_MS`, or an extra
- * load before any hello, means the document navigated itself: the frame is unmounted (its `src` reset) and the notice offers
- * Reload, which mounts it afresh. A notice, not the wall: the app's `frame-src 'self'` keeps
+ * answers with the nonce of its first hello. That hello may still be in flight when both loads
+ * arrive (a page that moves to a `#part` as it starts), and it is delivered before the pong. No
+ * matching answer within `PING_TIMEOUT_MS` means the document navigated itself: the frame is
+ * unmounted (its `src` reset) and the notice offers Reload, which mounts it afresh. A notice, not the wall: the app's `frame-src 'self'` keeps
  * external pages out (spec §5.6). Keyed by its `src` by the caller, so a new token starts afresh.
  */
 const GuardedFrame = ({
@@ -217,22 +243,9 @@ const GuardedFrame = ({
   const loads = useRef(0);
   /** The nonce of the document this frame mounted with, from its helper's hello. */
   const nonce = useRef<string | null>(null);
-  /** The ping awaiting its pong, and the timer that gives up on it. */
-  const ping = useRef<{ n: string; timer: ReturnType<typeof setTimeout> } | null>(null);
-  const settlePing = (): void => {
-    if (ping.current !== null) clearTimeout(ping.current.timer);
-    ping.current = null;
-  };
-  const leave = (): void => {
-    settlePing();
-    setNavigatedAway(true);
-  };
-  // Stable for the listener below, which is added once.
-  const leaveRef = useRef(leave);
-  leaveRef.current = leave;
-  const settleRef = useRef(settlePing);
-  settleRef.current = settlePing;
-  useEffect(() => {
+  const ping = useRef<PendingPing | null>(null);
+  // A layout effect, so the listener is there before the frame can load and say hello.
+  useLayoutEffect(() => {
     const listener = (event: MessageEvent): void => {
       const message = parseFrameMessage(event, frameRef.current?.contentWindow ?? null);
       if (message === null) return;
@@ -245,13 +258,13 @@ const GuardedFrame = ({
         ping.current?.n === message.n &&
         message.nonce === nonce.current
       ) {
-        settleRef.current();
+        clearPing(ping);
       }
     };
     window.addEventListener("message", listener);
     return () => {
       window.removeEventListener("message", listener);
-      settleRef.current();
+      clearPing(ping);
     };
   }, [frameRef]);
   const backdrop = documentScheme === colorScheme ? "none" : documentScheme;
@@ -291,13 +304,13 @@ const GuardedFrame = ({
       onLoad={(event) => {
         loads.current += 1;
         if (loads.current === 1) return;
-        if (nonce.current === null) {
-          leave();
-          return;
-        }
-        settlePing();
+        clearPing(ping);
         const n = crypto.randomUUID();
-        ping.current = { n, timer: setTimeout(leave, PING_TIMEOUT_MS) };
+        const timer = setTimeout(() => {
+          ping.current = null;
+          setNavigatedAway(true);
+        }, PING_TIMEOUT_MS);
+        ping.current = { n, timer };
         // Opaque-origin frame: no origin to name. `n` is no secret; the nonce answers it.
         event.currentTarget.contentWindow?.postMessage({ type: "purr-artifact-ping", n }, "*");
       }}
@@ -338,7 +351,9 @@ const LinkStrip = ({
     data-artifact-link-strip=""
     className={stripClass}
   >
-    <span>This artifact links to</span>
+    <Text as="span" size="caption" tone="muted">
+      This artifact links to
+    </Text>
     <span className={stripUrlClass}>{href}</span>
     <span className={stripActionsClass}>
       <Button variant="ghost" size="sm" onClick={onDone}>
