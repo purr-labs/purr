@@ -1,6 +1,6 @@
 import { basename, dirname } from "node:path";
 import type { DependencyChangeItem, DependencySignal } from "@purr/api-types";
-import { blobContent, blobsAt, gitArgv, gitText, inDir } from "../../git.ts";
+import { blobContent, blobContentWithin, blobsAt, gitArgv, gitText, inDir } from "../../git.ts";
 import { ABSENT_BLOB } from "../../state.ts";
 import { createCache, type Cache, type DisposerScope } from "../../cache.ts";
 import type { DeclaredDependency, LockEntry } from "../types.ts";
@@ -113,15 +113,17 @@ const getBlobSize = async (oid: string, dir: string): Promise<number> => {
   return parseInt(out.trim(), 10) || 0;
 };
 
+/** A config blob's text, or null past `maxBytes` (never read whole, never cached). */
 const getBlobContentCached = async (
   oid: string,
   dir: string,
   caches: NpmCaches | null,
-): Promise<string> => {
+  maxBytes: number,
+): Promise<string | null> => {
   const cached = caches?.configCache.peek(oid)?.value;
   if (cached !== undefined) return cached;
-  const content = await blobContent(oid, dir);
-  caches?.configCache.put(oid, { kind: "ok", value: content });
+  const content = await blobContentWithin(oid, maxBytes, dir);
+  if (content !== null) caches?.configCache.put(oid, { kind: "ok", value: content });
   return content;
 };
 
@@ -189,8 +191,8 @@ const collectWorkspaceInfo = async (
   const pnpmWsOid = rootBlobs[`${prefix}pnpm-workspace.yaml`];
   if (pnpmWsOid && pnpmWsOid !== ABSENT_BLOB) {
     try {
-      const text = await blobContent(pnpmWsOid, dir);
-      if (Buffer.byteLength(text, "utf8") <= caps.manifestBytes) {
+      const text = await blobContentWithin(pnpmWsOid, caps.manifestBytes, dir);
+      if (text !== null) {
         const globs = readPnpmWorkspaceGlobs(text);
         memberGlobs = memberGlobs.concat(globs);
         hasWorkspaceConfig = true;
@@ -203,8 +205,8 @@ const collectWorkspaceInfo = async (
   const pkgJsonOid = rootBlobs[`${prefix}package.json`];
   if (pkgJsonOid && pkgJsonOid !== ABSENT_BLOB) {
     try {
-      const text = await blobContent(pkgJsonOid, dir);
-      if (Buffer.byteLength(text, "utf8") <= caps.manifestBytes) {
+      const text = await blobContentWithin(pkgJsonOid, caps.manifestBytes, dir);
+      if (text !== null) {
         const reader = NPM_MANIFEST_READERS.find((r) => r.matches("package.json"));
         if (reader) {
           const info = reader.workspaceInfo(text, "package.json");
@@ -223,8 +225,8 @@ const collectWorkspaceInfo = async (
   const denoJsonOid = rootBlobs[`${prefix}deno.json`];
   if (denoJsonOid && denoJsonOid !== ABSENT_BLOB) {
     try {
-      const text = await blobContent(denoJsonOid, dir);
-      if (Buffer.byteLength(text, "utf8") <= caps.manifestBytes) {
+      const text = await blobContentWithin(denoJsonOid, caps.manifestBytes, dir);
+      if (text !== null) {
         const reader = NPM_MANIFEST_READERS.find((r) => r.matches("deno.json"));
         if (reader) {
           const info = reader.workspaceInfo(text, "deno.json");
@@ -278,8 +280,8 @@ const collectWorkspaceInfo = async (
         const oid = blobs[p];
         if (!oid || oid === ABSENT_BLOB) continue;
         try {
-          const text = await blobContent(oid, dir);
-          if (Buffer.byteLength(text, "utf8") > caps.manifestBytes) continue;
+          const text = await blobContentWithin(oid, caps.manifestBytes, dir);
+          if (text === null) continue;
           const reader = NPM_MANIFEST_READERS.find((r) => r.matches(p));
           if (reader) {
             const info = reader.workspaceInfo(text, p);
@@ -307,8 +309,8 @@ const collectWorkspaceInfo = async (
         const oid = blobs[p];
         if (!oid || oid === ABSENT_BLOB) continue;
         try {
-          const text = await blobContent(oid, dir);
-          if (Buffer.byteLength(text, "utf8") > caps.manifestBytes) continue;
+          const text = await blobContentWithin(oid, caps.manifestBytes, dir);
+          if (text === null) continue;
           const reader = NPM_MANIFEST_READERS.find((r) => r.matches(p));
           if (reader) {
             const info = reader.workspaceInfo(text, p);
@@ -434,13 +436,18 @@ export const prepareNpmManifest = async (ctx: ManifestContext): Promise<Manifest
     workspaceNames = wsInfo.workspaceNames;
     ownScopes = wsInfo.ownScopes;
 
-    const configFiles: { name: string; text: string }[] = [];
+    const configFiles: { name: string; text: string | null }[] = [];
     for (const d of dirs) {
       for (const name of REGISTRY_CONFIG_NAMES) {
         const p = d ? `${d}/${name}` : name;
         const info = foundFiles.get(p);
         if (info && info.type === "blob") {
-          const text = await getBlobContentCached(info.oid, ctx.dir, caches);
+          const text = await getBlobContentCached(
+            info.oid,
+            ctx.dir,
+            caches,
+            ctx.caps.manifestBytes,
+          );
           configFiles.push({ name: p, text });
         }
       }
@@ -497,8 +504,13 @@ export const prepareNpmManifest = async (ctx: ManifestContext): Promise<Manifest
   const pnpmWsInfo = foundFiles.get(pnpmWsPath);
   if (pnpmWsInfo && pnpmWsInfo.type === "blob") {
     try {
-      const text = await getBlobContentCached(pnpmWsInfo.oid, ctx.dir, caches);
-      pnpmCatalogs = readPnpmCatalogs(text);
+      const text = await getBlobContentCached(
+        pnpmWsInfo.oid,
+        ctx.dir,
+        caches,
+        ctx.caps.manifestBytes,
+      );
+      if (text !== null) pnpmCatalogs = readPnpmCatalogs(text);
     } catch {
       // ignore
     }

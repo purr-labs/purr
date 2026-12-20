@@ -5,6 +5,7 @@ import { commitFile, initRepo } from "./helpers/prServer.ts";
 import { cachedDependencyChanges, dependencyChanges } from "../src/dependencies/changes.ts";
 import { ECOSYSTEMS } from "../src/dependencies/ecosystems.ts";
 import { fixture } from "./helpers/dependenciesFixtures.ts";
+import { setGitLauncherForTests } from "../src/git.ts";
 import { validateNpmQuery } from "../src/dependencies/npm/insight.ts";
 
 const run = (root: string, left: string, right: string) =>
@@ -347,6 +348,113 @@ void test("caps: an oversized manifest is a note; an oversized lockfile is not r
     [[null, "range"]],
   );
   assert.ok(p2.notes.some((n) => /too large/.test(n.message)));
+});
+
+const SMALL_CAPS = { manifestBytes: 200, lockfileBytes: 67_108_864, scanFiles: 2000 };
+
+/** Every `cat-file blob <oid>` launch, and whether git was stopped before the end. */
+const watchBlobReads = (
+  oid: string,
+): { reads: { killed: () => boolean }[]; restore: () => void } => {
+  const reads: { killed: () => boolean }[] = [];
+  const restore = setGitLauncherForTests((launcher) => ({
+    spawn: (args, options) => {
+      const child = launcher.spawn(args, options);
+      if (args.includes("blob") && args.includes(oid)) {
+        let killed = false;
+        const kill = child.kill.bind(child);
+        child.kill = (signal?: NodeJS.Signals | number) => {
+          killed = true;
+          return kill(signal);
+        };
+        reads.push({ killed: () => killed });
+      }
+      return child;
+    },
+    execFile: (args, options) => {
+      if (args.includes("blob") && args.includes(oid)) reads.push({ killed: () => false });
+      return launcher.execFile(args, options);
+    },
+  }));
+  return { reads, restore };
+};
+
+void test("caps: an oversized registry config turns insights off, as an unreadable one does", async (t) => {
+  const root = initRepo(t, "purr-pkg-caps-npmrc-");
+  // Nothing private in it, but past the cap: it is not read, so it can't vouch for the registry.
+  commitFile(root, ".npmrc", `# ${"x".repeat(1000)}\n`, "npmrc");
+  const base = commitFile(root, "package.json", '{"name":"root","dependencies":{}}\n', "base");
+  const head = commitFile(
+    root,
+    "package.json",
+    '{"name":"root","dependencies":{"semver":"^7.5.0"}}\n',
+    "add semver",
+  );
+  const npmrc = execFileSync("git", ["-C", root, "rev-parse", `${head.oid}:.npmrc`], {
+    encoding: "utf8",
+  }).trim();
+  const watch = watchBlobReads(npmrc);
+  t.after(watch.restore);
+  const payload = await dependencyChanges(
+    {
+      dir: root,
+      left: base.oid,
+      right: head.oid,
+      conflicted: new Set(),
+      scope: "head",
+      view: head.oid,
+    },
+    SMALL_CAPS,
+  );
+  assert.ok(
+    payload.notes.some((n) => /Package insights are off/.test(n.message)),
+    JSON.stringify(payload.notes),
+  );
+  assert.ok(
+    watch.reads.every(({ killed }) => killed()),
+    "the config was never read whole",
+  );
+});
+
+void test("caps: an oversized workspace member manifest is skipped without being read whole", async (t) => {
+  const root = initRepo(t, "purr-pkg-caps-member-");
+  commitFile(root, "package.json", '{"name":"root","workspaces":["packages/*"]}\n', "ws");
+  commitFile(
+    root,
+    "packages/big/package.json",
+    `{"name":"@acme/big","description":"${"x".repeat(1000)}"}\n`,
+    "big member",
+  );
+  const base = commitFile(root, "packages/a/package.json", '{"name":"a","dependencies":{}}\n', "a");
+  const head = commitFile(
+    root,
+    "packages/a/package.json",
+    '{"name":"a","dependencies":{"semver":"^7.5.0"}}\n',
+    "a bump",
+  );
+  const member = execFileSync(
+    "git",
+    ["-C", root, "rev-parse", `${head.oid}:packages/big/package.json`],
+    { encoding: "utf8" },
+  ).trim();
+  const watch = watchBlobReads(member);
+  t.after(watch.restore);
+  await dependencyChanges(
+    {
+      dir: root,
+      left: base.oid,
+      right: head.oid,
+      conflicted: new Set(),
+      scope: "head",
+      view: head.oid,
+    },
+    SMALL_CAPS,
+  );
+  assert.ok(watch.reads.length > 0, "the member manifest was looked at");
+  assert.ok(
+    watch.reads.every(({ killed }) => killed()),
+    "and never read whole",
+  );
 });
 
 void test("nested monorepo workspace members: adding workspace sibling yields no item", async (t) => {
