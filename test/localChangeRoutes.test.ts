@@ -991,16 +991,18 @@ void test("the retired asset proxy refuses every form before any account is read
 void test("a failure answering only local changes reads no account", async (t) => {
   const w = await world(t);
   const BROKEN = encodeURIComponent("testlocal:local:broken#1");
-  const requests: [string, RequestInit | undefined, number][] = [
+  // The tab batch leaves the broken tab out and answers the rest (`batchPart`).
+  const requests: [string, RequestInit | undefined, number, string[]?][] = [
     ["/api/pr/open", json("POST", { ref: "testlocal:local:broken#1" }), 500],
-    [`/api/prs/identity?prs=${BROKEN}`, undefined, 500],
-    [`/api/prs/identity?prs=${ENCODED},${BROKEN}`, undefined, 500],
+    [`/api/prs/identity?prs=${BROKEN}`, undefined, 200, []],
+    [`/api/prs/identity?prs=${ENCODED},${BROKEN}`, undefined, 200, [LOCATOR]],
   ];
-  for (const [path, init, status] of requests) {
+  for (const [path, init, status, answered] of requests) {
     await w.mark();
     const res = await fetch(`${w.base}${path}`, init);
     const text = await res.text();
     assert.equal(res.status, status, `${path}: ${text}`);
+    if (answered) assert.deepEqual(Object.keys(parsed(text).identities ?? {}), answered, path);
     assert.equal(res.headers.get("x-purr-account"), null, path);
     await w.assertUntouched();
   }
@@ -1095,20 +1097,58 @@ void test("a presence naming no identity for a local tab reads no account", asyn
   }
 });
 
-for (const name of ["unreachable", "veiled"]) {
-  void test(`a local provider's network failure in a batch beside GitHub's PR names that provider and leaves GitHub online (${name})`, async (t) => {
-    const w = await world(t);
-    const local = encodeURIComponent(`testlocal:local:${name}#1`);
-    const github = encodeURIComponent(GITHUB_KEY);
-    const res = await fetch(`${w.base}/api/activity?prs=${github},${local}`);
-    const answer = parsed(await res.text());
-    assert.equal(res.status, 503);
-    assert.equal(answer.code, PROVIDER_UNREACHABLE_CODE);
-    assert.equal(answer.offline, undefined);
-    assert.notEqual(res.headers.get("x-purr-account"), null);
-    assert.equal(w.gh.connectivity.isOnline(), true, "a local failure marked GitHub offline");
+/**
+ * The tab batches (`/api/activity`, `/api/prs/identity`) naming GitHub's PR and the local change
+ * `locator`: each answers 200 with GitHub's PR and leaves the local tab out, so one tab that can't
+ * be read now never costs the others theirs.
+ */
+const assertLeftOut = async (w: World, locator: string): Promise<void> => {
+  const local = encodeURIComponent(locator);
+  const github = encodeURIComponent(GITHUB_KEY);
+  const activity = `/api/activity?prs=${github},${local}&active=${local}`;
+  const identity = `/api/prs/identity?prs=${github},${local}`;
+  for (const [path, entries] of [
+    [activity, (answer: Answer) => answer],
+    [identity, (answer: Answer) => answer.identities ?? {}],
+  ] as const) {
+    const res = await fetch(`${w.base}${path}`);
+    const text = await res.text();
+    assert.equal(res.status, 200, `${path}: ${text}`);
+    const answered = entries(parsed(text));
+    assert.equal(answered[locator], undefined, `${path}: the local tab was answered`);
+    if (path === activity) assert.ok(answered[GITHUB_KEY], `${path}: GitHub's PR was left out`);
+  }
+  assert.equal(w.gh.connectivity.isOnline(), true, "a local failure marked GitHub offline");
+};
+
+for (const name of ["unreachable", "veiled", "cutoff"]) {
+  void test(`a local provider's failure in a tab batch beside GitHub's PR leaves only that tab out, and GitHub online (${name})`, async (t) => {
+    await assertLeftOut(await world(t), `testlocal:local:${name}#1`);
   });
 }
+
+void test("a local tab another purr owns is left out of the tab batches, and every other tab is answered", async (t) => {
+  const w = await world(t);
+  // Another purr server (sharing this one's state) opens the change, taking its ownership.
+  const other = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: w.gh.github,
+    connectivity: w.gh.connectivity,
+    account: w.account,
+    providers: w.providers,
+  });
+  t.after(() => other.close());
+  const address = other.address();
+  assert.ok(address && typeof address !== "string");
+  const taken = await fetch(`http://127.0.0.1:${address.port}${PATH}/session`);
+  assert.equal(taken.status, 200, await taken.text());
+  // This server is refused the change's own reads, as before.
+  const refused = await fetch(`${w.base}${PATH}/session`);
+  assert.equal(parsed(await refused.text()).code, "owned_elsewhere");
+  await assertLeftOut(w, LOCATOR);
+});
 
 void test("GitHub's own network failure from git still marks GitHub offline", async (t) => {
   const failing: Deepener = {
