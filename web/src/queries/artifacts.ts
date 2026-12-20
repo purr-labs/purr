@@ -31,7 +31,7 @@ import {
   keyArea,
   prOfKey,
 } from "./keys.ts";
-import { pathGated } from "../lib/largeDiff.ts";
+import { largeDiffGate } from "../lib/largeDiff.ts";
 import { effectiveContext, useUi } from "../store.ts";
 import { diffQuery, paneDiffPath } from "./diff.ts";
 import { useCachedSession, useCapability, useRoutedPr } from "./session.ts";
@@ -215,7 +215,7 @@ const useShownDiffsSettled = (pr: PrLocated | null): boolean => {
   const queries = useMemo(() => {
     if (!resolved) return [];
     const snapshotId = session.snapshotId ?? "unbound";
-    const gated = (path: string) => pathGated(session, scope, path, loaded);
+    const gated = (path: string) => largeDiffGate(session, scope, path, loaded).collapsed;
     const paths = new Set(panels.map((panel) => paneDiffPath(panel, gated)));
     paths.delete(null);
     return [...paths].map((path) =>

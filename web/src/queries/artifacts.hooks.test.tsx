@@ -8,6 +8,7 @@ import {
   fixtureRef,
   makeArtifact,
   makeArtifactsPayload,
+  makeArtifactVersion,
   makeFile,
   makeSession,
   renderWithData,
@@ -26,7 +27,16 @@ import {
 import { setActiveLocation } from "../lib/panels.ts";
 import { useDiff } from "./diff.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
-import { artifactsKey, artifactsNewestKey, diffKey, resolvePrKey, sessionKey } from "./keys.ts";
+import {
+  artifactsKey,
+  artifactsNewestKey,
+  diffKey,
+  diffPrefix,
+  resolvePrKey,
+  sessionKey,
+} from "./keys.ts";
+import { invalidateArtifactLists } from "./artifactLists.ts";
+import { DiffPane } from "../components/DiffPane.tsx";
 import { ARTIFACT_FINGERPRINT_FIXTURE as FP } from "../test/fixtures.tsx";
 import { useArtifactContent, useArtifacts, useArtifactsNewest } from "./artifacts.ts";
 import { useSnapshotId } from "./session.ts";
@@ -178,6 +188,7 @@ const NewestProbe = () => {
 describe("discovery after the diff", () => {
   let uninstall: () => void;
   let newestRequests = 0;
+  let discoveryDiffRequests = 0;
   const DIFF_PATH = "src/widget.ts";
 
   let unobserve = () => {};
@@ -204,11 +215,13 @@ describe("discovery after the diff", () => {
     });
     queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, acting, "i1"));
     newestRequests = 0;
+    discoveryDiffRequests = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
         const path = typeof input === "string" ? input : input instanceof URL ? input.href : "";
         let body: unknown = acting;
+        if (path.includes("/diff?")) discoveryDiffRequests++;
         if (path.includes("/artifacts/newest")) {
           newestRequests++;
           body = makeArtifactsPayload([makeArtifact()]);
@@ -281,21 +294,13 @@ describe("discovery after the diff", () => {
     stop();
   });
 
-  it("a settled diff another section observes doesn't hold back a shown path with no diff query", async () => {
-    // Another file's diff, answered and still observed (a folder view's section, a split panel);
-    // the shown file (a gated large or generated one) has no diff query of its own.
+  it("another file's pending diff (a folder section's) doesn't hold it once the shown file's answers", async () => {
     const observer = new QueryObserver(queryClient, {
       queryKey: diffKey(fixtureRef, "s1", "head", "src/other.ts", 3, false),
-      queryFn: () => Promise.resolve({ hunks: [] }),
+      queryFn: () => new Promise<never>(() => {}),
     });
-    const stop = observer.subscribe(() => {});
-    onTestFinished(stop);
-    await waitFor(() =>
-      expect(
-        queryClient.getQueryState(diffKey(fixtureRef, "s1", "head", "src/other.ts", 3, false))
-          ?.status,
-      ).toBe("success"),
-    );
+    onTestFinished(observer.subscribe(() => {}));
+    diffInFlight()(true);
     const view = renderWithData(<NewestProbe />, {
       client: queryClient,
       session: makeSession({ snapshotId: "s1" }),
@@ -305,12 +310,14 @@ describe("discovery after the diff", () => {
   });
 
   it("reads the newest list when the view fetches no diff at all", async () => {
+    setActivePanelPath(null);
     const view = renderWithData(<NewestProbe />, {
       client: queryClient,
       session: makeSession({ snapshotId: "s1" }),
     });
     await waitFor(() => expect(view.container.textContent).toBe("1"));
     expect(newestRequests).toBe(1);
+    expect(discoveryDiffRequests).toBe(0);
   });
 });
 
@@ -485,15 +492,25 @@ describe("scope reads after the scope's diff", () => {
     });
   }
 
-  it("content is read when no path is shown", async () => {
-    useUi.setState({ path: null });
+  it("content is read when no path is shown, and no diff is asked for", async () => {
+    setActivePanelPath(null);
     const view = renderWithData(<SnapshotContentProbe />, { client: queryClient, session: atS1 });
     await waitFor(() => expect(view.container.textContent).toBe(FP));
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => typeof url === "string" && url.includes("/diff?")),
+    ).toEqual([]);
   });
 
-  it("content is read when the shown path's diff is never requested", async () => {
+  it("with no pane reading the shown file's diff, the gate asks for it and opens when it answers", async () => {
     const view = renderWithData(<SnapshotContentProbe />, { client: queryClient, session: atS1 });
     await waitFor(() => expect(view.container.textContent).toBe(FP));
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => typeof url === "string" && url.includes("/diff?")),
+    ).toHaveLength(1);
   });
 
   it("content is read once a session that was unknown becomes known", async () => {
@@ -534,7 +551,10 @@ describe("the gate waits on the panes' own diffs", () => {
   const C2 = "c2c2c2c".padEnd(40, "0");
   const requests: string[] = [];
   /** Diff requests in flight, by URL, each answered by the test. */
-  const held = new Map<string, { settle: (ok: boolean) => void; signal?: AbortSignal | null }[]>();
+  const held = new Map<
+    string,
+    { settle: (ok: boolean, status?: number) => void; signal?: AbortSignal | null }[]
+  >();
   let contentStatus = 200;
   const atS1 = makeSession({ snapshotId: "s1" });
 
@@ -561,13 +581,34 @@ describe("the gate waits on the panes' own diffs", () => {
     );
   const artifactReads = (scope: string) =>
     requests.filter((url) => url.includes("/artifacts") && url.includes(`scope=${scope}`));
-  /** Answers every held diff request for `path` (and `scope`). */
-  const settleDiff = (path: string, scope = "head", ok = true) => {
+  /** Answers every held diff request for `path` (and `scope`, and `context` when given). */
+  const settleDiff = (
+    path: string,
+    scope = "head",
+    ok = true,
+    only: { context?: number; status?: number } = {},
+  ) => {
     for (const [url, waiters] of held) {
       if (diffParams(url).get("path") !== path) continue;
       if ((diffParams(url).get("commit") ?? "head") !== scope) continue;
-      for (const waiter of waiters.splice(0)) waiter.settle(ok);
+      if (only.context !== undefined && diffParams(url).get("context") !== String(only.context))
+        continue;
+      for (const waiter of waiters.splice(0)) waiter.settle(ok, only.status);
     }
+  };
+  /** Diff requests for `path` still waiting for their answer (not aborted). */
+  const liveDiffs = (path: string) =>
+    [...held.entries()]
+      .filter(([url]) => diffParams(url).get("path") === path)
+      .flatMap(([url, waiters]) =>
+        waiters.filter((waiter) => !waiter.signal?.aborted).map(() => url),
+      );
+  /** The list's version of art1, and whether list reads are held for `answerLists`. */
+  let listFingerprint = FP;
+  let holdLists = false;
+  const heldLists: (() => void)[] = [];
+  const answerLists = () => {
+    for (const answer of heldLists.splice(0)) answer();
   };
 
   beforeEach(() => {
@@ -580,6 +621,9 @@ describe("the gate waits on the panes' own diffs", () => {
     requests.length = 0;
     held.clear();
     contentStatus = 200;
+    listFingerprint = FP;
+    holdLists = false;
+    heldLists.length = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -590,11 +634,11 @@ describe("the gate waits on the panes' own diffs", () => {
             const waiters = held.get(url) ?? [];
             waiters.push({
               signal: init?.signal,
-              settle: (ok) =>
+              settle: (ok, status = 422) =>
                 resolve(
                   ok
                     ? respond({ files: [], revs: { left: "l", right: "r" } })
-                    : respond({ error: "diff failed" }, 422),
+                    : respond({ error: "diff failed" }, status),
                 ),
             });
             held.set(url, waiters);
@@ -618,16 +662,27 @@ describe("the gate waits on the panes' own diffs", () => {
                 : respond({ code: ARTIFACT_VERSION_GONE_CODE, error: "gone" }, contentStatus),
             );
           }
-          return Promise.resolve(
-            respond(makeArtifactsPayload([makeArtifact()], { commit: scope })),
-          );
+          const list = () =>
+            respond(
+              makeArtifactsPayload(
+                [makeArtifact({ selected: makeArtifactVersion({ fingerprint: listFingerprint }) })],
+                { commit: scope },
+              ),
+            );
+          if (holdLists)
+            return new Promise<Response>((resolve) => heldLists.push(() => resolve(list())));
+          return Promise.resolve(list());
         }
-        return Promise.resolve(respond(acting));
+        if (url.includes("/acting") || url.includes("/account"))
+          return Promise.resolve(respond(acting));
+        // Anything else the real diff pane asks (review, moves, notes): not found.
+        return Promise.resolve(new Response("{}", { status: 404 }));
       }),
     );
   });
   afterEach(() => {
     for (const waiters of held.values()) for (const waiter of waiters) waiter.settle(true);
+    answerLists();
     uninstall();
     queryClient.clear();
     resetAccountRevisionForTests();
@@ -710,13 +765,15 @@ describe("the gate waits on the panes' own diffs", () => {
     expect(artifactReads(C2)).toEqual([]);
     act(() => useUi.setState({ context: 12 }));
     await new Promise((r) => setTimeout(r, 100));
+    const contexts = diffRequests(A, C2).map((url) => diffParams(url).get("context"));
+    expect(contexts).toContain("3");
+    expect(contexts).toContain("12");
+    // The replaced request answering doesn't open it: the shown context's is still pending.
+    settleDiff(A, C2, true, { context: 3 });
+    await new Promise((r) => setTimeout(r, 100));
     expect(artifactReads(C2)).toEqual([]);
-    settleDiff(A, C2);
+    settleDiff(A, C2, true, { context: 12 });
     await waitFor(() => expect(view.container.textContent).toBe(`${C2}/${FP_C2}`));
-    expect(
-      diffRequests(A, C2).every((url) => diffParams(url).get("context") === "12") ||
-        diffRequests(A, C2).some((url) => diffParams(url).get("context") === "12"),
-    ).toBe(true);
   });
 
   it("an active blob panel asks for no PR diff and doesn't hold the gate", async () => {
@@ -868,34 +925,128 @@ describe("the gate waits on the panes' own diffs", () => {
     expect(newVersion()).toHaveLength(1);
   });
 
-  it("the pane and the gate read one key, across context, whitespace and snapshot changes", async () => {
-    const view = renderWithData(
+  it("the real diff pane and the gate observe one key, the shown one, through every change", async () => {
+    const panelId = useUi.getState().panels.active;
+    renderWithData(
       <StrictMode>
-        <Pane />
+        <DiffPane panelId={panelId} />
         <ContentOnly />
       </StrictMode>,
       { client: queryClient, session: atS1 },
     );
-    const step = async (change: () => void) => {
-      act(change);
-      await new Promise((r) => setTimeout(r, 50));
+    // Everything observing a diff of this PR observes exactly the expected key: the pane (and its
+    // body) and the gate together, with one live request for it.
+    const observesOnly = async (
+      snapshot: string,
+      scope: string,
+      context: number,
+      hideWhitespace: boolean,
+    ) => {
+      const expected = diffKey(fixtureRef, snapshot, scope, A, context, hideWhitespace);
+      await waitFor(() => {
+        const observed = queryClient
+          .getQueryCache()
+          .findAll({ queryKey: diffPrefix(fixtureRef) })
+          .filter((query) => query.getObserversCount() > 0);
+        expect(observed.map((query) => query.queryKey)).toEqual([expected]);
+        expect(observed[0]!.getObserversCount()).toBeGreaterThanOrEqual(2);
+        expect(liveDiffs(A)).toHaveLength(1);
+      });
+      expect(requests.filter((url) => url.includes("fingerprint="))).toEqual([]);
     };
+    await observesOnly("s1", "head", 3, false);
+    act(() => useUi.setState({ contextOverride: 12 }));
+    await observesOnly("s1", "head", 12, false);
+    act(() => useUi.setState({ hideWhitespace: true }));
+    await observesOnly("s1", "head", 12, true);
+    act(() => useUi.setState({ scope: C2 }));
+    await observesOnly("s1", C2, 12, true);
+    act(() => useUi.setState({ scope: "head" }));
+    act(() => {
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
+    });
+    await observesOnly("s2", "head", 12, true);
+    settleDiff(A);
+    // The pane's own text shares the container: the content read is the signal.
+    await waitFor(() =>
+      expect(requests.filter((url) => url.includes(`fingerprint=${FP}`))).toHaveLength(1),
+    );
+  });
+
+  it("a quick-retried diff failure holds the gate until a retry answers", async () => {
+    queryClient.setQueryDefaults(diffPrefix(fixtureRef), { retryDelay: 0 });
+    onTestFinished(() => queryClient.setQueryDefaults(diffPrefix(fixtureRef), {}));
+    const view = renderWithData(<ContentOnly />, { client: queryClient, session: atS1 });
+    await waitFor(() => expect(liveDiffs(A)).toHaveLength(1));
+    settleDiff(A, "head", false, { status: 503 });
+    await waitFor(() => expect(diffRequests(A)).toHaveLength(2));
     await new Promise((r) => setTimeout(r, 50));
-    await step(() => useUi.setState({ contextOverride: 12 }));
-    await step(() => useUi.setState({ hideWhitespace: true }));
-    await step(() =>
-      queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" })),
-    );
-    // Every key the pane read is the one the gate read: one live request per URL (an attempt
-    // aborted by StrictMode's replay aside), never a second URL for the same view.
-    const live = [...held.entries()].map(
-      ([url, waiters]) =>
-        [url, waiters.filter((waiter) => !waiter.signal?.aborted).length] as const,
-    );
-    expect(live.every(([, count]) => count <= 1)).toBe(true);
-    const urls = new Set(diffRequests().map((url) => url.replace(/&?_=[^&]*/, "")));
-    expect(urls.size).toBeLessThanOrEqual(4);
+    expect(requests.filter((url) => url.includes("fingerprint="))).toEqual([]);
     settleDiff(A);
     await waitFor(() => expect(view.container.textContent).toBe(FP));
+  });
+
+  it("a diff whose quick retries run out opens the gate", async () => {
+    queryClient.setQueryDefaults(diffPrefix(fixtureRef), { retryDelay: 0 });
+    onTestFinished(() => queryClient.setQueryDefaults(diffPrefix(fixtureRef), {}));
+    const view = renderWithData(<ContentOnly />, { client: queryClient, session: atS1 });
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      await waitFor(() => expect(diffRequests(A)).toHaveLength(attempt));
+      expect(requests.filter((url) => url.includes("fingerprint="))).toEqual([]);
+      settleDiff(A, "head", false, { status: 503 });
+    }
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+    expect(diffRequests(A)).toHaveLength(4);
+  });
+
+  /** The reader as the panel drives it: the list names the version whose content is read. */
+  const ContentOf = ({ fingerprint }: { fingerprint: string }) => {
+    const content = useArtifactContent("head", "art1", fingerprint);
+    return <p>{content.data?.fingerprint ?? "-"}</p>;
+  };
+  const ListedContent = () => {
+    const list = useArtifacts("head", true);
+    const fingerprint = list.data?.artifacts[0]?.selected?.fingerprint;
+    return fingerprint === undefined ? <p>-</p> : <ContentOf fingerprint={fingerprint} />;
+  };
+  /** A Refresh as session adoption does it: the new snapshot, the lists cancelled and asked again. */
+  const refresh = () =>
+    act(() => {
+      listFingerprint = FP_S2;
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
+      void invalidateArtifactLists(fixtureRef);
+    });
+
+  it("a Refresh with the lists read: they may be read again, the new version's content waits for the new diff", async () => {
+    const view = renderWithData(<ListedContent />, { client: queryClient, session: atS1 });
+    await waitFor(() => expect(liveDiffs(A)).toHaveLength(1));
+    settleDiff(A);
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+    refresh();
+    // The narrowed §7 exception: the list already read is read again beside the new diff.
+    await waitFor(() =>
+      expect(requests.filter((url) => url.includes("/artifacts?scope=head")).length).toBe(2),
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    expect(newVersion()).toEqual([]);
+    settleDiff(A);
+    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+    expect(newVersion()).toHaveLength(1);
+  });
+
+  it("a Refresh while the first list read is in flight: its restart may go out, content still waits", async () => {
+    holdLists = true;
+    const view = renderWithData(<ListedContent />, { client: queryClient, session: atS1 });
+    await waitFor(() => expect(liveDiffs(A)).toHaveLength(1));
+    settleDiff(A);
+    await waitFor(() => expect(heldLists.length).toBeGreaterThan(0));
+    refresh();
+    holdLists = false;
+    answerLists();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(newVersion()).toEqual([]);
+    settleDiff(A);
+    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+    expect(newVersion()).toHaveLength(1);
   });
 });

@@ -9,7 +9,7 @@
 // generated files (lockfiles, bundles) always do. Generated files are never
 // syntax-highlighted.
 
-import type { DiffFile, DiffHunk } from "@purr/api-types";
+import type { DiffFile, DiffHunk, FileView } from "@purr/api-types";
 import { fileInScope } from "./files.ts";
 import type { SessionWithRanges } from "./scope.ts";
 
@@ -44,15 +44,31 @@ export const isGated = (
   loaded: ReadonlySet<string>,
 ): boolean => collapseReason(file) !== null && !loaded.has(file.path);
 
-/** `isGated` for `path` as `scope` lists it (a path the scope doesn't list isn't gated). */
-export const pathGated = (
-  session: SessionWithRanges,
+/**
+ * `path`'s "Load diff" gate: its collapse reason, and whether it is collapsed now. The file is
+ * looked up as `scope` lists it, or in `filesOverride` (a commit view's own list, matching a
+ * rename's old path too). A path neither lists isn't gated. The one decision for the diff pane
+ * (`useLargeDiffGate`) and the artifacts gate.
+ */
+export const largeDiffGate = (
+  session: SessionWithRanges | undefined,
   scope: string,
-  path: string,
+  path: string | null,
   loaded: ReadonlySet<string>,
-): boolean => {
-  const file = fileInScope(session, scope, path);
-  return file !== null && isGated(file, loaded);
+  filesOverride?: readonly FileView[],
+): { reason: CollapseReason; collapsed: boolean } => {
+  const file =
+    path === null
+      ? null
+      : filesOverride
+        ? (filesOverride.find((f) => f.path === path || f.oldPath === path) ?? null)
+        : session
+          ? fileInScope(session, scope, path)
+          : null;
+  return {
+    reason: file ? collapseReason(file) : null,
+    collapsed: file !== null && isGated(file, loaded),
+  };
 };
 
 /** Total rendered diff lines (changed + context) across a file's hunks. */

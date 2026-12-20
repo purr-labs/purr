@@ -919,9 +919,8 @@ import {
 import {
   anchorInRanges,
   buildChunks,
-  collapseReason,
-  isGated,
   keyInRanges,
+  largeDiffGate,
   type ChunkRanges,
   type CollapseReason,
 } from "../lib/largeDiff.ts";
@@ -7653,17 +7652,10 @@ export const useLargeDiffGate = (
   const session = sessionProp ?? consumerSession;
   const scope = useUi((state) => state.scope);
   const loadedLargeDiffs = useUi((state) => state.loadedLargeDiffs);
-  const file = useMemo(
-    () =>
-      filesOverride && path !== null
-        ? (filesOverride.find((f) => f.path === path || f.oldPath === path) ?? null)
-        : session && path !== null
-          ? fileInScope(session, scope, path)
-          : null,
-    [filesOverride, session, scope, path],
+  return useMemo(
+    () => largeDiffGate(session, scope, path, loadedLargeDiffs, filesOverride),
+    [session, scope, path, loadedLargeDiffs, filesOverride],
   );
-  const reason = file ? collapseReason(file) : null;
-  return { reason, collapsed: file !== null && isGated(file, loadedLargeDiffs) };
 };
 
 export interface CollapsedSummaryCounts {
