@@ -1,0 +1,334 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
+import type {
+  CodeMove,
+  DiffFile,
+  MarksPayload,
+  MovesResponse,
+  SessionPayload,
+} from "@purr/api-types";
+import {
+  diffKey,
+  marksKey,
+  marksPrefix,
+  movedSinceReviewKey,
+  movesKey,
+  notesKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { DiffPane, GUTTER_WIDTH, MOVE_LANE_WIDTH, openComposer } from "./DiffPane.tsx";
+import * as actions from "../actions.ts";
+import { resetDismissStackForTests } from "../lib/dismissStack.ts";
+import { isMoveHovered } from "../test/moveFixtures.tsx";
+
+const testMarksKey = (scope: string) => marksKey(fixtureRef, "unbound", scope, "shown");
+import {
+  emptyNotes,
+  emptyReview,
+  fixtureRef,
+  makeSession,
+  resetUi,
+  diffAt,
+} from "../test/fixtures.tsx";
+
+const cellAt = (side: "LEFT" | "RIGHT", n: number, kind: "num" | "code"): Element => {
+  const num = document.querySelector(`td.num[data-line-key="${side}:${n}"]`);
+  if (kind === "num") return num!;
+  // Split view's code cell follows its number cell; unified's code cell ends the row.
+  const row = num!.closest("tr")!;
+  const cells = [...row.querySelectorAll(`td.code[data-side="${side}"]`)];
+  return (cells.length > 0 ? cells[0] : row.querySelector("td.code"))!;
+};
+
+describe("DiffPane move arrows", () => {
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: false, booted: true });
+    resetDismissStackForTests();
+  });
+  afterEach(() => {
+    cleanup();
+    resetDismissStackForTests();
+    vi.restoreAllMocks();
+    queryClient.clear();
+  });
+
+  const line = (
+    type: "del" | "add" | "context",
+    o: number | null,
+    n: number | null,
+    text: string,
+  ) => ({ type, oldNumber: o, newNumber: n, text }) as const;
+  const diffFile: DiffFile = {
+    oldPath: "src/widget.ts",
+    oldBlob: null,
+    newBlob: null,
+    path: "src/widget.ts",
+    displayPath: "src/widget.ts",
+    status: "modified",
+    binary: false,
+    additions: 4,
+    deletions: 3,
+    hunks: [
+      {
+        header: "@@ -9,5 +9,2 @@",
+        oldStart: 9,
+        newStart: 9,
+        lines: [
+          line("context", 9, 9, "before();"),
+          line("del", 10, null, "function moved() {"),
+          line("del", 11, null, "  return 1;"),
+          line("del", 12, null, "}"),
+          line("context", 13, 10, "after();"),
+        ],
+      },
+      {
+        header: "@@ -39,2 +38,6 @@",
+        oldStart: 39,
+        newStart: 38,
+        lines: [
+          line("context", 39, 38, "tail();"),
+          line("add", null, 39, "// unmoved addition"),
+          line("add", null, 40, "function moved() {"),
+          line("add", null, 41, "  return 1;"),
+          line("add", null, 42, "}"),
+        ],
+      },
+    ],
+  };
+  const sameFileMove: CodeMove = {
+    id: "m-frame",
+    kind: "exact",
+    source: { path: "src/widget.ts", startLine: 10, endLine: 12 },
+    target: { path: "src/widget.ts", startLine: 40, endLine: 42 },
+  };
+
+  const renderDiffPaneWithMoves = (
+    moves: CodeMove[] | MovesResponse = [sameFileMove],
+    view: "unified" | "split" = "unified",
+    customSession?: SessionPayload,
+    initialMarks?: MarksPayload,
+  ): QueryClient & { rerender: (ui: ReactElement) => void } => {
+    resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: false, booted: true, view });
+    const session = customSession ?? makeSession();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+
+    client.setQueryData(sessionKey(fixtureRef), session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+
+    if (initialMarks) {
+      client.setQueryData(testMarksKey("head"), initialMarks);
+      client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, initialMarks);
+      queryClient.setQueryData(testMarksKey("head"), initialMarks);
+      queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, initialMarks);
+    }
+
+    const movesPayload: MovesResponse = Array.isArray(moves)
+      ? {
+          base: session.base,
+          head: session.head,
+          moves,
+          limited: false,
+          complete: true,
+          skippedFiles: 0,
+          skippedPaths: [],
+        }
+      : moves;
+    client.setQueryData(movesKey(fixtureRef, "unbound", "head"), movesPayload);
+    client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
+      moves: [],
+      pending: false,
+      incomplete: false,
+    });
+    client.setQueryData(
+      diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", "src/widget.ts", 3, false),
+      diffAt(client, "head", {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      }),
+    );
+
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const result = render(<DiffPane />, { wrapper });
+    return Object.assign(client, { rerender: result.rerender });
+  };
+
+  const otherFileMove: CodeMove = {
+    id: "m-away",
+    kind: "exact",
+    source: { path: "src/widget.ts", startLine: 10, endLine: 12 },
+    target: { path: "src/other.ts", startLine: 40, endLine: 42 },
+  };
+
+  /** The lane cell of the row holding `side:n` (its number cell's row). */
+  const laneOf = (side: "LEFT" | "RIGHT", n: number): Element =>
+    cellAt(side, n, "num").closest("tr")!.querySelector("td[data-move-lane]")!;
+  const hunkHeadRow = (header: RegExp): Element => screen.getByText(header).closest("tr")!;
+
+  // Display rows, the same in both views here: hunk 1 is k0..k4 (old 9–13), hunk 2 is k5..k9
+  // (new 38–42). The source's framed rows are k1..k3 (anchor k2), the target's k7..k9 (anchor k8).
+  const between: [side: "LEFT" | "RIGHT", n: number][] = [
+    ["LEFT", 12],
+    ["LEFT", 13],
+    ["LEFT", 39],
+    ["RIGHT", 39],
+    ["RIGHT", 40],
+  ];
+
+  it('split view: every row between the ends carries a through piece in lane 0, and the hunk header between them carries data-lanes-across="0"', () => {
+    renderDiffPaneWithMoves([sameFileMove], "split");
+    expect(laneOf("LEFT", 11).getAttribute("data-lane0")).toBe("out-down");
+    for (const [side, n] of between) {
+      expect(laneOf(side, n).getAttribute("data-lane0"), `${side}:${n}`).toBe("through-down");
+    }
+    expect(laneOf("RIGHT", 41).getAttribute("data-lane0")).toBe("in-down");
+    expect(laneOf("LEFT", 10).hasAttribute("data-lane0")).toBe(false);
+    expect(laneOf("RIGHT", 42).hasAttribute("data-lane0")).toBe(false);
+    // The second hunk's header sits between the ends: its one spanning cell draws lane 0.
+    const head = hunkHeadRow(/@@ -39,2 \+38,6 @@/);
+    const spanning = head.querySelector("td[data-lanes-across]")!;
+    expect(spanning.getAttribute("data-lanes-across")).toBe("0");
+    expect(
+      spanning.querySelector('[data-move-piece="through"]')?.getAttribute("data-move-key"),
+    ).toBe("m-frame");
+    // The first hunk's header is above both ends: nothing crosses it.
+    expect(hunkHeadRow(/@@ -9,5 \+9,2 @@/).querySelector("[data-lanes-across]")).toBeNull();
+  });
+
+  it.each(["split", "unified"] as const)(
+    "a Moved to banner and an open comment row between the ends carry the lane across (%s)",
+    (view) => {
+      renderDiffPaneWithMoves([sameFileMove], view);
+      // The target's banner sits above its first row (k7), between the ends.
+      const banner = document.querySelector('tr[data-move-marker-row] [data-move-role="target"]')!;
+      const bannerLane = banner.closest("tr")!.querySelector("td[data-move-lane]");
+      expect(bannerLane?.getAttribute("data-lanes-across")).toBe("0");
+      expect(bannerLane?.querySelector('[data-move-piece="through"]')).not.toBeNull();
+      // A composer under new line 39 (k6) precedes k7.
+      act(() => openComposer("RIGHT", 39, "src/widget.ts"));
+      const composerRow = document.querySelector("tr textarea")!.closest("tr")!;
+      const composerLane = composerRow.querySelector("td[data-move-lane]");
+      expect(composerLane?.getAttribute("data-lanes-across")).toBe("0");
+      expect(composerLane?.querySelector('[data-move-piece="through"]')).not.toBeNull();
+      // A row under a line precedes the next display row: under the out row (k2) the arrow is
+      // already running; under the in row (k8) it has ended.
+      const composerLaneUnder = (side: "LEFT" | "RIGHT", n: number) => {
+        act(() => openComposer(side, n, "src/widget.ts"));
+        return document
+          .querySelector("tr textarea")!
+          .closest("tr")!
+          .querySelector("td[data-move-lane]");
+      };
+      expect(composerLaneUnder("LEFT", 11)?.getAttribute("data-lanes-across")).toBe("0");
+      expect(composerLaneUnder("RIGHT", 41)?.hasAttribute("data-lanes-across")).toBe(false);
+    },
+  );
+
+  it("unified view draws the same arrow in its lane column", () => {
+    renderDiffPaneWithMoves([sameFileMove], "unified");
+    expect(laneOf("LEFT", 11).getAttribute("data-lane0")).toBe("out-down");
+    // A unified context row's number cells answer to its new line.
+    const unifiedBetween: [side: "LEFT" | "RIGHT", n: number][] = [
+      ["LEFT", 12],
+      ["RIGHT", 10],
+      ["RIGHT", 38],
+      ["RIGHT", 39],
+      ["RIGHT", 40],
+    ];
+    for (const [side, n] of unifiedBetween) {
+      expect(laneOf(side, n).getAttribute("data-lane0"), `${side}:${n}`).toBe("through-down");
+    }
+    expect(laneOf("RIGHT", 41).getAttribute("data-lane0")).toBe("in-down");
+    // The lane sits between the gutters and the code.
+    const row = cellAt("LEFT", 12, "num").closest("tr")!;
+    const cells = [...row.children];
+    expect(cells.indexOf(laneOf("LEFT", 12))).toBe(cells.indexOf(cellAt("LEFT", 12, "code")) - 1);
+    // The hunk header between the ends gives the lane its own cell, drawing lane 0.
+    const headLane = hunkHeadRow(/@@ -39,2 \+38,6 @@/).querySelector("td[data-move-lane]");
+    expect(headLane?.getAttribute("data-lanes-across")).toBe("0");
+    // Inside the frame, the lane cell carries the frame's edges across.
+    expect(laneOf("LEFT", 10).getAttribute("data-move-frame")).toBe("top");
+    expect(laneOf("LEFT", 12).getAttribute("data-move-frame")).toBe("bottom");
+    expect(laneOf("LEFT", 10).getAttribute("data-move-key")).toBe("m-frame");
+  });
+
+  it("a move to another file shows an away stub and no through pieces", () => {
+    renderDiffPaneWithMoves([otherFileMove], "split");
+    const stub = screen.getByRole("button", { name: "Moved to src/other.ts:40" });
+    expect(stub.getAttribute("data-move-stub")).toBe("away");
+    expect(laneOf("LEFT", 11).contains(stub)).toBe(true);
+    expect(document.querySelector('[data-move-piece="through"]')).toBeNull();
+    expect(document.querySelector("[data-lanes-across]")).toBeNull();
+  });
+
+  it("hovering the arrow's lane cell lights both ends' frames", () => {
+    renderDiffPaneWithMoves([sameFileMove], "split");
+    const piece = laneOf("LEFT", 13).querySelector('[data-move-piece="through"]')!;
+    fireEvent.pointerOver(piece);
+    expect(isMoveHovered(cellAt("LEFT", 10, "code"))).toBe(true);
+    expect(isMoveHovered(cellAt("RIGHT", 40, "code"))).toBe(true);
+    expect(isMoveHovered(piece)).toBe(true);
+    // The pane knows a move is hovered, so the other moves' arrows can dim.
+    expect(piece.closest("[data-move-hovering]")).not.toBeNull();
+    fireEvent.pointerOut(piece);
+    expect(isMoveHovered(cellAt("RIGHT", 40, "code"))).toBe(false);
+    expect(piece.closest("[data-move-hovering]")).toBeNull();
+  });
+
+  it("pins the lane drawing in CSS: absolute pieces, sticky unified spanning gutters, the hunk header's offsets", () => {
+    // jsdom computes no cascade, so pin the source.
+    const css = readFileSync(resolve(process.cwd(), "web/src/styles/diff-canvas.css"), "utf8");
+    const rule = (selector: string): string => {
+      const at = css.indexOf(`${selector} {`);
+      expect(at, selector).toBeGreaterThan(-1);
+      return css.slice(at, css.indexOf("}", at));
+    };
+    // Pieces never take part in layout, so they cannot change a row's height.
+    expect(rule("[data-move-piece]")).toMatch(/position: absolute;/);
+    expect(rule("button[data-move-stub]")).toMatch(/position: absolute;/);
+    // Spanning rows' gutters freeze with the line rows' gutters in nowrap unified.
+    expect(rule("table.diff-table.nowrap:not(.split) td[data-span-gutters]")).toMatch(
+      /position: sticky;\s*left: 0;\s*z-index: 3;/,
+    );
+    // The hunk header's sticky lead clears both gutters and the lane; its text keeps its old
+    // offset past the lead (113px) on top of that.
+    const shift = 2 * GUTTER_WIDTH + MOVE_LANE_WIDTH;
+    expect(rule("table.diff-table.nowrap:not(.split) td[data-move-lane] + td .hunk-lead")).toMatch(
+      new RegExp(`left: ${shift}px;`),
+    );
+    expect(
+      rule("table.diff-table.nowrap:not(.split) td[data-move-lane] + td .hunk-head-text"),
+    ).toMatch(new RegExp(`left: ${113 + shift}px;`));
+    // Hovering one move dims the others' arrows.
+    expect(rule("[data-move-hovering] [data-move-piece]")).toMatch(
+      /opacity: calc\(0\.35 \+ 0\.65 \* var\(--move-hover\)\);/,
+    );
+  });
+
+  it("clicking an out or in piece jumps to the other end", () => {
+    const jump = vi.spyOn(actions, "jumpToMoveLocation").mockImplementation(() => {});
+    renderDiffPaneWithMoves([sameFileMove], "split");
+    fireEvent.click(laneOf("LEFT", 11).querySelector('[data-move-piece="out"]')!);
+    expect(jump).toHaveBeenLastCalledWith(sameFileMove.target, "RIGHT", { split: false });
+    fireEvent.click(laneOf("RIGHT", 41).querySelector('[data-move-piece="in"]')!);
+    expect(jump).toHaveBeenLastCalledWith(sameFileMove.source, "LEFT", { split: false });
+    // A through piece is not a jump.
+    fireEvent.click(laneOf("LEFT", 13).querySelector('[data-move-piece="through"]')!);
+    expect(jump).toHaveBeenCalledTimes(2);
+  });
+});

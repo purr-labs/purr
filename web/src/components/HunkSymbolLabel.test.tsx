@@ -803,7 +803,7 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
     );
 
     expect(screen.queryByTestId("hunk-symbol-label")).toBeNull();
-    expect(container.querySelector("tr.hunk-head td")?.textContent).toContain(
+    expect(container.querySelector("tr.hunk-head")?.textContent).toContain(
       '@@ -20 +20 @@ describe("ReviewScheduler", () => {',
     );
 

@@ -24,6 +24,7 @@ import {
 } from "./MoveMarkers.tsx";
 import type { MoveCoverageInfo } from "../lib/moveReview.ts";
 import * as actions from "../actions.ts";
+import { EMPTY_LANES } from "../lib/movedCode.ts";
 import { isMoveHovered } from "../test/moveFixtures.tsx";
 
 const NO_FRAMES: MoveContextValue["fileMoves"]["frames"] = {
@@ -78,6 +79,7 @@ const renderWithCoverage = (
       targetRangeLines: new Set(),
       all: [move],
       frames: NO_FRAMES,
+      lanes: EMPTY_LANES,
     },
     onCompare: vi.fn(),
     base: "base1",
@@ -345,6 +347,7 @@ describe("MoveMarkerRow", () => {
           targetRangeLines: new Set([30, 31]),
           all: [copyMoveA],
           frames: NO_FRAMES,
+          lanes: EMPTY_LANES,
         },
         onCompare,
         base: "b1",
@@ -452,6 +455,7 @@ describe("MoveMarkerRow", () => {
           targetRangeLines: new Set([10, 11, 12]),
           all: [copySame1, copySame2],
           frames: NO_FRAMES,
+          lanes: EMPTY_LANES,
         },
         onCompare: vi.fn(),
         base: "b1",
@@ -481,6 +485,7 @@ describe("MoveMarkerRow", () => {
           targetRangeLines: new Set(),
           all: [copyMoveA, copyMoveB],
           frames: NO_FRAMES,
+          lanes: EMPTY_LANES,
         },
         onCompare,
         base: "b1",
@@ -601,6 +606,7 @@ describe("MoveMarkerRow", () => {
           targetRangeLines: new Set([30, 31]),
           all: [newFieldMoveA],
           frames: NO_FRAMES,
+          lanes: EMPTY_LANES,
         },
         onCompare,
         base: "b1",
@@ -890,6 +896,7 @@ describe("MoveMarkerRow", () => {
             targetRangeLines: new Set(),
             all: [fanIn2A],
             frames: NO_FRAMES,
+            lanes: EMPTY_LANES,
           },
           onCompare,
           base: "b1",
@@ -940,6 +947,7 @@ describe("MoveMarkerRow", () => {
             targetRangeLines: new Set(),
             all: [fanIn3A],
             frames: NO_FRAMES,
+            lanes: EMPTY_LANES,
           },
           onCompare,
           base: "b1",
@@ -982,6 +990,7 @@ describe("MoveMarkerRow", () => {
             targetRangeLines: new Set([4, 5]),
             all: [fanIn2A, fanIn2B],
             frames: NO_FRAMES,
+            lanes: EMPTY_LANES,
           },
           onCompare,
           base: "b1",
@@ -1048,6 +1057,7 @@ describe("MoveMarkerRow", () => {
             targetRangeLines: new Set([4, 5]),
             all: [fanIn2A, fanIn2B],
             frames: NO_FRAMES,
+            lanes: EMPTY_LANES,
           },
           onCompare: vi.fn(),
           base: "b1",
@@ -1195,6 +1205,7 @@ describe("MoveMarkerRow", () => {
           targetRangeLines: new Set(),
           all: [sourceMove],
           frames: NO_FRAMES,
+          lanes: EMPTY_LANES,
         },
         onCompare: vi.fn(),
         base: "base1",
@@ -1245,6 +1256,7 @@ const renderSplit = (
       targetRangeLines: new Set(),
       all: [...sources, ...targets],
       frames: NO_FRAMES,
+      lanes: EMPTY_LANES,
     },
     onCompare: vi.fn(),
     base: "b1",
@@ -1574,6 +1586,7 @@ describe("useMoveFrameAttrs", () => {
             source: new Map([[first, { key: "m1", top: true, bottom: false }]]),
             target: new Map(),
           },
+          lanes: EMPTY_LANES,
         },
         onCompare: vi.fn(),
         base: "b",
@@ -1734,6 +1747,8 @@ describe("useMoveHoverPairing", () => {
     rerender(<Harness showA={false} />);
     fireEvent.pointerOver(screen.getByTestId("plain"));
     expect(isMoveHovered(screen.getByTestId("b"))).toBe(false);
+    // …and the root stops dimming the other moves' arrows.
+    expect(screen.getByTestId("b").closest("[data-move-hovering]")).toBeNull();
 
     // Moving straight onto another move's cell also drops the stale mark.
     rerender(<Harness showA />);
@@ -1763,6 +1778,7 @@ describe("useMoveHoverPairing", () => {
     fireEvent.pointerOver(screen.getByTestId("a"));
     expect(isMoveHovered(screen.getByTestId("b"))).toBe(true);
     rerender(<Harness pairing={false} />);
+    expect(screen.getByTestId("a").closest("[data-move-hovering]")).toBeNull();
     expect(isMoveHovered(screen.getByTestId("a"))).toBe(false);
     expect(isMoveHovered(screen.getByTestId("b"))).toBe(false);
     // The pane's rule goes with it: nothing is left in the document.

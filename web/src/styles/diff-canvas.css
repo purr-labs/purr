@@ -828,10 +828,193 @@ td.num[data-move-key] + td.num[data-move-key][data-move-frame="both"] {
 /* ---------- Move lane ----------
    The column a same-file move's arrow runs in: between the sides in split view, between the
    gutters and the code in unified. Every two-sided diff has it, moves or not, so moves arriving
-   late never change a column's width. Spanning rows draw across it at var(--move-lane-x). */
+   late never change a column's width. Each row draws its own pieces (MoveLaneCell.tsx) as
+   absolutely placed spans, so nothing here can change a row's height. Unified spanning rows have
+   a lane cell of their own; split's whole-table rows (hunk header, annotations) draw the lanes
+   passing them at var(--move-lane-x) instead. */
 
 table.diff-table td[data-move-lane] {
   padding: 0;
+  position: relative;
+}
+
+/* Unified: the lane sits inside a moved block's frame, so it carries the frame's top and bottom
+   edges across (the frame attributes are on the lane cell too). */
+td[data-move-lane][data-move-key][data-move-frame="top"] {
+  box-shadow: inset 0 1px 0 var(--move-frame);
+}
+
+td[data-move-lane][data-move-key][data-move-frame="bottom"] {
+  box-shadow: inset 0 -1px 0 var(--move-frame);
+}
+
+td[data-move-lane][data-move-key][data-move-frame="both"] {
+  box-shadow:
+    inset 0 1px 0 var(--move-frame),
+    inset 0 -1px 0 var(--move-frame);
+}
+
+/* Up to three lanes in the 16px column (MOVE_LANE_WIDTH): lane 0, the shortest arrows, sits
+   nearest the code in unified (both ends are to its right), so nested elbows never cross. */
+[data-move-piece] {
+  --move-frame: color-mix(in srgb, var(--accent) calc(45% + 55% * var(--move-hover)), transparent);
+  --lane-x: 12px;
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  border: 0 solid var(--move-frame);
+}
+
+[data-move-piece][data-lane="1"] {
+  --lane-x: 7px;
+}
+
+[data-move-piece][data-lane="2"] {
+  --lane-x: 2px;
+}
+
+/* While one move is hovered (useMoveHoverPairing marks the root), the other arrows step back. */
+[data-move-hovering] [data-move-piece] {
+  opacity: calc(0.35 + 0.65 * var(--move-hover));
+}
+
+/* A run past a row: the full row height, so wrapped rows and spanning rows stay unbroken. */
+[data-move-piece="through"] {
+  top: 0;
+  bottom: 0;
+  left: var(--lane-x);
+  width: 2px;
+  background: var(--move-frame);
+}
+
+/* Split's whole-table rows: the lane's offset from the table's left edge (paintSplitWidth). */
+td[data-lanes-across]:not([data-move-lane]) {
+  position: relative;
+}
+
+td[data-lanes-across]:not([data-move-lane]) > [data-move-piece="through"] {
+  left: calc(var(--move-lane-x, -100px) + var(--lane-x));
+}
+
+/* Elbows, at the middle of the row's first line (20px lines): the box's two borders draw the
+   corner, and the whole box is the click target (MoveLaneCell: out → target, in → source). */
+[data-move-piece="out"],
+[data-move-piece="in"] {
+  cursor: pointer;
+}
+
+/* An elbow turning right: every in, and unified's out (its source block is to the right too). */
+[data-move-piece="in"],
+:where(table.diff-table:not(.split)) [data-move-piece="out"] {
+  left: var(--lane-x);
+  right: 0;
+  border-left-width: 2px;
+}
+
+/* Split's out leaves the left side's block: it turns from the lane's left edge. */
+table.diff-table.split [data-move-piece="out"] {
+  left: 0;
+  width: calc(var(--lane-x) + 2px);
+  border-right-width: 2px;
+}
+
+/* The run comes from above… */
+[data-move-piece="in"][data-dir="down"],
+[data-move-piece="out"][data-dir="up"] {
+  top: 0;
+  height: 11px;
+  border-bottom-width: 2px;
+}
+
+/* …or from below. */
+[data-move-piece="in"][data-dir="up"],
+[data-move-piece="out"][data-dir="down"] {
+  top: 9px;
+  bottom: 0;
+  border-top-width: 2px;
+}
+
+/* The arrowhead, pointing into the target block just past the lane's right edge. */
+[data-move-piece="in"]::after {
+  content: "";
+  position: absolute;
+  right: -4px;
+  top: 6px;
+  border-left: 5px solid var(--move-frame);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+}
+
+[data-move-piece="in"][data-dir="up"]::after {
+  top: -5px;
+}
+
+/* A stub: an end whose other end is not drawn (another file, beyond the loaded rows, or no lane
+   free). The glyph shows in the lane; hover or focus reveals where it goes. */
+button[data-move-stub] {
+  --move-frame: color-mix(in srgb, var(--accent) calc(45% + 55% * var(--move-hover)), transparent);
+  position: absolute;
+  top: 2px;
+  left: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  min-width: 16px;
+  /* Widens while its move is hovered at the other end (--move-hover, useMoveHoverPairing). */
+  max-width: calc(16px + 100vw * var(--move-hover));
+  height: 16px;
+  margin: 0;
+  padding: 0 3px;
+  overflow: hidden;
+  border: 1px solid var(--move-frame);
+  border-radius: var(--r-sm);
+  background: var(--bg-raised);
+  color: var(--accent);
+  font: var(--w-medium) var(--fs-small) / 14px var(--font);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+button[data-move-stub]:hover,
+button[data-move-stub]:focus-visible {
+  --move-frame: var(--accent);
+  max-width: none;
+}
+
+/* Unified spanning rows' cells before the content (UnifiedSpanLead): the gutters stick with the
+   line rows' gutters in nowrap, opaque under the row's own background rule (which outranks this). */
+table.diff-table.nowrap:not(.split) td[data-span-gutters] {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+}
+
+:where(table.diff-table.nowrap:not(.split) td[data-span-gutters]) {
+  background: var(--bg);
+}
+
+table.diff-table:not(.split) tr.hunk-head > td[data-move-lane] {
+  background: var(--bg-raised);
+}
+
+/* A unified marker row reads as one banner across its gutter and lane cells. */
+table.diff-table:not(.split)
+  tr[data-move-marker-row]
+  > td:is([data-span-blame], [data-span-gutters], [data-move-lane]) {
+  background: var(--bg-sunken);
+  border-top: 1px solid var(--border-muted);
+  border-bottom: 1px solid var(--border-muted);
+}
+
+/* With the lane, a unified hunk header's content starts after it (2 × 56px gutters + 16px lane),
+   so its sticky lead and text keep clear of the frozen columns by that much more. */
+table.diff-table.nowrap:not(.split) td[data-move-lane] + td .hunk-lead {
+  left: 128px;
+}
+
+table.diff-table.nowrap:not(.split) td[data-move-lane] + td .hunk-head-text {
+  left: 241px;
+  max-width: calc(var(--diff-pane-width, 100vw) - 259px);
 }
 
 /* A split comment row keeps its one divider, at the lane's left edge. */

@@ -421,6 +421,8 @@ export interface MoveMarkerRowProps {
   columns: number;
   onCompare: (move: CodeMove, opener: HTMLElement | null) => void;
   groupMoves?: CodeMove[];
+  /** Unified with a move lane: the cells before the marker, which then spans `columns`. */
+  lead?: ReactNode;
 }
 
 const stopGesture: MouseEventHandler = (e) => {
@@ -439,6 +441,7 @@ export const MoveMarkerRow = ({
   columns,
   onCompare,
   groupMoves,
+  lead,
 }: MoveMarkerRowProps): ReactNode => (
   <PlaceRow
     className={markerRowRecipe({ split: false })}
@@ -449,6 +452,7 @@ export const MoveMarkerRow = ({
     onMouseDown={stopGesture}
     onMouseEnter={stopGesture}
   >
+    {lead}
     <MoveMarkerCell
       move={move}
       role={role}
@@ -1055,6 +1059,8 @@ export interface SinceReviewMarkerRowProps {
   columns: number;
   onCompare?: (witness: MovedSinceReview, opener: HTMLElement | null) => void;
   onOpenSource?: (witness: MovedSinceReview) => void;
+  /** Unified with a move lane: the cells before the marker (see `MoveMarkerRowProps.lead`). */
+  lead?: ReactNode;
 }
 
 export const SinceReviewMarkerRow = ({
@@ -1062,6 +1068,7 @@ export const SinceReviewMarkerRow = ({
   columns,
   onCompare,
   onOpenSource,
+  lead,
 }: SinceReviewMarkerRowProps): ReactNode => (
   <PlaceRow
     className={markerRowRecipe({ split: false })}
@@ -1072,6 +1079,7 @@ export const SinceReviewMarkerRow = ({
     onMouseDown={stopGesture}
     onMouseEnter={stopGesture}
   >
+    {lead}
     <SinceReviewMarkerCell
       witness={witness}
       colSpan={columns}
@@ -1097,9 +1105,13 @@ export interface MoveIndexStatusBannerProps {
 export const UnifiedMoveMarkers = ({
   line,
   columns,
+  lead,
 }: {
   line: DiffLine;
+  /** The marker cell's span: the whole table, or the code column after `lead`. */
   columns: number;
+  /** Unified with a move lane: the cells before each marker (blame, gutters, lane). */
+  lead?: ReactNode;
 }): ReactNode => {
   const moveContext = useMoveContext();
   if (!moveContext) return null;
@@ -1131,6 +1143,7 @@ export const UnifiedMoveMarkers = ({
           role="source"
           columns={columns}
           onCompare={moveContext.onCompare}
+          lead={lead}
         />
       ))}
       {groupedTargets.map(({ primary, groupMoves }) => (
@@ -1141,6 +1154,7 @@ export const UnifiedMoveMarkers = ({
           role="target"
           columns={columns}
           onCompare={moveContext.onCompare}
+          lead={lead}
         />
       ))}
       {sinceWitnesses.map((witness) => (
@@ -1150,6 +1164,7 @@ export const UnifiedMoveMarkers = ({
           columns={columns}
           onCompare={moveContext.onCompareSinceReview}
           onOpenSource={moveContext.onOpenSinceSource}
+          lead={lead}
         />
       ))}
     </>
@@ -1370,6 +1385,7 @@ export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void =
       if (active === null) return;
       active = null;
       if (style) style.textContent = "";
+      el.removeAttribute("data-move-hovering");
     };
     const light = (key: string): void => {
       active = key;
@@ -1379,6 +1395,8 @@ export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void =
         document.head.append(style);
       }
       style.textContent = `[data-move-pane="${CSS.escape(pane)}"] [data-move-key="${CSS.escape(key)}"] { --move-hover: 1; }`;
+      // While a move is hovered, the other moves' arrows dim (diff-canvas.css).
+      el.setAttribute("data-move-hovering", "");
     };
     const onOver = (event: PointerEvent): void => {
       const key = keyOf(event.target);
@@ -1401,6 +1419,7 @@ export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void =
       el.removeEventListener("pointerover", onOver);
       el.removeEventListener("pointerout", onOut);
       el.removeAttribute("data-move-pane");
+      el.removeAttribute("data-move-hovering");
       style?.remove();
     };
   }, [root, pane]);
