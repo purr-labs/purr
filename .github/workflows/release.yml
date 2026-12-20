@@ -219,7 +219,7 @@ jobs:
           # compileHelper in scripts/build-desktop-sidecar.ts.
           NO_STRIP: "1"
         run: >-
-          bunx --bun tauri build --target "$TARGET" --bundles "$BUNDLE"
+          bunx --bun tauri build --verbose --target "$TARGET" --bundles "$BUNDLE"
           --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --profile dist
 
       - name: Package the release assets
