@@ -3123,8 +3123,10 @@ export class BlobRangeTooLargeError extends Error {
  * Streams blob `oid` through `onText` (decoded as UTF-8 across chunk
  * boundaries, with each chunk's raw byte count) until `onText` answers true
  * or the blob ends (`ended`, with the decoder's last text); a stop kills git.
- * Rejects when git fails before a stop, or when `onText` throws. The bounded
- * readers below are built on it, so neither ever holds a blob whole.
+ * Settles once git has exited (as `gitRaw` does), so an awaited read's git is
+ * gone. Rejects when git or a pipe fails before a stop — `RepoMissingError`
+ * for a gone clone, `GitError` otherwise — or when `onText` throws. The
+ * bounded readers below are built on it, so neither ever holds a blob whole.
  */
 const streamBlob = (
   oid: string,
@@ -3132,46 +3134,52 @@ const streamBlob = (
   onText: (text: string, bytes: number, ended: boolean) => boolean,
 ): Promise<void> =>
   new Promise((settleOk, settleError) => {
-    const child = spawnGit(inDir(dir, ["cat-file", "blob", oid]), {
-      env: gitEnv(),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const args = inDir(dir, ["cat-file", "blob", oid]);
+    const child = spawnGit(args, { env: gitEnv(), stdio: ["ignore", "pipe", "pipe"] });
     const decoder = new StringDecoder("utf8");
-    let settled = false;
     let stderr = "";
-    const settle = (error?: unknown): void => {
-      if (settled) return;
-      settled = true;
-      if (error === undefined) settleOk();
-      else settleError(error instanceof Error ? error : new Error("git cat-file blob failed"));
-    };
+    // Why the read was stopped (`error` undefined: `onText` had what it needed). It settles once
+    // git has exited.
+    let stopped: { error: unknown } | null = null;
     const stop = (error?: unknown): void => {
-      settle(error);
+      if (stopped) return;
+      stopped = { error };
       child.kill();
     };
     child.stdout?.on("data", (chunk: Buffer) => {
-      if (settled) return;
+      if (stopped) return;
       try {
         if (onText(decoder.write(chunk), chunk.length, false)) stop();
       } catch (error) {
         stop(error);
       }
     });
+    child.stdout?.on("error", (error) => stop(error));
     child.stderr?.on("data", (chunk: Buffer) => {
       if (stderr.length < 4096) stderr += chunk.toString("utf8");
     });
-    child.once("error", (error) => settle(error));
+    child.stderr?.on("error", (error) => stop(error));
+    // Git never started: there is no exit to wait for.
+    child.once("error", (error) => settleError(error));
     child.once("close", (code: number | null) => {
-      if (settled) return;
+      if (stopped) {
+        if (stopped.error === undefined) settleOk();
+        else settleError(stopped.error);
+        return;
+      }
       if (code !== 0) {
-        settle(new Error(`git cat-file blob ${oid} failed: ${stderr.trim() || `exit ${code}`}`));
+        settleError(
+          REPO_MISSING_PATTERN.test(stderr)
+            ? new RepoMissingError(stderr.trim())
+            : new GitError(args, code, stderr),
+        );
         return;
       }
       try {
         onText(decoder.end(), 0, true);
-        settle();
+        settleOk();
       } catch (error) {
-        settle(error);
+        settleError(error);
       }
     });
   });
@@ -3182,7 +3190,7 @@ const streamBlob = (
  * `from`, and git is stopped after line `to`. So a file past the file view's
  * limit can still answer a context range without being held whole. Rejects
  * with `BlobRangeTooLargeError` when the range's own text passes
- * `MAX_BLOB_VIEW_BYTES` (counted in UTF-16 units, never more than its bytes).
+ * `MAX_BLOB_VIEW_BYTES` UTF-8 bytes.
  */
 export const blobLinesInRange = async (
   oid: string,
@@ -3200,7 +3208,7 @@ export const blobLinesInRange = async (
       if (line >= from) {
         const tail = text.slice(start, newline);
         lines.push(partial + tail);
-        held += tail.length;
+        held += Buffer.byteLength(tail);
         if (held > MAX_BLOB_VIEW_BYTES) throw new BlobRangeTooLargeError(oid, from, to);
       }
       partial = "";
@@ -3211,7 +3219,7 @@ export const blobLinesInRange = async (
     if (line >= from) {
       const rest = text.slice(start);
       partial += rest;
-      held += rest.length;
+      held += Buffer.byteLength(rest);
     }
     if (held > MAX_BLOB_VIEW_BYTES) throw new BlobRangeTooLargeError(oid, from, to);
     if (ended && partial !== "" && line >= from) lines.push(partial);
