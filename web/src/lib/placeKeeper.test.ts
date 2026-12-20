@@ -922,3 +922,67 @@ describe("usePlaceBlock", () => {
     expect(calls.at(-1)).toBe("unregister b");
   });
 });
+
+/**
+ * A pane that scrolls like a browser's: `scrollTop` stays within
+ * `[0, scrollHeight - clientHeight]`, and content shrinking at the bottom
+ * clamps it at layout, before the observer reports (WebKit and Chrome both).
+ */
+const clampingPane = (scroller: HTMLElement, scrollHeight: number) => {
+  let top = 0;
+  let height = scrollHeight;
+  const max = (): number => Math.max(0, height - scroller.clientHeight);
+  Object.defineProperty(scroller, "scrollTop", {
+    configurable: true,
+    get: () => top,
+    set: (value: number) => {
+      top = Math.min(Math.max(0, Math.round(value)), max());
+    },
+  });
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => height });
+  return {
+    /** The reader scrolls to `value` (the browser fires a scroll event). */
+    scrollTo: (value: number): void => {
+      scroller.scrollTop = value;
+      scroller.dispatchEvent(new Event("scroll"));
+    },
+    /** The document's height changes; layout clamps the pane to its new bottom. */
+    layout: (next: number): void => {
+      height = next;
+      top = Math.min(top, max());
+    },
+  };
+};
+
+describe("createPlaceKeeper: a shrink the browser already clamped", () => {
+  // The pane is 800px tall; the document 1800px, so the bottom is at 1000.
+  const shrinkAbove = (from: number, { clampEventFirst = false } = {}): number => {
+    const context = setup();
+    const pane = clampingPane(context.scroller, 1800);
+    const above = context.block({ top: -1500, height: 300 });
+    context.resize(above);
+    pane.scrollTo(from);
+    // A comment wholly above the reader loses 100px on a refetch.
+    context.setBox(above, { top: -1500, height: 200 });
+    pane.layout(1700);
+    if (clampEventFirst) context.scroller.dispatchEvent(new Event("scroll"));
+    context.resize(above);
+    return context.scroller.scrollTop;
+  };
+
+  it("at the bottom, moves the reader by the shrink once, not again on top of the clamp", () => {
+    expect(shrinkAbove(1000)).toBe(900);
+  });
+
+  it("30px from the bottom, completes the part of the shrink the clamp did not take", () => {
+    expect(shrinkAbove(970)).toBe(870);
+  });
+
+  it("also when the clamp's scroll event arrives before the observer's report", () => {
+    expect(shrinkAbove(1000, { clampEventFirst: true })).toBe(900);
+  });
+
+  it("far from the bottom (no clamp), scrolls by the shrink as before", () => {
+    expect(shrinkAbove(500)).toBe(400);
+  });
+});

@@ -267,6 +267,35 @@ export const createPlaceKeeper = ({
   // The pane was hidden at the last callback: its first visible one is a
   // baseline (what changed while hidden was never on screen).
   let wasHidden = false;
+  // Where the reader left the pane: its scrollTop at the last scroll event or
+  // callback. Content shrinking near the bottom makes the browser clamp the
+  // pane to its new bottom at layout, before the observer reports, so the
+  // shrink is then corrected from here, not from the clamp (which already
+  // took part of it). A scroll event that moves the pane up onto its bottom is
+  // that clamp, not the reader: it keeps the reader's place.
+  let settledTop: number | null = null;
+  let followed: HTMLElement | null = null;
+  const atBottom = (pane: HTMLElement): boolean =>
+    pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
+  const onScroll = (): void => {
+    const pane = followed;
+    if (pane === null) return;
+    const top = pane.scrollTop;
+    if (settledTop !== null && top < settledTop && atBottom(pane)) return;
+    settledTop = top;
+  };
+  /** Follows the pane's scroll events (once per pane element). */
+  const follow = (pane: HTMLElement): void => {
+    if (pane === followed) return;
+    followed?.removeEventListener("scroll", onScroll);
+    followed = pane;
+    settledTop = pane.scrollTop;
+    pane.addEventListener("scroll", onScroll, { passive: true });
+  };
+  /** The reader's place is where the pane is now (after a callback or the keeper's own scroll). */
+  const settle = (pane: HTMLElement): void => {
+    if (pane.clientHeight > 0) settledTop = pane.scrollTop;
+  };
 
   const tick = (): void => {
     frame += 1;
@@ -367,6 +396,12 @@ export const createPlaceKeeper = ({
   // written here is what the frame paints.
   const onResize = (entries: BlockResize[]): void => {
     const pane = scroller();
+    if (pane !== null) follow(pane);
+    correct(entries, pane);
+    if (pane !== null) settle(pane);
+  };
+
+  const correct = (entries: BlockResize[], pane: HTMLElement | null): void => {
     // A hidden pane reports its blocks at 0: nothing it reports is a change,
     // and nothing it reports is a height.
     if (pane !== null && pane.clientHeight === 0) {
@@ -588,8 +623,12 @@ export const createPlaceKeeper = ({
     // wrapped row's sub-pixel height): what a correction could not scroll is
     // carried into the next one, so rounding never adds up. A scroll by
     // anyone else since (the reader, a session, a jump) starts afresh.
-    const from = pane.scrollTop;
-    const carried = from === leftAt ? carry : 0;
+    const now = pane.scrollTop;
+    // A shrink the browser already clamped (the pane sits on its new bottom,
+    // above where the reader was): correct from the reader's place.
+    const clamped = shift < 0 && settledTop !== null && now < settledTop && atBottom(pane);
+    const from = clamped && settledTop !== null ? settledTop : now;
+    const carried = now === leftAt ? carry : 0;
     const target = from + shift + carried;
     pane.scrollTop = target;
     leftAt = pane.scrollTop;
@@ -665,12 +704,14 @@ export const createPlaceKeeper = ({
       if (pane === null) return;
       rebase();
       pane.scrollTop += delta;
+      settle(pane);
     },
     scrollPaneTo: (top) => {
       const pane = scroller();
       if (pane === null) return;
       rebase();
       pane.scrollTop = top;
+      settle(pane);
     },
     scrollPaneLeft: (left) => {
       const pane = scroller();
@@ -736,4 +777,16 @@ export const PlaceRow = (props: ComponentPropsWithoutRef<"tr">): ReactNode => {
   const ref = useRef<HTMLTableRowElement>(null);
   usePlaceBlock(ref, { kind: "block" });
   return createElement("tr", { ...props, ref });
+};
+
+/**
+ * A `div` that is a block of its own: one part of a document that changes
+ * height on its own (the Conversation pane's description, artifacts card,
+ * each comment and timeline event, the reply box). Its arrival, resize and
+ * departure wholly above the reader are corrected like any other block's.
+ */
+export const PlaceDiv = (props: ComponentPropsWithoutRef<"div">): ReactNode => {
+  const ref = useRef<HTMLDivElement>(null);
+  usePlaceBlock(ref, { kind: "block" });
+  return createElement("div", { ...props, ref });
 };

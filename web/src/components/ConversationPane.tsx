@@ -31,7 +31,15 @@ import {
 // `EditControls`, `CommentEditor`, `LocalCommentChip`, `Reactions`), which the
 // thread views use too, so those are imported rather than duplicated.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { cx, sva } from "styled-system/css";
 import { button } from "styled-system/recipes";
 import type {
@@ -82,6 +90,8 @@ import { useReviewIncarnation } from "../queries/review.ts";
 import { useCapability, useProviderName, useSessionIncarnation } from "../queries/session.ts";
 import { conversationDraftKey, toast, toggleConversation, useUi } from "../store.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
+import { createBlockHeights } from "../lib/blockHeights.ts";
+import { createPlaceKeeper, PlaceDiv, PlaceKeeperContext } from "../lib/placeKeeper.ts";
 
 const conversationRecipe = sva({
   slots: [
@@ -1417,30 +1427,41 @@ const Overview = ({ overviewClass }: { overviewClass: string }): ReactNode => {
     insertMarkdownQuote(replyTextareaRef.current, conversationDraftKey(), body);
   };
   return (
-    <div data-overview="" className={overviewClass}>
-      <PrDescription onQuoteReply={quoteReply} />
-      <ArtifactsSummaryCard />
+    // The document is the keeper's root block, as the diff pane's DocumentRoot: a part
+    // arriving, leaving or replaced above the reader is a change under a block the keeper
+    // knows, not a new baseline or an unplaced departure.
+    <PlaceDiv data-overview="" className={overviewClass}>
+      <PlaceDiv data-conversation-block="">
+        <PrDescription onQuoteReply={quoteReply} />
+      </PlaceDiv>
+      <PlaceDiv data-conversation-block="">
+        <ArtifactsSummaryCard />
+      </PlaceDiv>
       <div className={convoClasses.hrWrap}>
         <hr className={convoClasses.hr} />
       </div>
       {review?.timelineError && (
-        <div className={convoClasses.reviewError} role="alert">
-          Couldn't load the timeline — {review.timelineError}
-        </div>
+        <PlaceDiv data-conversation-block="">
+          <div className={convoClasses.reviewError} role="alert">
+            Couldn't load the timeline — {review.timelineError}
+          </div>
+        </PlaceDiv>
       )}
       {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>
         row.kind === "comment" ? (
-          <ConversationComment
-            key={row.comment.id}
-            comment={row.comment}
-            onQuoteReply={quoteReply}
-          />
+          <PlaceDiv key={row.comment.id} data-conversation-block="">
+            <ConversationComment comment={row.comment} onQuoteReply={quoteReply} />
+          </PlaceDiv>
         ) : (
-          <TimelineEvent key={row.event.id} event={row.event} onQuoteReply={quoteReply} />
+          <PlaceDiv key={row.event.id} data-conversation-block="">
+            <TimelineEvent event={row.event} onQuoteReply={quoteReply} />
+          </PlaceDiv>
         ),
       )}
-      <ConversationReply textareaOutRef={replyTextareaRef} />
-    </div>
+      <PlaceDiv data-conversation-block="">
+        <ConversationReply textareaOutRef={replyTextareaRef} />
+      </PlaceDiv>
+    </PlaceDiv>
   );
 };
 
@@ -1452,6 +1473,18 @@ const Overview = ({ overviewClass }: { overviewClass: string }): ReactNode => {
  * comment lists shift under a refetch, so a stored offset would be a lie.
  */
 const scrollMemory = new Map<string, number>();
+
+/**
+ * Whether the engine keeps the reader's place itself (CSS scroll anchoring:
+ * Chrome yes, WebKit before Safari 27 no). Where it does, the pane's place
+ * keeper watches nothing: the browser already corrects a change above the
+ * reader, and it also anchors inside the comment being read (an image
+ * loading above the reader's line in that comment), which the keeper,
+ * correcting only blocks wholly above the reader, can't. Both at once would
+ * correct a change twice.
+ */
+const anchorsNatively = (): boolean =>
+  typeof CSS !== "undefined" && CSS.supports("overflow-anchor", "auto");
 
 /**
  * The Conversation pane: a PR-level column to the right of the dock, its own
@@ -1479,6 +1512,20 @@ export const ConversationPane = ({
   const mergeOffered = useCapability("merge");
   const own = useRef<HTMLElement | null>(null);
   const paneClasses = conversationRecipe({ inInspector });
+  // The pane's place keeper: content changing height above the reader (the
+  // artifacts card arriving, an image loading, a comment growing) is
+  // corrected before paint on engines without scroll anchoring. The pane has
+  // no reader-place sessions, and no block records a height.
+  const placeKeeper = useMemo(
+    () =>
+      createPlaceKeeper({
+        scroller: () => own.current,
+        inSession: () => false,
+        heights: createBlockHeights(),
+        observeResize: anchorsNatively() ? () => null : undefined,
+      }),
+    [],
+  );
   // One element, two consumers: this component restores its scroll, and App's
   // resize handle measures its rect.
   const attach = (node: HTMLElement | null): void => {
@@ -1486,8 +1533,9 @@ export const ConversationPane = ({
     if (paneRef) paneRef.current = node;
   };
   useEffect(() => {
-    if (own.current) own.current.scrollTop = scrollMemory.get(key) ?? 0;
-  }, [key]);
+    // Through the keeper, so the restore is a move it has seen, not a drift.
+    placeKeeper.scrollPaneTo(scrollMemory.get(key) ?? 0);
+  }, [key, placeKeeper]);
   return (
     <aside
       data-conversation-pane=""
@@ -1509,7 +1557,9 @@ export const ConversationPane = ({
           />
         </Tooltip>
       </div>
-      <Overview overviewClass={paneClasses.overview} />
+      <PlaceKeeperContext.Provider value={placeKeeper}>
+        <Overview overviewClass={paneClasses.overview} />
+      </PlaceKeeperContext.Provider>
       {/* The merge box is a STICKY footer inside the scroller, not a sibling of
           it: GitHub puts it at the end of this timeline on purpose (you read
           "approved by X, checks passed" and the button to act on it is directly
