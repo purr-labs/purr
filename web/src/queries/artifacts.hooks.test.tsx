@@ -2,12 +2,13 @@
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, waitFor } from "@testing-library/react";
-import { useState } from "react";
-import { QueryObserver, useQuery } from "@tanstack/react-query";
+import { StrictMode, useState } from "react";
+import { QueryObserver } from "@tanstack/react-query";
 import {
   fixtureRef,
   makeArtifact,
   makeArtifactsPayload,
+  makeFile,
   makeSession,
   renderWithData,
   resetUi,
@@ -15,7 +16,15 @@ import {
 import { ARTIFACT_VERSION_GONE_CODE } from "@purr/api-types";
 import { resetAccountRevisionForTests } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
-import { useUi } from "../store.ts";
+import {
+  closePanelById,
+  openBlobPanel,
+  openSplitPanel,
+  setActivePanelPath,
+  useUi,
+} from "../store.ts";
+import { setActiveLocation } from "../lib/panels.ts";
+import { useDiff } from "./diff.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
 import { artifactsKey, artifactsNewestKey, diffKey, resolvePrKey, sessionKey } from "./keys.ts";
 import { ARTIFACT_FINGERPRINT_FIXTURE as FP } from "../test/fixtures.tsx";
@@ -228,7 +237,10 @@ describe("discovery after the diff", () => {
 
   it("does not read the newest list before the diff has data, and reads it once after", async () => {
     const settle = diffInFlight();
-    const view = renderWithData(<NewestProbe />, { client: queryClient });
+    const view = renderWithData(<NewestProbe />, {
+      client: queryClient,
+      session: makeSession({ snapshotId: "s1" }),
+    });
     await new Promise((r) => setTimeout(r, 100));
     expect(newestRequests).toBe(0);
     settle(true);
@@ -239,7 +251,10 @@ describe("discovery after the diff", () => {
 
   it("reads the newest list once the diff settles with an error", async () => {
     const settle = diffInFlight();
-    const view = renderWithData(<NewestProbe />, { client: queryClient });
+    const view = renderWithData(<NewestProbe />, {
+      client: queryClient,
+      session: makeSession({ snapshotId: "s1" }),
+    });
     await new Promise((r) => setTimeout(r, 100));
     expect(newestRequests).toBe(0);
     settle(false);
@@ -249,9 +264,12 @@ describe("discovery after the diff", () => {
 
   it("stays open once the diff has answered: a later file's pending diff doesn't stop a refresh", async () => {
     diffInFlight()(true);
-    const view = renderWithData(<NewestProbe />, { client: queryClient });
+    const view = renderWithData(<NewestProbe />, {
+      client: queryClient,
+      session: makeSession({ snapshotId: "s1" }),
+    });
     await waitFor(() => expect(view.container.textContent).toBe("1"));
-    useUi.setState({ path: "src/other.ts" });
+    setActivePanelPath("src/other.ts");
     const observer = new QueryObserver(queryClient, {
       queryKey: diffKey(fixtureRef, "s1", "head", "src/other.ts", 3, false),
       queryFn: () => new Promise<never>(() => {}),
@@ -278,13 +296,19 @@ describe("discovery after the diff", () => {
           ?.status,
       ).toBe("success"),
     );
-    const view = renderWithData(<NewestProbe />, { client: queryClient });
+    const view = renderWithData(<NewestProbe />, {
+      client: queryClient,
+      session: makeSession({ snapshotId: "s1" }),
+    });
     await waitFor(() => expect(view.container.textContent).toBe("1"));
     expect(newestRequests).toBe(1);
   });
 
   it("reads the newest list when the view fetches no diff at all", async () => {
-    const view = renderWithData(<NewestProbe />, { client: queryClient });
+    const view = renderWithData(<NewestProbe />, {
+      client: queryClient,
+      session: makeSession({ snapshotId: "s1" }),
+    });
     await waitFor(() => expect(view.container.textContent).toBe("1"));
     expect(newestRequests).toBe(1);
   });
@@ -427,203 +451,6 @@ describe("scope reads after the scope's diff", () => {
     expect(newVersion()).toHaveLength(1);
   });
 
-  /**
-   * The diff pane's diff of the shown file for the session's snapshot: created while it renders
-   * and subscribed only in its effects, as `useQuery` does. The s2 diff is held until `settleS2`.
-   */
-  let settleS2: (ok?: boolean) => void = () => {};
-  const DiffPaneProbe = () => {
-    const snapshot = useSnapshotId(fixtureRef, { enabled: false }) ?? "s1";
-    useQuery({
-      queryKey: diffKey(fixtureRef, snapshot, "head", DIFF_PATH, 3, false),
-      queryFn: () =>
-        snapshot === "s2"
-          ? new Promise<unknown>((resolve, reject) => {
-              settleS2 = (ok = true) =>
-                ok ? resolve({ hunks: [] }) : reject(new Error("diff failed"));
-            })
-          : Promise.resolve({ hunks: [] }),
-      retry: false,
-    });
-    return null;
-  };
-
-  // A Refresh's new diff is created in the diff pane's render and subscribed in its effects; the
-  // gate must wait for it whichever of the two the tree renders (and runs effects for) first.
-  for (const order of ["after", "before"] as const) {
-    it(`after a Refresh, content waits for the new diff the diff pane renders ${order} the reader`, async () => {
-      const view = renderWithData(
-        order === "after" ? (
-          <>
-            <SnapshotContentProbe />
-            <DiffPaneProbe />
-          </>
-        ) : (
-          <>
-            <DiffPaneProbe />
-            <SnapshotContentProbe />
-          </>
-        ),
-        { client: queryClient, session: atS1 },
-      );
-      await waitFor(() => expect(view.container.textContent).toBe(FP));
-      queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
-      await new Promise((r) => setTimeout(r, 100));
-      const newVersion = () => requests.filter((url) => url.includes(`fingerprint=${FP_S2}`));
-      expect(newVersion()).toEqual([]);
-      settleS2();
-      await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
-      expect(newVersion()).toHaveLength(1);
-    });
-  }
-
-  // The confirming second judgment must never hold content for good.
-  it("after a Refresh, content is read once the new snapshot's diff errors", async () => {
-    const view = renderWithData(
-      <>
-        <SnapshotContentProbe />
-        <DiffPaneProbe />
-      </>,
-      { client: queryClient, session: atS1 },
-    );
-    await waitFor(() => expect(view.container.textContent).toBe(FP));
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
-    await new Promise((r) => setTimeout(r, 100));
-    settleS2(false);
-    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
-  });
-
-  /**
-   * The diff pane with a context the test switches (12 lines, then Full), as `useQuery` reads
-   * it: a new key's query is created in render, and in its effect the observer leaves the old
-   * query (cancelled with a revert, since the fetch reads its signal: pending and idle again)
-   * before it joins and fetches the new one. Every s2 diff is held until `settleS2Context`.
-   */
-  let setContext: (context: number) => void = () => {};
-  let hidePane: () => void = () => {};
-  const settleS2Context = new Map<number, () => void>();
-  const SwitchingDiffPaneProbe = () => {
-    const snapshot = useSnapshotId(fixtureRef, { enabled: false }) ?? "s1";
-    const [context, setState] = useState(12);
-    setContext = setState;
-    useQuery({
-      queryKey: diffKey(fixtureRef, snapshot, "head", DIFF_PATH, context, false),
-      queryFn: ({ signal }) =>
-        snapshot === "s2"
-          ? new Promise<unknown>((resolve, reject) => {
-              signal.addEventListener("abort", () => reject(new Error("aborted")));
-              settleS2Context.set(context, () => resolve({ hunks: [] }));
-            })
-          : Promise.resolve({ hunks: [] }),
-      retry: false,
-    });
-    return null;
-  };
-  const HideablePane = () => {
-    const [shown, setShown] = useState(true);
-    hidePane = () => setShown(false);
-    return shown ? <SwitchingDiffPaneProbe /> : null;
-  };
-
-  // Replacing a pending diff under the same snapshot and scope leaves the cache quiet for a
-  // moment (the old query reverted, the new one not yet observed); content must not start then.
-  for (const order of ["after", "before"] as const) {
-    it(`after a Refresh, content waits for a pending diff replaced under the same snapshot (pane ${order} the reader)`, async () => {
-      settleS2Context.clear();
-      const view = renderWithData(
-        order === "after" ? (
-          <>
-            <SnapshotContentProbe />
-            <SwitchingDiffPaneProbe />
-          </>
-        ) : (
-          <>
-            <SwitchingDiffPaneProbe />
-            <SnapshotContentProbe />
-          </>
-        ),
-        { client: queryClient, session: atS1 },
-      );
-      await waitFor(() => expect(view.container.textContent).toBe(FP));
-      queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
-      await new Promise((r) => setTimeout(r, 100));
-      const newVersion = () => requests.filter((url) => url.includes(`fingerprint=${FP_S2}`));
-      expect(newVersion()).toEqual([]);
-      act(() => setContext(Number.MAX_SAFE_INTEGER));
-      await new Promise((r) => setTimeout(r, 100));
-      expect(newVersion()).toEqual([]);
-      settleS2Context.get(Number.MAX_SAFE_INTEGER)?.();
-      await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
-      expect(newVersion()).toHaveLength(1);
-    });
-  }
-
-  // The subscription's quiet answer is confirmed a commit later, never ignored: a pending diff
-  // that nothing replaces (its pane closed) still lets content be read.
-  it("after a Refresh, content is read once the pending diff's pane goes away", async () => {
-    settleS2Context.clear();
-    const view = renderWithData(
-      <>
-        <SnapshotContentProbe />
-        <HideablePane />
-      </>,
-      { client: queryClient, session: atS1 },
-    );
-    await waitFor(() => expect(view.container.textContent).toBe(FP));
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
-    await new Promise((r) => setTimeout(r, 100));
-    expect(requests.filter((url) => url.includes(`fingerprint=${FP_S2}`))).toEqual([]);
-    act(() => hidePane());
-    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
-  });
-
-  /** A diff pane keyed by the shown path, so a file switch remounts it (as folder sections do). */
-  const settleByPath = new Map<string, () => void>();
-  const PathPane = ({ path }: { path: string }) => {
-    const snapshot = useSnapshotId(fixtureRef, { enabled: false }) ?? "s1";
-    useQuery({
-      queryKey: diffKey(fixtureRef, snapshot, "head", path, 12, false),
-      queryFn: ({ signal }) =>
-        snapshot === "s2"
-          ? new Promise<unknown>((resolve, reject) => {
-              signal.addEventListener("abort", () => reject(new Error("aborted")));
-              settleByPath.set(path, () => resolve({ hunks: [] }));
-            })
-          : Promise.resolve({ hunks: [] }),
-      retry: false,
-    });
-    return null;
-  };
-  const KeyedPane = () => {
-    const path = useUi((state) => state.path) ?? "none";
-    return <PathPane key={path} path={path} />;
-  };
-
-  // A quiet answer confirmed once is used up: a later effect run (a file switch) that finds the
-  // cache quiet for a moment (the old pane's diff reverted in the unmount phase, after the gate's
-  // cleanup; the new pane not yet subscribed) must confirm it afresh, a commit later.
-  it("after a Refresh, a file switch that remounts the pane doesn't open content early", async () => {
-    settleByPath.clear();
-    const view = renderWithData(
-      <>
-        <SnapshotContentProbe />
-        <KeyedPane />
-      </>,
-      { client: queryClient, session: atS1 },
-    );
-    await waitFor(() => expect(view.container.textContent).toBe(FP));
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
-    await new Promise((r) => setTimeout(r, 100));
-    const newVersion = () => requests.filter((url) => url.includes(`fingerprint=${FP_S2}`));
-    expect(newVersion()).toEqual([]);
-    act(() => useUi.setState({ path: "src/other.ts" }));
-    await new Promise((r) => setTimeout(r, 100));
-    expect(newVersion()).toEqual([]);
-    settleByPath.get("src/other.ts")?.();
-    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
-    expect(newVersion()).toHaveLength(1);
-  });
-
   // The diff the pane shows is the one for the tab's context and whitespace mode: another
   // mode's settled diff of the same file (cached from an earlier visit) doesn't answer for it.
   // "context override": the session's one-off context (`contextOverride`, as `cycleContext` sets
@@ -693,5 +520,382 @@ describe("scope reads after the scope's diff", () => {
     settle(false);
     await waitFor(() => expect(view.container.textContent).toBe(`${C2}/${FP_C2}`));
     expect(forScope(C2)).toHaveLength(2);
+  });
+});
+
+/**
+ * The gate waits on the diffs the panes themselves read (spec 2026-12-20, the diff gate as a
+ * dependent query): every split panel's file, by the pane's own key, one request each.
+ */
+describe("the gate waits on the panes' own diffs", () => {
+  let uninstall: () => void;
+  const A = "src/widget.ts";
+  const B = "src/other.ts";
+  const C2 = "c2c2c2c".padEnd(40, "0");
+  const requests: string[] = [];
+  /** Diff requests in flight, by URL, each answered by the test. */
+  const held = new Map<string, { settle: (ok: boolean) => void; signal?: AbortSignal | null }[]>();
+  let contentStatus = 200;
+  const atS1 = makeSession({ snapshotId: "s1" });
+
+  const respond = (body: unknown, status = 200) => {
+    const text = JSON.stringify(body);
+    const response = new Response(text, {
+      status,
+      headers: {
+        "content-type": "application/json",
+        "x-purr-account": "r",
+        "x-purr-incarnation": "i1",
+      },
+    });
+    response.json = () => Promise.resolve(JSON.parse(text));
+    return response;
+  };
+  const diffParams = (url: string) => new URL(url, "http://x").searchParams;
+  const diffRequests = (path?: string, scope?: string) =>
+    requests.filter(
+      (url) =>
+        url.includes("/diff?") &&
+        (path === undefined || diffParams(url).get("path") === path) &&
+        (scope === undefined || (diffParams(url).get("commit") ?? "head") === scope),
+    );
+  const artifactReads = (scope: string) =>
+    requests.filter((url) => url.includes("/artifacts") && url.includes(`scope=${scope}`));
+  /** Answers every held diff request for `path` (and `scope`). */
+  const settleDiff = (path: string, scope = "head", ok = true) => {
+    for (const [url, waiters] of held) {
+      if (diffParams(url).get("path") !== path) continue;
+      if ((diffParams(url).get("commit") ?? "head") !== scope) continue;
+      for (const waiter of waiters.splice(0)) waiter.settle(ok);
+    }
+  };
+
+  beforeEach(() => {
+    uninstall = installPrScope();
+    resetUi({ pr: fixtureRef, routeSettled: true, booted: true, path: A, scope: "head" });
+    queryClient.setQueryData(resolvePrKey("locator", fixtureRef.locator), {
+      ref: { ...fixtureRef, needsAccount: true },
+    });
+    queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, acting, "i1"));
+    requests.length = 0;
+    held.clear();
+    contentStatus = 200;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : "";
+        requests.push(url);
+        if (url.includes("/diff?")) {
+          return new Promise<Response>((resolve) => {
+            const waiters = held.get(url) ?? [];
+            waiters.push({
+              signal: init?.signal,
+              settle: (ok) =>
+                resolve(
+                  ok
+                    ? respond({ files: [], revs: { left: "l", right: "r" } })
+                    : respond({ error: "diff failed" }, 422),
+                ),
+            });
+            held.set(url, waiters);
+          });
+        }
+        if (url.includes("/artifacts")) {
+          const params = new URL(url, "http://x").searchParams;
+          const scope = params.get("scope") ?? "head";
+          const fingerprint = params.get("fingerprint");
+          if (fingerprint !== null) {
+            return Promise.resolve(
+              contentStatus === 200
+                ? respond({
+                    key: "art1",
+                    fingerprint,
+                    version: 1,
+                    tooLarge: false,
+                    format: "markdown",
+                    body: "x",
+                  })
+                : respond({ code: ARTIFACT_VERSION_GONE_CODE, error: "gone" }, contentStatus),
+            );
+          }
+          return Promise.resolve(
+            respond(makeArtifactsPayload([makeArtifact()], { commit: scope })),
+          );
+        }
+        return Promise.resolve(respond(acting));
+      }),
+    );
+  });
+  afterEach(() => {
+    for (const waiters of held.values()) for (const waiter of waiters) waiter.settle(true);
+    uninstall();
+    queryClient.clear();
+    resetAccountRevisionForTests();
+  });
+
+  const ListAndContent = () => {
+    const scope = useUi((state) => state.scope);
+    const list = useArtifacts(scope, true);
+    const content = useArtifactContent(scope, "art1", scope === "head" ? FP : FP_C2);
+    return (
+      <p>
+        {list.data?.commit ?? "-"}/{content.data?.fingerprint ?? "-"}
+      </p>
+    );
+  };
+  const ContentOnly = () => {
+    const content = useArtifactContent("head", "art1", FP);
+    return <p>{content.data?.fingerprint ?? (content.isError ? "error" : "-")}</p>;
+  };
+  /** On head with both reads done (head's diffs answered), then a step to C2. */
+  const onHeadThenStep = async () => {
+    const view = renderWithData(<ListAndContent />, { client: queryClient, session: atS1 });
+    await waitFor(() => expect(diffRequests(A, "head").length).toBeGreaterThan(0));
+    settleDiff(A);
+    settleDiff(B);
+    await waitFor(() => expect(view.container.textContent).toBe(`head/${FP}`));
+    act(() => useUi.setState({ scope: C2 }));
+    await new Promise((r) => setTimeout(r, 100));
+    return view;
+  };
+
+  it("a step's list and content wait for every split panel's diff, not only the active one's", async () => {
+    act(() => {
+      openSplitPanel(B);
+    });
+    const view = await onHeadThenStep();
+    expect(diffRequests(A, C2)).toHaveLength(1);
+    expect(diffRequests(B, C2)).toHaveLength(1);
+    settleDiff(useUi.getState().path ?? A, C2);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(artifactReads(C2)).toEqual([]);
+    settleDiff(useUi.getState().path === A ? B : A, C2);
+    await waitFor(() => expect(view.container.textContent).toBe(`${C2}/${FP_C2}`));
+  });
+
+  it("two panels on the same file read it once, and closing one keeps the gate waiting", async () => {
+    // One observer per key: TanStack warns when one `useQueries` holds a key twice.
+    const warn = vi.spyOn(console, "warn");
+    onTestFinished(() => warn.mockRestore());
+    act(() => {
+      openSplitPanel(A);
+    });
+    expect(useUi.getState().panels.panels.filter((panel) => panel.path === A)).toHaveLength(2);
+    const view = await onHeadThenStep();
+    expect(diffRequests(A, C2)).toHaveLength(1);
+    expect(warn.mock.calls.filter(([message]) => String(message).includes("Duplicate"))).toEqual(
+      [],
+    );
+    act(() => closePanelById(useUi.getState().panels.active));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(artifactReads(C2)).toEqual([]);
+    settleDiff(A, C2);
+    await waitFor(() => expect(view.container.textContent).toBe(`${C2}/${FP_C2}`));
+  });
+
+  it("closing the panel whose diff is pending opens the gate", async () => {
+    const other = act(() => openSplitPanel(B));
+    void other;
+    const view = await onHeadThenStep();
+    settleDiff(A, C2);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(artifactReads(C2)).toEqual([]);
+    const pendingPanel = useUi.getState().panels.panels.find((panel) => panel.path === B)!;
+    act(() => closePanelById(pendingPanel.id));
+    await waitFor(() => expect(view.container.textContent).toBe(`${C2}/${FP_C2}`));
+  });
+
+  it("a cold list read waits for a diff that replaces a pending one (a context switch)", async () => {
+    const view = await onHeadThenStep();
+    expect(artifactReads(C2)).toEqual([]);
+    act(() => useUi.setState({ context: 12 }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(artifactReads(C2)).toEqual([]);
+    settleDiff(A, C2);
+    await waitFor(() => expect(view.container.textContent).toBe(`${C2}/${FP_C2}`));
+    expect(
+      diffRequests(A, C2).every((url) => diffParams(url).get("context") === "12") ||
+        diffRequests(A, C2).some((url) => diffParams(url).get("context") === "12"),
+    ).toBe(true);
+  });
+
+  it("an active blob panel asks for no PR diff and doesn't hold the gate", async () => {
+    act(() => {
+      openBlobPanel("old/gone.ts", "abc1234");
+    });
+    const view = renderWithData(<ContentOnly />, { client: queryClient, session: atS1 });
+    // The diff panel beside it still holds the gate until its diff answers.
+    await waitFor(() => expect(diffRequests(A).length).toBeGreaterThan(0));
+    settleDiff(A);
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+    expect(diffRequests("old/gone.ts")).toEqual([]);
+  });
+
+  it("folder view doesn't hold the gate, and a section's diff isn't asked for by it", async () => {
+    act(() =>
+      useUi.setState({ panels: setActiveLocation(useUi.getState().panels, A, "src"), dir: "src" }),
+    );
+    // A section's diff, read by the folder and still in flight.
+    const section = new QueryObserver(queryClient, {
+      queryKey: diffKey(fixtureRef, "s1", "head", A, 3, false),
+      queryFn: () => new Promise<never>(() => {}),
+    });
+    onTestFinished(section.subscribe(() => {}));
+    const view = renderWithData(<ContentOnly />, { client: queryClient, session: atS1 });
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+    expect(diffRequests()).toEqual([]);
+  });
+
+  it("a gated generated file doesn't hold the gate, and its diff isn't asked for", async () => {
+    const session = makeSession({
+      snapshotId: "s1",
+      headFiles: [makeFile(A, { generated: true, additions: 5, deletions: 0 })],
+    });
+    const view = renderWithData(<ContentOnly />, { client: queryClient, session });
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+    expect(diffRequests()).toEqual([]);
+  });
+
+  it("no discovery read before boot, though the session is known", async () => {
+    act(() => useUi.setState({ booted: false }));
+    const view = renderWithData(<NewestProbe />, { client: queryClient, session: atS1 });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(requests.filter((url) => url.includes("/artifacts/newest"))).toEqual([]);
+    expect(diffRequests()).toEqual([]);
+    act(() => useUi.setState({ booted: true }));
+    await waitFor(() => expect(diffRequests(A)).toHaveLength(1));
+    expect(requests.filter((url) => url.includes("/artifacts/newest"))).toEqual([]);
+    settleDiff(A);
+    await waitFor(() => expect(view.container.textContent).toBe("1"));
+  });
+
+  it("a content read that failed for good isn't read again when the file changes", async () => {
+    contentStatus = 409;
+    const view = renderWithData(<ContentOnly />, { client: queryClient, session: atS1 });
+    await waitFor(() => expect(diffRequests(A)).toHaveLength(1));
+    settleDiff(A);
+    await waitFor(() => expect(view.container.textContent).toBe("error"));
+    const reads = () => requests.filter((url) => url.includes("fingerprint="));
+    const before = reads().length;
+    act(() => setActivePanelPath(B));
+    await waitFor(() => expect(diffRequests(B)).toHaveLength(1));
+    settleDiff(B);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(reads()).toHaveLength(before);
+  });
+
+  /** The pane's own read of its diff, as `DiffPane` makes it. */
+  const Pane = () => {
+    useDiff(useUi((state) => state.path));
+    return null;
+  };
+
+  /** The reader's content on head, for the version the session's snapshot lists. */
+  const RefreshedContent = () => {
+    const snapshot = useSnapshotId(fixtureRef, { enabled: false });
+    const content = useArtifactContent("head", "art1", snapshot === "s2" ? FP_S2 : FP);
+    return <p>{content.data?.fingerprint ?? "-"}</p>;
+  };
+  const newVersion = () => requests.filter((url) => url.includes(`fingerprint=${FP_S2}`));
+  /** Pane and reader on head with s1's diff answered, then a Refresh to s2 (its diff held). */
+  const refreshed = async (order: "before" | "after") => {
+    const view = renderWithData(
+      order === "before" ? (
+        <>
+          <Pane />
+          <RefreshedContent />
+        </>
+      ) : (
+        <>
+          <RefreshedContent />
+          <Pane />
+        </>
+      ),
+      { client: queryClient, session: atS1 },
+    );
+    await waitFor(() => expect(diffRequests(A).length).toBeGreaterThan(0));
+    settleDiff(A);
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
+    act(() => {
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" }));
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(newVersion()).toEqual([]);
+    return view;
+  };
+
+  // The pane creates the new snapshot's diff in its render and starts it in its effect; the
+  // reader must wait for it whichever of the two renders first.
+  for (const order of ["before", "after"] as const) {
+    it(`after a Refresh, content waits for the new snapshot's diff (pane ${order} the reader)`, async () => {
+      const view = await refreshed(order);
+      settleDiff(A);
+      await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+      expect(newVersion()).toHaveLength(1);
+    });
+
+    // Replacing a pending diff (a context switch before it answers) must not open it.
+    it(`after a Refresh, content waits for a diff that replaces a pending one (pane ${order} the reader)`, async () => {
+      const view = await refreshed(order);
+      act(() => useUi.setState({ contextOverride: Number.MAX_SAFE_INTEGER }));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(newVersion()).toEqual([]);
+      settleDiff(A);
+      await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+      expect(newVersion()).toHaveLength(1);
+    });
+  }
+
+  it("after a Refresh, content is read once the new snapshot's diff errors", async () => {
+    const view = await refreshed("after");
+    settleDiff(A, "head", false);
+    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+  });
+
+  it("after a Refresh, content is read once the view no longer reads a diff", async () => {
+    const view = await refreshed("after");
+    act(() => setActivePanelPath(null));
+    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+  });
+
+  it("after a Refresh, a file switch doesn't open content before the new file's diff", async () => {
+    const view = await refreshed("after");
+    act(() => setActivePanelPath(B));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(newVersion()).toEqual([]);
+    settleDiff(B);
+    await waitFor(() => expect(view.container.textContent).toBe(FP_S2));
+    expect(newVersion()).toHaveLength(1);
+  });
+
+  it("the pane and the gate read one key, across context, whitespace and snapshot changes", async () => {
+    const view = renderWithData(
+      <StrictMode>
+        <Pane />
+        <ContentOnly />
+      </StrictMode>,
+      { client: queryClient, session: atS1 },
+    );
+    const step = async (change: () => void) => {
+      act(change);
+      await new Promise((r) => setTimeout(r, 50));
+    };
+    await new Promise((r) => setTimeout(r, 50));
+    await step(() => useUi.setState({ contextOverride: 12 }));
+    await step(() => useUi.setState({ hideWhitespace: true }));
+    await step(() =>
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ snapshotId: "s2" })),
+    );
+    // Every key the pane read is the one the gate read: one live request per URL (an attempt
+    // aborted by StrictMode's replay aside), never a second URL for the same view.
+    const live = [...held.entries()].map(
+      ([url, waiters]) =>
+        [url, waiters.filter((waiter) => !waiter.signal?.aborted).length] as const,
+    );
+    expect(live.every(([, count]) => count <= 1)).toBe(true);
+    const urls = new Set(diffRequests().map((url) => url.replace(/&?_=[^&]*/, "")));
+    expect(urls.size).toBeLessThanOrEqual(4);
+    settleDiff(A);
+    await waitFor(() => expect(view.container.textContent).toBe(FP));
   });
 });

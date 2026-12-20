@@ -118,7 +118,7 @@ export const ArtifactsPanel = (): ReactNode => {
   const { data, error } = query;
   // Another scope's answer standing in while this scope's loads. Not PrBrowser's `isFetching &&`
   // rule: on a cold step the list is disabled until the new scope's diff answers
-  // (`useDiffAnswered`), so it shows the placeholder without fetching. Placeholder data exists
+  // (`useShownDiffsSettled`), so it shows the placeholder without fetching. Placeholder data exists
   // only while the query is pending (an errored query has none). An answer whose refetch failed
   // (TanStack keeps it beside the error) is stale too, but only when it was answered for another
   // head than the session's: after a Refresh it names the old head's relations ("Current

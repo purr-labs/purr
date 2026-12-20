@@ -21,7 +21,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { queryClient } from "../../queryClient.ts";
 import { artifactsKey, authKey, diffKey, sessionKey } from "../../queries/keys.ts";
 import { OfflineError } from "../../api.ts";
-import { useUi } from "../../store.ts";
+import { setActivePanelPath, useUi } from "../../store.ts";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
 
 const C = "c1f7f3f".padEnd(40, "0");
@@ -424,19 +424,20 @@ describe("ArtifactsPanel", () => {
       selected: makeArtifactVersion({ title: "Guide", relation: "other-commit", revision: OLD }),
     });
     const pending = pendingFetch();
-    act(() => useUi.setState({ path: DIFF_PATH }));
+    act(() => setActivePanelPath(DIFF_PATH));
     renderPanel(makeArtifactsPayload([row]), [OLD, C2]);
     // The open artifact folds the list into the switcher's bar, which carries the list's cues.
     const bar = await screen.findByRole("group", { name: "Artifact switcher" });
     expect(bar.getAttribute("aria-busy")).toBeNull();
 
-    // C2's diff of the shown file, observed (as the diff pane does) and in flight.
+    // C2's diff of the shown file, observed (as the diff pane does) and in flight, under the
+    // session's snapshot (the fixture session has no id: "unbound", as the panes read it).
     let settle!: () => void;
     const diff = new Promise<unknown>((resolve) => {
       settle = () => resolve({ hunks: [] });
     });
     const observer = new QueryObserver(client, {
-      queryKey: diffKey(fixtureRef, "s1", C2, DIFF_PATH, 3, false),
+      queryKey: diffKey(fixtureRef, "unbound", C2, DIFF_PATH, 3, false),
       queryFn: () => diff,
     });
     const stop = observer.subscribe(() => {});

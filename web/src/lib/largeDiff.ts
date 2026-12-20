@@ -10,6 +10,8 @@
 // syntax-highlighted.
 
 import type { DiffFile, DiffHunk } from "@purr/api-types";
+import { fileInScope } from "./files.ts";
+import type { SessionWithRanges } from "./scope.ts";
 
 /**
  * A hand-written file whose churn (additions + deletions) exceeds this renders
@@ -41,6 +43,17 @@ export const isGated = (
   file: { path: string; additions: number; deletions: number; generated: boolean },
   loaded: ReadonlySet<string>,
 ): boolean => collapseReason(file) !== null && !loaded.has(file.path);
+
+/** `isGated` for `path` as `scope` lists it (a path the scope doesn't list isn't gated). */
+export const pathGated = (
+  session: SessionWithRanges,
+  scope: string,
+  path: string,
+  loaded: ReadonlySet<string>,
+): boolean => {
+  const file = fileInScope(session, scope, path);
+  return file !== null && isGated(file, loaded);
+};
 
 /** Total rendered diff lines (changed + context) across a file's hunks. */
 export const diffLineCount = (file: Pick<DiffFile, "hunks">): number =>

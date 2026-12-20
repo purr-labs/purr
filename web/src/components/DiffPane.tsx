@@ -1052,6 +1052,7 @@ import {
   useCachedLineBefore,
   useCommitDiff,
   useCommentAnchor,
+  paneDiffPath,
   useDiff,
   useFileBlame,
   useLineMaps,
@@ -10416,7 +10417,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // the single-file scroll gating below. A gated (collapsed) large diff is
   // not fetched here either — FileDiffBody shows its "Load diff" bar instead.
   const gate = useLargeDiffGate(dir === null ? path : null, session.data);
-  const diff = useDiff(dir === null && !gate.collapsed ? path : null);
+  const diff = useDiff(paneDiffPath({ path, dir }, () => gate.collapsed));
   const isHeadScope = !scope || scope === "head";
   const movesQuery = useMoves({ enabled: dir === null && !gate.collapsed });
   const movedSinceReviewQuery = useMovedSinceReview(pr, {
