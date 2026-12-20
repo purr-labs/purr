@@ -87,10 +87,12 @@ third-party notices: the release workflow and the Linux Docker image install
 it, and `bun run release:macos` needs it on the Mac
 (`cargo install --locked --features cli cargo-about@0.9.3`). Other builds work
 without it; their notices leave out the Rust crates.
-The build bundles the server with `Bun.build` into `dist/desktop/server/` and
+The build bundles the server with `Bun.build` into `dist/desktop/server/`,
 downloads the official Bun binary (checked against the release's
-`SHASUMS256.txt`) into `dist/desktop/sidecar/`
-(`scripts/build-desktop-sidecar.ts`). The app ships the Bun that
+`SHASUMS256.txt`) and compiles `purr-helper` from it into
+`dist/desktop/sidecar/` (`scripts/build-desktop-sidecar.ts`): that Bun with
+its command-line tools trimmed away, around `bin/purr-helper.ts`, which starts
+`server/desktopMain.mjs` or `server/cli.mjs` from disk. The app ships the Bun that
 `packageManager` in `package.json` names, the same one CI installs; to move
 to a new Bun, change that line (and `@types/bun` with
 `bun add -d @types/bun@<version>`). The "Update dependencies" workflow, run

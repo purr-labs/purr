@@ -25,8 +25,8 @@ import { probeShell, resolveGhPath, shellCandidates } from "./shellPath.ts";
 import { createDisposerScope, type DisposerScope } from "./cache.ts";
 import { DESKTOP_INSTANCE, load as loadUiState } from "./uiState.ts";
 
-// The shell starts us in the bundle's `server/` folder only so Bun reads the
-// bundle's own bunfig.toml; that has happened by now. The desktop app has no
+// The shell starts us in the bundle's `server/` folder, never the directory it
+// was launched from. The desktop app has no
 // current project, but the server infers one from its working directory (gh
 // and git inherit it), so a bundle inside a checkout would adopt that checkout.
 // The filesystem root is no project, as it was under the earlier Deno shell.

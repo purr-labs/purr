@@ -6,15 +6,14 @@
 //   workers stay separate files because `new Worker(url)` loads them by
 //   path; the plugin below points those URLs at the `.mjs` outputs.
 //   `server.ts` finds the web UI at `../web/dist/` from its own file, which
-//   is where tauri.conf.json puts it. `bunfig.toml` is deliberately empty:
-//   Bun reads `./bunfig.toml` (and its `preload` scripts) and `./.env` from
-//   the CURRENT directory, and the CLI runs with the user's repo as cwd, so
-//   the launcher passes `--no-env-file --config=<server>/bunfig.toml` and
-//   this file is what `--config` finds.
-// - dist/desktop/sidecar/purr-helper-<target triple>: the official Bun binary for
-//   the target, in the version package.json's `packageManager` names, checked
-//   against the release's SHASUMS256.txt. Tauri's `externalBin` wants the
-//   triple suffix and strips it when bundling.
+//   is where tauri.conf.json puts it.
+// - dist/desktop/sidecar/purr-helper-<target triple>: the runtime that runs
+//   those bundles (bin/purr-helper.ts, `compileHelper`): the official Bun build
+//   for the target, in the version package.json's `packageManager` names and
+//   checked against the release's SHASUMS256.txt, compiled around a small
+//   program that imports `desktopMain.mjs` or `cli.mjs` from disk, with Bun's
+//   command-line tools trimmed away. Tauri's `externalBin` wants the triple
+//   suffix and strips it when bundling.
 // - dist/notices/THIRD_PARTY_NOTICES.md: the licenses of everything above and
 //   of the web UI (Vite's web/dist/.vite/license.json, so `build:web` runs
 //   first), the tree-sitter syntax grammars, the desktop shell's Rust crates
@@ -24,10 +23,12 @@
 //   build (`PURR_RELEASE` set) or CI fails; any other build leaves the Rust
 //   crates out.
 //
-// A plain Bun running the bundle rather than `bun build --compile`: the same
-// size (a compiled binary IS the Bun binary plus the bundle), but compiled code
-// sees `import.meta.url` inside Bun's virtual `/$bunfs/`, so `server.ts` would
-// no longer find `../web/dist/` on disk.
+// Why compile at all: since Bun 1.5 the `bun` binary carries its command-line
+// tools (type checker, linter, formatter, compiler), close to half its size;
+// trimming them keeps the app from growing by ~50 MB. Why only a loader inside
+// rather than the bundles: compiled code sees `import.meta.url` inside Bun's
+// virtual `/$bunfs/`, so `server.ts` would no longer find `../web/dist/` (nor
+// the workers and grammars) on disk.
 //
 // `--target <triple>` builds for another platform (CI matrix, or a universal
 // macOS build). Without it: `TAURI_ENV_TARGET_TRIPLE`, which `tauri build
@@ -38,7 +39,7 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, copyFile, cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -213,18 +214,21 @@ const BUN_TAG = `bun-v${BUN_VERSION}`;
 
 /**
  * The official Bun build the app ships, per Rust target triple: the release
- * asset, minus `.zip`. The x64 builds are the `baseline` ones: the default x64
- * build needs AVX2 and dies with an illegal instruction on older CPUs, and
- * baseline costs nothing in size.
+ * asset, minus `.zip`, and the same build's name as a compile target. The x64
+ * builds are the `baseline` ones: the default x64 build needs AVX2 and dies
+ * with an illegal instruction on older CPUs, and baseline costs nothing in size.
  */
-const BUN_ASSETS: Record<string, string | undefined> = {
-  "aarch64-apple-darwin": "bun-darwin-aarch64",
+const BUN_BUILDS: Record<string, { asset: string; target: Bun.Build.CompileTarget } | undefined> = {
+  "aarch64-apple-darwin": { asset: "bun-darwin-aarch64", target: "bun-darwin-arm64" },
   // No Intel macOS build ships today; an Intel build is one matrix line away.
-  "x86_64-apple-darwin": "bun-darwin-x64-baseline",
-  "x86_64-unknown-linux-gnu": "bun-linux-x64-baseline",
-  "aarch64-unknown-linux-gnu": "bun-linux-aarch64",
-  "x86_64-pc-windows-msvc": "bun-windows-x64-baseline",
-  "aarch64-pc-windows-msvc": "bun-windows-aarch64",
+  "x86_64-apple-darwin": { asset: "bun-darwin-x64-baseline", target: "bun-darwin-x64-baseline" },
+  "x86_64-unknown-linux-gnu": { asset: "bun-linux-x64-baseline", target: "bun-linux-x64-baseline" },
+  "aarch64-unknown-linux-gnu": { asset: "bun-linux-aarch64", target: "bun-linux-arm64" },
+  "x86_64-pc-windows-msvc": {
+    asset: "bun-windows-x64-baseline",
+    target: "bun-windows-x64-baseline",
+  },
+  "aarch64-pc-windows-msvc": { asset: "bun-windows-aarch64", target: "bun-windows-arm64" },
 };
 
 const HOST_TRIPLES: Record<string, string> = {
@@ -514,10 +518,6 @@ const bundleServer = async (): Promise<LicenseEntry[]> => {
     ...Object.keys(serverBuild.metafile.inputs),
     ...Object.keys(cliBuild.metafile.inputs),
   ]);
-  await writeFile(
-    join(OUT, "server", "bunfig.toml"),
-    "# Intentionally empty: `purr-helper --config=<this file>` keeps Bun from loading the bunfig.toml\n# (and its preload scripts) of whatever repo the CLI runs in.\n",
-  );
   return collectServerLicenses(inputs);
 };
 
@@ -552,8 +552,12 @@ export const unzipMemberCommand = (
       ]
     : ["unzip", ["-oq", archive, member, "-d", destination]];
 
-const fetchBun = async (triple: string): Promise<void> => {
-  const name = BUN_ASSETS[triple];
+/**
+ * Downloads the official Bun build for `triple`, checks it against the
+ * release's SHASUMS256.txt and returns the path of its `bun` executable.
+ */
+const fetchBun = async (triple: string): Promise<string> => {
+  const name = BUN_BUILDS[triple]?.asset;
   if (name === undefined) throw new Error(`no Bun build for target ${triple}`);
   const windows = name.startsWith("bun-windows-");
   const base = `https://github.com/oven-sh/bun/releases/download/${BUN_TAG}`;
@@ -601,10 +605,54 @@ const fetchBun = async (triple: string): Promise<void> => {
   await run(
     ...unzipMemberCommand(process.platform, process.env.SystemRoot, archive, member, cache),
   );
-  const out = join(OUT, "sidecar", `purr-helper-${triple}${windows ? ".exe" : ""}`);
+  return join(cache, member);
+};
+
+/**
+ * Compiles `purr-helper` (bin/purr-helper.ts) around the Bun executable at
+ * `executablePath`, a build for `target` (by default, this machine). `trim`
+ * takes out Bun's command-line tools (install, test, build and the rest), which
+ * the app never runs; the runtime and its JIT stay. Nothing the helper's working directory holds is
+ * read: no `.env`, no `bunfig.toml`. The system CA store is on, as
+ * `--use-system-ca` turns it on for a plain Bun.
+ */
+export const compileHelper = async ({
+  executablePath,
+  target,
+  outfile,
+}: {
+  executablePath: string;
+  target?: Bun.Build.CompileTarget;
+  outfile: string;
+}): Promise<void> => {
+  const result = await Bun.build({
+    entrypoints: [fileURLToPath(new URL("../bin/purr-helper.ts", import.meta.url))],
+    minify: true,
+    compile: {
+      executablePath,
+      // Bun.build rejects `target: undefined`; without the key it builds for this machine.
+      ...(target === undefined ? {} : { target }),
+      outfile,
+      trim: true,
+      execArgv: ["--use-system-ca"],
+      autoloadDotenv: false,
+      autoloadBunfig: false,
+    },
+  });
+  if (!result.success) throw new AggregateError(result.logs, "purr-helper compile failed");
+};
+
+/** Builds dist/desktop/sidecar/purr-helper-<triple> from the official Bun build for `triple`. */
+const buildHelper = async (triple: string): Promise<void> => {
+  const build = BUN_BUILDS[triple];
+  if (build === undefined) throw new Error(`no Bun build for target ${triple}`);
+  const windows = build.asset.startsWith("bun-windows-");
   await mkdir(join(OUT, "sidecar"), { recursive: true });
-  await copyFile(join(cache, member), out);
-  await chmod(out, 0o755);
+  await compileHelper({
+    executablePath: await fetchBun(triple),
+    target: build.target,
+    outfile: join(OUT, "sidecar", `purr-helper-${triple}${windows ? ".exe" : ""}`),
+  });
 };
 
 /** THIRD_PARTY_NOTICES.md from its parts; the grammars section comes from the built grammars directory. */
@@ -642,7 +690,11 @@ they cover; purr itself is licensed under LICENSE.md (source) and EULA.md
   const bunSection = [
     "## Bun runtime",
     `Source: https://github.com/oven-sh/bun/tree/${bunTag}`,
-    "Bun is shipped as an unmodified standalone executable (purr-helper). Bun is " +
+    "Bun is shipped as purr-helper: the official Bun release executable, changed only " +
+      "by `bun build --compile --trim`, which removes Bun's command-line tools and adds " +
+      "a small program that starts purr. purr's own code ships as separate files next to " +
+      "it and runs unchanged on a Bun built from the source linked below, including one " +
+      "relinked with modified LGPL-covered components. Bun is " +
       "MIT-licensed and statically links LGPL-2 (JavaScriptCore/WebKit) and LGPL-2.1 " +
       "(tinycc) components; see the upstream source links and relinking instructions " +
       "below. For three years from your receipt of this distribution, PURR-LABS LTD " +
@@ -779,6 +831,6 @@ if (import.meta.main) {
     HOST_TRIPLES[`${process.platform}-${process.arch}`];
   if (triple === undefined)
     throw new Error(`no target triple for ${process.platform}-${process.arch}`);
-  const [serverLicenses] = await Promise.all([bundleServer(), fetchBun(triple)]);
+  const [serverLicenses] = await Promise.all([bundleServer(), buildHelper(triple)]);
   await assembleNotices(serverLicenses);
 }
