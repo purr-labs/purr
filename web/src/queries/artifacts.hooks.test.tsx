@@ -662,10 +662,12 @@ describe("the gate waits on the panes' own diffs", () => {
                 : respond({ code: ARTIFACT_VERSION_GONE_CODE, error: "gone" }, contentStatus),
             );
           }
+          // The version as of the request, so a held answer is the one it was asked for.
+          const asked = listFingerprint;
           const list = () =>
             respond(
               makeArtifactsPayload(
-                [makeArtifact({ selected: makeArtifactVersion({ fingerprint: listFingerprint }) })],
+                [makeArtifact({ selected: makeArtifactVersion({ fingerprint: asked }) })],
                 { commit: scope },
               ),
             );
@@ -1041,6 +1043,10 @@ describe("the gate waits on the panes' own diffs", () => {
     settleDiff(A);
     await waitFor(() => expect(heldLists.length).toBeGreaterThan(0));
     refresh();
+    // Cancelled and asked again: the first read's answer (the old version) doesn't count.
+    await waitFor(() =>
+      expect(requests.filter((url) => url.includes("/artifacts?scope=head"))).toHaveLength(2),
+    );
     holdLists = false;
     answerLists();
     await new Promise((r) => setTimeout(r, 100));
