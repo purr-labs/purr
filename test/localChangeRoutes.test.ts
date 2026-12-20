@@ -1105,6 +1105,27 @@ void test("a presence naming no identity for a local tab reads no account", asyn
 const assertLeftOut = async (w: World, locator: string): Promise<void> => {
   const local = encodeURIComponent(locator);
   const github = encodeURIComponent(GITHUB_KEY);
+  // GitHub's PR has an identity to answer, so a batch answering no tab at all can't pass.
+  w.gh.respondWhen(
+    "PrIdentityFields",
+    JSON.stringify({
+      data: {
+        p0: {
+          pullRequest: {
+            title: "GitHub's tab",
+            headRefOid: "1111111111111111111111111111111111111111",
+            isDraft: false,
+            state: "OPEN",
+            updatedAt: "2026-12-01T00:00:00Z",
+            headRefName: "feature",
+            baseRefName: "main",
+            author: { login: "alice", __typename: "User" },
+          },
+        },
+        rateLimit: { cost: 1, remaining: 4996, resetAt: "2099-01-01T01:00:00Z" },
+      },
+    }),
+  );
   const activity = `/api/activity?prs=${github},${local}&active=${local}`;
   const identity = `/api/prs/identity?prs=${github},${local}`;
   for (const [path, entries] of [
@@ -1116,7 +1137,8 @@ const assertLeftOut = async (w: World, locator: string): Promise<void> => {
     assert.equal(res.status, 200, `${path}: ${text}`);
     const answered = entries(parsed(text));
     assert.equal(answered[locator], undefined, `${path}: the local tab was answered`);
-    if (path === activity) assert.ok(answered[GITHUB_KEY], `${path}: GitHub's PR was left out`);
+    assert.ok(answered[GITHUB_KEY], `${path}: GitHub's PR was left out`);
+    if (path === identity) assert.equal(answered[GITHUB_KEY]?.title, "GitHub's tab");
   }
   assert.equal(w.gh.connectivity.isOnline(), true, "a local failure marked GitHub offline");
 };

@@ -7375,9 +7375,10 @@ export const startServer = async ({
   /**
    * A local tab's part of a tab batch (`GET /api/activity`, `GET /api/prs/identity`), or undefined
    * when its change can't be read now: another purr owns it, its provider fails, or its session is
-   * being let go or can't be rebuilt. The batch still answers every other tab, and the tab keeps
-   * what it shows; its own requests name the failure once it is opened. Any other failure is a
-   * bug: logged, and the tab left out all the same.
+   * being let go or can't be rebuilt. The batch still answers every other tab. The tab keeps its
+   * saved identity, but shows no activity dot until a later poll answers it; its own requests
+   * name the failure once it is opened. Any other failure (outside a provider's own code, which
+   * `fromProvider` names as the provider's) is a bug: logged, and the tab left out all the same.
    */
   const batchPart = async <T>(locator: string, read: () => Promise<T>): Promise<T | undefined> => {
     try {
