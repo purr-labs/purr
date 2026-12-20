@@ -7373,9 +7373,35 @@ export const startServer = async ({
     };
   };
   /**
+   * A local tab's part of a tab batch (`GET /api/activity`, `GET /api/prs/identity`), or undefined
+   * when its change can't be read now: another purr owns it, its provider fails, or its session is
+   * being let go or can't be rebuilt. The batch still answers every other tab. The tab keeps its
+   * saved identity, but shows no activity dot until a later poll answers it; its own requests
+   * name the failure once it is opened. Any other failure (outside a provider's own code, which
+   * `fromProvider` names as the provider's) is a bug: logged, and the tab left out all the same.
+   */
+  const batchPart = async <T>(locator: string, read: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await read();
+    } catch (error) {
+      const expected =
+        error instanceof LocalProviderError ||
+        error instanceof OwnedElsewhereError ||
+        error instanceof OwnerBudgetError ||
+        error instanceof LocalSessionStaleError ||
+        error instanceof NotOwnerError;
+      // The locator is the request's: an argument, quoted, never part of the format string.
+      if (!expected) {
+        console.error("purr: %s was left out of a tab batch", JSON.stringify(locator), error);
+      }
+      return undefined;
+    }
+  };
+  /**
    * `?prs=` dispatched locator by locator, in request order: GitHub's PRs and local changes. A
    * locator that does not parse is a 400 (a client bug); one this server does not serve (another
-   * host, a change its provider does not find) is left out, as an inaccessible PR is.
+   * host, a change its provider does not find) is left out, as an inaccessible PR is, and so is
+   * one whose provider fails to look it up (`batchPart`).
    */
   const dispatchedPrKeys = async (raw: string | null): Promise<{ key: string; id: ChangeId }[]> => {
     // Classified key by key at once, as locators only (text spellings are `?refs=`'s); only local
@@ -7387,11 +7413,12 @@ export const startServer = async ({
     const answered = await Promise.all(
       classified.map(async ({ key, named }) => ({
         key,
-        resolution: await resolveClassified(named),
+        resolution: await batchPart(key, async () => resolveClassified(named)),
       })),
     );
     const dispatched: { key: string; id: ChangeId }[] = [];
     for (const { key, resolution } of answered) {
+      if (resolution === undefined) continue;
       if ("refused" in resolution) {
         if (resolution.refused.status === 400) throw new BadRequest("invalid PR locator in prs");
         continue;
@@ -14543,7 +14570,10 @@ export const startServer = async ({
       poller.noteOpen(githubKeysOf(prs).map(({ ref }) => ref));
       if (url.searchParams.has("active")) {
         const rawActive = url.searchParams.get("active")?.trim();
-        const active = rawActive ? await changeDispatch.resolveLocator(rawActive) : null;
+        // A local change whose provider fails is no GitHub PR either.
+        const active = rawActive
+          ? ((await batchPart(rawActive, () => changeDispatch.resolveLocator(rawActive))) ?? null)
+          : null;
         if (rawActive && active !== null && "refused" in active && active.refused.status === 400) {
           throw new BadRequest("invalid active PR locator");
         }
@@ -14556,17 +14586,17 @@ export const startServer = async ({
       }
       const entries = await Promise.all(
         prs.map(async ({ key, id }) => {
-          const activity: PrActivityPayload =
+          const activity: PrActivityPayload | undefined =
             id.kind === "github"
               ? {
                   ...wireActivity(account.host().host, id.ref, poller.activity(id.ref)),
                   ref: wire(id),
                 }
-              : await localActivity(id);
-          return [key, activity] as const;
+              : await batchPart(key, () => localActivity(id));
+          return activity === undefined ? null : ([key, activity] as const);
         }),
       );
-      return Object.fromEntries(entries);
+      return Object.fromEntries(entries.filter((entry) => entry !== null));
     },
 
     /**
@@ -14590,11 +14620,13 @@ export const startServer = async ({
       const asked = [...githubKeysOf(prs), ...parseTextRefs(url.searchParams.get("refs"))];
       const locals = await Promise.all(
         prs.map(async ({ key, id }) =>
-          id.kind === "local" ? ([key, await localIdentity(id)] as const) : null,
+          id.kind === "local"
+            ? ([key, await batchPart(key, () => localIdentity(id))] as const)
+            : null,
         ),
       );
       const localIdentities: Record<string, PrIdentity> = {};
-      for (const entry of locals) if (entry) localIdentities[entry[0]] = entry[1];
+      for (const entry of locals) if (entry?.[1]) localIdentities[entry[0]] = entry[1];
       if (asked.length === 0) {
         // Local changes only: nothing of GitHub's is read.
         return { identities: localIdentities, remote: { status: "ok", remaining: null } };
