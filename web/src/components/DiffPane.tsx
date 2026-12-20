@@ -1028,6 +1028,7 @@ import {
   rangeViewOf,
   scopeChipLabel,
   scopeRevs,
+  sessionHasCommit,
 } from "../lib/scope.ts";
 import { blameAgeBucket, exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
 import { LINE_BEFORE_NONE_TEXT } from "../lib/lineHistory.ts";
@@ -7919,8 +7920,7 @@ const ReplayConflictNote = ({ session }: { session?: SessionWithRanges }): React
   const version =
     kind === "since"
       ? "your reviewed version"
-      : kind === "commit" ||
-          session?.commits.some((commit: { oid: string }) => commit.oid === scope)
+      : kind === "commit" || sessionHasCommit(session, scope)
         ? "its version before this commit"
         : "its version before this range";
   return (

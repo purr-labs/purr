@@ -19,7 +19,7 @@ import { EMPTY_TREE_SHA } from "@purr/scope";
 
 import { filesInScope } from "./files.ts";
 
-import { scopeRevs, type SessionWithRanges } from "./scope.ts";
+import { scopeRevs, sessionHasCommit, type SessionWithRanges } from "./scope.ts";
 
 /** A view's resolved diff: what an entry's effect is pinned to. */
 export interface ScopeRevs {
@@ -601,10 +601,7 @@ export const applyPendingReview = (
         out = withScopeFiles(out, "head", edit);
       }
       if (scope !== "head" && scopeHolds) {
-        const commit = out.commits.find((c) => c.oid === scope);
-        if (commit) {
-          out = withScopeFiles(out, scope, edit);
-        } else if (out.ranges && scope in out.ranges) {
+        if (sessionHasCommit(out, scope) || (out.ranges && scope in out.ranges)) {
           out = withScopeFiles(out, scope, edit);
         }
       }
