@@ -15,11 +15,13 @@ compare a move and mark it reviewed.
 
 A narrow lane column sits between the two sides in split view, and between the line
 numbers and the code in unified view. It is present in every file changed on both
-sides (not in wholly added or deleted files), so nothing shifts when moves arrive.
+sides (not in wholly added or deleted files, nor in the short diff excerpts shown in
+the inbox and threads), so nothing shifts when moves arrive.
 
 - **Arrows:** when both ends of a move are in the same file, a right-angled arrow
   runs in the lane from the middle of the source block to the middle of the target
-  block, passing over headers, banners and comments in between.
+  block, passing over banners and comments in between. It passes under hunk
+  headers, which stay on top while they stick to the top of the view.
 - **Overlap:** up to 3 arrows run side by side. When more overlap, the extra moves
   show short labels (stubs) at their ends instead of a line.
 - **Stubs:** when the other end is in another file, or outside the loaded part of
