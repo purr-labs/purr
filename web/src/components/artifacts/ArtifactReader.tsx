@@ -387,7 +387,7 @@ const useShownVersion = (key: string, current: ArtifactVersionRef): ArtifactVers
   // The effect below runs after that combined commit; the transition it starts there is a new
   // update, rendered in a pass of its own (A/B: within noise of the control). Until then the old
   // version stays up, marked stale. On a cold step the content (and the scope list) is also not
-  // read until the new scope's diff has answered (`useDiffAnswered` in queries/artifacts.ts), so its
+  // read until the new scope's diffs have answered (`useShownDiffsSettled` in queries/artifacts.ts), so its
   // transfer and render don't land beside the diff's either.
   const deferred = useDeferredValue(current);
   const [state, setState] = useState({ key, shown: current });

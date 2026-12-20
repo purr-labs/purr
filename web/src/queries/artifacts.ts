@@ -1,11 +1,12 @@
 import { prApiPath } from "@purr/api-types";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import {
   useIsFetching,
+  useQueries,
   useQuery,
   useQueryClient,
   type DefaultError,
-  type QueryClient,
+  type Query,
   type QueryKey,
   type UseQueryOptions,
   type UseQueryResult,
@@ -27,17 +28,13 @@ import {
   artifactsKey,
   artifactsNewestKey,
   artifactsPrefix,
-  diffPathOfKey,
-  diffPrefix,
-  diffScopeOfKey,
   keyArea,
-  prKey,
   prOfKey,
 } from "./keys.ts";
-import { useShallow } from "zustand/react/shallow";
-import { useUi } from "../store.ts";
-import { useCapability, useRoutedPr, useSnapshotId } from "./session.ts";
-import { shownDiffKey } from "./shownDiffKey.ts";
+import { largeDiffGate } from "../lib/largeDiff.ts";
+import { effectiveContext, useUi } from "../store.ts";
+import { diffQuery, paneDiffPath } from "./diff.ts";
+import { useCachedSession, useCapability, useRoutedPr } from "./session.ts";
 
 export { invalidateArtifactLists };
 
@@ -148,12 +145,18 @@ const disabledOptions = {
  * provider serves artifacts, and `enabled` holds. Without the capability nothing is asked: the
  * client derives `unsupported` itself (spec §5.3), so every consumer (the tab, its badge, the
  * Conversation card) inherits the gate.
+ * It is read once the shown diffs have answered (`diffDone`, from `useShownDiffsSettled`), and
+ * stays enabled once it has settled (TanStack's `enabled` callback on its own query): a list keeps
+ * polling and taking invalidations while a later file's diff loads, and a read that failed for
+ * good is not asked again when the diff changes. A new key (another scope, another version) is
+ * pending again, so it waits for the diffs.
  * `keepPrevious` shows the observer's last answer for the same PR while a new key loads
  * (TanStack's keep-previous-data placeholder), so a scope step doesn't empty what is shown.
  */
 const useRoutedArtifacts = <T extends object, K extends QueryKey>(
   def: (pr: PrLocated) => QueryDef<T, DefaultError, K>,
   enabled: boolean,
+  diffDone: boolean,
   keepPrevious = false,
 ): UseQueryResult<T> => {
   const pr = useRoutedPr();
@@ -163,9 +166,10 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
   const options = useMemo(() => {
     if (!pr) return disabledOptions;
     const query = def(pr);
+    const base = enabled && offered && account !== undefined;
     return {
       ...query,
-      enabled: enabled && offered && account !== undefined,
+      enabled: base ? (q: Query<T>) => q.state.status !== "pending" || diffDone : false,
       placeholderData: (previous: T | undefined, previousQuery?: { queryKey: QueryKey }) =>
         previousGithubData<T>(client, query.queryKey) ??
         (keepPrevious &&
@@ -174,136 +178,57 @@ const useRoutedArtifacts = <T extends object, K extends QueryKey>(
           ? previous
           : undefined),
     };
-  }, [pr, client, account, offered, enabled, def, keepPrevious]);
+  }, [pr, client, account, offered, enabled, diffDone, def, keepPrevious]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<T>);
 };
 
-/**
- * Whether the PR's diff (in `scope`, when given) has answered: `"settled"` when the shown file's
- * diff has settled (data or an error), `"quiet"` when no diff is pending that something fetches
- * or observes, else false. Only a pending diff blocks: a settled one (another folder section's, a
- * split panel's) does not, so a shown path with no diff query of its own (an empty view, a gated
- * large or generated file) opens once the pending ones settle. A pending diff that nothing
- * observes or fetches is not waited for. With `snapshotId`, only that snapshot's diffs count, so
- * an older snapshot's settled diff doesn't answer for the new one, and `shown` is the pane's own
- * diff key (`shownDiffKey`): another context's or whitespace mode's settled diff of the same file
- * doesn't answer for it.
- */
-const diffAnswered = (
-  client: QueryClient,
-  pr: string,
-  path: string | null,
-  scope?: string,
-  snapshotId?: string,
-  shown?: QueryKey | null,
-): "settled" | "quiet" | false => {
-  const cache = client.getQueryCache();
-  const diffs = cache
-    .findAll({ queryKey: diffPrefix(pr, snapshotId) })
-    .filter((query) => scope === undefined || diffScopeOfKey(query.queryKey) === scope);
-  const settled =
-    snapshotId === undefined
-      ? diffs.some(
-          (query) => diffPathOfKey(query.queryKey) === path && query.state.status !== "pending",
-        )
-      : shown != null &&
-        (cache.find({ queryKey: shown, exact: true })?.state.status ?? "pending") !== "pending";
-  if (settled) return "settled";
-  return diffs.some(
-    (query) =>
-      query.state.status === "pending" &&
-      (query.state.fetchStatus === "fetching" || query.getObserversCount() > 0),
-  )
-    ? false
-    : "quiet";
-};
+/** Every observed diff has answered: data for its own key (not the last key's), or an error. */
+const allDiffsSettled = (results: readonly UseQueryResult[]): boolean =>
+  results.every((result) => result.isError || (result.isSuccess && !result.isPlaceholderData));
 
 /**
- * Artifacts' gate on the diff (spec §7: nothing from artifacts on the diff's critical path): false
- * until the routed PR's view has booted and its diff has answered, then true while the key it
- * latched for (below) stays the latest one asked: it holds one key at a time, so moving to another
- * PR (or, with `scope`, another scope) closes it until that key's diff answers.
+ * Artifacts' gate on the diff (spec §7: nothing from artifacts on the diff's critical path): true
+ * once every diff the PR's panes read for their views has answered, data or an error. It is a
+ * dependent query, as TanStack's docs show: it observes those diffs with the panes' own options
+ * (`paneDiffPath`, the same key), so it shares their requests and sees a new key (a step, a
+ * Refresh's snapshot, a context or whitespace change, a replaced pending diff) as pending until
+ * it answers.
  *
- * - Without `scope` (discovery: one `all` request after the diff's first paint) it latches per PR,
- *   so the newest list's poll and invalidations keep working through later scope steps.
- * - With `scope` (the scope list and the reader's content on a commit step) it latches per PR and
- *   scope, on that scope's diff: a cold step's list and 430 KB body otherwise arrive with the diff
- *   and their render and transfer delayed it ~20-25 ms (measured, `artifacts-commit-stepping`).
- *   A scope whose diff is cached opens at once, and a disabled query still shows what its key has
- *   cached, so a warm step shows its list and content with no delay.
- * - With `snapshotId` too (the reader's content) it latches per snapshot as well, on that
- *   snapshot's diff: a Refresh keeps the PR and scope, and a refreshed list naming a new version
- *   would otherwise start its body alongside the new snapshot's diff. The lists don't pass it
- *   and judge once (spec §7's stated exception: their small reads may overlap a Refresh's diff,
- *   or a diff that replaces a pending one, e.g. a context switch on a cold step). A quiet answer
- *   (no pending diff fetched or observed) is judged twice, the second time in the next commit's
- *   effect: the commit that names the new snapshot also renders the diff pane, whose `useQuery`
- *   creates the new diff then but subscribes (and starts it) only in its own effect, which may
- *   run after this one. By the next commit every effect of the first has run, so the new diff is
- *   fetching and is waited for, whatever the tree order; a view that requests no diff is still
- *   quiet and opens, one render later. A quiet answer the cache subscription sees is confirmed
- *   the same way: replacing a pending diff (a context switch before it answers) leaves the cache
- *   quiet for a moment, between TanStack reverting the old query and observing the new one.
- *
- * A diff that errors opens it too. Checked after commit (content's quiet answer a commit later).
- * A dependent query's `enabled`, as TanStack's docs show; the cache subscription is how TanStack's
- * own hooks (`useIsFetching`) watch it, as there is no hook for "some query under this prefix has
- * settled".
+ * - Every diff panel counts, not only the active one: a step or a Refresh replaces all of them at
+ *   once. dockview keeps a hidden tab's panel mounted, so each already reads its diff. A blob
+ *   panel, an empty one, a folder (its sections load as they near the viewport) and a file behind
+ *   "Load diff" read none, so they never hold it. Two panels on one file are one observer.
+ * - Waits while the view is not resolved: no routed PR, not booted (the first file not chosen
+ *   yet), or the session unknown. A session without a snapshot id reads under "unbound", as the
+ *   panes do.
  */
-const useDiffAnswered = (pr: PrLocated | null, scope?: string, snapshotId?: string): boolean => {
-  const client = useQueryClient();
+const useShownDiffsSettled = (pr: PrLocated | null): boolean => {
   const booted = useUi((state) => state.booted);
-  const path = useUi((state) => state.path);
-  const ref = pr === null ? null : prKey(pr);
-  // With `snapshotId` (content): the diff key the pane reads for the shown path.
-  const shown = useUi(
-    useShallow((state) =>
-      snapshotId === undefined || state.path === null
-        ? null
-        : shownDiffKey(state, snapshotId, state.path),
-    ),
-  );
-  // What the gate latches for: the PR, or the PR and scope (and snapshot).
-  const key =
-    ref === null ? null : [ref, scope, snapshotId].filter((part) => part !== undefined).join("\n");
-  // The PR whose diff has answered: the gate stays open for it, and closes for another.
-  const [answeredFor, setAnsweredFor] = useState<string | null>(null);
-  // With `snapshotId`: a quiet answer seen for a key, to judge again next commit. Each is a fresh
-  // object, and the signal is the object itself: it confirms a quiet answer only in the first
-  // effect run after it was set, then it is used up (`judgedQuiet`). A later run for another
-  // reason (a file switch) that finds the cache quiet for a moment confirms afresh, a commit later.
-  const [quietFor, setQuietFor] = useState<{ key: string } | null>(null);
-  // The `quietFor` the effect last judged with: once judged, it confirms nothing more.
-  const judgedQuiet = useRef<{ key: string } | null>(null);
-  const open = key !== null && answeredFor === key;
-  useEffect(() => {
-    if (open || key === null || ref === null || !booted) return undefined;
-    const answer = diffAnswered(client, ref, path, scope, snapshotId, shown);
-    const confirming = quietFor !== judgedQuiet.current && quietFor?.key === key;
-    judgedQuiet.current = quietFor;
-    if (answer === "quiet" && snapshotId !== undefined && !confirming) {
-      setQuietFor({ key });
-      return undefined;
-    }
-    if (answer) {
-      setAnsweredFor(key);
-      return undefined;
-    }
-    return client.getQueryCache().subscribe(() => {
-      const later = diffAnswered(client, ref, path, scope, snapshotId, shown);
-      // A quiet moment here may be a pending diff being replaced (its old query reverted, the
-      // new one not yet observed): content confirms it in the next commit, as above.
-      if (later === "quiet" && snapshotId !== undefined) setQuietFor({ key });
-      else if (later) setAnsweredFor(key);
-    });
-  }, [client, key, ref, booted, path, open, scope, snapshotId, shown, quietFor]);
-  return open;
+  const session = useCachedSession(pr);
+  const panels = useUi((state) => state.panels.panels);
+  const scope = useUi((state) => state.scope);
+  const context = useUi(effectiveContext);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
+  const loaded = useUi((state) => state.loadedLargeDiffs);
+  const resolved = pr !== null && booted && session !== undefined;
+  const queries = useMemo(() => {
+    if (!resolved) return [];
+    const snapshotId = session.snapshotId ?? "unbound";
+    const gated = (path: string) => largeDiffGate(session, scope, path, loaded).collapsed;
+    const paths = new Set(panels.map((panel) => paneDiffPath(panel, gated)));
+    paths.delete(null);
+    return [...paths].map((path) =>
+      diffQuery(pr, snapshotId, scope, path!, context, hideWhitespace),
+    );
+  }, [resolved, pr, session, panels, scope, context, hideWhitespace, loaded]);
+  const settled = useQueries({ queries, combine: allDiffsSettled });
+  return resolved && settled;
 };
 
-/** Discovery: read only once the diff has answered (`useDiffAnswered`), for every consumer. */
+/** Discovery: read only once the shown diffs have answered (`useShownDiffsSettled`). */
 export const useArtifactsNewest = (): UseQueryResult<ArtifactsPayload> =>
-  useRoutedArtifacts(artifactsNewestQuery, useDiffAnswered(useRoutedPr()));
+  useRoutedArtifacts(artifactsNewestQuery, true, useShownDiffsSettled(useRoutedPr()));
 
 /**
  * `enabled` is whether the Artifacts tab is showing: the list is read only then. While a new
@@ -312,11 +237,11 @@ export const useArtifactsNewest = (): UseQueryResult<ArtifactsPayload> =>
  */
 export const useArtifacts = (scope: string, enabled: boolean): UseQueryResult<ArtifactsPayload> => {
   const def = useMemo(() => (pr: PrLocated) => artifactsQuery(pr, scope), [scope]);
-  // Read once the scope's diff has answered (`useDiffAnswered`); until then a cached answer, or
-  // the last scope's as a placeholder, stands in (the panel marks a placeholder stale: the list
-  // aria-busy, its relations muted, though the disabled query is not fetching).
-  const diffDone = useDiffAnswered(useRoutedPr(), scope);
-  return useRoutedArtifacts(def, enabled && diffDone, true);
+  // Read once the scope's diffs have answered (`useShownDiffsSettled`); until then a cached
+  // answer, or the last scope's as a placeholder, stands in (the panel marks a placeholder stale:
+  // the list aria-busy, its relations muted, though the disabled query is not fetching).
+  const diffDone = useShownDiffsSettled(useRoutedPr());
+  return useRoutedArtifacts(def, enabled, diffDone, true);
 };
 
 export const useArtifactContent = (
@@ -334,11 +259,10 @@ export const useArtifactContent = (
       artifactContentQuery(ref, scope, key, fingerprint, incarnation ?? null),
     [scope, key, fingerprint, incarnation],
   );
-  // Read once the scope's diff in the session's current snapshot has answered
-  // (`useDiffAnswered`); a cached version still shows.
-  const snapshotId = useSnapshotId(pr, { enabled: false });
-  const diffDone = useDiffAnswered(pr, scope, snapshotId);
-  return useRoutedArtifacts(def, incarnation !== undefined && diffDone);
+  // Read once the shown diffs in the session's current snapshot have answered
+  // (`useShownDiffsSettled`); a cached version still shows.
+  const diffDone = useShownDiffsSettled(pr);
+  return useRoutedArtifacts(def, incarnation !== undefined, diffDone);
 };
 
 /** Whether either of the routed PR's artifact lists is being read (after version-gone, say). */

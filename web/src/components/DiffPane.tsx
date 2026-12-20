@@ -919,9 +919,8 @@ import {
 import {
   anchorInRanges,
   buildChunks,
-  collapseReason,
-  isGated,
   keyInRanges,
+  largeDiffGate,
   type ChunkRanges,
   type CollapseReason,
 } from "../lib/largeDiff.ts";
@@ -1052,6 +1051,7 @@ import {
   useCachedLineBefore,
   useCommitDiff,
   useCommentAnchor,
+  paneDiffPath,
   useDiff,
   useFileBlame,
   useLineMaps,
@@ -7652,17 +7652,10 @@ export const useLargeDiffGate = (
   const session = sessionProp ?? consumerSession;
   const scope = useUi((state) => state.scope);
   const loadedLargeDiffs = useUi((state) => state.loadedLargeDiffs);
-  const file = useMemo(
-    () =>
-      filesOverride && path !== null
-        ? (filesOverride.find((f) => f.path === path || f.oldPath === path) ?? null)
-        : session && path !== null
-          ? fileInScope(session, scope, path)
-          : null,
-    [filesOverride, session, scope, path],
+  return useMemo(
+    () => largeDiffGate(session, scope, path, loadedLargeDiffs, filesOverride),
+    [session, scope, path, loadedLargeDiffs, filesOverride],
   );
-  const reason = file ? collapseReason(file) : null;
-  return { reason, collapsed: file !== null && isGated(file, loadedLargeDiffs) };
 };
 
 export interface CollapsedSummaryCounts {
@@ -10416,7 +10409,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // the single-file scroll gating below. A gated (collapsed) large diff is
   // not fetched here either — FileDiffBody shows its "Load diff" bar instead.
   const gate = useLargeDiffGate(dir === null ? path : null, session.data);
-  const diff = useDiff(dir === null && !gate.collapsed ? path : null);
+  const diff = useDiff(paneDiffPath({ path, dir }, () => gate.collapsed));
   const isHeadScope = !scope || scope === "head";
   const movesQuery = useMoves({ enabled: dir === null && !gate.collapsed });
   const movedSinceReviewQuery = useMovedSinceReview(pr, {

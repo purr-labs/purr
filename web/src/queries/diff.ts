@@ -24,6 +24,7 @@ import { queryClient } from "../queryClient.ts";
 import { captureAccountFence } from "./clientEpoch.ts";
 import { effectiveContext, useUi } from "../store.ts";
 import { filesInScope } from "../lib/files.ts";
+import type { PanelKind } from "../lib/panels.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { defineQuery, isTerminalError, type BaseQueryDef, type QueryDef } from "./define.ts";
 import {
@@ -122,6 +123,20 @@ export const diffQuery = (
   });
 
 export const diffQueryOptions = diffQuery;
+
+/**
+ * The file whose diff a diff pane reads for its view: its own file, or null for a blob panel, a
+ * folder (its sections read their own), an empty view or a file behind the "Load diff" gate.
+ * The one rule for `DiffPane` and the artifacts gate (`useShownDiffsSettled`), so the gate waits
+ * on exactly the diffs the panes read.
+ */
+export const paneDiffPath = (
+  pane: { readonly kind?: PanelKind; readonly path: string | null; readonly dir: string | null },
+  gated: (path: string) => boolean,
+): string | null =>
+  pane.kind === "blob" || pane.dir !== null || pane.path === null || gated(pane.path)
+    ? null
+    : pane.path;
 
 export const diffSnippetQuery = (
   pr: PrLocated,
