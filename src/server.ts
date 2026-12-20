@@ -7390,7 +7390,10 @@ export const startServer = async ({
         error instanceof OwnerBudgetError ||
         error instanceof LocalSessionStaleError ||
         error instanceof NotOwnerError;
-      if (!expected) console.error(`purr: ${locator} was left out of a tab batch`, error);
+      // The locator is the request's: an argument, quoted, never part of the format string.
+      if (!expected) {
+        console.error("purr: %s was left out of a tab batch", JSON.stringify(locator), error);
+      }
       return undefined;
     }
   };
