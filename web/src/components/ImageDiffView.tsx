@@ -364,6 +364,12 @@ export interface ImageCompareViewProps {
    * source may be the same URL), and its next failure shows. Retry asks it too.
    */
   readonly onImageError?: (src: string) => boolean;
+  /**
+   * Kept mounted out of sight (a Markdown artifact's Compare while its Markdown shows): it keeps
+   * the mode and zoom it last showed, so a preference changed elsewhere (an ordinary diff's image
+   * view) never swaps its images unseen. Shown again, it reads the preference as it is then.
+   */
+  readonly hidden?: boolean;
 }
 
 /**
@@ -379,9 +385,18 @@ export const ImageCompareView = ({
   toolbarStart,
   status,
   onImageError,
+  hidden = false,
 }: ImageCompareViewProps): ReactNode => {
-  const mode = useUi((state) => state.imageDiffMode);
-  const zoom = useUi((state) => state.imageZoom);
+  // While hidden, the selectors answer what was last shown, so a store change re-renders nothing.
+  const [shownPrefs, setShownPrefs] = useState(() => {
+    const { imageDiffMode, imageZoom } = useUi.getState();
+    return { mode: imageDiffMode, zoom: imageZoom };
+  });
+  const mode = useUi((state) => (hidden ? shownPrefs.mode : state.imageDiffMode));
+  const zoom = useUi((state) => (hidden ? shownPrefs.zoom : state.imageZoom));
+  if (!hidden && (shownPrefs.mode !== mode || shownPrefs.zoom !== zoom)) {
+    setShownPrefs({ mode, zoom });
+  }
   // The preview grows as its images load: a block of the pane's place keeper,
   // and a placeholder until an image has loaded (a marker below says so), so
   // that growth is corrected when the preview started above the reader, even
