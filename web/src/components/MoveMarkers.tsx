@@ -1339,29 +1339,43 @@ export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void =
   useEffect(() => {
     const el = root.current;
     if (!el) return undefined;
+    // The key currently lit. Tracked here, not read back from the DOM, so a hovered cell that
+    // unmounts or changes key (no pointerout ever fires for it) is cleared on the next pointerover.
+    let active: string | null = null;
     const keyOf = (target: EventTarget | null): string | null => {
       const cell = target instanceof Element ? target.closest("[data-move-key]") : null;
       return cell?.getAttribute("data-move-key") ?? null;
     };
-    const mark = (key: string, on: boolean): void => {
+    const clear = (): void => {
+      if (active === null) return;
+      active = null;
+      for (const node of el.querySelectorAll("[data-move-hover]")) {
+        node.removeAttribute("data-move-hover");
+      }
+    };
+    const light = (key: string): void => {
+      clear();
+      active = key;
       for (const node of el.querySelectorAll(`[data-move-key="${CSS.escape(key)}"]`)) {
-        if (on) node.setAttribute("data-move-hover", "");
-        else node.removeAttribute("data-move-hover");
+        node.setAttribute("data-move-hover", "");
       }
     };
     const onOver = (event: PointerEvent): void => {
       const key = keyOf(event.target);
-      if (key !== null && key !== keyOf(event.relatedTarget)) mark(key, true);
+      if (key === active) return;
+      if (key === null) clear();
+      else light(key);
     };
     const onOut = (event: PointerEvent): void => {
       const key = keyOf(event.target);
-      if (key !== null && key !== keyOf(event.relatedTarget)) mark(key, false);
+      if (key !== null && key === active && key !== keyOf(event.relatedTarget)) clear();
     };
     el.addEventListener("pointerover", onOver);
     el.addEventListener("pointerout", onOut);
     return () => {
       el.removeEventListener("pointerover", onOver);
       el.removeEventListener("pointerout", onOut);
+      clear();
     };
   }, [root]);
 };

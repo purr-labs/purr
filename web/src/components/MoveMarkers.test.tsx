@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
-import { useRef, type ReactNode } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { CodeMove, DiffLine, MovedSinceReview } from "@purr/api-types";
 import {
@@ -1601,6 +1601,59 @@ describe("useMoveHoverPairing", () => {
     expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(true);
     expect(screen.getByTestId("c").hasAttribute("data-move-hover")).toBe(false);
     fireEvent.pointerOut(screen.getByTestId("a"));
+    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(false);
+  });
+
+  it("clears a hover whose cell unmounted without a pointerout, on the next pointerover", () => {
+    const Harness = ({ showA }: { showA: boolean }) => {
+      const ref = useRef<HTMLDivElement>(null);
+      useMoveHoverPairing(ref);
+      return (
+        <div ref={ref}>
+          {showA && <span data-testid="a" data-move-key="k" />}
+          <span data-testid="b" data-move-key="k" />
+          <span data-testid="c" data-move-key="other" />
+          <span data-testid="plain" />
+        </div>
+      );
+    };
+    const { rerender } = render(<Harness showA />);
+    fireEvent.pointerOver(screen.getByTestId("a"));
+    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(true);
+    // The hovered cell goes away (re-render, view toggle): no pointerout ever fires for it.
+    rerender(<Harness showA={false} />);
+    fireEvent.pointerOver(screen.getByTestId("plain"));
+    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(false);
+
+    // Moving straight onto another move's cell also drops the stale mark.
+    rerender(<Harness showA />);
+    fireEvent.pointerOver(screen.getByTestId("a"));
+    rerender(<Harness showA={false} />);
+    fireEvent.pointerOver(screen.getByTestId("c"));
+    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(false);
+    expect(screen.getByTestId("c").hasAttribute("data-move-hover")).toBe(true);
+  });
+
+  it("clears the marks when the hook unmounts", () => {
+    const Inner = ({ root }: { root: RefObject<HTMLDivElement | null> }) => {
+      useMoveHoverPairing(root);
+      return null;
+    };
+    const Harness = ({ pairing }: { pairing: boolean }) => {
+      const ref = useRef<HTMLDivElement>(null);
+      return (
+        <div ref={ref}>
+          <span data-testid="a" data-move-key="k" />
+          <span data-testid="b" data-move-key="k" />
+          {pairing && <Inner root={ref} />}
+        </div>
+      );
+    };
+    const { rerender } = render(<Harness pairing />);
+    fireEvent.pointerOver(screen.getByTestId("a"));
+    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(true);
+    rerender(<Harness pairing={false} />);
+    expect(screen.getByTestId("a").hasAttribute("data-move-hover")).toBe(false);
     expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(false);
   });
 });
