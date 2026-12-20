@@ -283,6 +283,19 @@ table.diff-table.nowrap:not(.split) td.num:not(.add):not(.del):not(.range-select
   background: var(--bg);
 }
 
+/* …and the move lane right after them (112px: both gutters), so it never slides
+   under them. The blame column is not sticky, so it adds nothing here. */
+table.diff-table.nowrap:not(.split) td[data-move-lane] {
+  position: sticky;
+  left: 112px;
+  z-index: 3;
+}
+
+/* Opaque under the row tints (which outrank this), as the gutters are. */
+:where(table.diff-table.nowrap:not(.split)) td[data-move-lane] {
+  background: var(--bg);
+}
+
 .diff-table td.code {
   position: relative;
   padding: 0 10px 0 12px;
@@ -343,14 +356,17 @@ table.diff-table.split.nowrap td.code[data-side="RIGHT"] .code-body {
   height: 8px;
 }
 
-/* Unified view colors whole rows… */
-tr.add td.code {
+/* Unified view colors whole rows… (the move lane between the gutters and the
+   code takes the code's tint; in split it is the divider and stays neutral) */
+tr.add td.code,
+:where(table.diff-table:not(.split)) tr.add td[data-move-lane] {
   background: var(--add-bg);
 }
 tr.add td.num {
   background: var(--add-gutter);
 }
-tr.del td.code {
+tr.del td.code,
+:where(table.diff-table:not(.split)) tr.del td[data-move-lane] {
   background: var(--del-bg);
 }
 tr.del td.num {
@@ -379,6 +395,12 @@ tr.del:where([data-reviewed="true"]) td.code,
 td.code.add:where([data-reviewed="true"]),
 td.code.del:where([data-reviewed="true"]) {
   background: none;
+}
+
+/* …and the unified move lane beside it, opaque because nowrap makes it sticky. */
+:where(table.diff-table:not(.split)) tr.add:where([data-reviewed="true"]) td[data-move-lane],
+:where(table.diff-table:not(.split)) tr.del:where([data-reviewed="true"]) td[data-move-lane] {
+  background: var(--bg);
 }
 
 .diff-table td.empty {
@@ -688,7 +710,8 @@ table.diff-table.nowrap:not(.split) td.num.range-selected {
 }
 
 table.diff-table tr.range-selected td.code,
-table.diff-table td.num.range-selected + td.code {
+table.diff-table td.num.range-selected + td.code,
+table.diff-table:where(:not(.split)) tr.range-selected td[data-move-lane] {
   background: color-mix(in srgb, var(--line-selection) 28%, var(--bg));
 }
 
@@ -698,6 +721,7 @@ td.code.moved-code-source-line,
 td.num.moved-code-source-line,
 tr.moved-code-source-line td.code,
 tr.moved-code-source-line td.num,
+:where(table.diff-table:not(.split)) tr.moved-code-source-line td[data-move-lane],
 .moved-code-source-line {
   background: color-mix(in srgb, var(--del-bg) 40%, transparent);
 }
@@ -706,6 +730,7 @@ td.code.moved-code-target-line,
 td.num.moved-code-target-line,
 tr.moved-code-target-line td.code,
 tr.moved-code-target-line td.num,
+:where(table.diff-table:not(.split)) tr.moved-code-target-line td[data-move-lane],
 .moved-code-target-line {
   background: color-mix(in srgb, var(--add-bg) 40%, transparent);
 }
@@ -1074,6 +1099,7 @@ table.diff-table.nowrap:not(.split) .hunk-head-text.has-failure {
 }
 
 tr.symbol-fold-row:not(.range-selected) td.code,
+:where(table.diff-table:not(.split)) tr.symbol-fold-row:not(.range-selected) td[data-move-lane],
 tr.symbol-fold-row:not(.range-selected) td.num:not(.range-selected),
 td.code.symbol-fold-cell:not(.range-selected),
 td.num.symbol-fold-cell:not(.range-selected) {
@@ -1150,12 +1176,18 @@ td.code.symbol-fold-cell .code-body {
 /* ---------- Unsent draft range highlight ---------- */
 
 tr.draft-range td.code,
-td.code.draft-range {
+td.code.draft-range,
+:where(table.diff-table:not(.split)) tr.draft-range td[data-move-lane] {
   background-image: linear-gradient(
     to right,
     color-mix(in srgb, var(--yellow) 10%, transparent),
     color-mix(in srgb, var(--yellow) 10%, transparent)
   );
+}
+
+/* The band marks the code's left edge, so the lane does not carry it. */
+tr.draft-range td.code,
+td.code.draft-range {
   --row-band: inset 1px 0 0 var(--yellow);
   box-shadow: var(--row-band);
 }

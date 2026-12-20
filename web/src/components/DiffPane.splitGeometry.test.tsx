@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
@@ -69,7 +72,7 @@ describe("unified colgroup", () => {
   it("unified colgroup renders a lane column for a two-sided file and none for a one-sided file", () => {
     const twoSided = render(
       <table>
-        <UnifiedColgroup blameOpen={false} oneSided={null} />
+        <UnifiedColgroup blameOpen={false} oneSided={null} moveLane />
       </table>,
     );
     const widths = colWidthsIn(twoSided.container);
@@ -81,7 +84,7 @@ describe("unified colgroup", () => {
 
     const oneSided = render(
       <table>
-        <UnifiedColgroup blameOpen={false} oneSided="added" />
+        <UnifiedColgroup blameOpen={false} oneSided="added" moveLane={false} />
       </table>,
     );
     const oneSidedWidths = colWidthsIn(oneSided.container);
@@ -165,6 +168,45 @@ describe("moves arriving late", () => {
     };
   };
 
+  /** Renders `diffFile` alone in a pane, its move index answering `moves`. */
+  const renderFile = (
+    view: "split" | "unified",
+    diffFile: DiffFile,
+    moves: CodeMove[],
+    ui: { blameGutterOpen?: boolean } = {},
+  ): QueryClient => {
+    resetUi({ scope: "head", path: PATH, hideWhitespace: false, booted: true, view });
+    useUi.setState({ blameGutterOpen: ui.blameGutterOpen ?? false });
+    const session = makeSession();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    for (const c of [client, queryClient]) {
+      c.setQueryData(sessionKey(fixtureRef), session);
+      c.setQueryData(reviewKey(fixtureRef), emptyReview);
+      c.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    }
+    client.setQueryData(movesKey(fixtureRef, "unbound", "head"), movesPayload(moves));
+    client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
+      moves: [],
+      pending: false,
+      incomplete: false,
+    });
+    client.setQueryData(
+      diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", PATH, 3, false),
+      diffAt(client, "head", {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      }),
+    );
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<DiffPane />, { wrapper });
+    return client;
+  };
+
   /** Every `<col>` width, and every placeholder chunk's estimated height. */
   const geometry = (): { cols: string[]; estimates: string[] } => ({
     cols: colWidthsIn(document.querySelector("table.diff-table")!),
@@ -176,34 +218,7 @@ describe("moves arriving late", () => {
   it.each(["split", "unified"] as const)(
     "moves arriving late change no column width and no row height (%s)",
     async (view) => {
-      resetUi({ scope: "head", path: PATH, hideWhitespace: false, booted: true, view });
-      const session = makeSession();
-      const client = new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-      });
-      for (const c of [client, queryClient]) {
-        c.setQueryData(sessionKey(fixtureRef), session);
-        c.setQueryData(reviewKey(fixtureRef), emptyReview);
-        c.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
-      }
-      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), movesPayload([]));
-      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
-        moves: [],
-        pending: false,
-        incomplete: false,
-      });
-      client.setQueryData(
-        diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", PATH, 3, false),
-        diffAt(client, "head", {
-          files: [file],
-          revs: { left: "base-sha", right: "head-sha" },
-          whitespaceOnly: false,
-        }),
-      );
-      const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      );
-      render(<DiffPane />, { wrapper });
+      const client = renderFile(view, file, []);
 
       const before = geometry();
       expect(before.estimates.length, "some chunks start as placeholders").toBeGreaterThan(0);
@@ -229,49 +244,155 @@ describe("moves arriving late", () => {
   ] as const)(
     "every row spans exactly the colgroup's columns, spanning rows included (%s, blame %s)",
     (view, blameGutterOpen) => {
-      resetUi({ scope: "head", path: PATH, hideWhitespace: false, booted: true, view });
-      useUi.setState({ blameGutterOpen });
-      const session = makeSession();
-      const client = new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-      });
-      for (const c of [client, queryClient]) {
-        c.setQueryData(sessionKey(fixtureRef), session);
-        c.setQueryData(reviewKey(fixtureRef), emptyReview);
-        c.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
-      }
-      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), movesPayload([move]));
-      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
-        moves: [],
-        pending: false,
-        incomplete: false,
-      });
-      client.setQueryData(
-        diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", PATH, 3, false),
-        diffAt(client, "head", {
-          files: [file],
-          revs: { left: "base-sha", right: "head-sha" },
-          whitespaceOnly: false,
-        }),
-      );
-      const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      );
-      render(<DiffPane />, { wrapper });
+      renderFile(view, file, [move], { blameGutterOpen });
       act(() => openComposer("LEFT", 2, PATH));
 
       const table = document.querySelector("table.diff-table")!;
-      const columns = table.querySelectorAll("colgroup > col").length;
-      const rows = [...table.querySelectorAll<HTMLTableRowElement>("tbody > tr")];
       // The kinds of row this pins: moved-block banners, the hunk header and an
       // open composer, beside ordinary line rows.
       expect(table.querySelector("tr[data-move-marker-row]")).not.toBeNull();
       expect(table.querySelector("tr.hunk-head"), "the hunk header").not.toBeNull();
       expect(table.querySelector("tr textarea"), "the composer is open").not.toBeNull();
-      for (const row of rows) {
-        const spanned = [...row.cells].reduce((sum, cell) => sum + cell.colSpan, 0);
-        expect(spanned, row.outerHTML.slice(0, 160)).toBe(columns);
-      }
+      expectRowsSpanColgroup(table);
     },
   );
+
+  // An added file: only one side, so no move can run within it.
+  const added: DiffFile = {
+    ...file,
+    oldPath: null,
+    status: "added",
+    additions: 3,
+    deletions: 0,
+    hunks: [
+      {
+        header: "@@ -0,0 +1,3 @@",
+        oldStart: 0,
+        newStart: 1,
+        lines: [
+          line("add", null, 1, "const a = 1;"),
+          line("add", null, 2, "const b = 2;"),
+          line("add", null, 3, "const c = 3;"),
+        ],
+      },
+    ],
+  };
+
+  it.each(["unified", "split"] as const)(
+    "a one-sided file has no lane column and no lane cells (%s)",
+    (view) => {
+      renderFile(view, added, []);
+      act(() => openComposer("RIGHT", 2, PATH));
+
+      const table = document.querySelector("table.diff-table")!;
+      expect(table.querySelector("tr textarea"), "the composer is open").not.toBeNull();
+      expect(colWidthsIn(table)).not.toContain(`${MOVE_LANE_WIDTH}px`);
+      expect(table.querySelector("td[data-move-lane]")).toBeNull();
+      expectRowsSpanColgroup(table);
+      const wrap = table.closest<HTMLElement>(".diff-table-wrap")!;
+      expect(wrap.style.getPropertyValue("--move-lane-x")).toBe("");
+    },
+  );
+
+  it("a two-sided unified file publishes the lane's offset: both gutters", () => {
+    renderFile("unified", file, []);
+    const wrap = document.querySelector<HTMLElement>(".diff-table-wrap")!;
+    expect(wrap.style.getPropertyValue("--move-lane-x")).toBe(`${2 * GUTTER_WIDTH}px`);
+  });
+});
+
+/** Every row's cells span exactly the table's columns. */
+const expectRowsSpanColgroup = (table: Element): void => {
+  const columns = table.querySelectorAll("colgroup > col").length;
+  for (const row of table.querySelectorAll<HTMLTableRowElement>("tbody > tr")) {
+    const spanned = [...row.cells].reduce((sum, cell) => sum + cell.colSpan, 0);
+    expect(spanned, row.outerHTML.slice(0, 160)).toBe(columns);
+  }
+};
+
+/**
+ * jsdom computes no cascade, so the lane's styling is pinned in the source:
+ * the rule that tints a unified row's code cell tints its lane cell too, and
+ * the lane sticks beside the frozen gutters in nowrap.
+ */
+describe("move lane CSS", () => {
+  const css = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "../styles/diff-canvas.css"),
+    "utf8",
+  );
+  /** The declarations of the rule whose selector list includes `selector`. */
+  const ruleFor = (selector: string): string | null => {
+    for (const match of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+      const selectors = (match[1] ?? "")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .split(",")
+        .map((part) => part.trim());
+      if (selectors.includes(selector)) return match[2] ?? "";
+    }
+    return null;
+  };
+  const UNIFIED = ":where(table.diff-table:not(.split))";
+
+  it.each([
+    ["tr.add td.code", `${UNIFIED} tr.add td[data-move-lane]`],
+    ["tr.del td.code", `${UNIFIED} tr.del td[data-move-lane]`],
+    [
+      "table.diff-table tr.range-selected td.code",
+      "table.diff-table:where(:not(.split)) tr.range-selected td[data-move-lane]",
+    ],
+    [
+      "tr.moved-code-source-line td.code",
+      `${UNIFIED} tr.moved-code-source-line td[data-move-lane]`,
+    ],
+    [
+      "tr.moved-code-target-line td.code",
+      `${UNIFIED} tr.moved-code-target-line td[data-move-lane]`,
+    ],
+    [
+      "tr.symbol-fold-row:not(.range-selected) td.code",
+      `${UNIFIED} tr.symbol-fold-row:not(.range-selected) td[data-move-lane]`,
+    ],
+    ["tr.draft-range td.code", `${UNIFIED} tr.draft-range td[data-move-lane]`],
+  ])("a unified lane cell takes the code cell's tint: %s", (code, lane) => {
+    const rule = ruleFor(code);
+    expect(rule, code).toMatch(/background/);
+    expect(ruleFor(lane), lane).toBe(rule);
+  });
+
+  it("a reviewed row's lane drops its tint to the opaque page colour", () => {
+    expect(ruleFor('tr.add:where([data-reviewed="true"]) td.code')).toMatch(/background: none/);
+    for (const tone of ["add", "del"]) {
+      expect(
+        ruleFor(`${UNIFIED} tr.${tone}:where([data-reviewed="true"]) td[data-move-lane]`),
+      ).toMatch(/background: var\(--bg\)/);
+    }
+  });
+
+  it("every lane tint is unified-only: in split the lane is the divider and stays neutral", () => {
+    const laneSelectors = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+      .filter((match) => /background/.test(match[2] ?? ""))
+      .flatMap((match) =>
+        (match[1] ?? "")
+          .replace(/\/\*[\s\S]*?\*\//g, "")
+          .split(",")
+          .map((part) => part.trim()),
+      )
+      .filter((selector) => selector.includes("td[data-move-lane]"));
+    expect(laneSelectors.length).toBeGreaterThan(0);
+    for (const selector of laneSelectors) expect(selector).toMatch(/:not\(\.split\)/);
+  });
+
+  it("nowrap unified freezes the lane right after both gutters, opaque", () => {
+    const sticky = ruleFor("table.diff-table.nowrap:not(.split) td[data-move-lane]");
+    expect(sticky).toMatch(/position: sticky/);
+    expect(sticky).toContain(`left: ${2 * GUTTER_WIDTH}px;`);
+    // The gutters' own z-index, so the code slides under the lane as under them.
+    expect(ruleFor('table.diff-table.nowrap:not(.split) td.num[data-side="RIGHT"]')).toContain(
+      "z-index: 3",
+    );
+    expect(sticky).toContain("z-index: 3");
+    expect(ruleFor(":where(table.diff-table.nowrap:not(.split)) td[data-move-lane]")).toMatch(
+      /background: var\(--bg\)/,
+    );
+  });
 });

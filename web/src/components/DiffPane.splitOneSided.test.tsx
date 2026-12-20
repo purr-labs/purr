@@ -367,6 +367,17 @@ describe("DiffPane split view one-sided files", () => {
         charPx: 8,
       }).unified,
     ).toBe(81);
+    // A one-sided file in unified view keeps both gutters but has no lane.
+    expect(
+      wrapCharsFor({
+        tableWidthPx: 800,
+        blameOpen: false,
+        splitRatio: 50,
+        charPx: 8,
+        gutters: 2,
+        moveLane: false,
+      }).unified,
+    ).toBe(83);
   });
 
   it("split↔unified toggle on a one-sided file keeps the same rows/anchor keys", () => {

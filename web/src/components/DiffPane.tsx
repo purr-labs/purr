@@ -3668,21 +3668,24 @@ export const wrapCharsFor = ({
   splitRatio,
   charPx,
   gutters = 2,
+  moveLane = gutters === 2,
 }: {
   tableWidthPx: number;
   blameOpen: boolean;
   splitRatio: number;
   charPx: number;
   gutters?: number;
+  /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`); a
+   * one-column table never does. */
+  moveLane?: boolean;
 }): WrapChars => {
-  // Unified has one blame column, and the move lane when two-sided (two
-  // gutters, `unifiedColumnLayout`); split has one blame column per side and
-  // the lane between them (`splitGeometry`).
+  // Unified has one blame column, and the move lane when two-sided; split has
+  // one blame column per side and the lane between them (`splitGeometry`).
   const codeTotal = Math.max(
     0,
     tableWidthPx -
       gutters * GUTTER_WIDTH -
-      (gutters === 2 ? MOVE_LANE_WIDTH : 0) -
+      (moveLane ? MOVE_LANE_WIDTH : 0) -
       (blameOpen ? BLAME_GUTTER_WIDTH : 0),
   );
   const split = splitGeometry(tableWidthPx, splitRatio, blameOpen);
@@ -5834,6 +5837,7 @@ const UnifiedRow = memo(function UnifiedRow({
   annotationPlacements,
   noteGroups,
   oneSided,
+  moveLane,
   fold,
 }: {
   path: string;
@@ -5846,6 +5850,8 @@ const UnifiedRow = memo(function UnifiedRow({
   annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
   oneSided?: OneSided | null;
+  /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`). */
+  moveLane: boolean;
   fold?: SymbolFoldInfo;
 }): ReactNode {
   const isCommit = useContext(DiffSurfaceContext).kind === "commit";
@@ -5859,7 +5865,7 @@ const UnifiedRow = memo(function UnifiedRow({
   }
   const marksKey = useUi((s) => diffCellMarksKey(s, pane, path, side, number, line.text));
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = unifiedColumnLayout(blameGutterOpen, oneSided).length;
+  const totalCols = unifiedColumnLayout(blameGutterOpen, oneSided, moveLane).length;
   const isFolded = Boolean(fold && fold.folded !== false);
   const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
   // A unified context row stands for BOTH sides of the line: existing
@@ -6181,7 +6187,7 @@ const UnifiedRow = memo(function UnifiedRow({
               {line.newNumber}
               {number !== null && ACTION_SLOT_ELEMENT}
             </td>
-            {MOVE_LANE_CELL}
+            {moveLane && MOVE_LANE_CELL}
           </>
         )}
         {/* The provenance hover sits on the code cell (as in split view), not
@@ -6521,6 +6527,7 @@ const UnifiedRows = memo(function UnifiedRows({
   placeholder,
   noteGroups,
   oneSided,
+  moveLane,
   narrow,
 }: {
   file: DiffFile;
@@ -6529,6 +6536,8 @@ const UnifiedRows = memo(function UnifiedRows({
   placeholder: boolean;
   noteGroups: Map<string, NotePayload[]>;
   oneSided?: OneSided | null;
+  /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`). */
+  moveLane: boolean;
   narrow?: boolean;
 }): ReactNode {
   const surface = useContext(DiffSurfaceContext);
@@ -6581,7 +6590,7 @@ const UnifiedRows = memo(function UnifiedRows({
     return built;
   }, [file]);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = unifiedColumnLayout(blameGutterOpen, oneSided).length;
+  const totalCols = unifiedColumnLayout(blameGutterOpen, oneSided, moveLane).length;
   const hasFolds = foldsByRightLine.size > 0;
   const row = (line: DiffLine, hunkIndex: number, key: number, prevLine?: DiffLine): ReactNode => (
     <UnifiedRow
@@ -6595,6 +6604,7 @@ const UnifiedRows = memo(function UnifiedRows({
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
       oneSided={oneSided}
+      moveLane={moveLane}
       fold={
         hasFolds && line.type === "context" && line.newNumber !== null
           ? foldsByRightLine.get(line.newNumber)
@@ -7498,18 +7508,20 @@ type UnifiedColumn = "blame" | "gutter" | "lane" | "code";
 /**
  * Unified view's columns, in table order — the single definition of the
  * unified layout, as `splitColumnLayout` is split's: an optional blame gutter,
- * two line-number gutters (one for a one-sided diff), the move lane (two-sided
- * diffs only) and one flexible code column. `UnifiedColgroup` renders it,
- * `UnifiedRow` emits its cells in the same order, and full-width rows span
- * `.length` of it.
+ * two line-number gutters (one in split view's one-column layout, `oneSided`),
+ * the move lane (`moveLane`: two-sided files only, whichever view) and one
+ * flexible code column. `UnifiedColgroup` renders it, `UnifiedRow` emits its
+ * cells in the same order, and full-width rows span `.length` of it.
  */
 const unifiedColumnLayout = (
   blameOpen: boolean,
   oneSided: OneSided | null | undefined,
+  moveLane: boolean,
 ): readonly UnifiedColumn[] => [
   ...(blameOpen ? (["blame"] as const) : []),
   "gutter",
-  ...(oneSided ? [] : (["gutter", "lane"] as const)),
+  ...(oneSided ? [] : (["gutter"] as const)),
+  ...(moveLane ? (["lane"] as const) : []),
   "code",
 ];
 
@@ -7519,7 +7531,7 @@ const fixedColumnWidth = (column: Exclude<SplitColumn | UnifiedColumn, "code">):
 
 /** The move lane's left edge in a two-sided unified table, in px: the fixed columns ahead of it. */
 const unifiedMoveLaneX = (blameOpen: boolean): number => {
-  const layout = unifiedColumnLayout(blameOpen, null);
+  const layout = unifiedColumnLayout(blameOpen, null, true);
   let x = 0;
   for (const column of layout.slice(0, layout.indexOf("lane"))) {
     if (column !== "code") x += fixedColumnWidth(column);
@@ -7535,11 +7547,14 @@ const splitMoveLaneX = (geometry: { fixed: number; left: number }): number =>
 export const UnifiedColgroup = ({
   blameOpen,
   oneSided,
+  moveLane,
 }: {
   blameOpen?: boolean;
   oneSided?: OneSided | null;
+  /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`). */
+  moveLane: boolean;
 }): ReactNode => {
-  const layout = unifiedColumnLayout(Boolean(blameOpen), oneSided);
+  const layout = unifiedColumnLayout(Boolean(blameOpen), oneSided, moveLane);
   let fixed = 0;
   for (const column of layout) if (column !== "code") fixed += fixedColumnWidth(column);
   return (
@@ -8179,6 +8194,7 @@ const useDiffTableGeometry = ({
             splitRatio,
             charPx,
             gutters: view === "split" && oneSided ? 1 : 2,
+            moveLane: !oneSided,
           })
         : null,
     [wrap, charPx, tableWidthPx, blameGutterOpen, splitRatio, view, oneSided],
@@ -8218,7 +8234,7 @@ const useDiffTableGeometry = ({
       ? tableWidthPx !== null
         ? splitMoveLaneX(splitGeometry(tableWidthPx, splitRatio, blameGutterOpen))
         : null
-      : view === "split" && oneSided
+      : oneSided
         ? null
         : unifiedMoveLaneX(blameGutterOpen);
 
@@ -8707,6 +8723,7 @@ const DiffFileContent = ({
                       <UnifiedColgroup
                         blameOpen={blameGutterOpen}
                         oneSided={view === "split" ? oneSided : null}
+                        moveLane={!oneSided}
                       />
                     )}
                     <WrapCharsContext.Provider value={wrapChars}>
@@ -8726,6 +8743,7 @@ const DiffFileContent = ({
                           placeholder={isPlaceholderData}
                           noteGroups={noteGroups}
                           oneSided={view === "split" ? oneSided : null}
+                          moveLane={!oneSided}
                           narrow={isNarrowHunkWidth(tableWidthPx)}
                         />
                       )}
@@ -11868,7 +11886,11 @@ const DiffRowsSliceTable = ({
           {sliceViewMode === "split" ? (
             <SplitColgroup ratio={50} tableWidthPx={null} blameOpen={false} />
           ) : (
-            <UnifiedColgroup blameOpen={false} oneSided={view === "split" ? oneSided : null} />
+            <UnifiedColgroup
+              blameOpen={false}
+              oneSided={view === "split" ? oneSided : null}
+              moveLane={!oneSided}
+            />
           )}
           <WrapCharsContext.Provider value={null}>
             {sliceViewMode === "split" ? (
@@ -11887,6 +11909,7 @@ const DiffRowsSliceTable = ({
                 placeholder={false}
                 noteGroups={noteGroups}
                 oneSided={view === "split" ? oneSided : null}
+                moveLane={!oneSided}
                 narrow={true}
               />
             )}

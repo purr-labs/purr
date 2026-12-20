@@ -510,6 +510,21 @@ const FolderDiffInner = ({
         : null,
     [wrapEnabled, charPx, renderedWidth, blameGutterOpen, paneWidth],
   );
+  // A one-sided file in unified view: both gutters, but no move lane.
+  const oneSidedUnifiedChars = useMemo(
+    () =>
+      wrapEnabled && charPx !== null && (renderedWidth > 0 || paneWidth.current !== null)
+        ? wrapCharsFor({
+            tableWidthPx: renderedWidth > 0 ? renderedWidth : (paneWidth.current ?? 0),
+            blameOpen: blameGutterOpen,
+            splitRatio: 50,
+            charPx,
+            gutters: 2,
+            moveLane: false,
+          })
+        : null,
+    [wrapEnabled, charPx, renderedWidth, blameGutterOpen, paneWidth],
+  );
   const snapshotId = session?.snapshotId ?? "unbound";
   const queryClient = useQueryClient();
   const isOneSidedFile = useCallback(
@@ -538,8 +553,11 @@ const FolderDiffInner = ({
         map.set(file.path, gatedSectionEstimate());
         continue;
       }
-      const isOneSidedSection = view === "split" && isOneSidedFile(file.path);
-      const sectionChars = isOneSidedSection ? oneColumnChars : chars;
+      const sectionChars = isOneSidedFile(file.path)
+        ? view === "split"
+          ? oneColumnChars
+          : oneSidedUnifiedChars
+        : chars;
       const cached = pr
         ? queryClient
             .getQueryData<DiffResponse>(
@@ -588,6 +606,7 @@ const FolderDiffInner = ({
     view,
     chars,
     oneColumnChars,
+    oneSidedUnifiedChars,
     shapes,
     queryClient,
     diffArrivals,
