@@ -493,7 +493,8 @@ tr.hunk-head.synthetic td {
 }
 
 tr.thread-range td.code {
-  box-shadow: inset 3px 0 0 var(--accent);
+  --row-band: inset 3px 0 0 var(--accent);
+  box-shadow: var(--row-band);
 }
 
 .comment-row td {
@@ -745,25 +746,51 @@ td.num[data-move-frame="both"] {
     inset 0 -1px 0 var(--move-frame);
 }
 
-td.code[data-move-key] {
-  box-shadow: inset -1px 0 0 var(--move-frame);
+/* The code cell composes with a row band (thread / draft / annotation: --row-band) instead of
+   being overridden by it; the extra attribute keeps this above those band rules' specificity. */
+td.code[data-move-key][data-move-frame="mid"] {
+  box-shadow:
+    var(--row-band, 0 0 transparent),
+    inset -1px 0 0 var(--move-frame);
 }
 
-td.code[data-move-frame="top"] {
+td.code[data-move-key][data-move-frame="top"] {
   box-shadow:
+    var(--row-band, 0 0 transparent),
     inset -1px 0 0 var(--move-frame),
     inset 0 1px 0 var(--move-frame);
 }
 
-td.code[data-move-frame="bottom"] {
+td.code[data-move-key][data-move-frame="bottom"] {
   box-shadow:
+    var(--row-band, 0 0 transparent),
     inset -1px 0 0 var(--move-frame),
     inset 0 -1px 0 var(--move-frame);
 }
 
-td.code[data-move-frame="both"] {
+td.code[data-move-key][data-move-frame="both"] {
   box-shadow:
+    var(--row-band, 0 0 transparent),
     inset -1px 0 0 var(--move-frame),
+    inset 0 1px 0 var(--move-frame),
+    inset 0 -1px 0 var(--move-frame);
+}
+
+/* Unified view's second gutter cell: horizontal edges only (the first draws the left edge). */
+td.num[data-move-key] + td.num[data-move-key][data-move-frame="mid"] {
+  box-shadow: none;
+}
+
+td.num[data-move-key] + td.num[data-move-key][data-move-frame="top"] {
+  box-shadow: inset 0 1px 0 var(--move-frame);
+}
+
+td.num[data-move-key] + td.num[data-move-key][data-move-frame="bottom"] {
+  box-shadow: inset 0 -1px 0 var(--move-frame);
+}
+
+td.num[data-move-key] + td.num[data-move-key][data-move-frame="both"] {
+  box-shadow:
     inset 0 1px 0 var(--move-frame),
     inset 0 -1px 0 var(--move-frame);
 }
@@ -863,17 +890,20 @@ td.num[data-reviewed="true"]:has(> .blame-gutter-stripe)::before {
 /* Level-colored bands on annotated diff rows (RIGHT side) */
 tr.annotation-range-failure td.code,
 td.code.annotation-range-failure {
-  box-shadow: inset 3px 0 0 var(--red);
+  --row-band: inset 3px 0 0 var(--red);
+  box-shadow: var(--row-band);
 }
 
 tr.annotation-range-warning td.code,
 td.code.annotation-range-warning {
-  box-shadow: inset 3px 0 0 var(--yellow);
+  --row-band: inset 3px 0 0 var(--yellow);
+  box-shadow: var(--row-band);
 }
 
 tr.annotation-range-notice td.code,
 td.code.annotation-range-notice {
-  box-shadow: inset 3px 0 0 var(--accent);
+  --row-band: inset 3px 0 0 var(--accent);
+  box-shadow: var(--row-band);
 }
 
 .annotation-row td > div {
@@ -1107,7 +1137,8 @@ td.code.draft-range {
     color-mix(in srgb, var(--yellow) 10%, transparent),
     color-mix(in srgb, var(--yellow) 10%, transparent)
   );
-  box-shadow: inset 1px 0 0 var(--yellow);
+  --row-band: inset 1px 0 0 var(--yellow);
+  box-shadow: var(--row-band);
 }
 
 /* ------------------------------------------------ rendered markdown diff */

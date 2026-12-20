@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render } from "@testing-library/react";
@@ -188,6 +190,35 @@ describe("DiffPane moved-block frame", () => {
     expect(frameOf(cellAt("RIGHT", 40, "code"))).toBe("top");
     expect(frameOf(cellAt("RIGHT", 42, "num"))).toBe("bottom");
     expect(cellAt("RIGHT", 39, "code").hasAttribute("data-move-key")).toBe(false);
+  });
+
+  it("unified view puts the frame on both gutter cells of a moved row", () => {
+    renderDiffPaneWithMoves([sameFileMove], "unified");
+    for (const [n, edge] of [
+      [10, "top"],
+      [11, "mid"],
+      [12, "bottom"],
+    ] as const) {
+      const cells = [...cellAt("LEFT", n, "num").closest("tr")!.querySelectorAll("td.num")];
+      expect(cells).toHaveLength(2);
+      for (const cell of cells) {
+        expect(cell.getAttribute("data-move-key")).toBe("m-frame");
+        expect(cell.getAttribute("data-move-frame")).toBe(edge);
+      }
+    }
+    // Hovering the second (otherwise empty) gutter cell pairs the ends too.
+    const second = cellAt("LEFT", 10, "num").closest("tr")!.querySelectorAll("td.num")[1]!;
+    fireEvent.pointerOver(second);
+    expect(cellAt("RIGHT", 40, "code").hasAttribute("data-move-hover")).toBe(true);
+  });
+
+  it("composes the frame with row bands in CSS instead of being overridden by them", () => {
+    // jsdom computes no cascade, so pin the source: each band rule publishes --row-band and the
+    // code-cell frame rules include it.
+    const css = readFileSync(resolve(process.cwd(), "web/src/styles/diff-canvas.css"), "utf8");
+    expect(css.match(/--row-band: inset/g)?.length).toBe(5);
+    expect(css.match(/var\(--row-band, 0 0 transparent\)/g)?.length).toBe(4);
+    expect(css).not.toMatch(/!important[^;]*move-frame/);
   });
 
   it("hovering one end marks both ends with data-move-hover", () => {

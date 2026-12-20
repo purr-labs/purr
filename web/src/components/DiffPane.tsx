@@ -6159,6 +6159,7 @@ const UnifiedRow = memo(function UnifiedRow({
               className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
               data-side="RIGHT"
               data-line-key={gutterLineKey ?? undefined}
+              {...moveFrame}
               {...actionHostProps(
                 number !== null ? { side, line: number, changed: isReviewLine(line) } : undefined,
               )}
