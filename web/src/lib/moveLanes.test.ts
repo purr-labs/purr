@@ -57,12 +57,13 @@ describe("buildLaneTable", () => {
   });
 
   it("anchors on the middle framed row, skipping unchanged context rows inside the range", () => {
-    // source del 20 @0, context @1, del 22 @2, del 23 @3 -> framed rows 0,2,3 -> anchor floor((0+3)/2)=1, a context row
+    // source del 20 @0, context @1, del 22 @2, del 23 @3 -> framed rows 0,2,3 -> median framed row is index 1 of 3 -> row 2
     const rows: LaneRow[] = [delRow(20), ctxRow(21), delRow(22), delRow(23), ctxRow(4), addRow(70)];
     const t = buildLaneTable(rows, [mv("m", [20, 23], [70, 70])], PATHS);
-    expect(t.pieces(1).map((p) => p.kind)).toEqual(["out"]);
+    expect(t.pieces(2).map((p) => p.kind)).toEqual(["out"]);
     expect(t.pieces(0)).toEqual([]);
-    expect(t.pieces(2).map((p) => p.kind)).toEqual(["through"]);
+    expect(t.pieces(1)).toEqual([]);
+    expect(t.pieces(5).map((p) => p.kind)).toEqual(["in"]);
   });
 
   it("puts overlapping arrows in different lanes, shortest in lane 0", () => {
@@ -192,6 +193,29 @@ describe("buildLaneTable", () => {
     expect(t.across(7)).toEqual([0]);
     expect(t.across(8)).toEqual([]);
     expect(t.across(10)).toEqual([]);
+  });
+});
+
+describe("lane sharing", () => {
+  it("never lets a group's lane overlap another move's arrow", () => {
+    const rows = rowsWith(10, { 0: 1, 4: 5 }, { 2: 11, 9: 12, 6: 15 });
+    const moves = [
+      mv("g2", [1, 1], [12, 12], { groupId: "g" }),
+      mv("g1", [1, 1], [11, 11], { groupId: "g" }),
+      mv("x", [5, 5], [15, 15]),
+    ];
+    const t = buildLaneTable(rows, moves, PATHS);
+    const laneOf = (key: string) =>
+      new Set(
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((k) =>
+          t
+            .pieces(k)
+            .filter((p) => p.key === key)
+            .map((p) => p.lane),
+        ),
+      );
+    expect(laneOf("x")).toEqual(new Set([0]));
+    expect(laneOf("g")).toEqual(new Set([1]));
   });
 });
 

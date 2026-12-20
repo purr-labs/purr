@@ -28,36 +28,37 @@ export type LaneTable = {
 type Arrow = { key: string; from: number; to: number };
 
 /**
- * Gives each arrow the lowest lane free over its span, shortest arrows first; `null` when all
- * `max` lanes are taken. Arrows sharing a key (a group) share the lane of the first one placed.
+ * Gives each key the lowest lane free over its span, shortest spans first; `null` when all `max`
+ * lanes are taken. A key's span covers all its arrows (a group's pairs share one lane), so no two
+ * keys in a lane ever overlap.
  */
 export const assignLanes = (
   arrows: readonly Arrow[],
   max: number,
 ): ReadonlyMap<string, number | null> => {
-  const sorted = arrows.toSorted(
-    (a, b) =>
-      Math.abs(a.to - a.from) - Math.abs(b.to - b.from) ||
-      (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
-  );
-  const spans: [number, number][][] = Array.from({ length: max }, () => []);
-  const lanes = new Map<string, number | null>();
-  for (const { key, from, to } of sorted) {
+  const byKey = new Map<string, [number, number]>();
+  for (const { key, from, to } of arrows) {
+    const span = byKey.get(key);
     const lo = Math.min(from, to);
     const hi = Math.max(from, to);
-    let lane = lanes.get(key);
-    if (lane === undefined) {
-      const free = spans.findIndex((taken) => taken.every(([a, b]) => hi < a || b < lo));
-      lane = free < 0 ? null : free;
-    }
-    lanes.set(key, lane);
-    if (lane !== null) spans[lane]!.push([lo, hi]);
+    if (span) byKey.set(key, [Math.min(span[0], lo), Math.max(span[1], hi)]);
+    else byKey.set(key, [lo, hi]);
+  }
+  const sorted = [...byKey].toSorted(
+    ([ka, a], [kb, b]) => a[1] - a[0] - (b[1] - b[0]) || (ka < kb ? -1 : ka > kb ? 1 : 0),
+  );
+  const taken: [number, number][][] = Array.from({ length: max }, () => []);
+  const lanes = new Map<string, number | null>();
+  for (const [key, [lo, hi]] of sorted) {
+    const free = taken.findIndex((spans) => spans.every(([a, b]) => hi < a || b < lo));
+    lanes.set(key, free < 0 ? null : free);
+    if (free >= 0) taken[free]!.push([lo, hi]);
   }
   return lanes;
 };
 
 const anchorOf = (indices: readonly number[]): number | null =>
-  indices.length === 0 ? null : Math.floor((indices[0]! + indices[indices.length - 1]!) / 2);
+  indices.length === 0 ? null : indices[Math.floor((indices.length - 1) / 2)]!;
 
 /** Per display row, which arrow pieces it draws and which lanes cross it. Built once. */
 export const buildLaneTable = (
@@ -156,8 +157,10 @@ export const buildLaneTable = (
 
   for (const row of pieces) row.sort((a, b) => (a.lane ?? Infinity) - (b.lane ?? Infinity));
 
+  const none: readonly never[] = Object.freeze([]);
+  const sortedCrossing = crossing.map((lanesAt) => [...lanesAt].toSorted((a, b) => a - b));
   return {
-    pieces: (k) => pieces[k] ?? [],
-    across: (k) => [...(crossing[k] ?? [])].toSorted((a, b) => a - b),
+    pieces: (k) => pieces[k] ?? none,
+    across: (k) => sortedCrossing[k] ?? none,
   };
 };
