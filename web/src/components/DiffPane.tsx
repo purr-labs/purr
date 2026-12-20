@@ -9021,8 +9021,12 @@ export const FileDiffBody = memo(function FileDiffBody({
   // refetches.
   const rowRevs = diff.data?.revs ?? null;
   const blameRev = rowRevs?.right ?? null;
-  // A deleted file has no RIGHT side to blame: asking would only fail (`no such path`).
-  const blamesRight = file?.status !== "removed";
+  // A deleted file has no RIGHT side to blame: asking would only fail (`no such path`). Read from
+  // the session too: while the last file's diff still shows (`file` null), the session already
+  // knows, and blame still starts beside the diff.
+  const blamedStatus =
+    file?.status ?? (session ? fileInScope(session, scope, path)?.status : undefined);
+  const blamesRight = blamedStatus !== "removed";
   const fileBlame = useFileBlame(path, blameRev, blameGutterOpen && blamesRight);
   const blameMap = useBlameMap(fileBlame.data);
   // The LEFT side is blamed at the commit the server says holds its blob
@@ -9036,7 +9040,8 @@ export const FileDiffBody = memo(function FileDiffBody({
   );
   const baseBlameMap = useBlameMap(baseBlame.data);
   const blameRepoPath = pr?.repoPath ?? session?.repo ?? "";
-  const blameHistory = fileBlame.data?.history ?? "full";
+  // A deleted file is blamed on its LEFT side only, whose history then speaks for the gutter.
+  const blameHistory = fileBlame.data?.history ?? baseBlame.data?.history ?? "full";
   // Every mounted row and cell reads this context: a fresh object per render
   // re-rendered all of them whenever this body rendered for any reason (a
   // focus click, a folder section's placeholder estimate changing).

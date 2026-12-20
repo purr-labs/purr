@@ -206,6 +206,41 @@ describe("the diff's blame column", () => {
     expect(screen.queryByText(/Couldn't load blame/)).toBeNull();
   });
 
+  it("moving to a file the session says is deleted never blames its new side, even while the last file's diff still shows", async () => {
+    const revs: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/blame")) {
+          revs.push(new URL(url, "http://purr.test").searchParams.get("rev") ?? "");
+          return Promise.resolve(new Response(JSON.stringify(blamed), { status: 200 }));
+        }
+        // The next file's diff never answers: the last file's stays shown in its place.
+        if (url.includes("/diff")) return new Promise<Response>(() => undefined);
+        return Promise.resolve(new Response("{}", { status: 404 }));
+      }),
+    );
+    const session = makeSession();
+    client.setQueryData(sessionKey(fixtureRef), {
+      ...session,
+      headFiles: [
+        ...session.headFiles,
+        { ...session.headFiles[0]!, path: "src/gone.ts", status: "removed" },
+      ],
+    });
+    act(() => useUi.setState({ blameGutterOpen: true }));
+    render(<DiffPane />, { wrapper });
+    await waitFor(() => expect(revs).toContain("head-sha"));
+    revs.length = 0;
+    act(() => useUi.setState({ path: "src/gone.ts" }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(revs).toEqual([]);
+  });
+
   it("a view with no blame column (a binary file) shows no blame note", async () => {
     const route = blameRoute(() => ({ status: 500, body: { error: "git blame failed" } }));
     setDiff({ ...diff, files: [{ ...diff.files[0]!, binary: true, hunks: [] }] });
