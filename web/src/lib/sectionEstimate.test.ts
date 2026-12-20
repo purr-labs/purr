@@ -47,13 +47,23 @@ describe("shapeRows", () => {
 
 describe("shapeLines", () => {
   it("weighs rows by how many visual lines the changed lines' lengths wrap to", () => {
-    // Half the changed lines are 0-15 characters, half 32-47 (their bucket's
-    // middle is 40): at 20 characters a line, one and two visual lines.
+    // Half the changed lines are 0-15 characters, half 32-47: at 20 characters
+    // a line, one visual line, and two (lengths 32-40) or three (41-47), 39/16
+    // on average over the bucket.
     const mixed = shape([10, 1, 10, 1], [5, 0, 5]);
     expect(SHAPE_LENGTH_BUCKET).toBe(16);
-    expect(shapeLines(mixed, 10, 20)).toBe(15);
+    expect(shapeLines(mixed, 10, 20)).toBe((10 * (5 * 1 + 5 * (39 / 16))) / 10);
     // Without a width (no wrapping), one line a row.
     expect(shapeLines(mixed, 10, null)).toBe(10);
+  });
+
+  it("follows the column's width within a bucket, not only across bucket middles", () => {
+    // Every changed line is 32-47 characters. At 47 a line they all fit; at 40,
+    // lengths 41-47 (7 of the bucket's 16) take a second line. The bucket's
+    // middle (40) fits both, so a midpoint reading would see no difference.
+    const near = shape([10, 1, 10, 1], [0, 0, 16]);
+    expect(shapeLines(near, 16, 47)).toBe(16);
+    expect(shapeLines(near, 16, 40)).toBe(16 + 7);
   });
 });
 

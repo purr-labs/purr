@@ -50,13 +50,27 @@ export const shapeRows = (
   return { rows, heads };
 };
 
+/**
+ * The visual lines a line of length bucket `bucket` takes at `perLine` characters a line, on
+ * average over the bucket's lengths (taken as evenly spread). Not the bucket's middle alone: a
+ * column a few characters narrower wraps the bucket's longer lines, which the middle may not show.
+ */
+const bucketLines = (bucket: number, perLine: number): number => {
+  let sum = 0;
+  for (let offset = 0; offset < SHAPE_LENGTH_BUCKET; offset++) {
+    sum += Math.max(1, Math.ceil((bucket * SHAPE_LENGTH_BUCKET + offset) / perLine));
+  }
+  return sum / SHAPE_LENGTH_BUCKET;
+};
+
 /** `rows` rows' visual lines, weighted by the shape's changed-line lengths at `perLine` characters a line. */
 export const shapeLines = (file: DiffShapeFile, rows: number, perLine: number | null): number => {
   if (perLine === null) return rows;
   let lines = 0;
   let counted = 0;
   file.lengths.forEach((count, bucket) => {
-    lines += count * Math.max(1, Math.ceil(((bucket + 0.5) * SHAPE_LENGTH_BUCKET) / perLine));
+    if (count === 0) return;
+    lines += count * bucketLines(bucket, Math.max(1, perLine));
     counted += count;
   });
   return counted === 0 ? rows : (rows * lines) / counted;
