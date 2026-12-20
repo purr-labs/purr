@@ -10,7 +10,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -91,7 +91,8 @@ void test("purr-helper runs an installed launcher's command line: Bun's flags sk
     "status",
     "--no-open",
   ]);
-  assert.equal(report.entry, pathToFileURL(cli).href);
+  // Bun imports the entry by its real path (macOS: /var/... is /private/var/...).
+  assert.equal(report.entry, pathToFileURL(realpathSync(cli)).href);
   assert.deepEqual(report.argv, [cli, "status", "--no-open"]);
 });
 
@@ -99,7 +100,7 @@ void test("purr-helper runs the desktop shell's command line, the entry alone", 
   const f = await fixture(t);
   const entry = join(f.server, "desktopMain.mjs");
   const report = await run(f, [entry]);
-  assert.equal(report.entry, pathToFileURL(entry).href);
+  assert.equal(report.entry, pathToFileURL(realpathSync(entry)).href);
   assert.deepEqual(report.argv, [entry]);
 });
 
