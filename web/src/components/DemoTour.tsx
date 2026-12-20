@@ -64,7 +64,7 @@ import {
 import { CONTEXT_STEPS } from "../lib/diff.ts";
 import { usePendingReview } from "../lib/pendingReview.ts";
 import type { PrTab } from "../lib/prRef.ts";
-import { sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
+import { sessionHasCommit, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { shortcutText, type ShortcutId } from "../lib/shortcuts.ts";
 import { pendingWritesFilter } from "../queries/acting.ts";
 import { useNotes } from "../queries/notes.ts";
@@ -176,9 +176,7 @@ const TOUR_STEPS: Readonly<Record<TourStepId, TourStep>> = {
       `${shortcutText("pr.nextUnreviewed")} goes to the next unreviewed hunk, ${shortcutText("pr.toggleHunkReviewed")} marks it, ${shortcutText("pr.undoReview")} undoes a mark. Hide reviewed files to see what's left.`,
     shortcuts: ["pr.nextUnreviewed", "pr.toggleHunkReviewed", "pr.undoReview"],
     action: ({ scope, session }) =>
-      session.commits.some((commit) => commit.oid === scope)
-        ? "Next unreviewed hunk"
-        : "Open a commit",
+      sessionHasCommit(session, scope) ? "Next unreviewed hunk" : "Open a commit",
   },
   moved: {
     id: "moved",
@@ -1040,7 +1038,7 @@ const runStep = (
       return;
     }
     case "commit": {
-      if (session.commits.some((commit) => commit.oid === context.scope)) {
+      if (sessionHasCommit(session, context.scope)) {
         void navigateUnreviewed(1);
         return;
       }

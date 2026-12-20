@@ -1,6 +1,6 @@
 import type { SearchMode, SessionPayload } from "@purr/api-types";
 import type { QueryProblem } from "@purr/search-query";
-import { sinceScopeOf } from "./scope.ts";
+import { sessionHasCommit, sinceScopeOf } from "./scope.ts";
 import type { DirNode, TreeNode } from "./tree.ts";
 
 export const LINE_LABELS: Record<SearchMode, string> = {
@@ -84,9 +84,7 @@ export const revisionMenuEntries = (
 ): string[] => {
   const sinceKey = sinceScopeOf(session);
   const listed =
-    viewScope === "head" ||
-    viewScope === sinceKey ||
-    (session?.commits.some((c) => c.oid === viewScope) ?? false);
+    viewScope === "head" || viewScope === sinceKey || sessionHasCommit(session, viewScope);
   return [
     ...(listed ? [] : [viewScope]),
     "head",

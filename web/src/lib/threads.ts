@@ -2,6 +2,7 @@
 // which diff line, and how many comments are pending in the viewer's review.
 
 import type { ReviewThreadPayload, SessionPayload, Side } from "@purr/api-types";
+import { sessionHasCommit } from "./scope.ts";
 
 /**
  * The HEAD-diff line a thread renders under — GitHub's `line` (the END of a
@@ -49,9 +50,7 @@ export const hasOriginalCommitInPr = (
   session: Pick<SessionPayload, "commits"> | undefined,
 ): boolean =>
   Boolean(
-    thread.isOutdated &&
-    thread.originalCommit &&
-    session?.commits.some((c) => c.oid === thread.originalCommit),
+    thread.isOutdated && thread.originalCommit && sessionHasCommit(session, thread.originalCommit),
   );
 
 /**

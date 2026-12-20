@@ -62,10 +62,13 @@ export const sinceScopeOf = (session: SessionPayload | undefined): string | null
 
 /**
  * Whether this tab's own session holds commit `oid`, so its commit scope has files to show. The
- * check behind "Commit … is no longer in this PR" (`leaveDroppedCommitScope`).
+ * check behind "Commit … is no longer in this PR" (`leaveDroppedCommitScope`). No session yet
+ * holds none.
  */
-export const sessionHasCommit = (session: SessionPayload, oid: string): boolean =>
-  session.commits.some((commit) => commit.oid === oid);
+export const sessionHasCommit = (
+  session: Pick<SessionPayload, "commits"> | null | undefined,
+  oid: string,
+): boolean => session?.commits.some((commit) => commit.oid === oid) ?? false;
 
 /**
  * Whether this scope's files come from a view fetched on demand (`/range`)

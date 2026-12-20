@@ -90,6 +90,7 @@ import { useReviewIncarnation } from "../queries/review.ts";
 import { useCapability, useProviderName, useSessionIncarnation } from "../queries/session.ts";
 import { conversationDraftKey, toast, toggleConversation, useUi } from "../store.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
+import { sessionHasCommit } from "../lib/scope.ts";
 import { createBlockHeights } from "../lib/blockHeights.ts";
 import { createPlaceKeeper, PlaceDiv, PlaceKeeperContext } from "../lib/placeKeeper.ts";
 
@@ -841,7 +842,7 @@ const TimelineCommitRow = ({
   commit: { oid: string; short: string; messageHeadline: string; author?: string };
 }): ReactNode => {
   const session = useSession().data;
-  const inPr = session?.commits.some((entry) => entry.oid === commit.oid) ?? false;
+  const inPr = sessionHasCommit(session, commit.oid);
   const repoUrl = session?.pr.url?.replace(/\/pull\/\d+.*$/, "") ?? null;
   // A commit the PR still has is a scope to select; one it doesn't is a link out
   // to GitHub — unless the repo URL is unknown, when all that is left is an inert

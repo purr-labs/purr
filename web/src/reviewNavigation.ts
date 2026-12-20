@@ -17,7 +17,7 @@ import {
   switchScope,
 } from "./actions.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
-import { isFetchedScope, parseScope } from "./lib/scope.ts";
+import { isFetchedScope, parseScope, sessionHasCommit } from "./lib/scope.ts";
 import {
   commitStep,
   dropAt,
@@ -710,7 +710,7 @@ const placeValid = async (place: Place): Promise<Validity> => {
   if (!parsed) return "gone-scope";
   const session = queryClient.getQueryData(sessionQuery(state.pr).queryKey);
   if (!session) return "failed";
-  if (parsed.kind === "commit" && !session.commits.some((commit) => commit.oid === parsed.oid)) {
+  if (parsed.kind === "commit" && !sessionHasCommit(session, parsed.oid)) {
     return "gone-scope";
   }
   if (isFetchedScope(place.scope)) {
