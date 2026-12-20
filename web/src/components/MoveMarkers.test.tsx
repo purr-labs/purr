@@ -1271,7 +1271,7 @@ const renderSplit = (
             right={right}
             leftColumns={2}
             rightColumns={rightColumns}
-            lane={<td data-move-lane="" />}
+            laneK={0}
           />
         </tbody>
       </table>

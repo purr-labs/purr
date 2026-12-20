@@ -224,10 +224,7 @@ describe("collapsible thread cards", () => {
     await screen.findByText("Good catch, will do.");
     fireEvent.click(collapseButtonOf("T_OPEN")!);
     expect(summaryOf("T_OPEN")).toBeTruthy();
-    // One row under the line, its card over the code column after the move lane's cell.
-    expect(
-      card("T_OPEN").closest("td")?.previousElementSibling?.hasAttribute("data-move-lane"),
-    ).toBe(true);
+    expect(card("T_OPEN").closest("td")?.colSpan).toBeGreaterThan(1);
   });
 
   it("a single toggle keeps the card's top edge where it was", async () => {

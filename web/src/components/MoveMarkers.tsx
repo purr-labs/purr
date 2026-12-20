@@ -19,6 +19,7 @@ import type { MoveCoverageInfo } from "../lib/moveReview.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { useConsumerSession } from "../queries.ts";
 import { FolderMovesContext } from "./DiffPane.tsx";
+import { LanesOverlay, MoveLaneAcross } from "./MoveLaneCell.tsx";
 import { useUi } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Spinner } from "./Spinner.tsx";
@@ -421,8 +422,8 @@ export interface MoveMarkerRowProps {
   columns: number;
   onCompare: (move: CodeMove, opener: HTMLElement | null) => void;
   groupMoves?: CodeMove[];
-  /** Unified with a move lane: the cells before the marker, which then spans `columns`. */
-  lead?: ReactNode;
+  /** The display row the marker precedes: the move arrows crossing there are drawn over it. */
+  laneK?: number;
 }
 
 const stopGesture: MouseEventHandler = (e) => {
@@ -441,7 +442,7 @@ export const MoveMarkerRow = ({
   columns,
   onCompare,
   groupMoves,
-  lead,
+  laneK,
 }: MoveMarkerRowProps): ReactNode => (
   <PlaceRow
     className={markerRowRecipe({ split: false })}
@@ -452,13 +453,13 @@ export const MoveMarkerRow = ({
     onMouseDown={stopGesture}
     onMouseEnter={stopGesture}
   >
-    {lead}
     <MoveMarkerCell
       move={move}
       role={role}
       colSpan={columns}
       onCompare={onCompare}
       groupMoves={groupMoves}
+      laneK={laneK}
     />
   </PlaceRow>
 );
@@ -471,6 +472,8 @@ interface MoveMarkerCellProps {
   groupMoves?: CodeMove[];
   split?: boolean;
   splitSecond?: boolean;
+  /** Unified: the display row the marker precedes (see `MoveMarkerRowProps.laneK`). */
+  laneK?: number;
 }
 
 const SYMBOL_CHANGE_LABELS: Record<CodeMoveSymbolChange, string> = {
@@ -494,6 +497,7 @@ interface MarkerCellFrameProps {
   infoText: ReactNode;
   chips?: ReactNode;
   actions: ReactNode;
+  laneK?: number;
 }
 
 // Built once: a move marker renders in every moved block's diff rows.
@@ -508,10 +512,12 @@ const MarkerCellFrame = ({
   infoText,
   chips,
   actions,
+  laneK,
 }: MarkerCellFrameProps): ReactNode => {
   const frameClasses = markerFrameRecipe({ split, splitSecond });
   return (
     <td colSpan={colSpan} className={frameClasses.cell} {...dataAttributes}>
+      {laneK !== undefined && <LanesOverlay k={laneK} />}
       <div className={frameClasses.content}>
         <span className={frameClasses.icon} aria-hidden="true">
           {MOVE_MARKER_ICON}
@@ -534,6 +540,7 @@ const MoveMarkerCell = ({
   groupMoves,
   split = false,
   splitSecond = false,
+  laneK,
 }: MoveMarkerCellProps): ReactNode => {
   const isSource = role === "source";
   const inPath = isSource ? move.source.path : move.target.path;
@@ -942,6 +949,7 @@ const MoveMarkerCell = ({
       colSpan={colSpan}
       split={split}
       splitSecond={splitSecond}
+      laneK={laneK}
       dataAttributes={{
         "data-move-id": move.id,
         "data-move-role": role,
@@ -967,6 +975,7 @@ export interface SinceReviewMarkerCellProps {
   onOpenSource?: (witness: MovedSinceReview) => void;
   split?: boolean;
   splitSecond?: boolean;
+  laneK?: number;
 }
 
 export const SinceReviewMarkerCell = ({
@@ -976,6 +985,7 @@ export const SinceReviewMarkerCell = ({
   onOpenSource,
   split = false,
   splitSecond = false,
+  laneK,
 }: SinceReviewMarkerCellProps): ReactNode => {
   const session = useConsumerSession();
   const shortR =
@@ -1038,6 +1048,7 @@ export const SinceReviewMarkerCell = ({
       colSpan={colSpan}
       split={split}
       splitSecond={splitSecond}
+      laneK={laneK}
       dataAttributes={{
         "data-witness-id": witness.id,
         "data-move-role": "target",
@@ -1059,8 +1070,7 @@ export interface SinceReviewMarkerRowProps {
   columns: number;
   onCompare?: (witness: MovedSinceReview, opener: HTMLElement | null) => void;
   onOpenSource?: (witness: MovedSinceReview) => void;
-  /** Unified with a move lane: the cells before the marker (see `MoveMarkerRowProps.lead`). */
-  lead?: ReactNode;
+  laneK?: number;
 }
 
 export const SinceReviewMarkerRow = ({
@@ -1068,7 +1078,7 @@ export const SinceReviewMarkerRow = ({
   columns,
   onCompare,
   onOpenSource,
-  lead,
+  laneK,
 }: SinceReviewMarkerRowProps): ReactNode => (
   <PlaceRow
     className={markerRowRecipe({ split: false })}
@@ -1079,12 +1089,12 @@ export const SinceReviewMarkerRow = ({
     onMouseDown={stopGesture}
     onMouseEnter={stopGesture}
   >
-    {lead}
     <SinceReviewMarkerCell
       witness={witness}
       colSpan={columns}
       onCompare={onCompare}
       onOpenSource={onOpenSource}
+      laneK={laneK}
     />
   </PlaceRow>
 );
@@ -1105,13 +1115,12 @@ export interface MoveIndexStatusBannerProps {
 export const UnifiedMoveMarkers = ({
   line,
   columns,
-  lead,
+  laneK,
 }: {
   line: DiffLine;
-  /** The marker cell's span: the whole table, or the code column after `lead`. */
   columns: number;
-  /** Unified with a move lane: the cells before each marker (blame, gutters, lane). */
-  lead?: ReactNode;
+  /** The display row the markers precede, when the table has the move lane. */
+  laneK?: number;
 }): ReactNode => {
   const moveContext = useMoveContext();
   if (!moveContext) return null;
@@ -1143,7 +1152,7 @@ export const UnifiedMoveMarkers = ({
           role="source"
           columns={columns}
           onCompare={moveContext.onCompare}
-          lead={lead}
+          laneK={laneK}
         />
       ))}
       {groupedTargets.map(({ primary, groupMoves }) => (
@@ -1154,7 +1163,7 @@ export const UnifiedMoveMarkers = ({
           role="target"
           columns={columns}
           onCompare={moveContext.onCompare}
-          lead={lead}
+          laneK={laneK}
         />
       ))}
       {sinceWitnesses.map((witness) => (
@@ -1164,7 +1173,7 @@ export const UnifiedMoveMarkers = ({
           columns={columns}
           onCompare={moveContext.onCompareSinceReview}
           onOpenSource={moveContext.onOpenSinceSource}
-          lead={lead}
+          laneK={laneK}
         />
       ))}
     </>
@@ -1189,15 +1198,15 @@ export const SplitMoveMarkers = ({
   right,
   leftColumns,
   rightColumns,
-  lane,
+  laneK,
 }: {
   left: DiffLine | null;
   right: DiffLine | null;
   /** Each side's span, without the move lane. */
   leftColumns: number;
   rightColumns: number;
-  /** The move lane's cell, between the halves. */
-  lane: ReactNode;
+  /** The display row the markers precede: the lane cell between the halves draws its arrows. */
+  laneK: number;
 }): ReactNode => {
   const moveContext = useMoveContext();
   if (!moveContext) return null;
@@ -1262,7 +1271,7 @@ export const SplitMoveMarkers = ({
                 className={moveEmptyCellRecipe({ bare: !left })}
               />
             )}
-            {lane}
+            <MoveLaneAcross k={laneK} />
             {target ? (
               <MoveMarkerCell
                 move={target.primary}
@@ -1298,7 +1307,7 @@ export const SplitMoveMarkers = ({
             data-move-empty={left ? "plain" : "bare"}
             className={moveEmptyCellRecipe({ bare: !left })}
           />
-          {lane}
+          <MoveLaneAcross k={laneK} />
           <SinceReviewMarkerCell
             witness={witness}
             colSpan={rightColumns}

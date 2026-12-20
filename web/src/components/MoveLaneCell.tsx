@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import { useCallback, type MouseEvent, type ReactNode } from "react";
 import type { CodeMove } from "@purr/api-types";
 import { jumpToMoveLocation } from "../actions.ts";
 import { isSplitClick } from "../lib/clicks.ts";
@@ -95,15 +95,21 @@ const pieceSpan = (piece: Exclude<LanePiece, Stub>): ReactNode => (
   />
 );
 
-/**
- * The lane cell of display row `k` (the flat row index `buildLaneTable` uses). `frame` is the row's
- * moved-block frame (unified only, where the lane sits inside the frame): the cell carries it on, so
- * the frame's top and bottom edges run unbroken across the lane.
- */
-export const MoveLaneCell = ({ k, frame }: { k: number; frame?: MoveFrameAttrs }): ReactNode => {
-  const fileMoves = useMoveContext()?.fileMoves;
-  const pieces = fileMoves ? fileMoves.lanes.pieces(k) : NONE;
-  if (pieces.length === 0) return <td data-move-lane="" aria-hidden="true" {...frame} />;
+/** A lane cell with pieces on it: the row's arrows, stubs and the elbows' click target. */
+const DrawnLaneCell = ({
+  pieces,
+  moves,
+  frame,
+}: {
+  pieces: readonly LanePiece[];
+  moves: readonly CodeMove[];
+  frame?: MoveFrameAttrs;
+}): ReactNode => {
+  // One handler per file's moves, shared by every drawn cell (the elbow names its kind and move).
+  const onClick = useCallback(
+    (event: MouseEvent<HTMLTableCellElement>) => onLaneClick(event, moves),
+    [moves],
+  );
   let hasStub = false;
   for (const piece of pieces) if (piece.kind === "stub") hasStub = true;
   return (
@@ -112,7 +118,7 @@ export const MoveLaneCell = ({ k, frame }: { k: number; frame?: MoveFrameAttrs }
       aria-hidden={hasStub ? undefined : "true"}
       {...frame}
       {...laneAttrs(pieces)}
-      onClick={(event) => onLaneClick(event, fileMoves!.all)}
+      onClick={onClick}
     >
       {pieces.map((piece, i) =>
         piece.kind === "stub" ? <MoveStub key={`stub-${i}`} stub={piece} /> : pieceSpan(piece),
@@ -121,46 +127,69 @@ export const MoveLaneCell = ({ k, frame }: { k: number; frame?: MoveFrameAttrs }
   );
 };
 
+/**
+ * The lane cell of display row `k` (the flat row index `buildLaneTable` uses). `frame` is the row's
+ * moved-block frame (unified only, where the lane sits inside the frame): the cell carries it on, so
+ * the frame's top and bottom edges run unbroken across the lane. A row with no pieces (every row of
+ * a file without moves) renders a bare cell and allocates nothing.
+ */
+export const MoveLaneCell = ({ k, frame }: { k: number; frame?: MoveFrameAttrs }): ReactNode => {
+  const fileMoves = useMoveContext()?.fileMoves;
+  const pieces = fileMoves ? fileMoves.lanes.pieces(k) : NONE;
+  if (!fileMoves || pieces.length === 0) {
+    return <td data-move-lane="" aria-hidden="true" {...frame} />;
+  }
+  return <DrawnLaneCell pieces={pieces} moves={fileMoves.all} frame={frame} />;
+};
+
 /** The key of the arrow in `lane` crossing into row k (it has a piece on row k). */
 const acrossKey = (lanes: LaneTable, k: number, lane: number): string | undefined => {
   for (const piece of lanes.pieces(k)) if (piece.lane === lane) return piece.key;
   return undefined;
 };
 
-/** Lanes whose arrow passes a spanning row placed just before display row k (`across(k)`). */
-export const useLanesAcross = (k: number | undefined): readonly number[] => {
-  const lanes = useMoveContext()?.fileMoves.lanes;
-  return lanes && k !== undefined ? lanes.across(k) : NONE;
-};
-
-/** The vertical runs a spanning row draws for the lanes passing it (`useLanesAcross`). */
-export const LanesAcross = ({ k, lanes }: { k: number; lanes: readonly number[] }): ReactNode => {
-  const table = useMoveContext()?.fileMoves.lanes;
-  if (!table || lanes.length === 0) return null;
-  return lanes.map((lane) => (
+/** The vertical runs for the lanes crossing into display row k (`across(k)`). */
+const acrossRuns = (lanes: LaneTable, k: number, across: readonly number[]): ReactNode =>
+  across.map((lane) => (
     <span
       key={lane}
       aria-hidden="true"
       data-move-piece="through"
       data-lane={lane}
-      data-move-key={acrossKey(table, k, lane)}
+      data-move-key={acrossKey(lanes, k, lane)}
     />
   ));
-};
 
 /**
- * The lane cell of a row that otherwise spans the table (comment, marker and hunk header rows),
+ * The lane cell of a split row whose halves sit either side of the lane (comment and marker rows),
  * placed just before display row k: it draws the lanes crossing there, so the arrow is unbroken.
  */
 export const MoveLaneAcross = ({ k }: { k: number }): ReactNode => {
-  const lanes = useLanesAcross(k);
+  const lanes = useMoveContext()?.fileMoves.lanes;
+  const across = lanes ? lanes.across(k) : NONE;
+  if (!lanes || across.length === 0) return <td data-move-lane="" aria-hidden="true" />;
   return (
-    <td
-      data-move-lane=""
-      aria-hidden="true"
-      data-lanes-across={lanes.length > 0 ? lanes.join(" ") : undefined}
-    >
-      <LanesAcross k={k} lanes={lanes} />
+    <td data-move-lane="" aria-hidden="true" data-lanes-across={across.join(" ")}>
+      {acrossRuns(lanes, k, across)}
     </td>
+  );
+};
+
+/**
+ * The arrows passing a row that spans the whole table (hunk header, unified comment, marker and
+ * annotation rows), placed just before display row k. It renders inside the row's one cell, only
+ * when an arrow crosses there: a layer over the cell (above cards and text, transparent to clicks
+ * but on the strokes) whose lane strip sits at var(--move-lane-x) and, in nowrap unified, sticks
+ * where the line rows' lane cells stick, so the arrow stays aligned under horizontal scroll with
+ * nothing measured (diff-canvas.css).
+ */
+export const LanesOverlay = ({ k }: { k: number }): ReactNode => {
+  const lanes = useMoveContext()?.fileMoves.lanes;
+  const across = lanes ? lanes.across(k) : NONE;
+  if (!lanes || across.length === 0) return null;
+  return (
+    <span data-move-overlay="" data-lanes-across={across.join(" ")} aria-hidden="true">
+      <span data-move-overlay-lane="">{acrossRuns(lanes, k, across)}</span>
+    </span>
   );
 };

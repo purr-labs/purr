@@ -285,17 +285,11 @@ describe("split view comment rows sit in their side's half", () => {
       const next = row.nextElementSibling;
       if (!(next instanceof HTMLTableRowElement)) throw new Error(`nothing under ${key}`);
       expect(next.classList.contains("comment-row")).toBe(true);
-      // One content cell over the code column, after the gutters' and the move lane's own cells
-      // (an arrow passing the row is drawn in its lane cell), together spanning the whole row.
-      const all = Array.from(next.querySelectorAll<HTMLTableCellElement>(":scope > td"));
-      const content = all.at(-1)!;
-      expect(content.previousElementSibling?.hasAttribute("data-move-lane")).toBe(true);
-      expect(content.textContent).not.toBe("");
-      expect(all.slice(0, -1).every((cell) => cell.textContent === "")).toBe(true);
-      expect(all.reduce((sum, cell) => sum + cell.colSpan, 0)).toBe(
-        row.querySelectorAll(":scope > td").length,
-      );
-      expect(all.some((cell) => cell.dataset.commentSide !== undefined)).toBe(false);
+      const cells = cellsOf(next);
+      expect(cells).toHaveLength(1);
+      // The whole row, the move lane's cell included.
+      expect(cells[0]!.colSpan).toBe(row.querySelectorAll(":scope > td").length);
+      expect(cells[0]!.dataset.commentSide).toBeUndefined();
     }
   });
 });

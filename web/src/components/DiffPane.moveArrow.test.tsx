@@ -201,7 +201,9 @@ describe("DiffPane move arrows", () => {
     expect(laneOf("RIGHT", 42).hasAttribute("data-lane0")).toBe(false);
     // The second hunk's header sits between the ends: its one spanning cell draws lane 0.
     const head = hunkHeadRow(/@@ -39,2 \+38,6 @@/);
-    const spanning = head.querySelector("td[data-lanes-across]")!;
+    // The header keeps its one full-width cell; a layer inside it draws the lane.
+    expect(head.querySelectorAll(":scope > td")).toHaveLength(1);
+    const spanning = head.querySelector(":scope > td > [data-move-overlay]")!;
     expect(spanning.getAttribute("data-lanes-across")).toBe("0");
     expect(
       spanning.querySelector('[data-move-piece="through"]')?.getAttribute("data-move-key"),
@@ -214,28 +216,32 @@ describe("DiffPane move arrows", () => {
     "a Moved to banner and an open comment row between the ends carry the lane across (%s)",
     (view) => {
       renderDiffPaneWithMoves([sameFileMove], view);
+      // Split rows give the lane its own cell between the halves; unified full-width rows draw it
+      // in a layer over their one cell.
+      const laneIn = (row: Element) =>
+        row.querySelector(
+          view === "split" ? ":scope > td[data-move-lane]" : ":scope > td > [data-move-overlay]",
+        );
       // The target's banner sits above its first row (k7), between the ends.
       const banner = document.querySelector('tr[data-move-marker-row] [data-move-role="target"]')!;
-      const bannerLane = banner.closest("tr")!.querySelector("td[data-move-lane]");
+      const bannerLane = laneIn(banner.closest("tr")!);
       expect(bannerLane?.getAttribute("data-lanes-across")).toBe("0");
       expect(bannerLane?.querySelector('[data-move-piece="through"]')).not.toBeNull();
       // A composer under new line 39 (k6) precedes k7.
       act(() => openComposer("RIGHT", 39, "src/widget.ts"));
       const composerRow = document.querySelector("tr textarea")!.closest("tr")!;
-      const composerLane = composerRow.querySelector("td[data-move-lane]");
+      if (view === "unified") expect(composerRow.querySelectorAll(":scope > td")).toHaveLength(1);
+      const composerLane = laneIn(composerRow);
       expect(composerLane?.getAttribute("data-lanes-across")).toBe("0");
       expect(composerLane?.querySelector('[data-move-piece="through"]')).not.toBeNull();
       // A row under a line precedes the next display row: under the out row (k2) the arrow is
       // already running; under the in row (k8) it has ended.
       const composerLaneUnder = (side: "LEFT" | "RIGHT", n: number) => {
         act(() => openComposer(side, n, "src/widget.ts"));
-        return document
-          .querySelector("tr textarea")!
-          .closest("tr")!
-          .querySelector("td[data-move-lane]");
+        return document.querySelector("tr textarea")!.closest("tr")!;
       };
-      expect(composerLaneUnder("LEFT", 11)?.getAttribute("data-lanes-across")).toBe("0");
-      expect(composerLaneUnder("RIGHT", 41)?.hasAttribute("data-lanes-across")).toBe(false);
+      expect(laneIn(composerLaneUnder("LEFT", 11))?.getAttribute("data-lanes-across")).toBe("0");
+      expect(composerLaneUnder("RIGHT", 41).querySelector("[data-lanes-across]")).toBeNull();
     },
   );
 
@@ -259,7 +265,9 @@ describe("DiffPane move arrows", () => {
     const cells = [...row.children];
     expect(cells.indexOf(laneOf("LEFT", 12))).toBe(cells.indexOf(cellAt("LEFT", 12, "code")) - 1);
     // The hunk header between the ends gives the lane its own cell, drawing lane 0.
-    const headLane = hunkHeadRow(/@@ -39,2 \+38,6 @@/).querySelector("td[data-move-lane]");
+    const headLane = hunkHeadRow(/@@ -39,2 \+38,6 @@/).querySelector(
+      ":scope > td > [data-move-overlay]",
+    );
     expect(headLane?.getAttribute("data-lanes-across")).toBe("0");
     // Inside the frame, the lane cell carries the frame's edges across.
     expect(laneOf("LEFT", 10).getAttribute("data-move-frame")).toBe("top");
@@ -290,7 +298,7 @@ describe("DiffPane move arrows", () => {
     expect(piece.closest("[data-move-hovering]")).toBeNull();
   });
 
-  it("pins the lane drawing in CSS: absolute pieces, sticky unified spanning gutters, the hunk header's offsets", () => {
+  it("pins the lane drawing in CSS: absolute pieces, and the full-width rows' layer above the cards", () => {
     // jsdom computes no cascade, so pin the source.
     const css = readFileSync(resolve(process.cwd(), "web/src/styles/diff-canvas.css"), "utf8");
     const rule = (selector: string): string => {
@@ -301,19 +309,24 @@ describe("DiffPane move arrows", () => {
     // Pieces never take part in layout, so they cannot change a row's height.
     expect(rule("[data-move-piece]")).toMatch(/position: absolute;/);
     expect(rule("button[data-move-stub]")).toMatch(/position: absolute;/);
-    // Spanning rows' gutters freeze with the line rows' gutters in nowrap unified.
-    expect(rule("table.diff-table.nowrap:not(.split) td[data-span-gutters]")).toMatch(
-      /position: sticky;\s*left: 0;\s*z-index: 3;/,
+    // Full-width rows: a layer above the cards (annotation cards sit at z-index 3), transparent
+    // to clicks except on its strokes, whose lane strip is MOVE_LANE_WIDTH wide at --move-lane-x
+    // and sticks with the line rows' lane cells (both gutters) in nowrap unified.
+    const cardZ = Number(/z-index: (\d+)/.exec(rule(".annotation-row td > div"))![1]);
+    const overlay = rule("[data-move-overlay]");
+    expect(Number(/z-index: (\d+)/.exec(overlay)![1])).toBeGreaterThan(cardZ);
+    expect(overlay).toMatch(/position: absolute;\s*inset: 0;/);
+    expect(overlay).toMatch(/pointer-events: none;/);
+    expect(rule("[data-move-overlay-lane] > [data-move-piece]")).toMatch(/pointer-events: auto;/);
+    const strip = rule("[data-move-overlay-lane]");
+    expect(strip).toMatch(new RegExp(`width: ${MOVE_LANE_WIDTH}px;`));
+    expect(strip).toMatch(/height: 100%;\s*margin-left: var\(--move-lane-x/);
+    expect(rule("table.diff-table.nowrap:not(.split) [data-move-overlay-lane]")).toMatch(
+      new RegExp(`position: sticky;\\s*left: ${2 * GUTTER_WIDTH}px;`),
     );
-    // The hunk header's sticky lead clears both gutters and the lane; its text keeps its old
-    // offset past the lead (113px) on top of that.
-    const shift = 2 * GUTTER_WIDTH + MOVE_LANE_WIDTH;
-    expect(rule("table.diff-table.nowrap:not(.split) td[data-move-lane] + td .hunk-lead")).toMatch(
-      new RegExp(`left: ${shift}px;`),
+    expect(rule("table.diff-table.nowrap:not(.split) td[data-move-lane]")).toMatch(
+      new RegExp(`left: ${2 * GUTTER_WIDTH}px;`),
     );
-    expect(
-      rule("table.diff-table.nowrap:not(.split) td[data-move-lane] + td .hunk-head-text"),
-    ).toMatch(new RegExp(`left: ${113 + shift}px;`));
     // Hovering one move dims the others' arrows.
     expect(rule("[data-move-hovering] [data-move-piece]")).toMatch(
       /opacity: calc\(0\.35 \+ 0\.65 \* var\(--move-hover\)\);/,

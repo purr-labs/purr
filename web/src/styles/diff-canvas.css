@@ -887,13 +887,38 @@ td[data-move-lane][data-move-key][data-move-frame="both"] {
   background: var(--move-frame);
 }
 
-/* Split's whole-table rows: the lane's offset from the table's left edge (paintSplitWidth). */
-td[data-lanes-across]:not([data-move-lane]) {
+/* Rows spanning the whole table (hunk header; unified comment, marker and annotation rows; split
+   annotations): LanesOverlay draws the lanes passing them in a layer over the cell, above cards
+   and text so the arrow is unbroken, and transparent to clicks except on the strokes themselves.
+   The strip sits at the lane's offset from the table's left edge (--move-lane-x, published on the
+   wrap) and, in nowrap unified, sticks at the same 112px the line rows' lane cells stick at. */
+td:has(> [data-move-overlay]) {
   position: relative;
 }
 
-td[data-lanes-across]:not([data-move-lane]) > [data-move-piece="through"] {
-  left: calc(var(--move-lane-x, -100px) + var(--lane-x));
+[data-move-overlay] {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: block;
+  pointer-events: none;
+}
+
+[data-move-overlay-lane] {
+  position: relative;
+  display: block;
+  width: 16px;
+  height: 100%;
+  margin-left: var(--move-lane-x, -100px);
+}
+
+table.diff-table.nowrap:not(.split) [data-move-overlay-lane] {
+  position: sticky;
+  left: 112px;
+}
+
+[data-move-overlay-lane] > [data-move-piece] {
+  pointer-events: auto;
 }
 
 /* Elbows, at the middle of the row's first line (20px lines): the box's two borders draw the
@@ -979,42 +1004,6 @@ button[data-move-stub]:hover,
 button[data-move-stub]:focus-visible {
   --move-frame: var(--accent);
   max-width: none;
-}
-
-/* Unified spanning rows' cells before the content (UnifiedSpanLead): the gutters stick with the
-   line rows' gutters in nowrap, opaque under the row's own background rule (which outranks this). */
-table.diff-table.nowrap:not(.split) td[data-span-gutters] {
-  position: sticky;
-  left: 0;
-  z-index: 3;
-}
-
-:where(table.diff-table.nowrap:not(.split) td[data-span-gutters]) {
-  background: var(--bg);
-}
-
-table.diff-table:not(.split) tr.hunk-head > td[data-move-lane] {
-  background: var(--bg-raised);
-}
-
-/* A unified marker row reads as one banner across its gutter and lane cells. */
-table.diff-table:not(.split)
-  tr[data-move-marker-row]
-  > td:is([data-span-blame], [data-span-gutters], [data-move-lane]) {
-  background: var(--bg-sunken);
-  border-top: 1px solid var(--border-muted);
-  border-bottom: 1px solid var(--border-muted);
-}
-
-/* With the lane, a unified hunk header's content starts after it (2 × 56px gutters + 16px lane),
-   so its sticky lead and text keep clear of the frozen columns by that much more. */
-table.diff-table.nowrap:not(.split) td[data-move-lane] + td .hunk-lead {
-  left: 128px;
-}
-
-table.diff-table.nowrap:not(.split) td[data-move-lane] + td .hunk-head-text {
-  left: 241px;
-  max-width: calc(var(--diff-pane-width, 100vw) - 259px);
 }
 
 /* A split comment row keeps its one divider, at the lane's left edge. */
