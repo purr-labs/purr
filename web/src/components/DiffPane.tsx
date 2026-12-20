@@ -9316,8 +9316,37 @@ export const FileDiffBody = memo(function FileDiffBody({
   const replayConflict =
     file?.replayConflict === true ||
     (session ? fileInScope(session, scope, path)?.replayConflict === true : false);
+  // The blame column's failure, said as the file view says it: an empty column alone reads as
+  // blame still loading. The RIGHT side's first; a snapshot change is the diff's own notice to give.
+  // A refusal (400, e.g. a file too large to blame whole) is named with no Retry, which can't help.
+  const blameFailed = [fileBlame, baseBlame].filter(
+    (blame) => blame.isError && !isSnapshotChangedError(blame.error),
+  );
+  // A closed column's blame queries are the disabled ones, with no error: the note closes with it.
+  const blameError = blameFailed[0]?.error;
   const banner = (
     <>
+      {blameError && (
+        <PlaceBlock>
+          <Notice>
+            <span>Couldn't load blame: {blameError.message}</span>
+            {!(blameError instanceof ApiError && blameError.status === 400) && (
+              <>
+                {" "}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    for (const blame of blameFailed) void blame.refetch();
+                  }}
+                >
+                  Retry
+                </Button>
+              </>
+            )}
+          </Notice>
+        </PlaceBlock>
+      )}
       <PlaceBlock>
         <RevertedFileBanner path={path} session={session ?? undefined} />
       </PlaceBlock>
