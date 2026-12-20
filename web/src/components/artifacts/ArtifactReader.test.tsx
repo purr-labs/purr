@@ -1267,6 +1267,25 @@ describe("ArtifactReader", () => {
       expect(
         within(compare).getByRole("slider", { name: "Swipe comparison position" }),
       ).toBeTruthy();
+      const zoom = within(compare).getByRole("group", { name: "Image zoom" });
+      expect(within(zoom).getByRole("radio", { name: "2x" }).getAttribute("aria-checked")).toBe(
+        "true",
+      );
+      // And again: hidden, it holds what it showed last (Swipe at 2x), not what it first showed.
+      fireEvent.click(screen.getByRole("radio", { name: "Markdown" }));
+      const swiped = within(compare).getAllByRole("img", { hidden: true });
+      act(() => useUi.setState({ imageDiffMode: "onion-skin", imageZoom: "4x" }));
+      const held = within(compare).getAllByRole("img", { hidden: true });
+      expect(held).toHaveLength(swiped.length);
+      held.forEach((img, i) => expect(img).toBe(swiped[i]));
+      expect(
+        within(compare).getByRole("slider", { name: "Swipe comparison position", hidden: true }),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("radio", { name: "Compare" }));
+      expect(within(compare).getByRole("slider", { name: "Overlay opacity" })).toBeTruthy();
+      expect(within(zoom).getByRole("radio", { name: "4x" }).getAttribute("aria-checked")).toBe(
+        "true",
+      );
     });
 
     it("a failed compare image re-mints once and loads again; failing again, it shows as failed", async () => {
