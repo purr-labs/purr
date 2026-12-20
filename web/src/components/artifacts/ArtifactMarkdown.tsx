@@ -162,6 +162,7 @@ function MarkdownViews({
               label: "After",
             }}
             onImageError={retryImage}
+            hidden={comparing === undefined}
           />
         </div>
       )}

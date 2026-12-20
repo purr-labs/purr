@@ -1244,6 +1244,31 @@ describe("ArtifactReader", () => {
       expect(screen.getByRole("img", { name: "old screen" }).closest("[hidden]")).toBeNull();
     });
 
+    it("a hidden Compare keeps its images through a comparison mode or zoom chosen elsewhere, and shows the new ones when opened", async () => {
+      mintServer();
+      useUi.setState({ imageDiffMode: "2-up", imageZoom: "fit" });
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+      await openCompare();
+      fireEvent.click(screen.getByRole("radio", { name: "Markdown" }));
+      const compare = screen.getByLabelText("Before and after images");
+      expect(compare.closest("[hidden]")).not.toBeNull();
+      const kept = within(compare).getAllByRole("img", { hidden: true });
+      // An ordinary diff's image view changes the app's one comparison preference.
+      act(() => useUi.setState({ imageDiffMode: "swipe", imageZoom: "2x" }));
+      // Unseen, nothing reloads: the very same image elements, at the zoom they were shown at.
+      const now = within(compare).getAllByRole("img", { hidden: true });
+      expect(now).toHaveLength(2);
+      expect(now[0]).toBe(kept[0]);
+      expect(now[1]).toBe(kept[1]);
+      expect(within(compare).queryByRole("slider", { hidden: true })).toBeNull();
+      expect(kept[0]?.getAttribute("style") ?? "").not.toContain("scale");
+      // Opened again, it shows the preference as it is now.
+      fireEvent.click(screen.getByRole("radio", { name: "Compare" }));
+      expect(
+        within(compare).getByRole("slider", { name: "Swipe comparison position" }),
+      ).toBeTruthy();
+    });
+
     it("a failed compare image re-mints once and loads again; failing again, it shows as failed", async () => {
       // The re-mint answers the same URL (signing is deterministic), so only a new element makes
       // the browser ask for the image again.
