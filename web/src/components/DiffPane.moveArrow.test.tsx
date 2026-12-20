@@ -312,6 +312,12 @@ describe("DiffPane move arrows", () => {
     // Full-width rows: a layer above the cards (annotation cards sit at z-index 3), transparent
     // to clicks except on its strokes, whose lane strip is MOVE_LANE_WIDTH wide at --move-lane-x
     // and sticks with the line rows' lane cells (both gutters) in nowrap unified.
+    // The cells that can host the layer are its containing block statically, never through
+    // :has() (every td on the hot path, and it would flip the cell's positioning as moves arrive).
+    expect(css).not.toMatch(/:has\([^)]*data-move-overlay/);
+    expect(
+      rule(".comment-row:not(.comment-row-split) > td,\ntr[data-move-marker-row] > td"),
+    ).toMatch(/position: relative;/);
     const cardZ = Number(/z-index: (\d+)/.exec(rule(".annotation-row td > div"))![1]);
     const overlay = rule("[data-move-overlay]");
     expect(Number(/z-index: (\d+)/.exec(overlay)![1])).toBeGreaterThan(cardZ);

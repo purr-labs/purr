@@ -829,9 +829,11 @@ td.num[data-move-key] + td.num[data-move-key][data-move-frame="both"] {
    The column a same-file move's arrow runs in: between the sides in split view, between the
    gutters and the code in unified. Every two-sided diff has it, moves or not, so moves arriving
    late never change a column's width. Each row draws its own pieces (MoveLaneCell.tsx) as
-   absolutely placed spans, so nothing here can change a row's height. Unified spanning rows have
-   a lane cell of their own; split's whole-table rows (hunk header, annotations) draw the lanes
-   passing them at var(--move-lane-x) instead. */
+   absolutely placed spans, so nothing here can change a row's height. Split comment and marker
+   rows have a lane cell of their own between their halves; full-width rows (unified comment,
+   marker and annotation rows; split annotations) draw the lanes passing them in a layer at
+   var(--move-lane-x) instead. Hunk headers draw none: they are sticky, so the arrow passes
+   under them. */
 
 table.diff-table td[data-move-lane] {
   padding: 0;
@@ -887,12 +889,15 @@ td[data-move-lane][data-move-key][data-move-frame="both"] {
   background: var(--move-frame);
 }
 
-/* Rows spanning the whole table (hunk header; unified comment, marker and annotation rows; split
+/* Rows spanning the whole table (unified comment, marker and annotation rows; split
    annotations): LanesOverlay draws the lanes passing them in a layer over the cell, above cards
    and text so the arrow is unbroken, and transparent to clicks except on the strokes themselves.
    The strip sits at the lane's offset from the table's left edge (--move-lane-x, published on the
-   wrap) and, in nowrap unified, sticks at the same 112px the line rows' lane cells stick at. */
-td:has(> [data-move-overlay]) {
+   wrap) and, in nowrap unified, sticks at the same 112px the line rows' lane cells stick at.
+   The cells that can host the layer are its containing block always, moves or not, so nothing
+   changes as moves arrive. */
+.comment-row:not(.comment-row-split) > td,
+tr[data-move-marker-row] > td {
   position: relative;
 }
 
