@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { compileHelper } from "../scripts/build-desktop-sidecar.ts";
@@ -19,8 +20,9 @@ import { tmpDir } from "./helpers/tmp.ts";
 
 const execFileAsync = promisify(execFile);
 
-/** Prints what an entry sees, as JSON on stdout. */
+/** Prints what an entry sees, and which entry it is, as JSON on stdout. */
 const REPORTER = `console.log(JSON.stringify({
+  entry: import.meta.url,
   argv: process.argv.slice(1),
   execArgv: process.execArgv,
   dotenv: process.env.PURR_HELPER_TEST_DOTENV ?? null,
@@ -53,6 +55,7 @@ const fixture = async (t: TestContext): Promise<Fixture> => {
 };
 
 interface Report {
+  entry: string;
   argv: string[];
   execArgv: string[];
   dotenv: string | null;
@@ -62,6 +65,8 @@ interface Report {
 const isReport = (value: unknown): value is Report =>
   typeof value === "object" &&
   value !== null &&
+  "entry" in value &&
+  typeof value.entry === "string" &&
   "argv" in value &&
   Array.isArray(value.argv) &&
   "execArgv" in value &&
@@ -79,19 +84,23 @@ void test("purr-helper runs an installed launcher's command line: Bun's flags sk
   const cli = join(f.server, "cli.mjs");
   const report = await run(f, [
     "--no-env-file",
-    `--config=${join(f.server, "bunfig.toml")}`,
+    // A path may hold any byte but NUL, a newline included.
+    `--config=${join(f.server, "odd\ndir", "bunfig.toml")}`,
     "--use-system-ca",
     cli,
     "status",
     "--no-open",
   ]);
+  assert.equal(report.entry, pathToFileURL(cli).href);
   assert.deepEqual(report.argv, [cli, "status", "--no-open"]);
 });
 
 void test("purr-helper runs the desktop shell's command line, the entry alone", async (t) => {
   const f = await fixture(t);
   const entry = join(f.server, "desktopMain.mjs");
-  assert.deepEqual((await run(f, [entry])).argv, [entry]);
+  const report = await run(f, [entry]);
+  assert.equal(report.entry, pathToFileURL(entry).href);
+  assert.deepEqual(report.argv, [entry]);
 });
 
 void test("purr-helper reads neither the working directory's .env nor its bunfig.toml", async (t) => {
@@ -107,7 +116,7 @@ void test("purr-helper turns the system CA store on", async (t) => {
   assert.ok(report.execArgv.includes("--use-system-ca"), JSON.stringify(report.execArgv));
 });
 
-void test("purr-helper starts nothing but the two bundled entries", async (t) => {
+void test("purr-helper refuses a file not named like one of the two bundled entries", async (t) => {
   const f = await fixture(t);
   for (const args of [[], ["--use-system-ca"], [join(f.server, "other.mjs")]]) {
     await assert.rejects(

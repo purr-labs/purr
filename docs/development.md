@@ -92,7 +92,8 @@ downloads the official Bun binary (checked against the release's
 `SHASUMS256.txt`) and compiles `purr-helper` from it into
 `dist/desktop/sidecar/` (`scripts/build-desktop-sidecar.ts`): that Bun with
 its command-line tools trimmed away, around `bin/purr-helper.ts`, which starts
-`server/desktopMain.mjs` or `server/cli.mjs` from disk. The app ships the Bun that
+`server/desktopMain.mjs` or `server/cli.mjs` from disk. That build must run on
+exactly the Bun it ships, and refuses to run on any other. The app ships the Bun that
 `packageManager` in `package.json` names, the same one CI installs; to move
 to a new Bun, change that line (and `@types/bun` with
 `bun add -d @types/bun@<version>`). The "Update dependencies" workflow, run

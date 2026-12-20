@@ -692,9 +692,10 @@ they cover; purr itself is licensed under LICENSE.md (source) and EULA.md
     `Source: https://github.com/oven-sh/bun/tree/${bunTag}`,
     "Bun is shipped as purr-helper: the official Bun release executable, changed only " +
       "by `bun build --compile --trim`, which removes Bun's command-line tools and adds " +
-      "a small program that starts purr. purr's own code ships as separate files next to " +
-      "it and runs unchanged on a Bun built from the source linked below, including one " +
-      "relinked with modified LGPL-covered components. Bun is " +
+      "a small program that starts purr. purr's server, command-line and worker code ships " +
+      "as separate files next to it (server/*.mjs) and runs unchanged on a Bun built from " +
+      "the source linked below (`bun server/cli.mjs`), including one relinked with modified " +
+      "LGPL-covered components. Bun is " +
       "MIT-licensed and statically links LGPL-2 (JavaScriptCore/WebKit) and LGPL-2.1 " +
       "(tinycc) components; see the upstream source links and relinking instructions " +
       "below. For three years from your receipt of this distribution, PURR-LABS LTD " +
@@ -824,6 +825,13 @@ const assembleNotices = async (serverLicenses: LicenseEntry[]): Promise<void> =>
 };
 
 if (import.meta.main) {
+  // purr-helper must be compiled by the Bun it ships, checked before anything is built: an older
+  // Bun silently ignores `trim` (1.4.5 builds a 161 MB helper instead of an 89 MB one), and a
+  // compiled program is only meant to run on the Bun release that compiled it.
+  if (Bun.version !== BUN_VERSION)
+    throw new Error(
+      `run this build with Bun ${BUN_VERSION} (package.json packageManager), not ${Bun.version}`,
+    );
   const { values } = parseArgs({ options: { target: { type: "string" } } });
   const triple =
     values.target ??
