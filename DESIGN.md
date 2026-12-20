@@ -140,6 +140,7 @@ Mode defaults live in `web/src/styles/tokens.css` and each family's values in `w
 ### Neutral
 
 - **Diff canvas** (`--bg`) is the reading surface. All 34 combinations target at least 4.5:1 for text and syntax on context, added and removed lines, changed words, search results and occurrences. A solid underline marks search matches and a dotted underline marks symbol occurrences. The active search result uses plain text and an outline. Colorblind mode also distinguishes keywords and tags by weight and types by italics outside Markdown fences.
+- **Moved blocks** are framed at both ends with a thin `--accent` line; hovering one end brightens both. The frame never changes row height or row colours.
 - **Sunken Rail** (`--bg-sunken`): Receding structural ground for the left Navigator, Inspector backdrop, tab strip well, and hunk headers.
 - **Raised Surface** (`--bg-raised` / `--control-raised`): Floating sheets, popovers, hovercards, composer cards, and active segmented thumbs (`--control-raised` uses a 16% light mix in dark mode for crisp lift above `--control-bg` tracks).
 - **Primary and muted ink** (`--text`, `--text-muted`) must stay legible when selected rows and hover fills overlap. Mix colored badge fills against the canvas to keep their contrast predictable.

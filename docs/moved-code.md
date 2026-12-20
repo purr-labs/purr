@@ -5,6 +5,14 @@ review scope. Move markers appear in both unified and split diffs, including
 folder view. Detection considers all eligible changed files, even when a file is
 filtered out, reviewed, collapsed, or outside the viewport.
 
+## Seeing moves in the diff
+
+Each end of a move is framed with a thin accent-coloured line, in split, unified
+and folder view. The frame is drawn without changing row height, so nothing shifts
+when it appears. Hover either end and both ends brighten, so you can tell which
+two blocks belong together. Row colours are unchanged. **Compare** is still how you
+compare a move and mark it reviewed.
+
 ## Compare a move
 
 Choose **Compare** on a **Moved to** or **Moved from** marker. The dialog shows the
