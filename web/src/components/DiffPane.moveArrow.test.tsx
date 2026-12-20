@@ -195,7 +195,7 @@ describe("DiffPane move arrows", () => {
     ["RIGHT", 40],
   ];
 
-  it('split view: every row between the ends carries a through piece in lane 0, and the hunk header between them carries data-lanes-across="0"', () => {
+  it("split view: every row between the ends carries a through piece in lane 0, and the hunk header between them draws none", () => {
     renderDiffPaneWithMoves([sameFileMove], "split");
     expect(laneOf("LEFT", 11).getAttribute("data-lane0")).toBe("out-down");
     for (const [side, n] of between) {
@@ -204,16 +204,12 @@ describe("DiffPane move arrows", () => {
     expect(laneOf("RIGHT", 41).getAttribute("data-lane0")).toBe("in-down");
     expect(laneOf("LEFT", 10).hasAttribute("data-lane0")).toBe(false);
     expect(laneOf("RIGHT", 42).hasAttribute("data-lane0")).toBe(false);
-    // The second hunk's header sits between the ends: its one spanning cell draws lane 0.
+    // The second hunk's header sits between the ends, but it is sticky: a stroke on it would
+    // hang loose while it is stuck, so the arrow passes under it and the header draws nothing.
     const head = hunkHeadRow(/@@ -39,2 \+38,6 @@/);
-    // The header keeps its one full-width cell; a layer inside it draws the lane.
     expect(head.querySelectorAll(":scope > td")).toHaveLength(1);
-    const spanning = head.querySelector(":scope > td > [data-move-overlay]")!;
-    expect(spanning.getAttribute("data-lanes-across")).toBe("0");
-    expect(
-      spanning.querySelector('[data-move-piece="through"]')?.getAttribute("data-move-key"),
-    ).toBe("m-frame");
-    // The first hunk's header is above both ends: nothing crosses it.
+    expect(head.querySelector("[data-move-overlay], [data-move-piece]")).toBeNull();
+    // The first hunk's header is above both ends: nothing crosses it either.
     expect(hunkHeadRow(/@@ -9,5 \+9,2 @@/).querySelector("[data-lanes-across]")).toBeNull();
   });
 
@@ -269,11 +265,10 @@ describe("DiffPane move arrows", () => {
     const row = cellAt("LEFT", 12, "num").closest("tr")!;
     const cells = [...row.children];
     expect(cells.indexOf(laneOf("LEFT", 12))).toBe(cells.indexOf(cellAt("LEFT", 12, "code")) - 1);
-    // The hunk header between the ends gives the lane its own cell, drawing lane 0.
-    const headLane = hunkHeadRow(/@@ -39,2 \+38,6 @@/).querySelector(
-      ":scope > td > [data-move-overlay]",
-    );
-    expect(headLane?.getAttribute("data-lanes-across")).toBe("0");
+    // The hunk header between the ends draws no lane: the arrow passes under it.
+    expect(
+      hunkHeadRow(/@@ -39,2 \+38,6 @@/).querySelector("[data-move-overlay], [data-move-piece]"),
+    ).toBeNull();
     // Inside the frame, the lane cell carries the frame's edges across.
     expect(laneOf("LEFT", 10).getAttribute("data-move-frame")).toBe("top");
     expect(laneOf("LEFT", 12).getAttribute("data-move-frame")).toBe("bottom");

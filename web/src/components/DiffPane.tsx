@@ -5625,15 +5625,12 @@ const HunkHead = ({
   path,
   hideHeaderText,
   hunkId,
-  laneK,
 }: {
   hunk: DiffFile["hunks"][number];
   columns: number;
   path: string;
   hideHeaderText?: boolean;
   hunkId?: string;
-  /** The display row of the hunk's first line: the move arrows crossing into it pass here. */
-  laneK?: number;
 }): ReactNode => {
   const surface = useContext(DiffSurfaceContext);
   const isCommitSurface = surface.kind === "commit";
@@ -5666,8 +5663,9 @@ const HunkHead = ({
 
   return (
     <tr className={`hunk-head${hunk.synthetic ? " synthetic" : ""}`} data-hunk-head={hunkId}>
+      {/* No move lane here: a header is sticky, so an arrow passing it would leave a loose
+          stroke while it is stuck. The arrow passes under the opaque header instead. */}
       <td colSpan={columns}>
-        {laneK !== undefined && <LanesOverlay k={laneK} />}
         {totalChanged > 0 && (
           <span className="hunk-lead">
             <input
@@ -6707,14 +6705,7 @@ const UnifiedRows = memo(function UnifiedRows({
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
               targetAnchor={targetAnchor}
               head={
-                chunk.head ? (
-                  <HunkHead
-                    hunk={chunk.head}
-                    columns={totalCols}
-                    path={path}
-                    laneK={moveLane ? hunkStarts[chunk.hunkIndex] : undefined}
-                  />
-                ) : null
+                chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
               }
               render={() =>
                 chunk.rows.map((line, lineIndex) =>
@@ -7251,14 +7242,7 @@ const SplitRows = memo(function SplitRows({
               initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
               targetAnchor={targetAnchor}
               head={
-                chunk.head ? (
-                  <HunkHead
-                    hunk={chunk.head}
-                    columns={totalCols}
-                    path={path}
-                    laneK={hunkStarts[chunk.hunkIndex]}
-                  />
-                ) : null
+                chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
               }
               render={() =>
                 chunk.rows.map((pair, pairIndex) =>
