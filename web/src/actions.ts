@@ -1136,7 +1136,7 @@ export const activateBlamedCommit = (
   const { pr, activeCommit } = useUi.getState();
   if (!extra.standalone && !extra.nav && activeCommit === null && isPrRepo(pr, repoPath)) {
     const session = getSession();
-    if (session?.commits.some((commit) => commit.oid === oid)) {
+    if (session && sessionHasCommit(session, oid)) {
       useUi.setState({ blamePanelOpen: false, hoveredBlameOid: null });
       if (!extra.fromBlob && extra.focus) {
         const inScope = filesInScope(session, oid).find(
@@ -2498,7 +2498,7 @@ const canInstantUndo = (
       if (headRev > at) return false;
       const headId = session.identities?.head ?? "head";
       if (identities["head"] !== undefined && identities["head"] !== headId) return false;
-    } else if (session?.commits?.some((c) => c.oid === scope)) {
+    } else if (sessionHasCommit(session, scope)) {
       if (!session) return false;
       const commitRev = session.stamp?.revision ?? 0;
       if (commitRev > at) return false;
@@ -5411,7 +5411,7 @@ export const toggleFileHistory = (path: string): void => {
  */
 export const jumpToBlameCommit = (oid: string): void => {
   const session = getSession();
-  if (!session?.commits.some((commit) => commit.oid === oid)) return;
+  if (!sessionHasCommit(session, oid)) return;
   switchScope(oid);
 };
 
@@ -6081,7 +6081,7 @@ const threadScope = (thread: ReviewThreadPayload, session: SessionPayload | unde
     anchor?.side !== "RIGHT" ||
     anchor.rev === session?.head ||
     !first ||
-    !session?.commits.some((c) => c.oid === anchor.rev)
+    !sessionHasCommit(session, anchor.rev)
   ) {
     return "head";
   }

@@ -15,6 +15,7 @@ import {
   scopeCrumbLabel,
   rangeViewOf,
   scopeRevs,
+  sessionHasCommit,
   sinceScopeOf,
   type SessionWithRanges,
 } from "./scope.ts";
@@ -390,5 +391,15 @@ describe("scopeCrumbLabel", () => {
     const unknownOid = "1234567890abcdef";
     expect(scopeCrumbLabel(session, `since:${unknownOid}`)).toBe("Since my review · 1234567");
     expect(scopeCrumbLabel(session, unknownOid)).toBe(unknownOid);
+  });
+});
+
+describe("sessionHasCommit", () => {
+  it("is whether the session holds the commit, and no session yet holds none", () => {
+    const session = makeSession({ commits: [makeCommit({ oid: "a".repeat(40) })] });
+    expect(sessionHasCommit(session, "a".repeat(40))).toBe(true);
+    expect(sessionHasCommit(session, "b".repeat(40))).toBe(false);
+    expect(sessionHasCommit(undefined, "a".repeat(40))).toBe(false);
+    expect(sessionHasCommit(null, "a".repeat(40))).toBe(false);
   });
 });
