@@ -89,9 +89,11 @@ const onLaneClick = (event: MouseEvent<HTMLTableCellElement>, moves: readonly Co
   else jumpToMoveLocation(move.source, "LEFT", { split });
 };
 
+// A row holds at most one piece of each kind per lane (`buildLaneTable` dedupes), but a group's
+// arrow can end on a row its other arrow runs past: an in and a through in one lane.
 const pieceSpan = (piece: Exclude<LanePiece, Stub>): ReactNode => (
   <span
-    key={piece.lane}
+    key={`${piece.kind}-${piece.lane}`}
     aria-hidden="true"
     data-move-piece={piece.kind}
     data-dir={piece.dir}

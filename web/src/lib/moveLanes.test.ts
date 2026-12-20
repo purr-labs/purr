@@ -139,6 +139,22 @@ describe("buildLaneTable", () => {
     expect(t.across(2)).toEqual([0]);
   });
 
+  it("draws a group's shared stretch once: no row repeats a piece", () => {
+    // One source (row 0) copied to rows 4 and 8: both pairs leave row 0 and run down to row 4.
+    const rows = rowsWith(10, { 0: 1 }, { 4: 11, 8: 12 });
+    const moves = [
+      mv("m1", [1, 1], [11, 11], { groupId: "g" }),
+      mv("m2", [1, 1], [12, 12], { groupId: "g" }),
+    ];
+    const t = buildLaneTable(rows, moves, PATHS);
+    const piece = (kind: "out" | "in" | "through") => ({ lane: 0, kind, dir: "down", key: "g" });
+    expect(t.pieces(0)).toEqual([piece("out")]);
+    for (const k of [1, 2, 3]) expect(t.pieces(k), `row ${k}`).toEqual([piece("through")]);
+    expect(t.pieces(4)).toEqual([piece("in"), piece("through")]);
+    for (const k of [5, 6, 7]) expect(t.pieces(k), `row ${k}`).toEqual([piece("through")]);
+    expect(t.pieces(8)).toEqual([piece("in")]);
+  });
+
   it("stubs a move whose other end is in another file with dir away and path:line", () => {
     const rows = rowsWith(5, { 2: 20 }, {});
     const m = mv("m", [20, 20], [70, 70], {}, ["a.ts", "b.ts"]);

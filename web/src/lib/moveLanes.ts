@@ -104,6 +104,15 @@ export const buildLaneTable = (
 
   const pieces: LanePiece[][] = rows.map(() => []);
   const crossing: Set<number>[] = Array.from({ length: rows.length + 1 }, () => new Set());
+  // A group's pairs share a key and lane, so where they overlap (a shared source row, the run
+  // down to the nearer target) they would draw the same piece twice: keep the first.
+  const placed = new Set<string>();
+  const place = (at: number, piece: LanePiece, id: string): void => {
+    const slot = `${at}\0${piece.kind}\0${piece.lane}\0${piece.key}\0${id}`;
+    if (placed.has(slot)) return;
+    placed.add(slot);
+    pieces[at]!.push(piece);
+  };
   const stub = (
     r: Resolved,
     end: "source" | "target",
@@ -111,15 +120,11 @@ export const buildLaneTable = (
     dir: "down" | "up" | "away",
     label: string,
   ) =>
-    pieces[at]!.push({
-      lane: null,
-      kind: "stub",
-      dir,
-      key: moveFrameKey(r.move),
-      move: r.move,
-      end,
-      label,
-    });
+    place(
+      at,
+      { lane: null, kind: "stub", dir, key: moveFrameKey(r.move), move: r.move, end, label },
+      `${end}\0${label}`,
+    );
 
   for (const r of resolved) {
     const { move, source, target } = r;
@@ -133,11 +138,11 @@ export const buildLaneTable = (
         stub(r, "target", target, dir === "down" ? "up" : "down", `line ${move.source.startLine}`);
         continue;
       }
-      pieces[source]!.push({ lane, kind: "out", dir, key });
-      pieces[target]!.push({ lane, kind: "in", dir, key });
+      place(source, { lane, kind: "out", dir, key }, "");
+      place(target, { lane, kind: "in", dir, key }, "");
       const lo = Math.min(source, target);
       const hi = Math.max(source, target);
-      for (let k = lo + 1; k < hi; k++) pieces[k]!.push({ lane, kind: "through", dir, key });
+      for (let k = lo + 1; k < hi; k++) place(k, { lane, kind: "through", dir, key }, "");
       for (let k = lo + 1; k <= hi; k++) crossing[k]!.add(lane);
       continue;
     }

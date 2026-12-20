@@ -33,7 +33,7 @@ const away: CodeMove = {
   target: { path: "src/other.ts", startLine: 40, endLine: 44 },
 };
 
-const harness = (moves: CodeMove[]) => {
+const harness = (moves: CodeMove[], laneRows: readonly LaneRow[] = rows) => {
   const fileMoves: FileMoves = {
     sources: new Map(),
     targets: new Map(),
@@ -43,7 +43,7 @@ const harness = (moves: CodeMove[]) => {
     frames: { source: new Map(), target: new Map() },
     paths: { source: "a.ts", target: "a.ts" },
   };
-  const lanes = laneTableFor(() => rows, fileMoves);
+  const lanes = laneTableFor(() => laneRows, fileMoves);
   return ({ children }: { children: ReactNode }): ReactNode => (
     <MoveContext.Provider value={{ fileMoves, onCompare: vi.fn(), base: "b", head: "h" }}>
       <MoveLanesContext.Provider value={lanes}>
@@ -57,8 +57,8 @@ const harness = (moves: CodeMove[]) => {
   );
 };
 
-const laneAt = (k: number, moves: CodeMove[]): Element => {
-  render(<MoveLaneCell k={k} />, { wrapper: harness(moves) });
+const laneAt = (k: number, moves: CodeMove[], laneRows?: readonly LaneRow[]): Element => {
+  render(<MoveLaneCell k={k} />, { wrapper: harness(moves, laneRows) });
   return document.querySelector("td[data-move-lane]")!;
 };
 
@@ -97,6 +97,23 @@ describe("MoveLaneCell", () => {
     expect(lane.hasAttribute("aria-hidden")).toBe(false);
     fireEvent.click(stub);
     expect(jump).toHaveBeenCalledWith(away.target, "RIGHT", { split: false });
+  });
+
+  it("draws a group's arrow ending on a row the group's other arrow runs past, both pieces, no key clash", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    // One source (k0) copied to k1 and k2: k1 is the first copy's in and the second's through.
+    const copy = (id: string, line: number): CodeMove => ({
+      id,
+      kind: "exact",
+      groupId: "g",
+      source: { path: "a.ts", startLine: 2, endLine: 2 },
+      target: { path: "a.ts", startLine: line, endLine: line },
+    });
+    const lane = laneAt(1, [copy("c1", 5), copy("c2", 6)], [del(2), add(5), add(6)].map(row));
+    expect(
+      [...lane.querySelectorAll("[data-move-piece]")].map((p) => p.getAttribute("data-move-piece")),
+    ).toEqual(["in", "through"]);
+    expect(error).not.toHaveBeenCalled();
   });
 
   it("renders a bare lane cell with no moves", () => {
