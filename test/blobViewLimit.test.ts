@@ -17,7 +17,7 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { fileBlobAt, MAX_BLOB_VIEW_BYTES } from "../src/git.ts";
+import { fileBlobAt, MAX_BLOB_VIEW_BYTES, setGitLauncherForTests } from "../src/git.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { createHighlightSides } from "../src/highlightSides.ts";
 
@@ -171,6 +171,65 @@ void test("the file view refuses a file past MAX_BLOB_VIEW_BYTES: GET blob and b
     assert.equal(shown.size, MAX_BLOB_VIEW_BYTES);
     assert.equal(shown.content.length, MAX_BLOB_VIEW_BYTES);
     assert.equal(shown.totalLines, shown.lines.length);
+
+    // Context lines of a too-large file: streamed, never read whole. No `git show` of the
+    // file, and every blob read is stopped before its end.
+    const launches: { args: string[]; killed: () => boolean }[] = [];
+    const restore = setGitLauncherForTests((launcher) => ({
+      spawn: (args, options) => {
+        const child = launcher.spawn(args, options);
+        let killed = false;
+        const kill = child.kill.bind(child);
+        child.kill = (signal?: NodeJS.Signals | number) => {
+          killed = true;
+          return kill(signal);
+        };
+        launches.push({ args, killed: () => killed });
+        return child;
+      },
+      execFile: (args, options) => {
+        launches.push({ args, killed: () => false });
+        return launcher.execFile(args, options);
+      },
+    }));
+    try {
+      const lines = await fetch(`${prefix}/lines?path=big.txt&rev=${headOid}&from=2&to=3`);
+      assert.equal(lines.status, 200, `${route} GET lines of a too-large file`);
+      const line = textOf(64).slice(0, -1);
+      assert.deepEqual(
+        await json(lines),
+        { rev: headOid, path: "big.txt", from: 2, to: 3, lines: [line, line] },
+        `${route} GET lines: the range, from a too-large file`,
+      );
+      const pastEnd = await json<{ from: number; to: number; lines: string[] }>(
+        await fetch(`${prefix}/lines?path=big.txt&rev=${headOid}&from=900000&to=900001`),
+      );
+      assert.deepEqual(
+        [pastEnd.from, pastEnd.to, pastEnd.lines],
+        [900000, 899999, []],
+        `${route} GET lines past the end of a too-large file`,
+      );
+    } finally {
+      restore();
+    }
+    assert.ok(
+      !launches.some(({ args }) => args.includes("show")),
+      `${route} GET lines never shows a too-large file whole`,
+    );
+    const blobReads = launches.filter(
+      ({ args }) => args.includes("cat-file") && args.includes("blob"),
+    );
+    assert.ok(blobReads.length > 0, `${route} GET lines streams the blob`);
+    assert.ok(
+      blobReads.slice(0, 1).every(({ killed }) => killed()),
+      `${route} GET lines stops reading after the range`,
+    );
+
+    // Under the limit, the lines route answers as before.
+    const edgeLines = await fetch(`${prefix}/lines?path=edge.txt&rev=${headOid}&from=1&to=2`);
+    assert.equal(edgeLines.status, 200);
+    const edgeLine = textOf(64).slice(0, -1);
+    assert.deepEqual((await json<{ lines: string[] }>(edgeLines)).lines, [edgeLine, edgeLine]);
 
     const blameAll = await fetch(`${prefix}/blame?path=big.txt&rev=${headOid}&all=true`);
     assert.equal(blameAll.status, 400, `${route} blame all refuses a too-large file`);

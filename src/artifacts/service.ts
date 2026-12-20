@@ -18,7 +18,7 @@ import type {
   ProviderArtifact,
 } from "../providers/operations.ts";
 import { ArtifactVersionGoneError } from "./errors.ts";
-import { artifactFingerprint, artifactListKey } from "./identity.ts";
+import { artifactBodyBytes, artifactFingerprint, artifactListKey } from "./identity.ts";
 import { loadArtifactList, type LoadedList } from "./load.ts";
 import { createArtifactStore, type ArtifactStore } from "./store.ts";
 import { summarize, type RelationContext } from "./summaries.ts";
@@ -193,7 +193,7 @@ export const createArtifactService = (deps: {
       // A fingerprint names one artifact's version: under another key it is not this one's.
       if (artifact === undefined || artifact.id !== key) throw new ArtifactVersionGoneError();
       const version = await versionOf(ops, artifact, fingerprint, account);
-      const tooLarge = Buffer.byteLength(artifact.body) > MAX_ARTIFACT_BODY_BYTES;
+      const tooLarge = artifactBodyBytes(artifact) > MAX_ARTIFACT_BODY_BYTES;
       const head = { key, fingerprint, version, tooLarge };
       if (artifact.format === "markdown") {
         return { ...head, format: "markdown", body: tooLarge ? null : artifact.body };

@@ -214,9 +214,10 @@ const parsePnpmWorkspace = (
 
 /** Builds the policy from the config files found for one manifest, nearest directory first. */
 export const registryPolicy = (
-  files: readonly { name: string; text: string }[],
+  /** Each config's text, or null for one too large to read (it can't vouch for a registry). */
+  files: readonly { name: string; text: string | null }[],
 ): RegistryPolicy => {
-  const nearestByKind = new Map<string, string>();
+  const nearestByKind = new Map<string, string | null>();
   for (const f of files) {
     const kind = getKind(f.name);
     if (kind && !nearestByKind.has(kind)) {
@@ -228,6 +229,11 @@ export const registryPolicy = (
   const privateScopes = new Set<string>();
 
   for (const [kind, text] of nearestByKind) {
+    // Unread, like unparseable: nothing it says is known, so nothing is public.
+    if (text === null) {
+      allPrivate = true;
+      continue;
+    }
     let parsed: { topLevelRegistry?: string; scopes: Map<string, string> };
     try {
       switch (kind) {

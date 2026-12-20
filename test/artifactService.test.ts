@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { AccountChangedError, SignedOutError } from "../src/account/account.ts";
 import { createDisposerScope, type CacheAccount } from "../src/cache.ts";
 import { ArtifactVersionGoneError } from "../src/artifacts/errors.ts";
+import { MAX_ARTIFACT_BODY_BYTES } from "@purr/api-types";
 import { artifactFingerprint } from "../src/artifacts/identity.ts";
 import { createArtifactService } from "../src/artifacts/service.ts";
 import { createArtifactStore, type ArtifactStore } from "../src/artifacts/store.ts";
@@ -287,4 +288,37 @@ void test("content: a version recovery just read is served even when the next pa
   // The bound held: the commit page was evicted.
   assert.equal(store.byFingerprint(PR_A, fingerprint), undefined);
   assert.equal(content.format === "html" && content.source, requested.body);
+});
+
+void test("content: a stored version over the served limit answers tooLarge, with nothing to serve", async (t) => {
+  const { service } = serviceOf(t, createArtifactStore());
+  const big = art({ id: "77", body: "x".repeat(MAX_ARTIFACT_BODY_BYTES + 1) });
+  const md = art({ id: "78", format: "markdown", body: "y".repeat(MAX_ARTIFACT_BODY_BYTES + 1) });
+  const ops = opsOf(() => [big, md]);
+  await service.scoped(ops, PR_A, ctx("a".repeat(40)));
+  const html = await service.content(
+    ops,
+    PR_A,
+    ctx("a".repeat(40)),
+    "77",
+    artifactFingerprint(big),
+    mint,
+  );
+  assert.equal(html.tooLarge, true);
+  assert.ok(html.format === "html");
+  assert.equal(html.source, null);
+  assert.equal(html.previewToken, null);
+  const markdown = await service.content(
+    ops,
+    PR_A,
+    ctx("a".repeat(40)),
+    "78",
+    artifactFingerprint(md),
+    mint,
+  );
+  assert.equal(markdown.tooLarge, true);
+  assert.ok(markdown.format === "markdown");
+  assert.equal(markdown.body, null);
+  // The frame route is handed no body to serve.
+  assert.equal(service.body(PR_A, artifactFingerprint(big))?.body, "");
 });

@@ -4,6 +4,14 @@ import type { ArtifactSelection, ProviderArtifact } from "../providers/operation
 /** SHA-256 hex of an artifact body. */
 export const bodyHash = (body: string): string => createHash("sha256").update(body).digest("hex");
 
+/** The SHA-256 hex of an artifact's body, held or omitted by the store. */
+export const artifactBodyHash = (a: ProviderArtifact): string =>
+  a.omittedBody?.hash ?? bodyHash(a.body);
+
+/** The UTF-8 size of an artifact's body, held or omitted by the store. */
+export const artifactBodyBytes = (a: ProviderArtifact): number =>
+  a.omittedBody?.bytes ?? Buffer.byteLength(a.body);
+
 /**
  * Content identity of one published version. `updated_at` alone is not
  * enough: Review guide v2 and v3 share a timestamp with different bodies.
@@ -11,7 +19,7 @@ export const bodyHash = (body: string): string => createHash("sha256").update(bo
  */
 export const artifactFingerprint = (a: ProviderArtifact): string =>
   createHash("sha256")
-    .update(JSON.stringify([a.id, a.updatedAt, a.commitOid, a.format, a.name, bodyHash(a.body)]))
+    .update(JSON.stringify([a.id, a.updatedAt, a.commitOid, a.format, a.name, artifactBodyHash(a)]))
     .digest("base64url")
     .slice(0, 22);
 
@@ -20,14 +28,14 @@ export const artifactFingerprint = (a: ProviderArtifact): string =>
  * need of the body (its fingerprint and UTF-8 size). Bodies live only in the artifact store, the
  * single owner of body bytes, so its byte bound is the bound on every body held (spec §5.3).
  */
-export type ListedArtifact = Omit<ProviderArtifact, "body"> & {
+export type ListedArtifact = Omit<ProviderArtifact, "body" | "omittedBody"> & {
   readonly fingerprint: string;
   readonly size: number;
 };
 
 export const listedArtifact = (a: ProviderArtifact): ListedArtifact => {
-  const { body, ...meta } = a;
-  return { ...meta, fingerprint: artifactFingerprint(a), size: Buffer.byteLength(body) };
+  const { body: _body, omittedBody: _omitted, ...meta } = a;
+  return { ...meta, fingerprint: artifactFingerprint(a), size: artifactBodyBytes(a) };
 };
 
 /**

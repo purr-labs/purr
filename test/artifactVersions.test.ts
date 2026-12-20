@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ARTIFACT_HISTORY_PAGE_CAP, resolveVersionNumber } from "../src/artifacts/versions.ts";
+import { bodyHash } from "../src/artifacts/identity.ts";
 import type { ProviderArtifact, ProviderArtifactVersion } from "../src/providers/operations.ts";
 
 const C1 = "198e71ce2327f6a36b6701f9bce1c1206907bf0f";
@@ -107,4 +108,10 @@ void test("history errors propagate", async () => {
     },
   };
   await assert.rejects(resolveVersionNumber(ops, artifact()), /boom/);
+});
+
+void test("a stored version whose body was omitted still resolves by its hash", async () => {
+  const h = history([[ver(3, "three"), ver(2, "two")]]);
+  const omitted = artifact({ body: "", omittedBody: { bytes: 3, hash: bodyHash("two") } });
+  assert.equal(await resolveVersionNumber(h.ops, omitted), 2);
 });

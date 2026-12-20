@@ -14,10 +14,13 @@
  * bound: 64 MB across pages, plus the newest page, which is always kept whole,
  * so its artifacts stay readable and HTML previews can be served. A page holds
  * at most 100 bodies. Bodies are interned by fingerprint: a body on several
- * pages is held and counted once.
+ * pages is held and counted once. A body over `MAX_ARTIFACT_BODY_BYTES` is
+ * never served, so it is not held: its version keeps its size and hash
+ * (`omittedBody`), and a page is bounded by 100 × that limit.
  */
+import { MAX_ARTIFACT_BODY_BYTES } from "@purr/api-types";
 import type { ProviderArtifact } from "../providers/operations.ts";
-import { artifactFingerprint, isArtifactPageOf } from "./identity.ts";
+import { artifactFingerprint, bodyHash, isArtifactPageOf } from "./identity.ts";
 
 export const ARTIFACT_STORE_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -41,11 +44,14 @@ export interface ArtifactStore {
 }
 
 interface Body {
+  /** "" when omitted. */
   readonly body: string;
+  /** Bytes counted against the bound: the body's, or 0 when omitted. */
   readonly bytes: number;
+  readonly omitted: ProviderArtifact["omittedBody"];
   refs: number;
 }
-type Meta = Omit<ProviderArtifact, "body">;
+type Meta = Omit<ProviderArtifact, "body" | "omittedBody">;
 interface Held {
   readonly validator: string | null;
   readonly hasNext: boolean;
@@ -76,10 +82,19 @@ export const createArtifactStore = (o: { maxBytes?: number } = {}): ArtifactStor
     }
   };
 
-  const build = (row: Held["rows"][number]): ProviderArtifact => ({
-    ...row.meta,
-    body: bodies.get(row.fingerprint)!.body,
-  });
+  const build = (row: Held["rows"][number]): ProviderArtifact => {
+    const { body, omitted } = bodies.get(row.fingerprint)!;
+    return omitted ? { ...row.meta, body, omittedBody: omitted } : { ...row.meta, body };
+  };
+
+  /** What the store keeps of `item`'s body: whole, or its size and hash past the served limit. */
+  const bodyOf = (item: ProviderArtifact): Body => {
+    if (item.omittedBody) return { body: "", bytes: 0, omitted: item.omittedBody, refs: 1 };
+    const bytes = Buffer.byteLength(item.body);
+    return bytes > MAX_ARTIFACT_BODY_BYTES
+      ? { body: "", bytes: 0, omitted: { bytes, hash: bodyHash(item.body) }, refs: 1 }
+      : { body: item.body, bytes, omitted: undefined, refs: 1 };
+  };
 
   return {
     page(pageKey) {
@@ -96,16 +111,16 @@ export const createArtifactStore = (o: { maxBytes?: number } = {}): ArtifactStor
         pages.delete(pageKey);
       }
       const rows = page.items.map((item) => {
-        const { body, ...meta } = item;
+        const { body: _body, omittedBody: _omitted, ...meta } = item;
         const fingerprint = artifactFingerprint(item);
         const metaBytes = Buffer.byteLength(JSON.stringify(meta));
         total += metaBytes;
         const entry = bodies.get(fingerprint);
         if (entry) entry.refs++;
         else {
-          const bytes = Buffer.byteLength(body);
-          bodies.set(fingerprint, { body, bytes, refs: 1 });
-          total += bytes;
+          const held = bodyOf(item);
+          bodies.set(fingerprint, held);
+          total += held.bytes;
         }
         return { fingerprint, meta, metaBytes };
       });

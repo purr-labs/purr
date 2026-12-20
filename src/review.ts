@@ -2718,8 +2718,38 @@ export const sliceBlobLines = (
 };
 
 /**
+ * What the lines routes read for `path` at `rev`: the whole file's line array
+ * (empty for a file absent there) when it is within the file view's limit,
+ * else only the requested range, streamed (`git.blobLinesInRange`), so a
+ * file past the limit is never held whole. Rejects with
+ * `git.BlobRangeTooLargeError` for a range whose own text passes the limit.
+ */
+export const readBlobLines = async (
+  dir: string,
+  options: BlobLinesOptions,
+): Promise<{ whole: string[] } | { range: BlobLinesPayload }> => {
+  const sized = await git.viewableBlobAt(options.rev, options.path, dir);
+  if (sized === null) return { whole: [] };
+  if (!sized.tooLarge) {
+    return { whole: git.blobLineArray((await git.blobContentOrNull(sized.oid, dir)) ?? "") };
+  }
+  const lines = await git.blobLinesInRange(sized.oid, options.from, options.to, dir);
+  return {
+    range: {
+      rev: options.rev,
+      path: options.path,
+      from: options.from,
+      to: options.from + lines.length - 1,
+      lines,
+    },
+  };
+};
+
+/**
  * The GET .../lines route: lines `from..to` of `path` at `rev`, `to` clipped
  * to the file's last line (empty past the end, or for a file absent there).
+ * A file within the view's limit is read once and cached per blob; one past
+ * it answers each range by streaming, uncached.
  */
 export const blobLinesFor = async (
   session: Session,
@@ -2730,7 +2760,9 @@ export const blobLinesFor = async (
   const key = `${options.rev}\x1f${options.path}`;
   let all = cache.peek(session, key)?.value;
   if (!all) {
-    all = git.blobLineArray(await git.fileContentAt(options.rev, options.path, session.dir));
+    const read = await readBlobLines(session.dir, options);
+    if ("range" in read) return read.range;
+    all = read.whole;
     // Empty from a revision whose object is gone (a pruned since baseline) is
     // not "absent file": left uncached, like `lineMapFor`'s absent.
     if (all.length > 0 || (await revsPresent(session, options.rev))) {
