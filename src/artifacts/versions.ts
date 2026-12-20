@@ -1,5 +1,5 @@
 import type { ChangeOperations, ProviderArtifact } from "../providers/operations.ts";
-import { bodyHash } from "./identity.ts";
+import { artifactBodyHash, bodyHash } from "./identity.ts";
 
 /** History pages read before giving up on finding a version's number. */
 export const ARTIFACT_HISTORY_PAGE_CAP = 10;
@@ -17,7 +17,7 @@ export const resolveVersionNumber = async (
   cap: number = ARTIFACT_HISTORY_PAGE_CAP,
 ): Promise<number | null> => {
   if (artifact.number === null) return null;
-  const hash = bodyHash(artifact.body);
+  const hash = artifactBodyHash(artifact);
   for (let page = 1; page <= cap; page++) {
     const { versions, hasNext } = await ops.artifactHistoryPage(artifact.number, page);
     const match = versions.find(

@@ -468,6 +468,12 @@ export interface ProviderArtifact {
   readonly format: ArtifactFormat;
   readonly name: string;
   readonly body: string;
+  /**
+   * Set when the artifact store kept this version without its body (one over
+   * `MAX_ARTIFACT_BODY_BYTES`, never served): `body` is then "", and these are the body's UTF-8
+   * size and SHA-256 hex. Read through `artifactBodyBytes` / `artifactBodyHash`.
+   */
+  readonly omittedBody?: { readonly bytes: number; readonly hash: string };
   readonly commitOid: string | null;
   readonly creator: ArtifactActor | null;
   readonly updatedBy: ArtifactActor | null;

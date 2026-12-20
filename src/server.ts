@@ -8682,7 +8682,9 @@ export const startServer = async ({
     // Looked up in the token's own change only: another PR's version is "expired", like an
     // evicted one, and never says it exists elsewhere.
     const stored = artifacts.body(named.change, named.fingerprint);
-    if (stored === undefined || stored.id !== named.key) {
+    // An omitted body (over the served limit) is never minted a token; were one asked for, it
+    // answers as gone rather than as an empty document.
+    if (stored === undefined || stored.id !== named.key || stored.omittedBody !== undefined) {
       res.writeHead(410, { "content-type": "text/html; charset=utf-8", ...ARTIFACT_FRAME_HEADERS });
       res.end(ARTIFACT_FRAME_EXPIRED_HTML);
       return;

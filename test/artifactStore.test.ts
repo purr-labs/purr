@@ -7,7 +7,9 @@ import {
   artifactPageKey,
   bodyHash,
   isArtifactPageOf,
+  listedArtifact,
 } from "../src/artifacts/identity.ts";
+import { MAX_ARTIFACT_BODY_BYTES } from "@purr/api-types";
 import { createArtifactStore, type StoredPage } from "../src/artifacts/store.ts";
 
 const art = (over: Partial<ProviderArtifact> = {}): ProviderArtifact => ({
@@ -138,4 +140,35 @@ void test("a PR's pages are told apart exactly, never by a bare prefix", () => {
   assert.equal(isArtifactPageOf(longer, "x"), false);
   assert.equal(isArtifactPageOf(artifactPageKey(list, 1), "x|commit:abc"), false);
   assert.equal(isArtifactPageOf(artifactPageKey(list, 1), "y"), false);
+});
+
+void test("a body over the served limit is not held: metadata, size and hash only", () => {
+  const store = createArtifactStore();
+  const big = art({ body: "x".repeat(MAX_ARTIFACT_BODY_BYTES + 1) });
+  store.putPage(pk("big"), page([big]));
+  assert.equal(store.bytes(), meta(big));
+  const [held] = store.page(pk("big"))!.items;
+  assert.equal(held!.body, "");
+  assert.deepEqual(held!.omittedBody, {
+    bytes: MAX_ARTIFACT_BODY_BYTES + 1,
+    hash: bodyHash(big.body),
+  });
+  // Its identity and listed size are the original's.
+  assert.equal(artifactFingerprint(held!), artifactFingerprint(big));
+  assert.equal(
+    store.byFingerprint(PR, artifactFingerprint(big))?.omittedBody?.bytes,
+    MAX_ARTIFACT_BODY_BYTES + 1,
+  );
+  assert.equal(listedArtifact(held!).size, MAX_ARTIFACT_BODY_BYTES + 1);
+  assert.equal(listedArtifact(held!).fingerprint, listedArtifact(big).fingerprint);
+});
+
+void test("a body exactly at the served limit is held whole", () => {
+  const store = createArtifactStore();
+  const atLimit = art({ body: "x".repeat(MAX_ARTIFACT_BODY_BYTES) });
+  store.putPage(pk("at"), page([atLimit]));
+  assert.equal(store.bytes(), meta(atLimit) + MAX_ARTIFACT_BODY_BYTES);
+  const [held] = store.page(pk("at"))!.items;
+  assert.equal(held!.body, atLimit.body);
+  assert.equal(held!.omittedBody, undefined);
 });
