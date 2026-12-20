@@ -214,17 +214,23 @@ class FakeDockviewApi {
 
 let latestApi: FakeDockviewApi | undefined;
 
-vi.mock("dockview-react", () => ({
-  DockviewReact: ({
-    onReady,
-  }: {
-    onReady: (event: { api: FakeDockviewApi }) => void;
-  }): ReactNode => {
-    latestApi ??= new FakeDockviewApi();
-    onReady({ api: latestApi });
-    return null;
-  },
-}));
+// Announced from an effect, once per instance, as dockview-react does: never during render.
+vi.mock("dockview-react", async () => {
+  const { useEffect } = await import("react");
+  return {
+    DockviewReact: ({
+      onReady,
+    }: {
+      onReady: (event: { api: FakeDockviewApi }) => void;
+    }): ReactNode => {
+      useEffect(() => {
+        latestApi ??= new FakeDockviewApi();
+        onReady({ api: latestApi });
+      }, [onReady]);
+      return null;
+    },
+  };
+});
 
 // Imported after the mock so PrDock picks up the faked `dockview-react`.
 const { PrDock, PrDockTab } = await import("./PrDock.tsx");

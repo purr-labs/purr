@@ -477,14 +477,14 @@ const updateHeaders = (api: DockviewApi): void => {
  * Lays a fresh dockview out from the store's layout for `prKey`: the saved geometry when it
  * describes the same panel set, else the panels left to right. Once per dockview (`onReady`).
  */
-const seedDock = (api: DockviewApi, prKey: string): void => {
+const seedDock = (api: DockviewApi, prKey: string): PanelLayout => {
   const layout = useUi.getState().panels;
   const saved = readPr(prKey).layout ?? null;
   if (saved?.dock && sameIds(saved.panels, layout.panels)) {
     try {
       api.fromJSON(saved.dock);
       updateHeaders(api);
-      return;
+      return layout;
     } catch {
       // Laid out afresh below.
     }
@@ -502,14 +502,15 @@ const seedDock = (api: DockviewApi, prKey: string): void => {
   const active = api.getPanel(layout.active);
   if (active) activateDockPanel(active);
   updateHeaders(api);
+  return layout;
 };
 
 /**
  * Keeps `api`'s dock and the store in step for `prKey` (store → dock: a subscription reconciles;
- * dock → store: dockview's events) and saves its layout as it changes. Returns the disconnect,
- * which saves once more.
+ * dock → store: dockview's events) and saves its layout as it changes, from `seeded`, the layout
+ * the dock was laid out from. Returns the disconnect, which saves once more.
  */
-const connectDock = (api: DockviewApi, prKey: string): (() => void) => {
+const connectDock = (api: DockviewApi, prKey: string, seeded: PanelLayout): (() => void) => {
   // Only act while this PR is still the active tab: dockview can emit
   // events while being disposed after a tab switch, and two PRs' saved
   // layouts may even reuse panel ids.
@@ -595,6 +596,9 @@ const connectDock = (api: DockviewApi, prKey: string): (() => void) => {
 
   updateHeaderVisibility();
   reconcile();
+  // The store moved on while the dock was being connected (an app mount effect applying a deep
+  // link's file): the dock has caught up, and its layout is saved as any change's is.
+  if (useUi.getState().panels !== seeded) schedulePersist();
 
   const disposables = [
     api.onDidActivePanelChange(({ panel }) => {
@@ -633,15 +637,14 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
   // The dockview, once it is ready. dockview-react keeps one across an effect cleanup that is no
   // unmount (StrictMode's replay), calling `onReady` once: what connects it to the store lives in
   // the effect below, so each replay connects it again.
-  const [api, setApi] = useState<DockviewApi | null>(null);
+  const [dock, setDock] = useState<{ api: DockviewApi; seeded: PanelLayout } | null>(null);
   const onReady = useCallback(
     (event: DockviewReadyEvent) => {
-      seedDock(event.api, prKey);
-      setApi(event.api);
+      setDock({ api: event.api, seeded: seedDock(event.api, prKey) });
     },
     [prKey],
   );
-  useEffect(() => (api ? connectDock(api, prKey) : undefined), [api, prKey]);
+  useEffect(() => (dock ? connectDock(dock.api, prKey, dock.seeded) : undefined), [dock, prKey]);
 
   return (
     <DockviewReact

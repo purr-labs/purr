@@ -6,12 +6,12 @@
 // opened afterwards never reached the dock.
 //
 // Driven against the REAL dockview-react (like PrDock.activation.test.tsx), with the panes stubbed.
-import { StrictMode, type ReactNode } from "react";
+import { StrictMode, useEffect, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
-import { closePanelById, openSplitPanel, useUi } from "../store.ts";
+import { closePanelById, openSplitPanel, setActivePanelPath, useUi } from "../store.ts";
 import { initialLayout } from "../lib/panels.ts";
 import { readPr } from "../lib/uiState.ts";
 
@@ -67,4 +67,39 @@ describe("the dock under StrictMode", () => {
     view.unmount();
     expect(readPr(pr.locator).layout?.panels.map((panel) => panel.id)).toEqual([first]);
   });
+
+  // A deep link's file, applied by the app's own mount effect: after the dock is laid out from
+  // the saved layout, before it is connected to the store. The dock catches up, and so must the
+  // saved layout, with no further gesture to save it.
+  it.each([
+    ["under StrictMode", true],
+    ["without it", false],
+  ])(
+    "saves a layout the store changed while the dock was being connected (%s)",
+    async (_, strict) => {
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe(): void {}
+          unobserve(): void {}
+          disconnect(): void {}
+        },
+      );
+      resetUi({ pr, panels: initialLayout("a.ts"), booted: true });
+      const AppliesDeepLink = ({ children }: { children: ReactNode }): ReactNode => {
+        useEffect(() => setActivePanelPath("b.ts"), []);
+        return children;
+      };
+      const dock = (
+        <AppliesDeepLink>
+          <PrDock prKey={pr.locator} />
+        </AppliesDeepLink>
+      );
+      render(strict ? <StrictMode>{dock}</StrictMode> : dock);
+      expect(useUi.getState().panels.panels.map((panel) => panel.path)).toEqual(["b.ts"]);
+      await waitFor(() =>
+        expect(readPr(pr.locator).layout?.panels.map((panel) => panel.path)).toEqual(["b.ts"]),
+      );
+    },
+  );
 });
