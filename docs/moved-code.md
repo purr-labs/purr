@@ -13,6 +13,22 @@ shifts when it appears. Hover either end and both ends' frames thicken, so you c
 tell which two blocks belong together. Row colours are unchanged. **Compare** is still how you
 compare a move and mark it reviewed.
 
+A narrow lane column sits between the two sides in split view, and between the line
+numbers and the code in unified view. It is present in every file changed on both
+sides (not in wholly added or deleted files), so nothing shifts when moves arrive.
+
+- **Arrows:** when both ends of a move are in the same file, a right-angled arrow
+  runs in the lane from the middle of the source block to the middle of the target
+  block, passing over headers, banners and comments in between.
+- **Overlap:** up to 3 arrows run side by side. When more overlap, the extra moves
+  show short labels (stubs) at their ends instead of a line.
+- **Stubs:** when the other end is in another file, or outside the loaded part of
+  the diff, the end shows a stub naming it, such as `↓ line 212` or
+  `→ src/other.ts:40`.
+- **Jumping:** click a stub, or an arrow's start or end, to go to the other end.
+- **Hover:** hovering a move's frame or its arrow brightens both ends and the arrow,
+  and dims other arrows.
+
 ## Compare a move
 
 Choose **Compare** on a **Moved to** or **Moved from** marker. The dialog shows the
