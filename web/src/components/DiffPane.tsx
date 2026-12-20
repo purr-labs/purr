@@ -8280,6 +8280,7 @@ const DiffFileContent = ({
   marksPayload,
   moveContextValue,
   banner,
+  blameNote,
   moveStatusBanner,
   fileThreads,
   afterTable,
@@ -8310,6 +8311,8 @@ const DiffFileContent = ({
   marksPayload?: MarksPayload;
   moveContextValue: MoveUI.MoveContextValue;
   banner: ReactNode;
+  /** The blame column's failure notes: shown only by the view that draws the column (rows). */
+  blameNote?: ReactNode;
   moveStatusBanner: ReactNode;
   fileThreads: ReactNode;
   afterTable?: ReactNode;
@@ -8664,6 +8667,7 @@ const DiffFileContent = ({
                   <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
                   <MoveUI.MoveContext.Provider value={moveContextValue}>
                     {banner}
+                    {blameNote}
                     {activeFile.whitespace === "indentation" && (
                       <PlaceBlock>
                         <IndentationKeptNote />
@@ -9017,7 +9021,13 @@ export const FileDiffBody = memo(function FileDiffBody({
   // refetches.
   const rowRevs = diff.data?.revs ?? null;
   const blameRev = rowRevs?.right ?? null;
-  const fileBlame = useFileBlame(path, blameRev, blameGutterOpen);
+  // A deleted file has no RIGHT side to blame: asking would only fail (`no such path`). Read from
+  // the session too: while the last file's diff still shows (`file` null), the session already
+  // knows, and blame still starts beside the diff.
+  const blamedStatus =
+    file?.status ?? (session ? fileInScope(session, scope, path)?.status : undefined);
+  const blamesRight = blamedStatus !== "removed";
+  const fileBlame = useFileBlame(path, blameRev, blameGutterOpen && blamesRight);
   const blameMap = useBlameMap(fileBlame.data);
   // The LEFT side is blamed at the commit the server says holds its blob
   // (`leftCommit`), not at the rows' left rev: that can be a replayed tree,
@@ -9030,7 +9040,8 @@ export const FileDiffBody = memo(function FileDiffBody({
   );
   const baseBlameMap = useBlameMap(baseBlame.data);
   const blameRepoPath = pr?.repoPath ?? session?.repo ?? "";
-  const blameHistory = fileBlame.data?.history ?? "full";
+  // A deleted file is blamed on its LEFT side only, whose history then speaks for the gutter.
+  const blameHistory = fileBlame.data?.history ?? baseBlame.data?.history ?? "full";
   // Every mounted row and cell reads this context: a fresh object per render
   // re-rendered all of them whenever this body rendered for any reason (a
   // focus click, a folder section's placeholder estimate changing).
@@ -9316,6 +9327,36 @@ export const FileDiffBody = memo(function FileDiffBody({
   const replayConflict =
     file?.replayConflict === true ||
     (session ? fileInScope(session, scope, path)?.replayConflict === true : false);
+  // The blame column's failures, said as the file view says them: an empty column alone reads as
+  // blame still loading. One note per failed side, named when the file is blamed on both; a
+  // snapshot change is the diff's own notice to give. A refusal (400, e.g. a file too large to
+  // blame whole) gets no Retry, which can't change it; Retry asks again for its own side only.
+  const blamesBoth = blamesRight && file?.leftCommit !== undefined;
+  const blameNotes = (
+    [
+      ["new", fileBlame],
+      ["old", baseBlame],
+    ] as const
+  ).flatMap(([side, blame]) =>
+    blame.isError && !isSnapshotChangedError(blame.error) ? [{ side, blame }] : [],
+  );
+  const blameNote = blameNotes.map(({ side, blame }) => (
+    <PlaceBlock key={side}>
+      <Notice>
+        <span>
+          Couldn't load blame{blamesBoth ? ` (${side} side)` : ""}: {blame.error?.message}
+        </span>
+        {!(blame.error instanceof ApiError && blame.error.status === 400) && (
+          <>
+            {" "}
+            <Button variant="ghost" size="sm" onClick={() => void blame.refetch()}>
+              Retry
+            </Button>
+          </>
+        )}
+      </Notice>
+    </PlaceBlock>
+  ));
   const banner = (
     <>
       <PlaceBlock>
@@ -9509,6 +9550,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       marksPayload={marksPayload}
       moveContextValue={moveContextValue}
       banner={banner}
+      blameNote={blameNote}
       moveStatusBanner={moveStatusBanner}
       fileThreads={fileThreads}
       afterTable={afterTable}
