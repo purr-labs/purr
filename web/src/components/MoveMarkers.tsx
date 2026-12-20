@@ -1166,18 +1166,23 @@ export const UnifiedMoveMarkers = ({
  * Should that ever break, extra markers pair up (the i-th source beside the i-th
  * target) and stack, with the shorter side's half left empty — shown, not dropped.
  * An empty half over a side with no line takes the same sunken fill as the
- * placeholder cells beneath it.
+ * placeholder cells beneath it. The move lane between the halves keeps its own
+ * cell (`lane`), so an arrow passing the marker row is drawn in its column.
  */
 export const SplitMoveMarkers = ({
   left,
   right,
   leftColumns,
   rightColumns,
+  lane,
 }: {
   left: DiffLine | null;
   right: DiffLine | null;
+  /** Each side's span, without the move lane. */
   leftColumns: number;
   rightColumns: number;
+  /** The move lane's cell, between the halves. */
+  lane: ReactNode;
 }): ReactNode => {
   const moveContext = useMoveContext();
   if (!moveContext) return null;
@@ -1242,6 +1247,7 @@ export const SplitMoveMarkers = ({
                 className={moveEmptyCellRecipe({ bare: !left })}
               />
             )}
+            {lane}
             {target ? (
               <MoveMarkerCell
                 move={target.primary}
@@ -1277,6 +1283,7 @@ export const SplitMoveMarkers = ({
             data-move-empty={left ? "plain" : "bare"}
             className={moveEmptyCellRecipe({ bare: !left })}
           />
+          {lane}
           <SinceReviewMarkerCell
             witness={witness}
             colSpan={rightColumns}

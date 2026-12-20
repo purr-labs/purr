@@ -7,7 +7,13 @@ import { diffKey, fileBlameKey, notesKey, reviewKey, sessionKey } from "../queri
 import * as largeDiff from "../lib/largeDiff.ts";
 import { useUi } from "../store.ts";
 import { emptyNotes, emptyReview, fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
-import { DiffPane, SplitResizeHandle, splitGeometry, splitScrollbarWidths } from "./DiffPane.tsx";
+import {
+  DiffPane,
+  SplitResizeHandle,
+  splitColumnLayout,
+  splitGeometry,
+  splitScrollbarWidths,
+} from "./DiffPane.tsx";
 
 const ROWS = 200;
 
@@ -455,9 +461,14 @@ describe("the blame gutter", () => {
       expect.stringContaining("ctx"),
       expect.stringContaining("added"),
     ]);
-    // One <col> per column: blame, gutter, code on each side.
+    // One <col> per column: blame, gutter, code on each side, and the move lane.
     const table = shownCells("LEFT")[0]!.closest("table")!;
-    expect(table.querySelectorAll("colgroup > col")).toHaveLength(6);
+    const layout = splitColumnLayout(true);
+    expect(layout.left.filter((column) => column === "blame")).toHaveLength(1);
+    expect(layout.right.filter((column) => column === "blame")).toHaveLength(1);
+    expect(table.querySelectorAll("colgroup > col")).toHaveLength(
+      layout.left.length + layout.right.length,
+    );
   });
 
   it("a LEFT blame cell's click focuses its own line, not the row's RIGHT one", async () => {
@@ -495,15 +506,15 @@ describe("split view geometry with the blame gutter open", () => {
   afterEach(() => cleanup());
 
   it("gives each side's fixed columns the blame column too", () => {
-    // 1200px, 50/50: (1200 - 2 × (56 + 200)) / 2 per code column.
-    expect(splitGeometry(1200, 50, true)).toEqual({ fixed: 256, left: 344, right: 344 });
-    expect(splitGeometry(1200, 50, false)).toEqual({ fixed: 56, left: 544, right: 544 });
+    // 1200px, 50/50: (1200 - 2 × (56 + 200) - 16) / 2 per code column (16: the move lane).
+    expect(splitGeometry(1200, 50, true)).toEqual({ fixed: 256, left: 336, right: 336 });
+    expect(splitGeometry(1200, 50, false)).toEqual({ fixed: 56, left: 536, right: 536 });
   });
 
   it("lets a scrollbar scroll exactly as far as its widest line overflows", () => {
     const bars = splitScrollbarWidths(splitGeometry(1200, 50, true), { left: 500, right: 100 });
-    // The 344px code column holds 322px of text inside its padding.
-    expect(bars.leftSpacer - bars.leftBar).toBe(500 - 322);
+    // The 336px code column holds 314px of text inside its padding.
+    expect(bars.leftSpacer - bars.leftBar).toBe(500 - 314);
     expect(bars.rightSpacer - bars.rightBar).toBe(0);
   });
 
@@ -518,6 +529,8 @@ describe("split view geometry with the blame gutter open", () => {
       />,
     );
     const handle = document.querySelector<HTMLElement>('[role="separator"]')!;
-    expect(handle.style.left).toBe("calc(256px + 0.3 * (100% - 512px))");
+    // Past the left blame column and gutter, at the left code column's right
+    // edge: the move lane (16px) sits between the sides.
+    expect(handle.style.left).toBe("calc(256px + 0.3 * (100% - 528px))");
   });
 });

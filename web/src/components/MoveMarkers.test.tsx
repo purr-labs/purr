@@ -1254,15 +1254,22 @@ const renderSplit = (
     <MoveContext.Provider value={moveContext}>
       <table>
         <tbody>
-          <SplitMoveMarkers left={left} right={right} leftColumns={2} rightColumns={rightColumns} />
+          <SplitMoveMarkers
+            left={left}
+            right={right}
+            leftColumns={2}
+            rightColumns={rightColumns}
+            lane={<td data-move-lane="" />}
+          />
         </tbody>
       </table>
     </MoveContext.Provider>,
   );
 };
 
+/** A marker row's two halves, without the move lane's cell between them. */
 const cellsOf = (row: Element): HTMLTableCellElement[] =>
-  Array.from(row.querySelectorAll<HTMLTableCellElement>(":scope > td"));
+  Array.from(row.querySelectorAll<HTMLTableCellElement>(":scope > td:not([data-move-lane])"));
 
 describe("SplitMoveMarkers", () => {
   afterEach(() => {
@@ -1340,6 +1347,9 @@ describe("SplitMoveMarkers", () => {
     const [leftCell, rightCell] = cellsOf(rows[0]!);
     expect(leftCell!.dataset.moveId).toBe("m-leaving");
     expect(rightCell!.dataset.moveId).toBe("m-arriving");
+    // The move lane keeps its own cell between the halves.
+    expect(leftCell!.nextElementSibling!.hasAttribute("data-move-lane")).toBe(true);
+    expect(leftCell!.nextElementSibling!.nextElementSibling).toBe(rightCell);
   });
 
   it("falls back to stacking if one side ever has two markers on a line, rather than dropping one", () => {

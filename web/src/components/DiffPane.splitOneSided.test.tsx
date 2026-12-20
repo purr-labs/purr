@@ -23,7 +23,7 @@ import {
 } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
 import { chunkId, createBlockHeights, prefsKey, withWidth } from "../lib/blockHeights.ts";
-import { DiffPane, openComposer, wrapCharsFor } from "./DiffPane.tsx";
+import { DiffPane, openComposer, splitColumnLayout, wrapCharsFor } from "./DiffPane.tsx";
 
 const PATH = "src/widget.ts";
 
@@ -189,9 +189,11 @@ describe("DiffPane split view one-sided files", () => {
     // Two-sided diff stays in split view with two columns
     expect(table.classList.contains("split")).toBe(true);
 
-    // Colgroup has 4 columns: 2 gutters + 2 code columns
+    // Two gutters, two code columns and the move lane between the sides
+    const layout = splitColumnLayout(false);
+    expect([...layout.left, ...layout.right].filter((c) => c === "code")).toHaveLength(2);
     const cols = table.querySelectorAll("colgroup col");
-    expect(cols).toHaveLength(4);
+    expect(cols).toHaveLength(layout.left.length + layout.right.length);
 
     // Both LEFT and RIGHT gutters exist
     const leftGutters = table.querySelectorAll('td.num[data-side="LEFT"]');
@@ -355,7 +357,8 @@ describe("DiffPane split view one-sided files", () => {
     });
     expect(oneGutter.unified).toBeGreaterThan(twoGutters.unified);
     expect(oneGutter.unified).toBe(90);
-    expect(twoGutters.unified).toBe(83);
+    // A two-sided diff also has the move lane: (800 - 2 × 56 - 16 - 22 padding) / 8.
+    expect(twoGutters.unified).toBe(81);
     expect(
       wrapCharsFor({
         tableWidthPx: 800,
@@ -363,7 +366,7 @@ describe("DiffPane split view one-sided files", () => {
         splitRatio: 50,
         charPx: 8,
       }).unified,
-    ).toBe(83);
+    ).toBe(81);
   });
 
   it("split↔unified toggle on a one-sided file keeps the same rows/anchor keys", () => {
@@ -492,7 +495,10 @@ describe("DiffPane split view one-sided files", () => {
     const modTable = modSection!.querySelector("table.diff-table")!;
     expect(modTable.classList.contains("split")).toBe(true);
     expect(modTable.getAttribute("data-one-sided")).toBeNull();
-    expect(modTable.querySelectorAll("colgroup col")).toHaveLength(4);
+    const layout = splitColumnLayout(false);
+    expect(modTable.querySelectorAll("colgroup col")).toHaveLength(
+      layout.left.length + layout.right.length,
+    );
     expect(modTable.querySelectorAll('td.num[data-side="LEFT"]').length).toBeGreaterThan(0);
     expect(modTable.querySelectorAll('td.num[data-side="RIGHT"]').length).toBeGreaterThan(0);
   });

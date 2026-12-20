@@ -211,7 +211,9 @@ describe("DiffPane moved code markers & comparison integration", () => {
     expect(rows.length).toBe(1);
     // A place-keeper block of its own (lib/placeKeeper.ts's `PlaceRow`).
     expect(rows[0]!.hasAttribute("data-place-block")).toBe(true);
-    const cells = Array.from(rows[0]!.querySelectorAll<HTMLTableCellElement>(":scope > td"));
+    const cells = Array.from(
+      rows[0]!.querySelectorAll<HTMLTableCellElement>(":scope > td:not([data-move-lane])"),
+    );
     expect(cells.map((c) => [c.dataset.moveId, c.dataset.moveRole, c.colSpan])).toEqual([
       ["m-exact", "source", 2],
       ["m-edited", "target", 2],
@@ -225,12 +227,14 @@ describe("DiffPane moved code markers & comparison integration", () => {
     });
 
     const markerRow = document.querySelector("tr[data-move-marker-row]")!;
-    const spans = Array.from(markerRow.querySelectorAll<HTMLTableCellElement>(":scope > td")).map(
-      (c) => c.colSpan,
-    );
+    const spans = Array.from(
+      markerRow.querySelectorAll<HTMLTableCellElement>(":scope > td:not([data-move-lane])"),
+    ).map((c) => c.colSpan);
     expect(spans).toEqual([3, 3]);
     const lineRow = document.querySelector("tr[data-left-key][data-right-key]")!;
-    expect(spans[0]! + spans[1]!).toBe(lineRow.querySelectorAll(":scope > td").length);
+    expect(spans[0]! + spans[1]!).toBe(
+      lineRow.querySelectorAll(":scope > td:not([data-move-lane])").length,
+    );
   });
 
   it("navigates to destination without changing scope when Go to destination is clicked", () => {
@@ -1144,7 +1148,9 @@ describe("DiffPane moved code markers & comparison integration", () => {
     const splitMarkerRows = document.querySelectorAll("tr[data-move-marker-row]");
     expect(splitMarkerRows.length).toBe(1);
     const splitCells = Array.from(
-      splitMarkerRows[0]!.querySelectorAll<HTMLTableCellElement>(":scope > td"),
+      splitMarkerRows[0]!.querySelectorAll<HTMLTableCellElement>(
+        ":scope > td:not([data-move-lane])",
+      ),
     );
     expect(splitCells.map((c) => [c.dataset.moveId, c.dataset.moveRole])).toEqual([
       ["m-ctx-src", "source"],

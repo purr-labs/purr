@@ -800,6 +800,20 @@ td.num[data-move-key] + td.num[data-move-key][data-move-frame="both"] {
     inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
 }
 
+/* ---------- Move lane ----------
+   The column a same-file move's arrow runs in: between the sides in split view, between the
+   gutters and the code in unified. Every two-sided diff has it, moves or not, so moves arriving
+   late never change a column's width. Spanning rows draw across it at var(--move-lane-x). */
+
+table.diff-table td[data-move-lane] {
+  padding: 0;
+}
+
+/* A split comment row keeps its one divider, at the lane's left edge. */
+.comment-row-split > td[data-move-lane] + td {
+  border-left: none;
+}
+
 /* ---------- Line-level mark reviewed ✓ ---------- */
 
 td.num[data-reviewed="true"]::before {

@@ -1292,7 +1292,7 @@ describe("FolderDiff split resize handle — measured-width px path, per section
 
     const widgetColBefore = codeCol(widgetTable).style.width;
     const otherColBefore = codeCol(otherTable).style.width;
-    expect(widgetColBefore).toBe("444px"); // (1000 - 112) / 2
+    expect(widgetColBefore).toBe("436px"); // (1000 - 112 - 16 for the move lane) / 2
     expect(otherColBefore).not.toContain("calc"); // measured — plain px, not calc()
 
     const widgetHandle =
