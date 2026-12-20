@@ -24,10 +24,12 @@ import {
   emptyReview,
   fixtureRef,
   makeSession,
+  makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
 import {
   DiffPane,
+  DiffRowsSlice,
   GUTTER_WIDTH,
   MOVE_LANE_WIDTH,
   SplitColgroup,
@@ -291,6 +293,46 @@ describe("moves arriving late", () => {
       expectRowsSpanColgroup(table);
       const wrap = table.closest<HTMLElement>(".diff-table-wrap")!;
       expect(wrap.style.getPropertyValue("--move-lane-x")).toBe("");
+    },
+  );
+
+  it.each(["split", "unified"] as const)(
+    "an excerpt slice, which never draws moves, reserves no lane (%s)",
+    (view) => {
+      const session = makeSession();
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(sessionKey(fixtureRef), session);
+      client.setQueryData(reviewKey(fixtureRef), {
+        ...emptyReview,
+        threads: [makeThread({ id: "T", path: PATH, line: 2, side: "LEFT" })],
+      });
+      client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+      resetUi({ scope: "head", path: PATH, hideWhitespace: false, booted: true, view });
+      render(
+        <QueryClientProvider client={client}>
+          <DiffRowsSlice
+            file={file}
+            revs={{ left: "base-sha", right: "head-sha" }}
+            scope="head"
+            focusSide="LEFT"
+            focusLine={2}
+            fromLine={1}
+            toLine={8}
+            view={view}
+          />
+        </QueryClientProvider>,
+      );
+      const table = document.querySelector("[data-diff-slice] table.diff-table")!;
+      expect(
+        table.querySelector("tr[data-left-key='LEFT:2']"),
+        "the slice rendered",
+      ).not.toBeNull();
+      expect(table.querySelector("tr.comment-row"), "the thread's row").not.toBeNull();
+      expect(colWidthsIn(table)).not.toContain(`${MOVE_LANE_WIDTH}px`);
+      expect(table.querySelector("td[data-move-lane]")).toBeNull();
+      expectRowsSpanColgroup(table);
     },
   );
 

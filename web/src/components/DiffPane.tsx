@@ -6896,9 +6896,12 @@ const SplitRow = memo(function SplitRow({
   annotationPlacements,
   noteGroups,
   rightFold,
+  moveLane,
 }: {
   /** The pair's display row: its index over all hunks' pairs (the rows' lane table). */
   k: number;
+  /** Whether the table has the move lane between its sides (`splitColumnLayout`). */
+  moveLane: boolean;
   path: string;
   left: DiffLine | null;
   right: DiffLine | null;
@@ -6921,7 +6924,8 @@ const SplitRow = memo(function SplitRow({
   const leftMarksKey = cr === -1 ? "" : pairMarksKey.slice(0, cr);
   const rightMarksKey = cr === -1 ? "" : pairMarksKey.slice(cr + 1);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const spans = splitSpans(blameGutterOpen);
+  const spans = splitSpans(blameGutterOpen, moveLane);
+  const afterK = moveLane ? k + 1 : undefined;
   // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
   // would paint BOTH columns, empty placeholder included. SplitCell
   // tones each cell instead.
@@ -7028,7 +7032,7 @@ const SplitRow = memo(function SplitRow({
         right={right}
         leftColumns={spans.left}
         rightColumns={spans.right}
-        laneK={k}
+        laneK={moveLane ? k : undefined}
       />
       <tr
         className={`${isRightFolded ? "symbol-fold-row " : ""}${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
@@ -7067,7 +7071,7 @@ const SplitRow = memo(function SplitRow({
           fold={rightFold}
           foldRow={isRightFolded}
         />
-        <MoveLaneCell k={k} />
+        {moveLane && <MoveLaneCell k={k} />}
         <SplitCell
           path={path}
           line={right}
@@ -7094,9 +7098,9 @@ const SplitRow = memo(function SplitRow({
         rightThreads={rightThreads}
         leftColumns={spans.left}
         rightColumns={spans.right}
-        laneK={k + 1}
+        laneK={afterK}
       />
-      <AnnotationRows annotations={rowAnnotations.items} columns={spans.total} laneK={k + 1} />
+      <AnnotationRows annotations={rowAnnotations.items} columns={spans.total} laneK={afterK} />
     </>
   );
 });
@@ -7108,6 +7112,7 @@ const SplitRows = memo(function SplitRows({
   splitRatio,
   noteGroups,
   narrow,
+  moveLane = true,
 }: {
   file: DiffFile;
   targetAnchor?: string | null;
@@ -7117,6 +7122,8 @@ const SplitRows = memo(function SplitRows({
   splitRatio: number;
   noteGroups: Map<string, NotePayload[]>;
   narrow?: boolean;
+  /** Whether the table has the move lane between its sides (`splitColumnLayout`). */
+  moveLane?: boolean;
 }): ReactNode {
   const surface = useContext(DiffSurfaceContext);
   const highlightRepo = useMemo(
@@ -7145,7 +7152,7 @@ const SplitRows = memo(function SplitRows({
   const draftPlacements = useContext(DraftPlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = splitSpans(blameGutterOpen).total;
+  const totalCols = splitSpans(blameGutterOpen, moveLane).total;
   // Memoized per file so re-renders hand every row its previous left/right
   // references (the rows' memo props must stay stable).
   const pairsByHunk = useMemo(
@@ -7173,8 +7180,8 @@ const SplitRows = memo(function SplitRows({
   // The arrows over exactly these pairs (`file` here is the shown file, with any spliced context).
   const fileMoves = MoveUI.useMoveContext()?.fileMoves;
   const lanes = useMemo(
-    () => laneTableFor(() => pairsByHunk.flat(), fileMoves),
-    [pairsByHunk, fileMoves],
+    () => (moveLane ? laneTableFor(() => pairsByHunk.flat(), fileMoves) : EMPTY_LANES),
+    [pairsByHunk, fileMoves, moveLane],
   );
   const hasFolds = foldsByRightLine.size > 0;
   const row = (
@@ -7198,6 +7205,7 @@ const SplitRows = memo(function SplitRows({
       draftPlacements={draftPlacements}
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
+      moveLane={moveLane}
       rightFold={
         hasFolds && pair.right?.type === "context" && pair.right.newNumber !== null
           ? foldsByRightLine.get(pair.right.newNumber)
@@ -7517,8 +7525,11 @@ export const splitColumnLayout = (
  * How many columns a split row spans: one side's (without the lane, which
  * spanning rows give a cell of its own) and the whole table's.
  */
-const splitSpans = (blameOpen: boolean): { left: number; right: number; total: number } => {
-  const layout = splitColumnLayout(blameOpen);
+const splitSpans = (
+  blameOpen: boolean,
+  moveLane = true,
+): { left: number; right: number; total: number } => {
+  const layout = splitColumnLayout(blameOpen, moveLane);
   const sideSpan = (columns: readonly SplitColumn[]): number =>
     columns.filter((column) => column !== "lane").length;
   return {
@@ -11966,13 +11977,14 @@ const DiffRowsSliceTable = ({
           data-rev-right={revs.right}
           data-left-commit={shown.leftCommit ?? undefined}
         >
+          {/* No move lane: an excerpt never draws moves (MoveContext is null here). */}
           {sliceViewMode === "split" ? (
-            <SplitColgroup ratio={50} tableWidthPx={null} blameOpen={false} />
+            <SplitColgroup ratio={50} tableWidthPx={null} blameOpen={false} moveLane={false} />
           ) : (
             <UnifiedColgroup
               blameOpen={false}
               oneSided={view === "split" ? oneSided : null}
-              moveLane={!oneSided}
+              moveLane={false}
             />
           )}
           <WrapCharsContext.Provider value={null}>
@@ -11984,6 +11996,7 @@ const DiffRowsSliceTable = ({
                 splitRatio={50}
                 noteGroups={noteGroups}
                 narrow={true}
+                moveLane={false}
               />
             ) : (
               <UnifiedRows
@@ -11992,7 +12005,7 @@ const DiffRowsSliceTable = ({
                 placeholder={false}
                 noteGroups={noteGroups}
                 oneSided={view === "split" ? oneSided : null}
-                moveLane={!oneSided}
+                moveLane={false}
                 narrow={true}
               />
             )}

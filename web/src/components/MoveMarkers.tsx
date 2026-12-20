@@ -1205,8 +1205,11 @@ export const SplitMoveMarkers = ({
   /** Each side's span, without the move lane. */
   leftColumns: number;
   rightColumns: number;
-  /** The display row the markers precede: the lane cell between the halves draws its arrows. */
-  laneK: number;
+  /**
+   * The display row the markers precede: the lane cell between the halves draws its arrows.
+   * Undefined in a table without the lane.
+   */
+  laneK?: number;
 }): ReactNode => {
   const moveContext = useMoveContext();
   if (!moveContext) return null;
@@ -1271,7 +1274,7 @@ export const SplitMoveMarkers = ({
                 className={moveEmptyCellRecipe({ bare: !left })}
               />
             )}
-            <MoveLaneAcross k={laneK} />
+            {laneK !== undefined && <MoveLaneAcross k={laneK} />}
             {target ? (
               <MoveMarkerCell
                 move={target.primary}
@@ -1307,7 +1310,7 @@ export const SplitMoveMarkers = ({
             data-move-empty={left ? "plain" : "bare"}
             className={moveEmptyCellRecipe({ bare: !left })}
           />
-          <MoveLaneAcross k={laneK} />
+          {laneK !== undefined && <MoveLaneAcross k={laneK} />}
           <SinceReviewMarkerCell
             witness={witness}
             colSpan={rightColumns}
