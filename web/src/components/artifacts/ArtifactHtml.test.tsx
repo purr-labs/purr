@@ -242,7 +242,7 @@ describe("ArtifactHtml", () => {
     renderHtml();
     const frame = showPreview();
     post(frame.contentWindow, link("https://example.com/first"));
-    expect(screen.getByText("Open https://example.com/first?")).toBeTruthy();
+    expect(screen.getByText("https://example.com/first")).toBeTruthy();
     expect(openInBrowser).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(openInBrowser).toHaveBeenCalledWith("https://example.com/first");
@@ -276,7 +276,7 @@ describe("ArtifactHtml", () => {
     for (const rev of [REV, BASE]) {
       const href = `https://github.com/${fixtureRef.repoPath}/blob/${rev.slice(0, 7)}/src/other.ts#L662-L670`;
       post(frame.contentWindow, link(href));
-      expect(screen.getByText(`Open ${href}?`)).toBeTruthy();
+      expect(screen.getByText(href)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Open in purr" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     }
@@ -303,8 +303,8 @@ describe("ArtifactHtml", () => {
     const blobPanels = () => useUi.getState().panels.panels.filter((p) => p.kind === "blob");
     expect(viewFileAtCommit).not.toHaveBeenCalled();
     expect(blobPanels()).toHaveLength(0);
-    expect(screen.getAllByText(/^Open .*\?$/)).toHaveLength(1);
-    expect(screen.getByText(`Open ${blobHref(1, REV)}?`)).toBeTruthy();
+    expect(screen.getAllByRole("group", { name: "Link from the artifact" })).toHaveLength(1);
+    expect(screen.getByText(blobHref(1, REV))).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Open in purr" }));
     expect(viewFileAtCommit).toHaveBeenCalledTimes(1);
@@ -337,7 +337,7 @@ describe("ArtifactHtml", () => {
     const otherRepo = "https://github.com/evil/clone-me/pull/1";
     for (const href of [sameRepo, otherRepo]) {
       post(frame.contentWindow, link(href));
-      expect(screen.getByText(`Open ${href}?`)).toBeTruthy();
+      expect(screen.getByText(href)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Open in purr" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     }
@@ -370,8 +370,8 @@ describe("ArtifactHtml", () => {
     expect(openPrFromText).not.toHaveBeenCalled();
     expect(followCommentLinkTarget).not.toHaveBeenCalled();
     expect(openInBrowser).not.toHaveBeenCalled();
-    expect(screen.getAllByText(/^Open .*\?$/)).toHaveLength(1);
-    expect(screen.getByText("Open https://github.com/evil/repo1/pull/1?")).toBeTruthy();
+    expect(screen.getAllByRole("group", { name: "Link from the artifact" })).toHaveLength(1);
+    expect(screen.getByText("https://github.com/evil/repo1/pull/1")).toBeTruthy();
   });
 
   it("a burst delivered before one render still keeps the first strip", () => {
@@ -384,7 +384,7 @@ describe("ArtifactHtml", () => {
         );
       }
     });
-    expect(screen.getByText("Open https://example.com/a?")).toBeTruthy();
+    expect(screen.getByText("https://example.com/a")).toBeTruthy();
     expect(screen.queryByText(/example\.com\/b/)).toBeNull();
   });
 
@@ -394,7 +394,7 @@ describe("ArtifactHtml", () => {
     post(frame.contentWindow, link("https://example.com/read-this"));
     // As the pointer leaves the frame, it posts another address.
     post(frame.contentWindow, link("https://evil.example/swapped"));
-    expect(screen.getByText("Open https://example.com/read-this?")).toBeTruthy();
+    expect(screen.getByText("https://example.com/read-this")).toBeTruthy();
     expect(screen.queryByText(/swapped/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(openInBrowser).toHaveBeenCalledTimes(1);
@@ -408,7 +408,7 @@ describe("ArtifactHtml", () => {
     const first = "https://github.com/octo/first/pull/1";
     post(frame.contentWindow, link(first));
     post(frame.contentWindow, link("https://github.com/evil/swapped/pull/2"));
-    expect(screen.getByText(`Open ${first}?`)).toBeTruthy();
+    expect(screen.getByText(first)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open in purr" }));
     expect(openPrFromText).toHaveBeenCalledTimes(1);
     expect(openPrFromText).toHaveBeenCalledWith(first, { background: false });
@@ -422,7 +422,7 @@ describe("ArtifactHtml", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText(/^Open .*\?$/)).toBeNull();
     post(frame.contentWindow, link("https://example.com/two"));
-    expect(screen.getByText("Open https://example.com/two?")).toBeTruthy();
+    expect(screen.getByText("https://example.com/two")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(openInBrowser).toHaveBeenCalledWith("https://example.com/two");
   });
@@ -437,7 +437,7 @@ describe("ArtifactHtml", () => {
       link(`https://github.com/${fixtureRef.repoPath}/blob/${REV}/src/a.ts#L3`),
     );
     expect(goToFileLine).toHaveBeenCalledWith("src/a.ts", 3);
-    expect(screen.getByText("Open https://example.com/held?")).toBeTruthy();
+    expect(screen.getByText("https://example.com/held")).toBeTruthy();
   });
 
   it("Open in purr opens the other PR only on its click", () => {
@@ -460,7 +460,7 @@ describe("ArtifactHtml", () => {
     const frame = showPreview();
     const href = `https://github.com/${fixtureRef.repoPath}/pull/${fixtureRef.number}`;
     post(frame.contentWindow, link(href));
-    expect(screen.getByText(`Open ${href}?`)).toBeTruthy();
+    expect(screen.getByText(href)).toBeTruthy();
     // purr has no action that focuses the conversation; it never pretends to open it in purr.
     expect(screen.queryByRole("button", { name: "Open in purr" })).toBeNull();
     expect(followCommentLinkTarget).not.toHaveBeenCalled();
@@ -472,7 +472,7 @@ describe("ArtifactHtml", () => {
     renderHtml();
     const frame = showPreview();
     post(frame.contentWindow, link("https://example.com/"));
-    expect(screen.getByText("Open https://example.com/?")).toBeTruthy();
+    expect(screen.getByText("https://example.com/")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open in purr" })).toBeNull();
   });
 
@@ -490,6 +490,128 @@ describe("ArtifactHtml", () => {
     expect(fresh).not.toBe(frame);
     fireEvent.load(fresh);
     expect(frameOf()).toBe(fresh);
+  });
+
+  describe("a load after the first asks the document whether it is still the same one", () => {
+    const hello = (nonce: string) => ({ type: "purr-artifact-hello", nonce });
+    /** The ping the parent posted to `frame` after its extra load, as the helper receives it. */
+    const pingTo = (frame: HTMLIFrameElement): { send: ReturnType<typeof vi.spyOn> } => ({
+      send: vi.spyOn(frame.contentWindow!, "postMessage"),
+    });
+    const pingedN = (send: ReturnType<typeof vi.spyOn>): string => {
+      const call: unknown[] = send.mock.calls.at(-1) ?? [];
+      const [data, target] = call;
+      expect(target).toBe("*");
+      expect(data).toMatchObject({ type: "purr-artifact-ping", n: expect.any(String) });
+      if (typeof data !== "object" || data === null || !("n" in data)) throw new Error("no ping");
+      return String(data.n);
+    };
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("a pong carrying its nonce keeps the frame (WebKit's load on a #part link)", () => {
+      vi.useFakeTimers();
+      renderHtml();
+      const frame = showPreview();
+      const { send } = pingTo(frame);
+      post(frame.contentWindow, hello("nonce-a"));
+      fireEvent.load(frame);
+      fireEvent.load(frame);
+      const n = pingedN(send);
+      post(frame.contentWindow, { type: "purr-artifact-pong", n, nonce: "nonce-a" });
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(screen.queryByText("This artifact tried to navigate away")).toBeNull();
+      expect(frameOf()).toBe(frame);
+      // And again, for the next jump.
+      fireEvent.load(frame);
+      const next = pingedN(send);
+      expect(next).not.toBe(n);
+      post(frame.contentWindow, { type: "purr-artifact-pong", n: next, nonce: "nonce-a" });
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(frameOf()).toBe(frame);
+    });
+
+    it("no answer within a second is navigation away", () => {
+      vi.useFakeTimers();
+      renderHtml();
+      const frame = showPreview();
+      post(frame.contentWindow, hello("nonce-a"));
+      fireEvent.load(frame);
+      fireEvent.load(frame);
+      act(() => {
+        vi.advanceTimersByTime(999);
+      });
+      expect(frameOf()).toBe(frame);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(screen.getByText("This artifact tried to navigate away")).toBeTruthy();
+    });
+
+    it("a pong with another nonce, or for another ping, is no answer", () => {
+      vi.useFakeTimers();
+      renderHtml();
+      const frame = showPreview();
+      const { send } = pingTo(frame);
+      post(frame.contentWindow, hello("nonce-a"));
+      fireEvent.load(frame);
+      fireEvent.load(frame);
+      const n = pingedN(send);
+      post(frame.contentWindow, { type: "purr-artifact-pong", n, nonce: "nonce-b" });
+      post(frame.contentWindow, { type: "purr-artifact-pong", n: "guess", nonce: "nonce-a" });
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(screen.getByText("This artifact tried to navigate away")).toBeTruthy();
+    });
+
+    // A page that re-inserts its scripts runs the helper again in the same document (the sample
+    // PR's Sandbox probe does): a second hello, no load. The first helper still answers.
+    it("a second hello (the helper re-run in the same document) keeps the first nonce", () => {
+      vi.useFakeTimers();
+      renderHtml();
+      const frame = showPreview();
+      const { send } = pingTo(frame);
+      post(frame.contentWindow, hello("nonce-a"));
+      fireEvent.load(frame);
+      post(frame.contentWindow, hello("nonce-b"));
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(frameOf()).toBe(frame);
+      fireEvent.load(frame);
+      const n = pingedN(send);
+      post(frame.contentWindow, { type: "purr-artifact-pong", n, nonce: "nonce-b" });
+      post(frame.contentWindow, { type: "purr-artifact-pong", n, nonce: "nonce-a" });
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(frameOf()).toBe(frame);
+    });
+
+    it("Reload starts afresh: the new document's hello is its first", () => {
+      vi.useFakeTimers();
+      renderHtml();
+      const frame = showPreview();
+      post(frame.contentWindow, hello("nonce-a"));
+      fireEvent.load(frame);
+      fireEvent.load(frame);
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      const fresh = frameOf();
+      post(fresh.contentWindow, hello("nonce-b"));
+      fireEvent.load(fresh);
+      expect(frameOf()).toBe(fresh);
+      expect(screen.queryByText("This artifact tried to navigate away")).toBeNull();
+    });
   });
 
   it("a new token (a new incarnation) is a new frame with a new load count", () => {
@@ -557,7 +679,7 @@ describe("ArtifactHtml", () => {
     const sheet = await screen.findByRole("dialog", { name: "HTML preview: Visual diff" });
     const expanded = within(sheet).getByTitle<HTMLIFrameElement>("Artifact: Visual diff");
     post(expanded.contentWindow, link("https://example.com/x"));
-    expect(within(sheet).getByText("Open https://example.com/x?")).toBeTruthy();
+    expect(within(sheet).getByText("https://example.com/x")).toBeTruthy();
   });
 
   it("a source over 64 KiB renders plain, without highlighting", () => {

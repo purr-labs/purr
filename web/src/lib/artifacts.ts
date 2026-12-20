@@ -306,7 +306,14 @@ export type FrameMessage =
   | { type: "escape" }
   | { type: "scheme"; scheme: ColorScheme }
   /** The frame route's expired page: the version left the server's store. */
-  | { type: "expired" };
+  | { type: "expired" }
+  /** The helper, as its document starts: that document's nonce. */
+  | { type: "hello"; nonce: string }
+  /** The helper's answer to the parent's ping `n`, with its document's nonce. */
+  | { type: "pong"; n: string; nonce: string };
+
+/** A non-empty string: the helper's nonce and the parent's ping ids are. */
+const isToken = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 /** Longer `color-scheme` values count as light: no real declaration comes close. */
 const MAX_SCHEME_LENGTH = 256;
@@ -391,6 +398,14 @@ export const parseFrameMessage = (
   if (typeof data !== "object" || data === null || !("type" in data)) return null;
   if (data.type === "purr-artifact-escape") return { type: "escape" };
   if (data.type === "purr-artifact-expired") return { type: "expired" };
+  if (data.type === "purr-artifact-hello") {
+    return "nonce" in data && isToken(data.nonce) ? { type: "hello", nonce: data.nonce } : null;
+  }
+  if (data.type === "purr-artifact-pong") {
+    return "n" in data && isToken(data.n) && "nonce" in data && isToken(data.nonce)
+      ? { type: "pong", n: data.n, nonce: data.nonce }
+      : null;
+  }
   if (data.type === "purr-artifact-scheme") {
     if (!("prefersDark" in data) || typeof data.prefersDark !== "boolean") return null;
     const root = "scheme" in data ? data.scheme : undefined;
