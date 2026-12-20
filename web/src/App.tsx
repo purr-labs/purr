@@ -486,19 +486,18 @@ const usePrRoute = (): boolean => {
   // keeps naming the link (its `commit=` included) until the PR it names opens. Once settled,
   // the route stays settled: a later link is read with the view in place. A boot answer naming
   // the PR already active settles it at once: applying it (the effect below) can leave every
-  // value this hook reads unchanged, so no later render need come to see `applied`. A signed-in
-  // answer naming another PR waits for the render `openPr` brings by changing `pr`, keeping the
-  // splash until then: settling sooner would mount the landing (no PR yet) for a commit.
+  // value this hook reads unchanged, so no later render need come to see `applied`. An answer
+  // naming another PR, signed in or out, waits for the render `openPr` brings by changing `pr`,
+  // keeping the splash until then: settling sooner would mount the landing or the sign-in screen
+  // (no PR yet) for a commit, and a signed-out answer can name a local change, which needs no
+  // account.
   const everSettled = useRef(false);
   if (
     !linkPending &&
     (applied.current ||
       boot.isError ||
       (boot.data !== undefined &&
-        (initialPr === null ||
-          !isSignedIn ||
-          launchError !== null ||
-          initialPr.locator === pr?.locator)))
+        (initialPr === null || launchError !== null || initialPr.locator === pr?.locator)))
   ) {
     everSettled.current = true;
   }

@@ -41,6 +41,16 @@ const prC: PrRefPayload = {
   needsAccount: true,
 };
 
+/** A local change, as `purr <local change>` names it: served with no account. */
+const localChange: PrRefPayload = {
+  locator: "testlocal:local:sandbox#1",
+  repoPath: "local/sandbox",
+  repoName: "sandbox",
+  repoOwner: "local",
+  number: 1,
+  needsAccount: false,
+};
+
 const key = (ref: PrRefPayload): string => ref.locator;
 
 /** Undoes `bootApp`'s `prScoped`. */
@@ -575,9 +585,14 @@ describe("what wins the active tab", () => {
    * the route on the boot answer's own render would mount the landing first, for one commit,
    * and its browser asks for its lists before the PR replaces it.
    */
-  it(
-    "`purr <pr>` with nothing restored opens its PR without mounting the landing first",
-    async () => {
+  // Signed out too: a local change (`purr <local change>`) needs no account, and the signed-out
+  // boot answer must hold the splash for it just the same.
+  it.each([
+    { state: "signed-in", opened: prC },
+    { state: "signed-out", opened: localChange },
+  ] as const)(
+    "`purr <pr>` with nothing restored opens its PR without mounting the landing first ($state)",
+    async ({ state, opened }) => {
       const requested: string[] = [];
       const store = await bootStore({ global: {}, session: { tabs: [] } });
       expect(store.restoredActiveTab).toBe(false);
@@ -587,7 +602,7 @@ describe("what wins the active tab", () => {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
-      client.setQueryData(reviewKey(prC), emptyReview);
+      client.setQueryData(reviewKey(opened), emptyReview);
       vi.stubGlobal(
         "fetch",
         vi.fn((path: string) => {
@@ -596,26 +611,50 @@ describe("what wins the active tab", () => {
             return Promise.resolve(
               new Response(
                 JSON.stringify({
-                  initialPr: prC,
+                  initialPr: opened,
                   currentRepo: null,
                   viewer: null,
                   historyPolicy: "eager",
                   localChanges: [],
-                  state: "signed-in",
+                  state,
                 } satisfies BootPayload),
               ),
             );
           }
           if (path === "/api/auth")
-            return Promise.resolve(new Response(JSON.stringify(makeAuth())));
+            return Promise.resolve(
+              new Response(
+                JSON.stringify(
+                  state === "signed-in"
+                    ? makeAuth()
+                    : makeAuth({ state: "signed-out", anyCanAct: undefined }),
+                ),
+              ),
+            );
           if (path.includes("/session")) {
             return Promise.resolve(
-              new Response(JSON.stringify(makeSession({ repo: prC.repoPath, ref: prC }))),
+              new Response(JSON.stringify(makeSession({ repo: opened.repoPath, ref: opened }))),
             );
           }
           return Promise.resolve(new Response("{}", { status: 404 }));
         }),
       );
+      // Every screen mounted for no PR, however briefly: the landing, or the sign-in screen.
+      const noPrScreens: string[] = [];
+      // Read from the records' added nodes: a screen mounted and replaced within one task is
+      // gone from the document before the observer's callback runs.
+      const watcher = new MutationObserver((records) => {
+        for (const added of records.flatMap((record) => [...record.addedNodes])) {
+          if (!(added instanceof Element)) continue;
+          for (const [name, selector] of [
+            ["landing", "[data-landing-scroll]"],
+            ["sign-in", "[data-signin]"],
+          ] as const) {
+            if (added.matches(selector) || added.querySelector(selector)) noPrScreens.push(name);
+          }
+        }
+      });
+      watcher.observe(document.body, { childList: true, subtree: true });
       render(
         <QueryClientProvider client={client}>
           <App />
@@ -623,12 +662,18 @@ describe("what wins the active tab", () => {
       );
 
       await waitFor(() =>
-        expect(requested.some((path) => path.includes("/api/pr/L9/session"))).toBe(true),
+        expect(
+          requested.some((path) =>
+            path.includes(`/api/pr/${encodeURIComponent(opened.locator)}/session`),
+          ),
+        ).toBe(true),
       );
-      expect(store.useUi.getState().pr).toEqual(prC);
+      expect(store.useUi.getState().pr).toEqual(opened);
       // The landing's own reads: its PR lists.
       const landing = /^\/api\/prs\/(?:recent|browse)\b/;
       expect(requested.filter((path) => landing.test(path))).toEqual([]);
+      watcher.disconnect();
+      expect(noPrScreens).toEqual([]);
     },
     BOOT_APP_TIMEOUT_MS,
   );
