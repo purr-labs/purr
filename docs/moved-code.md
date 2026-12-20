@@ -23,10 +23,10 @@ the inbox and threads), so nothing shifts when moves arrive.
   block, passing over banners and comments in between. It passes under hunk
   headers, which stay on top while they stick to the top of the view.
 - **Overlap:** up to 3 arrows run side by side. When more overlap, the extra moves
-  show short labels (stubs) at their ends instead of a line.
+  show direction arrows (stubs) at their ends instead of a line.
 - **Stubs:** when the other end is in another file, or outside the loaded part of
-  the diff, the end shows a stub naming it, such as `↓ line 212` or
-  `→ src/other.ts:40`.
+  the diff, the end shows a stub: just an arrow (`↓`, `↑`, or `→` for another file). Hover it
+  to see where the other end is, such as `line 212` or `src/other.ts:40`.
 - **Jumping:** click a stub, or an arrow's start or end, to go to the other end.
 - **Hover:** hovering a move's frame or its arrow brightens both ends and the arrow,
   and dims other arrows.

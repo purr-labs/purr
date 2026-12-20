@@ -93,7 +93,8 @@ describe("MoveLaneCell", () => {
     const jump = vi.spyOn(actions, "jumpToMoveLocation").mockImplementation(() => {});
     const lane = laneAt(1, [away]);
     const stub = screen.getByRole("button", { name: "Moved to src/other.ts:40" });
-    expect(stub.textContent).toBe("→ src/other.ts:40");
+    expect(stub.textContent).toBe("→");
+    expect(stub.getAttribute("title")).toBe("Moved to src/other.ts:40");
     expect(lane.hasAttribute("aria-hidden")).toBe(false);
     fireEvent.click(stub);
     expect(jump).toHaveBeenCalledWith(away.target, "RIGHT", { split: false });

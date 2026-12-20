@@ -980,7 +980,8 @@ table.diff-table.split [data-move-piece="out"] {
 }
 
 /* A stub: an end whose other end is not drawn (another file, beyond the loaded rows, or no lane
-   free). The glyph shows in the lane; hover or focus reveals where it goes. */
+   free). It shows only its direction glyph, centred in the lane; the destination is its tooltip
+   and accessible name. */
 button[data-move-stub] {
   --move-frame: color-mix(in srgb, var(--accent) calc(45% + 55% * var(--move-hover)), transparent);
   position: absolute;
@@ -988,27 +989,24 @@ button[data-move-stub] {
   left: 0;
   z-index: 4;
   box-sizing: border-box;
-  min-width: 16px;
-  /* Widens while its move is hovered at the other end (--move-hover, useMoveHoverPairing). */
-  max-width: calc(16px + 100vw * var(--move-hover));
+  width: 16px;
   height: 16px;
   margin: 0;
-  padding: 0 3px;
-  overflow: hidden;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid var(--move-frame);
   border-radius: var(--r-sm);
   background: var(--bg-raised);
   color: var(--accent);
-  font: var(--w-medium) var(--fs-small) / 14px var(--font);
-  text-align: left;
-  white-space: nowrap;
+  font: var(--w-medium) 12px / 1 var(--font);
   cursor: pointer;
 }
 
 button[data-move-stub]:hover,
 button[data-move-stub]:focus-visible {
   --move-frame: var(--accent);
-  max-width: none;
 }
 
 /* A split comment row keeps its one divider, at the lane's left edge. */

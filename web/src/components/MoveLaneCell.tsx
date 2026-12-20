@@ -54,20 +54,21 @@ const stopGesture = (event: MouseEvent): void => {
 const MoveStub = ({ stub }: { stub: Stub }): ReactNode => {
   const glyph = STUB_GLYPH[stub.dir][stub.end];
   const { location, side } = otherEnd(stub);
+  const name = `${stub.end === "source" ? "Moved to" : "Moved from"} ${stub.label}`;
   return (
     <button
       type="button"
       data-move-stub={stub.dir}
       data-move-key={stub.key}
-      aria-label={`${stub.end === "source" ? "Moved to" : "Moved from"} ${stub.label}`}
-      title={`${stub.end === "source" ? "Moved to" : "Moved from"} ${stub.label}`}
+      aria-label={name}
+      title={name}
       onMouseDown={stopGesture}
       onClick={(event) => {
         event.stopPropagation();
         jumpToMoveLocation(location, side, { split: isSplitClick(event) });
       }}
     >
-      <span aria-hidden="true">{glyph}</span> {stub.label}
+      {glyph}
     </button>
   );
 };
