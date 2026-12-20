@@ -8280,6 +8280,7 @@ const DiffFileContent = ({
   marksPayload,
   moveContextValue,
   banner,
+  blameNote,
   moveStatusBanner,
   fileThreads,
   afterTable,
@@ -8310,6 +8311,8 @@ const DiffFileContent = ({
   marksPayload?: MarksPayload;
   moveContextValue: MoveUI.MoveContextValue;
   banner: ReactNode;
+  /** The blame column's failure notes: shown only by the view that draws the column (rows). */
+  blameNote?: ReactNode;
   moveStatusBanner: ReactNode;
   fileThreads: ReactNode;
   afterTable?: ReactNode;
@@ -8664,6 +8667,7 @@ const DiffFileContent = ({
                   <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
                   <MoveUI.MoveContext.Provider value={moveContextValue}>
                     {banner}
+                    {blameNote}
                     {activeFile.whitespace === "indentation" && (
                       <PlaceBlock>
                         <IndentationKeptNote />
@@ -9017,7 +9021,9 @@ export const FileDiffBody = memo(function FileDiffBody({
   // refetches.
   const rowRevs = diff.data?.revs ?? null;
   const blameRev = rowRevs?.right ?? null;
-  const fileBlame = useFileBlame(path, blameRev, blameGutterOpen);
+  // A deleted file has no RIGHT side to blame: asking would only fail (`no such path`).
+  const blamesRight = file?.status !== "removed";
+  const fileBlame = useFileBlame(path, blameRev, blameGutterOpen && blamesRight);
   const blameMap = useBlameMap(fileBlame.data);
   // The LEFT side is blamed at the commit the server says holds its blob
   // (`leftCommit`), not at the rows' left rev: that can be a replayed tree,
@@ -9316,37 +9322,38 @@ export const FileDiffBody = memo(function FileDiffBody({
   const replayConflict =
     file?.replayConflict === true ||
     (session ? fileInScope(session, scope, path)?.replayConflict === true : false);
-  // The blame column's failure, said as the file view says it: an empty column alone reads as
-  // blame still loading. The RIGHT side's first; a snapshot change is the diff's own notice to give.
-  // A refusal (400, e.g. a file too large to blame whole) is named with no Retry, which can't help.
-  const blameFailed = [fileBlame, baseBlame].filter(
-    (blame) => blame.isError && !isSnapshotChangedError(blame.error),
+  // The blame column's failures, said as the file view says them: an empty column alone reads as
+  // blame still loading. One note per failed side, named when the file is blamed on both; a
+  // snapshot change is the diff's own notice to give. A refusal (400, e.g. a file too large to
+  // blame whole) gets no Retry, which can't change it; Retry asks again for its own side only.
+  const blamesBoth = blamesRight && file?.leftCommit !== undefined;
+  const blameNotes = (
+    [
+      ["new", fileBlame],
+      ["old", baseBlame],
+    ] as const
+  ).flatMap(([side, blame]) =>
+    blame.isError && !isSnapshotChangedError(blame.error) ? [{ side, blame }] : [],
   );
-  // A closed column's blame queries are the disabled ones, with no error: the note closes with it.
-  const blameError = blameFailed[0]?.error;
+  const blameNote = blameNotes.map(({ side, blame }) => (
+    <PlaceBlock key={side}>
+      <Notice>
+        <span>
+          Couldn't load blame{blamesBoth ? ` (${side} side)` : ""}: {blame.error?.message}
+        </span>
+        {!(blame.error instanceof ApiError && blame.error.status === 400) && (
+          <>
+            {" "}
+            <Button variant="ghost" size="sm" onClick={() => void blame.refetch()}>
+              Retry
+            </Button>
+          </>
+        )}
+      </Notice>
+    </PlaceBlock>
+  ));
   const banner = (
     <>
-      {blameError && (
-        <PlaceBlock>
-          <Notice>
-            <span>Couldn't load blame: {blameError.message}</span>
-            {!(blameError instanceof ApiError && blameError.status === 400) && (
-              <>
-                {" "}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    for (const blame of blameFailed) void blame.refetch();
-                  }}
-                >
-                  Retry
-                </Button>
-              </>
-            )}
-          </Notice>
-        </PlaceBlock>
-      )}
       <PlaceBlock>
         <RevertedFileBanner path={path} session={session ?? undefined} />
       </PlaceBlock>
@@ -9538,6 +9545,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       marksPayload={marksPayload}
       moveContextValue={moveContextValue}
       banner={banner}
+      blameNote={blameNote}
       moveStatusBanner={moveStatusBanner}
       fileThreads={fileThreads}
       afterTable={afterTable}
