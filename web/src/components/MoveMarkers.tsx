@@ -1,4 +1,11 @@
-import { createContext, useContext, type MouseEventHandler, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  type MouseEventHandler,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { CodeMove, CodeMoveSymbolChange, DiffLine, MovedSinceReview } from "@purr/api-types";
 import { ArrowRightLeft, Check, ChevronDown, Redo2 } from "lucide-react";
 import { css, cva, sva } from "styled-system/css";
@@ -1300,6 +1307,63 @@ export const useMoveRowClass = (line: DiffLine | null | undefined): string => {
     return " moved-code-target-line";
   }
   return "";
+};
+
+export interface MoveFrameAttrs {
+  "data-move-key"?: string;
+  "data-move-frame"?: "top" | "bottom" | "both" | "mid";
+}
+
+const NO_FRAME_ATTRS: MoveFrameAttrs = {};
+
+/** The data attributes `diff-canvas.css` draws a moved block's frame from, for one rendered row. */
+export const useMoveFrameAttrs = (line: DiffLine | null | undefined): MoveFrameAttrs => {
+  const moveContext = useMoveContext();
+  if (!moveContext || !line) return NO_FRAME_ATTRS;
+  const { frames } = moveContext.fileMoves;
+  const edge = frames.source.get(line) ?? frames.target.get(line);
+  if (!edge) return NO_FRAME_ATTRS;
+  return {
+    "data-move-key": edge.key,
+    "data-move-frame":
+      edge.top && edge.bottom ? "both" : edge.top ? "top" : edge.bottom ? "bottom" : "mid",
+  };
+};
+
+/**
+ * Hovering one end of a moved block lights the same block's other end: sets `data-move-hover` on
+ * every element under `root` that shares the hovered cell's `data-move-key`. DOM writes from one
+ * delegated listener, never React state.
+ */
+export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void => {
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return undefined;
+    const keyOf = (target: EventTarget | null): string | null => {
+      const cell = target instanceof Element ? target.closest("[data-move-key]") : null;
+      return cell?.getAttribute("data-move-key") ?? null;
+    };
+    const mark = (key: string, on: boolean): void => {
+      for (const node of el.querySelectorAll(`[data-move-key="${CSS.escape(key)}"]`)) {
+        if (on) node.setAttribute("data-move-hover", "");
+        else node.removeAttribute("data-move-hover");
+      }
+    };
+    const onOver = (event: PointerEvent): void => {
+      const key = keyOf(event.target);
+      if (key !== null && key !== keyOf(event.relatedTarget)) mark(key, true);
+    };
+    const onOut = (event: PointerEvent): void => {
+      const key = keyOf(event.target);
+      if (key !== null && key !== keyOf(event.relatedTarget)) mark(key, false);
+    };
+    el.addEventListener("pointerover", onOver);
+    el.addEventListener("pointerout", onOut);
+    return () => {
+      el.removeEventListener("pointerover", onOver);
+      el.removeEventListener("pointerout", onOut);
+    };
+  }, [root]);
 };
 
 export function formatLimitedMessage(

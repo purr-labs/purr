@@ -709,6 +709,65 @@ tr.moved-code-target-line td.num,
   background: color-mix(in srgb, var(--add-bg) 40%, transparent);
 }
 
+/* ---------- Moved-block frame ----------
+   Drawn from inset shadows only, so a late-arriving move never changes a row's height. The
+   number cell holds the left edge and the code cell the right; top/bottom edges run on both.
+   Hovering either end (data-move-hover, set by useMoveHoverPairing) strengthens both. */
+
+td[data-move-key] {
+  --move-frame: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+td[data-move-key][data-move-hover] {
+  --move-frame: var(--accent);
+}
+
+td.num[data-move-key] {
+  box-shadow: inset 1px 0 0 var(--move-frame);
+}
+
+td.num[data-move-frame="top"] {
+  box-shadow:
+    inset 1px 0 0 var(--move-frame),
+    inset 0 1px 0 var(--move-frame);
+}
+
+td.num[data-move-frame="bottom"] {
+  box-shadow:
+    inset 1px 0 0 var(--move-frame),
+    inset 0 -1px 0 var(--move-frame);
+}
+
+td.num[data-move-frame="both"] {
+  box-shadow:
+    inset 1px 0 0 var(--move-frame),
+    inset 0 1px 0 var(--move-frame),
+    inset 0 -1px 0 var(--move-frame);
+}
+
+td.code[data-move-key] {
+  box-shadow: inset -1px 0 0 var(--move-frame);
+}
+
+td.code[data-move-frame="top"] {
+  box-shadow:
+    inset -1px 0 0 var(--move-frame),
+    inset 0 1px 0 var(--move-frame);
+}
+
+td.code[data-move-frame="bottom"] {
+  box-shadow:
+    inset -1px 0 0 var(--move-frame),
+    inset 0 -1px 0 var(--move-frame);
+}
+
+td.code[data-move-frame="both"] {
+  box-shadow:
+    inset -1px 0 0 var(--move-frame),
+    inset 0 1px 0 var(--move-frame),
+    inset 0 -1px 0 var(--move-frame);
+}
+
 /* ---------- Line-level mark reviewed ✓ ---------- */
 
 td.num[data-reviewed="true"]::before {

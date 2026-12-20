@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { useRef, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { CodeMove, DiffLine, MovedSinceReview } from "@purr/api-types";
 import {
@@ -9,6 +10,8 @@ import {
   SinceReviewMarkerRow,
   SplitMoveMarkers,
   UnifiedMoveMarkers,
+  useMoveFrameAttrs,
+  useMoveHoverPairing,
   groupSourceMoves,
   groupTargetMoves,
   formatLocation,
@@ -19,6 +22,11 @@ import {
 } from "./MoveMarkers.tsx";
 import type { MoveCoverageInfo } from "../lib/moveReview.ts";
 import * as actions from "../actions.ts";
+
+const NO_FRAMES: MoveContextValue["fileMoves"]["frames"] = {
+  source: new Map(),
+  target: new Map(),
+};
 
 const makeCoverage = (
   srcCovered: number,
@@ -66,6 +74,7 @@ const renderWithCoverage = (
       sourceRangeLines: new Set(),
       targetRangeLines: new Set(),
       all: [move],
+      frames: NO_FRAMES,
     },
     onCompare: vi.fn(),
     base: "base1",
@@ -332,6 +341,7 @@ describe("MoveMarkerRow", () => {
           sourceRangeLines: new Set(),
           targetRangeLines: new Set([30, 31]),
           all: [copyMoveA],
+          frames: NO_FRAMES,
         },
         onCompare,
         base: "b1",
@@ -438,6 +448,7 @@ describe("MoveMarkerRow", () => {
           sourceRangeLines: new Set(),
           targetRangeLines: new Set([10, 11, 12]),
           all: [copySame1, copySame2],
+          frames: NO_FRAMES,
         },
         onCompare: vi.fn(),
         base: "b1",
@@ -466,6 +477,7 @@ describe("MoveMarkerRow", () => {
           sourceRangeLines: new Set([10, 11]),
           targetRangeLines: new Set(),
           all: [copyMoveA, copyMoveB],
+          frames: NO_FRAMES,
         },
         onCompare,
         base: "b1",
@@ -585,6 +597,7 @@ describe("MoveMarkerRow", () => {
           sourceRangeLines: new Set(),
           targetRangeLines: new Set([30, 31]),
           all: [newFieldMoveA],
+          frames: NO_FRAMES,
         },
         onCompare,
         base: "b1",
@@ -873,6 +886,7 @@ describe("MoveMarkerRow", () => {
             sourceRangeLines: new Set([3, 4]),
             targetRangeLines: new Set(),
             all: [fanIn2A],
+            frames: NO_FRAMES,
           },
           onCompare,
           base: "b1",
@@ -922,6 +936,7 @@ describe("MoveMarkerRow", () => {
             sourceRangeLines: new Set([3, 4]),
             targetRangeLines: new Set(),
             all: [fanIn3A],
+            frames: NO_FRAMES,
           },
           onCompare,
           base: "b1",
@@ -963,6 +978,7 @@ describe("MoveMarkerRow", () => {
             sourceRangeLines: new Set(),
             targetRangeLines: new Set([4, 5]),
             all: [fanIn2A, fanIn2B],
+            frames: NO_FRAMES,
           },
           onCompare,
           base: "b1",
@@ -1028,6 +1044,7 @@ describe("MoveMarkerRow", () => {
             sourceRangeLines: new Set(),
             targetRangeLines: new Set([4, 5]),
             all: [fanIn2A, fanIn2B],
+            frames: NO_FRAMES,
           },
           onCompare: vi.fn(),
           base: "b1",
@@ -1174,6 +1191,7 @@ describe("MoveMarkerRow", () => {
           sourceRangeLines: new Set(),
           targetRangeLines: new Set(),
           all: [sourceMove],
+          frames: NO_FRAMES,
         },
         onCompare: vi.fn(),
         base: "base1",
@@ -1223,6 +1241,7 @@ const renderSplit = (
       sourceRangeLines: new Set(),
       targetRangeLines: new Set(),
       all: [...sources, ...targets],
+      frames: NO_FRAMES,
     },
     onCompare: vi.fn(),
     base: "b1",
@@ -1523,5 +1542,65 @@ describe("MoveIndexStatusBanner", () => {
     );
     const status = screen.getByRole("status");
     expect(status.textContent).toBe("Move analysis stopped early, so some moves may be missing.");
+  });
+});
+
+describe("useMoveFrameAttrs", () => {
+  const first: DiffLine = { type: "del", oldNumber: 10, newNumber: null, text: "a" };
+  const unframed: DiffLine = { type: "del", oldNumber: 99, newNumber: null, text: "b" };
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <MoveContext.Provider
+      value={{
+        fileMoves: {
+          sources: new Map(),
+          targets: new Map(),
+          sourceRangeLines: new Set(),
+          targetRangeLines: new Set(),
+          all: [],
+          frames: {
+            source: new Map([[first, { key: "m1", top: true, bottom: false }]]),
+            target: new Map(),
+          },
+        },
+        onCompare: vi.fn(),
+        base: "b",
+        head: "h",
+      }}
+    >
+      {children}
+    </MoveContext.Provider>
+  );
+
+  it('gives a moved block\'s first row data-move-frame="top" and its key', () => {
+    const { result } = renderHook(() => useMoveFrameAttrs(first), { wrapper });
+    expect(result.current).toEqual({ "data-move-key": "m1", "data-move-frame": "top" });
+  });
+
+  it("gives an unframed row, or no move context, no attributes", () => {
+    expect(renderHook(() => useMoveFrameAttrs(unframed), { wrapper }).result.current).toEqual({});
+    expect(renderHook(() => useMoveFrameAttrs(first)).result.current).toEqual({});
+  });
+});
+
+describe("useMoveHoverPairing", () => {
+  it("marks every element sharing the hovered key, and clears on leave", () => {
+    const Harness = () => {
+      const ref = useRef<HTMLDivElement>(null);
+      useMoveHoverPairing(ref);
+      return (
+        <div ref={ref}>
+          <span data-testid="a" data-move-key="k" />
+          <span data-testid="b" data-move-key="k" />
+          <span data-testid="c" data-move-key="other" />
+        </div>
+      );
+    };
+    render(<Harness />);
+    fireEvent.pointerOver(screen.getByTestId("a"));
+    expect(screen.getByTestId("a").hasAttribute("data-move-hover")).toBe(true);
+    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(true);
+    expect(screen.getByTestId("c").hasAttribute("data-move-hover")).toBe(false);
+    fireEvent.pointerOut(screen.getByTestId("a"));
+    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(false);
   });
 });

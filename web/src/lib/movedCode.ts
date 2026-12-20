@@ -1,5 +1,7 @@
-import type { CodeMove, DiffHunk, FileStatus, MoveLocation } from "@purr/api-types";
+import type { CodeMove, DiffHunk, DiffLine, FileStatus, MoveLocation } from "@purr/api-types";
 import { diffBlock, type Segment, type WhitespaceMarks } from "./blockDiff.ts";
+import { splitPairs } from "./diff.ts";
+import { frameEdges, type FrameEdge } from "./moveFrames.ts";
 import { splitLineForMove } from "./movePartial.ts";
 
 declare module "@purr/api-types" {
@@ -60,6 +62,11 @@ export interface FileMoves {
   sourceRangeLines: Set<number>;
   targetRangeLines: Set<number>;
   all: CodeMove[];
+  /** Each end's frame edges, per rendered row; keyed by the hunks' own `DiffLine` objects. */
+  frames: {
+    source: ReadonlyMap<DiffLine, FrameEdge>;
+    target: ReadonlyMap<DiffLine, FrameEdge>;
+  };
 }
 
 const EMPTY_FILE_MOVES: FileMoves = {
@@ -68,6 +75,7 @@ const EMPTY_FILE_MOVES: FileMoves = {
   sourceRangeLines: new Set(),
   targetRangeLines: new Set(),
   all: [],
+  frames: { source: new Map(), target: new Map() },
 };
 
 /**
@@ -84,6 +92,8 @@ export const getMovesForFile = (
   displayPath?: string | null,
   status?: FileStatus | null,
   hunks?: readonly DiffHunk[] | null,
+  view: "split" | "unified" = "unified",
+  whitespace?: WhitespaceMarks,
 ): FileMoves => {
   if (!moves || moves.length === 0 || (!path && !oldPath && !displayPath)) {
     return EMPTY_FILE_MOVES;
@@ -106,6 +116,9 @@ export const getMovesForFile = (
   let sourceRangeLines: Set<number> | null = null;
   let targetRangeLines: Set<number> | null = null;
   let all: CodeMove[] | null = null;
+  // A frame follows only this file's own end of a move: line numbers alone could match another file's.
+  const sourceMoves: CodeMove[] = [];
+  const targetMoves: CodeMove[] = [];
 
   let delLinesSet: Set<number> | null = null;
   const getDelLinesSet = (): Set<number> => {
@@ -143,6 +156,7 @@ export const getMovesForFile = (
     let matched = false;
     if (sourcePath && move.source.path === sourcePath) {
       matched = true;
+      sourceMoves.push(move);
       sources ??= new Map();
       sourceRangeLines ??= new Set();
       let anchorLine: number | null = null;
@@ -168,6 +182,7 @@ export const getMovesForFile = (
     }
     if (targetPath && move.target.path === targetPath) {
       matched = true;
+      targetMoves.push(move);
       targets ??= new Map();
       targetRangeLines ??= new Set();
       let anchorLine: number | null = null;
@@ -207,6 +222,28 @@ export const getMovesForFile = (
     sourceRangeLines: sourceRangeLines ?? new Set(),
     targetRangeLines: targetRangeLines ?? new Set(),
     all,
+    frames: framesFor(hunks, view, whitespace, sourceMoves, targetMoves),
+  };
+};
+
+/** Frame edges for both ends, over each hunk's rows as the given view lays them out. */
+const framesFor = (
+  hunks: readonly DiffHunk[] | null | undefined,
+  view: "split" | "unified",
+  whitespace: WhitespaceMarks | undefined,
+  sourceMoves: readonly CodeMove[],
+  targetMoves: readonly CodeMove[],
+): FileMoves["frames"] => {
+  if (!hunks) return EMPTY_FILE_MOVES.frames;
+  const rows = (column: "left" | "right"): (readonly (DiffLine | null)[])[] =>
+    hunks.map((hunk) =>
+      view === "split"
+        ? splitPairs(hunk.lines, whitespace).map((pair) => pair[column])
+        : hunk.lines,
+    );
+  return {
+    source: frameEdges(rows("left"), "source", sourceMoves),
+    target: frameEdges(rows("right"), "target", targetMoves),
   };
 };
 

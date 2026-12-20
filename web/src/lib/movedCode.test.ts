@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CodeMove, DiffHunk } from "@purr/api-types";
+import type { CodeMove, DiffHunk, DiffLine } from "@purr/api-types";
 import { alignMoveLines, getMovesForFile, getMoveGroup, isGroupMove } from "./movedCode.ts";
 
 describe("alignMoveLines", () => {
@@ -416,5 +416,34 @@ describe("isGroupMove and getMoveGroup", () => {
       groupRole: "source",
       groupSize: 2,
     });
+  });
+});
+
+describe("getMovesForFile frames", () => {
+  const del = (n: number): DiffLine => ({ type: "del", oldNumber: n, newNumber: null, text: "x" });
+  const add = (n: number): DiffLine => ({ type: "add", oldNumber: null, newNumber: n, text: "x" });
+
+  it("frames only this file's own end of a move, not another file's overlapping line numbers", () => {
+    const deleted = [del(10), del(11)];
+    const added = [add(10), add(11)];
+    const hunks: DiffHunk[] = [
+      { header: "@@", oldStart: 10, newStart: 10, lines: [...deleted, ...added] },
+    ];
+    // Source is in other.ts, target in b.ts: this file (a.ts) has neither end at these lines.
+    const foreign: CodeMove = {
+      id: "foreign",
+      kind: "exact",
+      source: { path: "other.ts", startLine: 10, endLine: 11 },
+      target: { path: "b.ts", startLine: 10, endLine: 11 },
+    };
+    const own: CodeMove = {
+      id: "own",
+      kind: "exact",
+      source: { path: "a.ts", startLine: 10, endLine: 11 },
+      target: { path: "elsewhere.ts", startLine: 1, endLine: 2 },
+    };
+    const fm = getMovesForFile([foreign, own], "a.ts", "a.ts", "a.ts", "modified", hunks);
+    expect([...fm.frames.source.values()].map((e) => e.key)).toEqual(["own", "own"]);
+    expect(fm.frames.target.size).toBe(0);
   });
 });
