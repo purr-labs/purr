@@ -756,6 +756,16 @@ const blobPayloadAt = async (
  * Whole-file blame (`all=true`) reads and blames all of `path`: refused past
  * the file view's limit, by the same size check `GET blob` makes.
  */
+/** A lines read, with a range too large to send (one enormous line) answered as a 400. */
+const linesOrRefuse = async <T>(read: Promise<T>): Promise<T> => {
+  try {
+    return await read;
+  } catch (error) {
+    if (error instanceof git.BlobRangeTooLargeError) throw new BadRequest(error.message);
+    throw error;
+  }
+};
+
 const refuseTooLargeForView = async (rev: string, path: string, dir: string): Promise<void> => {
   const sized = await git.viewableBlobAt(rev, path, dir);
   if (sized?.tooLarge) {
@@ -9346,8 +9356,17 @@ export const startServer = async ({
         url.searchParams.get("from"),
         url.searchParams.get("to"),
       );
-      const all = git.blobLineArray(await git.fileContentAt(resolved, path, dir));
-      return sendJson(res, 200, review.sliceBlobLines(all, { rev, path, from, to }));
+      const options = { rev, path, from, to };
+      const payload = await linesOrRefuse(
+        review
+          .readBlobLines(dir, { ...options, rev: resolved })
+          .then((lines) =>
+            "range" in lines
+              ? { ...lines.range, rev }
+              : review.sliceBlobLines(lines.whole, options),
+          ),
+      );
+      return sendJson(res, 200, payload);
     }
 
     if (tail === "raw") {
@@ -11033,7 +11052,7 @@ export const startServer = async ({
         url.searchParams.get("from"),
         url.searchParams.get("to"),
       );
-      return review.blobLinesFor(entry.session, { rev, path, from, to });
+      return linesOrRefuse(review.blobLinesFor(entry.session, { rev, path, from, to }));
     }),
 
     // One blob's syntax highlighting, whole-file and per line (see

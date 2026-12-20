@@ -20,6 +20,7 @@ import { devNull, tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 
 import { endInput } from "./childInput.ts";
@@ -3108,6 +3109,139 @@ export const viewableBlobContent = async (oid: string, dir?: string): Promise<st
   const size = Number(await gitText(inDir(dir, ["cat-file", "-s", oid])));
   if (size > MAX_BLOB_VIEW_BYTES) return null;
   return blobContent(oid, dir);
+};
+
+/** A line range whose own text passes `MAX_BLOB_VIEW_BYTES` (one enormous line). */
+export class BlobRangeTooLargeError extends Error {
+  constructor(oid: string, from: number, to: number) {
+    super(`lines ${from}–${to} of ${oid} are too large to send`);
+    this.name = "BlobRangeTooLargeError";
+  }
+}
+
+/**
+ * Streams blob `oid` through `onText` (decoded as UTF-8 across chunk
+ * boundaries, with each chunk's raw byte count) until `onText` answers true
+ * or the blob ends (`ended`, with the decoder's last text); a stop kills git.
+ * Rejects when git fails before a stop, or when `onText` throws. The bounded
+ * readers below are built on it, so neither ever holds a blob whole.
+ */
+const streamBlob = (
+  oid: string,
+  dir: string | undefined,
+  onText: (text: string, bytes: number, ended: boolean) => boolean,
+): Promise<void> =>
+  new Promise((settleOk, settleError) => {
+    const child = spawnGit(inDir(dir, ["cat-file", "blob", oid]), {
+      env: gitEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const decoder = new StringDecoder("utf8");
+    let settled = false;
+    let stderr = "";
+    const settle = (error?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      if (error === undefined) settleOk();
+      else settleError(error instanceof Error ? error : new Error("git cat-file blob failed"));
+    };
+    const stop = (error?: unknown): void => {
+      settle(error);
+      child.kill();
+    };
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      try {
+        if (onText(decoder.write(chunk), chunk.length, false)) stop();
+      } catch (error) {
+        stop(error);
+      }
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 4096) stderr += chunk.toString("utf8");
+    });
+    child.once("error", (error) => settle(error));
+    child.once("close", (code: number | null) => {
+      if (settled) return;
+      if (code !== 0) {
+        settle(new Error(`git cat-file blob ${oid} failed: ${stderr.trim() || `exit ${code}`}`));
+        return;
+      }
+      try {
+        onText(decoder.end(), 0, true);
+        settle();
+      } catch (error) {
+        settle(error);
+      }
+    });
+  });
+
+/**
+ * Lines `from..to` (1-based, inclusive, clipped at the end) of blob `oid`,
+ * by `blobLineArray`'s rule, read as a stream: no text is kept before line
+ * `from`, and git is stopped after line `to`. So a file past the file view's
+ * limit can still answer a context range without being held whole. Rejects
+ * with `BlobRangeTooLargeError` when the range's own text passes
+ * `MAX_BLOB_VIEW_BYTES` (counted in UTF-16 units, never more than its bytes).
+ */
+export const blobLinesInRange = async (
+  oid: string,
+  from: number,
+  to: number,
+  dir?: string,
+): Promise<string[]> => {
+  const lines: string[] = [];
+  let line = 1;
+  let partial = "";
+  let held = 0;
+  await streamBlob(oid, dir, (text, _bytes, ended) => {
+    let start = 0;
+    for (let newline = text.indexOf("\n"); newline !== -1; newline = text.indexOf("\n", start)) {
+      if (line >= from) {
+        const tail = text.slice(start, newline);
+        lines.push(partial + tail);
+        held += tail.length;
+        if (held > MAX_BLOB_VIEW_BYTES) throw new BlobRangeTooLargeError(oid, from, to);
+      }
+      partial = "";
+      line += 1;
+      start = newline + 1;
+      if (line > to) return true;
+    }
+    if (line >= from) {
+      const rest = text.slice(start);
+      partial += rest;
+      held += rest.length;
+    }
+    if (held > MAX_BLOB_VIEW_BYTES) throw new BlobRangeTooLargeError(oid, from, to);
+    if (ended && partial !== "" && line >= from) lines.push(partial);
+    return false;
+  });
+  return lines;
+};
+
+/**
+ * Blob `oid`'s content when it is at most `maxBytes` bytes, else null, read
+ * as a stream that stops at the cap: an oversized blob is never held whole.
+ */
+export const blobContentWithin = async (
+  oid: string,
+  maxBytes: number,
+  dir?: string,
+): Promise<string | null> => {
+  const parts: string[] = [];
+  let bytes = 0;
+  let over = false;
+  await streamBlob(oid, dir, (text, chunkBytes) => {
+    bytes += chunkBytes;
+    if (bytes > maxBytes) {
+      over = true;
+      return true;
+    }
+    parts.push(text);
+    return false;
+  });
+  return over ? null : parts.join("");
 };
 
 export type FileBlobResult =
