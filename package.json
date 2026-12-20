@@ -27,7 +27,7 @@
     "build:web:frame": "vite build --config web/mermaid-frame.vite.config.ts",
     "build:web:perf": "PURR_PERF=1 vite build --config web/vite.config.ts && bun run build:web:frame",
     "build:desktop": "cd desktop && tauri build",
-    "build:desktop:release": "cd desktop && tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":true,\"targets\":[\"app\",\"dmg\",\"deb\",\"appimage\",\"nsis\"]}}' -- --profile dist",
+    "build:desktop:release": "cd desktop && NO_STRIP=1 tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":true,\"targets\":[\"app\",\"dmg\",\"deb\",\"appimage\",\"nsis\"]}}' -- --profile dist",
     "build:desktop:server": "bun scripts/build-desktop-sidecar.ts",
     "build:grammars": "bun grammars/build.ts",
     "package:desktop": "bun scripts/package-desktop-release.ts",

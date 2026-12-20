@@ -64,5 +64,8 @@ RUN set -eux; \
 # Tauri's linuxdeploy bundles AppImages by executing its own AppImage plugins;
 # APPIMAGE_EXTRACT_AND_RUN=1 lets it run in unprivileged Docker without /dev/fuse.
 ENV APPIMAGE_EXTRACT_AND_RUN=1
+# linuxdeploy strips every binary it bundles, and `strip` refuses the compiled
+# purr-helper; see compileHelper in scripts/build-desktop-sidecar.ts.
+ENV NO_STRIP=1
 
 WORKDIR /work

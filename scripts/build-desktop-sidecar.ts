@@ -615,6 +615,12 @@ const fetchBun = async (triple: string): Promise<string> => {
  * the app never runs; the runtime and its JIT stay. Nothing the helper's working directory holds is
  * read: no `.env`, no `bunfig.toml`. The system CA store is on, as
  * `--use-system-ca` turns it on for a plain Bun.
+ *
+ * `strip` refuses the result ("non-load segment … includes file header"), and
+ * linuxdeploy, which bundles the AppImage, strips every binary it bundles, so
+ * every AppImage build sets `NO_STRIP=1`: the release workflow, scripts/release.ts,
+ * desktop/Dockerfile.linux and `build:desktop:release`. Nothing is lost: the
+ * official Bun ships stripped and Cargo strips the shell.
  */
 export const compileHelper = async ({
   executablePath,

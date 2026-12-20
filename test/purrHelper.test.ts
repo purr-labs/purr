@@ -10,7 +10,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -127,4 +127,17 @@ void test("purr-helper refuses a file not named like one of the two bundled entr
     );
   }
   assert.ok(existsSync(f.helper));
+});
+
+// `strip` refuses the compiled helper and linuxdeploy strips every binary it
+// bundles into an AppImage, so a build path without NO_STRIP fails to bundle.
+void test("every AppImage build sets NO_STRIP, which the compiled purr-helper needs", () => {
+  const paths: [file: string, setting: string][] = [
+    [".github/workflows/release.yml", 'NO_STRIP: "1"'],
+    ["scripts/release.ts", 'NO_STRIP: "1"'],
+    ["desktop/Dockerfile.linux", "ENV NO_STRIP=1"],
+    ["package.json", "NO_STRIP=1 tauri build"],
+  ];
+  for (const [file, setting] of paths)
+    assert.ok(readFileSync(file, "utf8").includes(setting), `${file} must set ${setting}`);
 });
