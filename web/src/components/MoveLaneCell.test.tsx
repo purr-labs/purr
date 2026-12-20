@@ -3,9 +3,9 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { CodeMove, DiffLine } from "@purr/api-types";
 import * as actions from "../actions.ts";
-import { EMPTY_LANES, type FileMoves } from "../lib/movedCode.ts";
-import { buildLaneTable, type LaneRow } from "../lib/moveLanes.ts";
-import { MoveLaneCell } from "./MoveLaneCell.tsx";
+import { laneTableFor, type FileMoves } from "../lib/movedCode.ts";
+import type { LaneRow } from "../lib/moveLanes.ts";
+import { MoveLaneCell, MoveLanesContext } from "./MoveLaneCell.tsx";
 import { MoveContext } from "./MoveMarkers.tsx";
 
 const del = (n: number): DiffLine => ({ type: "del", oldNumber: n, newNumber: null, text: "" });
@@ -41,17 +41,18 @@ const harness = (moves: CodeMove[]) => {
     targetRangeLines: new Set(),
     all: moves,
     frames: { source: new Map(), target: new Map() },
-    lanes: moves.length
-      ? buildLaneTable(rows, moves, { source: "a.ts", target: "a.ts" })
-      : EMPTY_LANES,
+    paths: { source: "a.ts", target: "a.ts" },
   };
+  const lanes = laneTableFor(() => rows, fileMoves);
   return ({ children }: { children: ReactNode }): ReactNode => (
     <MoveContext.Provider value={{ fileMoves, onCompare: vi.fn(), base: "b", head: "h" }}>
-      <table>
-        <tbody>
-          <tr>{children}</tr>
-        </tbody>
-      </table>
+      <MoveLanesContext.Provider value={lanes}>
+        <table>
+          <tbody>
+            <tr>{children}</tr>
+          </tbody>
+        </table>
+      </MoveLanesContext.Provider>
     </MoveContext.Provider>
   );
 };

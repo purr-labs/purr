@@ -868,7 +868,7 @@ import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
 import * as MoveUI from "./MoveMarkers.tsx";
-import { LanesOverlay, MoveLaneAcross, MoveLaneCell } from "./MoveLaneCell.tsx";
+import { LanesOverlay, MoveLaneAcross, MoveLaneCell, MoveLanesContext } from "./MoveLaneCell.tsx";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { ButtonProgress, Spinner } from "./Spinner.tsx";
 import { ActingAs } from "./ActingAs.tsx";
@@ -1007,7 +1007,7 @@ import {
   type ThreadPlacements,
   type UnplacedReason,
 } from "../lib/threadPlacement.ts";
-import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
+import { EMPTY_LANES, getMovesForFile, getMoveGroup, laneTableFor } from "../lib/movedCode.ts";
 import { flashCommitFocus, navigateHunk, resolveThreadReveal } from "../reviewNavigation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
@@ -5879,7 +5879,7 @@ const UnifiedRow = memo(function UnifiedRow({
   oneSided?: OneSided | null;
   /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`). */
   moveLane: boolean;
-  /** The line's display row: its index over all hunks' lines (`FileMoves.lanes`). */
+  /** The line's display row: its index over all hunks' lines (the rows' lane table). */
   k: number;
   fold?: SymbolFoldInfo;
 }): ReactNode {
@@ -6627,8 +6627,21 @@ const UnifiedRows = memo(function UnifiedRows({
   }, [file]);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const totalCols = unifiedColumnLayout(blameGutterOpen, oneSided, moveLane).length;
-  // Each hunk's first display row over all hunks' lines (`FileMoves.lanes` indexes rows so).
+  // Each hunk's first display row over all hunks' lines (the lane table indexes rows so).
   const hunkStarts = useMemo(() => displayRowStarts(file.hunks.map((hunk) => hunk.lines)), [file]);
+  // The arrows over exactly these rows (`file` here is the shown file, with any spliced context).
+  const fileMoves = MoveUI.useMoveContext()?.fileMoves;
+  const lanes = useMemo(
+    () =>
+      moveLane
+        ? laneTableFor(
+            () =>
+              file.hunks.flatMap((hunk) => hunk.lines.map((line) => ({ left: line, right: line }))),
+            fileMoves,
+          )
+        : EMPTY_LANES,
+    [file, fileMoves, moveLane],
+  );
   const hasFolds = foldsByRightLine.size > 0;
   const row = (
     line: DiffLine,
@@ -6681,40 +6694,42 @@ const UnifiedRows = memo(function UnifiedRows({
       highlightedRightLines={highlighted.right}
     >
       <BlobHighlightContext.Provider value={highlighted}>
-        {chunks.map((chunk) => (
-          <RowChunk
-            key={chunk.key}
-            path={path}
-            columns={totalCols}
-            estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimateLineLines)}
-            ranges={chunk.ranges}
-            id={chunkId(heightScope, path, chunk.key)}
-            layout={blockLayout}
-            initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
-            targetAnchor={targetAnchor}
-            head={
-              chunk.head ? (
-                <HunkHead
-                  hunk={chunk.head}
-                  columns={totalCols}
-                  path={path}
-                  laneK={moveLane ? hunkStarts[chunk.hunkIndex] : undefined}
-                />
-              ) : null
-            }
-            render={() =>
-              chunk.rows.map((line, lineIndex) =>
-                row(
-                  line,
-                  chunk.hunkIndex,
-                  lineIndex,
-                  (hunkStarts[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + lineIndex,
-                  file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
-                ),
-              )
-            }
-          />
-        ))}
+        <MoveLanesContext.Provider value={lanes}>
+          {chunks.map((chunk) => (
+            <RowChunk
+              key={chunk.key}
+              path={path}
+              columns={totalCols}
+              estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimateLineLines)}
+              ranges={chunk.ranges}
+              id={chunkId(heightScope, path, chunk.key)}
+              layout={blockLayout}
+              initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+              targetAnchor={targetAnchor}
+              head={
+                chunk.head ? (
+                  <HunkHead
+                    hunk={chunk.head}
+                    columns={totalCols}
+                    path={path}
+                    laneK={moveLane ? hunkStarts[chunk.hunkIndex] : undefined}
+                  />
+                ) : null
+              }
+              render={() =>
+                chunk.rows.map((line, lineIndex) =>
+                  row(
+                    line,
+                    chunk.hunkIndex,
+                    lineIndex,
+                    (hunkStarts[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + lineIndex,
+                    file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
+                  ),
+                )
+              }
+            />
+          ))}
+        </MoveLanesContext.Provider>
       </BlobHighlightContext.Provider>
     </FileSymbolsProvider>
   );
@@ -6891,7 +6906,7 @@ const SplitRow = memo(function SplitRow({
   noteGroups,
   rightFold,
 }: {
-  /** The pair's display row: its index over all hunks' pairs (`FileMoves.lanes`). */
+  /** The pair's display row: its index over all hunks' pairs (the rows' lane table). */
   k: number;
   path: string;
   left: DiffLine | null;
@@ -7162,8 +7177,14 @@ const SplitRows = memo(function SplitRows({
     }
     return built;
   }, [file, pairsByHunk]);
-  // Each hunk's first display row over all hunks' pairs (`FileMoves.lanes` indexes rows so).
+  // Each hunk's first display row over all hunks' pairs (the lane table indexes rows so).
   const hunkStarts = useMemo(() => displayRowStarts(pairsByHunk), [pairsByHunk]);
+  // The arrows over exactly these pairs (`file` here is the shown file, with any spliced context).
+  const fileMoves = MoveUI.useMoveContext()?.fileMoves;
+  const lanes = useMemo(
+    () => laneTableFor(() => pairsByHunk.flat(), fileMoves),
+    [pairsByHunk, fileMoves],
+  );
   const hasFolds = foldsByRightLine.size > 0;
   const row = (
     pair: { left: DiffLine | null; right: DiffLine | null },
@@ -7217,40 +7238,42 @@ const SplitRows = memo(function SplitRows({
       highlightedRightLines={highlighted.right}
     >
       <BlobHighlightContext.Provider value={highlighted}>
-        {chunks.map((chunk) => (
-          <RowChunk
-            key={chunk.key}
-            path={path}
-            columns={totalCols}
-            estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimatePairLines)}
-            ranges={chunk.ranges}
-            id={chunkId(heightScope, path, chunk.key)}
-            layout={blockLayout}
-            initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
-            targetAnchor={targetAnchor}
-            head={
-              chunk.head ? (
-                <HunkHead
-                  hunk={chunk.head}
-                  columns={totalCols}
-                  path={path}
-                  laneK={hunkStarts[chunk.hunkIndex]}
-                />
-              ) : null
-            }
-            render={() =>
-              chunk.rows.map((pair, pairIndex) =>
-                row(
-                  pair,
-                  chunk.hunkIndex,
-                  pairIndex,
-                  (hunkStarts[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + pairIndex,
-                  pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1],
-                ),
-              )
-            }
-          />
-        ))}
+        <MoveLanesContext.Provider value={lanes}>
+          {chunks.map((chunk) => (
+            <RowChunk
+              key={chunk.key}
+              path={path}
+              columns={totalCols}
+              estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimatePairLines)}
+              ranges={chunk.ranges}
+              id={chunkId(heightScope, path, chunk.key)}
+              layout={blockLayout}
+              initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+              targetAnchor={targetAnchor}
+              head={
+                chunk.head ? (
+                  <HunkHead
+                    hunk={chunk.head}
+                    columns={totalCols}
+                    path={path}
+                    laneK={hunkStarts[chunk.hunkIndex]}
+                  />
+                ) : null
+              }
+              render={() =>
+                chunk.rows.map((pair, pairIndex) =>
+                  row(
+                    pair,
+                    chunk.hunkIndex,
+                    pairIndex,
+                    (hunkStarts[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + pairIndex,
+                    pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1],
+                  ),
+                )
+              }
+            />
+          ))}
+        </MoveLanesContext.Provider>
       </BlobHighlightContext.Provider>
     </FileSymbolsProvider>
   );

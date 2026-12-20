@@ -69,10 +69,10 @@ export interface FileMoves {
     target: ReadonlyMap<DiffLine, FrameEdge>;
   };
   /**
-   * Each display row's arrow pieces (`buildLaneTable`), over the same rows as `frames`, indexed by
-   * the row's flat index across all hunks (split: pairs; unified: lines).
+   * The paths this file's ends of a move sit at (`null` for a side the file does not have): what
+   * the rows' lane table (`laneTableFor`) tells same-file arrows from stubs by.
    */
-  lanes: LaneTable;
+  paths: { source: string | null; target: string | null };
 }
 
 const NO_PIECES: readonly never[] = Object.freeze([]);
@@ -86,7 +86,7 @@ const EMPTY_FILE_MOVES: FileMoves = {
   targetRangeLines: new Set(),
   all: [],
   frames: { source: new Map(), target: new Map() },
-  lanes: EMPTY_LANES,
+  paths: { source: null, target: null },
 };
 
 /**
@@ -236,27 +236,34 @@ export const getMovesForFile = (
     sourceRangeLines: sourceRangeLines ?? new Set(),
     targetRangeLines: targetRangeLines ?? new Set(),
     all,
-    ...framesAndLanes(hunks, view, whitespace, sourceFrameKeys, targetFrameKeys, all, {
-      source: sourcePath,
-      target: targetPath,
-    }),
+    frames: framesFor(hunks, view, whitespace, sourceFrameKeys, targetFrameKeys),
+    paths: { source: sourcePath, target: targetPath },
   };
 };
 
 /**
- * Frame edges for both ends and the arrow lanes, over each hunk's rows as the given view lays them
- * out (split: `splitPairs`; unified: the lines), laid out once for both.
+ * The arrow lanes over exactly the display rows a table renders and numbers (split: each hunk's
+ * pairs; unified: each hunk's lines as `{ left: line, right: line }`), so a row's flat index `k`
+ * reads its own pieces even when threads or symbol expansion splice extra rows in. Empty without
+ * moves; `rows` is only called when there are some.
  */
-const framesAndLanes = (
+export const laneTableFor = (
+  rows: () => readonly LaneRow[],
+  fileMoves: FileMoves | null | undefined,
+): LaneTable =>
+  fileMoves && fileMoves.all.length > 0
+    ? buildLaneTable(rows(), fileMoves.all, fileMoves.paths)
+    : EMPTY_LANES;
+
+/** Frame edges for both ends, over each hunk's rows as the given view lays them out. */
+const framesFor = (
   hunks: readonly DiffHunk[] | null | undefined,
   view: "split" | "unified",
   whitespace: WhitespaceMarks | undefined,
   sourceKeys: FrameKeys,
   targetKeys: FrameKeys,
-  all: readonly CodeMove[],
-  paths: { source: string | null; target: string | null },
-): Pick<FileMoves, "frames" | "lanes"> => {
-  if (!hunks) return { frames: EMPTY_FILE_MOVES.frames, lanes: EMPTY_LANES };
+): FileMoves["frames"] => {
+  if (!hunks) return EMPTY_FILE_MOVES.frames;
   const rowsByHunk: (readonly LaneRow[])[] = hunks.map((hunk) =>
     view === "split"
       ? splitPairs(hunk.lines, whitespace)
@@ -265,11 +272,8 @@ const framesAndLanes = (
   const column = (side: "left" | "right"): (readonly (DiffLine | null)[])[] =>
     rowsByHunk.map((rows) => rows.map((row) => row[side]));
   return {
-    frames: {
-      source: frameEdges(column("left"), "source", sourceKeys),
-      target: frameEdges(column("right"), "target", targetKeys),
-    },
-    lanes: buildLaneTable(rowsByHunk.flat(), all, paths),
+    source: frameEdges(column("left"), "source", sourceKeys),
+    target: frameEdges(column("right"), "target", targetKeys),
   };
 };
 

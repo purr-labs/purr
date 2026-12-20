@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type {
+  BlobLinesPayload,
   CodeMove,
   DiffFile,
   MarksPayload,
@@ -32,7 +33,10 @@ import {
   emptyNotes,
   emptyReview,
   fixtureRef,
+  makeFile,
+  makeReview,
   makeSession,
+  makeThread,
   resetUi,
   diffAt,
 } from "../test/fixtures.tsx";
@@ -113,6 +117,7 @@ describe("DiffPane move arrows", () => {
     view: "unified" | "split" = "unified",
     customSession?: SessionPayload,
     initialMarks?: MarksPayload,
+    review = emptyReview,
   ): QueryClient & { rerender: (ui: ReactElement) => void } => {
     resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: false, booted: true, view });
     const session = customSession ?? makeSession();
@@ -121,11 +126,11 @@ describe("DiffPane move arrows", () => {
     });
 
     client.setQueryData(sessionKey(fixtureRef), session);
-    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(reviewKey(fixtureRef), review);
     client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
 
     queryClient.setQueryData(sessionKey(fixtureRef), session);
-    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(reviewKey(fixtureRef), review);
     queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
 
     if (initialMarks) {
@@ -332,6 +337,58 @@ describe("DiffPane move arrows", () => {
       /opacity: calc\(0\.35 \+ 0\.65 \* var\(--move-hover\)\);/,
     );
   });
+
+  it.each(["split", "unified"] as const)(
+    "draws the arrow on the framed rows when a thread splices context rows in above it (%s)",
+    async (view) => {
+      // A thread on new line 2, outside the hunks: its context rows (lines around 2) are fetched
+      // and spliced in as a hunk above both ends, so every later display row moves down.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) => {
+          if (!url.includes("/lines?")) return new Promise(() => {});
+          const params = new URL(url, "http://x").searchParams;
+          const from = Number(params.get("from"));
+          const to = Number(params.get("to"));
+          const payload: BlobLinesPayload = {
+            rev: params.get("rev") ?? "",
+            path: params.get("path") ?? "",
+            from,
+            to,
+            lines: Array.from({ length: to - from + 1 }, (_, i) => `L${from + i}`),
+          };
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
+        }),
+      );
+      renderDiffPaneWithMoves(
+        [sameFileMove],
+        view,
+        makeSession({ headFiles: [makeFile("src/widget.ts", { blob: "blob-at-head" })] }),
+        undefined,
+        makeReview({
+          threads: [makeThread({ id: "T", path: "src/widget.ts", line: 2, side: "RIGHT" })],
+        }),
+      );
+      await screen.findAllByText("L2");
+      try {
+        // The arrow leaves the source block's middle row and enters the target's.
+        expect(laneOf("LEFT", 11).getAttribute("data-lane0")).toBe("out-down");
+        expect(laneOf("RIGHT", 41).getAttribute("data-lane0")).toBe("in-down");
+        // The context row after the source (old 13, new 10); unified numbers it by its new line.
+        const after = view === "split" ? laneOf("LEFT", 13) : laneOf("RIGHT", 10);
+        expect(after.getAttribute("data-lane0")).toBe("through-down");
+        // Nothing lands on the spliced rows above, or on the ends' other rows.
+        for (const n of [1, 2, 3, 4, 5]) {
+          const lane = laneOf("RIGHT", n);
+          expect(lane.hasAttribute("data-lane0"), `RIGHT:${n}`).toBe(false);
+        }
+        expect(laneOf("LEFT", 10).hasAttribute("data-lane0")).toBe(false);
+        expect(laneOf("RIGHT", 42).hasAttribute("data-lane0")).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it("clicking an out or in piece jumps to the other end", () => {
     const jump = vi.spyOn(actions, "jumpToMoveLocation").mockImplementation(() => {});

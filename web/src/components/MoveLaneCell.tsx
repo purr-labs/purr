@@ -1,23 +1,28 @@
-import { useCallback, type MouseEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, type MouseEvent, type ReactNode } from "react";
 import type { CodeMove } from "@purr/api-types";
 import { jumpToMoveLocation } from "../actions.ts";
 import { isSplitClick } from "../lib/clicks.ts";
+import { EMPTY_LANES } from "../lib/movedCode.ts";
 import { moveFrameKey } from "../lib/moveFrames.ts";
 import type { LanePiece, LaneTable } from "../lib/moveLanes.ts";
 import { useMoveContext, type MoveFrameAttrs } from "./MoveMarkers.tsx";
 
 /**
  * The move lane: where a same-file move's arrow runs between its two ends (`MOVE_LANE_WIDTH`, in
- * DiffPane). Every row draws its own piece of each arrow passing it from the file's lane table
- * (`FileMoves.lanes`, built once per moves/diff/view), so nothing is measured and late moves change
- * no height or width. The drawing is CSS on `[data-move-piece]` (diff-canvas.css); each piece
+ * DiffPane). Every row draws its own piece of each arrow passing it from the table's lane table
+ * (`MoveLanesContext`, built once per moves and rendered rows), so nothing is measured and late
+ * moves change no height or width. The drawing is CSS on `[data-move-piece]` (diff-canvas.css); each piece
  * carries its move's `data-move-key`, so hover pairing (`useMoveHoverPairing`) lights it with the
  * move's frames.
  */
 
 type Stub = Extract<LanePiece, { kind: "stub" }>;
 
-const NONE: readonly never[] = Object.freeze([]);
+/**
+ * The lane table of the rows being rendered (`laneTableFor` over the table's own display rows), so
+ * a row's index `k` always reads its own pieces. Provided by SplitRows/UnifiedRows; empty elsewhere.
+ */
+export const MoveLanesContext = createContext<LaneTable>(EMPTY_LANES);
 
 /** `data-lane0="through-down"` … for the row's drawn pieces: lane i's kind and direction. */
 const laneAttrs = (pieces: readonly LanePiece[]): Record<string, string> | null => {
@@ -135,7 +140,7 @@ const DrawnLaneCell = ({
  */
 export const MoveLaneCell = ({ k, frame }: { k: number; frame?: MoveFrameAttrs }): ReactNode => {
   const fileMoves = useMoveContext()?.fileMoves;
-  const pieces = fileMoves ? fileMoves.lanes.pieces(k) : NONE;
+  const pieces = useContext(MoveLanesContext).pieces(k);
   if (!fileMoves || pieces.length === 0) {
     return <td data-move-lane="" aria-hidden="true" {...frame} />;
   }
@@ -165,9 +170,9 @@ const acrossRuns = (lanes: LaneTable, k: number, across: readonly number[]): Rea
  * placed just before display row k: it draws the lanes crossing there, so the arrow is unbroken.
  */
 export const MoveLaneAcross = ({ k }: { k: number }): ReactNode => {
-  const lanes = useMoveContext()?.fileMoves.lanes;
-  const across = lanes ? lanes.across(k) : NONE;
-  if (!lanes || across.length === 0) return <td data-move-lane="" aria-hidden="true" />;
+  const lanes = useContext(MoveLanesContext);
+  const across = lanes.across(k);
+  if (across.length === 0) return <td data-move-lane="" aria-hidden="true" />;
   return (
     <td data-move-lane="" aria-hidden="true" data-lanes-across={across.join(" ")}>
       {acrossRuns(lanes, k, across)}
@@ -184,9 +189,9 @@ export const MoveLaneAcross = ({ k }: { k: number }): ReactNode => {
  * nothing measured (diff-canvas.css).
  */
 export const LanesOverlay = ({ k }: { k: number }): ReactNode => {
-  const lanes = useMoveContext()?.fileMoves.lanes;
-  const across = lanes ? lanes.across(k) : NONE;
-  if (!lanes || across.length === 0) return null;
+  const lanes = useContext(MoveLanesContext);
+  const across = lanes.across(k);
+  if (across.length === 0) return null;
   return (
     <span data-move-overlay="" data-lanes-across={across.join(" ")} aria-hidden="true">
       <span data-move-overlay-lane="">{acrossRuns(lanes, k, across)}</span>
