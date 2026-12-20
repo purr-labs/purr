@@ -379,6 +379,29 @@ describe("parseFrameMessage", () => {
     expect(parseFrameMessage(from(other, data), frame)).toBeNull();
   });
 
+  it("accepts the helper's hello and pong from the frame only, with string fields", () => {
+    const hello = { type: "purr-artifact-hello", nonce: "a1b2" };
+    const pong = { type: "purr-artifact-pong", n: "p-1", nonce: "a1b2" };
+    expect(parseFrameMessage(from(frame, hello), frame)).toEqual({ type: "hello", nonce: "a1b2" });
+    expect(parseFrameMessage(from(frame, pong), frame)).toEqual({
+      type: "pong",
+      n: "p-1",
+      nonce: "a1b2",
+    });
+    expect(parseFrameMessage(from(other, hello), frame)).toBeNull();
+    expect(parseFrameMessage(from(other, pong), frame)).toBeNull();
+    for (const data of [
+      { type: "purr-artifact-hello" },
+      { type: "purr-artifact-hello", nonce: 7 },
+      { type: "purr-artifact-hello", nonce: "" },
+      { type: "purr-artifact-pong", n: "p-1" },
+      { type: "purr-artifact-pong", nonce: "a1b2" },
+      { type: "purr-artifact-pong", n: 1, nonce: "a1b2" },
+    ]) {
+      expect(parseFrameMessage(from(frame, data), frame)).toBeNull();
+    }
+  });
+
   it("ignores another source, and anything when there is no frame", () => {
     const data = { type: "purr-artifact-escape" };
     expect(parseFrameMessage(from(other, data), frame)).toBeNull();

@@ -108,7 +108,8 @@ class FakeDarkQuery extends EventTarget {
 
 /**
  * The frame document (`head`, `body`) with the helper in. `posted` holds every message the helper
- * posts but its colour-scheme reports, which `schemes` holds.
+ * posts but its colour-scheme reports, which `schemes` holds, and its liveness messages (hello,
+ * pong, and the pings a test sends), which `guard` holds.
  */
 const runHelper = (body: string, head = "") => {
   const darkQuery = new FakeDarkQuery();
@@ -132,6 +133,7 @@ const runHelper = (body: string, head = "") => {
   const win: Window & typeof globalThis = dom.window;
   const posted: unknown[] = [];
   const schemes: unknown[] = [];
+  const guard: unknown[] = [];
   // Copied into this realm, so deep equality compares values, not jsdom's prototypes.
   win.addEventListener("message", (event) => {
     const data: unknown = event.data;
@@ -139,7 +141,13 @@ const runHelper = (body: string, head = "") => {
     const copy: unknown = data === undefined ? data : JSON.parse(JSON.stringify(data));
     const isScheme =
       typeof copy === "object" && copy !== null && "type" in copy && copy.type === SCHEME;
-    (isScheme ? schemes : posted).push(copy);
+    const isGuard =
+      typeof copy === "object" &&
+      copy !== null &&
+      "type" in copy &&
+      typeof copy.type === "string" &&
+      GUARD_TYPES.has(copy.type);
+    (isScheme ? schemes : isGuard ? guard : posted).push(copy);
   });
   /** Clicks `target` as a user would; whether the helper cancelled the click. */
   const click = async (target: EventTarget): Promise<boolean> => {
@@ -160,8 +168,10 @@ const runHelper = (body: string, head = "") => {
     await parsed;
     await new Promise((resolve) => setTimeout(resolve, 5));
   };
-  return { win, doc: win.document, posted, schemes, darkQuery, settle, click };
+  return { win, doc: win.document, posted, schemes, guard, darkQuery, settle, click };
 };
+
+const GUARD_TYPES = new Set(["purr-artifact-hello", "purr-artifact-ping", "purr-artifact-pong"]);
 
 const SCHEME = "purr-artifact-scheme";
 const schemeMessage = (scheme: string, prefersDark = false, metas: string[] = []) => ({
@@ -550,4 +560,65 @@ void test("evicted body → 410 expired page", async (t) => {
   assert.ok(body.includes('parent.postMessage({ type: "purr-artifact-expired" }, "*")'), body);
   assert.equal(res.headers.get("content-security-policy"), ARTIFACT_FRAME_CSP);
   assert.ok(!body.includes("v1"));
+});
+
+/** A hello's nonce: the message must be a hello carrying a string nonce. */
+const helloNonce = (message: unknown): string => {
+  assert.ok(
+    typeof message === "object" &&
+      message !== null &&
+      "type" in message &&
+      message.type === "purr-artifact-hello" &&
+      "nonce" in message &&
+      typeof message.nonce === "string",
+    JSON.stringify(message),
+  );
+  return message.nonce;
+};
+
+const isPong = (message: unknown): boolean =>
+  typeof message === "object" &&
+  message !== null &&
+  "type" in message &&
+  message.type === "purr-artifact-pong";
+
+void test("helper: says hello once with a nonce, and answers its parent's ping with it", async () => {
+  // In jsdom the document is its own parent; its `postMessage` gives no source, so a ping from
+  // purr is dispatched with the parent as its source.
+  const { win, guard, settle } = runHelper("<p>x</p>");
+  await settle();
+  assert.equal(guard.length, 1);
+  const nonce = helloNonce(guard[0]);
+  assert.ok(nonce.length >= 16, nonce);
+  win.dispatchEvent(
+    new win.MessageEvent("message", {
+      data: { type: "purr-artifact-ping", n: "n-1" },
+      source: win,
+    }),
+  );
+  await settle();
+  assert.deepEqual(guard.slice(1), [
+    { type: "purr-artifact-ping", n: "n-1" },
+    { type: "purr-artifact-pong", n: "n-1", nonce },
+  ]);
+  // Another document's helper has its own nonce.
+  const other = runHelper("<p>x</p>");
+  await other.settle();
+  assert.notEqual(helloNonce(other.guard[0]), nonce);
+});
+
+void test("helper: a ping from anything but its parent, or without a string n, gets no answer", async () => {
+  const { win, guard, settle } = runHelper("<p>x</p>");
+  await settle();
+  win.dispatchEvent(
+    new win.MessageEvent("message", {
+      data: { type: "purr-artifact-ping", n: "n-2" },
+      source: null,
+    }),
+  );
+  win.dispatchEvent(
+    new win.MessageEvent("message", { data: { type: "purr-artifact-ping", n: 7 }, source: win }),
+  );
+  await settle();
+  assert.deepEqual(guard.filter(isPong), []);
 });

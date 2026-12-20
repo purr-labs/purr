@@ -5,9 +5,18 @@
 // in this PR's diff navigates purr; any other, a file the diff doesn't show or another PR
 // included, waits for a click on the parent-owned strip (`frameLinkAction`), which keeps the first
 // link until it is acted on or dismissed; nothing else navigates the frame or purr. A frame that
-// loads a second time navigated itself, and is replaced.
+// loads again without its document answering for itself navigated itself, and is replaced.
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Code, Eye, Maximize2, Settings } from "lucide-react";
 import { css, cva } from "styled-system/css";
 import { MAX_HIGHLIGHT_SNIPPET_CHARS } from "@purr/api-types";
@@ -16,7 +25,6 @@ import {
   Button,
   EmptyState,
   IconButton,
-  Notice,
   Popover,
   Segmented,
   type SegmentedOption,
@@ -58,10 +66,43 @@ const VIEW_OPTIONS: ReadonlyArray<SegmentedOption<HtmlView>> = [
  */
 const paddedClass = css({ padding: "3" });
 
-const rowClass = css({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "1" });
+/**
+ * The link strip: a contained prompt above the frame, its own box rather than a band, so it reads
+ * as one question with its answers wherever it sits (the reader card, the Expand sheet).
+ */
+const stripClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  padding: "3",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "card",
+  background: "bg.sunken",
+});
 
-/** The strip's question: a long unbroken URL wraps inside the strip rather than overflowing it. */
-const stripTextClass = css({ minWidth: "[0]", overflowWrap: "anywhere" });
+/**
+ * The full destination, as data: a long unbroken URL wraps inside the strip and is never clipped
+ * or elided. Past a few lines it scrolls in place, so the answers below stay in view, in the Expand
+ * sheet's fixed height too.
+ */
+const stripUrlClass = css({
+  fontFamily: "mono",
+  fontSize: "code",
+  color: "text",
+  overflowWrap: "anywhere",
+  maxHeight: "[6lh]",
+  overflowY: "auto",
+});
+
+/** The answers, right-aligned, Dismiss first and Open last, wrapping as a group. */
+const stripActionsClass = css({
+  display: "flex",
+  flexWrap: "wrap",
+  justifyContent: "flex-end",
+  gap: "2",
+});
 
 const settingsClass = css({
   display: "flex",
@@ -160,10 +201,29 @@ const HtmlSource = ({ source }: { source: string }): ReactNode => {
   );
 };
 
+/** How long a document has to answer the ping after an extra `load`. */
+const PING_TIMEOUT_MS = 1_000;
+
+/** A ping awaiting its pong, and the timer that gives up on it. */
+interface PendingPing {
+  readonly n: string;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+/** Drops the ping awaiting its pong, if any. */
+const clearPing = (ping: { current: PendingPing | null }): void => {
+  if (ping.current !== null) clearTimeout(ping.current.timer);
+  ping.current = null;
+};
+
 /**
- * The frame, guarded: a second `load` means the document navigated itself, so the frame is
- * unmounted (its `src` reset) and the notice offers Reload, which mounts it afresh. Keyed by its
- * `src` by the caller, so a new token starts a new count.
+ * The frame, guarded. A `load` after the first may be WebKit's for a same-document navigation (a
+ * `#part` link, `location.hash`), so the frame's document is asked: purr pings it, and its helper
+ * answers with the nonce of its first hello. That hello may still be in flight when both loads
+ * arrive (a page that moves to a `#part` as it starts), and it is delivered before the pong. No
+ * matching answer within `PING_TIMEOUT_MS` means the document navigated itself: the frame is
+ * unmounted (its `src` reset) and the notice offers Reload, which mounts it afresh. A notice, not the wall: the app's `frame-src 'self'` keeps
+ * external pages out (spec §5.6). Keyed by its `src` by the caller, so a new token starts afresh.
  */
 const GuardedFrame = ({
   src,
@@ -181,35 +241,50 @@ const GuardedFrame = ({
   // so a dark-capable document drops the backdrop once it reports.
   const [documentScheme, setDocumentScheme] = useState<ColorScheme>("light");
   const loads = useRef(0);
-  useEffect(() => {
+  /** The nonce of the document this frame mounted with, from its helper's hello. */
+  const nonce = useRef<string | null>(null);
+  const ping = useRef<PendingPing | null>(null);
+  // A layout effect, so the listener is there before the frame can load and say hello.
+  useLayoutEffect(() => {
     const listener = (event: MessageEvent): void => {
       const message = parseFrameMessage(event, frameRef.current?.contentWindow ?? null);
-      if (message?.type === "scheme") setDocumentScheme(message.scheme);
+      if (message === null) return;
+      if (message.type === "scheme") setDocumentScheme(message.scheme);
+      // The first hello names the document. A later one is no new document (that would load):
+      // it is the helper run again in this one, as a page that re-inserts its scripts does.
+      else if (message.type === "hello") nonce.current ??= message.nonce;
+      else if (
+        message.type === "pong" &&
+        ping.current?.n === message.n &&
+        message.nonce === nonce.current
+      ) {
+        clearPing(ping);
+      }
     };
     window.addEventListener("message", listener);
-    return () => window.removeEventListener("message", listener);
+    return () => {
+      window.removeEventListener("message", listener);
+      clearPing(ping);
+    };
   }, [frameRef]);
   const backdrop = documentScheme === colorScheme ? "none" : documentScheme;
   if (navigatedAway) {
     return (
-      <Notice>
-        <span className={rowClass}>
-          This artifact tried to navigate away
-          <span aria-hidden="true">·</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              loads.current = 0;
-              setDocumentScheme("light");
-              setNavigatedAway(false);
-              setGeneration((value) => value + 1);
-            }}
-          >
-            Reload
-          </Button>
-        </span>
-      </Notice>
+      <EmptyState>
+        <span>This artifact tried to navigate away</span>
+        <Button
+          size="sm"
+          onClick={() => {
+            loads.current = 0;
+            nonce.current = null;
+            setDocumentScheme("light");
+            setNavigatedAway(false);
+            setGeneration((value) => value + 1);
+          }}
+        >
+          Reload
+        </Button>
+      </EmptyState>
     );
   }
   return (
@@ -226,9 +301,18 @@ const GuardedFrame = ({
       // A per-render value, so on the element: the artifact's `prefers-color-scheme` follows purr's
       // theme, and a theme change reaches an open frame without reloading it (spec §5.6).
       style={{ colorScheme }}
-      onLoad={() => {
+      onLoad={(event) => {
         loads.current += 1;
-        if (loads.current > 1) setNavigatedAway(true);
+        if (loads.current === 1) return;
+        clearPing(ping);
+        const n = crypto.randomUUID();
+        const timer = setTimeout(() => {
+          ping.current = null;
+          setNavigatedAway(true);
+        }, PING_TIMEOUT_MS);
+        ping.current = { n, timer };
+        // Opaque-origin frame: no origin to name. `n` is no secret; the nonce answers it.
+        event.currentTarget.contentWindow?.postMessage({ type: "purr-artifact-ping", n }, "*");
       }}
     />
   );
@@ -246,7 +330,8 @@ type StripState = Omit<Extract<FrameLinkAction, { kind: "strip" }>, "kind">;
 type PreviewState = "live" | "expired" | "reloading" | "unavailable";
 
 /**
- * "Open {href}? · Open · Dismiss": the only way a frame's link leaves this PR's diff. When purr can
+ * "This artifact links to {href}" with Dismiss and Open: the only way a frame's link leaves this
+ * PR's diff. When purr can
  * open the link itself (another PR, or a file at one of this PR's commits that the diff doesn't
  * show), "Open in purr" too. Each acts only on its click; the full destination is shown, and it is
  * the one that opens: the strip's link does not change while it shows.
@@ -260,22 +345,22 @@ const LinkStrip = ({
   onOpenInPurr: () => void;
   onDone: () => void;
 }): ReactNode => (
-  <Notice>
-    <span className={rowClass}>
-      <span className={stripTextClass}>Open {href}?</span>
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => {
-          openInBrowser(href);
-          onDone();
-        }}
-      >
-        Open
+  <div
+    role="group"
+    aria-label="Link from the artifact"
+    data-artifact-link-strip=""
+    className={stripClass}
+  >
+    <Text as="span" size="caption" tone="muted">
+      This artifact links to
+    </Text>
+    <span className={stripUrlClass}>{href}</span>
+    <span className={stripActionsClass}>
+      <Button variant="ghost" size="sm" onClick={onDone}>
+        Dismiss
       </Button>
       {inPurr !== null && (
         <Button
-          variant="ghost"
           size="sm"
           onClick={() => {
             onOpenInPurr();
@@ -286,11 +371,17 @@ const LinkStrip = ({
           Open in purr
         </Button>
       )}
-      <Button variant="ghost" size="sm" onClick={onDone}>
-        Dismiss
+      <Button
+        size="sm"
+        onClick={() => {
+          openInBrowser(href);
+          onDone();
+        }}
+      >
+        Open
       </Button>
     </span>
-  </Notice>
+  </div>
 );
 
 export const ArtifactHtml = ({
@@ -352,6 +443,8 @@ export const ArtifactHtml = ({
       setPreview((now) => ({ ...now, state: now.reloads > 0 ? "unavailable" : "expired" }));
       return;
     }
+    // The liveness messages are the frame's own business (`GuardedFrame`).
+    if (message.type !== "link") return;
     const action = frameLinkAction(message.href, linkContext);
     if (action.kind === "strip") {
       // A showing strip is never replaced: the address the user read is the one Open opens. A
@@ -388,24 +481,18 @@ export const ArtifactHtml = ({
   // answers the same token (it is minted from the version, not per read).
   const previewNotice =
     preview.state === "live" ? null : (
-      <Notice>
+      <EmptyState>
         {preview.state === "unavailable" ? (
           <span>The preview isn't available for this version</span>
         ) : (
-          <span className={rowClass}>
+          <>
             <span>This preview expired</span>
-            <span aria-hidden="true">·</span>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={preview.state === "reloading"}
-              onClick={reload}
-            >
+            <Button size="sm" disabled={preview.state === "reloading"} onClick={reload}>
               Reload
             </Button>
-          </span>
+          </>
         )}
-      </Notice>
+      </EmptyState>
     );
   const frameIn = (frameRef: RefObject<HTMLIFrameElement | null>): ReactNode =>
     previewNotice ??

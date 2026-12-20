@@ -94,9 +94,26 @@ export const ARTIFACT_FRAME_HEADERS: Readonly<Record<string, string>> = Object.f
  * MutationObserver and two listeners, all dropped at `pagehide`. Errors never reach the page.
  * The parent paints Chrome's backdrop behind a frame whose used scheme differs from purr's theme,
  * in every engine (WebKit paints none). Author styles are never touched.
+ *
+ * Liveness, for the parent's navigate-away guard: WebKit fires the frame's `load` for a
+ * same-document navigation (a `#part` link, `location.hash`), so a second `load` alone doesn't
+ * say the document changed. The helper makes a random nonce as it runs, before any author script,
+ * and posts it as `purr-artifact-hello`; it answers a `purr-artifact-ping` from its parent (`n`, a
+ * string) with `purr-artifact-pong` carrying that `n` and the nonce. A page the frame navigated to
+ * can't know the nonce. `parent` is captured first too: it is a replaceable global, so an author
+ * script could otherwise point the pong elsewhere.
  */
 export const FRAME_HELPER_SCRIPT =
   "<script>(() => {" +
+  "const up = parent;" +
+  'const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");' +
+  'up.postMessage({ type: "purr-artifact-hello", nonce }, "*");' +
+  'addEventListener("message", (event) => {' +
+  "const data = event.data;" +
+  'if (event.source !== up || typeof data !== "object" || data === null) return;' +
+  'if (data.type !== "purr-artifact-ping" || typeof data.n !== "string") return;' +
+  'up.postMessage({ type: "purr-artifact-pong", n: data.n, nonce }, "*");' +
+  "});" +
   "const hrefOf = (node) => {" +
   "let raw = null;" +
   "if (node instanceof HTMLAnchorElement || node instanceof HTMLAreaElement) {" +
