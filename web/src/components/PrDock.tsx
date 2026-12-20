@@ -17,7 +17,6 @@
 import {
   useCallback,
   useEffect,
-  useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent,
@@ -459,185 +458,190 @@ export const addPanelWithEqualShare = (
 
 const SAVE_DEBOUNCE_MS = 250;
 
-export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
-  const cleanup = useRef<(() => void) | null>(null);
+/**
+ * Hides the tab strip header for a lone panel in the dock, and shows
+ * it once two or more panels exist across the dock.
+ */
+const updateHeaders = (api: DockviewApi): void => {
+  const total = typeof api.totalPanels === "number" ? api.totalPanels : api.panels.length;
+  const lone = total <= 1;
+  for (const group of api.groups) {
+    const header = group.model?.header ?? group.header;
+    if (header && header.hidden !== lone) {
+      header.hidden = lone;
+    }
+  }
+};
 
+/**
+ * Lays a fresh dockview out from the store's layout for `prKey`: the saved geometry when it
+ * describes the same panel set, else the panels left to right. Once per dockview (`onReady`).
+ */
+const seedDock = (api: DockviewApi, prKey: string): void => {
+  const layout = useUi.getState().panels;
+  const saved = readPr(prKey).layout ?? null;
+  if (saved?.dock && sameIds(saved.panels, layout.panels)) {
+    try {
+      api.fromJSON(saved.dock);
+      updateHeaders(api);
+      return;
+    } catch {
+      // Laid out afresh below.
+    }
+  }
+  let previous: string | null = null;
+  for (const panel of layout.panels) {
+    api.addPanel({
+      id: panel.id,
+      component: panel.kind === "blob" ? "blob" : "diff",
+      title: panelTitle(panel),
+      ...(previous ? { position: { referencePanel: previous, direction: "right" } } : {}),
+    });
+    previous = panel.id;
+  }
+  const active = api.getPanel(layout.active);
+  if (active) activateDockPanel(active);
+  updateHeaders(api);
+};
+
+/**
+ * Keeps `api`'s dock and the store in step for `prKey` (store → dock: a subscription reconciles;
+ * dock → store: dockview's events) and saves its layout as it changes. Returns the disconnect,
+ * which saves once more.
+ */
+const connectDock = (api: DockviewApi, prKey: string): (() => void) => {
+  // Only act while this PR is still the active tab: dockview can emit
+  // events while being disposed after a tab switch, and two PRs' saved
+  // layouts may even reuse panel ids.
+  const isCurrent = (): boolean => {
+    const pr = useUi.getState().pr;
+    return pr !== null && pr.locator === prKey;
+  };
+
+  const updateHeaderVisibility = (): void => updateHeaders(api);
+  /** Brings dockview's panels in line with the store layout. Idempotent. */
+  const reconcile = (): void => {
+    if (!isCurrent()) return;
+    const layout = useUi.getState().panels;
+    for (const panel of layout.panels) {
+      const existing = api.getPanel(panel.id);
+      if (!existing) {
+        // `api.activePanel` can still name a panel dockview is in the
+        // middle of removing — reconcile runs synchronously off
+        // `onDidRemovePanel` (below), inside that removal — so a stale
+        // id here would make `addPanel`'s `referencePanel` point at a
+        // panel dockview no longer has, which throws and aborts the
+        // reconcile before this panel (often the layout's only one) is
+        // ever added. Confirm the candidate still exists first.
+        const activeId = api.activePanel?.id ?? api.panels.at(-1)?.id;
+        const reference = activeId && api.getPanel(activeId) ? activeId : undefined;
+        const component = panel.kind === "blob" ? "blob" : "diff";
+        if (reference) {
+          addPanelWithEqualShare(api, {
+            id: panel.id,
+            component,
+            title: panelTitle(panel),
+            referencePanel: reference,
+          });
+        } else {
+          api.addPanel({ id: panel.id, component, title: panelTitle(panel) });
+        }
+      } else if (existing.title !== panelTitle(panel)) {
+        existing.api.setTitle(panelTitle(panel));
+      }
+    }
+    // Copy via filter: removePanel mutates `api.panels` mid-iteration.
+    const stale = api.panels.filter(
+      (panel) => !layout.panels.some((entry) => entry.id === panel.id),
+    );
+    for (const panel of stale) api.removePanel(panel);
+    const active = api.activePanel?.id === layout.active ? undefined : api.getPanel(layout.active);
+    if (active) activateDockPanel(active);
+    updateHeaderVisibility();
+  };
+
+  // On unmount after a tab switch the store already points at the next
+  // PR, so the final save reads this PR's freshly stashed snapshot.
+  const layoutToSave = (): PanelLayout | null => {
+    const state = useUi.getState();
+    if (state.pr && state.pr.locator === prKey) return state.panels;
+    return state.stash[prKey]?.panels ?? null;
+  };
+
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  const persist = (): void => {
+    const layout = layoutToSave();
+    if (!layout) return;
+    try {
+      persistPr(
+        { locator: prKey },
+        {
+          layout: {
+            version: 2,
+            dock: api.toJSON(),
+            panels: [...layout.panels],
+            active: layout.active,
+          },
+        },
+      );
+    } catch {
+      // A disposed api (unmount race) just skips this save.
+    }
+  };
+  const schedulePersist = (): void => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(persist, SAVE_DEBOUNCE_MS);
+  };
+
+  updateHeaderVisibility();
+  reconcile();
+
+  const disposables = [
+    api.onDidActivePanelChange(({ panel }) => {
+      if (panel && isCurrent()) setActivePanel(panel.id);
+    }),
+    api.onDidRemovePanel((panel) => {
+      if (isCurrent()) closePanelById(panel.id);
+      updateHeaderVisibility();
+    }),
+    api.onDidAddPanel(() => {
+      updateHeaderVisibility();
+    }),
+    api.onDidAddGroup(() => {
+      updateHeaderVisibility();
+    }),
+    api.onDidRemoveGroup(() => {
+      updateHeaderVisibility();
+    }),
+    api.onDidLayoutChange(() => schedulePersist()),
+  ];
+  const unsubscribe = useUi.subscribe((state, previous) => {
+    if (state.panels === previous.panels) return;
+    reconcile();
+    schedulePersist();
+  });
+
+  return () => {
+    clearTimeout(saveTimer);
+    persist();
+    unsubscribe();
+    disposables.forEach((disposable) => disposable.dispose());
+  };
+};
+
+export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
+  // The dockview, once it is ready. dockview-react keeps one across an effect cleanup that is no
+  // unmount (StrictMode's replay), calling `onReady` once: what connects it to the store lives in
+  // the effect below, so each replay connects it again.
+  const [api, setApi] = useState<DockviewApi | null>(null);
   const onReady = useCallback(
     (event: DockviewReadyEvent) => {
-      const api: DockviewApi = event.api;
-      // Only act while this PR is still the active tab: dockview can emit
-      // events while being disposed after a tab switch, and two PRs' saved
-      // layouts may even reuse panel ids.
-      const isCurrent = (): boolean => {
-        const pr = useUi.getState().pr;
-        return pr !== null && pr.locator === prKey;
-      };
-
-      /**
-       * Hides the tab strip header for a lone panel in the dock, and shows
-       * it once two or more panels exist across the dock.
-       */
-      const updateHeaderVisibility = (): void => {
-        const total = typeof api.totalPanels === "number" ? api.totalPanels : api.panels.length;
-        const lone = total <= 1;
-        for (const group of api.groups) {
-          const header = group.model?.header ?? group.header;
-          if (header && header.hidden !== lone) {
-            header.hidden = lone;
-          }
-        }
-      };
-
-      const seed = (layout: PanelLayout): void => {
-        let previous: string | null = null;
-        for (const panel of layout.panels) {
-          api.addPanel({
-            id: panel.id,
-            component: panel.kind === "blob" ? "blob" : "diff",
-            title: panelTitle(panel),
-            ...(previous ? { position: { referencePanel: previous, direction: "right" } } : {}),
-          });
-          previous = panel.id;
-        }
-        const active = api.getPanel(layout.active);
-        if (active) activateDockPanel(active);
-      };
-
-      /** Brings dockview's panels in line with the store layout. Idempotent. */
-      const reconcile = (): void => {
-        if (!isCurrent()) return;
-        const layout = useUi.getState().panels;
-        for (const panel of layout.panels) {
-          const existing = api.getPanel(panel.id);
-          if (!existing) {
-            // `api.activePanel` can still name a panel dockview is in the
-            // middle of removing — reconcile runs synchronously off
-            // `onDidRemovePanel` (below), inside that removal — so a stale
-            // id here would make `addPanel`'s `referencePanel` point at a
-            // panel dockview no longer has, which throws and aborts the
-            // reconcile before this panel (often the layout's only one) is
-            // ever added. Confirm the candidate still exists first.
-            const activeId = api.activePanel?.id ?? api.panels.at(-1)?.id;
-            const reference = activeId && api.getPanel(activeId) ? activeId : undefined;
-            const component = panel.kind === "blob" ? "blob" : "diff";
-            if (reference) {
-              addPanelWithEqualShare(api, {
-                id: panel.id,
-                component,
-                title: panelTitle(panel),
-                referencePanel: reference,
-              });
-            } else {
-              api.addPanel({ id: panel.id, component, title: panelTitle(panel) });
-            }
-          } else if (existing.title !== panelTitle(panel)) {
-            existing.api.setTitle(panelTitle(panel));
-          }
-        }
-        // Copy via filter: removePanel mutates `api.panels` mid-iteration.
-        const stale = api.panels.filter(
-          (panel) => !layout.panels.some((entry) => entry.id === panel.id),
-        );
-        for (const panel of stale) api.removePanel(panel);
-        const active =
-          api.activePanel?.id === layout.active ? undefined : api.getPanel(layout.active);
-        if (active) activateDockPanel(active);
-        updateHeaderVisibility();
-      };
-
-      // On unmount after a tab switch the store already points at the next
-      // PR, so the final save reads this PR's freshly stashed snapshot.
-      const layoutToSave = (): PanelLayout | null => {
-        const state = useUi.getState();
-        if (state.pr && state.pr.locator === prKey) return state.panels;
-        return state.stash[prKey]?.panels ?? null;
-      };
-
-      let saveTimer: ReturnType<typeof setTimeout> | undefined;
-      const persist = (): void => {
-        const layout = layoutToSave();
-        if (!layout) return;
-        try {
-          persistPr(
-            { locator: prKey },
-            {
-              layout: {
-                version: 2,
-                dock: api.toJSON(),
-                panels: [...layout.panels],
-                active: layout.active,
-              },
-            },
-          );
-        } catch {
-          // A disposed api (unmount race) just skips this save.
-        }
-      };
-      const schedulePersist = (): void => {
-        clearTimeout(saveTimer);
-        saveTimer = setTimeout(persist, SAVE_DEBOUNCE_MS);
-      };
-
-      // The store already holds this PR's layout (stashed, restored from the
-      // ui-state store, or fresh — see openTab). Reuse the saved dockview
-      // geometry when it describes the same panel set; otherwise lay the
-      // panels out left-to-right.
-      const layout = useUi.getState().panels;
-      const saved = readPr(prKey).layout ?? null;
-      let seeded = false;
-      if (saved?.dock && sameIds(saved.panels, layout.panels)) {
-        try {
-          api.fromJSON(saved.dock);
-          seeded = true;
-        } catch {
-          seeded = false;
-        }
-      }
-      if (!seeded) seed(layout);
-      updateHeaderVisibility();
-      reconcile();
-
-      const disposables = [
-        api.onDidActivePanelChange(({ panel }) => {
-          if (panel && isCurrent()) setActivePanel(panel.id);
-        }),
-        api.onDidRemovePanel((panel) => {
-          if (isCurrent()) closePanelById(panel.id);
-          updateHeaderVisibility();
-        }),
-        api.onDidAddPanel(() => {
-          updateHeaderVisibility();
-        }),
-        api.onDidAddGroup(() => {
-          updateHeaderVisibility();
-        }),
-        api.onDidRemoveGroup(() => {
-          updateHeaderVisibility();
-        }),
-        api.onDidLayoutChange(() => schedulePersist()),
-      ];
-      const unsubscribe = useUi.subscribe((state, previous) => {
-        if (state.panels === previous.panels) return;
-        reconcile();
-        schedulePersist();
-      });
-
-      cleanup.current = () => {
-        clearTimeout(saveTimer);
-        persist();
-        unsubscribe();
-        disposables.forEach((disposable) => disposable.dispose());
-      };
+      seedDock(event.api, prKey);
+      setApi(event.api);
     },
     [prKey],
   );
-
-  useEffect(() => {
-    return () => {
-      cleanup.current?.();
-      cleanup.current = null;
-    };
-  }, [prKey]);
+  useEffect(() => (api ? connectDock(api, prKey) : undefined), [api, prKey]);
 
   return (
     <DockviewReact
