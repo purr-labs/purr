@@ -13,12 +13,13 @@ export type LaneRow = { left: DiffLine | null; right: DiffLine | null };
  * straight across the lane (`straight`, which needs no lane).
  *
  * Two identities: `key` is the visual one (`moveFrameKey`, shared by a group's pairs: hover
- * pairing and the lane), `move` the concrete move an elbow jumps along (`LaneTable.move`).
+ * pairing and the lane), `move` the concrete move an elbow jumps along (`LaneTable.move`). A
+ * straight arrow has no `move`: both its ends are in view on its row, so it is not a jump.
  */
 export type LanePiece =
   | { kind: "through"; lane: number; dir: "down" | "up"; key: string }
   | { kind: "out" | "in"; lane: number; dir: "down" | "up"; key: string; move: string }
-  | { kind: "straight"; key: string; move: string };
+  | { kind: "straight"; key: string };
 
 /** An arrow's run past a row that spans the table there: its lane and its move's key. */
 export type LaneCrossing = { lane: number; key: string };
@@ -176,7 +177,7 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
     to,
   } of arrows) {
     if (from === to) {
-      place(from, { kind: "straight", key, move });
+      place(from, { kind: "straight", key });
       continue;
     }
     const lane = lanes.get(key) ?? null;
