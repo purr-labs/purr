@@ -125,8 +125,9 @@ const commentRowsUnder = (key: string): HTMLTableRowElement[] => {
   return rows;
 };
 
+/** A row's cells without the move lane's, which split rows keep between the halves. */
 const cellsOf = (row: HTMLTableRowElement): HTMLTableCellElement[] =>
-  Array.from(row.querySelectorAll<HTMLTableCellElement>(":scope > td"));
+  Array.from(row.querySelectorAll<HTMLTableCellElement>(":scope > td:not([data-move-lane])"));
 
 const halves = (row: HTMLTableRowElement) =>
   cellsOf(row).map((cell) => ({
@@ -286,7 +287,8 @@ describe("split view comment rows sit in their side's half", () => {
       expect(next.classList.contains("comment-row")).toBe(true);
       const cells = cellsOf(next);
       expect(cells).toHaveLength(1);
-      expect(cells[0]!.colSpan).toBe(cellsOf(row).length);
+      // The whole row, the move lane's cell included.
+      expect(cells[0]!.colSpan).toBe(row.querySelectorAll(":scope > td").length);
       expect(cells[0]!.dataset.commentSide).toBeUndefined();
     }
   });

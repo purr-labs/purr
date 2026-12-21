@@ -19,6 +19,7 @@ import type { MoveCoverageInfo } from "../lib/moveReview.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { useConsumerSession } from "../queries.ts";
 import { FolderMovesContext } from "./DiffPane.tsx";
+import { MoveLaneAcross } from "./MoveLaneCell.tsx";
 import { useUi } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Spinner } from "./Spinner.tsx";
@@ -1166,18 +1167,26 @@ export const UnifiedMoveMarkers = ({
  * Should that ever break, extra markers pair up (the i-th source beside the i-th
  * target) and stack, with the shorter side's half left empty — shown, not dropped.
  * An empty half over a side with no line takes the same sunken fill as the
- * placeholder cells beneath it.
+ * placeholder cells beneath it. The move lane between the halves keeps its own
+ * cell (`lane`), so an arrow passing the marker row is drawn in its column.
  */
 export const SplitMoveMarkers = ({
   left,
   right,
   leftColumns,
   rightColumns,
+  laneBoundary,
 }: {
   left: DiffLine | null;
   right: DiffLine | null;
+  /** Each side's span, without the move lane. */
   leftColumns: number;
   rightColumns: number;
+  /**
+   * The lane boundary the markers sit at (before the pair): the lane cell between the halves
+   * draws the arrows crossing there. Undefined in a table without the lane.
+   */
+  laneBoundary?: number;
 }): ReactNode => {
   const moveContext = useMoveContext();
   if (!moveContext) return null;
@@ -1242,6 +1251,7 @@ export const SplitMoveMarkers = ({
                 className={moveEmptyCellRecipe({ bare: !left })}
               />
             )}
+            {laneBoundary !== undefined && <MoveLaneAcross boundary={laneBoundary} />}
             {target ? (
               <MoveMarkerCell
                 move={target.primary}
@@ -1277,6 +1287,7 @@ export const SplitMoveMarkers = ({
             data-move-empty={left ? "plain" : "bare"}
             className={moveEmptyCellRecipe({ bare: !left })}
           />
+          {laneBoundary !== undefined && <MoveLaneAcross boundary={laneBoundary} />}
           <SinceReviewMarkerCell
             witness={witness}
             colSpan={rightColumns}
@@ -1363,6 +1374,7 @@ export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void =
       if (active === null) return;
       active = null;
       if (style) style.textContent = "";
+      el.removeAttribute("data-move-hovering");
     };
     const light = (key: string): void => {
       active = key;
@@ -1372,6 +1384,8 @@ export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void =
         document.head.append(style);
       }
       style.textContent = `[data-move-pane="${CSS.escape(pane)}"] [data-move-key="${CSS.escape(key)}"] { --move-hover: 1; }`;
+      // While a move is hovered, the other moves' arrows dim (diff-canvas.css).
+      el.setAttribute("data-move-hovering", "");
     };
     const onOver = (event: PointerEvent): void => {
       const key = keyOf(event.target);
@@ -1394,6 +1408,7 @@ export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void =
       el.removeEventListener("pointerover", onOver);
       el.removeEventListener("pointerout", onOut);
       el.removeAttribute("data-move-pane");
+      el.removeAttribute("data-move-hovering");
       style?.remove();
     };
   }, [root, pane]);

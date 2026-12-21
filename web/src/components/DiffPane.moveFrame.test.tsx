@@ -96,10 +96,8 @@ describe("DiffPane moved-block frame", () => {
     expect(vars).toMatch(/--move-frame-w: calc\(1px \+ 1px \* var\(--move-hover\)\);/);
     // Every frame edge is drawn at that width, as an inset shadow (no layout change): none is a
     // fixed 1px any more.
-    const frame = css.slice(
-      css.indexOf("/* ---------- Moved-block frame"),
-      css.indexOf("/* ---------- Line-level mark reviewed"),
-    );
+    const start = css.indexOf("/* ---------- Moved-block frame");
+    const frame = css.slice(start, css.indexOf("/* ----------", start + 1));
     const edges = frame.match(/inset [^,;]*var\(--move-frame\)/g) ?? [];
     expect(edges.length).toBe(20);
     for (const edge of edges) {

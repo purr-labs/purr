@@ -12,16 +12,23 @@ export type FrameKeys = ReadonlyMap<number, string>;
 /** The move's frame key: `groupId ?? id`, so a group's pairs pair up on hover. */
 export const moveFrameKey = (move: CodeMove): string => move.groupId ?? move.id;
 
-/** The row's frame key: only a `del` (source) or `add` (target) row can be framed. */
+/**
+ * The line's number on `side` when a move there can frame it: a `del` (source) or `add` (target);
+ * `null` for any other row, so callers reject unframeable rows before any lookup.
+ */
+export const framedNumber = (line: DiffLine | null, side: "source" | "target"): number | null => {
+  if (!line || line.type !== (side === "source" ? "del" : "add")) return null;
+  return side === "source" ? line.oldNumber : line.newNumber;
+};
+
+/** The row's frame key: one lookup, after the cheap rejection of rows no move can frame. */
 const keyOf = (
   line: DiffLine | null,
   side: "source" | "target",
   keys: FrameKeys,
 ): string | null => {
-  if (!line) return null;
-  const number = side === "source" ? line.oldNumber : line.newNumber;
-  if (number === null || line.type !== (side === "source" ? "del" : "add")) return null;
-  return keys.get(number) ?? null;
+  const number = framedNumber(line, side);
+  return number === null ? null : (keys.get(number) ?? null);
 };
 
 /**

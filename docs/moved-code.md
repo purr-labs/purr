@@ -13,6 +13,37 @@ shifts when it appears. Hover either end and both ends' frames thicken, so you c
 tell which two blocks belong together. Row colours are unchanged. **Compare** is still how you
 compare a move and mark it reviewed.
 
+A narrow lane column sits between the two sides in split view, and between the line
+numbers and the code in unified view. It is present in every file changed on both
+sides (not in wholly added or deleted files, nor in the short diff excerpts shown in
+the inbox and threads), so nothing shifts when moves arrive.
+
+- **Arrows:** when both ends of a move are in the same file, a right-angled arrow
+  runs in the lane from the middle of the source block to the middle of the target
+  block. It never crosses a row's text: it passes under hunk headers (which stay on
+  top while they stick to the top of the view) and CI annotations, and in unified
+  view also under comments and banners. The line stops at the top of such a row and
+  resumes below it. In split view comments and banners keep the lane between their
+  two halves, so the line runs past them in the lane beside them. When split
+  view shows the two ends side by side on one row (two functions that swapped
+  places, for example), the arrow runs straight across the lane on that row.
+- **Overlap:** up to 3 arrows run side by side. A move that does not fit gets no arrow;
+  its frames and banners (with **Compare**) are still there.
+- **Only when both ends are visible:** an arrow appears only when both ends are in the
+  same file and in the loaded rows. Other moves (another file, or an end outside the
+  loaded part of the diff) rely on their banner, which names and links the other end
+  and has **Compare**, like every banner.
+- **Copies:** code copied to several places in the file branches from its source to
+  each copy, and each branch's ends jump along that branch. Copies on the same side of
+  the source (all below it, or all above) leave it through one shared turn, which jumps
+  to the nearest copy: one turn cannot go to several places. Each copy's own turn jumps
+  back to the source.
+- **Jumping:** click an arrow's turn at either end to go to the other end. Only the
+  turns are clickable. A straight arrow is not clickable: both its ends are already
+  side by side.
+- **Hover:** hovering a move's frame or its arrow thickens both ends' frames and dims
+  other moves' arrows (arrows are always full strength at rest).
+
 ## Compare a move
 
 Choose **Compare** on a **Moved to** or **Moved from** marker. The dialog shows the

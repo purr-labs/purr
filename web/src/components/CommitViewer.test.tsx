@@ -950,16 +950,19 @@ describe("CommitViewer server-side syntax highlighting", () => {
     const unifiedRows = container.querySelectorAll("tbody tr");
     expect(unifiedRows).toHaveLength(4); // 1 hunk header + 3 lines
     expect(
-      unifiedRows[1]!.querySelectorAll("td")[2]!.querySelector(".code-body > span:not(.marker)")!
-        .innerHTML,
+      unifiedRows[1]!
+        .querySelector("td[data-code-cell]")!
+        .querySelector(".code-body > span:not(.marker)")!.innerHTML,
     ).toBe("const shared = 1 &lt; 2;");
     expect(
-      unifiedRows[2]!.querySelectorAll("td")[2]!.querySelector(".code-body > span:not(.marker)")!
-        .textContent,
+      unifiedRows[2]!
+        .querySelector("td[data-code-cell]")!
+        .querySelector(".code-body > span:not(.marker)")!.textContent,
     ).toBe("const oldVal = true;");
     expect(
-      unifiedRows[3]!.querySelectorAll("td")[2]!.querySelector(".code-body > span:not(.marker)")!
-        .textContent,
+      unifiedRows[3]!
+        .querySelector("td[data-code-cell]")!
+        .querySelector(".code-body > span:not(.marker)")!.textContent,
     ).toBe("const newVal = false;");
     expect(container.querySelector('[class*="hl-"]')).toBeNull();
 
@@ -1007,12 +1010,12 @@ describe("CommitViewer server-side syntax highlighting", () => {
 
     await waitFor(() =>
       expect(
-        unifiedRows[2]!.querySelectorAll("td")[2]!.querySelector(".hl-attr")?.textContent,
+        unifiedRows[2]!.querySelector("td[data-code-cell]")!.querySelector(".hl-attr")?.textContent,
       ).toBe("true"),
     );
-    expect(unifiedRows[3]!.querySelectorAll("td")[2]!.querySelector(".hl-attr")?.textContent).toBe(
-      "false",
-    );
+    expect(
+      unifiedRows[3]!.querySelector("td[data-code-cell]")!.querySelector(".hl-attr")?.textContent,
+    ).toBe("false");
 
     // 3. Switch to split view: left and right cells take their side's server HTML
     act(() => {
@@ -1021,9 +1024,11 @@ describe("CommitViewer server-side syntax highlighting", () => {
 
     const splitRows = container.querySelectorAll("tbody tr");
     expect(splitRows).toHaveLength(3); // 1 hunk header + 1 context pair + 1 del/add pair
-    const leftCode = splitRows[2]!.querySelector<HTMLElement>('td[data-side="LEFT"]:nth-child(2)')!;
+    const leftCode = splitRows[2]!.querySelector<HTMLElement>(
+      'td[data-code-cell][data-side="LEFT"]',
+    )!;
     const rightCode = splitRows[2]!.querySelector<HTMLElement>(
-      'td[data-side="RIGHT"]:nth-child(4)',
+      'td[data-code-cell][data-side="RIGHT"]',
     )!;
     expect(leftCode.querySelector(".hl-attr")?.textContent).toBe("true");
     expect(rightCode.querySelector(".hl-attr")?.textContent).toBe("false");

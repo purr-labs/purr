@@ -78,6 +78,7 @@ const renderWithCoverage = (
       targetRangeLines: new Set(),
       all: [move],
       frames: NO_FRAMES,
+      sameFile: [],
     },
     onCompare: vi.fn(),
     base: "base1",
@@ -345,6 +346,7 @@ describe("MoveMarkerRow", () => {
           targetRangeLines: new Set([30, 31]),
           all: [copyMoveA],
           frames: NO_FRAMES,
+          sameFile: [],
         },
         onCompare,
         base: "b1",
@@ -452,6 +454,7 @@ describe("MoveMarkerRow", () => {
           targetRangeLines: new Set([10, 11, 12]),
           all: [copySame1, copySame2],
           frames: NO_FRAMES,
+          sameFile: [],
         },
         onCompare: vi.fn(),
         base: "b1",
@@ -481,6 +484,7 @@ describe("MoveMarkerRow", () => {
           targetRangeLines: new Set(),
           all: [copyMoveA, copyMoveB],
           frames: NO_FRAMES,
+          sameFile: [],
         },
         onCompare,
         base: "b1",
@@ -601,6 +605,7 @@ describe("MoveMarkerRow", () => {
           targetRangeLines: new Set([30, 31]),
           all: [newFieldMoveA],
           frames: NO_FRAMES,
+          sameFile: [],
         },
         onCompare,
         base: "b1",
@@ -890,6 +895,7 @@ describe("MoveMarkerRow", () => {
             targetRangeLines: new Set(),
             all: [fanIn2A],
             frames: NO_FRAMES,
+            sameFile: [],
           },
           onCompare,
           base: "b1",
@@ -940,6 +946,7 @@ describe("MoveMarkerRow", () => {
             targetRangeLines: new Set(),
             all: [fanIn3A],
             frames: NO_FRAMES,
+            sameFile: [],
           },
           onCompare,
           base: "b1",
@@ -982,6 +989,7 @@ describe("MoveMarkerRow", () => {
             targetRangeLines: new Set([4, 5]),
             all: [fanIn2A, fanIn2B],
             frames: NO_FRAMES,
+            sameFile: [],
           },
           onCompare,
           base: "b1",
@@ -1048,6 +1056,7 @@ describe("MoveMarkerRow", () => {
             targetRangeLines: new Set([4, 5]),
             all: [fanIn2A, fanIn2B],
             frames: NO_FRAMES,
+            sameFile: [],
           },
           onCompare: vi.fn(),
           base: "b1",
@@ -1195,6 +1204,7 @@ describe("MoveMarkerRow", () => {
           targetRangeLines: new Set(),
           all: [sourceMove],
           frames: NO_FRAMES,
+          sameFile: [],
         },
         onCompare: vi.fn(),
         base: "base1",
@@ -1245,6 +1255,7 @@ const renderSplit = (
       targetRangeLines: new Set(),
       all: [...sources, ...targets],
       frames: NO_FRAMES,
+      sameFile: [],
     },
     onCompare: vi.fn(),
     base: "b1",
@@ -1254,15 +1265,22 @@ const renderSplit = (
     <MoveContext.Provider value={moveContext}>
       <table>
         <tbody>
-          <SplitMoveMarkers left={left} right={right} leftColumns={2} rightColumns={rightColumns} />
+          <SplitMoveMarkers
+            left={left}
+            right={right}
+            leftColumns={2}
+            rightColumns={rightColumns}
+            laneBoundary={0}
+          />
         </tbody>
       </table>
     </MoveContext.Provider>,
   );
 };
 
+/** A marker row's two halves, without the move lane's cell between them. */
 const cellsOf = (row: Element): HTMLTableCellElement[] =>
-  Array.from(row.querySelectorAll<HTMLTableCellElement>(":scope > td"));
+  Array.from(row.querySelectorAll<HTMLTableCellElement>(":scope > td:not([data-move-lane])"));
 
 describe("SplitMoveMarkers", () => {
   afterEach(() => {
@@ -1340,6 +1358,9 @@ describe("SplitMoveMarkers", () => {
     const [leftCell, rightCell] = cellsOf(rows[0]!);
     expect(leftCell!.dataset.moveId).toBe("m-leaving");
     expect(rightCell!.dataset.moveId).toBe("m-arriving");
+    // The move lane keeps its own cell between the halves.
+    expect(leftCell!.nextElementSibling!.hasAttribute("data-move-lane")).toBe(true);
+    expect(leftCell!.nextElementSibling!.nextElementSibling).toBe(rightCell);
   });
 
   it("falls back to stacking if one side ever has two markers on a line, rather than dropping one", () => {
@@ -1564,6 +1585,7 @@ describe("useMoveFrameAttrs", () => {
             source: new Map([[first, { key: "m1", top: true, bottom: false }]]),
             target: new Map(),
           },
+          sameFile: [],
         },
         onCompare: vi.fn(),
         base: "b",
@@ -1724,6 +1746,8 @@ describe("useMoveHoverPairing", () => {
     rerender(<Harness showA={false} />);
     fireEvent.pointerOver(screen.getByTestId("plain"));
     expect(isMoveHovered(screen.getByTestId("b"))).toBe(false);
+    // …and the root stops dimming the other moves' arrows.
+    expect(screen.getByTestId("b").closest("[data-move-hovering]")).toBeNull();
 
     // Moving straight onto another move's cell also drops the stale mark.
     rerender(<Harness showA />);
@@ -1753,6 +1777,7 @@ describe("useMoveHoverPairing", () => {
     fireEvent.pointerOver(screen.getByTestId("a"));
     expect(isMoveHovered(screen.getByTestId("b"))).toBe(true);
     rerender(<Harness pairing={false} />);
+    expect(screen.getByTestId("a").closest("[data-move-hovering]")).toBeNull();
     expect(isMoveHovered(screen.getByTestId("a"))).toBe(false);
     expect(isMoveHovered(screen.getByTestId("b"))).toBe(false);
     // The pane's rule goes with it: nothing is left in the document.

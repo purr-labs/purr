@@ -868,6 +868,12 @@ import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
 import * as MoveUI from "./MoveMarkers.tsx";
+import {
+  MoveLaneAcross,
+  MoveLaneCell,
+  MoveLanesProvider,
+  useFirstDisplayRows,
+} from "./MoveLaneCell.tsx";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { ButtonProgress, Spinner } from "./Spinner.tsx";
 import { ActingAs } from "./ActingAs.tsx";
@@ -1007,6 +1013,7 @@ import {
   type UnplacedReason,
 } from "../lib/threadPlacement.ts";
 import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
+import type { LaneRow } from "../lib/moveLanes.ts";
 import { flashCommitFocus, navigateHunk, resolveThreadReveal } from "../reviewNavigation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
@@ -2230,7 +2237,8 @@ const ThreadsRow = ({
  * Both sides share the one row. A half with nothing in it is left empty: plain
  * over a line, and with the placeholder cells' sunken fill over a side with no
  * line, as split move markers do. Every card is a direct child of its cell,
- * which the resize-handle elevation in diff.css depends on.
+ * which the resize-handle elevation in diff.css depends on. The move lane keeps
+ * its own cell between the halves (`lane`).
  */
 const EMPTY_PLACED_DRAFTS: readonly PlacedLineDraft[] = Object.freeze([]);
 
@@ -2246,6 +2254,7 @@ export const SplitCommentRow = ({
   rightThreads,
   leftColumns,
   rightColumns,
+  laneBoundary,
 }: {
   left: unknown;
   right: unknown;
@@ -2256,8 +2265,12 @@ export const SplitCommentRow = ({
   rightDrafts?: readonly PlacedLineDraft[];
   leftThreads: ReviewThreadPayload[];
   rightThreads: ReviewThreadPayload[];
+  /** Each side's span, without the move lane (`splitSpans`). */
   leftColumns: number;
   rightColumns: number;
+  /** The lane boundary the row sits at, when the table has the move lane (`MoveLaneCell.tsx`):
+   * its cell between the halves draws the arrows crossing there. */
+  laneBoundary?: number;
 }): ReactNode => {
   const openKey = composer
     ? (composer.draftKey ??
@@ -2318,6 +2331,7 @@ export const SplitCommentRow = ({
   return (
     <PlaceRow className={`comment-row comment-row-split${composer || noteForm ? " composer" : ""}`}>
       {half("LEFT", left, visibleLeftDrafts, leftThreads, leftColumns)}
+      {laneBoundary !== undefined && <MoveLaneAcross boundary={laneBoundary} />}
       {half("RIGHT", right, visibleRightDrafts, rightThreads, rightColumns)}
     </PlaceRow>
   );
@@ -3655,28 +3669,31 @@ export const PaneWidthContext = createContext<{ readonly current: number | null 
  */
 const WrapCharsContext = createContext<WrapChars | null>(null);
 
-/** Each code column's characters a line, for a table `tableWidthPx` wide (see `WrapCharsContext`). */
+/**
+ * Each code column's characters a line, for a table `tableWidthPx` wide (see
+ * `WrapCharsContext`), from the same layouts the colgroups render: unified's
+ * (or split view's one-column table for a one-sided file) and split's.
+ */
 export const wrapCharsFor = ({
   tableWidthPx,
   blameOpen,
   splitRatio,
   charPx,
-  gutters = 2,
+  view,
+  oneSided,
 }: {
   tableWidthPx: number;
   blameOpen: boolean;
   splitRatio: number;
   charPx: number;
-  gutters?: number;
+  view: LayoutViewMode;
+  /** Whether the file has one side only: one column in split view, and no move lane. */
+  oneSided: boolean;
 }): WrapChars => {
-  // Unified has one blame column; split has one per side (`splitGeometry`).
-  const codeTotal = Math.max(
-    0,
-    tableWidthPx - gutters * GUTTER_WIDTH - (blameOpen ? BLAME_GUTTER_WIDTH : 0),
-  );
+  const unified = unifiedColumnLayout(blameOpen, view === "split" && oneSided, !oneSided);
   const split = splitGeometry(tableWidthPx, splitRatio, blameOpen);
   return {
-    unified: charsPerLine(codeTotal, charPx),
+    unified: charsPerLine(Math.max(0, tableWidthPx - unifiedFixedWidth(unified)), charPx),
     left: charsPerLine(split.left, charPx),
     right: charsPerLine(split.right, charPx),
   };
@@ -5627,6 +5644,8 @@ const HunkHead = ({
 
   return (
     <tr className={`hunk-head${hunk.synthetic ? " synthetic" : ""}`} data-hunk-head={hunkId}>
+      {/* No move lane here: a header is sticky, so an arrow passing it would leave a loose
+          stroke while it is stuck. The arrow passes under the opaque header instead. */}
       <td colSpan={columns}>
         {totalChanged > 0 && (
           <span className="hunk-lead">
@@ -5823,6 +5842,8 @@ const UnifiedRow = memo(function UnifiedRow({
   annotationPlacements,
   noteGroups,
   oneSided,
+  moveLane,
+  displayRow,
   fold,
 }: {
   path: string;
@@ -5835,6 +5856,10 @@ const UnifiedRow = memo(function UnifiedRow({
   annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
   oneSided?: OneSided | null;
+  /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`). */
+  moveLane: boolean;
+  /** The line's display row: its index over all hunks' lines (`MoveLaneCell.tsx`). */
+  displayRow: number;
   fold?: SymbolFoldInfo;
 }): ReactNode {
   const isCommit = useContext(DiffSurfaceContext).kind === "commit";
@@ -5848,7 +5873,7 @@ const UnifiedRow = memo(function UnifiedRow({
   }
   const marksKey = useUi((s) => diffCellMarksKey(s, pane, path, side, number, line.text));
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = (oneSided ? 2 : 3) + (blameGutterOpen ? 1 : 0);
+  const totalCols = unifiedColumnLayout(blameGutterOpen, Boolean(oneSided), moveLane).length;
   const isFolded = Boolean(fold && fold.folded !== false);
   const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
   // A unified context row stands for BOTH sides of the line: existing
@@ -6170,6 +6195,7 @@ const UnifiedRow = memo(function UnifiedRow({
               {line.newNumber}
               {number !== null && ACTION_SLOT_ELEMENT}
             </td>
+            {moveLane && <MoveLaneCell row={displayRow} frame={moveFrame} />}
           </>
         )}
         {/* The provenance hover sits on the code cell (as in split view), not
@@ -6509,6 +6535,7 @@ const UnifiedRows = memo(function UnifiedRows({
   placeholder,
   noteGroups,
   oneSided,
+  moveLane,
   narrow,
 }: {
   file: DiffFile;
@@ -6517,6 +6544,8 @@ const UnifiedRows = memo(function UnifiedRows({
   placeholder: boolean;
   noteGroups: Map<string, NotePayload[]>;
   oneSided?: OneSided | null;
+  /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`). */
+  moveLane: boolean;
   narrow?: boolean;
 }): ReactNode {
   const surface = useContext(DiffSurfaceContext);
@@ -6553,36 +6582,44 @@ const UnifiedRows = memo(function UnifiedRows({
     () => file.hunks.map((hunk) => hunkLayout(hunk.lines, whitespaceMarks(file)).marks),
     [file],
   );
+  const linesByHunk = useMemo(() => file.hunks.map((hunk) => hunk.lines), [file]);
   const chunks = useMemo(() => {
-    const built = buildChunks(
-      file.hunks.map((hunk) => hunk.lines),
-      (line) => ({
-        left: line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null,
-        right: line.newNumber,
-      }),
-    );
+    const built = buildChunks(linesByHunk, (line) => ({
+      left: line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null,
+      right: line.newNumber,
+    }));
     for (const chunk of built) {
       if (chunk.rows[0] === file.hunks[chunk.hunkIndex]?.lines[0]) {
         chunk.head = file.hunks[chunk.hunkIndex] ?? null;
       }
     }
     return built;
-  }, [file]);
+  }, [file, linesByHunk]);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = (oneSided ? 2 : 3) + (blameGutterOpen ? 1 : 0);
+  const totalCols = unifiedColumnLayout(blameGutterOpen, Boolean(oneSided), moveLane).length;
+  // Each hunk's first display row: its rows' place in the lane table (`MoveLanesProvider`, below).
+  const firstRow = useFirstDisplayRows(linesByHunk);
   const hasFolds = foldsByRightLine.size > 0;
-  const row = (line: DiffLine, hunkIndex: number, key: number, prevLine?: DiffLine): ReactNode => (
+  const row = (
+    line: DiffLine,
+    hunkIndex: number,
+    key: number,
+    displayRow: number,
+    prevLine?: DiffLine,
+  ): ReactNode => (
     <UnifiedRow
       key={key}
       path={path}
       line={line}
       prevLine={prevLine}
+      displayRow={displayRow}
       marks={marksByHunk[hunkIndex]?.get(line)}
       placements={placements}
       draftPlacements={draftPlacements}
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
       oneSided={oneSided}
+      moveLane={moveLane}
       fold={
         hasFolds && line.type === "context" && line.newNumber !== null
           ? foldsByRightLine.get(line.newNumber)
@@ -6614,32 +6651,35 @@ const UnifiedRows = memo(function UnifiedRows({
       highlightedRightLines={highlighted.right}
     >
       <BlobHighlightContext.Provider value={highlighted}>
-        {chunks.map((chunk) => (
-          <RowChunk
-            key={chunk.key}
-            path={path}
-            columns={totalCols}
-            estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimateLineLines)}
-            ranges={chunk.ranges}
-            id={chunkId(heightScope, path, chunk.key)}
-            layout={blockLayout}
-            initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
-            targetAnchor={targetAnchor}
-            head={
-              chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
-            }
-            render={() =>
-              chunk.rows.map((line, lineIndex) =>
-                row(
-                  line,
-                  chunk.hunkIndex,
-                  lineIndex,
-                  file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
-                ),
-              )
-            }
-          />
-        ))}
+        <MoveLanesProvider hunks={linesByHunk} toLaneRow={unifiedLaneRow} enabled={moveLane}>
+          {chunks.map((chunk) => (
+            <RowChunk
+              key={chunk.key}
+              path={path}
+              columns={totalCols}
+              estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimateLineLines)}
+              ranges={chunk.ranges}
+              id={chunkId(heightScope, path, chunk.key)}
+              layout={blockLayout}
+              initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+              targetAnchor={targetAnchor}
+              head={
+                chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
+              }
+              render={() =>
+                chunk.rows.map((line, lineIndex) =>
+                  row(
+                    line,
+                    chunk.hunkIndex,
+                    lineIndex,
+                    (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + lineIndex,
+                    file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
+                  ),
+                )
+              }
+            />
+          ))}
+        </MoveLanesProvider>
       </BlobHighlightContext.Provider>
     </FileSymbolsProvider>
   );
@@ -6802,6 +6842,7 @@ const noteFormInPair = (
  * `UnifiedRow` — see its comment.
  */
 const SplitRow = memo(function SplitRow({
+  displayRow,
   path,
   left,
   right,
@@ -6814,7 +6855,12 @@ const SplitRow = memo(function SplitRow({
   annotationPlacements,
   noteGroups,
   rightFold,
+  moveLane,
 }: {
+  /** The pair's display row: its index over all hunks' pairs (`MoveLaneCell.tsx`). */
+  displayRow: number;
+  /** Whether the table has the move lane between its sides (`splitColumnLayout`). */
+  moveLane: boolean;
   path: string;
   left: DiffLine | null;
   right: DiffLine | null;
@@ -6837,7 +6883,9 @@ const SplitRow = memo(function SplitRow({
   const leftMarksKey = cr === -1 ? "" : pairMarksKey.slice(0, cr);
   const rightMarksKey = cr === -1 ? "" : pairMarksKey.slice(cr + 1);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const layout = splitColumnLayout(blameGutterOpen);
+  const spans = splitSpans(blameGutterOpen, moveLane);
+  // The rows under this pair sit at the boundary before the next display row.
+  const boundaryBelow = moveLane ? displayRow + 1 : undefined;
   // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
   // would paint BOTH columns, empty placeholder included. SplitCell
   // tones each cell instead.
@@ -6942,8 +6990,9 @@ const SplitRow = memo(function SplitRow({
       <MoveUI.SplitMoveMarkers
         left={left}
         right={right}
-        leftColumns={layout.left.length}
-        rightColumns={layout.right.length}
+        leftColumns={spans.left}
+        rightColumns={spans.right}
+        laneBoundary={moveLane ? displayRow : undefined}
       />
       <tr
         className={`${isRightFolded ? "symbol-fold-row " : ""}${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
@@ -6982,6 +7031,7 @@ const SplitRow = memo(function SplitRow({
           fold={rightFold}
           foldRow={isRightFolded}
         />
+        {moveLane && <MoveLaneCell row={displayRow} />}
         <SplitCell
           path={path}
           line={right}
@@ -7006,13 +7056,11 @@ const SplitRow = memo(function SplitRow({
         rightDrafts={rightDrafts}
         leftThreads={leftThreads}
         rightThreads={rightThreads}
-        leftColumns={layout.left.length}
-        rightColumns={layout.right.length}
+        leftColumns={spans.left}
+        rightColumns={spans.right}
+        laneBoundary={boundaryBelow}
       />
-      <AnnotationRows
-        annotations={rowAnnotations.items}
-        columns={layout.left.length + layout.right.length}
-      />
+      <AnnotationRows annotations={rowAnnotations.items} columns={spans.total} />
     </>
   );
 });
@@ -7024,6 +7072,7 @@ const SplitRows = memo(function SplitRows({
   splitRatio,
   noteGroups,
   narrow,
+  moveLane = true,
 }: {
   file: DiffFile;
   targetAnchor?: string | null;
@@ -7033,6 +7082,8 @@ const SplitRows = memo(function SplitRows({
   splitRatio: number;
   noteGroups: Map<string, NotePayload[]>;
   narrow?: boolean;
+  /** Whether the table has the move lane between its sides (`splitColumnLayout`). */
+  moveLane?: boolean;
 }): ReactNode {
   const surface = useContext(DiffSurfaceContext);
   const highlightRepo = useMemo(
@@ -7061,8 +7112,7 @@ const SplitRows = memo(function SplitRows({
   const draftPlacements = useContext(DraftPlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const layout = splitColumnLayout(blameGutterOpen);
-  const totalCols = layout.left.length + layout.right.length;
+  const totalCols = splitSpans(blameGutterOpen, moveLane).total;
   // Memoized per file so re-renders hand every row its previous left/right
   // references (the rows' memo props must stay stable).
   const pairsByHunk = useMemo(
@@ -7085,15 +7135,19 @@ const SplitRows = memo(function SplitRows({
     }
     return built;
   }, [file, pairsByHunk]);
+  // Each hunk's first display row: its pairs' place in the lane table (`MoveLanesProvider`, below).
+  const firstRow = useFirstDisplayRows(pairsByHunk);
   const hasFolds = foldsByRightLine.size > 0;
   const row = (
     pair: { left: DiffLine | null; right: DiffLine | null },
     hunkIndex: number,
     key: number,
+    displayRow: number,
     prevPair?: { left: DiffLine | null; right: DiffLine | null },
   ): ReactNode => (
     <SplitRow
       key={key}
+      displayRow={displayRow}
       path={path}
       left={pair.left}
       right={pair.right}
@@ -7105,6 +7159,7 @@ const SplitRows = memo(function SplitRows({
       draftPlacements={draftPlacements}
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
+      moveLane={moveLane}
       rightFold={
         hasFolds && pair.right?.type === "context" && pair.right.newNumber !== null
           ? foldsByRightLine.get(pair.right.newNumber)
@@ -7136,32 +7191,35 @@ const SplitRows = memo(function SplitRows({
       highlightedRightLines={highlighted.right}
     >
       <BlobHighlightContext.Provider value={highlighted}>
-        {chunks.map((chunk) => (
-          <RowChunk
-            key={chunk.key}
-            path={path}
-            columns={totalCols}
-            estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimatePairLines)}
-            ranges={chunk.ranges}
-            id={chunkId(heightScope, path, chunk.key)}
-            layout={blockLayout}
-            initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
-            targetAnchor={targetAnchor}
-            head={
-              chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
-            }
-            render={() =>
-              chunk.rows.map((pair, pairIndex) =>
-                row(
-                  pair,
-                  chunk.hunkIndex,
-                  pairIndex,
-                  pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1],
-                ),
-              )
-            }
-          />
-        ))}
+        <MoveLanesProvider hunks={pairsByHunk} toLaneRow={splitLaneRow} enabled={moveLane}>
+          {chunks.map((chunk) => (
+            <RowChunk
+              key={chunk.key}
+              path={path}
+              columns={totalCols}
+              estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimatePairLines)}
+              ranges={chunk.ranges}
+              id={chunkId(heightScope, path, chunk.key)}
+              layout={blockLayout}
+              initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+              targetAnchor={targetAnchor}
+              head={
+                chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
+              }
+              render={() =>
+                chunk.rows.map((pair, pairIndex) =>
+                  row(
+                    pair,
+                    chunk.hunkIndex,
+                    pairIndex,
+                    (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + pairIndex,
+                    pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1],
+                  ),
+                )
+              }
+            />
+          ))}
+        </MoveLanesProvider>
       </BlobHighlightContext.Provider>
     </FileSymbolsProvider>
   );
@@ -7179,6 +7237,19 @@ export const GUTTER_WIDTH = 56;
 /** The blame gutter's own column, when it is open (`blameGutterOpen`). */
 const BLAME_GUTTER_WIDTH = 200;
 
+/**
+ * The move lane's column, where a same-file move's arrow runs between its two
+ * ends: between the sides in split view, between the gutters and the code in
+ * unified. Present in every two-sided diff whether or not it has moves, so
+ * moves arriving late never change a column's width (AGENTS.md §3.1).
+ */
+export const MOVE_LANE_WIDTH = 16;
+
+/** What a display row holds on each side, for the lane table (`MoveLanesProvider`): a split pair as is… */
+const splitLaneRow = (pair: LaneRow): LaneRow => pair;
+/** …and a unified line on both sides. */
+const unifiedLaneRow = (line: DiffLine): LaneRow => ({ left: line, right: line });
+
 /** How many of the longest-by-character-count code cells per side get their
  * width measured for real — see the scan in `FileDiffBody`. */
 const WIDEST_LINE_SAMPLE = 3;
@@ -7187,26 +7258,37 @@ const WIDEST_LINE_SAMPLE = 3;
  * Split view's geometry, the one definition every split width reads (the
  * colgroup, its per-frame repaint, the resize handle, the scrollbars and the
  * wrap estimates): each side's fixed columns (`splitColumnLayout`: the blame
- * column when open, then the gutter) and its code column's share of the rest.
+ * column when open, then the gutter), the move lane between the sides (once,
+ * belonging to neither), and each code column's share of the rest.
  */
 const splitFixedWidth = (blameOpen: boolean): number =>
   GUTTER_WIDTH + (blameOpen ? BLAME_GUTTER_WIDTH : 0);
 
-/** Split view's code columns, in px, for a table `widthPx` wide (see `splitFixedWidth`). */
+/** All of split view's fixed columns: both sides' and the move lane (see `splitFixedWidth`). */
+const splitFixedTotal = (blameOpen: boolean, moveLane: boolean): number =>
+  2 * splitFixedWidth(blameOpen) + (moveLane ? MOVE_LANE_WIDTH : 0);
+
+/**
+ * Split view's code columns, in px, for a table `widthPx` wide (see
+ * `splitFixedWidth`). `fixed` is one side's fixed columns, so the lane's left
+ * edge is `fixed + left`.
+ */
 export const splitGeometry = (
   widthPx: number,
   ratio: number,
   blameOpen: boolean,
+  moveLane = true,
 ): { fixed: number; left: number; right: number } => {
   const fixed = splitFixedWidth(blameOpen);
-  const codeTotal = Math.max(0, widthPx - 2 * fixed);
+  const codeTotal = Math.max(0, widthPx - splitFixedTotal(blameOpen, moveLane));
   const left = codeTotal * (ratio / 100);
   return { fixed, left, right: codeTotal - left };
 };
 
 /**
  * The split scrollbars' widths: each bar spans its whole side (fixed columns
- * and code), and its spacer the side's fixed columns plus its widest line
+ * and code, never the move lane between the sides: the strip leaves a lane-wide
+ * gap between the bars), and its spacer the side's fixed columns plus its widest line
  * (`content`: a `.code-body`'s width, inside the code cell's padding) plus
  * that padding, so a bar scrolls exactly as far as the line overflows.
  */
@@ -7225,8 +7307,8 @@ export const splitScrollbarWidths = (
 };
 
 /** One split code column's width before the table is measured, as a `calc()` (see `splitGeometry`). */
-const splitCodeWidth = (percent: number, blameOpen: boolean): string =>
-  `calc((100% - ${2 * splitFixedWidth(blameOpen)}px) * ${percent / 100})`;
+const splitCodeWidth = (percent: number, blameOpen: boolean, moveLane: boolean): string =>
+  `calc((100% - ${splitFixedTotal(blameOpen, moveLane)}px) * ${percent / 100})`;
 
 /**
  * Tracks the width available to a split table via `ResizeObserver`, and hands
@@ -7366,23 +7448,58 @@ export const useSplitTableWidth = (
   return { wrapRef, tableWidthPx };
 };
 
-type SplitColumn = "gutter" | "code" | "blame";
+type SplitSideColumn = "gutter" | "code" | "blame";
+type SplitColumn = SplitSideColumn | "lane";
 
 /**
- * Split view's columns on each side of the divider, in table order — the single
- * definition of the split layout. `SplitColgroup` renders it; rows that span a
- * side (move markers) or the whole table count from it. `SplitCell` emits its
- * cells in the same order.
+ * Split view's layout — the single definition of it: each side's columns, in
+ * table order, and whether the move lane sits between them. The lane belongs
+ * to neither side (no side's span or scrollbar covers it). A split table
+ * without move arrows (the rendered Markdown diff) passes `moveLane: false`.
+ * `SplitColgroup` renders it; rows that span a side (move markers, comment
+ * rows) or the whole table count from it (`splitSpans`). `SplitRow` emits its
+ * cells in the same order: the left `SplitCell`, the lane cell, the right
+ * `SplitCell`.
  */
-const splitColumnLayout = (
-  blameOpen: boolean,
-): { left: readonly SplitColumn[]; right: readonly SplitColumn[] } => ({
-  left: blameOpen ? ["blame", "gutter", "code"] : ["gutter", "code"],
-  right: blameOpen ? ["blame", "gutter", "code"] : ["gutter", "code"],
-});
+export type SplitLayout = {
+  left: readonly SplitSideColumn[];
+  lane: boolean;
+  right: readonly SplitSideColumn[];
+};
+
+export const splitColumnLayout = (blameOpen: boolean, moveLane = true): SplitLayout => {
+  const side: readonly SplitSideColumn[] = blameOpen
+    ? ["blame", "gutter", "code"]
+    : ["gutter", "code"];
+  return { left: side, lane: moveLane, right: side };
+};
+
+/** A split layout's columns in table order: the left side's, the lane, the right side's. */
+export const splitTableColumns = (layout: SplitLayout): readonly SplitColumn[] => [
+  ...layout.left,
+  ...(layout.lane ? (["lane"] as const) : []),
+  ...layout.right,
+];
 
 /**
- * Split view's four columns — two fixed-width gutters and two code columns
+ * How many columns a split row spans: one side's (spanning rows give the lane
+ * a cell of its own) and the whole table's.
+ */
+const splitSpans = (
+  blameOpen: boolean,
+  moveLane = true,
+): { left: number; right: number; total: number } => {
+  const layout = splitColumnLayout(blameOpen, moveLane);
+  return {
+    left: layout.left.length,
+    right: layout.right.length,
+    total: splitTableColumns(layout).length,
+  };
+};
+
+/**
+ * Split view's columns — fixed-width gutters (and blame columns), the move
+ * lane between the sides, and two code columns
  * sized by `ratio` (left's share, 0–100; right gets the remainder) — so the
  * two halves are equal by default and stay put regardless of how long an
  * unbreakable line on either side is. Without this, table-layout's default
@@ -7402,31 +7519,36 @@ export const SplitColgroup = ({
   ratio,
   tableWidthPx,
   blameOpen,
+  moveLane = true,
   colgroupRef,
 }: {
   ratio: number;
   tableWidthPx: number | null;
   blameOpen?: boolean;
+  /** Whether the table has the move lane between its sides (`splitColumnLayout`). */
+  moveLane?: boolean;
   /** Handed to `paintSplitWidth`, which rewrites these same `<col>` widths in
    * plain px on every resize frame without going through React. */
   colgroupRef?: RefObject<HTMLTableColElement | null>;
 }): ReactNode => {
+  const blame = Boolean(blameOpen);
   let leftCode: number | string;
   let rightCode: number | string;
   if (tableWidthPx !== null) {
-    ({ left: leftCode, right: rightCode } = splitGeometry(tableWidthPx, ratio, Boolean(blameOpen)));
+    ({ left: leftCode, right: rightCode } = splitGeometry(tableWidthPx, ratio, blame, moveLane));
   } else {
-    leftCode = splitCodeWidth(ratio, Boolean(blameOpen));
-    rightCode = splitCodeWidth(100 - ratio, Boolean(blameOpen));
+    leftCode = splitCodeWidth(ratio, blame, moveLane);
+    rightCode = splitCodeWidth(100 - ratio, blame, moveLane);
   }
-  const layout = splitColumnLayout(Boolean(blameOpen));
-  const width = (column: SplitColumn, code: number | string): number | string =>
-    column === "gutter" ? GUTTER_WIDTH : column === "blame" ? BLAME_GUTTER_WIDTH : code;
+  const layout = splitColumnLayout(blame, moveLane);
+  const width = (column: SplitSideColumn, code: number | string): number | string =>
+    column === "code" ? code : fixedColumnWidth(column);
   return (
     <colgroup ref={colgroupRef}>
       {layout.left.map((column) => (
         <col key={`left-${column}`} style={{ width: width(column, leftCode) }} />
       ))}
+      {layout.lane && <col key="lane" style={{ width: MOVE_LANE_WIDTH }} />}
       {layout.right.map((column) => (
         <col key={`right-${column}`} style={{ width: width(column, rightCode) }} />
       ))}
@@ -7434,22 +7556,63 @@ export const SplitColgroup = ({
   );
 };
 
-/** Unified view's columns — two fixed gutters (or one for one-sided diffs), optional blame gutter, one flexible code column. */
-const UnifiedColgroup = ({
+type UnifiedColumn = "blame" | "gutter" | "lane" | "code";
+
+/**
+ * Unified view's columns, in table order — the single definition of the
+ * unified layout, as `splitColumnLayout` is split's: an optional blame gutter,
+ * two line-number gutters (one in split view's one-column table for a one-sided
+ * file, `oneColumn`),
+ * the move lane (`moveLane`: two-sided files only, whichever view) and one
+ * flexible code column. `UnifiedColgroup` renders it, `UnifiedRow` emits its
+ * cells in the same order, and full-width rows span `.length` of it.
+ */
+const unifiedColumnLayout = (
+  blameOpen: boolean,
+  oneColumn: boolean,
+  moveLane: boolean,
+): readonly UnifiedColumn[] => [
+  ...(blameOpen ? (["blame"] as const) : []),
+  "gutter",
+  ...(oneColumn ? [] : (["gutter"] as const)),
+  ...(moveLane ? (["lane"] as const) : []),
+  "code",
+];
+
+/** A fixed (non-code) column's width, in px. */
+const fixedColumnWidth = (column: Exclude<SplitColumn | UnifiedColumn, "code">): number =>
+  column === "gutter" ? GUTTER_WIDTH : column === "blame" ? BLAME_GUTTER_WIDTH : MOVE_LANE_WIDTH;
+
+/** The total width of a unified layout's fixed (non-code) columns, in px. */
+const unifiedFixedWidth = (columns: readonly UnifiedColumn[]): number => {
+  let fixed = 0;
+  for (const column of columns) if (column !== "code") fixed += fixedColumnWidth(column);
+  return fixed;
+};
+
+/** Unified view's columns (`unifiedColumnLayout`): fixed widths, and the code column takes the rest. */
+export const UnifiedColgroup = ({
   blameOpen,
   oneSided,
+  moveLane,
 }: {
   blameOpen?: boolean;
   oneSided?: OneSided | null;
+  /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`). */
+  moveLane: boolean;
 }): ReactNode => {
-  const gutterCount = oneSided ? 1 : 2;
-  const blameWidth = blameOpen ? BLAME_GUTTER_WIDTH : 0;
+  const layout = unifiedColumnLayout(Boolean(blameOpen), Boolean(oneSided), moveLane);
+  const fixed = unifiedFixedWidth(layout);
   return (
     <colgroup>
-      {blameOpen && <col style={{ width: BLAME_GUTTER_WIDTH }} />}
-      <col style={{ width: GUTTER_WIDTH }} />
-      {!oneSided && <col style={{ width: GUTTER_WIDTH }} />}
-      <col style={{ width: `calc(100% - ${gutterCount * GUTTER_WIDTH + blameWidth}px)` }} />
+      {layout.map((column, index) => (
+        <col
+          key={index}
+          style={{
+            width: column === "code" ? `calc(100% - ${fixed}px)` : fixedColumnWidth(column),
+          }}
+        />
+      ))}
     </colgroup>
   );
 };
@@ -7469,15 +7632,16 @@ const UnifiedColgroup = ({
  * string React would have rendered, or the two disagree about where the handle
  * lives.
  */
-const splitHandleLeft = (ratio: number, blameOpen: boolean): string => {
-  const fixed = splitFixedWidth(blameOpen);
-  // The boundary: the left side's fixed columns, then its code share.
-  return `calc(${fixed}px + (100% - ${2 * fixed}px) * ${ratio / 100})`;
+const splitHandleLeft = (ratio: number, blameOpen: boolean, moveLane: boolean): string => {
+  // The boundary: the left side's fixed columns, then its code share — the
+  // left code column's right edge, so the move lane sits just past it.
+  return `calc(${splitFixedWidth(blameOpen)}px + (100% - ${splitFixedTotal(blameOpen, moveLane)}px) * ${ratio / 100})`;
 };
 
 export const SplitResizeHandle = ({
   ratio,
   blameOpen = false,
+  moveLane = true,
   onLiveRatio,
   onChange,
   onReset,
@@ -7485,6 +7649,8 @@ export const SplitResizeHandle = ({
   ratio: number;
   /** Whether each side has a blame column before its gutter (`splitGeometry`). */
   blameOpen?: boolean;
+  /** Whether the table has the move lane between its sides (`splitColumnLayout`). */
+  moveLane?: boolean;
   /**
    * Paints a mid-drag ratio straight to the DOM (see `paintSplitRatio`).
    * Called at most once per animation frame.
@@ -7529,9 +7695,17 @@ export const SplitResizeHandle = ({
      */
     const rect = table.getBoundingClientRect();
     const fixed = splitFixedWidth(blameOpen);
-    const usable = rect.width - 2 * fixed;
+    const usable = rect.width - splitFixedTotal(blameOpen, moveLane);
     if (usable <= 0) return;
     const dragPointer = event.pointerId;
+    /**
+     * Where the press landed. The divider follows the pointer's DISPLACEMENT from here, never its
+     * absolute x: the handle's strip lies wholly left of the boundary beside the move lane (and
+     * straddles it elsewhere), so the press is a few px off the boundary, and taking the absolute x
+     * as the boundary made the divider jump by that offset on the first move.
+     */
+    const startX = event.clientX;
+    const startRatio = ratio;
     reader?.hold(LAYOUT_CORRECTION_MS);
     let latest = ratio;
     let frame: number | null = null;
@@ -7558,8 +7732,10 @@ export const SplitResizeHandle = ({
     };
     const move = (moveEvent: PointerEvent): void => {
       if (moveEvent.pointerId !== dragPointer) return;
-      const x = moveEvent.clientX - rect.left - fixed;
-      const next = Math.min(90, Math.max(10, (x / usable) * 100));
+      const next = Math.min(
+        90,
+        Math.max(10, startRatio + ((moveEvent.clientX - startX) / usable) * 100),
+      );
       if (next === latest) return;
       latest = next;
       moved = true;
@@ -7599,7 +7775,7 @@ export const SplitResizeHandle = ({
        * double-clicking could not recover because resetting to a ratio that is
        * already 50 is likewise a no-op for React.
        */
-      self.style.left = splitHandleLeft(latest, blameOpen);
+      self.style.left = splitHandleLeft(latest, blameOpen, moveLane);
       onChange(latest);
       reader?.extend(LAYOUT_CORRECTION_MS);
     };
@@ -7617,13 +7793,15 @@ export const SplitResizeHandle = ({
     <Tooltip content="Drag to resize the split (double-click to reset to 50/50)">
       <div
         className="split-resize-handle"
+        // Its strip ends at the lane instead of straddling the boundary (diff-canvas.css).
+        data-beside-lane={moveLane ? "" : undefined}
         role="separator"
         aria-orientation="vertical"
         aria-valuenow={Math.round(ratio)}
         aria-valuemin={10}
         aria-valuemax={90}
         tabIndex={0}
-        style={{ left: splitHandleLeft(ratio, blameOpen) }}
+        style={{ left: splitHandleLeft(ratio, blameOpen, moveLane) }}
         aria-label="Drag to resize the split"
         onPointerDown={onPointerDown}
         onKeyDown={(event) => {
@@ -7638,7 +7816,7 @@ export const SplitResizeHandle = ({
           event.stopPropagation();
           // Open the layout-intent window BEFORE mutating column widths (AGENTS.md §3.1 #1 & #4).
           reader?.hold(LAYOUT_CORRECTION_MS);
-          event.currentTarget.style.left = splitHandleLeft(next, blameOpen);
+          event.currentTarget.style.left = splitHandleLeft(next, blameOpen, moveLane);
           onChange(next);
         }}
         onDoubleClick={() => {
@@ -8033,10 +8211,10 @@ const useDiffTableGeometry = ({
     const { left, right } = geometry;
     const cols = colgroupRef.current?.children;
     if (cols) {
-      // [(blame), gutter, leftCode, (blame), gutter, rightCode] — same order
-      // the measured branch of `SplitColgroup` emits.
-      const leftCol = cols[blameOpen ? 2 : 1];
-      const rightCol = cols[blameOpen ? 5 : 3];
+      // The code columns' places in the order `SplitColgroup` emits.
+      const columns = splitTableColumns(splitColumnLayout(blameOpen));
+      const leftCol = cols[columns.indexOf("code")];
+      const rightCol = cols[columns.lastIndexOf("code")];
       if (leftCol instanceof HTMLElement) leftCol.style.width = `${left}px`;
       if (rightCol instanceof HTMLElement) rightCol.style.width = `${right}px`;
     }
@@ -8070,7 +8248,8 @@ const useDiffTableGeometry = ({
             blameOpen: blameGutterOpen,
             splitRatio,
             charPx,
-            gutters: view === "split" && oneSided ? 1 : 2,
+            view,
+            oneSided: Boolean(oneSided),
           })
         : null,
     [wrap, charPx, tableWidthPx, blameGutterOpen, splitRatio, view, oneSided],
@@ -8583,6 +8762,7 @@ const DiffFileContent = ({
                       <UnifiedColgroup
                         blameOpen={blameGutterOpen}
                         oneSided={view === "split" ? oneSided : null}
+                        moveLane={!oneSided}
                       />
                     )}
                     <WrapCharsContext.Provider value={wrapChars}>
@@ -8602,6 +8782,7 @@ const DiffFileContent = ({
                           placeholder={isPlaceholderData}
                           noteGroups={noteGroups}
                           oneSided={view === "split" ? oneSided : null}
+                          moveLane={!oneSided}
                           narrow={isNarrowHunkWidth(tableWidthPx)}
                         />
                       )}
@@ -8623,6 +8804,9 @@ const DiffFileContent = ({
                     ref={noteSplitStripRef}
                     className="split-scrollbars"
                     data-testid="split-scrollbars"
+                    // Each bar spans its own side; the move lane between the
+                    // sides belongs to neither (`splitScrollbarWidths`).
+                    style={{ columnGap: MOVE_LANE_WIDTH }}
                   >
                     <div
                       className="split-scrollbar left"
@@ -11738,10 +11922,15 @@ const DiffRowsSliceTable = ({
           data-rev-right={revs.right}
           data-left-commit={shown.leftCommit ?? undefined}
         >
+          {/* No move lane: an excerpt never draws moves (MoveContext is null here). */}
           {sliceViewMode === "split" ? (
-            <SplitColgroup ratio={50} tableWidthPx={null} blameOpen={false} />
+            <SplitColgroup ratio={50} tableWidthPx={null} blameOpen={false} moveLane={false} />
           ) : (
-            <UnifiedColgroup blameOpen={false} oneSided={view === "split" ? oneSided : null} />
+            <UnifiedColgroup
+              blameOpen={false}
+              oneSided={view === "split" ? oneSided : null}
+              moveLane={false}
+            />
           )}
           <WrapCharsContext.Provider value={null}>
             {sliceViewMode === "split" ? (
@@ -11752,6 +11941,7 @@ const DiffRowsSliceTable = ({
                 splitRatio={50}
                 noteGroups={noteGroups}
                 narrow={true}
+                moveLane={false}
               />
             ) : (
               <UnifiedRows
@@ -11760,6 +11950,7 @@ const DiffRowsSliceTable = ({
                 placeholder={false}
                 noteGroups={noteGroups}
                 oneSided={view === "split" ? oneSided : null}
+                moveLane={false}
                 narrow={true}
               />
             )}

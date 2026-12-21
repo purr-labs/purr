@@ -2,6 +2,7 @@ import type { CodeMove, DiffHunk, DiffLine, FileStatus, MoveLocation } from "@pu
 import { diffBlock, type Segment, type WhitespaceMarks } from "./blockDiff.ts";
 import { splitPairs } from "./diff.ts";
 import { frameEdges, moveFrameKey, type FrameEdge, type FrameKeys } from "./moveFrames.ts";
+import { buildLaneTable, EMPTY_LANES, type LaneRow, type LaneTable } from "./moveLanes.ts";
 import { splitLineForMove } from "./movePartial.ts";
 
 declare module "@purr/api-types" {
@@ -67,6 +68,8 @@ export interface FileMoves {
     source: ReadonlyMap<DiffLine, FrameEdge>;
     target: ReadonlyMap<DiffLine, FrameEdge>;
   };
+  /** The moves with both ends in this file: the only ones that can draw an arrow (`laneTableFor`). */
+  sameFile: CodeMove[];
 }
 
 const EMPTY_FILE_MOVES: FileMoves = {
@@ -76,6 +79,7 @@ const EMPTY_FILE_MOVES: FileMoves = {
   targetRangeLines: new Set(),
   all: [],
   frames: { source: new Map(), target: new Map() },
+  sameFile: [],
 };
 
 /**
@@ -116,6 +120,7 @@ export const getMovesForFile = (
   let sourceRangeLines: Set<number> | null = null;
   let targetRangeLines: Set<number> | null = null;
   let all: CodeMove[] | null = null;
+  let sameFile: CodeMove[] | null = null;
   // Each side's frame key per line, from this file's own ends only (line numbers alone could match
   // another file's): the first move holding a line keys it.
   const sourceFrameKeys = new Map<number, string>();
@@ -213,6 +218,15 @@ export const getMovesForFile = (
       all ??= [];
       all.push(move);
     }
+    if (
+      sourcePath &&
+      targetPath &&
+      move.source.path === sourcePath &&
+      move.target.path === targetPath
+    ) {
+      sameFile ??= [];
+      sameFile.push(move);
+    }
   }
 
   if (!all) {
@@ -226,8 +240,23 @@ export const getMovesForFile = (
     targetRangeLines: targetRangeLines ?? new Set(),
     all,
     frames: framesFor(hunks, view, whitespace, sourceFrameKeys, targetFrameKeys),
+    sameFile: sameFile ?? [],
   };
 };
+
+/**
+ * The arrow lanes over exactly the display rows a table renders and numbers (split: each hunk's
+ * pairs; unified: each hunk's lines as `{ left: line, right: line }`), so a row's display row
+ * index reads its own pieces even when threads or symbol expansion splice extra rows in. Empty without
+ * a same-file move; `rows` is only called when there is one.
+ */
+export const laneTableFor = (
+  rows: () => readonly LaneRow[],
+  fileMoves: FileMoves | null | undefined,
+): LaneTable =>
+  fileMoves && fileMoves.sameFile.length > 0
+    ? buildLaneTable(rows(), fileMoves.sameFile)
+    : EMPTY_LANES;
 
 /** Frame edges for both ends, over each hunk's rows as the given view lays them out. */
 const framesFor = (
@@ -238,15 +267,16 @@ const framesFor = (
   targetKeys: FrameKeys,
 ): FileMoves["frames"] => {
   if (!hunks) return EMPTY_FILE_MOVES.frames;
-  const rows = (column: "left" | "right"): (readonly (DiffLine | null)[])[] =>
-    hunks.map((hunk) =>
-      view === "split"
-        ? splitPairs(hunk.lines, whitespace).map((pair) => pair[column])
-        : hunk.lines,
-    );
+  const rowsByHunk: (readonly LaneRow[])[] = hunks.map((hunk) =>
+    view === "split"
+      ? splitPairs(hunk.lines, whitespace)
+      : hunk.lines.map((line) => ({ left: line, right: line })),
+  );
+  const column = (side: "left" | "right"): (readonly (DiffLine | null)[])[] =>
+    rowsByHunk.map((rows) => rows.map((row) => row[side]));
   return {
-    source: frameEdges(rows("left"), "source", sourceKeys),
-    target: frameEdges(rows("right"), "target", targetKeys),
+    source: frameEdges(column("left"), "source", sourceKeys),
+    target: frameEdges(column("right"), "target", targetKeys),
   };
 };
 

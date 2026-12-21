@@ -3597,6 +3597,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                           ratio={splitRatio}
                           tableWidthPx={tableWidthPx}
                           blameOpen={false}
+                          moveLane={false}
                           colgroupRef={colgroupRef}
                         />
                         <thead>
@@ -3661,6 +3662,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                 {isSplit && (
                   <SplitResizeHandle
                     ratio={splitRatio}
+                    moveLane={false}
                     onLiveRatio={paintSplitRatio}
                     onChange={commitSplitRatio}
                     onReset={() => commitSplitRatio(50)}

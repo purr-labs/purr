@@ -92,8 +92,11 @@ import {
   cleanupGutterDrag,
   CommentBody,
   DiffPane,
+  GUTTER_WIDTH,
   openComposer,
   ScopeContextBanner,
+  splitColumnLayout,
+  splitTableColumns,
 } from "./DiffPane.tsx";
 
 const acting = vi.hoisted(() => ({ login: null as string | null }));
@@ -2416,7 +2419,8 @@ describe("DiffPane split view highlighting parity", () => {
   });
 });
 
-const cellsOf = (row: Element): Element[] => [...row.querySelectorAll("td")];
+/** A row's line cells, without the move lane's (DiffPane.splitGeometry.test.tsx pins where it sits). */
+const cellsOf = (row: Element): Element[] => [...row.querySelectorAll("td:not([data-move-lane])")];
 const rowContaining = (text: string): Element => {
   const rows = [...document.querySelectorAll(".diff-table tr")];
   const row = rows.find((candidate) => candidate.textContent?.includes(text));
@@ -2543,10 +2547,18 @@ const LOPSIDED_DIFF = {
   ],
 };
 
-const colWidths = (): string[] =>
-  [...document.querySelectorAll<HTMLElement>(".diff-table > colgroup > col")].map(
-    (col) => col.style.width,
+/**
+ * The split colgroup's widths as [leftGutter, leftCode, rightGutter, rightCode],
+ * found through `splitColumnLayout`: the move lane between the sides is left out
+ * (DiffPane.splitGeometry.test.tsx pins it).
+ */
+const colWidths = (): string[] => {
+  const columns = splitTableColumns(splitColumnLayout(false));
+  const cols = [...document.querySelectorAll<HTMLElement>(".diff-table > colgroup > col")];
+  return columns.flatMap((column, index) =>
+    column === "lane" ? [] : [cols[index]?.style.width ?? ""],
   );
+};
 
 /** `table.getBoundingClientRect()` is unmocked-zero in jsdom; stub a fixed layout. */
 const stubTableRect = (): void => {
@@ -2866,9 +2878,9 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     const [, leftMeasured, , rightMeasured] = colWidths();
     expect(leftMeasured).not.toContain("calc");
     expect(rightMeasured).not.toContain("calc");
-    // codeTotal = 1000 - 2*56 = 888, split 50/50.
-    expect(leftMeasured).toBe("444px");
-    expect(rightMeasured).toBe("444px");
+    // codeTotal = 1000 - 2*56 - 16 (the move lane) = 872, split 50/50.
+    expect(leftMeasured).toBe("436px");
+    expect(rightMeasured).toBe("436px");
 
     const handle = document.querySelector(".split-resize-handle")!;
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
@@ -2879,6 +2891,113 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     expect(leftAfterDrag).not.toContain("calc");
     expect(leftAfterDrag).not.toBe(leftMeasured);
     expect(leftAfterDrag).not.toBe(rightAfterDrag);
+  });
+
+  /**
+   * The gesture paints the two code columns itself, found through `splitColumnLayout` (the lane
+   * and the gutters keep their widths), and a new pane width repaints them at the same ratio.
+   */
+  it("paintSplitWidth resizes the code columns found through splitColumnLayout", () => {
+    // Run each frame's paint at once, so what is observed mid-gesture is the
+    // imperative paint, not a React commit.
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    });
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect();
+    const columns = splitTableColumns(splitColumnLayout(false));
+    const leftCode = columns.indexOf("code");
+    const lane = columns.indexOf("lane");
+    const rightGutter = columns.lastIndexOf("gutter");
+    const rightCode = columns.lastIndexOf("code");
+    const table = document.querySelector<HTMLTableElement>("table[data-path]")!;
+    const cols = (): string[] =>
+      [...table.querySelectorAll<HTMLElement>(":scope > colgroup > col")].map(
+        (col) => col.style.width,
+      );
+
+    fireMeasurement(1000); // 1000 - 2 × 56 - 16 = 872 of code
+    expect(cols()[leftCode]).toBe("436px");
+    expect(cols()[rightCode]).toBe("436px");
+
+    const handle = screen.getByRole("separator");
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+    fireEvent(document, new PointerEvent("pointermove", { clientX: 800, pointerId: 1 }));
+    const dragged = cols();
+    // 300px of pointer moves the boundary 300px: the left code grows from 436 to 736.
+    expect(parseFloat(dragged[leftCode]!)).toBeCloseTo(736, 6);
+    expect(parseFloat(dragged[rightCode]!)).toBeCloseTo(136, 6);
+    expect(dragged[lane], "the lane keeps its width").toBe("16px");
+    expect(dragged[rightGutter], "the right gutter keeps its width").toBe("56px");
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
+
+    fireMeasurement(800); // the pane narrows: same ratio, new widths
+    const narrow = cols();
+    // 800 - 2 × 56 - 16 = 672 of code, at the dragged ratio 736 / 872.
+    expect(parseFloat(narrow[leftCode]!)).toBeCloseTo((672 * 736) / 872, 6);
+    expect(parseFloat(narrow[rightCode]!)).toBeCloseTo((672 * 136) / 872, 6);
+  });
+
+  /**
+   * The divider follows the pointer's displacement, not its absolute x.
+   *
+   * Beside the move lane the handle's 7px strip lies wholly LEFT of the boundary it sits on, so a
+   * press always lands a few px off the boundary. Taking the absolute x as the boundary made the
+   * divider jump to the pointer on the first move: grabbed at 488 with the boundary at 492, a 1px
+   * move right put the boundary at 489 — 3px left.
+   */
+  it("moves the divider by the pointer's displacement wherever the strip is grabbed", () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    });
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect(); // the table's left edge is at x = 0
+    const table = document.querySelector<HTMLTableElement>("table[data-path]")!;
+    // The boundary (the lane's left edge): the left gutter and the left code column.
+    const leftCode = splitTableColumns(splitColumnLayout(false)).indexOf("code");
+    const laneX = (): number =>
+      GUTTER_WIDTH +
+      parseFloat(
+        table.querySelectorAll<HTMLElement>(":scope > colgroup > col")[leftCode]!.style.width,
+      );
+    fireMeasurement(1000); // the boundary (the lane's left edge) is at 492
+    const handle = screen.getByRole("separator");
+
+    let pointer = 1;
+    for (const grab of [485, 488, 491]) {
+      // Every grab inside the 7px strip [485, 492).
+      const before = laneX();
+      fireEvent.pointerDown(handle, { clientX: grab, clientY: 10, pointerId: pointer });
+      fireEvent(
+        document,
+        new PointerEvent("pointermove", { clientX: grab, clientY: 60, pointerId: pointer }),
+      );
+      expect(laneX(), `grabbed at ${grab}: a purely vertical move changes nothing`).toBe(before);
+      fireEvent(
+        document,
+        new PointerEvent("pointermove", { clientX: grab + 1, clientY: 60, pointerId: pointer }),
+      );
+      // 1px of pointer is 100/872 % of the code width, which is 1px of boundary.
+      expect(laneX(), `grabbed at ${grab}: 1px right moves the boundary 1px right`).toBeCloseTo(
+        before + 1,
+        6,
+      );
+      fireEvent(document, new PointerEvent("pointerup", { pointerId: pointer }));
+      pointer += 1;
+    }
+    // A press and a vertical move only is a click: React state is untouched.
+    const settled = laneX();
+    const [, leftBefore] = colWidths();
+    fireEvent.pointerDown(handle, { clientX: 480, clientY: 10, pointerId: pointer });
+    fireEvent(
+      document,
+      new PointerEvent("pointermove", { clientX: 480, clientY: 90, pointerId: pointer }),
+    );
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: pointer }));
+    expect(laneX()).toBe(settled);
+    expect(colWidths()[1]).toBe(leftBefore);
   });
 
   /**
@@ -2900,7 +3019,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     stubTableRect();
     fireMeasurement(1000);
     const [, leftBefore] = colWidths();
-    expect(leftBefore).toBe("444px");
+    expect(leftBefore).toBe("436px");
 
     const colgroup = document.querySelector(".diff-table > colgroup")!;
     const observer = new MutationObserver(() => {});
@@ -2976,7 +3095,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
   it("recomputes the code columns at the SAME ratio when the panel shrinks", () => {
     renderDiffPane(LOPSIDED_DIFF);
     stubTableRect();
-    fireMeasurement(1000); // codeTotal = 888
+    fireMeasurement(1000); // codeTotal = 872
     // Drag the divider off-centre so there's a real ratio to preserve.
     const handle = document.querySelector(".split-resize-handle")!;
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
@@ -2991,10 +3110,10 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     // The hosting panel shrinks (e.g. a new split panel opened): the wrapper
     // reports its new width and the columns must (a) fit it exactly — no
     // overflow — and (b) keep the dragged ratio, not the stale px widths.
-    fireMeasurement(556); // codeTotal = 444
+    fireMeasurement(556); // codeTotal = 428
     const narrow = colWidths().map((width) => parseFloat(width));
     const [leftNarrow, rightNarrow] = [narrow[1]!, narrow[3]!];
-    expect(leftNarrow + rightNarrow).toBeCloseTo(444, 3);
+    expect(leftNarrow + rightNarrow).toBeCloseTo(428, 3);
     expect(leftNarrow / (leftNarrow + rightNarrow)).toBeCloseTo(ratioWide, 5);
 
     // And growing back re-derives from the ratio again.
@@ -3069,7 +3188,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
 
     fireMeasurement(1000);
     const [, leftMeasured] = colWidths();
-    expect(leftMeasured).toBe("444px");
+    expect(leftMeasured).toBe("436px");
 
     const handle = document.querySelector(".split-resize-handle")!;
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
@@ -3125,7 +3244,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     fireMeasurement(1000);
 
     const [, leftMeasured] = colWidths();
-    expect(leftMeasured).toBe("444px");
+    expect(leftMeasured).toBe("436px");
 
     const handle = document.querySelector(".split-resize-handle")!;
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });

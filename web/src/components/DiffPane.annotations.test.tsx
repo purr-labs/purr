@@ -6,6 +6,7 @@ import type {
   CheckAnnotationPayload,
   CheckAnnotationsPayload,
   ChecksRollupPayload,
+  CodeMove,
   DiffFile,
   DiffLine,
   DiffResponse,
@@ -104,10 +105,12 @@ const renderDiff = ({
   diffResponse,
   session,
   annotationsPayload,
+  moves = [],
 }: {
   diffResponse: DiffResponse;
   session: SessionPayload;
   annotationsPayload: CheckAnnotationsPayload;
+  moves?: CodeMove[];
 }) => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -118,7 +121,8 @@ const renderDiff = ({
   client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
     base: session.base,
     head: session.head,
-    moves: [],
+    moves,
+    complete: true,
     limited: false,
     skippedFiles: 0,
     skippedPaths: [],
@@ -768,4 +772,63 @@ describe("DiffPane CI check annotations rendering", () => {
     expect(await screen.findByText(/1 CI check annotation on lines not in this view/)).toBeTruthy();
     expect(screen.queryByText("Loading more checks…")).toBeNull();
   });
+});
+
+describe("a move arrow passing an annotation row", () => {
+  it.each(["unified", "split"] as const)(
+    "passes under it, drawing nothing over the card (%s)",
+    (view) => {
+      resetUi({
+        pr: fixtureRef,
+        routeSettled: true,
+        booted: true,
+        scope: "head",
+        path: "src/widget.ts",
+        view,
+        context: 3,
+        hideWhitespace: false,
+        showCiAnnotations: true,
+      });
+      // Old line 5 moves to new line 14; the annotation sits on new line 10, between the ends.
+      const lines: DiffLine[] = [
+        ...Array.from({ length: 4 }, (_, i) => ctx(i + 1, i + 1)),
+        { type: "del", oldNumber: 5, newNumber: null, text: "moved();" },
+        ...Array.from({ length: 9 }, (_, i) => ctx(i + 6, i + 5)),
+        { type: "add", oldNumber: null, newNumber: 14, text: "moved();" },
+        ...Array.from({ length: 4 }, (_, i) => ctx(i + 15, i + 15)),
+      ];
+      const move: CodeMove = {
+        id: "m-arrow",
+        kind: "exact",
+        source: { path: "src/widget.ts", startLine: 5, endLine: 5 },
+        target: { path: "src/widget.ts", startLine: 14, endLine: 14 },
+      };
+      renderDiff({
+        diffResponse: {
+          files: [makeDiffFile(lines)],
+          revs: { left: "base-sha", right: "head-sha" },
+          whitespaceOnly: false,
+        },
+        session: annotatedSession(),
+        annotationsPayload: {
+          scope: "head",
+          view: HEAD,
+          head: HEAD,
+          items: [{ annotation: makeAnnotation({ id: "a1" }), sourceRev: HEAD, provenance: null }],
+          runs: [],
+          truncated: [],
+          loading: false,
+        },
+        moves: [move],
+      });
+      const row = screen.getByText("SyntaxError").closest("tr")!;
+      // The arrow is drawn: the line rows between its ends carry it.
+      expect(document.querySelectorAll('[data-move-piece="out"]')).toHaveLength(1);
+      expect(document.querySelectorAll('[data-move-piece="through"]').length).toBeGreaterThan(0);
+      // The annotation row spans the whole table, lane included, in both views: the arrow passes
+      // under it, as under a hunk header, so no stroke crosses its text.
+      expect(row.querySelectorAll(":scope > td")).toHaveLength(1);
+      expect(row.querySelector("[data-move-piece]")).toBeNull();
+    },
+  );
 });

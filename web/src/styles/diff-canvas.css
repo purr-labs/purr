@@ -147,9 +147,9 @@ table.diff-table td {
   line-height: 20px;
 }
 
-/* The split-view drag handle sits on the boundary between the two code
-   columns (positioned in JS from the current ratio) — full height of the
-   table via the relatively-positioned wrap above. */
+/* The split-view drag handle sits on the left code column's right edge
+   (positioned in JS from the current ratio) — full height of the table via
+   the relatively-positioned wrap above. */
 .split-resize-handle {
   position: absolute;
   top: 0;
@@ -159,6 +159,12 @@ table.diff-table td {
   cursor: col-resize;
   z-index: 2;
   background: transparent;
+}
+
+/* Beside the move lane, the handle's strip ends at the lane's left edge (the boundary it is
+   placed at) instead of straddling it, so it never covers an arrow. */
+.split-resize-handle[data-beside-lane] {
+  margin-left: -7px;
 }
 
 .split-resize-handle:hover,
@@ -283,6 +289,19 @@ table.diff-table.nowrap:not(.split) td.num:not(.add):not(.del):not(.range-select
   background: var(--bg);
 }
 
+/* …and the move lane right after them (112px: both gutters), so it never slides
+   under them. The blame column is not sticky, so it adds nothing here. */
+table.diff-table.nowrap:not(.split) td[data-move-lane] {
+  position: sticky;
+  left: 112px;
+  z-index: 3;
+}
+
+/* Opaque under the row tints (which outrank this), as the gutters are. */
+:where(table.diff-table.nowrap:not(.split)) td[data-move-lane] {
+  background: var(--bg);
+}
+
 .diff-table td.code {
   position: relative;
   padding: 0 10px 0 12px;
@@ -343,14 +362,17 @@ table.diff-table.split.nowrap td.code[data-side="RIGHT"] .code-body {
   height: 8px;
 }
 
-/* Unified view colors whole rows… */
-tr.add td.code {
+/* Unified view colors whole rows… (the move lane between the gutters and the
+   code takes the code's tint; in split it is the divider and stays neutral) */
+tr.add td.code,
+:where(table.diff-table:not(.split)) tr.add td[data-move-lane] {
   background: var(--add-bg);
 }
 tr.add td.num {
   background: var(--add-gutter);
 }
-tr.del td.code {
+tr.del td.code,
+:where(table.diff-table:not(.split)) tr.del td[data-move-lane] {
   background: var(--del-bg);
 }
 tr.del td.num {
@@ -379,6 +401,12 @@ tr.del:where([data-reviewed="true"]) td.code,
 td.code.add:where([data-reviewed="true"]),
 td.code.del:where([data-reviewed="true"]) {
   background: none;
+}
+
+/* …and the unified move lane beside it, opaque because nowrap makes it sticky. */
+:where(table.diff-table:not(.split)) tr.add:where([data-reviewed="true"]) td[data-move-lane],
+:where(table.diff-table:not(.split)) tr.del:where([data-reviewed="true"]) td[data-move-lane] {
+  background: var(--bg);
 }
 
 .diff-table td.empty {
@@ -688,7 +716,8 @@ table.diff-table.nowrap:not(.split) td.num.range-selected {
 }
 
 table.diff-table tr.range-selected td.code,
-table.diff-table td.num.range-selected + td.code {
+table.diff-table td.num.range-selected + td.code,
+table.diff-table:where(:not(.split)) tr.range-selected td[data-move-lane] {
   background: color-mix(in srgb, var(--line-selection) 28%, var(--bg));
 }
 
@@ -708,6 +737,25 @@ tr.moved-code-target-line td.code,
 tr.moved-code-target-line td.num,
 .moved-code-target-line {
   background: color-mix(in srgb, var(--add-bg) 40%, transparent);
+}
+
+/* The unified lane matches what its row's code and gutters show, opaque: nowrap freezes it, so
+   code scrolling under it must not show through. Those cells' tint lies over the row's own tint
+   (the row carries the class too), so the lane composites both layers over the page colour. */
+:where(table.diff-table:not(.split)) tr.moved-code-source-line td[data-move-lane] {
+  background: color-mix(
+    in srgb,
+    var(--del-bg) 40%,
+    color-mix(in srgb, var(--del-bg) 40%, var(--bg))
+  );
+}
+
+:where(table.diff-table:not(.split)) tr.moved-code-target-line td[data-move-lane] {
+  background: color-mix(
+    in srgb,
+    var(--add-bg) 40%,
+    color-mix(in srgb, var(--add-bg) 40%, var(--bg))
+  );
 }
 
 /* ---------- Moved-block frame ----------
@@ -798,6 +846,183 @@ td.num[data-move-key] + td.num[data-move-key][data-move-frame="both"] {
   box-shadow:
     inset 0 var(--move-frame-w) 0 var(--move-frame),
     inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
+}
+
+/* ---------- Move lane ----------
+   The column a same-file move's arrow runs in: between the sides in split view, between the
+   gutters and the code in unified. Every two-sided diff has it, moves or not, so moves arriving
+   late never change a column's width. Each row draws its own pieces (MoveLaneCell.tsx) as
+   absolutely placed spans, so nothing here can change a row's height. Split comment and marker
+   rows have a lane cell of their own between their halves, which carries the runs past them.
+   Rows spanning the whole table draw none: hunk headers (sticky), annotation rows, and in
+   unified also comment and marker rows. The arrow passes under them, so no stroke ever crosses
+   a row's content. */
+
+table.diff-table td[data-move-lane] {
+  padding: 0;
+  position: relative;
+}
+
+/* Unified: the lane sits inside a moved block's frame, so it carries the frame's top and bottom
+   edges across at the frame's width (the frame attributes are on the lane cell too). */
+td[data-move-lane][data-move-key][data-move-frame="top"] {
+  box-shadow: inset 0 var(--move-frame-w) 0 var(--move-frame);
+}
+
+td[data-move-lane][data-move-key][data-move-frame="bottom"] {
+  box-shadow: inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
+}
+
+td[data-move-lane][data-move-key][data-move-frame="both"] {
+  box-shadow:
+    inset 0 var(--move-frame-w) 0 var(--move-frame),
+    inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
+}
+
+/* Up to three lanes in the 16px column (MOVE_LANE_WIDTH): lane 0, the shortest arrows, sits
+   nearest the code in unified (both ends are to its right), so nested elbows never cross.
+   Everything an arrow draws stays inside the column, which nothing else overlaps (the split
+   resize handle sits just left of it), so every stroke and elbow takes its own hover and click:
+   strokes at 1, 5 and 9px leave 2px between them, and the arrowhead fills the last 5px. */
+[data-move-piece] {
+  /* Arrows are full accent and 2px wide at rest (frames are 1px until hovered). */
+  --move-frame: var(--accent);
+  --lane-x: 9px;
+  position: absolute;
+  z-index: 1;
+}
+
+[data-move-piece][data-lane="1"] {
+  --lane-x: 5px;
+}
+
+[data-move-piece][data-lane="2"] {
+  --lane-x: 1px;
+}
+
+/* While one move is hovered (useMoveHoverPairing marks the root), the other arrows step back. */
+[data-move-hovering] [data-move-piece] {
+  opacity: calc(0.35 + 0.65 * var(--move-hover));
+}
+
+/* A run past a row: the full row height, so wrapped rows and spanning rows stay unbroken. */
+[data-move-piece="through"] {
+  top: 0;
+  bottom: 0;
+  left: var(--lane-x);
+  width: 2px;
+  background: var(--move-frame);
+}
+
+/* Elbows, at the middle of the row's first line (20px lines): the box spans the corner, and its
+   two legs (MoveLaneCell) draw it: the run along the lane, and the turn to the block. Only the
+   legs and the arrowhead take the pointer (MoveLaneCell: out → target, in → source); the box's
+   empty corner is transparent to it, so it never covers another arrow's stroke crossing it. */
+[data-move-piece="out"],
+[data-move-piece="in"] {
+  pointer-events: none;
+}
+
+[data-move-leg],
+[data-move-piece="in"]::after {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+[data-move-leg] {
+  position: absolute;
+  background: var(--move-frame);
+}
+
+/* An elbow turning right: every in, and unified's out (its source block is to the right too). */
+[data-move-piece="in"],
+:where(table.diff-table:not(.split)) [data-move-piece="out"] {
+  left: var(--lane-x);
+  right: 0;
+}
+
+/* Split's out leaves the left side's block: it turns from the lane's left edge. */
+table.diff-table.split [data-move-piece="out"] {
+  left: 0;
+  width: calc(var(--lane-x) + 2px);
+}
+
+/* The run: on the lane, at the box's left edge (or split's out's right edge). */
+[data-move-leg="run"] {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+}
+
+table.diff-table.split [data-move-piece="out"] > [data-move-leg="run"] {
+  left: auto;
+  right: 0;
+}
+
+/* The turn: across the box, on the row's middle. */
+[data-move-leg="turn"] {
+  left: 0;
+  right: 0;
+  height: 2px;
+}
+
+/* The run comes from above… */
+[data-move-piece="in"][data-dir="down"],
+[data-move-piece="out"][data-dir="up"] {
+  top: 0;
+  height: 11px;
+}
+
+[data-move-piece="in"][data-dir="down"] > [data-move-leg="turn"],
+[data-move-piece="out"][data-dir="up"] > [data-move-leg="turn"] {
+  bottom: 0;
+}
+
+/* …or from below. */
+[data-move-piece="in"][data-dir="up"],
+[data-move-piece="out"][data-dir="down"] {
+  top: 9px;
+  bottom: 0;
+}
+
+[data-move-piece="in"][data-dir="up"] > [data-move-leg="turn"],
+[data-move-piece="out"][data-dir="down"] > [data-move-leg="turn"] {
+  top: 0;
+}
+
+/* Split view pairs a move's two ends on one row (two functions swapping places): the arrow runs
+   straight across the lane on the row's middle, from the source on the left to the target. */
+[data-move-piece="straight"] {
+  top: 9px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--move-frame);
+}
+
+/* The arrowhead, pointing into the target block from the lane's right edge (inside the lane, so
+   the cell beside it, such as split's raised right gutter, never covers it). */
+[data-move-piece="in"]::after,
+[data-move-piece="straight"]::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 6px;
+  border-left: 5px solid var(--move-frame);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+}
+
+/* Centred on a turn or line that starts at the box's top. */
+[data-move-piece="in"][data-dir="up"]::after,
+[data-move-piece="straight"]::after {
+  top: -3px;
+}
+
+/* A split comment row keeps its one divider, at the lane's left edge. */
+.comment-row-split > td[data-move-lane] + td {
+  border-left: none;
 }
 
 /* ---------- Line-level mark reviewed ✓ ---------- */
@@ -1060,6 +1285,7 @@ table.diff-table.nowrap:not(.split) .hunk-head-text.has-failure {
 }
 
 tr.symbol-fold-row:not(.range-selected) td.code,
+:where(table.diff-table:not(.split)) tr.symbol-fold-row:not(.range-selected) td[data-move-lane],
 tr.symbol-fold-row:not(.range-selected) td.num:not(.range-selected),
 td.code.symbol-fold-cell:not(.range-selected),
 td.num.symbol-fold-cell:not(.range-selected) {
@@ -1136,12 +1362,18 @@ td.code.symbol-fold-cell .code-body {
 /* ---------- Unsent draft range highlight ---------- */
 
 tr.draft-range td.code,
-td.code.draft-range {
+td.code.draft-range,
+:where(table.diff-table:not(.split)) tr.draft-range td[data-move-lane] {
   background-image: linear-gradient(
     to right,
     color-mix(in srgb, var(--yellow) 10%, transparent),
     color-mix(in srgb, var(--yellow) 10%, transparent)
   );
+}
+
+/* The band marks the code's left edge, so the lane does not carry it. */
+tr.draft-range td.code,
+td.code.draft-range {
   --row-band: inset 1px 0 0 var(--yellow);
   box-shadow: var(--row-band);
 }
