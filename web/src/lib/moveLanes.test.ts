@@ -84,7 +84,7 @@ describe("buildLaneTable", () => {
     ]);
   });
 
-  it("turns the fourth overlapping arrow into two stubs", () => {
+  it("gives the fourth overlapping arrow no pieces and leaves lanes 0-2 intact", () => {
     const rows = rowsWith(12, { 0: 1, 1: 2, 2: 3, 3: 4 }, { 8: 11, 9: 12, 10: 13, 11: 14 });
     const moves = [
       mv("m1", [1, 1], [14, 14]),
@@ -93,29 +93,15 @@ describe("buildLaneTable", () => {
       mv("m4", [4, 4], [11, 11]),
     ];
     const t = buildLaneTable(rows, moves, PATHS);
-    // m4 is the shortest and takes lane 0; the longest (m1) overflows into stubs.
-    expect(t.pieces(0)).toEqual([
-      {
-        lane: null,
-        kind: "stub",
-        dir: "down",
-        key: "m1",
-        move: moves[0],
-        end: "source",
-        label: "line 14",
-      },
-    ]);
-    expect(t.pieces(11)).toEqual([
-      {
-        lane: null,
-        kind: "stub",
-        dir: "up",
-        key: "m1",
-        move: moves[0],
-        end: "target",
-        label: "line 1",
-      },
-    ]);
+    // m4 is the shortest and takes lane 0; the longest (m1) gets no lane, so no pieces at all.
+    for (let k = 0; k < rows.length; k++) {
+      expect(
+        t.pieces(k).filter((p) => p.key === "m1"),
+        `row ${k}`,
+      ).toEqual([]);
+    }
+    expect(t.pieces(0)).toEqual([]);
+    expect(t.pieces(11)).toEqual([]);
     expect(t.pieces(3).map((p) => [p.key, p.lane])).toEqual([
       ["m4", 0],
       ["m3", 1],
@@ -155,32 +141,20 @@ describe("buildLaneTable", () => {
     expect(t.pieces(8)).toEqual([piece("in")]);
   });
 
-  it("stubs a move whose other end is in another file with dir away and path:line", () => {
-    const rows = rowsWith(5, { 2: 20 }, {});
-    const m = mv("m", [20, 20], [70, 70], {}, ["a.ts", "b.ts"]);
-    const t = buildLaneTable(rows, [m], PATHS);
-    expect(t.pieces(2)).toEqual([
-      { lane: null, kind: "stub", dir: "away", key: "m", move: m, end: "source", label: "b.ts:70" },
-    ]);
+  it("draws no pieces for a move whose other end is in another file", () => {
+    const rows = rowsWith(5, { 2: 20 }, { 3: 70 });
+    const out = mv("m", [20, 20], [70, 70], {}, ["a.ts", "b.ts"]);
+    const into = mv("n", [20, 20], [70, 70], {}, ["z.ts", "a.ts"]);
+    const t = buildLaneTable(rows, [out, into], PATHS);
+    for (let k = 0; k < 5; k++) expect(t.pieces(k), `row ${k}`).toEqual([]);
+    for (let k = 0; k <= 5; k++) expect(t.across(k)).toEqual([]);
   });
 
-  it("stubs the target end of a move whose source is in another file", () => {
-    const rows = rowsWith(5, {}, { 3: 70 });
-    const m = mv("m", [20, 20], [70, 70], {}, ["z.ts", "a.ts"]);
-    const t = buildLaneTable(rows, [m], PATHS);
-    expect(t.pieces(3)).toEqual([
-      { lane: null, kind: "stub", dir: "away", key: "m", move: m, end: "target", label: "z.ts:20" },
-    ]);
-  });
-
-  it("stubs a same-file move whose other end is outside the loaded rows", () => {
+  it("draws no pieces for a same-file move whose other end is outside the loaded rows", () => {
     const rows = rowsWith(5, { 2: 20 }, {});
-    const m = mv("m", [20, 20], [70, 70]);
-    const t = buildLaneTable(rows, [m], PATHS);
-    expect(t.pieces(2)).toEqual([
-      { lane: null, kind: "stub", dir: "down", key: "m", move: m, end: "source", label: "line 70" },
-    ]);
-    expect(t.across(3)).toEqual([]);
+    const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70])], PATHS);
+    for (let k = 0; k < 5; k++) expect(t.pieces(k), `row ${k}`).toEqual([]);
+    for (let k = 0; k <= 5; k++) expect(t.across(k)).toEqual([]);
   });
 
   it("draws nothing for a move whose two anchors share one row", () => {

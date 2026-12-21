@@ -22,14 +22,14 @@ the inbox and threads), so nothing shifts when moves arrive.
   runs in the lane from the middle of the source block to the middle of the target
   block, passing over banners and comments in between. It passes under hunk
   headers, which stay on top while they stick to the top of the view.
-- **Overlap:** up to 3 arrows run side by side. When more overlap, the extra moves
-  show direction arrows (stubs) at their ends instead of a line.
-- **Stubs:** when the other end is in another file, or outside the loaded part of
-  the diff, the end shows a stub: just an arrow (`↓`, `↑`, or `→` for another file). Hover it
-  to see where the other end is, such as `line 212` or `src/other.ts:40`.
-- **Jumping:** click a stub, or an arrow's start or end, to go to the other end.
-- **Hover:** hovering a move's frame or its arrow brightens both ends and the arrow,
-  and dims other arrows.
+- **Overlap:** up to 3 arrows run side by side. A move that does not fit gets no arrow,
+  only its frames and banners.
+- **Only when both ends are visible:** an arrow appears only when both ends are in the
+  same file and in the loaded rows. Other moves (another file, or an end outside the
+  loaded part of the diff) rely on their banner, which names and links the other end.
+- **Jumping:** click an arrow's start or end to go to the other end.
+- **Hover:** hovering a move's frame or its arrow brightens both ends' frames and dims
+  other moves' arrows (arrows are always full strength at rest).
 
 ## Compare a move
 

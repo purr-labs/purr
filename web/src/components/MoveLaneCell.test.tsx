@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { CodeMove, DiffLine } from "@purr/api-types";
-import * as actions from "../actions.ts";
 import { laneTableFor, type FileMoves } from "../lib/movedCode.ts";
 import type { LaneRow } from "../lib/moveLanes.ts";
 import { MoveLaneCell, MoveLanesContext } from "./MoveLaneCell.tsx";
@@ -26,13 +25,6 @@ const sameFile: CodeMove = {
   source: { path: "a.ts", startLine: 2, endLine: 2 },
   target: { path: "a.ts", startLine: 5, endLine: 5 },
 };
-const away: CodeMove = {
-  id: "away",
-  kind: "exact",
-  source: { path: "a.ts", startLine: 2, endLine: 2 },
-  target: { path: "src/other.ts", startLine: 40, endLine: 44 },
-};
-
 const harness = (moves: CodeMove[], laneRows: readonly LaneRow[] = rows) => {
   const fileMoves: FileMoves = {
     sources: new Map(),
@@ -83,21 +75,22 @@ describe("MoveLaneCell", () => {
       const piece = lane.querySelector("[data-move-piece]");
       expect(piece?.getAttribute("data-move-key") ?? null).toBe(value === null ? null : "m");
       expect(piece?.getAttribute("data-move-piece") ?? null).toBe(value?.split("-")[0] ?? null);
-      // Nothing but a stub is exposed to assistive tech.
+      // Arrows are decoration: hidden from assistive tech.
       expect(lane.getAttribute("aria-hidden")).toBe("true");
       cleanup();
     }
   });
 
-  it("a stub is a button labelled with the other end that jumps there", () => {
-    const jump = vi.spyOn(actions, "jumpToMoveLocation").mockImplementation(() => {});
-    const lane = laneAt(1, [away]);
-    const stub = screen.getByRole("button", { name: "Moved to src/other.ts:40" });
-    expect(stub.textContent).toBe("→");
-    expect(stub.getAttribute("title")).toBe("Moved to src/other.ts:40");
-    expect(lane.hasAttribute("aria-hidden")).toBe(false);
-    fireEvent.click(stub);
-    expect(jump).toHaveBeenCalledWith(away.target, "RIGHT", { split: false });
+  it("renders a bare lane cell for a cross-file move: no pieces, no button", () => {
+    const cross: CodeMove = {
+      id: "x",
+      kind: "exact",
+      source: { path: "a.ts", startLine: 2, endLine: 2 },
+      target: { path: "src/other.ts", startLine: 40, endLine: 44 },
+    };
+    const lane = laneAt(1, [cross]);
+    expect(lane.querySelector("[data-move-piece], button")).toBeNull();
+    expect(lane.getAttribute("aria-hidden")).toBe("true");
   });
 
   it("draws a group's arrow ending on a row the group's other arrow runs past, both pieces, no key clash", () => {

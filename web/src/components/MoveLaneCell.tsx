@@ -16,8 +16,6 @@ import { useMoveContext, type MoveFrameAttrs } from "./MoveMarkers.tsx";
  * move's frames.
  */
 
-type Stub = Extract<LanePiece, { kind: "stub" }>;
-
 /**
  * The lane table of the rows being rendered (`laneTableFor` over the table's own display rows), so
  * a row's index `k` always reads its own pieces. Provided by SplitRows/UnifiedRows; empty elsewhere.
@@ -28,49 +26,10 @@ export const MoveLanesContext = createContext<LaneTable>(EMPTY_LANES);
 const laneAttrs = (pieces: readonly LanePiece[]): Record<string, string> | null => {
   let attrs: Record<string, string> | null = null;
   for (const piece of pieces) {
-    if (piece.kind === "stub" || piece.lane === null) continue;
     attrs ??= {};
     attrs[`data-lane${piece.lane}`] = `${piece.kind}-${piece.dir}`;
   }
   return attrs;
-};
-
-/** The other end of a stub's move: where its button goes. */
-const otherEnd = (stub: Stub): { location: CodeMove["source"]; side: "LEFT" | "RIGHT" } =>
-  stub.end === "source"
-    ? { location: stub.move.target, side: "RIGHT" }
-    : { location: stub.move.source, side: "LEFT" };
-
-const STUB_GLYPH: Record<Stub["dir"], { source: string; target: string }> = {
-  down: { source: "↓", target: "↓" },
-  up: { source: "↑", target: "↑" },
-  away: { source: "→", target: "←" },
-};
-
-const stopGesture = (event: MouseEvent): void => {
-  event.stopPropagation();
-};
-
-const MoveStub = ({ stub }: { stub: Stub }): ReactNode => {
-  const glyph = STUB_GLYPH[stub.dir][stub.end];
-  const { location, side } = otherEnd(stub);
-  const name = `${stub.end === "source" ? "Moved to" : "Moved from"} ${stub.label}`;
-  return (
-    <button
-      type="button"
-      data-move-stub={stub.dir}
-      data-move-key={stub.key}
-      aria-label={name}
-      title={name}
-      onMouseDown={stopGesture}
-      onClick={(event) => {
-        event.stopPropagation();
-        jumpToMoveLocation(location, side, { split: isSplitClick(event) });
-      }}
-    >
-      {glyph}
-    </button>
-  );
 };
 
 /**
@@ -92,7 +51,7 @@ const onLaneClick = (event: MouseEvent<HTMLTableCellElement>, moves: readonly Co
 
 // A row holds at most one piece of each kind per lane (`buildLaneTable` dedupes), but a group's
 // arrow can end on a row its other arrow runs past: an in and a through in one lane.
-const pieceSpan = (piece: Exclude<LanePiece, Stub>): ReactNode => (
+const pieceSpan = (piece: LanePiece): ReactNode => (
   <span
     key={`${piece.kind}-${piece.lane}`}
     aria-hidden="true"
@@ -103,7 +62,7 @@ const pieceSpan = (piece: Exclude<LanePiece, Stub>): ReactNode => (
   />
 );
 
-/** A lane cell with pieces on it: the row's arrows, stubs and the elbows' click target. */
+/** A lane cell with pieces on it: the row's arrows and the elbows' click target. */
 const DrawnLaneCell = ({
   pieces,
   moves,
@@ -118,19 +77,9 @@ const DrawnLaneCell = ({
     (event: MouseEvent<HTMLTableCellElement>) => onLaneClick(event, moves),
     [moves],
   );
-  let hasStub = false;
-  for (const piece of pieces) if (piece.kind === "stub") hasStub = true;
   return (
-    <td
-      data-move-lane=""
-      aria-hidden={hasStub ? undefined : "true"}
-      {...frame}
-      {...laneAttrs(pieces)}
-      onClick={onClick}
-    >
-      {pieces.map((piece, i) =>
-        piece.kind === "stub" ? <MoveStub key={`stub-${i}`} stub={piece} /> : pieceSpan(piece),
-      )}
+    <td data-move-lane="" aria-hidden="true" {...frame} {...laneAttrs(pieces)} onClick={onClick}>
+      {pieces.map(pieceSpan)}
     </td>
   );
 };

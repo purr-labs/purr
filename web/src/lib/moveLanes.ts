@@ -6,17 +6,12 @@ export const MAX_MOVE_LANES = 3;
 /** One display row: a split pair, or a unified line (left = right = line). */
 export type LaneRow = { left: DiffLine | null; right: DiffLine | null };
 
-export type LanePiece =
-  | { lane: number; kind: "out" | "in" | "through"; dir: "down" | "up"; key: string }
-  | {
-      lane: number | null;
-      kind: "stub";
-      dir: "down" | "up" | "away";
-      key: string;
-      move: CodeMove;
-      end: "source" | "target";
-      label: string;
-    };
+export type LanePiece = {
+  lane: number;
+  kind: "out" | "in" | "through";
+  dir: "down" | "up";
+  key: string;
+};
 
 export type LaneTable = {
   /** Pieces on display row k (index into the flat row list across all hunks). */
@@ -70,8 +65,6 @@ export const buildLaneTable = (
     move: CodeMove;
     source: number | null;
     target: number | null;
-    sourceHere: boolean;
-    targetHere: boolean;
   };
   const resolved: Resolved[] = [];
   for (const move of moves) {
@@ -88,8 +81,6 @@ export const buildLaneTable = (
       move,
       source: sourceHere ? framed("source") : null,
       target: targetHere ? framed("target") : null,
-      sourceHere,
-      targetHere,
     });
   }
 
@@ -113,54 +104,23 @@ export const buildLaneTable = (
     placed.add(slot);
     pieces[at]!.push(piece);
   };
-  const stub = (
-    r: Resolved,
-    end: "source" | "target",
-    at: number,
-    dir: "down" | "up" | "away",
-    label: string,
-  ) =>
-    place(
-      at,
-      { lane: null, kind: "stub", dir, key: moveFrameKey(r.move), move: r.move, end, label },
-      `${end}\0${label}`,
-    );
-
-  for (const r of resolved) {
-    const { move, source, target } = r;
+  // Only an arrow whose two ends are both drawn here, and that fits a lane, gets pieces; every
+  // other move (another file, an end outside the rows, no lane free) has its frames and banners.
+  for (const { move, source, target } of resolved) {
+    if (source === null || target === null || source === target) continue;
     const key = moveFrameKey(move);
-    if (source !== null && target !== null) {
-      if (source === target) continue;
-      const dir = target > source ? "down" : "up";
-      const lane = lanes.get(key) ?? null;
-      if (lane === null) {
-        stub(r, "source", source, dir, `line ${move.target.startLine}`);
-        stub(r, "target", target, dir === "down" ? "up" : "down", `line ${move.source.startLine}`);
-        continue;
-      }
-      place(source, { lane, kind: "out", dir, key }, "");
-      place(target, { lane, kind: "in", dir, key }, "");
-      const lo = Math.min(source, target);
-      const hi = Math.max(source, target);
-      for (let k = lo + 1; k < hi; k++) place(k, { lane, kind: "through", dir, key }, "");
-      for (let k = lo + 1; k <= hi; k++) crossing[k]!.add(lane);
-      continue;
-    }
-    // One end is visible here; the other is in another file or outside the loaded rows.
-    const end = source !== null ? "source" : target !== null ? "target" : null;
-    if (end === null) continue;
-    const at = (end === "source" ? source : target)!;
-    const otherHere = end === "source" ? r.targetHere : r.sourceHere;
-    const other = end === "source" ? move.target : move.source;
-    const mine = end === "source" ? move.source : move.target;
-    if (!otherHere) {
-      stub(r, end, at, "away", `${other.path}:${other.startLine}`);
-    } else {
-      stub(r, end, at, other.startLine > mine.startLine ? "down" : "up", `line ${other.startLine}`);
-    }
+    const lane = lanes.get(key) ?? null;
+    if (lane === null) continue;
+    const dir = target > source ? "down" : "up";
+    place(source, { lane, kind: "out", dir, key }, "");
+    place(target, { lane, kind: "in", dir, key }, "");
+    const lo = Math.min(source, target);
+    const hi = Math.max(source, target);
+    for (let k = lo + 1; k < hi; k++) place(k, { lane, kind: "through", dir, key }, "");
+    for (let k = lo + 1; k <= hi; k++) crossing[k]!.add(lane);
   }
 
-  for (const row of pieces) row.sort((a, b) => (a.lane ?? Infinity) - (b.lane ?? Infinity));
+  for (const row of pieces) row.sort((a, b) => a.lane - b.lane);
 
   const none: readonly never[] = Object.freeze([]);
   const sortedCrossing = crossing.map((lanesAt) => [...lanesAt].toSorted((a, b) => a - b));

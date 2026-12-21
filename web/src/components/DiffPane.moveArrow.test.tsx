@@ -275,12 +275,10 @@ describe("DiffPane move arrows", () => {
     expect(laneOf("LEFT", 10).getAttribute("data-move-key")).toBe("m-frame");
   });
 
-  it("a move to another file shows an away stub and no through pieces", () => {
+  it("a move to another file draws no lane pieces and no stub", () => {
     renderDiffPaneWithMoves([otherFileMove], "split");
-    const stub = screen.getByRole("button", { name: "Moved to src/other.ts:40" });
-    expect(stub.getAttribute("data-move-stub")).toBe("away");
-    expect(laneOf("LEFT", 11).contains(stub)).toBe(true);
-    expect(document.querySelector('[data-move-piece="through"]')).toBeNull();
+    expect(document.querySelector("[data-move-piece], [data-move-stub]")).toBeNull();
+    expect(laneOf("LEFT", 11).querySelector("button")).toBeNull();
     expect(document.querySelector("[data-lanes-across]")).toBeNull();
   });
 
@@ -308,7 +306,18 @@ describe("DiffPane move arrows", () => {
     };
     // Pieces never take part in layout, so they cannot change a row's height.
     expect(rule("[data-move-piece]")).toMatch(/position: absolute;/);
-    expect(rule("button[data-move-stub]")).toMatch(/position: absolute;/);
+    // Arrows are full accent and 2px wide at rest (frames alone are subtle), and fit three lanes
+    // (2, 7, 12px) in the 16px column.
+    expect(rule("[data-move-piece]")).toMatch(/--move-frame: var\(--accent\);/);
+    expect(rule("[data-move-piece]")).not.toMatch(/color-mix/);
+    expect(rule('[data-move-piece="through"]')).toMatch(/width: 2px;/);
+    expect(
+      rule('[data-move-piece="in"],\n:where(table.diff-table:not(.split)) [data-move-piece="out"]'),
+    ).toMatch(/border-left-width: 2px;/);
+    expect(rule("[data-move-piece]")).toMatch(/--lane-x: 12px;/);
+    expect(rule('[data-move-piece][data-lane="1"]')).toMatch(/--lane-x: 7px;/);
+    expect(rule('[data-move-piece][data-lane="2"]')).toMatch(/--lane-x: 2px;/);
+    expect(css).not.toMatch(/data-move-stub/);
     // Full-width rows: a layer above the cards (annotation cards sit at z-index 3), transparent
     // to clicks except on its strokes, whose lane strip is MOVE_LANE_WIDTH wide at --move-lane-x
     // and sticks with the line rows' lane cells (both gutters) in nowrap unified.

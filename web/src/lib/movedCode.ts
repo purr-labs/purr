@@ -70,7 +70,7 @@ export interface FileMoves {
   };
   /**
    * The paths this file's ends of a move sit at (`null` for a side the file does not have): what
-   * the rows' lane table (`laneTableFor`) tells same-file arrows from stubs by.
+   * the rows' lane table (`laneTableFor`) tells which ends sit in this file by.
    */
   paths: { source: string | null; target: string | null };
 }

@@ -859,7 +859,9 @@ td[data-move-lane][data-move-key][data-move-frame="both"] {
 /* Up to three lanes in the 16px column (MOVE_LANE_WIDTH): lane 0, the shortest arrows, sits
    nearest the code in unified (both ends are to its right), so nested elbows never cross. */
 [data-move-piece] {
-  --move-frame: color-mix(in srgb, var(--accent) calc(45% + 55% * var(--move-hover)), transparent);
+  /* Arrows are full accent at rest (only frames are subtle), 2px wide: lanes at 2, 7 and 12px
+     leave 3px between strokes inside the 16px column. */
+  --move-frame: var(--accent);
   --lane-x: 12px;
   position: absolute;
   z-index: 1;
@@ -977,36 +979,6 @@ table.diff-table.split [data-move-piece="out"] {
 
 [data-move-piece="in"][data-dir="up"]::after {
   top: -5px;
-}
-
-/* A stub: an end whose other end is not drawn (another file, beyond the loaded rows, or no lane
-   free). It shows only its direction glyph, centred in the lane; the destination is its tooltip
-   and accessible name. */
-button[data-move-stub] {
-  --move-frame: color-mix(in srgb, var(--accent) calc(45% + 55% * var(--move-hover)), transparent);
-  position: absolute;
-  top: 2px;
-  left: 0;
-  z-index: 4;
-  box-sizing: border-box;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--move-frame);
-  border-radius: var(--r-sm);
-  background: var(--bg-raised);
-  color: var(--accent);
-  font: var(--w-medium) 12px / 1 var(--font);
-  cursor: pointer;
-}
-
-button[data-move-stub]:hover,
-button[data-move-stub]:focus-visible {
-  --move-frame: var(--accent);
 }
 
 /* A split comment row keeps its one divider, at the lane's left edge. */
