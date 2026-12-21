@@ -251,7 +251,7 @@ describe("moves arriving late", () => {
 
   /** Every `<col>` width, and every placeholder chunk's estimated height. */
   const geometry = (): { cols: string[]; estimates: string[] } => ({
-    cols: colWidthsIn(document.querySelector("table.diff-table")!),
+    cols: colWidthsIn(document.querySelector("table[data-path]")!),
     estimates: [
       ...document.querySelectorAll<HTMLElement>(`tbody > tr[${PLACEHOLDER_ATTRIBUTE}]`),
     ].map((row) => row.style.height),
@@ -289,11 +289,14 @@ describe("moves arriving late", () => {
       renderFile(view, file, [move], { blameGutterOpen });
       act(() => openComposer("LEFT", 2, PATH));
 
-      const table = document.querySelector("table.diff-table")!;
+      const table = document.querySelector("table[data-path]")!;
       // The kinds of row this pins: moved-block banners, the hunk header and an
       // open composer, beside ordinary line rows.
       expect(table.querySelector("tr[data-move-marker-row]")).not.toBeNull();
-      expect(table.querySelector("tr.hunk-head"), "the hunk header").not.toBeNull();
+      expect(
+        screen.getByText(/@@ -1,403 \+1,403 @@/).closest("tr"),
+        "the hunk header",
+      ).not.toBeNull();
       expect(table.querySelector("tr textarea"), "the composer is open").not.toBeNull();
       expectRowsSpanColgroup(table);
     },
@@ -326,13 +329,13 @@ describe("moves arriving late", () => {
       renderFile(view, added, []);
       act(() => openComposer("RIGHT", 2, PATH));
 
-      const table = document.querySelector("table.diff-table")!;
+      const table = document.querySelector("table[data-path]")!;
       expect(table.querySelector("tr textarea"), "the composer is open").not.toBeNull();
       expect(colWidthsIn(table)).not.toContain(`${MOVE_LANE_WIDTH}px`);
       expect(table.querySelector("td[data-move-lane]")).toBeNull();
       expectRowsSpanColgroup(table);
-      const wrap = table.closest<HTMLElement>(".diff-table-wrap")!;
-      expect(wrap.style.getPropertyValue("--move-lane-x")).toBe("");
+      // No element publishes a lane offset (the wrap carries it in two-sided files).
+      expect(document.querySelector('[style*="--move-lane-x"]')).toBeNull();
     },
   );
 
@@ -364,12 +367,12 @@ describe("moves arriving late", () => {
           />
         </QueryClientProvider>,
       );
-      const table = document.querySelector("[data-diff-slice] table.diff-table")!;
+      const table = document.querySelector("[data-diff-slice] table[data-path]")!;
       expect(
         table.querySelector("tr[data-left-key='LEFT:2']"),
         "the slice rendered",
       ).not.toBeNull();
-      expect(table.querySelector("tr.comment-row"), "the thread's row").not.toBeNull();
+      expect(table.querySelector("[data-thread-id]"), "the thread's row").not.toBeNull();
       expect(colWidthsIn(table)).not.toContain(`${MOVE_LANE_WIDTH}px`);
       expect(table.querySelector("td[data-move-lane]")).toBeNull();
       expectRowsSpanColgroup(table);
@@ -378,7 +381,8 @@ describe("moves arriving late", () => {
 
   it("a two-sided unified file publishes the lane's offset: both gutters", () => {
     renderFile("unified", file, []);
-    const wrap = document.querySelector<HTMLElement>(".diff-table-wrap")!;
+    const wrap = document.querySelector<HTMLElement>('[style*="--move-lane-x"]')!;
+    expect(wrap.contains(document.querySelector("table[data-path]"))).toBe(true);
     expect(wrap.style.getPropertyValue("--move-lane-x")).toBe(`${2 * GUTTER_WIDTH}px`);
   });
 });

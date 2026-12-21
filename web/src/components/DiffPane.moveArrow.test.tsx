@@ -1,45 +1,21 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactElement, ReactNode } from "react";
-import type {
-  BlobLinesPayload,
-  CodeMove,
-  DiffFile,
-  MarksPayload,
-  MovesResponse,
-  SessionPayload,
-} from "@purr/api-types";
-import {
-  diffKey,
-  marksKey,
-  marksPrefix,
-  movedSinceReviewKey,
-  movesKey,
-  notesKey,
-  reviewKey,
-  sessionKey,
-} from "../queries.ts";
-import { queryClient } from "../queryClient.ts";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { DiffPane, GUTTER_WIDTH, MOVE_LANE_WIDTH, openComposer } from "./DiffPane.tsx";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import type { BlobLinesPayload, CodeMove } from "@purr/api-types";
 import * as actions from "../actions.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
-import { isMoveHovered } from "../test/moveFixtures.tsx";
-
-const testMarksKey = (scope: string) => marksKey(fixtureRef, "unbound", scope, "shown");
+import { queryClient } from "../queryClient.ts";
+import { makeFile, makeReview, makeSession, makeThread, resetUi } from "../test/fixtures.tsx";
 import {
-  emptyNotes,
-  emptyReview,
-  fixtureRef,
-  makeFile,
-  makeReview,
-  makeSession,
-  makeThread,
-  resetUi,
-  diffAt,
-} from "../test/fixtures.tsx";
+  MOVE_FIXTURE_PATH,
+  codeCellAt,
+  isMoveHovered,
+  numCellAt,
+  renderDiffPaneWithMoves,
+  sameFileMove,
+} from "../test/moveFixtures.tsx";
+import { GUTTER_WIDTH, MOVE_LANE_WIDTH, openComposer } from "./DiffPane.tsx";
 
 /** The arrow pieces under `root`, in document order, as `kind[-dir]@lane`. */
 const drawn = (root: ParentNode | null): string[] =>
@@ -48,18 +24,9 @@ const drawn = (root: ParentNode | null): string[] =>
     return `${piece.getAttribute("data-move-piece")}${dir ? `-${dir}` : ""}@${piece.getAttribute("data-lane")}`;
   });
 
-const cellAt = (side: "LEFT" | "RIGHT", n: number, kind: "num" | "code"): Element => {
-  const num = document.querySelector(`td.num[data-line-key="${side}:${n}"]`);
-  if (kind === "num") return num!;
-  // Split view's code cell follows its number cell; unified's code cell ends the row.
-  const row = num!.closest("tr")!;
-  const cells = [...row.querySelectorAll(`td.code[data-side="${side}"]`)];
-  return (cells.length > 0 ? cells[0] : row.querySelector("td.code"))!;
-};
-
 describe("DiffPane move arrows", () => {
   beforeEach(() => {
-    resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: false, booted: true });
+    resetUi({ scope: "head", path: MOVE_FIXTURE_PATH, hideWhitespace: false, booted: true });
     resetDismissStackForTests();
   });
   afterEach(() => {
@@ -69,127 +36,16 @@ describe("DiffPane move arrows", () => {
     queryClient.clear();
   });
 
-  const line = (
-    type: "del" | "add" | "context",
-    o: number | null,
-    n: number | null,
-    text: string,
-  ) => ({ type, oldNumber: o, newNumber: n, text }) as const;
-  const diffFile: DiffFile = {
-    oldPath: "src/widget.ts",
-    oldBlob: null,
-    newBlob: null,
-    path: "src/widget.ts",
-    displayPath: "src/widget.ts",
-    status: "modified",
-    binary: false,
-    additions: 4,
-    deletions: 3,
-    hunks: [
-      {
-        header: "@@ -9,5 +9,2 @@",
-        oldStart: 9,
-        newStart: 9,
-        lines: [
-          line("context", 9, 9, "before();"),
-          line("del", 10, null, "function moved() {"),
-          line("del", 11, null, "  return 1;"),
-          line("del", 12, null, "}"),
-          line("context", 13, 10, "after();"),
-        ],
-      },
-      {
-        header: "@@ -39,2 +38,6 @@",
-        oldStart: 39,
-        newStart: 38,
-        lines: [
-          line("context", 39, 38, "tail();"),
-          line("add", null, 39, "// unmoved addition"),
-          line("add", null, 40, "function moved() {"),
-          line("add", null, 41, "  return 1;"),
-          line("add", null, 42, "}"),
-        ],
-      },
-    ],
-  };
-  const sameFileMove: CodeMove = {
-    id: "m-frame",
-    kind: "exact",
-    source: { path: "src/widget.ts", startLine: 10, endLine: 12 },
-    target: { path: "src/widget.ts", startLine: 40, endLine: 42 },
-  };
-
-  const renderDiffPaneWithMoves = (
-    moves: CodeMove[] | MovesResponse = [sameFileMove],
-    view: "unified" | "split" = "unified",
-    customSession?: SessionPayload,
-    initialMarks?: MarksPayload,
-    review = emptyReview,
-  ): QueryClient & { rerender: (ui: ReactElement) => void } => {
-    resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: false, booted: true, view });
-    const session = customSession ?? makeSession();
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-    });
-
-    client.setQueryData(sessionKey(fixtureRef), session);
-    client.setQueryData(reviewKey(fixtureRef), review);
-    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
-
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
-    queryClient.setQueryData(reviewKey(fixtureRef), review);
-    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
-
-    if (initialMarks) {
-      client.setQueryData(testMarksKey("head"), initialMarks);
-      client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, initialMarks);
-      queryClient.setQueryData(testMarksKey("head"), initialMarks);
-      queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, initialMarks);
-    }
-
-    const movesPayload: MovesResponse = Array.isArray(moves)
-      ? {
-          base: session.base,
-          head: session.head,
-          moves,
-          limited: false,
-          complete: true,
-          skippedFiles: 0,
-          skippedPaths: [],
-        }
-      : moves;
-    client.setQueryData(movesKey(fixtureRef, "unbound", "head"), movesPayload);
-    client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
-      moves: [],
-      pending: false,
-      incomplete: false,
-    });
-    client.setQueryData(
-      diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", "src/widget.ts", 3, false),
-      diffAt(client, "head", {
-        files: [diffFile],
-        revs: { left: "base-sha", right: "head-sha" },
-        whitespaceOnly: false,
-      }),
-    );
-
-    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
-    const result = render(<DiffPane />, { wrapper });
-    return Object.assign(client, { rerender: result.rerender });
-  };
-
   const otherFileMove: CodeMove = {
     id: "m-away",
     kind: "exact",
-    source: { path: "src/widget.ts", startLine: 10, endLine: 12 },
+    source: { path: MOVE_FIXTURE_PATH, startLine: 10, endLine: 12 },
     target: { path: "src/other.ts", startLine: 40, endLine: 42 },
   };
 
   /** The lane cell of the row holding `side:n` (its number cell's row). */
   const laneOf = (side: "LEFT" | "RIGHT", n: number): Element =>
-    cellAt(side, n, "num").closest("tr")!.querySelector("td[data-move-lane]")!;
+    numCellAt(side, n).closest("tr")!.querySelector("td[data-move-lane]")!;
   const hunkHeadRow = (header: RegExp): Element => screen.getByText(header).closest("tr")!;
 
   // Display rows, the same in both views here: hunk 1 is k0..k4 (old 9–13), hunk 2 is k5..k9
@@ -235,7 +91,7 @@ describe("DiffPane move arrows", () => {
       const bannerLane = laneIn(banner.closest("tr")!);
       expect(drawn(bannerLane)).toEqual(["through@0"]);
       // A composer under new line 39 (k6) precedes k7.
-      act(() => openComposer("RIGHT", 39, "src/widget.ts"));
+      act(() => openComposer("RIGHT", 39, MOVE_FIXTURE_PATH));
       const composerRow = document.querySelector("tr textarea")!.closest("tr")!;
       if (view === "unified") expect(composerRow.querySelectorAll(":scope > td")).toHaveLength(1);
       const composerLane = laneIn(composerRow);
@@ -243,7 +99,7 @@ describe("DiffPane move arrows", () => {
       // A row under a line precedes the next display row: under the out row (k2) the arrow is
       // already running; under the in row (k8) it has ended.
       const composerLaneUnder = (side: "LEFT" | "RIGHT", n: number) => {
-        act(() => openComposer(side, n, "src/widget.ts"));
+        act(() => openComposer(side, n, MOVE_FIXTURE_PATH));
         return document.querySelector("tr textarea")!.closest("tr")!;
       };
       expect(drawn(laneIn(composerLaneUnder("LEFT", 11)))).toEqual(["through@0"]);
@@ -267,9 +123,9 @@ describe("DiffPane move arrows", () => {
     }
     expect(drawn(laneOf("RIGHT", 41))).toEqual(["in-down@0"]);
     // The lane sits between the gutters and the code.
-    const row = cellAt("LEFT", 12, "num").closest("tr")!;
+    const row = numCellAt("LEFT", 12).closest("tr")!;
     const cells = [...row.children];
-    expect(cells.indexOf(laneOf("LEFT", 12))).toBe(cells.indexOf(cellAt("LEFT", 12, "code")) - 1);
+    expect(cells.indexOf(laneOf("LEFT", 12))).toBe(cells.indexOf(codeCellAt("LEFT", 12)) - 1);
     // The hunk header between the ends draws no lane: the arrow passes under it.
     expect(
       hunkHeadRow(/@@ -39,2 \+38,6 @@/).querySelector("[data-move-overlay], [data-move-piece]"),
@@ -291,13 +147,13 @@ describe("DiffPane move arrows", () => {
     renderDiffPaneWithMoves([sameFileMove], "split");
     const piece = laneOf("LEFT", 13).querySelector('[data-move-piece="through"]')!;
     fireEvent.pointerOver(piece);
-    expect(isMoveHovered(cellAt("LEFT", 10, "code"))).toBe(true);
-    expect(isMoveHovered(cellAt("RIGHT", 40, "code"))).toBe(true);
+    expect(isMoveHovered(codeCellAt("LEFT", 10))).toBe(true);
+    expect(isMoveHovered(codeCellAt("RIGHT", 40))).toBe(true);
     expect(isMoveHovered(piece)).toBe(true);
     // The pane knows a move is hovered, so the other moves' arrows can dim.
     expect(piece.closest("[data-move-hovering]")).not.toBeNull();
     fireEvent.pointerOut(piece);
-    expect(isMoveHovered(cellAt("RIGHT", 40, "code"))).toBe(false);
+    expect(isMoveHovered(codeCellAt("RIGHT", 40))).toBe(false);
     expect(piece.closest("[data-move-hovering]")).toBeNull();
   });
 
@@ -376,15 +232,14 @@ describe("DiffPane move arrows", () => {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
         }),
       );
-      renderDiffPaneWithMoves(
-        [sameFileMove],
-        view,
-        makeSession({ headFiles: [makeFile("src/widget.ts", { blob: "blob-at-head" })] }),
-        undefined,
-        makeReview({
-          threads: [makeThread({ id: "T", path: "src/widget.ts", line: 2, side: "RIGHT" })],
+      renderDiffPaneWithMoves([sameFileMove], view, {
+        session: makeSession({
+          headFiles: [makeFile(MOVE_FIXTURE_PATH, { blob: "blob-at-head" })],
         }),
-      );
+        review: makeReview({
+          threads: [makeThread({ id: "T", path: MOVE_FIXTURE_PATH, line: 2, side: "RIGHT" })],
+        }),
+      });
       await screen.findAllByText("L2");
       try {
         // The arrow leaves the source block's middle row and enters the target's.
