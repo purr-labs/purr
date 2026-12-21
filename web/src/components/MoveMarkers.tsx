@@ -1,4 +1,12 @@
-import { createContext, useContext, type MouseEventHandler, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  type MouseEventHandler,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { CodeMove, CodeMoveSymbolChange, DiffLine, MovedSinceReview } from "@purr/api-types";
 import { ArrowRightLeft, Check, ChevronDown, Redo2 } from "lucide-react";
 import { css, cva, sva } from "styled-system/css";
@@ -1300,6 +1308,95 @@ export const useMoveRowClass = (line: DiffLine | null | undefined): string => {
     return " moved-code-target-line";
   }
   return "";
+};
+
+export interface MoveFrameAttrs {
+  "data-move-key"?: string;
+  "data-move-frame"?: "top" | "bottom" | "both" | "mid";
+}
+
+const NO_FRAME_ATTRS: MoveFrameAttrs = {};
+
+/** The data attributes `diff-canvas.css` draws a moved block's frame from, for one rendered row. */
+export const useMoveFrameAttrs = (line: DiffLine | null | undefined): MoveFrameAttrs => {
+  const moveContext = useMoveContext();
+  if (!moveContext || !line) return NO_FRAME_ATTRS;
+  const { frames } = moveContext.fileMoves;
+  const edge = frames.source.get(line) ?? frames.target.get(line);
+  if (!edge) return NO_FRAME_ATTRS;
+  return {
+    "data-move-key": edge.key,
+    "data-move-frame":
+      edge.top && edge.bottom ? "both" : edge.top ? "top" : edge.bottom ? "bottom" : "mid",
+  };
+};
+
+/**
+ * Hovering one end of a moved block lights the same block's other end, and anything else carrying
+ * the hovered `data-move-key` under `root` (frames now, any later keyed element too).
+ *
+ * Driven by one stylesheet rule this pane owns, not per-element writes: on each move transition
+ * the rule's text is set to `[data-move-pane="<pane>"] [data-move-key="<key>"] { --move-hover: 1 }`
+ * (cleared on leave), and diff-canvas.css draws the hovered state from `--move-hover`. That is
+ * O(1) JavaScript work per transition however large the pane is (a folder pane mounts many
+ * sections; the browser still restyles the keyed elements), needs no registry of mounted elements, and an element that mounts later with the hovered key (the
+ * virtualizer bringing the other end into view) matches the rule the moment it appears. The
+ * `data-move-pane` scope keeps one pane's hover out of another pane showing the same move.
+ * Imperative from one delegated listener, never React state.
+ */
+export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void => {
+  const pane = useId();
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return undefined;
+    el.setAttribute("data-move-pane", pane);
+    // Created on the first hover: a pane nobody hovers a move in adds nothing to the document.
+    let style: HTMLStyleElement | null = null;
+    // The key currently lit. Tracked here, not read back from the DOM, so a hovered cell that
+    // unmounts or changes key (no pointerout ever fires for it) is cleared on the next pointerover.
+    let active: string | null = null;
+    const keyOf = (target: EventTarget | null): string | null => {
+      const cell = target instanceof Element ? target.closest("[data-move-key]") : null;
+      return cell?.getAttribute("data-move-key") ?? null;
+    };
+    const clear = (): void => {
+      if (active === null) return;
+      active = null;
+      if (style) style.textContent = "";
+    };
+    const light = (key: string): void => {
+      active = key;
+      if (!style) {
+        style = document.createElement("style");
+        style.setAttribute("data-move-hover-rule", pane);
+        document.head.append(style);
+      }
+      style.textContent = `[data-move-pane="${CSS.escape(pane)}"] [data-move-key="${CSS.escape(key)}"] { --move-hover: 1; }`;
+    };
+    const onOver = (event: PointerEvent): void => {
+      const key = keyOf(event.target);
+      if (key === active) return;
+      if (key === null) clear();
+      else light(key);
+    };
+    const onOut = (event: PointerEvent): void => {
+      const key = keyOf(event.target);
+      if (key === null || key !== active) return;
+      // Staying lit needs the pointer to land on the same move inside this pane: the same move in
+      // another pane is that pane's hover, and its listener lights it there.
+      const next = event.relatedTarget;
+      const staysHere = next instanceof Node && el.contains(next) && keyOf(next) === key;
+      if (!staysHere) clear();
+    };
+    el.addEventListener("pointerover", onOver);
+    el.addEventListener("pointerout", onOut);
+    return () => {
+      el.removeEventListener("pointerover", onOver);
+      el.removeEventListener("pointerout", onOut);
+      el.removeAttribute("data-move-pane");
+      style?.remove();
+    };
+  }, [root, pane]);
 };
 
 export function formatLimitedMessage(

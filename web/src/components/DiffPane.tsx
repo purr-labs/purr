@@ -5491,9 +5491,12 @@ const GutterCell = ({
   className = "",
   action,
   reviewed = false,
+  moveFrame,
 }: {
   path: string;
   side: Side;
+  /** The moved block's frame edge this cell draws (see `useMoveFrameAttrs`). */
+  moveFrame?: MoveUI.MoveFrameAttrs;
   /** The comment anchor this cell stands for. */
   line: number | null;
   /** The line is marked reviewed: the cell carries the ✓ (diff.css). */
@@ -5551,6 +5554,7 @@ const GutterCell = ({
         data-action-side={action?.side}
         data-action-line={action?.line}
         data-action-changed={action ? (action.changed ? "true" : "false") : undefined}
+        {...moveFrame}
       >
         {action && ACTION_SLOT_ELEMENT}
       </td>
@@ -5569,6 +5573,7 @@ const GutterCell = ({
       data-action-side={action?.side}
       data-action-line={action?.line}
       data-action-changed={action ? (action.changed ? "true" : "false") : undefined}
+      {...moveFrame}
       {...gutterGestureProps(path, side, line, { panelId })}
     >
       {stripe}
@@ -5989,6 +5994,7 @@ const UnifiedRow = memo(function UnifiedRow({
 
   const tone = line.type === "del" ? "del" : line.type === "add" ? "add" : "";
   const moveClass = MoveUI.useMoveRowClass(line);
+  const moveFrame = MoveUI.useMoveFrameAttrs(line);
 
   const onUnifiedGutterEnter = (event: React.MouseEvent): void => {
     if (isGutterCaptureElement(event.currentTarget) || isGutterCaptureElement(event.target)) {
@@ -6102,6 +6108,7 @@ const UnifiedRow = memo(function UnifiedRow({
             data-side="LEFT"
             data-line-key={gutterLineKey ?? undefined}
             data-reviewed={isCovered ? "true" : undefined}
+            {...moveFrame}
             {...actionHostProps(
               number !== null
                 ? { side: "LEFT", line: number, changed: isReviewLine(line) }
@@ -6120,6 +6127,7 @@ const UnifiedRow = memo(function UnifiedRow({
             data-side="RIGHT"
             data-line-key={gutterLineKey ?? undefined}
             data-reviewed={isCovered ? "true" : undefined}
+            {...moveFrame}
             {...actionHostProps(
               number !== null
                 ? { side: "RIGHT", line: number, changed: isReviewLine(line) }
@@ -6140,6 +6148,7 @@ const UnifiedRow = memo(function UnifiedRow({
               data-line-key={gutterLineKey ?? undefined}
               // The row's one reviewed ✓ (diff.css) sits in this cell.
               data-reviewed={isCovered ? "true" : undefined}
+              {...moveFrame}
               onPointerDown={(e) => onUnifiedGutterPointerDown(e, "LEFT")}
               onMouseDown={(e) => onUnifiedGutterMouseDown(e, "LEFT")}
               onMouseEnter={onUnifiedGutterEnter}
@@ -6150,6 +6159,7 @@ const UnifiedRow = memo(function UnifiedRow({
               className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
               data-side="RIGHT"
               data-line-key={gutterLineKey ?? undefined}
+              {...moveFrame}
               {...actionHostProps(
                 number !== null ? { side, line: number, changed: isReviewLine(line) } : undefined,
               )}
@@ -6173,6 +6183,7 @@ const UnifiedRow = memo(function UnifiedRow({
               : ""
           }`}
           title={provenance}
+          {...moveFrame}
         >
           {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
               the cell — the gutter-hosted `.line-actions` sits outside it, so
@@ -6678,6 +6689,7 @@ const SplitCell = ({
   const tone =
     side === "LEFT" ? (line.type === "del" ? "del" : "") : line.type === "add" ? "add" : "";
   const moveClass = MoveUI.useMoveRowClass(line);
+  const moveFrame = MoveUI.useMoveFrameAttrs(line);
   const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);
   const dependencyItemsMap = useContext(DependencyItemsContext);
   const dependencyItems =
@@ -6709,6 +6721,7 @@ const SplitCell = ({
         className={`${moveClass}${isFolded || foldRow ? " symbol-fold-cell" : ""}`}
         reviewed={isCovered}
         action={number !== null ? { side, line: number, changed: isReviewLine(line) } : undefined}
+        moveFrame={moveFrame}
       />
       <td
         data-code-cell
@@ -6719,6 +6732,7 @@ const SplitCell = ({
         }${inDraftRange ? " draft-range" : ""}`}
         data-side={side}
         data-reviewed={isCovered ? "true" : undefined}
+        {...moveFrame}
         title={provenance}
         onClick={(e) => {
           if (number !== null) {
@@ -8809,8 +8823,20 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
         file.displayPath,
         file.status,
         file.hunks,
+        effective,
+        whitespaceMarks(file),
       ),
-    [appliedMoves?.moves, file.path, file.oldPath, file.displayPath, file.status, file.hunks, path],
+    [
+      appliedMoves?.moves,
+      file.path,
+      file.oldPath,
+      file.displayPath,
+      file.status,
+      file.hunks,
+      file.whitespace,
+      effective,
+      path,
+    ],
   );
   const coverageFor = useCallback(
     (m: CodeMove): MoveCoverageInfo =>
@@ -9144,6 +9170,8 @@ export const FileDiffBody = memo(function FileDiffBody({
         file?.displayPath,
         file?.status,
         file?.hunks,
+        effective,
+        file ? whitespaceMarks(file) : undefined,
       ),
     [
       appliedMoves?.moves,
@@ -9152,6 +9180,8 @@ export const FileDiffBody = memo(function FileDiffBody({
       file?.displayPath,
       file?.status,
       file?.hunks,
+      file?.whitespace,
+      effective,
       path,
     ],
   );
@@ -10039,6 +10069,7 @@ const DiffViewport = ({
   // lib/displayPrefs.ts): each one holds the reader's place when it changes.
   const prefs = useDisplayPrefs();
   const container = useRef<HTMLDivElement>(null);
+  MoveUI.useMoveHoverPairing(container);
   /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
   const restorePending = (): boolean => useUi.getState().restoreIntent?.panelId === pane;
 

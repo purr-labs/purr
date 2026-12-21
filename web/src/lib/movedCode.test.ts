@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { CodeMove, DiffHunk } from "@purr/api-types";
+import type { CodeMove, DiffHunk, DiffLine } from "@purr/api-types";
 import { alignMoveLines, getMovesForFile, getMoveGroup, isGroupMove } from "./movedCode.ts";
+import { splitPairs } from "./diff.ts";
 
 describe("alignMoveLines", () => {
   it("aligns identical lines 1-to-1 with unchanged status and real line numbers", () => {
@@ -417,4 +418,140 @@ describe("isGroupMove and getMoveGroup", () => {
       groupSize: 2,
     });
   });
+});
+
+describe("getMovesForFile frames", () => {
+  const del = (n: number): DiffLine => ({ type: "del", oldNumber: n, newNumber: null, text: "x" });
+  const add = (n: number): DiffLine => ({ type: "add", oldNumber: null, newNumber: n, text: "x" });
+
+  it("frames only this file's own end of a move, not another file's overlapping line numbers", () => {
+    const deleted = [del(10), del(11)];
+    const added = [add(10), add(11)];
+    const hunks: DiffHunk[] = [
+      { header: "@@", oldStart: 10, newStart: 10, lines: [...deleted, ...added] },
+    ];
+    // Source is in other.ts, target in b.ts: this file (a.ts) has neither end at these lines.
+    const foreign: CodeMove = {
+      id: "foreign",
+      kind: "exact",
+      source: { path: "other.ts", startLine: 10, endLine: 11 },
+      target: { path: "b.ts", startLine: 10, endLine: 11 },
+    };
+    const own: CodeMove = {
+      id: "own",
+      kind: "exact",
+      source: { path: "a.ts", startLine: 10, endLine: 11 },
+      target: { path: "elsewhere.ts", startLine: 1, endLine: 2 },
+    };
+    const fm = getMovesForFile([foreign, own], "a.ts", "a.ts", "a.ts", "modified", hunks);
+    expect([...fm.frames.source.values()].map((e) => e.key)).toEqual(["own", "own"]);
+    expect(fm.frames.target.size).toBe(0);
+  });
+});
+
+describe("getMovesForFile frames match a per-row search of the moves", () => {
+  const del = (n: number): DiffLine => ({ type: "del", oldNumber: n, newNumber: null, text: "x" });
+  const add = (n: number): DiffLine => ({ type: "add", oldNumber: null, newNumber: n, text: "x" });
+  const ctx = (o: number, n: number): DiffLine => ({
+    type: "context",
+    oldNumber: o,
+    newNumber: n,
+    text: "x",
+  });
+  const mv = (
+    id: string,
+    s: [string, number, number],
+    t: [string, number, number],
+    groupId?: string,
+  ): CodeMove => ({
+    id,
+    kind: "exact",
+    source: { path: s[0], startLine: s[1], endLine: s[2] },
+    target: { path: t[0], startLine: t[1], endLine: t[2] },
+    ...(groupId ? { groupId } : {}),
+  });
+
+  /** The frame edges by searching `moves` for every row: the first move holding the line keys it. */
+  const reference = (
+    hunks: readonly (readonly (DiffLine | null)[])[],
+    side: "source" | "target",
+    moves: readonly CodeMove[],
+  ): Map<DiffLine, { key: string; top: boolean; bottom: boolean }> => {
+    const keyOf = (line: DiffLine | null): string | null => {
+      if (!line) return null;
+      const number = side === "source" ? line.oldNumber : line.newNumber;
+      if (number === null || line.type !== (side === "source" ? "del" : "add")) return null;
+      for (const m of moves) {
+        const r = side === "source" ? m.source : m.target;
+        if (r.path === "a.ts" && number >= r.startLine && number <= r.endLine) {
+          return m.groupId ?? m.id;
+        }
+      }
+      return null;
+    };
+    const edges = new Map<DiffLine, { key: string; top: boolean; bottom: boolean }>();
+    for (const rows of hunks) {
+      const keys = rows.map(keyOf);
+      rows.forEach((line, i) => {
+        const key = keys[i];
+        if (line && key !== null && key !== undefined) {
+          edges.set(line, { key, top: keys[i - 1] !== key, bottom: keys[i + 1] !== key });
+        }
+      });
+    }
+    return edges;
+  };
+
+  const hunks: DiffHunk[] = [
+    {
+      header: "@@",
+      oldStart: 9,
+      newStart: 9,
+      lines: [
+        ctx(9, 9),
+        del(10),
+        del(11),
+        ctx(12, 10),
+        del(13),
+        del(14),
+        del(15),
+        add(11),
+        add(12),
+      ],
+    },
+    {
+      header: "@@",
+      oldStart: 30,
+      newStart: 30,
+      lines: [del(30), del(31), add(30), add(31), add(32), ctx(32, 33), add(34), add(35)],
+    },
+  ];
+  const moves: CodeMove[] = [
+    // Spans a context row and a hunk boundary.
+    mv("span", ["a.ts", 10, 14], ["b.ts", 1, 5]),
+    // Overlaps "span" at 13–14: the earlier move keeps those lines.
+    mv("late", ["a.ts", 13, 15], ["a.ts", 34, 35]),
+    // A group's pairs share one key.
+    mv("g1", ["a.ts", 30, 31], ["a.ts", 30, 31], "grp"),
+    mv("g2", ["c.ts", 1, 2], ["a.ts", 31, 32], "grp"),
+    // Another file's lines at the same numbers frame nothing here.
+    mv("foreign", ["other.ts", 10, 40], ["other.ts", 10, 40]),
+    mv("added-here", ["z.ts", 1, 2], ["a.ts", 11, 12]),
+  ];
+
+  for (const view of ["unified", "split"] as const) {
+    it(`gives the same edges in ${view} view`, () => {
+      const fm = getMovesForFile(moves, "a.ts", "a.ts", "a.ts", "modified", hunks, view);
+      const rows = (column: "left" | "right"): (DiffLine | null)[][] =>
+        hunks.map((h) =>
+          view === "split" ? splitPairs(h.lines).map((p) => p[column]) : [...h.lines],
+        );
+      const source = reference(rows("left"), "source", moves);
+      const target = reference(rows("right"), "target", moves);
+      expect(source.size).toBeGreaterThan(5);
+      expect(target.size).toBeGreaterThan(5);
+      expect(new Map(fm.frames.source)).toEqual(source);
+      expect(new Map(fm.frames.target)).toEqual(target);
+    });
+  }
 });
