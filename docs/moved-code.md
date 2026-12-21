@@ -31,12 +31,17 @@ the inbox and threads), so nothing shifts when moves arrive.
   loaded part of the diff) rely on their banner, which names and links the other end
   and has **Compare**, like every banner.
 - **Copies:** code copied to several places in the file branches from its source to
-  each copy, and each branch's ends jump along that branch.
+  each copy, and each branch's ends jump along that branch. Copies on the same side of
+  the source (all below it, or all above) leave it through one shared turn, which jumps
+  to the nearest copy: one turn cannot go to several places. Each copy's own turn jumps
+  back to the source.
 - **Jumping:** click an arrow's turn at either end to go to the other end. Only the
   turns are clickable: the line between them passes over comments and banners, and
-  their buttons and links keep working.
+  their buttons and links keep working, even right under the line. A straight arrow
+  is not clickable: both its ends are already side by side.
 - **Hover:** hovering a move's frame or its arrow brightens both ends' frames and dims
-  other moves' arrows (arrows are always full strength at rest).
+  other moves' arrows (arrows are always full strength at rest). Where the arrow
+  passes over a comment or banner, that row's own content takes the pointer instead.
 
 ## Compare a move
 
