@@ -85,6 +85,31 @@ describe("DiffPane moved-block frame", () => {
     expect(css).not.toMatch(/!important[^;]*move-frame/);
   });
 
+  it("draws the frame at full accent, 1px at rest and 2px while hovered, in CSS", () => {
+    // jsdom computes no cascade, so pin the source.
+    const css = readFileSync(join(dirname(__filename), "../styles/diff-canvas.css"), "utf8");
+    const at = css.indexOf("td[data-move-key] {");
+    const vars = css.slice(at, css.indexOf("}", at));
+    // Full accent at rest: no mix towards transparent, and hover no longer changes the colour.
+    expect(vars).toMatch(/--move-frame: var\(--accent\);/);
+    // Hover (--move-hover: 1, set by useMoveHoverPairing's pane rule) thickens it instead.
+    expect(vars).toMatch(/--move-frame-w: calc\(1px \+ 1px \* var\(--move-hover\)\);/);
+    // Every frame edge is drawn at that width, as an inset shadow (no layout change): none is a
+    // fixed 1px any more.
+    const frame = css.slice(
+      css.indexOf("/* ---------- Moved-block frame"),
+      css.indexOf("/* ---------- Line-level mark reviewed"),
+    );
+    const edges = frame.match(/inset [^,;]*var\(--move-frame\)/g) ?? [];
+    expect(edges.length).toBe(20);
+    for (const edge of edges) {
+      expect(edge).toMatch(
+        /^inset (var\(--move-frame-w\) 0|calc\(-1 \* var\(--move-frame-w\)\) 0|0 var\(--move-frame-w\)|0 calc\(-1 \* var\(--move-frame-w\)\)) 0 var\(--move-frame\)$/,
+      );
+    }
+    expect(frame).not.toMatch(/border|outline/);
+  });
+
   it("hovering one end lights both ends, and leaving clears them", () => {
     renderDiffPaneWithMoves([sameFileMove], "split");
     const source = cellAt("LEFT", 10, "code");

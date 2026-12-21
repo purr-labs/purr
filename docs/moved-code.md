@@ -7,10 +7,10 @@ filtered out, reviewed, collapsed, or outside the viewport.
 
 ## Seeing moves in the diff
 
-Each end of a move is framed with a thin accent-coloured line, in split, unified
-and folder view. The frame is drawn without changing row height, so nothing shifts
-when it appears. Hover either end and both ends brighten, so you can tell which
-two blocks belong together. Row colours are unchanged. **Compare** is still how you
+Each end of a move is framed with a thin line in the full accent colour, in split,
+unified and folder view. The frame is drawn without changing row height, so nothing
+shifts when it appears. Hover either end and both ends' frames thicken, so you can
+tell which two blocks belong together. Row colours are unchanged. **Compare** is still how you
 compare a move and mark it reviewed.
 
 ## Compare a move

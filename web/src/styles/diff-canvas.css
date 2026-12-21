@@ -713,8 +713,10 @@ tr.moved-code-target-line td.num,
 /* ---------- Moved-block frame ----------
    Drawn from inset shadows only, so a late-arriving move never changes a row's height. The
    number cell holds the left edge and the code cell the right; top/bottom edges run on both.
-   Hovering either end strengthens both: useMoveHoverPairing's pane rule sets --move-hover to 1
-   on every element carrying the hovered move's data-move-key. */
+   The frame is full accent and 1px at rest (it spans the whole row in unified, so anything
+   fainter reads as two faint row dividers). Hovering either end thickens both to 2px:
+   useMoveHoverPairing's pane rule sets --move-hover to 1 on every element carrying the hovered
+   move's data-move-key. Inset shadows only, so the width never changes layout. */
 
 /* Every keyed element starts at 0, so a keyed cell's 1 never reaches keyed elements inside it. */
 [data-move-key] {
@@ -722,30 +724,31 @@ tr.moved-code-target-line td.num,
 }
 
 td[data-move-key] {
-  --move-frame: color-mix(in srgb, var(--accent) calc(45% + 55% * var(--move-hover)), transparent);
+  --move-frame: var(--accent);
+  --move-frame-w: calc(1px + 1px * var(--move-hover));
 }
 
 td.num[data-move-key] {
-  box-shadow: inset 1px 0 0 var(--move-frame);
+  box-shadow: inset var(--move-frame-w) 0 0 var(--move-frame);
 }
 
 td.num[data-move-frame="top"] {
   box-shadow:
-    inset 1px 0 0 var(--move-frame),
-    inset 0 1px 0 var(--move-frame);
+    inset var(--move-frame-w) 0 0 var(--move-frame),
+    inset 0 var(--move-frame-w) 0 var(--move-frame);
 }
 
 td.num[data-move-frame="bottom"] {
   box-shadow:
-    inset 1px 0 0 var(--move-frame),
-    inset 0 -1px 0 var(--move-frame);
+    inset var(--move-frame-w) 0 0 var(--move-frame),
+    inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
 }
 
 td.num[data-move-frame="both"] {
   box-shadow:
-    inset 1px 0 0 var(--move-frame),
-    inset 0 1px 0 var(--move-frame),
-    inset 0 -1px 0 var(--move-frame);
+    inset var(--move-frame-w) 0 0 var(--move-frame),
+    inset 0 var(--move-frame-w) 0 var(--move-frame),
+    inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
 }
 
 /* The code cell composes with a row band (thread / draft / annotation: --row-band) instead of
@@ -753,29 +756,29 @@ td.num[data-move-frame="both"] {
 td.code[data-move-key][data-move-frame="mid"] {
   box-shadow:
     var(--row-band, 0 0 transparent),
-    inset -1px 0 0 var(--move-frame);
+    inset calc(-1 * var(--move-frame-w)) 0 0 var(--move-frame);
 }
 
 td.code[data-move-key][data-move-frame="top"] {
   box-shadow:
     var(--row-band, 0 0 transparent),
-    inset -1px 0 0 var(--move-frame),
-    inset 0 1px 0 var(--move-frame);
+    inset calc(-1 * var(--move-frame-w)) 0 0 var(--move-frame),
+    inset 0 var(--move-frame-w) 0 var(--move-frame);
 }
 
 td.code[data-move-key][data-move-frame="bottom"] {
   box-shadow:
     var(--row-band, 0 0 transparent),
-    inset -1px 0 0 var(--move-frame),
-    inset 0 -1px 0 var(--move-frame);
+    inset calc(-1 * var(--move-frame-w)) 0 0 var(--move-frame),
+    inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
 }
 
 td.code[data-move-key][data-move-frame="both"] {
   box-shadow:
     var(--row-band, 0 0 transparent),
-    inset -1px 0 0 var(--move-frame),
-    inset 0 1px 0 var(--move-frame),
-    inset 0 -1px 0 var(--move-frame);
+    inset calc(-1 * var(--move-frame-w)) 0 0 var(--move-frame),
+    inset 0 var(--move-frame-w) 0 var(--move-frame),
+    inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
 }
 
 /* Unified view's second gutter cell: horizontal edges only (the first draws the left edge). */
@@ -784,17 +787,17 @@ td.num[data-move-key] + td.num[data-move-key][data-move-frame="mid"] {
 }
 
 td.num[data-move-key] + td.num[data-move-key][data-move-frame="top"] {
-  box-shadow: inset 0 1px 0 var(--move-frame);
+  box-shadow: inset 0 var(--move-frame-w) 0 var(--move-frame);
 }
 
 td.num[data-move-key] + td.num[data-move-key][data-move-frame="bottom"] {
-  box-shadow: inset 0 -1px 0 var(--move-frame);
+  box-shadow: inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
 }
 
 td.num[data-move-key] + td.num[data-move-key][data-move-frame="both"] {
   box-shadow:
-    inset 0 1px 0 var(--move-frame),
-    inset 0 -1px 0 var(--move-frame);
+    inset 0 var(--move-frame-w) 0 var(--move-frame),
+    inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
 }
 
 /* ---------- Line-level mark reviewed ✓ ---------- */
