@@ -21,15 +21,15 @@ export type LanePiece =
   | { kind: "out" | "in"; lane: number; dir: "down" | "up"; key: string; move: string }
   | { kind: "straight"; key: string };
 
-/** An arrow's run past a row that spans the table there: its lane and its move's key. */
+/** An arrow's run past a split comment or marker row: its lane and its move's key. */
 export type LaneCrossing = { lane: number; key: string };
 
 export type LaneTable = {
   /** Pieces on display row `row` (an index into the flat row list across all hunks). */
   pieces: (row: number) => readonly LanePiece[];
   /**
-   * The runs passing `boundary`, between display rows boundary-1 and boundary, by lane: what a
-   * row spanning the table there draws.
+   * The runs passing `boundary`, between display rows boundary-1 and boundary, by lane: what the
+   * lane cell of a split comment or marker row there draws.
    */
   across: (boundary: number) => readonly LaneCrossing[];
   /** The drawn move with id `id`: what an elbow's `move` names. */

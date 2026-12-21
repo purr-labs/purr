@@ -853,11 +853,10 @@ td.num[data-move-key] + td.num[data-move-key][data-move-frame="both"] {
    gutters and the code in unified. Every two-sided diff has it, moves or not, so moves arriving
    late never change a column's width. Each row draws its own pieces (MoveLaneCell.tsx) as
    absolutely placed spans, so nothing here can change a row's height. Split comment and marker
-   rows have a lane cell of their own between their halves; split annotation rows, which span
-   the lane, draw the lanes passing them in a layer at var(--move-lane-x) instead. Hunk headers
-   draw none: they are sticky, so the arrow passes under them. Unified's full-width rows
-   (comment, marker and annotation rows) draw none either: the arrow passes under them too, so
-   no stroke crosses their text. */
+   rows have a lane cell of their own between their halves, which carries the runs past them.
+   Rows spanning the whole table draw none: hunk headers (sticky), annotation rows, and in
+   unified also comment and marker rows. The arrow passes under them, so no stroke ever crosses
+   a row's content. */
 
 table.diff-table td[data-move-lane] {
   padding: 0;
@@ -913,33 +912,6 @@ td[data-move-lane][data-move-key][data-move-frame="both"] {
   left: var(--lane-x);
   width: 2px;
   background: var(--move-frame);
-}
-
-/* Split annotation rows span the whole table, lane included: LanesOverlay draws the lanes
-   passing them in a layer over the cell, above the cards so the arrow is unbroken, and wholly
-   transparent to the pointer, strokes included: a button or link under a stroke keeps its click
-   there (the line rows' lane cells take hover). The strip sits at the lane's offset from the
-   table's left edge (--move-lane-x, published on the wrap). The cell is its containing block
-   always, moves or not, so nothing changes as moves arrive. Unified's full-width rows (comments,
-   markers, annotations) draw no lane: the arrow passes under them, as under hunk headers. */
-table.diff-table.split tr.annotation-row > td {
-  position: relative;
-}
-
-[data-move-overlay] {
-  position: absolute;
-  inset: 0;
-  z-index: 4;
-  display: block;
-  pointer-events: none;
-}
-
-[data-move-overlay-lane] {
-  position: relative;
-  display: block;
-  width: 16px;
-  height: 100%;
-  margin-left: var(--move-lane-x, -100px);
 }
 
 /* Elbows, at the middle of the row's first line (20px lines): the box spans the corner, and its

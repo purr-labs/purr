@@ -868,13 +868,7 @@ import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
 import * as MoveUI from "./MoveMarkers.tsx";
-import {
-  LanesOverlay,
-  MoveLaneAcross,
-  MoveLaneCell,
-  MoveLanesContext,
-  useMoveLanes,
-} from "./MoveLaneCell.tsx";
+import { MoveLaneAcross, MoveLaneCell, MoveLanesContext, useMoveLanes } from "./MoveLaneCell.tsx";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { ButtonProgress, Spinner } from "./Spinner.tsx";
 import { ActingAs } from "./ActingAs.tsx";
@@ -2341,20 +2335,13 @@ export const SplitCommentRow = ({
 const AnnotationRows = ({
   annotations,
   columns,
-  laneBoundary,
 }: {
   annotations: readonly PlacedAnnotationItem[];
   columns: number;
-  /**
-   * Split only: the lane boundary the row sits at (`MoveLaneCell.tsx`), whose arrows it draws over
-   * itself. Unified passes none: there the arrows pass under every full-width row.
-   */
-  laneBoundary?: number;
 }): ReactNode =>
   annotations.length === 0 ? null : (
     <PlaceRow className="comment-row annotation-row">
       <td colSpan={columns}>
-        {laneBoundary !== undefined && <LanesOverlay boundary={laneBoundary} />}
         {annotations.map(({ annotation, provenance, sourceRev }) => (
           <AnnotationCard
             key={annotation.id}
@@ -7068,11 +7055,7 @@ const SplitRow = memo(function SplitRow({
         rightColumns={spans.right}
         laneBoundary={boundaryBelow}
       />
-      <AnnotationRows
-        annotations={rowAnnotations.items}
-        columns={spans.total}
-        laneBoundary={boundaryBelow}
-      />
+      <AnnotationRows annotations={rowAnnotations.items} columns={spans.total} />
     </>
   );
 });
@@ -7601,10 +7584,6 @@ const unifiedFixedWidth = (columns: readonly UnifiedColumn[]): number => {
   for (const column of columns) if (column !== "code") fixed += fixedColumnWidth(column);
   return fixed;
 };
-
-/** The move lane's left edge in a split table, in px: the left side's fixed columns and its code. */
-const splitMoveLaneX = (geometry: { fixed: number; left: number }): number =>
-  geometry.fixed + geometry.left;
 
 /** Unified view's columns (`unifiedColumnLayout`): fixed widths, and the code column takes the rest. */
 export const UnifiedColgroup = ({
@@ -8234,9 +8213,6 @@ const useDiffTableGeometry = ({
       if (leftCol instanceof HTMLElement) leftCol.style.width = `${left}px`;
       if (rightCol instanceof HTMLElement) rightCol.style.width = `${right}px`;
     }
-    // In the same frame as the columns, so rows that span the lane draw it
-    // where the lane column now is.
-    wrapContainerRef.current?.style.setProperty("--move-lane-x", `${splitMoveLaneX(geometry)}px`);
     const leftBar = leftScrollbarRef.current;
     const rightBar = rightScrollbarRef.current;
     const bars = splitScrollbarWidths(geometry, contentWidthsRef.current);
@@ -8300,15 +8276,6 @@ const useDiffTableGeometry = ({
     splitContentWidths,
   );
 
-  // Split's move lane left edge (see `--move-lane-x` on the wrap), as React
-  // renders it; `paintSplitWidth` repaints it per resize frame in between.
-  // Unmeasured split has no px edge yet: the first measurement paints it.
-  // Unified has none: no row there draws over the lane (`LanesOverlay`).
-  const moveLaneX =
-    effective === "split" && tableWidthPx !== null
-      ? splitMoveLaneX(splitGeometry(tableWidthPx, splitRatio, blameGutterOpen))
-      : null;
-
   const setCombinedWrapRef = useCallback(
     (node: HTMLDivElement | null) => {
       wrapContainerRef.current = node;
@@ -8342,7 +8309,6 @@ const useDiffTableGeometry = ({
     commitSplitRatio,
     scrollbarWidths,
     setCombinedWrapRef,
-    moveLaneX,
   };
 };
 
@@ -8547,7 +8513,6 @@ const DiffFileContent = ({
     commitSplitRatio,
     scrollbarWidths,
     setCombinedWrapRef,
-    moveLaneX,
   } = geometry;
 
   const filePath = activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath;
@@ -8743,8 +8708,6 @@ const DiffFileContent = ({
               <div
                 className="diff-table-wrap"
                 ref={setCombinedWrapRef}
-                // Split's move lane left edge, for the rows that span it (`moveLaneX`).
-                style={moveLaneX === null ? undefined : { "--move-lane-x": `${moveLaneX}px` }}
                 onWheel={(event) => {
                   if (effective !== "split" || wrap) return;
                   if (Math.abs(event.deltaX) === 0) return;

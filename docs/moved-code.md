@@ -20,12 +20,11 @@ the inbox and threads), so nothing shifts when moves arrive.
 
 - **Arrows:** when both ends of a move are in the same file, a right-angled arrow
   runs in the lane from the middle of the source block to the middle of the target
-  block. It passes under hunk headers, which stay on top while they stick to the
-  top of the view. In unified view it also passes under comments, banners and CI
-  annotations, so it never crosses their text: the line stops at the top of such a
-  row and resumes below it. In split view it runs past them in the lane beside them
-  (comment and banner rows keep the lane between their halves; a CI annotation,
-  which spans both sides, draws the line over itself). When split
+  block. It never crosses a row's text: it passes under hunk headers (which stay on
+  top while they stick to the top of the view) and CI annotations, and in unified
+  view also under comments and banners. The line stops at the top of such a row and
+  resumes below it. In split view comments and banners keep the lane between their
+  two halves, so the line runs past them in the lane beside them. When split
   view shows the two ends side by side on one row (two functions that swapped
   places, for example), the arrow runs straight across the lane on that row.
 - **Overlap:** up to 3 arrows run side by side. A move that does not fit gets no arrow;
@@ -40,13 +39,10 @@ the inbox and threads), so nothing shifts when moves arrive.
   to the nearest copy: one turn cannot go to several places. Each copy's own turn jumps
   back to the source.
 - **Jumping:** click an arrow's turn at either end to go to the other end. Only the
-  turns are clickable. The line between them takes no clicks: where it runs over a
-  split CI annotation, the annotation's buttons and links keep working, even right
-  under the line. A straight arrow
-  is not clickable: both its ends are already side by side.
+  turns are clickable. A straight arrow is not clickable: both its ends are already
+  side by side.
 - **Hover:** hovering a move's frame or its arrow thickens both ends' frames and dims
-  other moves' arrows (arrows are always full strength at rest). Where the arrow
-  runs over a split CI annotation, that row's own content takes the pointer instead.
+  other moves' arrows (arrows are always full strength at rest).
 
 ## Compare a move
 

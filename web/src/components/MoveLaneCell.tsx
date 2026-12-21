@@ -20,10 +20,11 @@ import { useMoveContext, type MoveFrameAttrs } from "./MoveMarkers.tsx";
  * with the move's frames.
  *
  * Rows are addressed by display row: a row's index over all of the table's hunks' rows (split:
- * pairs; unified: lines). A split row between the lines (comment, marker, annotation) sits at a
- * boundary: boundary b lies between display rows b-1 and b, and the row draws the runs crossing
- * there. Unified's full-width rows (comment, marker, annotation) and every hunk header draw none:
- * the arrow passes under them, leaving a gap the row's height, so no stroke crosses their text.
+ * pairs; unified: lines). A split comment or marker row sits at a boundary between the lines
+ * (boundary b lies between display rows b-1 and b), and its lane cell between the halves draws
+ * the runs crossing there (`MoveLaneAcross`). A row spanning the whole table (hunk headers,
+ * annotations, and in unified also comments and markers) draws none: the arrow passes under it,
+ * leaving a gap the row's height, so no stroke ever crosses a row's content.
  */
 
 /** A table's lane table, and the one click handler its elbows share. */
@@ -40,7 +41,7 @@ export const MoveLanesContext = createContext<MoveLanes>(NO_LANES);
 /**
  * Clicking an arrow's elbow goes to the other end of the move that elbow belongs to: out → its
  * target, in → its source. Only elbows jump; a run (and a straight arrow, both of whose ends are
- * on its own row) does nothing, and the comment and banner rows it crosses keep their clicks.
+ * on its own row) does nothing.
  */
 const onLaneClick = (event: MouseEvent<HTMLElement>, table: LaneTable): void => {
   const piece = event.target instanceof Element ? event.target.closest("[data-move-piece]") : null;
@@ -154,7 +155,7 @@ export const MoveLaneCell = ({
   );
 };
 
-/** The vertical runs passing a spanning row (`across`), each keyed for hover pairing. */
+/** The vertical runs passing a split comment or marker row (`across`), each keyed for hover pairing. */
 const crossingRuns = (runs: readonly LaneCrossing[]): ReactNode =>
   runs.map(({ lane, key }) => (
     <span
@@ -175,21 +176,3 @@ export const MoveLaneAcross = ({ boundary }: { boundary: number }): ReactNode =>
     {crossingRuns(useContext(MoveLanesContext).table.across(boundary))}
   </td>
 );
-
-/**
- * The runs passing a split annotation row, which spans the whole table, at `boundary`. (Unified
- * draws nothing on its full-width rows: the arrow passes under them, as under hunk headers.) It
- * renders inside the row's one cell, only when a run crosses there: a layer over the cell (above
- * the cards, wholly transparent to the pointer, so the row's controls keep their clicks even
- * under a stroke) whose lane strip sits at var(--move-lane-x), the lane's offset from the table's
- * left edge, with nothing measured (diff-canvas.css).
- */
-export const LanesOverlay = ({ boundary }: { boundary: number }): ReactNode => {
-  const runs = useContext(MoveLanesContext).table.across(boundary);
-  if (runs.length === 0) return null;
-  return (
-    <span data-move-overlay="" aria-hidden="true">
-      <span data-move-overlay-lane="">{crossingRuns(runs)}</span>
-    </span>
-  );
-};

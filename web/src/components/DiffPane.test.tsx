@@ -2907,7 +2907,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
    * imperative paint too, so any `<col>` write observed mid-gesture can only
    * have come from a React commit.
    */
-  it("paintSplitWidth writes --move-lane-x and resizes the code columns found through splitColumnLayout", () => {
+  it("paintSplitWidth resizes the code columns found through splitColumnLayout", () => {
     // Run each frame's paint at once, so what is observed mid-gesture is the
     // imperative paint, not a React commit.
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -2926,9 +2926,8 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
       [...table.querySelectorAll<HTMLElement>(":scope > colgroup > col")].map(
         (col) => col.style.width,
       );
-    // The wrapper the pane paints `--move-lane-x` on is the table's own parent.
-    const wrap = table.parentElement!;
-    const laneX = (): string => wrap.style.getPropertyValue("--move-lane-x");
+    // The lane's left edge: the left gutter and the left code column.
+    const laneX = (): string => `${GUTTER_WIDTH + parseFloat(cols()[leftCode]!)}px`;
 
     fireMeasurement(1000); // 1000 - 2 × 56 - 16 = 872 of code
     expect(cols()[leftCode]).toBe("436px");
@@ -2970,8 +2969,13 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     renderDiffPane(LOPSIDED_DIFF);
     stubTableRect(); // the table's left edge is at x = 0
     const table = document.querySelector<HTMLTableElement>("table[data-path]")!;
+    // The boundary (the lane's left edge): the left gutter and the left code column.
+    const leftCode = splitTableColumns(splitColumnLayout(false)).indexOf("code");
     const laneX = (): number =>
-      parseFloat(table.parentElement!.style.getPropertyValue("--move-lane-x"));
+      GUTTER_WIDTH +
+      parseFloat(
+        table.querySelectorAll<HTMLElement>(":scope > colgroup > col")[leftCode]!.style.width,
+      );
     fireMeasurement(1000); // the boundary (the lane's left edge) is at 492
     const handle = screen.getByRole("separator");
 

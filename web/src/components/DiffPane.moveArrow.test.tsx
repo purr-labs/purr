@@ -15,7 +15,7 @@ import {
   renderDiffPaneWithMoves,
   sameFileMove,
 } from "../test/moveFixtures.tsx";
-import { GUTTER_WIDTH, MOVE_LANE_WIDTH, openComposer } from "./DiffPane.tsx";
+import { GUTTER_WIDTH, openComposer } from "./DiffPane.tsx";
 
 /** The arrow pieces under `root`, in document order, as `kind[-dir]@lane`. */
 const drawn = (root: ParentNode | null): string[] =>
@@ -71,7 +71,7 @@ describe("DiffPane move arrows", () => {
     // hang loose while it is stuck, so the arrow passes under it and the header draws nothing.
     const head = hunkHeadRow(/@@ -39,2 \+38,6 @@/);
     expect(head.querySelectorAll(":scope > td")).toHaveLength(1);
-    expect(head.querySelector("[data-move-overlay], [data-move-piece]")).toBeNull();
+    expect(head.querySelector("[data-move-piece]")).toBeNull();
     // The first hunk's header is above both ends: nothing crosses it either.
     expect(drawn(hunkHeadRow(/@@ -9,5 \+9,2 @@/))).toEqual([]);
   });
@@ -111,7 +111,7 @@ describe("DiffPane move arrows", () => {
     expect(drawn(laneOf("RIGHT", 41))).toEqual(["in-down@0"]);
     const full = (row: Element) => {
       expect(row.querySelectorAll(":scope > td"), "a full-width row").toHaveLength(1);
-      return row.querySelector("[data-move-overlay], [data-move-piece]");
+      return row.querySelector("[data-move-piece]");
     };
     // The target's banner sits above its first row (k7), between the ends.
     const banner = document.querySelector('tr[data-move-marker-row] [data-move-role="target"]')!;
@@ -151,9 +151,7 @@ describe("DiffPane move arrows", () => {
     const cells = [...row.children];
     expect(cells.indexOf(laneOf("LEFT", 12))).toBe(cells.indexOf(codeCellAt("LEFT", 12)) - 1);
     // The hunk header between the ends draws no lane: the arrow passes under it.
-    expect(
-      hunkHeadRow(/@@ -39,2 \+38,6 @@/).querySelector("[data-move-overlay], [data-move-piece]"),
-    ).toBeNull();
+    expect(hunkHeadRow(/@@ -39,2 \+38,6 @@/).querySelector("[data-move-piece]")).toBeNull();
     // Inside the frame, the lane cell carries the frame's edges across.
     expect(laneOf("LEFT", 10).getAttribute("data-move-frame")).toBe("top");
     expect(laneOf("LEFT", 12).getAttribute("data-move-frame")).toBe("bottom");
@@ -181,7 +179,7 @@ describe("DiffPane move arrows", () => {
     expect(piece.closest("[data-move-hovering]")).toBeNull();
   });
 
-  it("pins the lane drawing in CSS: absolute pieces, and split annotation rows' layer above the cards", () => {
+  it("pins the lane drawing in CSS: absolute pieces, and no layer over any row", () => {
     // jsdom computes no cascade, so pin the source.
     const css = readFileSync(resolve(process.cwd(), "web/src/styles/diff-canvas.css"), "utf8");
     const rule = (selector: string): string => {
@@ -204,24 +202,9 @@ describe("DiffPane move arrows", () => {
     expect(rule('[data-move-piece][data-lane="1"]')).toMatch(/--lane-x: 5px;/);
     expect(rule('[data-move-piece][data-lane="2"]')).toMatch(/--lane-x: 1px;/);
     expect(css).not.toMatch(/data-move-stub/);
-    // Split annotation rows (the only rows spanning the lane): a layer above the cards
-    // (annotation cards sit at z-index 3), transparent to the pointer strokes included (the
-    // browser test clicks through one), whose lane strip is MOVE_LANE_WIDTH wide at --move-lane-x.
-    // The cells that can host the layer are its containing block statically, never through
-    // :has() (every td on the hot path, and it would flip the cell's positioning as moves arrive).
-    expect(css).not.toMatch(/:has\([^)]*data-move-overlay/);
-    expect(rule("table.diff-table.split tr.annotation-row > td")).toMatch(/position: relative;/);
-    const cardZ = Number(/z-index: (\d+)/.exec(rule(".annotation-row td > div"))![1]);
-    const overlay = rule("[data-move-overlay]");
-    expect(Number(/z-index: (\d+)/.exec(overlay)![1])).toBeGreaterThan(cardZ);
-    expect(overlay).toMatch(/position: absolute;\s*inset: 0;/);
-    expect(overlay).toMatch(/pointer-events: none;/);
-    expect(css).not.toMatch(/data-move-overlay[^{]*\{[^}]*pointer-events: auto/);
-    const strip = rule("[data-move-overlay-lane]");
-    expect(strip).toMatch(new RegExp(`width: ${MOVE_LANE_WIDTH}px;`));
-    expect(strip).toMatch(/height: 100%;\s*margin-left: var\(--move-lane-x/);
-    // Unified draws no layer (the arrow passes under its full-width rows), so none sticks there.
-    expect(css).not.toMatch(/:not\(\.split\)[^{]*data-move-overlay/);
+    // No row draws over the lane: rows spanning the table leave a gap where the arrow passes
+    // under them, so there is no overlay layer and nothing publishes the lane's offset for one.
+    expect(css).not.toMatch(/data-move-overlay|--move-lane-x/);
     expect(rule("table.diff-table.nowrap:not(.split) td[data-move-lane]")).toMatch(
       new RegExp(`left: ${2 * GUTTER_WIDTH}px;`),
     );

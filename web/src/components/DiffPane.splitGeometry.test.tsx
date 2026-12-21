@@ -272,8 +272,6 @@ describe("moves arriving late", () => {
       expect(colWidthsIn(table)).not.toContain(`${MOVE_LANE_WIDTH}px`);
       expect(table.querySelector("td[data-move-lane]")).toBeNull();
       expectRowsSpanColgroup(table);
-      // No element publishes a lane offset (the wrap carries it in two-sided files).
-      expect(document.querySelector('[style*="--move-lane-x"]')).toBeNull();
     },
   );
 
@@ -316,12 +314,6 @@ describe("moves arriving late", () => {
       expectRowsSpanColgroup(table);
     },
   );
-
-  it("a two-sided unified file publishes no lane offset: no row there draws over the lane", () => {
-    renderDiffPaneWithMoves([], "unified", { file });
-    expect(document.querySelector("td[data-move-lane]"), "the lane column").not.toBeNull();
-    expect(document.querySelector('[style*="--move-lane-x"]')).toBeNull();
-  });
 });
 
 /** Every row's cells span exactly the table's columns. */

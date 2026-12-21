@@ -776,7 +776,7 @@ describe("DiffPane CI check annotations rendering", () => {
 
 describe("a move arrow passing an annotation row", () => {
   it.each(["unified", "split"] as const)(
-    "split draws the lanes crossing it in a layer above the card; unified passes under it (%s)",
+    "passes under it, drawing nothing over the card (%s)",
     (view) => {
       resetUi({
         pr: fixtureRef,
@@ -821,23 +821,14 @@ describe("a move arrow passing an annotation row", () => {
         },
         moves: [move],
       });
-      const cell = screen.getByText("SyntaxError").closest("td")!;
-      // The arrow is drawn: the rows between its ends carry it.
+      const row = screen.getByText("SyntaxError").closest("tr")!;
+      // The arrow is drawn: the line rows between its ends carry it.
       expect(document.querySelectorAll('[data-move-piece="out"]')).toHaveLength(1);
-      if (view === "unified") {
-        // Unified: the arrow passes under the full-width row, so no stroke crosses its text.
-        expect(
-          cell.closest("tr")!.querySelector("[data-move-overlay], [data-move-piece]"),
-        ).toBeNull();
-        return;
-      }
-      const overlay = cell.querySelector(":scope > [data-move-overlay]");
-      const runs = [...(overlay?.querySelectorAll("[data-move-piece]") ?? [])];
-      expect(runs.map((run) => run.getAttribute("data-move-piece"))).toEqual(["through"]);
-      expect(runs[0]?.getAttribute("data-lane")).toBe("0");
-      expect(runs[0]?.getAttribute("data-move-key")).toBe("m-arrow");
-      // The card stays a plain child of the cell, beside (not inside) the layer.
-      expect(overlay?.contains(screen.getByText("SyntaxError"))).toBe(false);
+      expect(document.querySelectorAll('[data-move-piece="through"]').length).toBeGreaterThan(0);
+      // The annotation row spans the whole table, lane included, in both views: the arrow passes
+      // under it, as under a hunk header, so no stroke crosses its text.
+      expect(row.querySelectorAll(":scope > td")).toHaveLength(1);
+      expect(row.querySelector("[data-move-piece]")).toBeNull();
     },
   );
 });
