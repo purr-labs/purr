@@ -966,8 +966,19 @@ table.diff-table.split [data-move-piece="out"] {
   border-top-width: 2px;
 }
 
+/* Split view pairs a move's two ends on one row (two functions swapping places): the arrow runs
+   straight across the lane on the row's middle, from the source on the left to the target. */
+[data-move-piece="straight"] {
+  top: 9px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--move-frame);
+}
+
 /* The arrowhead, pointing into the target block just past the lane's right edge. */
-[data-move-piece="in"]::after {
+[data-move-piece="in"]::after,
+[data-move-piece="straight"]::after {
   content: "";
   position: absolute;
   right: -4px;
@@ -979,6 +990,11 @@ table.diff-table.split [data-move-piece="out"] {
 
 [data-move-piece="in"][data-dir="up"]::after {
   top: -5px;
+}
+
+/* Centred on the 2px line, which has no border of its own. */
+[data-move-piece="straight"]::after {
+  top: -3px;
 }
 
 /* A split comment row keeps its one divider, at the lane's left edge. */

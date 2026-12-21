@@ -43,18 +43,26 @@ const onLaneClick = (event: MouseEvent<HTMLTableCellElement>, moves: readonly Co
   else jumpToMoveLocation(move.source, "LEFT", { split });
 };
 
-// A row holds at most one piece of each kind per lane (`buildLaneTable` dedupes), but a group's
-// arrow can end on a row its other arrow runs past: an in and a through in one lane.
-const pieceSpan = (piece: LanePiece): ReactNode => (
-  <span
-    key={`${piece.kind}-${piece.lane}`}
-    aria-hidden="true"
-    data-move-piece={piece.kind}
-    data-dir={piece.dir}
-    data-lane={piece.lane}
-    data-move-key={piece.key}
-  />
-);
+// A row holds at most one piece of each kind per lane and direction (`buildLaneTable` dedupes),
+// but a group's arrow can end on a row its other arrow runs past: an in and a through in one lane.
+const pieceSpan = (piece: LanePiece): ReactNode =>
+  piece.kind === "straight" ? (
+    <span
+      key={`straight-${piece.key}`}
+      aria-hidden="true"
+      data-move-piece="straight"
+      data-move-key={piece.key}
+    />
+  ) : (
+    <span
+      key={`${piece.kind}-${piece.lane}-${piece.dir}`}
+      aria-hidden="true"
+      data-move-piece={piece.kind}
+      data-dir={piece.dir}
+      data-lane={piece.lane}
+      data-move-key={piece.key}
+    />
+  );
 
 /** A lane cell with pieces on it: the row's arrows and the elbows' click target. */
 const DrawnLaneCell = ({

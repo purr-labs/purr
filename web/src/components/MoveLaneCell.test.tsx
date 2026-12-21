@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { CodeMove, DiffLine } from "@purr/api-types";
+import * as actions from "../actions.ts";
 import { laneTableFor, type FileMoves } from "../lib/movedCode.ts";
 import type { LaneRow } from "../lib/moveLanes.ts";
 import { MoveLaneCell, MoveLanesContext } from "./MoveLaneCell.tsx";
@@ -112,6 +113,17 @@ describe("MoveLaneCell", () => {
       [...lane.querySelectorAll("[data-move-piece]")].map((p) => p.getAttribute("data-move-piece")),
     ).toEqual(["in", "through"]);
     expect(error).not.toHaveBeenCalled();
+  });
+
+  it("draws a move whose ends share a split row as one straight piece, which is not a jump", () => {
+    const jump = vi.spyOn(actions, "jumpToMoveLocation").mockImplementation(() => {});
+    const lane = laneAt(0, [sameFile], [{ left: del(2), right: add(5) }]);
+    const pieces = [...lane.querySelectorAll("[data-move-piece]")];
+    expect(pieces.map((p) => p.getAttribute("data-move-piece"))).toEqual(["straight"]);
+    expect(pieces[0]!.getAttribute("data-move-key")).toBe("m");
+    expect(pieces[0]!.hasAttribute("data-lane")).toBe(false);
+    fireEvent.click(pieces[0]!);
+    expect(jump).not.toHaveBeenCalled();
   });
 
   it("renders a bare lane cell with no moves", () => {

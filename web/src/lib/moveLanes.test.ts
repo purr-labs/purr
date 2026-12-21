@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CodeMove, DiffLine } from "@purr/api-types";
+import { parseDiff } from "../../../src/git.ts";
+import { detectMoves } from "../../../src/movedCode.ts";
+import { splitPairs } from "./diff.ts";
 import { getMovesForFile, laneTableFor } from "./movedCode.ts";
-import { assignLanes, type LaneRow, type LaneTable } from "./moveLanes.ts";
+import { assignLanes, type LanePiece, type LaneRow, type LaneTable } from "./moveLanes.ts";
 
 /** The lane table of `rows` in file a.ts, for `moves` as the scope's moves (any file). */
 const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMove[]): LaneTable =>
@@ -31,6 +34,9 @@ const mv = (
   target: { path: paths[1], startLine: t[0], endLine: t[1] },
   ...extra,
 });
+
+/** A piece's lane (`null` for a straight arrow, which has none). */
+const laneOf = (piece: LanePiece): number | null => (piece.kind === "straight" ? null : piece.lane);
 
 /** Rows 0..n-1 as context, with `del`/`add` rows swapped in at the given indices. */
 const rowsWith = (n: number, dels: Record<number, number>, adds: Record<number, number>) =>
@@ -101,7 +107,7 @@ describe("buildLaneTable", () => {
     }
     expect(t.pieces(0)).toEqual([]);
     expect(t.pieces(11)).toEqual([]);
-    expect(t.pieces(3).map((p) => [p.key, p.lane])).toEqual([
+    expect(t.pieces(3).map((p) => [p.key, laneOf(p)])).toEqual([
       ["m4", 0],
       ["m3", 1],
       ["m2", 2],
@@ -121,7 +127,7 @@ describe("buildLaneTable", () => {
     ];
     const t = buildLaneTable(rows, moves);
     const lanes = [0, 1, 2, 3, 4, 5, 6, 7, 8].flatMap((k) =>
-      t.pieces(k).map((p) => [p.key, p.lane]),
+      t.pieces(k).map((p) => [p.key, laneOf(p)]),
     );
     expect(new Set(lanes.map(([, l]) => l))).toEqual(new Set([0]));
     expect(new Set(lanes.map(([key]) => key))).toEqual(new Set(["g"]));
@@ -160,17 +166,6 @@ describe("buildLaneTable", () => {
     for (let k = 0; k <= 5; k++) expect(t.across(k)).toEqual([]);
   });
 
-  it("draws nothing for a move whose two anchors share one row", () => {
-    const line = {
-      left: { type: "del", oldNumber: 5, newNumber: null, text: "x" },
-      right: { type: "add", oldNumber: null, newNumber: 9, text: "x" },
-    } as LaneRow;
-    const t = buildLaneTable([ctxRow(0), line, ctxRow(2)], [mv("m", [5, 5], [9, 9])]);
-    for (const k of [0, 1, 2]) expect(t.pieces(k)).toEqual([]);
-    expect(t.across(1)).toEqual([]);
-    expect(t.across(2)).toEqual([]);
-  });
-
   it("ignores a move with neither end in this file", () => {
     const rows = rowsWith(5, { 2: 20 }, { 3: 70 });
     const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70], {}, ["x.ts", "y.ts"])]);
@@ -186,6 +181,82 @@ describe("buildLaneTable", () => {
     expect(t.across(7)).toEqual([{ lane: 0, key: "m" }]);
     expect(t.across(8)).toEqual([]);
     expect(t.across(10)).toEqual([]);
+  });
+});
+
+describe("two functions swapping places", () => {
+  // Through the real pipeline: the server's detector finds the moves, and split view pairs the
+  // hunk's rows as DiffPane does. Split pairs formatReport's deletion beside its addition, so
+  // that move's two anchors share one display row.
+  const parseConfig = [
+    "function parseConfig(text: string): Config {",
+    "  const raw = JSON.parse(text);",
+    "  validateConfig(raw);",
+    "  return normalizeConfig(raw);",
+    "}",
+  ];
+  const formatReport = [
+    "function formatReport(rows: Row[]): string {",
+    "  const header = renderHeader(rows);",
+    '  const body = rows.map(renderRow).join("\\n");',
+    "  return `${header}\\n${body}`;",
+    "}",
+  ];
+  const lines = (prefix: string, block: readonly string[]): string =>
+    block.map((text) => `${prefix}${text}`).join("\n");
+  const [file] = parseDiff(`diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,13 +1,13 @@
+ // config
+${lines("-", parseConfig)}
+-
+${lines("-", formatReport)}
+${lines("+", formatReport)}
++
+${lines("+", parseConfig)}
+ // end
+`);
+  const moves = detectMoves([file!]).moves;
+  const report = moves.find((move) => move.source.startLine === 8)!;
+  const config = moves.find((move) => move.source.startLine === 2)!;
+  const fileMoves = (view: "split" | "unified") =>
+    getMovesForFile(moves, "a.ts", "a.ts", "a.ts", "modified", file!.hunks, view);
+
+  it("the detector finds both moves, in the one file", () => {
+    expect(moves).toHaveLength(2);
+    expect(report.target.startLine).toBe(2);
+    expect(config.target.startLine).toBe(8);
+  });
+
+  it("split view draws the move whose ends share a row straight across the lane", () => {
+    const rows = splitPairs(file!.hunks[0]!.lines);
+    const t = laneTableFor(() => rows, fileMoves("split"));
+    const straight = rows.flatMap((_, row) =>
+      t
+        .pieces(row)
+        .filter((piece) => piece.kind === "straight")
+        .map((piece) => ({ row, piece })),
+    );
+    expect(straight).toHaveLength(1);
+    const { row, piece } = straight[0]!;
+    expect(piece.key).toBe(report.id);
+    // On the row where formatReport's deleted and added middles sit side by side.
+    expect(rows[row]!.left?.oldNumber).toBe(10);
+    expect(rows[row]!.right?.newNumber).toBe(4);
+    // The other move still runs down a lane, past that row.
+    const configPieces = rows.flatMap((_, at) => t.pieces(at).filter((p) => p.key === config.id));
+    expect(configPieces.map((p) => p.kind)).toContain("out");
+    expect(configPieces.map((p) => p.kind)).toContain("in");
+    expect(t.across(row)).toEqual([{ lane: 0, key: config.id }]);
+  });
+
+  it("unified view draws both moves as ordinary arrows", () => {
+    const rows = file!.hunks[0]!.lines.map((line) => ({ left: line, right: line }));
+    const t = laneTableFor(() => rows, fileMoves("unified"));
+    const kinds = rows.flatMap((_, at) => t.pieces(at).map((p) => p.kind));
+    expect(kinds).not.toContain("straight");
+    expect(kinds.filter((kind) => kind === "in")).toHaveLength(2);
   });
 });
 
@@ -231,17 +302,17 @@ describe("lane sharing", () => {
       mv("x", [5, 5], [15, 15]),
     ];
     const t = buildLaneTable(rows, moves);
-    const laneOf = (key: string) =>
+    const lanesOf = (key: string) =>
       new Set(
         [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((k) =>
           t
             .pieces(k)
             .filter((p) => p.key === key)
-            .map((p) => p.lane),
+            .map(laneOf),
         ),
       );
-    expect(laneOf("x")).toEqual(new Set([0]));
-    expect(laneOf("g")).toEqual(new Set([1]));
+    expect(lanesOf("x")).toEqual(new Set([0]));
+    expect(lanesOf("g")).toEqual(new Set([1]));
   });
 });
 

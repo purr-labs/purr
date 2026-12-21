@@ -6,12 +6,15 @@ export const MAX_MOVE_LANES = 3;
 /** One display row: a split pair, or a unified line (left = right = line). */
 export type LaneRow = { left: DiffLine | null; right: DiffLine | null };
 
-export type LanePiece = {
-  lane: number;
-  kind: "out" | "in" | "through";
-  dir: "down" | "up";
-  key: string;
-};
+/**
+ * One row's piece of an arrow: its run past the row (`through`), its turn out of the source's
+ * anchor row or into the target's (`out`, `in`: the elbows), all in the arrow's lane; or, when
+ * both anchors share one split row (source on the left, target on the right), the whole arrow
+ * straight across the lane (`straight`, which needs no lane).
+ */
+export type LanePiece =
+  | { kind: "out" | "in" | "through"; lane: number; dir: "down" | "up"; key: string }
+  | { kind: "straight"; key: string };
 
 /** An arrow's run past a row that spans the table there: its lane and its move's key. */
 export type LaneCrossing = { lane: number; key: string };
@@ -33,8 +36,8 @@ export const EMPTY_LANES: LaneTable = { pieces: () => NONE, across: () => NONE }
 
 /**
  * A drawable arrow: a same-file move whose two ends are both framed in the rows, from its
- * source's anchor row to its target's. `key` is its visual identity (`moveFrameKey`: a group's
- * pairs share it, and its lane).
+ * source's anchor row to its target's (the same row when split view pairs the two ends side by
+ * side). `key` is its visual identity (`moveFrameKey`: a group's pairs share it, and its lane).
  */
 type Arrow = { move: CodeMove; key: string; from: number; to: number };
 
@@ -109,7 +112,7 @@ const arrowsIn = (rows: readonly LaneRow[], moves: readonly CodeMove[]): Arrow[]
   moves.forEach((move, i) => {
     const from = middle(framed[i]!.source);
     const to = middle(framed[i]!.target);
-    if (from !== null && to !== null && from !== to) {
+    if (from !== null && to !== null) {
       arrows.push({ move, key: moveFrameKey(move), from, to });
     }
   });
@@ -125,7 +128,11 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
   if (moves.length === 0) return EMPTY_LANES;
   const arrows = arrowsIn(rows, moves);
   if (arrows.length === 0) return EMPTY_LANES;
-  const lanes = assignLanes(arrows, MAX_MOVE_LANES);
+  // A straight arrow runs across the lane, not along it, so only the others take lanes.
+  const lanes = assignLanes(
+    arrows.filter(({ from, to }) => from !== to),
+    MAX_MOVE_LANES,
+  );
 
   const pieces = new Map<number, LanePiece[]>();
   const crossing = new Map<number, Map<number, string>>();
@@ -133,7 +140,10 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
   // down to the nearer target) they would draw the same piece twice: keep the first.
   const placed = new Set<string>();
   const place = (row: number, piece: LanePiece): void => {
-    const slot = `${row}\0${piece.kind}\0${piece.lane}\0${piece.key}`;
+    const slot =
+      piece.kind === "straight"
+        ? `${row}\0straight\0${piece.key}`
+        : `${row}\0${piece.kind}\0${piece.lane}\0${piece.key}`;
     if (placed.has(slot)) return;
     placed.add(slot);
     const at = pieces.get(row);
@@ -142,6 +152,10 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
   };
   // An arrow that fits no lane gets no pieces: its move keeps its frames and banners.
   for (const { key, from, to } of arrows) {
+    if (from === to) {
+      place(from, { kind: "straight", key });
+      continue;
+    }
     const lane = lanes.get(key) ?? null;
     if (lane === null) continue;
     const dir = to > from ? "down" : "up";
@@ -158,7 +172,9 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
     }
   }
 
-  for (const row of pieces.values()) row.sort((a, b) => a.lane - b.lane);
+  const order = (piece: LanePiece): number =>
+    piece.kind === "straight" ? MAX_MOVE_LANES : piece.lane;
+  for (const row of pieces.values()) row.sort((a, b) => order(a) - order(b));
   const across = new Map<number, readonly LaneCrossing[]>();
   for (const [boundary, at] of crossing) {
     const runs = [...at].map(([lane, key]) => ({ lane, key }));
