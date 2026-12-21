@@ -2921,11 +2921,13 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     const lane = columns.indexOf("lane");
     const rightGutter = columns.lastIndexOf("gutter");
     const rightCode = columns.lastIndexOf("code");
+    const table = document.querySelector<HTMLTableElement>("table[data-path]")!;
     const cols = (): string[] =>
-      [...document.querySelectorAll<HTMLElement>(".diff-table > colgroup > col")].map(
+      [...table.querySelectorAll<HTMLElement>(":scope > colgroup > col")].map(
         (col) => col.style.width,
       );
-    const wrap = document.querySelector<HTMLElement>(".diff-table-wrap")!;
+    // The wrapper the pane paints `--move-lane-x` on is the table's own parent.
+    const wrap = table.parentElement!;
     const laneX = (): string => wrap.style.getPropertyValue("--move-lane-x");
 
     fireMeasurement(1000); // 1000 - 2 × 56 - 16 = 872 of code
@@ -2933,7 +2935,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     expect(cols()[rightCode]).toBe("436px");
     expect(laneX()).toBe("492px"); // the left gutter and the left code
 
-    const handle = document.querySelector(".split-resize-handle")!;
+    const handle = screen.getByRole("separator");
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
     fireEvent(document, new PointerEvent("pointermove", { clientX: 800, pointerId: 1 }));
     const dragged = cols();
@@ -2950,6 +2952,62 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     const narrow = cols();
     expect(parseFloat(narrow[leftCode]!) + parseFloat(narrow[rightCode]!)).toBeCloseTo(672, 6);
     expect(laneX()).toBe(`${GUTTER_WIDTH + parseFloat(narrow[leftCode]!)}px`);
+  });
+
+  /**
+   * The divider follows the pointer's displacement, not its absolute x.
+   *
+   * Beside the move lane the handle's 7px strip lies wholly LEFT of the boundary it sits on, so a
+   * press always lands a few px off the boundary. Taking the absolute x as the boundary made the
+   * divider jump to the pointer on the first move: grabbed at 488 with the boundary at 492, a 1px
+   * move right put the boundary at 489 — 3px left.
+   */
+  it("moves the divider by the pointer's displacement wherever the strip is grabbed", () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    });
+    renderDiffPane(LOPSIDED_DIFF);
+    stubTableRect(); // the table's left edge is at x = 0
+    const table = document.querySelector<HTMLTableElement>("table[data-path]")!;
+    const laneX = (): number =>
+      parseFloat(table.parentElement!.style.getPropertyValue("--move-lane-x"));
+    fireMeasurement(1000); // the boundary (the lane's left edge) is at 492
+    const handle = screen.getByRole("separator");
+
+    let pointer = 1;
+    for (const grab of [485, 488, 491]) {
+      // Every grab inside the 7px strip [485, 492).
+      const before = laneX();
+      fireEvent.pointerDown(handle, { clientX: grab, clientY: 10, pointerId: pointer });
+      fireEvent(
+        document,
+        new PointerEvent("pointermove", { clientX: grab, clientY: 60, pointerId: pointer }),
+      );
+      expect(laneX(), `grabbed at ${grab}: a purely vertical move changes nothing`).toBe(before);
+      fireEvent(
+        document,
+        new PointerEvent("pointermove", { clientX: grab + 1, clientY: 60, pointerId: pointer }),
+      );
+      // 1px of pointer is 100/872 % of the code width, which is 1px of boundary.
+      expect(laneX(), `grabbed at ${grab}: 1px right moves the boundary 1px right`).toBeCloseTo(
+        before + 1,
+        6,
+      );
+      fireEvent(document, new PointerEvent("pointerup", { pointerId: pointer }));
+      pointer += 1;
+    }
+    // A press and a vertical move only is a click: React state is untouched.
+    const settled = laneX();
+    const [, leftBefore] = colWidths();
+    fireEvent.pointerDown(handle, { clientX: 480, clientY: 10, pointerId: pointer });
+    fireEvent(
+      document,
+      new PointerEvent("pointermove", { clientX: 480, clientY: 90, pointerId: pointer }),
+    );
+    fireEvent(document, new PointerEvent("pointerup", { pointerId: pointer }));
+    expect(laneX()).toBe(settled);
+    expect(colWidths()[1]).toBe(leftBefore);
   });
 
   it("commits split ratio state once per gesture, not once per pointermove", () => {

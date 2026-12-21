@@ -7750,6 +7750,14 @@ export const SplitResizeHandle = ({
     const usable = rect.width - splitFixedTotal(blameOpen, moveLane);
     if (usable <= 0) return;
     const dragPointer = event.pointerId;
+    /**
+     * Where the press landed. The divider follows the pointer's DISPLACEMENT from here, never its
+     * absolute x: the handle's strip lies wholly left of the boundary beside the move lane (and
+     * straddles it elsewhere), so the press is a few px off the boundary, and taking the absolute x
+     * as the boundary made the divider jump by that offset on the first move.
+     */
+    const startX = event.clientX;
+    const startRatio = ratio;
     reader?.hold(LAYOUT_CORRECTION_MS);
     let latest = ratio;
     let frame: number | null = null;
@@ -7776,8 +7784,10 @@ export const SplitResizeHandle = ({
     };
     const move = (moveEvent: PointerEvent): void => {
       if (moveEvent.pointerId !== dragPointer) return;
-      const x = moveEvent.clientX - rect.left - fixed;
-      const next = Math.min(90, Math.max(10, (x / usable) * 100));
+      const next = Math.min(
+        90,
+        Math.max(10, startRatio + ((moveEvent.clientX - startX) / usable) * 100),
+      );
       if (next === latest) return;
       latest = next;
       moved = true;
