@@ -96,6 +96,7 @@ import {
   openComposer,
   ScopeContextBanner,
   splitColumnLayout,
+  splitTableColumns,
 } from "./DiffPane.tsx";
 
 const acting = vi.hoisted(() => ({ login: null as string | null }));
@@ -2552,9 +2553,9 @@ const LOPSIDED_DIFF = {
  * (DiffPane.splitGeometry.test.tsx pins it).
  */
 const colWidths = (): string[] => {
-  const layout = splitColumnLayout(false);
+  const columns = splitTableColumns(splitColumnLayout(false));
   const cols = [...document.querySelectorAll<HTMLElement>(".diff-table > colgroup > col")];
-  return [...layout.left, ...layout.right].flatMap((column, index) =>
+  return columns.flatMap((column, index) =>
     column === "lane" ? [] : [cols[index]?.style.width ?? ""],
   );
 };
@@ -2915,11 +2916,11 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     });
     renderDiffPane(LOPSIDED_DIFF);
     stubTableRect();
-    const layout = splitColumnLayout(false);
-    const leftCode = layout.left.indexOf("code");
-    const lane = layout.left.indexOf("lane");
-    const rightGutter = layout.left.length + layout.right.indexOf("gutter");
-    const rightCode = layout.left.length + layout.right.indexOf("code");
+    const columns = splitTableColumns(splitColumnLayout(false));
+    const leftCode = columns.indexOf("code");
+    const lane = columns.indexOf("lane");
+    const rightGutter = columns.lastIndexOf("gutter");
+    const rightCode = columns.lastIndexOf("code");
     const cols = (): string[] =>
       [...document.querySelectorAll<HTMLElement>(".diff-table > colgroup > col")].map(
         (col) => col.style.width,

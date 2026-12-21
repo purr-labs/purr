@@ -23,7 +23,13 @@ import {
 } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
 import { chunkId, createBlockHeights, prefsKey, withWidth } from "../lib/blockHeights.ts";
-import { DiffPane, openComposer, splitColumnLayout, wrapCharsFor } from "./DiffPane.tsx";
+import {
+  DiffPane,
+  openComposer,
+  splitColumnLayout,
+  splitTableColumns,
+  wrapCharsFor,
+} from "./DiffPane.tsx";
 
 const PATH = "src/widget.ts";
 
@@ -193,7 +199,8 @@ describe("DiffPane split view one-sided files", () => {
     const layout = splitColumnLayout(false);
     expect([...layout.left, ...layout.right].filter((c) => c === "code")).toHaveLength(2);
     const cols = table.querySelectorAll("colgroup col");
-    expect(cols).toHaveLength(layout.left.length + layout.right.length);
+    expect(layout.lane).toBe(true);
+    expect(cols).toHaveLength(splitTableColumns(layout).length);
 
     // Both LEFT and RIGHT gutters exist
     const leftGutters = table.querySelectorAll('td.num[data-side="LEFT"]');
@@ -340,44 +347,23 @@ describe("DiffPane split view one-sided files", () => {
     expect(heights.get(id, unifiedKey)).toBeUndefined();
   });
 
-  it("wrapCharsFor computes unified chars from two gutters by default, or one gutter when gutters: 1", () => {
-    const twoGutters = wrapCharsFor({
-      tableWidthPx: 800,
-      blameOpen: false,
-      splitRatio: 50,
-      charPx: 8,
-      gutters: 2,
-    });
-    const oneGutter = wrapCharsFor({
-      tableWidthPx: 800,
-      blameOpen: false,
-      splitRatio: 50,
-      charPx: 8,
-      gutters: 1,
-    });
-    expect(oneGutter.unified).toBeGreaterThan(twoGutters.unified);
-    expect(oneGutter.unified).toBe(90);
-    // A two-sided diff also has the move lane: (800 - 2 × 56 - 16 - 22 padding) / 8.
-    expect(twoGutters.unified).toBe(81);
-    expect(
+  it("wrapCharsFor computes unified chars from the file's shape: the one-column table, or the lane", () => {
+    const at = (view: "split" | "unified", oneSided: boolean) =>
       wrapCharsFor({
         tableWidthPx: 800,
         blameOpen: false,
         splitRatio: 50,
         charPx: 8,
-      }).unified,
-    ).toBe(81);
+        view,
+        oneSided,
+      }).unified;
+    // Split view's one-column table: one gutter, no lane: (800 - 56 - 22 padding) / 8.
+    expect(at("split", true)).toBe(90);
+    // A two-sided diff has both gutters and the move lane: (800 - 2 × 56 - 16 - 22) / 8.
+    expect(at("unified", false)).toBe(81);
+    expect(at("split", false)).toBe(81);
     // A one-sided file in unified view keeps both gutters but has no lane.
-    expect(
-      wrapCharsFor({
-        tableWidthPx: 800,
-        blameOpen: false,
-        splitRatio: 50,
-        charPx: 8,
-        gutters: 2,
-        moveLane: false,
-      }).unified,
-    ).toBe(83);
+    expect(at("unified", true)).toBe(83);
   });
 
   it("split↔unified toggle on a one-sided file keeps the same rows/anchor keys", () => {
@@ -508,7 +494,7 @@ describe("DiffPane split view one-sided files", () => {
     expect(modTable.getAttribute("data-one-sided")).toBeNull();
     const layout = splitColumnLayout(false);
     expect(modTable.querySelectorAll("colgroup col")).toHaveLength(
-      layout.left.length + layout.right.length,
+      splitTableColumns(layout).length,
     );
     expect(modTable.querySelectorAll('td.num[data-side="LEFT"]').length).toBeGreaterThan(0);
     expect(modTable.querySelectorAll('td.num[data-side="RIGHT"]').length).toBeGreaterThan(0);

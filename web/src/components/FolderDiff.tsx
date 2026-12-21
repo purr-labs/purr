@@ -484,47 +484,23 @@ const FolderDiffInner = ({
   const shapes = useDiffShapes(true, shapesOptions);
   const paneWidth = useContext(PaneWidthContext);
   const charPx = cachedMonoCharPx();
-  const chars = useMemo(
-    () =>
-      wrapEnabled && charPx !== null && (renderedWidth > 0 || paneWidth.current !== null)
-        ? wrapCharsFor({
-            tableWidthPx: renderedWidth > 0 ? renderedWidth : (paneWidth.current ?? 0),
-            blameOpen: blameGutterOpen,
-            splitRatio: 50,
-            charPx,
-            gutters: 2,
-          })
-        : null,
-    [wrapEnabled, charPx, renderedWidth, blameGutterOpen, paneWidth],
-  );
-  const oneColumnChars = useMemo(
-    () =>
-      wrapEnabled && charPx !== null && (renderedWidth > 0 || paneWidth.current !== null)
-        ? wrapCharsFor({
-            tableWidthPx: renderedWidth > 0 ? renderedWidth : (paneWidth.current ?? 0),
-            blameOpen: blameGutterOpen,
-            splitRatio: 50,
-            charPx,
-            gutters: 1,
-          })
-        : null,
-    [wrapEnabled, charPx, renderedWidth, blameGutterOpen, paneWidth],
-  );
-  // A one-sided file in unified view: both gutters, but no move lane.
-  const oneSidedUnifiedChars = useMemo(
-    () =>
-      wrapEnabled && charPx !== null && (renderedWidth > 0 || paneWidth.current !== null)
-        ? wrapCharsFor({
-            tableWidthPx: renderedWidth > 0 ? renderedWidth : (paneWidth.current ?? 0),
-            blameOpen: blameGutterOpen,
-            splitRatio: 50,
-            charPx,
-            gutters: 2,
-            moveLane: false,
-          })
-        : null,
-    [wrapEnabled, charPx, renderedWidth, blameGutterOpen, paneWidth],
-  );
+  // Characters a wrapped line holds, by the section's shape (one-sided: split view's one column,
+  // and no move lane), all from the one table width.
+  const wrapChars = useMemo(() => {
+    if (!wrapEnabled || charPx === null || (renderedWidth <= 0 && paneWidth.current === null)) {
+      return null;
+    }
+    const at = (oneSided: boolean) =>
+      wrapCharsFor({
+        tableWidthPx: renderedWidth > 0 ? renderedWidth : (paneWidth.current ?? 0),
+        blameOpen: blameGutterOpen,
+        splitRatio: 50,
+        charPx,
+        view,
+        oneSided,
+      });
+    return { twoSided: at(false), oneSided: at(true) };
+  }, [wrapEnabled, charPx, renderedWidth, blameGutterOpen, paneWidth, view]);
   const snapshotId = session?.snapshotId ?? "unbound";
   const queryClient = useQueryClient();
   const isOneSidedFile = useCallback(
@@ -553,11 +529,7 @@ const FolderDiffInner = ({
         map.set(file.path, gatedSectionEstimate());
         continue;
       }
-      const sectionChars = isOneSidedFile(file.path)
-        ? view === "split"
-          ? oneColumnChars
-          : oneSidedUnifiedChars
-        : chars;
+      const sectionChars = wrapChars?.[isOneSidedFile(file.path) ? "oneSided" : "twoSided"] ?? null;
       const cached = pr
         ? queryClient
             .getQueryData<DiffResponse>(
@@ -604,9 +576,7 @@ const FolderDiffInner = ({
     context,
     hideWhitespace,
     view,
-    chars,
-    oneColumnChars,
-    oneSidedUnifiedChars,
+    wrapChars,
     shapes,
     queryClient,
     diffArrivals,

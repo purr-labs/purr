@@ -36,6 +36,7 @@ import {
   UnifiedColgroup,
   openComposer,
   splitColumnLayout,
+  splitTableColumns,
   splitGeometry,
 } from "./DiffPane.tsx";
 
@@ -64,9 +65,21 @@ describe("split geometry", () => {
     );
     // 1000 - 2 × 56 - 16 = 872 of code, 436 a side.
     expect(colWidthsIn(container)).toEqual(["56px", "436px", "16px", "56px", "436px"]);
-    expect(splitColumnLayout(false).left).toEqual(["gutter", "code", "lane"]);
-    expect(splitColumnLayout(true).left).toEqual(["blame", "gutter", "code", "lane"]);
-    expect(splitColumnLayout(true).right).toEqual(["blame", "gutter", "code"]);
+    expect(splitColumnLayout(false)).toEqual({
+      left: ["gutter", "code"],
+      lane: true,
+      right: ["gutter", "code"],
+    });
+    expect(splitTableColumns(splitColumnLayout(true))).toEqual([
+      "blame",
+      "gutter",
+      "code",
+      "lane",
+      "blame",
+      "gutter",
+      "code",
+    ]);
+    expect(splitTableColumns(splitColumnLayout(true, false))).not.toContain("lane");
   });
 });
 

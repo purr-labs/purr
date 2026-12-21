@@ -11,6 +11,7 @@ import {
   DiffPane,
   SplitResizeHandle,
   splitColumnLayout,
+  splitTableColumns,
   splitGeometry,
   splitScrollbarWidths,
 } from "./DiffPane.tsx";
@@ -466,9 +467,8 @@ describe("the blame gutter", () => {
     const layout = splitColumnLayout(true);
     expect(layout.left.filter((column) => column === "blame")).toHaveLength(1);
     expect(layout.right.filter((column) => column === "blame")).toHaveLength(1);
-    expect(table.querySelectorAll("colgroup > col")).toHaveLength(
-      layout.left.length + layout.right.length,
-    );
+    expect(layout.lane).toBe(true);
+    expect(table.querySelectorAll("colgroup > col")).toHaveLength(splitTableColumns(layout).length);
   });
 
   it("a LEFT blame cell's click focuses its own line, not the row's RIGHT one", async () => {

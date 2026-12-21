@@ -3686,36 +3686,31 @@ export const PaneWidthContext = createContext<{ readonly current: number | null 
  */
 const WrapCharsContext = createContext<WrapChars | null>(null);
 
-/** Each code column's characters a line, for a table `tableWidthPx` wide (see `WrapCharsContext`). */
+/**
+ * Each code column's characters a line, for a table `tableWidthPx` wide (see
+ * `WrapCharsContext`), from the same layouts the colgroups render: unified's
+ * (or split view's one-column table for a one-sided file) and split's.
+ */
 export const wrapCharsFor = ({
   tableWidthPx,
   blameOpen,
   splitRatio,
   charPx,
-  gutters = 2,
-  moveLane = gutters === 2,
+  view,
+  oneSided,
 }: {
   tableWidthPx: number;
   blameOpen: boolean;
   splitRatio: number;
   charPx: number;
-  gutters?: number;
-  /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`); a
-   * one-column table never does. */
-  moveLane?: boolean;
+  view: LayoutViewMode;
+  /** Whether the file has one side only: one column in split view, and no move lane. */
+  oneSided: boolean;
 }): WrapChars => {
-  // Unified has one blame column, and the move lane when two-sided; split has
-  // one blame column per side and the lane between them (`splitGeometry`).
-  const codeTotal = Math.max(
-    0,
-    tableWidthPx -
-      gutters * GUTTER_WIDTH -
-      (moveLane ? MOVE_LANE_WIDTH : 0) -
-      (blameOpen ? BLAME_GUTTER_WIDTH : 0),
-  );
+  const unified = unifiedColumnLayout(blameOpen, view === "split" && oneSided, !oneSided);
   const split = splitGeometry(tableWidthPx, splitRatio, blameOpen);
   return {
-    unified: charsPerLine(codeTotal, charPx),
+    unified: charsPerLine(Math.max(0, tableWidthPx - unifiedFixedWidth(unified)), charPx),
     left: charsPerLine(split.left, charPx),
     right: charsPerLine(split.right, charPx),
   };
@@ -5899,7 +5894,7 @@ const UnifiedRow = memo(function UnifiedRow({
   }
   const marksKey = useUi((s) => diffCellMarksKey(s, pane, path, side, number, line.text));
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = unifiedColumnLayout(blameGutterOpen, oneSided, moveLane).length;
+  const totalCols = unifiedColumnLayout(blameGutterOpen, Boolean(oneSided), moveLane).length;
   // The rows under this line sit at the boundary before the next display row.
   const boundaryBelow = moveLane ? displayRow + 1 : undefined;
   const isFolded = Boolean(fold && fold.folded !== false);
@@ -6639,7 +6634,7 @@ const UnifiedRows = memo(function UnifiedRows({
     return built;
   }, [file, linesByHunk]);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = unifiedColumnLayout(blameGutterOpen, oneSided, moveLane).length;
+  const totalCols = unifiedColumnLayout(blameGutterOpen, Boolean(oneSided), moveLane).length;
   // The arrows over exactly these rows (`file` here is the shown file, with any spliced context).
   const { lanes, firstRow } = useMoveLanes(linesByHunk, unifiedLaneRow, moveLane);
   const hasFolds = foldsByRightLine.size > 0;
@@ -7495,42 +7490,52 @@ export const useSplitTableWidth = (
   return { wrapRef, tableWidthPx };
 };
 
-type SplitColumn = "gutter" | "code" | "blame" | "lane";
+type SplitSideColumn = "gutter" | "code" | "blame";
+type SplitColumn = SplitSideColumn | "lane";
 
 /**
- * Split view's columns on each side of the divider, in table order — the single
- * definition of the split layout. `SplitColgroup` renders it; rows that span a
- * side (move markers, comment rows) or the whole table count from it
- * (`splitSpans`). `SplitRow` emits its cells in the same order: the left
- * `SplitCell`, the lane cell, the right `SplitCell`.
- *
- * The move lane ends the left list only so the list stays in table order; it
- * belongs to neither side (no side's span or scrollbar covers it). A split
- * table without move arrows (the rendered Markdown diff) passes `moveLane: false`.
+ * Split view's layout — the single definition of it: each side's columns, in
+ * table order, and whether the move lane sits between them. The lane belongs
+ * to neither side (no side's span or scrollbar covers it). A split table
+ * without move arrows (the rendered Markdown diff) passes `moveLane: false`.
+ * `SplitColgroup` renders it; rows that span a side (move markers, comment
+ * rows) or the whole table count from it (`splitSpans`). `SplitRow` emits its
+ * cells in the same order: the left `SplitCell`, the lane cell, the right
+ * `SplitCell`.
  */
-export const splitColumnLayout = (
-  blameOpen: boolean,
-  moveLane = true,
-): { left: readonly SplitColumn[]; right: readonly SplitColumn[] } => {
-  const side: SplitColumn[] = blameOpen ? ["blame", "gutter", "code"] : ["gutter", "code"];
-  return { left: moveLane ? [...side, "lane"] : side, right: side };
+export type SplitLayout = {
+  left: readonly SplitSideColumn[];
+  lane: boolean;
+  right: readonly SplitSideColumn[];
 };
 
+export const splitColumnLayout = (blameOpen: boolean, moveLane = true): SplitLayout => {
+  const side: readonly SplitSideColumn[] = blameOpen
+    ? ["blame", "gutter", "code"]
+    : ["gutter", "code"];
+  return { left: side, lane: moveLane, right: side };
+};
+
+/** A split layout's columns in table order: the left side's, the lane, the right side's. */
+export const splitTableColumns = (layout: SplitLayout): readonly SplitColumn[] => [
+  ...layout.left,
+  ...(layout.lane ? (["lane"] as const) : []),
+  ...layout.right,
+];
+
 /**
- * How many columns a split row spans: one side's (without the lane, which
- * spanning rows give a cell of its own) and the whole table's.
+ * How many columns a split row spans: one side's (spanning rows give the lane
+ * a cell of its own) and the whole table's.
  */
 const splitSpans = (
   blameOpen: boolean,
   moveLane = true,
 ): { left: number; right: number; total: number } => {
   const layout = splitColumnLayout(blameOpen, moveLane);
-  const sideSpan = (columns: readonly SplitColumn[]): number =>
-    columns.filter((column) => column !== "lane").length;
   return {
-    left: sideSpan(layout.left),
-    right: sideSpan(layout.right),
-    total: layout.left.length + layout.right.length,
+    left: layout.left.length,
+    right: layout.right.length,
+    total: splitTableColumns(layout).length,
   };
 };
 
@@ -7578,13 +7583,14 @@ export const SplitColgroup = ({
     rightCode = splitCodeWidth(100 - ratio, blame, moveLane);
   }
   const layout = splitColumnLayout(blame, moveLane);
-  const width = (column: SplitColumn, code: number | string): number | string =>
+  const width = (column: SplitSideColumn, code: number | string): number | string =>
     column === "code" ? code : fixedColumnWidth(column);
   return (
     <colgroup ref={colgroupRef}>
       {layout.left.map((column) => (
         <col key={`left-${column}`} style={{ width: width(column, leftCode) }} />
       ))}
+      {layout.lane && <col key="lane" style={{ width: MOVE_LANE_WIDTH }} />}
       {layout.right.map((column) => (
         <col key={`right-${column}`} style={{ width: width(column, rightCode) }} />
       ))}
@@ -7597,19 +7603,20 @@ type UnifiedColumn = "blame" | "gutter" | "lane" | "code";
 /**
  * Unified view's columns, in table order — the single definition of the
  * unified layout, as `splitColumnLayout` is split's: an optional blame gutter,
- * two line-number gutters (one in split view's one-column layout, `oneSided`),
+ * two line-number gutters (one in split view's one-column table for a one-sided
+ * file, `oneColumn`),
  * the move lane (`moveLane`: two-sided files only, whichever view) and one
  * flexible code column. `UnifiedColgroup` renders it, `UnifiedRow` emits its
  * cells in the same order, and full-width rows span `.length` of it.
  */
 const unifiedColumnLayout = (
   blameOpen: boolean,
-  oneSided: OneSided | null | undefined,
+  oneColumn: boolean,
   moveLane: boolean,
 ): readonly UnifiedColumn[] => [
   ...(blameOpen ? (["blame"] as const) : []),
   "gutter",
-  ...(oneSided ? [] : (["gutter"] as const)),
+  ...(oneColumn ? [] : (["gutter"] as const)),
   ...(moveLane ? (["lane"] as const) : []),
   "code",
 ];
@@ -7618,14 +7625,17 @@ const unifiedColumnLayout = (
 const fixedColumnWidth = (column: Exclude<SplitColumn | UnifiedColumn, "code">): number =>
   column === "gutter" ? GUTTER_WIDTH : column === "blame" ? BLAME_GUTTER_WIDTH : MOVE_LANE_WIDTH;
 
+/** The total width of a unified layout's fixed (non-code) columns, in px. */
+const unifiedFixedWidth = (columns: readonly UnifiedColumn[]): number => {
+  let fixed = 0;
+  for (const column of columns) if (column !== "code") fixed += fixedColumnWidth(column);
+  return fixed;
+};
+
 /** The move lane's left edge in a two-sided unified table, in px: the fixed columns ahead of it. */
 const unifiedMoveLaneX = (blameOpen: boolean): number => {
-  const layout = unifiedColumnLayout(blameOpen, null, true);
-  let x = 0;
-  for (const column of layout.slice(0, layout.indexOf("lane"))) {
-    if (column !== "code") x += fixedColumnWidth(column);
-  }
-  return x;
+  const layout = unifiedColumnLayout(blameOpen, false, true);
+  return unifiedFixedWidth(layout.slice(0, layout.indexOf("lane")));
 };
 
 /** The move lane's left edge in a split table, in px: the left side's fixed columns and its code. */
@@ -7643,9 +7653,8 @@ export const UnifiedColgroup = ({
   /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`). */
   moveLane: boolean;
 }): ReactNode => {
-  const layout = unifiedColumnLayout(Boolean(blameOpen), oneSided, moveLane);
-  let fixed = 0;
-  for (const column of layout) if (column !== "code") fixed += fixedColumnWidth(column);
+  const layout = unifiedColumnLayout(Boolean(blameOpen), Boolean(oneSided), moveLane);
+  const fixed = unifiedFixedWidth(layout);
   return (
     <colgroup>
       {layout.map((column, index) => (
@@ -8243,9 +8252,9 @@ const useDiffTableGeometry = ({
     const cols = colgroupRef.current?.children;
     if (cols) {
       // The code columns' places in the order `SplitColgroup` emits.
-      const layout = splitColumnLayout(blameOpen);
-      const leftCol = cols[layout.left.indexOf("code")];
-      const rightCol = cols[layout.left.length + layout.right.indexOf("code")];
+      const columns = splitTableColumns(splitColumnLayout(blameOpen));
+      const leftCol = cols[columns.indexOf("code")];
+      const rightCol = cols[columns.lastIndexOf("code")];
       if (leftCol instanceof HTMLElement) leftCol.style.width = `${left}px`;
       if (rightCol instanceof HTMLElement) rightCol.style.width = `${right}px`;
     }
@@ -8282,8 +8291,8 @@ const useDiffTableGeometry = ({
             blameOpen: blameGutterOpen,
             splitRatio,
             charPx,
-            gutters: view === "split" && oneSided ? 1 : 2,
-            moveLane: !oneSided,
+            view,
+            oneSided: Boolean(oneSided),
           })
         : null,
     [wrap, charPx, tableWidthPx, blameGutterOpen, splitRatio, view, oneSided],
