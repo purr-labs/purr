@@ -44,7 +44,7 @@ the inbox and threads), so nothing shifts when moves arrive.
   split CI annotation, the annotation's buttons and links keep working, even right
   under the line. A straight arrow
   is not clickable: both its ends are already side by side.
-- **Hover:** hovering a move's frame or its arrow brightens both ends' frames and dims
+- **Hover:** hovering a move's frame or its arrow thickens both ends' frames and dims
   other moves' arrows (arrows are always full strength at rest). Where the arrow
   runs over a split CI annotation, that row's own content takes the pointer instead.
 

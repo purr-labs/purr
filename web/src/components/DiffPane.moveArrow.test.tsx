@@ -191,7 +191,7 @@ describe("DiffPane move arrows", () => {
     };
     // Pieces never take part in layout, so they cannot change a row's height.
     expect(rule("[data-move-piece]")).toMatch(/position: absolute;/);
-    // Arrows are full accent and 2px wide at rest (frames alone are subtle), and fit three lanes
+    // Arrows are full accent and 2px wide at rest (frames are 1px until hovered), and fit three lanes
     // (1, 5, 9px: 2px apart) and the arrowhead in the 16px column (the browser test pins the
     // hits).
     expect(rule("[data-move-piece]")).toMatch(/--move-frame: var\(--accent\);/);
@@ -225,6 +225,14 @@ describe("DiffPane move arrows", () => {
     expect(rule("table.diff-table.nowrap:not(.split) td[data-move-lane]")).toMatch(
       new RegExp(`left: ${2 * GUTTER_WIDTH}px;`),
     );
+    // The unified lane carries the frame's top and bottom edges at the frame's own width, so they
+    // thicken on hover with the gutters' and code's (DiffPane.moveFrame.test.tsx pins those).
+    for (const edge of ["top", "bottom", "both"]) {
+      const laneFrame = rule(`td[data-move-lane][data-move-key][data-move-frame="${edge}"]`);
+      const insets = laneFrame.match(/inset [^,;]*var\(--move-frame\)/g) ?? [];
+      expect(insets.length, edge).toBe(edge === "both" ? 2 : 1);
+      for (const inset of insets) expect(inset, edge).toMatch(/var\(--move-frame-w\)/);
+    }
     // Hovering one move dims the others' arrows.
     expect(rule("[data-move-hovering] [data-move-piece]")).toMatch(
       /opacity: calc\(0\.35 \+ 0\.65 \* var\(--move-hover\)\);/,

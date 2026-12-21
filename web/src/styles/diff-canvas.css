@@ -865,19 +865,19 @@ table.diff-table td[data-move-lane] {
 }
 
 /* Unified: the lane sits inside a moved block's frame, so it carries the frame's top and bottom
-   edges across (the frame attributes are on the lane cell too). */
+   edges across at the frame's width (the frame attributes are on the lane cell too). */
 td[data-move-lane][data-move-key][data-move-frame="top"] {
-  box-shadow: inset 0 1px 0 var(--move-frame);
+  box-shadow: inset 0 var(--move-frame-w) 0 var(--move-frame);
 }
 
 td[data-move-lane][data-move-key][data-move-frame="bottom"] {
-  box-shadow: inset 0 -1px 0 var(--move-frame);
+  box-shadow: inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
 }
 
 td[data-move-lane][data-move-key][data-move-frame="both"] {
   box-shadow:
-    inset 0 1px 0 var(--move-frame),
-    inset 0 -1px 0 var(--move-frame);
+    inset 0 var(--move-frame-w) 0 var(--move-frame),
+    inset 0 calc(-1 * var(--move-frame-w)) 0 var(--move-frame);
 }
 
 /* Up to three lanes in the 16px column (MOVE_LANE_WIDTH): lane 0, the shortest arrows, sits
@@ -886,7 +886,7 @@ td[data-move-lane][data-move-key][data-move-frame="both"] {
    resize handle sits just left of it), so every stroke and elbow takes its own hover and click:
    strokes at 1, 5 and 9px leave 2px between them, and the arrowhead fills the last 5px. */
 [data-move-piece] {
-  /* Arrows are full accent at rest (only frames are subtle), 2px wide. */
+  /* Arrows are full accent and 2px wide at rest (frames are 1px until hovered). */
   --move-frame: var(--accent);
   --lane-x: 9px;
   position: absolute;
