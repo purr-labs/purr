@@ -136,10 +136,18 @@ const arrowsIn = (rows: readonly LaneRow[], moves: readonly CodeMove[]): Arrow[]
   );
 };
 
+/** Whether `piece` runs on below its row's bottom edge: a run, or an elbow whose arrow goes down. */
+const continuesDown = (piece: LanePiece): piece is Exclude<LanePiece, { kind: "straight" }> =>
+  piece.kind === "through" ||
+  (piece.kind === "out" && piece.dir === "down") ||
+  (piece.kind === "in" && piece.dir === "up");
+
 /**
- * Per display row, which arrow pieces it draws and which lanes cross it, for the same-file moves
- * `moves` (`FileMoves.sameFile`). Built once per rows and moves; empty without moves, so a file
- * with none never walks its rows.
+ * Per display row, which arrow pieces it draws, for the same-file moves `moves`
+ * (`FileMoves.sameFile`). Built once per rows and moves; empty without moves, so a file with none
+ * never walks its rows. The runs crossing a boundary (`across`) are read off the row above it on
+ * demand: only split's comment and marker rows ask, so unified (and a split table without such a
+ * row between an arrow's ends) builds nothing for them.
  */
 export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMove[]): LaneTable => {
   if (moves.length === 0) return EMPTY_LANES;
@@ -152,7 +160,6 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
   );
 
   const pieces = new Map<number, LanePiece[]>();
-  const crossing = new Map<number, Map<number, string>>();
   // A group's pairs share a key and lane, so where they overlap (a shared source row and the run
   // towards the nearer copy) they would draw the very same stroke twice: keep the first, the
   // shortest arrow's. Pieces differing in kind or direction are different strokes (a source
@@ -188,29 +195,27 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
     const lo = Math.min(from, to);
     const hi = Math.max(from, to);
     for (let row = lo + 1; row < hi; row++) place(row, { lane, kind: "through", dir, key });
-    for (let boundary = lo + 1; boundary <= hi; boundary++) {
-      // Keys in one lane never overlap (`assignLanes`), so a lane crosses for one key.
-      const at = crossing.get(boundary);
-      if (at) at.set(lane, key);
-      else crossing.set(boundary, new Map([[lane, key]]));
-    }
   }
 
   const order = (piece: LanePiece): number =>
     piece.kind === "straight" ? MAX_MOVE_LANES : piece.lane;
   for (const row of pieces.values()) row.sort((a, b) => order(a) - order(b));
-  const across = new Map<number, readonly LaneCrossing[]>();
-  for (const [boundary, at] of crossing) {
-    const runs = [...at].map(([lane, key]) => ({ lane, key }));
-    across.set(
-      boundary,
-      runs.toSorted((a, b) => a.lane - b.lane),
-    );
-  }
+  // Boundary b lies between rows b-1 and b: the runs crossing it are the pieces of row b-1 that
+  // go on down, in lane order (the row's pieces are sorted by lane). Keys in one lane never
+  // overlap (`assignLanes`), so a lane crosses for one key; a group's pairs share it.
+  const across = (boundary: number): readonly LaneCrossing[] => {
+    const runs: LaneCrossing[] = [];
+    for (const piece of pieces.get(boundary - 1) ?? NONE) {
+      if (continuesDown(piece) && runs.at(-1)?.lane !== piece.lane) {
+        runs.push({ lane: piece.lane, key: piece.key });
+      }
+    }
+    return runs.length === 0 ? NONE : runs;
+  };
   const byId = new Map(arrows.map(({ move }) => [move.id, move]));
   return {
     pieces: (row) => pieces.get(row) ?? NONE,
-    across: (boundary) => across.get(boundary) ?? NONE,
+    across,
     move: (id) => byId.get(id),
   };
 };

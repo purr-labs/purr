@@ -2894,18 +2894,8 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
   });
 
   /**
-   * Dragging the divider must not re-render on every pointer event.
-   *
-   * It used to call `setSplitRatio` per `pointermove`, so each event committed
-   * React state: a fresh `SplitColgroup` plus a walk over every row element in
-   * the file. Measured on a 2,000-row diff, that was ~2 `<col>` style writes
-   * per pointer event — one React commit each. Only two column widths actually
-   * change, so the gesture paints them directly and tells React once, at the
-   * end.
-   *
-   * `requestAnimationFrame` is deliberately NOT run here: that suppresses the
-   * imperative paint too, so any `<col>` write observed mid-gesture can only
-   * have come from a React commit.
+   * The gesture paints the two code columns itself, found through `splitColumnLayout` (the lane
+   * and the gutters keep their widths), and a new pane width repaints them at the same ratio.
    */
   it("paintSplitWidth resizes the code columns found through splitColumnLayout", () => {
     // Run each frame's paint at once, so what is observed mid-gesture is the
@@ -2926,31 +2916,27 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
       [...table.querySelectorAll<HTMLElement>(":scope > colgroup > col")].map(
         (col) => col.style.width,
       );
-    // The lane's left edge: the left gutter and the left code column.
-    const laneX = (): string => `${GUTTER_WIDTH + parseFloat(cols()[leftCode]!)}px`;
 
     fireMeasurement(1000); // 1000 - 2 × 56 - 16 = 872 of code
     expect(cols()[leftCode]).toBe("436px");
     expect(cols()[rightCode]).toBe("436px");
-    expect(laneX()).toBe("492px"); // the left gutter and the left code
 
     const handle = screen.getByRole("separator");
     fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
     fireEvent(document, new PointerEvent("pointermove", { clientX: 800, pointerId: 1 }));
     const dragged = cols();
-    expect(dragged[leftCode]).not.toBe("436px");
-    expect(parseFloat(dragged[leftCode]!) + parseFloat(dragged[rightCode]!)).toBeCloseTo(872, 6);
+    // 300px of pointer moves the boundary 300px: the left code grows from 436 to 736.
+    expect(parseFloat(dragged[leftCode]!)).toBeCloseTo(736, 6);
+    expect(parseFloat(dragged[rightCode]!)).toBeCloseTo(136, 6);
     expect(dragged[lane], "the lane keeps its width").toBe("16px");
     expect(dragged[rightGutter], "the right gutter keeps its width").toBe("56px");
-    expect(laneX(), "the lane offset follows the frame").toBe(
-      `${GUTTER_WIDTH + parseFloat(dragged[leftCode]!)}px`,
-    );
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
 
     fireMeasurement(800); // the pane narrows: same ratio, new widths
     const narrow = cols();
-    expect(parseFloat(narrow[leftCode]!) + parseFloat(narrow[rightCode]!)).toBeCloseTo(672, 6);
-    expect(laneX()).toBe(`${GUTTER_WIDTH + parseFloat(narrow[leftCode]!)}px`);
+    // 800 - 2 × 56 - 16 = 672 of code, at the dragged ratio 736 / 872.
+    expect(parseFloat(narrow[leftCode]!)).toBeCloseTo((672 * 736) / 872, 6);
+    expect(parseFloat(narrow[rightCode]!)).toBeCloseTo((672 * 136) / 872, 6);
   });
 
   /**
@@ -3014,6 +3000,20 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     expect(colWidths()[1]).toBe(leftBefore);
   });
 
+  /**
+   * Dragging the divider must not re-render on every pointer event.
+   *
+   * It used to call `setSplitRatio` per `pointermove`, so each event committed
+   * React state: a fresh `SplitColgroup` plus a walk over every row element in
+   * the file. Measured on a 2,000-row diff, that was ~2 `<col>` style writes
+   * per pointer event — one React commit each. Only two column widths actually
+   * change, so the gesture paints them directly and tells React once, at the
+   * end.
+   *
+   * `requestAnimationFrame` is deliberately NOT run here: that suppresses the
+   * imperative paint too, so any `<col>` write observed mid-gesture can only
+   * have come from a React commit.
+   */
   it("commits split ratio state once per gesture, not once per pointermove", () => {
     renderDiffPane(LOPSIDED_DIFF);
     stubTableRect();

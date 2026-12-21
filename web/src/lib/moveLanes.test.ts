@@ -134,6 +134,26 @@ describe("buildLaneTable", () => {
     expect(t.across(2)).toEqual([{ lane: 0, key: "g" }]);
   });
 
+  it("lists a group's lane once where one pair turns out on a row the other runs past", () => {
+    // Two sources (rows 0 and 3) gathered into one target (row 8): on row 3 the second pair turns
+    // out while the first runs past, both going down the group's one lane.
+    const rows = rowsWith(10, { 0: 1, 3: 2 }, { 8: 11 });
+    const t = buildLaneTable(rows, [
+      mv("m1", [1, 1], [11, 11], { groupId: "g" }),
+      mv("m2", [2, 2], [11, 11], { groupId: "g" }),
+    ]);
+    expect(
+      t
+        .pieces(3)
+        .map((p) => p.kind)
+        .toSorted(),
+    ).toEqual(["out", "through"]);
+    for (let b = 1; b <= 8; b++)
+      expect(t.across(b), `boundary ${b}`).toEqual([{ lane: 0, key: "g" }]);
+    expect(t.across(0)).toEqual([]);
+    expect(t.across(9)).toEqual([]);
+  });
+
   it("draws a group's shared stretch once: no row repeats a piece, whatever the moves' order", () => {
     // One source (row 0) copied to rows 4 and 8: both pairs leave row 0 and run down to row 4.
     const rows = rowsWith(10, { 0: 1 }, { 4: 11, 8: 12 });
