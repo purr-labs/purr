@@ -7835,6 +7835,8 @@ export const SplitResizeHandle = ({
     <Tooltip content="Drag to resize the split (double-click to reset to 50/50)">
       <div
         className="split-resize-handle"
+        // Its strip ends at the lane instead of straddling the boundary (diff-canvas.css).
+        data-beside-lane={moveLane ? "" : undefined}
         role="separator"
         aria-orientation="vertical"
         aria-valuenow={Math.round(ratio)}

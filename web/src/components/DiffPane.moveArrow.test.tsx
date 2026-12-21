@@ -312,16 +312,17 @@ describe("DiffPane move arrows", () => {
     // Pieces never take part in layout, so they cannot change a row's height.
     expect(rule("[data-move-piece]")).toMatch(/position: absolute;/);
     // Arrows are full accent and 2px wide at rest (frames alone are subtle), and fit three lanes
-    // (2, 7, 12px) in the 16px column.
+    // (1, 5, 9px: 2px apart) and the arrowhead in the 16px column (the browser test pins the
+    // hits).
     expect(rule("[data-move-piece]")).toMatch(/--move-frame: var\(--accent\);/);
     expect(rule("[data-move-piece]")).not.toMatch(/color-mix/);
     expect(rule('[data-move-piece="through"]')).toMatch(/width: 2px;/);
     expect(
       rule('[data-move-piece="in"],\n:where(table.diff-table:not(.split)) [data-move-piece="out"]'),
     ).toMatch(/border-left-width: 2px;/);
-    expect(rule("[data-move-piece]")).toMatch(/--lane-x: 12px;/);
-    expect(rule('[data-move-piece][data-lane="1"]')).toMatch(/--lane-x: 7px;/);
-    expect(rule('[data-move-piece][data-lane="2"]')).toMatch(/--lane-x: 2px;/);
+    expect(rule("[data-move-piece]")).toMatch(/--lane-x: 9px;/);
+    expect(rule('[data-move-piece][data-lane="1"]')).toMatch(/--lane-x: 5px;/);
+    expect(rule('[data-move-piece][data-lane="2"]')).toMatch(/--lane-x: 1px;/);
     expect(css).not.toMatch(/data-move-stub/);
     // Full-width rows: a layer above the cards (annotation cards sit at z-index 3), transparent
     // to clicks except on its strokes, whose lane strip is MOVE_LANE_WIDTH wide at --move-lane-x

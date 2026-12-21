@@ -6,7 +6,7 @@
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
-import type { CodeMove, DiffFile, DiffLine } from "@purr/api-types";
+import type { CodeMove, DiffFile, DiffLine, ReviewPayload, SessionPayload } from "@purr/api-types";
 import {
   diffKey,
   movedSinceReviewKey,
@@ -75,21 +75,56 @@ export const sameFileMove: CodeMove = {
   target: { path: MOVE_FIXTURE_PATH, startLine: 40, endLine: 42 },
 };
 
-/** Renders `<DiffPane />` on `moveDiffFile` in `view`, with `moves` as the scope's moves. */
+/**
+ * Renders `<DiffPane />` on `file` (`moveDiffFile` by default, at its path) in `view`, with
+ * `moves` as the scope's moves. `client` holds the pane's queries, so a test can deliver moves
+ * late with `setMovesFor`.
+ */
 export const renderDiffPaneWithMoves = (
   moves: CodeMove[] = [sameFileMove],
   view: "unified" | "split" = "unified",
-): RenderResult => {
-  resetUi({ scope: "head", path: MOVE_FIXTURE_PATH, hideWhitespace: false, booted: true, view });
-  const session = makeSession();
+  {
+    file = moveDiffFile,
+    session = makeSession(),
+    review = emptyReview,
+  }: { file?: DiffFile; session?: SessionPayload; review?: ReviewPayload } = {},
+): RenderResult & { client: QueryClient } => {
+  const path = file.path ?? MOVE_FIXTURE_PATH;
+  resetUi({ scope: "head", path, hideWhitespace: false, booted: true, view });
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   for (const c of [client, queryClient]) {
     c.setQueryData(sessionKey(fixtureRef), session);
-    c.setQueryData(reviewKey(fixtureRef), emptyReview);
+    c.setQueryData(reviewKey(fixtureRef), review);
     c.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
   }
+  setMovesFor(client, moves, session);
+  client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
+    moves: [],
+    pending: false,
+    incomplete: false,
+  });
+  client.setQueryData(
+    diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", path, 3, false),
+    diffAt(client, "head", {
+      files: [file],
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+    }),
+  );
+  const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  return Object.assign(render(<DiffPane />, { wrapper }), { client });
+};
+
+/** Answers the scope's move index with `moves` (as when it arrives after the diff). */
+export const setMovesFor = (
+  client: QueryClient,
+  moves: CodeMove[],
+  session: SessionPayload = makeSession(),
+): void => {
   client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
     base: session.base,
     head: session.head,
@@ -99,23 +134,6 @@ export const renderDiffPaneWithMoves = (
     skippedFiles: 0,
     skippedPaths: [],
   });
-  client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
-    moves: [],
-    pending: false,
-    incomplete: false,
-  });
-  client.setQueryData(
-    diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", MOVE_FIXTURE_PATH, 3, false),
-    diffAt(client, "head", {
-      files: [moveDiffFile],
-      revs: { left: "base-sha", right: "head-sha" },
-      whitespaceOnly: false,
-    }),
-  );
-  const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  );
-  return render(<DiffPane />, { wrapper });
 };
 
 /** The first gutter (number) cell of `side`'s line `n`: the cell carrying its `data-line-key`. */

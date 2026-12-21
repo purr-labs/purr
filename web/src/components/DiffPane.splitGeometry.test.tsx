@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { CodeMove, DiffFile, DiffLine, MovesResponse } from "@purr/api-types";
 import {
@@ -33,6 +33,7 @@ import {
   GUTTER_WIDTH,
   MOVE_LANE_WIDTH,
   SplitColgroup,
+  SplitResizeHandle,
   UnifiedColgroup,
   openComposer,
   splitColumnLayout,
@@ -81,6 +82,30 @@ describe("split geometry", () => {
     ]);
     expect(splitTableColumns(splitColumnLayout(true, false))).not.toContain("lane");
   });
+});
+
+describe("split resize handle", () => {
+  afterEach(cleanup);
+  it.each([
+    [true, true],
+    [false, false],
+  ])(
+    "ends its strip at the lane's left edge when the lane is there (lane %s)",
+    (moveLane, beside) => {
+      render(
+        <SplitResizeHandle
+          ratio={50}
+          moveLane={moveLane}
+          onLiveRatio={() => {}}
+          onChange={() => {}}
+          onReset={() => {}}
+        />,
+      );
+      // diff-canvas.css shifts a beside-lane handle's strip left of the boundary; the browser
+      // test pins that it then overlaps no arrow.
+      expect(screen.getByRole("separator").hasAttribute("data-beside-lane")).toBe(beside);
+    },
+  );
 });
 
 describe("unified colgroup", () => {
