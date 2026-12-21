@@ -1,6 +1,7 @@
 // The move lane in a real browser (headless Chrome over CDP), from the markup DiffPane renders:
 // - every arrow piece in all three lanes, a straight arrow and the arrowheads take their own
-//   hits, and the split resize handle keeps its own strip beside the lane, overlapping none.
+//   hits, and the split resize handle keeps its own strip beside the lane, overlapping none;
+// - the frozen unified lane stays opaque under a moved line's tint.
 // The markup is rendered here (jsdom) and loaded into Chrome with purr's own stylesheets.
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -12,7 +13,7 @@ import type { CodeMove, DiffFile, DiffLine } from "@purr/api-types";
 import { ChromeClient } from "../../../.smoke/cdp.mjs";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { queryClient } from "../queryClient.ts";
-import { moveDiffFile, renderDiffPaneWithMoves } from "../test/moveFixtures.tsx";
+import { moveDiffFile, renderDiffPaneWithMoves, sameFileMove } from "../test/moveFixtures.tsx";
 
 const PATH = "src/lanes.ts";
 
@@ -227,5 +228,27 @@ describe("the move lane in a real browser", () => {
     expect(result.checked).toBeGreaterThan(20);
     expect(result.misses).toEqual([]);
     expect(result.overlap).toBe(0);
+  }, 60_000);
+
+  it("the frozen unified lane stays opaque under a moved line's tint", async () => {
+    renderDiffPaneWithMoves([sameFileMove], "unified");
+    await waitFor(() => expect(document.querySelector("[data-move-piece]")).not.toBeNull());
+    // Moved source line 10 and target line 40: their rows' lane cells.
+    const laneOf = (key: string) =>
+      document.querySelector(`[data-line-key="${key}"]`)!.closest("tr")!;
+    laneOf("LEFT:10").setAttribute("data-probe", "source");
+    laneOf("RIGHT:40").setAttribute("data-probe", "target");
+    const colours = await measure<string[]>(
+      tableMarkup(),
+      `() => [...document.querySelectorAll("tr[data-probe] > td[data-move-lane]")].map(
+        (cell) => getComputedStyle(cell).backgroundColor,
+      )`,
+    );
+    expect(colours).toHaveLength(2);
+    for (const colour of colours) {
+      // Chrome writes a translucent colour with an alpha: rgba(…, a) or color(srgb … / a).
+      expect(colour, colour).not.toMatch(/rgba\(|\/\s*0?\.\d/);
+      expect(colour).not.toBe("rgba(0, 0, 0, 0)");
+    }
   }, 60_000);
 });

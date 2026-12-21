@@ -421,14 +421,6 @@ describe("move lane CSS", () => {
       "table.diff-table:where(:not(.split)) tr.range-selected td[data-move-lane]",
     ],
     [
-      "tr.moved-code-source-line td.code",
-      `${UNIFIED} tr.moved-code-source-line td[data-move-lane]`,
-    ],
-    [
-      "tr.moved-code-target-line td.code",
-      `${UNIFIED} tr.moved-code-target-line td[data-move-lane]`,
-    ],
-    [
       "tr.symbol-fold-row:not(.range-selected) td.code",
       `${UNIFIED} tr.symbol-fold-row:not(.range-selected) td[data-move-lane]`,
     ],
@@ -438,6 +430,18 @@ describe("move lane CSS", () => {
     expect(rule, code).toMatch(/background/);
     expect(ruleFor(lane), lane).toBe(rule);
   });
+
+  it.each(["source", "target"])(
+    "a moved %s line's lane takes the code cell's tint composited over the page colour, opaque",
+    (end) => {
+      const code = ruleFor(`tr.moved-code-${end}-line td.code`)!;
+      expect(code).toMatch(/, transparent\)/);
+      // The same mix, over var(--bg) instead of transparent (the browser test pins the result).
+      expect(ruleFor(`${UNIFIED} tr.moved-code-${end}-line td[data-move-lane]`)).toBe(
+        code.replace(", transparent)", ", var(--bg))"),
+      );
+    },
+  );
 
   it("a reviewed row's lane drops its tint to the opaque page colour", () => {
     expect(ruleFor('tr.add:where([data-reviewed="true"]) td.code')).toMatch(/background: none/);
