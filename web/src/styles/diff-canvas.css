@@ -881,8 +881,6 @@ td[data-move-lane][data-move-key][data-move-frame="both"] {
   --lane-x: 9px;
   position: absolute;
   z-index: 1;
-  box-sizing: border-box;
-  border: 0 solid var(--move-frame);
 }
 
 [data-move-piece][data-lane="1"] {
@@ -909,8 +907,8 @@ td[data-move-lane][data-move-key][data-move-frame="both"] {
 
 /* Rows spanning the whole table (unified comment, marker and annotation rows; split
    annotations): LanesOverlay draws the lanes passing them in a layer over the cell, above cards
-   and text so the arrow is unbroken, and transparent to the pointer except on the 2px strokes
-   themselves (which take hover; only elbows jump, so the row's own controls keep their clicks).
+   and text so the arrow is unbroken, and wholly transparent to the pointer, strokes included: a
+   button or link under a stroke keeps its click there (the line rows' lane cells take hover).
    The strip sits at the lane's offset from the table's left edge (--move-lane-x, published on the
    wrap) and, in nowrap unified, sticks at the same 112px the line rows' lane cells stick at.
    The cells that can host the layer are its containing block always, moves or not, so nothing
@@ -941,15 +939,24 @@ table.diff-table.nowrap:not(.split) [data-move-overlay-lane] {
   left: 112px;
 }
 
-[data-move-overlay-lane] > [data-move-piece] {
-  pointer-events: auto;
-}
-
-/* Elbows, at the middle of the row's first line (20px lines): the box's two borders draw the
-   corner, and the whole box is the click target (MoveLaneCell: out → target, in → source). */
+/* Elbows, at the middle of the row's first line (20px lines): the box spans the corner, and its
+   two legs (MoveLaneCell) draw it: the run along the lane, and the turn to the block. Only the
+   legs and the arrowhead take the pointer (MoveLaneCell: out → target, in → source); the box's
+   empty corner is transparent to it, so it never covers another arrow's stroke crossing it. */
 [data-move-piece="out"],
 [data-move-piece="in"] {
+  pointer-events: none;
+}
+
+[data-move-leg],
+[data-move-piece="in"]::after {
+  pointer-events: auto;
   cursor: pointer;
+}
+
+[data-move-leg] {
+  position: absolute;
+  background: var(--move-frame);
 }
 
 /* An elbow turning right: every in, and unified's out (its source block is to the right too). */
@@ -957,14 +964,32 @@ table.diff-table.nowrap:not(.split) [data-move-overlay-lane] {
 :where(table.diff-table:not(.split)) [data-move-piece="out"] {
   left: var(--lane-x);
   right: 0;
-  border-left-width: 2px;
 }
 
 /* Split's out leaves the left side's block: it turns from the lane's left edge. */
 table.diff-table.split [data-move-piece="out"] {
   left: 0;
   width: calc(var(--lane-x) + 2px);
-  border-right-width: 2px;
+}
+
+/* The run: on the lane, at the box's left edge (or split's out's right edge). */
+[data-move-leg="run"] {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+}
+
+table.diff-table.split [data-move-piece="out"] > [data-move-leg="run"] {
+  left: auto;
+  right: 0;
+}
+
+/* The turn: across the box, on the row's middle. */
+[data-move-leg="turn"] {
+  left: 0;
+  right: 0;
+  height: 2px;
 }
 
 /* The run comes from above… */
@@ -972,7 +997,11 @@ table.diff-table.split [data-move-piece="out"] {
 [data-move-piece="out"][data-dir="up"] {
   top: 0;
   height: 11px;
-  border-bottom-width: 2px;
+}
+
+[data-move-piece="in"][data-dir="down"] > [data-move-leg="turn"],
+[data-move-piece="out"][data-dir="up"] > [data-move-leg="turn"] {
+  bottom: 0;
 }
 
 /* …or from below. */
@@ -980,7 +1009,11 @@ table.diff-table.split [data-move-piece="out"] {
 [data-move-piece="out"][data-dir="down"] {
   top: 9px;
   bottom: 0;
-  border-top-width: 2px;
+}
+
+[data-move-piece="in"][data-dir="up"] > [data-move-leg="turn"],
+[data-move-piece="out"][data-dir="down"] > [data-move-leg="turn"] {
+  top: 0;
 }
 
 /* Split view pairs a move's two ends on one row (two functions swapping places): the arrow runs
@@ -1006,11 +1039,8 @@ table.diff-table.split [data-move-piece="out"] {
   border-bottom: 4px solid transparent;
 }
 
-[data-move-piece="in"][data-dir="up"]::after {
-  top: -5px;
-}
-
-/* Centred on the 2px line, which has no border of its own. */
+/* Centred on a turn or line that starts at the box's top. */
+[data-move-piece="in"][data-dir="up"]::after,
 [data-move-piece="straight"]::after {
   top: -3px;
 }

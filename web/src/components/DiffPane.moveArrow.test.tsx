@@ -173,15 +173,16 @@ describe("DiffPane move arrows", () => {
     expect(rule("[data-move-piece]")).toMatch(/--move-frame: var\(--accent\);/);
     expect(rule("[data-move-piece]")).not.toMatch(/color-mix/);
     expect(rule('[data-move-piece="through"]')).toMatch(/width: 2px;/);
-    expect(
-      rule('[data-move-piece="in"],\n:where(table.diff-table:not(.split)) [data-move-piece="out"]'),
-    ).toMatch(/border-left-width: 2px;/);
+    // An elbow draws (and takes the pointer) only with its two 2px legs, never its box.
+    expect(rule('[data-move-leg="run"]')).toMatch(/width: 2px;/);
+    expect(rule('[data-move-leg="turn"]')).toMatch(/height: 2px;/);
     expect(rule("[data-move-piece]")).toMatch(/--lane-x: 9px;/);
     expect(rule('[data-move-piece][data-lane="1"]')).toMatch(/--lane-x: 5px;/);
     expect(rule('[data-move-piece][data-lane="2"]')).toMatch(/--lane-x: 1px;/);
     expect(css).not.toMatch(/data-move-stub/);
     // Full-width rows: a layer above the cards (annotation cards sit at z-index 3), transparent
-    // to clicks except on its strokes, whose lane strip is MOVE_LANE_WIDTH wide at --move-lane-x
+    // to the pointer strokes included (the browser test clicks through one), whose lane strip is
+    // MOVE_LANE_WIDTH wide at --move-lane-x
     // and sticks with the line rows' lane cells (both gutters) in nowrap unified.
     // The cells that can host the layer are its containing block statically, never through
     // :has() (every td on the hot path, and it would flip the cell's positioning as moves arrive).
@@ -194,7 +195,7 @@ describe("DiffPane move arrows", () => {
     expect(Number(/z-index: (\d+)/.exec(overlay)![1])).toBeGreaterThan(cardZ);
     expect(overlay).toMatch(/position: absolute;\s*inset: 0;/);
     expect(overlay).toMatch(/pointer-events: none;/);
-    expect(rule("[data-move-overlay-lane] > [data-move-piece]")).toMatch(/pointer-events: auto;/);
+    expect(css).not.toMatch(/data-move-overlay[^{]*\{[^}]*pointer-events: auto/);
     const strip = rule("[data-move-overlay-lane]");
     expect(strip).toMatch(new RegExp(`width: ${MOVE_LANE_WIDTH}px;`));
     expect(strip).toMatch(/height: 100%;\s*margin-left: var\(--move-lane-x/);

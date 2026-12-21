@@ -120,7 +120,11 @@ const pieceSpan = (piece: LanePiece): ReactNode => {
           data-lane={piece.lane}
           data-move-key={piece.key}
           data-move-id={piece.move}
-        />
+        >
+          {/* The elbow's two strokes: only they take the pointer, never the box's empty corner. */}
+          <span data-move-leg="run" />
+          <span data-move-leg="turn" />
+        </span>
       );
   }
 };
@@ -174,7 +178,8 @@ export const MoveLaneAcross = ({ boundary }: { boundary: number }): ReactNode =>
  * The runs passing a row that spans the whole table (unified comment, marker and annotation rows;
  * split annotations), at `boundary`. Hunk headers draw none: they are sticky, so the arrow passes
  * under them. It renders inside the row's one cell, only when a run crosses there: a layer over
- * the cell (above cards and text, transparent to clicks but on the strokes) whose lane strip sits
+ * the cell (above cards and text, wholly transparent to the pointer, so the row's controls keep
+ * their clicks even under a stroke) whose lane strip sits
  * at var(--move-lane-x) and, in nowrap unified, sticks where the line rows' lane cells stick, so
  * the arrow stays aligned under horizontal scroll with nothing measured (diff-canvas.css).
  */
