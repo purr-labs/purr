@@ -143,3 +143,11 @@ export const codeCellAt = (side: "LEFT" | "RIGHT", n: number): Element => {
   if (!cell) throw new Error(`no code cell for ${side}:${n}`);
   return cell;
 };
+
+/**
+ * Whether hover pairing currently lights `el`: the pane's hover rule (useMoveHoverPairing) gives it
+ * `--move-hover: 1`, which diff-canvas.css draws the hovered state from. jsdom cascades `<style>`
+ * rules into getComputedStyle, so this reads the real rule rather than a hook-internal mark.
+ */
+export const isMoveHovered = (el: Element): boolean =>
+  getComputedStyle(el).getPropertyValue("--move-hover").trim() === "1";

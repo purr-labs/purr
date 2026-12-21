@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useId,
   type MouseEventHandler,
   type ReactNode,
   type RefObject,
@@ -1331,14 +1332,26 @@ export const useMoveFrameAttrs = (line: DiffLine | null | undefined): MoveFrameA
 };
 
 /**
- * Hovering one end of a moved block lights the same block's other end: sets `data-move-hover` on
- * every element under `root` that shares the hovered cell's `data-move-key`. DOM writes from one
- * delegated listener, never React state.
+ * Hovering one end of a moved block lights the same block's other end, and anything else carrying
+ * the hovered `data-move-key` under `root` (frames now, any later keyed element too).
+ *
+ * Driven by one stylesheet rule this pane owns, not per-element writes: on each move transition
+ * the rule's text is set to `[data-move-pane="<pane>"] [data-move-key="<key>"] { --move-hover: 1 }`
+ * (cleared on leave), and diff-canvas.css draws the hovered state from `--move-hover`. That is
+ * O(1) work per transition however large the pane is (a folder pane mounts many sections), needs
+ * no registry of mounted elements, and an element that mounts later with the hovered key (the
+ * virtualizer bringing the other end into view) matches the rule the moment it appears. The
+ * `data-move-pane` scope keeps one pane's hover out of another pane showing the same move.
+ * Imperative from one delegated listener, never React state.
  */
 export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void => {
+  const pane = useId();
   useEffect(() => {
     const el = root.current;
     if (!el) return undefined;
+    el.setAttribute("data-move-pane", pane);
+    // Created on the first hover: a pane nobody hovers a move in adds nothing to the document.
+    let style: HTMLStyleElement | null = null;
     // The key currently lit. Tracked here, not read back from the DOM, so a hovered cell that
     // unmounts or changes key (no pointerout ever fires for it) is cleared on the next pointerover.
     let active: string | null = null;
@@ -1349,16 +1362,16 @@ export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void =
     const clear = (): void => {
       if (active === null) return;
       active = null;
-      for (const node of el.querySelectorAll("[data-move-hover]")) {
-        node.removeAttribute("data-move-hover");
-      }
+      if (style) style.textContent = "";
     };
     const light = (key: string): void => {
-      clear();
       active = key;
-      for (const node of el.querySelectorAll(`[data-move-key="${CSS.escape(key)}"]`)) {
-        node.setAttribute("data-move-hover", "");
+      if (!style) {
+        style = document.createElement("style");
+        style.setAttribute("data-move-hover-rule", pane);
+        document.head.append(style);
       }
+      style.textContent = `[data-move-pane="${CSS.escape(pane)}"] [data-move-key="${CSS.escape(key)}"] { --move-hover: 1; }`;
     };
     const onOver = (event: PointerEvent): void => {
       const key = keyOf(event.target);
@@ -1375,9 +1388,10 @@ export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void =
     return () => {
       el.removeEventListener("pointerover", onOver);
       el.removeEventListener("pointerout", onOut);
-      clear();
+      el.removeAttribute("data-move-pane");
+      style?.remove();
     };
-  }, [root]);
+  }, [root, pane]);
 };
 
 export function formatLimitedMessage(

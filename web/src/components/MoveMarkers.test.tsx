@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { useRef, type ReactNode, type RefObject } from "react";
@@ -22,6 +24,7 @@ import {
 } from "./MoveMarkers.tsx";
 import type { MoveCoverageInfo } from "../lib/moveReview.ts";
 import * as actions from "../actions.ts";
+import { isMoveHovered } from "../test/moveFixtures.tsx";
 
 const NO_FRAMES: MoveContextValue["fileMoves"]["frames"] = {
   source: new Map(),
@@ -1597,11 +1600,82 @@ describe("useMoveHoverPairing", () => {
     };
     render(<Harness />);
     fireEvent.pointerOver(screen.getByTestId("a"));
-    expect(screen.getByTestId("a").hasAttribute("data-move-hover")).toBe(true);
-    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(true);
-    expect(screen.getByTestId("c").hasAttribute("data-move-hover")).toBe(false);
+    expect(isMoveHovered(screen.getByTestId("a"))).toBe(true);
+    expect(isMoveHovered(screen.getByTestId("b"))).toBe(true);
+    expect(isMoveHovered(screen.getByTestId("c"))).toBe(false);
     fireEvent.pointerOut(screen.getByTestId("a"));
-    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(false);
+    expect(isMoveHovered(screen.getByTestId("b"))).toBe(false);
+  });
+
+  it("lights an element that mounts later with the hovered key (the virtualizer bringing in the other end)", () => {
+    const Harness = ({ showB }: { showB: boolean }) => {
+      const ref = useRef<HTMLDivElement>(null);
+      useMoveHoverPairing(ref);
+      return (
+        <div ref={ref}>
+          <span data-testid="a" data-move-key="k" />
+          {showB && <span data-testid="b" data-move-key="k" />}
+          {showB && <span data-testid="c" data-move-key="other" />}
+        </div>
+      );
+    };
+    const { rerender } = render(<Harness showB={false} />);
+    fireEvent.pointerOver(screen.getByTestId("a"));
+    rerender(<Harness showB />);
+    expect(isMoveHovered(screen.getByTestId("b"))).toBe(true);
+    expect(isMoveHovered(screen.getByTestId("c"))).toBe(false);
+  });
+
+  it("lights only the hovered pane's elements, not another pane showing the same move", () => {
+    const Pane = ({ id }: { id: string }) => {
+      const ref = useRef<HTMLDivElement>(null);
+      useMoveHoverPairing(ref);
+      return (
+        <div ref={ref}>
+          <span data-testid={`${id}-a`} data-move-key="k" />
+          <span data-testid={`${id}-b`} data-move-key="k" />
+        </div>
+      );
+    };
+    render(
+      <>
+        <Pane id="one" />
+        <Pane id="two" />
+      </>,
+    );
+    fireEvent.pointerOver(screen.getByTestId("one-a"));
+    expect(isMoveHovered(screen.getByTestId("one-b"))).toBe(true);
+    expect(isMoveHovered(screen.getByTestId("two-a"))).toBe(false);
+    expect(isMoveHovered(screen.getByTestId("two-b"))).toBe(false);
+  });
+
+  it("keeps a keyed element inside a lit one unlit unless it shares the key", () => {
+    // A keyed cell's lit state must not reach a differently keyed element inside it.
+    const css = readFileSync(join(dirname(__filename), "../styles/diff-canvas.css"), "utf8");
+    const reset = css.match(/^\[data-move-key\] \{\s*--move-hover: 0;\s*\}/m)?.[0];
+    expect(reset).toBeDefined();
+    const style = document.createElement("style");
+    style.textContent = reset!;
+    document.head.append(style);
+    try {
+      const Harness = () => {
+        const ref = useRef<HTMLDivElement>(null);
+        useMoveHoverPairing(ref);
+        return (
+          <div ref={ref}>
+            <span data-testid="outer" data-move-key="k">
+              <span data-testid="inner" data-move-key="other" />
+            </span>
+          </div>
+        );
+      };
+      render(<Harness />);
+      fireEvent.pointerOver(screen.getByTestId("outer"));
+      expect(isMoveHovered(screen.getByTestId("outer"))).toBe(true);
+      expect(isMoveHovered(screen.getByTestId("inner"))).toBe(false);
+    } finally {
+      style.remove();
+    }
   });
 
   it("clears a hover whose cell unmounted without a pointerout, on the next pointerover", () => {
@@ -1619,19 +1693,19 @@ describe("useMoveHoverPairing", () => {
     };
     const { rerender } = render(<Harness showA />);
     fireEvent.pointerOver(screen.getByTestId("a"));
-    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(true);
+    expect(isMoveHovered(screen.getByTestId("b"))).toBe(true);
     // The hovered cell goes away (re-render, view toggle): no pointerout ever fires for it.
     rerender(<Harness showA={false} />);
     fireEvent.pointerOver(screen.getByTestId("plain"));
-    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(false);
+    expect(isMoveHovered(screen.getByTestId("b"))).toBe(false);
 
     // Moving straight onto another move's cell also drops the stale mark.
     rerender(<Harness showA />);
     fireEvent.pointerOver(screen.getByTestId("a"));
     rerender(<Harness showA={false} />);
     fireEvent.pointerOver(screen.getByTestId("c"));
-    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(false);
-    expect(screen.getByTestId("c").hasAttribute("data-move-hover")).toBe(true);
+    expect(isMoveHovered(screen.getByTestId("b"))).toBe(false);
+    expect(isMoveHovered(screen.getByTestId("c"))).toBe(true);
   });
 
   it("clears the marks when the hook unmounts", () => {
@@ -1651,9 +1725,11 @@ describe("useMoveHoverPairing", () => {
     };
     const { rerender } = render(<Harness pairing />);
     fireEvent.pointerOver(screen.getByTestId("a"));
-    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(true);
+    expect(isMoveHovered(screen.getByTestId("b"))).toBe(true);
     rerender(<Harness pairing={false} />);
-    expect(screen.getByTestId("a").hasAttribute("data-move-hover")).toBe(false);
-    expect(screen.getByTestId("b").hasAttribute("data-move-hover")).toBe(false);
+    expect(isMoveHovered(screen.getByTestId("a"))).toBe(false);
+    expect(isMoveHovered(screen.getByTestId("b"))).toBe(false);
+    // The pane's rule goes with it: nothing is left in the document.
+    expect(document.querySelector("[data-move-hover-rule]")).toBeNull();
   });
 });

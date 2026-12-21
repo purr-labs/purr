@@ -7,6 +7,7 @@ import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { resetUi } from "../test/fixtures.tsx";
 import {
   codeCellAt,
+  isMoveHovered,
   MOVE_FIXTURE_PATH,
   numCellAt,
   numCellsOfRow,
@@ -72,7 +73,7 @@ describe("DiffPane moved-block frame", () => {
     // Hovering the second (otherwise empty) gutter cell pairs the ends too.
     const second = numCellsOfRow("LEFT", 10)[1]!;
     fireEvent.pointerOver(second);
-    expect(cellAt("RIGHT", 40, "code").hasAttribute("data-move-hover")).toBe(true);
+    expect(isMoveHovered(cellAt("RIGHT", 40, "code"))).toBe(true);
   });
 
   it("composes the frame with row bands in CSS instead of being overridden by them", () => {
@@ -84,16 +85,17 @@ describe("DiffPane moved-block frame", () => {
     expect(css).not.toMatch(/!important[^;]*move-frame/);
   });
 
-  it("hovering one end marks both ends with data-move-hover", () => {
+  it("hovering one end lights both ends, and leaving clears them", () => {
     renderDiffPaneWithMoves([sameFileMove], "split");
     const source = cellAt("LEFT", 10, "code");
     const target = cellAt("RIGHT", 40, "code");
     fireEvent.pointerOver(source);
-    expect(source.hasAttribute("data-move-hover")).toBe(true);
-    expect(target.hasAttribute("data-move-hover")).toBe(true);
+    expect(isMoveHovered(source)).toBe(true);
+    expect(isMoveHovered(target)).toBe(true);
+    expect(isMoveHovered(cellAt("RIGHT", 39, "code"))).toBe(false);
     fireEvent.pointerOut(source);
-    expect(source.hasAttribute("data-move-hover")).toBe(false);
-    expect(target.hasAttribute("data-move-hover")).toBe(false);
+    expect(isMoveHovered(source)).toBe(false);
+    expect(isMoveHovered(target)).toBe(false);
   });
 
   it("existing move tint classes are unchanged", () => {

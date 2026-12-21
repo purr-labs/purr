@@ -713,14 +713,16 @@ tr.moved-code-target-line td.num,
 /* ---------- Moved-block frame ----------
    Drawn from inset shadows only, so a late-arriving move never changes a row's height. The
    number cell holds the left edge and the code cell the right; top/bottom edges run on both.
-   Hovering either end (data-move-hover, set by useMoveHoverPairing) strengthens both. */
+   Hovering either end strengthens both: useMoveHoverPairing's pane rule sets --move-hover to 1
+   on every element carrying the hovered move's data-move-key. */
 
-td[data-move-key] {
-  --move-frame: color-mix(in srgb, var(--accent) 45%, transparent);
+/* Every keyed element starts at 0, so a keyed cell's 1 never reaches keyed elements inside it. */
+[data-move-key] {
+  --move-hover: 0;
 }
 
-td[data-move-key][data-move-hover] {
-  --move-frame: var(--accent);
+td[data-move-key] {
+  --move-frame: color-mix(in srgb, var(--accent) calc(45% + 55% * var(--move-hover)), transparent);
 }
 
 td.num[data-move-key] {
