@@ -2,7 +2,12 @@ import { createContext, useCallback, useContext, type MouseEvent, type ReactNode
 import type { CodeMove } from "@purr/api-types";
 import { jumpToMoveLocation } from "../actions.ts";
 import { isSplitClick } from "../lib/clicks.ts";
-import { EMPTY_LANES, type LanePiece, type LaneTable } from "../lib/moveLanes.ts";
+import {
+  EMPTY_LANES,
+  type LaneCrossing,
+  type LanePiece,
+  type LaneTable,
+} from "../lib/moveLanes.ts";
 import { moveFrameKey } from "../lib/moveFrames.ts";
 import { useMoveContext, type MoveFrameAttrs } from "./MoveMarkers.tsx";
 
@@ -20,16 +25,6 @@ import { useMoveContext, type MoveFrameAttrs } from "./MoveMarkers.tsx";
  * a row's index `k` always reads its own pieces. Provided by SplitRows/UnifiedRows; empty elsewhere.
  */
 export const MoveLanesContext = createContext<LaneTable>(EMPTY_LANES);
-
-/** `data-lane0="through-down"` … for the row's drawn pieces: lane i's kind and direction. */
-const laneAttrs = (pieces: readonly LanePiece[]): Record<string, string> | null => {
-  let attrs: Record<string, string> | null = null;
-  for (const piece of pieces) {
-    attrs ??= {};
-    attrs[`data-lane${piece.lane}`] = `${piece.kind}-${piece.dir}`;
-  }
-  return attrs;
-};
 
 /**
  * Clicking an arrow's elbow (its out or in piece) goes to the move's other end: out → target,
@@ -77,7 +72,7 @@ const DrawnLaneCell = ({
     [moves],
   );
   return (
-    <td data-move-lane="" aria-hidden="true" {...frame} {...laneAttrs(pieces)} onClick={onClick}>
+    <td data-move-lane="" aria-hidden="true" {...frame} onClick={onClick}>
       {pieces.map(pieceSpan)}
     </td>
   );
@@ -98,21 +93,15 @@ export const MoveLaneCell = ({ k, frame }: { k: number; frame?: MoveFrameAttrs }
   return <DrawnLaneCell pieces={pieces} moves={fileMoves.all} frame={frame} />;
 };
 
-/** The key of the arrow in `lane` crossing into row k (it has a piece on row k). */
-const acrossKey = (lanes: LaneTable, k: number, lane: number): string | undefined => {
-  for (const piece of lanes.pieces(k)) if (piece.lane === lane) return piece.key;
-  return undefined;
-};
-
-/** The vertical runs for the lanes crossing into display row k (`across(k)`). */
-const acrossRuns = (lanes: LaneTable, k: number, across: readonly number[]): ReactNode =>
-  across.map((lane) => (
+/** The vertical runs passing a spanning row (`across`), each keyed for hover pairing. */
+const crossingRuns = (runs: readonly LaneCrossing[]): ReactNode =>
+  runs.map(({ lane, key }) => (
     <span
       key={lane}
       aria-hidden="true"
       data-move-piece="through"
       data-lane={lane}
-      data-move-key={acrossKey(lanes, k, lane)}
+      data-move-key={key}
     />
   ));
 
@@ -121,12 +110,10 @@ const acrossRuns = (lanes: LaneTable, k: number, across: readonly number[]): Rea
  * placed just before display row k: it draws the lanes crossing there, so the arrow is unbroken.
  */
 export const MoveLaneAcross = ({ k }: { k: number }): ReactNode => {
-  const lanes = useContext(MoveLanesContext);
-  const across = lanes.across(k);
-  if (across.length === 0) return <td data-move-lane="" aria-hidden="true" />;
+  const runs = useContext(MoveLanesContext).across(k);
   return (
-    <td data-move-lane="" aria-hidden="true" data-lanes-across={across.join(" ")}>
-      {acrossRuns(lanes, k, across)}
+    <td data-move-lane="" aria-hidden="true">
+      {crossingRuns(runs)}
     </td>
   );
 };
@@ -140,12 +127,11 @@ export const MoveLaneAcross = ({ k }: { k: number }): ReactNode => {
  * nothing measured (diff-canvas.css).
  */
 export const LanesOverlay = ({ k }: { k: number }): ReactNode => {
-  const lanes = useContext(MoveLanesContext);
-  const across = lanes.across(k);
-  if (across.length === 0) return null;
+  const runs = useContext(MoveLanesContext).across(k);
+  if (runs.length === 0) return null;
   return (
-    <span data-move-overlay="" data-lanes-across={across.join(" ")} aria-hidden="true">
-      <span data-move-overlay-lane="">{acrossRuns(lanes, k, across)}</span>
+    <span data-move-overlay="" aria-hidden="true">
+      <span data-move-overlay-lane="">{crossingRuns(runs)}</span>
     </span>
   );
 };

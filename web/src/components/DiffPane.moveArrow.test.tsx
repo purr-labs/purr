@@ -41,6 +41,13 @@ import {
   diffAt,
 } from "../test/fixtures.tsx";
 
+/** The arrow pieces under `root`, in document order, as `kind[-dir]@lane`. */
+const drawn = (root: ParentNode | null): string[] =>
+  [...(root?.querySelectorAll("[data-move-piece]") ?? [])].map((piece) => {
+    const dir = piece.getAttribute("data-dir");
+    return `${piece.getAttribute("data-move-piece")}${dir ? `-${dir}` : ""}@${piece.getAttribute("data-lane")}`;
+  });
+
 const cellAt = (side: "LEFT" | "RIGHT", n: number, kind: "num" | "code"): Element => {
   const num = document.querySelector(`td.num[data-line-key="${side}:${n}"]`);
   if (kind === "num") return num!;
@@ -197,20 +204,20 @@ describe("DiffPane move arrows", () => {
 
   it("split view: every row between the ends carries a through piece in lane 0, and the hunk header between them draws none", () => {
     renderDiffPaneWithMoves([sameFileMove], "split");
-    expect(laneOf("LEFT", 11).getAttribute("data-lane0")).toBe("out-down");
+    expect(drawn(laneOf("LEFT", 11))).toEqual(["out-down@0"]);
     for (const [side, n] of between) {
-      expect(laneOf(side, n).getAttribute("data-lane0"), `${side}:${n}`).toBe("through-down");
+      expect(drawn(laneOf(side, n)), `${side}:${n}`).toEqual(["through-down@0"]);
     }
-    expect(laneOf("RIGHT", 41).getAttribute("data-lane0")).toBe("in-down");
-    expect(laneOf("LEFT", 10).hasAttribute("data-lane0")).toBe(false);
-    expect(laneOf("RIGHT", 42).hasAttribute("data-lane0")).toBe(false);
+    expect(drawn(laneOf("RIGHT", 41))).toEqual(["in-down@0"]);
+    expect(drawn(laneOf("LEFT", 10))).toEqual([]);
+    expect(drawn(laneOf("RIGHT", 42))).toEqual([]);
     // The second hunk's header sits between the ends, but it is sticky: a stroke on it would
     // hang loose while it is stuck, so the arrow passes under it and the header draws nothing.
     const head = hunkHeadRow(/@@ -39,2 \+38,6 @@/);
     expect(head.querySelectorAll(":scope > td")).toHaveLength(1);
     expect(head.querySelector("[data-move-overlay], [data-move-piece]")).toBeNull();
     // The first hunk's header is above both ends: nothing crosses it either.
-    expect(hunkHeadRow(/@@ -9,5 \+9,2 @@/).querySelector("[data-lanes-across]")).toBeNull();
+    expect(drawn(hunkHeadRow(/@@ -9,5 \+9,2 @@/))).toEqual([]);
   });
 
   it.each(["split", "unified"] as const)(
@@ -226,29 +233,27 @@ describe("DiffPane move arrows", () => {
       // The target's banner sits above its first row (k7), between the ends.
       const banner = document.querySelector('tr[data-move-marker-row] [data-move-role="target"]')!;
       const bannerLane = laneIn(banner.closest("tr")!);
-      expect(bannerLane?.getAttribute("data-lanes-across")).toBe("0");
-      expect(bannerLane?.querySelector('[data-move-piece="through"]')).not.toBeNull();
+      expect(drawn(bannerLane)).toEqual(["through@0"]);
       // A composer under new line 39 (k6) precedes k7.
       act(() => openComposer("RIGHT", 39, "src/widget.ts"));
       const composerRow = document.querySelector("tr textarea")!.closest("tr")!;
       if (view === "unified") expect(composerRow.querySelectorAll(":scope > td")).toHaveLength(1);
       const composerLane = laneIn(composerRow);
-      expect(composerLane?.getAttribute("data-lanes-across")).toBe("0");
-      expect(composerLane?.querySelector('[data-move-piece="through"]')).not.toBeNull();
+      expect(drawn(composerLane)).toEqual(["through@0"]);
       // A row under a line precedes the next display row: under the out row (k2) the arrow is
       // already running; under the in row (k8) it has ended.
       const composerLaneUnder = (side: "LEFT" | "RIGHT", n: number) => {
         act(() => openComposer(side, n, "src/widget.ts"));
         return document.querySelector("tr textarea")!.closest("tr")!;
       };
-      expect(laneIn(composerLaneUnder("LEFT", 11))?.getAttribute("data-lanes-across")).toBe("0");
-      expect(composerLaneUnder("RIGHT", 41).querySelector("[data-lanes-across]")).toBeNull();
+      expect(drawn(laneIn(composerLaneUnder("LEFT", 11)))).toEqual(["through@0"]);
+      expect(drawn(composerLaneUnder("RIGHT", 41))).toEqual([]);
     },
   );
 
   it("unified view draws the same arrow in its lane column", () => {
     renderDiffPaneWithMoves([sameFileMove], "unified");
-    expect(laneOf("LEFT", 11).getAttribute("data-lane0")).toBe("out-down");
+    expect(drawn(laneOf("LEFT", 11))).toEqual(["out-down@0"]);
     // A unified context row's number cells answer to its new line.
     const unifiedBetween: [side: "LEFT" | "RIGHT", n: number][] = [
       ["LEFT", 12],
@@ -258,9 +263,9 @@ describe("DiffPane move arrows", () => {
       ["RIGHT", 40],
     ];
     for (const [side, n] of unifiedBetween) {
-      expect(laneOf(side, n).getAttribute("data-lane0"), `${side}:${n}`).toBe("through-down");
+      expect(drawn(laneOf(side, n)), `${side}:${n}`).toEqual(["through-down@0"]);
     }
-    expect(laneOf("RIGHT", 41).getAttribute("data-lane0")).toBe("in-down");
+    expect(drawn(laneOf("RIGHT", 41))).toEqual(["in-down@0"]);
     // The lane sits between the gutters and the code.
     const row = cellAt("LEFT", 12, "num").closest("tr")!;
     const cells = [...row.children];
@@ -279,7 +284,7 @@ describe("DiffPane move arrows", () => {
     renderDiffPaneWithMoves([otherFileMove], "split");
     expect(document.querySelector("[data-move-piece], [data-move-stub]")).toBeNull();
     expect(laneOf("LEFT", 11).querySelector("button")).toBeNull();
-    expect(document.querySelector("[data-lanes-across]")).toBeNull();
+    expect(drawn(document.body)).toEqual([]);
   });
 
   it("hovering the arrow's lane cell lights both ends' frames", () => {
@@ -382,18 +387,18 @@ describe("DiffPane move arrows", () => {
       await screen.findAllByText("L2");
       try {
         // The arrow leaves the source block's middle row and enters the target's.
-        expect(laneOf("LEFT", 11).getAttribute("data-lane0")).toBe("out-down");
-        expect(laneOf("RIGHT", 41).getAttribute("data-lane0")).toBe("in-down");
+        expect(drawn(laneOf("LEFT", 11))).toEqual(["out-down@0"]);
+        expect(drawn(laneOf("RIGHT", 41))).toEqual(["in-down@0"]);
         // The context row after the source (old 13, new 10); unified numbers it by its new line.
         const after = view === "split" ? laneOf("LEFT", 13) : laneOf("RIGHT", 10);
-        expect(after.getAttribute("data-lane0")).toBe("through-down");
+        expect(drawn(after)).toEqual(["through-down@0"]);
         // Nothing lands on the spliced rows above, or on the ends' other rows.
         for (const n of [1, 2, 3, 4, 5]) {
           const lane = laneOf("RIGHT", n);
-          expect(lane.hasAttribute("data-lane0"), `RIGHT:${n}`).toBe(false);
+          expect(drawn(lane), `RIGHT:${n}`).toEqual([]);
         }
-        expect(laneOf("LEFT", 10).hasAttribute("data-lane0")).toBe(false);
-        expect(laneOf("RIGHT", 42).hasAttribute("data-lane0")).toBe(false);
+        expect(drawn(laneOf("LEFT", 10))).toEqual([]);
+        expect(drawn(laneOf("RIGHT", 42))).toEqual([]);
       } finally {
         vi.unstubAllGlobals();
       }

@@ -60,7 +60,7 @@ describe("MoveLaneCell", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders out/through/in pieces as data-lane attributes for row k", () => {
+  it("renders row k's out/through/in pieces as keyed spans", () => {
     const expected: [number, string | null][] = [
       [0, null],
       [1, "out-down"],
@@ -71,10 +71,14 @@ describe("MoveLaneCell", () => {
     ];
     for (const [k, value] of expected) {
       const lane = laneAt(k, [sameFile]);
-      expect(lane.getAttribute("data-lane0"), `row ${k}`).toBe(value);
-      const piece = lane.querySelector("[data-move-piece]");
+      const pieces = [...lane.querySelectorAll("[data-move-piece]")];
+      expect(pieces, `row ${k}`).toHaveLength(value === null ? 0 : 1);
+      const piece = pieces[0];
       expect(piece?.getAttribute("data-move-key") ?? null).toBe(value === null ? null : "m");
-      expect(piece?.getAttribute("data-move-piece") ?? null).toBe(value?.split("-")[0] ?? null);
+      expect(
+        piece ? `${piece.getAttribute("data-move-piece")}-${piece.getAttribute("data-dir")}` : null,
+      ).toBe(value);
+      expect(piece?.getAttribute("data-lane") ?? null).toBe(value === null ? null : "0");
       // Arrows are decoration: hidden from assistive tech.
       expect(lane.getAttribute("aria-hidden")).toBe("true");
       cleanup();

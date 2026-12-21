@@ -823,10 +823,10 @@ describe("a move arrow passing an annotation row", () => {
       });
       const cell = screen.getByText("SyntaxError").closest("td")!;
       const overlay = cell.querySelector(":scope > [data-move-overlay]");
-      expect(overlay?.getAttribute("data-lanes-across")).toBe("0");
-      expect(
-        overlay?.querySelector('[data-move-piece="through"]')?.getAttribute("data-move-key"),
-      ).toBe("m-arrow");
+      const runs = [...(overlay?.querySelectorAll("[data-move-piece]") ?? [])];
+      expect(runs.map((run) => run.getAttribute("data-move-piece"))).toEqual(["through"]);
+      expect(runs[0]?.getAttribute("data-lane")).toBe("0");
+      expect(runs[0]?.getAttribute("data-move-key")).toBe("m-arrow");
       // The card stays a plain child of the cell, beside (not inside) the layer.
       expect(overlay?.contains(screen.getByText("SyntaxError"))).toBe(false);
     },

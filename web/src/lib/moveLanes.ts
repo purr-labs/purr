@@ -13,11 +13,17 @@ export type LanePiece = {
   key: string;
 };
 
+/** An arrow's run past a row that spans the table there: its lane and its move's key. */
+export type LaneCrossing = { lane: number; key: string };
+
 export type LaneTable = {
   /** Pieces on display row `row` (an index into the flat row list across all hunks). */
   pieces: (row: number) => readonly LanePiece[];
-  /** Lanes whose line passes `boundary`, between display rows boundary-1 and boundary: what a spanning row there draws. */
-  across: (boundary: number) => readonly number[];
+  /**
+   * The runs passing `boundary`, between display rows boundary-1 and boundary, by lane: what a
+   * row spanning the table there draws.
+   */
+  across: (boundary: number) => readonly LaneCrossing[];
 };
 
 const NONE: readonly never[] = Object.freeze([]);
@@ -122,7 +128,7 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
   const lanes = assignLanes(arrows, MAX_MOVE_LANES);
 
   const pieces = new Map<number, LanePiece[]>();
-  const crossing = new Map<number, Set<number>>();
+  const crossing = new Map<number, Map<number, string>>();
   // A group's pairs share a key and lane, so where they overlap (a shared source row, the run
   // down to the nearer target) they would draw the same piece twice: keep the first.
   const placed = new Set<string>();
@@ -145,19 +151,22 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
     const hi = Math.max(from, to);
     for (let row = lo + 1; row < hi; row++) place(row, { lane, kind: "through", dir, key });
     for (let boundary = lo + 1; boundary <= hi; boundary++) {
+      // Keys in one lane never overlap (`assignLanes`), so a lane crosses for one key.
       const at = crossing.get(boundary);
-      if (at) at.add(lane);
-      else crossing.set(boundary, new Set([lane]));
+      if (at) at.set(lane, key);
+      else crossing.set(boundary, new Map([[lane, key]]));
     }
   }
 
   for (const row of pieces.values()) row.sort((a, b) => a.lane - b.lane);
-  const across = new Map<number, readonly number[]>();
-  for (const [boundary, at] of crossing)
+  const across = new Map<number, readonly LaneCrossing[]>();
+  for (const [boundary, at] of crossing) {
+    const runs = [...at].map(([lane, key]) => ({ lane, key }));
     across.set(
       boundary,
-      [...at].toSorted((a, b) => a - b),
+      runs.toSorted((a, b) => a.lane - b.lane),
     );
+  }
   return {
     pieces: (row) => pieces.get(row) ?? NONE,
     across: (boundary) => across.get(boundary) ?? NONE,

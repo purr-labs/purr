@@ -106,7 +106,11 @@ describe("buildLaneTable", () => {
       ["m3", 1],
       ["m2", 2],
     ]);
-    expect(t.across(5)).toEqual([0, 1, 2]);
+    expect(t.across(5)).toEqual([
+      { lane: 0, key: "m4" },
+      { lane: 1, key: "m3" },
+      { lane: 2, key: "m2" },
+    ]);
   });
 
   it("gives a group's pairs one lane", () => {
@@ -121,7 +125,7 @@ describe("buildLaneTable", () => {
     );
     expect(new Set(lanes.map(([, l]) => l))).toEqual(new Set([0]));
     expect(new Set(lanes.map(([key]) => key))).toEqual(new Set(["g"]));
-    expect(t.across(2)).toEqual([0]);
+    expect(t.across(2)).toEqual([{ lane: 0, key: "g" }]);
   });
 
   it("draws a group's shared stretch once: no row repeats a piece", () => {
@@ -173,13 +177,13 @@ describe("buildLaneTable", () => {
     for (let k = 0; k < 5; k++) expect(t.pieces(k)).toEqual([]);
   });
 
-  it("across(k) lists lanes passing between rows k-1 and k, and nothing outside the span", () => {
+  it("across(b) lists the runs passing between rows b-1 and b, and nothing outside the span", () => {
     const rows = rowsWith(10, { 2: 20 }, { 7: 70 });
     const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70])]);
     expect(t.across(0)).toEqual([]);
     expect(t.across(2)).toEqual([]);
-    expect(t.across(3)).toEqual([0]);
-    expect(t.across(7)).toEqual([0]);
+    expect(t.across(3)).toEqual([{ lane: 0, key: "m" }]);
+    expect(t.across(7)).toEqual([{ lane: 0, key: "m" }]);
     expect(t.across(8)).toEqual([]);
     expect(t.across(10)).toEqual([]);
   });
