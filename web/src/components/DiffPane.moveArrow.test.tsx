@@ -189,12 +189,21 @@ describe("DiffPane move arrows", () => {
   it.each(["split", "unified"] as const)(
     "%s view: moves arriving without a same-file move leave the table unrendered (only the lanes read them)",
     async (view) => {
+      estimated.rows = 0;
       const { client } = renderDiffPaneWithMoves([], view);
       expect(estimated.rows, "the table estimates its rows").toBeGreaterThan(0);
-      // The pane's own first-render follow-ups (its reading place, thread placements) settle first.
-      await act(async () => {
-        await new Promise((settled) => setTimeout(settled, 50));
-      });
+      // The pane's own first-render follow-ups (its reading place, thread placements) settle first:
+      // wait until a few turns pass with no new estimate, rather than a fixed delay a busy worker
+      // could outrun.
+      let quietTurns = 0;
+      for (let turn = 0; turn < 200 && quietTurns < 5; turn++) {
+        const before = estimated.rows;
+        await act(async () => {
+          await new Promise((settled) => setTimeout(settled, 10));
+        });
+        quietTurns = estimated.rows === before ? quietTurns + 1 : 0;
+      }
+      expect(quietTurns, "the pane settled").toBe(5);
       estimated.rows = 0;
       act(() => {
         setMovesFor(client, [otherFileMove]);
