@@ -776,7 +776,7 @@ describe("DiffPane CI check annotations rendering", () => {
 
 describe("a move arrow passing an annotation row", () => {
   it.each(["unified", "split"] as const)(
-    "draws the lanes crossing it in a layer above the card (%s)",
+    "split draws the lanes crossing it in a layer above the card; unified passes under it (%s)",
     (view) => {
       resetUi({
         pr: fixtureRef,
@@ -822,6 +822,15 @@ describe("a move arrow passing an annotation row", () => {
         moves: [move],
       });
       const cell = screen.getByText("SyntaxError").closest("td")!;
+      // The arrow is drawn: the rows between its ends carry it.
+      expect(document.querySelectorAll('[data-move-piece="out"]')).toHaveLength(1);
+      if (view === "unified") {
+        // Unified: the arrow passes under the full-width row, so no stroke crosses its text.
+        expect(
+          cell.closest("tr")!.querySelector("[data-move-overlay], [data-move-piece]"),
+        ).toBeNull();
+        return;
+      }
       const overlay = cell.querySelector(":scope > [data-move-overlay]");
       const runs = [...(overlay?.querySelectorAll("[data-move-piece]") ?? [])];
       expect(runs.map((run) => run.getAttribute("data-move-piece"))).toEqual(["through"]);

@@ -6,8 +6,16 @@
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
-import type { CodeMove, DiffFile, DiffLine, ReviewPayload, SessionPayload } from "@purr/api-types";
+import type {
+  CheckAnnotationsPayload,
+  CodeMove,
+  DiffFile,
+  DiffLine,
+  ReviewPayload,
+  SessionPayload,
+} from "@purr/api-types";
 import {
+  checkAnnotationsKey,
   diffKey,
   movedSinceReviewKey,
   movesKey,
@@ -78,7 +86,8 @@ export const sameFileMove: CodeMove = {
 
 /**
  * Renders `<DiffPane />` on `file` (`moveDiffFile` by default, at its path) in `view`, with
- * `moves` as the scope's moves; `ui` overrides more of the store (wrap, the blame gutter).
+ * `moves` as the scope's moves; `ui` overrides more of the store (wrap, the blame gutter), and
+ * `annotations` (shown) are the scope's CI check annotations.
  * `client` holds the pane's queries, so a test can deliver moves late with `setMovesFor`.
  */
 export const renderDiffPaneWithMoves = (
@@ -89,11 +98,13 @@ export const renderDiffPaneWithMoves = (
     session = makeSession(),
     review = emptyReview,
     ui = {},
+    annotations,
   }: {
     file?: DiffFile;
     session?: SessionPayload;
     review?: ReviewPayload;
     ui?: Partial<Pick<UiState, "wrap" | "blameGutterOpen">>;
+    annotations?: CheckAnnotationsPayload;
   } = {},
 ): RenderResult & { client: QueryClient } => {
   const path = file.path ?? MOVE_FIXTURE_PATH;
@@ -105,6 +116,7 @@ export const renderDiffPaneWithMoves = (
     booted: true,
     view,
     blameGutterOpen: false,
+    ...(annotations ? { pr: fixtureRef, routeSettled: true, showCiAnnotations: true } : {}),
     ...ui,
   });
   const client = new QueryClient({
@@ -116,6 +128,8 @@ export const renderDiffPaneWithMoves = (
     c.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
   }
   setMovesFor(client, moves, session);
+  if (annotations)
+    client.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), annotations);
   client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
     moves: [],
     pending: false,

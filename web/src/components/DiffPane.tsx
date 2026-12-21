@@ -2214,17 +2214,13 @@ const holdInView = (
 const ThreadsRow = ({
   threads,
   columns,
-  laneBoundary,
 }: {
   threads: ReviewThreadPayload[];
   columns: number;
-  /** The lane boundary the row sits at (`MoveLaneCell.tsx`): the arrows crossing there are drawn over it. */
-  laneBoundary?: number;
 }): ReactNode =>
   threads.length === 0 ? null : (
     <PlaceRow className="comment-row">
       <td colSpan={columns}>
-        {laneBoundary !== undefined && <LanesOverlay boundary={laneBoundary} />}
         {threads.map((thread) => (
           <ThreadCard key={thread.id} thread={thread} />
         ))}
@@ -2349,7 +2345,10 @@ const AnnotationRows = ({
 }: {
   annotations: readonly PlacedAnnotationItem[];
   columns: number;
-  /** The lane boundary the row sits at (`MoveLaneCell.tsx`): the arrows crossing there are drawn over it. */
+  /**
+   * Split only: the lane boundary the row sits at (`MoveLaneCell.tsx`), whose arrows it draws over
+   * itself. Unified passes none: there the arrows pass under every full-width row.
+   */
   laneBoundary?: number;
 }): ReactNode =>
   annotations.length === 0 ? null : (
@@ -2712,14 +2711,11 @@ const LineDraftRows = ({
   filePath,
   openKey,
   columns,
-  laneBoundary,
 }: {
   drafts: readonly PlacedLineDraft[];
   filePath: string;
   openKey: string | null;
   columns: number;
-  /** The lane boundary the row sits at (`MoveLaneCell.tsx`): the arrows crossing there are drawn over it. */
-  laneBoundary?: number;
 }): ReactNode => {
   const visible = openKey ? drafts.filter((d) => d.draft.key !== openKey) : drafts;
   if (visible.length === 0) return null;
@@ -2728,7 +2724,6 @@ const LineDraftRows = ({
       {visible.map((placed) => (
         <PlaceRow key={placed.draft.key} className="comment-row">
           <td colSpan={columns}>
-            {laneBoundary !== undefined && <LanesOverlay boundary={laneBoundary} />}
             <LineDraftBanner placed={placed} filePath={filePath} />
           </td>
         </PlaceRow>
@@ -2741,16 +2736,12 @@ const LineDraftRows = ({
 const ComposerRow = ({
   target,
   columns,
-  laneBoundary,
 }: {
   target: ComposerTarget;
   columns: number;
-  /** The lane boundary the row sits at (`MoveLaneCell.tsx`): the arrows crossing there are drawn over it. */
-  laneBoundary?: number;
 }): ReactNode => (
   <PlaceRow className="comment-row composer">
     <td colSpan={columns}>
-      {laneBoundary !== undefined && <LanesOverlay boundary={laneBoundary} />}
       <Composer target={target} />
     </td>
   </PlaceRow>
@@ -4850,16 +4841,12 @@ const NoteChips = ({
 const NoteFormRow = ({
   target,
   columns,
-  laneBoundary,
 }: {
   target: NoteFormTarget;
   columns: number;
-  /** The lane boundary the row sits at (`MoveLaneCell.tsx`): the arrows crossing there are drawn over it. */
-  laneBoundary?: number;
 }): ReactNode => (
   <PlaceRow className="comment-row composer">
     <td colSpan={columns}>
-      {laneBoundary !== undefined && <LanesOverlay boundary={laneBoundary} />}
       <NoteForm target={target} />
     </td>
   </PlaceRow>
@@ -5895,8 +5882,6 @@ const UnifiedRow = memo(function UnifiedRow({
   const marksKey = useUi((s) => diffCellMarksKey(s, pane, path, side, number, line.text));
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const totalCols = unifiedColumnLayout(blameGutterOpen, Boolean(oneSided), moveLane).length;
-  // The rows under this line sit at the boundary before the next display row.
-  const boundaryBelow = moveLane ? displayRow + 1 : undefined;
   const isFolded = Boolean(fold && fold.folded !== false);
   const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
   // A unified context row stands for BOTH sides of the line: existing
@@ -6119,11 +6104,7 @@ const UnifiedRow = memo(function UnifiedRow({
 
   return (
     <>
-      <MoveUI.UnifiedMoveMarkers
-        line={line}
-        columns={totalCols}
-        laneBoundary={moveLane ? displayRow : undefined}
-      />
+      <MoveUI.UnifiedMoveMarkers line={line} columns={totalCols} />
       <tr
         className={`${line.type}${moveClass}${isFolded ? " symbol-fold-row" : ""} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}${inDraftRange ? " draft-range" : ""}`}
         data-left-key={leftKey ?? undefined}
@@ -6259,31 +6240,20 @@ const UnifiedRow = memo(function UnifiedRow({
           </div>
         </td>
       </tr>
-      {composer && (
-        <ComposerRow target={composer} columns={totalCols} laneBoundary={boundaryBelow} />
-      )}
+      {composer && <ComposerRow target={composer} columns={totalCols} />}
       {rowDrafts.length > 0 && (
         <LineDraftRows
           drafts={rowDrafts}
           filePath={path}
           openKey={openComposerKey}
           columns={totalCols}
-          laneBoundary={boundaryBelow}
         />
       )}
       {noteFormTarget && (
-        <NoteFormRow
-          target={{ ...noteFormTarget, path, panelId }}
-          columns={totalCols}
-          laneBoundary={boundaryBelow}
-        />
+        <NoteFormRow target={{ ...noteFormTarget, path, panelId }} columns={totalCols} />
       )}
-      <ThreadsRow threads={threads} columns={totalCols} laneBoundary={boundaryBelow} />
-      <AnnotationRows
-        annotations={rowAnnotations.items}
-        columns={totalCols}
-        laneBoundary={boundaryBelow}
-      />
+      <ThreadsRow threads={threads} columns={totalCols} />
+      <AnnotationRows annotations={rowAnnotations.items} columns={totalCols} />
     </>
   );
 });
@@ -7632,12 +7602,6 @@ const unifiedFixedWidth = (columns: readonly UnifiedColumn[]): number => {
   return fixed;
 };
 
-/** The move lane's left edge in a two-sided unified table, in px: the fixed columns ahead of it. */
-const unifiedMoveLaneX = (blameOpen: boolean): number => {
-  const layout = unifiedColumnLayout(blameOpen, false, true);
-  return unifiedFixedWidth(layout.slice(0, layout.indexOf("lane")));
-};
-
 /** The move lane's left edge in a split table, in px: the left side's fixed columns and its code. */
 const splitMoveLaneX = (geometry: { fixed: number; left: number }): number =>
   geometry.fixed + geometry.left;
@@ -8336,17 +8300,14 @@ const useDiffTableGeometry = ({
     splitContentWidths,
   );
 
-  // The move lane's left edge (see `--move-lane-x` on the wrap), as React
+  // Split's move lane left edge (see `--move-lane-x` on the wrap), as React
   // renders it; `paintSplitWidth` repaints it per resize frame in between.
   // Unmeasured split has no px edge yet: the first measurement paints it.
+  // Unified has none: no row there draws over the lane (`LanesOverlay`).
   const moveLaneX =
-    effective === "split"
-      ? tableWidthPx !== null
-        ? splitMoveLaneX(splitGeometry(tableWidthPx, splitRatio, blameGutterOpen))
-        : null
-      : oneSided
-        ? null
-        : unifiedMoveLaneX(blameGutterOpen);
+    effective === "split" && tableWidthPx !== null
+      ? splitMoveLaneX(splitGeometry(tableWidthPx, splitRatio, blameGutterOpen))
+      : null;
 
   const setCombinedWrapRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -8782,7 +8743,7 @@ const DiffFileContent = ({
               <div
                 className="diff-table-wrap"
                 ref={setCombinedWrapRef}
-                // The move lane's left edge, for rows that span it (`moveLaneX`).
+                // Split's move lane left edge, for the rows that span it (`moveLaneX`).
                 style={moveLaneX === null ? undefined : { "--move-lane-x": `${moveLaneX}px` }}
                 onWheel={(event) => {
                   if (effective !== "split" || wrap) return;

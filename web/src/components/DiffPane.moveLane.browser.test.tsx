@@ -2,7 +2,8 @@
 // - every arrow piece in all three lanes, a straight arrow and the arrowheads take their own
 //   hits, and the split resize handle keeps its own strip beside the lane, overlapping none;
 // - an elbow takes hits only on its strokes, so another arrow's run crossing its box keeps its own;
-// - a full-width row's strokes take none, so a control under one keeps its click;
+// - a split annotation row's strokes take none, so a control under one keeps its click; unified
+//   draws none on its full-width rows: the arrow passes under them;
 // - the frozen unified lane is opaque and matches a moved line's code colour under scroll;
 // - moves arriving late change no line row's height and no cell's place or width (snapshots
 //   measured separately: a geometry check, not scroll preservation).
@@ -17,7 +18,9 @@ import type { CodeMove, DiffFile, DiffLine } from "@purr/api-types";
 import { ChromeClient } from "../../../.smoke/cdp.mjs";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { queryClient } from "../queryClient.ts";
+import { makeReview, makeThread } from "../test/fixtures.tsx";
 import {
+  MOVE_FIXTURE_PATH,
   codeCellAt,
   moveDiffFile,
   numCellAt,
@@ -362,15 +365,51 @@ describe("the move lane in a real browser", () => {
   });
 
   /**
-   * A row spanning the table (here the moved block's banner row) draws the arrow passing it in a
-   * layer above its content, but the layer takes no hits, its strokes included: a button or a
-   * link under a stroke keeps its click there.
+   * A split annotation row spans the table, lane included, so it draws the arrow passing it in a
+   * layer above its card, but the layer takes no hits, its strokes included: a button or a link
+   * under a stroke keeps its click there. (Unified draws no layer at all: there the arrow passes
+   * under the full-width rows, see the next case.)
    */
-  it("a button and a link under a full-width row's stroke keep their clicks", async () => {
-    renderDiffPaneWithMoves([sameFileMove], "unified");
+  it("split: a button and a link under an annotation row's stroke keep their clicks", async () => {
+    renderDiffPaneWithMoves([sameFileMove], "split", {
+      // On new line 39, between the move's ends.
+      annotations: {
+        scope: "head",
+        view: "head-sha",
+        head: "head-sha",
+        items: [
+          {
+            annotation: {
+              id: "a1",
+              checkKey: "CI / lint",
+              checkName: "CI / lint",
+              workflowName: null,
+              checkUrl: "https://github.com/octo/purr/actions/runs/1",
+              path: MOVE_FIXTURE_PATH,
+              startLine: 39,
+              endLine: 39,
+              startColumn: null,
+              endColumn: null,
+              level: "FAILURE",
+              title: "SyntaxError",
+              message: "Unexpected token",
+              rawDetails: null,
+            },
+            sourceRev: "head-sha",
+            provenance: null,
+          },
+        ],
+        runs: [],
+        truncated: [],
+        loading: false,
+      },
+    });
     await waitFor(() =>
       expect(
-        document.querySelector('[data-move-overlay] [data-move-piece="through"]'),
+        screen
+          .getByText("SyntaxError")
+          .closest("td")!
+          .querySelector(':scope > [data-move-overlay] [data-move-piece="through"]'),
       ).not.toBeNull(),
     );
     const host = document.querySelector("[data-move-overlay]")!.parentElement!;
@@ -383,9 +422,25 @@ describe("the move lane in a real browser", () => {
     const result = await measure<{ under: number; hits: [string, string][] }>(
       tableMarkup(),
       `() => {
+        // The pane publishes the split lane's offset once it measures the table (paintSplitWidth),
+        // which the static markup cannot: publish it from the line rows' lane cell, as it does.
+        const table = document.querySelector("table[data-path]");
+        const laneCell = table.querySelector("tr[data-left-key] > td[data-move-lane]");
+        table.parentElement.style.setProperty(
+          "--move-lane-x",
+          laneCell.getBoundingClientRect().left - table.getBoundingClientRect().left + "px",
+        );
         const stroke = document
           .querySelector('[data-move-overlay] [data-move-piece="through"]')
           .getBoundingClientRect();
+        // The stroke is drawn in the lane, exactly over the line rows' lane column.
+        const lane = laneCell.getBoundingClientRect();
+        if (stroke.left < lane.left || stroke.right > lane.right) throw new Error("stroke off the lane");
+        // ... and spans exactly its own row (the cell is the layer's containing block).
+        const row = document.querySelector("[data-move-overlay]").closest("tr").getBoundingClientRect();
+        if (stroke.top !== row.top || stroke.bottom !== row.bottom) {
+          throw new Error("stroke " + stroke.top + "-" + stroke.bottom + " off its row " + row.top + "-" + row.bottom);
+        }
         let under = 0;
         const hits = [];
         for (const probe of document.querySelectorAll("[data-probe]")) {
@@ -408,6 +463,66 @@ describe("the move lane in a real browser", () => {
       ["link", "link"],
       ["link", "link"],
     ]);
+  }, 60_000);
+
+  /**
+   * Unified: the arrow passes under the full-width rows between its ends (the moved block's
+   * banner, a comment thread), as under a hunk header: nothing is drawn over their text, and the
+   * line rows on either side carry the arrow up to them.
+   */
+  it("unified: the arrow passes under the banner and thread rows, nothing drawn over their text", async () => {
+    renderDiffPaneWithMoves([sameFileMove], "unified", {
+      review: makeReview({
+        threads: [
+          makeThread({ id: "T-between", path: MOVE_FIXTURE_PATH, line: 38, side: "RIGHT" }),
+        ],
+      }),
+    });
+    await waitFor(() =>
+      expect(document.querySelector('[data-thread-id="T-between"]')).not.toBeNull(),
+    );
+    const result = await measure<{
+      spans: number;
+      covering: string[];
+      above: number;
+      below: number;
+    }>(
+      tableMarkup(),
+      `() => {
+        const rows = [
+          // The target's banner, between the ends (the source's sits above them).
+          document.querySelector('tr[data-move-marker-row] [data-move-role="target"]').closest('tr'),
+          document.querySelector('[data-thread-id="T-between"]').closest('tr'),
+        ];
+        const pieces = [...document.querySelectorAll('[data-move-piece], [data-move-leg]')];
+        // Any stroke painted over a full-width row (overlapping it by more than a hairline).
+        const covering = [];
+        for (const row of rows) {
+          const r = row.getBoundingClientRect();
+          for (const piece of pieces) {
+            const p = piece.getBoundingClientRect();
+            const w = Math.min(r.right, p.right) - Math.max(r.left, p.left);
+            const h = Math.min(r.bottom, p.bottom) - Math.max(r.top, p.top);
+            if (p.width > 0 && p.height > 0 && w > 0.5 && h > 0.5) {
+              covering.push(row.getAttribute('data-move-marker-row') !== null ? 'banner' : 'thread');
+            }
+          }
+        }
+        // The line rows right above and below the banner carry the arrow up to its edges.
+        const banner = rows[0];
+        const lanePieces = (tr) => tr ? tr.querySelectorAll('td[data-move-lane] [data-move-piece]').length : 0;
+        return {
+          spans: rows.filter((row) => row.children.length === 1).length,
+          covering,
+          above: lanePieces(banner.previousElementSibling),
+          below: lanePieces(banner.nextElementSibling),
+        };
+      }`,
+    );
+    expect(result.spans).toBe(2);
+    expect(result.covering).toEqual([]);
+    expect(result.above).toBeGreaterThan(0);
+    expect(result.below).toBeGreaterThan(0);
   }, 60_000);
 
   /**

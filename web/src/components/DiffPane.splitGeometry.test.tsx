@@ -317,11 +317,10 @@ describe("moves arriving late", () => {
     },
   );
 
-  it("a two-sided unified file publishes the lane's offset: both gutters", () => {
+  it("a two-sided unified file publishes no lane offset: no row there draws over the lane", () => {
     renderDiffPaneWithMoves([], "unified", { file });
-    const wrap = document.querySelector<HTMLElement>('[style*="--move-lane-x"]')!;
-    expect(wrap.contains(document.querySelector("table[data-path]"))).toBe(true);
-    expect(wrap.style.getPropertyValue("--move-lane-x")).toBe(`${2 * GUTTER_WIDTH}px`);
+    expect(document.querySelector("td[data-move-lane]"), "the lane column").not.toBeNull();
+    expect(document.querySelector('[style*="--move-lane-x"]')).toBeNull();
   });
 });
 

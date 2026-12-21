@@ -76,36 +76,60 @@ describe("DiffPane move arrows", () => {
     expect(drawn(hunkHeadRow(/@@ -9,5 \+9,2 @@/))).toEqual([]);
   });
 
-  it.each(["split", "unified"] as const)(
-    "a Moved to banner and an open comment row between the ends carry the lane across (%s)",
-    (view) => {
-      renderDiffPaneWithMoves([sameFileMove], view);
-      // Split rows give the lane its own cell between the halves; unified full-width rows draw it
-      // in a layer over their one cell.
-      const laneIn = (row: Element) =>
-        row.querySelector(
-          view === "split" ? ":scope > td[data-move-lane]" : ":scope > td > [data-move-overlay]",
-        );
-      // The target's banner sits above its first row (k7), between the ends.
-      const banner = document.querySelector('tr[data-move-marker-row] [data-move-role="target"]')!;
-      const bannerLane = laneIn(banner.closest("tr")!);
-      expect(drawn(bannerLane)).toEqual(["through@0"]);
-      // A composer under new line 39 (k6) precedes k7.
-      act(() => openComposer("RIGHT", 39, MOVE_FIXTURE_PATH));
-      const composerRow = document.querySelector("tr textarea")!.closest("tr")!;
-      if (view === "unified") expect(composerRow.querySelectorAll(":scope > td")).toHaveLength(1);
-      const composerLane = laneIn(composerRow);
-      expect(drawn(composerLane)).toEqual(["through@0"]);
-      // A row under a line precedes the next display row: under the out row (k2) the arrow is
-      // already running; under the in row (k8) it has ended.
-      const composerLaneUnder = (side: "LEFT" | "RIGHT", n: number) => {
-        act(() => openComposer(side, n, MOVE_FIXTURE_PATH));
-        return document.querySelector("tr textarea")!.closest("tr")!;
-      };
-      expect(drawn(laneIn(composerLaneUnder("LEFT", 11)))).toEqual(["through@0"]);
-      expect(drawn(composerLaneUnder("RIGHT", 41))).toEqual([]);
-    },
-  );
+  it("split view: a Moved to banner and an open comment row between the ends carry the lane across in their own lane cell", () => {
+    renderDiffPaneWithMoves([sameFileMove], "split");
+    // Split rows give the lane its own cell between the halves.
+    const laneIn = (row: Element) => row.querySelector(":scope > td[data-move-lane]");
+    // The target's banner sits above its first row (k7), between the ends.
+    const banner = document.querySelector('tr[data-move-marker-row] [data-move-role="target"]')!;
+    expect(drawn(laneIn(banner.closest("tr")!))).toEqual(["through@0"]);
+    // A composer under new line 39 (k6) precedes k7.
+    act(() => openComposer("RIGHT", 39, MOVE_FIXTURE_PATH));
+    const composerRow = document.querySelector("tr textarea")!.closest("tr")!;
+    expect(drawn(laneIn(composerRow))).toEqual(["through@0"]);
+    // A row under a line precedes the next display row: under the out row (k2) the arrow is
+    // already running; under the in row (k8) it has ended.
+    const composerUnder = (side: "LEFT" | "RIGHT", n: number) => {
+      act(() => openComposer(side, n, MOVE_FIXTURE_PATH));
+      return document.querySelector("tr textarea")!.closest("tr")!;
+    };
+    expect(drawn(laneIn(composerUnder("LEFT", 11)))).toEqual(["through@0"]);
+    expect(drawn(composerUnder("RIGHT", 41))).toEqual([]);
+  });
+
+  it("unified view: the arrow passes under full-width banner, comment and thread rows between the ends, drawing nothing on them", () => {
+    // A thread on new line 38 (k5): its row sits between the ends.
+    renderDiffPaneWithMoves([sameFileMove], "unified", {
+      review: makeReview({
+        threads: [
+          makeThread({ id: "T-between", path: MOVE_FIXTURE_PATH, line: 38, side: "RIGHT" }),
+        ],
+      }),
+    });
+    // The arrow itself is drawn in the line rows' lane cells.
+    expect(drawn(laneOf("LEFT", 11))).toEqual(["out-down@0"]);
+    expect(drawn(laneOf("RIGHT", 41))).toEqual(["in-down@0"]);
+    const full = (row: Element) => {
+      expect(row.querySelectorAll(":scope > td"), "a full-width row").toHaveLength(1);
+      return row.querySelector("[data-move-overlay], [data-move-piece]");
+    };
+    // The target's banner sits above its first row (k7), between the ends.
+    const banner = document.querySelector('tr[data-move-marker-row] [data-move-role="target"]')!;
+    expect(full(banner.closest("tr")!)).toBeNull();
+    const thread = document.querySelector('[data-thread-id="T-between"]')!;
+    expect(full(thread.closest("tr")!)).toBeNull();
+    // A composer under the out row (k2) and under new line 39 (k6), both between the ends.
+    for (const [side, n] of [
+      ["LEFT", 11],
+      ["RIGHT", 39],
+    ] as const) {
+      act(() => openComposer(side, n, MOVE_FIXTURE_PATH));
+      expect(
+        full(document.querySelector("tr textarea")!.closest("tr")!),
+        `${side}:${n}`,
+      ).toBeNull();
+    }
+  });
 
   it("unified view draws the same arrow in its lane column", () => {
     renderDiffPaneWithMoves([sameFileMove], "unified");
@@ -157,7 +181,7 @@ describe("DiffPane move arrows", () => {
     expect(piece.closest("[data-move-hovering]")).toBeNull();
   });
 
-  it("pins the lane drawing in CSS: absolute pieces, and the full-width rows' layer above the cards", () => {
+  it("pins the lane drawing in CSS: absolute pieces, and split annotation rows' layer above the cards", () => {
     // jsdom computes no cascade, so pin the source.
     const css = readFileSync(resolve(process.cwd(), "web/src/styles/diff-canvas.css"), "utf8");
     const rule = (selector: string): string => {
@@ -180,16 +204,13 @@ describe("DiffPane move arrows", () => {
     expect(rule('[data-move-piece][data-lane="1"]')).toMatch(/--lane-x: 5px;/);
     expect(rule('[data-move-piece][data-lane="2"]')).toMatch(/--lane-x: 1px;/);
     expect(css).not.toMatch(/data-move-stub/);
-    // Full-width rows: a layer above the cards (annotation cards sit at z-index 3), transparent
-    // to the pointer strokes included (the browser test clicks through one), whose lane strip is
-    // MOVE_LANE_WIDTH wide at --move-lane-x
-    // and sticks with the line rows' lane cells (both gutters) in nowrap unified.
+    // Split annotation rows (the only rows spanning the lane): a layer above the cards
+    // (annotation cards sit at z-index 3), transparent to the pointer strokes included (the
+    // browser test clicks through one), whose lane strip is MOVE_LANE_WIDTH wide at --move-lane-x.
     // The cells that can host the layer are its containing block statically, never through
     // :has() (every td on the hot path, and it would flip the cell's positioning as moves arrive).
     expect(css).not.toMatch(/:has\([^)]*data-move-overlay/);
-    expect(
-      rule(".comment-row:not(.comment-row-split) > td,\ntr[data-move-marker-row] > td"),
-    ).toMatch(/position: relative;/);
+    expect(rule("table.diff-table.split tr.annotation-row > td")).toMatch(/position: relative;/);
     const cardZ = Number(/z-index: (\d+)/.exec(rule(".annotation-row td > div"))![1]);
     const overlay = rule("[data-move-overlay]");
     expect(Number(/z-index: (\d+)/.exec(overlay)![1])).toBeGreaterThan(cardZ);
@@ -199,9 +220,8 @@ describe("DiffPane move arrows", () => {
     const strip = rule("[data-move-overlay-lane]");
     expect(strip).toMatch(new RegExp(`width: ${MOVE_LANE_WIDTH}px;`));
     expect(strip).toMatch(/height: 100%;\s*margin-left: var\(--move-lane-x/);
-    expect(rule("table.diff-table.nowrap:not(.split) [data-move-overlay-lane]")).toMatch(
-      new RegExp(`position: sticky;\\s*left: ${2 * GUTTER_WIDTH}px;`),
-    );
+    // Unified draws no layer (the arrow passes under its full-width rows), so none sticks there.
+    expect(css).not.toMatch(/:not\(\.split\)[^{]*data-move-overlay/);
     expect(rule("table.diff-table.nowrap:not(.split) td[data-move-lane]")).toMatch(
       new RegExp(`left: ${2 * GUTTER_WIDTH}px;`),
     );

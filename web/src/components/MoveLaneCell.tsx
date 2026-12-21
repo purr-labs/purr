@@ -20,8 +20,10 @@ import { useMoveContext, type MoveFrameAttrs } from "./MoveMarkers.tsx";
  * with the move's frames.
  *
  * Rows are addressed by display row: a row's index over all of the table's hunks' rows (split:
- * pairs; unified: lines). A row spanning the table (comment, marker, annotation) sits at a
- * boundary: boundary b lies between display rows b-1 and b.
+ * pairs; unified: lines). A split row between the lines (comment, marker, annotation) sits at a
+ * boundary: boundary b lies between display rows b-1 and b, and the row draws the runs crossing
+ * there. Unified's full-width rows (comment, marker, annotation) and every hunk header draw none:
+ * the arrow passes under them, leaving a gap the row's height, so no stroke crosses their text.
  */
 
 /** A table's lane table, and the one click handler its elbows share. */
@@ -175,13 +177,12 @@ export const MoveLaneAcross = ({ boundary }: { boundary: number }): ReactNode =>
 );
 
 /**
- * The runs passing a row that spans the whole table (unified comment, marker and annotation rows;
- * split annotations), at `boundary`. Hunk headers draw none: they are sticky, so the arrow passes
- * under them. It renders inside the row's one cell, only when a run crosses there: a layer over
- * the cell (above cards and text, wholly transparent to the pointer, so the row's controls keep
- * their clicks even under a stroke) whose lane strip sits
- * at var(--move-lane-x) and, in nowrap unified, sticks where the line rows' lane cells stick, so
- * the arrow stays aligned under horizontal scroll with nothing measured (diff-canvas.css).
+ * The runs passing a split annotation row, which spans the whole table, at `boundary`. (Unified
+ * draws nothing on its full-width rows: the arrow passes under them, as under hunk headers.) It
+ * renders inside the row's one cell, only when a run crosses there: a layer over the cell (above
+ * the cards, wholly transparent to the pointer, so the row's controls keep their clicks even
+ * under a stroke) whose lane strip sits at var(--move-lane-x), the lane's offset from the table's
+ * left edge, with nothing measured (diff-canvas.css).
  */
 export const LanesOverlay = ({ boundary }: { boundary: number }): ReactNode => {
   const runs = useContext(MoveLanesContext).table.across(boundary);
