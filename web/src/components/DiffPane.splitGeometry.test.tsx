@@ -4,22 +4,13 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import type { ReactElement, ReactNode } from "react";
-import type { CodeMove, DiffFile, DiffLine, MovesResponse } from "@purr/api-types";
-import {
-  diffKey,
-  movedSinceReviewKey,
-  movesKey,
-  notesKey,
-  reviewKey,
-  sessionKey,
-} from "../queries.ts";
+import type { CodeMove, DiffFile, DiffLine } from "@purr/api-types";
+import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { renderDiffPaneWithMoves, setMovesFor } from "../test/moveFixtures.tsx";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { PLACEHOLDER_ATTRIBUTE } from "../lib/placeKeeper.ts";
-import { useUi } from "../store.ts";
 import {
-  diffAt,
   emptyNotes,
   emptyReview,
   fixtureRef,
@@ -28,7 +19,6 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import {
-  DiffPane,
   DiffRowsSlice,
   GUTTER_WIDTH,
   MOVE_LANE_WIDTH,
@@ -197,58 +187,6 @@ describe("moves arriving late", () => {
     queryClient.clear();
   });
 
-  const movesPayload = (moves: CodeMove[]): MovesResponse => {
-    const session = makeSession();
-    return {
-      base: session.base,
-      head: session.head,
-      moves,
-      limited: false,
-      complete: true,
-      skippedFiles: 0,
-      skippedPaths: [],
-    };
-  };
-
-  /** Renders `diffFile` alone in a pane, its move index answering `moves`. */
-  const renderFile = (
-    view: "split" | "unified",
-    diffFile: DiffFile,
-    moves: CodeMove[],
-    ui: { blameGutterOpen?: boolean } = {},
-  ): QueryClient => {
-    resetUi({ scope: "head", path: PATH, hideWhitespace: false, booted: true, view });
-    useUi.setState({ blameGutterOpen: ui.blameGutterOpen ?? false });
-    const session = makeSession();
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-    });
-    for (const c of [client, queryClient]) {
-      c.setQueryData(sessionKey(fixtureRef), session);
-      c.setQueryData(reviewKey(fixtureRef), emptyReview);
-      c.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
-    }
-    client.setQueryData(movesKey(fixtureRef, "unbound", "head"), movesPayload(moves));
-    client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
-      moves: [],
-      pending: false,
-      incomplete: false,
-    });
-    client.setQueryData(
-      diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", PATH, 3, false),
-      diffAt(client, "head", {
-        files: [diffFile],
-        revs: { left: "base-sha", right: "head-sha" },
-        whitespaceOnly: false,
-      }),
-    );
-    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
-    render(<DiffPane />, { wrapper });
-    return client;
-  };
-
   /** Every `<col>` width, and every placeholder chunk's estimated height. */
   const geometry = (): { cols: string[]; estimates: string[] } => ({
     cols: colWidthsIn(document.querySelector("table[data-path]")!),
@@ -260,7 +198,7 @@ describe("moves arriving late", () => {
   it.each(["split", "unified"] as const)(
     "moves arriving late change no colgroup width and no placeholder chunk's estimate (%s)",
     async (view) => {
-      const client = renderFile(view, file, []);
+      const { client } = renderDiffPaneWithMoves([], view, { file });
 
       const before = geometry();
       expect(before.estimates.length, "some chunks start as placeholders").toBeGreaterThan(0);
@@ -268,7 +206,7 @@ describe("moves arriving late", () => {
       expect(document.querySelector("[data-move-key]")).toBeNull();
 
       act(() => {
-        client.setQueryData(movesKey(fixtureRef, "unbound", "head"), movesPayload([move]));
+        setMovesFor(client, [move]);
       });
 
       await waitFor(() =>
@@ -286,7 +224,7 @@ describe("moves arriving late", () => {
   ] as const)(
     "every row spans exactly the colgroup's columns, spanning rows included (%s, blame %s)",
     (view, blameGutterOpen) => {
-      renderFile(view, file, [move], { blameGutterOpen });
+      renderDiffPaneWithMoves([move], view, { file, ui: { blameGutterOpen } });
       act(() => openComposer("LEFT", 2, PATH));
 
       const table = document.querySelector("table[data-path]")!;
@@ -326,7 +264,7 @@ describe("moves arriving late", () => {
   it.each(["unified", "split"] as const)(
     "a one-sided file has no lane column and no lane cells (%s)",
     (view) => {
-      renderFile(view, added, []);
+      renderDiffPaneWithMoves([], view, { file: added });
       act(() => openComposer("RIGHT", 2, PATH));
 
       const table = document.querySelector("table[data-path]")!;
@@ -380,7 +318,7 @@ describe("moves arriving late", () => {
   );
 
   it("a two-sided unified file publishes the lane's offset: both gutters", () => {
-    renderFile("unified", file, []);
+    renderDiffPaneWithMoves([], "unified", { file });
     const wrap = document.querySelector<HTMLElement>('[style*="--move-lane-x"]')!;
     expect(wrap.contains(document.querySelector("table[data-path]"))).toBe(true);
     expect(wrap.style.getPropertyValue("--move-lane-x")).toBe(`${2 * GUTTER_WIDTH}px`);

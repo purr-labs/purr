@@ -16,6 +16,7 @@ import {
   sessionKey,
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import type { UiState } from "../store.ts";
 import { DiffPane } from "../components/DiffPane.tsx";
 import { diffAt, emptyNotes, emptyReview, fixtureRef, makeSession, resetUi } from "./fixtures.tsx";
 
@@ -77,8 +78,8 @@ export const sameFileMove: CodeMove = {
 
 /**
  * Renders `<DiffPane />` on `file` (`moveDiffFile` by default, at its path) in `view`, with
- * `moves` as the scope's moves. `client` holds the pane's queries, so a test can deliver moves
- * late with `setMovesFor`.
+ * `moves` as the scope's moves; `ui` overrides more of the store (wrap, the blame gutter).
+ * `client` holds the pane's queries, so a test can deliver moves late with `setMovesFor`.
  */
 export const renderDiffPaneWithMoves = (
   moves: CodeMove[] = [sameFileMove],
@@ -87,10 +88,25 @@ export const renderDiffPaneWithMoves = (
     file = moveDiffFile,
     session = makeSession(),
     review = emptyReview,
-  }: { file?: DiffFile; session?: SessionPayload; review?: ReviewPayload } = {},
+    ui = {},
+  }: {
+    file?: DiffFile;
+    session?: SessionPayload;
+    review?: ReviewPayload;
+    ui?: Partial<Pick<UiState, "wrap" | "blameGutterOpen">>;
+  } = {},
 ): RenderResult & { client: QueryClient } => {
   const path = file.path ?? MOVE_FIXTURE_PATH;
-  resetUi({ scope: "head", path, hideWhitespace: false, booted: true, view });
+  // The blame gutter persists across tests, so it is closed unless asked for.
+  resetUi({
+    scope: "head",
+    path,
+    hideWhitespace: false,
+    booted: true,
+    view,
+    blameGutterOpen: false,
+    ...ui,
+  });
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
