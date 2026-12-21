@@ -48,11 +48,11 @@ describe("buildLaneTable", () => {
   it("draws out, through and in pieces for a downward same-file move", () => {
     const rows = rowsWith(10, { 2: 20 }, { 7: 70 });
     const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70])]);
-    expect(t.pieces(2)).toEqual([{ lane: 0, kind: "out", dir: "down", key: "m" }]);
+    expect(t.pieces(2)).toEqual([{ lane: 0, kind: "out", dir: "down", key: "m", move: "m" }]);
     for (const k of [3, 4, 5, 6]) {
       expect(t.pieces(k)).toEqual([{ lane: 0, kind: "through", dir: "down", key: "m" }]);
     }
-    expect(t.pieces(7)).toEqual([{ lane: 0, kind: "in", dir: "down", key: "m" }]);
+    expect(t.pieces(7)).toEqual([{ lane: 0, kind: "in", dir: "down", key: "m", move: "m" }]);
     expect(t.pieces(1)).toEqual([]);
     expect(t.pieces(8)).toEqual([]);
   });
@@ -60,9 +60,9 @@ describe("buildLaneTable", () => {
   it("points up when the target is above the source", () => {
     const rows = rowsWith(10, { 8: 80 }, { 1: 10 });
     const t = buildLaneTable(rows, [mv("m", [80, 80], [10, 10])]);
-    expect(t.pieces(8)).toEqual([{ lane: 0, kind: "out", dir: "up", key: "m" }]);
+    expect(t.pieces(8)).toEqual([{ lane: 0, kind: "out", dir: "up", key: "m", move: "m" }]);
     expect(t.pieces(4)).toEqual([{ lane: 0, kind: "through", dir: "up", key: "m" }]);
-    expect(t.pieces(1)).toEqual([{ lane: 0, kind: "in", dir: "up", key: "m" }]);
+    expect(t.pieces(1)).toEqual([{ lane: 0, kind: "in", dir: "up", key: "m", move: "m" }]);
   });
 
   it("anchors on the middle framed row, skipping unchanged context rows inside the range", () => {
@@ -79,7 +79,7 @@ describe("buildLaneTable", () => {
     const rows = rowsWith(10, { 0: 1, 2: 2 }, { 7: 71, 9: 72 });
     const t = buildLaneTable(rows, [mv("long", [1, 1], [72, 72]), mv("short", [2, 2], [71, 71])]);
     expect(t.pieces(2)).toEqual([
-      { lane: 0, kind: "out", dir: "down", key: "short" },
+      { lane: 0, kind: "out", dir: "down", key: "short", move: "short" },
       {
         lane: 1,
         kind: "through",
@@ -134,20 +134,88 @@ describe("buildLaneTable", () => {
     expect(t.across(2)).toEqual([{ lane: 0, key: "g" }]);
   });
 
-  it("draws a group's shared stretch once: no row repeats a piece", () => {
+  it("draws a group's shared stretch once: no row repeats a piece, whatever the moves' order", () => {
     // One source (row 0) copied to rows 4 and 8: both pairs leave row 0 and run down to row 4.
     const rows = rowsWith(10, { 0: 1 }, { 4: 11, 8: 12 });
     const moves = [
       mv("m1", [1, 1], [11, 11], { groupId: "g" }),
       mv("m2", [1, 1], [12, 12], { groupId: "g" }),
     ];
-    const t = buildLaneTable(rows, moves);
-    const piece = (kind: "out" | "in" | "through") => ({ lane: 0, kind, dir: "down", key: "g" });
-    expect(t.pieces(0)).toEqual([piece("out")]);
-    for (const k of [1, 2, 3]) expect(t.pieces(k), `row ${k}`).toEqual([piece("through")]);
-    expect(t.pieces(4)).toEqual([piece("in"), piece("through")]);
-    for (const k of [5, 6, 7]) expect(t.pieces(k), `row ${k}`).toEqual([piece("through")]);
-    expect(t.pieces(8)).toEqual([piece("in")]);
+    const through = { lane: 0, kind: "through", dir: "down", key: "g" };
+    const elbow = (kind: "out" | "in", move: string) => ({
+      lane: 0,
+      kind,
+      dir: "down",
+      key: "g",
+      move,
+    });
+    for (const order of [moves, moves.toReversed()]) {
+      const t = buildLaneTable(rows, order);
+      // The shared elbow jumps along the shorter arrow, to the nearer copy.
+      expect(t.pieces(0)).toEqual([elbow("out", "m1")]);
+      for (const k of [1, 2, 3]) expect(t.pieces(k), `row ${k}`).toEqual([through]);
+      expect(t.pieces(4)).toEqual([elbow("in", "m1"), through]);
+      for (const k of [5, 6, 7]) expect(t.pieces(k), `row ${k}`).toEqual([through]);
+      expect(t.pieces(8)).toEqual([elbow("in", "m2")]);
+    }
+  });
+
+  it("fans out from one source both up and down: two out elbows, whatever the moves' order", () => {
+    // The source at row 4 is copied to row 0 (above) and row 8 (below).
+    const rows = rowsWith(10, { 4: 1 }, { 0: 11, 8: 12 });
+    const up = mv("up", [1, 1], [11, 11], { groupId: "g" });
+    const down = mv("down", [1, 1], [12, 12], { groupId: "g" });
+    for (const order of [
+      [up, down],
+      [down, up],
+    ]) {
+      const t = buildLaneTable(rows, order);
+      // Equal lengths: by id.
+      expect(t.pieces(4)).toEqual([
+        { lane: 0, kind: "out", dir: "down", key: "g", move: "down" },
+        { lane: 0, kind: "out", dir: "up", key: "g", move: "up" },
+      ]);
+      expect(t.pieces(0)).toEqual([{ lane: 0, kind: "in", dir: "up", key: "g", move: "up" }]);
+      expect(t.pieces(8)).toEqual([{ lane: 0, kind: "in", dir: "down", key: "g", move: "down" }]);
+      expect(t.across(1)).toEqual([{ lane: 0, key: "g" }]);
+      expect(t.across(8)).toEqual([{ lane: 0, key: "g" }]);
+    }
+  });
+
+  it("fans in to one target from above and below: two in elbows, whatever the moves' order", () => {
+    // Sources at rows 0 and 8 consolidate into the target at row 4.
+    const rows = rowsWith(10, { 0: 1, 8: 2 }, { 4: 11 });
+    const above = mv("above", [1, 1], [11, 11], { groupId: "g" });
+    const below = mv("below", [2, 2], [11, 11], { groupId: "g" });
+    for (const order of [
+      [above, below],
+      [below, above],
+    ]) {
+      const t = buildLaneTable(rows, order);
+      expect(t.pieces(4)).toEqual([
+        { lane: 0, kind: "in", dir: "down", key: "g", move: "above" },
+        { lane: 0, kind: "in", dir: "up", key: "g", move: "below" },
+      ]);
+      expect(t.pieces(0)).toEqual([{ lane: 0, kind: "out", dir: "down", key: "g", move: "above" }]);
+      expect(t.pieces(8)).toEqual([{ lane: 0, kind: "out", dir: "up", key: "g", move: "below" }]);
+    }
+  });
+
+  it("a group with a member in another file draws, and jumps along, only its same-file member", () => {
+    const rows = rowsWith(10, { 0: 1 }, { 6: 11 });
+    // The member in another file comes first, and its target's line is framed here too.
+    const away = mv("away", [1, 1], [11, 11], { groupId: "g" }, ["a.ts", "b.ts"]);
+    const here = mv("here", [1, 1], [11, 11], { groupId: "g" });
+    for (const order of [
+      [away, here],
+      [here, away],
+    ]) {
+      const t = buildLaneTable(rows, order);
+      expect(t.pieces(0)).toEqual([{ lane: 0, kind: "out", dir: "down", key: "g", move: "here" }]);
+      expect(t.pieces(6)).toEqual([{ lane: 0, kind: "in", dir: "down", key: "g", move: "here" }]);
+      expect(t.move("here")).toBe(here);
+      expect(t.move("away")).toBeUndefined();
+    }
   });
 
   it("draws no pieces for a move whose other end is in another file", () => {

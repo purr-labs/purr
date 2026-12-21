@@ -3,9 +3,9 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { CodeMove, DiffLine } from "@purr/api-types";
 import * as actions from "../actions.ts";
-import { laneTableFor, type FileMoves } from "../lib/movedCode.ts";
+import { getMovesForFile } from "../lib/movedCode.ts";
 import type { LaneRow } from "../lib/moveLanes.ts";
-import { MoveLaneCell, MoveLanesContext } from "./MoveLaneCell.tsx";
+import { MoveLaneCell, MoveLanesContext, useMoveLanes } from "./MoveLaneCell.tsx";
 import { MoveContext } from "./MoveMarkers.tsx";
 
 const del = (n: number): DiffLine => ({ type: "del", oldNumber: n, newNumber: null, text: "" });
@@ -26,32 +26,32 @@ const sameFile: CodeMove = {
   source: { path: "a.ts", startLine: 2, endLine: 2 },
   target: { path: "a.ts", startLine: 5, endLine: 5 },
 };
+const asIs = (laneRow: LaneRow): LaneRow => laneRow;
+
+/** A table of `laneRows` in file a.ts, with `moves` as the scope's moves, lanes from `useMoveLanes`. */
 const harness = (moves: CodeMove[], laneRows: readonly LaneRow[] = rows) => {
-  const fileMoves: FileMoves = {
-    sources: new Map(),
-    targets: new Map(),
-    sourceRangeLines: new Set(),
-    targetRangeLines: new Set(),
-    all: moves,
-    frames: { source: new Map(), target: new Map() },
-    sameFile: moves,
-  };
-  const lanes = laneTableFor(() => laneRows, fileMoves);
+  const fileMoves = getMovesForFile(moves, "a.ts", "a.ts", "a.ts", "modified");
+  const hunks = [laneRows];
+  const Lanes = ({ children }: { children: ReactNode }): ReactNode => (
+    <MoveLanesContext.Provider value={useMoveLanes(hunks, asIs, true).lanes}>
+      {children}
+    </MoveLanesContext.Provider>
+  );
   return ({ children }: { children: ReactNode }): ReactNode => (
     <MoveContext.Provider value={{ fileMoves, onCompare: vi.fn(), base: "b", head: "h" }}>
-      <MoveLanesContext.Provider value={lanes}>
+      <Lanes>
         <table>
           <tbody>
             <tr>{children}</tr>
           </tbody>
         </table>
-      </MoveLanesContext.Provider>
+      </Lanes>
     </MoveContext.Provider>
   );
 };
 
-const laneAt = (k: number, moves: CodeMove[], laneRows?: readonly LaneRow[]): Element => {
-  render(<MoveLaneCell k={k} />, { wrapper: harness(moves, laneRows) });
+const laneAt = (displayRow: number, moves: CodeMove[], laneRows?: readonly LaneRow[]): Element => {
+  render(<MoveLaneCell row={displayRow} />, { wrapper: harness(moves, laneRows) });
   return document.querySelector("td[data-move-lane]")!;
 };
 
@@ -124,6 +124,58 @@ describe("MoveLaneCell", () => {
     expect(pieces[0]!.hasAttribute("data-lane")).toBe(false);
     fireEvent.click(pieces[0]!);
     expect(jump).not.toHaveBeenCalled();
+  });
+
+  it("a source copied both up and down turns out both ways, each elbow jumping to its own copy", () => {
+    const jump = vi.spyOn(actions, "jumpToMoveLocation").mockImplementation(() => {});
+    const copy = (id: string, line: number): CodeMove => ({
+      id,
+      kind: "exact",
+      groupId: "g",
+      groupSize: 2,
+      source: { path: "a.ts", startLine: 3, endLine: 3 },
+      target: { path: "a.ts", startLine: line, endLine: line },
+    });
+    const up = copy("up", 1);
+    const down = copy("down", 9);
+    // k0 the upper copy, k1 the source, k2 the lower copy.
+    const laneRows = [add(1), del(3), add(9)].map(row);
+    for (const moves of [
+      [up, down],
+      [down, up],
+    ]) {
+      const lane = laneAt(1, moves, laneRows);
+      const elbows = [...lane.querySelectorAll('[data-move-piece="out"]')];
+      // Equal lengths, so by move id: "down" before "up", in either input order.
+      expect(elbows.map((p) => p.getAttribute("data-dir"))).toEqual(["down", "up"]);
+      // Both are the group's (hover pairs them), each jumps along its own move.
+      expect(elbows.map((p) => p.getAttribute("data-move-key"))).toEqual(["g", "g"]);
+      for (const elbow of elbows) {
+        fireEvent.click(elbow);
+        const to = elbow.getAttribute("data-dir") === "up" ? up : down;
+        expect(jump).toHaveBeenLastCalledWith(to.target, "RIGHT", { split: false });
+      }
+      cleanup();
+    }
+  });
+
+  it("an elbow of a group with a member in another file jumps within this file", () => {
+    const jump = vi.spyOn(actions, "jumpToMoveLocation").mockImplementation(() => {});
+    const member = (id: string, path: string, line: number): CodeMove => ({
+      id,
+      kind: "exact",
+      groupId: "g",
+      groupSize: 2,
+      source: { path: "a.ts", startLine: 2, endLine: 2 },
+      target: { path, startLine: line, endLine: line },
+    });
+    const away = member("away", "src/other.ts", 5);
+    const here = member("here", "a.ts", 5);
+    // The member in another file comes first, and its target line number is in these rows too.
+    const lane = laneAt(1, [away, here]);
+    fireEvent.click(lane.querySelector('[data-move-piece="out"]')!);
+    expect(jump).toHaveBeenCalledTimes(1);
+    expect(jump).toHaveBeenLastCalledWith(here.target, "RIGHT", { split: false });
   });
 
   it("renders a bare lane cell with no moves", () => {

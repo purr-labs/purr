@@ -868,7 +868,13 @@ import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
 import * as MoveUI from "./MoveMarkers.tsx";
-import { LanesOverlay, MoveLaneAcross, MoveLaneCell, MoveLanesContext } from "./MoveLaneCell.tsx";
+import {
+  LanesOverlay,
+  MoveLaneAcross,
+  MoveLaneCell,
+  MoveLanesContext,
+  useMoveLanes,
+} from "./MoveLaneCell.tsx";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { ButtonProgress, Spinner } from "./Spinner.tsx";
 import { ActingAs } from "./ActingAs.tsx";
@@ -1007,8 +1013,8 @@ import {
   type ThreadPlacements,
   type UnplacedReason,
 } from "../lib/threadPlacement.ts";
-import { getMovesForFile, getMoveGroup, laneTableFor } from "../lib/movedCode.ts";
-import { EMPTY_LANES } from "../lib/moveLanes.ts";
+import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
+import type { LaneRow } from "../lib/moveLanes.ts";
 import { flashCommitFocus, navigateHunk, resolveThreadReveal } from "../reviewNavigation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
@@ -2208,17 +2214,17 @@ const holdInView = (
 const ThreadsRow = ({
   threads,
   columns,
-  laneK,
+  laneBoundary,
 }: {
   threads: ReviewThreadPayload[];
   columns: number;
-  /** The display row this row precedes: the move arrows crossing there are drawn over it. */
-  laneK?: number;
+  /** The lane boundary the row sits at (`MoveLaneCell.tsx`): the arrows crossing there are drawn over it. */
+  laneBoundary?: number;
 }): ReactNode =>
   threads.length === 0 ? null : (
     <PlaceRow className="comment-row">
       <td colSpan={columns}>
-        {laneK !== undefined && <LanesOverlay k={laneK} />}
+        {laneBoundary !== undefined && <LanesOverlay boundary={laneBoundary} />}
         {threads.map((thread) => (
           <ThreadCard key={thread.id} thread={thread} />
         ))}
@@ -2253,7 +2259,7 @@ export const SplitCommentRow = ({
   rightThreads,
   leftColumns,
   rightColumns,
-  laneK,
+  laneBoundary,
 }: {
   left: unknown;
   right: unknown;
@@ -2267,9 +2273,9 @@ export const SplitCommentRow = ({
   /** Each side's span, without the move lane (`splitSpans`). */
   leftColumns: number;
   rightColumns: number;
-  /** The display row this row precedes, when the table has the move lane: its cell between the
-   * halves draws the arrows crossing there. */
-  laneK?: number;
+  /** The lane boundary the row sits at, when the table has the move lane (`MoveLaneCell.tsx`):
+   * its cell between the halves draws the arrows crossing there. */
+  laneBoundary?: number;
 }): ReactNode => {
   const openKey = composer
     ? (composer.draftKey ??
@@ -2330,7 +2336,7 @@ export const SplitCommentRow = ({
   return (
     <PlaceRow className={`comment-row comment-row-split${composer || noteForm ? " composer" : ""}`}>
       {half("LEFT", left, visibleLeftDrafts, leftThreads, leftColumns)}
-      {laneK !== undefined && <MoveLaneAcross k={laneK} />}
+      {laneBoundary !== undefined && <MoveLaneAcross boundary={laneBoundary} />}
       {half("RIGHT", right, visibleRightDrafts, rightThreads, rightColumns)}
     </PlaceRow>
   );
@@ -2339,17 +2345,17 @@ export const SplitCommentRow = ({
 const AnnotationRows = ({
   annotations,
   columns,
-  laneK,
+  laneBoundary,
 }: {
   annotations: readonly PlacedAnnotationItem[];
   columns: number;
-  /** The display row this row precedes: the move arrows crossing there are drawn over it. */
-  laneK?: number;
+  /** The lane boundary the row sits at (`MoveLaneCell.tsx`): the arrows crossing there are drawn over it. */
+  laneBoundary?: number;
 }): ReactNode =>
   annotations.length === 0 ? null : (
     <PlaceRow className="comment-row annotation-row">
       <td colSpan={columns}>
-        {laneK !== undefined && <LanesOverlay k={laneK} />}
+        {laneBoundary !== undefined && <LanesOverlay boundary={laneBoundary} />}
         {annotations.map(({ annotation, provenance, sourceRev }) => (
           <AnnotationCard
             key={annotation.id}
@@ -2706,14 +2712,14 @@ const LineDraftRows = ({
   filePath,
   openKey,
   columns,
-  laneK,
+  laneBoundary,
 }: {
   drafts: readonly PlacedLineDraft[];
   filePath: string;
   openKey: string | null;
   columns: number;
-  /** The display row this row precedes: the move arrows crossing there are drawn over it. */
-  laneK?: number;
+  /** The lane boundary the row sits at (`MoveLaneCell.tsx`): the arrows crossing there are drawn over it. */
+  laneBoundary?: number;
 }): ReactNode => {
   const visible = openKey ? drafts.filter((d) => d.draft.key !== openKey) : drafts;
   if (visible.length === 0) return null;
@@ -2722,7 +2728,7 @@ const LineDraftRows = ({
       {visible.map((placed) => (
         <PlaceRow key={placed.draft.key} className="comment-row">
           <td colSpan={columns}>
-            {laneK !== undefined && <LanesOverlay k={laneK} />}
+            {laneBoundary !== undefined && <LanesOverlay boundary={laneBoundary} />}
             <LineDraftBanner placed={placed} filePath={filePath} />
           </td>
         </PlaceRow>
@@ -2735,16 +2741,16 @@ const LineDraftRows = ({
 const ComposerRow = ({
   target,
   columns,
-  laneK,
+  laneBoundary,
 }: {
   target: ComposerTarget;
   columns: number;
-  /** The display row this row precedes: the move arrows crossing there are drawn over it. */
-  laneK?: number;
+  /** The lane boundary the row sits at (`MoveLaneCell.tsx`): the arrows crossing there are drawn over it. */
+  laneBoundary?: number;
 }): ReactNode => (
   <PlaceRow className="comment-row composer">
     <td colSpan={columns}>
-      {laneK !== undefined && <LanesOverlay k={laneK} />}
+      {laneBoundary !== undefined && <LanesOverlay boundary={laneBoundary} />}
       <Composer target={target} />
     </td>
   </PlaceRow>
@@ -4849,16 +4855,16 @@ const NoteChips = ({
 const NoteFormRow = ({
   target,
   columns,
-  laneK,
+  laneBoundary,
 }: {
   target: NoteFormTarget;
   columns: number;
-  /** The display row this row precedes: the move arrows crossing there are drawn over it. */
-  laneK?: number;
+  /** The lane boundary the row sits at (`MoveLaneCell.tsx`): the arrows crossing there are drawn over it. */
+  laneBoundary?: number;
 }): ReactNode => (
   <PlaceRow className="comment-row composer">
     <td colSpan={columns}>
-      {laneK !== undefined && <LanesOverlay k={laneK} />}
+      {laneBoundary !== undefined && <LanesOverlay boundary={laneBoundary} />}
       <NoteForm target={target} />
     </td>
   </PlaceRow>
@@ -5863,7 +5869,7 @@ const UnifiedRow = memo(function UnifiedRow({
   noteGroups,
   oneSided,
   moveLane,
-  k,
+  displayRow,
   fold,
 }: {
   path: string;
@@ -5878,8 +5884,8 @@ const UnifiedRow = memo(function UnifiedRow({
   oneSided?: OneSided | null;
   /** Whether the file is two-sided, so has the move lane (`unifiedColumnLayout`). */
   moveLane: boolean;
-  /** The line's display row: its index over all hunks' lines (the rows' lane table). */
-  k: number;
+  /** The line's display row: its index over all hunks' lines (`MoveLaneCell.tsx`). */
+  displayRow: number;
   fold?: SymbolFoldInfo;
 }): ReactNode {
   const isCommit = useContext(DiffSurfaceContext).kind === "commit";
@@ -5894,8 +5900,8 @@ const UnifiedRow = memo(function UnifiedRow({
   const marksKey = useUi((s) => diffCellMarksKey(s, pane, path, side, number, line.text));
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const totalCols = unifiedColumnLayout(blameGutterOpen, oneSided, moveLane).length;
-  // The rows under this line precede display row k + 1 (no lane, nothing to draw).
-  const afterK = moveLane ? k + 1 : undefined;
+  // The rows under this line sit at the boundary before the next display row.
+  const boundaryBelow = moveLane ? displayRow + 1 : undefined;
   const isFolded = Boolean(fold && fold.folded !== false);
   const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
   // A unified context row stands for BOTH sides of the line: existing
@@ -6118,7 +6124,11 @@ const UnifiedRow = memo(function UnifiedRow({
 
   return (
     <>
-      <MoveUI.UnifiedMoveMarkers line={line} columns={totalCols} laneK={moveLane ? k : undefined} />
+      <MoveUI.UnifiedMoveMarkers
+        line={line}
+        columns={totalCols}
+        laneBoundary={moveLane ? displayRow : undefined}
+      />
       <tr
         className={`${line.type}${moveClass}${isFolded ? " symbol-fold-row" : ""} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}${inDraftRange ? " draft-range" : ""}`}
         data-left-key={leftKey ?? undefined}
@@ -6217,7 +6227,7 @@ const UnifiedRow = memo(function UnifiedRow({
               {line.newNumber}
               {number !== null && ACTION_SLOT_ELEMENT}
             </td>
-            {moveLane && <MoveLaneCell k={k} frame={moveFrame} />}
+            {moveLane && <MoveLaneCell row={displayRow} frame={moveFrame} />}
           </>
         )}
         {/* The provenance hover sits on the code cell (as in split view), not
@@ -6254,25 +6264,31 @@ const UnifiedRow = memo(function UnifiedRow({
           </div>
         </td>
       </tr>
-      {composer && <ComposerRow target={composer} columns={totalCols} laneK={afterK} />}
+      {composer && (
+        <ComposerRow target={composer} columns={totalCols} laneBoundary={boundaryBelow} />
+      )}
       {rowDrafts.length > 0 && (
         <LineDraftRows
           drafts={rowDrafts}
           filePath={path}
           openKey={openComposerKey}
           columns={totalCols}
-          laneK={afterK}
+          laneBoundary={boundaryBelow}
         />
       )}
       {noteFormTarget && (
         <NoteFormRow
           target={{ ...noteFormTarget, path, panelId }}
           columns={totalCols}
-          laneK={afterK}
+          laneBoundary={boundaryBelow}
         />
       )}
-      <ThreadsRow threads={threads} columns={totalCols} laneK={afterK} />
-      <AnnotationRows annotations={rowAnnotations.items} columns={totalCols} laneK={afterK} />
+      <ThreadsRow threads={threads} columns={totalCols} laneBoundary={boundaryBelow} />
+      <AnnotationRows
+        annotations={rowAnnotations.items}
+        columns={totalCols}
+        laneBoundary={boundaryBelow}
+      />
     </>
   );
 });
@@ -6609,44 +6625,29 @@ const UnifiedRows = memo(function UnifiedRows({
     () => file.hunks.map((hunk) => hunkLayout(hunk.lines, whitespaceMarks(file)).marks),
     [file],
   );
+  const linesByHunk = useMemo(() => file.hunks.map((hunk) => hunk.lines), [file]);
   const chunks = useMemo(() => {
-    const built = buildChunks(
-      file.hunks.map((hunk) => hunk.lines),
-      (line) => ({
-        left: line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null,
-        right: line.newNumber,
-      }),
-    );
+    const built = buildChunks(linesByHunk, (line) => ({
+      left: line.oldNumber !== null && line.type !== "add" ? line.oldNumber : null,
+      right: line.newNumber,
+    }));
     for (const chunk of built) {
       if (chunk.rows[0] === file.hunks[chunk.hunkIndex]?.lines[0]) {
         chunk.head = file.hunks[chunk.hunkIndex] ?? null;
       }
     }
     return built;
-  }, [file]);
+  }, [file, linesByHunk]);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const totalCols = unifiedColumnLayout(blameGutterOpen, oneSided, moveLane).length;
-  // Each hunk's first display row over all hunks' lines (the lane table indexes rows so).
-  const hunkStarts = useMemo(() => displayRowStarts(file.hunks.map((hunk) => hunk.lines)), [file]);
   // The arrows over exactly these rows (`file` here is the shown file, with any spliced context).
-  const fileMoves = MoveUI.useMoveContext()?.fileMoves;
-  const lanes = useMemo(
-    () =>
-      moveLane
-        ? laneTableFor(
-            () =>
-              file.hunks.flatMap((hunk) => hunk.lines.map((line) => ({ left: line, right: line }))),
-            fileMoves,
-          )
-        : EMPTY_LANES,
-    [file, fileMoves, moveLane],
-  );
+  const { lanes, firstRow } = useMoveLanes(linesByHunk, unifiedLaneRow, moveLane);
   const hasFolds = foldsByRightLine.size > 0;
   const row = (
     line: DiffLine,
     hunkIndex: number,
     key: number,
-    k: number,
+    displayRow: number,
     prevLine?: DiffLine,
   ): ReactNode => (
     <UnifiedRow
@@ -6654,7 +6655,7 @@ const UnifiedRows = memo(function UnifiedRows({
       path={path}
       line={line}
       prevLine={prevLine}
-      k={k}
+      displayRow={displayRow}
       marks={marksByHunk[hunkIndex]?.get(line)}
       placements={placements}
       draftPlacements={draftPlacements}
@@ -6714,7 +6715,7 @@ const UnifiedRows = memo(function UnifiedRows({
                     line,
                     chunk.hunkIndex,
                     lineIndex,
-                    (hunkStarts[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + lineIndex,
+                    (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + lineIndex,
                     file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
                   ),
                 )
@@ -6884,7 +6885,7 @@ const noteFormInPair = (
  * `UnifiedRow` — see its comment.
  */
 const SplitRow = memo(function SplitRow({
-  k,
+  displayRow,
   path,
   left,
   right,
@@ -6899,8 +6900,8 @@ const SplitRow = memo(function SplitRow({
   rightFold,
   moveLane,
 }: {
-  /** The pair's display row: its index over all hunks' pairs (the rows' lane table). */
-  k: number;
+  /** The pair's display row: its index over all hunks' pairs (`MoveLaneCell.tsx`). */
+  displayRow: number;
   /** Whether the table has the move lane between its sides (`splitColumnLayout`). */
   moveLane: boolean;
   path: string;
@@ -6926,7 +6927,8 @@ const SplitRow = memo(function SplitRow({
   const rightMarksKey = cr === -1 ? "" : pairMarksKey.slice(cr + 1);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const spans = splitSpans(blameGutterOpen, moveLane);
-  const afterK = moveLane ? k + 1 : undefined;
+  // The rows under this pair sit at the boundary before the next display row.
+  const boundaryBelow = moveLane ? displayRow + 1 : undefined;
   // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
   // would paint BOTH columns, empty placeholder included. SplitCell
   // tones each cell instead.
@@ -7033,7 +7035,7 @@ const SplitRow = memo(function SplitRow({
         right={right}
         leftColumns={spans.left}
         rightColumns={spans.right}
-        laneK={moveLane ? k : undefined}
+        laneBoundary={moveLane ? displayRow : undefined}
       />
       <tr
         className={`${isRightFolded ? "symbol-fold-row " : ""}${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
@@ -7072,7 +7074,7 @@ const SplitRow = memo(function SplitRow({
           fold={rightFold}
           foldRow={isRightFolded}
         />
-        {moveLane && <MoveLaneCell k={k} />}
+        {moveLane && <MoveLaneCell row={displayRow} />}
         <SplitCell
           path={path}
           line={right}
@@ -7099,9 +7101,13 @@ const SplitRow = memo(function SplitRow({
         rightThreads={rightThreads}
         leftColumns={spans.left}
         rightColumns={spans.right}
-        laneK={afterK}
+        laneBoundary={boundaryBelow}
       />
-      <AnnotationRows annotations={rowAnnotations.items} columns={spans.total} laneK={afterK} />
+      <AnnotationRows
+        annotations={rowAnnotations.items}
+        columns={spans.total}
+        laneBoundary={boundaryBelow}
+      />
     </>
   );
 });
@@ -7176,25 +7182,19 @@ const SplitRows = memo(function SplitRows({
     }
     return built;
   }, [file, pairsByHunk]);
-  // Each hunk's first display row over all hunks' pairs (the lane table indexes rows so).
-  const hunkStarts = useMemo(() => displayRowStarts(pairsByHunk), [pairsByHunk]);
   // The arrows over exactly these pairs (`file` here is the shown file, with any spliced context).
-  const fileMoves = MoveUI.useMoveContext()?.fileMoves;
-  const lanes = useMemo(
-    () => (moveLane ? laneTableFor(() => pairsByHunk.flat(), fileMoves) : EMPTY_LANES),
-    [pairsByHunk, fileMoves, moveLane],
-  );
+  const { lanes, firstRow } = useMoveLanes(pairsByHunk, splitLaneRow, moveLane);
   const hasFolds = foldsByRightLine.size > 0;
   const row = (
     pair: { left: DiffLine | null; right: DiffLine | null },
     hunkIndex: number,
     key: number,
-    k: number,
+    displayRow: number,
     prevPair?: { left: DiffLine | null; right: DiffLine | null },
   ): ReactNode => (
     <SplitRow
       key={key}
-      k={k}
+      displayRow={displayRow}
       path={path}
       left={pair.left}
       right={pair.right}
@@ -7259,7 +7259,7 @@ const SplitRows = memo(function SplitRows({
                     pair,
                     chunk.hunkIndex,
                     pairIndex,
-                    (hunkStarts[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + pairIndex,
+                    (firstRow[chunk.hunkIndex] ?? 0) + chunk.hunkOffset + pairIndex,
                     pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1],
                   ),
                 )
@@ -7292,16 +7292,10 @@ const BLAME_GUTTER_WIDTH = 200;
  */
 export const MOVE_LANE_WIDTH = 16;
 
-/** Each hunk's first display row, counting every earlier hunk's rows (pairs or lines). */
-const displayRowStarts = (hunks: readonly (readonly unknown[])[]): number[] => {
-  const starts: number[] = [];
-  let at = 0;
-  for (const rows of hunks) {
-    starts.push(at);
-    at += rows.length;
-  }
-  return starts;
-};
+/** What a display row holds on each side, for the lane table (`useMoveLanes`): a split pair as is… */
+const splitLaneRow = (pair: LaneRow): LaneRow => pair;
+/** …and a unified line on both sides. */
+const unifiedLaneRow = (line: DiffLine): LaneRow => ({ left: line, right: line });
 
 /** How many of the longest-by-character-count code cells per side get their
  * width measured for real — see the scan in `FileDiffBody`. */

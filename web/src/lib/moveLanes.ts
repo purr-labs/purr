@@ -11,10 +11,14 @@ export type LaneRow = { left: DiffLine | null; right: DiffLine | null };
  * anchor row or into the target's (`out`, `in`: the elbows), all in the arrow's lane; or, when
  * both anchors share one split row (source on the left, target on the right), the whole arrow
  * straight across the lane (`straight`, which needs no lane).
+ *
+ * Two identities: `key` is the visual one (`moveFrameKey`, shared by a group's pairs: hover
+ * pairing and the lane), `move` the concrete move an elbow jumps along (`LaneTable.move`).
  */
 export type LanePiece =
-  | { kind: "out" | "in" | "through"; lane: number; dir: "down" | "up"; key: string }
-  | { kind: "straight"; key: string };
+  | { kind: "through"; lane: number; dir: "down" | "up"; key: string }
+  | { kind: "out" | "in"; lane: number; dir: "down" | "up"; key: string; move: string }
+  | { kind: "straight"; key: string; move: string };
 
 /** An arrow's run past a row that spans the table there: its lane and its move's key. */
 export type LaneCrossing = { lane: number; key: string };
@@ -27,12 +31,18 @@ export type LaneTable = {
    * row spanning the table there draws.
    */
   across: (boundary: number) => readonly LaneCrossing[];
+  /** The drawn move with id `id`: what an elbow's `move` names. */
+  move: (id: string) => CodeMove | undefined;
 };
 
 const NONE: readonly never[] = Object.freeze([]);
 
 /** No arrows: every row's pieces and crossings are empty. */
-export const EMPTY_LANES: LaneTable = { pieces: () => NONE, across: () => NONE };
+export const EMPTY_LANES: LaneTable = {
+  pieces: () => NONE,
+  across: () => NONE,
+  move: () => undefined,
+};
 
 /**
  * A drawable arrow: a same-file move whose two ends are both framed in the rows, from its
@@ -116,7 +126,13 @@ const arrowsIn = (rows: readonly LaneRow[], moves: readonly CodeMove[]): Arrow[]
       arrows.push({ move, key: moveFrameKey(move), from, to });
     }
   });
-  return arrows;
+  // Shortest first (then by id), whatever order the moves came in: where a group's arrows share
+  // an elbow, the elbow jumps along the shortest of them, to the nearest other end.
+  return arrows.toSorted(
+    (a, b) =>
+      Math.abs(a.to - a.from) - Math.abs(b.to - b.from) ||
+      (a.move.id < b.move.id ? -1 : a.move.id > b.move.id ? 1 : 0),
+  );
 };
 
 /**
@@ -136,14 +152,16 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
 
   const pieces = new Map<number, LanePiece[]>();
   const crossing = new Map<number, Map<number, string>>();
-  // A group's pairs share a key and lane, so where they overlap (a shared source row, the run
-  // down to the nearer target) they would draw the same piece twice: keep the first.
+  // A group's pairs share a key and lane, so where they overlap (a shared source row and the run
+  // towards the nearer copy) they would draw the very same stroke twice: keep the first, the
+  // shortest arrow's. Pieces differing in kind or direction are different strokes (a source
+  // copied both up and down turns out both ways), so both stay.
   const placed = new Set<string>();
   const place = (row: number, piece: LanePiece): void => {
     const slot =
       piece.kind === "straight"
         ? `${row}\0straight\0${piece.key}`
-        : `${row}\0${piece.kind}\0${piece.lane}\0${piece.key}`;
+        : `${row}\0${piece.kind}\0${piece.lane}\0${piece.dir}\0${piece.key}`;
     if (placed.has(slot)) return;
     placed.add(slot);
     const at = pieces.get(row);
@@ -151,16 +169,21 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
     else pieces.set(row, [piece]);
   };
   // An arrow that fits no lane gets no pieces: its move keeps its frames and banners.
-  for (const { key, from, to } of arrows) {
+  for (const {
+    move: { id: move },
+    key,
+    from,
+    to,
+  } of arrows) {
     if (from === to) {
-      place(from, { kind: "straight", key });
+      place(from, { kind: "straight", key, move });
       continue;
     }
     const lane = lanes.get(key) ?? null;
     if (lane === null) continue;
     const dir = to > from ? "down" : "up";
-    place(from, { lane, kind: "out", dir, key });
-    place(to, { lane, kind: "in", dir, key });
+    place(from, { lane, kind: "out", dir, key, move });
+    place(to, { lane, kind: "in", dir, key, move });
     const lo = Math.min(from, to);
     const hi = Math.max(from, to);
     for (let row = lo + 1; row < hi; row++) place(row, { lane, kind: "through", dir, key });
@@ -183,8 +206,10 @@ export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMov
       runs.toSorted((a, b) => a.lane - b.lane),
     );
   }
+  const byId = new Map(arrows.map(({ move }) => [move.id, move]));
   return {
     pieces: (row) => pieces.get(row) ?? NONE,
     across: (boundary) => across.get(boundary) ?? NONE,
+    move: (id) => byId.get(id),
   };
 };

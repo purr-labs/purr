@@ -1,41 +1,50 @@
-import { createContext, useCallback, useContext, type MouseEvent, type ReactNode } from "react";
-import type { CodeMove } from "@purr/api-types";
+import { createContext, useContext, useMemo, type MouseEvent, type ReactNode } from "react";
 import { jumpToMoveLocation } from "../actions.ts";
 import { isSplitClick } from "../lib/clicks.ts";
+import { laneTableFor } from "../lib/movedCode.ts";
 import {
   EMPTY_LANES,
   type LaneCrossing,
   type LanePiece,
+  type LaneRow,
   type LaneTable,
 } from "../lib/moveLanes.ts";
-import { moveFrameKey } from "../lib/moveFrames.ts";
 import { useMoveContext, type MoveFrameAttrs } from "./MoveMarkers.tsx";
 
 /**
  * The move lane: where a same-file move's arrow runs between its two ends (`MOVE_LANE_WIDTH`, in
- * DiffPane). Every row draws its own piece of each arrow passing it from the table's lane table
- * (`MoveLanesContext`, built once per moves and rendered rows), so nothing is measured and late
- * moves change no height or width. The drawing is CSS on `[data-move-piece]` (diff-canvas.css); each piece
- * carries its move's `data-move-key`, so hover pairing (`useMoveHoverPairing`) lights it with the
- * move's frames.
+ * DiffPane). Every row draws its own pieces of the arrows passing it from its table's lane table
+ * (`useMoveLanes`, built once per moves and rendered rows), so nothing is measured and late moves
+ * change no height or width. The drawing is CSS on `[data-move-piece]` (diff-canvas.css); each
+ * piece carries its move's `data-move-key`, so hover pairing (`useMoveHoverPairing`) lights it
+ * with the move's frames.
+ *
+ * Rows are addressed by display row: a row's index over all of the table's hunks' rows (split:
+ * pairs; unified: lines). A row spanning the table (comment, marker, annotation) sits at a
+ * boundary: boundary b lies between display rows b-1 and b.
  */
 
-/**
- * The lane table of the rows being rendered (`laneTableFor` over the table's own display rows), so
- * a row's index `k` always reads its own pieces. Provided by SplitRows/UnifiedRows; empty elsewhere.
- */
-export const MoveLanesContext = createContext<LaneTable>(EMPTY_LANES);
+/** A table's lane table, and the one click handler its elbows share. */
+export type MoveLanes = {
+  table: LaneTable;
+  onClick: (event: MouseEvent<HTMLElement>) => void;
+};
+
+const NO_LANES: MoveLanes = { table: EMPTY_LANES, onClick: () => {} };
+
+/** The lanes of the table being rendered (`useMoveLanes`); none outside SplitRows/UnifiedRows. */
+export const MoveLanesContext = createContext<MoveLanes>(NO_LANES);
 
 /**
- * Clicking an arrow's elbow (its out or in piece) goes to the move's other end: out → target,
- * in → source. One delegated handler per lane cell; the piece names its kind and move.
+ * Clicking an arrow's elbow goes to the other end of the move that elbow belongs to: out → its
+ * target, in → its source. Only elbows jump; a run (and a straight arrow, both of whose ends are
+ * on its own row) does nothing, and the comment and banner rows it crosses keep their clicks.
  */
-const onLaneClick = (event: MouseEvent<HTMLTableCellElement>, moves: readonly CodeMove[]): void => {
+const onLaneClick = (event: MouseEvent<HTMLElement>, table: LaneTable): void => {
   const piece = event.target instanceof Element ? event.target.closest("[data-move-piece]") : null;
   const kind = piece?.getAttribute("data-move-piece");
   if (kind !== "out" && kind !== "in") return;
-  const key = piece!.getAttribute("data-move-key");
-  const move = moves.find((m) => moveFrameKey(m) === key);
+  const move = table.move(piece!.getAttribute("data-move-id") ?? "");
   if (!move) return;
   event.stopPropagation();
   const split = isSplitClick(event);
@@ -43,62 +52,100 @@ const onLaneClick = (event: MouseEvent<HTMLTableCellElement>, moves: readonly Co
   else jumpToMoveLocation(move.source, "LEFT", { split });
 };
 
+/** Each hunk's first display row, counting every earlier hunk's rows. */
+const displayRowStarts = (hunks: readonly (readonly unknown[])[]): number[] => {
+  const starts: number[] = [];
+  let at = 0;
+  for (const rows of hunks) {
+    starts.push(at);
+    at += rows.length;
+  }
+  return starts;
+};
+
+/**
+ * The lanes over exactly the rows a table renders (`hunks`, each hunk's rows in display order;
+ * `file` there is the shown file, with any spliced context), and each hunk's first display row.
+ * Shared by SplitRows and UnifiedRows; `toLaneRow` (stable) says what a row holds on each side.
+ * Without the lane (`enabled` false) or a same-file move, the rows are never read.
+ */
+export const useMoveLanes = <Row,>(
+  hunks: readonly (readonly Row[])[],
+  toLaneRow: (row: Row) => LaneRow,
+  enabled: boolean,
+): { lanes: MoveLanes; firstRow: readonly number[] } => {
+  const fileMoves = useMoveContext()?.fileMoves;
+  const firstRow = useMemo(() => displayRowStarts(hunks), [hunks]);
+  const lanes = useMemo((): MoveLanes => {
+    if (!enabled) return NO_LANES;
+    const table = laneTableFor(() => hunks.flatMap((rows) => rows.map(toLaneRow)), fileMoves);
+    if (table === EMPTY_LANES) return NO_LANES;
+    // One handler per table, shared by every lane cell (the elbow names its kind and move).
+    return { table, onClick: (event) => onLaneClick(event, table) };
+  }, [hunks, toLaneRow, enabled, fileMoves]);
+  return { lanes, firstRow };
+};
+
 // A row holds at most one piece of each kind per lane and direction (`buildLaneTable` dedupes),
 // but a group's arrow can end on a row its other arrow runs past: an in and a through in one lane.
-const pieceSpan = (piece: LanePiece): ReactNode =>
-  piece.kind === "straight" ? (
-    <span
-      key={`straight-${piece.key}`}
-      aria-hidden="true"
-      data-move-piece="straight"
-      data-move-key={piece.key}
-    />
-  ) : (
-    <span
-      key={`${piece.kind}-${piece.lane}-${piece.dir}`}
-      aria-hidden="true"
-      data-move-piece={piece.kind}
-      data-dir={piece.dir}
-      data-lane={piece.lane}
-      data-move-key={piece.key}
-    />
-  );
+const pieceSpan = (piece: LanePiece): ReactNode => {
+  switch (piece.kind) {
+    case "straight":
+      return (
+        <span
+          key={`straight-${piece.key}`}
+          aria-hidden="true"
+          data-move-piece="straight"
+          data-move-key={piece.key}
+        />
+      );
+    case "through":
+      return (
+        <span
+          key={`through-${piece.lane}-${piece.dir}`}
+          aria-hidden="true"
+          data-move-piece="through"
+          data-dir={piece.dir}
+          data-lane={piece.lane}
+          data-move-key={piece.key}
+        />
+      );
+    default:
+      return (
+        <span
+          key={`${piece.kind}-${piece.lane}-${piece.dir}`}
+          aria-hidden="true"
+          data-move-piece={piece.kind}
+          data-dir={piece.dir}
+          data-lane={piece.lane}
+          data-move-key={piece.key}
+          data-move-id={piece.move}
+        />
+      );
+  }
+};
 
-/** A lane cell with pieces on it: the row's arrows and the elbows' click target. */
-const DrawnLaneCell = ({
-  pieces,
-  moves,
+/**
+ * The lane cell of display row `row`. `frame` is the row's moved-block frame (unified only, where
+ * the lane sits inside the frame): the cell carries it on, so the frame's top and bottom edges run
+ * unbroken across the lane. A row with no pieces (every row of a file without moves) renders a
+ * bare cell and allocates nothing.
+ */
+export const MoveLaneCell = ({
+  row,
   frame,
 }: {
-  pieces: readonly LanePiece[];
-  moves: readonly CodeMove[];
+  row: number;
   frame?: MoveFrameAttrs;
 }): ReactNode => {
-  // One handler per file's moves, shared by every drawn cell (the elbow names its kind and move).
-  const onClick = useCallback(
-    (event: MouseEvent<HTMLTableCellElement>) => onLaneClick(event, moves),
-    [moves],
-  );
+  const { table, onClick } = useContext(MoveLanesContext);
+  const pieces = table.pieces(row);
+  if (pieces.length === 0) return <td data-move-lane="" aria-hidden="true" {...frame} />;
   return (
     <td data-move-lane="" aria-hidden="true" {...frame} onClick={onClick}>
       {pieces.map(pieceSpan)}
     </td>
   );
-};
-
-/**
- * The lane cell of display row `k` (the flat row index `buildLaneTable` uses). `frame` is the row's
- * moved-block frame (unified only, where the lane sits inside the frame): the cell carries it on, so
- * the frame's top and bottom edges run unbroken across the lane. A row with no pieces (every row of
- * a file without moves) renders a bare cell and allocates nothing.
- */
-export const MoveLaneCell = ({ k, frame }: { k: number; frame?: MoveFrameAttrs }): ReactNode => {
-  const fileMoves = useMoveContext()?.fileMoves;
-  const pieces = useContext(MoveLanesContext).pieces(k);
-  if (!fileMoves || pieces.length === 0) {
-    return <td data-move-lane="" aria-hidden="true" {...frame} />;
-  }
-  return <DrawnLaneCell pieces={pieces} moves={fileMoves.all} frame={frame} />;
 };
 
 /** The vertical runs passing a spanning row (`across`), each keyed for hover pairing. */
@@ -115,27 +162,24 @@ const crossingRuns = (runs: readonly LaneCrossing[]): ReactNode =>
 
 /**
  * The lane cell of a split row whose halves sit either side of the lane (comment and marker rows),
- * placed just before display row k: it draws the lanes crossing there, so the arrow is unbroken.
+ * at `boundary`: it draws the runs crossing there, so the arrow is unbroken.
  */
-export const MoveLaneAcross = ({ k }: { k: number }): ReactNode => {
-  const runs = useContext(MoveLanesContext).across(k);
-  return (
-    <td data-move-lane="" aria-hidden="true">
-      {crossingRuns(runs)}
-    </td>
-  );
-};
+export const MoveLaneAcross = ({ boundary }: { boundary: number }): ReactNode => (
+  <td data-move-lane="" aria-hidden="true">
+    {crossingRuns(useContext(MoveLanesContext).table.across(boundary))}
+  </td>
+);
 
 /**
- * The arrows passing a row that spans the whole table (hunk header, unified comment, marker and
- * annotation rows), placed just before display row k. It renders inside the row's one cell, only
- * when an arrow crosses there: a layer over the cell (above cards and text, transparent to clicks
- * but on the strokes) whose lane strip sits at var(--move-lane-x) and, in nowrap unified, sticks
- * where the line rows' lane cells stick, so the arrow stays aligned under horizontal scroll with
- * nothing measured (diff-canvas.css).
+ * The runs passing a row that spans the whole table (unified comment, marker and annotation rows;
+ * split annotations), at `boundary`. Hunk headers draw none: they are sticky, so the arrow passes
+ * under them. It renders inside the row's one cell, only when a run crosses there: a layer over
+ * the cell (above cards and text, transparent to clicks but on the strokes) whose lane strip sits
+ * at var(--move-lane-x) and, in nowrap unified, sticks where the line rows' lane cells stick, so
+ * the arrow stays aligned under horizontal scroll with nothing measured (diff-canvas.css).
  */
-export const LanesOverlay = ({ k }: { k: number }): ReactNode => {
-  const runs = useContext(MoveLanesContext).across(k);
+export const LanesOverlay = ({ boundary }: { boundary: number }): ReactNode => {
+  const runs = useContext(MoveLanesContext).table.across(boundary);
   if (runs.length === 0) return null;
   return (
     <span data-move-overlay="" aria-hidden="true">

@@ -1270,7 +1270,7 @@ const renderSplit = (
             right={right}
             leftColumns={2}
             rightColumns={rightColumns}
-            laneK={0}
+            laneBoundary={0}
           />
         </tbody>
       </table>
