@@ -1,5 +1,4 @@
 import type { CodeMove, DiffLine } from "@purr/api-types";
-import "./movedCode.ts";
 
 export type FrameEdge = { key: string; top: boolean; bottom: boolean };
 

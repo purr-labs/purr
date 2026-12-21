@@ -1338,8 +1338,8 @@ export const useMoveFrameAttrs = (line: DiffLine | null | undefined): MoveFrameA
  * Driven by one stylesheet rule this pane owns, not per-element writes: on each move transition
  * the rule's text is set to `[data-move-pane="<pane>"] [data-move-key="<key>"] { --move-hover: 1 }`
  * (cleared on leave), and diff-canvas.css draws the hovered state from `--move-hover`. That is
- * O(1) work per transition however large the pane is (a folder pane mounts many sections), needs
- * no registry of mounted elements, and an element that mounts later with the hovered key (the
+ * O(1) JavaScript work per transition however large the pane is (a folder pane mounts many
+ * sections; the browser still restyles the keyed elements), needs no registry of mounted elements, and an element that mounts later with the hovered key (the
  * virtualizer bringing the other end into view) matches the rule the moment it appears. The
  * `data-move-pane` scope keeps one pane's hover out of another pane showing the same move.
  * Imperative from one delegated listener, never React state.
@@ -1381,7 +1381,12 @@ export const useMoveHoverPairing = (root: RefObject<HTMLElement | null>): void =
     };
     const onOut = (event: PointerEvent): void => {
       const key = keyOf(event.target);
-      if (key !== null && key === active && key !== keyOf(event.relatedTarget)) clear();
+      if (key === null || key !== active) return;
+      // Staying lit needs the pointer to land on the same move inside this pane: the same move in
+      // another pane is that pane's hover, and its listener lights it there.
+      const next = event.relatedTarget;
+      const staysHere = next instanceof Node && el.contains(next) && keyOf(next) === key;
+      if (!staysHere) clear();
     };
     el.addEventListener("pointerover", onOver);
     el.addEventListener("pointerout", onOut);

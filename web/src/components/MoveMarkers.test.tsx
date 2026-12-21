@@ -1649,6 +1649,32 @@ describe("useMoveHoverPairing", () => {
     expect(isMoveHovered(screen.getByTestId("two-b"))).toBe(false);
   });
 
+  it("clears a pane's hover when the pointer goes straight to the same move in another pane", () => {
+    const Pane = ({ id }: { id: string }) => {
+      const ref = useRef<HTMLDivElement>(null);
+      useMoveHoverPairing(ref);
+      return (
+        <div ref={ref}>
+          <span data-testid={`${id}-a`} data-move-key="k" />
+          <span data-testid={`${id}-b`} data-move-key="k" />
+        </div>
+      );
+    };
+    render(
+      <>
+        <Pane id="one" />
+        <Pane id="two" />
+      </>,
+    );
+    fireEvent.pointerOver(screen.getByTestId("one-a"));
+    fireEvent.pointerOut(screen.getByTestId("one-a"), {
+      relatedTarget: screen.getByTestId("two-a"),
+    });
+    fireEvent.pointerOver(screen.getByTestId("two-a"));
+    expect(isMoveHovered(screen.getByTestId("one-b"))).toBe(false);
+    expect(isMoveHovered(screen.getByTestId("two-b"))).toBe(true);
+  });
+
   it("keeps a keyed element inside a lit one unlit unless it shares the key", () => {
     // A keyed cell's lit state must not reach a differently keyed element inside it.
     const css = readFileSync(join(dirname(__filename), "../styles/diff-canvas.css"), "utf8");
