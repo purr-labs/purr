@@ -143,7 +143,9 @@ class InertObserver {
 /**
  * Moves arrive after the diff has painted (the move index is its own query). The
  * lane they draw in must already be there: a column appearing, or any width
- * changing, would move every row's wrap and shift the reader's place.
+ * changing, would move every row's wrap and shift the reader's place. jsdom lays
+ * nothing out, so these pin the declared widths and estimates; the mounted rows'
+ * measured geometry is pinned in a real browser (DiffPane.moveLane.browser.test.tsx).
  */
 describe("moves arriving late", () => {
   const PATH = "src/widget.ts";
@@ -256,7 +258,7 @@ describe("moves arriving late", () => {
   });
 
   it.each(["split", "unified"] as const)(
-    "moves arriving late change no column width and no row height (%s)",
+    "moves arriving late change no colgroup width and no placeholder chunk's estimate (%s)",
     async (view) => {
       const client = renderFile(view, file, []);
 

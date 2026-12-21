@@ -1,19 +1,26 @@
 // The move lane in a real browser (headless Chrome over CDP), from the markup DiffPane renders:
 // - every arrow piece in all three lanes, a straight arrow and the arrowheads take their own
 //   hits, and the split resize handle keeps its own strip beside the lane, overlapping none;
-// - the frozen unified lane stays opaque under a moved line's tint.
+// - the frozen unified lane stays opaque under a moved line's tint;
+// - moves arriving late change no mounted row's height, no cell's place or width, and do not
+//   move the reader's anchor.
 // The markup is rendered here (jsdom) and loaded into Chrome with purr's own stylesheets.
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CodeMove, DiffFile, DiffLine } from "@purr/api-types";
 import { ChromeClient } from "../../../.smoke/cdp.mjs";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { queryClient } from "../queryClient.ts";
-import { moveDiffFile, renderDiffPaneWithMoves, sameFileMove } from "../test/moveFixtures.tsx";
+import {
+  moveDiffFile,
+  renderDiffPaneWithMoves,
+  sameFileMove,
+  setMovesFor,
+} from "../test/moveFixtures.tsx";
 
 const PATH = "src/lanes.ts";
 
@@ -251,4 +258,50 @@ describe("the move lane in a real browser", () => {
       expect(colour).not.toBe("rgba(0, 0, 0, 0)");
     }
   }, 60_000);
+
+  type Geometry = {
+    anchorTop: number;
+    rows: Record<string, { height: number; cells: [number, number][] }>;
+  };
+  const geometry = `() => {
+    const rows = {};
+    for (const row of document.querySelectorAll("tr")) {
+      const key = row.querySelector("[data-line-key]")?.dataset.lineKey;
+      if (!key) continue;
+      rows[key] = {
+        height: row.getBoundingClientRect().height,
+        cells: [...row.cells].map((cell) => {
+          const box = cell.getBoundingClientRect();
+          return [box.left, box.width];
+        }),
+      };
+    }
+    // The reader's anchor: the first line, above every moved block and its banner.
+    const anchor = document
+      .querySelector('[data-line-key="LEFT:9"], [data-line-key="RIGHT:9"]')
+      .getBoundingClientRect().top;
+    return { anchorTop: anchor, rows };
+  }`;
+
+  it.each(["split", "unified"] as const)(
+    "moves arriving late change no mounted row's height, no cell's place or width, and keep the anchor (%s)",
+    async (view) => {
+      const { client } = renderDiffPaneWithMoves([], view);
+      expect(document.querySelector("[data-move-key]")).toBeNull();
+      const before = tableMarkup();
+      act(() => setMovesFor(client, [sameFileMove]));
+      await waitFor(() => expect(document.querySelector("[data-move-piece]")).not.toBeNull());
+      const after = tableMarkup();
+
+      const was = await measure<Geometry>(before, geometry);
+      const now = await measure<Geometry>(after, geometry);
+      expect(Object.keys(was.rows).length).toBeGreaterThan(8);
+      expect(Object.keys(now.rows)).toEqual(Object.keys(was.rows));
+      for (const [key, row] of Object.entries(was.rows)) {
+        expect(now.rows[key], key).toEqual(row);
+      }
+      expect(now.anchorTop).toBe(was.anchorTop);
+    },
+    60_000,
+  );
 });
