@@ -5,7 +5,7 @@ import type { CodeMove, DiffLine } from "@purr/api-types";
 import * as actions from "../actions.ts";
 import { getMovesForFile } from "../lib/movedCode.ts";
 import type { LaneRow } from "../lib/moveLanes.ts";
-import { MoveLaneCell, MoveLanesContext, useMoveLanes } from "./MoveLaneCell.tsx";
+import { MoveLaneCell, MoveLanesProvider } from "./MoveLaneCell.tsx";
 import { MoveContext } from "./MoveMarkers.tsx";
 
 const del = (n: number): DiffLine => ({ type: "del", oldNumber: n, newNumber: null, text: "" });
@@ -28,24 +28,19 @@ const sameFile: CodeMove = {
 };
 const asIs = (laneRow: LaneRow): LaneRow => laneRow;
 
-/** A table of `laneRows` in file a.ts, with `moves` as the scope's moves, lanes from `useMoveLanes`. */
+/** A table of `laneRows` in file a.ts, with `moves` as the scope's moves, lanes from `MoveLanesProvider`. */
 const harness = (moves: CodeMove[], laneRows: readonly LaneRow[] = rows) => {
   const fileMoves = getMovesForFile(moves, "a.ts", "a.ts", "a.ts", "modified");
   const hunks = [laneRows];
-  const Lanes = ({ children }: { children: ReactNode }): ReactNode => (
-    <MoveLanesContext.Provider value={useMoveLanes(hunks, asIs, true).lanes}>
-      {children}
-    </MoveLanesContext.Provider>
-  );
   return ({ children }: { children: ReactNode }): ReactNode => (
     <MoveContext.Provider value={{ fileMoves, onCompare: vi.fn(), base: "b", head: "h" }}>
-      <Lanes>
+      <MoveLanesProvider hunks={hunks} toLaneRow={asIs} enabled>
         <table>
           <tbody>
             <tr>{children}</tr>
           </tbody>
         </table>
-      </Lanes>
+      </MoveLanesProvider>
     </MoveContext.Provider>
   );
 };

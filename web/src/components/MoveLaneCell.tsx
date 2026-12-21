@@ -14,7 +14,7 @@ import { useMoveContext, type MoveFrameAttrs } from "./MoveMarkers.tsx";
 /**
  * The move lane: where a same-file move's arrow runs between its two ends (`MOVE_LANE_WIDTH`, in
  * DiffPane). Every row draws its own pieces of the arrows passing it from its table's lane table
- * (`useMoveLanes`, built once per moves and rendered rows), so nothing is measured and late moves
+ * (`MoveLanesProvider`, built once per moves and rendered rows), so nothing is measured and late moves
  * change no height or width. The drawing is CSS on `[data-move-piece]` (diff-canvas.css); each
  * piece carries its move's `data-move-key`, so hover pairing (`useMoveHoverPairing`) lights it
  * with the move's frames.
@@ -35,7 +35,7 @@ export type MoveLanes = {
 
 const NO_LANES: MoveLanes = { table: EMPTY_LANES, onClick: () => {} };
 
-/** The lanes of the table being rendered (`useMoveLanes`); none outside SplitRows/UnifiedRows. */
+/** The lanes of the table being rendered (`MoveLanesProvider`); none outside SplitRows/UnifiedRows. */
 export const MoveLanesContext = createContext<MoveLanes>(NO_LANES);
 
 /**
@@ -66,19 +66,33 @@ const displayRowStarts = (hunks: readonly (readonly unknown[])[]): number[] => {
   return starts;
 };
 
+/** Each hunk's first display row over the rows a table renders (`hunks`), for its rows' `row`. */
+export const useFirstDisplayRows = (hunks: readonly (readonly unknown[])[]): readonly number[] =>
+  useMemo(() => displayRowStarts(hunks), [hunks]);
+
 /**
- * The lanes over exactly the rows a table renders (`hunks`, each hunk's rows in display order;
- * `file` there is the shown file, with any spliced context), and each hunk's first display row.
+ * Provides the lanes over exactly the rows a table renders (`hunks`, each hunk's rows in display
+ * order; `file` there is the shown file, with any spliced context) to the table's lane cells.
  * Shared by SplitRows and UnifiedRows; `toLaneRow` (stable) says what a row holds on each side.
  * Without the lane (`enabled` false) or a same-file move, the rows are never read.
+ *
+ * A component, not a hook in the table: it alone reads the move context, so a move-context change
+ * (the scope's moves arriving after the diff) re-renders it, not the table and its every chunk
+ * (`children` is the table's element, unchanged); and its lane cells only when the lanes change,
+ * which without a same-file move they never do (`NO_LANES`).
  */
-export const useMoveLanes = <Row,>(
-  hunks: readonly (readonly Row[])[],
-  toLaneRow: (row: Row) => LaneRow,
-  enabled: boolean,
-): { lanes: MoveLanes; firstRow: readonly number[] } => {
+export const MoveLanesProvider = <Row,>({
+  hunks,
+  toLaneRow,
+  enabled,
+  children,
+}: {
+  hunks: readonly (readonly Row[])[];
+  toLaneRow: (row: Row) => LaneRow;
+  enabled: boolean;
+  children: ReactNode;
+}): ReactNode => {
   const fileMoves = useMoveContext()?.fileMoves;
-  const firstRow = useMemo(() => displayRowStarts(hunks), [hunks]);
   const lanes = useMemo((): MoveLanes => {
     if (!enabled) return NO_LANES;
     const table = laneTableFor(() => hunks.flatMap((rows) => rows.map(toLaneRow)), fileMoves);
@@ -86,7 +100,7 @@ export const useMoveLanes = <Row,>(
     // One handler per table, shared by every lane cell (the elbow names its kind and move).
     return { table, onClick: (event) => onLaneClick(event, table) };
   }, [hunks, toLaneRow, enabled, fileMoves]);
-  return { lanes, firstRow };
+  return <MoveLanesContext.Provider value={lanes}>{children}</MoveLanesContext.Provider>;
 };
 
 // A row holds at most one piece of each kind per lane and direction (`buildLaneTable` dedupes),

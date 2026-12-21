@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { BlobLinesPayload, CodeMove } from "@purr/api-types";
 import * as actions from "../actions.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
@@ -14,8 +14,29 @@ import {
   numCellAt,
   renderDiffPaneWithMoves,
   sameFileMove,
+  setMovesFor,
 } from "../test/moveFixtures.tsx";
 import { GUTTER_WIDTH, openComposer } from "./DiffPane.tsx";
+
+/**
+ * Row height estimates taken (lib/wrapEstimate.ts, passed through): a table estimates each of its
+ * chunks' rows on every render, so a count tells whether the table rendered again.
+ */
+const estimated = vi.hoisted(() => ({ rows: 0 }));
+vi.mock("../lib/wrapEstimate.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/wrapEstimate.ts")>();
+  return {
+    ...actual,
+    splitRowLines: (...args: Parameters<typeof actual.splitRowLines>) => {
+      estimated.rows++;
+      return actual.splitRowLines(...args);
+    },
+    unifiedRowLines: (...args: Parameters<typeof actual.unifiedRowLines>) => {
+      estimated.rows++;
+      return actual.unifiedRowLines(...args);
+    },
+  };
+});
 
 /** The arrow pieces under `root`, in document order, as `kind[-dir]@lane`. */
 const drawn = (root: ParentNode | null): string[] =>
@@ -164,6 +185,29 @@ describe("DiffPane move arrows", () => {
     expect(laneOf("LEFT", 11).querySelector("button")).toBeNull();
     expect(drawn(document.body)).toEqual([]);
   });
+
+  it.each(["split", "unified"] as const)(
+    "%s view: moves arriving without a same-file move leave the table unrendered (only the lanes read them)",
+    async (view) => {
+      const { client } = renderDiffPaneWithMoves([], view);
+      expect(estimated.rows, "the table estimates its rows").toBeGreaterThan(0);
+      // The pane's own first-render follow-ups (its reading place, thread placements) settle first.
+      await act(async () => {
+        await new Promise((settled) => setTimeout(settled, 50));
+      });
+      estimated.rows = 0;
+      act(() => {
+        setMovesFor(client, [otherFileMove]);
+      });
+      await waitFor(() =>
+        expect(document.querySelector("[data-move-key]"), "the move arrived").not.toBeNull(),
+      );
+      // The rows that show the move re-render on their own; the table and its chunks do not (a cold
+      // diff step's moves arriving re-rendered every chunk while the table read the move context).
+      expect(estimated.rows).toBe(0);
+      expect(drawn(document.body)).toEqual([]);
+    },
+  );
 
   it("hovering the arrow's lane cell lights both ends' frames", () => {
     renderDiffPaneWithMoves([sameFileMove], "split");

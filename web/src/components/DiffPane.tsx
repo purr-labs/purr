@@ -868,7 +868,12 @@ import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
 import * as MoveUI from "./MoveMarkers.tsx";
-import { MoveLaneAcross, MoveLaneCell, MoveLanesContext, useMoveLanes } from "./MoveLaneCell.tsx";
+import {
+  MoveLaneAcross,
+  MoveLaneCell,
+  MoveLanesProvider,
+  useFirstDisplayRows,
+} from "./MoveLaneCell.tsx";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { ButtonProgress, Spinner } from "./Spinner.tsx";
 import { ActingAs } from "./ActingAs.tsx";
@@ -6592,8 +6597,8 @@ const UnifiedRows = memo(function UnifiedRows({
   }, [file, linesByHunk]);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const totalCols = unifiedColumnLayout(blameGutterOpen, Boolean(oneSided), moveLane).length;
-  // The arrows over exactly these rows (`file` here is the shown file, with any spliced context).
-  const { lanes, firstRow } = useMoveLanes(linesByHunk, unifiedLaneRow, moveLane);
+  // Each hunk's first display row: its rows' place in the lane table (`MoveLanesProvider`, below).
+  const firstRow = useFirstDisplayRows(linesByHunk);
   const hasFolds = foldsByRightLine.size > 0;
   const row = (
     line: DiffLine,
@@ -6646,7 +6651,7 @@ const UnifiedRows = memo(function UnifiedRows({
       highlightedRightLines={highlighted.right}
     >
       <BlobHighlightContext.Provider value={highlighted}>
-        <MoveLanesContext.Provider value={lanes}>
+        <MoveLanesProvider hunks={linesByHunk} toLaneRow={unifiedLaneRow} enabled={moveLane}>
           {chunks.map((chunk) => (
             <RowChunk
               key={chunk.key}
@@ -6674,7 +6679,7 @@ const UnifiedRows = memo(function UnifiedRows({
               }
             />
           ))}
-        </MoveLanesContext.Provider>
+        </MoveLanesProvider>
       </BlobHighlightContext.Provider>
     </FileSymbolsProvider>
   );
@@ -7130,8 +7135,8 @@ const SplitRows = memo(function SplitRows({
     }
     return built;
   }, [file, pairsByHunk]);
-  // The arrows over exactly these pairs (`file` here is the shown file, with any spliced context).
-  const { lanes, firstRow } = useMoveLanes(pairsByHunk, splitLaneRow, moveLane);
+  // Each hunk's first display row: its pairs' place in the lane table (`MoveLanesProvider`, below).
+  const firstRow = useFirstDisplayRows(pairsByHunk);
   const hasFolds = foldsByRightLine.size > 0;
   const row = (
     pair: { left: DiffLine | null; right: DiffLine | null },
@@ -7186,7 +7191,7 @@ const SplitRows = memo(function SplitRows({
       highlightedRightLines={highlighted.right}
     >
       <BlobHighlightContext.Provider value={highlighted}>
-        <MoveLanesContext.Provider value={lanes}>
+        <MoveLanesProvider hunks={pairsByHunk} toLaneRow={splitLaneRow} enabled={moveLane}>
           {chunks.map((chunk) => (
             <RowChunk
               key={chunk.key}
@@ -7214,7 +7219,7 @@ const SplitRows = memo(function SplitRows({
               }
             />
           ))}
-        </MoveLanesContext.Provider>
+        </MoveLanesProvider>
       </BlobHighlightContext.Provider>
     </FileSymbolsProvider>
   );
@@ -7240,7 +7245,7 @@ const BLAME_GUTTER_WIDTH = 200;
  */
 export const MOVE_LANE_WIDTH = 16;
 
-/** What a display row holds on each side, for the lane table (`useMoveLanes`): a split pair as is… */
+/** What a display row holds on each side, for the lane table (`MoveLanesProvider`): a split pair as is… */
 const splitLaneRow = (pair: LaneRow): LaneRow => pair;
 /** …and a unified line on both sides. */
 const unifiedLaneRow = (line: DiffLine): LaneRow => ({ left: line, right: line });
