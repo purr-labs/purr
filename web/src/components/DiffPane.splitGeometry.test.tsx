@@ -375,17 +375,7 @@ describe("move lane CSS", () => {
     expect(ruleFor(lane), lane).toBe(rule);
   });
 
-  it.each(["source", "target"])(
-    "a moved %s line's lane takes the code cell's tint composited over the page colour, opaque",
-    (end) => {
-      const code = ruleFor(`tr.moved-code-${end}-line td.code`)!;
-      expect(code).toMatch(/, transparent\)/);
-      // The same mix, over var(--bg) instead of transparent (the browser test pins the result).
-      expect(ruleFor(`${UNIFIED} tr.moved-code-${end}-line td[data-move-lane]`)).toBe(
-        code.replace(", transparent)", ", var(--bg))"),
-      );
-    },
-  );
+  // A moved line's lane: the browser test compares its painted colour with the code cell's.
 
   it("a reviewed row's lane drops its tint to the opaque page colour", () => {
     expect(ruleFor('tr.add:where([data-reviewed="true"]) td.code')).toMatch(/background: none/);

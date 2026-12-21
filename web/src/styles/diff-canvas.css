@@ -739,14 +739,23 @@ tr.moved-code-target-line td.num,
   background: color-mix(in srgb, var(--add-bg) 40%, transparent);
 }
 
-/* The unified lane takes the same tint, composited over the page colour: nowrap freezes it, so
-   code scrolling under it must not show through. */
+/* The unified lane matches what its row's code and gutters show, opaque: nowrap freezes it, so
+   code scrolling under it must not show through. Those cells' tint lies over the row's own tint
+   (the row carries the class too), so the lane composites both layers over the page colour. */
 :where(table.diff-table:not(.split)) tr.moved-code-source-line td[data-move-lane] {
-  background: color-mix(in srgb, var(--del-bg) 40%, var(--bg));
+  background: color-mix(
+    in srgb,
+    var(--del-bg) 40%,
+    color-mix(in srgb, var(--del-bg) 40%, var(--bg))
+  );
 }
 
 :where(table.diff-table:not(.split)) tr.moved-code-target-line td[data-move-lane] {
-  background: color-mix(in srgb, var(--add-bg) 40%, var(--bg));
+  background: color-mix(
+    in srgb,
+    var(--add-bg) 40%,
+    color-mix(in srgb, var(--add-bg) 40%, var(--bg))
+  );
 }
 
 /* ---------- Moved-block frame ----------

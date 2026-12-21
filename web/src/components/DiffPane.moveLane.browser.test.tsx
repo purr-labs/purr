@@ -3,9 +3,9 @@
 //   hits, and the split resize handle keeps its own strip beside the lane, overlapping none;
 // - an elbow takes hits only on its strokes, so another arrow's run crossing its box keeps its own;
 // - a full-width row's strokes take none, so a control under one keeps its click;
-// - the frozen unified lane stays opaque under a moved line's tint;
-// - moves arriving late change no mounted row's height, no cell's place or width, and do not
-//   move the reader's anchor.
+// - the frozen unified lane is opaque and matches a moved line's code colour under scroll;
+// - moves arriving late change no line row's height and no cell's place or width (snapshots
+//   measured separately: a geometry check, not scroll preservation).
 // The markup is rendered here (jsdom) and loaded into Chrome with purr's own stylesheets.
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -18,7 +18,9 @@ import { ChromeClient } from "../../../.smoke/cdp.mjs";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { queryClient } from "../queryClient.ts";
 import {
+  codeCellAt,
   moveDiffFile,
+  numCellAt,
   renderDiffPaneWithMoves,
   sameFileMove,
   setMovesFor,
@@ -145,7 +147,12 @@ const css = ["reset.css", "tokens.css", "families.css", "diff-canvas.css"]
   .map((name) => readFileSync(join(stylesDir, name), "utf8"))
   .join("\n");
 
-const page = (markup: string): string => `<!doctype html><html data-theme="light"><head>
+type Theme = "light" | "dark";
+
+const page = (
+  markup: string,
+  theme: Theme,
+): string => `<!doctype html><html data-theme="${theme}"><head>
 <meta charset="utf-8" /><style>${css}</style><style>body { margin: 0; width: 1000px; }</style>
 </head><body>${markup}</body></html>`;
 
@@ -192,8 +199,12 @@ afterEach(() => {
 });
 
 /** Loads `markup` into Chrome and returns what `expression` (a function's source) gives. */
-const measure = async <T,>(markup: string, expression: string): Promise<T> => {
-  await chrome.send("Page.setDocumentContent", { frameId, html: page(markup) }, sessionId);
+const measure = async <T,>(
+  markup: string,
+  expression: string,
+  theme: Theme = "light",
+): Promise<T> => {
+  await chrome.send("Page.setDocumentContent", { frameId, html: page(markup, theme) }, sessionId);
   const { result, exceptionDetails } = await chrome.send<{
     result: { value: T };
     exceptionDetails?: { exception?: { description?: string } };
@@ -399,30 +410,84 @@ describe("the move lane in a real browser", () => {
     ]);
   }, 60_000);
 
-  it("the frozen unified lane stays opaque under a moved line's tint", async () => {
-    renderDiffPaneWithMoves([sameFileMove], "unified");
-    await waitFor(() => expect(document.querySelector("[data-move-piece]")).not.toBeNull());
-    // Moved source line 10 and target line 40: their rows' lane cells.
-    const laneOf = (key: string) =>
-      document.querySelector(`[data-line-key="${key}"]`)!.closest("tr")!;
-    laneOf("LEFT:10").setAttribute("data-probe", "source");
-    laneOf("RIGHT:40").setAttribute("data-probe", "target");
-    const colours = await measure<string[]>(
-      tableMarkup(),
-      `() => [...document.querySelectorAll("tr[data-probe] > td[data-move-lane]")].map(
-        (cell) => getComputedStyle(cell).backgroundColor,
-      )`,
-    );
-    expect(colours).toHaveLength(2);
-    for (const colour of colours) {
-      // Chrome writes a translucent colour with an alpha: rgba(…, a) or color(srgb … / a).
-      expect(colour, colour).not.toMatch(/rgba\(|\/\s*0?\.\d/);
-      expect(colour).not.toBe("rgba(0, 0, 0, 0)");
-    }
-  }, 60_000);
+  /**
+   * Nowrap freezes the unified lane over code scrolling under it, so it must be opaque, and it
+   * must show exactly what its row's code cell shows: that cell's tint lies over the row's own
+   * (the row carries the moved-line class too), so the lane composites both.
+   */
+  it.each(["light", "dark"] as const)(
+    "the frozen unified lane matches a moved line's code colour, opaque, under horizontal scroll (%s)",
+    async (theme) => {
+      renderDiffPaneWithMoves([sameFileMove], "unified", { ui: { wrap: false } });
+      await waitFor(() => expect(document.querySelector("[data-move-piece]")).not.toBeNull());
+      expect(document.querySelector("table[data-path]")!.classList.contains("nowrap")).toBe(true);
+      // Moved source line 10 and target line 40: their rows.
+      numCellAt("LEFT", 10).closest("tr")!.setAttribute("data-probe", "source");
+      numCellAt("RIGHT", 40).closest("tr")!.setAttribute("data-probe", "target");
+      // A line long enough that the table scrolls sideways.
+      codeCellAt("RIGHT", 39).append("x".repeat(400));
+      const result = await measure<{
+        scrolled: number;
+        rows: { probe: string; lane: number[]; code: number[]; frozen: boolean; top: string }[];
+      }>(
+        `<div data-scroller style="overflow: auto; width: 600px">${tableMarkup()}</div>`,
+        `() => {
+          // A computed colour as [r, g, b, a], 0–255 (alpha 0–1).
+          const rgba = (text) => {
+            const srgb = /color\\(srgb ([\\d.e-]+) ([\\d.e-]+) ([\\d.e-]+)(?: \\/ ([\\d.e-]+))?\\)/.exec(text);
+            if (srgb) return [+srgb[1] * 255, +srgb[2] * 255, +srgb[3] * 255, srgb[4] === undefined ? 1 : +srgb[4]];
+            const rgb = /rgba?\\(([\\d.]+), ([\\d.]+), ([\\d.]+)(?:, ([\\d.]+))?\\)/.exec(text);
+            if (rgb) return [+rgb[1], +rgb[2], +rgb[3], rgb[4] === undefined ? 1 : +rgb[4]];
+            throw new Error("colour " + text);
+          };
+          // What an element shows: its background over each ancestor's, over a white canvas.
+          const shown = (el) => {
+            const layers = [];
+            for (let at = el; at; at = at.parentElement) layers.unshift(rgba(getComputedStyle(at).backgroundColor));
+            let colour = [255, 255, 255];
+            for (const [r, g, b, a] of layers) colour = [r, g, b].map((c, i) => a * c + (1 - a) * colour[i]);
+            return colour.map((c) => Math.round(c));
+          };
+          const scroller = document.querySelector("[data-scroller]");
+          const lanesBefore = [...document.querySelectorAll("tr[data-probe] > td[data-move-lane]")].map((lane) => lane.getBoundingClientRect().left);
+          scroller.scrollLeft = 200;
+          const rows = [...document.querySelectorAll("tr[data-probe]")].map((row, i) => {
+            const lane = row.querySelector("td[data-move-lane]");
+            const box = lane.getBoundingClientRect();
+            // Clear of every stroke: the 2px gaps' right end, above the row's middle.
+            const top = document.elementFromPoint(box.left + 14, box.top + 3);
+            const [r, g, b, a] = rgba(getComputedStyle(lane).backgroundColor);
+            return {
+              probe: row.dataset.probe,
+              lane: [Math.round(r), Math.round(g), Math.round(b), a],
+              code: shown(row.querySelector("[data-code-cell]")),
+              frozen: box.left === lanesBefore[i],
+              top: top === lane ? "lane" : top?.tagName ?? "nothing",
+            };
+          });
+          return { scrolled: scroller.scrollLeft, rows };
+        }`,
+        theme,
+      );
+      expect(result.scrolled, "the table scrolls sideways").toBe(200);
+      expect(result.rows.map(({ probe }) => probe)).toEqual(["source", "target"]);
+      for (const { probe, lane, code, frozen, top } of result.rows) {
+        expect(frozen, `${probe}: the lane stays put`).toBe(true);
+        expect(top, `${probe}: the lane paints over the scrolled code`).toBe("lane");
+        expect(lane[3], `${probe}: opaque`).toBe(1);
+        for (const channel of [0, 1, 2]) {
+          expect(
+            Math.abs(lane[channel]! - code[channel]!),
+            `${probe}: lane ${lane.join(",")} vs code ${code.join(",")}`,
+          ).toBeLessThanOrEqual(1);
+        }
+      }
+    },
+    60_000,
+  );
 
   type Geometry = {
-    anchorTop: number;
+    firstLineTop: number;
     rows: Record<string, { height: number; cells: [number, number][] }>;
   };
   const geometry = `() => {
@@ -438,15 +503,22 @@ describe("the move lane in a real browser", () => {
         }),
       };
     }
-    // The reader's anchor: the first line, above every moved block and its banner.
-    const anchor = document
+    // The first line, above every moved block and its banner.
+    const firstLine = document
       .querySelector('[data-line-key="LEFT:9"], [data-line-key="RIGHT:9"]')
       .getBoundingClientRect().top;
-    return { anchorTop: anchor, rows };
+    return { firstLineTop: firstLine, rows };
   }`;
 
+  /**
+   * A geometry regression, not a scroll-preservation test: the markup before and after moves
+   * arrive is loaded separately and measured from the top, so it shows that no line row changes
+   * height and no cell moves or resizes. The first line, above every banner moves insert, sits
+   * where it did; rows below a banner move by that banner (#99's accepted behaviour, unmeasured
+   * here, as is the reader's scroll position).
+   */
   it.each(["split", "unified"] as const)(
-    "moves arriving late change no mounted row's height, no cell's place or width, and keep the anchor (%s)",
+    "moves arriving late change no line row's height or cell geometry, measured snapshot to snapshot (%s)",
     async (view) => {
       const { client } = renderDiffPaneWithMoves([], view);
       expect(document.querySelector("[data-move-key]")).toBeNull();
@@ -462,7 +534,7 @@ describe("the move lane in a real browser", () => {
       for (const [key, row] of Object.entries(was.rows)) {
         expect(now.rows[key], key).toEqual(row);
       }
-      expect(now.anchorTop).toBe(was.anchorTop);
+      expect(now.firstLineTop).toBe(was.firstLineTop);
     },
     60_000,
   );
