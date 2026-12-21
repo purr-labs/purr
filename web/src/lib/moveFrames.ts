@@ -3,39 +3,49 @@ import "./movedCode.ts";
 
 export type FrameEdge = { key: string; top: boolean; bottom: boolean };
 
+/**
+ * One side's frame keys by line number: the key of the first move (in the moves' order, as
+ * `useMoveRowClass` decides) whose range on that side holds the line. `getMovesForFile` fills it
+ * from this file's own ends while it fills the range sets, so a row's key is one lookup.
+ */
+export type FrameKeys = ReadonlyMap<number, string>;
+
 /** The move's frame key: `groupId ?? id`, so a group's pairs pair up on hover. */
 export const moveFrameKey = (move: CodeMove): string => move.groupId ?? move.id;
 
-/** The key of the first move whose range on `side` holds this line (as `useMoveRowClass` decides). */
+/** The row's frame key: only a `del` (source) or `add` (target) row can be framed. */
 const keyOf = (
   line: DiffLine | null,
   side: "source" | "target",
-  moves: readonly CodeMove[],
+  keys: FrameKeys,
 ): string | null => {
   if (!line) return null;
   const number = side === "source" ? line.oldNumber : line.newNumber;
   if (number === null || line.type !== (side === "source" ? "del" : "add")) return null;
-  for (const move of moves) {
-    const range = side === "source" ? move.source : move.target;
-    if (number >= range.startLine && number <= range.endLine) return moveFrameKey(move);
-  }
-  return null;
+  return keys.get(number) ?? null;
 };
 
-/** One side's rows in display order, per hunk (a hunk boundary always closes a frame). */
+/**
+ * One side's frame edges, from its rows in display order per hunk (a hunk boundary always closes
+ * a frame), in one walk: a row's edge needs only its own key and its neighbours'.
+ */
 export const frameEdges = (
   hunks: readonly (readonly (DiffLine | null)[])[],
   side: "source" | "target",
-  moves: readonly CodeMove[],
+  keys: FrameKeys,
 ): ReadonlyMap<DiffLine, FrameEdge> => {
   const edges = new Map<DiffLine, FrameEdge>();
+  if (keys.size === 0) return edges;
   for (const rows of hunks) {
-    const keys = rows.map((line) => keyOf(line, side, moves));
-    rows.forEach((line, i) => {
-      const key = keys[i];
-      if (!line || key === null || key === undefined) return;
-      edges.set(line, { key, top: keys[i - 1] !== key, bottom: keys[i + 1] !== key });
-    });
+    let prev: string | null = null;
+    let key = rows.length > 0 ? keyOf(rows[0]!, side, keys) : null;
+    for (let i = 0; i < rows.length; i++) {
+      const next = i + 1 < rows.length ? keyOf(rows[i + 1]!, side, keys) : null;
+      const line = rows[i];
+      if (line && key !== null) edges.set(line, { key, top: prev !== key, bottom: next !== key });
+      prev = key;
+      key = next;
+    }
   }
   return edges;
 };
