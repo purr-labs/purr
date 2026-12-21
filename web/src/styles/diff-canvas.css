@@ -909,7 +909,8 @@ td[data-move-lane][data-move-key][data-move-frame="both"] {
 
 /* Rows spanning the whole table (unified comment, marker and annotation rows; split
    annotations): LanesOverlay draws the lanes passing them in a layer over the cell, above cards
-   and text so the arrow is unbroken, and transparent to clicks except on the strokes themselves.
+   and text so the arrow is unbroken, and transparent to the pointer except on the 2px strokes
+   themselves (which take hover; only elbows jump, so the row's own controls keep their clicks).
    The strip sits at the lane's offset from the table's left edge (--move-lane-x, published on the
    wrap) and, in nowrap unified, sticks at the same 112px the line rows' lane cells stick at.
    The cells that can host the layer are its containing block always, moves or not, so nothing

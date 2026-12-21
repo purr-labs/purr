@@ -246,8 +246,8 @@ export const getMovesForFile = (
 
 /**
  * The arrow lanes over exactly the display rows a table renders and numbers (split: each hunk's
- * pairs; unified: each hunk's lines as `{ left: line, right: line }`), so a row's flat index `k`
- * reads its own pieces even when threads or symbol expansion splice extra rows in. Empty without
+ * pairs; unified: each hunk's lines as `{ left: line, right: line }`), so a row's display row
+ * index reads its own pieces even when threads or symbol expansion splice extra rows in. Empty without
  * a same-file move; `rows` is only called when there is one.
  */
 export const laneTableFor = (

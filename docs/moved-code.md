@@ -21,13 +21,20 @@ the inbox and threads), so nothing shifts when moves arrive.
 - **Arrows:** when both ends of a move are in the same file, a right-angled arrow
   runs in the lane from the middle of the source block to the middle of the target
   block, passing over banners and comments in between. It passes under hunk
-  headers, which stay on top while they stick to the top of the view.
-- **Overlap:** up to 3 arrows run side by side. A move that does not fit gets no arrow,
-  only its frames and banners.
+  headers, which stay on top while they stick to the top of the view. When split
+  view shows the two ends side by side on one row (two functions that swapped
+  places, for example), the arrow runs straight across the lane on that row.
+- **Overlap:** up to 3 arrows run side by side. A move that does not fit gets no arrow;
+  its frames and banners (with **Compare**) are still there.
 - **Only when both ends are visible:** an arrow appears only when both ends are in the
   same file and in the loaded rows. Other moves (another file, or an end outside the
-  loaded part of the diff) rely on their banner, which names and links the other end.
-- **Jumping:** click an arrow's start or end to go to the other end.
+  loaded part of the diff) rely on their banner, which names and links the other end
+  and has **Compare**, like every banner.
+- **Copies:** code copied to several places in the file branches from its source to
+  each copy, and each branch's ends jump along that branch.
+- **Jumping:** click an arrow's turn at either end to go to the other end. Only the
+  turns are clickable: the line between them passes over comments and banners, and
+  their buttons and links keep working.
 - **Hover:** hovering a move's frame or its arrow brightens both ends' frames and dims
   other moves' arrows (arrows are always full strength at rest).
 
