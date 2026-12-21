@@ -1,5 +1,5 @@
 import type { CodeMove, DiffLine } from "@purr/api-types";
-import { isFramedBy, moveFrameKey } from "./moveFrames.ts";
+import { framedNumber, moveFrameKey } from "./moveFrames.ts";
 
 export const MAX_MOVE_LANES = 3;
 
@@ -14,13 +14,23 @@ export type LanePiece = {
 };
 
 export type LaneTable = {
-  /** Pieces on display row k (index into the flat row list across all hunks). */
-  pieces: (k: number) => readonly LanePiece[];
-  /** Lanes whose line passes the boundary between rows k-1 and k: what a spanning row there draws. */
-  across: (k: number) => readonly number[];
+  /** Pieces on display row `row` (an index into the flat row list across all hunks). */
+  pieces: (row: number) => readonly LanePiece[];
+  /** Lanes whose line passes `boundary`, between display rows boundary-1 and boundary: what a spanning row there draws. */
+  across: (boundary: number) => readonly number[];
 };
 
-type Arrow = { key: string; from: number; to: number };
+const NONE: readonly never[] = Object.freeze([]);
+
+/** No arrows: every row's pieces and crossings are empty. */
+export const EMPTY_LANES: LaneTable = { pieces: () => NONE, across: () => NONE };
+
+/**
+ * A drawable arrow: a same-file move whose two ends are both framed in the rows, from its
+ * source's anchor row to its target's. `key` is its visual identity (`moveFrameKey`: a group's
+ * pairs share it, and its lane).
+ */
+type Arrow = { move: CodeMove; key: string; from: number; to: number };
 
 /**
  * Gives each key the lowest lane free over its span, shortest spans first; `null` when all `max`
@@ -28,7 +38,7 @@ type Arrow = { key: string; from: number; to: number };
  * keys in a lane ever overlap.
  */
 export const assignLanes = (
-  arrows: readonly Arrow[],
+  arrows: readonly { key: string; from: number; to: number }[],
   max: number,
 ): ReadonlyMap<string, number | null> => {
   const byKey = new Map<string, [number, number]>();
@@ -52,80 +62,104 @@ export const assignLanes = (
   return lanes;
 };
 
-const anchorOf = (indices: readonly number[]): number | null =>
-  indices.length === 0 ? null : indices[Math.floor((indices.length - 1) / 2)]!;
+/** The middle of a block's framed rows (the upper middle for an even count). */
+const middle = (rows: readonly number[]): number | null =>
+  rows.length === 0 ? null : rows[Math.floor((rows.length - 1) / 2)]!;
 
-/** Per display row, which arrow pieces it draws and which lanes cross it. Built once. */
-export const buildLaneTable = (
-  rows: readonly LaneRow[],
+/** Each line number's moves (indices into `moves`) whose range on one side holds it. */
+const lineIndex = (
   moves: readonly CodeMove[],
-  paths: { source: string | null; target: string | null },
-): LaneTable => {
-  type Resolved = {
-    move: CodeMove;
-    source: number | null;
-    target: number | null;
-  };
-  const resolved: Resolved[] = [];
-  for (const move of moves) {
-    const sourceHere = move.source.path === paths.source;
-    const targetHere = move.target.path === paths.target;
-    const framed = (side: "source" | "target") => {
-      const hits: number[] = [];
-      rows.forEach((row, k) => {
-        if (isFramedBy(side === "source" ? row.left : row.right, side, move)) hits.push(k);
-      });
-      return anchorOf(hits);
-    };
-    resolved.push({
-      move,
-      source: sourceHere ? framed("source") : null,
-      target: targetHere ? framed("target") : null,
-    });
-  }
-
-  // Same-file arrows: both ends are framed in these rows, on different rows.
-  const arrows: Arrow[] = [];
-  for (const { move, source, target } of resolved) {
-    if (source !== null && target !== null && source !== target) {
-      arrows.push({ key: moveFrameKey(move), from: source, to: target });
+  side: "source" | "target",
+): ReadonlyMap<number, number[]> => {
+  const index = new Map<number, number[]>();
+  moves.forEach((move, i) => {
+    const { startLine, endLine } = move[side];
+    for (let line = startLine; line <= endLine; line++) {
+      const at = index.get(line);
+      if (at) at.push(i);
+      else index.set(line, [i]);
     }
-  }
+  });
+  return index;
+};
+
+/**
+ * The drawable arrows among `moves` (each with both ends in this file), in one walk over the rows:
+ * a row no move can frame (context, or a null half) is rejected before any lookup, and a framed
+ * row costs one map lookup per side. An end with no framed row here (outside the loaded rows)
+ * draws no arrow.
+ */
+const arrowsIn = (rows: readonly LaneRow[], moves: readonly CodeMove[]): Arrow[] => {
+  const sources = lineIndex(moves, "source");
+  const targets = lineIndex(moves, "target");
+  const framed = moves.map(() => ({ source: [] as number[], target: [] as number[] }));
+  rows.forEach((row, at) => {
+    const old = framedNumber(row.left, "source");
+    if (old !== null) for (const i of sources.get(old) ?? NONE) framed[i]!.source.push(at);
+    const now = framedNumber(row.right, "target");
+    if (now !== null) for (const i of targets.get(now) ?? NONE) framed[i]!.target.push(at);
+  });
+  const arrows: Arrow[] = [];
+  moves.forEach((move, i) => {
+    const from = middle(framed[i]!.source);
+    const to = middle(framed[i]!.target);
+    if (from !== null && to !== null && from !== to) {
+      arrows.push({ move, key: moveFrameKey(move), from, to });
+    }
+  });
+  return arrows;
+};
+
+/**
+ * Per display row, which arrow pieces it draws and which lanes cross it, for the same-file moves
+ * `moves` (`FileMoves.sameFile`). Built once per rows and moves; empty without moves, so a file
+ * with none never walks its rows.
+ */
+export const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMove[]): LaneTable => {
+  if (moves.length === 0) return EMPTY_LANES;
+  const arrows = arrowsIn(rows, moves);
+  if (arrows.length === 0) return EMPTY_LANES;
   const lanes = assignLanes(arrows, MAX_MOVE_LANES);
 
-  const pieces: LanePiece[][] = rows.map(() => []);
-  const crossing: Set<number>[] = Array.from({ length: rows.length + 1 }, () => new Set());
+  const pieces = new Map<number, LanePiece[]>();
+  const crossing = new Map<number, Set<number>>();
   // A group's pairs share a key and lane, so where they overlap (a shared source row, the run
   // down to the nearer target) they would draw the same piece twice: keep the first.
   const placed = new Set<string>();
-  const place = (at: number, piece: LanePiece, id: string): void => {
-    const slot = `${at}\0${piece.kind}\0${piece.lane}\0${piece.key}\0${id}`;
+  const place = (row: number, piece: LanePiece): void => {
+    const slot = `${row}\0${piece.kind}\0${piece.lane}\0${piece.key}`;
     if (placed.has(slot)) return;
     placed.add(slot);
-    pieces[at]!.push(piece);
+    const at = pieces.get(row);
+    if (at) at.push(piece);
+    else pieces.set(row, [piece]);
   };
-  // Only an arrow whose two ends are both drawn here, and that fits a lane, gets pieces; every
-  // other move (another file, an end outside the rows, no lane free) has its frames and banners.
-  for (const { move, source, target } of resolved) {
-    if (source === null || target === null || source === target) continue;
-    const key = moveFrameKey(move);
+  // An arrow that fits no lane gets no pieces: its move keeps its frames and banners.
+  for (const { key, from, to } of arrows) {
     const lane = lanes.get(key) ?? null;
     if (lane === null) continue;
-    const dir = target > source ? "down" : "up";
-    place(source, { lane, kind: "out", dir, key }, "");
-    place(target, { lane, kind: "in", dir, key }, "");
-    const lo = Math.min(source, target);
-    const hi = Math.max(source, target);
-    for (let k = lo + 1; k < hi; k++) place(k, { lane, kind: "through", dir, key }, "");
-    for (let k = lo + 1; k <= hi; k++) crossing[k]!.add(lane);
+    const dir = to > from ? "down" : "up";
+    place(from, { lane, kind: "out", dir, key });
+    place(to, { lane, kind: "in", dir, key });
+    const lo = Math.min(from, to);
+    const hi = Math.max(from, to);
+    for (let row = lo + 1; row < hi; row++) place(row, { lane, kind: "through", dir, key });
+    for (let boundary = lo + 1; boundary <= hi; boundary++) {
+      const at = crossing.get(boundary);
+      if (at) at.add(lane);
+      else crossing.set(boundary, new Set([lane]));
+    }
   }
 
-  for (const row of pieces) row.sort((a, b) => a.lane - b.lane);
-
-  const none: readonly never[] = Object.freeze([]);
-  const sortedCrossing = crossing.map((lanesAt) => [...lanesAt].toSorted((a, b) => a - b));
+  for (const row of pieces.values()) row.sort((a, b) => a.lane - b.lane);
+  const across = new Map<number, readonly number[]>();
+  for (const [boundary, at] of crossing)
+    across.set(
+      boundary,
+      [...at].toSorted((a, b) => a - b),
+    );
   return {
-    pieces: (k) => pieces[k] ?? none,
-    across: (k) => sortedCrossing[k] ?? none,
+    pieces: (row) => pieces.get(row) ?? NONE,
+    across: (boundary) => across.get(boundary) ?? NONE,
   };
 };

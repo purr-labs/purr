@@ -33,7 +33,7 @@ const harness = (moves: CodeMove[], laneRows: readonly LaneRow[] = rows) => {
     targetRangeLines: new Set(),
     all: moves,
     frames: { source: new Map(), target: new Map() },
-    paths: { source: "a.ts", target: "a.ts" },
+    sameFile: moves,
   };
   const lanes = laneTableFor(() => laneRows, fileMoves);
   return ({ children }: { children: ReactNode }): ReactNode => (

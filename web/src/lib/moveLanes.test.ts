@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CodeMove, DiffLine } from "@purr/api-types";
-import { assignLanes, buildLaneTable, type LaneRow } from "./moveLanes.ts";
+import { getMovesForFile, laneTableFor } from "./movedCode.ts";
+import { assignLanes, type LaneRow, type LaneTable } from "./moveLanes.ts";
 
-const PATHS = { source: "a.ts", target: "a.ts" };
+/** The lane table of `rows` in file a.ts, for `moves` as the scope's moves (any file). */
+const buildLaneTable = (rows: readonly LaneRow[], moves: readonly CodeMove[]): LaneTable =>
+  laneTableFor(() => rows, getMovesForFile(moves, "a.ts", "a.ts", "a.ts", "modified"));
 const ctxRow = (n: number): LaneRow => {
   const line: DiffLine = { type: "context", oldNumber: n, newNumber: n, text: "x" };
   return { left: line, right: line };
@@ -38,7 +41,7 @@ const rowsWith = (n: number, dels: Record<number, number>, adds: Record<number, 
 describe("buildLaneTable", () => {
   it("draws out, through and in pieces for a downward same-file move", () => {
     const rows = rowsWith(10, { 2: 20 }, { 7: 70 });
-    const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70])], PATHS);
+    const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70])]);
     expect(t.pieces(2)).toEqual([{ lane: 0, kind: "out", dir: "down", key: "m" }]);
     for (const k of [3, 4, 5, 6]) {
       expect(t.pieces(k)).toEqual([{ lane: 0, kind: "through", dir: "down", key: "m" }]);
@@ -50,7 +53,7 @@ describe("buildLaneTable", () => {
 
   it("points up when the target is above the source", () => {
     const rows = rowsWith(10, { 8: 80 }, { 1: 10 });
-    const t = buildLaneTable(rows, [mv("m", [80, 80], [10, 10])], PATHS);
+    const t = buildLaneTable(rows, [mv("m", [80, 80], [10, 10])]);
     expect(t.pieces(8)).toEqual([{ lane: 0, kind: "out", dir: "up", key: "m" }]);
     expect(t.pieces(4)).toEqual([{ lane: 0, kind: "through", dir: "up", key: "m" }]);
     expect(t.pieces(1)).toEqual([{ lane: 0, kind: "in", dir: "up", key: "m" }]);
@@ -59,7 +62,7 @@ describe("buildLaneTable", () => {
   it("anchors on the middle framed row, skipping unchanged context rows inside the range", () => {
     // source del 20 @0, context @1, del 22 @2, del 23 @3 -> framed rows 0,2,3 -> median framed row is index 1 of 3 -> row 2
     const rows: LaneRow[] = [delRow(20), ctxRow(21), delRow(22), delRow(23), ctxRow(4), addRow(70)];
-    const t = buildLaneTable(rows, [mv("m", [20, 23], [70, 70])], PATHS);
+    const t = buildLaneTable(rows, [mv("m", [20, 23], [70, 70])]);
     expect(t.pieces(2).map((p) => p.kind)).toEqual(["out"]);
     expect(t.pieces(0)).toEqual([]);
     expect(t.pieces(1)).toEqual([]);
@@ -68,11 +71,7 @@ describe("buildLaneTable", () => {
 
   it("puts overlapping arrows in different lanes, shortest in lane 0", () => {
     const rows = rowsWith(10, { 0: 1, 2: 2 }, { 7: 71, 9: 72 });
-    const t = buildLaneTable(
-      rows,
-      [mv("long", [1, 1], [72, 72]), mv("short", [2, 2], [71, 71])],
-      PATHS,
-    );
+    const t = buildLaneTable(rows, [mv("long", [1, 1], [72, 72]), mv("short", [2, 2], [71, 71])]);
     expect(t.pieces(2)).toEqual([
       { lane: 0, kind: "out", dir: "down", key: "short" },
       {
@@ -92,7 +91,7 @@ describe("buildLaneTable", () => {
       mv("m3", [3, 3], [12, 12]),
       mv("m4", [4, 4], [11, 11]),
     ];
-    const t = buildLaneTable(rows, moves, PATHS);
+    const t = buildLaneTable(rows, moves);
     // m4 is the shortest and takes lane 0; the longest (m1) gets no lane, so no pieces at all.
     for (let k = 0; k < rows.length; k++) {
       expect(
@@ -116,7 +115,7 @@ describe("buildLaneTable", () => {
       mv("m1", [1, 1], [11, 11], { groupId: "g" }),
       mv("m2", [1, 1], [12, 12], { groupId: "g" }),
     ];
-    const t = buildLaneTable(rows, moves, PATHS);
+    const t = buildLaneTable(rows, moves);
     const lanes = [0, 1, 2, 3, 4, 5, 6, 7, 8].flatMap((k) =>
       t.pieces(k).map((p) => [p.key, p.lane]),
     );
@@ -132,7 +131,7 @@ describe("buildLaneTable", () => {
       mv("m1", [1, 1], [11, 11], { groupId: "g" }),
       mv("m2", [1, 1], [12, 12], { groupId: "g" }),
     ];
-    const t = buildLaneTable(rows, moves, PATHS);
+    const t = buildLaneTable(rows, moves);
     const piece = (kind: "out" | "in" | "through") => ({ lane: 0, kind, dir: "down", key: "g" });
     expect(t.pieces(0)).toEqual([piece("out")]);
     for (const k of [1, 2, 3]) expect(t.pieces(k), `row ${k}`).toEqual([piece("through")]);
@@ -145,14 +144,14 @@ describe("buildLaneTable", () => {
     const rows = rowsWith(5, { 2: 20 }, { 3: 70 });
     const out = mv("m", [20, 20], [70, 70], {}, ["a.ts", "b.ts"]);
     const into = mv("n", [20, 20], [70, 70], {}, ["z.ts", "a.ts"]);
-    const t = buildLaneTable(rows, [out, into], PATHS);
+    const t = buildLaneTable(rows, [out, into]);
     for (let k = 0; k < 5; k++) expect(t.pieces(k), `row ${k}`).toEqual([]);
     for (let k = 0; k <= 5; k++) expect(t.across(k)).toEqual([]);
   });
 
   it("draws no pieces for a same-file move whose other end is outside the loaded rows", () => {
     const rows = rowsWith(5, { 2: 20 }, {});
-    const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70])], PATHS);
+    const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70])]);
     for (let k = 0; k < 5; k++) expect(t.pieces(k), `row ${k}`).toEqual([]);
     for (let k = 0; k <= 5; k++) expect(t.across(k)).toEqual([]);
   });
@@ -162,7 +161,7 @@ describe("buildLaneTable", () => {
       left: { type: "del", oldNumber: 5, newNumber: null, text: "x" },
       right: { type: "add", oldNumber: null, newNumber: 9, text: "x" },
     } as LaneRow;
-    const t = buildLaneTable([ctxRow(0), line, ctxRow(2)], [mv("m", [5, 5], [9, 9])], PATHS);
+    const t = buildLaneTable([ctxRow(0), line, ctxRow(2)], [mv("m", [5, 5], [9, 9])]);
     for (const k of [0, 1, 2]) expect(t.pieces(k)).toEqual([]);
     expect(t.across(1)).toEqual([]);
     expect(t.across(2)).toEqual([]);
@@ -170,19 +169,52 @@ describe("buildLaneTable", () => {
 
   it("ignores a move with neither end in this file", () => {
     const rows = rowsWith(5, { 2: 20 }, { 3: 70 });
-    const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70], {}, ["x.ts", "y.ts"])], PATHS);
+    const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70], {}, ["x.ts", "y.ts"])]);
     for (let k = 0; k < 5; k++) expect(t.pieces(k)).toEqual([]);
   });
 
   it("across(k) lists lanes passing between rows k-1 and k, and nothing outside the span", () => {
     const rows = rowsWith(10, { 2: 20 }, { 7: 70 });
-    const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70])], PATHS);
+    const t = buildLaneTable(rows, [mv("m", [20, 20], [70, 70])]);
     expect(t.across(0)).toEqual([]);
     expect(t.across(2)).toEqual([]);
     expect(t.across(3)).toEqual([0]);
     expect(t.across(7)).toEqual([0]);
     expect(t.across(8)).toEqual([]);
     expect(t.across(10)).toEqual([]);
+  });
+});
+
+describe("lane table cost", () => {
+  /** `rows`, counting every read of a row by index. */
+  const counted = (rows: LaneRow[]): { rows: LaneRow[]; reads: () => number } => {
+    let reads = 0;
+    const proxy = new Proxy(rows, {
+      get(target, prop, receiver) {
+        if (typeof prop === "string" && /^\d+$/.test(prop)) reads++;
+        return Reflect.get(target, prop, receiver) as unknown;
+      },
+    });
+    return { rows: proxy, reads: () => reads };
+  };
+
+  it("reads each row once, however many moves there are", () => {
+    const rows = rowsWith(1000, { 0: 1, 1: 2 }, { 998: 3, 999: 4 });
+    const moves = Array.from({ length: 200 }, (_, i) =>
+      mv(`m${i}`, [1 + (i % 2), 1 + (i % 2)], [3 + (i % 2), 3 + (i % 2)]),
+    );
+    const { rows: proxy, reads } = counted(rows);
+    const t = buildLaneTable(proxy, moves);
+    expect(t.pieces(0).length + t.pieces(1).length).toBeGreaterThan(0);
+    expect(reads()).toBeLessThanOrEqual(rows.length);
+  });
+
+  it("never reads the rows when no move has both ends in this file", () => {
+    const rows = vi.fn(() => rowsWith(5, { 2: 20 }, { 3: 70 }));
+    const away = mv("m", [20, 20], [70, 70], {}, ["a.ts", "b.ts"]);
+    const t = laneTableFor(rows, getMovesForFile([away], "a.ts", "a.ts", "a.ts", "modified"));
+    expect(rows).not.toHaveBeenCalled();
+    expect(t.pieces(2)).toEqual([]);
   });
 });
 
@@ -194,7 +226,7 @@ describe("lane sharing", () => {
       mv("g1", [1, 1], [11, 11], { groupId: "g" }),
       mv("x", [5, 5], [15, 15]),
     ];
-    const t = buildLaneTable(rows, moves, PATHS);
+    const t = buildLaneTable(rows, moves);
     const laneOf = (key: string) =>
       new Set(
         [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((k) =>

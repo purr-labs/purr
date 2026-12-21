@@ -1007,7 +1007,8 @@ import {
   type ThreadPlacements,
   type UnplacedReason,
 } from "../lib/threadPlacement.ts";
-import { EMPTY_LANES, getMovesForFile, getMoveGroup, laneTableFor } from "../lib/movedCode.ts";
+import { getMovesForFile, getMoveGroup, laneTableFor } from "../lib/movedCode.ts";
+import { EMPTY_LANES } from "../lib/moveLanes.ts";
 import { flashCommitFocus, navigateHunk, resolveThreadReveal } from "../reviewNavigation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useDismissible } from "../lib/dismissStack.ts";

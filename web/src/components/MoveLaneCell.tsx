@@ -2,9 +2,8 @@ import { createContext, useCallback, useContext, type MouseEvent, type ReactNode
 import type { CodeMove } from "@purr/api-types";
 import { jumpToMoveLocation } from "../actions.ts";
 import { isSplitClick } from "../lib/clicks.ts";
-import { EMPTY_LANES } from "../lib/movedCode.ts";
+import { EMPTY_LANES, type LanePiece, type LaneTable } from "../lib/moveLanes.ts";
 import { moveFrameKey } from "../lib/moveFrames.ts";
-import type { LanePiece, LaneTable } from "../lib/moveLanes.ts";
 import { useMoveContext, type MoveFrameAttrs } from "./MoveMarkers.tsx";
 
 /**
