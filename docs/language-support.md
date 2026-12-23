@@ -28,11 +28,11 @@ is done.
    grammar in `src/highlight/policy.ts` (`GRAMMAR_IDS`,
    `grammarForLanguage`).
 
-4. Check value-flow tracing on a small sample. `src/symbols/flow.ts` reads a
-   tree by node types shared across grammars. If the grammar names its
-   functions, calls and declarations differently, add it to
-   `FLOW_UNSUPPORTED_GRAMMARS` (`src/highlight/policy.ts`), so the panel says so
-   rather than showing a wrong trace.
+4. Try value-flow tracing on a small sample. `src/symbols/flow.ts` reads a tree
+   by the node types and nesting most grammars share. Where only names differ,
+   add them to its tables. Where the nesting differs too, present the tree in the
+   shared shape, as `src/symbols/flowTrees/blood.ts` does; don't branch on the
+   language in `flow.ts`.
 
 Done when: files in the language highlight, and the bundle tests
 (`test/desktopBundle.test.ts`) pass.

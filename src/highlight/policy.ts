@@ -101,18 +101,6 @@ export const grammarForLanguage = (language: string | null): GrammarId | null =>
 };
 
 /**
- * Grammars whose value flow is not traced. `src/symbols/flow.ts` reads a tree by
- * node types it knows; with none of a grammar's function, call and declaration
- * types among them, a trace would mix same-named variables across functions.
- */
-const FLOW_UNSUPPORTED_GRAMMARS: Partial<Record<GrammarId, true>> = { blood: true };
-
-export const flowUnsupportedForLanguage = (language: string | null): boolean => {
-  const id = grammarForLanguage(language);
-  return id !== null && Object.hasOwn(FLOW_UNSUPPORTED_GRAMMARS, id);
-};
-
-/**
  * Maps tree-sitter capture names to purr role classes, matched by longest
  * dotted prefix (`function.method` -> `function` -> `hl-fn`).
  */

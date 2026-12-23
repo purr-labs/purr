@@ -16,7 +16,6 @@ import type {
   RabbitHoleTruncationCap,
 } from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
-import { flowUnsupportedForLanguage } from "./highlight/policy.ts";
 import { isOid } from "@purr/scope";
 import { identifierAt } from "@purr/symbols";
 
@@ -924,10 +923,7 @@ const traceRabbitHoleInternal = async (
       const rawLine = text.split(/\r?\n/)[req.line - 1] ?? "";
       fallbackSymbol = identifierAt(rawLine, req.column)?.name ?? "";
     }
-    return {
-      ...buildEmptyPayload(fallbackSymbol),
-      ...(flowUnsupportedForLanguage(language) ? { unsupportedLanguage: true } : {}),
-    };
+    return buildEmptyPayload(fallbackSymbol);
   }
 
   const scopeKey = makeScopeKey(

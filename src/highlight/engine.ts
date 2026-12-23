@@ -33,6 +33,7 @@ import {
   type HighlightFlowEngineQuery,
   type HighlightFlowEngineResult,
 } from "../symbols/flow.ts";
+import { bloodFlowTree } from "../symbols/flowTrees/blood.ts";
 import { outlineQueryForGrammar } from "../symbols/queries.ts";
 import {
   buildScopeTree,
@@ -49,7 +50,6 @@ import {
   type ScopeTree,
 } from "../symbols/scopes.ts";
 import {
-  flowUnsupportedForLanguage,
   grammarForLanguage,
   MAX_HIGHLIGHT_CHARS,
   MAX_HIGHLIGHT_LINE,
@@ -1363,7 +1363,6 @@ export const createEngine = ({
       query: HighlightFlowEngineQuery,
     ): Promise<HighlightFlowEngineResult | null> => {
       if (!language || text.length > MAX_HIGHLIGHT_CHARS) return null;
-      if (flowUnsupportedForLanguage(language)) return null;
       const grammarId = grammarForLanguage(language);
       if (!grammarId || grammarId === "markdown_inline") {
         return null;
@@ -1373,22 +1372,23 @@ export const createEngine = ({
       const unit = await acquireParsedUnit(text, language, grammarId, hostGrammar);
       if (!unit) return null;
       try {
+        const root = grammarId === "blood" ? bloodFlowTree(unit.tree.rootNode) : unit.tree.rootNode;
         if (query.mode === "callsites") {
           return {
             mode: "callsites",
-            callsites: findVerifiedCallSites(unit.tree.rootNode, unit.input, query.targetName),
+            callsites: findVerifiedCallSites(root, unit.input, query.targetName),
           };
         }
         if (query.mode === "returns") {
           return {
             mode: "returns",
-            returns: findFunctionReturns(unit.tree.rootNode, unit.input, query.line),
+            returns: findFunctionReturns(root, unit.input, query.line),
           };
         }
         const scopeTree = ensureScopeTree(unit, language, hostGrammar);
         return {
           mode: "slice",
-          slice: sliceFlowInAst(unit.tree.rootNode, unit.input, scopeTree, {
+          slice: sliceFlowInAst(root, unit.input, scopeTree, {
             line: query.line,
             column: query.column,
             ...(query.direction !== undefined ? { direction: query.direction } : {}),

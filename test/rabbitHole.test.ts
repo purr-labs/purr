@@ -394,37 +394,6 @@ void test("Python: down & up across `self` methods, keyword arguments `fn(key=va
   assert.equal(callerEdge.targetLine, 10);
 });
 
-void test("Blood is not traced: the payload says so, and no engine query answers", async () => {
-  const source = "fn one(by: u64) -> u64 { by }\nfn two(by: u64) -> u64 { one(by) }\n";
-  const step = await runStep(makeMemoryDeps({ "a.blood": source, "a.go": "package main\n" }), {
-    path: "a.blood",
-    line: 1,
-    column: 7,
-    direction: "down",
-  });
-  assert.equal(step.unsupportedLanguage, true);
-  assert.equal(step.binding.name, "by");
-  assert.deepEqual(step.appearances, []);
-
-  for (const query of [
-    { mode: "slice", line: 1, column: 7 },
-    { mode: "callsites", targetName: "one" },
-    { mode: "returns", line: 1 },
-  ] as const) {
-    assert.equal(await sharedEngine.flow(source, "blood", query), null, query.mode);
-  }
-
-  // A supported language with nothing at the cursor is an ordinary empty trace.
-  const empty = await runStep(makeMemoryDeps({ "a.go": "package main\n\n" }), {
-    path: "a.go",
-    line: 2,
-    column: 0,
-    direction: "down",
-  });
-  assert.deepEqual(empty.appearances, []);
-  assert.equal(empty.unsupportedLanguage, undefined);
-});
-
 void test("Go & Rust: language-agnostic down & up value flow", async () => {
   const files: Record<string, string> = {
     "server.go": [
@@ -1490,6 +1459,126 @@ void test("Multi-frame returnStack (3+ levels) unwinds A -> B -> C -> B -> A wit
   const stepBackA = await runStep(deps, { ...retEdgesFromB[0].cursor, direction: "down" });
   assert.equal(stepBackA.binding.displayName, "out");
   assert.ok(stepBackA.appearances.some((a) => a.line === 10 && a.role === "arg"));
+});
+
+void test("Blood: down & up across files, method receivers of any name, and fields", async () => {
+  const deps = makeMemoryDeps({
+    "clean.blood": [
+      "namespace app",
+      "pub fn app.sanitize(raw: str) -> str { raw }",
+      "pub fn unrelated(raw: str) -> str { raw }",
+    ].join("\n"),
+    "server.blood": [
+      "namespace app",
+      "pub struct Server { token: str }",
+      "pub fn Server.set_token(mut s: Server, input: str) {",
+      "    let clean = app.sanitize(input)",
+      "    s.token = clean",
+      "}",
+      "pub fn Server.use_token(srv: Server) -> str { srv.token }",
+      "pub fn main(input: str) {",
+      "    let server = Server { token: input }",
+      "    server.set_token(input)",
+      "}",
+    ].join("\n"),
+  });
+  const down = await runStep(deps, {
+    path: "server.blood",
+    line: 3,
+    column: "pub fn Server.set_token(mut s: Server, ".length,
+    direction: "down",
+  });
+  assert.equal(down.binding.displayName, "input");
+  assert.deepEqual(
+    down.appearances.map((a) => [a.line, a.role]),
+    [
+      [3, "def"],
+      [4, "arg"],
+    ],
+    "main's own `input` is another variable",
+  );
+  const call = allEdges(down, "down").find((e) => e.kind === "call");
+  assert.ok(call);
+  assert.equal(call.targetPath, "clean.blood");
+  assert.equal(call.targetSymbol, "raw");
+  const callee = await runStep(deps, { ...call.cursor, direction: "down" });
+  assert.deepEqual(
+    callee.appearances.map((a) => a.line),
+    [2, 2],
+  );
+
+  // The receiver takes no argument slot: `server.set_token(input)` passes `input` to `input`.
+  const caller = allEdges(down, "up").find((e) => e.kind === "caller");
+  assert.ok(caller, "expected the call in main");
+  assert.equal(caller.targetLine, 10);
+  assert.equal(caller.targetSymbol, "input");
+
+  // `s.token` and `srv.token` are one field of `Server`.
+  const clean = await runStep(deps, {
+    path: "server.blood",
+    line: 4,
+    column: 8,
+    direction: "down",
+  });
+  const field = allEdges(clean, "down").find((e) => e.kind === "field");
+  assert.ok(field);
+  const token = await runStep(deps, { ...field.cursor, direction: "down" });
+  assert.deepEqual(
+    token.appearances.map((a) => [a.line, a.role]),
+    [
+      [5, "write"],
+      [7, "return"],
+    ],
+  );
+});
+
+void test("Blood: patterns, interpolated strings, results and test bodies", async () => {
+  const lines = [
+    "fn report(k: u64) -> str {",
+    "    let (a, b) = pair(k)",
+    '    let msg = "k=$a and ${b}"',
+    "    match find(k) { .Some(hit) => use(hit), .None => stop() }",
+    "    if k > 9 { return msg }",
+    "    render(msg)",
+    "}",
+    "fn notify(msg: str) {",
+    "    render(msg)",
+    "}",
+    'test "one" { let z = 1; use(z) }',
+    'test "two" { let z = 2; use(z) }',
+  ];
+  const deps = makeMemoryDeps({ "a.blood": lines.join("\n") });
+  const rolesOf = async (line: number, text: string): Promise<[number, string][]> => {
+    const column = lines[line - 1]!.indexOf(text);
+    const step = await runStep(deps, { path: "a.blood", line, column, direction: "down" });
+    return step.appearances.map((a) => [a.line, a.role]);
+  };
+
+  const a = await rolesOf(2, "a,");
+  assert.deepEqual(a[0], [2, "def"]);
+  assert.deepEqual(
+    a.map(([line]) => line),
+    [2, 3],
+  );
+  const b = await rolesOf(2, "b)");
+  assert.deepEqual(
+    b.map(([line]) => line),
+    [2, 3],
+  );
+  // `.Some(hit)` binds `hit`; it doesn't pass it to a function called `Some`.
+  assert.deepEqual((await rolesOf(4, "hit)"))[0], [4, "read"]);
+  // Only a function that returns something ends in its result.
+  const returnsAt = async (line: number) => {
+    const res = await sharedEngine.flow(lines.join("\n"), "blood", { mode: "returns", line });
+    return res?.mode === "returns" ? res.returns.map((r) => r.line) : null;
+  };
+  assert.deepEqual(await returnsAt(1), [5, 6]);
+  assert.deepEqual(await returnsAt(8), []);
+  // Each test body is a scope of its own.
+  assert.deepEqual(await rolesOf(12, "z ="), [
+    [12, "def"],
+    [12, "arg"],
+  ]);
 });
 
 void test("Collection, iterator, & higher-order callback element flow across TS, Python, Go, and Rust", async () => {

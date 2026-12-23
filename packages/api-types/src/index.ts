@@ -4832,8 +4832,6 @@ export interface RabbitHolePayload {
   truncations?: RabbitHoleTruncationCap[];
   complete: boolean;
   transient?: true;
-  /** True when value flow is not traced in this file's language; `appearances` is then empty. */
-  unsupportedLanguage?: true;
 }
 
 /**
