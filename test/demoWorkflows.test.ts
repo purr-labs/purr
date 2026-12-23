@@ -277,7 +277,6 @@ for (const scenario of scenarios) {
         direction: "down",
         paramIndex: cursor.paramIndex,
         memberName: cursor.memberName,
-        keywordName: cursor.keywordName,
         elementCarrier: cursor.elementCarrier,
         transferLabel: cursor.transferLabel,
         returnTo: cursor.returnTo && JSON.stringify(cursor.returnTo),

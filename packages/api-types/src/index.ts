@@ -4705,7 +4705,6 @@ export interface RabbitHoleTarget {
   column: number;
   paramIndex?: number;
   memberName?: string;
-  keywordName?: string;
   /** True when the tracked binding is a collection/map/channel carrying the value as an element (`items[]`). */
   elementCarrier?: boolean;
   transferLabel?: string;

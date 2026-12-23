@@ -929,7 +929,6 @@ export interface RabbitHoleSeed {
   symbolHint?: string;
   paramIndex?: number;
   memberName?: string;
-  keywordName?: string;
   elementCarrier?: boolean;
   transferLabel?: string;
   returnTo?: RabbitHoleReturnContext;
