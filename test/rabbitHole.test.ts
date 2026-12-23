@@ -3012,6 +3012,30 @@ void test("a key is the same key however it is spelled", async () => {
   );
 });
 
+void test("items on lines of their own each have a place, with or without commas", async () => {
+  await assertTraces(
+    "a.blood",
+    "fn f(a: u64, b: u64, c: u64) {\n    let (x, y, z) = (\n        a,\n        b\n        c\n    )\n}",
+    [
+      ["down", "§c: u64", ["alias 2 z"]],
+      ["up", "x, §y", ["alias 4 b"]],
+      ["up", "y, §z", ["alias 5 c"]],
+    ],
+  );
+  await assertTraces("a.blood", "fn f(a: u64, b: u64) {\n    let (x\n         y) = (a, b)\n}", [
+    ["down", "§a: u64", ["alias 2 x"]],
+    ["down", "§b: u64", ["alias 3 y"]],
+  ]);
+  await assertTraces(
+    "a.blood",
+    "fn f(a: u64, b: u64, c: u64) -> (u64, u64, u64) {\n    (\n        a,\n        b\n        c\n    )\n}\nfn run() {\n    let (x, y, z) = f(1, 2, 3)\n}",
+    [
+      ["down", "§c: u64", ["return 9 z"]],
+      ["up", "x, §y", ["return 4 b"]],
+    ],
+  );
+});
+
 void test("a line continued with a backslash holds no value", async () => {
   await assertTraces("a.py", "def f(a, b):\n    x, y = a, \\\n        b\n", [
     ["down", "f(a, §b", ["alias 2 y"]],
@@ -3033,6 +3057,15 @@ void test("a line continued with a backslash holds no value", async () => {
     "a.py",
     "def f(c, a, b):\n    return a if c \\\n        else b\ndef run():\n    x = f(1, 2, 3)\n",
     [["up", "§x =", ["return 2 a", "return 3 b"]]],
+  );
+  // Nor is it an argument or a parameter.
+  const deps = makeMemoryDeps({
+    "a.py": "def g(a, \\\n      b):\n    print(b)\ndef run(x, y):\n    g(x, \\\n      y)\n",
+  });
+  const at = { path: "a.py", line: 4, column: "def run(x, ".length };
+  assert.deepEqual(
+    allEdges(await runStep(deps, { ...at, direction: "down" }), "down").map((e) => e.targetSymbol),
+    ["b"],
   );
 });
 

@@ -1366,9 +1366,7 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
 
   for (const rawNode of rawNodes) {
     if (
-      rawNode.type === "comment" ||
-      rawNode.type === "line_comment" ||
-      rawNode.type === "block_comment" ||
+      isTrivia(rawNode) ||
       rawNode.type === "positional_separator" ||
       rawNode.type === "keyword_separator"
     ) {
@@ -1625,9 +1623,7 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   const argNodes: OutlineSyntaxNode[] = [];
   if (argsContainer) {
     for (const c of argsContainer.namedChildren) {
-      if (!c) continue;
-      if (c.type === "comment" || c.type === "line_comment" || c.type === "block_comment") continue;
-      argNodes.push(c);
+      if (c && !isTrivia(c)) argNodes.push(c);
     }
   }
 
@@ -3371,18 +3367,21 @@ const isSpreadLike = (node: OutlineSyntaxNode): boolean =>
   (node.type === "captured_pattern" &&
     node.namedChildren.some((c) => c?.type === "remaining_field_pattern"));
 
-/** The items of a comma-separated list, each with its part; an empty slot takes one too. */
+/**
+ * The items of a list, each with its part. An empty slot (`[, y]`) takes a place too.
+ * Items are counted, not commas: Blood also separates them by new lines.
+ */
 const listedItems = (list: OutlineSyntaxNode): HeldPart[] | null => {
   const items: HeldPart[] = [];
   let index = 0;
   let afterRun = false;
-  let isRun = false;
+  let isSlotEmpty = true;
   let hasComma = false;
   for (const c of list.children ?? list.namedChildren) {
     if (!c || isTrivia(c)) continue;
     if (c.type === ",") {
-      if (!isRun) index++;
-      isRun = false;
+      if (isSlotEmpty) index++;
+      isSlotEmpty = true;
       hasComma = true;
     }
     // Rust's `[x; 3]` repeats one value.
@@ -3390,12 +3389,14 @@ const listedItems = (list: OutlineSyntaxNode): HeldPart[] | null => {
     else if (c.isNamed !== false) {
       // PHP's `['k' => $v]` goes by key.
       if (c.children?.some((k) => k?.type === "=>")) return null;
-      isRun = isSpreadLike(c);
+      const isRun = isSpreadLike(c);
       afterRun ||= isRun;
       items.push({
         node: c,
         part: { index, ...(afterRun ? { orLater: true } : {}), ...(isRun ? { isRun } : {}) },
       });
+      if (!isRun) index++;
+      isSlotEmpty = false;
     }
   }
   // Go wraps even one value in an `expression_list`.
