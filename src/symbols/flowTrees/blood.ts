@@ -1,4 +1,5 @@
 import type { OutlineSyntaxNode, OutlineSyntaxPoint } from "../extract.ts";
+import { hasAnonymousChild } from "../identifiers.ts";
 
 /**
  * Blood's syntax tree in the shape `flow.ts` reads.
@@ -11,9 +12,10 @@ import type { OutlineSyntaxNode, OutlineSyntaxPoint } from "../extract.ts";
  * drops the wrappers, groups the arguments and renames the rest. The tracer and
  * every other language stay as they are.
  *
- * Nodes are made on the way down from the root, so a parent is always known.
- * A dropped wrapper is never seen. An added node takes the id of a wrapper it
- * replaces, or its owner's id plus a half: real ids are whole numbers.
+ * Nodes are made on the way down from the root, so a parent is always known. The
+ * result keeps what `flow.ts` takes for granted of any tree (see
+ * `flowTrees/index.ts`). An added node's id is a real node's plus a half: real
+ * ids are whole numbers.
  */
 
 type Raw = OutlineSyntaxNode;
@@ -32,7 +34,6 @@ const TYPES: Readonly<Record<string, string>> = {
   construct_expr: "struct_expression",
   doc_comment: "line_comment",
   field: "field_declaration",
-  fn_item: "function_item",
   for_expr: "for_expression",
   generic_call_expr: "call_expression",
   if_expr: "if_expression",
@@ -53,7 +54,6 @@ const TYPES: Readonly<Record<string, string>> = {
   statement: "expression_statement",
   test_item: "function_item",
   try_result_expr: "try_expression",
-  tuple_expr: "tuple",
   unary_expr: "unary_expression",
   while_expr: "while_statement",
 };
@@ -71,6 +71,7 @@ const PATTERN_TYPES: Readonly<Record<string, string>> = {
 /** The tracer's name for a field, by Blood node type and field name. */
 const FIELDS: Readonly<Record<string, string>> = {
   "argument.label": "name",
+  "field_initializer.name": "key",
   "for_expr.iterable": "value",
   "if_expr.else": "alternative",
   "if_expr.then": "consequence",
@@ -91,8 +92,9 @@ const NAME_TYPES: Readonly<Record<string, true>> = { identifier: true, raw_ident
 
 const named = (raw: Raw): Raw[] => raw.namedChildren.filter((c): c is Raw => c !== null);
 const all = (raw: Raw): Raw[] => (raw.children ?? raw.namedChildren).filter((c) => c !== null);
-const hasToken = (raw: Raw, token: string): boolean =>
-  all(raw).some((c) => c.isNamed === false && c.type === token);
+/** Named children that mean something: a comment may sit between any two. */
+const parts = (raw: Raw): Raw[] =>
+  named(raw).filter((c) => c.type !== "line_comment" && c.type !== "doc_comment");
 
 /** The names of a dotted declaration, in order: `fn a.Pool.grow` is a, Pool, grow. */
 const declaredNames = (raw: Raw): Raw[] => {
@@ -124,21 +126,40 @@ const receiverOf = (fn: Raw): Raw | null => {
   return segment && named(segment)[0]?.text === owner.text ? first : null;
 };
 
-/** Whether a statement is the value of the function whose body it ends. */
-const isResult = (statement: Raw): boolean => {
-  const block = statement.parent;
-  const fn = block?.parent;
-  if (!block || !fn || named(block).at(-1)?.id !== statement.id) return false;
-  return (
-    fn.type === "closure" || (fn.type === "fn_item" && fn.childForFieldName("return") !== null)
-  );
+/** The type a companion function belongs to: `Pool` in `fn Pool.new(n: u64)`. */
+const companionOwner = (fn: Raw): Raw | null => {
+  const owner = declaredNames(fn).at(-2);
+  // The outline's rule (`queries/blood.scm`): a capital says type, not namespace.
+  return owner && /^[A-Z]/.test(owner.text) ? owner : null;
 };
 
+/** The last statement of a function's body, when it is the function's value. */
+const resultOf = (block: Raw): Raw | null => {
+  const fn = block.type === "block" ? block.parent : null;
+  const returns =
+    fn?.type === "closure" || (fn?.type === "fn_item" && fn.childForFieldName("return") !== null);
+  return returns ? (parts(block).at(-1) ?? null) : null;
+};
+
+/** `(x)`: the grammar has one node for it and for tuples. */
+const isGrouping = (tuple: Raw): boolean =>
+  parts(tuple).length === 1 && !hasAnonymousChild(tuple, ",");
+
+/** What a node's place in the tree says about it. */
+interface Place {
+  /** It binds names rather than reading them. */
+  readonly pattern?: boolean;
+  /** It names a type or a constructor. */
+  readonly head?: boolean;
+  /** It is the value of the function around it. */
+  readonly result?: boolean;
+}
+
 /** What `raw` stands for once wrappers that say nothing to the tracer are gone. */
-const unwrap = (raw: Raw, pattern: boolean): Raw => {
+const unwrap = (raw: Raw, { pattern, result }: Place): Raw => {
   let cur = raw;
   while (true) {
-    const kids = named(cur);
+    const kids = parts(cur);
     const only = kids.length === 1 ? kids[0]! : null;
     let inner: Raw | null = null;
     switch (cur.type) {
@@ -162,12 +183,15 @@ const unwrap = (raw: Raw, pattern: boolean): Raw => {
       case "field_initializer":
         inner = pattern && !cur.childForFieldName("value") ? only : null;
         break;
+      case "tuple_expr":
+        inner = pattern && isGrouping(cur) ? only : null;
+        break;
       case "unary_expr":
-        inner = hasToken(cur, "move") ? only : null;
+        inner = hasAnonymousChild(cur, "move") ? only : null;
         break;
       case "statement":
         inner =
-          only && (only.type === "let_statement" || only.type === "return_expr" || isResult(cur))
+          only && (only.type === "let_statement" || only.type === "return_expr" || result)
             ? only
             : null;
         break;
@@ -310,12 +334,12 @@ const added = (
   );
 
 /** `a.b.c` as nested member nodes: `(a.b).c`. */
-const memberChain = (parent: FlowNode | null, path: Raw, segments: readonly Raw[]): FlowNode => {
+const memberChain = (parent: FlowNode, path: Raw, segments: readonly Raw[]): FlowNode => {
   const last = segments.at(-1)!;
-  if (segments.length === 1 && parent) return view(last, parent, false);
+  if (segments.length === 1) return view(last, parent);
   const build = (self: FlowNode): Children => {
     const object = memberChain(self, path, segments.slice(0, -1));
-    const property = view(last, self, false);
+    const property = view(last, self);
     return {
       nodes: [object, property],
       fields: new Map([
@@ -324,7 +348,7 @@ const memberChain = (parent: FlowNode | null, path: Raw, segments: readonly Raw[
       ]),
     };
   };
-  return added(parent!, last.id, "member_expression", segments[0]!, last, path, build);
+  return added(parent, last.id + 0.5, "member_expression", segments[0]!, last, path, build);
 };
 
 /** `$name` in a string: an interpolation holding the identifier `name`. */
@@ -361,14 +385,25 @@ const shapeOf = (raw: Raw, type: string): Shape => ({
   endPosition: raw.endPosition,
 });
 
-const typeOf = (raw: Raw, parent: FlowNode | null, pattern: boolean, head: boolean): string => {
+/** `Pool` in `fn Pool.new(n: u64)`, as the receiver of a method that names none. */
+const companionReceiver = (owner: Raw, parent: FlowNode): FlowNode =>
+  new FlowNode(parent, shapeOf(owner, "parameter_declaration"), (self) => {
+    const type = new FlowNode(
+      self,
+      { ...shapeOf(owner, "type_identifier"), id: owner.id + 0.5 },
+      () => ({ nodes: [], fields: NO_FIELDS }),
+    );
+    return { nodes: [type], fields: new Map([["type", type]]) };
+  });
+
+const typeOf = (raw: Raw, parent: FlowNode | null, { pattern, head }: Place): string => {
   if (Object.hasOwn(NAME_TYPES, raw.type)) {
     return head || parent?.type === "generic_type" ? "type_identifier" : "identifier";
   }
   if (pattern && Object.hasOwn(PATTERN_TYPES, raw.type)) return PATTERN_TYPES[raw.type]!;
   switch (raw.type) {
     case "assignment_expr":
-      return hasToken(raw, "=") ? "assignment_expression" : "compound_assignment_expr";
+      return hasAnonymousChild(raw, "=") ? "assignment_expression" : "compound_assignment_expr";
     case "argument":
       return "keyword_argument";
     case "binary_expr":
@@ -376,34 +411,40 @@ const typeOf = (raw: Raw, parent: FlowNode | null, pattern: boolean, head: boole
     case "field_initializer":
       return raw.childForFieldName("value") ? "field_initializer" : "shorthand_field_initializer";
     case "fn_item":
-      return receiverOf(raw) ? "method_declaration" : "function_item";
+      return receiverOf(raw) || companionOwner(raw) ? "method_declaration" : "function_item";
     case "string":
       // The tracer skips plain strings whole, and reads what a template interpolates.
       return named(raw).some((c) => c.type.startsWith("interpolation_"))
         ? "template_string"
         : "string_literal";
+    case "tuple_expr":
+      return isGrouping(raw) ? "parenthesized_expression" : "tuple";
     case "type_segment":
       return "generic_type";
   }
   return Object.hasOwn(TYPES, raw.type) ? TYPES[raw.type]! : raw.type;
 };
 
-/** Children the tracer expects under one list node: which they are, and that node's type and field. */
-const groupOf = (raw: Raw): { member: string; type: string; field: string } | null => {
-  switch (raw.type) {
-    case "call_expr":
-    case "generic_call_expr":
-      return { member: "argument", type: "arguments", field: "arguments" };
-    case "closure":
-      return { member: "closure_parameter", type: "closure_parameters", field: "parameters" };
-    case "construct_expr":
-      return { member: "field_initializer", type: "field_initializer_list", field: "body" };
-    default:
-      return null;
-  }
+/** Children the tracer expects under one list node: its delimiters, type and field. */
+const LISTS: Readonly<
+  Record<string, { open: string; close: string; type: string; field: string }>
+> = {
+  call_expr: { open: "(", close: ")", type: "arguments", field: "arguments" },
+  closure: { open: "|", close: "|", type: "closure_parameters", field: "parameters" },
+  construct_expr: { open: "{", close: "}", type: "field_initializer_list", field: "body" },
+  generic_call_expr: { open: "(", close: ")", type: "arguments", field: "arguments" },
 };
 
+/** A run of `source`'s children under a list node of their own. */
+const listOf = (parent: FlowNode, source: Raw, type: string, run: readonly Raw[]): FlowNode =>
+  added(parent, source.id + 0.5, type, run[0]!, run.at(-1)!, source, (self) => ({
+    nodes: run.map((c) => view(c, self)),
+    fields: NO_FIELDS,
+  }));
+
 const childrenOf = (raw: Raw, self: FlowNode, pattern: boolean): Children => {
+  const kids = all(raw);
+  if (kids.length === 0) return { nodes: [], fields: NO_FIELDS };
   const fields = new Map<string, FlowNode>();
   const nodes: FlowNode[] = [];
   const fieldByChildId = new Map<number, string>();
@@ -412,48 +453,56 @@ const childrenOf = (raw: Raw, self: FlowNode, pattern: boolean): Children => {
     if (child && !fieldByChildId.has(child.id)) fieldByChildId.set(child.id, field);
   }
 
+  const isToken = (c: Raw, token: string): boolean => c.isNamed === false && c.type === token;
+  const list = !pattern && Object.hasOwn(LISTS, raw.type) ? LISTS[raw.type]! : null;
+  const open = list ? kids.findIndex((c) => isToken(c, list.open)) : -1;
+  const close = list ? kids.findLastIndex((c) => isToken(c, list.close)) : -1;
+
   const isMethod = self.type === "method_declaration";
   const receiver = isMethod ? receiverOf(raw) : null;
-  const group = pattern ? null : groupOf(raw);
-  const members = group ? named(raw).filter((c) => c.type === group.member) : [];
-  const isType = raw.type === "binary_expr" && hasToken(raw, "is");
+  const owner = isMethod && !receiver ? companionOwner(raw) : null;
+  const isTypeTest = raw.type === "binary_expr" && hasAnonymousChild(raw, "is");
+  const result = resultOf(raw);
 
-  for (const child of all(raw)) {
-    const field = fieldByChildId.get(child.id);
-    if (group && members.length > 0 && child.type === group.member) {
-      if (child.id !== members[0]!.id) continue;
-      const list = added(
-        self,
-        raw.id + 0.5,
-        group.type,
-        members[0]!,
-        members.at(-1)!,
-        raw,
-        (own) => ({ nodes: members.map((m) => view(m, own, false)), fields: NO_FIELDS }),
-      );
-      nodes.push(list);
-      fields.set(group.field, list);
+  for (const [i, child] of kids.entries()) {
+    if (list && open < close && i >= open && i <= close) {
+      if (i > open) continue;
+      const node = listOf(self, raw, list.type, kids.slice(open, close + 1));
+      nodes.push(node);
+      fields.set(list.field, node);
       continue;
     }
+    const field = fieldByChildId.get(child.id);
     if (receiver && field === "parameters") {
+      // The receiver stands before the list, which starts after it.
+      const inner = all(child);
+      const at = inner.findIndex((c) => c.id === receiver.id);
       const node = new FlowNode(self, shapeOf(receiver, "parameter_declaration"), (own) =>
         childrenOf(receiver, own, false),
       );
-      nodes.push(node);
+      const rest = listOf(self, child, "parameters", inner.slice(at + 1));
+      nodes.push(...inner.slice(0, at).map((c) => view(c, self)), node, rest);
       fields.set("receiver", node);
-    }
-    if (self.type === "parameters" && self.parent?.childForFieldName("receiver")?.id === child.id) {
+      fields.set("parameters", rest);
       continue;
     }
-    const binds = pattern || field === "pattern" || (isType && field === "right");
-    const head =
-      (raw.type === "construct_expr" && child.type !== "field_initializer") ||
-      (pattern && raw.type === "call_expr" && field === "function") ||
-      (raw.type === "field_initializer" && pattern && field === "name") ||
-      field === "type" ||
-      field === "return" ||
-      raw.type === "type_arguments";
-    const node = view(child, self, binds, head);
+    if (owner?.id === child.id) {
+      const node = companionReceiver(owner, self);
+      nodes.push(node);
+      fields.set("receiver", node);
+      continue;
+    }
+    const node = view(child, self, {
+      pattern: pattern || field === "pattern" || (isTypeTest && field === "right"),
+      head:
+        (raw.type === "construct_expr" && child.type !== "field_initializer") ||
+        (pattern && raw.type === "call_expr" && field === "function") ||
+        (raw.type === "field_initializer" && pattern && field === "name") ||
+        field === "type" ||
+        field === "return" ||
+        raw.type === "type_arguments",
+      result: result?.id === child.id,
+    });
     nodes.push(node);
     if (field) {
       const key = `${raw.type}.${field}`;
@@ -469,17 +518,16 @@ const childrenOf = (raw: Raw, self: FlowNode, pattern: boolean): Children => {
   return { nodes, fields };
 };
 
-const view = (raw: Raw, parent: FlowNode | null, pattern: boolean, head = false): FlowNode => {
-  const target = unwrap(raw, pattern);
+const view = (raw: Raw, parent: FlowNode | null, place: Place = {}): FlowNode => {
+  const target = unwrap(raw, place);
   if (target.type === "path" && parent) {
-    const segments = named(target);
+    const segments = parts(target);
     if (segments.length > 1) return memberChain(parent, target, segments);
   }
   if (target.type === "interpolation_name" && parent) return interpolatedName(target, parent);
-  return new FlowNode(parent, shapeOf(target, typeOf(target, parent, pattern, head)), (self) =>
-    childrenOf(target, self, pattern),
+  return new FlowNode(parent, shapeOf(target, typeOf(target, parent, place)), (self) =>
+    childrenOf(target, self, place.pattern === true),
   );
 };
 
-export const bloodFlowTree = (root: OutlineSyntaxNode): OutlineSyntaxNode =>
-  view(root, null, false);
+export const bloodFlowTree = (root: OutlineSyntaxNode): OutlineSyntaxNode => view(root, null);

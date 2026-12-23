@@ -33,7 +33,7 @@ import {
   type HighlightFlowEngineQuery,
   type HighlightFlowEngineResult,
 } from "../symbols/flow.ts";
-import { bloodFlowTree } from "../symbols/flowTrees/blood.ts";
+import { flowTreeFor } from "../symbols/flowTrees/index.ts";
 import { outlineQueryForGrammar } from "../symbols/queries.ts";
 import {
   buildScopeTree,
@@ -1372,7 +1372,7 @@ export const createEngine = ({
       const unit = await acquireParsedUnit(text, language, grammarId, hostGrammar);
       if (!unit) return null;
       try {
-        const root = grammarId === "blood" ? bloodFlowTree(unit.tree.rootNode) : unit.tree.rootNode;
+        const root = flowTreeFor(grammarId, unit.tree.rootNode);
         if (query.mode === "callsites") {
           return {
             mode: "callsites",

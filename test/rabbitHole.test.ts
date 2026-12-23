@@ -1581,6 +1581,78 @@ void test("Blood: patterns, interpolated strings, results and test bodies", asyn
   ]);
 });
 
+void test("Blood: owners, field labels, comments and parentheses give no false links", async () => {
+  // `§` marks the name to trace.
+  const trace = async (
+    direction: RabbitHoleDirection,
+    marked: readonly string[],
+  ): Promise<{ payload: RabbitHolePayload; edges: [string, number, string | undefined][] }> => {
+    const row = marked.findIndex((l) => l.includes("§"));
+    const deps = makeMemoryDeps({ "a.blood": marked.join("\n").replace("§", "") });
+    const payload = await runStep(deps, {
+      path: "a.blood",
+      line: row + 1,
+      column: marked[row]!.indexOf("§"),
+      direction,
+    });
+    return {
+      payload,
+      edges: allEdges(payload, direction).map((e) => [e.kind, e.targetLine, e.targetSymbol]),
+    };
+  };
+
+  // `A.new` and `B.new` are two functions, as `A::new` and `B::new` are in Rust.
+  const owners = [
+    "struct A { val: u64 }",
+    "struct B { val: u64 }",
+    "fn A.new(§n: u64) -> A { A { val: n } }",
+    "fn B.new(m: u64) -> B { B { val: m } }",
+    "fn demo(x: u64, y: u64) {",
+    "    let a = A.new(x)",
+    "    let b = B.new(y)",
+    "}",
+  ];
+  assert.deepEqual((await trace("up", owners)).edges, [["caller", 6, "x"]]);
+  assert.deepEqual((await trace("down", owners)).edges, [["return", 6, "a"]]);
+
+  // The label `x:` isn't the parameter `x`; the shorthand `x` is.
+  const labels = await trace("down", [
+    "fn demo(§x: u64) {",
+    "    let p = Pair { x: 42, y: 1 }",
+    "    let q = Pair { x, y: 1 }",
+    "}",
+  ]);
+  assert.deepEqual(
+    labels.payload.appearances.map((a) => a.line),
+    [1, 3],
+  );
+
+  // A comment may split a path.
+  const split = await trace("down", [
+    "struct Server { token: str }",
+    "fn Server.set(mut s: Server, v: str) {",
+    "    s.§token = v",
+    "}",
+    "fn Server.read(srv: Server) -> str {",
+    "    srv // the server",
+    "        .token",
+    "}",
+  ]);
+  assert.deepEqual(
+    split.payload.appearances.map((a) => [a.line, a.role]),
+    [
+      [3, "write"],
+      [7, "return"],
+    ],
+  );
+
+  // `(x)` is `x`; `(x, 1)` is a tuple holding it.
+  const group = await trace("down", ["fn f(§x: u64) {", "    let a = (x)", "    use(a)", "}"]);
+  assert.deepEqual(group.edges, [["alias", 2, "a"]]);
+  const tuple = await trace("down", ["fn f(§x: u64) {", "    let a = (x, 1)", "    use(a)", "}"]);
+  assert.deepEqual(tuple.edges, [["element", 2, "a[]"]]);
+});
+
 void test("Collection, iterator, & higher-order callback element flow across TS, Python, Go, and Rust", async () => {
   const files: Record<string, string> = {
     "src/collections.ts": [
