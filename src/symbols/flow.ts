@@ -53,6 +53,24 @@ export type ValuePart =
   | { readonly key: string }
   | { readonly exceptKeys: readonly string[]; readonly isOne?: boolean };
 
+/**
+ * What a name must be to give a value its type: in `x = f()` a type or a function that
+ * returns one, in `x = F.create()` a type. Without it, any type or value will do.
+ */
+export type TypeSource = "call" | "factory";
+
+/** The name in a file that says of what type a value is. */
+export interface ValueType {
+  readonly name: string;
+  readonly line: number;
+  readonly column: number;
+  /** It isn't a type that the file declares, even if there is another of that name. */
+  readonly elsewhere?: boolean;
+  readonly from?: TypeSource;
+  /** Which of several results of the call it is, as in Go's `c, err := f()`. */
+  readonly index?: number;
+}
+
 export interface FlowRawEdge {
   readonly kind: RabbitHoleEdgeKind;
   readonly direction: RabbitHoleDirection;
@@ -63,11 +81,8 @@ export interface FlowRawEdge {
   readonly calleeLine?: number;
   readonly calleeColumn?: number;
   readonly calleeName?: string;
-  readonly receiverTypeName?: string;
-  readonly receiverTypeDeclLine?: number;
-  readonly receiverTypeDeclCol?: number;
-  /** `receiverTypeName` isn't one this file declares, even if it has another of that name. */
-  readonly receiverTypeElsewhere?: boolean;
+  /** The type whose method is called, when the code says so. */
+  readonly receiverType?: ValueType;
   readonly argIndex?: number;
   /** The place of each of the call's arguments. */
   readonly argParts?: readonly ValuePart[];
@@ -260,13 +275,22 @@ export type HighlightFlowEngineQuery =
       line: number;
       /** The type the callee was named through (`Box` in `Box::plus(b, n)`). */
       calleeTypeName?: string;
+    }
+  | {
+      mode: "valueType";
+      /** Where `name` is declared: a variable or a function. */
+      line: number;
+      name: string;
+      /** Which of a function's results is asked for. */
+      index?: number;
     };
 
 export type HighlightFlowEngineResult =
   | { mode: "slice"; slice: FlowSliceResult | null }
   | { mode: "callsites"; callsites: VerifiedCallSite[] }
   | { mode: "returns"; returns: FunctionReturnEntry[] }
-  | { mode: "parameters"; parameters: FunctionParameter[] };
+  | { mode: "parameters"; parameters: FunctionParameter[] }
+  | { mode: "valueType"; valueType: ValueType | null };
 
 /* ------------------------------------------------------------------ *
  * Declarative, language-agnostic AST classification tables            *
@@ -1693,27 +1717,22 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   };
 };
 
+const toValueType = (type: NominalTypeInfo, elsewhere = false): ValueType => ({
+  name: type.name,
+  line: type.node.startPosition.row + 1,
+  column: type.node.startPosition.column,
+  ...(elsewhere ? { elsewhere } : {}),
+  ...(type.from ? { from: type.from } : {}),
+  ...(type.index ? { index: type.index } : {}),
+});
+
 /** The fields of an edge that say which type's method a call reaches. */
 const calleeOwnerFields = ({
   type,
   named,
   elsewhere,
-}: CalleeOwner): Pick<
-  FlowRawEdge,
-  | "receiverTypeName"
-  | "receiverTypeDeclLine"
-  | "receiverTypeDeclCol"
-  | "receiverTypeElsewhere"
-  | "calleeTypeName"
-> => ({
-  ...(type
-    ? {
-        receiverTypeName: type.name,
-        receiverTypeDeclLine: type.node.startPosition.row + 1,
-        receiverTypeDeclCol: type.node.startPosition.column,
-      }
-    : {}),
-  ...(type && elsewhere ? { receiverTypeElsewhere: true } : {}),
+}: CalleeOwner): Pick<FlowRawEdge, "receiverType" | "calleeTypeName"> => ({
+  ...(type ? { receiverType: toValueType(type, elsewhere) } : {}),
   ...(named ? { calleeTypeName: named } : {}),
 });
 
@@ -1730,14 +1749,9 @@ const extractKeywordArgParts = (
     const keywordName = nameNode?.text.trim();
     return { ...(keywordName ? { keywordName } : {}), valueNode };
   }
-  // Ruby keyword arg inside argument_list: `(pair key: ... value: ...)`
+  // Ruby's `key: value`, whose name `namedEntries` gives
   if (argNode.type === "pair" && argNode.parent?.type === "argument_list") {
-    const keyNode = argNode.childForFieldName("key");
-    const valNode = argNode.childForFieldName("value");
-    if (keyNode && valNode) {
-      const keywordName = keyNode.text.trim().replace(/^:/, "").replace(/:$/, "");
-      return { keywordName, valueNode: valNode };
-    }
+    return { valueNode: argNode.childForFieldName("value") ?? argNode };
   }
   return { valueNode: argNode };
 };
@@ -1841,7 +1855,16 @@ const unwrapIterableExpr = (exprNode: OutlineSyntaxNode | null): OutlineSyntaxNo
 interface NominalTypeInfo {
   readonly name: string;
   readonly node: OutlineSyntaxNode;
+  readonly from?: TypeSource;
+  readonly index?: number;
 }
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: words that parse like a type's name, but name none to look for
+const BUILT_IN_TYPES: ReadonlySet<string> = new Set(
+  "any auto bool boolean byte bytes char complex128 complex64 dict error float float32 float64 frozenset int int16 int32 int64 int8 list object rune set str string tuple type uint uint16 uint32 uint64 uint8 uintptr var void".split(
+    " ",
+  ),
+);
 
 const extractNominalTypeInfo = (typeNode: OutlineSyntaxNode | null): NominalTypeInfo | null => {
   if (!typeNode) return null;
@@ -1889,12 +1912,9 @@ const extractNominalTypeInfo = (typeNode: OutlineSyntaxNode | null): NominalType
     return baseInfo;
   }
   if (typeNode.type === "union_type" || typeNode.type === "intersection_type") {
-    for (const c of typeNode.namedChildren) {
-      if (!c) continue;
-      const hit = extractNominalTypeInfo(c);
-      if (hit) return hit;
-    }
-    return null;
+    const hits = typeNode.namedChildren.flatMap((c) => extractNominalTypeInfo(c) ?? []);
+    // `A | B` doesn't tell which of them it is.
+    return typeNode.type === "union_type" && hits.length > 1 ? null : (hits[0] ?? null);
   }
   if (
     typeNode.type === "scoped_type_identifier" ||
@@ -1910,12 +1930,16 @@ const extractNominalTypeInfo = (typeNode: OutlineSyntaxNode | null): NominalType
   }
   if (IDENT_LEAF_TYPES.has(typeNode.type)) {
     const txt = typeNode.text.trim();
-    if (/^[A-Z][\p{L}\p{N}_$]*$/u.test(txt)) {
-      return { name: txt, node: typeNode };
-    }
+    if (IDENT_TEXT_RE.test(txt) && !BUILT_IN_TYPES.has(txt)) return { name: txt, node: typeNode };
   }
   return null;
 };
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const WRITTEN_VALUE_TYPES: ReadonlySet<string> = new Set([
+  "composite_literal",
+  "struct_expression",
+]);
 
 const extractReceiverTypeFromDeclNode = (declNode: OutlineSyntaxNode): NominalTypeInfo | null => {
   const parent = declNode.parent;
@@ -1950,13 +1974,30 @@ const extractReceiverTypeFromDeclNode = (declNode: OutlineSyntaxNode): NominalTy
   }
 
   if (assignNode) {
+    // `c, err := f()` and `a, b := x, y`
+    const names = parent.id === assignNode.id ? [] : parent.namedChildren.map((c) => c?.id);
+    const index = Math.max(0, names.indexOf(declNode.id));
     const rhs =
       assignNode.childForFieldName("value") ??
       assignNode.childForFieldName("right") ??
       assignNode.namedChildren[assignNode.namedChildren.length - 1] ??
       null;
     if (rhs && !isNodeWithin(declNode, rhs)) {
-      const init = unwrapExpr(rhs);
+      let init = unwrapExpr(rhs);
+      if (init?.type === "expression_list") {
+        const values = init.namedChildren;
+        init = unwrapExpr(values[values.length === 1 ? 0 : index] ?? null);
+      }
+      // `&Client{}`
+      if (init && /^(?:unary|reference)_expression$/.test(init.type)) {
+        const operand = unwrapExpr(init.namedChildren.at(-1) ?? null);
+        if (operand && WRITTEN_VALUE_TYPES.has(operand.type)) init = operand;
+      }
+      if (init && WRITTEN_VALUE_TYPES.has(init.type)) {
+        return extractNominalTypeInfo(
+          init.childForFieldName("type") ?? init.childForFieldName("name"),
+        );
+      }
       if (init && NEW_EXPR_NODE_TYPES.has(init.type)) {
         const ctor =
           init.childForFieldName("constructor") ??
@@ -1967,24 +2008,24 @@ const extractReceiverTypeFromDeclNode = (declNode: OutlineSyntaxNode): NominalTy
       }
       if (init && CALL_NODE_TYPES.has(init.type)) {
         const parts = extractCalleeParts(init);
-        if (parts && !parts.isMethodCall && /^[A-Z]/.test(parts.calleeName)) {
-          if (
-            parts.calleeName.startsWith("New") &&
-            parts.calleeName.length > 3 &&
-            /^[A-Z]/.test(parts.calleeName[3]!)
-          ) {
-            return { name: parts.calleeName.slice(3), node: parts.calleeIdentNode };
-          }
-          return { name: parts.calleeName, node: parts.calleeIdentNode };
+        if (!parts) return null;
+        const { calleeName, calleeIdentNode: node, receiverNode } = parts;
+        // Go's `NewClient()`
+        if (!parts.isMethodCall && /^New[A-Z]/.test(calleeName)) {
+          return { name: calleeName.slice(3), node };
         }
-        if (
-          parts &&
-          parts.isMethodCall &&
-          parts.receiverNode &&
-          FACTORY_METHOD_NAMES.has(parts.calleeName)
-        ) {
-          return extractNominalTypeInfo(parts.receiverNode);
-        }
+        const factory =
+          receiverNode && FACTORY_METHOD_NAMES.has(calleeName)
+            ? extractNominalTypeInfo(receiverNode)
+            : null;
+        return factory
+          ? { ...factory, from: "factory" }
+          : {
+              name: calleeName,
+              node,
+              from: "call",
+              index,
+            };
       }
     }
   }
@@ -2599,8 +2640,11 @@ const resolveCalleeOwner = (
     first = unwrapExpr(objectNode);
   }
   const isChain = first?.id !== receiver.id;
-  const throughType = (importedName?: string): CalleeOwner => {
-    const type = extractNominalTypeInfo(receiver);
+  const throughType = (importedName?: string, isBound = false): CalleeOwner => {
+    const found = extractNominalTypeInfo(receiver);
+    // A name that nothing here declares is worth looking for only if it's written like a type.
+    const isLikely = isBound || typeVisibility(rootNode, last) === "visible";
+    const type = found && (isLikely || /^\p{Lu}/u.test(found.name)) ? found : null;
     const name = last.type === "generic_type" ? (last.namedChildren[0] ?? last) : last;
     return {
       // A JavaScript default export has a name only where it is imported.
@@ -2635,9 +2679,9 @@ const resolveCalleeOwner = (
       binding !== null &&
       (!binding.isImport ||
         (binding.isModule && unwrapExpr(getMemberParts(receiver).objectNode)?.id === first.id));
-    if (isChain) return isKnown ? throughType() : { type: null };
+    if (isChain) return isKnown ? throughType(undefined, true) : { type: null };
     // `import { Pot as Client }` names `Pot`, whatever this file calls it.
-    return throughType(binding?.importedName);
+    return throughType(binding?.importedName, binding !== null);
   }
   const local = resolveLexicalFallback(rootNode, head)?.declNodes ?? [];
   if (local.some((d) => !declaresType(d))) return throughValue(local);
@@ -7229,6 +7273,66 @@ export const findFunctionParameters = (
       };
     }),
   ];
+};
+
+/** The type of the result at `index` in Go's `(*client, error)` or `(a, b *client, err error)`. */
+const resultType = (results: OutlineSyntaxNode, index: number): OutlineSyntaxNode | null =>
+  results.namedChildren.flatMap((r) => {
+    const type = r?.childForFieldName("type") ?? null;
+    const names = r?.namedChildren.filter((c) => c && c.id !== type?.id && !isTrivia(c)) ?? [];
+    return Array.from({ length: Math.max(1, names.length) }, () => type);
+  })[index] ?? null;
+
+/** Whether the file also assigns to the name that `decl` declares. */
+const isAssignedElsewhere = (node: OutlineSyntaxNode, decl: OutlineSyntaxNode): boolean => {
+  if (/^assignment(?:_expression|_statement)?$/.test(node.type) && !isNodeWithin(decl, node)) {
+    const target = unwrapSingleLhs(node.childForFieldName("left"));
+    if (target?.text.trim() === decl.text.trim()) return true;
+  }
+  return node.namedChildren.some((c) => c !== null && isAssignedElsewhere(c, decl));
+};
+
+/** Of what type the variable `name` declared at `line` is, or what the function there returns. */
+export const findValueType = (
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+  line: number,
+  name: string,
+  index = 0,
+): ValueType | null => {
+  const find = (n: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+    if (n.startPosition.row > line - 1 || n.endPosition.row < line - 1) return null;
+    if (IDENT_LEAF_TYPES.has(n.type)) {
+      return n.startPosition.row === line - 1 && n.text.trim() === name ? n : null;
+    }
+    for (const c of n.namedChildren) {
+      const hit = c && find(c);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const decl = find(rootNode);
+  if (!decl?.parent) return null;
+  const { parent } = decl;
+  // `const f = (): Client => …`
+  const value = parent.childForFieldName("value");
+  const fnNode = [parent, value].find((n) => n && isFunctionNode(n));
+  let type: NominalTypeInfo | null;
+  if (fnNode) {
+    const written =
+      fnNode.childForFieldName("return_type") ??
+      fnNode.childForFieldName("result") ??
+      fnNode.childForFieldName("returns") ??
+      fnNode.childForFieldName("type");
+    type = extractNominalTypeInfo(
+      written?.type === "parameter_list" ? resultType(written, index) : written,
+    );
+  } else {
+    // Without a declared type, what is assigned to it later may be of another one.
+    const mayChange = !parent.childForFieldName("type") && isAssignedElsewhere(rootNode, decl);
+    type = mayChange ? null : extractReceiverTypeFromDeclNode(decl);
+  }
+  return type && toValueType(type, isDeclaredElsewhere(type.node, rootNode, scopeTree));
 };
 
 /* ------------------------------------------------------------------ *
