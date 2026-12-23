@@ -23,7 +23,7 @@ export interface TextAnchor {
 const LINE_TOP_TOLERANCE_PX = 1;
 /** How far below the pane's top a text line is looked for, and in what steps. */
 const PROBE_DEPTH_PX = 160;
-const PROBE_STEP_PX = 8;
+const PROBE_STEP_PX = 16;
 
 /**
  * The top of one character's box. A range is built for each read: one kept

@@ -14,6 +14,9 @@ import { LAYOUT_CORRECTION_MS, now as monotonicNow } from "./useReaderPlace.ts";
 /** A held character this close to its place has not moved (scroll positions round to half a pixel). */
 const KEPT_PX = 0.5;
 
+/** How long after the last scroll or content change the reader's line is looked for: never per scroll frame. */
+const SETTLE_MS = 100;
+
 export interface WidthHold {
   /**
    * A width change is being held, or has reached layout and is about to be:
@@ -23,13 +26,16 @@ export interface WidthHold {
   /** The pane's or its document's size changed (after layout, before paint). */
   resized: () => void;
   onScroll: () => void;
-  /** The reader is driving: stop holding. */
-  gesture: () => void;
-  /** A jump is about to position the reader: stop holding. */
+  /** The reader is driving, or a jump is about to position them: stop holding. */
   release: () => void;
-  /** Another PR's conversation: its place is captured on the next frame. */
+  /** Another PR's conversation: its place is captured once it settles. */
   navigate: () => void;
 }
+
+const afterSettling = (callback: () => void): (() => void) => {
+  const timer = setTimeout(callback, SETTLE_MS);
+  return () => clearTimeout(timer);
+};
 
 export const createWidthHold = ({
   scroller,
@@ -37,7 +43,7 @@ export const createWidthHold = ({
   capture = captureTextAnchor,
   drift = textAnchorDrift,
   now = monotonicNow,
-  schedule = requestAnimationFrame,
+  schedule = afterSettling,
 }: {
   scroller: () => HTMLElement | null;
   /** The pane's document: the part of it that is read. */
@@ -45,14 +51,15 @@ export const createWidthHold = ({
   capture?: (pane: HTMLElement, root: Element) => TextAnchor | null;
   drift?: (pane: HTMLElement, anchor: TextAnchor) => number | null;
   now?: () => number;
-  schedule?: (callback: () => void) => unknown;
+  /** Runs the callback once things settle; the result calls it off. */
+  schedule?: (callback: () => void) => () => void;
 }): WidthHold => {
   let state = INITIAL_PLACE;
   let anchor: TextAnchor | null = null;
   // The sizes last handled; null before the first measurement and while hidden.
   let width: number | null = null;
   let height: number | null = null;
-  let captureDue = false;
+  let callOffCapture = (): void => {};
 
   const visiblePane = (): HTMLElement | null => {
     const pane = scroller();
@@ -63,18 +70,10 @@ export const createWidthHold = ({
     return pane !== null && width !== null && pane.clientWidth !== width;
   };
 
-  /**
-   * During a session, a scroll neither the hold nor the browser's anchoring
-   * made (find in page, focus moving to a field): the held line is off its
-   * place. Kept, it would pull the reader back at the next width change. A
-   * pane clamped at its bottom is the hold's own last write, and stays held.
-   */
-  const movedByOthers = (pane: HTMLElement): boolean =>
-    state.session !== null &&
-    anchor !== null &&
-    pane.scrollTop !== state.ownScrollTop &&
-    !widthPending() &&
-    Math.abs(drift(pane, anchor) ?? 0) > KEPT_PX;
+  const inSession = (): boolean => state.session !== null && now() <= state.session.until;
+  /** Whether what is held is still where the reader had it. */
+  const inPlace = (pane: HTMLElement): boolean =>
+    anchor !== null && Math.abs(drift(pane, anchor) ?? Infinity) <= KEPT_PX;
 
   const captureNow = (): void => {
     const pane = visiblePane();
@@ -82,13 +81,18 @@ export const createWidthHold = ({
     // With a width change pending the text has already re-wrapped: the line
     // captured before it is the reader's.
     if (pane === null || document === null || widthPending()) return;
-    // Still where it was (the pane moved to keep it there): the same character
-    // stays the reader's, not whichever starts the line at this width. One that
-    // has left the document (an edited comment) is no longer what is read.
-    const moved = anchor !== null && holdsText(pane, anchor) ? drift(pane, anchor) : null;
-    if (moved === null || Math.abs(moved) > KEPT_PX) anchor = capture(pane, document);
+    // A character still in its place stays the reader's, not whichever starts
+    // the line at this width. One that has left the document (an edited
+    // comment) is no longer what is read.
+    if (anchor === null || !holdsText(pane, anchor) || !inPlace(pane)) {
+      anchor = capture(pane, document);
+    }
     width = pane.clientWidth;
     dispatch({ kind: anchor === null ? "navigate" : "captured" });
+  };
+  const captureOnceSettled = (): void => {
+    callOffCapture();
+    callOffCapture = schedule(() => dispatch({ kind: "settled" }));
   };
 
   const align = (): void => {
@@ -100,23 +104,11 @@ export const createWidthHold = ({
     dispatch({ kind: "aligned", scrollTop: pane.scrollTop });
   };
 
-  const captureNextFrame = (): void => {
-    if (captureDue) return;
-    captureDue = true;
-    schedule(() => {
-      captureDue = false;
-      dispatch({ kind: "settled" });
-    });
-  };
-
   const dispatch = (event: PlaceEvent): void => {
     const next = step(state, event, now());
     state = next.state;
     if (next.command === "align") align();
-    else if (next.command === "capture" && event.kind === "content-resized") captureNextFrame();
-    // The reader scrolled after the width changed but before it was handled:
-    // the line from before is theirs no longer, and handling it captures anew.
-    else if (next.command === "capture" && event.kind === "scroll" && widthPending()) forget();
+    else if (next.command === "capture" && event.kind === "content-resized") captureOnceSettled();
     // An intent with no place yet has nothing to hold: the place is where the reader is now.
     else if (next.command === "capture" || next.command === "centre-focus") captureNow();
   };
@@ -127,7 +119,7 @@ export const createWidthHold = ({
   };
 
   return {
-    inSession: () => (state.session !== null && now() <= state.session.until) || widthPending(),
+    inSession: () => inSession() || widthPending(),
     resized: () => {
       const pane = visiblePane();
       if (pane === null) {
@@ -148,15 +140,19 @@ export const createWidthHold = ({
     },
     onScroll: () => {
       const pane = visiblePane();
-      if (pane === null) return;
-      if (movedByOthers(pane)) dispatch({ kind: "release" });
-      dispatch({ kind: "scroll", scrollTop: pane.scrollTop });
+      if (pane === null || pane.scrollTop === state.ownScrollTop) return;
+      // Whoever scrolled, a scroll that left the held line in place kept it
+      // there (the place keeper, the browser's anchoring), and any other has
+      // taken the reader elsewhere. With a width change pending the line can't
+      // tell: in a session the scroll is the hold's or the browser's.
+      if (widthPending() ? inSession() : inPlace(pane)) return;
+      forget();
+      captureOnceSettled();
     },
-    gesture: () => dispatch({ kind: "gesture" }),
     release: () => dispatch({ kind: "release" }),
     navigate: () => {
       forget();
-      captureNextFrame();
+      captureOnceSettled();
     },
   };
 };
@@ -193,13 +189,13 @@ export const useWidthHold = (
     if (!node) return undefined;
     const onKey = (event: KeyboardEvent): void => {
       const target = event.target instanceof HTMLElement ? event.target : null;
-      if (isPaneScrollKey(event.key, target)) hold.gesture();
+      if (isPaneScrollKey(event.key, target)) hold.release();
     };
     const events = ["wheel", "touchstart", "pointerdown"] as const;
-    for (const name of events) node.addEventListener(name, hold.gesture, { passive: true });
+    for (const name of events) node.addEventListener(name, hold.release, { passive: true });
     node.addEventListener("keydown", onKey);
     return () => {
-      for (const name of events) node.removeEventListener(name, hold.gesture);
+      for (const name of events) node.removeEventListener(name, hold.release);
       node.removeEventListener("keydown", onKey);
     };
   }, [pane, hold]);

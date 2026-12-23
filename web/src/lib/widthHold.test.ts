@@ -15,19 +15,24 @@ let scrollTop: number;
 let writes: number;
 let maxScroll: number;
 let clock: number;
-let frames: (() => void)[];
+let due: (() => void) | null;
 let captures: number;
 let hold: WidthHold;
 let nothingToHold: boolean;
 let firstWrites: number;
 
 const onScreen = (): number => line - scrollTop;
-const nextFrame = (): void => frames.splice(0).forEach((run) => run());
+const settle = (): void => {
+  const run = due;
+  due = null;
+  run?.();
+};
 /** The reader scrolls: a gesture, then the scroll event. */
 const readerScrolls = (top: number): void => {
-  hold.gesture();
+  hold.release();
   scrollTop = top;
   hold.onScroll();
+  settle();
 };
 /** The text re-wraps at another width: the line moves in the document. */
 const rewrap = (width: number, to: number): void => {
@@ -47,7 +52,7 @@ beforeEach(() => {
   maxScroll = Infinity;
   writes = 0;
   clock = 0;
-  frames = [];
+  due = null;
   captures = 0;
   nothingToHold = false;
   Object.defineProperties(pane, {
@@ -77,10 +82,15 @@ beforeEach(() => {
     drift: (_pane, { text }: TextAnchor) =>
       text !== null && pane.contains(text.node) ? onScreen() - text.top : 0,
     now: () => clock,
-    schedule: (callback) => frames.push(callback),
+    schedule: (callback) => {
+      due = callback;
+      return () => {
+        due = null;
+      };
+    },
   });
   hold.resized();
-  nextFrame();
+  settle();
   firstWrites = writes;
   writes = 0;
 });
@@ -109,7 +119,7 @@ describe("the width hold", () => {
   });
 
   it("a gesture and a jump each end the hold", () => {
-    for (const end of [hold.gesture, hold.release]) {
+    for (const end of [hold.release]) {
       rewrap(size.width + 20, line - 100);
       hold.resized();
       expect(hold.inSession()).toBe(true);
@@ -120,14 +130,14 @@ describe("the width hold", () => {
       line += 50;
       hold.resized();
       expect(writes).toBe(0);
-      nextFrame();
+      settle();
     }
   });
 
   it("holds the line the reader scrolled to, not the one before", () => {
     readerScrolls(1500);
     line = 1520;
-    nextFrame();
+    settle();
     readerScrolls(1501); // the line is now 19 px down
     rewrap(440, 1400);
     hold.resized();
@@ -138,7 +148,7 @@ describe("the width hold", () => {
     size.content += 80;
     line += 80; // growth nothing corrected: the reader sees another place now
     hold.resized();
-    nextFrame();
+    settle();
     expect(captures).toBe(2);
     rewrap(440, 900);
     hold.resized();
@@ -147,7 +157,7 @@ describe("the width hold", () => {
     size.content += 300;
     line += 300; // an image above, during the hold
     hold.resized();
-    nextFrame();
+    settle();
     expect(onScreen()).toBe(90);
     expect(captures).toBe(2);
   });
@@ -158,7 +168,7 @@ describe("the width hold", () => {
     scrollTop += 80; // the keeper, or the browser
     hold.onScroll();
     hold.resized();
-    nextFrame();
+    settle();
     expect(captures).toBe(1);
   });
 
@@ -167,7 +177,7 @@ describe("the width hold", () => {
     hold.resized();
     line = 1015;
     rewrap(440, 700);
-    nextFrame();
+    settle();
     expect(captures).toBe(1);
     hold.resized();
     expect(onScreen()).toBe(10);
@@ -188,12 +198,37 @@ describe("the width hold", () => {
     }
   });
 
+  it("looks for the line once scrolling stops, never per scroll", () => {
+    for (let top = 1100; top < 2000; top += 100) {
+      scrollTop = top;
+      hold.onScroll();
+    }
+    expect(captures).toBe(1);
+    line = 1930;
+    settle();
+    expect(captures).toBe(2);
+    rewrap(440, 1500);
+    hold.resized();
+    expect(onScreen()).toBe(30);
+  });
+
+  it("a width change before scrolling settles is held from its first step", () => {
+    scrollTop = 1500;
+    hold.onScroll();
+    rewrap(440, 1525);
+    hold.resized();
+    expect(writes).toBe(0);
+    rewrap(480, 1300);
+    hold.resized();
+    expect(onScreen()).toBe(25);
+  });
+
   it("text replaced while the reader rests is captured anew", () => {
     pane.firstElementChild!.replaceChildren("two");
     size.content += 40;
     line = 1030;
     hold.resized();
-    nextFrame();
+    settle();
     expect(captures).toBe(2);
     rewrap(440, 700);
     hold.resized();
@@ -221,6 +256,7 @@ describe("the width hold", () => {
     line = 230; // find in page: no gesture
     hold.onScroll();
     expect(hold.inSession()).toBe(false);
+    settle();
     rewrap(400, 260);
     hold.resized();
     expect(onScreen()).toBe(30);
@@ -232,9 +268,20 @@ describe("the width hold", () => {
     hold.onScroll();
     scrollTop += 1;
     hold.onScroll();
+    settle();
     rewrap(480, 700);
     hold.resized();
     expect(onScreen()).toBe(9);
+  });
+
+  it("the browser's own scroll between two drag steps keeps the line's first place", () => {
+    rewrap(440, 900);
+    hold.resized();
+    rewrap(480, 700); // written, not handled yet
+    scrollTop -= 3; // the browser's anchoring
+    hold.onScroll();
+    hold.resized();
+    expect(onScreen()).toBe(10);
   });
 
   it("a pane clamped at its bottom gets its line back with its width", () => {
@@ -264,7 +311,7 @@ describe("the width hold", () => {
     writes = 0;
     expect(hold.inSession()).toBe(false);
     hold.resized();
-    nextFrame();
+    settle();
     expect(writes).toBe(0);
     const shownAt = onScreen();
     rewrap(400, 1300);
@@ -280,7 +327,7 @@ describe("the width hold", () => {
     hold.resized();
     expect(writes).toBe(0);
     clock = 601;
-    nextFrame();
+    settle();
     rewrap(440, 300);
     hold.resized();
     expect(onScreen()).toBe(25);
@@ -346,7 +393,7 @@ describe("the width hold and the pane's place keeper", () => {
   });
 
   it.each(["keeper", "hold"])("the first measurement is no width change, %s first", (first) => {
-    hold = createWidthHold({ scroller: () => pane, root: () => null, schedule: () => 0 });
+    hold = createWidthHold({ scroller: () => pane, root: () => null, schedule: () => () => {} });
     const { grow } = setup(); // the keeper's own first report comes before the hold's here
     if (first === "hold") hold.resized();
     line += 150;
