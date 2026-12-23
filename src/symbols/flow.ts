@@ -1627,15 +1627,28 @@ const spreadOf = (arg: OutlineSyntaxNode): OutlineSyntaxNode | null => {
   return SPREAD_ARG_RE.test(node.type) ? node : null;
 };
 
-/** The arguments that `arg` passes: `f(...[a, b])` is `f(a, b)`. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const DICT_LITERAL_TYPES: ReadonlySet<string> = new Set(["dictionary", "hash"]);
+
+/** The arguments that `arg` passes: `f(...[a, b])` is `f(a, b)`, and `f(**{"k": v})` is `f(k=v)`. */
 const passedBy = (arg: OutlineSyntaxNode): OutlineSyntaxNode[] => {
-  const list = unwrapExpr(spreadOf(arg)?.namedChildren[0] ?? null);
-  const items = list && LISTED_VALUE_TYPES.has(list.type) ? listedItems(list) : null;
+  const value = unwrapExpr(spreadOf(arg)?.namedChildren[0] ?? null);
+  if (value && DICT_LITERAL_TYPES.has(value.type)) {
+    const entries = value.namedChildren.filter(
+      (c): c is OutlineSyntaxNode => c !== null && !isTrivia(c),
+    );
+    return entries.every((e) => extractKeywordArgParts(e).keywordName) ? entries : [arg];
+  }
+  const items = value && LISTED_VALUE_TYPES.has(value.type) ? listedItems(value) : null;
   // An empty slot (`[, a]`) has no node to stand for it.
   return items?.every(({ part }, i) => "index" in part && (part.orLater || part.index === i))
     ? items.flatMap(({ node }) => passedBy(node))
     : [arg];
 };
+
+/** Whether `arg` is written in a spread, not among the arguments themselves. */
+const isFromSpread = (arg: OutlineSyntaxNode, { argsContainer }: CallParts): boolean =>
+  arg.parent?.id !== argsContainer?.id;
 
 const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   let calleeNode =
@@ -1741,12 +1754,23 @@ const extractKeywordArgParts = (
     const keywordName = nameNode?.text.trim();
     return { ...(keywordName ? { keywordName } : {}), valueNode };
   }
-  // Ruby keyword arg inside argument_list: `(pair key: ... value: ...)`
-  if (argNode.type === "pair" && argNode.parent?.type === "argument_list") {
+  // Ruby's `f(key: value)`, and an entry of `f(**{"key": value})`
+  if (
+    argNode.type === "pair" &&
+    (argNode.parent?.type === "argument_list" || /splat/.test(argNode.parent?.parent?.type ?? ""))
+  ) {
     const keyNode = argNode.childForFieldName("key");
     const valNode = argNode.childForFieldName("value");
-    if (keyNode && valNode) {
-      const keywordName = keyNode.text.trim().replace(/^:/, "").replace(/:$/, "");
+    // Python's `{key: value}` takes the key from a variable.
+    const isWritten =
+      keyNode !== null &&
+      /string|symbol/.test(keyNode.type) &&
+      !keyNode.namedChildren.some((c) => c?.type === "interpolation");
+    if (isWritten && valNode) {
+      const text = keyNode.text.trim();
+      const keywordName = /^['"]/.test(text)
+        ? decodeJsStringLiteral(text.replace(/:$/, ""))
+        : text.replace(/^:/, "").replace(/:$/, "");
       return { keywordName, valueNode: valNode };
     }
   }
@@ -3617,25 +3641,29 @@ const isListedWithin = (
 const BLOCK_KEY = "&";
 
 /** The place of each argument of a call: its index, or the name it is given. */
-const argumentParts = (argNodes: readonly OutlineSyntaxNode[]): ValuePart[] => {
-  const keywords = argNodes.map((arg) => extractKeywordArgParts(arg).keywordName);
+const argumentParts = (call: CallParts): ValuePart[] => {
+  const keys = call.argNodes.map((arg) =>
+    arg.type === "block_argument" ? BLOCK_KEY : extractKeywordArgParts(arg).keywordName,
+  );
   let index = 0;
+  let named = 0;
   let afterRun = false;
-  return argNodes.map((arg, i): ValuePart => {
-    const key = arg.type === "block_argument" ? BLOCK_KEY : keywords[i];
+  return call.argNodes.map((arg, i): ValuePart => {
+    const key = keys[i];
     if (key !== undefined) {
-      index++;
+      named++;
       return { key };
     }
     const spread = spreadOf(arg);
-    const isRun = spread !== null;
     if (spread && /dictionary|hash/.test(spread.type)) {
-      return { exceptKeys: keywords.filter((k) => k !== undefined) };
+      return { exceptKeys: [BLOCK_KEY, ...keys.filter((k) => k !== undefined)] };
     }
+    const isRun = spread !== null;
     afterRun ||= isRun;
+    // A named argument takes a place in C#'s `f(a: 1, x)`, but none in Python's `f(b=1, *rest)`.
+    const before = isRun || isFromSpread(arg, call) ? 0 : named;
     const part = {
-      // Python lets `*rest` follow a named argument, which then takes no place before it.
-      index: isRun ? index - keywords.slice(0, i).filter((k) => k !== undefined).length : index,
+      index: index + before,
       ...(afterRun ? { orLater: true } : {}),
       ...(isRun ? { isRun } : {}),
     };
@@ -3643,6 +3671,14 @@ const argumentParts = (argNodes: readonly OutlineSyntaxNode[]): ValuePart[] => {
     return part;
   });
 };
+
+/** The name that a named argument reaches the receiver by, if any: not before Python's `/`. */
+const receiverKey = (fnNode: OutlineSyntaxNode): string | undefined =>
+  fnNode
+    .childForFieldName("parameters")
+    ?.namedChildren.some((c) => c?.type === "positional_separator")
+    ? undefined
+    : declaredReceiver(fnNode)?.text.trim();
 
 /** The arguments that each parameter takes, whatever their number and names. */
 const parameterTakes = (
@@ -3660,14 +3696,8 @@ const parameterTakes = (
   const rest = params.findIndex((p) => p.isRest && !p.isDictRest);
   return params.map((p, i): ValuePart[] => {
     if (p.isDictRest) {
-      const receiver = declaredReceiver(fnNode);
-      const names = params.map(nameOf);
-      // A `/` after the receiver leaves its name free for another argument.
-      const isFree = p.rawNode.parent?.namedChildren.some(
-        (c) => c?.type === "positional_separator",
-      );
-      if (receiver && !isFree) names.push(receiver.text.trim());
-      return [{ exceptKeys: names.filter((k) => k !== undefined) }];
+      const names = [receiverKey(fnNode), ...params.map(nameOf)];
+      return [{ exceptKeys: [BLOCK_KEY, ...names.filter((k) => k !== undefined)] }];
     }
     const name = nameOf(p);
     const named = name ? [{ key: name }] : [];
@@ -3685,9 +3715,16 @@ const parameterTakes = (
 export const afterReceiver = (takes: readonly ValuePart[]): ValuePart[] =>
   takes.map((t) => ("index" in t ? { ...t, index: t.index + 1 } : t));
 
+/** What is left of `takes` for a named argument, or one entry of `**named`, called `name`. */
+export const takenByName = (takes: readonly ValuePart[], name: string): ValuePart[] =>
+  takes.flatMap((t): ValuePart[] => {
+    if ("index" in t) return [t];
+    return partsMeet({ key: name }, t) ? [{ key: name }] : [];
+  });
+
 /**
  * Where in `args` are the arguments that may reach a parameter which takes `takes`, and
- * how. `isSure` is false for one that may reach another parameter in its place.
+ * how. `isSure` is false if another may reach it instead, or this one another parameter.
  */
 export const argumentsTaken = (
   args: readonly ValuePart[],
@@ -3699,26 +3736,31 @@ export const argumentsTaken = (
     // An argument with a name doesn't go by its place, and one without can't go by a name.
     const taken = takes.find((t) => "index" in t === "index" in held && partsMeet(held, t));
     if (!taken) return [];
-    if (!("index" in held && "index" in taken)) return [{ arg, taken, isSure: true }];
-    if (taken.leaves !== undefined) {
+    if ("index" in held && "index" in taken && taken.leaves !== undefined && !hasRun) {
       const left = placed.length - 1 - held.index;
-      if (!hasRun && (taken.isRun ? left < taken.leaves : left !== taken.leaves)) return [];
-      return [{ arg, taken, isSure: !hasRun }];
+      if (taken.isRun ? left < taken.leaves : left !== taken.leaves) return [];
     }
+    return [{ arg, held, taken }];
+  });
+  if (!takes.some((t) => "exceptKeys" in t || ("index" in t && t.isRun))) {
+    // It takes only one: a spread fills what is left.
+    const fixed = reaching.filter(
+      ({ held }) => "key" in held || ("index" in held && !held.orLater),
+    );
+    const possible = fixed.length > 0 ? fixed : reaching;
+    return possible.map(({ arg, taken }) => ({ arg, taken, isSure: possible.length === 1 }));
+  }
+  return reaching.map(({ arg, held, taken }) => {
+    if (!("index" in held && "index" in taken)) return { arg, taken, isSure: true };
     const isSure =
-      !held.orLater ||
-      // A rest parameter takes all from its place on, and a spread fills all when nothing follows.
-      (taken.isRun === true && taken.index <= held.index) ||
-      (held.isRun === true && placed.at(-1) === held && placed.at(-2)?.orLater !== true);
-    return [{ arg, taken, isSure }];
+      taken.leaves !== undefined
+        ? !hasRun
+        : !held.orLater ||
+          // It takes all from its place on, and a spread fills all when nothing follows.
+          taken.index <= held.index ||
+          (held.isRun === true && placed.at(-1) === held && placed.at(-2)?.orLater !== true);
+    return { arg, taken, isSure };
   });
-  if (takes.some((t) => "exceptKeys" in t || ("index" in t && t.isRun))) return reaching;
-  // It takes only one: a spread fills what is left.
-  const fixed = reaching.filter(({ arg }) => {
-    const held = args[arg]!;
-    return "key" in held || ("index" in held && !held.orLater);
-  });
-  return fixed.length > 0 ? fixed : reaching;
 };
 
 /** Whether `call` gives all of `value`, so that a pattern takes the call's result apart. */
@@ -4319,7 +4361,7 @@ const emitDownwardFlowFromStart = (
           }
 
           const argNode = parts.argNodes[argIdx]!;
-          if (argNode.parent?.id !== parts.argsContainer.id) {
+          if (isFromSpread(argNode, parts)) {
             // An item of `...[a, b]` is passed by itself.
             inArrayLiteral = isListedWithin(startNode, argNode);
             inSpread = isListedWithin(startNode, argNode, SPREAD_NODE_TYPES);
@@ -4346,7 +4388,7 @@ const emitDownwardFlowFromStart = (
             calleeName: parts.calleeName,
             ...calleeOwnerFields(owner),
             argIndex: argIdx,
-            argParts: argumentParts(parts.argNodes),
+            argParts: argumentParts(parts),
             ...(kw.keywordName ? { keywordName: kw.keywordName } : {}),
             ...(resolvedMember ? { memberName: resolvedMember } : {}),
             ...(carrier || inArrayLiteral ? { targetElementCarrier: true } : {}),
@@ -6591,6 +6633,7 @@ export const sliceFlowInAst = (
             }
           }
         }
+        const takes = parameterTakes(fnNode, params)[binding.paramIndex] ?? [];
         paramOrigin = {
           fnName: fnInfo.name,
           fnLine: fnNode.startPosition.row + 1,
@@ -6598,11 +6641,8 @@ export const sliceFlowInAst = (
           paramIndex: binding.paramIndex,
           // One entry of `**named` is an argument by itself.
           ...(matchedP?.isDictRest && originMemberName
-            ? { takes: [{ key: originMemberName }] }
-            : {
-                takes: parameterTakes(fnNode, params)[binding.paramIndex] ?? [],
-                ...(originMemberName ? { memberName: originMemberName } : {}),
-              }),
+            ? { takes: takenByName(takes, originMemberName) }
+            : { takes, ...(originMemberName ? { memberName: originMemberName } : {}) }),
           isMethod: fnInfo.isMethod,
           ...(declaredReceiver(fnNode) ? { takesReceiver: true } : {}),
           ...(fnInfo.className ? { className: fnInfo.className } : {}),
@@ -6883,10 +6923,13 @@ export const findVerifiedCallSites = (
                 : singleLineSnippet(unwrappedRecv.text, 64);
           }
         }
-        const argParts = argumentParts(parts.argNodes);
+        const argParts = argumentParts(parts);
         const args: VerifiedCallSiteArg[] = parts.argNodes.map((argNode, index) => {
           const kw = extractKeywordArgParts(argNode);
-          const identNode = pickArgIdentNode(kw.valueNode);
+          // No one name stands for `**{k: x}`, whose keys can't be read.
+          const spread = unwrapExpr(spreadOf(argNode)?.namedChildren[0] ?? null);
+          const identNode =
+            spread && DICT_LITERAL_TYPES.has(spread.type) ? null : pickArgIdentNode(kw.valueNode);
           const unwrappedVal = unwrapExpr(kw.valueNode);
           let objectProps: VerifiedCallSiteObjectProp[] | undefined;
           if (unwrappedVal && OBJECT_LITERAL_TYPES.has(unwrappedVal.type)) {
@@ -7109,13 +7152,14 @@ export const findFunctionParameters = (
     ? declaredReceiver(fnNode)
     : null;
   const takes = parameterTakes(fnNode, params);
+  const key = receiverKey(fnNode);
   return [
     ...(receiver
       ? [
           {
             line: receiver.startPosition.row + 1,
             column: receiver.startPosition.column,
-            takes: [{ index: 0 }, { key: receiver.text.trim() }],
+            takes: [{ index: 0 }, ...(key ? [{ key }] : [])],
           },
         ]
       : []),

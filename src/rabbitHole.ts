@@ -43,7 +43,7 @@ import {
   NO_PARAMETER,
   partsMeet,
   partTransfer,
-  type ValuePart,
+  takenByName,
   type VerifiedCallSite,
   type VerifiedCallSiteCapture,
 } from "./symbols/flow.ts";
@@ -107,10 +107,6 @@ const computeScopeDiffKey = (diffFiles: readonly DiffFile[], isLeft: boolean): s
   }
   return `prdiff:${diffFiles.length}:${hash >>> 0}`;
 };
-
-/** `**named` passes to a parameter `b` what it holds under that name; undefined for other arguments. */
-const memberPassed = (held: ValuePart, taken: ValuePart): string | undefined =>
-  "exceptKeys" in held && "key" in taken ? taken.key : undefined;
 
 export const createRabbitHoleFlowCache = (
   scope: DisposerScope,
@@ -998,7 +994,10 @@ const traceRabbitHoleInternal = async (
     return p;
   };
 
-  /** What a whole file is asked for, kept for good unless the worker couldn't answer (null). */
+  /**
+   * What a whole file is asked for, kept for good; null, and asked for again, if the worker
+   * failed. A file it has no answer for by its nature gives an empty one.
+   */
   const askFile = async <T>(
     cache: Cache<string, T[] | null> | undefined,
     filePath: string,
@@ -1294,26 +1293,23 @@ const traceRabbitHoleInternal = async (
               targetLine,
               rawEdge.calleeTypeName,
             );
+            // The one name it goes by: its own, or that of the traced entry of `**named`.
+            const isDict = "exceptKeys" in argParts[arg]!;
+            const name = rawEdge.keywordName ?? (isDict ? rawEdge.memberName : undefined);
             const taking = parameters.flatMap((param) => {
-              const hit = argumentsTaken(argParts, param.takes).find((t) => t.arg === arg);
-              if (!hit) return [];
-              const { taken, isSure } = hit;
-              const member = memberPassed(argParts[arg]!, taken);
-              if (member && rawEdge.memberName && member !== rawEdge.memberName) return [];
-              return [
-                { param, transfer: partTransfer(argParts[arg], taken), taken, isSure, member },
-              ];
+              const takes = name ? takenByName(param.takes, name) : param.takes;
+              const hit = argumentsTaken(argParts, takes).find((t) => t.arg === arg);
+              return hit ? [{ param, transfer: partTransfer(argParts[arg], hit.taken), hit }] : [];
             });
 
             const edgeInto = async (
               into: (typeof taking)[number] | undefined,
             ): Promise<Omit<RabbitHoleEdge, "id">> => {
-              const memberName =
-                into && "exceptKeys" in into.taken && rawEdge.keywordName
-                  ? rawEdge.keywordName
-                  : into?.member
-                    ? undefined
-                    : rawEdge.memberName;
+              const memberName = into?.param.takes.some((t) => "exceptKeys" in t)
+                ? (name ?? rawEdge.memberName)
+                : into && isDict
+                  ? undefined
+                  : rawEdge.memberName;
               // `f(...items)` passes the items, and `...rest` makes a list of what it takes.
               const transfer = rawEdge.kind === "controls" ? null : into?.transfer;
               const carrier =
@@ -1347,7 +1343,7 @@ const traceRabbitHoleInternal = async (
                 calleeSlice?.focus.enclosingSymbol?.startLine ??
                 cand.line;
               const confidence: RabbitHoleConfidence =
-                cand.match === "name" || into?.isSure === false ? "heuristic" : "exact";
+                cand.match === "name" || into?.hit.isSure === false ? "heuristic" : "exact";
               const destinationKey = makeScopeKey(
                 targetBlob ?? req.commit,
                 cand.path,
@@ -1849,7 +1845,9 @@ const traceRabbitHoleInternal = async (
                 (req.elementCarrier === true &&
                   !(transfer === "packed" && "index" in matchedArg.part && !matchedArg.part.isRun));
 
-              const memberName = memberPassed(matchedArg.part, taken) ?? origin.memberName;
+              // `**named` passes to a parameter `b` what it holds under that name.
+              const memberName =
+                "exceptKeys" in matchedArg.part && "key" in taken ? taken.key : origin.memberName;
               const propHit = memberName
                 ? (matchedArg.objectProps?.find((p) => p.key === memberName) ??
                   matchedArg.objectProps?.find((p) => p.key === "*"))

@@ -3170,6 +3170,20 @@ void test("only a parameter that surely takes the argument is an exact match", a
   assert.deepEqual(await from(2, 18, "down"), ["b heuristic", "c heuristic"]);
   assert.deepEqual(await from(4, 8, "down"), ["a exact", "b exact", "c exact"]);
   assert.deepEqual(await from(1, 12, "up"), ["items[] heuristic", "y heuristic", "items[] exact"]);
+  // The first one may go to `a`, unless nothing follows the spread.
+  const rest = async (call: string): Promise<string[]> =>
+    allEdges(
+      await runStep(
+        makeMemoryDeps({
+          "a.py": `def f(a, *rest): pass\ndef run(items, y):\n    ${call}\n`,
+        }),
+        { path: "a.py", line: 1, column: 10, direction: "up" },
+      ),
+      "up",
+    ).map((e) => `${e.targetSymbol} ${e.confidence}`);
+  assert.deepEqual(await rest("f(*items, y)"), ["items heuristic", "y heuristic"]);
+  assert.deepEqual(await rest("f(*items)"), ["items exact"]);
+  assert.deepEqual(await rest("f(1, *items, y)"), ["items exact", "y exact"]);
 });
 
 void test("a rest inside of a list pattern takes no more arguments", async () => {
@@ -3260,6 +3274,118 @@ void test("a field of what `**named` holds goes by the parameter's name", async 
   // The argument's name isn't the field's, even if they are spelled the same.
   assert.deepEqual(await from(1, 6, "user", "up"), ["x.user", "o.user"]);
   assert.deepEqual(await from(4, 8, "k", "up"), ["o"]);
+});
+
+void test("an argument that another may stand in for is no exact match", async () => {
+  const deps = makeMemoryDeps({
+    "a.py": [
+      "def f(a, b): pass",
+      "def run(*args, **kwargs):",
+      "    f(*args, **kwargs)",
+      "def g(a, b): pass",
+      "def two(x, one, other):",
+      "    g(x, **one, **other)",
+      "def h(**named): pass",
+      "def three(one, other):",
+      "    h(**one, **other)",
+    ].join("\n"),
+  });
+  const from = async (
+    line: number,
+    column: number,
+    direction: RabbitHoleDirection,
+    memberName?: string,
+  ): Promise<string[]> =>
+    allEdges(
+      await runStep(deps, {
+        path: "a.py",
+        line,
+        column,
+        direction,
+        ...(memberName ? { memberName } : {}),
+      }),
+      direction,
+    ).map((e) => `${e.targetSymbol} ${e.confidence}`);
+  assert.deepEqual(await from(1, 6, "up"), ["args[] heuristic", "kwargs.a heuristic"]);
+  assert.deepEqual(await from(1, 9, "up"), ["args[] heuristic", "kwargs.b heuristic"]);
+  assert.deepEqual(await from(2, 9, "down"), ["a heuristic", "b heuristic"]);
+  assert.deepEqual(await from(2, 17, "down"), ["a heuristic", "b heuristic"]);
+  assert.deepEqual(await from(4, 6, "up"), ["x exact"]);
+  assert.deepEqual(await from(4, 9, "up"), ["one.b heuristic", "other.b heuristic"]);
+  assert.deepEqual(await from(5, 11, "down", "b"), ["b heuristic"]);
+  // Both ways agree on one entry, and on all of them.
+  assert.deepEqual(await from(7, 8, "up", "k"), ["one.k heuristic", "other.k heuristic"]);
+  assert.deepEqual(await from(8, 10, "down", "k"), ["named.k heuristic"]);
+  assert.deepEqual(await from(7, 8, "up"), ["one exact", "other exact"]);
+});
+
+void test("`**named` holds no entry that a parameter takes by name", async () => {
+  const deps = makeMemoryDeps({
+    "a.py": "def f(a, **extra): pass\ndef run(data):\n    f(**data)\n",
+  });
+  const from = async (
+    line: number,
+    column: number,
+    memberName: string,
+    direction: RabbitHoleDirection,
+  ): Promise<string[]> =>
+    allEdges(
+      await runStep(deps, { path: "a.py", line, column, memberName, direction }),
+      direction,
+    ).map((e) => e.targetSymbol);
+  assert.deepEqual(await from(2, 8, "a", "down"), ["a"]);
+  assert.deepEqual(await from(2, 8, "other", "down"), ["extra.other"]);
+  assert.deepEqual(await from(1, 11, "a", "up"), []);
+  assert.deepEqual(await from(1, 11, "other", "up"), ["data.other"]);
+});
+
+void test("a spread after a named argument starts at the first place", async () => {
+  await assertTraces("a.py", "def f(a, b, c): pass\ndef run(x, y, z):\n    f(c=z, *(x, y))\n", [
+    ["down", "run(§x", ["call 1 a"]],
+    ["down", "x, §y, z)", ["call 1 b"]],
+    ["up", "f(§a", ["caller 3 x"]],
+    ["up", "a, §b", ["caller 3 y"]],
+    ["up", "b, §c", ["caller 3 z"]],
+  ]);
+  // A named argument in its own place counts.
+  await assertTraces(
+    "a.cs",
+    "class A {\n  void f(int a, int b) {}\n  void run(int x) { f(a: 1, x); }\n}",
+    [["up", "int a, int §b", ["caller 3 x"]]],
+  );
+});
+
+void test("entries written out in a spread go by their names", async () => {
+  await assertTraces("a.py", 'def f(a, b): pass\ndef run(x, y):\n    f(**{"b": x, "a": y})\n', [
+    ["down", "run(§x", ["call 1 b"]],
+    ["up", "f(§a", ["caller 3 y"]],
+    ["up", "a, §b", ["caller 3 x"]],
+  ]);
+  // The key is in a variable.
+  await assertTraces("a.py", "def f(a, b): pass\ndef run(k, x):\n    f(**{k: x})\n", [
+    ["up", "f(§a", ["caller 3 **{k: x}"]],
+  ]);
+});
+
+void test("a block and `**named` don't take each other's arguments", async () => {
+  await assertTraces("a.rb", "def f(**opts, &blk)\nend\ndef run(data)\n  f(**data)\nend\n", [
+    ["down", "run(§data", ["call 1 opts"]],
+    ["up", "&§blk", []],
+  ]);
+  await assertTraces("a.rb", "def f(**opts)\nend\ndef run(b)\n  f(&b)\nend\n", [
+    ["up", "**§opts", []],
+  ]);
+});
+
+void test("a receiver before `/` takes no argument by name", async () => {
+  await assertTraces(
+    "a.py",
+    "class C:\n    def f(self, /, **options): pass\ndef run(o, x):\n    C.f(o, self=x)\n",
+    [
+      ["down", "o, §x):", ["call 2 options.self"]],
+      ["up", "**§options", ["caller 4 x"]],
+    ],
+  );
 });
 
 void test("what the worker couldn't answer is asked for again", async () => {
