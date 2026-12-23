@@ -354,6 +354,8 @@ export const memberPath = (node: OutlineSyntaxNode): string => {
     const object = inner?.childForFieldName("object");
     if (inner && object && member) {
       const { path, isWhole } = read(object);
+      // What `prod.__dict__` holds are the members of `prod`.
+      if (member.text === "__dict__") return { path, isWhole: false };
       return isWhole ? { path: `${path}.${member.text.trim()}`, isWhole } : { path, isWhole };
     }
     const first = inner?.namedChildren[0];
@@ -1441,8 +1443,8 @@ const runsBeforeItsClass = (
   const member = computedPropertyTypes.has(node.type) ? parentOf(node, parentById) : null;
   if (!member) return false;
   return (
-    signatureMemberTypes.has(member.type) ||
-    (classBodyMemberTypes.has(member.type) && parentOf(member, parentById)?.type === "class_body")
+    (signatureMemberTypes.has(member.type) || classBodyMemberTypes.has(member.type)) &&
+    parentOf(member, parentById)?.type === "class_body"
   );
 };
 

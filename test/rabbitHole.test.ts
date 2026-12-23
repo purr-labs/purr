@@ -5982,6 +5982,7 @@ void test("an imported function that the file replaces isn't followed", async ()
     "import pkg.prod as p\np.connect = Other\n",
     "import pkg\npkg.prod = Other\n",
     'prod["connect"] = Other\n',
+    'prod.__dict__["connect"] = Other\n',
     'prod.connect.x[0] = 1\nprod["a"].b = 1\n',
     "(prod  # the module\n .connect) = Other\n",
     "prod \\\n  .connect = Other\n",
@@ -6131,6 +6132,12 @@ void test("a function or comprehension inside an expression keeps its own names"
       ["up", "sink(§item)", []],
       ["down", "sink(§item)", ["call 1 arg"]],
     ]);
+  }
+  // A type in a method isn't a member of the class.
+  for (const type of ["type T = { [KEY](): string }", "interface T { [KEY]: string }"]) {
+    const keyed = `${ts}const key = 1;\nclass M {\n  run() {\n    const key = 2;\n    ${type.replace("KEY", "§key")}\n    sink(key);\n  }\n}\n`;
+    const { edges } = await traceMarked("a.ts", "down", keyed);
+    assert.deepEqual(edges, ["call 1 arg"], type);
   }
   // A parameter's decorator runs outside of the method.
   const inject = `${ts}function run(item: number) {\n  class M { constructor(@dec(sink(item)) item: string) {} }\n}\nrun(99);\n`;
