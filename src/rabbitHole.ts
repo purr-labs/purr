@@ -1141,32 +1141,35 @@ const traceRabbitHoleInternal = async (
     const defs = await findDefsMemo(filePath, type.line, type.column);
     if (defs.transient) crossTransient = true;
     if (!defs.complete) complete = false;
-    // A name that is used without an import is one of the same folder, if that has it.
-    const isNear = (c: DefinitionCandidate): boolean => dirname(c.path) === dirname(filePath);
-    const isByName = !type.elsewhere && defs.candidates.every((c) => c.match === "name");
-    const near = isByName ? defs.candidates.filter(isNear) : [];
+    // A plain name in Go is one of the same folder, and never a method's.
+    const near = defs.candidates.filter(
+      (c) => type.isInFolder && c.kind !== "method" && dirname(c.path) === dirname(filePath),
+    );
     const candidates = near.length > 0 ? near : defs.candidates;
+    // One of several that only share the name may be meant, and so may one that isn't found.
+    const isProven = (c: DefinitionCandidate): boolean =>
+      c.match !== "name" ||
+      near.length === 1 ||
+      (!type.elsewhere && !type.from && candidates.length === 1);
     let total = candidates.length > effectiveMaxCandidates ? candidates.length : 0;
     let isComplete = defs.complete;
     const methodsOf = async (cand: DefinitionCandidate): Promise<DefinitionCandidate[]> => {
       if (cand.kind === "class" || cand.kind === "interface" || cand.kind === "type") {
         // `import { Pot as Client }` leads to a type of another name.
         const methods = await methodsIn(cand.path, cand.name);
-        // Several types that only share the name, or one that an import doesn't lead to, prove nothing.
-        const isProven = cand.match !== "name" || (!type.elsewhere && candidates.length === 1);
-        return isProven ? methods : asGuesses(methods);
+        return isProven(cand) ? methods : asGuesses(methods);
       }
       // `x = f()` has the type that `f` returns, and `x` in `x.m()` the one it is declared with.
-      const isFunction = cand.kind === "function" || cand.kind === "method";
-      const isFollowed = type.from === "call" ? isFunction : !type.from && !isFunction;
+      const isCallable = cand.kind === "function" || cand.kind === "method";
+      const isFollowed = type.from === "call" ? isCallable : !type.from && !isCallable;
       if (!isFollowed || cand.kind === "parameter" || stepsLeft === 0) return [];
       const next = await getValueType(cand.path, cand.line, cand.name, type.index);
       // `const Client = class { … }` is a type too.
-      if (!next) return isFunction ? [] : methodsIn(cand.path, type.name);
+      if (!next) return isCallable ? [] : methodsIn(cand.path, type.name);
       const inner = await findMethods(cand.path, next, methodName, stepsLeft - 1);
       total = Math.max(total, inner.total);
       isComplete &&= inner.isComplete;
-      return cand.match === "name" ? asGuesses(inner.found) : inner.found;
+      return isProven(cand) ? inner.found : asGuesses(inner.found);
     };
     const perCandidate = await Promise.all(
       candidates.slice(0, effectiveMaxCandidates).map(methodsOf),

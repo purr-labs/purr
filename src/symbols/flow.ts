@@ -66,6 +66,8 @@ export interface ValueType {
   readonly column: number;
   /** It isn't a type that the file declares, even if there is another of that name. */
   readonly elsewhere?: boolean;
+  /** Only this folder can declare it: in Go, that is what an unqualified name means. */
+  readonly isInFolder?: boolean;
   readonly from?: TypeSource;
   /** Which of several results of the call it is, as in Go's `c, err := f()`. */
   readonly index?: number;
@@ -1717,11 +1719,18 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   };
 };
 
+/** Whether the files of a folder share their names, as Go's `package p` says. */
+const isFolderPackage = (node: OutlineSyntaxNode): boolean => {
+  let root = node;
+  while (root.parent) root = root.parent;
+  return root.namedChildren.some((c) => c?.type === "package_clause");
+};
+
 const toValueType = (type: NominalTypeInfo, elsewhere = false): ValueType => ({
   name: type.name,
   line: type.node.startPosition.row + 1,
   column: type.node.startPosition.column,
-  ...(elsewhere ? { elsewhere } : {}),
+  ...(elsewhere ? { elsewhere } : isFolderPackage(type.node) ? { isInFolder: true } : {}),
   ...(type.from ? { from: type.from } : {}),
   ...(type.index ? { index: type.index } : {}),
 });
@@ -2022,10 +2031,6 @@ const assignedType = (target: OutlineSyntaxNode): NominalTypeInfo | "nothing" | 
   const parts = CALL_NODE_TYPES.has(init.type) ? extractCalleeParts(init) : null;
   if (!parts) return null;
   const { calleeName, calleeIdentNode: node, receiverNode } = parts;
-  // The first result of Go's `NewClient()`
-  if (!parts.isMethodCall && index === 0 && /^New[A-Z]/.test(calleeName)) {
-    return { name: calleeName.slice(3), node };
-  }
   const factory =
     receiverNode && FACTORY_METHOD_NAMES.has(calleeName)
       ? extractNominalTypeInfo(receiverNode)
@@ -2612,11 +2617,7 @@ const isDeclaredElsewhere = (
     head = inner;
   }
   if (head.text.trim() === "Self") return false;
-  if (scopeTree) {
-    const binding = resolveWithScopeTree(scopeTree, head);
-    // A parameter may have the name of a class.
-    return !binding || binding.isImport || !binding.declNodes.some(declaresType);
-  }
+  if (scopeTree) return resolveWithScopeTree(scopeTree, head)?.isImport ?? true;
   const visibility = typeVisibility(rootNode, head);
   return isQualified ? visibility !== "visible" : visibility === "hidden";
 };
@@ -2784,51 +2785,69 @@ const bindingOf = (
   isImport: false,
 });
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: nodes whose children run one after another
+const STATEMENT_LIST_TYPES: ReadonlySet<string> = new Set([
+  "block",
+  "body_statement",
+  "compound_statement",
+  "module",
+  "program",
+  "source_file",
+  "statement_block",
+  "statement_list",
+]);
+
 const isLoop = (node: OutlineSyntaxNode): boolean =>
   FOR_LOOP_NODE_TYPES.has(node.type) || /^(?:while|do|loop|until)_/.test(node.type);
 
-/** Whether `use` is only ever reached after `write`, which comes before it in the same function. */
-const alwaysPrecedes = (write: OutlineSyntaxNode, use: OutlineSyntaxNode): boolean => {
-  let cur = write.parent;
-  while (
-    cur &&
-    !isNodeWithin(use, cur) &&
-    (ASSIGN_DECL_TYPES.has(cur.type) ||
-      /_(?:declaration|list)$|^expression_statement$/.test(cur.type))
-  ) {
+/** The statement `c = …;` or `let c = …;` that `target` is assigned in, if it does only that. */
+const assigningStatement = (target: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  let cur = target.parent;
+  while (cur && (cur.type === "expression_list" || cur.type === "pattern_list")) cur = cur.parent;
+  // `c ??= …` may leave it as it is.
+  if (!cur || !ASSIGN_DECL_TYPES.has(cur.type) || /augmented|compound|operator/.test(cur.type)) {
+    return null;
+  }
+  while (cur?.parent && /_declaration$|^expression_statement$/.test(cur.parent.type)) {
     cur = cur.parent;
   }
-  return (
-    cur !== null &&
-    isNodeWithin(use, cur) &&
-    // `if (a) c = x; else c.m()`
-    !/^(?:if|elif|else|unless|switch|case|when|match|try|conditional|ternary|binary)/.test(
-      cur.type,
-    ) &&
-    !isLoop(cur)
-  );
+  return cur?.parent && STATEMENT_LIST_TYPES.has(cur.parent.type) ? cur : null;
 };
 
-/** The assignments that may have given a variable the value it has at `use`. */
+/**
+ * The assignments that may have given a variable the value it has at `use`: those since the
+ * last statement on the way there that assigns to it. All of them, if a function that may
+ * run at any other time is involved.
+ */
 const assignmentsReaching = (
   writes: readonly OutlineSyntaxNode[],
   use: OutlineSyntaxNode,
 ): readonly OutlineSyntaxNode[] => {
   const fnId = findEnclosingFunction(use)?.id;
-  // A function may run at any time.
   if (writes.some((w) => findEnclosingFunction(w)?.id !== fnId)) return writes;
-  const before = writes.filter((w) => w.startIndex < use.startIndex);
-  const last = before.findLastIndex((w) => alwaysPrecedes(w, use));
-  const isRepeated = (w: OutlineSyntaxNode): boolean => {
-    for (let n = use.parent; n && n.id !== fnId; n = n.parent) {
-      if (isLoop(n) && isNodeWithin(w, n)) return true;
-    }
-    return false;
-  };
-  return [
-    ...before.slice(Math.max(0, last)),
-    ...writes.filter((w) => w.startIndex > use.startIndex && isRepeated(w)),
-  ];
+  const last = writes.findLastIndex((w) => {
+    const statement = assigningStatement(w);
+    return (
+      statement !== null &&
+      statement.endIndex <= use.startIndex &&
+      isNodeWithin(use, statement.parent)
+    );
+  });
+  const since = writes.slice(Math.max(0, last));
+  const block = last < 0 ? null : assigningStatement(writes[last]!)?.parent;
+  for (let n = use.parent; n && n.id !== fnId && n.id !== block?.id; n = n.parent) {
+    if (isLoop(n)) return since;
+  }
+  // `c = f(c.m())` calls the method before it assigns.
+  return since.filter((w) => (assigningStatement(w) ?? w).endIndex <= use.startIndex);
+};
+
+/** What qualifies a name: `sdk` in `sdk.connect()`. */
+const qualifierOf = (node: OutlineSyntaxNode): string => {
+  const path = node.parent;
+  return path && isPathNode(path) && path.namedChildren.at(-1)?.id === node.id
+    ? path.text.slice(0, node.startIndex - path.startIndex)
+    : "";
 };
 
 /**
@@ -2845,21 +2864,33 @@ const typeOfVariable = (
     const type = declaredType(decl);
     if (type) return type;
   }
+  const { scopeNode, scopeTree } = binding;
   const declIds = new Set(decls.map((d) => d.id));
-  const { scopeNode } = binding;
-  const writes =
-    scopeNode && !scopeNode.reassignedNames.has(binding.name)
-      ? decls
-      : collectBindingOccurrences(binding).filter(
-          (n) => declIds.has(n.id) || isAssignmentLhs(n).isWrite,
-        );
+  const writes = scopeNode
+    ? [...decls, ...(scopeNode.reassignedNames.get(binding.name) ?? [])]
+        .filter((w, i, all) => all.findIndex((o) => o.id === w.id) === i)
+        .toSorted((a, b) => a.startIndex - b.startIndex)
+    : collectBindingOccurrences(binding).filter(
+        (n) => declIds.has(n.id) || isAssignmentLhs(n).isWrite,
+      );
   const types = (use ? assignmentsReaching(writes, use) : writes)
     .map(assignedType)
     .filter((t) => t !== "nothing");
   const [first] = types;
-  return first && types.every((t) => t?.name === first.name && t.index === first.index)
-    ? first
-    : null;
+  const isSame = (t: NominalTypeInfo | null): boolean =>
+    t?.name === first?.name &&
+    t?.index === first?.index &&
+    t !== null &&
+    qualifierOf(t.node) === qualifierOf(first!.node);
+  if (!first || !types.every(isSame)) return null;
+  // What a parameter returns when it is called isn't known.
+  const callee =
+    first.from !== "call"
+      ? null
+      : scopeTree
+        ? resolveWithScopeTree(scopeTree, first.node)
+        : resolveLexicalFallback(binding.searchRoot, first.node);
+  return callee?.isParameter ? null : first;
 };
 
 /* ------------------------------------------------------------------ *

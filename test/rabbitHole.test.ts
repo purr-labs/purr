@@ -5659,10 +5659,9 @@ void test("a call's result has the type that the function returns", async () => 
   const go = (results: string, names: string): Record<string, string> => ({
     "a.go": `package p\n${GO_TYPES}func open() ${results} { return }\nfunc run(§x int) {\n\t${names} := open()\n\tc.fetch(x)\n}\n`,
   });
-  // A Go function is found by its name alone, so what it returns is a guess.
-  assert.deepEqual(await calledFrom(go("(*client, error)", "c, err")), ["id heuristic"]);
-  assert.deepEqual(await calledFrom(go("(*client, *other)", "d, c")), ["zz heuristic"]);
-  assert.deepEqual(await calledFrom(go("(a, b *client, o *other)", "d, c, e")), ["id heuristic"]);
+  assert.deepEqual(await calledFrom(go("(*client, error)", "c, err")), ["id exact"]);
+  assert.deepEqual(await calledFrom(go("(*client, *other)", "d, c")), ["zz exact"]);
+  assert.deepEqual(await calledFrom(go("(a, b *client, o *other)", "d, c, e")), ["id exact"]);
 });
 
 void test("a factory's owner has to be a type to be that of its result", async () => {
@@ -5693,14 +5692,17 @@ void test("a type is looked up from the file that names it", async () => {
   // `b.ts` has another `Client`, which isn't the one that `api` is of.
   const hidden = "function f() { class Client { fetch(no: any) {} } }\n";
   assert.deepEqual(await calledIn("Client", "Client", hidden), ["id heuristic"]);
-  // Go functions are found by name, and only one of the two says what it returns.
+  // A Go function without a package is one of the folder.
   const go = {
     "a.go": "package p\nfunc run(§x int) {\n\tc := open()\n\tc.fetch(x)\n}\n",
     "b.go": `package p\n${GO_TYPES}func open() *client { return nil }\n`,
   };
-  assert.deepEqual(await calledFrom(go), ["id heuristic"]);
+  assert.deepEqual(await calledFrom(go), ["id exact"]);
   const unsaid = "package q\nfunc open() string { return s }\n";
-  assert.deepEqual(await calledFrom({ ...go, "q/c.go": unsaid }), ["id heuristic"]);
+  assert.deepEqual(await calledFrom({ ...go, "q/c.go": unsaid }), ["id exact"]);
+  const method = "package p\nfunc (o *other) open() *other { return o }\n";
+  assert.deepEqual(await calledFrom({ ...go, "d.go": method }), ["id exact"]);
+  // Elsewhere, functions only share the name, and one of the two doesn't say what it returns.
   const far = { "r/a.go": go["a.go"], "b.go": go["b.go"], "q/c.go": unsaid };
   assert.deepEqual(await calledFrom(far), EITHER);
   // A name that leads back to itself has no type.
@@ -5732,11 +5734,27 @@ void test("a variable has the type of what it was last assigned", async () => {
   ]) {
     assert.deepEqual(await ts(body), EITHER, body);
   }
+  for (const line of [
+    "c ??= new Other();",
+    "y && (c = new Other());",
+    "[c] = [new Other()];",
+    "({ c } = { c: new Other() });",
+    "for (c of [new Other()]) y();",
+  ]) {
+    assert.deepEqual(await ts(`let c = make();\n${line}\nc.fetch(x);`), EITHER, line);
+  }
+  const again = "while (y) {\n  c = make();\n  c.fetch(x);\n  c = new Other();\n}";
+  assert.deepEqual(await ts(`let c = new Other();\n${again}`), ["id exact"]);
+  const twice = "var c = new Other();\nc = new Other();\nvar c = make();\nc.fetch(x);";
+  assert.deepEqual(await ts(twice), ["id exact"]);
+  // The method is called before the result is assigned.
+  assert.deepEqual(await ts("let c = make();\nc = new Other(c.fetch(x));"), ["id exact"]);
+  assert.deepEqual(await py("c = client()", "c = other(c.fetch(x))"), ["id exact"]);
   assert.deepEqual(await py("c = client()", "for c in y:", "    c.fetch(x)"), EITHER);
   assert.deepEqual(await ts("let c;\nif (y) c = new Client();\nc.fetch(x);"), ["id exact"]);
   // A parameter that is called may give anything, whatever class has its name.
   const called = `${PY_TYPES}def run(client, §x):\n    c = client()\n    c.fetch(x)\n`;
-  assert.deepEqual(await calledFrom({ "a.py": called }), ["id heuristic"]);
+  assert.deepEqual(await calledFrom({ "a.py": called }), EITHER);
   // `null` has no methods, and another variable's assignments don't count.
   assert.deepEqual(await ts("let c = null;\nif (y) c = new Client();\nc.fetch(x);"), ["id exact"]);
   assert.deepEqual(await py("c = None", "if y:", "    c = client()", "c.fetch(x)"), ["id exact"]);
@@ -5818,6 +5836,40 @@ void test("results are counted without the comments between them", async () => {
   ]);
   const open = "func NewOther() (*other, /* the */ *client) { return nil, nil }\n";
   assert.deepEqual(await go(`${open}func run(§x int) {\n\t_, c := NewOther()\n\tc.fetch(x)\n}\n`), [
-    "id heuristic",
+    "id exact",
   ]);
+});
+
+void test("functions of one name from two modules aren't the same", async () => {
+  const module = (type: string, param: string): string =>
+    `export class ${type} { fetch(${param}: any) {} }\nexport function connect(): ${type} {}\n`;
+  const body = "let c = prod.connect();\n  if (y) c = dev.connect();\n  c.fetch(x);";
+  assert.deepEqual(
+    await calledFrom({
+      "dev.ts": module("Dev", "zz"),
+      "prod.ts": module("Prod", "id"),
+      "a.ts": `import * as prod from "./prod";\nimport * as dev from "./dev";\nfunction run(§x: any, y: any) {\n  ${body}\n}`,
+    }),
+    EITHER,
+  );
+});
+
+void test("only where a folder is a package does its own type go first", async () => {
+  const java = (pkg: string, param: string): string =>
+    `package ${pkg};\npublic class Client {\n  public int fetch(int ${param}) { return 1; }\n}\n`;
+  assert.deepEqual(
+    await calledFrom({
+      "app/Client.java": java("app", "zz"),
+      "vendor/Client.java": java("vendor", "id"),
+      "app/Run.java":
+        "package app;\nimport vendor.Client;\nclass Run {\n  int run(Client c, int §x) { return c.fetch(x); }\n}\n",
+    }),
+    EITHER,
+  );
+  // What Go's `NewClient` returns is what it says, not what its name does.
+  const go = `package p\n${GO_TYPES}func NewClient() *other { return nil }\n`;
+  assert.deepEqual(
+    await calledFrom({ "a.go": `${go}func run(§x int) {\n\tc := NewClient()\n\tc.fetch(x)\n}\n` }),
+    ["zz exact"],
+  );
 });

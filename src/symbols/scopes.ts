@@ -357,7 +357,8 @@ export interface ScopeNode {
   readonly parent: ScopeNode | null;
   readonly children: ScopeNode[];
   readonly definitions: Map<string, ScopeDefinitionEntry[]>;
-  readonly reassignedNames: Set<string>;
+  /** Where each name is assigned again, for those that are. */
+  readonly reassignedNames: Map<string, OutlineSyntaxNode[]>;
   readonly scopeChangedNames: Set<string>;
   readonly transparent: boolean;
   readonly implicitNames: ReadonlySet<string>;
@@ -916,7 +917,7 @@ export const buildScopeTree = (
       parent,
       children: [],
       definitions: new Map<string, ScopeDefinitionEntry[]>(),
-      reassignedNames: new Set<string>(),
+      reassignedNames: new Map<string, OutlineSyntaxNode[]>(),
       scopeChangedNames: new Set<string>(),
       transparent: grammar.transparentScopeTypes.has(syntaxNode.type),
       implicitNames: new Set<string>(implicitList),
@@ -1149,7 +1150,8 @@ export const buildScopeTree = (
       if (!name) return;
       const targetScope = findNearestValueBindingScope(scope, name);
       if (isReassignment) {
-        targetScope.reassignedNames.add(name);
+        const targets = targetScope.reassignedNames.get(name) ?? [];
+        targetScope.reassignedNames.set(name, [...targets, target]);
         incrementDeclarationCount(target, name);
       }
       return;
