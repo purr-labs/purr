@@ -1151,20 +1151,22 @@ const traceRabbitHoleInternal = async (
     ) {
       let callableCandidates: DefinitionCandidate[] = [];
 
-      // `left.Map.new(…)` names one type, so of several `Map`s with a `new` each is a guess.
+      const asGuesses = (found: DefinitionCandidate[]): DefinitionCandidate[] =>
+        found.map((c) => ({ ...c, match: "name" }));
+      // A call reaches one method, so each of several is a guess.
       const asGuessesIfSeveral = (found: DefinitionCandidate[]): DefinitionCandidate[] =>
-        rawEdge.calleeTypeName && found.length > 1
-          ? found.map((c) => ({ ...c, match: "name" }))
-          : found;
+        found.length > 1 ? asGuesses(found) : found;
       if (rawEdge.receiverTypeName && rawEdge.calleeName) {
-        const sameFileMatches = findMethodInOutline(
-          rootOutline,
-          req.path,
-          rawEdge.receiverTypeName,
-          rawEdge.calleeName,
-          rootDiffFile,
-          isLeft,
-        );
+        const sameFileMatches = rawEdge.receiverTypeElsewhere
+          ? []
+          : findMethodInOutline(
+              rootOutline,
+              req.path,
+              rawEdge.receiverTypeName,
+              rawEdge.calleeName,
+              rootDiffFile,
+              isLeft,
+            );
         if (sameFileMatches.length > 0) {
           if (sameFileMatches.length > effectiveMaxCandidates) {
             complete = false;
@@ -1189,7 +1191,7 @@ const traceRabbitHoleInternal = async (
             typeDef.candidates.slice(0, effectiveMaxCandidates).map(async (typeCand) => {
               const typeOutline = await getOutline(typeCand.path, "foreground");
               const typeDiff = findDiffFile(diffFiles, typeCand.path, isLeft);
-              return findMethodInOutline(
+              const methods = findMethodInOutline(
                 typeOutline,
                 typeCand.path,
                 receiverTypeName,
@@ -1197,6 +1199,10 @@ const traceRabbitHoleInternal = async (
                 typeDiff,
                 isLeft,
               );
+              // An import that leads nowhere finds only types that share its name.
+              return rawEdge.receiverTypeElsewhere && typeCand.match === "name"
+                ? asGuesses(methods)
+                : methods;
             }),
           );
           const matchedFromType = typeHitsPerCand.flat();

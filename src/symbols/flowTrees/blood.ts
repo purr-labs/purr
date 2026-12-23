@@ -486,7 +486,9 @@ const childrenOf = (raw: Raw, self: FlowNode, pattern: boolean): Children => {
       fields.set(list.field, node);
       continue;
     }
-    const field = fieldByChildId.get(child.id);
+    // The grammar names a final `else { … }`, but not the `if` of an `else if`.
+    const isElseIf = raw.type === "if_expr" && child.type === "if_expr";
+    const field = fieldByChildId.get(child.id) ?? (isElseIf ? "else" : undefined);
     if (receiver && field === "parameters") {
       // The receiver stands before the list, which starts after it.
       const inner = all(child);

@@ -47,6 +47,8 @@ export interface FlowRawEdge {
   readonly receiverTypeName?: string;
   readonly receiverTypeDeclLine?: number;
   readonly receiverTypeDeclCol?: number;
+  /** `receiverTypeName` isn't one this file declares, even if it has another of that name. */
+  readonly receiverTypeElsewhere?: boolean;
   readonly argIndex?: number;
   /** The type the callee is named through: `Box` in `Box::plus(b, n)`. */
   readonly calleeTypeName?: string;
@@ -1272,8 +1274,18 @@ const isReceiverParameterNode = (
   return false;
 };
 
-/** The name a method declares for its receiver: `self` in Rust and Python, any name in Go. */
+/**
+ * The name a method declares for a receiver that a call through its type passes:
+ * `self` in Rust and Python, any name in Go.
+ */
 const declaredReceiver = (fnNode: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  // Python passes a class method its class, whatever the parameter is called.
+  const isClassMethod =
+    fnNode.parent?.type === "decorated_definition" &&
+    fnNode.parent.namedChildren.some(
+      (c) => c?.type === "decorator" && /^@\s*classmethod\b/.test(c.text),
+    );
+  if (isClassMethod) return null;
   const { receiverVar } = getGoReceiverInfo(fnNode);
   const container =
     receiverVar === undefined
@@ -1602,16 +1614,28 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
 };
 
 /** The fields of an edge that say which type's method a call reaches. */
-const receiverTypeFields = (
-  type: NominalTypeInfo | null,
-): Pick<FlowRawEdge, "receiverTypeName" | "receiverTypeDeclLine" | "receiverTypeDeclCol"> =>
-  type
+const calleeOwnerFields = ({
+  type,
+  named,
+  elsewhere,
+}: CalleeOwner): Pick<
+  FlowRawEdge,
+  | "receiverTypeName"
+  | "receiverTypeDeclLine"
+  | "receiverTypeDeclCol"
+  | "receiverTypeElsewhere"
+  | "calleeTypeName"
+> => ({
+  ...(type
     ? {
         receiverTypeName: type.name,
         receiverTypeDeclLine: type.node.startPosition.row + 1,
         receiverTypeDeclCol: type.node.startPosition.column,
       }
-    : {};
+    : {}),
+  ...(type && elsewhere ? { receiverTypeElsewhere: true } : {}),
+  ...(named ? { calleeTypeName: named } : {}),
+});
 
 const extractKeywordArgParts = (
   argNode: OutlineSyntaxNode,
@@ -2349,19 +2373,52 @@ interface CalleeOwner {
   readonly type: NominalTypeInfo | null;
   /** Set when the callee is named through its type, so that the receiver is an argument. */
   readonly named?: string;
+  /** The type isn't one this file declares, even if it has another of that name. */
+  readonly elsewhere?: boolean;
 }
 
-const declaresType = (decl: OutlineSyntaxNode): boolean => {
-  const parent = decl.parent?.type ?? "";
-  return (
-    CLASS_CONTAINER_TYPES.has(parent) || /^(?:interface|enum|type_alias|type_spec)/.test(parent)
+/** A type or module: what a path such as `a.B.make()` can go through without a value. */
+const isTypeDeclaration = (node: OutlineSyntaxNode): boolean =>
+  CLASS_CONTAINER_TYPES.has(node.type) ||
+  /^(?:interface|enum|union|type_alias|type_item|type_spec|mod_item|namespace|internal_module)/.test(
+    node.type,
   );
+
+const declaresType = (decl: OutlineSyntaxNode): boolean =>
+  decl.parent !== null && isTypeDeclaration(decl.parent);
+
+/** What `name` means to code at `at`, for grammars without a `ScopeTree`. */
+const declarationsOutsideFunctions = (
+  rootNode: OutlineSyntaxNode,
+  name: string,
+  at: OutlineSyntaxNode,
+): { values: OutlineSyntaxNode[]; types: "visible" | "hidden" | "none" } => {
+  const values: OutlineSyntaxNode[] = [];
+  let types: "visible" | "hidden" | "none" = "none";
+  const visit = (n: OutlineSyntaxNode, scope: OutlineSyntaxNode): void => {
+    if (isFunctionNode(n)) return;
+    const isType = isTypeDeclaration(n);
+    if (isType && n.childForFieldName("name")?.text.trim() === name) {
+      if (scope.id === rootNode.id || isNodeWithin(at, scope)) types = "visible";
+      else if (types === "none") types = "hidden";
+    }
+    const value = scope.id === rootNode.id ? isDeclarationNodeForIdent(n, name) : null;
+    if (value) values.push(value);
+    if (ASSIGN_DECL_TYPES.has(n.type)) return;
+    // Only what holds declarations: no expression declares a type.
+    if (isType || /(?:_body|_list|declaration|definition|_statement|^block)$/.test(n.type)) {
+      for (const c of n.namedChildren) if (c) visit(c, isType ? n : scope);
+    }
+  };
+  for (const c of rootNode.namedChildren) if (c) visit(c, rootNode);
+  return { values, types };
 };
 
 /**
  * Whose method a call reaches. `box.plus(n)` and `cfg.Client.fetch(n)` go through
  * a value; `Box::plus(b, n)` and `(*Pot).Plus(p, n)` go through a type. What the
- * first name is bound to decides: a capital alone doesn't make a type.
+ * first name is bound to decides: a capital alone doesn't make a type, and a
+ * longer path whose first name is unknown says nothing.
  */
 const resolveCalleeOwner = (
   parts: CallParts,
@@ -2381,29 +2438,49 @@ const resolveCalleeOwner = (
     if (first.id === receiver.id && propNode) last = propNode;
     first = unwrapExpr(objectNode);
   }
-  // Rust's `a::b` is a path through modules and types, never through a value.
-  if (parts.calleeNode.type !== "scoped_identifier") {
-    if (!first) return { type: null };
-    const isName = IDENT_LEAF_TYPES.has(first.type);
-    if (!isName && first.type !== "generic_type") return { type: null };
-    if (RECEIVER_IDENT_NAMES.has(first.text.trim())) return { type: null };
-    const binding = !isName
-      ? null
-      : scopeTree
-        ? resolveWithScopeTree(scopeTree, first)
-        : resolveLexicalFallback(rootNode, first);
-    const values = binding?.isImport ? [] : (binding?.declNodes ?? []);
-    if (values.some((d) => !declaresType(d))) {
-      if (first.id !== receiver.id) return { type: null };
-      for (const d of values) {
-        const type = extractReceiverTypeFromDeclNode(d);
-        if (type) return { type };
-      }
-      return { type: null };
-    }
-  }
+  const isChain = first?.id !== receiver.id;
   const name = last.type === "generic_type" ? (last.namedChildren[0] ?? last) : last;
-  return { type: extractNominalTypeInfo(receiver), named: name.text.trim() };
+  const throughType = (elsewhere: boolean): CalleeOwner => ({
+    type: extractNominalTypeInfo(receiver),
+    named: name.text.trim(),
+    ...(elsewhere ? { elsewhere } : {}),
+  });
+  // Rust's `a::b` is a path through modules and types, never through a value.
+  const isPath = parts.calleeNode.type === "scoped_identifier";
+  if (!first) return isPath ? throughType(false) : { type: null };
+  const head = first.type === "generic_type" ? (first.namedChildren[0] ?? first) : first;
+  const headName = head.text.trim();
+  if (isPath && /^(?:crate|self|super|Self)$/.test(headName)) return throughType(false);
+  if (!isPath) {
+    if (!IDENT_LEAF_TYPES.has(first.type) && first.type !== "generic_type") return { type: null };
+    if (RECEIVER_IDENT_NAMES.has(headName)) return { type: null };
+  }
+
+  const throughValue = (values: readonly OutlineSyntaxNode[]): CalleeOwner => {
+    for (const d of isChain ? [] : values) {
+      const type = extractReceiverTypeFromDeclNode(d);
+      if (type) return { type };
+    }
+    return { type: null };
+  };
+  if (scopeTree) {
+    const binding = resolveWithScopeTree(scopeTree, head);
+    if (binding?.isImport) return throughType(true);
+    if (binding?.declNodes.some((d) => !declaresType(d))) return throughValue(binding.declNodes);
+    if (!binding && isChain) return { type: null };
+    return throughType(!binding);
+  }
+  const outer = declarationsOutsideFunctions(rootNode, headName, head);
+  if (!isPath) {
+    const local = resolveLexicalFallback(rootNode, head)?.declNodes ?? [];
+    if (local.some((d) => !declaresType(d))) return throughValue(local);
+    const fnNode = findEnclosingFunction(head);
+    const own = fnNode ? declaredReceiver(fnNode) : null;
+    if (own?.text.trim() === headName) return throughValue([own]);
+    if (outer.values.length > 0) return throughValue(outer.values);
+    if (isChain && outer.types !== "visible") return { type: null };
+  }
+  return throughType(isChain ? outer.types !== "visible" : outer.types === "hidden");
 };
 
 const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
@@ -2796,7 +2873,8 @@ const possibleValues = (expr: OutlineSyntaxNode): OutlineSyntaxNode[] => {
   if (node.type === "expression_statement") return code[0] ? possibleValues(code[0]) : [];
   if (node.type === "match_expression") {
     return (node.childForFieldName("body") ?? node).namedChildren.flatMap((c) => {
-      const value = c?.type === "match_arm" ? c.childForFieldName("value") : null;
+      // PHP's arms name what they return, and Rust's their value.
+      const value = c?.childForFieldName("value") ?? c?.childForFieldName("return_expression");
       return value ? possibleValues(value) : [];
     });
   }
@@ -3719,9 +3797,8 @@ const emitDownwardFlowFromStart = (
             calleeLine: parts.calleeIdentNode.startPosition.row + 1,
             calleeColumn: parts.calleeIdentNode.startPosition.column,
             calleeName: parts.calleeName,
-            ...receiverTypeFields(owner.type),
+            ...calleeOwnerFields(owner),
             argIndex: argIdx,
-            ...(owner.named ? { calleeTypeName: owner.named } : {}),
             ...(kw.keywordName ? { keywordName: kw.keywordName } : {}),
             ...(resolvedMember ? { memberName: resolvedMember } : {}),
             ...(carrier || inArrayLiteral ? { targetElementCarrier: true } : {}),
@@ -4373,8 +4450,7 @@ const collectUpwardEdgesFromRhs = (
       calleeLine: cLine,
       calleeColumn: cCol,
       calleeName: call.calleeName,
-      ...receiverTypeFields(owner.type),
-      ...(owner.named ? { calleeTypeName: owner.named } : {}),
+      ...calleeOwnerFields(owner),
       transferLabel: `returned into ${trackedName}`,
     });
   }
@@ -5401,7 +5477,8 @@ export const sliceFlowInAst = (
       const receiver = isCalleeType(query.calleeTypeName, getFunctionNameAndKind(fnNode).className)
         ? declaredReceiver(fnNode)
         : null;
-      const paramIndex = receiver ? query.paramIndex - 1 : query.paramIndex;
+      const passesReceiver = receiver !== null && query.keywordName === receiver.text.trim();
+      const paramIndex = passesReceiver ? -1 : receiver ? query.paramIndex - 1 : query.paramIndex;
       resolvedParamIndex = paramIndex < 0 ? undefined : paramIndex;
       if (query.keywordName) {
         matchedParam = params.find(
@@ -6194,6 +6271,7 @@ export const findVerifiedCallSites = (
   rootNode: OutlineSyntaxNode,
   text: string,
   targetFnName: string,
+  scopeTree: ScopeTree | null,
   targetClassName?: string,
 ): VerifiedCallSite[] => {
   if (!targetFnName) return [];
@@ -6326,7 +6404,7 @@ export const findVerifiedCallSites = (
           node,
           lines,
         );
-        const calleeTypeName = resolveCalleeOwner(parts, rootNode, null).named;
+        const calleeTypeName = resolveCalleeOwner(parts, rootNode, scopeTree).named;
 
         sites.push({
           callLine,

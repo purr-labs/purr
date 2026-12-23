@@ -1888,6 +1888,277 @@ void test("Go: a pointer's method and a lowercase type's take their receiver by 
   }
 });
 
+void test("a type's name on a value passes no receiver, however the value is declared", async () => {
+  const fetch = "func (p *cache) fetch(id, limit int) int { return id + limit }";
+  const go = (...lines: string[]): string =>
+    ["package p", "type cache struct { v int }", fetch, ...lines].join("\n");
+  const samples: [string, string, number][] = [
+    ["a.go", go("func run(cfg Config, x, y int) {", "    cfg.cache.fetch(x, y)", "}"), 5],
+    ["a.go", go("func run(x, y int) {", "    cfg.cache.fetch(x, y)", "}", "var cfg Config"), 5],
+    ["a.go", go("func (cfg *Config) run(x, y int) {", "    cfg.cache.fetch(x, y)", "}"), 5],
+    ["a.go", go("func (cache *cache) run(x, y int) {", "    cache.fetch(x, y)", "}"), 5],
+    [
+      "a.rs",
+      [
+        "struct Cache { v: i32 }",
+        "static CFG: Config = Config::new();",
+        "impl Cache { fn fetch(&self, id: i32, limit: i32) -> i32 { id + limit } }",
+        "fn run(x: i32, y: i32) {",
+        "    CFG.Cache.fetch(x, y);",
+        "}",
+      ].join("\n"),
+      5,
+    ],
+    [
+      "a.blood",
+      [
+        "struct Cache { v: u64 }",
+        "const CFG: Config = make()",
+        "fn Cache.fetch(self: Cache, id: u64, limit: u64) -> u64 { id + limit }",
+        "fn run(x: u64, y: u64) {",
+        "    CFG.Cache.fetch(x, y)",
+        "}",
+      ].join("\n"),
+      5,
+    ],
+    [
+      "a.py",
+      [
+        "cfg = load()",
+        "class Client:",
+        "    def fetch(self, id, limit): return id + limit",
+        "def run(x, y):",
+        "    cfg.Client.fetch(x, y)",
+      ].join("\n"),
+      5,
+    ],
+  ];
+  for (const [path, code, callLine] of samples) {
+    const mark = (text: string, name: string): string =>
+      code
+        .split("\n")
+        .map((l) =>
+          l.includes(text) ? l.replace(new RegExp(`\\b${name}\\b(?=[,:)]| int)`), `§${name}`) : l,
+        )
+        .join("\n");
+    assert.deepEqual(
+      (await traceMarked(path, "down", mark("run(", "x"))).edges,
+      ["call 3 id"],
+      code,
+    );
+    assert.deepEqual(
+      (await traceMarked(path, "down", mark("run(", "y"))).edges,
+      ["call 3 limit"],
+      code,
+    );
+    for (const [param, arg] of [
+      ["id", "x"],
+      ["limit", "y"],
+    ] as const) {
+      const definition = path === "a.py" ? "def fetch" : path === "a.go" ? "p *cache" : "fn ";
+      const at = code.split("\n")[2]!;
+      assert.ok(at.includes(definition));
+      const up = await traceMarked(path, "up", mark(at, param));
+      assert.deepEqual(up.edges, [`caller ${callLine} ${arg}`], code);
+    }
+  }
+});
+
+void test("what a name is bound to is read the same way from both ends", async () => {
+  // Only Python's own scopes know that `as Client` and an unknown `cfg` aren't the class.
+  await assertTraces(
+    "a.py",
+    [
+      "class Client:",
+      "    def fetch(self, id, limit): return id + limit",
+      "def run(x, y):",
+      "    with load() as Client:",
+      "        Client.fetch(x, y)",
+    ].join("\n"),
+    [
+      ["down", "§x, y):", ["call 2 id"]],
+      ["down", "x, §y):", ["call 2 limit"]],
+      ["up", "self, §id", ["caller 5 x"]],
+      ["up", "id, §limit)", ["caller 5 y"]],
+    ],
+  );
+  await assertTraces(
+    "a.py",
+    [
+      "class Client:",
+      "    def fetch(self, id, limit): return id + limit",
+      "def run(x, y):",
+      "    cfg.Client.fetch(x, y)",
+    ].join("\n"),
+    [
+      ["down", "x, §y):", ["call 2 limit"]],
+      ["up", "id, §limit)", ["caller 4 y"]],
+    ],
+  );
+  // A package variable's declared type picks the method.
+  await assertTraces(
+    "a.go",
+    [
+      "package p",
+      "func (o *Other) Fetch(key int) int { return key }",
+      "func (c *Config) Fetch(id int) int { return id }",
+      "func run(x int) {",
+      "    cfg.Fetch(x)",
+      "}",
+      "var cfg Config",
+    ].join("\n"),
+    [["down", "§x int", ["call 3 id"]]],
+  );
+});
+
+void test("an imported type isn't this file's type of the same name", async () => {
+  const targets = async (
+    path: string,
+    code: string,
+    files: Record<string, string>,
+  ): Promise<string[]> => {
+    const before = code.slice(0, code.indexOf("§")).split("\n");
+    const payload = await runStep(makeMemoryDeps({ ...files, [path]: code.replace("§", "") }), {
+      path,
+      line: before.length,
+      column: before.at(-1)!.length,
+      direction: "down",
+    });
+    return allEdges(payload, "down").map(
+      (e) => `${e.targetPath} ${e.targetSymbol} ${e.confidence}`,
+    );
+  };
+  const local = "class Client { static build(local: number) { return local; } }";
+  const sdk = {
+    "sdk.ts": "export class Client { static build(theirs: number) { return theirs; } }",
+  };
+  assert.deepEqual(
+    await targets(
+      "a.ts",
+      `import * as sdk from "./sdk";\n${local}\nfunction run(§x: number) { sdk.Client.build(x); }`,
+      {},
+    ).then((found) => found.filter((f) => f.endsWith("exact"))),
+    [],
+  );
+  assert.deepEqual(
+    await targets(
+      "a.ts",
+      `import { Client } from "./sdk";\nfunction other() { ${local} }\nfunction run(§x: number) { Client.build(x); }`,
+      sdk,
+    ),
+    ["sdk.ts theirs heuristic"],
+  );
+  assert.deepEqual(
+    await targets(
+      "a.ts",
+      `import { Client } from "./sdk";\nfunction run(§x: number) { Client.build(x); }`,
+      sdk,
+    ),
+    ["sdk.ts theirs exact"],
+  );
+  assert.deepEqual(
+    (
+      await targets(
+        "a.py",
+        "import sdk\nclass Client:\n    @staticmethod\n    def build(local): return local\ndef run(§x):\n    sdk.Client.build(x)\n",
+        {},
+      )
+    ).filter((f) => f.endsWith("exact")),
+    [],
+  );
+  assert.deepEqual(
+    (
+      await targets(
+        "A.java",
+        [
+          "import sdk.Client;",
+          "class Other { static class Client { static int build(int local) { return local; } } }",
+          "class A { void run(int §x) { Client.build(x); } }",
+        ].join("\n"),
+        {},
+      )
+    ).filter((f) => f.endsWith("exact")),
+    [],
+  );
+});
+
+void test("overloads and same-named types are guesses for a returned value too", async () => {
+  const code = [
+    "class Store { int pull(int a) { return a; } int pull(String b) { return 1; } }",
+    "class Run { void run(Store store) {",
+    "    int got = store.pull(1);",
+    "} }",
+  ].join("\n");
+  const payload = await runStep(makeMemoryDeps({ "A.java": code }), {
+    path: "A.java",
+    line: 3,
+    column: "    int ".length,
+    direction: "up",
+  });
+  const returned = allEdges(payload, "up").filter((e) => e.kind === "return");
+  assert.ok(returned.length > 0);
+  assert.deepEqual([...new Set(returned.map((e) => e.confidence))], ["heuristic"]);
+});
+
+void test("Python: a class method's receiver is never passed, and `self=` is", async () => {
+  await assertTraces(
+    "a.py",
+    [
+      "class Pot:",
+      "    @classmethod",
+      "    def make(self, a, b): return a + b",
+      "    def plus(self, n): return n",
+      "def run(x, y, o, k):",
+      "    Pot.make(x, y)",
+      "    Pot.plus(n=k, self=o)",
+    ].join("\n"),
+    [
+      ["down", "§x, y, o", ["call 3 a"]],
+      ["down", "x, §y, o", ["call 3 b"]],
+      ["down", "y, §o, k", ["call 4 self"]],
+      ["down", "o, §k)", ["call 4 n"]],
+      ["up", "self, §a, b", ["caller 6 x"]],
+      ["up", "self, §n", ["caller 7 k"]],
+    ],
+  );
+});
+
+void test("PHP's `match` and Blood's `else if` return each branch", async () => {
+  await assertTraces(
+    "a.php",
+    [
+      "<?php",
+      "function pick($c, $a, $b) {",
+      "    return match($c) { 1 => $a, default => $b };",
+      "}",
+      "function run() {",
+      "    $z = pick(1, 2, 3);",
+      "}",
+    ].join("\n"),
+    [
+      ["down", "($c, §$a, $b)", ["return 6 $z"]],
+      ["down", "(§$c, $a, $b)", []],
+      ["up", "§$z =", ["return 3 $a", "return 3 $b"]],
+    ],
+  );
+  await assertTraces(
+    "a.blood",
+    [
+      "fn pick(c: bool, d: bool, a: u64, b: u64, e: u64) -> u64 {",
+      "    if c { a } else if d { b } else { e }",
+      "}",
+      "fn run() {",
+      "    let z = pick(true, true, 1, 2, 3)",
+      "}",
+    ].join("\n"),
+    [
+      ["down", "§b: u64", ["return 5 z"]],
+      ["down", "§d: bool", []],
+      ["up", "let §z", ["return 2 a", "return 2 b", "return 2 e"]],
+    ],
+  );
+});
+
 void test("several types of one name are guesses", async () => {
   const code = [
     "fn left.Map.new(n: u64) -> u64 { n }",
