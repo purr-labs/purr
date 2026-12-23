@@ -1723,7 +1723,11 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
 const isFolderPackage = (node: OutlineSyntaxNode): boolean => {
   let root = node;
   while (root.parent) root = root.parent;
-  return root.namedChildren.some((c) => c?.type === "package_clause");
+  // `import . "sdk"` adds the names of another one.
+  const isMixed = root.namedChildren.some(
+    (c) => c?.type === "import_declaration" && /(?:^import|[\n;(])\s*\.\s*["`]/.test(c.text),
+  );
+  return !isMixed && root.namedChildren.some((c) => c?.type === "package_clause");
 };
 
 const toValueType = (type: NominalTypeInfo, elsewhere = false): ValueType => ({
@@ -2617,7 +2621,11 @@ const isDeclaredElsewhere = (
     head = inner;
   }
   if (head.text.trim() === "Self") return false;
-  if (scopeTree) return resolveWithScopeTree(scopeTree, head)?.isImport ?? true;
+  if (scopeTree) {
+    const binding = resolveWithScopeTree(scopeTree, head);
+    // A variable may have the name of a class.
+    return !binding || binding.isImport || !binding.declNodes.some(declaresType);
+  }
   const visibility = typeVisibility(rootNode, head);
   return isQualified ? visibility !== "visible" : visibility === "hidden";
 };
@@ -2850,6 +2858,45 @@ const qualifierOf = (node: OutlineSyntaxNode): string => {
     : "";
 };
 
+/** Where a name is declared or assigned, in the order of the code. */
+const writesTo = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
+  const { name, declNodes, scopeNode } = binding;
+  if (!scopeNode) {
+    const declIds = new Set(declNodes.map((d) => d.id));
+    return collectBindingOccurrences(binding).filter(
+      (n) => declIds.has(n.id) || isAssignmentLhs(n).isWrite,
+    );
+  }
+  const all = [...declNodes, ...(scopeNode.reassignedNames.get(name) ?? [])];
+  return [...new Map(all.map((w) => [w.id, w])).values()].toSorted(
+    (a, b) => a.startIndex - b.startIndex,
+  );
+};
+
+/** The function that is declared as `decl`, or that it is assigned: `const f = () => …`. */
+const functionOf = (decl: OutlineSyntaxNode): OutlineSyntaxNode | null =>
+  [decl.parent, decl.parent?.childForFieldName("value")].find((n) => n && isFunctionNode(n)) ??
+  null;
+
+/**
+ * Whether the plain name of a called function can be looked up. It can't if it is a parameter's,
+ * or that of a variable whose function isn't written there, which may hide a function of the name.
+ */
+const callsDeclaration = (
+  callee: OutlineSyntaxNode,
+  { scopeTree, searchRoot }: ResolvedScopeBinding,
+): boolean => {
+  if (qualifierOf(callee)) return true;
+  const called = scopeTree
+    ? resolveWithScopeTree(scopeTree, callee)
+    : resolveLexicalFallback(searchRoot, callee);
+  if (!called || called.isImport) return true;
+  // Only a scope tree finds a function in a local variable.
+  const isFound = (d: OutlineSyntaxNode): boolean =>
+    declaresType(d) || (scopeTree ? functionOf(d) !== null : functionOf(d)?.id === d.parent?.id);
+  return !called.isParameter && called.declNodes.every(isFound);
+};
+
 /**
  * Of what type a variable is: the one it is declared with, or else the one that all it is
  * assigned agrees on. `use` is where it is read; without it, any assignment counts.
@@ -2864,15 +2911,7 @@ const typeOfVariable = (
     const type = declaredType(decl);
     if (type) return type;
   }
-  const { scopeNode, scopeTree } = binding;
-  const declIds = new Set(decls.map((d) => d.id));
-  const writes = scopeNode
-    ? [...decls, ...(scopeNode.reassignedNames.get(binding.name) ?? [])]
-        .filter((w, i, all) => all.findIndex((o) => o.id === w.id) === i)
-        .toSorted((a, b) => a.startIndex - b.startIndex)
-    : collectBindingOccurrences(binding).filter(
-        (n) => declIds.has(n.id) || isAssignmentLhs(n).isWrite,
-      );
+  const writes = writesTo(binding).filter((w) => !declaresType(w));
   const types = (use ? assignmentsReaching(writes, use) : writes)
     .map(assignedType)
     .filter((t) => t !== "nothing");
@@ -2883,14 +2922,7 @@ const typeOfVariable = (
     t !== null &&
     qualifierOf(t.node) === qualifierOf(first!.node);
   if (!first || !types.every(isSame)) return null;
-  // What a parameter returns when it is called isn't known.
-  const callee =
-    first.from !== "call"
-      ? null
-      : scopeTree
-        ? resolveWithScopeTree(scopeTree, first.node)
-        : resolveLexicalFallback(binding.searchRoot, first.node);
-  return callee?.isParameter ? null : first;
+  return first.from === "call" && !callsDeclaration(first.node, binding) ? null : first;
 };
 
 /* ------------------------------------------------------------------ *
@@ -7431,12 +7463,16 @@ export const findValueType = (
   };
   const decl = find(rootNode);
   if (!decl?.parent) return null;
-  const { parent } = decl;
-  // `const f = (): Client => …`
-  const value = parent.childForFieldName("value");
-  const fnNode = [parent, value].find((n) => n && isFunctionNode(n));
+  const binding = (scopeTree && resolveWithScopeTree(scopeTree, decl)) ?? bindingOf(decl, rootNode);
+  const fnNode = functionOf(decl);
   let type: NominalTypeInfo | null;
   if (fnNode) {
+    // After `f = g`, a call of `f` may return something else.
+    const declIds = new Set(binding.declNodes.map((d) => d.id));
+    const isReplaced = writesTo(binding).some(
+      (w) => w.id !== decl.id && (!declIds.has(w.id) || isAssignmentLhs(w).isWrite),
+    );
+    if (isReplaced) return null;
     const written =
       fnNode.childForFieldName("return_type") ??
       fnNode.childForFieldName("result") ??
@@ -7446,9 +7482,7 @@ export const findValueType = (
       written?.type === "parameter_list" ? resultType(written, index) : written,
     );
   } else {
-    type = typeOfVariable(
-      (scopeTree && resolveWithScopeTree(scopeTree, decl)) ?? bindingOf(decl, rootNode),
-    );
+    type = typeOfVariable(binding);
   }
   return type && toValueType(type, isDeclaredElsewhere(type.node, rootNode, scopeTree));
 };

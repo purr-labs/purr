@@ -1150,8 +1150,9 @@ export const buildScopeTree = (
       if (!name) return;
       const targetScope = findNearestValueBindingScope(scope, name);
       if (isReassignment) {
-        const targets = targetScope.reassignedNames.get(name) ?? [];
-        targetScope.reassignedNames.set(name, [...targets, target]);
+        const targets = targetScope.reassignedNames.get(name);
+        if (targets) targets.push(target);
+        else targetScope.reassignedNames.set(name, [target]);
         incrementDeclarationCount(target, name);
       }
       return;
