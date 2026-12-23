@@ -210,7 +210,8 @@ describe("multi-identity UI lazy chunk isolation", () => {
     if (indexHtml && typeof indexHtml.source === "string") {
       expect(indexHtml.source).not.toContain(multiBaseName);
     }
-  });
+    // A whole production build: seconds on a CI runner, past the 5 s default.
+  }, 60_000);
 
   it("never fetches or mounts multiIdentityUi.tsx under a single-identity acting answer", async () => {
     const importer = vi.fn(() => import("./components/multiIdentityUi.tsx"));

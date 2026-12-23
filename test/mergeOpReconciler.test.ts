@@ -107,9 +107,14 @@ void test("the terminal fact is published before enrichment, then the enriched r
   const gate = new Promise<void>((resolve) => {
     releaseLayers = resolve;
   });
+  let enrichmentStarted!: () => void;
+  const enriching = new Promise<void>((resolve) => {
+    enrichmentStarted = resolve;
+  });
   const { recon, published } = make(root, {
     getResult: async () => ({ kind: "status", status: "merged", sha: "c".repeat(40) }),
     refreshLayers: async () => {
+      enrichmentStarted();
       await gate;
       return [{ number: 1, outcome: "merged" }];
     },
@@ -118,13 +123,15 @@ void test("the terminal fact is published before enrichment, then the enriched r
   await writer.writeClaim("o/r#1", opId, claim({ stacked: true }));
   await writer.writeSubmitted("o/r#1", opId, accepted);
   const run = recon.runOnce();
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.deepEqual(
-    [published.at(-1)?.state, published.at(-1)?.layers, published.at(-1)?.layersUnavailable],
-    ["merged", null, true],
-  );
+  await enriching;
+  // Taken here, asserted after the run: a failure must not leave the run going past this test.
+  const beforeLayers = published.at(-1);
   releaseLayers();
   await run;
+  assert.deepEqual(
+    [beforeLayers?.state, beforeLayers?.layers, beforeLayers?.layersUnavailable],
+    ["merged", null, true],
+  );
   assert.deepEqual(published.at(-1)?.layers, [{ number: 1, outcome: "merged" }]);
 });
 

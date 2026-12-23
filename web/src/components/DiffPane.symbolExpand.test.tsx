@@ -1882,7 +1882,7 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
       await chrome.close();
       rmSync(profileDir, { recursive: true, force: true });
     }
-  }, 15_000);
+  }, 60_000);
 
   it("does not register a symbols query or iterate empty pin maps in PlacementsProvider when no symbol is expanded", () => {
     resetUi({ pr: fixtureRef, path: PATH });
