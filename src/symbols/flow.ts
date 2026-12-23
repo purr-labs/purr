@@ -26,6 +26,8 @@ export interface FlowSliceQuery {
   readonly column: number;
   readonly direction?: RabbitHoleDirection;
   readonly paramIndex?: number;
+  /** With `paramIndex`: the type the callee was named through (`Box` in `Box::plus(b, n)`). */
+  readonly calleeTypeName?: string;
   readonly memberName?: string;
   readonly keywordName?: string;
   readonly elementCarrier?: boolean;
@@ -45,7 +47,11 @@ export interface FlowRawEdge {
   readonly receiverTypeName?: string;
   readonly receiverTypeDeclLine?: number;
   readonly receiverTypeDeclCol?: number;
+  /** `receiverTypeName` isn't one this file declares, even if it has another of that name. */
+  readonly receiverTypeElsewhere?: boolean;
   readonly argIndex?: number;
+  /** The type the callee is named through: `Box` in `Box::plus(b, n)`. */
+  readonly calleeTypeName?: string;
   readonly memberName?: string;
   readonly keywordName?: string;
   readonly targetElementCarrier?: boolean;
@@ -93,6 +99,8 @@ export interface FlowParamOrigin {
   readonly paramName: string;
   readonly memberName?: string;
   readonly isMethod: boolean;
+  /** Whether the method declares its receiver, which `Type::method(receiver, …)` then passes. */
+  readonly takesReceiver?: boolean;
   readonly className?: string;
 }
 
@@ -158,6 +166,8 @@ export interface VerifiedCallSite {
   readonly calleeName: string;
   readonly isMethodCall: boolean;
   readonly receiverName?: string;
+  /** The type the callee is named through: `Box` in `Box::plus(b, n)`. */
+  readonly calleeTypeName?: string;
   readonly expression: string;
   readonly enclosingSymbol?: RabbitHoleEnclosingSymbol;
   readonly args: VerifiedCallSiteArg[];
@@ -192,6 +202,7 @@ export type HighlightFlowEngineQuery =
       column: number;
       direction?: RabbitHoleDirection;
       paramIndex?: number;
+      calleeTypeName?: string;
       memberName?: string;
       keywordName?: string;
       elementCarrier?: boolean;
@@ -413,6 +424,7 @@ const IDENT_LEAF_TYPES: ReadonlySet<string> = new Set([
   "identifier",
   "type_identifier",
   "field_identifier",
+  "shorthand_field_identifier",
   "property_identifier",
   "private_property_identifier",
   "shorthand_property_identifier",
@@ -765,7 +777,7 @@ const UNWRAP_TYPE_WRAPPERS: ReadonlySet<string> = new Set([
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static factory method names for constructor receiver inference
 const FACTORY_METHOD_NAMES: ReadonlySet<string> = new Set(["new", "create", "default", "from"]);
 
-const IDENT_TEXT_RE = /^[@$#]?[\p{L}_$][\p{L}\p{N}_$]*[?!]?$/u;
+const IDENT_TEXT_RE = /^(?:r#|[@$#])?[\p{L}_$][\p{L}\p{N}_$]*[?!]?$/u;
 
 /* ------------------------------------------------------------------ *
  * Low-level AST navigation helpers                                   *
@@ -1169,6 +1181,8 @@ const collectPatternBindings = (
     const keyName = keyNode?.text.trim();
     if (valNode) {
       collectPatternBindings(valNode, out, keyName, isRest);
+    } else if (keyNode) {
+      collectPatternBindings(keyNode, out, keyName, isRest);
     }
     return;
   }
@@ -1260,6 +1274,49 @@ const isReceiverParameterNode = (
   return false;
 };
 
+/** Python passes a class method its class, whatever the first parameter is called. */
+const isPythonClassMethod = (fnNode: OutlineSyntaxNode): boolean =>
+  fnNode.parent?.type === "decorated_definition" &&
+  fnNode.parent.namedChildren.some(
+    (c) => c?.type === "decorator" && /^@\s*(?:\w+\s*\.\s*)*classmethod\b/.test(c.text),
+  );
+
+/**
+ * The name a method declares for a receiver that a call through its type passes:
+ * `self` in Rust and Python, any name in Go.
+ */
+const declaredReceiver = (fnNode: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  if (isPythonClassMethod(fnNode)) return null;
+  const { receiverVar } = getGoReceiverInfo(fnNode);
+  const container =
+    receiverVar === undefined
+      ? fnNode.childForFieldName("parameters")
+      : fnNode.childForFieldName("receiver");
+  const find = (n: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+    if (IDENT_LEAF_TYPES.has(n.type)) return n.text.trim() === (receiverVar ?? "self") ? n : null;
+    for (const c of n.namedChildren) {
+      const hit = c && find(c);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  // Without a receiver of its own, only a first parameter can be one.
+  const first =
+    receiverVar === undefined
+      ? container?.namedChildren.find((c) => c !== null && !c.type.includes("comment"))
+      : container;
+  return first ? find(first) : null;
+};
+
+/** Whether naming a callee through `typeName` names it through the type `className`. */
+export const isCalleeType = (
+  typeName: string | undefined,
+  className: string | undefined,
+): boolean =>
+  typeName !== undefined &&
+  className !== undefined &&
+  (typeName === className || typeName === "Self");
+
 const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
   let paramsContainer =
     fnNode.childForFieldName("parameters") ??
@@ -1281,6 +1338,9 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
     ? paramsContainer.namedChildren.filter((c): c is OutlineSyntaxNode => c !== null)
     : [paramsContainer];
 
+  const classParam = isPythonClassMethod(fnNode)
+    ? rawNodes.find((n) => !n.type.includes("comment"))
+    : undefined;
   const result: ExtractedParam[] = [];
   let idx = 0;
 
@@ -1340,7 +1400,12 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
     const bindings: ExtractedBinding[] = [];
     collectPatternBindings(rawNode, bindings);
     if (bindings.length === 0 && rawNode.type !== "self_parameter") continue;
-    if (idx === 0 && isReceiverParameterNode(rawNode, bindings)) {
+    if (
+      idx === 0 &&
+      (isReceiverParameterNode(rawNode, bindings) ||
+        // `*args` takes the caller's arguments too.
+        (rawNode === classParam && bindings.length === 1 && !bindings[0]!.isRest))
+    ) {
       continue;
     }
     const isObjectPattern = hasObjectPattern(rawNode);
@@ -1556,6 +1621,30 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
     argNodes,
   };
 };
+
+/** The fields of an edge that say which type's method a call reaches. */
+const calleeOwnerFields = ({
+  type,
+  named,
+  elsewhere,
+}: CalleeOwner): Pick<
+  FlowRawEdge,
+  | "receiverTypeName"
+  | "receiverTypeDeclLine"
+  | "receiverTypeDeclCol"
+  | "receiverTypeElsewhere"
+  | "calleeTypeName"
+> => ({
+  ...(type
+    ? {
+        receiverTypeName: type.name,
+        receiverTypeDeclLine: type.node.startPosition.row + 1,
+        receiverTypeDeclCol: type.node.startPosition.column,
+      }
+    : {}),
+  ...(type && elsewhere ? { receiverTypeElsewhere: true } : {}),
+  ...(named ? { calleeTypeName: named } : {}),
+});
 
 const extractKeywordArgParts = (
   argNode: OutlineSyntaxNode,
@@ -1840,10 +1929,20 @@ interface ResolvedScopeBinding {
   readonly name: string;
   readonly declNodes: readonly OutlineSyntaxNode[];
   readonly searchRoot: OutlineSyntaxNode;
+  /** Parts of `searchRoot` where the name means something else. */
+  readonly outside?: readonly OutlineSyntaxNode[];
+  /** Where in `searchRoot` the name begins, if not at its start. */
+  readonly start?: number;
   readonly isParameter: boolean;
   readonly paramIndex?: number;
   readonly isConstructorProperty?: boolean;
   readonly isImport: boolean;
+  /** The importing scope also gives the name another value. */
+  readonly isReassigned?: boolean;
+  /** An import of a whole module: `import sdk`, `import * as sdk`. */
+  readonly isModule?: boolean;
+  /** What the module that is imported from calls it. */
+  readonly importedName?: string;
   readonly scopeNode?: ScopeNode;
   readonly scopeTree?: ScopeTree;
 }
@@ -1901,6 +2000,7 @@ const resolveWithScopeTree = (
   const primary = matchedEntries[0]!;
   const isParameter = matchedEntries.some((e) => e.isParameter);
   const isImport = matchedEntries.some((e) => e.isImportAlias || e.importMeta !== undefined);
+  const imported = matchedEntries.find((e) => e.importMeta)?.importMeta?.imported;
   let paramIndex: number | undefined;
   let isConstructorProperty = false;
 
@@ -1927,8 +2027,81 @@ const resolveWithScopeTree = (
     ...(paramIndex !== undefined ? { paramIndex } : {}),
     isConstructorProperty,
     isImport,
+    isReassigned:
+      isImport && matchedEntries.some((e) => !e.isImportAlias && e.importMeta === undefined),
+    isModule: imported === "*",
+    ...(imported && imported !== "*" ? { importedName: imported } : {}),
     scopeNode: matchedScope,
     scopeTree,
+  };
+};
+
+/** The names a `match` arm or `if let` pattern binds. A capital says constant or variant. */
+const collectMatchedNames = (pattern: OutlineSyntaxNode, out: OutlineSyntaxNode[]): void => {
+  if (MEMBER_NODE_TYPES.has(pattern.type) || pattern.type === "type_identifier") return;
+  if (IDENT_LEAF_TYPES.has(pattern.type)) {
+    if (!/^\p{Lu}/u.test(pattern.text)) out.push(pattern);
+    return;
+  }
+  const inner = pattern.childForFieldName("pattern") ?? pattern.childForFieldName("value");
+  const label = inner
+    ? (pattern.childForFieldName("name") ?? pattern.childForFieldName("key"))
+    : null;
+  const skipped = [
+    pattern.childForFieldName("type"),
+    pattern.childForFieldName("condition"),
+    label,
+  ].map((n) => n?.id);
+  for (const c of pattern.namedChildren) {
+    if (c && !skipped.includes(c.id)) collectMatchedNames(c, out);
+  }
+};
+
+interface PatternScope {
+  readonly decls: readonly OutlineSyntaxNode[];
+  /** Where the names begin: a condition may test something else first. */
+  readonly start: number;
+  /** Parts of the node the names don't reach: what is matched, and the `else`. */
+  readonly outside: readonly OutlineSyntaxNode[];
+}
+
+/** The scope `node` opens for `name` by matching a pattern, if it does. */
+const patternScopeOf = (node: OutlineSyntaxNode, name: string): PatternScope | null => {
+  const namesIn = (pattern: OutlineSyntaxNode | null): OutlineSyntaxNode[] => {
+    const out: OutlineSyntaxNode[] = [];
+    if (pattern) collectMatchedNames(pattern, out);
+    return out.filter((n) => n.text.trim() === name);
+  };
+  if (node.type === "match_arm") {
+    const decls = namesIn(node.childForFieldName("pattern"));
+    return decls.length > 0 ? { decls, start: decls[0]!.startIndex, outside: [] } : null;
+  }
+  if (!IF_CONTROL_TYPES.has(node.type)) return null;
+  const decls: OutlineSyntaxNode[] = [];
+  const outside: OutlineSyntaxNode[] = [];
+  const visit = (n: OutlineSyntaxNode): void => {
+    if (isFunctionNode(n) || BLOCK_SCOPE_TYPES.has(n.type)) return;
+    // Rust's `let P = x`, Blood's `x is P`.
+    const pattern = n.childForFieldName("pattern");
+    if (pattern) {
+      const found = namesIn(pattern);
+      const value = n.childForFieldName("value");
+      decls.push(...found);
+      if (found.length > 0 && value) outside.push(value);
+      return;
+    }
+    for (const c of n.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+  const condition = node.childForFieldName("condition");
+  if (condition) visit(condition);
+  if (decls.length === 0) return null;
+  const alternative = node.childForFieldName("alternative");
+  return {
+    decls,
+    start: decls[0]!.startIndex,
+    outside: alternative ? [...outside, alternative] : outside,
   };
 };
 
@@ -1993,6 +2166,22 @@ const resolveLexicalFallback = (
           isImport: false,
         };
       }
+    }
+    const matched = patternScopeOf(cur, identName);
+    if (
+      matched &&
+      targetNode.startIndex >= matched.start &&
+      !matched.outside.some((n) => isNodeWithin(targetNode, n))
+    ) {
+      return {
+        name: identName,
+        declNodes: matched.decls,
+        searchRoot: cur,
+        outside: matched.outside,
+        start: matched.start,
+        isParameter: false,
+        isImport: false,
+      };
     }
     if (BLOCK_SCOPE_TYPES.has(cur.type)) {
       const loopInfo = extractForLoopInfo(cur);
@@ -2199,14 +2388,206 @@ const resolvesToScopeNode = (
   return false;
 };
 
+interface CalleeOwner {
+  /** The type whose method is called, when the code says so. */
+  readonly type: NominalTypeInfo | null;
+  /** Set when the callee is named through its type, so that the receiver is an argument. */
+  readonly named?: string;
+  /** The type isn't one this file declares, even if it has another of that name. */
+  readonly elsewhere?: boolean;
+}
+
+/** A type or module: what a path such as `a.B.make()` can go through without a value. */
+const isTypeDeclaration = (node: OutlineSyntaxNode): boolean =>
+  CLASS_CONTAINER_TYPES.has(node.type) ||
+  /^(?:interface|enum|union|type_alias|type_item|type_spec|mod_item|namespace|internal_module)/.test(
+    node.type,
+  );
+
+const declaresType = (decl: OutlineSyntaxNode): boolean =>
+  decl.parent !== null && isTypeDeclaration(decl.parent);
+
+interface FileDeclarations {
+  /** Every named type, with what it is declared in. */
+  readonly types: readonly { readonly name: string; readonly scope: OutlineSyntaxNode }[];
+  /** Variables declared outside functions: the file's own and its types' fields. */
+  readonly values: readonly {
+    readonly decl: OutlineSyntaxNode;
+    readonly scope: OutlineSyntaxNode;
+  }[];
+}
+
+// oxlint-disable-next-line purr/no-adhoc-state -- index: one walk serves every call in a tree, and is dropped with it
+const declarationsByRoot = new WeakMap<OutlineSyntaxNode, FileDeclarations>();
+
+/** What a file declares outside its functions' variables, for grammars without a `ScopeTree`. */
+const fileDeclarations = (rootNode: OutlineSyntaxNode): FileDeclarations => {
+  const known = declarationsByRoot.get(rootNode);
+  if (known) return known;
+  const types: { name: string; scope: OutlineSyntaxNode }[] = [];
+  const values: { decl: OutlineSyntaxNode; scope: OutlineSyntaxNode }[] = [];
+  const visit = (n: OutlineSyntaxNode, scope: OutlineSyntaxNode, inFunction: boolean): void => {
+    const isType = isTypeDeclaration(n);
+    const isFunction = isFunctionNode(n);
+    const name = isType ? n.childForFieldName("name")?.text.trim() : undefined;
+    if (name) types.push({ name, scope });
+    if (!inFunction && ASSIGN_DECL_TYPES.has(n.type)) values.push({ decl: n, scope });
+    const inner = isType || isFunction || BLOCK_SCOPE_TYPES.has(n.type) ? n : scope;
+    for (const c of n.namedChildren) if (c) visit(c, inner, inFunction || isFunction);
+  };
+  for (const c of rootNode.namedChildren) if (c) visit(c, rootNode, false);
+  const found = { types, values };
+  declarationsByRoot.set(rootNode, found);
+  return found;
+};
+
+/** The innermost variable or field declared outside functions that `at` names, if any. */
+const visibleValue = (
+  rootNode: OutlineSyntaxNode,
+  at: OutlineSyntaxNode,
+): OutlineSyntaxNode | null => {
+  let nearest: { hit: OutlineSyntaxNode; scope: OutlineSyntaxNode } | null = null;
+  for (const { decl, scope } of fileDeclarations(rootNode).values) {
+    if (scope.id !== rootNode.id && !isNodeWithin(at, scope)) continue;
+    if (nearest && !isNodeWithin(scope, nearest.scope)) continue;
+    const hit = isDeclarationNodeForIdent(decl, at.text.trim());
+    if (hit) nearest = { hit, scope };
+  }
+  return nearest?.hit ?? null;
+};
+
+/** Whether the file declares a type called as `at` says, and whether code there can see it. */
+const typeVisibility = (
+  rootNode: OutlineSyntaxNode,
+  at: OutlineSyntaxNode,
+): "visible" | "hidden" | "none" => {
+  const name = at.text.trim();
+  const found = fileDeclarations(rootNode).types.filter((t) => t.name === name);
+  if (found.length === 0) return "none";
+  return found.some((t) => t.scope.id === rootNode.id || isNodeWithin(at, t.scope))
+    ? "visible"
+    : "hidden";
+};
+
+/** `a.B` or `a::B`, in an expression or a type. */
+const isPathNode = (node: OutlineSyntaxNode): boolean =>
+  MEMBER_NODE_TYPES.has(node.type) || /^(?:scoped|qualified|nested)_/.test(node.type);
+
+/** Whether a written type isn't one this file declares, even if it has another of that name. */
+const isDeclaredElsewhere = (
+  typeNode: OutlineSyntaxNode,
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+): boolean => {
+  // `Client` in `sdk.Client` means what the whole path does.
+  let written = typeNode;
+  while (
+    written.parent &&
+    isPathNode(written.parent) &&
+    written.parent.namedChildren.at(-1)?.id === written.id
+  ) {
+    written = written.parent;
+  }
+  let head = written;
+  let isQualified = false;
+  while (!IDENT_LEAF_TYPES.has(head.type)) {
+    const inner = head.namedChildren.find((c) => c !== null && !c.type.includes("comment"));
+    // `crate`, `self` and `super` start a path in this file.
+    if (!inner) return false;
+    isQualified ||= isPathNode(head);
+    head = inner;
+  }
+  if (head.text.trim() === "Self") return false;
+  if (scopeTree) return resolveWithScopeTree(scopeTree, head)?.isImport ?? true;
+  const visibility = typeVisibility(rootNode, head);
+  return isQualified ? visibility !== "visible" : visibility === "hidden";
+};
+
+/**
+ * Whose method a call reaches. `box.plus(n)` and `cfg.Client.fetch(n)` go through
+ * a value; `Box::plus(b, n)` and `(*Pot).Plus(p, n)` go through a type. What the
+ * first name is bound to decides: a capital alone doesn't make a type, and a
+ * longer path whose first name is unknown says nothing.
+ */
+const resolveCalleeOwner = (
+  parts: CallParts,
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+): CalleeOwner => {
+  let receiver = parts.isMethodCall ? unwrapExpr(parts.receiverNode) : null;
+  if (receiver?.type === "unary_expression" && getOperatorText(receiver) === "*") {
+    receiver = unwrapExpr(receiver.namedChildren[0] ?? null);
+  }
+  if (!receiver) return { type: null };
+
+  let first: OutlineSyntaxNode | null = receiver;
+  let last: OutlineSyntaxNode = receiver;
+  while (first && MEMBER_NODE_TYPES.has(first.type)) {
+    const { objectNode, propNode } = getMemberParts(first);
+    if (first.id === receiver.id && propNode) last = propNode;
+    first = unwrapExpr(objectNode);
+  }
+  const isChain = first?.id !== receiver.id;
+  const throughType = (importedName?: string): CalleeOwner => {
+    const type = extractNominalTypeInfo(receiver);
+    const name = last.type === "generic_type" ? (last.namedChildren[0] ?? last) : last;
+    return {
+      // A JavaScript default export has a name only where it is imported.
+      type:
+        type && importedName && importedName !== "default" ? { ...type, name: importedName } : type,
+      named: importedName ?? name.text.trim(),
+      elsewhere: isDeclaredElsewhere(receiver, rootNode, scopeTree),
+    };
+  };
+  // Rust's `a::b` is a path through modules and types, never through a value.
+  if (parts.calleeNode.type === "scoped_identifier") return throughType();
+  if (!first) return { type: null };
+  const head = first.type === "generic_type" ? (first.namedChildren[0] ?? first) : first;
+  if (!IDENT_LEAF_TYPES.has(head.type)) return { type: null };
+  if (RECEIVER_IDENT_NAMES.has(head.text.trim())) return { type: null };
+
+  const throughValue = (values: readonly OutlineSyntaxNode[]): CalleeOwner => {
+    for (const d of isChain ? [] : values) {
+      const type = extractReceiverTypeFromDeclNode(d);
+      if (type) return { type, elsewhere: isDeclaredElsewhere(type.node, rootNode, scopeTree) };
+    }
+    return { type: null };
+  };
+  if (scopeTree) {
+    const binding = resolveWithScopeTree(scopeTree, head);
+    const values = binding?.isImport ? [] : (binding?.declNodes ?? []);
+    if (values.some((d) => !declaresType(d))) return throughValue(values);
+    // `from sdk import Client as api`, then `api = api()`: which one a call sees isn't known.
+    if (binding?.isReassigned) return { type: null };
+    // `sdk.Client` names a type if `sdk` is a module; an imported `settings` may hold anything.
+    const isKnown =
+      binding !== null &&
+      (!binding.isImport ||
+        (binding.isModule && unwrapExpr(getMemberParts(receiver).objectNode)?.id === first.id));
+    if (isChain) return isKnown ? throughType() : { type: null };
+    // `import { Pot as Client }` names `Pot`, whatever this file calls it.
+    return throughType(binding?.importedName);
+  }
+  const local = resolveLexicalFallback(rootNode, head)?.declNodes ?? [];
+  if (local.some((d) => !declaresType(d))) return throughValue(local);
+  const fnNode = findEnclosingFunction(head);
+  const own = fnNode ? declaredReceiver(fnNode) : null;
+  if (own?.text.trim() === head.text.trim()) return throughValue([own]);
+  const outer = visibleValue(rootNode, head);
+  if (outer) return throughValue([outer]);
+  return isChain && typeVisibility(rootNode, head) !== "visible" ? { type: null } : throughType();
+};
+
 const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
   const out: OutlineSyntaxNode[] = [];
   const seenIds = new Set<number>();
   const declIdSet = new Set(binding.declNodes.map((n) => n.id));
   const { name, scopeTree, scopeNode, searchRoot } = binding;
+  const outsideIds = new Set(binding.outside?.map((n) => n.id));
 
   const visit = (node: OutlineSyntaxNode): void => {
-    if (isInNonCodeContext(node)) return;
+    if (isInNonCodeContext(node) || outsideIds.has(node.id)) return;
+    if (binding.start !== undefined && node.endIndex <= binding.start) return;
 
     // Respect lexical shadowing
     if (node.id !== searchRoot.id) {
@@ -2221,6 +2602,20 @@ const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntax
           return;
         }
       } else {
+        const matched = patternScopeOf(node, name);
+        if (matched && !matched.decls.some((d) => declIdSet.has(d.id))) {
+          const visitOutside = (n: OutlineSyntaxNode): void => {
+            if (n.endIndex <= matched.start || matched.outside.some((o) => o.id === n.id)) {
+              visit(n);
+              return;
+            }
+            for (const c of n.namedChildren) {
+              if (c) visitOutside(c);
+            }
+          };
+          visitOutside(node);
+          return;
+        }
         if (isFunctionNode(node)) {
           const params = extractFunctionParams(node);
           if (params.some((p) => p.bindings.some((b) => b.name === name))) return;
@@ -2400,28 +2795,6 @@ const findClassAccessors = (
   return { getters, setters };
 };
 
-const findReturnExprsInFn = (fnNode: OutlineSyntaxNode): OutlineSyntaxNode[] => {
-  const out: OutlineSyntaxNode[] = [];
-  const visit = (n: OutlineSyntaxNode): void => {
-    if (isInNonCodeContext(n)) return;
-    if (n.id !== fnNode.id && isFunctionNode(n)) return;
-    if (RETURN_NODE_TYPES.has(n.type)) {
-      const expr = n.childForFieldName("argument") ?? n.namedChildren[0] ?? null;
-      if (expr) out.push(expr);
-      return;
-    }
-    if (isRustTailReturn(n)) {
-      out.push(n);
-      return;
-    }
-    for (const c of n.namedChildren) {
-      if (c) visit(c);
-    }
-  };
-  visit(fnNode);
-  return out;
-};
-
 interface ResolvedContainerTarget {
   readonly targetKind: "local" | "field";
   readonly targetLine: number;
@@ -2551,18 +2924,135 @@ const extractObjectPackingKey = (
   return undefined;
 };
 
+const lastCodeChild = (block: OutlineSyntaxNode): OutlineSyntaxNode | null =>
+  block.namedChildren.findLast((c) => c !== null && !c.type.includes("comment")) ?? null;
+
+/** Expressions whose value is that of the branch taken. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const BRANCH_VALUE_TYPES: ReadonlySet<string> = new Set(["if_expression", "match_expression"]);
+
 const isRustTailReturn = (exprNode: OutlineSyntaxNode): boolean => {
-  if (exprNode.type.endsWith("_statement")) return false;
+  // Go's whole body is one list in a block, not a value.
+  if (exprNode.type === "statement_list") return false;
+  if (exprNode.type.endsWith("_statement")) {
+    // Rust wraps a trailing `if` or `match` in a statement all the same.
+    const inner = exprNode.type === "expression_statement" ? exprNode.namedChildren[0] : null;
+    if (!inner || !BRANCH_VALUE_TYPES.has(inner.type)) return false;
+  }
   const parent = exprNode.parent;
   if (!parent || parent.type !== "block" || !parent.parent || !isFunctionNode(parent.parent)) {
     return false;
   }
   if (!hasAnonymousChild(parent, "{")) return false;
-  const named = parent.namedChildren.filter((c): c is OutlineSyntaxNode => c !== null);
-  const last = named[named.length - 1];
-  if (!last || last.id !== exprNode.id) return false;
+  if (lastCodeChild(parent)?.id !== exprNode.id) return false;
   if (ASSIGN_DECL_TYPES.has(exprNode.type) || RETURN_NODE_TYPES.has(exprNode.type)) return false;
   return !exprNode.text.trimEnd().endsWith(";");
+};
+
+/** Where each kind of `match` arm keeps its value; what is matched may stand beside the arms. */
+const MATCH_ARM_VALUE_FIELDS: Readonly<Record<string, string>> = {
+  match_arm: "value",
+  match_conditional_expression: "return_expression",
+  match_default_expression: "return_expression",
+};
+
+/**
+ * The expressions `expr` may evaluate to: each branch of an `if`, `match` or
+ * ternary, never what picks one. A branch that itself returns gives none.
+ */
+const possibleValues = (expr: OutlineSyntaxNode): OutlineSyntaxNode[] => {
+  const node = unwrapExpr(expr) ?? expr;
+  if (RETURN_NODE_TYPES.has(node.type)) return [];
+  const code = node.namedChildren.filter(
+    (c): c is OutlineSyntaxNode => c !== null && !c.type.includes("comment"),
+  );
+  // Go wraps even one returned value in a list.
+  if (node.type === "expression_list" && code.length === 1) return possibleValues(code[0]!);
+  if (node.type === "block" || node.type === "else_clause") {
+    const last = code.at(-1);
+    return last && !last.text.trimEnd().endsWith(";") ? possibleValues(last) : [];
+  }
+  if (node.type === "expression_statement") return code[0] ? possibleValues(code[0]) : [];
+  if (node.type === "match_expression") {
+    return (node.childForFieldName("body") ?? node).namedChildren.flatMap((c) => {
+      const field = c ? MATCH_ARM_VALUE_FIELDS[c.type] : undefined;
+      const value = field ? c?.childForFieldName(field) : null;
+      return value ? possibleValues(value) : [];
+    });
+  }
+  const isIf = node.type === "if_expression";
+  if (isIf || TERNARY_NODE_TYPES.has(node.type)) {
+    // Python's `a if c else b` names no fields.
+    const [first, , third] = node.childForFieldName("condition") ? [] : code;
+    const then = node.childForFieldName("consequence") ?? node.childForFieldName("body") ?? first;
+    const otherwise = node.childForFieldName("alternative") ?? third;
+    if (then && otherwise) return [then, otherwise].flatMap(possibleValues);
+    // Without an `else` there is no value.
+    if (isIf) return [];
+  }
+  return [expr];
+};
+
+/** Whether `node` is part of what `expr` evaluates to, not of what picks it. */
+const suppliesValue = (expr: OutlineSyntaxNode, node: OutlineSyntaxNode): boolean =>
+  possibleValues(expr).some((v) => v.id === node.id || isNodeWithin(node, v));
+
+const returnedExpr = (statement: OutlineSyntaxNode): OutlineSyntaxNode | null =>
+  statement.childForFieldName("argument") ??
+  statement.namedChildren.find((c) => c !== null && !c.type.includes("comment")) ??
+  null;
+
+interface FunctionResult {
+  readonly value: OutlineSyntaxNode;
+  /** The `return`, or the last expression, it is part of. */
+  readonly statement: OutlineSyntaxNode;
+}
+
+/** Every expression a function may return, in source order. */
+const functionResults = (fnNode: OutlineSyntaxNode): FunctionResult[] => {
+  const results: FunctionResult[] = [];
+  const push = (expr: OutlineSyntaxNode, statement: OutlineSyntaxNode): void => {
+    for (const value of possibleValues(expr)) results.push({ value, statement });
+  };
+
+  // Single-expression arrow function (`(x) => wrap(x)`)
+  const body = fnNode.type === "arrow_function" ? fnNode.childForFieldName("body") : null;
+  if (body && body.type !== "statement_block") {
+    push(body, body);
+    return results;
+  }
+
+  let hasBareReturn = false;
+  const visit = (n: OutlineSyntaxNode): void => {
+    if (isInNonCodeContext(n)) return;
+    if (n.id !== fnNode.id && isFunctionNode(n)) return;
+    // The walk goes on inside a result: its branches may hold `return`s of their own.
+    if (RETURN_NODE_TYPES.has(n.type)) {
+      const expr = returnedExpr(n);
+      if (expr) push(expr, n);
+      else hasBareReturn = true;
+    } else if (isRustTailReturn(n)) {
+      push(n, n);
+    }
+    for (const c of n.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+  visit(fnNode);
+
+  // Go's bare `return` returns the results named in the signature.
+  const signature = hasBareReturn ? fnNode.childForFieldName("result") : null;
+  if (signature?.type === "parameter_list") {
+    for (const p of signature.namedChildren) {
+      const type = p?.childForFieldName("type");
+      for (const c of p?.childForFieldName("name") ? p.namedChildren : []) {
+        if (c && c.id !== type?.id && IDENT_LEAF_TYPES.has(c.type)) {
+          results.push({ value: c, statement: c });
+        }
+      }
+    }
+  }
+  return results.toSorted((a, b) => a.value.startIndex - b.value.startIndex);
 };
 
 const extractLhsBindings = (lhsNode: OutlineSyntaxNode): ExtractedBinding[] => {
@@ -3397,26 +3887,7 @@ const emitDownwardFlowFromStart = (
           const packedKey = extractObjectPackingKey(startNode, kw.valueNode);
           const resolvedMember = packedKey ?? effectiveMemberName;
           const qualifier = qualifierForCtx();
-
-          let recvTypeInfo: NominalTypeInfo | null = null;
-          if (parts.isMethodCall && parts.receiverNode) {
-            const unwrappedRecv = unwrapExpr(parts.receiverNode);
-            if (
-              unwrappedRecv &&
-              IDENT_LEAF_TYPES.has(unwrappedRecv.type) &&
-              !RECEIVER_IDENT_NAMES.has(unwrappedRecv.text.trim())
-            ) {
-              const recvBinding = scopeTree
-                ? resolveWithScopeTree(scopeTree, unwrappedRecv)
-                : resolveLexicalFallback(rootNode, unwrappedRecv);
-              if (recvBinding && !recvBinding.isImport) {
-                for (const dn of recvBinding.declNodes) {
-                  recvTypeInfo = extractReceiverTypeFromDeclNode(dn);
-                  if (recvTypeInfo) break;
-                }
-              }
-            }
-          }
+          const owner = resolveCalleeOwner(parts, rootNode, scopeTree);
 
           edges.push({
             kind: options.forceControls ? "controls" : "call",
@@ -3428,13 +3899,7 @@ const emitDownwardFlowFromStart = (
             calleeLine: parts.calleeIdentNode.startPosition.row + 1,
             calleeColumn: parts.calleeIdentNode.startPosition.column,
             calleeName: parts.calleeName,
-            ...(recvTypeInfo
-              ? {
-                  receiverTypeName: recvTypeInfo.name,
-                  receiverTypeDeclLine: recvTypeInfo.node.startPosition.row + 1,
-                  receiverTypeDeclCol: recvTypeInfo.node.startPosition.column,
-                }
-              : {}),
+            ...calleeOwnerFields(owner),
             argIndex: argIdx,
             ...(kw.keywordName ? { keywordName: kw.keywordName } : {}),
             ...(resolvedMember ? { memberName: resolvedMember } : {}),
@@ -3848,7 +4313,8 @@ const emitDownwardFlowFromStart = (
     }
 
     // 3. Return statement (`return x`)
-    if (RETURN_NODE_TYPES.has(parent.type)) {
+    const returned = RETURN_NODE_TYPES.has(parent.type) ? returnedExpr(parent) : null;
+    if (returned && (options.forceControls || suppliesValue(returned, startNode))) {
       emitReturnBehavior(findEnclosingFunction(parent));
       if (options.forceControls) return "guard";
       if (isSpreadCtx()) return "spread";
@@ -3872,7 +4338,7 @@ const emitDownwardFlowFromStart = (
       }
     }
 
-    if (isRustTailReturn(cur)) {
+    if (isRustTailReturn(cur) && (options.forceControls || suppliesValue(cur, startNode))) {
       emitReturnBehavior(findEnclosingFunction(cur));
       if (options.forceControls) return "guard";
       if (isSpreadCtx()) return "spread";
@@ -4076,6 +4542,7 @@ const collectUpwardEdgesFromRhs = (
   for (const call of calls) {
     const cLine = call.calleeIdentNode.startPosition.row + 1;
     const cCol = call.calleeIdentNode.startPosition.column;
+    const owner = resolveCalleeOwner(call, rootNode, scopeTree);
     edges.push({
       kind: "return",
       direction: "up",
@@ -4085,6 +4552,7 @@ const collectUpwardEdgesFromRhs = (
       calleeLine: cLine,
       calleeColumn: cCol,
       calleeName: call.calleeName,
+      ...calleeOwnerFields(owner),
       transferLabel: `returned into ${trackedName}`,
     });
   }
@@ -5107,7 +5575,14 @@ export const sliceFlowInAst = (
       if (!fnNode) return null;
       const params = extractFunctionParams(fnNode);
       let matchedParam: ExtractedParam | undefined;
-      if (query.keywordName) {
+      // `Box::plus(b, n)` passes the receiver first; the parameters start after it.
+      const receiver = isCalleeType(query.calleeTypeName, getFunctionNameAndKind(fnNode).className)
+        ? declaredReceiver(fnNode)
+        : null;
+      const passesReceiver = receiver !== null && query.keywordName === receiver.text.trim();
+      const paramIndex = passesReceiver ? -1 : receiver ? query.paramIndex - 1 : query.paramIndex;
+      resolvedParamIndex = paramIndex < 0 ? undefined : paramIndex;
+      if (query.keywordName && !passesReceiver) {
         matchedParam = params.find(
           (p) => !p.isDictRest && p.bindings.some((b) => b.name === query.keywordName),
         );
@@ -5125,15 +5600,17 @@ export const sliceFlowInAst = (
       }
       if (!matchedParam) {
         matchedParam =
-          params[query.paramIndex] ??
-          (params.length > 0 && params[params.length - 1]!.isRest
+          params[paramIndex] ??
+          (paramIndex >= 0 && params.length > 0 && params[params.length - 1]!.isRest
             ? params[params.length - 1]
             : undefined);
       }
       const selected = matchedParam
         ? selectParamBinding(matchedParam, effectiveMemberName)
         : { chosenBinding: null, nextMemberName: effectiveMemberName };
-      if (!matchedParam || !selected.chosenBinding) {
+      const chosenNode =
+        selected.chosenBinding?.node ?? (receiver && paramIndex < 0 ? receiver : null);
+      if (!chosenNode) {
         const fnInfo = getFunctionNameAndKind(fnNode);
         const focusNode = matchedParam?.rawNode ?? fnInfo.nameNode ?? fnNode;
         const focusLine = focusNode.startPosition.row + 1;
@@ -5162,9 +5639,9 @@ export const sliceFlowInAst = (
         };
       }
 
-      targetNode = selected.chosenBinding.node;
+      targetNode = chosenNode;
       effectiveMemberName = selected.nextMemberName;
-      resolvedParamIndex = matchedParam.index;
+      resolvedParamIndex = matchedParam?.index;
     }
     if (!targetNode) return null;
   } else {
@@ -5347,10 +5824,9 @@ export const sliceFlowInAst = (
       if (!a.access.isWrite && accessors.getters.length > 0) {
         for (const getter of accessors.getters) {
           const prevLen = app.edges.length;
-          const retExprs = findReturnExprsInFn(getter);
-          for (const re of retExprs) {
+          for (const { value } of functionResults(getter)) {
             collectUpwardEdgesFromRhs(
-              re,
+              value,
               trackedName,
               app.line,
               app.col,
@@ -5662,6 +6138,7 @@ export const sliceFlowInAst = (
           paramName: binding.name,
           ...(originMemberName ? { memberName: originMemberName } : {}),
           isMethod: fnInfo.isMethod,
+          ...(declaredReceiver(fnNode) ? { takesReceiver: true } : {}),
           ...(fnInfo.className ? { className: fnInfo.className } : {}),
         };
       }
@@ -5739,7 +6216,7 @@ const pickArgIdentNode = (exprNode: OutlineSyntaxNode): OutlineSyntaxNode | null
     const { objectNode, propNode } = getMemberParts(unwrapped);
     if (objectNode) {
       const objText = objectNode.text.trim().replace(/^\$/, "");
-      if (RECEIVER_IDENT_NAMES.has(objText) && propNode) {
+      if (getEnclosingReceiverNames(unwrapped).has(objText) && propNode) {
         return propNode;
       }
       return pickArgIdentNode(objectNode) ?? propNode;
@@ -5896,6 +6373,7 @@ export const findVerifiedCallSites = (
   rootNode: OutlineSyntaxNode,
   text: string,
   targetFnName: string,
+  scopeTree: ScopeTree | null,
   targetClassName?: string,
 ): VerifiedCallSite[] => {
   if (!targetFnName) return [];
@@ -6028,6 +6506,7 @@ export const findVerifiedCallSites = (
           node,
           lines,
         );
+        const calleeTypeName = resolveCalleeOwner(parts, rootNode, scopeTree).named;
 
         sites.push({
           callLine,
@@ -6035,6 +6514,7 @@ export const findVerifiedCallSites = (
           calleeName: parts.calleeName,
           isMethodCall: parts.isMethodCall,
           ...(receiverName ? { receiverName } : {}),
+          ...(calleeTypeName ? { calleeTypeName } : {}),
           expression,
           enclosingSymbol: extractEnclosingSymbol(node),
           args,
@@ -6154,19 +6634,13 @@ export const findFunctionReturns = (
   const fnNode = findTargetFunctionAtLine(rootNode, fnLine);
   if (!fnNode) return [];
   const lines = text.split(/\r?\n/);
-  const entries: FunctionReturnEntry[] = [];
-
-  const pushReturnExpr = (
-    exprNode: OutlineSyntaxNode,
-    line: number,
-    column: number,
-    fullLineText: string,
-  ): void => {
-    const identNode = pickArgIdentNode(exprNode);
-    entries.push({
+  return functionResults(fnNode).map(({ value, statement }) => {
+    const line = value.startPosition.row + 1;
+    const identNode = pickArgIdentNode(value);
+    return {
       line,
-      column,
-      expression: lineSnippetAt(lines, line, fullLineText),
+      column: value.startPosition.column,
+      expression: lineSnippetAt(lines, line, statement.text),
       ...(identNode
         ? {
             identName: identNode.text.trim(),
@@ -6174,37 +6648,6 @@ export const findFunctionReturns = (
             identColumn: identNode.startPosition.column,
           }
         : {}),
-    });
-  };
-
-  // Single-expression arrow function (`(x) => wrap(x)`)
-  if (fnNode.type === "arrow_function") {
-    const body = fnNode.childForFieldName("body");
-    if (body && body.type !== "statement_block") {
-      pushReturnExpr(body, body.startPosition.row + 1, body.startPosition.column, body.text);
-      return entries;
-    }
-  }
-
-  const visit = (n: OutlineSyntaxNode): void => {
-    if (isInNonCodeContext(n)) return;
-    if (n.id !== fnNode.id && isFunctionNode(n)) return;
-    if (RETURN_NODE_TYPES.has(n.type)) {
-      const expr = n.childForFieldName("argument") ?? n.namedChildren[0] ?? null;
-      if (expr) {
-        pushReturnExpr(expr, expr.startPosition.row + 1, expr.startPosition.column, n.text);
-      }
-      return;
-    }
-    if (isRustTailReturn(n)) {
-      pushReturnExpr(n, n.startPosition.row + 1, n.startPosition.column, n.text);
-      return;
-    }
-    for (const c of n.namedChildren) {
-      if (c) visit(c);
-    }
-  };
-
-  visit(fnNode);
-  return entries;
+    };
+  });
 };

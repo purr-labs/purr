@@ -1374,9 +1374,10 @@ export const createEngine = ({
       try {
         const root = flowTreeFor(grammarId, unit.tree.rootNode);
         if (query.mode === "callsites") {
+          const scopeTree = ensureScopeTree(unit, language, hostGrammar);
           return {
             mode: "callsites",
-            callsites: findVerifiedCallSites(root, unit.input, query.targetName),
+            callsites: findVerifiedCallSites(root, unit.input, query.targetName, scopeTree),
           };
         }
         if (query.mode === "returns") {
@@ -1393,6 +1394,7 @@ export const createEngine = ({
             column: query.column,
             ...(query.direction !== undefined ? { direction: query.direction } : {}),
             ...(query.paramIndex !== undefined ? { paramIndex: query.paramIndex } : {}),
+            ...(query.calleeTypeName !== undefined ? { calleeTypeName: query.calleeTypeName } : {}),
             ...(query.memberName !== undefined ? { memberName: query.memberName } : {}),
             ...(query.keywordName !== undefined ? { keywordName: query.keywordName } : {}),
             ...(query.elementCarrier !== undefined ? { elementCarrier: query.elementCarrier } : {}),

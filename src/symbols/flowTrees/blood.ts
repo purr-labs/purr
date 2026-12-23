@@ -75,6 +75,9 @@ const FIELDS: Readonly<Record<string, string>> = {
   "for_expr.iterable": "value",
   "if_expr.else": "alternative",
   "if_expr.then": "consequence",
+  // `x is .Some(v)` is Rust's `let Some(v) = x` in a condition.
+  "type_test.left": "value",
+  "type_test.right": "pattern",
 };
 
 /** Declarations whose dotted name (`fn Pool.grow`) is several `name` nodes; the last is its own. */
@@ -146,6 +149,10 @@ const resultOf = (block: Raw): Raw | null => {
     fn?.type === "closure" || (fn?.type === "fn_item" && fn.childForFieldName("return") !== null);
   return returns ? (parts(block).at(-1) ?? null) : null;
 };
+
+/** `x is .Some(v)`, whose right side is a pattern. */
+const isTypeTest = (raw: Raw): boolean =>
+  raw.type === "binary_expr" && hasAnonymousChild(raw, "is");
 
 /** `(x)`: the grammar has one node for it and for tuples. */
 const isGrouping = (tuple: Raw): boolean =>
@@ -468,7 +475,7 @@ const childrenOf = (raw: Raw, self: FlowNode, pattern: boolean): Children => {
   const isMethod = self.type === "method_declaration";
   const receiver = isMethod ? receiverOf(raw) : null;
   const owner = isMethod && !receiver ? companionOwner(raw) : null;
-  const isTypeTest = raw.type === "binary_expr" && hasAnonymousChild(raw, "is");
+  const kind = isTypeTest(raw) ? "type_test" : raw.type;
   const result = resultOf(raw);
 
   for (const [i, child] of kids.entries()) {
@@ -479,7 +486,9 @@ const childrenOf = (raw: Raw, self: FlowNode, pattern: boolean): Children => {
       fields.set(list.field, node);
       continue;
     }
-    const field = fieldByChildId.get(child.id);
+    // The grammar names a final `else { … }`, but not the `if` of an `else if`.
+    const isElseIf = raw.type === "if_expr" && child.type === "if_expr";
+    const field = fieldByChildId.get(child.id) ?? (isElseIf ? "else" : undefined);
     if (receiver && field === "parameters") {
       // The receiver stands before the list, which starts after it.
       const inner = all(child);
@@ -500,7 +509,7 @@ const childrenOf = (raw: Raw, self: FlowNode, pattern: boolean): Children => {
       continue;
     }
     const node = view(child, self, {
-      pattern: pattern || field === "pattern" || (isTypeTest && field === "right"),
+      pattern: pattern || field === "pattern" || (kind === "type_test" && field === "right"),
       head:
         (raw.type === "construct_expr" && child.type !== "field_initializer") ||
         (pattern && raw.type === "call_expr" && field === "function") ||
@@ -512,7 +521,7 @@ const childrenOf = (raw: Raw, self: FlowNode, pattern: boolean): Children => {
     });
     nodes.push(node);
     if (field) {
-      const key = `${raw.type}.${field}`;
+      const key = `${kind}.${field}`;
       fields.set(Object.hasOwn(FIELDS, key) ? FIELDS[key]! : field, node);
     }
   }

@@ -36,6 +36,7 @@ import {
   type FunctionReturnEntry,
   type HighlightFlowEngineQuery,
   type HighlightFlowEngineResult,
+  isCalleeType,
   type VerifiedCallSite,
 } from "./symbols/flow.ts";
 import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
@@ -768,13 +769,14 @@ const traceRabbitHoleInternal = async (
       line: number;
       column: number;
       paramIndex?: number;
+      calleeTypeName?: string;
       memberName?: string;
       keywordName?: string;
       elementCarrier?: boolean;
     },
     propagateErrors: boolean,
   ): Promise<FlowSliceResult | null> => {
-    const memoKey = `${filePath}\0${query.line}\0${query.column}\0${query.paramIndex ?? ""}\0${query.memberName ?? ""}\0${query.keywordName ?? ""}\0${query.elementCarrier ? "1" : ""}`;
+    const memoKey = `${filePath}\0${query.line}\0${query.column}\0${query.paramIndex ?? ""}\0${query.memberName ?? ""}\0${query.keywordName ?? ""}\0${query.elementCarrier ? "1" : ""}\0${query.calleeTypeName ?? ""}`;
     const existingMemo = sliceMemo.get(memoKey);
     if (existingMemo) {
       try {
@@ -797,13 +799,14 @@ const traceRabbitHoleInternal = async (
         line: query.line,
         column: query.column,
         ...(query.paramIndex !== undefined ? { paramIndex: query.paramIndex } : {}),
+        ...(query.calleeTypeName !== undefined ? { calleeTypeName: query.calleeTypeName } : {}),
         ...(query.memberName !== undefined ? { memberName: query.memberName } : {}),
         ...(query.keywordName !== undefined ? { keywordName: query.keywordName } : {}),
         ...(query.elementCarrier ? { elementCarrier: true } : {}),
       };
 
       if (fileBlob && isOid(fileBlob) && fileLang) {
-        const cacheKey = `${fileBlob}\0${fileLang}\0${query.line}\0${query.column}\0${query.paramIndex ?? ""}\0${query.memberName ?? ""}\0${query.keywordName ?? ""}\0${query.elementCarrier ? "1" : ""}`;
+        const cacheKey = `${fileBlob}\0${fileLang}\0${query.line}\0${query.column}\0${query.paramIndex ?? ""}\0${query.memberName ?? ""}\0${query.keywordName ?? ""}\0${query.elementCarrier ? "1" : ""}\0${query.calleeTypeName ?? ""}`;
         const answer = await flowCache.get(cacheKey, async () => {
           const res = await deps.flowFor(req.commit, filePath, engineQuery);
           return {
@@ -1148,21 +1151,28 @@ const traceRabbitHoleInternal = async (
     ) {
       let callableCandidates: DefinitionCandidate[] = [];
 
+      const asGuesses = (found: DefinitionCandidate[]): DefinitionCandidate[] =>
+        found.map((c) => ({ ...c, match: "name" }));
+      // A call reaches one method, so each of several is a guess.
+      const asGuessesIfSeveral = (found: DefinitionCandidate[]): DefinitionCandidate[] =>
+        found.length > 1 ? asGuesses(found) : found;
       if (rawEdge.receiverTypeName && rawEdge.calleeName) {
-        const sameFileMatches = findMethodInOutline(
-          rootOutline,
-          req.path,
-          rawEdge.receiverTypeName,
-          rawEdge.calleeName,
-          rootDiffFile,
-          isLeft,
-        );
+        const sameFileMatches = rawEdge.receiverTypeElsewhere
+          ? []
+          : findMethodInOutline(
+              rootOutline,
+              req.path,
+              rawEdge.receiverTypeName,
+              rawEdge.calleeName,
+              rootDiffFile,
+              isLeft,
+            );
         if (sameFileMatches.length > 0) {
           if (sameFileMatches.length > effectiveMaxCandidates) {
             complete = false;
             recordCandidateTruncation(sameFileMatches.length, true);
           }
-          callableCandidates = sameFileMatches.slice(0, effectiveMaxCandidates);
+          callableCandidates = asGuessesIfSeveral(sameFileMatches).slice(0, effectiveMaxCandidates);
         } else if (
           rawEdge.receiverTypeDeclLine !== undefined &&
           rawEdge.receiverTypeDeclCol !== undefined
@@ -1181,7 +1191,7 @@ const traceRabbitHoleInternal = async (
             typeDef.candidates.slice(0, effectiveMaxCandidates).map(async (typeCand) => {
               const typeOutline = await getOutline(typeCand.path, "foreground");
               const typeDiff = findDiffFile(diffFiles, typeCand.path, isLeft);
-              return findMethodInOutline(
+              const methods = findMethodInOutline(
                 typeOutline,
                 typeCand.path,
                 receiverTypeName,
@@ -1189,6 +1199,10 @@ const traceRabbitHoleInternal = async (
                 typeDiff,
                 isLeft,
               );
+              // An import that leads nowhere finds only types that share its name.
+              return rawEdge.receiverTypeElsewhere && typeCand.match === "name"
+                ? asGuesses(methods)
+                : methods;
             }),
           );
           const matchedFromType = typeHitsPerCand.flat();
@@ -1199,7 +1213,10 @@ const traceRabbitHoleInternal = async (
               complete = false;
               recordCandidateTruncation(matchedFromType.length, !typeTruncated);
             }
-            callableCandidates = matchedFromType.slice(0, effectiveMaxCandidates);
+            callableCandidates = asGuessesIfSeveral(matchedFromType).slice(
+              0,
+              effectiveMaxCandidates,
+            );
           }
         }
       }
@@ -1242,6 +1259,7 @@ const traceRabbitHoleInternal = async (
                 line: targetLine,
                 column: 0,
                 paramIndex: rawEdge.argIndex ?? 0,
+                ...(rawEdge.calleeTypeName ? { calleeTypeName: rawEdge.calleeTypeName } : {}),
                 ...(rawEdge.memberName ? { memberName: rawEdge.memberName } : {}),
                 ...(rawEdge.keywordName ? { keywordName: rawEdge.keywordName } : {}),
                 ...(rawEdge.targetElementCarrier ? { elementCarrier: true } : {}),
@@ -1253,7 +1271,9 @@ const traceRabbitHoleInternal = async (
             const targetParamCol = calleeSlice?.focus.column ?? 0;
             const targetSymbol = calleeSlice?.focus.symbolName ?? cand.name;
             const targetBindingName = calleeSlice?.focus.bindingName ?? cand.name;
-            const resolvedParamIndex = calleeSlice?.focus.paramIndex ?? rawEdge.argIndex ?? 0;
+            const resolvedParamIndex = calleeSlice
+              ? calleeSlice.focus.paramIndex
+              : (rawEdge.argIndex ?? 0);
             const resolvedMemberName = calleeSlice?.focus.memberName;
             const resolvedElementCarrier =
               calleeSlice?.focus.elementCarrier ?? rawEdge.targetElementCarrier;
@@ -1308,7 +1328,7 @@ const traceRabbitHoleInternal = async (
               path: cand.path,
               line: targetParamLine,
               column: targetParamCol,
-              paramIndex: resolvedParamIndex,
+              ...(resolvedParamIndex !== undefined ? { paramIndex: resolvedParamIndex } : {}),
               ...(resolvedMemberName ? { memberName: resolvedMemberName } : {}),
               ...(rawEdge.keywordName ? { keywordName: rawEdge.keywordName } : {}),
               ...(resolvedElementCarrier ? { elementCarrier: true } : {}),
@@ -1713,12 +1733,16 @@ const traceRabbitHoleInternal = async (
           ]);
 
           const matchedSites = sites.flatMap((site) => {
+            // `Box::plus(b, n)` passes the receiver first; the parameters start after it.
+            const explicitReceiver =
+              origin.takesReceiver && isCalleeType(site.calleeTypeName, origin.className);
+            const argIndex = origin.paramIndex + (explicitReceiver ? 1 : 0);
             const matchedArg =
               (origin.memberName
                 ? site.args.find((a) => a.keywordName === origin.memberName)
                 : undefined) ??
               site.args.find((a) => a.keywordName === origin.paramName) ??
-              site.args.find((a) => a.index === origin.paramIndex);
+              site.args.find((a) => a.index === argIndex);
             if (!matchedArg) return [];
 
             const propHit = origin.memberName
