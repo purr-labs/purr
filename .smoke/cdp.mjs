@@ -17,6 +17,10 @@ export async function getFreePort() {
   });
 }
 
+// A cold start on a loaded 2-vCPU CI runner can take more than 10 s. Tests that launch
+// Chrome need a longer timeout than this.
+const LAUNCH_TIMEOUT_MS = 30_000;
+
 export class ChromeClient {
   static async launch(chromeProfileDir, options = {}) {
     fs.mkdirSync(chromeProfileDir, { recursive: true });
@@ -58,7 +62,7 @@ export class ChromeClient {
     let port = 0;
     let versionData = null;
     const start = Date.now();
-    while (Date.now() - start < 10000) {
+    while (Date.now() - start < LAUNCH_TIMEOUT_MS) {
       if (fs.existsSync(activePortFile)) {
         const text = fs.readFileSync(activePortFile, "utf8").trim();
         if (text) {
@@ -81,7 +85,9 @@ export class ChromeClient {
     }
     if (!port || !versionData) {
       proc.kill("SIGTERM");
-      throw new Error("Failed to connect to Chrome DevToolsActivePort within 10s");
+      throw new Error(
+        `Failed to connect to Chrome DevToolsActivePort within ${LAUNCH_TIMEOUT_MS / 1000}s`,
+      );
     }
 
     const ws = new WebSocket(versionData.webSocketDebuggerUrl);
