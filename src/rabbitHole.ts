@@ -40,6 +40,7 @@ import {
   afterReceiver,
   argumentsTaken,
   isCalleeType,
+  isOneOfAny,
   NO_PARAMETER,
   partsMeet,
   partTransfer,
@@ -1294,7 +1295,7 @@ const traceRabbitHoleInternal = async (
               rawEdge.calleeTypeName,
             );
             // The one name it goes by: its own, or that of the traced entry of `**named`.
-            const isDict = "exceptKeys" in argParts[arg]!;
+            const isDict = "exceptKeys" in argParts[arg]! && !isOneOfAny(argParts[arg]);
             const name = rawEdge.keywordName ?? (isDict ? rawEdge.memberName : undefined);
             const taking = parameters.flatMap((param) => {
               const takes = name ? takenByName(param.takes, name) : param.takes;
@@ -1306,7 +1307,7 @@ const traceRabbitHoleInternal = async (
               into: (typeof taking)[number] | undefined,
             ): Promise<Omit<RabbitHoleEdge, "id">> => {
               const memberName = into?.param.takes.some((t) => "exceptKeys" in t)
-                ? (name ?? rawEdge.memberName)
+                ? name
                 : into && isDict
                   ? undefined
                   : rawEdge.memberName;
@@ -1847,7 +1848,9 @@ const traceRabbitHoleInternal = async (
 
               // `**named` passes to a parameter `b` what it holds under that name.
               const memberName =
-                "exceptKeys" in matchedArg.part && "key" in taken ? taken.key : origin.memberName;
+                "exceptKeys" in matchedArg.part && !isOneOfAny(matchedArg.part) && "key" in taken
+                  ? taken.key
+                  : origin.memberName;
               const propHit = memberName
                 ? (matchedArg.objectProps?.find((p) => p.key === memberName) ??
                   matchedArg.objectProps?.find((p) => p.key === "*"))

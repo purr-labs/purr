@@ -40,7 +40,8 @@ export interface FlowSliceQuery {
  * in `{ y: b }` at key "y". `isRun` and `exceptKeys` are what a spread or a rest
  * pattern stands for: any number of items, even none. So all that is known of an item
  * after one is the first index it can have, and `orLater` says so. `leaves` is how many
- * items after this part go elsewhere, as one does in Ruby's `def f(*rest, last)`.
+ * items after this part go elsewhere, as one does in Ruby's `def f(*rest, last)`. `isOne`
+ * marks a single item whose key can't be read.
  */
 export type ValuePart =
   | {
@@ -50,7 +51,7 @@ export type ValuePart =
       readonly leaves?: number;
     }
   | { readonly key: string }
-  | { readonly exceptKeys: readonly string[] };
+  | { readonly exceptKeys: readonly string[]; readonly isOne?: boolean };
 
 export interface FlowRawEdge {
   readonly kind: RabbitHoleEdgeKind;
@@ -168,7 +169,6 @@ export interface VerifiedCallSiteObjectProp {
 
 export interface VerifiedCallSiteArg {
   readonly part: ValuePart;
-  readonly keywordName?: string;
   readonly expression: string;
   readonly line: number;
   readonly column: number;
@@ -1376,6 +1376,9 @@ export const isCalleeType = (
   className !== undefined &&
   (typeName === className || typeName === "Self");
 
+/** Ruby's parameters take an argument by name only if they are declared as `name:`. */
+const RUBY_PARAM_LIST_RE = /^(?:method|block|lambda)_parameters$/;
+
 /** What a parameter's wrappers hold, from the outside in: `...rest`, then `rest`. */
 const wrappedPatterns = (param: OutlineSyntaxNode): OutlineSyntaxNode[] => {
   if (
@@ -1494,7 +1497,9 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
       isObjectPattern,
       isDictRest,
       isKeywordOnly: isKeywordOnly || rawNode.type === "keyword_parameter",
-      isPositionalOnly: at < positionalEnd,
+      isPositionalOnly:
+        at < positionalEnd ||
+        (RUBY_PARAM_LIST_RE.test(paramsContainer.type) && rawNode.type !== "keyword_parameter"),
       isConstructorProperty: isConstructorPropertyParam(rawNode, fnNode),
     });
     isKeywordOnly ||= wrappers.some((n) => n.type === "list_splat_pattern");
@@ -1621,35 +1626,6 @@ interface CallParts {
   readonly argNodes: OutlineSyntaxNode[];
 }
 
-/** The spread that an argument is, if any. PHP wraps each argument, a spread one too. */
-const spreadOf = (arg: OutlineSyntaxNode): OutlineSyntaxNode | null => {
-  const node = arg.type === "argument" ? (arg.namedChildren[0] ?? arg) : arg;
-  return SPREAD_ARG_RE.test(node.type) ? node : null;
-};
-
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
-const DICT_LITERAL_TYPES: ReadonlySet<string> = new Set(["dictionary", "hash"]);
-
-/** The arguments that `arg` passes: `f(...[a, b])` is `f(a, b)`, and `f(**{"k": v})` is `f(k=v)`. */
-const passedBy = (arg: OutlineSyntaxNode): OutlineSyntaxNode[] => {
-  const value = unwrapExpr(spreadOf(arg)?.namedChildren[0] ?? null);
-  if (value && DICT_LITERAL_TYPES.has(value.type)) {
-    const entries = value.namedChildren.filter(
-      (c): c is OutlineSyntaxNode => c !== null && !isTrivia(c),
-    );
-    return entries.every((e) => extractKeywordArgParts(e).keywordName) ? entries : [arg];
-  }
-  const items = value && LISTED_VALUE_TYPES.has(value.type) ? listedItems(value) : null;
-  // An empty slot (`[, a]`) has no node to stand for it.
-  return items?.every(({ part }, i) => "index" in part && (part.orLater || part.index === i))
-    ? items.flatMap(({ node }) => passedBy(node))
-    : [arg];
-};
-
-/** Whether `arg` is written in a spread, not among the arguments themselves. */
-const isFromSpread = (arg: OutlineSyntaxNode, { argsContainer }: CallParts): boolean =>
-  arg.parent?.id !== argsContainer?.id;
-
 const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   let calleeNode =
     callNode.childForFieldName("function") ??
@@ -1702,7 +1678,7 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   const argNodes: OutlineSyntaxNode[] = [];
   if (argsContainer) {
     for (const c of argsContainer.namedChildren) {
-      if (c && !isTrivia(c)) argNodes.push(...passedBy(c));
+      if (c && !isTrivia(c)) argNodes.push(c);
     }
   }
 
@@ -1754,25 +1730,11 @@ const extractKeywordArgParts = (
     const keywordName = nameNode?.text.trim();
     return { ...(keywordName ? { keywordName } : {}), valueNode };
   }
-  // Ruby's `f(key: value)`, and an entry of `f(**{"key": value})`
-  if (
-    argNode.type === "pair" &&
-    (argNode.parent?.type === "argument_list" || /splat/.test(argNode.parent?.parent?.type ?? ""))
-  ) {
-    const keyNode = argNode.childForFieldName("key");
-    const valNode = argNode.childForFieldName("value");
-    // Python's `{key: value}` takes the key from a variable.
-    const isWritten =
-      keyNode !== null &&
-      /string|symbol/.test(keyNode.type) &&
-      !keyNode.namedChildren.some((c) => c?.type === "interpolation");
-    if (isWritten && valNode) {
-      const text = keyNode.text.trim();
-      const keywordName = /^['"]/.test(text)
-        ? decodeJsStringLiteral(text.replace(/:$/, ""))
-        : text.replace(/^:/, "").replace(/:$/, "");
-      return { keywordName, valueNode: valNode };
-    }
+  // Ruby's `f(key: value)`
+  if (argNode.type === "pair" && argNode.parent?.type === "argument_list") {
+    const keywordName = dictKey(argNode);
+    const valueNode = argNode.childForFieldName("value");
+    if (keywordName !== null && valueNode) return { keywordName, valueNode };
   }
   return { valueNode: argNode };
 };
@@ -3542,6 +3504,43 @@ const partTaken = (binding: OutlineSyntaxNode, pattern: OutlineSyntaxNode): Valu
   return null;
 };
 
+/** The key of an entry of a dictionary, or of Ruby's `f(key: value)`; null if it can't be read. */
+const dictKey = (pair: OutlineSyntaxNode): string | null => {
+  const key = pair.childForFieldName("key");
+  // Python's `{key: value}` takes the key from a variable.
+  if (!key || !/string|symbol/.test(key.type)) return null;
+  if (key.namedChildren.some((c) => c?.type === "interpolation")) return null;
+  // Ruby's `"b" => x` isn't `b: x`.
+  if (key.type === "string" && pair.children?.some((c) => c?.type === "=>")) return null;
+  return decodeJsStringLiteral(key.text.trim().replace(/^:/, "").replace(/:$/, ""));
+};
+
+/** The parts of an object written out in `fields`. */
+const partsOfFields = (
+  fields: OutlineSyntaxNode,
+  isStruct: boolean,
+  readKey: (field: OutlineSyntaxNode) => string | null,
+): HeldPart[] => {
+  const parts: HeldPart[] = [];
+  // Fields replace what a spread before them gives. `..base` comes last, and gives only the rest.
+  const keysOver: string[] = [];
+  for (const f of isStruct ? fields.namedChildren : fields.namedChildren.toReversed()) {
+    if (!f || isTrivia(f)) continue;
+    const isSpread = isSpreadLike(f);
+    const key = isSpread ? null : readKey(f);
+    const isPair = OBJECT_PAIR_TYPES.has(f.type);
+    const held = isPair ? (f.childForFieldName("value") ?? f.namedChildren.at(-1) ?? f) : f;
+    if (key === null) {
+      const exceptKeys = [...keysOver];
+      parts.push({ node: held, part: { exceptKeys, ...(isSpread ? {} : { isOne: true }) } });
+    } else {
+      parts.push({ node: held, part: { key } });
+      keysOver.push(key);
+    }
+  }
+  return isStruct ? parts : parts.toReversed();
+};
+
 /** The parts of a value written as a list or as an object, else null. */
 const partsOfValue = (value: OutlineSyntaxNode): HeldPart[] | null => {
   const node = unwrapExpr(value) ?? value;
@@ -3552,23 +3551,7 @@ const partsOfValue = (value: OutlineSyntaxNode): HeldPart[] | null => {
     : node.type === "object"
       ? node
       : null;
-  if (!fields) return null;
-  const parts: HeldPart[] = [];
-  // Fields replace what a spread before them gives. `..base` comes last, and gives only the rest.
-  const keysOver: string[] = [];
-  for (const f of isStruct ? fields.namedChildren : fields.namedChildren.toReversed()) {
-    if (!f || isTrivia(f)) continue;
-    const key = isSpreadLike(f) ? null : fieldKey(f);
-    if (key === null) {
-      parts.push({ node: f, part: { exceptKeys: [...keysOver] } });
-    } else {
-      const isPair = OBJECT_PAIR_TYPES.has(f.type);
-      const held = isPair ? (f.childForFieldName("value") ?? f.namedChildren.at(-1) ?? f) : f;
-      parts.push({ node: held, part: { key } });
-      keysOver.push(key);
-    }
-  }
-  return isStruct ? parts : parts.toReversed();
+  return fields ? partsOfFields(fields, isStruct, fieldKey) : null;
 };
 
 /** The part of `value` that `node` is written in, if `value` is written part by part. */
@@ -3640,36 +3623,95 @@ const isListedWithin = (
 /** Ruby passes a block (`&b`) aside from all other arguments. */
 const BLOCK_KEY = "&";
 
-/** The place of each argument of a call: its index, or the name it is given. */
-const argumentParts = (call: CallParts): ValuePart[] => {
-  const keys = call.argNodes.map((arg) =>
-    arg.type === "block_argument" ? BLOCK_KEY : extractKeywordArgParts(arg).keywordName,
-  );
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const DICT_LITERAL_TYPES: ReadonlySet<string> = new Set(["dictionary", "hash"]);
+
+/** The spread that an argument is, and what it spreads. PHP wraps each argument, a spread one too. */
+const spreadOf = (
+  arg: OutlineSyntaxNode,
+): { isDict: boolean; value: OutlineSyntaxNode | null } | null => {
+  const { type, namedChildren } = arg.type === "argument" ? (arg.namedChildren[0] ?? arg) : arg;
+  return SPREAD_ARG_RE.test(type)
+    ? { isDict: /dictionary|hash/.test(type), value: unwrapExpr(namedChildren[0] ?? null) }
+    : null;
+};
+
+/** What `**dict` passes: each entry by its name if they are written out, else all as one. */
+const passedByName = (arg: OutlineSyntaxNode, keysOver: readonly string[] = []): HeldPart[] => {
+  const value = spreadOf(arg)?.value;
+  if (!value || !DICT_LITERAL_TYPES.has(value.type)) {
+    return [{ node: arg, part: { exceptKeys: keysOver } }];
+  }
+  return partsOfFields(value, false, dictKey).flatMap(({ node, part }): HeldPart[] => {
+    if ("key" in part) return keysOver.includes(part.key) ? [] : [{ node, part }];
+    if (!("exceptKeys" in part)) return [];
+    const exceptKeys = [...keysOver, ...part.exceptKeys];
+    return part.isOne
+      ? [{ node, part: { exceptKeys, isOne: true } }]
+      : passedByName(node, exceptKeys);
+  });
+};
+
+/**
+ * The values that a call passes, each with its place or its name. What is written out in
+ * a spread is passed by itself: `f(...[a, b])` is `f(a, b)`, `f(**{"k": v})` is `f(k=v)`.
+ */
+const passedArguments = (call: CallParts): HeldPart[] => {
   let index = 0;
   let named = 0;
   let afterRun = false;
-  return call.argNodes.map((arg, i): ValuePart => {
-    const key = keys[i];
-    if (key !== undefined) {
-      named++;
-      return { key };
-    }
-    const spread = spreadOf(arg);
-    if (spread && /dictionary|hash/.test(spread.type)) {
-      return { exceptKeys: [BLOCK_KEY, ...keys.filter((k) => k !== undefined)] };
+  const passedByPlace = (node: OutlineSyntaxNode, isFromSpread: boolean): HeldPart[] => {
+    const spread = spreadOf(node);
+    const list = spread?.value;
+    const items = list && LISTED_VALUE_TYPES.has(list.type) ? listedItems(list) : null;
+    if (items) {
+      let next = 0;
+      return items.flatMap(({ node: item, part }) => {
+        if ("index" in part) {
+          // An empty slot (`[, a]`) takes a place too.
+          index += part.index - next;
+          next = part.isRun ? part.index : part.index + 1;
+        }
+        return passedByPlace(item, true);
+      });
     }
     const isRun = spread !== null;
     afterRun ||= isRun;
     // A named argument takes a place in C#'s `f(a: 1, x)`, but none in Python's `f(b=1, *rest)`.
-    const before = isRun || isFromSpread(arg, call) ? 0 : named;
+    const before = isRun || isFromSpread ? 0 : named;
     const part = {
       index: index + before,
       ...(afterRun ? { orLater: true } : {}),
       ...(isRun ? { isRun } : {}),
     };
     if (!isRun) index++;
-    return part;
+    return [{ node, part }];
+  };
+  const perArg = call.argNodes.map((arg): HeldPart[] => {
+    if (arg.type === "block_argument") return [{ node: arg, part: { key: BLOCK_KEY } }];
+    const { keywordName, valueNode } = extractKeywordArgParts(arg);
+    if (keywordName !== undefined) {
+      named++;
+      return [{ node: valueNode, part: { key: keywordName } }];
+    }
+    if (arg.type === "pair") {
+      const node = arg.childForFieldName("value") ?? arg;
+      return [{ node, part: { exceptKeys: [], isOne: true } }];
+    }
+    return spreadOf(arg)?.isDict ? passedByName(arg) : passedByPlace(arg, false);
   });
+  // No name is passed twice.
+  const keys = perArg.map((held) => held.flatMap(({ part }) => ("key" in part ? part.key : [])));
+  return perArg.flatMap((held, i) =>
+    held.map(({ node, part }): HeldPart => {
+      if (!("exceptKeys" in part)) return { node, part };
+      const others = keys.flatMap((k, j) => (j === i ? [] : k));
+      return {
+        node,
+        part: { ...part, exceptKeys: [BLOCK_KEY, ...part.exceptKeys, ...others] },
+      };
+    }),
+  );
 };
 
 /** The name that a named argument reaches the receiver by, if any: not before Python's `/`. */
@@ -3722,6 +3764,9 @@ export const takenByName = (takes: readonly ValuePart[], name: string): ValuePar
     return partsMeet({ key: name }, t) ? [{ key: name }] : [];
   });
 
+/** Whether it is a single item that may have any key. */
+export const isOneOfAny = (part: ValuePart): boolean => "exceptKeys" in part && part.isOne === true;
+
 /**
  * Where in `args` are the arguments that may reach a parameter which takes `takes`, and
  * how. `isSure` is false if another may reach it instead, or this one another parameter.
@@ -3743,15 +3788,20 @@ export const argumentsTaken = (
     return [{ arg, held, taken }];
   });
   if (!takes.some((t) => "exceptKeys" in t || ("index" in t && t.isRun))) {
-    // It takes only one: a spread fills what is left.
-    const fixed = reaching.filter(
-      ({ held }) => "key" in held || ("index" in held && !held.orLater),
-    );
-    const possible = fixed.length > 0 ? fixed : reaching;
-    return possible.map(({ arg, taken }) => ({ arg, taken, isSure: possible.length === 1 }));
+    // It takes only one. What has a fixed place or a name comes before what a spread may hold.
+    const byPlace = reaching.filter(({ held }) => "index" in held && !held.orLater);
+    const byName = reaching.some(({ held }) => "key" in held)
+      ? reaching.filter(({ held }) => !("index" in held))
+      : reaching;
+    const possible = byPlace.length > 0 ? byPlace : byName;
+    return possible.map(({ arg, held, taken }) => ({
+      arg,
+      taken,
+      isSure: possible.length === 1 && !isOneOfAny(held),
+    }));
   }
   return reaching.map(({ arg, held, taken }) => {
-    if (!("index" in held && "index" in taken)) return { arg, taken, isSure: true };
+    if (!("index" in held && "index" in taken)) return { arg, taken, isSure: !isOneOfAny(held) };
     const isSure =
       taken.leaves !== undefined
         ? !hasRun
@@ -4261,7 +4311,7 @@ const emitDownwardFlowFromStart = (
           continue;
         }
         const argIdx = parts.argNodes.findIndex(
-          (a) => a.id === startNode.id || isNodeWithin(startNode, a),
+          (a) => a.id === argProbe.id || isNodeWithin(argProbe, a),
         );
         if (argIdx !== -1) {
           // Go `append(list, x)`
@@ -4360,18 +4410,24 @@ const emitDownwardFlowFromStart = (
             continue;
           }
 
-          const argNode = parts.argNodes[argIdx]!;
-          if (isFromSpread(argNode, parts)) {
+          const args = passedArguments(parts);
+          const passedIdx = args.findIndex(
+            ({ node }) => node.id === startNode.id || isNodeWithin(startNode, node),
+          );
+          const passed = args[passedIdx];
+          // It is replaced (`{"a": x, **{"a": y}}`), or only a key.
+          if (!passed) return roleForCall();
+          if (spreadOf(parts.argNodes[argIdx]!) && passed.node.id !== parts.argNodes[argIdx]!.id) {
             // An item of `...[a, b]` is passed by itself.
-            inArrayLiteral = isListedWithin(startNode, argNode);
-            inSpread = isListedWithin(startNode, argNode, SPREAD_NODE_TYPES);
+            inArrayLiteral = isListedWithin(startNode, passed.node);
+            inSpread = isListedWithin(startNode, passed.node, SPREAD_NODE_TYPES);
           }
-          const kw = extractKeywordArgParts(argNode);
-          // A named argument's name (`b: x`) is no key of the value.
+          const keywordName =
+            "key" in passed.part && passed.part.key !== BLOCK_KEY ? passed.part.key : undefined;
           const packedKey =
-            kw.valueNode.id === startNode.id
+            passed.node.id === startNode.id
               ? undefined
-              : extractObjectPackingKey(startNode, kw.valueNode);
+              : extractObjectPackingKey(startNode, passed.node);
           const resolvedMember = packedKey ?? effectiveMemberName;
           const qualifier = qualifierForCtx();
           const owner = resolveCalleeOwner(parts, rootNode, scopeTree);
@@ -4387,9 +4443,9 @@ const emitDownwardFlowFromStart = (
             calleeColumn: parts.calleeIdentNode.startPosition.column,
             calleeName: parts.calleeName,
             ...calleeOwnerFields(owner),
-            argIndex: argIdx,
-            argParts: argumentParts(parts),
-            ...(kw.keywordName ? { keywordName: kw.keywordName } : {}),
+            argIndex: passedIdx,
+            argParts: args.map((a) => a.part),
+            ...(keywordName ? { keywordName } : {}),
             ...(resolvedMember ? { memberName: resolvedMember } : {}),
             ...(carrier || inArrayLiteral ? { targetElementCarrier: true } : {}),
             callReturnTo: findCallReturnToContext(parent, occLine, occCol, parts.calleeName),
@@ -6923,14 +6979,12 @@ export const findVerifiedCallSites = (
                 : singleLineSnippet(unwrappedRecv.text, 64);
           }
         }
-        const argParts = argumentParts(parts);
-        const args: VerifiedCallSiteArg[] = parts.argNodes.map((argNode, index) => {
-          const kw = extractKeywordArgParts(argNode);
-          // No one name stands for `**{k: x}`, whose keys can't be read.
-          const spread = unwrapExpr(spreadOf(argNode)?.namedChildren[0] ?? null);
+        const args = passedArguments(parts).map(({ node: value, part }): VerifiedCallSiteArg => {
+          // No one name stands for `*{"k": x}`, which passes the keys.
+          const spread = spreadOf(value)?.value;
           const identNode =
-            spread && DICT_LITERAL_TYPES.has(spread.type) ? null : pickArgIdentNode(kw.valueNode);
-          const unwrappedVal = unwrapExpr(kw.valueNode);
+            spread && DICT_LITERAL_TYPES.has(spread.type) ? null : pickArgIdentNode(value);
+          const unwrappedVal = unwrapExpr(value);
           let objectProps: VerifiedCallSiteObjectProp[] | undefined;
           if (unwrappedVal && OBJECT_LITERAL_TYPES.has(unwrappedVal.type)) {
             objectProps = [];
@@ -6998,11 +7052,10 @@ export const findVerifiedCallSites = (
             }
           }
           return {
-            part: argParts[index]!,
-            ...(kw.keywordName ? { keywordName: kw.keywordName } : {}),
-            expression: singleLineSnippet(argNode.text, 64),
-            line: kw.valueNode.startPosition.row + 1,
-            column: kw.valueNode.startPosition.column,
+            part,
+            expression: singleLineSnippet(value.text, 64),
+            line: value.startPosition.row + 1,
+            column: value.startPosition.column,
             ...(identNode
               ? {
                   identName: identNode.text.trim(),
