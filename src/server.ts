@@ -6221,11 +6221,28 @@ export const startServer = async ({
     ) {
       throw new BadRequest(`${label} has invalid line, column, or calleeName`);
     }
+    const callLine = "callLine" in parsed ? parsed.callLine : undefined;
+    const callColumn = "callColumn" in parsed ? parsed.callColumn : undefined;
+    if (
+      (callLine !== undefined || callColumn !== undefined) &&
+      (typeof callLine !== "number" ||
+        !Number.isInteger(callLine) ||
+        callLine < 1 ||
+        callLine > MAX_LINE_NUMBER ||
+        typeof callColumn !== "number" ||
+        !Number.isInteger(callColumn) ||
+        callColumn < 0)
+    ) {
+      throw new BadRequest(`${label} has invalid callLine or callColumn`);
+    }
     return {
       path: retPath,
       line: retLine,
       column: retCol,
       calleeName: retCallee,
+      ...(typeof callLine === "number" && typeof callColumn === "number"
+        ? { callLine, callColumn }
+        : {}),
       ...(retOuter && retOuter.length > 0 ? { outerSymbol: retOuter } : {}),
     };
   };
@@ -6280,7 +6297,6 @@ export const startServer = async ({
 
     let returnTo: RabbitHoleReturnContext | undefined;
     const rawReturnToJson = url.searchParams.get("returnTo");
-    const rawReturnToPath = url.searchParams.get("returnToPath");
     if (rawReturnToJson !== null && rawReturnToJson.trim() !== "") {
       let parsed: unknown;
       try {
@@ -6289,35 +6305,6 @@ export const startServer = async ({
         throw new BadRequest("returnTo must be valid JSON");
       }
       returnTo = parseReturnContextObject(parsed, "returnTo");
-    } else if (rawReturnToPath !== null && rawReturnToPath.trim() !== "") {
-      const retPath = requireRepoPath(rawReturnToPath);
-      const rawLine = url.searchParams.get("returnToLine");
-      const rawCol = url.searchParams.get("returnToCol") ?? url.searchParams.get("returnToColumn");
-      const rawCallee =
-        url.searchParams.get("returnToCallee") ?? url.searchParams.get("returnToCalleeName");
-      const rawOuter = (
-        url.searchParams.get("returnToOuter") ?? url.searchParams.get("returnToOuterSymbol")
-      )?.trim();
-      const retLine = rawLine !== null && rawLine.trim() !== "" ? Number(rawLine) : Number.NaN;
-      const retCol = rawCol !== null && rawCol.trim() !== "" ? Number(rawCol) : Number.NaN;
-      const retCallee = rawCallee?.trim() ?? "";
-      if (
-        !Number.isInteger(retLine) ||
-        retLine < 1 ||
-        retLine > MAX_LINE_NUMBER ||
-        !Number.isInteger(retCol) ||
-        retCol < 0 ||
-        !retCallee
-      ) {
-        throw new BadRequest("returnTo query params have invalid line, column, or calleeName");
-      }
-      returnTo = {
-        path: retPath,
-        line: retLine,
-        column: retCol,
-        calleeName: retCallee,
-        ...(rawOuter && rawOuter.length > 0 ? { outerSymbol: rawOuter } : {}),
-      };
     }
 
     let returnStack: RabbitHoleReturnContext[] | undefined;

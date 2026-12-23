@@ -1326,6 +1326,8 @@ describe("RabbitHole M5 elementCarrier, returnStack, multi-hop below & Expand ch
         line: 24,
         column: 12,
         calleeName: "pushItem",
+        callLine: 24,
+        callColumn: 21,
         outerSymbol: "enqueueBatch",
       },
       {
@@ -1359,6 +1361,13 @@ describe("RabbitHole M5 elementCarrier, returnStack, multi-hop below & Expand ch
       rabbitHoleKey(fixtureRef, "unbound", {
         ...elementEdgeKeyParams,
         returnStack: [returnStack[0]!],
+      }),
+    );
+    // Two calls in one assignment return to the same name.
+    expect(rabbitHoleKey(fixtureRef, "unbound", elementEdgeKeyParams)).not.toEqual(
+      rabbitHoleKey(fixtureRef, "unbound", {
+        ...elementEdgeKeyParams,
+        returnStack: [{ ...returnStack[0]!, callColumn: 40 }, returnStack[1]!],
       }),
     );
     expect(repoRabbitHoleKey(GLOBAL_READ_SCOPE, "octo/purr", elementEdgeKeyParams)).not.toEqual(
@@ -1539,7 +1548,7 @@ describe("RabbitHole M5 elementCarrier, returnStack, multi-hop below & Expand ch
     const parsedUrl = new URL(requestedUrl, "http://localhost");
     expect(parsedUrl.searchParams.get("elementCarrier")).toBe("1");
     expect(JSON.parse(parsedUrl.searchParams.get("returnStack") ?? "[]")).toEqual(returnStack);
-    expect(parsedUrl.searchParams.get("returnToPath")).toBe("src/queue/enqueue.ts");
+    expect(JSON.parse(parsedUrl.searchParams.get("returnTo") ?? "{}")).toEqual(returnStack[0]);
   });
 
   it("shows depth-aware below indicator (1 change · 3 hops), keeps bridge in Changed/Unreviewed filters, and auto-expands multi-hop chain via Expand changed", async () => {

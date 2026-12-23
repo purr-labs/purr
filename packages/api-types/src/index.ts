@@ -4690,6 +4690,9 @@ export interface RabbitHoleReturnContext {
   line: number;
   column: number;
   calleeName: string;
+  /** Where the callee is named: which call it is, as one assignment can hold several. */
+  callLine?: number;
+  callColumn?: number;
   outerSymbol?: string;
 }
 

@@ -45,15 +45,7 @@ const rabbitHoleSearchParams = (p: RabbitHoleQueryParams): URLSearchParams => {
   if (p.keywordName !== undefined) params.set("keywordName", p.keywordName);
   if (p.elementCarrier) params.set("elementCarrier", "1");
   if (p.transferLabel !== undefined) params.set("transferLabel", p.transferLabel);
-  if (p.returnTo !== undefined) {
-    params.set("returnToPath", p.returnTo.path);
-    params.set("returnToLine", String(p.returnTo.line));
-    params.set("returnToCol", String(p.returnTo.column));
-    params.set("returnToCallee", p.returnTo.calleeName);
-    if (p.returnTo.outerSymbol !== undefined) {
-      params.set("returnToOuterSymbol", p.returnTo.outerSymbol);
-    }
-  }
+  if (p.returnTo !== undefined) params.set("returnTo", JSON.stringify(p.returnTo));
   if (p.returnStack && p.returnStack.length > 0) {
     params.set("returnStack", JSON.stringify(p.returnStack));
   }

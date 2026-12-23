@@ -422,7 +422,10 @@ const typeOf = (raw: Raw, parent: FlowNode | null, { pattern, head }: Place): st
     case "binary_expr":
       return "binary_expression";
     case "field_initializer":
-      return raw.childForFieldName("value") ? "field_initializer" : "shorthand_field_initializer";
+      if (raw.childForFieldName("value")) return "field_initializer";
+      return named(raw)[0]?.type === "spread"
+        ? "base_field_initializer"
+        : "shorthand_field_initializer";
     case "fn_item":
       return receiverOf(raw) || companionOwner(raw) ? "method_declaration" : "function_item";
     case "string":

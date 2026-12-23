@@ -664,10 +664,7 @@ void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/repos/:owner/:rep
     rtParams.set("transferLabel", helperCall.cursor.transferLabel);
   }
   if (helperCall.cursor.returnTo) {
-    rtParams.set("returnToPath", helperCall.cursor.returnTo.path);
-    rtParams.set("returnToLine", String(helperCall.cursor.returnTo.line));
-    rtParams.set("returnToCol", String(helperCall.cursor.returnTo.column));
-    rtParams.set("returnToCallee", helperCall.cursor.returnTo.calleeName);
+    rtParams.set("returnTo", JSON.stringify(helperCall.cursor.returnTo));
   }
   const helperFollowRes = await fetch(`${prUrl}/rabbit-hole?${rtParams.toString()}`);
   assert.equal(helperFollowRes.status, 200, await helperFollowRes.clone().text());
@@ -716,6 +713,13 @@ void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/repos/:owner/:rep
   );
   assert.equal(badReturnTo.status, 400);
 
+  // A call is named by both its line and its column.
+  const badCall = { path: "src/app.ts", line: 1, column: 0, calleeName: "fn", callLine: 1 };
+  const badReturnCall = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&returnTo=${encodeURIComponent(JSON.stringify(badCall))}`,
+  );
+  assert.equal(badReturnCall.status, 400);
+
   const badStackJson = await fetch(
     `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&returnStack=not-json`,
   );
@@ -737,16 +741,28 @@ void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/repos/:owner/:rep
   );
   assert.equal(badStackTooLong.status, 400);
 
-  const stack12 = Array.from({ length: 12 }, () => ({
+  const frame = {
     path: "src/app.ts",
     line: 4,
     column: 15,
     calleeName: "forwardToken",
-  }));
+    callLine: 4,
+    callColumn: 2,
+  };
+  const stack12 = Array.from({ length: 12 }, () => frame);
   const stack12Res = await fetch(
     `${prUrl}/rabbit-hole?rev=head&path=src%2Fhelper.ts&line=1&column=29&returnStack=${encodeURIComponent(JSON.stringify(stack12))}`,
   );
   assert.equal(stack12Res.status, 200);
+
+  // Every field of a frame survives the trip.
+  const outer = { ...frame, path: "src/helper.ts", outerSymbol: "tok" };
+  const nestedRes = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&returnTo=${encodeURIComponent(JSON.stringify(outer))}`,
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const nested = allEdges((await nestedRes.json()) as RabbitHolePayload, "down");
+  assert.deepEqual(nested.find((e) => e.kind === "call")?.cursor.returnStack?.[1], outer);
 
   for (const badQuery of [
     "maxCallsiteFiles=0",
@@ -1122,6 +1138,8 @@ void test("OfflineIndicator.tsx: ordered appearances, ordinalOnLine, guard/contr
     line: 11,
     column: aPluralArg.col,
     calleeName: "plural",
+    callLine: 11,
+    callColumn: 37,
     outerSymbol: "toast",
   });
 
@@ -2827,6 +2845,35 @@ void test("a trace that enters a call comes back to the part it left with", asyn
       code,
     );
   }
+  // Two calls of one function in one assignment: each comes back to its own name.
+  for (const [path, code] of [
+    [
+      "a.py",
+      "def pair(a):\n    return 0, a\ndef run(c, x, y):\n    p, q = pair(x) if c else (pair(y), 0)\n",
+    ],
+    [
+      "a.ts",
+      "function pair(a: any) {\n  return [0, a];\n}\nfunction run(c: any, x: any, y: any) {\n  const [p, q] = c ? pair(x) : [pair(y), 0];\n}\n",
+    ],
+  ] as const) {
+    const deps = makeMemoryDeps({ [path]: code });
+    const lines = code.split("\n");
+    const line = lines.findIndex((l) => l.includes("run(")) + 1;
+    for (const [arg, name] of [
+      ["x", "q"],
+      ["y", "p"],
+    ] as const) {
+      const column = lines[line - 1]!.search(new RegExp(`\\b${arg}\\b`));
+      const into = allEdges(await runStep(deps, { path, line, column, direction: "down" }), "down");
+      assert.equal(into.length, 1, `${path} ${arg}`);
+      const back = allEdges(await runStep(deps, { ...into[0]!.cursor, direction: "down" }), "down");
+      assert.deepEqual(
+        back.map((e) => e.targetSymbol?.replace("[]", "")),
+        [name],
+        `${path} ${arg}`,
+      );
+    }
+  }
 });
 
 void test("when the part isn't known, every name stays linked", async () => {
@@ -2846,8 +2893,96 @@ void test("when the part isn't known, every name stays linked", async () => {
     "a.ts",
     "function f(a: number[], b: number) {\n  return [...a, b];\n}\nfunction run() {\n  const [x, y] = f([], 1);\n}",
     [
-      ["down", ", §b: number", ["return 5 y[]"]],
+      ["down", ", §b: number", ["return 5 x", "return 5 y"]],
       ["up", "[x, §y", ["return 2 a", "return 2 b"]],
+    ],
+  );
+});
+
+void test("a spread may be empty, so what follows it can come that much earlier", async () => {
+  await assertTraces(
+    "a.ts",
+    "function f(more: number[], a: number, b: number) {\n  const [x, y] = [...more, a, b];\n}",
+    [
+      ["down", "§a: number", ["alias 2 x", "alias 2 y"]],
+      ["down", "§b: number", ["alias 2 y"]],
+      ["up", "[§x", ["element 2 more[]", "alias 2 a"]],
+      ["up", ", §y", ["element 2 more[]", "alias 2 a", "alias 2 b"]],
+    ],
+  );
+  await assertTraces("a.py", "def f(a, b, c):\n    x, *more, y = a, b, c\n", [
+    ["up", "§x, *", ["alias 2 a"]],
+    ["up", "more, §y", ["alias 2 b", "alias 2 c"]],
+    ["down", "f(§a", ["alias 2 x"]],
+    ["down", "f(a, §b", ["element 2 more[]", "alias 2 y"]],
+  ]);
+});
+
+void test("the items of a rest pattern lead back to where they were added", async () => {
+  for (const [path, code, line, column] of [
+    [
+      "a.ts",
+      "function f(a: number) {\n  const items: number[] = [];\n  items.push(a);\n  const [head, ...tail] = [...items];\n}",
+      4,
+      18,
+    ],
+    ["a.py", "def f(a):\n    items = []\n    items.append(a)\n    head, *tail = [*items]\n", 4, 11],
+  ] as const) {
+    const deps = makeMemoryDeps({ [path]: code });
+    const from = { path, line, column, elementCarrier: true };
+    const items = allEdges(await runStep(deps, { ...from, direction: "up" }), "up");
+    assert.deepEqual(
+      items.map((e) => e.targetSymbol),
+      ["items[]"],
+      path,
+    );
+    const added = allEdges(await runStep(deps, { ...items[0]!.cursor, direction: "up" }), "up");
+    assert.ok(
+      added.some((e) => e.targetLine === 3 && e.targetSymbol === "a"),
+      path,
+    );
+  }
+  // An item that is written out is one of them too.
+  const written = makeMemoryDeps({ "a.py": "def f(a, b):\n    head, *tail = a, b\n" });
+  const from = { path: "a.py", line: 2, column: 11, elementCarrier: true };
+  assert.deepEqual(
+    allEdges(await runStep(written, { ...from, direction: "up" }), "up").map(
+      (e) => `${e.kind} ${e.targetSymbol}`,
+    ),
+    ["element b"],
+  );
+});
+
+void test("a struct's base gives the fields that aren't written out", async () => {
+  for (const [path, end] of [
+    ["a.blood", ""],
+    ["a.rs", ";"],
+  ] as const) {
+    await assertTraces(
+      path,
+      `struct P { x: u64, y: u64 }\nfn f(base: P, a: u64) {\n    let P { x, y } = P { x: a, ..base }${end}\n}\n`,
+      [
+        ["down", "§base: P", ["alias 3 y"]],
+        ["down", "§a: u64)", ["alias 3 x"]],
+      ],
+    );
+  }
+  await assertTraces(
+    "a.blood",
+    "struct P { x: u64, y: u64 }\nfn f(base: P, a: u64) {\n    let P { x, y } = P { x: a, ..base }\n}\n",
+    [["up", ", §y } =", ["alias 3 base"]]],
+  );
+});
+
+void test("a key is the same key however it is spelled", async () => {
+  await assertTraces(
+    "a.ts",
+    'function f(a: number, b: number, c: number) {\n  const { x, 16: y, z } = { "\\u0078": a, 0x10: b, [k()]: c };\n}',
+    [
+      ["down", "§a: number", ["alias 2 x"]],
+      ["down", "§b: number", ["alias 2 y"]],
+      // What `k()` gives isn't known.
+      ["down", "§c: number", ["alias 2 x", "alias 2 y", "alias 2 z"]],
     ],
   );
 });

@@ -1545,14 +1545,21 @@ export const definitionPrefix = (ref: PrLocated | string, snapshotId?: string) =
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "definition", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "definition"] as const);
 
+const serializeReturnContext = (r: RabbitHoleReturnContext): string =>
+  [
+    r.path,
+    r.line,
+    r.column,
+    r.calleeName,
+    r.callLine ?? "",
+    r.callColumn ?? "",
+    r.outerSymbol ?? "",
+  ].join(":");
+
 const serializeReturnStack = (
   stack: readonly RabbitHoleReturnContext[] | undefined,
 ): string | null =>
-  stack && stack.length > 0
-    ? stack
-        .map((r) => `${r.path}:${r.line}:${r.column}:${r.calleeName}:${r.outerSymbol ?? ""}`)
-        .join("|")
-    : null;
+  stack && stack.length > 0 ? stack.map(serializeReturnContext).join("|") : null;
 
 export const rabbitHoleKey = (
   ref: PrLocated | string,
@@ -1575,9 +1582,7 @@ export const rabbitHoleKey = (
     p.keywordName ?? null,
     p.elementCarrier ?? false,
     p.transferLabel ?? null,
-    p.returnTo
-      ? `${p.returnTo.path}:${p.returnTo.line}:${p.returnTo.column}:${p.returnTo.calleeName}:${p.returnTo.outerSymbol ?? ""}`
-      : null,
+    p.returnTo ? serializeReturnContext(p.returnTo) : null,
     serializeReturnStack(p.returnStack),
     p.maxCallsiteFiles ?? null,
     p.maxCandidates ?? null,
@@ -1600,9 +1605,7 @@ export const repoRabbitHoleKey = (scope: ReadScope, repoPath: string, p: RabbitH
     p.keywordName ?? null,
     p.elementCarrier ?? false,
     p.transferLabel ?? null,
-    p.returnTo
-      ? `${p.returnTo.path}:${p.returnTo.line}:${p.returnTo.column}:${p.returnTo.calleeName}:${p.returnTo.outerSymbol ?? ""}`
-      : null,
+    p.returnTo ? serializeReturnContext(p.returnTo) : null,
     serializeReturnStack(p.returnStack),
     p.diffOid ?? "",
     repoParentParam(p.parent),

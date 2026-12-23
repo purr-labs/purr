@@ -37,8 +37,8 @@ import {
   type HighlightFlowEngineQuery,
   type HighlightFlowEngineResult,
   isCalleeType,
-  isSinglePart,
   partsMeet,
+  partTransfer,
   type VerifiedCallSite,
   type VerifiedCallSiteCapture,
 } from "./symbols/flow.ts";
@@ -1310,6 +1310,9 @@ const traceRabbitHoleInternal = async (
                   line: rawEdge.callReturnTo.line,
                   column: rawEdge.callReturnTo.column,
                   calleeName: rawEdge.callReturnTo.calleeName,
+                  ...(rawEdge.calleeLine !== undefined && rawEdge.calleeColumn !== undefined
+                    ? { callLine: rawEdge.calleeLine, callColumn: rawEdge.calleeColumn }
+                    : {}),
                   ...(rawEdge.callReturnTo.outerSymbol
                     ? { outerSymbol: rawEdge.callReturnTo.outerSymbol }
                     : {}),
@@ -1321,6 +1324,8 @@ const traceRabbitHoleInternal = async (
                 activeStack[0].line === callFrame.line &&
                 activeStack[0].column === callFrame.column &&
                 activeStack[0].calleeName === callFrame.calleeName &&
+                activeStack[0].callLine === callFrame.callLine &&
+                activeStack[0].callColumn === callFrame.callColumn &&
                 activeStack[0].outerSymbol === callFrame.outerSymbol
                   ? activeStack
                   : [callFrame, ...activeStack]
@@ -1496,17 +1501,22 @@ const traceRabbitHoleInternal = async (
       const capturesOf = (site: VerifiedCallSite): VerifiedCallSiteCapture[] =>
         site.captures.filter((cap) => partsMeet(rawEdge.resultPart, cap.part));
       // `const [x] = f()` takes the item itself out of the list `f` returns.
-      const carrierInto = (cap: VerifiedCallSiteCapture | undefined): boolean | undefined =>
-        isSinglePart(rawEdge.resultPart) && isSinglePart(cap?.part)
-          ? rawEdge.resultPartIsCarrier
-          : rawEdge.targetElementCarrier;
+      const carrierInto = (cap: VerifiedCallSiteCapture | undefined): boolean | undefined => {
+        const transfer = partTransfer(rawEdge.resultPart, cap?.part);
+        if (transfer === null) return rawEdge.targetElementCarrier;
+        return transfer === "same" ? rawEdge.resultPartIsCarrier : transfer === "packed";
+      };
       if (activeStack.length > 0) {
         const top = activeStack[0]!;
         const rest = activeStack.slice(1);
         // The frame holds the first name the call was assigned to; the part picks which it is.
+        // One assignment can call the function twice, so it's the call itself that counts.
         const site = rawEdge.resultPart
-          ? (await getCallSitesInFile(top.path, top.calleeName)).find((s) =>
-              s.captures.some((c) => c.line === top.line && c.column === top.column),
+          ? (await getCallSitesInFile(top.path, top.calleeName)).find(
+              (s) =>
+                s.callLine === top.callLine &&
+                s.callColumn === top.callColumn &&
+                s.captures.length > 0,
             )
           : undefined;
         const backTo: { line: number; column: number; capture?: VerifiedCallSiteCapture }[] = site
