@@ -1730,11 +1730,14 @@ const extractKeywordArgParts = (
     const keywordName = nameNode?.text.trim();
     return { ...(keywordName ? { keywordName } : {}), valueNode };
   }
-  // Ruby's `f(key: value)`
+  // Ruby keyword arg inside argument_list: `(pair key: ... value: ...)`
   if (argNode.type === "pair" && argNode.parent?.type === "argument_list") {
-    const keywordName = dictKey(argNode);
-    const valueNode = argNode.childForFieldName("value");
-    if (keywordName !== null && valueNode) return { keywordName, valueNode };
+    const keyNode = argNode.childForFieldName("key");
+    const valNode = argNode.childForFieldName("value");
+    if (keyNode && valNode) {
+      const keywordName = keyNode.text.trim().replace(/^:/, "").replace(/:$/, "");
+      return { keywordName, valueNode: valNode };
+    }
   }
   return { valueNode: argNode };
 };
@@ -3504,6 +3507,10 @@ const partTaken = (binding: OutlineSyntaxNode, pattern: OutlineSyntaxNode): Valu
   return null;
 };
 
+/** The value of an entry of a dictionary. Ruby's `{a:}` is `{a: a}`. */
+const entryValue = (pair: OutlineSyntaxNode): OutlineSyntaxNode =>
+  pair.childForFieldName("value") ?? pair.childForFieldName("key") ?? pair;
+
 /** The key of an entry of a dictionary, or of Ruby's `f(key: value)`; null if it can't be read. */
 const dictKey = (pair: OutlineSyntaxNode): string | null => {
   const key = pair.childForFieldName("key");
@@ -3513,32 +3520,6 @@ const dictKey = (pair: OutlineSyntaxNode): string | null => {
   // Ruby's `"b" => x` isn't `b: x`.
   if (key.type === "string" && pair.children?.some((c) => c?.type === "=>")) return null;
   return decodeJsStringLiteral(key.text.trim().replace(/^:/, "").replace(/:$/, ""));
-};
-
-/** The parts of an object written out in `fields`. */
-const partsOfFields = (
-  fields: OutlineSyntaxNode,
-  isStruct: boolean,
-  readKey: (field: OutlineSyntaxNode) => string | null,
-): HeldPart[] => {
-  const parts: HeldPart[] = [];
-  // Fields replace what a spread before them gives. `..base` comes last, and gives only the rest.
-  const keysOver: string[] = [];
-  for (const f of isStruct ? fields.namedChildren : fields.namedChildren.toReversed()) {
-    if (!f || isTrivia(f)) continue;
-    const isSpread = isSpreadLike(f);
-    const key = isSpread ? null : readKey(f);
-    const isPair = OBJECT_PAIR_TYPES.has(f.type);
-    const held = isPair ? (f.childForFieldName("value") ?? f.namedChildren.at(-1) ?? f) : f;
-    if (key === null) {
-      const exceptKeys = [...keysOver];
-      parts.push({ node: held, part: { exceptKeys, ...(isSpread ? {} : { isOne: true }) } });
-    } else {
-      parts.push({ node: held, part: { key } });
-      keysOver.push(key);
-    }
-  }
-  return isStruct ? parts : parts.toReversed();
 };
 
 /** The parts of a value written as a list or as an object, else null. */
@@ -3551,7 +3532,23 @@ const partsOfValue = (value: OutlineSyntaxNode): HeldPart[] | null => {
     : node.type === "object"
       ? node
       : null;
-  return fields ? partsOfFields(fields, isStruct, fieldKey) : null;
+  if (!fields) return null;
+  const parts: HeldPart[] = [];
+  // Fields replace what a spread before them gives. `..base` comes last, and gives only the rest.
+  const keysOver: string[] = [];
+  for (const f of isStruct ? fields.namedChildren : fields.namedChildren.toReversed()) {
+    if (!f || isTrivia(f)) continue;
+    const key = isSpreadLike(f) ? null : fieldKey(f);
+    if (key === null) {
+      parts.push({ node: f, part: { exceptKeys: [...keysOver] } });
+    } else {
+      const isPair = OBJECT_PAIR_TYPES.has(f.type);
+      const held = isPair ? (f.childForFieldName("value") ?? f.namedChildren.at(-1) ?? f) : f;
+      parts.push({ node: held, part: { key } });
+      keysOver.push(key);
+    }
+  }
+  return isStruct ? parts : parts.toReversed();
 };
 
 /** The part of `value` that `node` is written in, if `value` is written part by part. */
@@ -3631,25 +3628,27 @@ const spreadOf = (
   arg: OutlineSyntaxNode,
 ): { isDict: boolean; value: OutlineSyntaxNode | null } | null => {
   const { type, namedChildren } = arg.type === "argument" ? (arg.namedChildren[0] ?? arg) : arg;
-  return SPREAD_ARG_RE.test(type)
-    ? { isDict: /dictionary|hash/.test(type), value: unwrapExpr(namedChildren[0] ?? null) }
-    : null;
+  if (!SPREAD_ARG_RE.test(type)) return null;
+  const value = namedChildren.find((c) => c !== null && !isTrivia(c)) ?? null;
+  return { isDict: /dictionary|hash/.test(type), value: unwrapExpr(value) };
 };
 
-/** What `**dict` passes: each entry by its name if they are written out, else all as one. */
-const passedByName = (arg: OutlineSyntaxNode, keysOver: readonly string[] = []): HeldPart[] => {
-  const value = spreadOf(arg)?.value;
+/** A value passed by name. The key is null if it can't be read, or for all of a spread. */
+interface NamedEntry {
+  readonly node: OutlineSyntaxNode;
+  readonly key: string | null;
+  readonly isSpread: boolean;
+}
+
+/** What `key: value` or `**dict` passes, in order: the entries by themselves if they are written out. */
+const namedEntries = (arg: OutlineSyntaxNode): NamedEntry[] => {
+  const spread = spreadOf(arg);
+  if (!spread) return [{ node: entryValue(arg), key: dictKey(arg), isSpread: false }];
+  const { value } = spread;
   if (!value || !DICT_LITERAL_TYPES.has(value.type)) {
-    return [{ node: arg, part: { exceptKeys: keysOver } }];
+    return [{ node: arg, key: null, isSpread: true }];
   }
-  return partsOfFields(value, false, dictKey).flatMap(({ node, part }): HeldPart[] => {
-    if ("key" in part) return keysOver.includes(part.key) ? [] : [{ node, part }];
-    if (!("exceptKeys" in part)) return [];
-    const exceptKeys = [...keysOver, ...part.exceptKeys];
-    return part.isOne
-      ? [{ node, part: { exceptKeys, isOne: true } }]
-      : passedByName(node, exceptKeys);
-  });
+  return value.namedChildren.flatMap((c) => (c && !isTrivia(c) ? namedEntries(c) : []));
 };
 
 /**
@@ -3687,31 +3686,35 @@ const passedArguments = (call: CallParts): HeldPart[] => {
     if (!isRun) index++;
     return [{ node, part }];
   };
-  const perArg = call.argNodes.map((arg): HeldPart[] => {
+  const passed = call.argNodes.flatMap((arg): (HeldPart | (NamedEntry & { arg: typeof arg }))[] => {
     if (arg.type === "block_argument") return [{ node: arg, part: { key: BLOCK_KEY } }];
-    const { keywordName, valueNode } = extractKeywordArgParts(arg);
-    if (keywordName !== undefined) {
-      named++;
-      return [{ node: valueNode, part: { key: keywordName } }];
+    if (arg.type === "pair" || spreadOf(arg)?.isDict) {
+      return namedEntries(arg).map((entry) => ({ ...entry, arg }));
     }
-    if (arg.type === "pair") {
-      const node = arg.childForFieldName("value") ?? arg;
-      return [{ node, part: { exceptKeys: [], isOne: true } }];
-    }
-    return spreadOf(arg)?.isDict ? passedByName(arg) : passedByPlace(arg, false);
+    const { keywordName: key, valueNode: node } = extractKeywordArgParts(arg);
+    if (key === undefined) return passedByPlace(arg, false);
+    named++;
+    return [{ node, key, isSpread: false, arg }];
   });
-  // No name is passed twice.
-  const keys = perArg.map((held) => held.flatMap(({ part }) => ("key" in part ? part.key : [])));
-  return perArg.flatMap((held, i) =>
-    held.map(({ node, part }): HeldPart => {
-      if (!("exceptKeys" in part)) return { node, part };
-      const others = keys.flatMap((k, j) => (j === i ? [] : k));
-      return {
-        node,
-        part: { ...part, exceptKeys: [BLOCK_KEY, ...part.exceptKeys, ...others] },
-      };
-    }),
-  );
+  // Later entries replace earlier ones, so they are read from the last one on.
+  const keysOver: string[] = [];
+  const held = passed.toReversed().flatMap((p): HeldPart[] => {
+    if ("part" in p) return [p];
+    const { node, key, isSpread, arg } = p;
+    if (key !== null) {
+      if (keysOver.includes(key)) return [];
+      keysOver.push(key);
+      return [{ node, part: { key } }];
+    }
+    // Python refuses a name that two arguments give, whatever their order.
+    const refused =
+      arg.type === "dictionary_splat"
+        ? passed.flatMap((o) => ("part" in o || o.arg === arg ? [] : (o.key ?? [])))
+        : [];
+    const exceptKeys = [BLOCK_KEY, ...keysOver, ...refused];
+    return [{ node, part: { exceptKeys, ...(isSpread ? {} : { isOne: true }) } }];
+  });
+  return held.toReversed();
 };
 
 /** The name that a named argument reaches the receiver by, if any: not before Python's `/`. */

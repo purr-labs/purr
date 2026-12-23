@@ -3151,6 +3151,11 @@ void test("a list written out in a spread passes its items one by one", async ()
       ["up", "§b: any", ["caller 3 y"]],
     ],
   );
+  await assertTraces(
+    "a.ts",
+    "function f(a: any, b: any) {}\nfunction run(x: any, y: any) {\n  f(.../* two */ [x, y]);\n}",
+    [["up", "§b: any", ["caller 3 y"]]],
+  );
   // An empty slot takes a place.
   await assertTraces(
     "a.ts",
@@ -3390,6 +3395,14 @@ void test("entries written out in a spread go by their names", async () => {
       ["up", "a, §b", ["caller 3 y"]],
     ],
   );
+  await assertTraces(
+    "a.py",
+    'def f(a, b): pass\ndef run(d, x):\n    f(**{**d, "b": 1, **{"b": x}})\n',
+    [
+      ["down", "run(§d", ["call 1 a"]],
+      ["up", "a, §b", ["caller 3 x"]],
+    ],
+  );
   // A key in a variable may be any.
   const deps = makeMemoryDeps({
     "a.py": "def f(a=0, k=0): pass\ndef run(k, x):\n    f(**{k: x})\n",
@@ -3442,6 +3455,21 @@ void test("Ruby passes by name only to a parameter declared so", async () => {
       ["up", "**§kw", ["caller 4 y"]],
     ],
   );
+  // A later `**d` may replace what is passed before it, but not after.
+  const ruby = "def f(b: 0, **kw)\nend\ndef run(x, d)\n  f(CALL)\nend\n";
+  await assertTraces("a.rb", ruby.replace("CALL", "b: x, **d"), [
+    ["up", "§b: 0", ["caller 4 x", "caller 4 d.b"]],
+    ["down", "x, §d", ["call 1 b", "call 1 kw"]],
+  ]);
+  await assertTraces("a.rb", ruby.replace("CALL", "**d, b: x"), [
+    ["up", "§b: 0", ["caller 4 x"]],
+    ["down", "x, §d", ["call 1 kw"]],
+  ]);
+  // `a:` is short for `a: a`.
+  await assertTraces("a.rb", "def f(a: 0, b: 0, **kw)\nend\ndef run(a, b)\n  f(a:, b:)\nend\n", [
+    ["up", "f(§a: 0", ["caller 4 a"]],
+    ["up", "0, §b: 0", ["caller 4 b"]],
+  ]);
   // The key `"b"` isn't `b:`, so it is as unsure as any that can't be read.
   const deps = makeMemoryDeps({
     "a.rb": 'def f(b: 0, **kw)\nend\ndef run(y)\n  f(**{"b" => y})\n  f(**{b: y})\nend\n',
