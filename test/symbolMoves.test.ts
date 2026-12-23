@@ -3520,6 +3520,52 @@ diff --git a/src/b.rs b/src/b.rs
     changes: ["signature"],
   });
 
+  // 5b. A small Blood function moved whole is a move; the same function with another body is not
+  const moveBlood = async (movedBody: string) => {
+    const keepA = "pub const KEEP_A: u64 = 1\n";
+    const keepB = "pub const KEEP_B: u64 = 2\n";
+    const before = "pub fn Pool.key(id: str) -> str { id.trim() }";
+    const after = `pub fn Pool.key(id: str) -> str { ${movedBody} }`;
+    return detectMoves(
+      parseDiff(`diff --git a/src/a.blood b/src/a.blood
+--- a/src/a.blood
++++ b/src/a.blood
+@@ -1,2 +1,1 @@
+ pub const KEEP_A: u64 = 1
+-${before}
+diff --git a/src/b.blood b/src/b.blood
+--- a/src/b.blood
++++ b/src/b.blood
+@@ -1,1 +1,2 @@
+ pub const KEEP_B: u64 = 2
++${after}
+`),
+      PHASE_B_OPTIONS,
+      undefined,
+      new Map<string, FileOutlinePair>([
+        [
+          "src/a.blood",
+          {
+            oldOutline: await extractBlobOutline(`${keepA}${before}\n`, "blood", "blooda1"),
+            newOutline: await extractBlobOutline(keepA, "blood", "blooda2"),
+          },
+        ],
+        [
+          "src/b.blood",
+          {
+            oldOutline: await extractBlobOutline(keepB, "blood", "bloodb1"),
+            newOutline: await extractBlobOutline(`${keepB}${after}\n`, "blood", "bloodb2"),
+          },
+        ],
+      ]),
+    ).moves;
+  };
+  const bloodMoves = await moveBlood("id.trim()");
+  assert.equal(bloodMoves.length, 1);
+  assert.equal(bloodMoves[0]!.kind, "exact");
+  assert.equal(bloodMoves[0]!.symbol?.newName, "(Pool) key");
+  assert.equal((await moveBlood("other(id, 7)")).length, 0);
+
   // 6. Renamed small function below the floor -> 0 moves
   const renamedSmallDiff = `diff --git a/src/a.ts b/src/a.ts
 --- a/src/a.ts

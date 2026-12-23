@@ -1461,6 +1461,239 @@ void test("Multi-frame returnStack (3+ levels) unwinds A -> B -> C -> B -> A wit
   assert.ok(stepBackA.appearances.some((a) => a.line === 10 && a.role === "arg"));
 });
 
+void test("Blood: down & up across files, method receivers of any name, and fields", async () => {
+  const deps = makeMemoryDeps({
+    "clean.blood": [
+      "namespace app",
+      "pub fn app.sanitize(raw: str) -> str { raw }",
+      "pub fn unrelated(raw: str) -> str { raw }",
+    ].join("\n"),
+    "server.blood": [
+      "namespace app",
+      "pub struct Server { token: str }",
+      "pub fn Server.set_token(mut s: Server, input: str) {",
+      "    let clean = app.sanitize(input)",
+      "    s.token = clean",
+      "}",
+      "pub fn Server.use_token(srv: Server) -> str { srv.token }",
+      "pub fn main(input: str) {",
+      "    let server = Server { token: input }",
+      "    server.set_token(input)",
+      "}",
+    ].join("\n"),
+  });
+  const down = await runStep(deps, {
+    path: "server.blood",
+    line: 3,
+    column: "pub fn Server.set_token(mut s: Server, ".length,
+    direction: "down",
+  });
+  assert.equal(down.binding.displayName, "input");
+  assert.deepEqual(
+    down.appearances.map((a) => [a.line, a.role]),
+    [
+      [3, "def"],
+      [4, "arg"],
+    ],
+    "main's own `input` is another variable",
+  );
+  const call = allEdges(down, "down").find((e) => e.kind === "call");
+  assert.ok(call);
+  assert.equal(call.targetPath, "clean.blood");
+  assert.equal(call.targetSymbol, "raw");
+  const callee = await runStep(deps, { ...call.cursor, direction: "down" });
+  assert.deepEqual(
+    callee.appearances.map((a) => a.line),
+    [2, 2],
+  );
+
+  // The receiver takes no argument slot: `server.set_token(input)` passes `input` to `input`.
+  const caller = allEdges(down, "up").find((e) => e.kind === "caller");
+  assert.ok(caller, "expected the call in main");
+  assert.equal(caller.targetLine, 10);
+  assert.equal(caller.targetSymbol, "input");
+
+  // `s.token` and `srv.token` are one field of `Server`.
+  const clean = await runStep(deps, {
+    path: "server.blood",
+    line: 4,
+    column: 8,
+    direction: "down",
+  });
+  const field = allEdges(clean, "down").find((e) => e.kind === "field");
+  assert.ok(field);
+  const token = await runStep(deps, { ...field.cursor, direction: "down" });
+  assert.deepEqual(
+    token.appearances.map((a) => [a.line, a.role]),
+    [
+      [5, "write"],
+      [7, "return"],
+    ],
+  );
+});
+
+void test("Blood: patterns, interpolated strings, results and test bodies", async () => {
+  const lines = [
+    "fn report(k: u64) -> str {",
+    "    let (a, b) = pair(k)",
+    '    let msg = "k=$a and ${b}"',
+    "    match find(k) { .Some(hit) => use(hit), .None => stop() }",
+    "    if k > 9 { return msg }",
+    "    render(msg)",
+    "}",
+    "fn notify(msg: str) {",
+    "    render(msg)",
+    "}",
+    'test "one" { let z = 1; use(z) }',
+    'test "two" { let z = 2; use(z) }',
+  ];
+  const deps = makeMemoryDeps({ "a.blood": lines.join("\n") });
+  const rolesOf = async (line: number, text: string): Promise<[number, string][]> => {
+    const column = lines[line - 1]!.indexOf(text);
+    const step = await runStep(deps, { path: "a.blood", line, column, direction: "down" });
+    return step.appearances.map((a) => [a.line, a.role]);
+  };
+
+  const a = await rolesOf(2, "a,");
+  assert.deepEqual(a[0], [2, "def"]);
+  assert.deepEqual(
+    a.map(([line]) => line),
+    [2, 3],
+  );
+  const b = await rolesOf(2, "b)");
+  assert.deepEqual(
+    b.map(([line]) => line),
+    [2, 3],
+  );
+  // `.Some(hit)` binds `hit`; it doesn't pass it to a function called `Some`.
+  assert.deepEqual((await rolesOf(4, "hit)"))[0], [4, "read"]);
+  // Only a function that returns something ends in its result.
+  const returnsAt = async (line: number) => {
+    const res = await sharedEngine.flow(lines.join("\n"), "blood", { mode: "returns", line });
+    return res?.mode === "returns" ? res.returns.map((r) => r.line) : null;
+  };
+  assert.deepEqual(await returnsAt(1), [5, 6]);
+  assert.deepEqual(await returnsAt(8), []);
+  // Each test body is a scope of its own.
+  assert.deepEqual(await rolesOf(12, "z ="), [
+    [12, "def"],
+    [12, "arg"],
+  ]);
+});
+
+void test("Blood: owners, field labels, comments and parentheses give no false links", async () => {
+  // `§` marks the name to trace.
+  const trace = async (
+    direction: RabbitHoleDirection,
+    marked: readonly string[],
+  ): Promise<{ payload: RabbitHolePayload; edges: [string, number, string | undefined][] }> => {
+    const row = marked.findIndex((l) => l.includes("§"));
+    const deps = makeMemoryDeps({ "a.blood": marked.join("\n").replace("§", "") });
+    const payload = await runStep(deps, {
+      path: "a.blood",
+      line: row + 1,
+      column: marked[row]!.indexOf("§"),
+      direction,
+    });
+    return {
+      payload,
+      edges: allEdges(payload, direction).map((e) => [e.kind, e.targetLine, e.targetSymbol]),
+    };
+  };
+
+  // `A.new` and `B.new` are two functions, as `A::new` and `B::new` are in Rust.
+  const owners = [
+    "struct A { val: u64 }",
+    "struct B { val: u64 }",
+    "fn A.new(§n: u64) -> A { A { val: n } }",
+    "fn B.new(m: u64) -> B { B { val: m } }",
+    "fn demo(x: u64, y: u64) {",
+    "    let a = A.new(x)",
+    "    let b = B.new(y)",
+    "}",
+  ];
+  assert.deepEqual((await trace("up", owners)).edges, [["caller", 6, "x"]]);
+  assert.deepEqual((await trace("down", owners)).edges, [["return", 6, "a"]]);
+
+  // `Event.Row(y)` makes an event; it doesn't call `Row.new`.
+  const variant = [
+    "enum Event { Row(u64) }",
+    "fn Row.new(§n: u64) -> Row { Row { v: n } }",
+    "fn demo(x: u64, y: u64) {",
+    "    let a = Row.new(x)",
+    "    let b = Event.Row(y)",
+    "}",
+  ];
+  assert.deepEqual((await trace("up", variant)).edges, [["caller", 4, "x"]]);
+  assert.deepEqual((await trace("down", variant)).edges, [["return", 4, "a"]]);
+
+  // Another namespace's `Map` is an ordinary first argument, not the receiver.
+  const foreign = [
+    "fn alpha.Map.convert(src: beta.Map, §by: u64) -> u64 { src.n * by }",
+    "fn demo(data: beta.Map, factor: u64) {",
+    "    alpha.Map.convert(data, factor)",
+    "}",
+  ];
+  assert.deepEqual((await trace("up", foreign)).edges, [["caller", 3, "factor"]]);
+  // The type may be written shorter or longer than the owner.
+  for (const type of ["Map", "std.Map<u64>", "view a.std.Map"]) {
+    const own = [
+      `fn std.Map.grow(m: ${type}, §by: u64) {}`,
+      "fn demo(m: Map, k: u64) {",
+      "    m.grow(k)",
+      "}",
+    ];
+    assert.deepEqual((await trace("up", own)).edges, [["caller", 3, "k"]], type);
+  }
+
+  // The label `x:` isn't the parameter `x`; the shorthand `x` is.
+  const labels = await trace("down", [
+    "fn demo(§x: u64) {",
+    "    let p = Pair { x: 42, y: 1 }",
+    "    let q = Pair { x, y: 1 }",
+    "}",
+  ]);
+  assert.deepEqual(
+    labels.payload.appearances.map((a) => a.line),
+    [1, 3],
+  );
+
+  // A comment may split a path.
+  const split = await trace("down", [
+    "struct Server { token: str }",
+    "fn Server.set(mut s: Server, v: str) {",
+    "    s.§token = v",
+    "}",
+    "fn Server.read(srv: Server) -> str {",
+    "    srv // the server",
+    "        .token",
+    "}",
+  ]);
+  assert.deepEqual(
+    split.payload.appearances.map((a) => [a.line, a.role]),
+    [
+      [3, "write"],
+      [7, "return"],
+    ],
+  );
+
+  // `(x)` is `x`; `(x, 1)` is a tuple holding it.
+  const group = await trace("down", ["fn f(§x: u64) {", "    let a = (x)", "    use(a)", "}"]);
+  assert.deepEqual(group.edges, [["alias", 2, "a"]]);
+  const noted = await trace("up", [
+    "fn id(n: u64) -> u64 {",
+    "    ( // keep",
+    "        n)",
+    "}",
+    "fn demo() {",
+    "    let §z = id(1)",
+    "}",
+  ]);
+  assert.deepEqual(noted.edges, [["return", 3, "n"]]);
+  const tuple = await trace("down", ["fn f(§x: u64) {", "    let a = (x, 1)", "    use(a)", "}"]);
+  assert.deepEqual(tuple.edges, [["element", 2, "a[]"]]);
+});
+
 void test("Collection, iterator, & higher-order callback element flow across TS, Python, Go, and Rust", async () => {
   const files: Record<string, string> = {
     "src/collections.ts": [

@@ -278,11 +278,12 @@ void test("GET .../highlight and POST .../highlight/bulk: any-rev validation, re
         { language: "python", text: "def f():\n    return 2\n" },
         { language: "unknown", text: "some plain text\n" },
         { language: "ts", text: oversizedSnippet },
+        { language: "blood", text: "fn probe() needs { Clock } {}\n" },
       ],
     });
     assert.equal(snipRes.status, 200, await snipRes.clone().text());
     const snipPayload = await json<HighlightSnippetsPayload>(snipRes);
-    assert.equal(snipPayload.snippets.length, 4);
+    assert.equal(snipPayload.snippets.length, 5);
     assert.equal(snipPayload.snippets[0]?.status, "ok");
     if (snipPayload.snippets[0]?.status === "ok") {
       assert.equal(snipPayload.snippets[0].lines.length, 1);
@@ -295,6 +296,13 @@ void test("GET .../highlight and POST .../highlight/bulk: any-rev validation, re
     }
     assert.deepEqual(snipPayload.snippets[2], { status: "plain" });
     assert.deepEqual(snipPayload.snippets[3], { status: "plain" });
+    assert.equal(snipPayload.snippets[4]?.status, "ok");
+    if (snipPayload.snippets[4]?.status === "ok") {
+      assert.match(
+        snipPayload.snippets[4].lines[0] ?? "",
+        /<span class="hl-fn">probe<\/span>\(\) <span class="hl-keyword">needs<\/span>/,
+      );
+    }
 
     // Count limit: > MAX_HIGHLIGHT_SNIPPETS (40) -> 400
     const tooMany = Array.from({ length: MAX_HIGHLIGHT_SNIPPETS + 1 }, () => ({

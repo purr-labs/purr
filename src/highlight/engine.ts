@@ -33,6 +33,7 @@ import {
   type HighlightFlowEngineQuery,
   type HighlightFlowEngineResult,
 } from "../symbols/flow.ts";
+import { flowTreeFor } from "../symbols/flowTrees/index.ts";
 import { outlineQueryForGrammar } from "../symbols/queries.ts";
 import {
   buildScopeTree,
@@ -1371,22 +1372,23 @@ export const createEngine = ({
       const unit = await acquireParsedUnit(text, language, grammarId, hostGrammar);
       if (!unit) return null;
       try {
+        const root = flowTreeFor(grammarId, unit.tree.rootNode);
         if (query.mode === "callsites") {
           return {
             mode: "callsites",
-            callsites: findVerifiedCallSites(unit.tree.rootNode, unit.input, query.targetName),
+            callsites: findVerifiedCallSites(root, unit.input, query.targetName),
           };
         }
         if (query.mode === "returns") {
           return {
             mode: "returns",
-            returns: findFunctionReturns(unit.tree.rootNode, unit.input, query.line),
+            returns: findFunctionReturns(root, unit.input, query.line),
           };
         }
         const scopeTree = ensureScopeTree(unit, language, hostGrammar);
         return {
           mode: "slice",
-          slice: sliceFlowInAst(unit.tree.rootNode, unit.input, scopeTree, {
+          slice: sliceFlowInAst(root, unit.input, scopeTree, {
             line: query.line,
             column: query.column,
             ...(query.direction !== undefined ? { direction: query.direction } : {}),

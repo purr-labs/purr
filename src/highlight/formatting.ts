@@ -14,7 +14,7 @@ export const FORMATTING_VERSION = "v10";
  * Expected SHA-256 hash of `src/highlight/formatting.ts` (excluding this constant's own declaration line).
  */
 export const FORMATTING_SOURCE_HASH =
-  "9e722dcf927ff39c872512f3ed80d935340a4b5521eb150485b5a69350e5f25e";
+  "45afb46712c9d475219867f6b376c58d33cac6886ea7bdf61e66cd52e2424149";
 
 export type FormattingGrammarId =
   | "typescript"
@@ -169,7 +169,7 @@ const C_CPP_REJECT_RULES: FormattingRejectRules = {
  * - Rust: the grammar accepts invalid trailing commas (`..base,`, `(a)` vs
  *   `(a,)` patterns), and macro token trees have arbitrary meaning;
  * - Ruby: `x + 1` vs `x +1` have the same AST but different meaning;
- * - Kotlin: newline-significant statements.
+ * - Kotlin and Blood: newline-significant statements.
  */
 export const FORMATTING_GRAMMARS: Record<FormattingGrammarId, FormattingGrammarEntry> = {
   typescript: {

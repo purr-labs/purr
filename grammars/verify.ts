@@ -388,6 +388,7 @@ const CANONICAL_LANG: Record<string, string> = {
   go: "go",
   rust: "rust",
   rs: "rust",
+  blood: "blood",
   java: "java",
   kotlin: "kotlin",
   kt: "kotlin",
@@ -677,6 +678,18 @@ pub fn is_empty(c: &Commit<'_>) -> bool {
     c.additions == 0
 }
 `,
+  blood: `namespace app.purr
+
+/// One commit in a pull request.
+pub struct Commit {
+    oid: str,
+    additions: u32,
+}
+
+pub fn is_empty(c: view Commit) -> bool {
+    c.additions == 0
+}
+`,
   java: `package app.purr;
 
 public class DiffSummary {
@@ -920,6 +933,12 @@ export const EXPECTED_CAPTURES: Record<string, ReadonlyArray<readonly [string, s
     ["keyword", "struct"],
     ["type", "Commit"],
     ["type.builtin", "u32"],
+  ],
+  blood: [
+    ["keyword", "namespace"],
+    ["type.builtin", "u32"],
+    ["function", "is_empty"],
+    ["property", "additions"],
   ],
   java: [
     ["keyword", "package"],

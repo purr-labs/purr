@@ -2,6 +2,7 @@ import { languageForFence, type RoleClass } from "@purr/highlight";
 
 export const GRAMMAR_IDS = [
   "bash",
+  "blood",
   "c",
   "cpp",
   "csharp",
@@ -38,6 +39,7 @@ export type GrammarId = (typeof GRAMMAR_IDS)[number];
 /** Maps each purr language name (as returned by `languageFor`) to its grammar id. */
 export const LANGUAGE_GRAMMARS: Record<string, GrammarId> = {
   bash: "bash",
+  blood: "blood",
   c: "c",
   cpp: "cpp",
   csharp: "csharp",
@@ -120,6 +122,7 @@ export const CAPTURE_ROLES: Record<string, RoleClass> = {
   // Types, constructors, namespaces, modules
   type: "hl-type",
   constructor: "hl-type",
+  variant: "hl-type",
   namespace: "hl-type",
   module: "hl-type",
 
@@ -143,6 +146,7 @@ export const CAPTURE_ROLES: Record<string, RoleClass> = {
 
   // Built-ins & symbols
   "variable.builtin": "hl-builtin",
+  "variable.special": "hl-builtin",
   "type.builtin": "hl-builtin",
   "function.builtin": "hl-builtin",
   "function.method.builtin": "hl-builtin",
@@ -470,4 +474,4 @@ export const MAX_HIGHLIGHT_LINE = 2000;
 export const MAX_HIGHLIGHT_CHARS = 2_000_000;
 
 /** Changes whenever the output could change: part of every cache key. */
-export const HIGHLIGHTER_VERSION = "ts-0.27.2-grammars-0.2.0-roles-4";
+export const HIGHLIGHTER_VERSION = "ts-0.27.2-grammars-0.3.0-roles-4";
