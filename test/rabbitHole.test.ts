@@ -3036,6 +3036,26 @@ void test("items on lines of their own each have a place, with or without commas
   );
 });
 
+void test("an attribute on an item takes no place of its own", async () => {
+  await assertTraces(
+    "a.rs",
+    "fn f(a: i32, b: i32) {\n    let (x, y) = (#[allow(unused)] a, b);\n}",
+    [
+      ["down", "§a: i32", ["alias 2 x"]],
+      ["down", "§b: i32", ["alias 2 y"]],
+      ["up", "x, §y", ["alias 2 b"]],
+    ],
+  );
+  await assertTraces(
+    "a.rs",
+    "fn f(a: i32, b: i32) -> (i32, i32) {\n    (#[allow(unused)] a, b)\n}\nfn run() {\n    let (x, y) = f(1, 2);\n}",
+    [
+      ["down", "§b: i32", ["return 5 y"]],
+      ["up", "x, §y", ["return 2 b"]],
+    ],
+  );
+});
+
 void test("a line continued with a backslash holds no value", async () => {
   await assertTraces("a.py", "def f(a, b):\n    x, y = a, \\\n        b\n", [
     ["down", "f(a, §b", ["alias 2 y"]],
