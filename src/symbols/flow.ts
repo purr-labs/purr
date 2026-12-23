@@ -10,6 +10,7 @@ import {
   decodeJsStringLiteral,
   hasAnonymousChild,
   nodeEndLine,
+  normalizeJsNumberLiteral,
   unwrapSyntaxExpression,
 } from "./identifiers.ts";
 import type { OutlineSyntaxNode } from "./extract.ts";
@@ -33,6 +34,17 @@ export interface FlowSliceQuery {
   readonly elementCarrier?: boolean;
   readonly hasBlankedLines?: boolean;
 }
+
+/**
+ * One part of a value made of several: `b` in `return a, b` is at index 1, and `y`
+ * in `{ y: b }` at key "y". `isRun` and `exceptKeys` are what a spread or a rest
+ * pattern stands for: any number of items, even none. So all that is known of an item
+ * after one is the first index it can have, and `orLater` says so.
+ */
+export type ValuePart =
+  | { readonly index: number; readonly orLater?: boolean; readonly isRun?: boolean }
+  | { readonly key: string }
+  | { readonly exceptKeys: readonly string[] };
 
 export interface FlowRawEdge {
   readonly kind: RabbitHoleEdgeKind;
@@ -68,6 +80,10 @@ export interface FlowRawEdge {
   readonly targetMemberName?: string;
   readonly targetEnclosingStartLine?: number;
   readonly returnOrigin?: FlowReturnOrigin;
+  /** The part of the result that is returned (`down`) or taken from it (`up`). */
+  readonly resultPart?: ValuePart;
+  /** Whether that part is itself a list holding the traced value. */
+  readonly resultPartIsCarrier?: boolean;
   readonly paramOrigin?: FlowParamOrigin;
   readonly importOrigin?: {
     readonly localName: string;
@@ -157,6 +173,8 @@ export interface VerifiedCallSiteCapture {
   readonly name: string;
   readonly line: number;
   readonly column: number;
+  /** The part of the result it takes, if not all of it. */
+  readonly part?: ValuePart;
   readonly memberName?: string;
 }
 
@@ -190,6 +208,10 @@ export interface FunctionReturnEntry {
   readonly line: number;
   readonly column: number;
   readonly expression: string;
+  /** Its place among a signature's named results. */
+  readonly part?: ValuePart;
+  /** Each part on its own, when the result is written part by part. */
+  readonly parts?: readonly FunctionReturnEntry[];
   readonly identName?: string;
   readonly identLine?: number;
   readonly identColumn?: number;
@@ -1303,7 +1325,7 @@ const declaredReceiver = (fnNode: OutlineSyntaxNode): OutlineSyntaxNode | null =
   // Without a receiver of its own, only a first parameter can be one.
   const first =
     receiverVar === undefined
-      ? container?.namedChildren.find((c) => c !== null && !c.type.includes("comment"))
+      ? container?.namedChildren.find((c) => c !== null && !isTrivia(c))
       : container;
   return first ? find(first) : null;
 };
@@ -1338,17 +1360,13 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
     ? paramsContainer.namedChildren.filter((c): c is OutlineSyntaxNode => c !== null)
     : [paramsContainer];
 
-  const classParam = isPythonClassMethod(fnNode)
-    ? rawNodes.find((n) => !n.type.includes("comment"))
-    : undefined;
+  const classParam = isPythonClassMethod(fnNode) ? rawNodes.find((n) => !isTrivia(n)) : undefined;
   const result: ExtractedParam[] = [];
   let idx = 0;
 
   for (const rawNode of rawNodes) {
     if (
-      rawNode.type === "comment" ||
-      rawNode.type === "line_comment" ||
-      rawNode.type === "block_comment" ||
+      isTrivia(rawNode) ||
       rawNode.type === "positional_separator" ||
       rawNode.type === "keyword_separator"
     ) {
@@ -1605,9 +1623,7 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   const argNodes: OutlineSyntaxNode[] = [];
   if (argsContainer) {
     for (const c of argsContainer.namedChildren) {
-      if (!c) continue;
-      if (c.type === "comment" || c.type === "line_comment" || c.type === "block_comment") continue;
-      argNodes.push(c);
+      if (c && !isTrivia(c)) argNodes.push(c);
     }
   }
 
@@ -2491,7 +2507,7 @@ const isDeclaredElsewhere = (
   let head = written;
   let isQualified = false;
   while (!IDENT_LEAF_TYPES.has(head.type)) {
-    const inner = head.namedChildren.find((c) => c !== null && !c.type.includes("comment"));
+    const inner = head.namedChildren.find((c) => c !== null && !isTrivia(c));
     // `crate`, `self` and `super` start a path in this file.
     if (!inner) return false;
     isQualified ||= isPathNode(head);
@@ -2924,8 +2940,12 @@ const extractObjectPackingKey = (
   return undefined;
 };
 
+/** What may stand between any two nodes: a comment, or Python's `\` before a new line. */
+const isTrivia = (node: OutlineSyntaxNode): boolean =>
+  node.type.includes("comment") || node.type === "line_continuation";
+
 const lastCodeChild = (block: OutlineSyntaxNode): OutlineSyntaxNode | null =>
-  block.namedChildren.findLast((c) => c !== null && !c.type.includes("comment")) ?? null;
+  block.namedChildren.findLast((c) => c !== null && !isTrivia(c)) ?? null;
 
 /** Expressions whose value is that of the branch taken. */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
@@ -2963,9 +2983,7 @@ const MATCH_ARM_VALUE_FIELDS: Readonly<Record<string, string>> = {
 const possibleValues = (expr: OutlineSyntaxNode): OutlineSyntaxNode[] => {
   const node = unwrapExpr(expr) ?? expr;
   if (RETURN_NODE_TYPES.has(node.type)) return [];
-  const code = node.namedChildren.filter(
-    (c): c is OutlineSyntaxNode => c !== null && !c.type.includes("comment"),
-  );
+  const code = node.namedChildren.filter((c): c is OutlineSyntaxNode => c !== null && !isTrivia(c));
   // Go wraps even one returned value in a list.
   if (node.type === "expression_list" && code.length === 1) return possibleValues(code[0]!);
   if (node.type === "block" || node.type === "else_clause") {
@@ -2999,13 +3017,15 @@ const suppliesValue = (expr: OutlineSyntaxNode, node: OutlineSyntaxNode): boolea
 
 const returnedExpr = (statement: OutlineSyntaxNode): OutlineSyntaxNode | null =>
   statement.childForFieldName("argument") ??
-  statement.namedChildren.find((c) => c !== null && !c.type.includes("comment")) ??
+  statement.namedChildren.find((c) => c !== null && !isTrivia(c)) ??
   null;
 
 interface FunctionResult {
   readonly value: OutlineSyntaxNode;
   /** The `return`, or the last expression, it is part of. */
   readonly statement: OutlineSyntaxNode;
+  /** Its place among a signature's named results. */
+  readonly part?: ValuePart;
 }
 
 /** Every expression a function may return, in source order. */
@@ -3043,11 +3063,12 @@ const functionResults = (fnNode: OutlineSyntaxNode): FunctionResult[] => {
   // Go's bare `return` returns the results named in the signature.
   const signature = hasBareReturn ? fnNode.childForFieldName("result") : null;
   if (signature?.type === "parameter_list") {
+    let index = 0;
     for (const p of signature.namedChildren) {
       const type = p?.childForFieldName("type");
       for (const c of p?.childForFieldName("name") ? p.namedChildren : []) {
         if (c && c.id !== type?.id && IDENT_LEAF_TYPES.has(c.type)) {
-          results.push({ value: c, statement: c });
+          results.push({ value: c, statement: c, part: { index: index++ } });
         }
       }
     }
@@ -3163,7 +3184,7 @@ const isSingleReturnBranch = (branchNode: OutlineSyntaxNode | null): boolean => 
   if (RETURN_NODE_TYPES.has(branchNode.type)) return true;
   if (BLOCK_SCOPE_TYPES.has(branchNode.type)) {
     const named = branchNode.namedChildren.filter(
-      (c): c is OutlineSyntaxNode => c !== null && !c.type.includes("comment"),
+      (c): c is OutlineSyntaxNode => c !== null && !isTrivia(c),
     );
     return named.length === 1 && RETURN_NODE_TYPES.has(named[0]!.type);
   }
@@ -3311,6 +3332,233 @@ const inspectGuardContext = (effectiveOcc: OutlineSyntaxNode): GuardContext | nu
   return null;
 };
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const LISTED_PATTERN_TYPES: ReadonlySet<string> = new Set([
+  "array_pattern",
+  "tuple_pattern",
+  "list_pattern",
+  "pattern_list",
+  "expression_list",
+  "left_assignment_list",
+  "list_literal",
+  "tuple_expression",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const LISTED_VALUE_TYPES: ReadonlySet<string> = new Set([
+  "array",
+  "list",
+  "tuple",
+  "tuple_expression",
+  "array_expression",
+  "array_creation_expression",
+  "expression_list",
+  "argument_list",
+]);
+
+interface HeldPart {
+  readonly part: ValuePart;
+  readonly node: OutlineSyntaxNode;
+}
+
+const isSpreadLike = (node: OutlineSyntaxNode): boolean =>
+  /spread|splat|^rest_|^remaining_|^base_field/.test(node.type) ||
+  // Rust's `rest @ ..`
+  (node.type === "captured_pattern" &&
+    node.namedChildren.some((c) => c?.type === "remaining_field_pattern"));
+
+/**
+ * The items of a list, each with its part. An empty slot (`[, y]`) takes a place too.
+ * Items are counted, not commas: Blood also separates them by new lines.
+ */
+const listedItems = (list: OutlineSyntaxNode): HeldPart[] | null => {
+  const items: HeldPart[] = [];
+  let index = 0;
+  let afterRun = false;
+  let isSlotEmpty = true;
+  let hasComma = false;
+  for (const c of list.children ?? list.namedChildren) {
+    if (!c || isTrivia(c)) continue;
+    if (c.type === ",") {
+      if (isSlotEmpty) index++;
+      isSlotEmpty = true;
+      hasComma = true;
+    }
+    // Rust's `[x; 3]` repeats one value.
+    else if (c.type === ";") return null;
+    // Rust's `(#[allow(unused)] a, b)`. What `#[cfg(…)]` is on may not be there at all.
+    else if (c.type === "attribute_item") {
+      if (/\bcfg/.test(c.text)) return null;
+    } else if (c.isNamed !== false) {
+      // PHP's `['k' => $v]` goes by key.
+      if (c.children?.some((k) => k?.type === "=>")) return null;
+      const isRun = isSpreadLike(c);
+      afterRun ||= isRun;
+      items.push({
+        node: c,
+        part: { index, ...(afterRun ? { orLater: true } : {}), ...(isRun ? { isRun } : {}) },
+      });
+      if (!isRun) index++;
+      isSlotEmpty = false;
+    }
+  }
+  // Go wraps even one value in an `expression_list`.
+  return !hasComma && /^(?:expression|argument)_list$/.test(list.type) ? null : items;
+};
+
+/** The key a field is written with, however it is spelled; null if it can't be read. */
+const fieldKey = (field: OutlineSyntaxNode): string | null => {
+  const key =
+    field.childForFieldName("key") ??
+    field.childForFieldName("field") ??
+    field.childForFieldName("name") ??
+    field.childForFieldName("left") ??
+    field.namedChildren[0] ??
+    field;
+  if (key.type.startsWith("computed")) return null;
+  // Rust and Blood write a name that is also a keyword as `r#type`.
+  if (key.type.includes("identifier")) return decodeJsStringLiteral(key.text.replace(/^r#/, ""));
+  if (key.type !== "number") return decodeJsStringLiteral(key.text);
+  const number = normalizeJsNumberLiteral(key.text);
+  return Number.isNaN(Number(number)) ? null : number;
+};
+
+/** The part of the assigned value that `binding` takes in `pattern`; null for all of it, or unknown. */
+const partTaken = (binding: OutlineSyntaxNode, pattern: OutlineSyntaxNode): ValuePart | null => {
+  let node = pattern;
+  while (node.id !== binding.id) {
+    const inner = node.namedChildren.find(
+      (c) => c !== null && (c.id === binding.id || isNodeWithin(binding, c)),
+    );
+    if (!inner) return null;
+    if (OBJECT_PATTERN_TYPES.has(node.type)) {
+      if (isSpreadLike(inner)) {
+        const others = node.namedChildren.filter(
+          (c): c is OutlineSyntaxNode => c !== null && c.id !== inner.id && !isTrivia(c),
+        );
+        return { exceptKeys: others.flatMap((c) => fieldKey(c) ?? []) };
+      }
+      const key = fieldKey(inner);
+      return key === null ? null : { key };
+    }
+    const items = LISTED_PATTERN_TYPES.has(node.type) ? listedItems(node) : null;
+    if (items) return items.find((i) => i.node.id === inner.id)?.part ?? null;
+    // `Pair(x, y)` holds what `Pair` does, which isn't a list of its own.
+    if (node.type === "tuple_struct_pattern" && node.namedChildren.length > 2) return null;
+    node = inner;
+  }
+  return null;
+};
+
+/** The parts of a value written as a list or as an object, else null. */
+const partsOfValue = (value: OutlineSyntaxNode): HeldPart[] | null => {
+  const node = unwrapExpr(value) ?? value;
+  if (LISTED_VALUE_TYPES.has(node.type)) return listedItems(node);
+  const isStruct = node.type === "struct_expression";
+  const fields = isStruct
+    ? node.namedChildren.find((c) => c?.type === "field_initializer_list")
+    : node.type === "object"
+      ? node
+      : null;
+  if (!fields) return null;
+  const parts: HeldPart[] = [];
+  // Fields replace what a spread before them gives. `..base` comes last, and gives only the rest.
+  const keysOver: string[] = [];
+  for (const f of isStruct ? fields.namedChildren : fields.namedChildren.toReversed()) {
+    if (!f || isTrivia(f)) continue;
+    const key = isSpreadLike(f) ? null : fieldKey(f);
+    if (key === null) {
+      parts.push({ node: f, part: { exceptKeys: [...keysOver] } });
+    } else {
+      const isPair = OBJECT_PAIR_TYPES.has(f.type);
+      const held = isPair ? (f.childForFieldName("value") ?? f.namedChildren.at(-1) ?? f) : f;
+      parts.push({ node: held, part: { key } });
+      keysOver.push(key);
+    }
+  }
+  return isStruct ? parts : parts.toReversed();
+};
+
+/** The part of `value` that `node` is written in, if `value` is written part by part. */
+const partHolding = (value: OutlineSyntaxNode, node: OutlineSyntaxNode): HeldPart | null => {
+  for (const v of possibleValues(value)) {
+    if (v.id !== node.id && !isNodeWithin(node, v)) continue;
+    const held = partsOfValue(v)?.find((p) => p.node.id === node.id || isNodeWithin(node, p.node));
+    if (held) return held;
+  }
+  return null;
+};
+
+/** What reaches `part` of a value written part by part, else null. */
+const sourcesOfPart = (value: OutlineSyntaxNode, part: ValuePart): HeldPart[] | null => {
+  const values = possibleValues(value).map(partsOfValue);
+  // A branch that isn't written part by part (`c ? [a, b] : f()`) needs the whole.
+  if (values.length === 0 || values.some((v) => v === null)) return null;
+  return values.flatMap((v) => v ?? []).filter((h) => partsMeet(h.part, part));
+};
+
+/** Whether what is held at one part can reach what takes the other. Unknown parts always can. */
+export const partsMeet = (
+  held: ValuePart | null | undefined,
+  taken: ValuePart | null | undefined,
+): boolean => {
+  if (!held || !taken) return true;
+  if ("index" in held && "index" in taken) {
+    return (
+      held.index === taken.index ||
+      (held.orLater === true && taken.index > held.index) ||
+      (taken.orLater === true && held.index > taken.index)
+    );
+  }
+  if ("key" in held && "key" in taken) return held.key === taken.key;
+  if ("key" in held && "exceptKeys" in taken) return !taken.exceptKeys.includes(held.key);
+  if ("exceptKeys" in held && "key" in taken) return !held.exceptKeys.includes(taken.key);
+  return true;
+};
+
+/**
+ * What happens to an item between the part it is held in and the part that takes it:
+ * `x` in `[x] = [a]` gets just what was written there, in `[...x] = [a]` it gets a list
+ * around it, and in `[x] = [...items]` it is an item out of one. Null when the parts
+ * don't tell.
+ */
+export const partTransfer = (
+  held: ValuePart | null | undefined,
+  taken: ValuePart | null | undefined,
+): "same" | "packed" | "unpacked" | null => {
+  if (!held || !taken) return null;
+  if ("key" in held && "key" in taken) return "same";
+  if (!("index" in held && "index" in taken)) return null;
+  if (taken.isRun) return "packed";
+  return held.isRun ? "unpacked" : "same";
+};
+
+/** Whether `node`, written in `part`, is an item of a list there. */
+const isListedWithin = (node: OutlineSyntaxNode, part: OutlineSyntaxNode): boolean => {
+  for (let cur: OutlineSyntaxNode | null = node; cur && cur.id !== part.id; cur = cur.parent) {
+    if (cur.parent && ARRAY_LITERAL_TYPES.has(cur.parent.type)) return true;
+  }
+  return false;
+};
+
+/** Whether `call` gives all of `value`, so that a pattern takes the call's result apart. */
+const isWholeValue = (value: OutlineSyntaxNode, calleeIdent: OutlineSyntaxNode): boolean =>
+  possibleValues(value).some((v) => {
+    const awaited = v.type === "await" ? v.namedChildren[0] : v;
+    const node = unwrapExpr(awaited ?? v);
+    return (
+      node !== null &&
+      CALL_NODE_TYPES.has(node.type) &&
+      extractCalleeParts(node)?.calleeIdentNode.id === calleeIdent.id
+    );
+  });
+
+const assignedPattern = (assign: OutlineSyntaxNode): OutlineSyntaxNode | null =>
+  assign.childForFieldName("name") ??
+  assign.childForFieldName("pattern") ??
+  assign.childForFieldName("left") ??
+  assign.childForFieldName("declarator");
+
 const findCallReturnToContext = (
   callNode: OutlineSyntaxNode,
   occLine: number,
@@ -3352,19 +3600,17 @@ const findCallReturnToContext = (
       return { line: occLine, column: occCol, calleeName };
     }
     if (ASSIGN_DECL_TYPES.has(parent.type)) {
-      const lhs =
-        parent.childForFieldName("name") ??
-        parent.childForFieldName("pattern") ??
-        parent.childForFieldName("left") ??
-        parent.childForFieldName("declarator");
+      const lhs = assignedPattern(parent);
       const rhs =
         parent.childForFieldName("value") ??
         parent.childForFieldName("right") ??
         parent.namedChildren[parent.namedChildren.length - 1];
       if (lhs && rhs && (rhs.id === cur.id || isNodeWithin(cur, rhs))) {
-        const lbs = extractLhsBindings(lhs);
-        if (lbs.length > 0) {
-          const lb = lbs[0]!;
+        const held = partHolding(rhs, callNode);
+        const lb = extractLhsBindings(lhs).find((b) =>
+          partsMeet(held?.part, partTaken(b.node, lhs)),
+        );
+        if (lb) {
           return {
             line: lb.node.startPosition.row + 1,
             column: lb.node.startPosition.column,
@@ -3576,7 +3822,10 @@ const emitDownwardFlowFromStart = (
     return "arg";
   };
 
-  const emitReturnBehavior = (fnNodeForRet: OutlineSyntaxNode | null): void => {
+  const emitReturnBehavior = (
+    fnNodeForRet: OutlineSyntaxNode | null,
+    returnedValue: OutlineSyntaxNode,
+  ): void => {
     if (fnNodeForRet) {
       const mappedTargets = findAssignedMappingTargetForCallback(fnNodeForRet);
       if (mappedTargets && mappedTargets.length > 0) {
@@ -3633,6 +3882,7 @@ const emitDownwardFlowFromStart = (
     }
 
     const retOrigin = buildReturnOriginForFn(fnNodeForRet);
+    const held = options.forceControls ? null : partHolding(returnedValue, startNode);
     const qualifier = options.forceControls
       ? "controls return"
       : inTemplate
@@ -3649,6 +3899,12 @@ const emitDownwardFlowFromStart = (
       targetKind: "return_out",
       ...(carrier || inArrayLiteral ? { targetElementCarrier: true } : {}),
       ...(retOrigin ? { returnOrigin: retOrigin } : {}),
+      ...(held
+        ? {
+            resultPart: held.part,
+            resultPartIsCarrier: carrier || isListedWithin(startNode, held.node),
+          }
+        : {}),
     });
   };
 
@@ -4060,11 +4316,7 @@ const emitDownwardFlowFromStart = (
         parent.childForFieldName("value") ??
         parent.childForFieldName("right") ??
         parent.namedChildren[parent.namedChildren.length - 1];
-      const lhs =
-        parent.childForFieldName("name") ??
-        parent.childForFieldName("pattern") ??
-        parent.childForFieldName("left") ??
-        parent.childForFieldName("declarator");
+      const lhs = assignedPattern(parent);
 
       if (rhs && lhs && (rhs.id === cur.id || isNodeWithin(cur, rhs))) {
         const recvNames = getEnclosingReceiverNames(parent);
@@ -4197,9 +4449,22 @@ const emitDownwardFlowFromStart = (
               (lb) => !lb.isRest && (lb.propName ?? lb.name) === effectiveMemberName,
             );
 
+          const held = rhs ? partHolding(rhs, startNode) : null;
           for (const lb of lhsBindings) {
+            // `x, y = a, b`: each name takes its own part.
+            const taken = held ? partTaken(lb.node, lhs) : null;
+            if (!partsMeet(held?.part, taken)) continue;
+            const transfer = partTransfer(held?.part, taken);
+            const isPaired = transfer === "same";
+            const isListed =
+              isPaired && held !== null
+                ? isListedWithin(startNode, held.node)
+                : transfer === null
+                  ? inArrayLiteral
+                  : transfer === "packed";
+
             let carryRestMember = false;
-            if (effectiveMemberName && isObjPattern) {
+            if (effectiveMemberName && isObjPattern && !isPaired) {
               if (lb.isRest) {
                 if (hasExplicitDestructuredMatch) continue;
                 carryRestMember = true;
@@ -4213,7 +4478,7 @@ const emitDownwardFlowFromStart = (
             if (lbLine === focusLine && lbCol === focusCol) continue;
 
             // Unpacking array pattern (`const [first, ...rest] = items`)
-            if (startedAsCarrier && isArrPattern) {
+            if (startedAsCarrier && isArrPattern && !isPaired) {
               const restCarrier = Boolean(lb.isRest);
               edges.push({
                 kind: options.forceControls ? "controls" : "element",
@@ -4233,7 +4498,7 @@ const emitDownwardFlowFromStart = (
             }
 
             // Packing scalar into collection (`const arr = [x]` or `res := append(list, x)`)
-            if (!startedAsCarrier && (packingIntoCollection || inArrayLiteral)) {
+            if (!startedAsCarrier && (packingIntoCollection || isListed)) {
               const qualifier = qualifierForCtx();
               edges.push({
                 kind: options.forceControls ? "controls" : "element",
@@ -4276,7 +4541,7 @@ const emitDownwardFlowFromStart = (
 
             const nextMember =
               packedRhsKey ??
-              (effectiveMemberName && (!isObjPattern || carryRestMember)
+              (effectiveMemberName && (!isObjPattern || carryRestMember || isPaired)
                 ? effectiveMemberName
                 : undefined);
             const targetSym = carrier
@@ -4315,7 +4580,7 @@ const emitDownwardFlowFromStart = (
     // 3. Return statement (`return x`)
     const returned = RETURN_NODE_TYPES.has(parent.type) ? returnedExpr(parent) : null;
     if (returned && (options.forceControls || suppliesValue(returned, startNode))) {
-      emitReturnBehavior(findEnclosingFunction(parent));
+      emitReturnBehavior(findEnclosingFunction(parent), returned);
       if (options.forceControls) return "guard";
       if (isSpreadCtx()) return "spread";
       if (isDerivedCtx()) return "derived";
@@ -4330,7 +4595,7 @@ const emitDownwardFlowFromStart = (
         body.type !== "statement_block" &&
         (body.id === cur.id || isNodeWithin(cur, body))
       ) {
-        emitReturnBehavior(parent);
+        emitReturnBehavior(parent, body);
         if (options.forceControls) return "guard";
         if (isSpreadCtx()) return "spread";
         if (isDerivedCtx()) return "derived";
@@ -4339,7 +4604,7 @@ const emitDownwardFlowFromStart = (
     }
 
     if (isRustTailReturn(cur) && (options.forceControls || suppliesValue(cur, startNode))) {
-      emitReturnBehavior(findEnclosingFunction(cur));
+      emitReturnBehavior(findEnclosingFunction(cur), cur);
       if (options.forceControls) return "guard";
       if (isSpreadCtx()) return "spread";
       if (isDerivedCtx()) return "derived";
@@ -4534,6 +4799,8 @@ const collectUpwardEdgesFromRhs = (
     readonly forceElementFromValue?: boolean;
     readonly isArrayDestructured?: boolean;
     readonly isElementCarrier?: boolean;
+    /** The part of the right side that the tracked name takes. */
+    readonly part?: ValuePart | null;
   },
 ): void => {
   const { calls, fieldAccesses, idents, containerUnpackSources, appendCalls } =
@@ -4553,6 +4820,9 @@ const collectUpwardEdgesFromRhs = (
       calleeColumn: cCol,
       calleeName: call.calleeName,
       ...calleeOwnerFields(owner),
+      ...(options?.part && isWholeValue(rhsNode, call.calleeIdentNode)
+        ? { resultPart: options.part }
+        : {}),
       transferLabel: `returned into ${trackedName}`,
     });
   }
@@ -4954,8 +5224,39 @@ const buildAppearanceForOccurrence = (
         },
       });
     } else {
-      const rhs = opts.rhsOverride ?? findEnclosingAssignRhs(occ)?.rhs;
-      if (rhs) {
+      const assigned = opts.rhsOverride ? null : findEnclosingAssignRhs(occ);
+      const rhs = opts.rhsOverride ?? assigned?.rhs;
+      const pattern = assigned ? assignedPattern(assigned.assignNode) : null;
+      const part = pattern ? partTaken(occ, pattern) : null;
+      const sources = rhs && part ? sourcesOfPart(rhs, part) : null;
+      if (sources) {
+        if (sources.length > 0) {
+          inlineOrigin = `← ${singleLineSnippet(sources.map((h) => h.node.text).join(", "), 36)}`;
+        }
+        for (const { node, part: held } of sources) {
+          const transfer = partTransfer(held, part);
+          const isListTraced = Boolean(opts.isElementCarrier);
+          // The items of a rest pattern come from the items of what is spread into it.
+          const isFromItems =
+            transfer === "unpacked" ||
+            (transfer === "packed" && isListTraced && isSpreadLike(node));
+          collectUpwardEdgesFromRhs(
+            node,
+            trackedName,
+            occLine,
+            occCol,
+            edges,
+            rootNode,
+            scopeTree,
+            undefined,
+            {
+              isArrayDestructured: isFromItems,
+              forceElementFromValue: transfer === "packed" && isListTraced,
+              isElementCarrier: isListTraced,
+            },
+          );
+        }
+      } else if (rhs) {
         const destructuredKey = opts.isDef ? getDestructuredMemberKey(occ) : undefined;
         const isArrDestructured =
           opts.isDef && !opts.isElementCarrier && isInsideNonRestArrayPattern(occ);
@@ -4974,6 +5275,7 @@ const buildAppearanceForOccurrence = (
             forceElementFromValue,
             isArrayDestructured: isArrDestructured,
             isElementCarrier: Boolean(opts.isElementCarrier),
+            part,
           },
         );
       } else if (opts.isDef) {
@@ -5327,7 +5629,7 @@ const findTargetFunctionAtLine = (
         for (let i = idx + 1; i < siblings.length; i++) {
           const sib = siblings[i];
           if (!sib) continue;
-          if (isAttributeOrDecoratorNode(sib) || sib.type.includes("comment")) continue;
+          if (isAttributeOrDecoratorNode(sib) || isTrivia(sib)) continue;
           const fromSib = findFirstCallableInDeclaration(sib);
           if (fromSib) return fromSib;
           break;
@@ -6262,11 +6564,7 @@ const extractCallSiteContinuation = (
     const parent: OutlineSyntaxNode = cur.parent;
     if (ASSIGN_DECL_TYPES.has(parent.type)) {
       const rhs = parent.childForFieldName("value") ?? parent.childForFieldName("right");
-      const lhs =
-        parent.childForFieldName("name") ??
-        parent.childForFieldName("pattern") ??
-        parent.childForFieldName("left") ??
-        parent.childForFieldName("declarator");
+      const lhs = assignedPattern(parent);
       if (rhs && lhs && (rhs.id === cur.id || isNodeWithin(cur, rhs))) {
         const recvNames = getEnclosingReceiverNames(parent);
         const lhsUnwrapped = unwrapSingleLhs(lhs);
@@ -6285,11 +6583,17 @@ const extractCallSiteContinuation = (
             memberName: fieldAcc.fieldName,
           });
         } else {
+          const held = partHolding(rhs, callExprNode);
+          const callee = extractCalleeParts(callExprNode)?.calleeIdentNode;
+          const isWhole = callee !== undefined && isWholeValue(rhs, callee);
           for (const lb of extractLhsBindings(lhs)) {
+            const taken = partTaken(lb.node, lhs);
+            if (!partsMeet(held?.part, taken)) continue;
             captures.push({
               name: lb.name,
               line: lb.node.startPosition.row + 1,
               column: lb.node.startPosition.column,
+              ...(taken && isWhole && !held ? { part: taken } : {}),
             });
           }
         }
@@ -6634,13 +6938,18 @@ export const findFunctionReturns = (
   const fnNode = findTargetFunctionAtLine(rootNode, fnLine);
   if (!fnNode) return [];
   const lines = text.split(/\r?\n/);
-  return functionResults(fnNode).map(({ value, statement }) => {
-    const line = value.startPosition.row + 1;
-    const identNode = pickArgIdentNode(value);
+  const entryFor = (
+    node: OutlineSyntaxNode,
+    statement: OutlineSyntaxNode,
+    part?: ValuePart,
+  ): FunctionReturnEntry => {
+    const line = node.startPosition.row + 1;
+    const identNode = pickArgIdentNode(node);
     return {
       line,
-      column: value.startPosition.column,
+      column: node.startPosition.column,
       expression: lineSnippetAt(lines, line, statement.text),
+      ...(part ? { part } : {}),
       ...(identNode
         ? {
             identName: identNode.text.trim(),
@@ -6648,6 +6957,13 @@ export const findFunctionReturns = (
             identColumn: identNode.startPosition.column,
           }
         : {}),
+    };
+  };
+  return functionResults(fnNode).map(({ value, statement, part }) => {
+    const parts = part ? null : partsOfValue(value);
+    return {
+      ...entryFor(value, statement, part),
+      ...(parts?.length ? { parts: parts.map((h) => entryFor(h.node, statement, h.part)) } : {}),
     };
   });
 };

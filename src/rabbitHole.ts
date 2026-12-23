@@ -37,7 +37,10 @@ import {
   type HighlightFlowEngineQuery,
   type HighlightFlowEngineResult,
   isCalleeType,
+  partsMeet,
+  partTransfer,
   type VerifiedCallSite,
+  type VerifiedCallSiteCapture,
 } from "./symbols/flow.ts";
 import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
 
@@ -1307,6 +1310,9 @@ const traceRabbitHoleInternal = async (
                   line: rawEdge.callReturnTo.line,
                   column: rawEdge.callReturnTo.column,
                   calleeName: rawEdge.callReturnTo.calleeName,
+                  ...(rawEdge.calleeLine !== undefined && rawEdge.calleeColumn !== undefined
+                    ? { callLine: rawEdge.calleeLine, callColumn: rawEdge.calleeColumn }
+                    : {}),
                   ...(rawEdge.callReturnTo.outerSymbol
                     ? { outerSymbol: rawEdge.callReturnTo.outerSymbol }
                     : {}),
@@ -1318,6 +1324,8 @@ const traceRabbitHoleInternal = async (
                 activeStack[0].line === callFrame.line &&
                 activeStack[0].column === callFrame.column &&
                 activeStack[0].calleeName === callFrame.calleeName &&
+                activeStack[0].callLine === callFrame.callLine &&
+                activeStack[0].callColumn === callFrame.callColumn &&
                 activeStack[0].outerSymbol === callFrame.outerSymbol
                   ? activeStack
                   : [callFrame, ...activeStack]
@@ -1407,40 +1415,51 @@ const traceRabbitHoleInternal = async (
             ];
           }
 
+          // `x, y = f()`: `y` comes only from what `f` returns second.
+          const taken = rawEdge.resultPart;
+          const reaching = taken
+            ? returns
+                .flatMap((ret) => ret.parts ?? [ret])
+                .filter((ret) => partsMeet(ret.part, taken))
+            : returns;
+          // A constant (`nil`, `0`) says little next to a value that can be traced on.
+          const traceable = reaching.filter((ret) => ret.identName !== undefined);
           return Promise.all(
-            returns.map(async (ret): Promise<Omit<RabbitHoleEdge, "id">> => {
-              const retLine = ret.identLine ?? ret.line;
-              const retCol = ret.identColumn ?? ret.column;
-              const retSym = ret.identName ?? cand.name;
-              const retSlice = ret.identName
-                ? await getFlowSlice(cand.path, { line: retLine, column: retCol }, false)
-                : null;
-              const destinationKey = makeScopeKey(
-                targetBlob ?? req.commit,
-                cand.path,
-                retSlice?.focus.bindingName ?? retSym,
-                retSlice?.focus.memberName,
-                retSlice?.focus.scopeStartLine ??
-                  retSlice?.focus.enclosingSymbol?.startLine ??
-                  cand.line,
-              );
-              return {
-                kind: "return",
-                direction: "up",
-                label: `← ${retSym} from ${cand.name}()`,
-                destinationKey,
-                targetPath: cand.path,
-                targetLine: retLine,
-                targetSymbol: retSym,
-                confidence,
-                cursor: {
-                  path: cand.path,
-                  line: retLine,
-                  column: retCol,
-                  ...(rawEdge.transferLabel ? { transferLabel: rawEdge.transferLabel } : {}),
-                },
-              };
-            }),
+            (taken && traceable.length > 0 ? traceable : reaching).map(
+              async (ret): Promise<Omit<RabbitHoleEdge, "id">> => {
+                const retLine = ret.identLine ?? ret.line;
+                const retCol = ret.identColumn ?? ret.column;
+                const retSym = ret.identName ?? cand.name;
+                const retSlice = ret.identName
+                  ? await getFlowSlice(cand.path, { line: retLine, column: retCol }, false)
+                  : null;
+                const destinationKey = makeScopeKey(
+                  targetBlob ?? req.commit,
+                  cand.path,
+                  retSlice?.focus.bindingName ?? retSym,
+                  retSlice?.focus.memberName,
+                  retSlice?.focus.scopeStartLine ??
+                    retSlice?.focus.enclosingSymbol?.startLine ??
+                    cand.line,
+                );
+                return {
+                  kind: "return",
+                  direction: "up",
+                  label: `← ${retSym} from ${cand.name}()`,
+                  destinationKey,
+                  targetPath: cand.path,
+                  targetLine: retLine,
+                  targetSymbol: retSym,
+                  confidence,
+                  cursor: {
+                    path: cand.path,
+                    line: retLine,
+                    column: retCol,
+                    ...(rawEdge.transferLabel ? { transferLabel: rawEdge.transferLabel } : {}),
+                  },
+                };
+              },
+            ),
           );
         }),
       );
@@ -1479,52 +1498,69 @@ const traceRabbitHoleInternal = async (
 
     // 2. Return out (`return x`, `controls return`)
     if (rawEdge.targetKind === "return_out") {
+      const capturesOf = (site: VerifiedCallSite): VerifiedCallSiteCapture[] =>
+        site.captures.filter((cap) => partsMeet(rawEdge.resultPart, cap.part));
+      // `const [x] = f()` takes the item itself out of the list `f` returns.
+      const carrierInto = (cap: VerifiedCallSiteCapture | undefined): boolean | undefined => {
+        const transfer = partTransfer(rawEdge.resultPart, cap?.part);
+        if (transfer === null) return rawEdge.targetElementCarrier;
+        return transfer === "same" ? rawEdge.resultPartIsCarrier : transfer === "packed";
+      };
       if (activeStack.length > 0) {
         const top = activeStack[0]!;
         const rest = activeStack.slice(1);
-        const [targetBlob, targetSlice] = await Promise.all([
-          getBlobOid(top.path),
-          getFlowSlice(
+        // The frame holds the first name the call was assigned to; the part picks which it is.
+        // One assignment can call the function twice, so it's the call itself that counts.
+        const site = rawEdge.resultPart
+          ? (await getCallSitesInFile(top.path, top.calleeName)).find(
+              (s) =>
+                s.callLine === top.callLine &&
+                s.callColumn === top.callColumn &&
+                s.captures.length > 0,
+            )
+          : undefined;
+        const backTo: { line: number; column: number; capture?: VerifiedCallSiteCapture }[] = site
+          ? capturesOf(site).map((c) => ({ line: c.line, column: c.column, capture: c }))
+          : [{ line: top.line, column: top.column }];
+        const targetBlob = await getBlobOid(top.path);
+        for (const { line, column, capture } of backTo) {
+          const carrier = carrierInto(capture);
+          const targetSlice = await getFlowSlice(
             top.path,
-            {
-              line: top.line,
-              column: top.column,
-              ...(rawEdge.targetElementCarrier ? { elementCarrier: true } : {}),
-            },
+            { line, column, ...(carrier ? { elementCarrier: true } : {}) },
             false,
-          ),
-        ]);
-        const resolvedCarrier = targetSlice?.focus.elementCarrier ?? rawEdge.targetElementCarrier;
-        const destinationKey = makeScopeKey(
-          targetBlob ?? req.commit,
-          top.path,
-          targetSlice?.focus.bindingName ?? top.outerSymbol ?? top.calleeName,
-          targetSlice?.focus.memberName,
-          targetSlice?.focus.scopeStartLine ?? targetSlice?.focus.enclosingSymbol?.startLine ?? 0,
-          resolvedCarrier,
-        );
-        const shortName = shortFileName(top.path);
-        const targetSymbol = targetSlice?.focus.symbolName ?? top.outerSymbol ?? top.calleeName;
-        pushEdge({
-          kind: rawEdge.kind,
-          direction: "down",
-          label: `↩ back to ${shortName}:${top.line}`,
-          destinationKey,
-          targetPath: top.path,
-          targetLine: top.line,
-          targetSymbol,
-          ...(rawEdge.qualifier ? { qualifier: rawEdge.qualifier } : {}),
-          confidence: "exact",
-          cursor: {
-            path: top.path,
-            line: top.line,
-            column: top.column,
-            ...(resolvedCarrier ? { elementCarrier: true } : {}),
-            transferLabel: `↩ returned from ${top.calleeName}()`,
-            ...(rest[0] ? { returnTo: rest[0] } : {}),
-            ...(rest.length > 0 ? { returnStack: rest } : {}),
-          },
-        });
+          );
+          const resolvedCarrier = targetSlice?.focus.elementCarrier ?? carrier;
+          const fallbackName = capture?.name ?? top.outerSymbol ?? top.calleeName;
+          const destinationKey = makeScopeKey(
+            targetBlob ?? req.commit,
+            top.path,
+            targetSlice?.focus.bindingName ?? fallbackName,
+            targetSlice?.focus.memberName,
+            targetSlice?.focus.scopeStartLine ?? targetSlice?.focus.enclosingSymbol?.startLine ?? 0,
+            resolvedCarrier,
+          );
+          pushEdge({
+            kind: rawEdge.kind,
+            direction: "down",
+            label: `↩ back to ${shortFileName(top.path)}:${line}`,
+            destinationKey,
+            targetPath: top.path,
+            targetLine: line,
+            targetSymbol: targetSlice?.focus.symbolName ?? fallbackName,
+            ...(rawEdge.qualifier ? { qualifier: rawEdge.qualifier } : {}),
+            confidence: "exact",
+            cursor: {
+              path: top.path,
+              line,
+              column,
+              ...(resolvedCarrier ? { elementCarrier: true } : {}),
+              transferLabel: `↩ returned from ${top.calleeName}()`,
+              ...(rest[0] ? { returnTo: rest[0] } : {}),
+              ...(rest.length > 0 ? { returnStack: rest } : {}),
+            },
+          });
+        }
         return { edges: out, truncations };
       }
 
@@ -1557,19 +1593,19 @@ const traceRabbitHoleInternal = async (
                   : "heuristic";
                 if (site.captures.length > 0) {
                   return Promise.all(
-                    site.captures.map(async (cap): Promise<Omit<RabbitHoleEdge, "id">> => {
+                    capturesOf(site).map(async (cap): Promise<Omit<RabbitHoleEdge, "id">> => {
+                      const reachesAsCarrier = carrierInto(cap);
                       const capSlice = await getFlowSlice(
                         callerPath,
                         {
                           line: cap.line,
                           column: cap.column,
                           ...(cap.memberName ? { memberName: cap.memberName } : {}),
-                          ...(rawEdge.targetElementCarrier ? { elementCarrier: true } : {}),
+                          ...(reachesAsCarrier ? { elementCarrier: true } : {}),
                         },
                         false,
                       );
-                      const capCarrier =
-                        capSlice?.focus.elementCarrier ?? rawEdge.targetElementCarrier;
+                      const capCarrier = capSlice?.focus.elementCarrier ?? reachesAsCarrier;
                       const destinationKey = makeScopeKey(
                         callerBlob ?? req.commit,
                         callerPath,

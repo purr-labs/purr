@@ -664,10 +664,7 @@ void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/repos/:owner/:rep
     rtParams.set("transferLabel", helperCall.cursor.transferLabel);
   }
   if (helperCall.cursor.returnTo) {
-    rtParams.set("returnToPath", helperCall.cursor.returnTo.path);
-    rtParams.set("returnToLine", String(helperCall.cursor.returnTo.line));
-    rtParams.set("returnToCol", String(helperCall.cursor.returnTo.column));
-    rtParams.set("returnToCallee", helperCall.cursor.returnTo.calleeName);
+    rtParams.set("returnTo", JSON.stringify(helperCall.cursor.returnTo));
   }
   const helperFollowRes = await fetch(`${prUrl}/rabbit-hole?${rtParams.toString()}`);
   assert.equal(helperFollowRes.status, 200, await helperFollowRes.clone().text());
@@ -716,6 +713,13 @@ void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/repos/:owner/:rep
   );
   assert.equal(badReturnTo.status, 400);
 
+  // A call is named by both its line and its column.
+  const badCall = { path: "src/app.ts", line: 1, column: 0, calleeName: "fn", callLine: 1 };
+  const badReturnCall = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&returnTo=${encodeURIComponent(JSON.stringify(badCall))}`,
+  );
+  assert.equal(badReturnCall.status, 400);
+
   const badStackJson = await fetch(
     `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&returnStack=not-json`,
   );
@@ -737,16 +741,28 @@ void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/repos/:owner/:rep
   );
   assert.equal(badStackTooLong.status, 400);
 
-  const stack12 = Array.from({ length: 12 }, () => ({
+  const frame = {
     path: "src/app.ts",
     line: 4,
     column: 15,
     calleeName: "forwardToken",
-  }));
+    callLine: 4,
+    callColumn: 2,
+  };
+  const stack12 = Array.from({ length: 12 }, () => frame);
   const stack12Res = await fetch(
     `${prUrl}/rabbit-hole?rev=head&path=src%2Fhelper.ts&line=1&column=29&returnStack=${encodeURIComponent(JSON.stringify(stack12))}`,
   );
   assert.equal(stack12Res.status, 200);
+
+  // Every field of a frame survives the trip.
+  const outer = { ...frame, path: "src/helper.ts", outerSymbol: "tok" };
+  const nestedRes = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&returnTo=${encodeURIComponent(JSON.stringify(outer))}`,
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const nested = allEdges((await nestedRes.json()) as RabbitHolePayload, "down");
+  assert.deepEqual(nested.find((e) => e.kind === "call")?.cursor.returnStack?.[1], outer);
 
   for (const badQuery of [
     "maxCallsiteFiles=0",
@@ -1122,6 +1138,8 @@ void test("OfflineIndicator.tsx: ordered appearances, ordinalOnLine, guard/contr
     line: 11,
     column: aPluralArg.col,
     calleeName: "plural",
+    callLine: 11,
+    callColumn: 37,
     outerSymbol: "toast",
   });
 
@@ -2672,6 +2690,417 @@ void test("a comment after the last value doesn't hide it, and raw names trace",
     assert.deepEqual(seen, ["1 def", "2 return"], path);
     assert.deepEqual(edges, ["return 5 got"], path);
   }
+});
+
+void test("each name takes its own part of a result, in every language", async () => {
+  const samples: [string, string, number, number][] = [
+    [
+      "a.go",
+      "package p\nfunc f(a, b int) (int, int) {\n\treturn a, b\n}\nfunc run() {\n\tx, y := f(1, 2)\n}",
+      3,
+      6,
+    ],
+    ["a.py", "def f(a, b):\n    return a, b\ndef run():\n    x, y = f(1, 2)", 2, 4],
+    ["a.py", "def f(a, b):\n    return (a, b)\nasync def run():\n    [x, y] = await f(1, 2)", 2, 4],
+    [
+      "a.rs",
+      "fn f(a: u8, b: u8) -> (u8, u8) {\n    (a, b)\n}\nfn run() {\n    let (x, y) = f(1, 2);\n}",
+      2,
+      5,
+    ],
+    [
+      "a.rs",
+      "fn f(a: u8, b: u8) -> R {\n    Ok((a, b))\n}\nfn run() {\n    let (x, y) = f(1, 2)?;\n}",
+      2,
+      5,
+    ],
+    [
+      "a.rs",
+      "fn f(a: u8, b: u8) -> P {\n    P { x: a, y: b }\n}\nfn run() {\n    let P { x, y } = f(1, 2);\n}",
+      2,
+      5,
+    ],
+    [
+      "a.ts",
+      "function f(a: number, b: number) {\n  return [a, b];\n}\nasync function run() {\n  const [x, y] = await f(1, 2);\n}",
+      2,
+      5,
+    ],
+    [
+      "a.ts",
+      "function f(a: number, b: number) {\n  return { k: b, x: a };\n}\nfunction run() {\n  const { x, k: y } = f(1, 2);\n}",
+      2,
+      5,
+    ],
+    [
+      "a.blood",
+      "fn f(a: u64, b: u64) -> (u64, u64) {\n    (a, b)\n}\nfn run() {\n    let (x, y) = f(1, 2)\n}",
+      2,
+      5,
+    ],
+  ];
+  for (const [path, code, returnLine, callLine] of samples) {
+    for (const [param, name] of [
+      ["a", "x"],
+      ["b", "y"],
+    ] as const) {
+      const down = code.replace(new RegExp(`(f\\(.*?)\\b${param}\\b`), `$1§${param}`);
+      assert.deepEqual(
+        (await traceMarked(path, "down", down)).edges,
+        [`return ${callLine} ${name}`],
+        down,
+      );
+      // Tracing up from a name in a Rust struct pattern isn't supported, whatever it takes.
+      if (code.includes("let P {")) continue;
+      const lines = code.split("\n");
+      lines[callLine - 1] = lines[callLine - 1]!.replace(new RegExp(`\\b${name}\\b`), `§${name}`);
+      const up = lines.join("\n");
+      assert.deepEqual(
+        (await traceMarked(path, "up", up)).edges,
+        [`return ${returnLine} ${param}`],
+        up,
+      );
+    }
+  }
+});
+
+void test("a value assigned part by part reaches only its own name", async () => {
+  await assertTraces("a.py", "def f(a, b):\n    x, y = a, b\n", [
+    ["down", "§a, b)", ["alias 2 x"]],
+    ["down", "a, §b)", ["alias 2 y"]],
+    ["up", "§x, y", ["alias 2 a"]],
+    ["up", "x, §y", ["alias 2 b"]],
+  ]);
+  await assertTraces(
+    "a.py",
+    "def g(a): return a\ndef h(b): return b\ndef f():\n    x, y = g(1), h(2)\n",
+    [
+      ["up", "x, §y", ["return 2 b"]],
+      ["down", "h(§b)", ["return 4 y"]],
+    ],
+  );
+  await assertTraces(
+    "a.ts",
+    "function f(a: number, b: number[], c: object) {\n  const [p, , q, ...r] = [a, 1, ...b];\n  const { x, ...o } = { ...c, x: a };\n}\n",
+    [
+      ["up", "[§p", ["alias 2 a"]],
+      ["up", ", §q", ["element 2 b[]"]],
+      ["down", "§c: object", ["alias 3 o"]],
+      ["down", "§a: number", ["alias 2 p", "alias 3 x"]],
+      ["up", "{ §x", ["alias 3 a"]],
+    ],
+  );
+});
+
+void test("an error comes from where errors are returned, and named results keep their place", async () => {
+  await assertTraces(
+    "a.go",
+    [
+      "package p",
+      "func load(a int) (int, error) {",
+      "\tif a > 0 {",
+      "\t\treturn 0, fail",
+      "\t}",
+      "\treturn a, nil",
+      "}",
+      "func run() {",
+      "\tv, err := load(1)",
+      "}",
+    ].join("\n"),
+    [
+      ["up", "§v, err", ["return 6 a"]],
+      ["up", "v, §err", ["return 4 fail"]],
+    ],
+  );
+  await assertTraces(
+    "a.go",
+    "package p\nfunc f() (left, right int) {\n\treturn\n}\nfunc run() {\n\tx, y := f()\n}",
+    [
+      ["up", "§x, y", ["return 2 left"]],
+      ["up", "x, §y", ["return 2 right"]],
+    ],
+  );
+});
+
+void test("a trace that enters a call comes back to the part it left with", async () => {
+  for (const code of [
+    "def f(a, b):\n    return a, b\ndef run(q, r):\n    x, y = f(q, r)\n",
+    // The second of two calls gives the second name.
+    "def f(b):\n    return b\ndef run(q, r):\n    x, y = f(q), f(r)\n",
+  ]) {
+    const deps = makeMemoryDeps({ "a.py": code });
+    const column = "def run(q, ".length;
+    const into = allEdges(
+      await runStep(deps, { path: "a.py", line: 3, column, direction: "down" }),
+      "down",
+    );
+    assert.deepEqual(
+      into.map((e) => e.targetSymbol),
+      ["b"],
+    );
+    const back = allEdges(await runStep(deps, { ...into[0]!.cursor, direction: "down" }), "down");
+    assert.deepEqual(
+      back.map((e) => [e.targetLine, e.targetSymbol]),
+      [[4, "y"]],
+      code,
+    );
+  }
+  // Two calls of one function in one assignment: each comes back to its own name.
+  for (const [path, code] of [
+    [
+      "a.py",
+      "def pair(a):\n    return 0, a\ndef run(c, x, y):\n    p, q = pair(x) if c else (pair(y), 0)\n",
+    ],
+    [
+      "a.ts",
+      "function pair(a: any) {\n  return [0, a];\n}\nfunction run(c: any, x: any, y: any) {\n  const [p, q] = c ? pair(x) : [pair(y), 0];\n}\n",
+    ],
+    // The two are named in the same column.
+    [
+      "a.py",
+      "def pair(a):\n    return 0, a\ndef run(c, x, y):\n    p, q = (\n         pair(x) if c else\n        (pair(y), 0)\n    )\n",
+    ],
+  ] as const) {
+    const deps = makeMemoryDeps({ [path]: code });
+    const lines = code.split("\n");
+    const line = lines.findIndex((l) => l.includes("run(")) + 1;
+    for (const [arg, name] of [
+      ["x", "q"],
+      ["y", "p"],
+    ] as const) {
+      const column = lines[line - 1]!.search(new RegExp(`\\b${arg}\\b`));
+      const into = allEdges(await runStep(deps, { path, line, column, direction: "down" }), "down");
+      assert.equal(into.length, 1, `${path} ${arg}`);
+      const back = allEdges(await runStep(deps, { ...into[0]!.cursor, direction: "down" }), "down");
+      assert.deepEqual(
+        back.map((e) => e.targetSymbol?.replace("[]", "")),
+        [name],
+        `${path} ${arg}`,
+      );
+    }
+  }
+});
+
+void test("when the part isn't known, every name stays linked", async () => {
+  const branch = await traceMarked(
+    "a.ts",
+    "up",
+    "function f(c: boolean, a: number, items: number[]) {\n  const [x, §y] = c ? [1, a] : items;\n}\n",
+  );
+  assert.ok(branch.edges.includes("element 2 items[]"), branch.edges.join());
+  // `other()` may return anything, and a branch that isn't taken apart hides its parts.
+  await assertTraces(
+    "a.ts",
+    "function f(a: number[], c: boolean) {\n  return c ? [1, 2] : a;\n}\nfunction run() {\n  const [x, y] = f([], true);\n}",
+    [["down", "§a: number[]", ["return 5 x", "return 5 y"]]],
+  );
+  await assertTraces(
+    "a.ts",
+    "function f(a: number[], b: number) {\n  return [...a, b];\n}\nfunction run() {\n  const [x, y] = f([], 1);\n}",
+    [
+      ["down", ", §b: number", ["return 5 x", "return 5 y"]],
+      ["up", "[x, §y", ["return 2 a", "return 2 b"]],
+    ],
+  );
+});
+
+void test("a spread may be empty, so what follows it can come that much earlier", async () => {
+  await assertTraces(
+    "a.ts",
+    "function f(more: number[], a: number, b: number) {\n  const [x, y] = [...more, a, b];\n}",
+    [
+      ["down", "§a: number", ["alias 2 x", "alias 2 y"]],
+      ["down", "§b: number", ["alias 2 y"]],
+      ["up", "[§x", ["element 2 more[]", "alias 2 a"]],
+      ["up", ", §y", ["element 2 more[]", "alias 2 a", "alias 2 b"]],
+    ],
+  );
+  // An empty slot after it still counts.
+  await assertTraces(
+    "a.ts",
+    "function f(more: number[], b: number) {\n  const [x, y] = [...more, , b];\n}",
+    [["down", "§b: number", ["alias 2 y"]]],
+  );
+  await assertTraces("a.py", "def f(a, b, c):\n    x, *more, y = a, b, c\n", [
+    ["up", "§x, *", ["alias 2 a"]],
+    ["up", "more, §y", ["alias 2 b", "alias 2 c"]],
+    ["down", "f(§a", ["alias 2 x"]],
+    ["down", "f(a, §b", ["element 2 more[]", "alias 2 y"]],
+  ]);
+});
+
+void test("the items of a rest pattern lead back to where they were added", async () => {
+  for (const [path, code, line, column] of [
+    [
+      "a.ts",
+      "function f(a: number) {\n  const items: number[] = [];\n  items.push(a);\n  const [head, ...tail] = [...items];\n}",
+      4,
+      18,
+    ],
+    ["a.py", "def f(a):\n    items = []\n    items.append(a)\n    head, *tail = [*items]\n", 4, 11],
+  ] as const) {
+    const deps = makeMemoryDeps({ [path]: code });
+    const from = { path, line, column, elementCarrier: true };
+    const items = allEdges(await runStep(deps, { ...from, direction: "up" }), "up");
+    assert.deepEqual(
+      items.map((e) => e.targetSymbol),
+      ["items[]"],
+      path,
+    );
+    const added = allEdges(await runStep(deps, { ...items[0]!.cursor, direction: "up" }), "up");
+    assert.ok(
+      added.some((e) => e.targetLine === 3 && e.targetSymbol === "a"),
+      path,
+    );
+  }
+  // An item that is written out is one of them too.
+  const written = makeMemoryDeps({ "a.py": "def f(a, b):\n    head, *tail = a, b\n" });
+  const from = { path: "a.py", line: 2, column: 11, elementCarrier: true };
+  assert.deepEqual(
+    allEdges(await runStep(written, { ...from, direction: "up" }), "up").map(
+      (e) => `${e.kind} ${e.targetSymbol}`,
+    ),
+    ["element b"],
+  );
+});
+
+void test("a struct's base gives the fields that aren't written out", async () => {
+  for (const [path, end] of [
+    ["a.blood", ""],
+    ["a.rs", ";"],
+  ] as const) {
+    await assertTraces(
+      path,
+      `struct P { x: u64, y: u64 }\nfn f(base: P, a: u64) {\n    let P { x, y } = P { x: a, ..base }${end}\n}\n`,
+      [
+        ["down", "§base: P", ["alias 3 y"]],
+        ["down", "§a: u64)", ["alias 3 x"]],
+      ],
+    );
+  }
+  await assertTraces(
+    "a.blood",
+    "struct P { x: u64, y: u64 }\nfn f(base: P, a: u64) {\n    let P { x, y } = P { x: a, ..base }\n}\n",
+    [["up", ", §y } =", ["alias 3 base"]]],
+  );
+});
+
+void test("a key is the same key however it is spelled", async () => {
+  await assertTraces(
+    "a.ts",
+    'function f(a: number, b: number, c: number) {\n  const { x, 16: y, z } = { "\\u0078": a, 0x10: b, [k()]: c };\n}',
+    [
+      ["down", "§a: number", ["alias 2 x"]],
+      ["down", "§b: number", ["alias 2 y"]],
+      // What `k()` gives isn't known.
+      ["down", "§c: number", ["alias 2 x", "alias 2 y", "alias 2 z"]],
+    ],
+  );
+  // `r#x` is `x` as a raw name, but not in quotes.
+  await assertTraces(
+    "a.ts",
+    'function f(a: number, b: number) {\n  const { x, ...rest } = { "r#x": a, x: b };\n}',
+    [
+      ["down", "§a: number", ["alias 2 rest"]],
+      ["down", "§b: number", ["alias 2 x"]],
+    ],
+  );
+  await assertTraces(
+    "a.rs",
+    "struct P { x: u64, y: u64 }\nfn f(a: u64, b: u64) {\n    let P { x, y } = P { r#x: a, y: b };\n}",
+    [["down", "§a: u64, b", ["alias 3 x"]]],
+  );
+});
+
+void test("items on lines of their own each have a place, with or without commas", async () => {
+  await assertTraces(
+    "a.blood",
+    "fn f(a: u64, b: u64, c: u64) {\n    let (x, y, z) = (\n        a,\n        b\n        c\n    )\n}",
+    [
+      ["down", "§c: u64", ["alias 2 z"]],
+      ["up", "x, §y", ["alias 4 b"]],
+      ["up", "y, §z", ["alias 5 c"]],
+    ],
+  );
+  await assertTraces("a.blood", "fn f(a: u64, b: u64) {\n    let (x\n         y) = (a, b)\n}", [
+    ["down", "§a: u64", ["alias 2 x"]],
+    ["down", "§b: u64", ["alias 3 y"]],
+  ]);
+  await assertTraces(
+    "a.blood",
+    "fn f(a: u64, b: u64, c: u64) -> (u64, u64, u64) {\n    (\n        a,\n        b\n        c\n    )\n}\nfn run() {\n    let (x, y, z) = f(1, 2, 3)\n}",
+    [
+      ["down", "§c: u64", ["return 9 z"]],
+      ["up", "x, §y", ["return 4 b"]],
+    ],
+  );
+});
+
+void test("an attribute on an item takes no place of its own", async () => {
+  await assertTraces(
+    "a.rs",
+    "fn f(a: i32, b: i32) {\n    let (x, y) = (#[allow(unused)] a, b);\n}",
+    [
+      ["down", "§a: i32", ["alias 2 x"]],
+      ["down", "§b: i32", ["alias 2 y"]],
+      ["up", "x, §y", ["alias 2 b"]],
+    ],
+  );
+  await assertTraces(
+    "a.rs",
+    "fn f(a: i32, b: i32) -> (i32, i32) {\n    (#[allow(unused)] a, b)\n}\nfn run() {\n    let (x, y) = f(1, 2);\n}",
+    [
+      ["down", "§b: i32", ["return 5 y"]],
+      ["up", "x, §y", ["return 2 b"]],
+    ],
+  );
+  // Without the feature, `a` comes first.
+  await assertTraces(
+    "a.rs",
+    'fn f(a: i32, b: i32) {\n    let (x, y, ..) = (#[cfg(feature = "extra")] 0, a, b);\n}',
+    [
+      ["down", "§a: i32", ["alias 2 x", "alias 2 y"]],
+      ["down", "§b: i32", ["alias 2 x", "alias 2 y"]],
+    ],
+  );
+  await assertTraces(
+    "a.rs",
+    "fn f(a: i32, b: i32) -> (i32, i32) {\n    (#[cfg(any())] 0, a, b)\n}\nfn run() {\n    let (x, y) = f(1, 2);\n}",
+    [["down", "§b: i32", ["return 5 x", "return 5 y"]]],
+  );
+});
+
+void test("a line continued with a backslash holds no value", async () => {
+  await assertTraces("a.py", "def f(a, b):\n    x, y = a, \\\n        b\n", [
+    ["down", "f(a, §b", ["alias 2 y"]],
+    ["up", "x, §y", ["alias 3 b"]],
+  ]);
+  await assertTraces("a.py", "def f(a, b):\n    x, \\\n        y = a, b\n", [
+    ["down", "f(a, §b", ["alias 3 y"]],
+    ["up", "§y =", ["alias 3 b"]],
+  ]);
+  await assertTraces(
+    "a.py",
+    "def f(a, b):\n    return a, \\\n        b\ndef run():\n    x, y = f(1, 2)\n",
+    [
+      ["down", "f(a, §b", ["return 5 y"]],
+      ["up", "x, §y", ["return 3 b"]],
+    ],
+  );
+  await assertTraces(
+    "a.py",
+    "def f(c, a, b):\n    return a if c \\\n        else b\ndef run():\n    x = f(1, 2, 3)\n",
+    [["up", "§x =", ["return 2 a", "return 3 b"]]],
+  );
+  // Nor is it an argument or a parameter.
+  const deps = makeMemoryDeps({
+    "a.py": "def g(a, \\\n      b):\n    print(b)\ndef run(x, y):\n    g(x, \\\n      y)\n",
+  });
+  const at = { path: "a.py", line: 4, column: "def run(x, ".length };
+  assert.deepEqual(
+    allEdges(await runStep(deps, { ...at, direction: "down" }), "down").map((e) => e.targetSymbol),
+    ["b"],
+  );
 });
 
 void test("Collection, iterator, & higher-order callback element flow across TS, Python, Go, and Rust", async () => {
