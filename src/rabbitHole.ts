@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import type {
   DefinitionCandidate,
   DefinitionCandidateKind,
@@ -47,6 +48,7 @@ import {
   takenByName,
   type VerifiedCallSite,
   type VerifiedCallSiteCapture,
+  type ValueType,
 } from "./symbols/flow.ts";
 import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
 
@@ -60,6 +62,8 @@ const DEEP_BELOW_DEPTH = 8;
 const DEEP_BELOW_SCOPES = 60;
 const MAX_RETURN_STACK = 16;
 const FLOW_CACHE_MAX_ENTRIES = 1000;
+// `x = make()`, where `make` returns what another file's variable holds
+const MAX_VALUE_TYPE_STEPS = 3;
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: callable definition candidate kinds
 const CALLABLE_KINDS: ReadonlySet<DefinitionCandidateKind> = new Set([
@@ -79,6 +83,7 @@ interface RabbitHoleCompanionCaches {
   readonly callsites: Cache<string, VerifiedCallSite[] | null>;
   readonly returns: Cache<string, FunctionReturnEntry[] | null>;
   readonly parameters: Cache<string, FunctionParameter[] | null>;
+  readonly valueTypes: Cache<string, ValueType[] | null>;
   readonly defs: Cache<string, FindDefinitionsResult>;
 }
 
@@ -168,6 +173,20 @@ export const createRabbitHoleFlowCache = (
     { scope },
     (k) => k,
   );
+  const valueTypes = createCache<string, ValueType[] | null>(
+    {
+      name: "rabbit-hole-value-types",
+      invalidation: {
+        on: "never",
+        why: "The type a declaration gives is a pure function of immutable git blob oid, language, line, and name",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: FLOW_CACHE_MAX_ENTRIES,
+    },
+    { scope },
+    (k) => k,
+  );
   const defs = createCache<string, FindDefinitionsResult>(
     {
       name: "rabbit-hole-defs",
@@ -182,7 +201,7 @@ export const createRabbitHoleFlowCache = (
     { scope },
     (k) => k,
   );
-  companionCachesByFlowCache.set(sliceCache, { callsites, returns, parameters, defs });
+  companionCachesByFlowCache.set(sliceCache, { callsites, returns, parameters, valueTypes, defs });
   return sliceCache;
 };
 
@@ -637,6 +656,9 @@ const fileImportsFromPath = (
   return false;
 };
 
+const asGuesses = (found: DefinitionCandidate[]): DefinitionCandidate[] =>
+  found.map((c) => ({ ...c, match: "name" }));
+
 const findMethodInOutline = (
   outline: ServerBlobOutline | null,
   filePath: string,
@@ -1077,6 +1099,87 @@ const traceRabbitHoleInternal = async (
       (res) => (res.mode === "parameters" ? res.parameters : null),
     )) ?? [];
 
+  const getValueType = async (
+    filePath: string,
+    line: number,
+    name: string,
+    index = 0,
+  ): Promise<ValueType | undefined> =>
+    (
+      await askFile(
+        companionCaches?.valueTypes,
+        filePath,
+        `${line}\0${name}\0${index}`,
+        { mode: "valueType", line, name, index },
+        (res) => (res.mode === "valueType" && res.valueType ? [res.valueType] : null),
+      )
+    )?.[0];
+
+  /**
+   * The methods called `methodName` of the type that `type` names in `filePath`. The name
+   * may also be a value's or a function's, which is then followed to where its type is written.
+   * `total` is more than are looked at if a lookup on the way gave too many.
+   */
+  const findMethods = async (
+    filePath: string,
+    type: ValueType,
+    methodName: string,
+    stepsLeft = MAX_VALUE_TYPE_STEPS,
+  ): Promise<{ found: DefinitionCandidate[]; total: number; isComplete: boolean }> => {
+    const methodsIn = async (path: string, typeName: string): Promise<DefinitionCandidate[]> =>
+      findMethodInOutline(
+        path === req.path ? rootOutline : await getOutline(path, "foreground"),
+        path,
+        typeName,
+        methodName,
+        findDiffFile(diffFiles, path, isLeft),
+        isLeft,
+      );
+    const own = type.elsewhere ? [] : await methodsIn(filePath, type.name);
+    if (own.length > 0) return { found: own, total: own.length, isComplete: true };
+
+    const defs = await findDefsMemo(filePath, type.line, type.column);
+    if (defs.transient) crossTransient = true;
+    if (!defs.complete) complete = false;
+    // A plain name in Go is one of the same folder, and never a method's.
+    const near = defs.candidates.filter(
+      (c) => type.isInFolder && c.kind !== "method" && dirname(c.path) === dirname(filePath),
+    );
+    const candidates = near.length > 0 ? near : defs.candidates;
+    // One of several that only share the name may be meant, and so may one that isn't found.
+    const isProven = (c: DefinitionCandidate): boolean =>
+      c.match !== "name" ||
+      near.length === 1 ||
+      (!type.elsewhere && !type.from && candidates.length === 1);
+    let total = candidates.length > effectiveMaxCandidates ? candidates.length : 0;
+    let isComplete = defs.complete;
+    const methodsOf = async (cand: DefinitionCandidate): Promise<DefinitionCandidate[]> => {
+      if (cand.kind === "class" || cand.kind === "interface" || cand.kind === "type") {
+        // `import { Pot as Client }` leads to a type of another name.
+        const methods = await methodsIn(cand.path, cand.name);
+        return isProven(cand) ? methods : asGuesses(methods);
+      }
+      // `x = f()` has the type that `f` returns, and `x` in `x.m()` the one it is declared with.
+      const isCallable = cand.kind === "function" || cand.kind === "method";
+      const isFollowed = type.from === "call" ? isCallable : !type.from && !isCallable;
+      if (!isFollowed || cand.kind === "parameter" || stepsLeft === 0) return [];
+      const next = await getValueType(cand.path, cand.line, cand.name, type.index);
+      // `const Client = class { … }` is a type too.
+      if (!next) return isCallable ? [] : methodsIn(cand.path, type.name);
+      const inner = await findMethods(cand.path, next, methodName, stepsLeft - 1);
+      total = Math.max(total, inner.total);
+      isComplete &&= inner.isComplete;
+      return isProven(cand) ? inner.found : asGuesses(inner.found);
+    };
+    const perCandidate = await Promise.all(
+      candidates.slice(0, effectiveMaxCandidates).map(methodsOf),
+    );
+    // One that only shares the name may be the right one, so all of them must have the method.
+    const isUnsaid = candidates.some((c, i) => c.match === "name" && perCandidate[i]?.length === 0);
+    const found = perCandidate.flat().filter((c) => !isUnsaid || c.match !== "name");
+    return { found, total: Math.max(total, found.length), isComplete };
+  };
+
   const runCrossFileCallSites = async (
     fnName: string,
     className?: string,
@@ -1183,74 +1286,20 @@ const traceRabbitHoleInternal = async (
     ) {
       let callableCandidates: DefinitionCandidate[] = [];
 
-      const asGuesses = (found: DefinitionCandidate[]): DefinitionCandidate[] =>
-        found.map((c) => ({ ...c, match: "name" }));
       // A call reaches one method, so each of several is a guess.
       const asGuessesIfSeveral = (found: DefinitionCandidate[]): DefinitionCandidate[] =>
         found.length > 1 ? asGuesses(found) : found;
-      if (rawEdge.receiverTypeName && rawEdge.calleeName) {
-        const sameFileMatches = rawEdge.receiverTypeElsewhere
-          ? []
-          : findMethodInOutline(
-              rootOutline,
-              req.path,
-              rawEdge.receiverTypeName,
-              rawEdge.calleeName,
-              rootDiffFile,
-              isLeft,
-            );
-        if (sameFileMatches.length > 0) {
-          if (sameFileMatches.length > effectiveMaxCandidates) {
-            complete = false;
-            recordCandidateTruncation(sameFileMatches.length, true);
-          }
-          callableCandidates = asGuessesIfSeveral(sameFileMatches).slice(0, effectiveMaxCandidates);
-        } else if (
-          rawEdge.receiverTypeDeclLine !== undefined &&
-          rawEdge.receiverTypeDeclCol !== undefined
-        ) {
-          const typeDef = await findDefsMemo(
-            req.path,
-            rawEdge.receiverTypeDeclLine,
-            rawEdge.receiverTypeDeclCol,
-          );
-          if (typeDef.transient) crossTransient = true;
-          if (!typeDef.complete) complete = false;
-
-          const receiverTypeName = rawEdge.receiverTypeName;
-          const calleeName = rawEdge.calleeName;
-          const typeHitsPerCand = await Promise.all(
-            typeDef.candidates.slice(0, effectiveMaxCandidates).map(async (typeCand) => {
-              const typeOutline = await getOutline(typeCand.path, "foreground");
-              const typeDiff = findDiffFile(diffFiles, typeCand.path, isLeft);
-              const methods = findMethodInOutline(
-                typeOutline,
-                typeCand.path,
-                receiverTypeName,
-                calleeName,
-                typeDiff,
-                isLeft,
-              );
-              // An import that leads nowhere finds only types that share its name.
-              return rawEdge.receiverTypeElsewhere && typeCand.match === "name"
-                ? asGuesses(methods)
-                : methods;
-            }),
-          );
-          const matchedFromType = typeHitsPerCand.flat();
-          if (matchedFromType.length > 0) {
-            const typeTruncated =
-              typeDef.candidates.length > effectiveMaxCandidates || !typeDef.complete;
-            if (matchedFromType.length > effectiveMaxCandidates || typeTruncated) {
-              complete = false;
-              recordCandidateTruncation(matchedFromType.length, !typeTruncated);
-            }
-            callableCandidates = asGuessesIfSeveral(matchedFromType).slice(
-              0,
-              effectiveMaxCandidates,
-            );
-          }
+      if (rawEdge.receiverType && rawEdge.calleeName) {
+        const { found, total, isComplete } = await findMethods(
+          req.path,
+          rawEdge.receiverType,
+          rawEdge.calleeName,
+        );
+        if (found.length > 0 && (total > effectiveMaxCandidates || !isComplete)) {
+          complete = false;
+          recordCandidateTruncation(total, isComplete);
         }
+        callableCandidates = asGuessesIfSeveral(found).slice(0, effectiveMaxCandidates);
       }
 
       if (callableCandidates.length === 0) {

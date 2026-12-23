@@ -28,6 +28,7 @@ import { classifyFormattingRuns, formattingGrammarForLanguage } from "./formatti
 import { extractOutline, type OutlineWithBindings } from "../symbols/extract.ts";
 import {
   findFunctionParameters,
+  findValueType,
   findFunctionReturns,
   findVerifiedCallSites,
   sliceFlowInAst,
@@ -1394,6 +1395,12 @@ export const createEngine = ({
           };
         }
         const scopeTree = ensureScopeTree(unit, language, hostGrammar);
+        if (query.mode === "valueType") {
+          return {
+            mode: "valueType",
+            valueType: findValueType(root, scopeTree, query.line, query.name, query.index),
+          };
+        }
         return {
           mode: "slice",
           slice: sliceFlowInAst(root, unit.input, scopeTree, {

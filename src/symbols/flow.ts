@@ -15,6 +15,7 @@ import {
 } from "./identifiers.ts";
 import type { OutlineSyntaxNode } from "./extract.ts";
 import {
+  importedPath,
   isNodeWithin,
   type ScopeDefinitionEntry,
   type ScopeNode,
@@ -53,6 +54,26 @@ export type ValuePart =
   | { readonly key: string }
   | { readonly exceptKeys: readonly string[]; readonly isOne?: boolean };
 
+/**
+ * What a name must be to give a value its type: in `x = f()` a type or a function that
+ * returns one, in `x = F.create()` a type. Without it, any type or value will do.
+ */
+export type TypeSource = "call" | "factory";
+
+/** The name in a file that says of what type a value is. */
+export interface ValueType {
+  readonly name: string;
+  readonly line: number;
+  readonly column: number;
+  /** It isn't a type that the file declares, even if there is another of that name. */
+  readonly elsewhere?: boolean;
+  /** Only this folder can declare it: in Go, that is what an unqualified name means. */
+  readonly isInFolder?: boolean;
+  readonly from?: TypeSource;
+  /** Which of several results of the call it is, as in Go's `c, err := f()`. */
+  readonly index?: number;
+}
+
 export interface FlowRawEdge {
   readonly kind: RabbitHoleEdgeKind;
   readonly direction: RabbitHoleDirection;
@@ -63,11 +84,8 @@ export interface FlowRawEdge {
   readonly calleeLine?: number;
   readonly calleeColumn?: number;
   readonly calleeName?: string;
-  readonly receiverTypeName?: string;
-  readonly receiverTypeDeclLine?: number;
-  readonly receiverTypeDeclCol?: number;
-  /** `receiverTypeName` isn't one this file declares, even if it has another of that name. */
-  readonly receiverTypeElsewhere?: boolean;
+  /** The type whose method is called, when the code says so. */
+  readonly receiverType?: ValueType;
   readonly argIndex?: number;
   /** The place of each of the call's arguments. */
   readonly argParts?: readonly ValuePart[];
@@ -260,13 +278,22 @@ export type HighlightFlowEngineQuery =
       line: number;
       /** The type the callee was named through (`Box` in `Box::plus(b, n)`). */
       calleeTypeName?: string;
+    }
+  | {
+      mode: "valueType";
+      /** Where `name` is declared: a variable or a function. */
+      line: number;
+      name: string;
+      /** Which of a function's results is asked for. */
+      index?: number;
     };
 
 export type HighlightFlowEngineResult =
   | { mode: "slice"; slice: FlowSliceResult | null }
   | { mode: "callsites"; callsites: VerifiedCallSite[] }
   | { mode: "returns"; returns: FunctionReturnEntry[] }
-  | { mode: "parameters"; parameters: FunctionParameter[] };
+  | { mode: "parameters"; parameters: FunctionParameter[] }
+  | { mode: "valueType"; valueType: ValueType | null };
 
 /* ------------------------------------------------------------------ *
  * Declarative, language-agnostic AST classification tables            *
@@ -1693,27 +1720,38 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   };
 };
 
+/** Whether the files of a folder share their names, as Go's `package p` says. */
+const isFolderPackage = (node: OutlineSyntaxNode): boolean => {
+  let root = node;
+  while (root.parent) root = root.parent;
+  // `import . "sdk"` adds the names of another one.
+  const hasDotImport = (n: OutlineSyntaxNode): boolean =>
+    n.type === "import_spec"
+      ? n.childForFieldName("name")?.type === "dot"
+      : /^import_(?:declaration|spec_list)$/.test(n.type) &&
+        n.namedChildren.some((c) => c !== null && hasDotImport(c));
+  return (
+    root.namedChildren.some((c) => c?.type === "package_clause") &&
+    !root.namedChildren.some((c) => c !== null && hasDotImport(c))
+  );
+};
+
+const toValueType = (type: NominalTypeInfo, elsewhere = false): ValueType => ({
+  name: type.name,
+  line: type.node.startPosition.row + 1,
+  column: type.node.startPosition.column,
+  ...(elsewhere ? { elsewhere } : isFolderPackage(type.node) ? { isInFolder: true } : {}),
+  ...(type.from ? { from: type.from } : {}),
+  ...(type.index ? { index: type.index } : {}),
+});
+
 /** The fields of an edge that say which type's method a call reaches. */
 const calleeOwnerFields = ({
   type,
   named,
   elsewhere,
-}: CalleeOwner): Pick<
-  FlowRawEdge,
-  | "receiverTypeName"
-  | "receiverTypeDeclLine"
-  | "receiverTypeDeclCol"
-  | "receiverTypeElsewhere"
-  | "calleeTypeName"
-> => ({
-  ...(type
-    ? {
-        receiverTypeName: type.name,
-        receiverTypeDeclLine: type.node.startPosition.row + 1,
-        receiverTypeDeclCol: type.node.startPosition.column,
-      }
-    : {}),
-  ...(type && elsewhere ? { receiverTypeElsewhere: true } : {}),
+}: CalleeOwner): Pick<FlowRawEdge, "receiverType" | "calleeTypeName"> => ({
+  ...(type ? { receiverType: toValueType(type, elsewhere) } : {}),
   ...(named ? { calleeTypeName: named } : {}),
 });
 
@@ -1730,14 +1768,9 @@ const extractKeywordArgParts = (
     const keywordName = nameNode?.text.trim();
     return { ...(keywordName ? { keywordName } : {}), valueNode };
   }
-  // Ruby keyword arg inside argument_list: `(pair key: ... value: ...)`
+  // Ruby's `key: value`, whose name `namedEntries` gives
   if (argNode.type === "pair" && argNode.parent?.type === "argument_list") {
-    const keyNode = argNode.childForFieldName("key");
-    const valNode = argNode.childForFieldName("value");
-    if (keyNode && valNode) {
-      const keywordName = keyNode.text.trim().replace(/^:/, "").replace(/:$/, "");
-      return { keywordName, valueNode: valNode };
-    }
+    return { valueNode: argNode.childForFieldName("value") ?? argNode };
   }
   return { valueNode: argNode };
 };
@@ -1841,7 +1874,33 @@ const unwrapIterableExpr = (exprNode: OutlineSyntaxNode | null): OutlineSyntaxNo
 interface NominalTypeInfo {
   readonly name: string;
   readonly node: OutlineSyntaxNode;
+  readonly from?: TypeSource;
+  readonly index?: number;
 }
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: words that parse like a type's name, but name none to look for
+const BUILT_IN_TYPES: ReadonlySet<string> = new Set(
+  "any auto bool boolean byte bytes char complex128 complex64 dict error float float32 float64 frozenset int int16 int32 int64 int8 list object rune set str string tuple type uint uint16 uint32 uint64 uint8 uintptr var void".split(
+    " ",
+  ),
+);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: types with no methods that a project declares
+const METHODLESS_TYPES: ReadonlySet<string> = new Set([
+  "array_type",
+  "function_type",
+  "literal_type",
+  "null",
+  "predefined_type",
+  "primitive_type",
+  "tuple_type",
+]);
+
+/** The types that `A | (B | C)` lists. */
+const unionMembers = (node: OutlineSyntaxNode): OutlineSyntaxNode[] =>
+  /^(?:union|parenthesized)_type$/.test(node.type)
+    ? node.namedChildren.flatMap((c) => (c && !isTrivia(c) ? unionMembers(c) : []))
+    : [node];
 
 const extractNominalTypeInfo = (typeNode: OutlineSyntaxNode | null): NominalTypeInfo | null => {
   if (!typeNode) return null;
@@ -1888,13 +1947,13 @@ const extractNominalTypeInfo = (typeNode: OutlineSyntaxNode | null): NominalType
     }
     return baseInfo;
   }
-  if (typeNode.type === "union_type" || typeNode.type === "intersection_type") {
-    for (const c of typeNode.namedChildren) {
-      if (!c) continue;
-      const hit = extractNominalTypeInfo(c);
-      if (hit) return hit;
-    }
-    return null;
+  if (typeNode.type === "intersection_type") {
+    return typeNode.namedChildren.flatMap((c) => extractNominalTypeInfo(c) ?? [])[0] ?? null;
+  }
+  if (typeNode.type === "union_type") {
+    const members = unionMembers(typeNode).filter((m) => !METHODLESS_TYPES.has(m.type));
+    // `A | B` doesn't tell which of them it is.
+    return members.length === 1 ? extractNominalTypeInfo(members[0]!) : null;
   }
   if (
     typeNode.type === "scoped_type_identifier" ||
@@ -1910,86 +1969,85 @@ const extractNominalTypeInfo = (typeNode: OutlineSyntaxNode | null): NominalType
   }
   if (IDENT_LEAF_TYPES.has(typeNode.type)) {
     const txt = typeNode.text.trim();
-    if (/^[A-Z][\p{L}\p{N}_$]*$/u.test(txt)) {
-      return { name: txt, node: typeNode };
-    }
+    if (IDENT_TEXT_RE.test(txt) && !BUILT_IN_TYPES.has(txt)) return { name: txt, node: typeNode };
   }
   return null;
 };
 
-const extractReceiverTypeFromDeclNode = (declNode: OutlineSyntaxNode): NominalTypeInfo | null => {
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const WRITTEN_VALUE_TYPES: ReadonlySet<string> = new Set([
+  "composite_literal",
+  "struct_expression",
+]);
+
+/** The type that a parameter or variable is declared with. */
+const declaredType = (declNode: OutlineSyntaxNode): NominalTypeInfo | null => {
   const parent = declNode.parent;
-  if (!parent) return null;
+  const outer =
+    parent?.parent && /^(?:local_variable|field|variable)_declaration$/.test(parent.parent.type)
+      ? parent.parent
+      : null;
+  return (
+    extractNominalTypeInfo(parent?.childForFieldName("type") ?? null) ??
+    extractNominalTypeInfo(outer?.childForFieldName("type") ?? null)
+  );
+};
 
-  // 1. Type annotation on parameter or variable declaration
-  const typeCandidates: (OutlineSyntaxNode | null)[] = [
-    parent.childForFieldName("type"),
-    parent.parent?.type === "local_variable_declaration" ||
-    parent.parent?.type === "field_declaration" ||
-    parent.parent?.type === "variable_declaration"
-      ? parent.parent.childForFieldName("type")
-      : null,
-  ];
-  for (const tc of typeCandidates) {
-    if (tc) {
-      const info = extractNominalTypeInfo(tc);
-      if (info) return info;
-    }
+/** What is assigned to `target`: "nothing" for `let c` and `c = null`, null if it can't be told. */
+const assignedType = (target: OutlineSyntaxNode): NominalTypeInfo | "nothing" | null => {
+  const { parent } = target;
+  const isListed = parent?.type === "expression_list" || parent?.type === "pattern_list";
+  const assignNode = isListed ? parent.parent : parent;
+  if (!parent || !assignNode || !ASSIGN_DECL_TYPES.has(assignNode.type)) return null;
+  const code = (n: OutlineSyntaxNode): OutlineSyntaxNode[] =>
+    n.namedChildren.flatMap((c) => (c && !isTrivia(c) ? [c] : []));
+  // `c, err := f()` and `a, b := x, y`
+  const index = isListed
+    ? Math.max(
+        0,
+        code(parent).findIndex((c) => c.id === target.id),
+      )
+    : 0;
+  const rhs =
+    assignNode.childForFieldName("value") ??
+    assignNode.childForFieldName("right") ??
+    code(assignNode).at(-1);
+  if (!rhs || isNodeWithin(target, rhs)) return "nothing";
+  let init = unwrapExpr(rhs);
+  if (init?.type === "expression_list") {
+    const values = code(init);
+    init = unwrapExpr(values[values.length === 1 ? 0 : index] ?? null);
   }
-
-  // 2. Constructor / factory initializer on enclosing declaration/assignment
-  let assignNode: OutlineSyntaxNode | null = null;
-  if (ASSIGN_DECL_TYPES.has(parent.type)) {
-    assignNode = parent;
-  } else if (
-    (parent.type === "expression_list" || parent.type === "pattern_list") &&
-    parent.parent &&
-    ASSIGN_DECL_TYPES.has(parent.parent.type)
-  ) {
-    assignNode = parent.parent;
+  if (!init) return null;
+  if (init.namedChildren.length === 0 && /^(?:null|None|nil|undefined)$/.test(init.text.trim())) {
+    return "nothing";
   }
-
-  if (assignNode) {
-    const rhs =
-      assignNode.childForFieldName("value") ??
-      assignNode.childForFieldName("right") ??
-      assignNode.namedChildren[assignNode.namedChildren.length - 1] ??
-      null;
-    if (rhs && !isNodeWithin(declNode, rhs)) {
-      const init = unwrapExpr(rhs);
-      if (init && NEW_EXPR_NODE_TYPES.has(init.type)) {
-        const ctor =
-          init.childForFieldName("constructor") ??
-          init.childForFieldName("type") ??
-          init.namedChildren[0] ??
-          null;
-        return extractNominalTypeInfo(ctor);
-      }
-      if (init && CALL_NODE_TYPES.has(init.type)) {
-        const parts = extractCalleeParts(init);
-        if (parts && !parts.isMethodCall && /^[A-Z]/.test(parts.calleeName)) {
-          if (
-            parts.calleeName.startsWith("New") &&
-            parts.calleeName.length > 3 &&
-            /^[A-Z]/.test(parts.calleeName[3]!)
-          ) {
-            return { name: parts.calleeName.slice(3), node: parts.calleeIdentNode };
-          }
-          return { name: parts.calleeName, node: parts.calleeIdentNode };
-        }
-        if (
-          parts &&
-          parts.isMethodCall &&
-          parts.receiverNode &&
-          FACTORY_METHOD_NAMES.has(parts.calleeName)
-        ) {
-          return extractNominalTypeInfo(parts.receiverNode);
-        }
-      }
-    }
+  // `&Client{}`
+  if (/^(?:unary|reference)_expression$/.test(init.type)) {
+    const operand = unwrapExpr(init.namedChildren.at(-1) ?? null);
+    if (operand && WRITTEN_VALUE_TYPES.has(operand.type)) init = operand;
   }
-
-  return null;
+  if (WRITTEN_VALUE_TYPES.has(init.type)) {
+    return extractNominalTypeInfo(init.childForFieldName("type") ?? init.childForFieldName("name"));
+  }
+  if (NEW_EXPR_NODE_TYPES.has(init.type)) {
+    return extractNominalTypeInfo(
+      init.childForFieldName("constructor") ??
+        init.childForFieldName("type") ??
+        init.namedChildren[0] ??
+        null,
+    );
+  }
+  const parts = CALL_NODE_TYPES.has(init.type) ? extractCalleeParts(init) : null;
+  if (!parts) return null;
+  const { calleeName, calleeIdentNode: node, receiverNode } = parts;
+  const factory =
+    receiverNode && FACTORY_METHOD_NAMES.has(calleeName)
+      ? extractNominalTypeInfo(receiverNode)
+      : null;
+  return factory
+    ? { ...factory, from: "factory" }
+    : { name: calleeName, node, from: "call", index };
 };
 
 /* ------------------------------------------------------------------ *
@@ -2549,6 +2607,7 @@ const isDeclaredElsewhere = (
   typeNode: OutlineSyntaxNode,
   rootNode: OutlineSyntaxNode,
   scopeTree: ScopeTree | null,
+  from?: TypeSource,
 ): boolean => {
   // `Client` in `sdk.Client` means what the whole path does.
   let written = typeNode;
@@ -2569,7 +2628,13 @@ const isDeclaredElsewhere = (
     head = inner;
   }
   if (head.text.trim() === "Self") return false;
-  if (scopeTree) return resolveWithScopeTree(scopeTree, head)?.isImport ?? true;
+  if (scopeTree) {
+    const binding = resolveWithScopeTree(scopeTree, head);
+    if (!binding || binding.isImport) return true;
+    // A variable may have the name of a class, and a function that of an interface.
+    const { declNodes } = binding;
+    return !(from === "call" ? declNodes.every(declaresType) : declNodes.some(declaresType));
+  }
   const visibility = typeVisibility(rootNode, head);
   return isQualified ? visibility !== "visible" : visibility === "hidden";
 };
@@ -2599,8 +2664,11 @@ const resolveCalleeOwner = (
     first = unwrapExpr(objectNode);
   }
   const isChain = first?.id !== receiver.id;
-  const throughType = (importedName?: string): CalleeOwner => {
-    const type = extractNominalTypeInfo(receiver);
+  const throughType = (importedName?: string, isBound = false): CalleeOwner => {
+    const found = extractNominalTypeInfo(receiver);
+    // A name that nothing here declares is worth looking for only if it's written like a type.
+    const isLikely = isBound || typeVisibility(rootNode, last) === "visible";
+    const type = found && (isLikely || /^\p{Lu}/u.test(found.name)) ? found : null;
     const name = last.type === "generic_type" ? (last.namedChildren[0] ?? last) : last;
     return {
       // A JavaScript default export has a name only where it is imported.
@@ -2617,17 +2685,16 @@ const resolveCalleeOwner = (
   if (!IDENT_LEAF_TYPES.has(head.type)) return { type: null };
   if (RECEIVER_IDENT_NAMES.has(head.text.trim())) return { type: null };
 
-  const throughValue = (values: readonly OutlineSyntaxNode[]): CalleeOwner => {
-    for (const d of isChain ? [] : values) {
-      const type = extractReceiverTypeFromDeclNode(d);
-      if (type) return { type, elsewhere: isDeclaredElsewhere(type.node, rootNode, scopeTree) };
-    }
-    return { type: null };
+  const throughValue = (binding: ResolvedScopeBinding): CalleeOwner => {
+    const type = isChain ? null : typeOfVariable(binding, head);
+    return type
+      ? { type, elsewhere: isDeclaredElsewhere(type.node, rootNode, scopeTree, type.from) }
+      : { type: null };
   };
   if (scopeTree) {
     const binding = resolveWithScopeTree(scopeTree, head);
     const values = binding?.isImport ? [] : (binding?.declNodes ?? []);
-    if (values.some((d) => !declaresType(d))) return throughValue(values);
+    if (binding && values.some((d) => !declaresType(d))) return throughValue(binding);
     // `from sdk import Client as api`, then `api = api()`: which one a call sees isn't known.
     if (binding?.isReassigned) return { type: null };
     // `sdk.Client` names a type if `sdk` is a module; an imported `settings` may hold anything.
@@ -2635,17 +2702,18 @@ const resolveCalleeOwner = (
       binding !== null &&
       (!binding.isImport ||
         (binding.isModule && unwrapExpr(getMemberParts(receiver).objectNode)?.id === first.id));
-    if (isChain) return isKnown ? throughType() : { type: null };
+    if (isChain) return isKnown ? throughType(undefined, true) : { type: null };
     // `import { Pot as Client }` names `Pot`, whatever this file calls it.
-    return throughType(binding?.importedName);
+    return throughType(binding?.importedName, binding !== null);
   }
-  const local = resolveLexicalFallback(rootNode, head)?.declNodes ?? [];
-  if (local.some((d) => !declaresType(d))) return throughValue(local);
+  const local = resolveLexicalFallback(rootNode, head);
+  if (local?.declNodes.some((d) => !declaresType(d))) return throughValue(local);
   const fnNode = findEnclosingFunction(head);
   const own = fnNode ? declaredReceiver(fnNode) : null;
-  if (own?.text.trim() === head.text.trim()) return throughValue([own]);
+  if (own?.text.trim() === head.text.trim())
+    return throughValue(bindingOf(own, fnNode ?? rootNode));
   const outer = visibleValue(rootNode, head);
-  if (outer) return throughValue([outer]);
+  if (outer) return throughValue(bindingOf(outer, rootNode));
   return isChain && typeVisibility(rootNode, head) !== "visible" ? { type: null } : throughType();
 };
 
@@ -2721,6 +2789,195 @@ const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntax
   visit(searchRoot);
   out.sort((a, b) => a.startIndex - b.startIndex);
   return out;
+};
+
+const bindingOf = (
+  decl: OutlineSyntaxNode,
+  searchRoot: OutlineSyntaxNode,
+): ResolvedScopeBinding => ({
+  name: decl.text.trim(),
+  declNodes: [decl],
+  searchRoot,
+  isParameter: false,
+  isImport: false,
+});
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: nodes whose children run one after another
+const STATEMENT_LIST_TYPES: ReadonlySet<string> = new Set([
+  "block",
+  "body_statement",
+  "compound_statement",
+  "module",
+  "program",
+  "source_file",
+  "statement_block",
+  "statement_list",
+]);
+
+const isLoop = (node: OutlineSyntaxNode): boolean =>
+  FOR_LOOP_NODE_TYPES.has(node.type) || /^(?:while|do|loop|until)_/.test(node.type);
+
+/** The statement `c = …;` or `let c = …;` that `target` is assigned in, if it does only that. */
+const assigningStatement = (target: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  let cur = target.parent;
+  while (cur && (cur.type === "expression_list" || cur.type === "pattern_list")) cur = cur.parent;
+  // `c ??= …` may leave it as it is.
+  if (!cur || !ASSIGN_DECL_TYPES.has(cur.type) || /augmented|compound|operator/.test(cur.type)) {
+    return null;
+  }
+  while (cur?.parent && /_declaration$|^expression_statement$/.test(cur.parent.type)) {
+    cur = cur.parent;
+  }
+  return cur?.parent && STATEMENT_LIST_TYPES.has(cur.parent.type) ? cur : null;
+};
+
+/**
+ * The assignments that may have given a variable the value it has at `use`: those since the
+ * last statement on the way there that assigns to it. All of them, if a function that may
+ * run at any other time is involved.
+ */
+const assignmentsReaching = (
+  writes: readonly OutlineSyntaxNode[],
+  use: OutlineSyntaxNode,
+): readonly OutlineSyntaxNode[] => {
+  const fnId = findEnclosingFunction(use)?.id;
+  if (writes.some((w) => findEnclosingFunction(w)?.id !== fnId)) return writes;
+  const last = writes.findLastIndex((w) => {
+    const statement = assigningStatement(w);
+    return (
+      statement !== null &&
+      statement.endIndex <= use.startIndex &&
+      isNodeWithin(use, statement.parent)
+    );
+  });
+  const since = writes.slice(Math.max(0, last));
+  const block = last < 0 ? null : assigningStatement(writes[last]!)?.parent;
+  for (let n = use.parent; n && n.id !== fnId && n.id !== block?.id; n = n.parent) {
+    if (isLoop(n)) return since;
+  }
+  // `c = f(c.m())` calls the method before it assigns.
+  return since.filter((w) => (assigningStatement(w) ?? w).endIndex <= use.startIndex);
+};
+
+/** What qualifies a name: `sdk` in `sdk.connect()`. */
+const qualifierOf = (node: OutlineSyntaxNode): string => {
+  const path = node.parent;
+  return path && isPathNode(path) && path.namedChildren.at(-1)?.id === node.id
+    ? path.text.slice(0, node.startIndex - path.startIndex)
+    : "";
+};
+
+/** Where a name is declared or assigned, in the order of the code. */
+const writesTo = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
+  const { name, declNodes, scopeNode, scopeTree } = binding;
+  // The scope whose variable `name` is in `scope`.
+  const ownerOf = (scope: ScopeNode): ScopeNode | null => {
+    const outer = scope.outerNames.get(name);
+    if (!outer) return scope;
+    if (outer === "global") return scopeTree?.rootScope ?? null;
+    let cur = scope.parent;
+    while (cur && !cur.definitions.has(name)) cur = cur.parent;
+    return cur && ownerOf(cur);
+  };
+  if (!scopeNode) {
+    const declIds = new Set(declNodes.map((d) => d.id));
+    return collectBindingOccurrences(binding).filter(
+      (n) => declIds.has(n.id) || isAssignmentLhs(n).isWrite,
+    );
+  }
+  // Python's `global c` lets a function assign to the `c` of another scope.
+  const owner = ownerOf(scopeNode)?.id;
+  const sharing =
+    scopeTree && scopeNode.scopeChangedNames.has(name)
+      ? [...scopeTree.scopeBySyntaxId.values()].filter(
+          (s) => s.definitions.has(name) && ownerOf(s)?.id === owner,
+        )
+      : [];
+  const all = [
+    ...declNodes,
+    ...(scopeNode.reassignedNames.get(name) ?? []),
+    ...sharing.flatMap((s) => s.definitions.get(name)?.map((d) => d.node) ?? []),
+  ];
+  return [...new Map(all.map((w) => [w.id, w])).values()].toSorted(
+    (a, b) => a.startIndex - b.startIndex,
+  );
+};
+
+/** The function that is declared as `decl`, or that it is assigned: `const f = () => …`. */
+const functionOf = (decl: OutlineSyntaxNode): OutlineSyntaxNode | null =>
+  [decl.parent, decl.parent?.childForFieldName("value")].find((n) => n && isFunctionNode(n)) ??
+  null;
+
+/** What the first name of `sdk.connect` or `connect` is bound to. */
+const bindingOfHead = (
+  node: OutlineSyntaxNode,
+  { scopeTree, searchRoot }: ResolvedScopeBinding,
+): ResolvedScopeBinding | null => {
+  let head = qualifierOf(node) === "" ? node : node.parent!;
+  while (!IDENT_LEAF_TYPES.has(head.type) && head.namedChildren[0]) head = head.namedChildren[0];
+  return scopeTree
+    ? resolveWithScopeTree(scopeTree, head)
+    : resolveLexicalFallback(searchRoot, head);
+};
+
+/**
+ * Whether the name of a called function can be looked up. It can't if it is a parameter's, or
+ * that of a variable whose function isn't written there, which may hide a function of the name.
+ * Nor can an imported one that this file replaces: `sdk.connect = fake`.
+ */
+const callsDeclaration = (
+  callee: OutlineSyntaxNode,
+  called: ResolvedScopeBinding | null,
+): boolean => {
+  const isQualified = qualifierOf(callee) !== "";
+  if (called?.isImport) {
+    const { name, scopeNode, scopeTree } = called;
+    const isMutated = scopeNode?.definitions
+      .get(name)
+      ?.some((d) => d.importMeta && scopeTree?.mutatedModules.has(importedPath(d.importMeta)));
+    return !(
+      called.isReassigned ||
+      scopeNode?.scopeChangedNames.has(name) ||
+      (isQualified && isMutated)
+    );
+  }
+  if (!called || isQualified) return true;
+  // Only a scope tree finds a function in a local variable.
+  const isFound = (d: OutlineSyntaxNode): boolean =>
+    declaresType(d) ||
+    (called.scopeTree ? functionOf(d) !== null : functionOf(d)?.id === d.parent?.id);
+  return !called.isParameter && called.declNodes.every(isFound);
+};
+
+/**
+ * Of what type a variable is: the one it is declared with, or else the one that all it is
+ * assigned agrees on. `use` is where it is read; without it, any assignment counts.
+ */
+const typeOfVariable = (
+  binding: ResolvedScopeBinding,
+  use?: OutlineSyntaxNode,
+): NominalTypeInfo | null => {
+  // An interface may have the variable's name.
+  const decls = binding.declNodes.filter((d) => !declaresType(d));
+  for (const decl of decls) {
+    const type = declaredType(decl);
+    if (type) return type;
+  }
+  const writes = writesTo(binding).filter((w) => !declaresType(w));
+  const types = (use ? assignmentsReaching(writes, use) : writes)
+    .map(assignedType)
+    .filter((t) => t !== "nothing");
+  const [first] = types;
+  const headOf = (t: NominalTypeInfo): ResolvedScopeBinding | null =>
+    bindingOfHead(t.node, binding);
+  const isSame = (t: NominalTypeInfo | null): boolean =>
+    t !== null &&
+    t.name === first!.name &&
+    t.index === first!.index &&
+    qualifierOf(t.node) === qualifierOf(first!.node) &&
+    headOf(t)?.declNodes[0]?.id === headOf(first!)?.declNodes[0]?.id;
+  if (!first || !types.every(isSame)) return null;
+  return first.from === "call" && !callsDeclaration(first.node, headOf(first)) ? null : first;
 };
 
 /* ------------------------------------------------------------------ *
@@ -7229,6 +7486,60 @@ export const findFunctionParameters = (
       };
     }),
   ];
+};
+
+/** The type of the result at `index` in Go's `(*client, error)` or `(a, b *client, err error)`. */
+const resultType = (results: OutlineSyntaxNode, index: number): OutlineSyntaxNode | null =>
+  results.namedChildren.flatMap((r) => {
+    if (r && isTrivia(r)) return [];
+    const type = r?.childForFieldName("type") ?? null;
+    const names = r?.namedChildren.filter((c) => c && c.id !== type?.id && !isTrivia(c)) ?? [];
+    return Array.from({ length: Math.max(1, names.length) }, () => type);
+  })[index] ?? null;
+
+/** Of what type the variable `name` declared at `line` is, or what the function there returns. */
+export const findValueType = (
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+  line: number,
+  name: string,
+  index = 0,
+): ValueType | null => {
+  const find = (n: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+    if (n.startPosition.row > line - 1 || n.endPosition.row < line - 1) return null;
+    if (IDENT_LEAF_TYPES.has(n.type)) {
+      return n.startPosition.row === line - 1 && n.text.trim() === name ? n : null;
+    }
+    for (const c of n.namedChildren) {
+      const hit = c && find(c);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const decl = find(rootNode);
+  if (!decl?.parent) return null;
+  const binding = (scopeTree && resolveWithScopeTree(scopeTree, decl)) ?? bindingOf(decl, rootNode);
+  const fnNode = functionOf(decl);
+  let type: NominalTypeInfo | null;
+  if (fnNode) {
+    // After `f = g`, a call of `f` may return something else.
+    const declIds = new Set(binding.declNodes.map((d) => d.id));
+    const isReplaced = writesTo(binding).some(
+      (w) => w.id !== decl.id && (!declIds.has(w.id) || isAssignmentLhs(w).isWrite),
+    );
+    if (isReplaced) return null;
+    const written =
+      fnNode.childForFieldName("return_type") ??
+      fnNode.childForFieldName("result") ??
+      fnNode.childForFieldName("returns") ??
+      fnNode.childForFieldName("type");
+    type = extractNominalTypeInfo(
+      written?.type === "parameter_list" ? resultType(written, index) : written,
+    );
+  } else {
+    type = typeOfVariable(binding);
+  }
+  return type && toValueType(type, isDeclaredElsewhere(type.node, rootNode, scopeTree, type.from));
 };
 
 /* ------------------------------------------------------------------ *

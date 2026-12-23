@@ -3465,6 +3465,13 @@ void test("Ruby passes by name only to a parameter declared so", async () => {
     ["up", "§b: 0", ["caller 4 x"]],
     ["down", "x, §d", ["call 1 kw"]],
   ]);
+  const passedToB = async (call: string): Promise<string[]> => {
+    const deps = makeMemoryDeps({ "a.rb": ruby.replace("CALL", call) });
+    const step = { path: "a.rb", line: 1, column: 6, direction: "up" } as const;
+    return allEdges(await runStep(deps, step), "up").map((e) => e.confidence);
+  };
+  assert.deepEqual(await passedToB("b: x, **d"), ["heuristic", "heuristic"]);
+  assert.deepEqual(await passedToB("**d, b: x"), ["exact"]);
   // `a:` is short for `a: a`.
   await assertTraces("a.rb", "def f(a: 0, b: 0, **kw)\nend\ndef run(a, b)\n  f(a:, b:)\nend\n", [
     ["up", "f(§a: 0", ["caller 4 a"]],
@@ -5568,4 +5575,450 @@ void test("Hardening 6: level-by-level includeBelow evaluates depth 1 of all roo
   assert.ok(changedEdge, "expected edge to changedTarget");
   assert.equal(changedEdge.below?.nearestChangedDepth, 1);
   assert.ok((changedEdge.below?.changedCount ?? 0) >= 1);
+});
+
+/** Where the call that `§` marks an argument of leads, in a project of several files. */
+const calledFrom = async (files: Record<string, string>): Promise<string[]> => {
+  const path = Object.keys(files).find((p) => files[p]!.includes("§"))!;
+  const before = files[path]!.split("§")[0]!.split("\n");
+  const payload = await runStep(
+    makeMemoryDeps({ ...files, [path]: files[path]!.replace("§", "") }),
+    { path, line: before.length, column: before.at(-1)!.length, direction: "down" },
+  );
+  return allEdges(payload, "down").map((e) => `${e.targetSymbol} ${e.confidence}`);
+};
+
+// Two types with a method of one name, which only the receiver's type tells apart.
+const GO_TYPES =
+  "type other struct{}\nfunc (o *other) fetch(zz int) {}\ntype client struct{}\nfunc (c *client) fetch(id int) {}\n";
+const TS_TYPES = "class Other { fetch(zz: any) {} }\nclass Client { fetch(id: any) {} }\n";
+const PY_TYPES =
+  "class other:\n    def fetch(self, zz): pass\nclass client:\n    def fetch(self, id): pass\n";
+const EITHER = ["zz heuristic", "id heuristic"];
+
+void test("a type needs no capital", async () => {
+  const go = (body: string): Record<string, string> => ({
+    "a.go": `package p\n${GO_TYPES}${body}`,
+  });
+  const py = (body: string): Record<string, string> => ({ "a.py": PY_TYPES + body });
+  for (const files of [
+    go("func run(c *client, §x int) {\n\tc.fetch(x)\n}\n"),
+    go("func run(§x int) {\n\tc := &client{}\n\tc.fetch(x)\n}\n"),
+    go("func run(§x int) {\n\td, c := &other{}, &client{}\n\tc.fetch(x)\n}\n"),
+    go("func run(c *client, §x int) {\n\t(*client).fetch(c, x)\n}\n"),
+    {
+      "b.go": `package p\n${GO_TYPES}`,
+      "a.go": "package p\nfunc run(c *client, §x int) {\n\tc.fetch(x)\n}\n",
+    },
+    py("def run(§x):\n    c = client()\n    c.fetch(x)\n"),
+    py("def run(c: client, §x):\n    c.fetch(x)\n"),
+    {
+      "a.ts": `${TS_TYPES.replace("Client", "client")}function run(§x: any) { const c = new client(); c.fetch(x); }`,
+    },
+    {
+      "a.rs":
+        "struct Other;\nimpl Other { fn fetch(&self, zz: u8) {} }\nstruct Client {}\nimpl Client { fn fetch(&self, id: u8) {} }\nfn run(§x: u8) {\n    let c = Client {};\n    c.fetch(x);\n}",
+    },
+  ]) {
+    assert.deepEqual(await calledFrom(files), ["id exact"], JSON.stringify(files));
+  }
+});
+
+void test("an imported value has the type it is declared with", async () => {
+  for (const name of ["api", "API"]) {
+    const use = `import { ${name} } from "./b";\nfunction run(§x: any) { ${name}.fetch(x); }`;
+    const ts = (code: string): Record<string, string> => ({ "b.ts": TS_TYPES + code, "a.ts": use });
+    assert.deepEqual(await calledFrom(ts(`export const ${name} = new Client();`)), ["id exact"]);
+    const declared = `export let ${name}: Client;\n${name} = new Client();`;
+    // Its type is known, but the lookup of a name assigned to twice is a guess.
+    assert.deepEqual(await calledFrom(ts(declared)), ["id heuristic"]);
+    const py = {
+      "b.py": `${PY_TYPES}${name} = client()\n`,
+      "a.py": `from b import ${name}\ndef run(§x):\n    ${name}.fetch(x)\n`,
+    };
+    assert.deepEqual(await calledFrom(py), ["id exact"]);
+    // What is assigned later may be of another type.
+    assert.deepEqual(
+      await calledFrom(ts(`export let ${name} = new Client();\n${name} = new Other();`)),
+      EITHER,
+    );
+  }
+});
+
+void test("a call's result has the type that the function returns", async () => {
+  const ts = (code: string): Record<string, string> => ({
+    "a.ts": `${TS_TYPES}${code}\nfunction run(§x: any) { const c = make(); c.fetch(x); }`,
+  });
+  assert.deepEqual(await calledFrom(ts("function make(): Client {}")), ["id exact"]);
+  assert.deepEqual(await calledFrom(ts("const make = (): Client => null;")), ["id exact"]);
+  assert.deepEqual(await calledFrom(ts("function make(): Client | null {}")), ["id exact"]);
+  assert.deepEqual(await calledFrom(ts("function make(): Client | Other {}")), EITHER);
+  assert.deepEqual(await calledFrom(ts("function make() {}")), EITHER);
+  // A value isn't what calling it gives.
+  assert.deepEqual(await calledFrom(ts("const make = new Client();")), EITHER);
+  const go = (results: string, names: string): Record<string, string> => ({
+    "a.go": `package p\n${GO_TYPES}func open() ${results} { return }\nfunc run(§x int) {\n\t${names} := open()\n\tc.fetch(x)\n}\n`,
+  });
+  assert.deepEqual(await calledFrom(go("(*client, error)", "c, err")), ["id exact"]);
+  assert.deepEqual(await calledFrom(go("(*client, *other)", "d, c")), ["zz exact"]);
+  assert.deepEqual(await calledFrom(go("(a, b *client, o *other)", "d, c, e")), ["id exact"]);
+});
+
+void test("a factory's owner has to be a type to be that of its result", async () => {
+  const call = "function run(§x: any) { const c = Db.create(); c.fetch(x); }";
+  assert.deepEqual(
+    await calledFrom({ "a.ts": `${TS_TYPES}const Db = new Client();\n${call}` }),
+    EITHER,
+  );
+  assert.deepEqual(
+    await calledFrom({
+      "a.ts": `${TS_TYPES}class Db {\n static create() {}\n fetch(no: any) {}\n}\n${call.replace("; c", ";\n c")}`,
+    }),
+    ["no exact"],
+  );
+});
+
+void test("a type is looked up from the file that names it", async () => {
+  const use = 'import { api } from "./b";\nfunction run(§x: any) { api.fetch(x); }';
+  const instance = "export const api = new Client();";
+  const calledIn = (imported: string, exported: string, hidden = ""): Promise<string[]> =>
+    calledFrom({
+      "a.ts": use,
+      "b.ts": `import { ${imported} } from "./c";\n${hidden}${instance}`,
+      "c.ts": TS_TYPES.replace("class Client", `export class ${exported}`),
+    });
+  assert.deepEqual(await calledIn("Client", "Client"), ["id exact"]);
+  assert.deepEqual(await calledIn("Pot as Client", "Pot"), ["id exact"]);
+  // `b.ts` has another `Client`, which isn't the one that `api` is of.
+  const hidden = "function f() { class Client { fetch(no: any) {} } }\n";
+  assert.deepEqual(await calledIn("Client", "Client", hidden), ["id heuristic"]);
+  // A Go function without a package is one of the folder.
+  const go = {
+    "a.go": "package p\nfunc run(§x int) {\n\tc := open()\n\tc.fetch(x)\n}\n",
+    "b.go": `package p\n${GO_TYPES}func open() *client { return nil }\n`,
+  };
+  assert.deepEqual(await calledFrom(go), ["id exact"]);
+  const unsaid = "package q\nfunc open() string { return s }\n";
+  assert.deepEqual(await calledFrom({ ...go, "q/c.go": unsaid }), ["id exact"]);
+  const method = "package p\nfunc (o *other) open() *other { return o }\n";
+  assert.deepEqual(await calledFrom({ ...go, "d.go": method }), ["id exact"]);
+  // Elsewhere, functions only share the name, and one of the two doesn't say what it returns.
+  const far = { "r/a.go": go["a.go"], "b.go": go["b.go"], "q/c.go": unsaid };
+  assert.deepEqual(await calledFrom(far), EITHER);
+  // A name that leads back to itself has no type.
+  assert.deepEqual(
+    await calledFrom({
+      "a.ts": `${TS_TYPES}const c: c = null;\nfunction run(§x: any) { c.fetch(x); }`,
+    }),
+    EITHER,
+  );
+});
+
+void test("a variable has the type of what it was last assigned", async () => {
+  const ts = (body: string): Promise<string[]> =>
+    calledFrom({
+      "a.ts": `${TS_TYPES}function make(): Client {}\nfunction run(§x: any, y: any) {\n${body}\n}`,
+    });
+  const py = (...lines: string[]): Promise<string[]> =>
+    calledFrom({ "a.py": `${PY_TYPES}def run(§x, y):\n    ${lines.join("\n    ")}\n` });
+  assert.deepEqual(await ts("let c = make();\nc = new Other();\nc.fetch(x);"), ["zz exact"]);
+  assert.deepEqual(await ts("let c = make();\nc.fetch(x);\nc = new Other();"), ["id exact"]);
+  assert.deepEqual(await py("c = client()", "c = other()", "c.fetch(x)"), ["zz exact"]);
+  assert.deepEqual(await py("c = y", "c = client()", "c.fetch(x)"), ["id exact"]);
+  // Either may be the last.
+  for (const body of [
+    "let c = make();\nif (y) c = new Other();\nc.fetch(x);",
+    "let c = make();\nif (y) c = new Other(); else c.fetch(x);",
+    "let c = make();\nwhile (y) {\n  c.fetch(x);\n  c = new Other();\n}",
+    "let c = make();\nconst f = () => c.fetch(x);\nc = new Other();",
+  ]) {
+    assert.deepEqual(await ts(body), EITHER, body);
+  }
+  for (const line of [
+    "c ??= new Other();",
+    "y && (c = new Other());",
+    "[c] = [new Other()];",
+    "({ c } = { c: new Other() });",
+    "for (c of [new Other()]) y();",
+  ]) {
+    assert.deepEqual(await ts(`let c = make();\n${line}\nc.fetch(x);`), EITHER, line);
+  }
+  const again = "while (y) {\n  c = make();\n  c.fetch(x);\n  c = new Other();\n}";
+  assert.deepEqual(await ts(`let c = new Other();\n${again}`), ["id exact"]);
+  const twice = "var c = new Other();\nc = new Other();\nvar c = make();\nc.fetch(x);";
+  assert.deepEqual(await ts(twice), ["id exact"]);
+  // The method is called before the result is assigned.
+  assert.deepEqual(await ts("let c = make();\nc = new Other(c.fetch(x));"), ["id exact"]);
+  assert.deepEqual(await py("c = client()", "c = other(c.fetch(x))"), ["id exact"]);
+  assert.deepEqual(await py("c = client()", "for c in y:", "    c.fetch(x)"), EITHER);
+  assert.deepEqual(await ts("let c;\nif (y) c = new Client();\nc.fetch(x);"), ["id exact"]);
+  // A parameter that is called may give anything, whatever class has its name.
+  const called = `${PY_TYPES}def run(client, §x):\n    c = client()\n    c.fetch(x)\n`;
+  assert.deepEqual(await calledFrom({ "a.py": called }), EITHER);
+  // `null` has no methods, and another variable's assignments don't count.
+  assert.deepEqual(await ts("let c = null;\nif (y) c = new Client();\nc.fetch(x);"), ["id exact"]);
+  assert.deepEqual(await py("c = None", "if y:", "    c = client()", "c.fetch(x)"), ["id exact"]);
+  const inner = "const c = make();\n{ let c = make(); c = new Other(); }\nc.fetch(x);";
+  assert.deepEqual(await ts(inner), ["id exact"]);
+  assert.deepEqual(await ts("let c: Client;\nc = y;\nc.fetch(x);"), ["id exact"]);
+});
+
+void test("a union has one type only if its other members have no methods", async () => {
+  const third = "class Third { fetch(last: any) {} }\n";
+  const typed = async (type: string): Promise<string[]> =>
+    (
+      await calledFrom({
+        "a.ts": `${TS_TYPES}${third}function run(c: ${type}, §x: any) {\n c.fetch(x);\n}`,
+      })
+    ).filter((e) => /^(?:id|zz|last) /.test(e));
+  const any = [...EITHER, "last heuristic"];
+  assert.deepEqual(await typed("Client | Other | Third"), any);
+  assert.deepEqual(await typed("Client | (Other | Third)"), any);
+  assert.deepEqual(await typed("Client | { fetch(n: number): void }"), any);
+  assert.deepEqual(await typed("Client | (null | undefined) | string | Client[]"), ["id exact"]);
+});
+
+void test("types that only share a name don't prove whose method is called", async () => {
+  const use = "package p\nfunc run(c *client, §x int) {\n\tc.fetch(x)\n}\n";
+  const type = "type client struct{}\n";
+  const method = (param: string): string => `func (c *client) fetch(${param} int) {}\n`;
+  const other = { "q/d.go": `package q\n${type}${method("no")}` };
+  // The type's file doesn't have the method, but another one of its package does.
+  const split = { "b.go": `package p\n${type}`, "c.go": `package p\n${method("id")}` };
+  assert.deepEqual(await calledFrom({ "a.go": use, ...split, ...other }), [
+    "id heuristic",
+    "no heuristic",
+  ]);
+  // The one in the same folder is meant.
+  const whole = { "b.go": `package p\n${type}${method("id")}` };
+  assert.deepEqual(await calledFrom({ "a.go": use, ...whole, ...other }), ["id exact"]);
+
+  // Of two elsewhere, the one without the method may be meant, and get it from another type.
+  const far = { "r/a.go": use, "b.go": `package p\n${GO_TYPES}`, "q/d.go": `package q\n${type}` };
+  assert.deepEqual(await calledFrom(far), EITHER);
+
+  // A lookup that finds too many says so, also on the way to the type.
+  const files: Record<string, string> = {
+    "a.go": "package p\nfunc run(x int) {\n\tc := open()\n\tc.fetch(x)\n}\n",
+    "b.go": "package p\nfunc open() *client { return nil }\n",
+  };
+  for (const q of ["q1", "q2", "q3", "q4", "q5"]) files[`${q}/a.go`] = other["q/d.go"];
+  const payload = await runStep(makeMemoryDeps(files), {
+    path: "a.go",
+    line: 2,
+    column: 9,
+    direction: "down",
+  });
+  assert.equal(payload.complete, false);
+  assert.equal(allEdges(payload, "down").length, 4);
+  assert.deepEqual(
+    payload.truncations?.map((t) => [t.scanned, t.total, t.nextLimit]),
+    [[4, 5, 5]],
+  );
+});
+
+void test("a value goes before a type of the same name", async () => {
+  assert.deepEqual(
+    await calledFrom({
+      "b.ts": `interface api { fetch(no: number): void }\n${TS_TYPES}export const api = new Client();`,
+      "a.ts": 'import { api } from "./b";\nfunction run(§x: any) { api.fetch(x); }',
+    }),
+    ["id exact"],
+  );
+});
+
+void test("results are counted without the comments between them", async () => {
+  const go = (rest: string): Promise<string[]> =>
+    calledFrom({ "a.go": `package p\n${GO_TYPES}${rest}` });
+  const values = "&client{}, /* b */ &other{}, &client{}";
+  assert.deepEqual(await go(`func run(§x int) {\n\t_, _, c := ${values}\n\tc.fetch(x)\n}\n`), [
+    "id exact",
+  ]);
+  const open = "func NewOther() (*other, /* the */ *client) { return nil, nil }\n";
+  assert.deepEqual(await go(`${open}func run(§x int) {\n\t_, c := NewOther()\n\tc.fetch(x)\n}\n`), [
+    "id exact",
+  ]);
+});
+
+void test("functions of one name from two modules aren't the same", async () => {
+  const module = (type: string, param: string): string =>
+    `export class ${type} { fetch(${param}: any) {} }\nexport function connect(): ${type} {}\n`;
+  const body = "let c = prod.connect();\n  if (y) c = dev.connect();\n  c.fetch(x);";
+  assert.deepEqual(
+    await calledFrom({
+      "dev.ts": module("Dev", "zz"),
+      "prod.ts": module("Prod", "id"),
+      "a.ts": `import * as prod from "./prod";\nimport * as dev from "./dev";\nfunction run(§x: any, y: any) {\n  ${body}\n}`,
+    }),
+    EITHER,
+  );
+  const paths = "let c = y.prod.connect();\n  if (y) c = y.dev.connect();\n  c.fetch(x);";
+  const declared = `${TS_TYPES}function connect(): Client {}\n`;
+  assert.deepEqual(
+    await calledFrom({ "a.ts": `${declared}function run(§x: any, y: any) {\n  ${paths}\n}` }),
+    EITHER,
+  );
+});
+
+void test("only where a folder is a package does its own type go first", async () => {
+  const java = (pkg: string, param: string): string =>
+    `package ${pkg};\npublic class Client {\n  public int fetch(int ${param}) { return 1; }\n}\n`;
+  assert.deepEqual(
+    await calledFrom({
+      "app/Client.java": java("app", "zz"),
+      "vendor/Client.java": java("vendor", "id"),
+      "app/Run.java":
+        "package app;\nimport vendor.Client;\nclass Run {\n  int run(Client c, int §x) { return c.fetch(x); }\n}\n",
+    }),
+    EITHER,
+  );
+  // What Go's `NewClient` returns is what it says, not what its name does.
+  const go = `package p\n${GO_TYPES}func NewClient() *other { return nil }\n`;
+  assert.deepEqual(
+    await calledFrom({ "a.go": `${go}func run(§x int) {\n\tc := NewClient()\n\tc.fetch(x)\n}\n` }),
+    ["zz exact"],
+  );
+});
+
+void test("a function's result counts only while its name means that function", async () => {
+  const go = (...lines: string[]): Promise<string[]> =>
+    calledFrom({
+      "a.go": `package p\n${GO_TYPES}func open() *client { return nil }\nfunc backup() *other { return nil }\nfunc run(§x int) {\n${lines.join("\n")}\n\tc.fetch(x)\n}\n`,
+    });
+  assert.deepEqual(await go("c := open()"), ["id exact"]);
+  assert.deepEqual(await go("open := backup", "c := open()"), EITHER);
+  assert.deepEqual(await go("open := func() *other { return nil }", "c := open()"), EITHER);
+  const ts = (...lines: string[]): Promise<string[]> =>
+    calledFrom({
+      "a.ts": `${TS_TYPES}class make { fetch(no: any) {} }\nfunction backup(): Other {}\nfunction run(§x: any, y: any) {\n${lines.join("\n")}\nc.fetch(x);\n}`,
+    });
+  const ANY = [...EITHER, "no heuristic"];
+  // The local function hides the class, but the lookup of a name with both is a guess.
+  const hiding = await ts("const make = (): Other => null;", "const c = make();");
+  assert.deepEqual(hiding, ["zz heuristic", "no heuristic"]);
+  assert.deepEqual(await ts("const make = backup;", "const c = make();"), ANY);
+  const local = "let connect = (): Client => null;";
+  assert.deepEqual(await ts(local, "const c = connect();"), ["id exact"]);
+  assert.deepEqual(await ts(local, "if (y) connect = backup;", "const c = connect();"), ANY);
+  const called = "function run(§x: any) { const c = open(); c.fetch(x); }";
+  const passed =
+    "function run(§x: any, y: any) { y.each(open => { const c = open(); c.fetch(x); }); }";
+  const declared = "function open(): Client {}\n";
+  assert.deepEqual(await calledFrom({ "a.ts": `${TS_TYPES}${declared}${called}` }), ["id exact"]);
+  assert.deepEqual(await calledFrom({ "a.ts": `${TS_TYPES}${declared}${passed}` }), EITHER);
+  const overloaded = `function open(a: any): Client;\n${declared}`;
+  assert.deepEqual(await calledFrom({ "a.ts": `${TS_TYPES}${overloaded}${called}` }), [
+    "id heuristic",
+  ]);
+  const imported = {
+    "b.ts": `${TS_TYPES}export ${declared}`,
+    "a.ts": `import { open } from "./b";\n${called}`,
+  };
+  assert.deepEqual(await calledFrom(imported), ["id exact"]);
+  const rust = (body: string): Promise<string[]> =>
+    calledFrom({
+      "a.rs": `struct Other {}\nimpl Other { fn fetch(&self, zz: u8) {} }\nstruct Client {}\nimpl Client { fn fetch(&self, id: u8) {} }\nfn open() -> Client { Client {} }\nfn run(§x: u8) {\n${body}\n    let c = open();\n    c.fetch(x);\n}`,
+    });
+  assert.deepEqual(await rust("    let open = || Other {};"), EITHER);
+  // What a method returns can be told if there is only one of its name.
+  const opener = `${TS_TYPES}class Db {\n open(): Client {}\n}\n`;
+  const opened = "function run(db: Db, §x: any) { const c = db.open(); c.fetch(x); }";
+  assert.deepEqual(await calledFrom({ "a.ts": opener + opened }), ["id heuristic"]);
+  // A method may have the name of the variable.
+  const sdk =
+    'import * as sdk from "./b";\nfunction run(§x: any) { const c = sdk.c(); c.fetch(x); }';
+  const own = { "b.ts": `${TS_TYPES}export function c(): Client {}`, "a.ts": sdk };
+  assert.deepEqual(await calledFrom(own), ["id exact"]);
+});
+
+void test("a dot import may bring a type of the folder's name", async () => {
+  const file = (pkg: string, param: string): string =>
+    `package ${pkg}\ntype client struct{}\nfunc (c *client) fetch(${param} int) {}\n`;
+  const run = (imports: string): Promise<string[]> =>
+    calledFrom({
+      "a.go": `package p\nimport ${imports}\nfunc run(c *client, §x int) { c.fetch(x) }\n`,
+      "b.go": file("p", "zz"),
+      "sdk/c.go": file("sdk", "id"),
+    });
+  assert.deepEqual(await run('"m/sdk"'), ["zz exact"]);
+  assert.deepEqual(await run('. "m/sdk"'), EITHER);
+  assert.deepEqual(await run('(\n\t"fmt"\n\t. "m/sdk"\n)'), EITHER);
+  assert.deepEqual(await run('/* its */ . /* names */ "m/sdk"'), EITHER);
+});
+
+void test("an imported function that the file replaces isn't followed", async () => {
+  const run = (head: string, call: string, first = ""): Promise<string[]> =>
+    calledFrom({
+      "prod.py": "class Client:\n    def fetch(self, id): pass\ndef connect() -> Client: pass\n",
+      "a.py": `${head}\nclass Other:\n    def fetch(self, zz): pass\ndef backup() -> Other: pass\n${first}def run(§x):\n    c = ${call}\n    c.fetch(x)\n`,
+    });
+  const sorted = async (found: Promise<string[]>): Promise<string[]> => (await found).toSorted();
+  const either = EITHER.toSorted();
+  const [module, name] = ["import prod", "from prod import connect"];
+  assert.deepEqual(await run(module, "prod.connect()"), ["id exact"]);
+  assert.deepEqual(await sorted(run(module, "prod.connect()", "prod.connect = backup\n")), either);
+  const inside = "def fake():\n    prod.connect = backup\n";
+  assert.deepEqual(await sorted(run(module, "prod.connect()", inside)), either);
+  // Another name for the module, or another scope, doesn't matter.
+  const patch = "def patch():\n    import prod\n    prod.connect = backup\n";
+  assert.deepEqual(await run("import prod as sdk", "sdk.connect()"), ["id exact"]);
+  assert.deepEqual(await sorted(run("import prod as sdk", "sdk.connect()", patch)), either);
+  const renamed = "def patch():\n    import prod as p\n    p.connect = backup\n";
+  assert.deepEqual(await sorted(run(module, "prod.connect()", renamed)), either);
+  const both = (change: string): Promise<string[]> =>
+    calledFrom({
+      "pkg/__init__.py": "",
+      "pkg/conf.py": "debug = 0\n",
+      "pkg/prod.py":
+        "class Client:\n    def fetch(self, id): pass\ndef connect() -> Client: pass\n",
+      "a.py": `from pkg import conf, prod\nclass Other:\n    def fetch(self, zz): pass\n${change}def run(§x):\n    c = prod.connect()\n    c.fetch(x)\n`,
+    });
+  assert.deepEqual(await both("conf.debug = 1\n"), ["id exact"]);
+  assert.deepEqual(await sorted(both("prod.connect = Other\n")), either);
+  assert.deepEqual(await run("import prod\nimport os", "prod.connect()", "os.x = 1\n"), [
+    "id exact",
+  ]);
+  assert.deepEqual(await run(name, "connect()"), ["id exact"]);
+  assert.deepEqual(await sorted(run(name, "connect()", "if x:\n    connect = backup\n")), either);
+  const global = "def fake():\n    global connect\n    connect = backup\n";
+  assert.deepEqual(await sorted(run(name, "connect()", global)), either);
+});
+
+void test("a call means the function, not the interface of its name", async () => {
+  const both = "interface make { fetch(no: number): void }\nfunction make(): Client {}\n";
+  const found = await calledFrom({
+    "a.ts": `${TS_TYPES}${both}function run(§x: any) { const c = make(); c.fetch(x); }`,
+  });
+  assert.ok(
+    found.some((e) => e.startsWith("id ")),
+    found.join(),
+  );
+  assert.ok(!found.includes("no exact"), found.join());
+});
+
+void test("a global that another function assigns may be of any type", async () => {
+  const use = "def run(§x):\n    c.fetch(x)\n";
+  const swap = "def swap():\n    global c\n    c = other()\n";
+  assert.deepEqual(await calledFrom({ "a.py": `${PY_TYPES}c = client()\n${use}` }), ["id exact"]);
+  assert.deepEqual(await calledFrom({ "a.py": `${PY_TYPES}c = client()\n${swap}${use}` }), EITHER);
+  // The same name may be another function there.
+  const made = `${PY_TYPES}def make() -> client: pass\nc = make()\n`;
+  const remake = (param: string): string => `def swap(${param}):\n    global c\n    c = make()\n`;
+  assert.deepEqual(await calledFrom({ "a.py": made + remake("") + use }), ["id exact"]);
+  assert.deepEqual(await calledFrom({ "a.py": made + remake("make") + use }), EITHER);
+  // `nonlocal` means the variable of the function around it.
+  const nested = (first: string): string =>
+    `def run(§x):\n    c = client()\n    def sub():\n${first}        def swap():\n            nonlocal c\n            c = other()\n    c.fetch(x)\n`;
+  assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + nested("        c = other()\n") }), [
+    "id exact",
+  ]);
+  assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + nested("") }), EITHER);
+  const through = nested("        nonlocal c\n        c = client()\n");
+  assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + through }), EITHER);
+  const reset = "def reset():\n    global c\n    c = client()\n";
+  assert.deepEqual(await calledFrom({ "a.py": `${PY_TYPES}c = None\n${reset}${use}` }), [
+    "id exact",
+  ]);
+  const init = "c = None\ndef run(§x):\n    global c\n    c = client()\n    c.fetch(x)\n";
+  assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + init }), ["id exact"]);
 });

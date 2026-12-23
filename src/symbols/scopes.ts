@@ -337,6 +337,10 @@ export interface ImportBindingMetadata {
   readonly submoduleChain?: string[];
 }
 
+/** What an import names: `pkg.prod` for both `import pkg.prod as p` and `from pkg import prod`. */
+export const importedPath = ({ source, imported }: ImportBindingMetadata): string =>
+  imported === "*" ? source : `${source}.${imported}`;
+
 export interface ScopeDefinitionEntry {
   readonly name: string;
   readonly node: OutlineSyntaxNode;
@@ -357,8 +361,11 @@ export interface ScopeNode {
   readonly parent: ScopeNode | null;
   readonly children: ScopeNode[];
   readonly definitions: Map<string, ScopeDefinitionEntry[]>;
-  readonly reassignedNames: Set<string>;
+  /** Where each name is assigned again, for those that are. */
+  readonly reassignedNames: Map<string, OutlineSyntaxNode[]>;
   readonly scopeChangedNames: Set<string>;
+  /** The names that this scope says are of an outer one, by Python's `global` or `nonlocal`. */
+  readonly outerNames: Map<string, "global" | "nonlocal">;
   readonly transparent: boolean;
   readonly implicitNames: ReadonlySet<string>;
 }
@@ -379,6 +386,8 @@ export interface ScopeTree {
   readonly uncapturedStructuralBindings: readonly UncapturedStructuralBinding[];
   readonly declarationCounts: ReadonlyMap<string, number>;
   readonly mutatedModuleRoots: ReadonlySet<string>;
+  /** The imported modules that the file assigns to members of, whatever it calls them. */
+  readonly mutatedModules: ReadonlySet<string>;
   readonly globalScopeChangedNames: ReadonlySet<string>;
   readonly hasFileWideBan: boolean;
   readonly hasDecodeError: boolean;
@@ -916,8 +925,9 @@ export const buildScopeTree = (
       parent,
       children: [],
       definitions: new Map<string, ScopeDefinitionEntry[]>(),
-      reassignedNames: new Set<string>(),
+      reassignedNames: new Map<string, OutlineSyntaxNode[]>(),
       scopeChangedNames: new Set<string>(),
+      outerNames: new Map<string, "global" | "nonlocal">(),
       transparent: grammar.transparentScopeTypes.has(syntaxNode.type),
       implicitNames: new Set<string>(implicitList),
     };
@@ -1092,6 +1102,7 @@ export const buildScopeTree = (
   const declarationCounts = new Map<string, number>();
   const countedDeclNodeIds = new Set<number>();
   const mutatedModuleRoots = new Set<string>();
+  const mutatedModules = new Set<string>();
   const globalScopeChangedNames = new Set<string>();
   const uncapturedStructuralBindings: UncapturedStructuralBinding[] = [];
 
@@ -1138,6 +1149,9 @@ export const buildScopeTree = (
       const memberRoot = extractRootMemberTarget(target);
       if (memberRoot) {
         const targetScope = findNearestValueBindingScope(scope, memberRoot);
+        for (const { importMeta } of targetScope.definitions.get(memberRoot) ?? []) {
+          if (importMeta) mutatedModules.add(importedPath(importMeta));
+        }
         if (targetScope === rootScope) {
           mutatedModuleRoots.add(memberRoot);
         }
@@ -1149,7 +1163,9 @@ export const buildScopeTree = (
       if (!name) return;
       const targetScope = findNearestValueBindingScope(scope, name);
       if (isReassignment) {
-        targetScope.reassignedNames.add(name);
+        const targets = targetScope.reassignedNames.get(name);
+        if (targets) targets.push(target);
+        else targetScope.reassignedNames.set(name, [target]);
         incrementDeclarationCount(target, name);
       }
       return;
@@ -1254,6 +1270,7 @@ export const buildScopeTree = (
           if (child?.type === "identifier") {
             const name = child.text.trim();
             if (name) {
+              nodeScope.outerNames.set(name, "global");
               nodeScope.scopeChangedNames.add(name);
               rootScope.scopeChangedNames.add(name);
               globalScopeChangedNames.add(name);
@@ -1266,6 +1283,7 @@ export const buildScopeTree = (
           if (child?.type === "identifier") {
             const name = child.text.trim();
             if (name) {
+              nodeScope.outerNames.set(name, "nonlocal");
               let cur: ScopeNode | null = nodeScope;
               while (cur && cur !== rootScope) {
                 cur.scopeChangedNames.add(name);
@@ -1334,6 +1352,7 @@ export const buildScopeTree = (
     uncapturedStructuralBindings,
     declarationCounts,
     mutatedModuleRoots,
+    mutatedModules,
     globalScopeChangedNames,
     hasFileWideBan,
     hasDecodeError,
