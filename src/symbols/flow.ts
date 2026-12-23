@@ -1724,10 +1724,15 @@ const isFolderPackage = (node: OutlineSyntaxNode): boolean => {
   let root = node;
   while (root.parent) root = root.parent;
   // `import . "sdk"` adds the names of another one.
-  const isMixed = root.namedChildren.some(
-    (c) => c?.type === "import_declaration" && /(?:^import|[\n;(])\s*\.\s*["`]/.test(c.text),
+  const hasDotImport = (n: OutlineSyntaxNode): boolean =>
+    n.type === "import_spec"
+      ? n.childForFieldName("name")?.type === "dot"
+      : /^import_(?:declaration|spec_list)$/.test(n.type) &&
+        n.namedChildren.some((c) => c !== null && hasDotImport(c));
+  return (
+    root.namedChildren.some((c) => c?.type === "package_clause") &&
+    !root.namedChildren.some((c) => c !== null && hasDotImport(c))
   );
-  return !isMixed && root.namedChildren.some((c) => c?.type === "package_clause");
 };
 
 const toValueType = (type: NominalTypeInfo, elsewhere = false): ValueType => ({
@@ -2601,6 +2606,7 @@ const isDeclaredElsewhere = (
   typeNode: OutlineSyntaxNode,
   rootNode: OutlineSyntaxNode,
   scopeTree: ScopeTree | null,
+  from?: TypeSource,
 ): boolean => {
   // `Client` in `sdk.Client` means what the whole path does.
   let written = typeNode;
@@ -2623,8 +2629,10 @@ const isDeclaredElsewhere = (
   if (head.text.trim() === "Self") return false;
   if (scopeTree) {
     const binding = resolveWithScopeTree(scopeTree, head);
-    // A variable may have the name of a class.
-    return !binding || binding.isImport || !binding.declNodes.some(declaresType);
+    if (!binding || binding.isImport) return true;
+    // A variable may have the name of a class, and a function that of an interface.
+    const { declNodes } = binding;
+    return !(from === "call" ? declNodes.every(declaresType) : declNodes.some(declaresType));
   }
   const visibility = typeVisibility(rootNode, head);
   return isQualified ? visibility !== "visible" : visibility === "hidden";
@@ -2679,7 +2687,7 @@ const resolveCalleeOwner = (
   const throughValue = (binding: ResolvedScopeBinding): CalleeOwner => {
     const type = isChain ? null : typeOfVariable(binding, head);
     return type
-      ? { type, elsewhere: isDeclaredElsewhere(type.node, rootNode, scopeTree) }
+      ? { type, elsewhere: isDeclaredElsewhere(type.node, rootNode, scopeTree, type.from) }
       : { type: null };
   };
   if (scopeTree) {
@@ -2860,14 +2868,23 @@ const qualifierOf = (node: OutlineSyntaxNode): string => {
 
 /** Where a name is declared or assigned, in the order of the code. */
 const writesTo = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
-  const { name, declNodes, scopeNode } = binding;
+  const { name, declNodes, scopeNode, scopeTree } = binding;
   if (!scopeNode) {
     const declIds = new Set(declNodes.map((d) => d.id));
     return collectBindingOccurrences(binding).filter(
       (n) => declIds.has(n.id) || isAssignmentLhs(n).isWrite,
     );
   }
-  const all = [...declNodes, ...(scopeNode.reassignedNames.get(name) ?? [])];
+  // Python's `global c` lets a function assign to the `c` of another scope.
+  const sharing =
+    scopeTree && scopeNode.scopeChangedNames.has(name)
+      ? [...scopeTree.scopeBySyntaxId.values()].filter((s) => s.scopeChangedNames.has(name))
+      : [];
+  const all = [
+    ...declNodes,
+    ...(scopeNode.reassignedNames.get(name) ?? []),
+    ...sharing.flatMap((s) => s.definitions.get(name)?.map((d) => d.node) ?? []),
+  ];
   return [...new Map(all.map((w) => [w.id, w])).values()].toSorted(
     (a, b) => a.startIndex - b.startIndex,
   );
@@ -2879,18 +2896,32 @@ const functionOf = (decl: OutlineSyntaxNode): OutlineSyntaxNode | null =>
   null;
 
 /**
- * Whether the plain name of a called function can be looked up. It can't if it is a parameter's,
- * or that of a variable whose function isn't written there, which may hide a function of the name.
+ * Whether the name of a called function can be looked up. It can't if it is a parameter's, or
+ * that of a variable whose function isn't written there, which may hide a function of the name.
+ * Nor can an imported one that this file replaces: `sdk.connect = fake`.
  */
 const callsDeclaration = (
   callee: OutlineSyntaxNode,
   { scopeTree, searchRoot }: ResolvedScopeBinding,
 ): boolean => {
-  if (qualifierOf(callee)) return true;
+  const isQualified = qualifierOf(callee) !== "";
+  let head = callee;
+  if (isQualified) {
+    head = callee.parent!;
+    while (!IDENT_LEAF_TYPES.has(head.type) && head.namedChildren[0]) head = head.namedChildren[0];
+  }
   const called = scopeTree
-    ? resolveWithScopeTree(scopeTree, callee)
-    : resolveLexicalFallback(searchRoot, callee);
-  if (!called || called.isImport) return true;
+    ? resolveWithScopeTree(scopeTree, head)
+    : resolveLexicalFallback(searchRoot, head);
+  if (called?.isImport) {
+    const { name, scopeNode } = called;
+    const isReplaced =
+      called.isReassigned ||
+      scopeNode?.scopeChangedNames.has(name) ||
+      (isQualified && scopeTree?.mutatedModuleRoots.has(name));
+    return !isReplaced;
+  }
+  if (!called || isQualified) return true;
   // Only a scope tree finds a function in a local variable.
   const isFound = (d: OutlineSyntaxNode): boolean =>
     declaresType(d) || (scopeTree ? functionOf(d) !== null : functionOf(d)?.id === d.parent?.id);
@@ -7484,7 +7515,7 @@ export const findValueType = (
   } else {
     type = typeOfVariable(binding);
   }
-  return type && toValueType(type, isDeclaredElsewhere(type.node, rootNode, scopeTree));
+  return type && toValueType(type, isDeclaredElsewhere(type.node, rootNode, scopeTree, type.from));
 };
 
 /* ------------------------------------------------------------------ *
