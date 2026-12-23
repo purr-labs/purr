@@ -81,12 +81,11 @@ export const createWidthHold = ({
     // With a width change pending the text has already re-wrapped: the line
     // captured before it is the reader's.
     if (pane === null || document === null || widthPending()) return;
-    // A character still in its place stays the reader's, not whichever starts
-    // the line at this width. One that has left the document (an edited
-    // comment) is no longer what is read.
-    if (anchor === null || !holdsText(pane, anchor) || !inPlace(pane)) {
-      anchor = capture(pane, document);
-    }
+    // A character still held is in its place (a scroll or a content change that
+    // moved it dropped it) and stays the reader's, not whichever starts the line
+    // at this width. One that has left the document (an edited comment) is no
+    // longer what is read.
+    if (anchor === null || !holdsText(pane, anchor)) anchor = capture(pane, document);
     width = pane.clientWidth;
     dispatch({ kind: anchor === null ? "navigate" : "captured" });
   };
@@ -108,7 +107,11 @@ export const createWidthHold = ({
     const next = step(state, event, now());
     state = next.state;
     if (next.command === "align") align();
-    else if (next.command === "capture" && event.kind === "content-resized") captureOnceSettled();
+    else if (next.command === "capture" && event.kind === "content-resized") {
+      const pane = visiblePane();
+      if (pane !== null && !inPlace(pane)) forget();
+      captureOnceSettled();
+    }
     // An intent with no place yet has nothing to hold: the place is where the reader is now.
     else if (next.command === "capture" || next.command === "centre-focus") captureNow();
   };
@@ -145,7 +148,13 @@ export const createWidthHold = ({
       // there (the place keeper, the browser's anchoring), and any other has
       // taken the reader elsewhere. With a width change pending the line can't
       // tell: in a session the scroll is the hold's or the browser's.
-      if (widthPending() ? inSession() : inPlace(pane)) return;
+      if (widthPending()) {
+        if (inSession()) return;
+      } else if (inPlace(pane)) {
+        // The line's place is at this scroll position now, not at the hold's last one.
+        dispatch({ kind: "aligned", scrollTop: pane.scrollTop });
+        return;
+      }
       forget();
       captureOnceSettled();
     },

@@ -15,7 +15,7 @@ let scrollTop: number;
 let writes: number;
 let maxScroll: number;
 let clock: number;
-let due: (() => void) | null;
+let due: Set<() => void>;
 let captures: number;
 let hold: WidthHold;
 let nothingToHold: boolean;
@@ -23,9 +23,9 @@ let firstWrites: number;
 
 const onScreen = (): number => line - scrollTop;
 const settle = (): void => {
-  const run = due;
-  due = null;
-  run?.();
+  const run = [...due];
+  due.clear();
+  for (const callback of run) callback();
 };
 /** The reader scrolls: a gesture, then the scroll event. */
 const readerScrolls = (top: number): void => {
@@ -52,7 +52,7 @@ beforeEach(() => {
   maxScroll = Infinity;
   writes = 0;
   clock = 0;
-  due = null;
+  due = new Set();
   captures = 0;
   nothingToHold = false;
   Object.defineProperties(pane, {
@@ -83,10 +83,8 @@ beforeEach(() => {
       text !== null && pane.contains(text.node) ? onScreen() - text.top : 0,
     now: () => clock,
     schedule: (callback) => {
-      due = callback;
-      return () => {
-        due = null;
-      };
+      due.add(callback);
+      return () => due.delete(callback);
     },
   });
   hold.resized();
@@ -204,6 +202,7 @@ describe("the width hold", () => {
       hold.onScroll();
     }
     expect(captures).toBe(1);
+    expect(due.size).toBe(1);
     line = 1930;
     settle();
     expect(captures).toBe(2);
@@ -221,6 +220,34 @@ describe("the width hold", () => {
     rewrap(480, 1300);
     hold.resized();
     expect(onScreen()).toBe(25);
+  });
+
+  it("a scroll back to where the hold last put the pane is the reader's all the same", () => {
+    rewrap(440, 900);
+    hold.resized();
+    expect(scrollTop).toBe(890);
+    clock = 601;
+    size.content += 80;
+    line += 80;
+    scrollTop += 80; // the keeper
+    hold.onScroll();
+    readerScrolls(890);
+    expect(onScreen()).toBe(90);
+    rewrap(480, 1200);
+    hold.resized();
+    expect(onScreen()).toBe(90);
+  });
+
+  it("a width change just after content moved the line doesn't undo that move", () => {
+    size.content += 150;
+    line += 150; // nothing corrected it (an image in the comment being read, on WebKit)
+    hold.resized();
+    rewrap(440, line);
+    hold.resized();
+    expect(writes).toBe(0);
+    rewrap(480, 900);
+    hold.resized();
+    expect(onScreen()).toBe(160);
   });
 
   it("text replaced while the reader rests is captured anew", () => {
