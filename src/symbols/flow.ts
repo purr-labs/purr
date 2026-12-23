@@ -34,6 +34,16 @@ export interface FlowSliceQuery {
   readonly hasBlankedLines?: boolean;
 }
 
+/**
+ * One part of a value made of several: `b` in `return a, b` is at index 1, and `y`
+ * in `{ y: b }` at key "y". `orLater` and `exceptKeys` are what a spread or a rest
+ * pattern stands for.
+ */
+export type ValuePart =
+  | { readonly index: number; readonly orLater?: boolean }
+  | { readonly key: string }
+  | { readonly exceptKeys: readonly string[] };
+
 export interface FlowRawEdge {
   readonly kind: RabbitHoleEdgeKind;
   readonly direction: RabbitHoleDirection;
@@ -68,6 +78,10 @@ export interface FlowRawEdge {
   readonly targetMemberName?: string;
   readonly targetEnclosingStartLine?: number;
   readonly returnOrigin?: FlowReturnOrigin;
+  /** The part of the result that is returned (`down`) or taken from it (`up`). */
+  readonly resultPart?: ValuePart;
+  /** Whether that part is itself a list holding the traced value. */
+  readonly resultPartIsCarrier?: boolean;
   readonly paramOrigin?: FlowParamOrigin;
   readonly importOrigin?: {
     readonly localName: string;
@@ -157,6 +171,8 @@ export interface VerifiedCallSiteCapture {
   readonly name: string;
   readonly line: number;
   readonly column: number;
+  /** The part of the result it takes, if not all of it. */
+  readonly part?: ValuePart;
   readonly memberName?: string;
 }
 
@@ -190,6 +206,10 @@ export interface FunctionReturnEntry {
   readonly line: number;
   readonly column: number;
   readonly expression: string;
+  /** Its place among a signature's named results. */
+  readonly part?: ValuePart;
+  /** Each part on its own, when the result is written part by part. */
+  readonly parts?: readonly FunctionReturnEntry[];
   readonly identName?: string;
   readonly identLine?: number;
   readonly identColumn?: number;
@@ -3006,6 +3026,8 @@ interface FunctionResult {
   readonly value: OutlineSyntaxNode;
   /** The `return`, or the last expression, it is part of. */
   readonly statement: OutlineSyntaxNode;
+  /** Its place among a signature's named results. */
+  readonly part?: ValuePart;
 }
 
 /** Every expression a function may return, in source order. */
@@ -3043,11 +3065,12 @@ const functionResults = (fnNode: OutlineSyntaxNode): FunctionResult[] => {
   // Go's bare `return` returns the results named in the signature.
   const signature = hasBareReturn ? fnNode.childForFieldName("result") : null;
   if (signature?.type === "parameter_list") {
+    let index = 0;
     for (const p of signature.namedChildren) {
       const type = p?.childForFieldName("type");
       for (const c of p?.childForFieldName("name") ? p.namedChildren : []) {
         if (c && c.id !== type?.id && IDENT_LEAF_TYPES.has(c.type)) {
-          results.push({ value: c, statement: c });
+          results.push({ value: c, statement: c, part: { index: index++ } });
         }
       }
     }
@@ -3311,6 +3334,213 @@ const inspectGuardContext = (effectiveOcc: OutlineSyntaxNode): GuardContext | nu
   return null;
 };
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const LISTED_PATTERN_TYPES: ReadonlySet<string> = new Set([
+  "array_pattern",
+  "tuple_pattern",
+  "list_pattern",
+  "pattern_list",
+  "expression_list",
+  "left_assignment_list",
+  "list_literal",
+  "tuple_expression",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const LISTED_VALUE_TYPES: ReadonlySet<string> = new Set([
+  "array",
+  "list",
+  "tuple",
+  "tuple_expression",
+  "array_expression",
+  "array_creation_expression",
+  "expression_list",
+  "argument_list",
+]);
+
+const isSpreadLike = (node: OutlineSyntaxNode): boolean =>
+  /spread|splat|^rest_|^remaining_|^base_field/.test(node.type) ||
+  // Rust's `rest @ ..`
+  (node.type === "captured_pattern" &&
+    node.namedChildren.some((c) => c?.type === "remaining_field_pattern"));
+
+/** The items of a comma-separated list, each at its position; an empty slot takes one too. */
+const listedItems = (
+  list: OutlineSyntaxNode,
+): { node: OutlineSyntaxNode; index: number; afterSpread: boolean }[] | null => {
+  const items: { node: OutlineSyntaxNode; index: number; afterSpread: boolean }[] = [];
+  let index = 0;
+  let afterSpread = false;
+  for (const c of list.children ?? list.namedChildren) {
+    if (!c || c.type.includes("comment")) continue;
+    if (c.type === ",") index++;
+    // Rust's `[x; 3]` repeats one value.
+    else if (c.type === ";") return null;
+    else if (c.isNamed !== false) {
+      // PHP's `['k' => $v]` goes by key.
+      if (c.children?.some((k) => k?.type === "=>")) return null;
+      items.push({ node: c, index, afterSpread });
+      afterSpread ||= isSpreadLike(c);
+    }
+  }
+  // Go wraps even one value in an `expression_list`.
+  return index === 0 && /^(?:expression|argument)_list$/.test(list.type) ? null : items;
+};
+
+const fieldKey = (field: OutlineSyntaxNode): string | null => {
+  const key =
+    field.childForFieldName("key") ??
+    field.childForFieldName("field") ??
+    field.childForFieldName("name") ??
+    field.childForFieldName("left") ??
+    field.namedChildren[0] ??
+    field;
+  const text = key.text.trim().replace(/^(["'])(.*)\1$/, "$2");
+  return key.type.startsWith("computed") ? null : text;
+};
+
+/** The part of the assigned value that `binding` takes in `pattern`; null for all of it, or unknown. */
+const partTaken = (binding: OutlineSyntaxNode, pattern: OutlineSyntaxNode): ValuePart | null => {
+  let node = pattern;
+  while (node.id !== binding.id) {
+    const inner = node.namedChildren.find(
+      (c) => c !== null && (c.id === binding.id || isNodeWithin(binding, c)),
+    );
+    if (!inner) return null;
+    if (OBJECT_PATTERN_TYPES.has(node.type)) {
+      const others = node.namedChildren.filter(
+        (c): c is OutlineSyntaxNode =>
+          c !== null && c.id !== inner.id && !c.type.includes("comment"),
+      );
+      if (isSpreadLike(inner)) return { exceptKeys: others.flatMap((c) => fieldKey(c) ?? []) };
+      const key = fieldKey(inner);
+      return key === null ? null : { key };
+    }
+    const items = LISTED_PATTERN_TYPES.has(node.type) ? listedItems(node) : null;
+    if (items) {
+      const item = items.find((i) => i.node.id === inner.id);
+      if (!item || item.afterSpread) return null;
+      return { index: item.index, ...(isSpreadLike(inner) ? { orLater: true } : {}) };
+    }
+    // `Pair(x, y)` holds what `Pair` does, which isn't a list of its own.
+    if (node.type === "tuple_struct_pattern" && node.namedChildren.length > 2) return null;
+    node = inner;
+  }
+  return null;
+};
+
+interface HeldPart {
+  readonly part: ValuePart;
+  readonly node: OutlineSyntaxNode;
+}
+
+/** The parts of a value written as a list or as an object, else null. */
+const partsOfValue = (value: OutlineSyntaxNode): HeldPart[] | null => {
+  const node = unwrapExpr(value) ?? value;
+  if (LISTED_VALUE_TYPES.has(node.type)) {
+    return (
+      listedItems(node)?.map((i) => ({
+        node: i.node,
+        part: {
+          index: i.index,
+          ...(i.afterSpread || isSpreadLike(i.node) ? { orLater: true } : {}),
+        },
+      })) ?? null
+    );
+  }
+  const fields =
+    node.type === "struct_expression"
+      ? node.namedChildren.find((c) => c?.type === "field_initializer_list")
+      : node.type === "object"
+        ? node
+        : null;
+  if (!fields) return null;
+  const parts: HeldPart[] = [];
+  const keysAfter: string[] = [];
+  for (const f of fields.namedChildren.toReversed()) {
+    if (!f || f.type.includes("comment")) continue;
+    const key = isSpreadLike(f) ? null : fieldKey(f);
+    if (key === null) {
+      parts.push({ node: f, part: { exceptKeys: [...keysAfter] } });
+    } else {
+      const isPair = OBJECT_PAIR_TYPES.has(f.type);
+      const held = isPair ? (f.childForFieldName("value") ?? f.namedChildren.at(-1) ?? f) : f;
+      parts.push({ node: held, part: { key } });
+      keysAfter.push(key);
+    }
+  }
+  return parts.toReversed();
+};
+
+/** The part of `value` that `node` is written in, if `value` is written part by part. */
+const partHolding = (value: OutlineSyntaxNode, node: OutlineSyntaxNode): HeldPart | null => {
+  for (const v of possibleValues(value)) {
+    if (v.id !== node.id && !isNodeWithin(node, v)) continue;
+    const held = partsOfValue(v)?.find((p) => p.node.id === node.id || isNodeWithin(node, p.node));
+    if (held) return held;
+  }
+  return null;
+};
+
+/** What reaches `part` of a value written part by part, else null. */
+const sourcesOfPart = (value: OutlineSyntaxNode, part: ValuePart): HeldPart[] | null => {
+  const values = possibleValues(value).map(partsOfValue);
+  // A branch that isn't written part by part (`c ? [a, b] : f()`) needs the whole.
+  if (values.length === 0 || values.some((v) => v === null)) return null;
+  return values.flatMap((v) => v ?? []).filter((h) => partsMeet(h.part, part));
+};
+
+/** Whether what is held at one part can reach what takes the other. Unknown parts always can. */
+export const partsMeet = (
+  held: ValuePart | null | undefined,
+  taken: ValuePart | null | undefined,
+): boolean => {
+  if (!held || !taken) return true;
+  if ("index" in held && "index" in taken) {
+    return (
+      held.index === taken.index ||
+      (held.orLater === true && taken.index > held.index) ||
+      (taken.orLater === true && held.index > taken.index)
+    );
+  }
+  if ("key" in held && "key" in taken) return held.key === taken.key;
+  if ("key" in held && "exceptKeys" in taken) return !taken.exceptKeys.includes(held.key);
+  if ("exceptKeys" in held && "key" in taken) return !held.exceptKeys.includes(taken.key);
+  return true;
+};
+
+/** Whether a part is one value, not the several that a spread or a rest pattern stands for. */
+export const isSinglePart = (part: ValuePart | null | undefined): boolean =>
+  part !== null &&
+  part !== undefined &&
+  ("key" in part || ("index" in part && part.orLater !== true));
+
+/** Whether `node`, written in `part`, is an item of a list there. */
+const isListedWithin = (node: OutlineSyntaxNode, part: OutlineSyntaxNode): boolean => {
+  for (let cur: OutlineSyntaxNode | null = node; cur && cur.id !== part.id; cur = cur.parent) {
+    if (cur.parent && ARRAY_LITERAL_TYPES.has(cur.parent.type)) return true;
+  }
+  return false;
+};
+
+/** Whether `call` gives all of `value`, so that a pattern takes the call's result apart. */
+const isWholeValue = (value: OutlineSyntaxNode, calleeIdent: OutlineSyntaxNode): boolean =>
+  possibleValues(value).some((v) => {
+    const awaited = v.type === "await" ? v.namedChildren[0] : v;
+    const node = unwrapExpr(awaited ?? v);
+    return (
+      node !== null &&
+      CALL_NODE_TYPES.has(node.type) &&
+      extractCalleeParts(node)?.calleeIdentNode.id === calleeIdent.id
+    );
+  });
+
+const assignedPattern = (assign: OutlineSyntaxNode): OutlineSyntaxNode | null =>
+  assign.childForFieldName("name") ??
+  assign.childForFieldName("pattern") ??
+  assign.childForFieldName("left") ??
+  assign.childForFieldName("declarator");
+
 const findCallReturnToContext = (
   callNode: OutlineSyntaxNode,
   occLine: number,
@@ -3362,9 +3592,11 @@ const findCallReturnToContext = (
         parent.childForFieldName("right") ??
         parent.namedChildren[parent.namedChildren.length - 1];
       if (lhs && rhs && (rhs.id === cur.id || isNodeWithin(cur, rhs))) {
-        const lbs = extractLhsBindings(lhs);
-        if (lbs.length > 0) {
-          const lb = lbs[0]!;
+        const held = partHolding(rhs, callNode);
+        const lb = extractLhsBindings(lhs).find((b) =>
+          partsMeet(held?.part, partTaken(b.node, lhs)),
+        );
+        if (lb) {
           return {
             line: lb.node.startPosition.row + 1,
             column: lb.node.startPosition.column,
@@ -3576,7 +3808,10 @@ const emitDownwardFlowFromStart = (
     return "arg";
   };
 
-  const emitReturnBehavior = (fnNodeForRet: OutlineSyntaxNode | null): void => {
+  const emitReturnBehavior = (
+    fnNodeForRet: OutlineSyntaxNode | null,
+    returnedValue: OutlineSyntaxNode,
+  ): void => {
     if (fnNodeForRet) {
       const mappedTargets = findAssignedMappingTargetForCallback(fnNodeForRet);
       if (mappedTargets && mappedTargets.length > 0) {
@@ -3633,6 +3868,7 @@ const emitDownwardFlowFromStart = (
     }
 
     const retOrigin = buildReturnOriginForFn(fnNodeForRet);
+    const held = options.forceControls ? null : partHolding(returnedValue, startNode);
     const qualifier = options.forceControls
       ? "controls return"
       : inTemplate
@@ -3649,6 +3885,12 @@ const emitDownwardFlowFromStart = (
       targetKind: "return_out",
       ...(carrier || inArrayLiteral ? { targetElementCarrier: true } : {}),
       ...(retOrigin ? { returnOrigin: retOrigin } : {}),
+      ...(held
+        ? {
+            resultPart: held.part,
+            resultPartIsCarrier: carrier || isListedWithin(startNode, held.node),
+          }
+        : {}),
     });
   };
 
@@ -4197,9 +4439,16 @@ const emitDownwardFlowFromStart = (
               (lb) => !lb.isRest && (lb.propName ?? lb.name) === effectiveMemberName,
             );
 
+          const held = rhs ? partHolding(rhs, startNode) : null;
           for (const lb of lhsBindings) {
+            // `x, y = a, b`: each name takes its own part.
+            const taken = held ? partTaken(lb.node, lhs) : null;
+            if (!partsMeet(held?.part, taken)) continue;
+            const isPaired = held !== null && isSinglePart(held.part) && isSinglePart(taken);
+            const isListed = isPaired ? isListedWithin(startNode, held.node) : inArrayLiteral;
+
             let carryRestMember = false;
-            if (effectiveMemberName && isObjPattern) {
+            if (effectiveMemberName && isObjPattern && !isPaired) {
               if (lb.isRest) {
                 if (hasExplicitDestructuredMatch) continue;
                 carryRestMember = true;
@@ -4213,7 +4462,7 @@ const emitDownwardFlowFromStart = (
             if (lbLine === focusLine && lbCol === focusCol) continue;
 
             // Unpacking array pattern (`const [first, ...rest] = items`)
-            if (startedAsCarrier && isArrPattern) {
+            if (startedAsCarrier && isArrPattern && !isPaired) {
               const restCarrier = Boolean(lb.isRest);
               edges.push({
                 kind: options.forceControls ? "controls" : "element",
@@ -4233,7 +4482,7 @@ const emitDownwardFlowFromStart = (
             }
 
             // Packing scalar into collection (`const arr = [x]` or `res := append(list, x)`)
-            if (!startedAsCarrier && (packingIntoCollection || inArrayLiteral)) {
+            if (!startedAsCarrier && (packingIntoCollection || isListed)) {
               const qualifier = qualifierForCtx();
               edges.push({
                 kind: options.forceControls ? "controls" : "element",
@@ -4276,7 +4525,7 @@ const emitDownwardFlowFromStart = (
 
             const nextMember =
               packedRhsKey ??
-              (effectiveMemberName && (!isObjPattern || carryRestMember)
+              (effectiveMemberName && (!isObjPattern || carryRestMember || isPaired)
                 ? effectiveMemberName
                 : undefined);
             const targetSym = carrier
@@ -4315,7 +4564,7 @@ const emitDownwardFlowFromStart = (
     // 3. Return statement (`return x`)
     const returned = RETURN_NODE_TYPES.has(parent.type) ? returnedExpr(parent) : null;
     if (returned && (options.forceControls || suppliesValue(returned, startNode))) {
-      emitReturnBehavior(findEnclosingFunction(parent));
+      emitReturnBehavior(findEnclosingFunction(parent), returned);
       if (options.forceControls) return "guard";
       if (isSpreadCtx()) return "spread";
       if (isDerivedCtx()) return "derived";
@@ -4330,7 +4579,7 @@ const emitDownwardFlowFromStart = (
         body.type !== "statement_block" &&
         (body.id === cur.id || isNodeWithin(cur, body))
       ) {
-        emitReturnBehavior(parent);
+        emitReturnBehavior(parent, body);
         if (options.forceControls) return "guard";
         if (isSpreadCtx()) return "spread";
         if (isDerivedCtx()) return "derived";
@@ -4339,7 +4588,7 @@ const emitDownwardFlowFromStart = (
     }
 
     if (isRustTailReturn(cur) && (options.forceControls || suppliesValue(cur, startNode))) {
-      emitReturnBehavior(findEnclosingFunction(cur));
+      emitReturnBehavior(findEnclosingFunction(cur), cur);
       if (options.forceControls) return "guard";
       if (isSpreadCtx()) return "spread";
       if (isDerivedCtx()) return "derived";
@@ -4534,6 +4783,8 @@ const collectUpwardEdgesFromRhs = (
     readonly forceElementFromValue?: boolean;
     readonly isArrayDestructured?: boolean;
     readonly isElementCarrier?: boolean;
+    /** The part of the right side that the tracked name takes. */
+    readonly part?: ValuePart | null;
   },
 ): void => {
   const { calls, fieldAccesses, idents, containerUnpackSources, appendCalls } =
@@ -4553,6 +4804,9 @@ const collectUpwardEdgesFromRhs = (
       calleeColumn: cCol,
       calleeName: call.calleeName,
       ...calleeOwnerFields(owner),
+      ...(options?.part && isWholeValue(rhsNode, call.calleeIdentNode)
+        ? { resultPart: options.part }
+        : {}),
       transferLabel: `returned into ${trackedName}`,
     });
   }
@@ -4954,8 +5208,32 @@ const buildAppearanceForOccurrence = (
         },
       });
     } else {
-      const rhs = opts.rhsOverride ?? findEnclosingAssignRhs(occ)?.rhs;
-      if (rhs) {
+      const assigned = opts.rhsOverride ? null : findEnclosingAssignRhs(occ);
+      const rhs = opts.rhsOverride ?? assigned?.rhs;
+      const pattern = assigned ? assignedPattern(assigned.assignNode) : null;
+      const part = pattern ? partTaken(occ, pattern) : null;
+      const sources = rhs && part ? sourcesOfPart(rhs, part) : null;
+      if (sources) {
+        inlineOrigin = `← ${singleLineSnippet(sources.map((h) => h.node.text).join(", "), 36)}`;
+        for (const { node, part: held } of sources) {
+          const isPaired = isSinglePart(held) && isSinglePart(part);
+          collectUpwardEdgesFromRhs(
+            node,
+            trackedName,
+            occLine,
+            occCol,
+            edges,
+            rootNode,
+            scopeTree,
+            undefined,
+            {
+              isArrayDestructured:
+                !isPaired && part !== null && "index" in part && part.orLater !== true,
+              isElementCarrier: Boolean(opts.isElementCarrier),
+            },
+          );
+        }
+      } else if (rhs) {
         const destructuredKey = opts.isDef ? getDestructuredMemberKey(occ) : undefined;
         const isArrDestructured =
           opts.isDef && !opts.isElementCarrier && isInsideNonRestArrayPattern(occ);
@@ -4974,6 +5252,7 @@ const buildAppearanceForOccurrence = (
             forceElementFromValue,
             isArrayDestructured: isArrDestructured,
             isElementCarrier: Boolean(opts.isElementCarrier),
+            part,
           },
         );
       } else if (opts.isDef) {
@@ -6285,11 +6564,17 @@ const extractCallSiteContinuation = (
             memberName: fieldAcc.fieldName,
           });
         } else {
+          const held = partHolding(rhs, callExprNode);
+          const callee = extractCalleeParts(callExprNode)?.calleeIdentNode;
+          const isWhole = callee !== undefined && isWholeValue(rhs, callee);
           for (const lb of extractLhsBindings(lhs)) {
+            const taken = partTaken(lb.node, lhs);
+            if (!partsMeet(held?.part, taken)) continue;
             captures.push({
               name: lb.name,
               line: lb.node.startPosition.row + 1,
               column: lb.node.startPosition.column,
+              ...(taken && isWhole && !held ? { part: taken } : {}),
             });
           }
         }
@@ -6634,13 +6919,18 @@ export const findFunctionReturns = (
   const fnNode = findTargetFunctionAtLine(rootNode, fnLine);
   if (!fnNode) return [];
   const lines = text.split(/\r?\n/);
-  return functionResults(fnNode).map(({ value, statement }) => {
-    const line = value.startPosition.row + 1;
-    const identNode = pickArgIdentNode(value);
+  const entryFor = (
+    node: OutlineSyntaxNode,
+    statement: OutlineSyntaxNode,
+    part?: ValuePart,
+  ): FunctionReturnEntry => {
+    const line = node.startPosition.row + 1;
+    const identNode = pickArgIdentNode(node);
     return {
       line,
-      column: value.startPosition.column,
+      column: node.startPosition.column,
       expression: lineSnippetAt(lines, line, statement.text),
+      ...(part ? { part } : {}),
       ...(identNode
         ? {
             identName: identNode.text.trim(),
@@ -6648,6 +6938,13 @@ export const findFunctionReturns = (
             identColumn: identNode.startPosition.column,
           }
         : {}),
+    };
+  };
+  return functionResults(fnNode).map(({ value, statement, part }) => {
+    const parts = part ? null : partsOfValue(value);
+    return {
+      ...entryFor(value, statement, part),
+      ...(parts?.length ? { parts: parts.map((h) => entryFor(h.node, statement, h.part)) } : {}),
     };
   });
 };

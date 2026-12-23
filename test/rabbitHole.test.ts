@@ -2674,6 +2674,184 @@ void test("a comment after the last value doesn't hide it, and raw names trace",
   }
 });
 
+void test("each name takes its own part of a result, in every language", async () => {
+  const samples: [string, string, number, number][] = [
+    [
+      "a.go",
+      "package p\nfunc f(a, b int) (int, int) {\n\treturn a, b\n}\nfunc run() {\n\tx, y := f(1, 2)\n}",
+      3,
+      6,
+    ],
+    ["a.py", "def f(a, b):\n    return a, b\ndef run():\n    x, y = f(1, 2)", 2, 4],
+    ["a.py", "def f(a, b):\n    return (a, b)\nasync def run():\n    [x, y] = await f(1, 2)", 2, 4],
+    [
+      "a.rs",
+      "fn f(a: u8, b: u8) -> (u8, u8) {\n    (a, b)\n}\nfn run() {\n    let (x, y) = f(1, 2);\n}",
+      2,
+      5,
+    ],
+    [
+      "a.rs",
+      "fn f(a: u8, b: u8) -> R {\n    Ok((a, b))\n}\nfn run() {\n    let (x, y) = f(1, 2)?;\n}",
+      2,
+      5,
+    ],
+    [
+      "a.rs",
+      "fn f(a: u8, b: u8) -> P {\n    P { x: a, y: b }\n}\nfn run() {\n    let P { x, y } = f(1, 2);\n}",
+      2,
+      5,
+    ],
+    [
+      "a.ts",
+      "function f(a: number, b: number) {\n  return [a, b];\n}\nasync function run() {\n  const [x, y] = await f(1, 2);\n}",
+      2,
+      5,
+    ],
+    [
+      "a.ts",
+      "function f(a: number, b: number) {\n  return { k: b, x: a };\n}\nfunction run() {\n  const { x, k: y } = f(1, 2);\n}",
+      2,
+      5,
+    ],
+    [
+      "a.blood",
+      "fn f(a: u64, b: u64) -> (u64, u64) {\n    (a, b)\n}\nfn run() {\n    let (x, y) = f(1, 2)\n}",
+      2,
+      5,
+    ],
+  ];
+  for (const [path, code, returnLine, callLine] of samples) {
+    for (const [param, name] of [
+      ["a", "x"],
+      ["b", "y"],
+    ] as const) {
+      const down = code.replace(new RegExp(`(f\\(.*?)\\b${param}\\b`), `$1§${param}`);
+      assert.deepEqual(
+        (await traceMarked(path, "down", down)).edges,
+        [`return ${callLine} ${name}`],
+        down,
+      );
+      // Tracing up from a name in a Rust struct pattern isn't supported, whatever it takes.
+      if (code.includes("let P {")) continue;
+      const lines = code.split("\n");
+      lines[callLine - 1] = lines[callLine - 1]!.replace(new RegExp(`\\b${name}\\b`), `§${name}`);
+      const up = lines.join("\n");
+      assert.deepEqual(
+        (await traceMarked(path, "up", up)).edges,
+        [`return ${returnLine} ${param}`],
+        up,
+      );
+    }
+  }
+});
+
+void test("a value assigned part by part reaches only its own name", async () => {
+  await assertTraces("a.py", "def f(a, b):\n    x, y = a, b\n", [
+    ["down", "§a, b)", ["alias 2 x"]],
+    ["down", "a, §b)", ["alias 2 y"]],
+    ["up", "§x, y", ["alias 2 a"]],
+    ["up", "x, §y", ["alias 2 b"]],
+  ]);
+  await assertTraces(
+    "a.py",
+    "def g(a): return a\ndef h(b): return b\ndef f():\n    x, y = g(1), h(2)\n",
+    [
+      ["up", "x, §y", ["return 2 b"]],
+      ["down", "h(§b)", ["return 4 y"]],
+    ],
+  );
+  await assertTraces(
+    "a.ts",
+    "function f(a: number, b: number[], c: object) {\n  const [p, , q, ...r] = [a, 1, ...b];\n  const { x, ...o } = { ...c, x: a };\n}\n",
+    [
+      ["up", "[§p", ["alias 2 a"]],
+      ["up", ", §q", ["element 2 b[]"]],
+      ["down", "§c: object", ["alias 3 o"]],
+      ["down", "§a: number", ["alias 2 p", "alias 3 x"]],
+      ["up", "{ §x", ["alias 3 a"]],
+    ],
+  );
+});
+
+void test("an error comes from where errors are returned, and named results keep their place", async () => {
+  await assertTraces(
+    "a.go",
+    [
+      "package p",
+      "func load(a int) (int, error) {",
+      "\tif a > 0 {",
+      "\t\treturn 0, fail",
+      "\t}",
+      "\treturn a, nil",
+      "}",
+      "func run() {",
+      "\tv, err := load(1)",
+      "}",
+    ].join("\n"),
+    [
+      ["up", "§v, err", ["return 6 a"]],
+      ["up", "v, §err", ["return 4 fail"]],
+    ],
+  );
+  await assertTraces(
+    "a.go",
+    "package p\nfunc f() (left, right int) {\n\treturn\n}\nfunc run() {\n\tx, y := f()\n}",
+    [
+      ["up", "§x, y", ["return 2 left"]],
+      ["up", "x, §y", ["return 2 right"]],
+    ],
+  );
+});
+
+void test("a trace that enters a call comes back to the part it left with", async () => {
+  for (const code of [
+    "def f(a, b):\n    return a, b\ndef run(q, r):\n    x, y = f(q, r)\n",
+    // The second of two calls gives the second name.
+    "def f(b):\n    return b\ndef run(q, r):\n    x, y = f(q), f(r)\n",
+  ]) {
+    const deps = makeMemoryDeps({ "a.py": code });
+    const column = "def run(q, ".length;
+    const into = allEdges(
+      await runStep(deps, { path: "a.py", line: 3, column, direction: "down" }),
+      "down",
+    );
+    assert.deepEqual(
+      into.map((e) => e.targetSymbol),
+      ["b"],
+    );
+    const back = allEdges(await runStep(deps, { ...into[0]!.cursor, direction: "down" }), "down");
+    assert.deepEqual(
+      back.map((e) => [e.targetLine, e.targetSymbol]),
+      [[4, "y"]],
+      code,
+    );
+  }
+});
+
+void test("when the part isn't known, every name stays linked", async () => {
+  const branch = await traceMarked(
+    "a.ts",
+    "up",
+    "function f(c: boolean, a: number, items: number[]) {\n  const [x, §y] = c ? [1, a] : items;\n}\n",
+  );
+  assert.ok(branch.edges.includes("element 2 items[]"), branch.edges.join());
+  // `other()` may return anything, and a branch that isn't taken apart hides its parts.
+  await assertTraces(
+    "a.ts",
+    "function f(a: number[], c: boolean) {\n  return c ? [1, 2] : a;\n}\nfunction run() {\n  const [x, y] = f([], true);\n}",
+    [["down", "§a: number[]", ["return 5 x", "return 5 y"]]],
+  );
+  await assertTraces(
+    "a.ts",
+    "function f(a: number[], b: number) {\n  return [...a, b];\n}\nfunction run() {\n  const [x, y] = f([], 1);\n}",
+    [
+      ["down", ", §b: number", ["return 5 y[]"]],
+      ["up", "[x, §y", ["return 2 a", "return 2 b"]],
+    ],
+  );
+});
+
 void test("Collection, iterator, & higher-order callback element flow across TS, Python, Go, and Rust", async () => {
   const files: Record<string, string> = {
     "src/collections.ts": [
