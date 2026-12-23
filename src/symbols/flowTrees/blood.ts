@@ -92,9 +92,9 @@ const NAME_TYPES: Readonly<Record<string, true>> = { identifier: true, raw_ident
 
 const named = (raw: Raw): Raw[] => raw.namedChildren.filter((c): c is Raw => c !== null);
 const all = (raw: Raw): Raw[] => (raw.children ?? raw.namedChildren).filter((c) => c !== null);
+const isCode = (raw: Raw): boolean => raw.type !== "line_comment" && raw.type !== "doc_comment";
 /** Named children that mean something: a comment may sit between any two. */
-const parts = (raw: Raw): Raw[] =>
-  named(raw).filter((c) => c.type !== "line_comment" && c.type !== "doc_comment");
+const parts = (raw: Raw): Raw[] => named(raw).filter(isCode);
 
 /** The names of a dotted declaration, in order: `fn a.Pool.grow` is a, Pool, grow. */
 const declaredNames = (raw: Raw): Raw[] => {
@@ -109,21 +109,27 @@ const declaredNames = (raw: Raw): Raw[] => {
   return out;
 };
 
-/** `a.Pool<T>` and `view Pool` both name `Pool`: the segment that says which type it is. */
-const nominalSegment = (type: Raw | null): Raw | null => {
+/** The names of a type, in order: `a.Pool<T>` and `view a.Pool` are a, Pool. */
+const typeNames = (type: Raw | null): string[] => {
   let cur = type;
-  while (cur?.type === "view_type") cur = named(cur)[0] ?? null;
-  return cur?.type === "type_path" ? (named(cur).at(-1) ?? null) : null;
+  while (cur?.type === "view_type") cur = parts(cur)[0] ?? null;
+  return cur?.type === "type_path" ? parts(cur).map((s) => parts(s)[0]?.text ?? "") : [];
 };
 
-/** "A `T.f` that takes a `T` first is a method" (Blood's language guide). */
+/**
+ * "A `T.f` that takes a `T` first is a method" (Blood's language guide). Either
+ * may leave out leading names, but `a.Map` and `b.Map` are two types.
+ */
 const receiverOf = (fn: Raw): Raw | null => {
-  const owner = declaredNames(fn).at(-2);
+  const owner = declaredNames(fn)
+    .slice(0, -1)
+    .map((n) => n.text);
   const params = fn.childForFieldName("parameters");
   const first = params && named(params).find((c) => c.type === "parameter");
-  if (!owner || !first) return null;
-  const segment = nominalSegment(first.childForFieldName("type"));
-  return segment && named(segment)[0]?.text === owner.text ? first : null;
+  const type = first ? typeNames(first.childForFieldName("type")) : [];
+  const shared = Math.min(owner.length, type.length);
+  if (!first || shared === 0) return null;
+  return owner.slice(-shared).join(".") === type.slice(-shared).join(".") ? first : null;
 };
 
 /** The type a companion function belongs to: `Pool` in `fn Pool.new(n: u64)`. */
@@ -443,7 +449,8 @@ const listOf = (parent: FlowNode, source: Raw, type: string, run: readonly Raw[]
   }));
 
 const childrenOf = (raw: Raw, self: FlowNode, pattern: boolean): Children => {
-  const kids = all(raw);
+  // The tracer takes a group's first named child for what it holds.
+  const kids = self.type === "parenthesized_expression" ? all(raw).filter(isCode) : all(raw);
   if (kids.length === 0) return { nodes: [], fields: NO_FIELDS };
   const fields = new Map<string, FlowNode>();
   const nodes: FlowNode[] = [];

@@ -1366,7 +1366,7 @@
             },
             {
               "from": ";;; Functions\n",
-              "to": ";;; Functions\n(member_expr property: [(identifier) (raw_identifier)] @property)\n(path (path_segment) . (path_segment [(identifier) (raw_identifier)] @property)\n  (#match? @property \"^[a-z_]\"))\n",
+              "to": ";;; Functions\n(member_expr property: [(identifier) (raw_identifier)] @property)\n(path (path_segment) (path_segment [(identifier) (raw_identifier)] @property)\n  (#match? @property \"^[a-z_]\"))\n",
               "reason": "Keep @property ahead of @function.call, so a method call is highlighted as a function. A field read (`c.additions`) parses as a path; a capital there is a type or variant."
             },
             {

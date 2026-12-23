@@ -72,7 +72,25 @@ void test("Blood's view is a well-formed tree over the same source", async () =>
       if (child) assert.ok(node.children?.includes(child), `${where}: ${field} is not a child`);
     }
   };
-  visit(flowTreeFor("blood", tree.rootNode), null);
+  const root = flowTreeFor("blood", tree.rootNode);
+  visit(root, null);
+  // What the tracer asks for by name is there.
+  const fieldsOf = (type: string, fields: readonly string[]): void => {
+    const find = (n: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+      if (n.type === type) return n;
+      for (const c of n.namedChildren) {
+        const hit = c && find(c);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const node = find(root);
+    for (const field of fields) assert.ok(node?.childForFieldName(field), `${type}.${field}`);
+  };
+  fieldsOf("struct_expression", ["body"]);
+  fieldsOf("call_expression", ["function", "arguments"]);
+  fieldsOf("keyword_argument", ["name", "value"]);
+  fieldsOf("closure_expression", ["parameters", "body"]);
   // The sample reaches the shapes the view adds.
   for (const type of [
     "arguments",

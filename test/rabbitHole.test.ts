@@ -1615,6 +1615,37 @@ void test("Blood: owners, field labels, comments and parentheses give no false l
   assert.deepEqual((await trace("up", owners)).edges, [["caller", 6, "x"]]);
   assert.deepEqual((await trace("down", owners)).edges, [["return", 6, "a"]]);
 
+  // `Event.Row(y)` makes an event; it doesn't call `Row.new`.
+  const variant = [
+    "enum Event { Row(u64) }",
+    "fn Row.new(§n: u64) -> Row { Row { v: n } }",
+    "fn demo(x: u64, y: u64) {",
+    "    let a = Row.new(x)",
+    "    let b = Event.Row(y)",
+    "}",
+  ];
+  assert.deepEqual((await trace("up", variant)).edges, [["caller", 4, "x"]]);
+  assert.deepEqual((await trace("down", variant)).edges, [["return", 4, "a"]]);
+
+  // Another namespace's `Map` is an ordinary first argument, not the receiver.
+  const foreign = [
+    "fn alpha.Map.convert(src: beta.Map, §by: u64) -> u64 { src.n * by }",
+    "fn demo(data: beta.Map, factor: u64) {",
+    "    alpha.Map.convert(data, factor)",
+    "}",
+  ];
+  assert.deepEqual((await trace("up", foreign)).edges, [["caller", 3, "factor"]]);
+  // The type may be written shorter or longer than the owner.
+  for (const type of ["Map", "std.Map<u64>", "view a.std.Map"]) {
+    const own = [
+      `fn std.Map.grow(m: ${type}, §by: u64) {}`,
+      "fn demo(m: Map, k: u64) {",
+      "    m.grow(k)",
+      "}",
+    ];
+    assert.deepEqual((await trace("up", own)).edges, [["caller", 3, "k"]], type);
+  }
+
   // The label `x:` isn't the parameter `x`; the shorthand `x` is.
   const labels = await trace("down", [
     "fn demo(§x: u64) {",
@@ -1649,6 +1680,16 @@ void test("Blood: owners, field labels, comments and parentheses give no false l
   // `(x)` is `x`; `(x, 1)` is a tuple holding it.
   const group = await trace("down", ["fn f(§x: u64) {", "    let a = (x)", "    use(a)", "}"]);
   assert.deepEqual(group.edges, [["alias", 2, "a"]]);
+  const noted = await trace("up", [
+    "fn id(n: u64) -> u64 {",
+    "    ( // keep",
+    "        n)",
+    "}",
+    "fn demo() {",
+    "    let §z = id(1)",
+    "}",
+  ]);
+  assert.deepEqual(noted.edges, [["return", 3, "n"]]);
   const tuple = await trace("down", ["fn f(§x: u64) {", "    let a = (x, 1)", "    use(a)", "}"]);
   assert.deepEqual(tuple.edges, [["element", 2, "a[]"]]);
 });

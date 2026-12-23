@@ -576,7 +576,7 @@ const GOLDEN_SNIPPETS: Record<
     ],
   },
   blood: {
-    code: "/// A mode.\npub enum Mode { Fast }\npub fn Mode.cost(self: Mode, n: u32) -> u32 needs { Clock } { self.base(n) + 16 }\nfn f(c: Commit) -> bool { c.additions == 0 }\nfn g() { Vec<f64>.new()\n x.r#type() }\n",
+    code: "/// A mode.\npub enum Mode { Fast }\npub fn Mode.cost(self: Mode, n: u32) -> u32 needs { Clock } { self.base(n) + 16 }\nfn f(c: Commit) -> bool { c.additions == 0 }\nfn g() { Vec<f64>.new()\n x.r#type()\n y.id<u8>()\n let n = c // note\n  .size }\n",
     expected: [
       [0, /<span class="hl-comment">\/\/\/ A mode\.<\/span>/],
       [
@@ -592,6 +592,8 @@ const GOLDEN_SNIPPETS: Record<
       [3, /c\.<span class="hl-attr">additions<\/span> ==/],
       [4, /\.<span class="hl-fn">new<\/span>\(\)/],
       [5, /x\.<span class="hl-fn">r#type<\/span>\(\)/],
+      [6, /y\.<span class="hl-fn">id<\/span>/],
+      [8, /\.<span class="hl-attr">size<\/span>/],
     ],
   },
   rust: {

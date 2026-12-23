@@ -997,7 +997,10 @@ const traceRabbitHoleInternal = async (
           }
           throw err;
         });
-      return res?.mode === "callsites" ? res.callsites : ([] as VerifiedCallSite[]);
+      const sites = res?.mode === "callsites" ? res.callsites : ([] as VerifiedCallSite[]);
+      // A constructor called `new` is reached as `Row.new(…)`. `Row(…)` is something
+      // else of that name: a tuple struct, or a variant such as `Event.Row(…)`.
+      return isCtor && fnName === "new" ? sites.filter((s) => s.calleeName === "new") : sites;
     };
     if (companionCaches && fileBlob && isOid(fileBlob) && fileLang) {
       const cacheKey = `${fileBlob}\0${fileLang}\0${fnName}\0${isCtor ? className : ""}`;
