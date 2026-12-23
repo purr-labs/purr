@@ -27,6 +27,7 @@ import {
 import { classifyFormattingRuns, formattingGrammarForLanguage } from "./formatting.ts";
 import { extractOutline, type OutlineWithBindings } from "../symbols/extract.ts";
 import {
+  findFunctionParameters,
   findFunctionReturns,
   findVerifiedCallSites,
   sliceFlowInAst,
@@ -1386,6 +1387,12 @@ export const createEngine = ({
             returns: findFunctionReturns(root, unit.input, query.line),
           };
         }
+        if (query.mode === "parameters") {
+          return {
+            mode: "parameters",
+            parameters: findFunctionParameters(root, query.line, query.calleeTypeName),
+          };
+        }
         const scopeTree = ensureScopeTree(unit, language, hostGrammar);
         return {
           mode: "slice",
@@ -1394,9 +1401,7 @@ export const createEngine = ({
             column: query.column,
             ...(query.direction !== undefined ? { direction: query.direction } : {}),
             ...(query.paramIndex !== undefined ? { paramIndex: query.paramIndex } : {}),
-            ...(query.calleeTypeName !== undefined ? { calleeTypeName: query.calleeTypeName } : {}),
             ...(query.memberName !== undefined ? { memberName: query.memberName } : {}),
-            ...(query.keywordName !== undefined ? { keywordName: query.keywordName } : {}),
             ...(query.elementCarrier !== undefined ? { elementCarrier: query.elementCarrier } : {}),
             hasBlankedLines: unit.long !== null,
           }),

@@ -6256,7 +6256,6 @@ export const startServer = async ({
     onlyDirection?: boolean;
     paramIndex?: number;
     memberName?: string;
-    keywordName?: string;
     elementCarrier?: boolean;
     transferLabel?: string;
     returnTo?: RabbitHoleReturnContext;
@@ -6286,8 +6285,6 @@ export const startServer = async ({
     }
     const rawMemberName = url.searchParams.get("memberName")?.trim();
     const memberName = rawMemberName && rawMemberName.length > 0 ? rawMemberName : undefined;
-    const rawKeywordName = url.searchParams.get("keywordName")?.trim();
-    const keywordName = rawKeywordName && rawKeywordName.length > 0 ? rawKeywordName : undefined;
     const rawElementCarrier = url.searchParams.get("elementCarrier");
     const elementCarrier =
       rawElementCarrier === "1" || rawElementCarrier === "true" ? true : undefined;
@@ -6361,7 +6358,6 @@ export const startServer = async ({
       onlyDirection: url.searchParams.has("direction"),
       ...(paramIndex !== undefined ? { paramIndex } : {}),
       ...(memberName !== undefined ? { memberName } : {}),
-      ...(keywordName !== undefined ? { keywordName } : {}),
       ...(elementCarrier ? { elementCarrier: true } : {}),
       ...(transferLabel !== undefined ? { transferLabel } : {}),
       ...(returnTo !== undefined ? { returnTo } : {}),

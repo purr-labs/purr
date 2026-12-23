@@ -33,9 +33,12 @@ import {
   type FlowAppearance,
   type FlowRawEdge,
   type FlowSliceResult,
+  type FunctionParameter,
   type FunctionReturnEntry,
   type HighlightFlowEngineQuery,
   type HighlightFlowEngineResult,
+  afterReceiver,
+  argumentsTaken,
   isCalleeType,
   partsMeet,
   partTransfer,
@@ -72,6 +75,7 @@ type FindDefinitionsResult = Awaited<ReturnType<typeof findDefinitions>>;
 interface RabbitHoleCompanionCaches {
   readonly callsites: Cache<string, VerifiedCallSite[]>;
   readonly returns: Cache<string, FunctionReturnEntry[]>;
+  readonly parameters: Cache<string, FunctionParameter[]>;
   readonly defs: Cache<string, FindDefinitionsResult>;
 }
 
@@ -147,6 +151,20 @@ export const createRabbitHoleFlowCache = (
     { scope },
     (k) => k,
   );
+  const parameters = createCache<string, FunctionParameter[]>(
+    {
+      name: "rabbit-hole-parameters",
+      invalidation: {
+        on: "never",
+        why: "AST parameters are pure functions of immutable git blob oid, language, line, and callee type",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: FLOW_CACHE_MAX_ENTRIES,
+    },
+    { scope },
+    (k) => k,
+  );
   const defs = createCache<string, FindDefinitionsResult>(
     {
       name: "rabbit-hole-defs",
@@ -161,7 +179,7 @@ export const createRabbitHoleFlowCache = (
     { scope },
     (k) => k,
   );
-  companionCachesByFlowCache.set(sliceCache, { callsites, returns, defs });
+  companionCachesByFlowCache.set(sliceCache, { callsites, returns, parameters, defs });
   return sliceCache;
 };
 
@@ -177,7 +195,6 @@ export interface RabbitHoleRequest {
   readonly onlyDirection?: boolean;
   readonly paramIndex?: number;
   readonly memberName?: string;
-  readonly keywordName?: string;
   readonly elementCarrier?: boolean;
   readonly transferLabel?: string;
   readonly returnTo?: RabbitHoleReturnContext;
@@ -772,14 +789,12 @@ const traceRabbitHoleInternal = async (
       line: number;
       column: number;
       paramIndex?: number;
-      calleeTypeName?: string;
       memberName?: string;
-      keywordName?: string;
       elementCarrier?: boolean;
     },
     propagateErrors: boolean,
   ): Promise<FlowSliceResult | null> => {
-    const memoKey = `${filePath}\0${query.line}\0${query.column}\0${query.paramIndex ?? ""}\0${query.memberName ?? ""}\0${query.keywordName ?? ""}\0${query.elementCarrier ? "1" : ""}\0${query.calleeTypeName ?? ""}`;
+    const memoKey = `${filePath}\0${query.line}\0${query.column}\0${query.paramIndex ?? ""}\0${query.memberName ?? ""}\0${query.elementCarrier ? "1" : ""}`;
     const existingMemo = sliceMemo.get(memoKey);
     if (existingMemo) {
       try {
@@ -802,14 +817,12 @@ const traceRabbitHoleInternal = async (
         line: query.line,
         column: query.column,
         ...(query.paramIndex !== undefined ? { paramIndex: query.paramIndex } : {}),
-        ...(query.calleeTypeName !== undefined ? { calleeTypeName: query.calleeTypeName } : {}),
         ...(query.memberName !== undefined ? { memberName: query.memberName } : {}),
-        ...(query.keywordName !== undefined ? { keywordName: query.keywordName } : {}),
         ...(query.elementCarrier ? { elementCarrier: true } : {}),
       };
 
       if (fileBlob && isOid(fileBlob) && fileLang) {
-        const cacheKey = `${fileBlob}\0${fileLang}\0${query.line}\0${query.column}\0${query.paramIndex ?? ""}\0${query.memberName ?? ""}\0${query.keywordName ?? ""}\0${query.elementCarrier ? "1" : ""}\0${query.calleeTypeName ?? ""}`;
+        const cacheKey = `${fileBlob}\0${fileLang}\0${query.line}\0${query.column}\0${query.paramIndex ?? ""}\0${query.memberName ?? ""}\0${query.elementCarrier ? "1" : ""}`;
         const answer = await flowCache.get(cacheKey, async () => {
           const res = await deps.flowFor(req.commit, filePath, engineQuery);
           return {
@@ -914,7 +927,6 @@ const traceRabbitHoleInternal = async (
         column: req.column,
         ...(req.paramIndex !== undefined ? { paramIndex: req.paramIndex } : {}),
         ...(req.memberName !== undefined ? { memberName: req.memberName } : {}),
-        ...(req.keywordName !== undefined ? { keywordName: req.keywordName } : {}),
         ...(req.elementCarrier ? { elementCarrier: true } : {}),
       },
       true,
@@ -1040,6 +1052,40 @@ const traceRabbitHoleInternal = async (
     if (companionCaches && fileBlob && isOid(fileBlob) && fileLang) {
       const cacheKey = `${fileBlob}\0${fileLang}\0${fnLine}`;
       const answer = await companionCaches.returns.get(cacheKey, async () => ({
+        kind: "ok",
+        value: await loadUncached(),
+      }));
+      return answer.value;
+    }
+    return loadUncached();
+  };
+
+  const getParametersInFile = async (
+    filePath: string,
+    fnLine: number,
+    calleeTypeName: string | undefined,
+  ): Promise<FunctionParameter[]> => {
+    const fileBlob = await getBlobOid(filePath);
+    const fileLang = languageFor(filePath);
+    const loadUncached = async (): Promise<FunctionParameter[]> => {
+      const res = await deps
+        .flowFor(req.commit, filePath, {
+          mode: "parameters",
+          line: fnLine,
+          ...(calleeTypeName ? { calleeTypeName } : {}),
+        })
+        .catch((err: unknown) => {
+          if (err instanceof OutlineUnavailableError) {
+            crossTransient = true;
+            return null;
+          }
+          throw err;
+        });
+      return res?.mode === "parameters" ? res.parameters : ([] as FunctionParameter[]);
+    };
+    if (companionCaches && fileBlob && isOid(fileBlob) && fileLang) {
+      const cacheKey = `${fileBlob}\0${fileLang}\0${fnLine}\0${calleeTypeName ?? ""}`;
+      const answer = await companionCaches.parameters.get(cacheKey, async () => ({
         kind: "ok",
         value: await loadUncached(),
       }));
@@ -1245,7 +1291,7 @@ const traceRabbitHoleInternal = async (
 
       if (rawEdge.direction === "down") {
         const downEdges = await Promise.all(
-          callableCandidates.map(async (cand): Promise<Omit<RabbitHoleEdge, "id">> => {
+          callableCandidates.map(async (cand): Promise<Omit<RabbitHoleEdge, "id">[]> => {
             const [targetOutline, targetBlob] = await Promise.all([
               getOutline(cand.path, "foreground"),
               getBlobOid(cand.path),
@@ -1256,116 +1302,143 @@ const traceRabbitHoleInternal = async (
               if (ctorLine !== null) targetLine = ctorLine;
             }
 
-            const calleeSlice = await getFlowSlice(
+            // A callback's argument is the only one the edge knows of.
+            const argIndex = rawEdge.argIndex ?? 0;
+            const argParts = rawEdge.argParts ?? [{ index: argIndex }];
+            const arg = rawEdge.argParts ? argIndex : 0;
+            const parameters = await getParametersInFile(
               cand.path,
-              {
-                line: targetLine,
-                column: 0,
-                paramIndex: rawEdge.argIndex ?? 0,
-                ...(rawEdge.calleeTypeName ? { calleeTypeName: rawEdge.calleeTypeName } : {}),
-                ...(rawEdge.memberName ? { memberName: rawEdge.memberName } : {}),
-                ...(rawEdge.keywordName ? { keywordName: rawEdge.keywordName } : {}),
-                ...(rawEdge.targetElementCarrier ? { elementCarrier: true } : {}),
-              },
-              false,
+              targetLine,
+              rawEdge.calleeTypeName,
             );
+            const taking = parameters.flatMap((param) => {
+              const hit = argumentsTaken(argParts, param.takes).find((t) => t.arg === arg);
+              return hit ? [{ param, transfer: partTransfer(argParts[arg], hit.taken), hit }] : [];
+            });
 
-            const targetParamLine = calleeSlice?.focus.line ?? targetLine;
-            const targetParamCol = calleeSlice?.focus.column ?? 0;
-            const targetSymbol = calleeSlice?.focus.symbolName ?? cand.name;
-            const targetBindingName = calleeSlice?.focus.bindingName ?? cand.name;
-            const resolvedParamIndex = calleeSlice
-              ? calleeSlice.focus.paramIndex
-              : (rawEdge.argIndex ?? 0);
-            const resolvedMemberName = calleeSlice?.focus.memberName;
-            const resolvedElementCarrier =
-              calleeSlice?.focus.elementCarrier ?? rawEdge.targetElementCarrier;
-            const targetEnclosingStartLine =
-              calleeSlice?.focus.scopeStartLine ??
-              calleeSlice?.focus.enclosingSymbol?.startLine ??
-              cand.line;
-            const confidence: RabbitHoleConfidence = cand.match === "name" ? "heuristic" : "exact";
-            const destinationKey = makeScopeKey(
-              targetBlob ?? req.commit,
-              cand.path,
-              targetBindingName,
-              resolvedMemberName,
-              targetEnclosingStartLine,
-              resolvedElementCarrier,
-            );
+            const edgeInto = async (
+              into: (typeof taking)[number] | undefined,
+            ): Promise<Omit<RabbitHoleEdge, "id">> => {
+              const memberName =
+                into && "exceptKeys" in into.hit.taken && rawEdge.keywordName
+                  ? rawEdge.keywordName
+                  : rawEdge.memberName;
+              // `f(...items)` passes the items, and `...rest` makes a list of what it takes.
+              const transfer = rawEdge.kind === "controls" ? null : into?.transfer;
+              const carrier =
+                transfer === "packed" ||
+                (transfer !== "unpacked" && rawEdge.targetElementCarrier === true);
+              const calleeSlice = await getFlowSlice(
+                cand.path,
+                {
+                  ...(into && into.param.index === undefined
+                    ? { line: into.param.line, column: into.param.column }
+                    : {
+                        line: targetLine,
+                        column: 0,
+                        paramIndex: into?.param.index ?? parameters.length,
+                      }),
+                  ...(memberName ? { memberName } : {}),
+                  ...(carrier ? { elementCarrier: true } : {}),
+                },
+                false,
+              );
 
-            const argNum = (rawEdge.argIndex ?? 0) + 1;
-            const transferLabel =
-              rawEdge.kind === "controls"
-                ? `controls → ${targetSymbol} · from ${rootSlice.focus.symbolName}`
-                : rawEdge.qualifier === "in template" || rawEdge.qualifier === "in expression"
-                  ? `arg ${argNum} → ${targetSymbol} · contains ${rootSlice.focus.symbolName}`
-                  : rawEdge.keywordName
-                    ? `${rawEdge.keywordName}= → ${targetSymbol}`
-                    : `arg ${argNum} → ${targetSymbol}`;
+              const targetParamLine = calleeSlice?.focus.line ?? targetLine;
+              const targetParamCol = calleeSlice?.focus.column ?? 0;
+              const targetSymbol = calleeSlice?.focus.symbolName ?? cand.name;
+              const targetBindingName = calleeSlice?.focus.bindingName ?? cand.name;
+              const resolvedParamIndex = calleeSlice?.focus.paramIndex;
+              const resolvedMemberName = calleeSlice?.focus.memberName;
+              const resolvedElementCarrier = calleeSlice?.focus.elementCarrier ?? carrier;
+              const targetEnclosingStartLine =
+                calleeSlice?.focus.scopeStartLine ??
+                calleeSlice?.focus.enclosingSymbol?.startLine ??
+                cand.line;
+              const confidence: RabbitHoleConfidence =
+                cand.match === "name" ? "heuristic" : "exact";
+              const destinationKey = makeScopeKey(
+                targetBlob ?? req.commit,
+                cand.path,
+                targetBindingName,
+                resolvedMemberName,
+                targetEnclosingStartLine,
+                resolvedElementCarrier,
+              );
 
-            const callFrame: RabbitHoleReturnContext | undefined = rawEdge.callReturnTo
-              ? {
-                  path: req.path,
-                  line: rawEdge.callReturnTo.line,
-                  column: rawEdge.callReturnTo.column,
-                  calleeName: rawEdge.callReturnTo.calleeName,
-                  ...(rawEdge.calleeLine !== undefined && rawEdge.calleeColumn !== undefined
-                    ? { callLine: rawEdge.calleeLine, callColumn: rawEdge.calleeColumn }
-                    : {}),
-                  ...(rawEdge.callReturnTo.outerSymbol
-                    ? { outerSymbol: rawEdge.callReturnTo.outerSymbol }
-                    : {}),
-                }
-              : undefined;
-            const nextStack: RabbitHoleReturnContext[] | undefined = callFrame
-              ? (activeStack[0] &&
-                activeStack[0].path === callFrame.path &&
-                activeStack[0].line === callFrame.line &&
-                activeStack[0].column === callFrame.column &&
-                activeStack[0].calleeName === callFrame.calleeName &&
-                activeStack[0].callLine === callFrame.callLine &&
-                activeStack[0].callColumn === callFrame.callColumn &&
-                activeStack[0].outerSymbol === callFrame.outerSymbol
-                  ? activeStack
-                  : [callFrame, ...activeStack]
-                ).slice(0, MAX_RETURN_STACK)
-              : undefined;
+              const argNum = argIndex + 1;
+              const transferLabel =
+                rawEdge.kind === "controls"
+                  ? `controls → ${targetSymbol} · from ${rootSlice.focus.symbolName}`
+                  : rawEdge.qualifier === "in template" || rawEdge.qualifier === "in expression"
+                    ? `arg ${argNum} → ${targetSymbol} · contains ${rootSlice.focus.symbolName}`
+                    : rawEdge.keywordName
+                      ? `${rawEdge.keywordName}= → ${targetSymbol}`
+                      : `arg ${argNum} → ${targetSymbol}`;
 
-            const cursor: RabbitHoleTarget = {
-              path: cand.path,
-              line: targetParamLine,
-              column: targetParamCol,
-              ...(resolvedParamIndex !== undefined ? { paramIndex: resolvedParamIndex } : {}),
-              ...(resolvedMemberName ? { memberName: resolvedMemberName } : {}),
-              ...(rawEdge.keywordName ? { keywordName: rawEdge.keywordName } : {}),
-              ...(resolvedElementCarrier ? { elementCarrier: true } : {}),
-              transferLabel,
-              ...(callFrame ? { returnTo: callFrame } : {}),
-              ...(nextStack && nextStack.length > 0 ? { returnStack: nextStack } : {}),
+              const callFrame: RabbitHoleReturnContext | undefined = rawEdge.callReturnTo
+                ? {
+                    path: req.path,
+                    line: rawEdge.callReturnTo.line,
+                    column: rawEdge.callReturnTo.column,
+                    calleeName: rawEdge.callReturnTo.calleeName,
+                    ...(rawEdge.calleeLine !== undefined && rawEdge.calleeColumn !== undefined
+                      ? { callLine: rawEdge.calleeLine, callColumn: rawEdge.calleeColumn }
+                      : {}),
+                    ...(rawEdge.callReturnTo.outerSymbol
+                      ? { outerSymbol: rawEdge.callReturnTo.outerSymbol }
+                      : {}),
+                  }
+                : undefined;
+              const nextStack: RabbitHoleReturnContext[] | undefined = callFrame
+                ? (activeStack[0] &&
+                  activeStack[0].path === callFrame.path &&
+                  activeStack[0].line === callFrame.line &&
+                  activeStack[0].column === callFrame.column &&
+                  activeStack[0].calleeName === callFrame.calleeName &&
+                  activeStack[0].callLine === callFrame.callLine &&
+                  activeStack[0].callColumn === callFrame.callColumn &&
+                  activeStack[0].outerSymbol === callFrame.outerSymbol
+                    ? activeStack
+                    : [callFrame, ...activeStack]
+                  ).slice(0, MAX_RETURN_STACK)
+                : undefined;
+
+              const cursor: RabbitHoleTarget = {
+                path: cand.path,
+                line: targetParamLine,
+                column: targetParamCol,
+                ...(resolvedParamIndex !== undefined ? { paramIndex: resolvedParamIndex } : {}),
+                ...(resolvedMemberName ? { memberName: resolvedMemberName } : {}),
+                ...(resolvedElementCarrier ? { elementCarrier: true } : {}),
+                transferLabel,
+                ...(callFrame ? { returnTo: callFrame } : {}),
+                ...(nextStack && nextStack.length > 0 ? { returnStack: nextStack } : {}),
+              };
+
+              const calleeDisp = rawEdge.calleeName ?? cand.name;
+              const label =
+                rawEdge.kind === "controls"
+                  ? `controls → ${calleeDisp} · ${targetSymbol}`
+                  : `→ ${calleeDisp} · ${targetSymbol}`;
+
+              return {
+                kind: rawEdge.kind,
+                direction: "down",
+                label,
+                destinationKey,
+                targetPath: cand.path,
+                targetLine: targetParamLine,
+                targetSymbol,
+                ...(rawEdge.qualifier ? { qualifier: rawEdge.qualifier } : {}),
+                confidence,
+                cursor,
+              };
             };
-
-            const calleeDisp = rawEdge.calleeName ?? cand.name;
-            const label =
-              rawEdge.kind === "controls"
-                ? `controls → ${calleeDisp} · ${targetSymbol}`
-                : `→ ${calleeDisp} · ${targetSymbol}`;
-
-            return {
-              kind: rawEdge.kind,
-              direction: "down",
-              label,
-              destinationKey,
-              targetPath: cand.path,
-              targetLine: targetParamLine,
-              targetSymbol,
-              ...(rawEdge.qualifier ? { qualifier: rawEdge.qualifier } : {}),
-              confidence,
-              cursor,
-            };
+            return Promise.all((taking.length > 0 ? taking : [undefined]).map(edgeInto));
           }),
         );
-        for (const edge of downEdges) {
+        for (const edge of downEdges.flat()) {
           pushEdge(edge);
         }
         return { edges: out, truncations };
@@ -1772,28 +1845,38 @@ const traceRabbitHoleInternal = async (
             // `Box::plus(b, n)` passes the receiver first; the parameters start after it.
             const explicitReceiver =
               origin.takesReceiver && isCalleeType(site.calleeTypeName, origin.className);
-            const argIndex = origin.paramIndex + (explicitReceiver ? 1 : 0);
-            const matchedArg =
-              (origin.memberName
-                ? site.args.find((a) => a.keywordName === origin.memberName)
-                : undefined) ??
-              site.args.find((a) => a.keywordName === origin.paramName) ??
-              site.args.find((a) => a.index === argIndex);
-            if (!matchedArg) return [];
+            const argParts = site.args.map((arg) => arg.part);
+            return argumentsTaken(
+              argParts,
+              explicitReceiver ? afterReceiver(origin.takes) : origin.takes,
+            ).flatMap(({ arg, taken }) => {
+              const matchedArg = site.args[arg]!;
+              // An item of a rest parameter is an argument, or an item of a spread one.
+              const transfer = partTransfer(matchedArg.part, taken);
+              const carrier =
+                transfer === "unpacked" ||
+                (req.elementCarrier === true &&
+                  !(transfer === "packed" && "index" in matchedArg.part && !matchedArg.part.isRun));
 
-            const propHit = origin.memberName
-              ? (matchedArg.objectProps?.find((p) => p.key === origin.memberName) ??
-                matchedArg.objectProps?.find((p) => p.key === "*"))
-              : undefined;
-            if (origin.memberName && matchedArg.objectProps && !propHit) {
-              return [];
-            }
-            return [{ site, matchedArg, propHit }];
+              const propHit = origin.memberName
+                ? (matchedArg.objectProps?.find((p) => p.key === origin.memberName) ??
+                  matchedArg.objectProps?.find((p) => p.key === "*"))
+                : undefined;
+              if (origin.memberName && matchedArg.objectProps && !propHit) {
+                return [];
+              }
+              return [{ site, matchedArg, propHit, carrier }];
+            });
           });
 
           return Promise.all(
             matchedSites.map(
-              async ({ site, matchedArg, propHit }): Promise<Omit<RabbitHoleEdge, "id">> => {
+              async ({
+                site,
+                matchedArg,
+                propHit,
+                carrier,
+              }): Promise<Omit<RabbitHoleEdge, "id">> => {
                 const confidence: RabbitHoleConfidence = isCallsiteExact(
                   callerPath,
                   callerOutline,
@@ -1813,7 +1896,9 @@ const traceRabbitHoleInternal = async (
                   ? isSpreadPropHit && propHit.identName && origin.memberName
                     ? `${propHit.identName}.${origin.memberName}`
                     : (propHit.identName ?? propHit.expression)
-                  : origin.memberName && matchedArg.identName && !matchedArg.keywordName
+                  : origin.memberName &&
+                      matchedArg.identName &&
+                      matchedArg.keywordName !== origin.memberName
                     ? `${matchedArg.identName}.${origin.memberName}`
                     : (matchedArg.identName ?? matchedArg.expression);
                 const nextArgMember =
@@ -1822,7 +1907,7 @@ const traceRabbitHoleInternal = async (
                     : !propHit &&
                         origin.memberName &&
                         matchedArg.identName &&
-                        !matchedArg.keywordName
+                        matchedArg.keywordName !== origin.memberName
                       ? origin.memberName
                       : undefined;
 
@@ -1836,11 +1921,11 @@ const traceRabbitHoleInternal = async (
                     line: argLine,
                     column: argCol,
                     ...(nextArgMember ? { memberName: nextArgMember } : {}),
-                    ...(req.elementCarrier ? { elementCarrier: true } : {}),
+                    ...(carrier ? { elementCarrier: true } : {}),
                   },
                   false,
                 );
-                const callerCarrier = callerSlice?.focus.elementCarrier ?? req.elementCarrier;
+                const callerCarrier = callerSlice?.focus.elementCarrier ?? carrier;
                 const destinationKey = makeScopeKey(
                   callerBlob ?? req.commit,
                   callerPath,
@@ -2092,7 +2177,6 @@ const traceRabbitHoleInternal = async (
             direction: dir,
             ...(cursor.paramIndex !== undefined ? { paramIndex: cursor.paramIndex } : {}),
             ...(cursor.memberName !== undefined ? { memberName: cursor.memberName } : {}),
-            ...(cursor.keywordName !== undefined ? { keywordName: cursor.keywordName } : {}),
             ...(cursor.elementCarrier ? { elementCarrier: true } : {}),
             ...(cursor.returnTo ? { returnTo: cursor.returnTo } : {}),
             ...(cursor.returnStack ? { returnStack: cursor.returnStack } : {}),

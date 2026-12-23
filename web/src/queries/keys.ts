@@ -65,7 +65,6 @@ export interface RabbitHoleQueryParams {
   parent?: string;
   paramIndex?: number;
   memberName?: string;
-  keywordName?: string;
   elementCarrier?: boolean;
   transferLabel?: string;
   returnTo?: RabbitHoleReturnContext;
@@ -1579,7 +1578,6 @@ export const rabbitHoleKey = (
     p.column,
     p.paramIndex ?? null,
     p.memberName ?? null,
-    p.keywordName ?? null,
     p.elementCarrier ?? false,
     p.transferLabel ?? null,
     p.returnTo ? serializeReturnContext(p.returnTo) : null,
@@ -1602,7 +1600,6 @@ export const repoRabbitHoleKey = (scope: ReadScope, repoPath: string, p: RabbitH
     p.column,
     p.paramIndex ?? null,
     p.memberName ?? null,
-    p.keywordName ?? null,
     p.elementCarrier ?? false,
     p.transferLabel ?? null,
     p.returnTo ? serializeReturnContext(p.returnTo) : null,

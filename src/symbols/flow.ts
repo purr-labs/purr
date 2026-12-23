@@ -27,10 +27,7 @@ export interface FlowSliceQuery {
   readonly column: number;
   readonly direction?: RabbitHoleDirection;
   readonly paramIndex?: number;
-  /** With `paramIndex`: the type the callee was named through (`Box` in `Box::plus(b, n)`). */
-  readonly calleeTypeName?: string;
   readonly memberName?: string;
-  readonly keywordName?: string;
   readonly elementCarrier?: boolean;
   readonly hasBlankedLines?: boolean;
 }
@@ -62,6 +59,8 @@ export interface FlowRawEdge {
   /** `receiverTypeName` isn't one this file declares, even if it has another of that name. */
   readonly receiverTypeElsewhere?: boolean;
   readonly argIndex?: number;
+  /** The place of each of the call's arguments. */
+  readonly argParts?: readonly ValuePart[];
   /** The type the callee is named through: `Box` in `Box::plus(b, n)`. */
   readonly calleeTypeName?: string;
   readonly memberName?: string;
@@ -112,7 +111,8 @@ export interface FlowParamOrigin {
   readonly fnLine: number;
   readonly fnColumn: number;
   readonly paramIndex: number;
-  readonly paramName: string;
+  /** The arguments that it takes. */
+  readonly takes: readonly ValuePart[];
   readonly memberName?: string;
   readonly isMethod: boolean;
   /** Whether the method declares its receiver, which `Type::method(receiver, …)` then passes. */
@@ -158,7 +158,7 @@ export interface VerifiedCallSiteObjectProp {
 }
 
 export interface VerifiedCallSiteArg {
-  readonly index: number;
+  readonly part: ValuePart;
   readonly keywordName?: string;
   readonly expression: string;
   readonly line: number;
@@ -217,6 +217,16 @@ export interface FunctionReturnEntry {
   readonly identColumn?: number;
 }
 
+/** A parameter as a call sees it. */
+export interface FunctionParameter {
+  /** Its index among the declared parameters; the receiver has none. */
+  readonly index?: number;
+  readonly line: number;
+  readonly column: number;
+  /** The arguments that it takes: `b` in `f(a, b)` the one at index 1, or the one called "b". */
+  readonly takes: readonly ValuePart[];
+}
+
 export type HighlightFlowEngineQuery =
   | {
       mode: "slice";
@@ -224,9 +234,7 @@ export type HighlightFlowEngineQuery =
       column: number;
       direction?: RabbitHoleDirection;
       paramIndex?: number;
-      calleeTypeName?: string;
       memberName?: string;
-      keywordName?: string;
       elementCarrier?: boolean;
     }
   | {
@@ -237,12 +245,19 @@ export type HighlightFlowEngineQuery =
   | {
       mode: "returns";
       line: number;
+    }
+  | {
+      mode: "parameters";
+      line: number;
+      /** The type the callee was named through (`Box` in `Box::plus(b, n)`). */
+      calleeTypeName?: string;
     };
 
 export type HighlightFlowEngineResult =
   | { mode: "slice"; slice: FlowSliceResult | null }
   | { mode: "callsites"; callsites: VerifiedCallSite[] }
-  | { mode: "returns"; returns: FunctionReturnEntry[] };
+  | { mode: "returns"; returns: FunctionReturnEntry[] }
+  | { mode: "parameters"; parameters: FunctionParameter[] };
 
 /* ------------------------------------------------------------------ *
  * Declarative, language-agnostic AST classification tables            *
@@ -378,6 +393,7 @@ const PARAM_LIST_NODE_TYPES: ReadonlySet<string> = new Set([
   "function_value_parameters",
   "lambda_parameters",
   "closure_parameters",
+  "method_parameters",
 ]);
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
@@ -401,6 +417,9 @@ const PARAM_WRAPPER_TYPES: ReadonlySet<string> = new Set([
   "block_parameter",
   "keyword_parameter",
   "optional_keyword_parameter",
+  "variadic_parameter",
+  "splat_parameter",
+  "hash_splat_parameter",
 ]);
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
@@ -462,7 +481,11 @@ const IDENT_LEAF_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
-const KEYWORD_ARG_TYPES: ReadonlySet<string> = new Set(["keyword_argument", "value_argument"]);
+const KEYWORD_ARG_TYPES: ReadonlySet<string> = new Set([
+  "argument",
+  "keyword_argument",
+  "value_argument",
+]);
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
 const OBJECT_PAIR_TYPES: ReadonlySet<string> = new Set([
@@ -1150,6 +1173,8 @@ interface ExtractedParam {
   readonly isRest: boolean;
   readonly isObjectPattern: boolean;
   readonly isDictRest: boolean;
+  /** Whether only a named argument reaches it. */
+  readonly isKeywordOnly: boolean;
   readonly isConstructorProperty: boolean;
 }
 
@@ -1273,7 +1298,8 @@ const collectPatternBindings = (
         continue;
       }
       collectPatternBindings(
-        c,
+        // Java's `int... rest`
+        c.type === "variable_declarator" ? (c.childForFieldName("name") ?? c) : c,
         out,
         propName,
         isRest ||
@@ -1357,14 +1383,20 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
 
   // Single-parameter arrow function without parens (`x => x + 1`)
   const rawNodes: OutlineSyntaxNode[] = PARAM_LIST_NODE_TYPES.has(paramsContainer.type)
-    ? paramsContainer.namedChildren.filter((c): c is OutlineSyntaxNode => c !== null)
+    ? (paramsContainer.children ?? paramsContainer.namedChildren).filter(
+        // `|_, x|` in Rust: `_` is no name, but takes an argument.
+        (c): c is OutlineSyntaxNode => c !== null && (c.isNamed !== false || c.type === "_"),
+      )
     : [paramsContainer];
 
   const classParam = isPythonClassMethod(fnNode) ? rawNodes.find((n) => !isTrivia(n)) : undefined;
   const result: ExtractedParam[] = [];
   let idx = 0;
+  let isKeywordOnly = false;
 
   for (const rawNode of rawNodes) {
+    // Python's parameters after `*` or `*args`
+    isKeywordOnly ||= rawNode.type === "keyword_separator";
     if (
       isTrivia(rawNode) ||
       rawNode.type === "positional_separator" ||
@@ -1391,6 +1423,7 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
             isRest: false,
             isObjectPattern: false,
             isDictRest: false,
+            isKeywordOnly: false,
             isConstructorProperty: false,
           });
         }
@@ -1417,7 +1450,15 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
 
     const bindings: ExtractedBinding[] = [];
     collectPatternBindings(rawNode, bindings);
-    if (bindings.length === 0 && rawNode.type !== "self_parameter") continue;
+    if (
+      bindings.length === 0 &&
+      !PARAM_WRAPPER_TYPES.has(rawNode.type) &&
+      !OBJECT_PATTERN_TYPES.has(rawNode.type) &&
+      !ARRAY_PATTERN_TYPES.has(rawNode.type) &&
+      rawNode.type !== "_"
+    ) {
+      continue;
+    }
     if (
       idx === 0 &&
       (isReceiverParameterNode(rawNode, bindings) ||
@@ -1438,7 +1479,8 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
       (!isObjectPattern && bindings.some((b) => b.isRest)) ||
       rawNode.type.includes("rest") ||
       rawNode.type.includes("splat") ||
-      rawNode.type.includes("variadic");
+      rawNode.type.includes("variadic") ||
+      rawNode.type === "spread_parameter";
     result.push({
       index: idx++,
       rawNode,
@@ -1446,8 +1488,12 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
       isRest,
       isObjectPattern,
       isDictRest,
+      isKeywordOnly: isKeywordOnly || rawNode.type === "keyword_parameter",
       isConstructorProperty: isConstructorPropertyParam(rawNode, fnNode),
     });
+    isKeywordOnly ||=
+      rawNode.type === "list_splat_pattern" ||
+      rawNode.namedChildren.some((c) => c?.type === "list_splat_pattern");
   }
 
   return result;
@@ -3361,6 +3407,8 @@ interface HeldPart {
   readonly node: OutlineSyntaxNode;
 }
 
+const SPREAD_ARG_RE = /spread|splat|variadic/;
+
 const isSpreadLike = (node: OutlineSyntaxNode): boolean =>
   /spread|splat|^rest_|^remaining_|^base_field/.test(node.type) ||
   // Rust's `rest @ ..`
@@ -3539,6 +3587,82 @@ const isListedWithin = (node: OutlineSyntaxNode, part: OutlineSyntaxNode): boole
     if (cur.parent && ARRAY_LITERAL_TYPES.has(cur.parent.type)) return true;
   }
   return false;
+};
+
+/** The place of each argument of a call: its index, or the name it is given. */
+const argumentParts = (argNodes: readonly OutlineSyntaxNode[]): ValuePart[] => {
+  const keywords = argNodes.map((arg) => extractKeywordArgParts(arg).keywordName);
+  let index = 0;
+  let afterRun = false;
+  return argNodes.map((arg, i): ValuePart => {
+    const key = keywords[i];
+    if (key !== undefined) {
+      index++;
+      return { key };
+    }
+    // PHP wraps each argument, a spread one too.
+    const { type } = arg.type === "argument" ? (arg.namedChildren[0] ?? arg) : arg;
+    const isRun = SPREAD_ARG_RE.test(type);
+    if (isRun && /dictionary|hash/.test(type)) {
+      return { exceptKeys: keywords.filter((k) => k !== undefined) };
+    }
+    afterRun ||= isRun;
+    const part = {
+      // Python lets `*rest` follow a named argument, which then takes no place before it.
+      index: isRun ? index - keywords.slice(0, i).filter((k) => k !== undefined).length : index,
+      ...(afterRun ? { orLater: true } : {}),
+      ...(isRun ? { isRun } : {}),
+    };
+    if (!isRun) index++;
+    return part;
+  });
+};
+
+/** The arguments that each parameter takes, whatever their number and names. */
+const parameterTakes = (
+  fnNode: OutlineSyntaxNode,
+  params: readonly ExtractedParam[],
+): ValuePart[][] => {
+  const nameOf = (p: ExtractedParam): string | undefined =>
+    p.isObjectPattern || p.isRest ? undefined : p.bindings[0]?.name.replace(/^\$/, "");
+  let afterRest = false;
+  return params.map((p, i): ValuePart[] => {
+    if (p.isDictRest) {
+      const receiver = declaredReceiver(fnNode)?.text.trim();
+      return [{ exceptKeys: [receiver, ...params.map(nameOf)].filter((k) => k !== undefined) }];
+    }
+    // Items after a rest parameter have places in Ruby alone; in Python they only have names.
+    const place = { index: i - (afterRest ? 1 : 0), ...(afterRest ? { orLater: true } : {}) };
+    if (p.isRest) {
+      afterRest = true;
+      return [{ index: i, orLater: true, isRun: true }];
+    }
+    const name = nameOf(p);
+    return [...(p.isKeywordOnly ? [] : [place]), ...(name ? [{ key: name }] : [])];
+  });
+};
+
+/** What a parameter takes of a call that also passes the receiver, before all others. */
+export const afterReceiver = (takes: readonly ValuePart[]): ValuePart[] =>
+  takes.map((t) => ("index" in t ? { ...t, index: t.index + 1 } : t));
+
+/** Where in `args` are the arguments that may reach a parameter which takes `takes`, and how. */
+export const argumentsTaken = (
+  args: readonly ValuePart[],
+  takes: readonly ValuePart[],
+): { arg: number; taken: ValuePart }[] => {
+  const reaching = args.flatMap((held, arg) => {
+    // An argument with a name doesn't go by its place, and one without can't go by a name.
+    const taken = takes.find((t) => "index" in t === "index" in held && partsMeet(held, t));
+    return taken ? [{ arg, taken }] : [];
+  });
+  if (takes.some((t) => "exceptKeys" in t || ("index" in t && t.isRun))) return reaching;
+  // It takes only one: a spread fills what is left.
+  const certain = reaching.filter(({ arg }) => {
+    const held = args[arg]!;
+    return "key" in held || ("index" in held && !held.orLater);
+  });
+  return certain.length > 0 ? certain : reaching;
 };
 
 /** Whether `call` gives all of `value`, so that a pattern takes the call's result apart. */
@@ -4140,7 +4264,11 @@ const emitDownwardFlowFromStart = (
 
           const argNode = parts.argNodes[argIdx]!;
           const kw = extractKeywordArgParts(argNode);
-          const packedKey = extractObjectPackingKey(startNode, kw.valueNode);
+          // A named argument's name (`b: x`) is no key of the value.
+          const packedKey =
+            kw.valueNode.id === startNode.id
+              ? undefined
+              : extractObjectPackingKey(startNode, kw.valueNode);
           const resolvedMember = packedKey ?? effectiveMemberName;
           const qualifier = qualifierForCtx();
           const owner = resolveCalleeOwner(parts, rootNode, scopeTree);
@@ -4157,6 +4285,7 @@ const emitDownwardFlowFromStart = (
             calleeName: parts.calleeName,
             ...calleeOwnerFields(owner),
             argIndex: argIdx,
+            argParts: argumentParts(parts.argNodes),
             ...(kw.keywordName ? { keywordName: kw.keywordName } : {}),
             ...(resolvedMember ? { memberName: resolvedMember } : {}),
             ...(carrier || inArrayLiteral ? { targetElementCarrier: true } : {}),
@@ -5857,7 +5986,7 @@ export const sliceFlowInAst = (
 
   if (query.paramIndex !== undefined) {
     let directParamHit = false;
-    if (query.column > 0 && !query.keywordName) {
+    if (query.column > 0) {
       const candidateTok = findDeepestTokenAt(rootNode, query.line - 1, query.column);
       if (candidateTok && !isInNonCodeContext(candidateTok)) {
         const ownerFn = findEnclosingFunction(candidateTok);
@@ -5876,42 +6005,12 @@ export const sliceFlowInAst = (
       const fnNode = findTargetFunctionAtLine(rootNode, query.line);
       if (!fnNode) return null;
       const params = extractFunctionParams(fnNode);
-      let matchedParam: ExtractedParam | undefined;
-      // `Box::plus(b, n)` passes the receiver first; the parameters start after it.
-      const receiver = isCalleeType(query.calleeTypeName, getFunctionNameAndKind(fnNode).className)
-        ? declaredReceiver(fnNode)
-        : null;
-      const passesReceiver = receiver !== null && query.keywordName === receiver.text.trim();
-      const paramIndex = passesReceiver ? -1 : receiver ? query.paramIndex - 1 : query.paramIndex;
-      resolvedParamIndex = paramIndex < 0 ? undefined : paramIndex;
-      if (query.keywordName && !passesReceiver) {
-        matchedParam = params.find(
-          (p) => !p.isDictRest && p.bindings.some((b) => b.name === query.keywordName),
-        );
-        if (matchedParam) {
-          effectiveMemberName = undefined;
-          resolvedParamIndex = matchedParam.index;
-        } else {
-          const dictRest = params.find((p) => p.isDictRest);
-          if (dictRest) {
-            matchedParam = dictRest;
-            effectiveMemberName = query.keywordName;
-            resolvedParamIndex = dictRest.index;
-          }
-        }
-      }
-      if (!matchedParam) {
-        matchedParam =
-          params[paramIndex] ??
-          (paramIndex >= 0 && params.length > 0 && params[params.length - 1]!.isRest
-            ? params[params.length - 1]
-            : undefined);
-      }
+      const matchedParam = params[query.paramIndex];
       const selected = matchedParam
         ? selectParamBinding(matchedParam, effectiveMemberName)
         : { chosenBinding: null, nextMemberName: effectiveMemberName };
-      const chosenNode =
-        selected.chosenBinding?.node ?? (receiver && paramIndex < 0 ? receiver : null);
+      resolvedParamIndex = matchedParam?.index;
+      const chosenNode = selected.chosenBinding?.node;
       if (!chosenNode) {
         const fnInfo = getFunctionNameAndKind(fnNode);
         const focusNode = matchedParam?.rawNode ?? fnInfo.nameNode ?? fnNode;
@@ -5943,7 +6042,6 @@ export const sliceFlowInAst = (
 
       targetNode = chosenNode;
       effectiveMemberName = selected.nextMemberName;
-      resolvedParamIndex = matchedParam?.index;
     }
     if (!targetNode) return null;
   } else {
@@ -5956,7 +6054,7 @@ export const sliceFlowInAst = (
       if (snapped) targetNode = snapped;
     }
     if (!targetNode || isInNonCodeContext(targetNode)) return null;
-    if (targetNode.isNamed === false && targetNode.parent?.type === "variable_name") {
+    if (targetNode.parent?.type === "variable_name") {
       targetNode = targetNode.parent;
     }
 
@@ -6249,7 +6347,7 @@ export const sliceFlowInAst = (
                         fnLine: n.startPosition.row + 1,
                         fnColumn: (fnInfo.nameNode ?? n).startPosition.column,
                         paramIndex: p.index,
-                        paramName: match.name,
+                        takes: parameterTakes(n, params)[p.index] ?? [],
                         isMethod: fnInfo.isMethod,
                         ...(fnInfo.className ? { className: fnInfo.className } : {}),
                       },
@@ -6420,9 +6518,9 @@ export const sliceFlowInAst = (
       const fnInfo = getFunctionNameAndKind(fnNode);
       if (fnInfo.name !== "<anonymous>") {
         let originMemberName = effectiveMemberName;
+        const params = extractFunctionParams(fnNode);
+        const matchedP = params[binding.paramIndex];
         if (!originMemberName && binding.declNodes[0]) {
-          const params = extractFunctionParams(fnNode);
-          const matchedP = params.find((p) => p.index === binding.paramIndex);
           if (matchedP?.isObjectPattern) {
             const matchedB = matchedP.bindings.find(
               (b) => !b.isRest && b.node.id === binding.declNodes[0]!.id,
@@ -6437,7 +6535,10 @@ export const sliceFlowInAst = (
           fnLine: fnNode.startPosition.row + 1,
           fnColumn: (fnInfo.nameNode ?? fnNode).startPosition.column,
           paramIndex: binding.paramIndex,
-          paramName: binding.name,
+          takes:
+            matchedP?.isDictRest && originMemberName
+              ? [{ key: originMemberName }]
+              : (parameterTakes(fnNode, params)[binding.paramIndex] ?? []),
           ...(originMemberName ? { memberName: originMemberName } : {}),
           isMethod: fnInfo.isMethod,
           ...(declaredReceiver(fnNode) ? { takesReceiver: true } : {}),
@@ -6719,6 +6820,7 @@ export const findVerifiedCallSites = (
                 : singleLineSnippet(unwrappedRecv.text, 64);
           }
         }
+        const argParts = argumentParts(parts.argNodes);
         const args: VerifiedCallSiteArg[] = parts.argNodes.map((argNode, index) => {
           const kw = extractKeywordArgParts(argNode);
           const identNode = pickArgIdentNode(kw.valueNode);
@@ -6790,7 +6892,7 @@ export const findVerifiedCallSites = (
             }
           }
           return {
-            index,
+            part: argParts[index]!,
             ...(kw.keywordName ? { keywordName: kw.keywordName } : {}),
             expression: singleLineSnippet(argNode.text, 64),
             line: kw.valueNode.startPosition.row + 1,
@@ -6902,7 +7004,7 @@ export const findVerifiedCallSites = (
             enclosingSymbol: extractEnclosingSymbol(node),
             args: [
               {
-                index: 0,
+                part: { index: 0 },
                 expression: singleLineSnippet(node.text, 64),
                 line: callLine,
                 column: callColumn,
@@ -6924,6 +7026,46 @@ export const findVerifiedCallSites = (
 
   visit(rootNode);
   return sites;
+};
+
+/* ------------------------------------------------------------------ *
+ * Function parameters (for `down` into callees)                      *
+ * ------------------------------------------------------------------ */
+
+/** The parameters of the function at `fnLine`, as a call through `calleeTypeName` sees them. */
+export const findFunctionParameters = (
+  rootNode: OutlineSyntaxNode,
+  fnLine: number,
+  calleeTypeName?: string,
+): FunctionParameter[] => {
+  const fnNode = findTargetFunctionAtLine(rootNode, fnLine);
+  if (!fnNode) return [];
+  const params = extractFunctionParams(fnNode);
+  // `Box::plus(b, n)` passes the receiver first; the parameters start after it.
+  const receiver = isCalleeType(calleeTypeName, getFunctionNameAndKind(fnNode).className)
+    ? declaredReceiver(fnNode)
+    : null;
+  const takes = parameterTakes(fnNode, params);
+  return [
+    ...(receiver
+      ? [
+          {
+            line: receiver.startPosition.row + 1,
+            column: receiver.startPosition.column,
+            takes: [{ index: 0 }, { key: receiver.text.trim() }],
+          },
+        ]
+      : []),
+    ...params.map(({ index, rawNode, bindings }, i) => {
+      const { row, column } = (bindings[0]?.node ?? rawNode).startPosition;
+      return {
+        index,
+        line: row + 1,
+        column,
+        takes: receiver ? afterReceiver(takes[i]!) : takes[i]!,
+      };
+    }),
+  ];
 };
 
 /* ------------------------------------------------------------------ *

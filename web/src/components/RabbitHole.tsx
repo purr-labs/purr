@@ -1163,7 +1163,6 @@ const seedToQueryParams = (
   ...(seed.parent ? { parent: seed.parent } : {}),
   ...(seed.paramIndex !== undefined ? { paramIndex: seed.paramIndex } : {}),
   ...(seed.memberName !== undefined ? { memberName: seed.memberName } : {}),
-  ...(seed.keywordName !== undefined ? { keywordName: seed.keywordName } : {}),
   ...(seed.elementCarrier !== undefined ? { elementCarrier: seed.elementCarrier } : {}),
   ...(seed.transferLabel !== undefined ? { transferLabel: seed.transferLabel } : {}),
   ...(seed.returnTo !== undefined ? { returnTo: seed.returnTo } : {}),
@@ -1192,7 +1191,6 @@ const edgeToQueryParams = (
   ...(base.parent ? { parent: base.parent } : {}),
   ...(edge.cursor.paramIndex !== undefined ? { paramIndex: edge.cursor.paramIndex } : {}),
   ...(edge.cursor.memberName !== undefined ? { memberName: edge.cursor.memberName } : {}),
-  ...(edge.cursor.keywordName !== undefined ? { keywordName: edge.cursor.keywordName } : {}),
   ...(edge.cursor.elementCarrier !== undefined
     ? { elementCarrier: edge.cursor.elementCarrier }
     : {}),

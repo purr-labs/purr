@@ -42,7 +42,6 @@ const rabbitHoleSearchParams = (p: RabbitHoleQueryParams): URLSearchParams => {
   });
   if (p.paramIndex !== undefined) params.set("paramIndex", String(p.paramIndex));
   if (p.memberName !== undefined) params.set("memberName", p.memberName);
-  if (p.keywordName !== undefined) params.set("keywordName", p.keywordName);
   if (p.elementCarrier) params.set("elementCarrier", "1");
   if (p.transferLabel !== undefined) params.set("transferLabel", p.transferLabel);
   if (p.returnTo !== undefined) params.set("returnTo", JSON.stringify(p.returnTo));
