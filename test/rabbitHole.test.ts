@@ -2176,16 +2176,16 @@ void test("a value's type is looked for where the calling code would find it", a
       ].join("\n"),
       "sdk.py": "class Client:\n    def build(self, remote): return remote\n",
     },
-    {
+    ...["sdk.Client", "sdk /* legacy */ .Client"].map((type) => ({
       "Demo.java": [
         "class Client { int build(int local) { return local; } }",
         "class Demo {",
-        "  sdk.Client service;",
+        `  ${type} service;`,
         "  int f(int x) { int result = service.build(x); return result; }",
         "}",
       ].join("\n"),
       "sdk/Client.java": "class Client { int build(int remote) { return remote; } }",
-    },
+    })),
   ];
   for (const files of qualified) {
     const [path, code] = Object.entries(files)[0]!;
@@ -2273,6 +2273,15 @@ void test("Python: what an imported name holds isn't assumed to be a type", asyn
   assert.deepEqual(await step(alias, "a.py", "down", "run(x, "), ["config.py limit"]);
   assert.deepEqual(await step(alias, "config.py", "up", "(self, "), ["a.py x"]);
   assert.deepEqual(await step(alias, "config.py", "up", "(self, item, "), ["a.py y"]);
+  // Nor is an import still the class once its name holds an instance.
+  const reassigned = {
+    "a.py": "from config import Client as api\napi = api()\ndef run(x, y):\n    api.fetch(x, y)\n",
+    "config.py": client,
+  };
+  assert.deepEqual(await step(reassigned, "a.py", "down", "run("), ["config.py item"]);
+  assert.deepEqual(await step(reassigned, "a.py", "down", "run(x, "), ["config.py limit"]);
+  assert.deepEqual(await step(reassigned, "config.py", "up", "(self, "), ["a.py x"]);
+  assert.deepEqual(await step(reassigned, "config.py", "up", "(self, item, "), ["a.py y"]);
   // The class itself, and the class of an imported module, do take the receiver.
   for (const [line, callee] of [
     ["from config import Client", "Client"],
@@ -2314,20 +2323,22 @@ void test("Python: a class method's first parameter is its class, whatever its n
 });
 
 void test("Python: a class method's `*args` takes what the caller passes", async () => {
-  await assertTraces(
-    "a.py",
-    [
-      "class Api:",
-      "    @classmethod",
-      "    def choose(*args): return args[1]",
-      "def run(x):",
-      "    Api.choose(x)",
-    ].join("\n"),
-    [
-      ["down", "run(§x)", ["call 3 args"]],
-      ["up", "(*§args)", ["caller 5 x"]],
-    ],
-  );
+  for (const params of ["*args", "*args: object", "*args: object, flag=False"]) {
+    await assertTraces(
+      "a.py",
+      [
+        "class Api:",
+        "    @classmethod",
+        `    def choose(${params}): return args[1]`,
+        "def run(x):",
+        "    Api.choose(x)",
+      ].join("\n"),
+      [
+        ["down", "run(§x)", ["call 3 args"]],
+        ["up", "(*§args", ["caller 5 x"]],
+      ],
+    );
+  }
 });
 
 void test("what is matched isn't returned, even when it has a value of its own", async () => {

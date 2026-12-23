@@ -1339,7 +1339,7 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
     : [paramsContainer];
 
   const classParam = isPythonClassMethod(fnNode)
-    ? rawNodes.find((n) => !n.type.includes("comment") && !n.type.includes("splat"))
+    ? rawNodes.find((n) => !n.type.includes("comment"))
     : undefined;
   const result: ExtractedParam[] = [];
   let idx = 0;
@@ -1403,7 +1403,8 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
     if (
       idx === 0 &&
       (isReceiverParameterNode(rawNode, bindings) ||
-        (rawNode === classParam && bindings.length === 1))
+        // `*args` takes the caller's arguments too.
+        (rawNode === classParam && bindings.length === 1 && !bindings[0]!.isRest))
     ) {
       continue;
     }
@@ -1936,6 +1937,8 @@ interface ResolvedScopeBinding {
   readonly paramIndex?: number;
   readonly isConstructorProperty?: boolean;
   readonly isImport: boolean;
+  /** The importing scope also gives the name another value. */
+  readonly isReassigned?: boolean;
   /** An import of a whole module: `import sdk`, `import * as sdk`. */
   readonly isModule?: boolean;
   /** What the module that is imported from calls it. */
@@ -2024,6 +2027,8 @@ const resolveWithScopeTree = (
     ...(paramIndex !== undefined ? { paramIndex } : {}),
     isConstructorProperty,
     isImport,
+    isReassigned:
+      isImport && matchedEntries.some((e) => !e.isImportAlias && e.importMeta === undefined),
     isModule: imported === "*",
     ...(imported && imported !== "*" ? { importedName: imported } : {}),
     scopeNode: matchedScope,
@@ -2464,6 +2469,10 @@ const typeVisibility = (
     : "hidden";
 };
 
+/** `a.B` or `a::B`, in an expression or a type. */
+const isPathNode = (node: OutlineSyntaxNode): boolean =>
+  MEMBER_NODE_TYPES.has(node.type) || /^(?:scoped|qualified|nested)_/.test(node.type);
+
 /** Whether a written type isn't one this file declares, even if it has another of that name. */
 const isDeclaredElsewhere = (
   typeNode: OutlineSyntaxNode,
@@ -2474,23 +2483,23 @@ const isDeclaredElsewhere = (
   let written = typeNode;
   while (
     written.parent &&
-    (MEMBER_NODE_TYPES.has(written.parent.type) ||
-      /^(?:scoped|qualified|nested)_/.test(written.parent.type)) &&
+    isPathNode(written.parent) &&
     written.parent.namedChildren.at(-1)?.id === written.id
   ) {
     written = written.parent;
   }
   let head = written;
+  let isQualified = false;
   while (!IDENT_LEAF_TYPES.has(head.type)) {
     const inner = head.namedChildren.find((c) => c !== null && !c.type.includes("comment"));
     // `crate`, `self` and `super` start a path in this file.
     if (!inner) return false;
+    isQualified ||= isPathNode(head);
     head = inner;
   }
   if (head.text.trim() === "Self") return false;
   if (scopeTree) return resolveWithScopeTree(scopeTree, head)?.isImport ?? true;
   const visibility = typeVisibility(rootNode, head);
-  const isQualified = /^\s*(?:::|\.)/.test(written.text.slice(head.endIndex - written.startIndex));
   return isQualified ? visibility !== "visible" : visibility === "hidden";
 };
 
@@ -2548,6 +2557,8 @@ const resolveCalleeOwner = (
     const binding = resolveWithScopeTree(scopeTree, head);
     const values = binding?.isImport ? [] : (binding?.declNodes ?? []);
     if (values.some((d) => !declaresType(d))) return throughValue(values);
+    // `from sdk import Client as api`, then `api = api()`: which one a call sees isn't known.
+    if (binding?.isReassigned) return { type: null };
     // `sdk.Client` names a type if `sdk` is a module; an imported `settings` may hold anything.
     const isKnown =
       binding !== null &&
