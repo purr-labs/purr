@@ -5852,6 +5852,12 @@ void test("functions of one name from two modules aren't the same", async () => 
     }),
     EITHER,
   );
+  const paths = "let c = y.prod.connect();\n  if (y) c = y.dev.connect();\n  c.fetch(x);";
+  const declared = `${TS_TYPES}function connect(): Client {}\n`;
+  assert.deepEqual(
+    await calledFrom({ "a.ts": `${declared}function run(§x: any, y: any) {\n  ${paths}\n}` }),
+    EITHER,
+  );
 });
 
 void test("only where a folder is a package does its own type go first", async () => {
@@ -5953,6 +5959,25 @@ void test("an imported function that the file replaces isn't followed", async ()
   assert.deepEqual(await sorted(run(module, "prod.connect()", "prod.connect = backup\n")), either);
   const inside = "def fake():\n    prod.connect = backup\n";
   assert.deepEqual(await sorted(run(module, "prod.connect()", inside)), either);
+  // Another name for the module, or another scope, doesn't matter.
+  const patch = "def patch():\n    import prod\n    prod.connect = backup\n";
+  assert.deepEqual(await run("import prod as sdk", "sdk.connect()"), ["id exact"]);
+  assert.deepEqual(await sorted(run("import prod as sdk", "sdk.connect()", patch)), either);
+  const renamed = "def patch():\n    import prod as p\n    p.connect = backup\n";
+  assert.deepEqual(await sorted(run(module, "prod.connect()", renamed)), either);
+  const both = (change: string): Promise<string[]> =>
+    calledFrom({
+      "pkg/__init__.py": "",
+      "pkg/conf.py": "debug = 0\n",
+      "pkg/prod.py":
+        "class Client:\n    def fetch(self, id): pass\ndef connect() -> Client: pass\n",
+      "a.py": `from pkg import conf, prod\nclass Other:\n    def fetch(self, zz): pass\n${change}def run(§x):\n    c = prod.connect()\n    c.fetch(x)\n`,
+    });
+  assert.deepEqual(await both("conf.debug = 1\n"), ["id exact"]);
+  assert.deepEqual(await sorted(both("prod.connect = Other\n")), either);
+  assert.deepEqual(await run("import prod\nimport os", "prod.connect()", "os.x = 1\n"), [
+    "id exact",
+  ]);
   assert.deepEqual(await run(name, "connect()"), ["id exact"]);
   assert.deepEqual(await sorted(run(name, "connect()", "if x:\n    connect = backup\n")), either);
   const global = "def fake():\n    global connect\n    connect = backup\n";
@@ -5976,6 +6001,20 @@ void test("a global that another function assigns may be of any type", async () 
   const swap = "def swap():\n    global c\n    c = other()\n";
   assert.deepEqual(await calledFrom({ "a.py": `${PY_TYPES}c = client()\n${use}` }), ["id exact"]);
   assert.deepEqual(await calledFrom({ "a.py": `${PY_TYPES}c = client()\n${swap}${use}` }), EITHER);
+  // The same name may be another function there.
+  const made = `${PY_TYPES}def make() -> client: pass\nc = make()\n`;
+  const remake = (param: string): string => `def swap(${param}):\n    global c\n    c = make()\n`;
+  assert.deepEqual(await calledFrom({ "a.py": made + remake("") + use }), ["id exact"]);
+  assert.deepEqual(await calledFrom({ "a.py": made + remake("make") + use }), EITHER);
+  // `nonlocal` means the variable of the function around it.
+  const nested = (first: string): string =>
+    `def run(§x):\n    c = client()\n    def sub():\n${first}        def swap():\n            nonlocal c\n            c = other()\n    c.fetch(x)\n`;
+  assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + nested("        c = other()\n") }), [
+    "id exact",
+  ]);
+  assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + nested("") }), EITHER);
+  const through = nested("        nonlocal c\n        c = client()\n");
+  assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + through }), EITHER);
   const reset = "def reset():\n    global c\n    c = client()\n";
   assert.deepEqual(await calledFrom({ "a.py": `${PY_TYPES}c = None\n${reset}${use}` }), [
     "id exact",

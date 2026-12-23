@@ -15,6 +15,7 @@ import {
 } from "./identifiers.ts";
 import type { OutlineSyntaxNode } from "./extract.ts";
 import {
+  importedPath,
   isNodeWithin,
   type ScopeDefinitionEntry,
   type ScopeNode,
@@ -2869,6 +2870,15 @@ const qualifierOf = (node: OutlineSyntaxNode): string => {
 /** Where a name is declared or assigned, in the order of the code. */
 const writesTo = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
   const { name, declNodes, scopeNode, scopeTree } = binding;
+  // The scope whose variable `name` is in `scope`.
+  const ownerOf = (scope: ScopeNode): ScopeNode | null => {
+    const outer = scope.outerNames.get(name);
+    if (!outer) return scope;
+    if (outer === "global") return scopeTree?.rootScope ?? null;
+    let cur = scope.parent;
+    while (cur && !cur.definitions.has(name)) cur = cur.parent;
+    return cur && ownerOf(cur);
+  };
   if (!scopeNode) {
     const declIds = new Set(declNodes.map((d) => d.id));
     return collectBindingOccurrences(binding).filter(
@@ -2876,9 +2886,12 @@ const writesTo = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
     );
   }
   // Python's `global c` lets a function assign to the `c` of another scope.
+  const owner = ownerOf(scopeNode)?.id;
   const sharing =
     scopeTree && scopeNode.scopeChangedNames.has(name)
-      ? [...scopeTree.scopeBySyntaxId.values()].filter((s) => s.scopeChangedNames.has(name))
+      ? [...scopeTree.scopeBySyntaxId.values()].filter(
+          (s) => s.definitions.has(name) && ownerOf(s)?.id === owner,
+        )
       : [];
   const all = [
     ...declNodes,
@@ -2895,6 +2908,18 @@ const functionOf = (decl: OutlineSyntaxNode): OutlineSyntaxNode | null =>
   [decl.parent, decl.parent?.childForFieldName("value")].find((n) => n && isFunctionNode(n)) ??
   null;
 
+/** What the first name of `sdk.connect` or `connect` is bound to. */
+const bindingOfHead = (
+  node: OutlineSyntaxNode,
+  { scopeTree, searchRoot }: ResolvedScopeBinding,
+): ResolvedScopeBinding | null => {
+  let head = qualifierOf(node) === "" ? node : node.parent!;
+  while (!IDENT_LEAF_TYPES.has(head.type) && head.namedChildren[0]) head = head.namedChildren[0];
+  return scopeTree
+    ? resolveWithScopeTree(scopeTree, head)
+    : resolveLexicalFallback(searchRoot, head);
+};
+
 /**
  * Whether the name of a called function can be looked up. It can't if it is a parameter's, or
  * that of a variable whose function isn't written there, which may hide a function of the name.
@@ -2902,29 +2927,25 @@ const functionOf = (decl: OutlineSyntaxNode): OutlineSyntaxNode | null =>
  */
 const callsDeclaration = (
   callee: OutlineSyntaxNode,
-  { scopeTree, searchRoot }: ResolvedScopeBinding,
+  called: ResolvedScopeBinding | null,
 ): boolean => {
   const isQualified = qualifierOf(callee) !== "";
-  let head = callee;
-  if (isQualified) {
-    head = callee.parent!;
-    while (!IDENT_LEAF_TYPES.has(head.type) && head.namedChildren[0]) head = head.namedChildren[0];
-  }
-  const called = scopeTree
-    ? resolveWithScopeTree(scopeTree, head)
-    : resolveLexicalFallback(searchRoot, head);
   if (called?.isImport) {
-    const { name, scopeNode } = called;
-    const isReplaced =
+    const { name, scopeNode, scopeTree } = called;
+    const isMutated = scopeNode?.definitions
+      .get(name)
+      ?.some((d) => d.importMeta && scopeTree?.mutatedModules.has(importedPath(d.importMeta)));
+    return !(
       called.isReassigned ||
       scopeNode?.scopeChangedNames.has(name) ||
-      (isQualified && scopeTree?.mutatedModuleRoots.has(name));
-    return !isReplaced;
+      (isQualified && isMutated)
+    );
   }
   if (!called || isQualified) return true;
   // Only a scope tree finds a function in a local variable.
   const isFound = (d: OutlineSyntaxNode): boolean =>
-    declaresType(d) || (scopeTree ? functionOf(d) !== null : functionOf(d)?.id === d.parent?.id);
+    declaresType(d) ||
+    (called.scopeTree ? functionOf(d) !== null : functionOf(d)?.id === d.parent?.id);
   return !called.isParameter && called.declNodes.every(isFound);
 };
 
@@ -2947,13 +2968,16 @@ const typeOfVariable = (
     .map(assignedType)
     .filter((t) => t !== "nothing");
   const [first] = types;
+  const headOf = (t: NominalTypeInfo): ResolvedScopeBinding | null =>
+    bindingOfHead(t.node, binding);
   const isSame = (t: NominalTypeInfo | null): boolean =>
-    t?.name === first?.name &&
-    t?.index === first?.index &&
     t !== null &&
-    qualifierOf(t.node) === qualifierOf(first!.node);
+    t.name === first!.name &&
+    t.index === first!.index &&
+    qualifierOf(t.node) === qualifierOf(first!.node) &&
+    headOf(t)?.declNodes[0]?.id === headOf(first!)?.declNodes[0]?.id;
   if (!first || !types.every(isSame)) return null;
-  return first.from === "call" && !callsDeclaration(first.node, binding) ? null : first;
+  return first.from === "call" && !callsDeclaration(first.node, headOf(first)) ? null : first;
 };
 
 /* ------------------------------------------------------------------ *
