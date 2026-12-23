@@ -156,6 +156,20 @@ describe("useReaderPlace", () => {
     expect(onGesture).not.toHaveBeenCalled();
   });
 
+  it("a scroll nobody announced ends a session; one that stops at the pane's end doesn't", () => {
+    const node = document.createElement("div");
+    Object.defineProperties(node, {
+      scrollHeight: { value: 2000 },
+      clientHeight: { value: 500 },
+    });
+    const { result } = renderReaderPlace({ container: { current: node } });
+    act(() => result.current.hold(4000));
+    act(() => result.current.onScroll(1500));
+    expect(result.current.inSession()).toBe(true);
+    act(() => result.current.onScroll(900));
+    expect(result.current.inSession()).toBe(false);
+  });
+
   it("release calls off a restore it ends, with its navigation (no gesture)", () => {
     const onGesture = vi.fn();
     const memoryKey = `mem-${Math.random()}`;

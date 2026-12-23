@@ -659,17 +659,21 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     () => dispatchRef.current({ kind: "data-arrived", windowMs: LAYOUT_CORRECTION_MS }),
     [],
   );
-  const onScroll = useCallback(
-    (scrollTop: number) => {
-      scrollMemory.set(scrollSlot, scrollTop);
-      dispatchRef.current({ kind: "scroll", scrollTop });
-    },
-    [scrollSlot],
-  );
   const inSession = useCallback((): boolean => {
     const session = stateRef.current.session;
     return session !== null && now() <= session.until;
   }, []);
+  const onScroll = useCallback(
+    (scrollTop: number) => {
+      scrollMemory.set(scrollSlot, scrollTop);
+      const node = container.current;
+      // Only a session asks: no extra geometry read per ordinary scroll frame.
+      const atEnd =
+        node !== null && inSession() && scrollTop >= node.scrollHeight - node.clientHeight - 1;
+      dispatchRef.current({ kind: "scroll", scrollTop, atEnd });
+    },
+    [container, scrollSlot, inSession],
+  );
   // Stable identity: this object is a context value (DiffPane's
   // ReaderPlaceContext), and a fresh one per render would re-render every
   // consumer (each section's divider) on every DiffPane render.

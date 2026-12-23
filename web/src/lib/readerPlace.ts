@@ -53,7 +53,12 @@ export const INITIAL_PLACE: PlaceState = {
 
 export type PlaceEvent =
   /** A scroll event on the pane: the reader, the browser, or the pane's own write. */
-  | { kind: "scroll"; scrollTop: number }
+  | {
+      kind: "scroll";
+      scrollTop: number;
+      /** The pane is at the end of its document: where the browser puts it when the content shrinks. */
+      atEnd?: boolean;
+    }
   /** The focused line changed (a gutter click). */
   | { kind: "focus" }
   /** The content's height changed (sections, chunks, threads, re-wraps). */
@@ -119,12 +124,16 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
   if (state.restore !== null) return stepRestoring(state, event, now);
   switch (event.kind) {
     case "scroll":
-      // During a session a scroll event is the pane's own correction (the
-      // session's alignment, or the place keeper's); only a gesture ends a
-      // session.
-      if (state.session !== null) return none(state);
       if (state.ownScrollTop === event.scrollTop) return none(state);
-      return { state: { ...state, ownScrollTop: null, awaitingData: false }, command: "capture" };
+      // During a session the pane may also be stopped at the end of content
+      // that shrank. Any other scroll took the reader somewhere without a
+      // gesture (focus moving to a control, the browser's find): holding on
+      // would pull them straight back.
+      if (state.session !== null && event.atEnd) return none(state);
+      return {
+        state: { ...state, session: null, ownScrollTop: null, awaitingData: false },
+        command: "capture",
+      };
     case "focus":
       return { state: { ...state, awaitingData: false }, command: "capture" };
     case "settled":

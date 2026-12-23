@@ -66,16 +66,34 @@ describe("readerPlace", () => {
     expect(run([[{ kind: "content-resized" }, 0]], placed).commands).toEqual(["capture"]);
   });
 
-  it("a scroll during a session is ignored: the browser's own scroll anchoring must not end it", () => {
+  it("during a session, the pane's own scroll and a stop at the document's end leave it open", () => {
     const { state, commands } = run(
       [
         [{ kind: "intent", windowMs: 4000 }, 0],
-        [{ kind: "scroll", scrollTop: 123 }, 100],
+        [{ kind: "aligned", scrollTop: 500 }, 1],
+        [{ kind: "scroll", scrollTop: 500 }, 100],
+        [{ kind: "scroll", scrollTop: 420, atEnd: true }, 200],
       ],
       placed,
     );
-    expect(commands).toEqual(["align", "none"]);
+    expect(commands).toEqual(["align", "none", "none", "none"]);
     expect(state.session).not.toBeNull();
+  });
+
+  it("any other scroll during a session ends it and re-captures: focus or find took the reader there", () => {
+    const { state, commands } = run(
+      [
+        [{ kind: "intent", windowMs: 4000 }, 0],
+        [{ kind: "awaiting-data" }, 0],
+        [{ kind: "aligned", scrollTop: 500 }, 1],
+        [{ kind: "scroll", scrollTop: 1400 }, 100],
+        [{ kind: "tick" }, 116],
+        [{ kind: "data-arrived", windowMs: 600 }, 200],
+      ],
+      placed,
+    );
+    expect(commands).toEqual(["align", "none", "none", "capture", "none", "none"]);
+    expect(state.session).toBeNull();
   });
 
   it("a gesture ends the session; the scroll that follows re-captures", () => {
