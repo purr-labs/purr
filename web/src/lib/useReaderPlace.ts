@@ -170,6 +170,13 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   // depend on `dispatch`) where it used to set `lastCapturedScrollTopRef`.
   const lastAlignDeltaRef = useRef(0);
   const dispatchRef = useRef<(event: PlaceEvent) => void>(() => {});
+  /** The pane's position at its last scroll event or own write. */
+  const lastTopRef = useRef<number | null>(null);
+  /** Reports the pane's own write, so its scroll event does not read back as the reader's. */
+  const ownWrite = useCallback((scrollTop: number): void => {
+    lastTopRef.current = scrollTop;
+    dispatchRef.current({ kind: "aligned", scrollTop });
+  }, []);
   const signalGesture = (): void => {
     onGestureRef.current?.();
     dispatchRef.current({ kind: "gesture" });
@@ -293,21 +300,26 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         // event. Without this the handler re-captured the anchor from the
         // POST-correction position, so each pass re-based the target it was
         // converging on and repeated corrections drifted.
-        dispatchRef.current({ kind: "aligned", scrollTop: container.current.scrollTop });
+        ownWrite(container.current.scrollTop);
         return true;
       }
       lastAlignDeltaRef.current = 0;
       return false;
     },
-    [active, scrollSlot, container],
+    [active, scrollSlot, container, ownWrite],
   );
 
   const centreFocus = useCallback((): void => {
     const node = container.current;
     const focus = active ? useUi.getState().focusLine : null;
     if (!node || !focus) return;
-    queryLineElement(node, focus, focusSectionPath)?.scrollIntoView({ block: "center" });
-  }, [container, active, focusSectionPath]);
+    const line = queryLineElement(node, focus, focusSectionPath);
+    if (!line) return;
+    line.scrollIntoView({ block: "center" });
+    // Where the line is now is the place the session holds.
+    capture();
+    ownWrite(node.scrollTop);
+  }, [container, active, focusSectionPath, capture, ownWrite]);
 
   // The reconcile loop, moved from DiffPane.tsx. `reconcile` now dispatches a
   // `tick` and aligns when told to, instead of reading `correctionRef` and the
@@ -667,10 +679,18 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     (scrollTop: number) => {
       scrollMemory.set(scrollSlot, scrollTop);
       const node = container.current;
-      // Only a session asks: no extra geometry read per ordinary scroll frame.
-      const atEnd =
-        node !== null && inSession() && scrollTop >= node.scrollHeight - node.clientHeight - 1;
-      dispatchRef.current({ kind: "scroll", scrollTop, atEnd });
+      const previous = lastTopRef.current;
+      lastTopRef.current = scrollTop;
+      // A clamp only ever moves the pane up, onto its end: a jump down to the
+      // end is the reader's. Only a session asks, so an ordinary scroll frame
+      // reads no more geometry.
+      const clamped =
+        node !== null &&
+        inSession() &&
+        previous !== null &&
+        scrollTop < previous &&
+        scrollTop >= node.scrollHeight - node.clientHeight - 1;
+      dispatchRef.current({ kind: "scroll", scrollTop, clamped });
     },
     [container, scrollSlot, inSession],
   );

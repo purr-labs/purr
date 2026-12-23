@@ -56,8 +56,8 @@ export type PlaceEvent =
   | {
       kind: "scroll";
       scrollTop: number;
-      /** The pane is at the end of its document: where the browser puts it when the content shrinks. */
-      atEnd?: boolean;
+      /** The browser moved the pane up to its new end, the content having shrunk. */
+      clamped?: boolean;
     }
   /** The focused line changed (a gutter click). */
   | { kind: "focus" }
@@ -125,11 +125,11 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
   switch (event.kind) {
     case "scroll":
       if (state.ownScrollTop === event.scrollTop) return none(state);
-      // During a session the pane may also be stopped at the end of content
-      // that shrank. Any other scroll took the reader somewhere without a
+      // During a session the browser may also clamp the pane to content that
+      // shrank. Any other scroll took the reader somewhere without a
       // gesture (focus moving to a control, the browser's find): holding on
       // would pull them straight back.
-      if (state.session !== null && event.atEnd) return none(state);
+      if (state.session !== null && event.clamped) return none(state);
       return {
         state: { ...state, session: null, ownScrollTop: null, awaitingData: false },
         command: "capture",

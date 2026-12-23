@@ -66,13 +66,13 @@ describe("readerPlace", () => {
     expect(run([[{ kind: "content-resized" }, 0]], placed).commands).toEqual(["capture"]);
   });
 
-  it("during a session, the pane's own scroll and a stop at the document's end leave it open", () => {
+  it("during a session, the pane's own scroll and the browser's clamp to shrunken content leave it open", () => {
     const { state, commands } = run(
       [
         [{ kind: "intent", windowMs: 4000 }, 0],
         [{ kind: "aligned", scrollTop: 500 }, 1],
         [{ kind: "scroll", scrollTop: 500 }, 100],
-        [{ kind: "scroll", scrollTop: 420, atEnd: true }, 200],
+        [{ kind: "scroll", scrollTop: 420, clamped: true }, 200],
       ],
       placed,
     );
