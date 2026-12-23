@@ -1339,7 +1339,7 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
     : [paramsContainer];
 
   const classParam = isPythonClassMethod(fnNode)
-    ? rawNodes.find((n) => !n.type.includes("comment"))
+    ? rawNodes.find((n) => !n.type.includes("comment") && !n.type.includes("splat"))
     : undefined;
   const result: ExtractedParam[] = [];
   let idx = 0;
@@ -1938,6 +1938,8 @@ interface ResolvedScopeBinding {
   readonly isImport: boolean;
   /** An import of a whole module: `import sdk`, `import * as sdk`. */
   readonly isModule?: boolean;
+  /** What the module that is imported from calls it. */
+  readonly importedName?: string;
   readonly scopeNode?: ScopeNode;
   readonly scopeTree?: ScopeTree;
 }
@@ -1995,6 +1997,7 @@ const resolveWithScopeTree = (
   const primary = matchedEntries[0]!;
   const isParameter = matchedEntries.some((e) => e.isParameter);
   const isImport = matchedEntries.some((e) => e.isImportAlias || e.importMeta !== undefined);
+  const imported = matchedEntries.find((e) => e.importMeta)?.importMeta?.imported;
   let paramIndex: number | undefined;
   let isConstructorProperty = false;
 
@@ -2021,7 +2024,8 @@ const resolveWithScopeTree = (
     ...(paramIndex !== undefined ? { paramIndex } : {}),
     isConstructorProperty,
     isImport,
-    isModule: matchedEntries.some((e) => e.importMeta?.imported === "*"),
+    isModule: imported === "*",
+    ...(imported && imported !== "*" ? { importedName: imported } : {}),
     scopeNode: matchedScope,
     scopeTree,
   };
@@ -2432,6 +2436,21 @@ const fileDeclarations = (rootNode: OutlineSyntaxNode): FileDeclarations => {
   return found;
 };
 
+/** The innermost variable or field declared outside functions that `at` names, if any. */
+const visibleValue = (
+  rootNode: OutlineSyntaxNode,
+  at: OutlineSyntaxNode,
+): OutlineSyntaxNode | null => {
+  let nearest: { hit: OutlineSyntaxNode; scope: OutlineSyntaxNode } | null = null;
+  for (const { decl, scope } of fileDeclarations(rootNode).values) {
+    if (scope.id !== rootNode.id && !isNodeWithin(at, scope)) continue;
+    if (nearest && !isNodeWithin(scope, nearest.scope)) continue;
+    const hit = isDeclarationNodeForIdent(decl, at.text.trim());
+    if (hit) nearest = { hit, scope };
+  }
+  return nearest?.hit ?? null;
+};
+
 /** Whether the file declares a type called as `at` says, and whether code there can see it. */
 const typeVisibility = (
   rootNode: OutlineSyntaxNode,
@@ -2451,7 +2470,17 @@ const isDeclaredElsewhere = (
   rootNode: OutlineSyntaxNode,
   scopeTree: ScopeTree | null,
 ): boolean => {
-  let head = typeNode;
+  // `Client` in `sdk.Client` means what the whole path does.
+  let written = typeNode;
+  while (
+    written.parent &&
+    (MEMBER_NODE_TYPES.has(written.parent.type) ||
+      /^(?:scoped|qualified|nested)_/.test(written.parent.type)) &&
+    written.parent.namedChildren.at(-1)?.id === written.id
+  ) {
+    written = written.parent;
+  }
+  let head = written;
   while (!IDENT_LEAF_TYPES.has(head.type)) {
     const inner = head.namedChildren.find((c) => c !== null && !c.type.includes("comment"));
     // `crate`, `self` and `super` start a path in this file.
@@ -2461,9 +2490,7 @@ const isDeclaredElsewhere = (
   if (head.text.trim() === "Self") return false;
   if (scopeTree) return resolveWithScopeTree(scopeTree, head)?.isImport ?? true;
   const visibility = typeVisibility(rootNode, head);
-  const isQualified = /^\s*(?:::|\.)/.test(
-    typeNode.text.slice(head.endIndex - typeNode.startIndex),
-  );
+  const isQualified = /^\s*(?:::|\.)/.test(written.text.slice(head.endIndex - written.startIndex));
   return isQualified ? visibility !== "visible" : visibility === "hidden";
 };
 
@@ -2492,11 +2519,17 @@ const resolveCalleeOwner = (
     first = unwrapExpr(objectNode);
   }
   const isChain = first?.id !== receiver.id;
-  const throughType = (): CalleeOwner => ({
-    type: extractNominalTypeInfo(receiver),
-    named: (last.type === "generic_type" ? (last.namedChildren[0] ?? last) : last).text.trim(),
-    elsewhere: isDeclaredElsewhere(receiver, rootNode, scopeTree),
-  });
+  const throughType = (importedName?: string): CalleeOwner => {
+    const type = extractNominalTypeInfo(receiver);
+    const name = last.type === "generic_type" ? (last.namedChildren[0] ?? last) : last;
+    return {
+      // A JavaScript default export has a name only where it is imported.
+      type:
+        type && importedName && importedName !== "default" ? { ...type, name: importedName } : type,
+      named: importedName ?? name.text.trim(),
+      elsewhere: isDeclaredElsewhere(receiver, rootNode, scopeTree),
+    };
+  };
   // Rust's `a::b` is a path through modules and types, never through a value.
   if (parts.calleeNode.type === "scoped_identifier") return throughType();
   if (!first) return { type: null };
@@ -2520,18 +2553,17 @@ const resolveCalleeOwner = (
       binding !== null &&
       (!binding.isImport ||
         (binding.isModule && unwrapExpr(getMemberParts(receiver).objectNode)?.id === first.id));
-    return isChain && !isKnown ? { type: null } : throughType();
+    if (isChain) return isKnown ? throughType() : { type: null };
+    // `import { Pot as Client }` names `Pot`, whatever this file calls it.
+    return throughType(binding?.importedName);
   }
   const local = resolveLexicalFallback(rootNode, head)?.declNodes ?? [];
   if (local.some((d) => !declaresType(d))) return throughValue(local);
   const fnNode = findEnclosingFunction(head);
   const own = fnNode ? declaredReceiver(fnNode) : null;
   if (own?.text.trim() === head.text.trim()) return throughValue([own]);
-  const outer = fileDeclarations(rootNode).values.flatMap(({ decl, scope }) => {
-    const hit = isDeclarationNodeForIdent(decl, head.text.trim());
-    return hit && (scope.id === rootNode.id || isNodeWithin(head, scope)) ? [hit] : [];
-  });
-  if (outer.length > 0) return throughValue(outer);
+  const outer = visibleValue(rootNode, head);
+  if (outer) return throughValue([outer]);
   return isChain && typeVisibility(rootNode, head) !== "visible" ? { type: null } : throughType();
 };
 

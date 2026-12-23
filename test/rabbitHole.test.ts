@@ -2133,6 +2133,86 @@ void test("a value's type is looked for where the calling code would find it", a
   assert.deepEqual(await targets(field, "down", "run(int §x"), ["Demo.java key exact"]);
   assert.deepEqual(await targets(field, "up", "int §result"), ["Demo.java key exact"]);
 
+  // The innermost of two fields, wherever the outer one is written.
+  for (const [before, after] of [
+    ["  A obj;", ""],
+    ["", "  A obj;"],
+  ] as const) {
+    const nested = {
+      "Outer.java": [
+        "class A { int f(int wrong) { return wrong; } }",
+        "class B { int f(int right) { return right; } }",
+        "class Outer {",
+        before,
+        "  class Inner {",
+        "    B obj;",
+        "    int run(int x) { int result = obj.f(x); return result; }",
+        "  }",
+        after,
+        "}",
+      ].join("\n"),
+    };
+    assert.deepEqual(await targets(nested, "down", "run(int §x"), ["Outer.java right exact"]);
+    assert.deepEqual(await targets(nested, "up", "int §result"), ["Outer.java right exact"]);
+  }
+
+  // `sdk.Client` isn't this file's own `Client`.
+  const qualified: Record<string, string>[] = [
+    {
+      "a.ts": [
+        'import * as sdk from "./sdk";',
+        "class Client { build(local: number) { return local; } }",
+        "function f(x: number) { const c = new sdk.Client(); const result = c.build(x); }",
+      ].join("\n"),
+      "sdk.ts": "export class Client { build(remote: number) { return remote; } }",
+    },
+    {
+      "a.py": [
+        "import sdk",
+        "class Client:",
+        "    def build(self, local): return local",
+        "def f(x: int, c: sdk.Client):",
+        "    result = c.build(x)",
+      ].join("\n"),
+      "sdk.py": "class Client:\n    def build(self, remote): return remote\n",
+    },
+    {
+      "Demo.java": [
+        "class Client { int build(int local) { return local; } }",
+        "class Demo {",
+        "  sdk.Client service;",
+        "  int f(int x) { int result = service.build(x); return result; }",
+        "}",
+      ].join("\n"),
+      "sdk/Client.java": "class Client { int build(int remote) { return remote; } }",
+    },
+  ];
+  for (const files of qualified) {
+    const [path, code] = Object.entries(files)[0]!;
+    const start = path === "Demo.java" ? "f(int §x" : "f(§x";
+    for (const [direction, marked] of [
+      ["down", start],
+      [
+        "up",
+        code.includes("const result")
+          ? "const §result"
+          : code.includes("int result")
+            ? "int §result"
+            : "    §result =",
+      ],
+    ] as const) {
+      const found = await targets(files, direction, marked);
+      assert.ok(
+        found.some((f) => f.includes(" remote ")),
+        `${path} ${direction}: ${found.join()}`,
+      );
+      assert.ok(
+        !found.some((f) => f.endsWith("local exact")),
+        `${path} ${direction}: ${found.join()}`,
+      );
+    }
+  }
+
   // A class declared in one method can't be called from another.
   for (const call of ["Client.fetch(x)", "new Client().fetch(x)"]) {
     const local = {
@@ -2184,10 +2264,20 @@ void test("Python: what an imported name holds isn't assumed to be a type", asyn
   assert.deepEqual(await step(imported, "a.py", "down", "run(x, "), ["config.py limit"]);
   assert.deepEqual(await step(imported, "config.py", "up", "(self, "), ["a.py x"]);
   assert.deepEqual(await step(imported, "config.py", "up", "(self, item, "), ["a.py y"]);
+  // Nor does calling an instance by its class's name make it the class.
+  const alias = {
+    "a.py": "from config import default as Client\ndef run(x, y):\n    Client.fetch(x, y)\n",
+    "config.py": `${client}default = Client()\n`,
+  };
+  assert.deepEqual(await step(alias, "a.py", "down", "run("), ["config.py item"]);
+  assert.deepEqual(await step(alias, "a.py", "down", "run(x, "), ["config.py limit"]);
+  assert.deepEqual(await step(alias, "config.py", "up", "(self, "), ["a.py x"]);
+  assert.deepEqual(await step(alias, "config.py", "up", "(self, item, "), ["a.py y"]);
   // The class itself, and the class of an imported module, do take the receiver.
   for (const [line, callee] of [
     ["from config import Client", "Client"],
     ["import config", "config.Client"],
+    ["from config import Client as Other", "Other"],
   ]) {
     const files = {
       "a.py": `${line}\ndef run(o, x):\n    ${callee}.fetch(o, x)\n`,
@@ -2219,6 +2309,23 @@ void test("Python: a class method's first parameter is its class, whatever its n
       ["down", "k, §o)", ["call 6 self"]],
       ["down", "y, §k, o", ["call 6 n"]],
       ["up", "klass, §b", ["caller 9 y"]],
+    ],
+  );
+});
+
+void test("Python: a class method's `*args` takes what the caller passes", async () => {
+  await assertTraces(
+    "a.py",
+    [
+      "class Api:",
+      "    @classmethod",
+      "    def choose(*args): return args[1]",
+      "def run(x):",
+      "    Api.choose(x)",
+    ].join("\n"),
+    [
+      ["down", "run(§x)", ["call 3 args"]],
+      ["up", "(*§args)", ["caller 5 x"]],
     ],
   );
 });
