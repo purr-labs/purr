@@ -1667,12 +1667,18 @@ export const SCENARIOS = [
    * of the conversation growing and shrinking (as the artifacts card arriving or a description
    * image loading does). In Chrome this is the browser's own scroll anchoring (the pane's place
    * keeper watches only on engines without it), so the scenario guards that nothing turns it off
-   * or corrects a change twice. (A pane-width change is not held in Chrome, whose anchoring a
-   * width change on the pane suppresses; that predates the keeper and is a follow-up.) The reader's line is a spacer
+   * or corrects a change twice. The reader's line is a spacer
    * appended below the conversation and scrolled to just above the pane's top, so every part of
    * the conversation is wholly above the reader whatever the fixture's conversation holds. (The
    * Inspector remounts the pane on a tab switch; its scroll restore is
    * ConversationPane.placeKeeper.test.tsx's.)
+   *
+   * Then the pane's width: its real handle is dragged wider, narrower and back, with the reader
+   * at several places in added prose. The browser's anchoring holds an element's edge, not a line
+   * inside a paragraph that re-wraps, so this is the pane's width hold (lib/widthHold.ts). The
+   * character expected to stay is found here, from the text's own boxes, before the drag, and is
+   * read in the first painted frame of every step. Growth above the reader is mixed in: inside
+   * the comment being read (the browser's anchoring), in a paused drag, and just after release.
    */
   {
     name: "conversation-drift",
@@ -1713,6 +1719,82 @@ export const SCENARIOS = [
         await change("card-grow", async () => { extra = grown(card, 120); await wait(100); });
         await change("card-shrink", async () => { extra.remove(); await wait(100); });
         spacer.remove();
+
+        const { framePainted, settledRead, stop } = paintedReads(sc);
+        const words = "the reviewer reads this sentence while the pane is dragged and every line wraps again at another width".split(" ");
+        const prose = (count, seed) => Array.from({ length: count }, (_, i) => words[(i * 7 + seed) % words.length]).join(" ");
+        const paragraph = (html) => { const p = document.createElement("p"); p.style.margin = "0 0 12px"; p.innerHTML = html; return p; };
+        const last = parts().at(-1);
+        for (let i = 0; i < 6; i++) description.append(paragraph(prose(90, i)));
+        description.lastElementChild.style.margin = "0"; // what is grown below it adds only its own height
+        const before = paragraph(prose(120, 11));
+        const long = paragraph(prose(700, 3));
+        const after = paragraph(prose(120, 5));
+        const inline = paragraph("<code>inlineCode</code> " + prose(30, 2) + " <a href='#'>a link</a> " + prose(120, 8));
+        last.append(before, long, after, inline, ...Array.from({ length: 8 }, (_, i) => paragraph(prose(90, i + 20))));
+        await heightSettled(sc, 500);
+
+        // The first character, in document order, whose box starts at or below the pane's top.
+        const topOf = (node, offset) => { const range = document.createRange(); range.setStart(node, offset); range.setEnd(node, offset + 1); return range.getBoundingClientRect().top - paneTop(); };
+        const expected = (paragraphs) => {
+          for (const p of paragraphs) {
+            const texts = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+            for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+              for (let offset = 0; offset < node.data.length; offset++) {
+                if (/\S/.test(node.data[offset]) && topOf(node, offset) >= -1) return { node, offset };
+              }
+            }
+          }
+          throw new Error("no line at the pane's top");
+        };
+        const handle = document.querySelector('[data-resize-handle="inspector"]');
+        handle.setPointerCapture = () => {}; // the pointer below is synthetic
+        const pointer = (type, x) => new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, clientX: x, clientY: 400 });
+        // Scrolls target's top to at px from the pane's top, then drags; paused runs mid-drag, released after the pointer is up.
+        const drag = async (label, target, at, { paused, released } = {}) => {
+          sc.scrollTop += target.getBoundingClientRect().top - paneTop() - at;
+          await wait(700); // past any earlier hold
+          const { node, offset } = expected([target, target.nextElementSibling]);
+          const start = topOf(node, offset);
+          let moved = 0;
+          const read = async () => { await framePainted(); await settledRead(); moved = Math.max(moved, Math.abs(topOf(node, offset) - start)); };
+          const width = sc.clientWidth;
+          let widest = width; let narrowest = width;
+          const box = handle.getBoundingClientRect();
+          const x = box.left + box.width; // the Inspector's own left edge, so the drag starts at its width
+          handle.dispatchEvent(pointer("pointerdown", x));
+          const to = async (dx) => { document.dispatchEvent(pointer("pointermove", x - dx)); await read(); widest = Math.max(widest, sc.clientWidth); narrowest = Math.min(narrowest, sc.clientWidth); };
+          for (let dx = 8; dx <= 160; dx += 8) await to(dx);
+          if (paused) { await wait(300); const undo = paused(); for (let i = 0; i < 5; i++) await read(); undo(); for (let i = 0; i < 5; i++) await read(); }
+          for (let dx = 152; dx >= -40; dx -= 8) await to(dx);
+          for (let dx = -32; dx <= 0; dx += 8) await to(dx);
+          document.dispatchEvent(pointer("pointerup", x));
+          await read();
+          if (released) { await wait(200); const undo = released(); for (let i = 0; i < 5; i++) await read(); undo(); for (let i = 0; i < 5; i++) await read(); }
+          if (widest < width + 100 || narrowest > width - 20) throw new Error(label + ": the drag did not change the width both ways: " + JSON.stringify({ width, widest, narrowest }));
+          drift.max = Math.max(drift.max, moved);
+          drift.steps.push(label + ":" + moved.toFixed(2));
+        };
+        const growAbove = () => { const added = grown(description, 150); return () => added.remove(); };
+        await drag("drag-inside-paragraph", long, -Math.round(long.offsetHeight / 2));
+        await drag("drag-paragraph-start", after, 4);
+        await drag("drag-line-cut", after, -7);
+        await drag("drag-paragraph-gap", after, 10);
+        await drag("drag-inline-code", inline, 3);
+        await drag("drag-paused-growth", long, -Math.round(long.offsetHeight / 2), { paused: growAbove });
+        await drag("drag-released-growth", long, -Math.round(long.offsetHeight / 2), { released: growAbove });
+
+        // Growth inside the comment being read, outside any drag: the browser's own anchoring.
+        sc.scrollTop += long.getBoundingClientRect().top - paneTop() + Math.round(long.offsetHeight / 2);
+        await wait(700);
+        const line = expected([long]);
+        const lineBefore = topOf(line.node, line.offset);
+        const inside = document.createElement("div"); inside.style.height = "150px"; before.after(inside);
+        await framePainted(); await settledRead(); await quiet(sc, 300);
+        const insideMoved = Math.abs(topOf(line.node, line.offset) - lineBefore);
+        drift.max = Math.max(drift.max, insideMoved);
+        drift.steps.push("grow-inside-comment:" + insideMoved.toFixed(2));
+        stop();
         return drift;
       `}\n})()`,
       );

@@ -23,6 +23,7 @@ import { identifierAt, type IdentifierSpan } from "@purr/symbols";
 import { Route } from "lucide-react";
 
 import { jumpToDefinition } from "../actions.ts";
+import { caretFromPoint } from "../lib/caretFromPoint.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import { fileInScope } from "../lib/files.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
@@ -432,14 +433,6 @@ const isIdentifierEligible = (
   return !BARE_RESERVED_KEYWORDS.has(ident.name);
 };
 
-interface CaretPointDoc {
-  caretPositionFromPoint?: (
-    x: number,
-    y: number,
-  ) => { offsetNode: Node | null; offset: number } | null;
-  caretRangeFromPoint?: (x: number, y: number) => Range | null;
-}
-
 const caretOffsetInCell = (
   cell: HTMLElement,
   { textNodes, nodeStarts }: CodeCellText,
@@ -447,23 +440,9 @@ const caretOffsetInCell = (
   clientY: number,
 ): number | null => {
   if (clientX === 0 && clientY === 0) return null;
-  const doc = cell.ownerDocument as Document & CaretPointDoc;
-  let node: Node | null = null;
-  let offset = 0;
-  if (typeof doc.caretPositionFromPoint === "function") {
-    const pos = doc.caretPositionFromPoint(clientX, clientY);
-    if (pos?.offsetNode) {
-      node = pos.offsetNode;
-      offset = pos.offset;
-    }
-  } else if (typeof doc.caretRangeFromPoint === "function") {
-    const range = doc.caretRangeFromPoint(clientX, clientY);
-    if (range) {
-      node = range.startContainer;
-      offset = range.startOffset;
-    }
-  }
-  if (!node || !cell.contains(node)) return null;
+  const caret = caretFromPoint(cell, clientX, clientY);
+  if (!caret) return null;
+  const { node, offset } = caret;
   if (node instanceof Text) {
     const idx = textNodes.indexOf(node);
     if (idx === -1) return null;
