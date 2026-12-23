@@ -3386,9 +3386,10 @@ const listedItems = (list: OutlineSyntaxNode): HeldPart[] | null => {
     }
     // Rust's `[x; 3]` repeats one value.
     else if (c.type === ";") return null;
-    // Rust's `(#[allow(unused)] a, b)`
-    else if (c.type === "attribute_item") continue;
-    else if (c.isNamed !== false) {
+    // Rust's `(#[allow(unused)] a, b)`. What `#[cfg(…)]` is on may not be there at all.
+    else if (c.type === "attribute_item") {
+      if (/\bcfg/.test(c.text)) return null;
+    } else if (c.isNamed !== false) {
       // PHP's `['k' => $v]` goes by key.
       if (c.children?.some((k) => k?.type === "=>")) return null;
       const isRun = isSpreadLike(c);

@@ -3054,6 +3054,20 @@ void test("an attribute on an item takes no place of its own", async () => {
       ["up", "x, §y", ["return 2 b"]],
     ],
   );
+  // Without the feature, `a` comes first.
+  await assertTraces(
+    "a.rs",
+    'fn f(a: i32, b: i32) {\n    let (x, y, ..) = (#[cfg(feature = "extra")] 0, a, b);\n}',
+    [
+      ["down", "§a: i32", ["alias 2 x", "alias 2 y"]],
+      ["down", "§b: i32", ["alias 2 x", "alias 2 y"]],
+    ],
+  );
+  await assertTraces(
+    "a.rs",
+    "fn f(a: i32, b: i32) -> (i32, i32) {\n    (#[cfg(any())] 0, a, b)\n}\nfn run() {\n    let (x, y) = f(1, 2);\n}",
+    [["down", "§b: i32", ["return 5 x", "return 5 y"]]],
+  );
 });
 
 void test("a line continued with a backslash holds no value", async () => {
