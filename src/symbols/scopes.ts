@@ -339,7 +339,11 @@ export interface ImportBindingMetadata {
 
 /** What an import names: `pkg.prod` for both `import pkg.prod as p` and `from pkg import prod`. */
 export const importedPath = ({ source, imported }: ImportBindingMetadata): string =>
-  imported === "*" ? source : `${source}.${imported}`;
+  imported === "*" ? source : `${source}${source.endsWith(".") ? "" : "."}${imported}`;
+
+/** The names that `node` starts with, after the first: `prod` and `connect` in `pkg.prod.connect`. */
+export const memberPath = (node: OutlineSyntaxNode): string =>
+  /^[\p{L}\p{N}_$]+((?:\s*\.\s*[\p{L}\p{N}_$]+)*)/u.exec(node.text)?.[1]?.replace(/\s/g, "") ?? "";
 
 export interface ScopeDefinitionEntry {
   readonly name: string;
@@ -370,6 +374,25 @@ export interface ScopeNode {
   readonly implicitNames: ReadonlySet<string>;
 }
 
+/** Where to look for `name` next if `scope` doesn't define it. */
+export const scopeAround = (
+  scope: ScopeNode,
+  name: string,
+  { rootScope, grammar }: ScopeTree,
+): ScopeNode | null => {
+  if (scope.outerNames.get(name) === "global" && scope !== rootScope) return rootScope;
+  let outer = scope.parent;
+  // What a Python class defines isn't seen by the functions in it.
+  while (
+    outer &&
+    grammar.receiverStrategy === "python" &&
+    outer.syntaxNode.type === "class_definition"
+  ) {
+    outer = outer.parent;
+  }
+  return outer;
+};
+
 export interface UncapturedStructuralBinding {
   readonly name: string | null;
   readonly nodeScopeId: number;
@@ -386,8 +409,8 @@ export interface ScopeTree {
   readonly uncapturedStructuralBindings: readonly UncapturedStructuralBinding[];
   readonly declarationCounts: ReadonlyMap<string, number>;
   readonly mutatedModuleRoots: ReadonlySet<string>;
-  /** The imported modules that the file assigns to members of, whatever it calls them. */
-  readonly mutatedModules: ReadonlySet<string>;
+  /** The members of imported modules that the file assigns to, and where it first does. */
+  readonly mutatedMembers: ReadonlyMap<string, number>;
   readonly globalScopeChangedNames: ReadonlySet<string>;
   readonly hasFileWideBan: boolean;
   readonly hasDecodeError: boolean;
@@ -1102,7 +1125,7 @@ export const buildScopeTree = (
   const declarationCounts = new Map<string, number>();
   const countedDeclNodeIds = new Set<number>();
   const mutatedModuleRoots = new Set<string>();
-  const mutatedModules = new Set<string>();
+  const mutatedMembers = new Map<string, number>();
   const globalScopeChangedNames = new Set<string>();
   const uncapturedStructuralBindings: UncapturedStructuralBinding[] = [];
 
@@ -1150,7 +1173,10 @@ export const buildScopeTree = (
       if (memberRoot) {
         const targetScope = findNearestValueBindingScope(scope, memberRoot);
         for (const { importMeta } of targetScope.definitions.get(memberRoot) ?? []) {
-          if (importMeta) mutatedModules.add(importedPath(importMeta));
+          if (!importMeta) continue;
+          const path = importedPath(importMeta) + memberPath(target);
+          const known = mutatedMembers.get(path) ?? Infinity;
+          mutatedMembers.set(path, Math.min(known, target.startIndex));
         }
         if (targetScope === rootScope) {
           mutatedModuleRoots.add(memberRoot);
@@ -1352,7 +1378,7 @@ export const buildScopeTree = (
     uncapturedStructuralBindings,
     declarationCounts,
     mutatedModuleRoots,
-    mutatedModules,
+    mutatedMembers,
     globalScopeChangedNames,
     hasFileWideBan,
     hasDecodeError,

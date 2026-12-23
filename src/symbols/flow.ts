@@ -17,6 +17,8 @@ import type { OutlineSyntaxNode } from "./extract.ts";
 import {
   importedPath,
   isNodeWithin,
+  memberPath,
+  scopeAround,
   type ScopeDefinitionEntry,
   type ScopeNode,
   type ScopeSyntaxNode,
@@ -2121,7 +2123,7 @@ const resolveWithScopeTree = (
       matchedEntries = entries;
       break;
     }
-    curScope = curScope.parent;
+    curScope = scopeAround(curScope, identName, scopeTree);
   }
 
   if (!matchedScope || matchedEntries.length === 0) return null;
@@ -2872,11 +2874,9 @@ const writesTo = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
   const { name, declNodes, scopeNode, scopeTree } = binding;
   // The scope whose variable `name` is in `scope`.
   const ownerOf = (scope: ScopeNode): ScopeNode | null => {
-    const outer = scope.outerNames.get(name);
-    if (!outer) return scope;
-    if (outer === "global") return scopeTree?.rootScope ?? null;
-    let cur = scope.parent;
-    while (cur && !cur.definitions.has(name)) cur = cur.parent;
+    if (!scopeTree || !scope.outerNames.has(name)) return scope;
+    let cur = scopeAround(scope, name, scopeTree);
+    while (cur?.parent && !cur.definitions.has(name)) cur = scopeAround(cur, name, scopeTree);
     return cur && ownerOf(cur);
   };
   if (!scopeNode) {
@@ -2932,14 +2932,18 @@ const callsDeclaration = (
   const isQualified = qualifierOf(callee) !== "";
   if (called?.isImport) {
     const { name, scopeNode, scopeTree } = called;
-    const isMutated = scopeNode?.definitions
-      .get(name)
-      ?.some((d) => d.importMeta && scopeTree?.mutatedModules.has(importedPath(d.importMeta)));
-    return !(
-      called.isReassigned ||
-      scopeNode?.scopeChangedNames.has(name) ||
-      (isQualified && isMutated)
-    );
+    if (called.isReassigned || scopeNode?.scopeChangedNames.has(name)) return false;
+    const members = isQualified ? memberPath(callee.parent!) : "";
+    return !scopeNode?.definitions.get(name)?.some(({ importMeta, node }) => {
+      if (!importMeta || !scopeTree) return false;
+      const path = importedPath(importMeta) + members;
+      return [...scopeTree.mutatedMembers].some(
+        ([changed, at]) =>
+          `${path}.`.startsWith(`${changed}.`) &&
+          // `from sdk import connect` keeps the function that it finds.
+          (isQualified || at < node.startIndex),
+      );
+    });
   }
   if (!called || isQualified) return true;
   // Only a scope tree finds a function in a local variable.

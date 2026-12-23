@@ -5975,6 +5975,30 @@ void test("an imported function that the file replaces isn't followed", async ()
     });
   assert.deepEqual(await both("conf.debug = 1\n"), ["id exact"]);
   assert.deepEqual(await sorted(both("prod.connect = Other\n")), either);
+  assert.deepEqual(await both("prod.debug = 1\n"), ["id exact"]);
+  for (const change of [
+    "import pkg.prod\npkg.prod.connect = Other\n",
+    "import pkg.prod as p\np.connect = Other\n",
+    "import pkg\npkg.prod = Other\n",
+    'prod["connect"] = Other\n',
+  ]) {
+    assert.deepEqual(await sorted(both(change)), either, change);
+  }
+  assert.deepEqual(await both("import pkg.conf\npkg.conf.debug = 1\n"), ["id exact"]);
+  // An import by name keeps the function that it finds, so the order matters.
+  const swap = "prod.connect = Other\n";
+  assert.deepEqual(await run(`import prod\n${name}`, "connect()", swap), ["id exact"]);
+  assert.deepEqual(await sorted(run(module, "connect()", `${swap}${name}\n`)), either);
+  assert.deepEqual(await sorted(run(module, "connect()", `${swap}${name}\n${swap}`)), either);
+  // In a function, it may run after a later change.
+  const late = `def run(§x):\n    ${name}\n    c = connect()\n    c.fetch(x)\n${swap}`;
+  const other = "class Other:\n    def fetch(self, zz): pass\n";
+  const client = "class Client:\n    def fetch(self, id): pass\ndef connect() -> Client: pass\n";
+  const lateIn = { "prod.py": client, "a.py": `${module}\n${other}${late}` };
+  assert.deepEqual(await sorted(calledFrom(lateIn)), either);
+  const near = `from . import prod\n${other}${swap}from .prod import connect\ndef run(§x):\n    c = connect()\n    c.fetch(x)\n`;
+  const nearIn = { "pkg/__init__.py": "", "pkg/prod.py": client, "pkg/a.py": near };
+  assert.deepEqual(await sorted(calledFrom(nearIn)), either);
   assert.deepEqual(await run("import prod\nimport os", "prod.connect()", "os.x = 1\n"), [
     "id exact",
   ]);
@@ -6015,6 +6039,21 @@ void test("a global that another function assigns may be of any type", async () 
   assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + nested("") }), EITHER);
   const through = nested("        nonlocal c\n        c = client()\n");
   assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + through }), EITHER);
+  // A class's own `c` is another one, and so is that of a function that `global` goes past.
+  const inClass =
+    "class Sub:\n        c = client()\n        def swap(self):\n            nonlocal c\n            c = other()\n";
+  assert.deepEqual(
+    await calledFrom({
+      "a.py": `${PY_TYPES}def run(§x):\n    c = client()\n    ${inClass}    c.fetch(x)\n`,
+    }),
+    EITHER,
+  );
+  const past =
+    "c = client()\ndef outer():\n    c = other()\n    def run(§x):\n        global c\n        c.fetch(x)\n";
+  assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + past }), ["id exact"]);
+  const method =
+    "c = client()\nclass Sub:\n    c = other()\n    def run(self, §x):\n        c.fetch(x)\n";
+  assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + method }), ["id exact"]);
   const reset = "def reset():\n    global c\n    c = client()\n";
   assert.deepEqual(await calledFrom({ "a.py": `${PY_TYPES}c = None\n${reset}${use}` }), [
     "id exact",
