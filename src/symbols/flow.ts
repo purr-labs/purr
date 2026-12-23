@@ -22,6 +22,9 @@ import {
   type ScopeTree,
 } from "./scopes.ts";
 
+/** The `paramIndex` of a function's own name, for an argument that no parameter is found to take. */
+export const NO_PARAMETER = -1;
+
 export interface FlowSliceQuery {
   readonly line: number;
   readonly column: number;
@@ -36,10 +39,16 @@ export interface FlowSliceQuery {
  * One part of a value made of several: `b` in `return a, b` is at index 1, and `y`
  * in `{ y: b }` at key "y". `isRun` and `exceptKeys` are what a spread or a rest
  * pattern stands for: any number of items, even none. So all that is known of an item
- * after one is the first index it can have, and `orLater` says so.
+ * after one is the first index it can have, and `orLater` says so. `leaves` is how many
+ * items after this part go elsewhere, as one does in Ruby's `def f(*rest, last)`.
  */
 export type ValuePart =
-  | { readonly index: number; readonly orLater?: boolean; readonly isRun?: boolean }
+  | {
+      readonly index: number;
+      readonly orLater?: boolean;
+      readonly isRun?: boolean;
+      readonly leaves?: number;
+    }
   | { readonly key: string }
   | { readonly exceptKeys: readonly string[] };
 
@@ -1175,6 +1184,8 @@ interface ExtractedParam {
   readonly isDictRest: boolean;
   /** Whether only a named argument reaches it. */
   readonly isKeywordOnly: boolean;
+  /** Whether a named argument never reaches it. */
+  readonly isPositionalOnly: boolean;
   readonly isConstructorProperty: boolean;
 }
 
@@ -1365,6 +1376,23 @@ export const isCalleeType = (
   className !== undefined &&
   (typeName === className || typeName === "Self");
 
+/** What a parameter's wrappers hold, from the outside in: `...rest`, then `rest`. */
+const wrappedPatterns = (param: OutlineSyntaxNode): OutlineSyntaxNode[] => {
+  if (
+    !PARAM_WRAPPER_TYPES.has(param.type) &&
+    param.type !== "assignment_pattern" &&
+    param.type !== "object_assignment_pattern"
+  ) {
+    return [];
+  }
+  const inner =
+    param.childForFieldName("pattern") ??
+    param.childForFieldName("left") ??
+    param.childForFieldName("name") ??
+    param.namedChildren[0];
+  return inner ? [inner, ...wrappedPatterns(inner)] : [];
+};
+
 const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
   let paramsContainer =
     fnNode.childForFieldName("parameters") ??
@@ -1393,8 +1421,10 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
   const result: ExtractedParam[] = [];
   let idx = 0;
   let isKeywordOnly = false;
+  // Python's parameters before `/`
+  const positionalEnd = rawNodes.findIndex((n) => n.type === "positional_separator");
 
-  for (const rawNode of rawNodes) {
+  for (const [at, rawNode] of rawNodes.entries()) {
     // Python's parameters after `*` or `*args`
     isKeywordOnly ||= rawNode.type === "keyword_separator";
     if (
@@ -1424,29 +1454,13 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
             isObjectPattern: false,
             isDictRest: false,
             isKeywordOnly: false,
+            isPositionalOnly: false,
             isConstructorProperty: false,
           });
         }
         continue;
       }
     }
-
-    const hasObjectPattern = (n: OutlineSyntaxNode): boolean => {
-      if (OBJECT_PATTERN_TYPES.has(n.type)) return true;
-      if (
-        PARAM_WRAPPER_TYPES.has(n.type) ||
-        n.type === "assignment_pattern" ||
-        n.type === "object_assignment_pattern"
-      ) {
-        const inner =
-          n.childForFieldName("pattern") ??
-          n.childForFieldName("left") ??
-          n.childForFieldName("name") ??
-          n.namedChildren[0];
-        return inner ? hasObjectPattern(inner) : false;
-      }
-      return false;
-    };
 
     const bindings: ExtractedBinding[] = [];
     collectPatternBindings(rawNode, bindings);
@@ -1467,20 +1481,11 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
     ) {
       continue;
     }
-    const isObjectPattern = hasObjectPattern(rawNode);
-    const isDictRest =
-      rawNode.type === "dictionary_splat_pattern" ||
-      rawNode.type === "hash_splat_parameter" ||
-      (rawNode.type === "typed_default_parameter" &&
-        rawNode.namedChildren.some((c) => c?.type === "dictionary_splat_pattern")) ||
-      (rawNode.type === "typed_parameter" &&
-        rawNode.namedChildren.some((c) => c?.type === "dictionary_splat_pattern"));
-    const isRest =
-      (!isObjectPattern && bindings.some((b) => b.isRest)) ||
-      rawNode.type.includes("rest") ||
-      rawNode.type.includes("splat") ||
-      rawNode.type.includes("variadic") ||
-      rawNode.type === "spread_parameter";
+    // `...args` in all its wrappers. A rest inside of a pattern (`[a, ...b]`) isn't the parameter's.
+    const wrappers = [rawNode, ...wrappedPatterns(rawNode)];
+    const isObjectPattern = OBJECT_PATTERN_TYPES.has(wrappers.at(-1)!.type);
+    const isDictRest = wrappers.some((n) => /dictionary_splat|hash_splat/.test(n.type));
+    const isRest = wrappers.some((n) => /rest|splat|variadic|^spread_/.test(n.type));
     result.push({
       index: idx++,
       rawNode,
@@ -1489,11 +1494,10 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
       isObjectPattern,
       isDictRest,
       isKeywordOnly: isKeywordOnly || rawNode.type === "keyword_parameter",
+      isPositionalOnly: at < positionalEnd,
       isConstructorProperty: isConstructorPropertyParam(rawNode, fnNode),
     });
-    isKeywordOnly ||=
-      rawNode.type === "list_splat_pattern" ||
-      rawNode.namedChildren.some((c) => c?.type === "list_splat_pattern");
+    isKeywordOnly ||= wrappers.some((n) => n.type === "list_splat_pattern");
   }
 
   return result;
@@ -1617,6 +1621,22 @@ interface CallParts {
   readonly argNodes: OutlineSyntaxNode[];
 }
 
+/** The spread that an argument is, if any. PHP wraps each argument, a spread one too. */
+const spreadOf = (arg: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  const node = arg.type === "argument" ? (arg.namedChildren[0] ?? arg) : arg;
+  return SPREAD_ARG_RE.test(node.type) ? node : null;
+};
+
+/** The arguments that `arg` passes: `f(...[a, b])` is `f(a, b)`. */
+const passedBy = (arg: OutlineSyntaxNode): OutlineSyntaxNode[] => {
+  const list = unwrapExpr(spreadOf(arg)?.namedChildren[0] ?? null);
+  const items = list && LISTED_VALUE_TYPES.has(list.type) ? listedItems(list) : null;
+  // An empty slot (`[, a]`) has no node to stand for it.
+  return items?.every(({ part }, i) => "index" in part && (part.orLater || part.index === i))
+    ? items.flatMap(({ node }) => passedBy(node))
+    : [arg];
+};
+
 const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   let calleeNode =
     callNode.childForFieldName("function") ??
@@ -1669,7 +1689,7 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   const argNodes: OutlineSyntaxNode[] = [];
   if (argsContainer) {
     for (const c of argsContainer.namedChildren) {
-      if (c && !isTrivia(c)) argNodes.push(c);
+      if (c && !isTrivia(c)) argNodes.push(...passedBy(c));
     }
   }
 
@@ -3581,13 +3601,20 @@ export const partTransfer = (
   return held.isRun ? "unpacked" : "same";
 };
 
-/** Whether `node`, written in `part`, is an item of a list there. */
-const isListedWithin = (node: OutlineSyntaxNode, part: OutlineSyntaxNode): boolean => {
+/** Whether `node`, written in `part`, is an item of a list there, or in another of `types`. */
+const isListedWithin = (
+  node: OutlineSyntaxNode,
+  part: OutlineSyntaxNode,
+  types = ARRAY_LITERAL_TYPES,
+): boolean => {
   for (let cur: OutlineSyntaxNode | null = node; cur && cur.id !== part.id; cur = cur.parent) {
-    if (cur.parent && ARRAY_LITERAL_TYPES.has(cur.parent.type)) return true;
+    if (cur.parent && types.has(cur.parent.type)) return true;
   }
   return false;
 };
+
+/** Ruby passes a block (`&b`) aside from all other arguments. */
+const BLOCK_KEY = "&";
 
 /** The place of each argument of a call: its index, or the name it is given. */
 const argumentParts = (argNodes: readonly OutlineSyntaxNode[]): ValuePart[] => {
@@ -3595,15 +3622,14 @@ const argumentParts = (argNodes: readonly OutlineSyntaxNode[]): ValuePart[] => {
   let index = 0;
   let afterRun = false;
   return argNodes.map((arg, i): ValuePart => {
-    const key = keywords[i];
+    const key = arg.type === "block_argument" ? BLOCK_KEY : keywords[i];
     if (key !== undefined) {
       index++;
       return { key };
     }
-    // PHP wraps each argument, a spread one too.
-    const { type } = arg.type === "argument" ? (arg.namedChildren[0] ?? arg) : arg;
-    const isRun = SPREAD_ARG_RE.test(type);
-    if (isRun && /dictionary|hash/.test(type)) {
+    const spread = spreadOf(arg);
+    const isRun = spread !== null;
+    if (spread && /dictionary|hash/.test(spread.type)) {
       return { exceptKeys: keywords.filter((k) => k !== undefined) };
     }
     afterRun ||= isRun;
@@ -3624,21 +3650,34 @@ const parameterTakes = (
   params: readonly ExtractedParam[],
 ): ValuePart[][] => {
   const nameOf = (p: ExtractedParam): string | undefined =>
-    p.isObjectPattern || p.isRest ? undefined : p.bindings[0]?.name.replace(/^\$/, "");
-  let afterRest = false;
+    p.rawNode.type === "block_parameter"
+      ? BLOCK_KEY
+      : p.isObjectPattern || p.isRest || p.isPositionalOnly
+        ? undefined
+        : p.bindings[0]?.name.replace(/^\$/, "");
+  const hasPlace = (p: ExtractedParam): boolean =>
+    !p.isKeywordOnly && !p.isDictRest && p.rawNode.type !== "block_parameter";
+  const rest = params.findIndex((p) => p.isRest && !p.isDictRest);
   return params.map((p, i): ValuePart[] => {
     if (p.isDictRest) {
-      const receiver = declaredReceiver(fnNode)?.text.trim();
-      return [{ exceptKeys: [receiver, ...params.map(nameOf)].filter((k) => k !== undefined) }];
-    }
-    // Items after a rest parameter have places in Ruby alone; in Python they only have names.
-    const place = { index: i - (afterRest ? 1 : 0), ...(afterRest ? { orLater: true } : {}) };
-    if (p.isRest) {
-      afterRest = true;
-      return [{ index: i, orLater: true, isRun: true }];
+      const receiver = declaredReceiver(fnNode);
+      const names = params.map(nameOf);
+      // A `/` after the receiver leaves its name free for another argument.
+      const isFree = p.rawNode.parent?.namedChildren.some(
+        (c) => c?.type === "positional_separator",
+      );
+      if (receiver && !isFree) names.push(receiver.text.trim());
+      return [{ exceptKeys: names.filter((k) => k !== undefined) }];
     }
     const name = nameOf(p);
-    return [...(p.isKeywordOnly ? [] : [place]), ...(name ? [{ key: name }] : [])];
+    const named = name ? [{ key: name }] : [];
+    if (!hasPlace(p)) return named;
+    if (rest === -1 || i < rest) return [{ index: i }, ...named];
+    // Ruby's parameters after a rest one take the last arguments.
+    const leaves = params.slice(i + 1).filter(hasPlace).length;
+    return i === rest
+      ? [{ index: i, orLater: true, isRun: true, ...(leaves ? { leaves } : {}) }]
+      : [{ index: i - 1, orLater: true, leaves }, ...named];
   });
 };
 
@@ -3646,23 +3685,40 @@ const parameterTakes = (
 export const afterReceiver = (takes: readonly ValuePart[]): ValuePart[] =>
   takes.map((t) => ("index" in t ? { ...t, index: t.index + 1 } : t));
 
-/** Where in `args` are the arguments that may reach a parameter which takes `takes`, and how. */
+/**
+ * Where in `args` are the arguments that may reach a parameter which takes `takes`, and
+ * how. `isSure` is false for one that may reach another parameter in its place.
+ */
 export const argumentsTaken = (
   args: readonly ValuePart[],
   takes: readonly ValuePart[],
-): { arg: number; taken: ValuePart }[] => {
+): { arg: number; taken: ValuePart; isSure: boolean }[] => {
+  const placed = args.filter((a) => "index" in a);
+  const hasRun = placed.some((a) => a.isRun);
   const reaching = args.flatMap((held, arg) => {
     // An argument with a name doesn't go by its place, and one without can't go by a name.
     const taken = takes.find((t) => "index" in t === "index" in held && partsMeet(held, t));
-    return taken ? [{ arg, taken }] : [];
+    if (!taken) return [];
+    if (!("index" in held && "index" in taken)) return [{ arg, taken, isSure: true }];
+    if (taken.leaves !== undefined) {
+      const left = placed.length - 1 - held.index;
+      if (!hasRun && (taken.isRun ? left < taken.leaves : left !== taken.leaves)) return [];
+      return [{ arg, taken, isSure: !hasRun }];
+    }
+    const isSure =
+      !held.orLater ||
+      // A rest parameter takes all from its place on, and a spread fills all when nothing follows.
+      (taken.isRun === true && taken.index <= held.index) ||
+      (held.isRun === true && placed.at(-1) === held && placed.at(-2)?.orLater !== true);
+    return [{ arg, taken, isSure }];
   });
   if (takes.some((t) => "exceptKeys" in t || ("index" in t && t.isRun))) return reaching;
   // It takes only one: a spread fills what is left.
-  const certain = reaching.filter(({ arg }) => {
+  const fixed = reaching.filter(({ arg }) => {
     const held = args[arg]!;
     return "key" in held || ("index" in held && !held.orLater);
   });
-  return certain.length > 0 ? certain : reaching;
+  return fixed.length > 0 ? fixed : reaching;
 };
 
 /** Whether `call` gives all of `value`, so that a pattern takes the call's result apart. */
@@ -4163,7 +4219,7 @@ const emitDownwardFlowFromStart = (
           continue;
         }
         const argIdx = parts.argNodes.findIndex(
-          (a) => a.id === argProbe.id || isNodeWithin(argProbe, a),
+          (a) => a.id === startNode.id || isNodeWithin(startNode, a),
         );
         if (argIdx !== -1) {
           // Go `append(list, x)`
@@ -4263,6 +4319,11 @@ const emitDownwardFlowFromStart = (
           }
 
           const argNode = parts.argNodes[argIdx]!;
+          if (argNode.parent?.id !== parts.argsContainer.id) {
+            // An item of `...[a, b]` is passed by itself.
+            inArrayLiteral = isListedWithin(startNode, argNode);
+            inSpread = isListedWithin(startNode, argNode, SPREAD_NODE_TYPES);
+          }
           const kw = extractKeywordArgParts(argNode);
           // A named argument's name (`b: x`) is no key of the value.
           const packedKey =
@@ -6535,11 +6596,13 @@ export const sliceFlowInAst = (
           fnLine: fnNode.startPosition.row + 1,
           fnColumn: (fnInfo.nameNode ?? fnNode).startPosition.column,
           paramIndex: binding.paramIndex,
-          takes:
-            matchedP?.isDictRest && originMemberName
-              ? [{ key: originMemberName }]
-              : (parameterTakes(fnNode, params)[binding.paramIndex] ?? []),
-          ...(originMemberName ? { memberName: originMemberName } : {}),
+          // One entry of `**named` is an argument by itself.
+          ...(matchedP?.isDictRest && originMemberName
+            ? { takes: [{ key: originMemberName }] }
+            : {
+                takes: parameterTakes(fnNode, params)[binding.paramIndex] ?? [],
+                ...(originMemberName ? { memberName: originMemberName } : {}),
+              }),
           isMethod: fnInfo.isMethod,
           ...(declaredReceiver(fnNode) ? { takesReceiver: true } : {}),
           ...(fnInfo.className ? { className: fnInfo.className } : {}),

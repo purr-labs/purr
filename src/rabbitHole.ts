@@ -40,8 +40,10 @@ import {
   afterReceiver,
   argumentsTaken,
   isCalleeType,
+  NO_PARAMETER,
   partsMeet,
   partTransfer,
+  type ValuePart,
   type VerifiedCallSite,
   type VerifiedCallSiteCapture,
 } from "./symbols/flow.ts";
@@ -73,9 +75,9 @@ const CALLABLE_KINDS: ReadonlySet<DefinitionCandidateKind> = new Set([
 type FindDefinitionsResult = Awaited<ReturnType<typeof findDefinitions>>;
 
 interface RabbitHoleCompanionCaches {
-  readonly callsites: Cache<string, VerifiedCallSite[]>;
-  readonly returns: Cache<string, FunctionReturnEntry[]>;
-  readonly parameters: Cache<string, FunctionParameter[]>;
+  readonly callsites: Cache<string, VerifiedCallSite[] | null>;
+  readonly returns: Cache<string, FunctionReturnEntry[] | null>;
+  readonly parameters: Cache<string, FunctionParameter[] | null>;
   readonly defs: Cache<string, FindDefinitionsResult>;
 }
 
@@ -106,6 +108,10 @@ const computeScopeDiffKey = (diffFiles: readonly DiffFile[], isLeft: boolean): s
   return `prdiff:${diffFiles.length}:${hash >>> 0}`;
 };
 
+/** `**named` passes to a parameter `b` what it holds under that name; undefined for other arguments. */
+const memberPassed = (held: ValuePart, taken: ValuePart): string | undefined =>
+  "exceptKeys" in held && "key" in taken ? taken.key : undefined;
+
 export const createRabbitHoleFlowCache = (
   scope: DisposerScope,
 ): Cache<string, FlowSliceResult | null> => {
@@ -123,7 +129,7 @@ export const createRabbitHoleFlowCache = (
     { scope },
     (k) => k,
   );
-  const callsites = createCache<string, VerifiedCallSite[]>(
+  const callsites = createCache<string, VerifiedCallSite[] | null>(
     {
       name: "rabbit-hole-callsites",
       invalidation: {
@@ -137,7 +143,7 @@ export const createRabbitHoleFlowCache = (
     { scope },
     (k) => k,
   );
-  const returns = createCache<string, FunctionReturnEntry[]>(
+  const returns = createCache<string, FunctionReturnEntry[] | null>(
     {
       name: "rabbit-hole-returns",
       invalidation: {
@@ -151,7 +157,7 @@ export const createRabbitHoleFlowCache = (
     { scope },
     (k) => k,
   );
-  const parameters = createCache<string, FunctionParameter[]>(
+  const parameters = createCache<string, FunctionParameter[] | null>(
     {
       name: "rabbit-hole-parameters",
       invalidation: {
@@ -992,107 +998,84 @@ const traceRabbitHoleInternal = async (
     return p;
   };
 
+  /** What a whole file is asked for, kept for good unless the worker couldn't answer (null). */
+  const askFile = async <T>(
+    cache: Cache<string, T[] | null> | undefined,
+    filePath: string,
+    key: string,
+    query: HighlightFlowEngineQuery,
+    read: (res: HighlightFlowEngineResult) => T[] | null,
+  ): Promise<T[] | null> => {
+    const load = async (): Promise<T[] | null> => {
+      try {
+        const res = await deps.flowFor(req.commit, filePath, query);
+        return (res && read(res)) ?? [];
+      } catch (err: unknown) {
+        if (err instanceof OutlineUnavailableError) return null;
+        throw err;
+      }
+    };
+    const fileBlob = await getBlobOid(filePath);
+    const fileLang = languageFor(filePath);
+    const value =
+      cache && fileBlob && isOid(fileBlob) && fileLang
+        ? (
+            await cache.get(`${fileBlob}\0${fileLang}\0${key}`, async () => {
+              const loaded = await load();
+              return { kind: loaded ? "ok" : "failure", value: loaded };
+            })
+          ).value
+        : await load();
+    if (!value) crossTransient = true;
+    return value;
+  };
+
   const getCallSitesInFile = async (
     filePath: string,
     fnName: string,
     className?: string,
   ): Promise<VerifiedCallSite[]> => {
-    const fileBlob = await getBlobOid(filePath);
-    const fileLang = languageFor(filePath);
     const isCtor = isConstructorOrigin(fnName, className);
-    const queryTargetName = isCtor ? className : fnName;
-    const loadUncached = async (): Promise<VerifiedCallSite[]> => {
-      const res = await deps
-        .flowFor(req.commit, filePath, {
-          mode: "callsites",
-          targetName: queryTargetName,
-          ...(isCtor ? { targetClassName: className } : {}),
-        })
-        .catch((err: unknown) => {
-          if (err instanceof OutlineUnavailableError) {
-            crossTransient = true;
-            return null;
-          }
-          throw err;
-        });
-      const sites = res?.mode === "callsites" ? res.callsites : ([] as VerifiedCallSite[]);
-      // A constructor called `new` is reached as `Row.new(…)`. `Row(…)` is something
-      // else of that name: a tuple struct, or a variant such as `Event.Row(…)`.
-      return isCtor && fnName === "new" ? sites.filter((s) => s.calleeName === "new") : sites;
-    };
-    if (companionCaches && fileBlob && isOid(fileBlob) && fileLang) {
-      const cacheKey = `${fileBlob}\0${fileLang}\0${fnName}\0${isCtor ? className : ""}`;
-      const answer = await companionCaches.callsites.get(cacheKey, async () => ({
-        kind: "ok",
-        value: await loadUncached(),
-      }));
-      return answer.value;
-    }
-    return loadUncached();
+    const sites = await askFile(
+      companionCaches?.callsites,
+      filePath,
+      `${fnName}\0${isCtor ? className : ""}`,
+      {
+        mode: "callsites",
+        targetName: isCtor ? className : fnName,
+        ...(isCtor ? { targetClassName: className } : {}),
+      },
+      (res) => (res.mode === "callsites" ? res.callsites : null),
+    );
+    // A constructor called `new` is reached as `Row.new(…)`. `Row(…)` is something
+    // else of that name: a tuple struct, or a variant such as `Event.Row(…)`.
+    return (sites ?? []).filter((s) => !(isCtor && fnName === "new") || s.calleeName === "new");
   };
 
   const getReturnsInFile = async (
     filePath: string,
     fnLine: number,
-  ): Promise<FunctionReturnEntry[]> => {
-    const fileBlob = await getBlobOid(filePath);
-    const fileLang = languageFor(filePath);
-    const loadUncached = async (): Promise<FunctionReturnEntry[]> => {
-      const res = await deps
-        .flowFor(req.commit, filePath, { mode: "returns", line: fnLine })
-        .catch((err: unknown) => {
-          if (err instanceof OutlineUnavailableError) {
-            crossTransient = true;
-            return null;
-          }
-          throw err;
-        });
-      return res?.mode === "returns" ? res.returns : ([] as FunctionReturnEntry[]);
-    };
-    if (companionCaches && fileBlob && isOid(fileBlob) && fileLang) {
-      const cacheKey = `${fileBlob}\0${fileLang}\0${fnLine}`;
-      const answer = await companionCaches.returns.get(cacheKey, async () => ({
-        kind: "ok",
-        value: await loadUncached(),
-      }));
-      return answer.value;
-    }
-    return loadUncached();
-  };
+  ): Promise<FunctionReturnEntry[]> =>
+    (await askFile(
+      companionCaches?.returns,
+      filePath,
+      `${fnLine}`,
+      { mode: "returns", line: fnLine },
+      (res) => (res.mode === "returns" ? res.returns : null),
+    )) ?? [];
 
   const getParametersInFile = async (
     filePath: string,
     fnLine: number,
     calleeTypeName: string | undefined,
-  ): Promise<FunctionParameter[]> => {
-    const fileBlob = await getBlobOid(filePath);
-    const fileLang = languageFor(filePath);
-    const loadUncached = async (): Promise<FunctionParameter[]> => {
-      const res = await deps
-        .flowFor(req.commit, filePath, {
-          mode: "parameters",
-          line: fnLine,
-          ...(calleeTypeName ? { calleeTypeName } : {}),
-        })
-        .catch((err: unknown) => {
-          if (err instanceof OutlineUnavailableError) {
-            crossTransient = true;
-            return null;
-          }
-          throw err;
-        });
-      return res?.mode === "parameters" ? res.parameters : ([] as FunctionParameter[]);
-    };
-    if (companionCaches && fileBlob && isOid(fileBlob) && fileLang) {
-      const cacheKey = `${fileBlob}\0${fileLang}\0${fnLine}\0${calleeTypeName ?? ""}`;
-      const answer = await companionCaches.parameters.get(cacheKey, async () => ({
-        kind: "ok",
-        value: await loadUncached(),
-      }));
-      return answer.value;
-    }
-    return loadUncached();
-  };
+  ): Promise<FunctionParameter[]> =>
+    (await askFile(
+      companionCaches?.parameters,
+      filePath,
+      `${fnLine}\0${calleeTypeName ?? ""}`,
+      { mode: "parameters", line: fnLine, ...(calleeTypeName ? { calleeTypeName } : {}) },
+      (res) => (res.mode === "parameters" ? res.parameters : null),
+    )) ?? [];
 
   const runCrossFileCallSites = async (
     fnName: string,
@@ -1313,16 +1296,24 @@ const traceRabbitHoleInternal = async (
             );
             const taking = parameters.flatMap((param) => {
               const hit = argumentsTaken(argParts, param.takes).find((t) => t.arg === arg);
-              return hit ? [{ param, transfer: partTransfer(argParts[arg], hit.taken), hit }] : [];
+              if (!hit) return [];
+              const { taken, isSure } = hit;
+              const member = memberPassed(argParts[arg]!, taken);
+              if (member && rawEdge.memberName && member !== rawEdge.memberName) return [];
+              return [
+                { param, transfer: partTransfer(argParts[arg], taken), taken, isSure, member },
+              ];
             });
 
             const edgeInto = async (
               into: (typeof taking)[number] | undefined,
             ): Promise<Omit<RabbitHoleEdge, "id">> => {
               const memberName =
-                into && "exceptKeys" in into.hit.taken && rawEdge.keywordName
+                into && "exceptKeys" in into.taken && rawEdge.keywordName
                   ? rawEdge.keywordName
-                  : rawEdge.memberName;
+                  : into?.member
+                    ? undefined
+                    : rawEdge.memberName;
               // `f(...items)` passes the items, and `...rest` makes a list of what it takes.
               const transfer = rawEdge.kind === "controls" ? null : into?.transfer;
               const carrier =
@@ -1336,7 +1327,7 @@ const traceRabbitHoleInternal = async (
                     : {
                         line: targetLine,
                         column: 0,
-                        paramIndex: into?.param.index ?? parameters.length,
+                        paramIndex: into?.param.index ?? NO_PARAMETER,
                       }),
                   ...(memberName ? { memberName } : {}),
                   ...(carrier ? { elementCarrier: true } : {}),
@@ -1356,7 +1347,7 @@ const traceRabbitHoleInternal = async (
                 calleeSlice?.focus.enclosingSymbol?.startLine ??
                 cand.line;
               const confidence: RabbitHoleConfidence =
-                cand.match === "name" ? "heuristic" : "exact";
+                cand.match === "name" || into?.isSure === false ? "heuristic" : "exact";
               const destinationKey = makeScopeKey(
                 targetBlob ?? req.commit,
                 cand.path,
@@ -1849,7 +1840,7 @@ const traceRabbitHoleInternal = async (
             return argumentsTaken(
               argParts,
               explicitReceiver ? afterReceiver(origin.takes) : origin.takes,
-            ).flatMap(({ arg, taken }) => {
+            ).flatMap(({ arg, taken, isSure }) => {
               const matchedArg = site.args[arg]!;
               // An item of a rest parameter is an argument, or an item of a spread one.
               const transfer = partTransfer(matchedArg.part, taken);
@@ -1858,14 +1849,15 @@ const traceRabbitHoleInternal = async (
                 (req.elementCarrier === true &&
                   !(transfer === "packed" && "index" in matchedArg.part && !matchedArg.part.isRun));
 
-              const propHit = origin.memberName
-                ? (matchedArg.objectProps?.find((p) => p.key === origin.memberName) ??
+              const memberName = memberPassed(matchedArg.part, taken) ?? origin.memberName;
+              const propHit = memberName
+                ? (matchedArg.objectProps?.find((p) => p.key === memberName) ??
                   matchedArg.objectProps?.find((p) => p.key === "*"))
                 : undefined;
-              if (origin.memberName && matchedArg.objectProps && !propHit) {
+              if (memberName && matchedArg.objectProps && !propHit) {
                 return [];
               }
-              return [{ site, matchedArg, propHit, carrier }];
+              return [{ site, matchedArg, memberName, propHit, carrier, isSure }];
             });
           });
 
@@ -1874,17 +1866,15 @@ const traceRabbitHoleInternal = async (
               async ({
                 site,
                 matchedArg,
+                memberName,
                 propHit,
                 carrier,
+                isSure,
               }): Promise<Omit<RabbitHoleEdge, "id">> => {
-                const confidence: RabbitHoleConfidence = isCallsiteExact(
-                  callerPath,
-                  callerOutline,
-                  site,
-                  origin,
-                )
-                  ? "exact"
-                  : "heuristic";
+                const confidence: RabbitHoleConfidence =
+                  isSure && isCallsiteExact(callerPath, callerOutline, site, origin)
+                    ? "exact"
+                    : "heuristic";
                 const isSpreadPropHit = propHit?.key === "*";
                 const argLine = propHit
                   ? (propHit.identLine ?? propHit.line)
@@ -1892,24 +1882,15 @@ const traceRabbitHoleInternal = async (
                 const argCol = propHit
                   ? (propHit.identColumn ?? propHit.column)
                   : (matchedArg.identColumn ?? matchedArg.column);
-                const argName = propHit
-                  ? isSpreadPropHit && propHit.identName && origin.memberName
-                    ? `${propHit.identName}.${origin.memberName}`
-                    : (propHit.identName ?? propHit.expression)
-                  : origin.memberName &&
-                      matchedArg.identName &&
-                      matchedArg.keywordName !== origin.memberName
-                    ? `${matchedArg.identName}.${origin.memberName}`
-                    : (matchedArg.identName ?? matchedArg.expression);
+                // The name still to follow in what is passed.
                 const nextArgMember =
-                  isSpreadPropHit && propHit?.identName && origin.memberName
-                    ? origin.memberName
-                    : !propHit &&
-                        origin.memberName &&
-                        matchedArg.identName &&
-                        matchedArg.keywordName !== origin.memberName
-                      ? origin.memberName
-                      : undefined;
+                  (propHit ? isSpreadPropHit && propHit.identName : matchedArg.identName) &&
+                  memberName
+                    ? memberName
+                    : undefined;
+                const passed = propHit ?? matchedArg;
+                const passedName = passed.identName ?? passed.expression;
+                const argName = nextArgMember ? `${passedName}.${nextArgMember}` : passedName;
 
                 const rawBindingName = propHit
                   ? (propHit.identName ?? propHit.key)
@@ -1949,9 +1930,7 @@ const traceRabbitHoleInternal = async (
                   targetPath: callerPath,
                   targetLine: argLine,
                   targetSymbol: callerCarrier ? `${argName}[]` : argName,
-                  ...(isSpreadPropHit && origin.memberName
-                    ? { qualifier: `carries .${origin.memberName}` }
-                    : {}),
+                  ...(isSpreadPropHit && memberName ? { qualifier: `carries .${memberName}` } : {}),
                   confidence,
                   cursor: {
                     path: callerPath,
