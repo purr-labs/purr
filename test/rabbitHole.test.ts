@@ -2082,6 +2082,162 @@ void test("an imported type isn't this file's type of the same name", async () =
   );
 });
 
+void test("a value's type is looked for where the calling code would find it", async () => {
+  const targets = async (
+    files: Record<string, string>,
+    direction: RabbitHoleDirection,
+    marked: string,
+  ): Promise<string[]> => {
+    const path = Object.keys(files)[0]!;
+    const plain = marked.replace("§", "");
+    const code = files[path]!;
+    assert.equal(code.split(plain).length, 2, `${plain} occurs once`);
+    const before = code.slice(0, code.indexOf(plain) + marked.indexOf("§")).split("\n");
+    const payload = await runStep(makeMemoryDeps(files), {
+      path,
+      line: before.length,
+      column: before.at(-1)!.length,
+      direction,
+    });
+    return allEdges(payload, direction)
+      .filter((e) => e.kind === "call" || e.kind === "return")
+      .map((e) => `${e.targetPath} ${e.targetSymbol} ${e.confidence}`);
+  };
+
+  // An imported class isn't the one an unrelated function declares.
+  const hidden = "function unused() { class Client { build(bad: number) { return bad; } } }";
+  const sdk = "export class Client { build(good: number) { return good; } }";
+  for (const body of [
+    "function load(x: number) { const client = new Client(); const result = client.build(x); }",
+    "function load(x: number, client: Client) { const result = client.build(x); }",
+  ]) {
+    const files = {
+      "a.ts": `import { Client } from "./sdk";\n${hidden}\n${body}`,
+      "sdk.ts": sdk,
+    };
+    assert.deepEqual(await targets(files, "down", "§x: number"), ["sdk.ts good heuristic"], body);
+    assert.deepEqual(await targets(files, "up", "§result"), ["sdk.ts good heuristic"], body);
+  }
+
+  // A field hides a type of its name.
+  const field = {
+    "Demo.java": [
+      "class Client { static int fetch(int wrong) { return wrong; } }",
+      "class Store { int fetch(int key) { return key; } }",
+      "class Demo {",
+      "  Store Client = new Store();",
+      "  int run(int x) { int result = Client.fetch(x); return result; }",
+      "}",
+    ].join("\n"),
+  };
+  assert.deepEqual(await targets(field, "down", "run(int §x"), ["Demo.java key exact"]);
+  assert.deepEqual(await targets(field, "up", "int §result"), ["Demo.java key exact"]);
+
+  // A class declared in one method can't be called from another.
+  for (const call of ["Client.fetch(x)", "new Client().fetch(x)"]) {
+    const local = {
+      "Demo.java": [
+        "import foo.Client;",
+        "class Demo {",
+        "  void ignored() { class Client { int fetch(int local) { return local; } } }",
+        `  int run(int x) { int result = ${call}; return result; }`,
+        "}",
+      ].join("\n"),
+      "foo/Client.java": "class Client { int fetch(int other) { return other; } }",
+    };
+    for (const [direction, marked] of [
+      ["down", "run(int §x"],
+      ["up", "int §result"],
+    ] as const) {
+      const found = await targets(local, direction, marked);
+      assert.ok(
+        found.includes("foo/Client.java other heuristic"),
+        `${call} ${direction}: ${found.join()}`,
+      );
+      assert.ok(!found.some((f) => f.endsWith("exact")), `${call} ${direction}: ${found.join()}`);
+    }
+  }
+});
+
+void test("Python: what an imported name holds isn't assumed to be a type", async () => {
+  const client = "class Client:\n    def fetch(self, item, limit): return item + limit\n";
+  const step = async (
+    files: Record<string, string>,
+    path: string,
+    direction: RabbitHoleDirection,
+    before: string,
+  ): Promise<string[]> => {
+    const lines = files[path]!.slice(0, files[path]!.indexOf(before) + before.length).split("\n");
+    const payload = await runStep(makeMemoryDeps(files), {
+      path,
+      line: lines.length,
+      column: lines.at(-1)!.length,
+      direction,
+    });
+    return allEdges(payload, direction).map((e) => `${e.targetPath} ${e.targetSymbol}`);
+  };
+  const imported = {
+    "a.py": "from config import settings\ndef run(x, y):\n    settings.Client.fetch(x, y)\n",
+    "config.py": client,
+  };
+  assert.deepEqual(await step(imported, "a.py", "down", "run("), ["config.py item"]);
+  assert.deepEqual(await step(imported, "a.py", "down", "run(x, "), ["config.py limit"]);
+  assert.deepEqual(await step(imported, "config.py", "up", "(self, "), ["a.py x"]);
+  assert.deepEqual(await step(imported, "config.py", "up", "(self, item, "), ["a.py y"]);
+  // The class itself, and the class of an imported module, do take the receiver.
+  for (const [line, callee] of [
+    ["from config import Client", "Client"],
+    ["import config", "config.Client"],
+  ]) {
+    const files = {
+      "a.py": `${line}\ndef run(o, x):\n    ${callee}.fetch(o, x)\n`,
+      "config.py": client,
+    };
+    assert.deepEqual(await step(files, "a.py", "down", "run(o, "), ["config.py item"], callee);
+    assert.deepEqual(await step(files, "config.py", "up", "(self, "), ["a.py x"], callee);
+  }
+});
+
+void test("Python: a class method's first parameter is its class, whatever its name", async () => {
+  await assertTraces(
+    "a.py",
+    [
+      "class Pot:",
+      "    @builtins.classmethod",
+      "    def make(self, a): return a",
+      "    @classmethod",
+      "    def build(klass, b): return b",
+      "    def plus(self, n, **rest): return n",
+      "def run(x, y, k, o):",
+      "    Pot.make(x)",
+      "    Pot.build(y)",
+      "    Pot.plus(n=k, self=o)",
+    ].join("\n"),
+    [
+      ["down", "§x, y", ["call 3 a"]],
+      ["down", "x, §y", ["call 5 b"]],
+      ["down", "k, §o)", ["call 6 self"]],
+      ["down", "y, §k, o", ["call 6 n"]],
+      ["up", "klass, §b", ["caller 9 y"]],
+    ],
+  );
+});
+
+void test("what is matched isn't returned, even when it has a value of its own", async () => {
+  const code = [
+    "fn f(x: u64, a: u64, b: u64) -> u64 {",
+    "    match match x { 0 => 1, _ => 0 } { 1 => a, _ => b }",
+    "}",
+    "fn run() {",
+    "    let z = f(1, 2, 3)",
+    "}",
+  ].join("\n");
+  await assertTraces("a.blood", code, [
+    ["down", "§x: u64", []],
+    ["up", "let §z", ["return 2 a", "return 2 b"]],
+  ]);
+});
+
 void test("overloads and same-named types are guesses for a returned value too", async () => {
   const code = [
     "class Store { int pull(int a) { return a; } int pull(String b) { return 1; } }",

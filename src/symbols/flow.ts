@@ -1274,18 +1274,19 @@ const isReceiverParameterNode = (
   return false;
 };
 
+/** Python passes a class method its class, whatever the first parameter is called. */
+const isPythonClassMethod = (fnNode: OutlineSyntaxNode): boolean =>
+  fnNode.parent?.type === "decorated_definition" &&
+  fnNode.parent.namedChildren.some(
+    (c) => c?.type === "decorator" && /^@\s*(?:\w+\s*\.\s*)*classmethod\b/.test(c.text),
+  );
+
 /**
  * The name a method declares for a receiver that a call through its type passes:
  * `self` in Rust and Python, any name in Go.
  */
 const declaredReceiver = (fnNode: OutlineSyntaxNode): OutlineSyntaxNode | null => {
-  // Python passes a class method its class, whatever the parameter is called.
-  const isClassMethod =
-    fnNode.parent?.type === "decorated_definition" &&
-    fnNode.parent.namedChildren.some(
-      (c) => c?.type === "decorator" && /^@\s*classmethod\b/.test(c.text),
-    );
-  if (isClassMethod) return null;
+  if (isPythonClassMethod(fnNode)) return null;
   const { receiverVar } = getGoReceiverInfo(fnNode);
   const container =
     receiverVar === undefined
@@ -1337,6 +1338,9 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
     ? paramsContainer.namedChildren.filter((c): c is OutlineSyntaxNode => c !== null)
     : [paramsContainer];
 
+  const classParam = isPythonClassMethod(fnNode)
+    ? rawNodes.find((n) => !n.type.includes("comment"))
+    : undefined;
   const result: ExtractedParam[] = [];
   let idx = 0;
 
@@ -1396,7 +1400,11 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
     const bindings: ExtractedBinding[] = [];
     collectPatternBindings(rawNode, bindings);
     if (bindings.length === 0 && rawNode.type !== "self_parameter") continue;
-    if (idx === 0 && isReceiverParameterNode(rawNode, bindings)) {
+    if (
+      idx === 0 &&
+      (isReceiverParameterNode(rawNode, bindings) ||
+        (rawNode === classParam && bindings.length === 1))
+    ) {
       continue;
     }
     const isObjectPattern = hasObjectPattern(rawNode);
@@ -1928,6 +1936,8 @@ interface ResolvedScopeBinding {
   readonly paramIndex?: number;
   readonly isConstructorProperty?: boolean;
   readonly isImport: boolean;
+  /** An import of a whole module: `import sdk`, `import * as sdk`. */
+  readonly isModule?: boolean;
   readonly scopeNode?: ScopeNode;
   readonly scopeTree?: ScopeTree;
 }
@@ -2011,6 +2021,7 @@ const resolveWithScopeTree = (
     ...(paramIndex !== undefined ? { paramIndex } : {}),
     isConstructorProperty,
     isImport,
+    isModule: matchedEntries.some((e) => e.importMeta?.imported === "*"),
     scopeNode: matchedScope,
     scopeTree,
   };
@@ -2387,31 +2398,73 @@ const isTypeDeclaration = (node: OutlineSyntaxNode): boolean =>
 const declaresType = (decl: OutlineSyntaxNode): boolean =>
   decl.parent !== null && isTypeDeclaration(decl.parent);
 
-/** What `name` means to code at `at`, for grammars without a `ScopeTree`. */
-const declarationsOutsideFunctions = (
-  rootNode: OutlineSyntaxNode,
-  name: string,
-  at: OutlineSyntaxNode,
-): { values: OutlineSyntaxNode[]; types: "visible" | "hidden" | "none" } => {
-  const values: OutlineSyntaxNode[] = [];
-  let types: "visible" | "hidden" | "none" = "none";
-  const visit = (n: OutlineSyntaxNode, scope: OutlineSyntaxNode): void => {
-    if (isFunctionNode(n)) return;
+interface FileDeclarations {
+  /** Every named type, with what it is declared in. */
+  readonly types: readonly { readonly name: string; readonly scope: OutlineSyntaxNode }[];
+  /** Variables declared outside functions: the file's own and its types' fields. */
+  readonly values: readonly {
+    readonly decl: OutlineSyntaxNode;
+    readonly scope: OutlineSyntaxNode;
+  }[];
+}
+
+// oxlint-disable-next-line purr/no-adhoc-state -- index: one walk serves every call in a tree, and is dropped with it
+const declarationsByRoot = new WeakMap<OutlineSyntaxNode, FileDeclarations>();
+
+/** What a file declares outside its functions' variables, for grammars without a `ScopeTree`. */
+const fileDeclarations = (rootNode: OutlineSyntaxNode): FileDeclarations => {
+  const known = declarationsByRoot.get(rootNode);
+  if (known) return known;
+  const types: { name: string; scope: OutlineSyntaxNode }[] = [];
+  const values: { decl: OutlineSyntaxNode; scope: OutlineSyntaxNode }[] = [];
+  const visit = (n: OutlineSyntaxNode, scope: OutlineSyntaxNode, inFunction: boolean): void => {
     const isType = isTypeDeclaration(n);
-    if (isType && n.childForFieldName("name")?.text.trim() === name) {
-      if (scope.id === rootNode.id || isNodeWithin(at, scope)) types = "visible";
-      else if (types === "none") types = "hidden";
-    }
-    const value = scope.id === rootNode.id ? isDeclarationNodeForIdent(n, name) : null;
-    if (value) values.push(value);
-    if (ASSIGN_DECL_TYPES.has(n.type)) return;
-    // Only what holds declarations: no expression declares a type.
-    if (isType || /(?:_body|_list|declaration|definition|_statement|^block)$/.test(n.type)) {
-      for (const c of n.namedChildren) if (c) visit(c, isType ? n : scope);
-    }
+    const isFunction = isFunctionNode(n);
+    const name = isType ? n.childForFieldName("name")?.text.trim() : undefined;
+    if (name) types.push({ name, scope });
+    if (!inFunction && ASSIGN_DECL_TYPES.has(n.type)) values.push({ decl: n, scope });
+    const inner = isType || isFunction || BLOCK_SCOPE_TYPES.has(n.type) ? n : scope;
+    for (const c of n.namedChildren) if (c) visit(c, inner, inFunction || isFunction);
   };
-  for (const c of rootNode.namedChildren) if (c) visit(c, rootNode);
-  return { values, types };
+  for (const c of rootNode.namedChildren) if (c) visit(c, rootNode, false);
+  const found = { types, values };
+  declarationsByRoot.set(rootNode, found);
+  return found;
+};
+
+/** Whether the file declares a type called as `at` says, and whether code there can see it. */
+const typeVisibility = (
+  rootNode: OutlineSyntaxNode,
+  at: OutlineSyntaxNode,
+): "visible" | "hidden" | "none" => {
+  const name = at.text.trim();
+  const found = fileDeclarations(rootNode).types.filter((t) => t.name === name);
+  if (found.length === 0) return "none";
+  return found.some((t) => t.scope.id === rootNode.id || isNodeWithin(at, t.scope))
+    ? "visible"
+    : "hidden";
+};
+
+/** Whether a written type isn't one this file declares, even if it has another of that name. */
+const isDeclaredElsewhere = (
+  typeNode: OutlineSyntaxNode,
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+): boolean => {
+  let head = typeNode;
+  while (!IDENT_LEAF_TYPES.has(head.type)) {
+    const inner = head.namedChildren.find((c) => c !== null && !c.type.includes("comment"));
+    // `crate`, `self` and `super` start a path in this file.
+    if (!inner) return false;
+    head = inner;
+  }
+  if (head.text.trim() === "Self") return false;
+  if (scopeTree) return resolveWithScopeTree(scopeTree, head)?.isImport ?? true;
+  const visibility = typeVisibility(rootNode, head);
+  const isQualified = /^\s*(?:::|\.)/.test(
+    typeNode.text.slice(head.endIndex - typeNode.startIndex),
+  );
+  return isQualified ? visibility !== "visible" : visibility === "hidden";
 };
 
 /**
@@ -2439,48 +2492,47 @@ const resolveCalleeOwner = (
     first = unwrapExpr(objectNode);
   }
   const isChain = first?.id !== receiver.id;
-  const name = last.type === "generic_type" ? (last.namedChildren[0] ?? last) : last;
-  const throughType = (elsewhere: boolean): CalleeOwner => ({
+  const throughType = (): CalleeOwner => ({
     type: extractNominalTypeInfo(receiver),
-    named: name.text.trim(),
-    ...(elsewhere ? { elsewhere } : {}),
+    named: (last.type === "generic_type" ? (last.namedChildren[0] ?? last) : last).text.trim(),
+    elsewhere: isDeclaredElsewhere(receiver, rootNode, scopeTree),
   });
   // Rust's `a::b` is a path through modules and types, never through a value.
-  const isPath = parts.calleeNode.type === "scoped_identifier";
-  if (!first) return isPath ? throughType(false) : { type: null };
+  if (parts.calleeNode.type === "scoped_identifier") return throughType();
+  if (!first) return { type: null };
   const head = first.type === "generic_type" ? (first.namedChildren[0] ?? first) : first;
-  const headName = head.text.trim();
-  if (isPath && /^(?:crate|self|super|Self)$/.test(headName)) return throughType(false);
-  if (!isPath) {
-    if (!IDENT_LEAF_TYPES.has(first.type) && first.type !== "generic_type") return { type: null };
-    if (RECEIVER_IDENT_NAMES.has(headName)) return { type: null };
-  }
+  if (!IDENT_LEAF_TYPES.has(head.type)) return { type: null };
+  if (RECEIVER_IDENT_NAMES.has(head.text.trim())) return { type: null };
 
   const throughValue = (values: readonly OutlineSyntaxNode[]): CalleeOwner => {
     for (const d of isChain ? [] : values) {
       const type = extractReceiverTypeFromDeclNode(d);
-      if (type) return { type };
+      if (type) return { type, elsewhere: isDeclaredElsewhere(type.node, rootNode, scopeTree) };
     }
     return { type: null };
   };
   if (scopeTree) {
     const binding = resolveWithScopeTree(scopeTree, head);
-    if (binding?.isImport) return throughType(true);
-    if (binding?.declNodes.some((d) => !declaresType(d))) return throughValue(binding.declNodes);
-    if (!binding && isChain) return { type: null };
-    return throughType(!binding);
+    const values = binding?.isImport ? [] : (binding?.declNodes ?? []);
+    if (values.some((d) => !declaresType(d))) return throughValue(values);
+    // `sdk.Client` names a type if `sdk` is a module; an imported `settings` may hold anything.
+    const isKnown =
+      binding !== null &&
+      (!binding.isImport ||
+        (binding.isModule && unwrapExpr(getMemberParts(receiver).objectNode)?.id === first.id));
+    return isChain && !isKnown ? { type: null } : throughType();
   }
-  const outer = declarationsOutsideFunctions(rootNode, headName, head);
-  if (!isPath) {
-    const local = resolveLexicalFallback(rootNode, head)?.declNodes ?? [];
-    if (local.some((d) => !declaresType(d))) return throughValue(local);
-    const fnNode = findEnclosingFunction(head);
-    const own = fnNode ? declaredReceiver(fnNode) : null;
-    if (own?.text.trim() === headName) return throughValue([own]);
-    if (outer.values.length > 0) return throughValue(outer.values);
-    if (isChain && outer.types !== "visible") return { type: null };
-  }
-  return throughType(isChain ? outer.types !== "visible" : outer.types === "hidden");
+  const local = resolveLexicalFallback(rootNode, head)?.declNodes ?? [];
+  if (local.some((d) => !declaresType(d))) return throughValue(local);
+  const fnNode = findEnclosingFunction(head);
+  const own = fnNode ? declaredReceiver(fnNode) : null;
+  if (own?.text.trim() === head.text.trim()) return throughValue([own]);
+  const outer = fileDeclarations(rootNode).values.flatMap(({ decl, scope }) => {
+    const hit = isDeclarationNodeForIdent(decl, head.text.trim());
+    return hit && (scope.id === rootNode.id || isNodeWithin(head, scope)) ? [hit] : [];
+  });
+  if (outer.length > 0) return throughValue(outer);
+  return isChain && typeVisibility(rootNode, head) !== "visible" ? { type: null } : throughType();
 };
 
 const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
@@ -2854,6 +2906,13 @@ const isRustTailReturn = (exprNode: OutlineSyntaxNode): boolean => {
   return !exprNode.text.trimEnd().endsWith(";");
 };
 
+/** Where each kind of `match` arm keeps its value; what is matched may stand beside the arms. */
+const MATCH_ARM_VALUE_FIELDS: Readonly<Record<string, string>> = {
+  match_arm: "value",
+  match_conditional_expression: "return_expression",
+  match_default_expression: "return_expression",
+};
+
 /**
  * The expressions `expr` may evaluate to: each branch of an `if`, `match` or
  * ternary, never what picks one. A branch that itself returns gives none.
@@ -2873,8 +2932,8 @@ const possibleValues = (expr: OutlineSyntaxNode): OutlineSyntaxNode[] => {
   if (node.type === "expression_statement") return code[0] ? possibleValues(code[0]) : [];
   if (node.type === "match_expression") {
     return (node.childForFieldName("body") ?? node).namedChildren.flatMap((c) => {
-      // PHP's arms name what they return, and Rust's their value.
-      const value = c?.childForFieldName("value") ?? c?.childForFieldName("return_expression");
+      const field = c ? MATCH_ARM_VALUE_FIELDS[c.type] : undefined;
+      const value = field ? c?.childForFieldName(field) : null;
       return value ? possibleValues(value) : [];
     });
   }
@@ -5480,7 +5539,7 @@ export const sliceFlowInAst = (
       const passesReceiver = receiver !== null && query.keywordName === receiver.text.trim();
       const paramIndex = passesReceiver ? -1 : receiver ? query.paramIndex - 1 : query.paramIndex;
       resolvedParamIndex = paramIndex < 0 ? undefined : paramIndex;
-      if (query.keywordName) {
+      if (query.keywordName && !passesReceiver) {
         matchedParam = params.find(
           (p) => !p.isDictRest && p.bindings.some((b) => b.name === query.keywordName),
         );
