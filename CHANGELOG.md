@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.8.0](https://github.com/purr-labs/purr/compare/v0.7.0...v0.8.0) (2026-12-23)
+
+
+### Features
+
+* **artifacts:** read GitHub PR artifacts beside the code (M1: the reader) ([#80](https://github.com/purr-labs/purr/issues/80)) ([4b4b93b](https://github.com/purr-labs/purr/commit/4b4b93b1d8caa0559ea2158f5d018816c8b604c7))
+* **assets:** load published third-party images through GitHub camo ([#85](https://github.com/purr-labs/purr/issues/85)) ([e2f5f7d](https://github.com/purr-labs/purr/commit/e2f5f7d66f29c4462a709c8e4285f493e135b5a8))
+* change a PR's state from the details popover's State badge ([#82](https://github.com/purr-labs/purr/issues/82)) ([9bd6e36](https://github.com/purr-labs/purr/commit/9bd6e3664e3ad22fbad3fe8f179ffe90fe3b26da))
+* **highlight:** support the Blood language ([#102](https://github.com/purr-labs/purr/issues/102)) ([fb45219](https://github.com/purr-labs/purr/commit/fb4521996215faca4bec2a45ddb51dddb29be7b7))
+* mark PRs ready / convert to draft, and tick task-list checkboxes ([#75](https://github.com/purr-labs/purr/issues/75)) ([c81c9f7](https://github.com/purr-labs/purr/commit/c81c9f7176be01fe16f36f4b558469148ef508bc))
+* **markdown:** hold third-party images until the reader loads them ([#84](https://github.com/purr-labs/purr/issues/84)) ([e50425e](https://github.com/purr-labs/purr/commit/e50425ef756b4fd96bf626e1e14cd96efe423134))
+* **mermaid:** render every diagram in an isolated frame ([#86](https://github.com/purr-labs/purr/issues/86)) ([a45f41f](https://github.com/purr-labs/purr/commit/a45f41f689defb3d8762125eeb5439b27260f3a4))
+* **moves:** draw an arrow between the ends of a same-file move ([#101](https://github.com/purr-labs/purr/issues/101)) ([50d64ea](https://github.com/purr-labs/purr/commit/50d64ea2a518114d0ca0c9934a94eeb63a7a65f4))
+* **moves:** frame both ends of a moved block in the diff ([#99](https://github.com/purr-labs/purr/issues/99)) ([3650cbd](https://github.com/purr-labs/purr/commit/3650cbdbac4af5836dc5d21ca0c38418fc4fab81))
+* **review:** show Copilot code review's comment severity ([#78](https://github.com/purr-labs/purr/issues/78)) ([e4fc787](https://github.com/purr-labs/purr/commit/e4fc787842dbe1a5cfb390ef0f38a1263150487e))
+* **trace:** link each part of a result to the name that takes it ([#104](https://github.com/purr-labs/purr/issues/104)) ([bd1c1de](https://github.com/purr-labs/purr/commit/bd1c1de2ead85c1359a99af6d4d25784c49cac48))
+
+
+### Bug Fixes
+
+* **artifacts:** a hidden Compare keeps its images when the comparison mode changes elsewhere ([#95](https://github.com/purr-labs/purr/issues/95)) ([9f75ecb](https://github.com/purr-labs/purr/commit/9f75ecb3ffc116086f6ec00012d7bdd7fd39a2b3))
+* **artifacts:** keep the HTML preview on same-page links in WebKit, and tidy its prompts ([#91](https://github.com/purr-labs/purr/issues/91)) ([3bdd63a](https://github.com/purr-labs/purr/commit/3bdd63a407932aa3930c54cc8dc20b016588e4c1))
+* **artifacts:** wait on the panes' own diffs, as a dependent query ([#100](https://github.com/purr-labs/purr/issues/100)) ([036d85d](https://github.com/purr-labs/purr/commit/036d85db2013dea45a36963deb7fb7b5f3847533))
+* **boot:** hold the splash until a signed-out `purr <local change>` opens it ([#94](https://github.com/purr-labs/purr/issues/94)) ([3f7747d](https://github.com/purr-labs/purr/commit/3f7747d40e5a023efba8747d772936f1377fa0ee))
+* **boot:** settle the route when `purr <pr>` names the restored active tab ([#83](https://github.com/purr-labs/purr/issues/83)) ([a4b7a3d](https://github.com/purr-labs/purr/commit/a4b7a3daf9758d33caedf4521415fbd95a39178d))
+* bound blob, manifest and artifact-body reads to their size limits ([#89](https://github.com/purr-labs/purr/issues/89)) ([8f1b426](https://github.com/purr-labs/purr/commit/8f1b426ec57f3fb0c192b0006830b25687378266))
+* **conversation:** keep the reader's place in the Conversation pane on WebKit ([#88](https://github.com/purr-labs/purr/issues/88)) ([b201c4f](https://github.com/purr-labs/purr/commit/b201c4f51c6628e5ded8535dc7b04a31aea5ed3c))
+* **diff:** say when the blame column's blame couldn't be read ([#96](https://github.com/purr-labs/purr/issues/96)) ([8297033](https://github.com/purr-labs/purr/commit/8297033fe8caf77af2ffc892e7765408bae80fc3))
+* **dock:** keep the dock in step with the store under StrictMode ([#98](https://github.com/purr-labs/purr/issues/98)) ([2f51e4e](https://github.com/purr-labs/purr/commit/2f51e4e17e990d635c8c427887fb20e8d34314b8))
+* **merge:** rebase stacks in isolation and push the branches atomically ([#81](https://github.com/purr-labs/purr/issues/81)) ([e275383](https://github.com/purr-labs/purr/commit/e275383f7d8014a25eb596c8bbdc2803ed825636))
+* **tabs:** leave out a local tab that can't be read instead of failing the whole tab batch ([#93](https://github.com/purr-labs/purr/issues/93)) ([40bd54e](https://github.com/purr-labs/purr/commit/40bd54eacf9b2d0eef9dd529fdd212937a2ac4c7))
+* **themes:** improve contrast across diffs and review controls ([#76](https://github.com/purr-labs/purr/issues/76)) ([7b45003](https://github.com/purr-labs/purr/commit/7b45003e35471372a6f7631d4a3e6dcb0535ba4b))
+* **trace:** stop false links that every language shares ([#103](https://github.com/purr-labs/purr/issues/103)) ([5b15cfb](https://github.com/purr-labs/purr/commit/5b15cfb6e64c0acbc32a29d848dbfae4a5b6db04))
+
+
+### Performance Improvements
+
+* raise memory-tabs heapAfterCloseMB budget to 20.6 ([#87](https://github.com/purr-labs/purr/issues/87)) ([429ed25](https://github.com/purr-labs/purr/commit/429ed25f2b9eaef28a59dccffbb709fbd5baea08))
+
 ## [0.7.0](https://github.com/purr-labs/purr/compare/v0.6.0...v0.7.0) (2026-12-15)
 
 
