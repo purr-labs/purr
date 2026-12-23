@@ -1566,7 +1566,10 @@ void test("Blood: patterns, interpolated strings, results and test bodies", asyn
     [2, 3],
   );
   // `.Some(hit)` binds `hit`; it doesn't pass it to a function called `Some`.
-  assert.deepEqual((await rolesOf(4, "hit)"))[0], [4, "read"]);
+  assert.deepEqual(await rolesOf(4, "hit)"), [
+    [4, "def"],
+    [4, "arg"],
+  ]);
   // Only a function that returns something ends in its result.
   const returnsAt = async (line: number) => {
     const res = await sharedEngine.flow(lines.join("\n"), "blood", { mode: "returns", line });
@@ -1692,6 +1695,223 @@ void test("Blood: owners, field labels, comments and parentheses give no false l
   assert.deepEqual(noted.edges, [["return", 3, "n"]]);
   const tuple = await trace("down", ["fn f(§x: u64) {", "    let a = (x, 1)", "    use(a)", "}"]);
   assert.deepEqual(tuple.edges, [["element", 2, "a[]"]]);
+});
+
+/** Traces the name after `§` in one file: its appearances and its edges, as short strings. */
+const traceMarked = async (
+  path: string,
+  direction: RabbitHoleDirection,
+  marked: string,
+): Promise<{ seen: string[]; edges: string[] }> => {
+  const before = marked.slice(0, marked.indexOf("§")).split("\n");
+  const payload = await runStep(makeMemoryDeps({ [path]: marked.replace("§", "") }), {
+    path,
+    line: before.length,
+    column: before.at(-1)!.length,
+    direction,
+  });
+  return {
+    seen: payload.appearances.map((a) => `${a.line} ${a.role}`),
+    edges: allEdges(payload, direction).map((e) => `${e.kind} ${e.targetLine} ${e.targetSymbol}`),
+  };
+};
+
+void test("a receiver passed by hand takes the first argument's place", async () => {
+  const samples: Record<string, (mark: "n" | "arg" | "receiver") => string> = {
+    "a.rs": (m) =>
+      [
+        "struct Pot { v: u64 }",
+        `impl Pot { fn plus(self, ${m === "n" ? "§" : ""}n: u64) -> u64 { self.v + n } }`,
+        `fn demo(${m === "receiver" ? "§" : ""}pot: Pot, ${m === "arg" ? "§" : ""}x: u64) {`,
+        "    Pot::plus(pot, x);",
+        "}",
+      ].join("\n"),
+    "a.go": (m) =>
+      [
+        "package p",
+        `func (self Pot) plus(${m === "n" ? "§" : ""}n int) int { return self.v + n }`,
+        `func demo(${m === "receiver" ? "§" : ""}pot Pot, ${m === "arg" ? "§" : ""}x int) {`,
+        "    Pot.plus(pot, x)",
+        "}",
+      ].join("\n"),
+    "a.py": (m) =>
+      [
+        "class Pot:",
+        `    def plus(self, ${m === "n" ? "§" : ""}n): return self.v + n`,
+        `def demo(${m === "receiver" ? "§" : ""}pot, ${m === "arg" ? "§" : ""}x):`,
+        "    Pot.plus(pot, x)",
+      ].join("\n"),
+    "a.blood": (m) =>
+      [
+        "struct Pot { v: u64 }",
+        `fn Pot.plus<T>(self: Pot, ${m === "n" ? "§" : ""}n: u64) -> u64 { self.v + n }`,
+        `fn demo(${m === "receiver" ? "§" : ""}pot: Pot, ${m === "arg" ? "§" : ""}x: u64) {`,
+        "    Pot.plus<u64>(pot, x)",
+        "}",
+      ].join("\n"),
+  };
+  for (const [path, sample] of Object.entries(samples)) {
+    assert.deepEqual((await traceMarked(path, "up", sample("n"))).edges, ["caller 4 x"], path);
+    assert.deepEqual((await traceMarked(path, "down", sample("arg"))).edges, ["call 2 n"], path);
+    assert.deepEqual(
+      (await traceMarked(path, "down", sample("receiver"))).edges,
+      ["call 2 self"],
+      path,
+    );
+  }
+  // A static method has no receiver to pass, so nothing moves.
+  const fixed = await traceMarked(
+    "a.py",
+    "up",
+    "class Pot:\n    @staticmethod\n    def make(§n): return n\ndef demo(x, y):\n    Pot.make(x, y)\n",
+  );
+  assert.deepEqual(fixed.edges, ["caller 5 x"]);
+});
+
+void test("a call through a type reaches that type's own method, from either end", async () => {
+  const code: Record<string, string> = {
+    "a.rs": [
+      "struct A { v: u64 }",
+      "struct B { v: u64 }",
+      "impl A { fn open(n: u64) -> A { let p = n; A { v: p } } }",
+      "impl B { fn open(m: u64) -> B { let q = m; B { v: q } } }",
+      "fn demo(x: u64) {",
+      "    let a = A::open(x);",
+      "}",
+    ].join("\n"),
+    "a.blood": [
+      "struct A { v: u64 }",
+      "struct B { v: u64 }",
+      "fn A.open(n: u64) -> u64 { n }",
+      "fn B.open(m: u64) -> u64 { m }",
+      "fn demo(x: u64) {",
+      "    let a = A.open(x)",
+      "}",
+    ].join("\n"),
+  };
+  for (const [path, text] of Object.entries(code)) {
+    const down = await traceMarked(path, "down", text.replace("(x: u64)", "(§x: u64)"));
+    assert.deepEqual(down.edges, ["call 3 n"], path);
+    const up = await traceMarked(path, "up", text.replace("let a", "let §a"));
+    assert.deepEqual(
+      up.edges.filter((e) => e.startsWith("return")).map((e) => e.split(" ")[1]),
+      ["3"],
+      path,
+    );
+  }
+});
+
+void test("a matched name belongs to its own arm or `if let`", async () => {
+  const both = [
+    ["a.rs", "Some(", "None"],
+    ["a.blood", ".Some(", ".None"],
+  ] as const;
+  for (const [path, some, none] of both) {
+    const arms = [
+      "fn f(hit: u64) {",
+      `    match a { ${some}§hit) if hit > 1 => g(hit), ${none} => h(hit) }`,
+      `    match b { ${some}hit) => g(hit), ${none} => h() }`,
+      "}",
+    ].join("\n");
+    assert.deepEqual(
+      (await traceMarked(path, "down", arms)).seen,
+      ["2 def", "2 derived", "2 arg"],
+      path,
+    );
+    // The parameter of the same name is seen only where no arm rebinds it.
+    const outer = arms.replace("§", "").replace("hit: u64", "§hit: u64");
+    assert.deepEqual((await traceMarked(path, "down", outer)).seen, ["1 def", "2 arg"], path);
+  }
+
+  const ifLet = (condition: string): string =>
+    [
+      "fn f(§x: u64) {",
+      `    if ${condition} {`,
+      "        g(x)",
+      "    } else {",
+      "        h(x)",
+      "    }",
+      "}",
+    ].join("\n");
+  for (const [path, condition] of [
+    ["a.rs", "let Some(x) = find(x)"],
+    ["a.blood", "find(x) is .Some(x)"],
+  ] as const) {
+    assert.deepEqual(
+      (await traceMarked(path, "down", ifLet(condition))).seen.map((s) => Number.parseInt(s, 10)),
+      [1, 2, 5],
+      path,
+    );
+    const inner = ifLet(condition).replace("§", "").replace("g(x)", "g(§x)");
+    assert.deepEqual((await traceMarked(path, "down", inner)).seen, ["2 def", "3 arg"], path);
+  }
+
+  const struct =
+    "fn f() {\n    match a { P { §y } => g(y), _ => 0 };\n    match b { P { y } => g(y), _ => 0 };\n}";
+  assert.deepEqual((await traceMarked("a.rs", "down", struct)).seen, ["2 def", "2 arg"]);
+});
+
+void test("a result comes from the branches, not from what picks one", async () => {
+  const up = async (path: string, code: string): Promise<string[]> =>
+    (await traceMarked(path, "up", code)).edges;
+  assert.deepEqual(
+    await up(
+      "a.rs",
+      "fn f(c: bool, a: u64, b: u64) -> u64 {\n    if c { return a; } else { b } // done\n}\nfn m() {\n    let §got = f(true, 1, 2);\n}",
+    ),
+    ["return 2 a", "return 2 b"],
+  );
+  assert.deepEqual(
+    await up(
+      "a.blood",
+      "fn f(c: u64, a: u64, b: u64) -> u64 {\n    match c { 1 => a, _ => { b } }\n}\nfn m() {\n    let §got = f(1, 2, 3)\n}",
+    ),
+    ["return 2 a", "return 2 b"],
+  );
+  assert.deepEqual(
+    await up(
+      "a.ts",
+      "function f(c: boolean, a: string, b: string) {\n  return c ? a : b;\n}\nfunction m() {\n  const §got = f(true, '', '');\n}",
+    ),
+    ["return 2 a", "return 2 b"],
+  );
+  assert.deepEqual(
+    await up(
+      "a.py",
+      "def f(c, a, b):\n    return a if c else b\ndef m():\n    §got = f(1, 2, 3)\n",
+    ),
+    ["return 2 a", "return 2 b"],
+  );
+  // Go returns only what it says it does, not the first name in the body.
+  assert.deepEqual(
+    await up(
+      "a.go",
+      "package p\nfunc f(a, b int) int {\n    log(a)\n    return b\n}\nfunc m() {\n    §got := f(1, 2)\n}",
+    ),
+    ["return 4 b"],
+  );
+  // A field of the receiver, whatever the receiver is called.
+  assert.deepEqual(
+    await up(
+      "a.go",
+      "package p\nfunc (s *S) Get() string { return s.token }\nfunc m(s *S) {\n    §got := s.Get()\n}",
+    ),
+    ["return 2 token", "alias 4 s"],
+  );
+});
+
+void test("a comment after the last value doesn't hide it, and raw names trace", async () => {
+  for (const path of ["a.rs", "a.blood"]) {
+    const { seen, edges } = await traceMarked(
+      path,
+      "down",
+      "fn f(§r#type: u64) -> u64 {\n    r#type // done\n}\nfn m() {\n    let got = f(1)" +
+        (path === "a.rs" ? ";" : "") +
+        "\n}",
+    );
+    assert.deepEqual(seen, ["1 def", "2 return"], path);
+    assert.deepEqual(edges, ["return 5 got"], path);
+  }
 });
 
 void test("Collection, iterator, & higher-order callback element flow across TS, Python, Go, and Rust", async () => {

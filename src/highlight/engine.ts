@@ -1393,6 +1393,7 @@ export const createEngine = ({
             column: query.column,
             ...(query.direction !== undefined ? { direction: query.direction } : {}),
             ...(query.paramIndex !== undefined ? { paramIndex: query.paramIndex } : {}),
+            ...(query.calleeTypeName !== undefined ? { calleeTypeName: query.calleeTypeName } : {}),
             ...(query.memberName !== undefined ? { memberName: query.memberName } : {}),
             ...(query.keywordName !== undefined ? { keywordName: query.keywordName } : {}),
             ...(query.elementCarrier !== undefined ? { elementCarrier: query.elementCarrier } : {}),
