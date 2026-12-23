@@ -1151,6 +1151,11 @@ const traceRabbitHoleInternal = async (
     ) {
       let callableCandidates: DefinitionCandidate[] = [];
 
+      // `left.Map.new(…)` names one type, so of several `Map`s with a `new` each is a guess.
+      const asGuessesIfSeveral = (found: DefinitionCandidate[]): DefinitionCandidate[] =>
+        rawEdge.calleeTypeName && found.length > 1
+          ? found.map((c) => ({ ...c, match: "name" }))
+          : found;
       if (rawEdge.receiverTypeName && rawEdge.calleeName) {
         const sameFileMatches = findMethodInOutline(
           rootOutline,
@@ -1165,7 +1170,7 @@ const traceRabbitHoleInternal = async (
             complete = false;
             recordCandidateTruncation(sameFileMatches.length, true);
           }
-          callableCandidates = sameFileMatches.slice(0, effectiveMaxCandidates);
+          callableCandidates = asGuessesIfSeveral(sameFileMatches).slice(0, effectiveMaxCandidates);
         } else if (
           rawEdge.receiverTypeDeclLine !== undefined &&
           rawEdge.receiverTypeDeclCol !== undefined
@@ -1202,7 +1207,10 @@ const traceRabbitHoleInternal = async (
               complete = false;
               recordCandidateTruncation(matchedFromType.length, !typeTruncated);
             }
-            callableCandidates = matchedFromType.slice(0, effectiveMaxCandidates);
+            callableCandidates = asGuessesIfSeveral(matchedFromType).slice(
+              0,
+              effectiveMaxCandidates,
+            );
           }
         }
       }

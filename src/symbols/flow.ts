@@ -1601,10 +1601,6 @@ const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
   };
 };
 
-/** `Box` in `Box::plus(b, n)`: the type a callee is named through. */
-const getCalleeType = (parts: CallParts): NominalTypeInfo | null =>
-  parts.isMethodCall ? extractNominalTypeInfo(unwrapExpr(parts.receiverNode)) : null;
-
 /** The fields of an edge that say which type's method a call reaches. */
 const receiverTypeFields = (
   type: NominalTypeInfo | null,
@@ -1902,6 +1898,8 @@ interface ResolvedScopeBinding {
   readonly searchRoot: OutlineSyntaxNode;
   /** Parts of `searchRoot` where the name means something else. */
   readonly outside?: readonly OutlineSyntaxNode[];
+  /** Where in `searchRoot` the name begins, if not at its start. */
+  readonly start?: number;
   readonly isParameter: boolean;
   readonly paramIndex?: number;
   readonly isConstructorProperty?: boolean;
@@ -2017,6 +2015,8 @@ const collectMatchedNames = (pattern: OutlineSyntaxNode, out: OutlineSyntaxNode[
 
 interface PatternScope {
   readonly decls: readonly OutlineSyntaxNode[];
+  /** Where the names begin: a condition may test something else first. */
+  readonly start: number;
   /** Parts of the node the names don't reach: what is matched, and the `else`. */
   readonly outside: readonly OutlineSyntaxNode[];
 }
@@ -2030,7 +2030,7 @@ const patternScopeOf = (node: OutlineSyntaxNode, name: string): PatternScope | n
   };
   if (node.type === "match_arm") {
     const decls = namesIn(node.childForFieldName("pattern"));
-    return decls.length > 0 ? { decls, outside: [] } : null;
+    return decls.length > 0 ? { decls, start: decls[0]!.startIndex, outside: [] } : null;
   }
   if (!IF_CONTROL_TYPES.has(node.type)) return null;
   const decls: OutlineSyntaxNode[] = [];
@@ -2054,7 +2054,11 @@ const patternScopeOf = (node: OutlineSyntaxNode, name: string): PatternScope | n
   if (condition) visit(condition);
   if (decls.length === 0) return null;
   const alternative = node.childForFieldName("alternative");
-  return { decls, outside: alternative ? [...outside, alternative] : outside };
+  return {
+    decls,
+    start: decls[0]!.startIndex,
+    outside: alternative ? [...outside, alternative] : outside,
+  };
 };
 
 /**
@@ -2120,12 +2124,17 @@ const resolveLexicalFallback = (
       }
     }
     const matched = patternScopeOf(cur, identName);
-    if (matched && !matched.outside.some((n) => isNodeWithin(targetNode, n))) {
+    if (
+      matched &&
+      targetNode.startIndex >= matched.start &&
+      !matched.outside.some((n) => isNodeWithin(targetNode, n))
+    ) {
       return {
         name: identName,
         declNodes: matched.decls,
         searchRoot: cur,
         outside: matched.outside,
+        start: matched.start,
         isParameter: false,
         isImport: false,
       };
@@ -2335,6 +2344,68 @@ const resolvesToScopeNode = (
   return false;
 };
 
+interface CalleeOwner {
+  /** The type whose method is called, when the code says so. */
+  readonly type: NominalTypeInfo | null;
+  /** Set when the callee is named through its type, so that the receiver is an argument. */
+  readonly named?: string;
+}
+
+const declaresType = (decl: OutlineSyntaxNode): boolean => {
+  const parent = decl.parent?.type ?? "";
+  return (
+    CLASS_CONTAINER_TYPES.has(parent) || /^(?:interface|enum|type_alias|type_spec)/.test(parent)
+  );
+};
+
+/**
+ * Whose method a call reaches. `box.plus(n)` and `cfg.Client.fetch(n)` go through
+ * a value; `Box::plus(b, n)` and `(*Pot).Plus(p, n)` go through a type. What the
+ * first name is bound to decides: a capital alone doesn't make a type.
+ */
+const resolveCalleeOwner = (
+  parts: CallParts,
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+): CalleeOwner => {
+  let receiver = parts.isMethodCall ? unwrapExpr(parts.receiverNode) : null;
+  if (receiver?.type === "unary_expression" && getOperatorText(receiver) === "*") {
+    receiver = unwrapExpr(receiver.namedChildren[0] ?? null);
+  }
+  if (!receiver) return { type: null };
+
+  let first: OutlineSyntaxNode | null = receiver;
+  let last: OutlineSyntaxNode = receiver;
+  while (first && MEMBER_NODE_TYPES.has(first.type)) {
+    const { objectNode, propNode } = getMemberParts(first);
+    if (first.id === receiver.id && propNode) last = propNode;
+    first = unwrapExpr(objectNode);
+  }
+  // Rust's `a::b` is a path through modules and types, never through a value.
+  if (parts.calleeNode.type !== "scoped_identifier") {
+    if (!first) return { type: null };
+    const isName = IDENT_LEAF_TYPES.has(first.type);
+    if (!isName && first.type !== "generic_type") return { type: null };
+    if (RECEIVER_IDENT_NAMES.has(first.text.trim())) return { type: null };
+    const binding = !isName
+      ? null
+      : scopeTree
+        ? resolveWithScopeTree(scopeTree, first)
+        : resolveLexicalFallback(rootNode, first);
+    const values = binding?.isImport ? [] : (binding?.declNodes ?? []);
+    if (values.some((d) => !declaresType(d))) {
+      if (first.id !== receiver.id) return { type: null };
+      for (const d of values) {
+        const type = extractReceiverTypeFromDeclNode(d);
+        if (type) return { type };
+      }
+      return { type: null };
+    }
+  }
+  const name = last.type === "generic_type" ? (last.namedChildren[0] ?? last) : last;
+  return { type: extractNominalTypeInfo(receiver), named: name.text.trim() };
+};
+
 const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
   const out: OutlineSyntaxNode[] = [];
   const seenIds = new Set<number>();
@@ -2344,6 +2415,7 @@ const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntax
 
   const visit = (node: OutlineSyntaxNode): void => {
     if (isInNonCodeContext(node) || outsideIds.has(node.id)) return;
+    if (binding.start !== undefined && node.endIndex <= binding.start) return;
 
     // Respect lexical shadowing
     if (node.id !== searchRoot.id) {
@@ -2360,7 +2432,16 @@ const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntax
       } else {
         const matched = patternScopeOf(node, name);
         if (matched && !matched.decls.some((d) => declIdSet.has(d.id))) {
-          for (const n of matched.outside) visit(n);
+          const visitOutside = (n: OutlineSyntaxNode): void => {
+            if (n.endIndex <= matched.start || matched.outside.some((o) => o.id === n.id)) {
+              visit(n);
+              return;
+            }
+            for (const c of n.namedChildren) {
+              if (c) visitOutside(c);
+            }
+          };
+          visitOutside(node);
           return;
         }
         if (isFunctionNode(node)) {
@@ -2542,28 +2623,6 @@ const findClassAccessors = (
   return { getters, setters };
 };
 
-const findReturnExprsInFn = (fnNode: OutlineSyntaxNode): OutlineSyntaxNode[] => {
-  const out: OutlineSyntaxNode[] = [];
-  const visit = (n: OutlineSyntaxNode): void => {
-    if (isInNonCodeContext(n)) return;
-    if (n.id !== fnNode.id && isFunctionNode(n)) return;
-    if (RETURN_NODE_TYPES.has(n.type)) {
-      const expr = n.childForFieldName("argument") ?? n.namedChildren[0] ?? null;
-      if (expr) out.push(expr);
-      return;
-    }
-    if (isRustTailReturn(n)) {
-      out.push(n);
-      return;
-    }
-    for (const c of n.namedChildren) {
-      if (c) visit(c);
-    }
-  };
-  visit(fnNode);
-  return out;
-};
-
 interface ResolvedContainerTarget {
   readonly targetKind: "local" | "field";
   readonly targetLine: number;
@@ -2716,6 +2775,104 @@ const isRustTailReturn = (exprNode: OutlineSyntaxNode): boolean => {
   if (lastCodeChild(parent)?.id !== exprNode.id) return false;
   if (ASSIGN_DECL_TYPES.has(exprNode.type) || RETURN_NODE_TYPES.has(exprNode.type)) return false;
   return !exprNode.text.trimEnd().endsWith(";");
+};
+
+/**
+ * The expressions `expr` may evaluate to: each branch of an `if`, `match` or
+ * ternary, never what picks one. A branch that itself returns gives none.
+ */
+const possibleValues = (expr: OutlineSyntaxNode): OutlineSyntaxNode[] => {
+  const node = unwrapExpr(expr) ?? expr;
+  if (RETURN_NODE_TYPES.has(node.type)) return [];
+  const code = node.namedChildren.filter(
+    (c): c is OutlineSyntaxNode => c !== null && !c.type.includes("comment"),
+  );
+  // Go wraps even one returned value in a list.
+  if (node.type === "expression_list" && code.length === 1) return possibleValues(code[0]!);
+  if (node.type === "block" || node.type === "else_clause") {
+    const last = code.at(-1);
+    return last && !last.text.trimEnd().endsWith(";") ? possibleValues(last) : [];
+  }
+  if (node.type === "expression_statement") return code[0] ? possibleValues(code[0]) : [];
+  if (node.type === "match_expression") {
+    return (node.childForFieldName("body") ?? node).namedChildren.flatMap((c) => {
+      const value = c?.type === "match_arm" ? c.childForFieldName("value") : null;
+      return value ? possibleValues(value) : [];
+    });
+  }
+  const isIf = node.type === "if_expression";
+  if (isIf || TERNARY_NODE_TYPES.has(node.type)) {
+    // Python's `a if c else b` names no fields.
+    const [first, , third] = node.childForFieldName("condition") ? [] : code;
+    const then = node.childForFieldName("consequence") ?? node.childForFieldName("body") ?? first;
+    const otherwise = node.childForFieldName("alternative") ?? third;
+    if (then && otherwise) return [then, otherwise].flatMap(possibleValues);
+    // Without an `else` there is no value.
+    if (isIf) return [];
+  }
+  return [expr];
+};
+
+/** Whether `node` is part of what `expr` evaluates to, not of what picks it. */
+const suppliesValue = (expr: OutlineSyntaxNode, node: OutlineSyntaxNode): boolean =>
+  possibleValues(expr).some((v) => v.id === node.id || isNodeWithin(node, v));
+
+const returnedExpr = (statement: OutlineSyntaxNode): OutlineSyntaxNode | null =>
+  statement.childForFieldName("argument") ??
+  statement.namedChildren.find((c) => c !== null && !c.type.includes("comment")) ??
+  null;
+
+interface FunctionResult {
+  readonly value: OutlineSyntaxNode;
+  /** The `return`, or the last expression, it is part of. */
+  readonly statement: OutlineSyntaxNode;
+}
+
+/** Every expression a function may return, in source order. */
+const functionResults = (fnNode: OutlineSyntaxNode): FunctionResult[] => {
+  const results: FunctionResult[] = [];
+  const push = (expr: OutlineSyntaxNode, statement: OutlineSyntaxNode): void => {
+    for (const value of possibleValues(expr)) results.push({ value, statement });
+  };
+
+  // Single-expression arrow function (`(x) => wrap(x)`)
+  const body = fnNode.type === "arrow_function" ? fnNode.childForFieldName("body") : null;
+  if (body && body.type !== "statement_block") {
+    push(body, body);
+    return results;
+  }
+
+  let hasBareReturn = false;
+  const visit = (n: OutlineSyntaxNode): void => {
+    if (isInNonCodeContext(n)) return;
+    if (n.id !== fnNode.id && isFunctionNode(n)) return;
+    // The walk goes on inside a result: its branches may hold `return`s of their own.
+    if (RETURN_NODE_TYPES.has(n.type)) {
+      const expr = returnedExpr(n);
+      if (expr) push(expr, n);
+      else hasBareReturn = true;
+    } else if (isRustTailReturn(n)) {
+      push(n, n);
+    }
+    for (const c of n.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+  visit(fnNode);
+
+  // Go's bare `return` returns the results named in the signature.
+  const signature = hasBareReturn ? fnNode.childForFieldName("result") : null;
+  if (signature?.type === "parameter_list") {
+    for (const p of signature.namedChildren) {
+      const type = p?.childForFieldName("type");
+      for (const c of p?.childForFieldName("name") ? p.namedChildren : []) {
+        if (c && c.id !== type?.id && IDENT_LEAF_TYPES.has(c.type)) {
+          results.push({ value: c, statement: c });
+        }
+      }
+    }
+  }
+  return results.toSorted((a, b) => a.value.startIndex - b.value.startIndex);
 };
 
 const extractLhsBindings = (lhsNode: OutlineSyntaxNode): ExtractedBinding[] => {
@@ -3550,27 +3707,7 @@ const emitDownwardFlowFromStart = (
           const packedKey = extractObjectPackingKey(startNode, kw.valueNode);
           const resolvedMember = packedKey ?? effectiveMemberName;
           const qualifier = qualifierForCtx();
-          const calleeType = getCalleeType(parts);
-
-          let recvTypeInfo: NominalTypeInfo | null = null;
-          if (parts.isMethodCall && parts.receiverNode) {
-            const unwrappedRecv = unwrapExpr(parts.receiverNode);
-            if (
-              unwrappedRecv &&
-              IDENT_LEAF_TYPES.has(unwrappedRecv.type) &&
-              !RECEIVER_IDENT_NAMES.has(unwrappedRecv.text.trim())
-            ) {
-              const recvBinding = scopeTree
-                ? resolveWithScopeTree(scopeTree, unwrappedRecv)
-                : resolveLexicalFallback(rootNode, unwrappedRecv);
-              if (recvBinding && !recvBinding.isImport) {
-                for (const dn of recvBinding.declNodes) {
-                  recvTypeInfo = extractReceiverTypeFromDeclNode(dn);
-                  if (recvTypeInfo) break;
-                }
-              }
-            }
-          }
+          const owner = resolveCalleeOwner(parts, rootNode, scopeTree);
 
           edges.push({
             kind: options.forceControls ? "controls" : "call",
@@ -3582,9 +3719,9 @@ const emitDownwardFlowFromStart = (
             calleeLine: parts.calleeIdentNode.startPosition.row + 1,
             calleeColumn: parts.calleeIdentNode.startPosition.column,
             calleeName: parts.calleeName,
-            ...receiverTypeFields(recvTypeInfo ?? calleeType),
+            ...receiverTypeFields(owner.type),
             argIndex: argIdx,
-            ...(calleeType && !recvTypeInfo ? { calleeTypeName: calleeType.name } : {}),
+            ...(owner.named ? { calleeTypeName: owner.named } : {}),
             ...(kw.keywordName ? { keywordName: kw.keywordName } : {}),
             ...(resolvedMember ? { memberName: resolvedMember } : {}),
             ...(carrier || inArrayLiteral ? { targetElementCarrier: true } : {}),
@@ -3997,7 +4134,8 @@ const emitDownwardFlowFromStart = (
     }
 
     // 3. Return statement (`return x`)
-    if (RETURN_NODE_TYPES.has(parent.type)) {
+    const returned = RETURN_NODE_TYPES.has(parent.type) ? returnedExpr(parent) : null;
+    if (returned && (options.forceControls || suppliesValue(returned, startNode))) {
       emitReturnBehavior(findEnclosingFunction(parent));
       if (options.forceControls) return "guard";
       if (isSpreadCtx()) return "spread";
@@ -4021,7 +4159,7 @@ const emitDownwardFlowFromStart = (
       }
     }
 
-    if (isRustTailReturn(cur)) {
+    if (isRustTailReturn(cur) && (options.forceControls || suppliesValue(cur, startNode))) {
       emitReturnBehavior(findEnclosingFunction(cur));
       if (options.forceControls) return "guard";
       if (isSpreadCtx()) return "spread";
@@ -4225,6 +4363,7 @@ const collectUpwardEdgesFromRhs = (
   for (const call of calls) {
     const cLine = call.calleeIdentNode.startPosition.row + 1;
     const cCol = call.calleeIdentNode.startPosition.column;
+    const owner = resolveCalleeOwner(call, rootNode, scopeTree);
     edges.push({
       kind: "return",
       direction: "up",
@@ -4234,7 +4373,8 @@ const collectUpwardEdgesFromRhs = (
       calleeLine: cLine,
       calleeColumn: cCol,
       calleeName: call.calleeName,
-      ...receiverTypeFields(getCalleeType(call)),
+      ...receiverTypeFields(owner.type),
+      ...(owner.named ? { calleeTypeName: owner.named } : {}),
       transferLabel: `returned into ${trackedName}`,
     });
   }
@@ -5505,10 +5645,9 @@ export const sliceFlowInAst = (
       if (!a.access.isWrite && accessors.getters.length > 0) {
         for (const getter of accessors.getters) {
           const prevLen = app.edges.length;
-          const retExprs = findReturnExprsInFn(getter);
-          for (const re of retExprs) {
+          for (const { value } of functionResults(getter)) {
             collectUpwardEdgesFromRhs(
-              re,
+              value,
               trackedName,
               app.line,
               app.col,
@@ -5885,44 +6024,6 @@ export const sliceFlowInAst = (
  * Verified AST Call Site Extractor (for cross-file `up` & `return`)  *
  * ------------------------------------------------------------------ */
 
-/**
- * The expressions `expr` may evaluate to: each branch of an `if`, `match` or
- * ternary, never its condition. A branch that itself returns gives none.
- */
-const possibleValues = (expr: OutlineSyntaxNode): OutlineSyntaxNode[] => {
-  const node = unwrapExpr(expr) ?? expr;
-  if (RETURN_NODE_TYPES.has(node.type)) return [];
-  // Go wraps even one returned value in a list.
-  if (node.type === "expression_list" && node.namedChildren.length === 1) {
-    return possibleValues(node.namedChildren[0]!);
-  }
-  if (node.type === "block" || node.type === "else_clause") {
-    const last = lastCodeChild(node);
-    return last && !last.text.trimEnd().endsWith(";") ? possibleValues(last) : [];
-  }
-  if (node.type === "expression_statement") {
-    const inner = node.namedChildren[0];
-    return inner ? possibleValues(inner) : [];
-  }
-  if (node.type === "match_expression") {
-    const arms = (node.childForFieldName("body") ?? node).namedChildren.flatMap((c) => {
-      const value = c?.type === "match_arm" ? c.childForFieldName("value") : null;
-      return value ? [value] : [];
-    });
-    return arms.length > 0 ? arms.flatMap(possibleValues) : [expr];
-  }
-  if (node.type === "if_expression" || TERNARY_NODE_TYPES.has(node.type)) {
-    const condition = node.childForFieldName("condition");
-    // Python's `a if c else b` names no fields.
-    const [first, , third] = condition ? [] : node.namedChildren;
-    const then =
-      node.childForFieldName("consequence") ?? node.childForFieldName("body") ?? first ?? null;
-    const otherwise = node.childForFieldName("alternative") ?? third ?? null;
-    if (then && otherwise) return [then, otherwise].flatMap(possibleValues);
-  }
-  return [expr];
-};
-
 const pickArgIdentNode = (exprNode: OutlineSyntaxNode): OutlineSyntaxNode | null => {
   const unwrapped = unwrapExpr(exprNode);
   if (!unwrapped) return null;
@@ -6225,7 +6326,7 @@ export const findVerifiedCallSites = (
           node,
           lines,
         );
-        const calleeTypeName = getCalleeType(parts)?.name;
+        const calleeTypeName = resolveCalleeOwner(parts, rootNode, null).named;
 
         sites.push({
           callLine,
@@ -6353,19 +6454,13 @@ export const findFunctionReturns = (
   const fnNode = findTargetFunctionAtLine(rootNode, fnLine);
   if (!fnNode) return [];
   const lines = text.split(/\r?\n/);
-  const entries: FunctionReturnEntry[] = [];
-
-  const pushReturnExpr = (
-    exprNode: OutlineSyntaxNode,
-    line: number,
-    column: number,
-    fullLineText: string,
-  ): void => {
-    const identNode = pickArgIdentNode(exprNode);
-    entries.push({
+  return functionResults(fnNode).map(({ value, statement }) => {
+    const line = value.startPosition.row + 1;
+    const identNode = pickArgIdentNode(value);
+    return {
       line,
-      column,
-      expression: lineSnippetAt(lines, line, fullLineText),
+      column: value.startPosition.column,
+      expression: lineSnippetAt(lines, line, statement.text),
       ...(identNode
         ? {
             identName: identNode.text.trim(),
@@ -6373,41 +6468,6 @@ export const findFunctionReturns = (
             identColumn: identNode.startPosition.column,
           }
         : {}),
-    });
-  };
-
-  // Single-expression arrow function (`(x) => wrap(x)`)
-  if (fnNode.type === "arrow_function") {
-    const body = fnNode.childForFieldName("body");
-    if (body && body.type !== "statement_block") {
-      for (const v of possibleValues(body)) {
-        pushReturnExpr(v, v.startPosition.row + 1, v.startPosition.column, body.text);
-      }
-      return entries;
-    }
-  }
-
-  const pushValues = (expr: OutlineSyntaxNode, fullLineText: string): void => {
-    for (const v of possibleValues(expr)) {
-      pushReturnExpr(v, v.startPosition.row + 1, v.startPosition.column, fullLineText);
-    }
-  };
-
-  const visit = (n: OutlineSyntaxNode): void => {
-    if (isInNonCodeContext(n)) return;
-    if (n.id !== fnNode.id && isFunctionNode(n)) return;
-    if (RETURN_NODE_TYPES.has(n.type)) {
-      const expr = n.childForFieldName("argument") ?? n.namedChildren[0] ?? null;
-      if (expr) pushValues(expr, n.text);
-      return;
-    }
-    // Its branches may hold `return`s of their own, so the walk goes on.
-    if (isRustTailReturn(n)) pushValues(n, n.text);
-    for (const c of n.namedChildren) {
-      if (c) visit(c);
-    }
-  };
-
-  visit(fnNode);
-  return entries.toSorted((a, b) => a.line - b.line || a.column - b.column);
+    };
+  });
 };
