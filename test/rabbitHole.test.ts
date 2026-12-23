@@ -2855,6 +2855,11 @@ void test("a trace that enters a call comes back to the part it left with", asyn
       "a.ts",
       "function pair(a: any) {\n  return [0, a];\n}\nfunction run(c: any, x: any, y: any) {\n  const [p, q] = c ? pair(x) : [pair(y), 0];\n}\n",
     ],
+    // The two are named in the same column.
+    [
+      "a.py",
+      "def pair(a):\n    return 0, a\ndef run(c, x, y):\n    p, q = (\n         pair(x) if c else\n        (pair(y), 0)\n    )\n",
+    ],
   ] as const) {
     const deps = makeMemoryDeps({ [path]: code });
     const lines = code.split("\n");
@@ -2909,6 +2914,12 @@ void test("a spread may be empty, so what follows it can come that much earlier"
       ["up", "[§x", ["element 2 more[]", "alias 2 a"]],
       ["up", ", §y", ["element 2 more[]", "alias 2 a", "alias 2 b"]],
     ],
+  );
+  // An empty slot after it still counts.
+  await assertTraces(
+    "a.ts",
+    "function f(more: number[], b: number) {\n  const [x, y] = [...more, , b];\n}",
+    [["down", "§b: number", ["alias 2 y"]]],
   );
   await assertTraces("a.py", "def f(a, b, c):\n    x, *more, y = a, b, c\n", [
     ["up", "§x, *", ["alias 2 a"]],
@@ -2984,6 +2995,44 @@ void test("a key is the same key however it is spelled", async () => {
       // What `k()` gives isn't known.
       ["down", "§c: number", ["alias 2 x", "alias 2 y", "alias 2 z"]],
     ],
+  );
+  // `r#x` is `x` as a raw name, but not in quotes.
+  await assertTraces(
+    "a.ts",
+    'function f(a: number, b: number) {\n  const { x, ...rest } = { "r#x": a, x: b };\n}',
+    [
+      ["down", "§a: number", ["alias 2 rest"]],
+      ["down", "§b: number", ["alias 2 x"]],
+    ],
+  );
+  await assertTraces(
+    "a.rs",
+    "struct P { x: u64, y: u64 }\nfn f(a: u64, b: u64) {\n    let P { x, y } = P { r#x: a, y: b };\n}",
+    [["down", "§a: u64, b", ["alias 3 x"]]],
+  );
+});
+
+void test("a line continued with a backslash holds no value", async () => {
+  await assertTraces("a.py", "def f(a, b):\n    x, y = a, \\\n        b\n", [
+    ["down", "f(a, §b", ["alias 2 y"]],
+    ["up", "x, §y", ["alias 3 b"]],
+  ]);
+  await assertTraces("a.py", "def f(a, b):\n    x, \\\n        y = a, b\n", [
+    ["down", "f(a, §b", ["alias 3 y"]],
+    ["up", "§y =", ["alias 3 b"]],
+  ]);
+  await assertTraces(
+    "a.py",
+    "def f(a, b):\n    return a, \\\n        b\ndef run():\n    x, y = f(1, 2)\n",
+    [
+      ["down", "f(a, §b", ["return 5 y"]],
+      ["up", "x, §y", ["return 3 b"]],
+    ],
+  );
+  await assertTraces(
+    "a.py",
+    "def f(c, a, b):\n    return a if c \\\n        else b\ndef run():\n    x = f(1, 2, 3)\n",
+    [["up", "§x =", ["return 2 a", "return 3 b"]]],
   );
 });
 

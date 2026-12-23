@@ -1325,7 +1325,7 @@ const declaredReceiver = (fnNode: OutlineSyntaxNode): OutlineSyntaxNode | null =
   // Without a receiver of its own, only a first parameter can be one.
   const first =
     receiverVar === undefined
-      ? container?.namedChildren.find((c) => c !== null && !c.type.includes("comment"))
+      ? container?.namedChildren.find((c) => c !== null && !isTrivia(c))
       : container;
   return first ? find(first) : null;
 };
@@ -1360,9 +1360,7 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
     ? paramsContainer.namedChildren.filter((c): c is OutlineSyntaxNode => c !== null)
     : [paramsContainer];
 
-  const classParam = isPythonClassMethod(fnNode)
-    ? rawNodes.find((n) => !n.type.includes("comment"))
-    : undefined;
+  const classParam = isPythonClassMethod(fnNode) ? rawNodes.find((n) => !isTrivia(n)) : undefined;
   const result: ExtractedParam[] = [];
   let idx = 0;
 
@@ -2513,7 +2511,7 @@ const isDeclaredElsewhere = (
   let head = written;
   let isQualified = false;
   while (!IDENT_LEAF_TYPES.has(head.type)) {
-    const inner = head.namedChildren.find((c) => c !== null && !c.type.includes("comment"));
+    const inner = head.namedChildren.find((c) => c !== null && !isTrivia(c));
     // `crate`, `self` and `super` start a path in this file.
     if (!inner) return false;
     isQualified ||= isPathNode(head);
@@ -2946,8 +2944,12 @@ const extractObjectPackingKey = (
   return undefined;
 };
 
+/** What may stand between any two nodes: a comment, or Python's `\` before a new line. */
+const isTrivia = (node: OutlineSyntaxNode): boolean =>
+  node.type.includes("comment") || node.type === "line_continuation";
+
 const lastCodeChild = (block: OutlineSyntaxNode): OutlineSyntaxNode | null =>
-  block.namedChildren.findLast((c) => c !== null && !c.type.includes("comment")) ?? null;
+  block.namedChildren.findLast((c) => c !== null && !isTrivia(c)) ?? null;
 
 /** Expressions whose value is that of the branch taken. */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
@@ -2985,9 +2987,7 @@ const MATCH_ARM_VALUE_FIELDS: Readonly<Record<string, string>> = {
 const possibleValues = (expr: OutlineSyntaxNode): OutlineSyntaxNode[] => {
   const node = unwrapExpr(expr) ?? expr;
   if (RETURN_NODE_TYPES.has(node.type)) return [];
-  const code = node.namedChildren.filter(
-    (c): c is OutlineSyntaxNode => c !== null && !c.type.includes("comment"),
-  );
+  const code = node.namedChildren.filter((c): c is OutlineSyntaxNode => c !== null && !isTrivia(c));
   // Go wraps even one returned value in a list.
   if (node.type === "expression_list" && code.length === 1) return possibleValues(code[0]!);
   if (node.type === "block" || node.type === "else_clause") {
@@ -3021,7 +3021,7 @@ const suppliesValue = (expr: OutlineSyntaxNode, node: OutlineSyntaxNode): boolea
 
 const returnedExpr = (statement: OutlineSyntaxNode): OutlineSyntaxNode | null =>
   statement.childForFieldName("argument") ??
-  statement.namedChildren.find((c) => c !== null && !c.type.includes("comment")) ??
+  statement.namedChildren.find((c) => c !== null && !isTrivia(c)) ??
   null;
 
 interface FunctionResult {
@@ -3188,7 +3188,7 @@ const isSingleReturnBranch = (branchNode: OutlineSyntaxNode | null): boolean => 
   if (RETURN_NODE_TYPES.has(branchNode.type)) return true;
   if (BLOCK_SCOPE_TYPES.has(branchNode.type)) {
     const named = branchNode.namedChildren.filter(
-      (c): c is OutlineSyntaxNode => c !== null && !c.type.includes("comment"),
+      (c): c is OutlineSyntaxNode => c !== null && !isTrivia(c),
     );
     return named.length === 1 && RETURN_NODE_TYPES.has(named[0]!.type);
   }
@@ -3376,13 +3376,13 @@ const listedItems = (list: OutlineSyntaxNode): HeldPart[] | null => {
   const items: HeldPart[] = [];
   let index = 0;
   let afterRun = false;
-  let isSlotEmpty = true;
+  let isRun = false;
   let hasComma = false;
   for (const c of list.children ?? list.namedChildren) {
-    if (!c || c.type.includes("comment")) continue;
+    if (!c || isTrivia(c)) continue;
     if (c.type === ",") {
-      if (isSlotEmpty) index++;
-      isSlotEmpty = true;
+      if (!isRun) index++;
+      isRun = false;
       hasComma = true;
     }
     // Rust's `[x; 3]` repeats one value.
@@ -3390,14 +3390,12 @@ const listedItems = (list: OutlineSyntaxNode): HeldPart[] | null => {
     else if (c.isNamed !== false) {
       // PHP's `['k' => $v]` goes by key.
       if (c.children?.some((k) => k?.type === "=>")) return null;
-      const isRun = isSpreadLike(c);
+      isRun = isSpreadLike(c);
       afterRun ||= isRun;
       items.push({
         node: c,
         part: { index, ...(afterRun ? { orLater: true } : {}), ...(isRun ? { isRun } : {}) },
       });
-      if (!isRun) index++;
-      isSlotEmpty = false;
     }
   }
   // Go wraps even one value in an `expression_list`.
@@ -3414,7 +3412,9 @@ const fieldKey = (field: OutlineSyntaxNode): string | null => {
     field.namedChildren[0] ??
     field;
   if (key.type.startsWith("computed")) return null;
-  if (key.type !== "number") return decodeJsStringLiteral(key.text).replace(/^r#/, "");
+  // Rust and Blood write a name that is also a keyword as `r#type`.
+  if (key.type.includes("identifier")) return decodeJsStringLiteral(key.text.replace(/^r#/, ""));
+  if (key.type !== "number") return decodeJsStringLiteral(key.text);
   const number = normalizeJsNumberLiteral(key.text);
   return Number.isNaN(Number(number)) ? null : number;
 };
@@ -3430,8 +3430,7 @@ const partTaken = (binding: OutlineSyntaxNode, pattern: OutlineSyntaxNode): Valu
     if (OBJECT_PATTERN_TYPES.has(node.type)) {
       if (isSpreadLike(inner)) {
         const others = node.namedChildren.filter(
-          (c): c is OutlineSyntaxNode =>
-            c !== null && c.id !== inner.id && !c.type.includes("comment"),
+          (c): c is OutlineSyntaxNode => c !== null && c.id !== inner.id && !isTrivia(c),
         );
         return { exceptKeys: others.flatMap((c) => fieldKey(c) ?? []) };
       }
@@ -3462,7 +3461,7 @@ const partsOfValue = (value: OutlineSyntaxNode): HeldPart[] | null => {
   // Fields replace what a spread before them gives. `..base` comes last, and gives only the rest.
   const keysOver: string[] = [];
   for (const f of isStruct ? fields.namedChildren : fields.namedChildren.toReversed()) {
-    if (!f || f.type.includes("comment")) continue;
+    if (!f || isTrivia(f)) continue;
     const key = isSpreadLike(f) ? null : fieldKey(f);
     if (key === null) {
       parts.push({ node: f, part: { exceptKeys: [...keysOver] } });
@@ -5626,7 +5625,7 @@ const findTargetFunctionAtLine = (
         for (let i = idx + 1; i < siblings.length; i++) {
           const sib = siblings[i];
           if (!sib) continue;
-          if (isAttributeOrDecoratorNode(sib) || sib.type.includes("comment")) continue;
+          if (isAttributeOrDecoratorNode(sib) || isTrivia(sib)) continue;
           const fromSib = findFirstCallableInDeclaration(sib);
           if (fromSib) return fromSib;
           break;
