@@ -5976,11 +5976,15 @@ void test("an imported function that the file replaces isn't followed", async ()
   assert.deepEqual(await both("conf.debug = 1\n"), ["id exact"]);
   assert.deepEqual(await sorted(both("prod.connect = Other\n")), either);
   assert.deepEqual(await both("prod.debug = 1\n"), ["id exact"]);
+  assert.deepEqual(await both("prod.debug[0] = 1\n"), ["id exact"]);
   for (const change of [
     "import pkg.prod\npkg.prod.connect = Other\n",
     "import pkg.prod as p\np.connect = Other\n",
     "import pkg\npkg.prod = Other\n",
     'prod["connect"] = Other\n',
+    'prod.connect.x[0] = 1\nprod["a"].b = 1\n',
+    "(prod  # the module\n .connect) = Other\n",
+    "prod \\\n  .connect = Other\n",
   ]) {
     assert.deepEqual(await sorted(both(change)), either, change);
   }
@@ -5990,7 +5994,7 @@ void test("an imported function that the file replaces isn't followed", async ()
   assert.deepEqual(await run(`import prod\n${name}`, "connect()", swap), ["id exact"]);
   assert.deepEqual(await sorted(run(module, "connect()", `${swap}${name}\n`)), either);
   assert.deepEqual(await sorted(run(module, "connect()", `${swap}${name}\n${swap}`)), either);
-  // In a function, it may run after a later change.
+  // An import by name in a function isn't followed, with or without a change.
   const late = `def run(§x):\n    ${name}\n    c = connect()\n    c.fetch(x)\n${swap}`;
   const other = "class Other:\n    def fetch(self, zz): pass\n";
   const client = "class Client:\n    def fetch(self, id): pass\ndef connect() -> Client: pass\n";
@@ -6060,4 +6064,66 @@ void test("a global that another function assigns may be of any type", async () 
   ]);
   const init = "c = None\ndef run(§x):\n    global c\n    c = client()\n    c.fetch(x)\n";
   assert.deepEqual(await calledFrom({ "a.py": PY_TYPES + init }), ["id exact"]);
+});
+
+void test("Python's names are looked up from where they are evaluated", async () => {
+  const types =
+    "class Outer:\n    def fetch(self, zz): pass\nclass Inner:\n    def fetch(self, id): pass\nseed = 1\nc = Outer()\nclass C:\n    c = Inner()\n";
+  const inClass = async (line: string): Promise<string[]> => {
+    const files = { "a.py": types + line.replace("SEED", "§seed") + "\n" };
+    return calledFrom(files);
+  };
+  // In the class itself, before any function in it runs.
+  for (const line of [
+    "    def f(self, x=c.fetch(SEED)): pass",
+    "    def f(self, x: int = c.fetch(SEED)): pass",
+    "    f = lambda x=c.fetch(SEED): x",
+    "    xs = [x for x in c.fetch(SEED)]",
+    "    @c.fetch(SEED)\n    def f(self): pass",
+  ]) {
+    assert.deepEqual(await inClass(line), ["id exact"], line);
+  }
+  // Before the class sets a name of its own.
+  const before = "class Client:\n    def fetch(self, id): pass\nseed = 1\nc = Client()\nclass C:\n";
+  const own = { "a.py": `${before}    def c(self, x=c.fetch(§seed)): pass\n` };
+  assert.deepEqual(await calledFrom(own), ["id exact"]);
+  // In a function, which doesn't see the class's names.
+  for (const line of [
+    "    def f(self): c.fetch(SEED)",
+    "    f = lambda x: c.fetch(SEED)",
+    "    xs = [c.fetch(SEED) for x in y]",
+  ]) {
+    assert.deepEqual(await inClass(line), ["zz exact"], line);
+  }
+});
+
+void test("a Python name's uses are those of the variable it is", async () => {
+  const code = (body: string): string =>
+    `def sink(arg): pass\ndef src(): return 1\ndef local(): return 2\nval = src()\n${body}`;
+  for (const body of [
+    "class C:\n    val = local()\n    def run(self):\n        sink(§val)\n",
+    "def outer():\n    val = local()\n    def run():\n        global val\n        sink(§val)\n",
+  ]) {
+    await assertTraces("a.py", code(body.replace("§", "")), [
+      ["down", "sink(§val)", ["call 1 arg"]],
+      ["down", "§val = src()", ["call 1 arg"]],
+      ["down", "§val = local()", []],
+    ]);
+  }
+  await assertTraces(
+    "a.py",
+    code("class C:\n    val = local()\n    def run(self, a=val): sink(a)\n"),
+    [["down", "§val = src()", []]],
+  );
+  // A class body reads the outer variable until it has set its own.
+  await assertTraces("a.py", code("class C:\n    sink(val)\n    val = val\n    sink(val, 0)\n"), [
+    ["down", "§val = src()", ["call 1 arg", "alias 7 val"]],
+    ["down", "    val = §val", ["call 1 arg", "alias 7 val"]],
+    ["down", "sink(§val, 0)", ["call 1 arg"]],
+  ]);
+  await assertTraces(
+    "a.py",
+    code("class C:\n    def val(self, a=val): sink(a)\n    for val in val: sink(val)\n"),
+    [["down", "§val = src()", []]],
+  );
 });

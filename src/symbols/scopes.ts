@@ -341,9 +341,21 @@ export interface ImportBindingMetadata {
 export const importedPath = ({ source, imported }: ImportBindingMetadata): string =>
   imported === "*" ? source : `${source}${source.endsWith(".") ? "" : "."}${imported}`;
 
-/** The names that `node` starts with, after the first: `prod` and `connect` in `pkg.prod.connect`. */
-export const memberPath = (node: OutlineSyntaxNode): string =>
-  /^[\p{L}\p{N}_$]+((?:\s*\.\s*[\p{L}\p{N}_$]+)*)/u.exec(node.text)?.[1]?.replace(/\s/g, "") ?? "";
+/** `.prod.connect` for `pkg.prod.connect`; as far as only names are written, so `.a` for `x.a[i].b`. */
+export const memberPath = (node: OutlineSyntaxNode): string => {
+  const read = (n: OutlineSyntaxNode | null): { path: string; isWhole: boolean } => {
+    const inner = unwrapSyntaxExpression(n);
+    const member = inner?.childForFieldName("attribute") ?? inner?.childForFieldName("property");
+    const object = inner?.childForFieldName("object");
+    if (inner && object && member) {
+      const { path, isWhole } = read(object);
+      return isWhole ? { path: `${path}.${member.text.trim()}`, isWhole } : { path, isWhole };
+    }
+    const first = inner?.namedChildren[0];
+    return first ? { path: read(first).path, isWhole: false } : { path: "", isWhole: true };
+  };
+  return read(node).path;
+};
 
 export interface ScopeDefinitionEntry {
   readonly name: string;
@@ -1561,6 +1573,44 @@ const resolveLookupAnchorNode = (
     return boundaryParent;
   }
   return refNode;
+};
+
+/** Whether a class body has given `name` a value by the time it reaches `node`. */
+const isDefinedInClassBefore = (
+  scope: ScopeNode,
+  name: string,
+  node: OutlineSyntaxNode,
+  parentById: ReadonlyMap<number, OutlineSyntaxNode>,
+): boolean =>
+  (scope.definitions.get(name) ?? []).some(({ node: defined, declNode }) => {
+    if (defined.id === node.id) return true;
+    // The value of `x = x`, and the defaults of `def x(a=x)`, are read before `x` is set.
+    const readFirst = declNode.childForFieldName("name")
+      ? declNode
+      : declNode.childForFieldName("right");
+    return defined.startIndex < node.startIndex && !isNodeWithin(node, readFirst, parentById);
+  });
+
+/** The scope whose definition of `name` is meant at `node`. */
+export const definingScope = (
+  scopeTree: ScopeTree,
+  node: OutlineSyntaxNode,
+  name: string,
+): ScopeNode | null => {
+  const { scopeBySyntaxId, parentById, rootScope, grammar } = scopeTree;
+  let at: OutlineSyntaxNode | null = resolveLookupAnchorNode(node, grammar, parentById);
+  while (at && !scopeBySyntaxId.has(at.id)) at = parentOf(at, parentById);
+  let scope: ScopeNode | null = (at && scopeBySyntaxId.get(at.id)) ?? rootScope;
+  // A Python class body reads the outer variable until it sets its own.
+  if (
+    grammar.receiverStrategy === "python" &&
+    scope.syntaxNode.type === "class_definition" &&
+    !isDefinedInClassBefore(scope, name, node, parentById)
+  ) {
+    scope = scopeAround(scope, name, scopeTree);
+  }
+  while (scope && !scope.definitions.get(name)?.length) scope = scopeAround(scope, name, scopeTree);
+  return scope;
 };
 
 interface ExtractedChain {
