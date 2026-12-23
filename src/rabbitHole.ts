@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import type {
   DefinitionCandidate,
   DefinitionCandidateKind,
@@ -1117,13 +1118,14 @@ const traceRabbitHoleInternal = async (
   /**
    * The methods called `methodName` of the type that `type` names in `filePath`. The name
    * may also be a value's or a function's, which is then followed to where its type is written.
+   * `total` is more than are looked at if a lookup on the way gave too many.
    */
   const findMethods = async (
     filePath: string,
     type: ValueType,
     methodName: string,
     stepsLeft = MAX_VALUE_TYPE_STEPS,
-  ): Promise<{ found: DefinitionCandidate[]; isComplete: boolean }> => {
+  ): Promise<{ found: DefinitionCandidate[]; total: number; isComplete: boolean }> => {
     const methodsIn = async (path: string, typeName: string): Promise<DefinitionCandidate[]> =>
       findMethodInOutline(
         path === req.path ? rootOutline : await getOutline(path, "foreground"),
@@ -1134,38 +1136,45 @@ const traceRabbitHoleInternal = async (
         isLeft,
       );
     const own = type.elsewhere ? [] : await methodsIn(filePath, type.name);
-    if (own.length > 0) return { found: own, isComplete: true };
+    if (own.length > 0) return { found: own, total: own.length, isComplete: true };
 
     const defs = await findDefsMemo(filePath, type.line, type.column);
     if (defs.transient) crossTransient = true;
     if (!defs.complete) complete = false;
-    const perCandidate = await Promise.all(
-      defs.candidates.slice(0, effectiveMaxCandidates).map(async (cand) => {
-        const isType = cand.kind === "class" || cand.kind === "interface" || cand.kind === "type";
+    // A name that is used without an import is one of the same folder, if that has it.
+    const isNear = (c: DefinitionCandidate): boolean => dirname(c.path) === dirname(filePath);
+    const isByName = !type.elsewhere && defs.candidates.every((c) => c.match === "name");
+    const near = isByName ? defs.candidates.filter(isNear) : [];
+    const candidates = near.length > 0 ? near : defs.candidates;
+    let total = candidates.length > effectiveMaxCandidates ? candidates.length : 0;
+    let isComplete = defs.complete;
+    const methodsOf = async (cand: DefinitionCandidate): Promise<DefinitionCandidate[]> => {
+      if (cand.kind === "class" || cand.kind === "interface" || cand.kind === "type") {
         // `import { Pot as Client }` leads to a type of another name.
-        const methods = await methodsIn(cand.path, isType ? cand.name : type.name);
-        if (methods.length > 0) {
-          // An import that leads nowhere finds only types that share its name.
-          return type.elsewhere && cand.match === "name" ? asGuesses(methods) : methods;
-        }
-        const isFunction = cand.kind === "function" || cand.kind === "method";
-        // `x = f()` has the type that `f` returns, and `x` in `x.m()` the one it is declared with.
-        const isFollowed = type.from === "call" ? isFunction : !type.from && !isFunction;
-        if (isType || !isFollowed || stepsLeft === 0) return [];
-        const next = await getValueType(cand.path, cand.line, cand.name, type.index);
-        if (!next) return [];
-        const { found } = await findMethods(cand.path, next, methodName, stepsLeft - 1);
-        return cand.match === "name" ? asGuesses(found) : found;
-      }),
-    );
-    // One that only shares the name may hold anything, so all of them must say.
-    if (defs.candidates.some((c, i) => c.match === "name" && perCandidate[i]?.length === 0)) {
-      return { found: perCandidate.flat().filter((c) => c.match !== "name"), isComplete: true };
-    }
-    return {
-      found: perCandidate.flat(),
-      isComplete: defs.candidates.length <= effectiveMaxCandidates && defs.complete,
+        const methods = await methodsIn(cand.path, cand.name);
+        // Several types that only share the name, or one that an import doesn't lead to, prove nothing.
+        const isProven = cand.match !== "name" || (!type.elsewhere && candidates.length === 1);
+        return isProven ? methods : asGuesses(methods);
+      }
+      // `x = f()` has the type that `f` returns, and `x` in `x.m()` the one it is declared with.
+      const isFunction = cand.kind === "function" || cand.kind === "method";
+      const isFollowed = type.from === "call" ? isFunction : !type.from && !isFunction;
+      if (!isFollowed || cand.kind === "parameter" || stepsLeft === 0) return [];
+      const next = await getValueType(cand.path, cand.line, cand.name, type.index);
+      // `const Client = class { … }` is a type too.
+      if (!next) return isFunction ? [] : methodsIn(cand.path, type.name);
+      const inner = await findMethods(cand.path, next, methodName, stepsLeft - 1);
+      total = Math.max(total, inner.total);
+      isComplete &&= inner.isComplete;
+      return cand.match === "name" ? asGuesses(inner.found) : inner.found;
     };
+    const perCandidate = await Promise.all(
+      candidates.slice(0, effectiveMaxCandidates).map(methodsOf),
+    );
+    // One that only shares the name may be the right one, so all of them must have the method.
+    const isUnsaid = candidates.some((c, i) => c.match === "name" && perCandidate[i]?.length === 0);
+    const found = perCandidate.flat().filter((c) => !isUnsaid || c.match !== "name");
+    return { found, total: Math.max(total, found.length), isComplete };
   };
 
   const runCrossFileCallSites = async (
@@ -1278,14 +1287,14 @@ const traceRabbitHoleInternal = async (
       const asGuessesIfSeveral = (found: DefinitionCandidate[]): DefinitionCandidate[] =>
         found.length > 1 ? asGuesses(found) : found;
       if (rawEdge.receiverType && rawEdge.calleeName) {
-        const { found, isComplete } = await findMethods(
+        const { found, total, isComplete } = await findMethods(
           req.path,
           rawEdge.receiverType,
           rawEdge.calleeName,
         );
-        if (found.length > effectiveMaxCandidates || (found.length > 0 && !isComplete)) {
+        if (found.length > 0 && (total > effectiveMaxCandidates || !isComplete)) {
           complete = false;
-          recordCandidateTruncation(found.length, isComplete);
+          recordCandidateTruncation(total, isComplete);
         }
         callableCandidates = asGuessesIfSeveral(found).slice(0, effectiveMaxCandidates);
       }

@@ -1866,6 +1866,23 @@ const BUILT_IN_TYPES: ReadonlySet<string> = new Set(
   ),
 );
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: types with no methods that a project declares
+const METHODLESS_TYPES: ReadonlySet<string> = new Set([
+  "array_type",
+  "function_type",
+  "literal_type",
+  "null",
+  "predefined_type",
+  "primitive_type",
+  "tuple_type",
+]);
+
+/** The types that `A | (B | C)` lists. */
+const unionMembers = (node: OutlineSyntaxNode): OutlineSyntaxNode[] =>
+  /^(?:union|parenthesized)_type$/.test(node.type)
+    ? node.namedChildren.flatMap((c) => (c && !isTrivia(c) ? unionMembers(c) : []))
+    : [node];
+
 const extractNominalTypeInfo = (typeNode: OutlineSyntaxNode | null): NominalTypeInfo | null => {
   if (!typeNode) return null;
   if (
@@ -1911,10 +1928,13 @@ const extractNominalTypeInfo = (typeNode: OutlineSyntaxNode | null): NominalType
     }
     return baseInfo;
   }
-  if (typeNode.type === "union_type" || typeNode.type === "intersection_type") {
-    const hits = typeNode.namedChildren.flatMap((c) => extractNominalTypeInfo(c) ?? []);
+  if (typeNode.type === "intersection_type") {
+    return typeNode.namedChildren.flatMap((c) => extractNominalTypeInfo(c) ?? [])[0] ?? null;
+  }
+  if (typeNode.type === "union_type") {
+    const members = unionMembers(typeNode).filter((m) => !METHODLESS_TYPES.has(m.type));
     // `A | B` doesn't tell which of them it is.
-    return typeNode.type === "union_type" && hits.length > 1 ? null : (hits[0] ?? null);
+    return members.length === 1 ? extractNominalTypeInfo(members[0]!) : null;
   }
   if (
     typeNode.type === "scoped_type_identifier" ||
@@ -1941,96 +1961,78 @@ const WRITTEN_VALUE_TYPES: ReadonlySet<string> = new Set([
   "struct_expression",
 ]);
 
-const extractReceiverTypeFromDeclNode = (declNode: OutlineSyntaxNode): NominalTypeInfo | null => {
+/** The type that a parameter or variable is declared with. */
+const declaredType = (declNode: OutlineSyntaxNode): NominalTypeInfo | null => {
   const parent = declNode.parent;
-  if (!parent) return null;
+  const outer =
+    parent?.parent && /^(?:local_variable|field|variable)_declaration$/.test(parent.parent.type)
+      ? parent.parent
+      : null;
+  return (
+    extractNominalTypeInfo(parent?.childForFieldName("type") ?? null) ??
+    extractNominalTypeInfo(outer?.childForFieldName("type") ?? null)
+  );
+};
 
-  // 1. Type annotation on parameter or variable declaration
-  const typeCandidates: (OutlineSyntaxNode | null)[] = [
-    parent.childForFieldName("type"),
-    parent.parent?.type === "local_variable_declaration" ||
-    parent.parent?.type === "field_declaration" ||
-    parent.parent?.type === "variable_declaration"
-      ? parent.parent.childForFieldName("type")
-      : null,
-  ];
-  for (const tc of typeCandidates) {
-    if (tc) {
-      const info = extractNominalTypeInfo(tc);
-      if (info) return info;
-    }
+/** What is assigned to `target`: "nothing" for `let c` and `c = null`, null if it can't be told. */
+const assignedType = (target: OutlineSyntaxNode): NominalTypeInfo | "nothing" | null => {
+  const { parent } = target;
+  const isListed = parent?.type === "expression_list" || parent?.type === "pattern_list";
+  const assignNode = isListed ? parent.parent : parent;
+  if (!parent || !assignNode || !ASSIGN_DECL_TYPES.has(assignNode.type)) return null;
+  const code = (n: OutlineSyntaxNode): OutlineSyntaxNode[] =>
+    n.namedChildren.flatMap((c) => (c && !isTrivia(c) ? [c] : []));
+  // `c, err := f()` and `a, b := x, y`
+  const index = isListed
+    ? Math.max(
+        0,
+        code(parent).findIndex((c) => c.id === target.id),
+      )
+    : 0;
+  const rhs =
+    assignNode.childForFieldName("value") ??
+    assignNode.childForFieldName("right") ??
+    code(assignNode).at(-1);
+  if (!rhs || isNodeWithin(target, rhs)) return "nothing";
+  let init = unwrapExpr(rhs);
+  if (init?.type === "expression_list") {
+    const values = code(init);
+    init = unwrapExpr(values[values.length === 1 ? 0 : index] ?? null);
   }
-
-  // 2. Constructor / factory initializer on enclosing declaration/assignment
-  let assignNode: OutlineSyntaxNode | null = null;
-  if (ASSIGN_DECL_TYPES.has(parent.type)) {
-    assignNode = parent;
-  } else if (
-    (parent.type === "expression_list" || parent.type === "pattern_list") &&
-    parent.parent &&
-    ASSIGN_DECL_TYPES.has(parent.parent.type)
-  ) {
-    assignNode = parent.parent;
+  if (!init) return null;
+  if (init.namedChildren.length === 0 && /^(?:null|None|nil|undefined)$/.test(init.text.trim())) {
+    return "nothing";
   }
-
-  if (assignNode) {
-    // `c, err := f()` and `a, b := x, y`
-    const names = parent.id === assignNode.id ? [] : parent.namedChildren.map((c) => c?.id);
-    const index = Math.max(0, names.indexOf(declNode.id));
-    const rhs =
-      assignNode.childForFieldName("value") ??
-      assignNode.childForFieldName("right") ??
-      assignNode.namedChildren[assignNode.namedChildren.length - 1] ??
-      null;
-    if (rhs && !isNodeWithin(declNode, rhs)) {
-      let init = unwrapExpr(rhs);
-      if (init?.type === "expression_list") {
-        const values = init.namedChildren;
-        init = unwrapExpr(values[values.length === 1 ? 0 : index] ?? null);
-      }
-      // `&Client{}`
-      if (init && /^(?:unary|reference)_expression$/.test(init.type)) {
-        const operand = unwrapExpr(init.namedChildren.at(-1) ?? null);
-        if (operand && WRITTEN_VALUE_TYPES.has(operand.type)) init = operand;
-      }
-      if (init && WRITTEN_VALUE_TYPES.has(init.type)) {
-        return extractNominalTypeInfo(
-          init.childForFieldName("type") ?? init.childForFieldName("name"),
-        );
-      }
-      if (init && NEW_EXPR_NODE_TYPES.has(init.type)) {
-        const ctor =
-          init.childForFieldName("constructor") ??
-          init.childForFieldName("type") ??
-          init.namedChildren[0] ??
-          null;
-        return extractNominalTypeInfo(ctor);
-      }
-      if (init && CALL_NODE_TYPES.has(init.type)) {
-        const parts = extractCalleeParts(init);
-        if (!parts) return null;
-        const { calleeName, calleeIdentNode: node, receiverNode } = parts;
-        // Go's `NewClient()`
-        if (!parts.isMethodCall && /^New[A-Z]/.test(calleeName)) {
-          return { name: calleeName.slice(3), node };
-        }
-        const factory =
-          receiverNode && FACTORY_METHOD_NAMES.has(calleeName)
-            ? extractNominalTypeInfo(receiverNode)
-            : null;
-        return factory
-          ? { ...factory, from: "factory" }
-          : {
-              name: calleeName,
-              node,
-              from: "call",
-              index,
-            };
-      }
-    }
+  // `&Client{}`
+  if (/^(?:unary|reference)_expression$/.test(init.type)) {
+    const operand = unwrapExpr(init.namedChildren.at(-1) ?? null);
+    if (operand && WRITTEN_VALUE_TYPES.has(operand.type)) init = operand;
   }
-
-  return null;
+  if (WRITTEN_VALUE_TYPES.has(init.type)) {
+    return extractNominalTypeInfo(init.childForFieldName("type") ?? init.childForFieldName("name"));
+  }
+  if (NEW_EXPR_NODE_TYPES.has(init.type)) {
+    return extractNominalTypeInfo(
+      init.childForFieldName("constructor") ??
+        init.childForFieldName("type") ??
+        init.namedChildren[0] ??
+        null,
+    );
+  }
+  const parts = CALL_NODE_TYPES.has(init.type) ? extractCalleeParts(init) : null;
+  if (!parts) return null;
+  const { calleeName, calleeIdentNode: node, receiverNode } = parts;
+  // The first result of Go's `NewClient()`
+  if (!parts.isMethodCall && index === 0 && /^New[A-Z]/.test(calleeName)) {
+    return { name: calleeName.slice(3), node };
+  }
+  const factory =
+    receiverNode && FACTORY_METHOD_NAMES.has(calleeName)
+      ? extractNominalTypeInfo(receiverNode)
+      : null;
+  return factory
+    ? { ...factory, from: "factory" }
+    : { name: calleeName, node, from: "call", index };
 };
 
 /* ------------------------------------------------------------------ *
@@ -2610,7 +2612,11 @@ const isDeclaredElsewhere = (
     head = inner;
   }
   if (head.text.trim() === "Self") return false;
-  if (scopeTree) return resolveWithScopeTree(scopeTree, head)?.isImport ?? true;
+  if (scopeTree) {
+    const binding = resolveWithScopeTree(scopeTree, head);
+    // A parameter may have the name of a class.
+    return !binding || binding.isImport || !binding.declNodes.some(declaresType);
+  }
   const visibility = typeVisibility(rootNode, head);
   return isQualified ? visibility !== "visible" : visibility === "hidden";
 };
@@ -2661,17 +2667,16 @@ const resolveCalleeOwner = (
   if (!IDENT_LEAF_TYPES.has(head.type)) return { type: null };
   if (RECEIVER_IDENT_NAMES.has(head.text.trim())) return { type: null };
 
-  const throughValue = (values: readonly OutlineSyntaxNode[]): CalleeOwner => {
-    for (const d of isChain ? [] : values) {
-      const type = extractReceiverTypeFromDeclNode(d);
-      if (type) return { type, elsewhere: isDeclaredElsewhere(type.node, rootNode, scopeTree) };
-    }
-    return { type: null };
+  const throughValue = (binding: ResolvedScopeBinding): CalleeOwner => {
+    const type = isChain ? null : typeOfVariable(binding, head);
+    return type
+      ? { type, elsewhere: isDeclaredElsewhere(type.node, rootNode, scopeTree) }
+      : { type: null };
   };
   if (scopeTree) {
     const binding = resolveWithScopeTree(scopeTree, head);
     const values = binding?.isImport ? [] : (binding?.declNodes ?? []);
-    if (values.some((d) => !declaresType(d))) return throughValue(values);
+    if (binding && values.some((d) => !declaresType(d))) return throughValue(binding);
     // `from sdk import Client as api`, then `api = api()`: which one a call sees isn't known.
     if (binding?.isReassigned) return { type: null };
     // `sdk.Client` names a type if `sdk` is a module; an imported `settings` may hold anything.
@@ -2683,13 +2688,14 @@ const resolveCalleeOwner = (
     // `import { Pot as Client }` names `Pot`, whatever this file calls it.
     return throughType(binding?.importedName, binding !== null);
   }
-  const local = resolveLexicalFallback(rootNode, head)?.declNodes ?? [];
-  if (local.some((d) => !declaresType(d))) return throughValue(local);
+  const local = resolveLexicalFallback(rootNode, head);
+  if (local?.declNodes.some((d) => !declaresType(d))) return throughValue(local);
   const fnNode = findEnclosingFunction(head);
   const own = fnNode ? declaredReceiver(fnNode) : null;
-  if (own?.text.trim() === head.text.trim()) return throughValue([own]);
+  if (own?.text.trim() === head.text.trim())
+    return throughValue(bindingOf(own, fnNode ?? rootNode));
   const outer = visibleValue(rootNode, head);
-  if (outer) return throughValue([outer]);
+  if (outer) return throughValue(bindingOf(outer, rootNode));
   return isChain && typeVisibility(rootNode, head) !== "visible" ? { type: null } : throughType();
 };
 
@@ -2765,6 +2771,95 @@ const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntax
   visit(searchRoot);
   out.sort((a, b) => a.startIndex - b.startIndex);
   return out;
+};
+
+const bindingOf = (
+  decl: OutlineSyntaxNode,
+  searchRoot: OutlineSyntaxNode,
+): ResolvedScopeBinding => ({
+  name: decl.text.trim(),
+  declNodes: [decl],
+  searchRoot,
+  isParameter: false,
+  isImport: false,
+});
+
+const isLoop = (node: OutlineSyntaxNode): boolean =>
+  FOR_LOOP_NODE_TYPES.has(node.type) || /^(?:while|do|loop|until)_/.test(node.type);
+
+/** Whether `use` is only ever reached after `write`, which comes before it in the same function. */
+const alwaysPrecedes = (write: OutlineSyntaxNode, use: OutlineSyntaxNode): boolean => {
+  let cur = write.parent;
+  while (
+    cur &&
+    !isNodeWithin(use, cur) &&
+    (ASSIGN_DECL_TYPES.has(cur.type) ||
+      /_(?:declaration|list)$|^expression_statement$/.test(cur.type))
+  ) {
+    cur = cur.parent;
+  }
+  return (
+    cur !== null &&
+    isNodeWithin(use, cur) &&
+    // `if (a) c = x; else c.m()`
+    !/^(?:if|elif|else|unless|switch|case|when|match|try|conditional|ternary|binary)/.test(
+      cur.type,
+    ) &&
+    !isLoop(cur)
+  );
+};
+
+/** The assignments that may have given a variable the value it has at `use`. */
+const assignmentsReaching = (
+  writes: readonly OutlineSyntaxNode[],
+  use: OutlineSyntaxNode,
+): readonly OutlineSyntaxNode[] => {
+  const fnId = findEnclosingFunction(use)?.id;
+  // A function may run at any time.
+  if (writes.some((w) => findEnclosingFunction(w)?.id !== fnId)) return writes;
+  const before = writes.filter((w) => w.startIndex < use.startIndex);
+  const last = before.findLastIndex((w) => alwaysPrecedes(w, use));
+  const isRepeated = (w: OutlineSyntaxNode): boolean => {
+    for (let n = use.parent; n && n.id !== fnId; n = n.parent) {
+      if (isLoop(n) && isNodeWithin(w, n)) return true;
+    }
+    return false;
+  };
+  return [
+    ...before.slice(Math.max(0, last)),
+    ...writes.filter((w) => w.startIndex > use.startIndex && isRepeated(w)),
+  ];
+};
+
+/**
+ * Of what type a variable is: the one it is declared with, or else the one that all it is
+ * assigned agrees on. `use` is where it is read; without it, any assignment counts.
+ */
+const typeOfVariable = (
+  binding: ResolvedScopeBinding,
+  use?: OutlineSyntaxNode,
+): NominalTypeInfo | null => {
+  // An interface may have the variable's name.
+  const decls = binding.declNodes.filter((d) => !declaresType(d));
+  for (const decl of decls) {
+    const type = declaredType(decl);
+    if (type) return type;
+  }
+  const declIds = new Set(decls.map((d) => d.id));
+  const { scopeNode } = binding;
+  const writes =
+    scopeNode && !scopeNode.reassignedNames.has(binding.name)
+      ? decls
+      : collectBindingOccurrences(binding).filter(
+          (n) => declIds.has(n.id) || isAssignmentLhs(n).isWrite,
+        );
+  const types = (use ? assignmentsReaching(writes, use) : writes)
+    .map(assignedType)
+    .filter((t) => t !== "nothing");
+  const [first] = types;
+  return first && types.every((t) => t?.name === first.name && t.index === first.index)
+    ? first
+    : null;
 };
 
 /* ------------------------------------------------------------------ *
@@ -7278,19 +7373,11 @@ export const findFunctionParameters = (
 /** The type of the result at `index` in Go's `(*client, error)` or `(a, b *client, err error)`. */
 const resultType = (results: OutlineSyntaxNode, index: number): OutlineSyntaxNode | null =>
   results.namedChildren.flatMap((r) => {
+    if (r && isTrivia(r)) return [];
     const type = r?.childForFieldName("type") ?? null;
     const names = r?.namedChildren.filter((c) => c && c.id !== type?.id && !isTrivia(c)) ?? [];
     return Array.from({ length: Math.max(1, names.length) }, () => type);
   })[index] ?? null;
-
-/** Whether the file also assigns to the name that `decl` declares. */
-const isAssignedElsewhere = (node: OutlineSyntaxNode, decl: OutlineSyntaxNode): boolean => {
-  if (/^assignment(?:_expression|_statement)?$/.test(node.type) && !isNodeWithin(decl, node)) {
-    const target = unwrapSingleLhs(node.childForFieldName("left"));
-    if (target?.text.trim() === decl.text.trim()) return true;
-  }
-  return node.namedChildren.some((c) => c !== null && isAssignedElsewhere(c, decl));
-};
 
 /** Of what type the variable `name` declared at `line` is, or what the function there returns. */
 export const findValueType = (
@@ -7328,9 +7415,9 @@ export const findValueType = (
       written?.type === "parameter_list" ? resultType(written, index) : written,
     );
   } else {
-    // Without a declared type, what is assigned to it later may be of another one.
-    const mayChange = !parent.childForFieldName("type") && isAssignedElsewhere(rootNode, decl);
-    type = mayChange ? null : extractReceiverTypeFromDeclNode(decl);
+    type = typeOfVariable(
+      (scopeTree && resolveWithScopeTree(scopeTree, decl)) ?? bindingOf(decl, rootNode),
+    );
   }
   return type && toValueType(type, isDeclaredElsewhere(type.node, rootNode, scopeTree));
 };
