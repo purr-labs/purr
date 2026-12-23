@@ -226,6 +226,17 @@ describe("the width hold", () => {
     expect(onScreen()).toBe(30);
   });
 
+  it("even a one-pixel scroll by something else is not undone", () => {
+    rewrap(440, 900);
+    hold.resized();
+    hold.onScroll();
+    scrollTop += 1;
+    hold.onScroll();
+    rewrap(480, 700);
+    hold.resized();
+    expect(onScreen()).toBe(9);
+  });
+
   it("a pane clamped at its bottom gets its line back with its width", () => {
     maxScroll = 700;
     rewrap(500, 800);

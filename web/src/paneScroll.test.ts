@@ -52,6 +52,10 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     writes: 1,
     scrolls: "the PR finder / command palette listbox, to keep the arrow-key row visible",
   },
+  "lib/widthHold.ts": {
+    writes: 1,
+    scrolls: "the Conversation pane, holding the reader's line while its width changes",
+  },
   "components/artifacts/ArtifactMarkdown.tsx": {
     writes: 1,
     scrolls: "the artifact reader's own scroller, putting the Markdown view back where it was",
