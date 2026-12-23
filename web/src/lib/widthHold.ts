@@ -8,12 +8,7 @@
 import { useEffect, useMemo, type RefObject } from "react";
 
 import { INITIAL_PLACE, isPaneScrollKey, step, type PlaceEvent } from "./readerPlace.ts";
-import {
-  captureTextAnchor,
-  LINE_TOP_TOLERANCE_PX,
-  textAnchorDrift,
-  type TextAnchor,
-} from "./textAnchor.ts";
+import { captureTextAnchor, holdsText, textAnchorDrift, type TextAnchor } from "./textAnchor.ts";
 import { LAYOUT_CORRECTION_MS, now as monotonicNow } from "./useReaderPlace.ts";
 
 /** A held character this close to its place has not moved (scroll positions round to half a pixel). */
@@ -79,7 +74,7 @@ export const createWidthHold = ({
     anchor !== null &&
     pane.scrollTop !== state.ownScrollTop &&
     !widthPending() &&
-    Math.abs(drift(pane, anchor) ?? 0) > LINE_TOP_TOLERANCE_PX;
+    Math.abs(drift(pane, anchor) ?? 0) > KEPT_PX;
 
   const captureNow = (): void => {
     const pane = visiblePane();
@@ -88,11 +83,12 @@ export const createWidthHold = ({
     // captured before it is the reader's.
     if (pane === null || document === null || widthPending()) return;
     // Still where it was (the pane moved to keep it there): the same character
-    // stays the reader's, not whichever starts the line at this width.
-    const moved = anchor === null ? null : drift(pane, anchor);
+    // stays the reader's, not whichever starts the line at this width. One that
+    // has left the document (an edited comment) is no longer what is read.
+    const moved = anchor !== null && holdsText(pane, anchor) ? drift(pane, anchor) : null;
     if (moved === null || Math.abs(moved) > KEPT_PX) anchor = capture(pane, document);
     width = pane.clientWidth;
-    if (anchor !== null) dispatch({ kind: "captured" });
+    dispatch({ kind: anchor === null ? "navigate" : "captured" });
   };
 
   const align = (): void => {
@@ -118,6 +114,9 @@ export const createWidthHold = ({
     state = next.state;
     if (next.command === "align") align();
     else if (next.command === "capture" && event.kind === "content-resized") captureNextFrame();
+    // The reader scrolled after the width changed but before it was handled:
+    // the line from before is theirs no longer, and handling it captures anew.
+    else if (next.command === "capture" && event.kind === "scroll" && widthPending()) forget();
     // An intent with no place yet has nothing to hold: the place is where the reader is now.
     else if (next.command === "capture" || next.command === "centre-focus") captureNow();
   };

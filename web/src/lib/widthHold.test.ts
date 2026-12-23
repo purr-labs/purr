@@ -18,6 +18,8 @@ let clock: number;
 let frames: (() => void)[];
 let captures: number;
 let hold: WidthHold;
+let nothingToHold: boolean;
+let firstWrites: number;
 
 const onScreen = (): number => line - scrollTop;
 const nextFrame = (): void => frames.splice(0).forEach((run) => run());
@@ -36,6 +38,7 @@ const rewrap = (width: number, to: number): void => {
 beforeEach(() => {
   pane = document.createElement("aside");
   const content = document.createElement("div");
+  content.append("one");
   pane.append(content);
   document.body.replaceChildren(pane);
   size = { width: 400, height: 600, content: 5000 };
@@ -46,6 +49,7 @@ beforeEach(() => {
   clock = 0;
   frames = [];
   captures = 0;
+  nothingToHold = false;
   Object.defineProperties(pane, {
     clientWidth: { get: () => size.width },
     clientHeight: { get: () => size.height },
@@ -63,14 +67,21 @@ beforeEach(() => {
     root: () => content,
     capture: () => {
       captures += 1;
-      return { text: null, fallbacks: [{ element: content, top: onScreen() }] };
+      if (nothingToHold) return null;
+      const node = document.createTreeWalker(content, NodeFilter.SHOW_TEXT).nextNode();
+      if (!(node instanceof Text)) throw new Error("the model has no text");
+      const top = onScreen();
+      return { text: { node, offset: 0, top }, fallbacks: [{ element: content, top: -400 }] };
     },
-    drift: (_pane, anchor: TextAnchor) => onScreen() - anchor.fallbacks[0]!.top,
+    // The document's own top never moves on screen here: only the text's does.
+    drift: (_pane, { text }: TextAnchor) =>
+      text !== null && pane.contains(text.node) ? onScreen() - text.top : 0,
     now: () => clock,
     schedule: (callback) => frames.push(callback),
   });
   hold.resized();
   nextFrame();
+  firstWrites = writes;
   writes = 0;
 });
 
@@ -92,7 +103,7 @@ describe("the width hold", () => {
   });
 
   it("the first measurement corrects nothing and opens no session", () => {
-    expect(writes).toBe(0);
+    expect(firstWrites).toBe(0);
     expect(hold.inSession()).toBe(false);
     expect(captures).toBe(1);
   });
@@ -160,6 +171,46 @@ describe("the width hold", () => {
     expect(captures).toBe(1);
     hold.resized();
     expect(onScreen()).toBe(10);
+  });
+
+  it("a reader who scrolls before a width change is handled is not pulled back", () => {
+    for (const width of [440, 480]) {
+      rewrap(width, 1400); // the second time, during the first one's session
+      readerScrolls(300);
+      writes = 0;
+      hold.resized();
+      expect(writes).toBe(0);
+      expect(scrollTop).toBe(300);
+      const at = onScreen();
+      rewrap(width + 10, 1700);
+      hold.resized();
+      expect(onScreen()).toBe(at);
+    }
+  });
+
+  it("text replaced while the reader rests is captured anew", () => {
+    pane.firstElementChild!.replaceChildren("two");
+    size.content += 40;
+    line = 1030;
+    hold.resized();
+    nextFrame();
+    expect(captures).toBe(2);
+    rewrap(440, 700);
+    hold.resized();
+    expect(onScreen()).toBe(30);
+  });
+
+  it("with nothing to hold, the next width change takes the place it finds", () => {
+    nothingToHold = true;
+    readerScrolls(1200);
+    nothingToHold = false;
+    line = 1240;
+    rewrap(440, 1240);
+    hold.resized();
+    expect(writes).toBe(0);
+    rewrap(480, 900);
+    hold.resized();
+    expect(onScreen()).toBe(40);
   });
 
   it("a scroll by something else during the hold is a new place", () => {
@@ -264,6 +315,36 @@ describe("the width hold and the pane's place keeper", () => {
     expect(writes).toBe(1);
   });
 
+  it.each(["keeper", "hold"])("showing a hidden pane corrects nothing, %s first", (first) => {
+    const { grow } = setup();
+    const report = (to: number): void => {
+      if (first === "keeper") grow(to);
+      hold.resized();
+      if (first === "hold") grow(to);
+    };
+    const { height } = size;
+    size.width = 0;
+    size.height = 0;
+    report(0);
+    size.width = 460;
+    size.height = height;
+    line = 700;
+    report(320);
+    expect(writes).toBe(0);
+    expect(hold.inSession()).toBe(false);
+  });
+
+  it.each(["keeper", "hold"])("the first measurement is no width change, %s first", (first) => {
+    hold = createWidthHold({ scroller: () => pane, root: () => null, schedule: () => 0 });
+    const { grow } = setup(); // the keeper's own first report comes before the hold's here
+    if (first === "hold") hold.resized();
+    line += 150;
+    grow(650); // ordinary growth above the reader stays the keeper's
+    if (first === "keeper") hold.resized();
+    expect(onScreen()).toBe(10);
+    expect(writes).toBe(1);
+  });
+
   it("growth above the reader is the keeper's again once the window has passed", () => {
     const { grow } = setup();
     rewrap(440, line);
@@ -280,9 +361,14 @@ describe("the width hold and the pane's place keeper", () => {
 });
 
 describe("useWidthHold", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
 
   it("watches the pane and its document, and any gesture in the pane ends the hold", () => {
+    // jsdom has no hit testing: the document element is what is there to hold.
+    Object.assign(document, { elementFromPoint: () => pane.firstElementChild });
     let resized: () => void = () => {};
     const observed: Element[] = [];
     vi.stubGlobal(

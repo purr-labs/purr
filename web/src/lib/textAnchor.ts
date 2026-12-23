@@ -20,7 +20,7 @@ export interface TextAnchor {
 }
 
 /** A line whose top is this close to the pane's top still counts as fully visible. */
-export const LINE_TOP_TOLERANCE_PX = 1;
+const LINE_TOP_TOLERANCE_PX = 1;
 /** How far below the pane's top a text line is looked for, and in what steps. */
 const PROBE_DEPTH_PX = 160;
 const PROBE_STEP_PX = 8;
@@ -71,6 +71,10 @@ export const captureTextAnchor = (pane: HTMLElement, root: Element): TextAnchor 
   };
 };
 
+/** Whether the held character itself is still in the pane, not only a fallback for it. */
+export const holdsText = (pane: HTMLElement, { text }: TextAnchor): boolean =>
+  text !== null && pane.contains(text.node) && text.offset < text.node.data.length;
+
 /**
  * How far the anchor is below where it was captured, in px; null when nothing
  * of it is in the document any more.
@@ -78,7 +82,7 @@ export const captureTextAnchor = (pane: HTMLElement, root: Element): TextAnchor 
 export const textAnchorDrift = (pane: HTMLElement, anchor: TextAnchor): number | null => {
   const paneTop = pane.getBoundingClientRect().top;
   const { text } = anchor;
-  if (text !== null && pane.contains(text.node) && text.offset < text.node.data.length) {
+  if (text !== null && holdsText(pane, anchor)) {
     return characterTop(text.node, text.offset) - paneTop - text.top;
   }
   const kept = anchor.fallbacks.find(({ element }) => pane.contains(element));
