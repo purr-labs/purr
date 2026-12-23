@@ -10454,6 +10454,249 @@
           ]
         }
       ]
+    },
+    "grammar-blood": {
+      "symbols": [
+        {
+          "id": "2:constant:LIMIT",
+          "kind": "constant",
+          "name": "LIMIT",
+          "startLine": 2,
+          "endLine": 2,
+          "headerEndLine": 2,
+          "standalone": true,
+          "moduleScope": true,
+          "modifiers": [
+            {
+              "startLine": 2,
+              "startColumn": 0,
+              "endLine": 2,
+              "endColumn": 3
+            }
+          ],
+          "children": []
+        },
+        {
+          "id": "3:class:Box",
+          "kind": "class",
+          "name": "Box",
+          "startLine": 3,
+          "endLine": 4,
+          "headerEndLine": 3,
+          "standalone": true,
+          "moduleScope": true,
+          "modifiers": [
+            {
+              "startLine": 4,
+              "startColumn": 0,
+              "endLine": 4,
+              "endColumn": 3
+            }
+          ],
+          "children": [
+            {
+              "id": "4:field:v",
+              "kind": "field",
+              "name": "v",
+              "startLine": 4,
+              "endLine": 4,
+              "headerEndLine": 4,
+              "standalone": true,
+              "moduleScope": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "5:enum:State",
+          "kind": "enum",
+          "name": "State",
+          "startLine": 5,
+          "endLine": 5,
+          "headerEndLine": 5,
+          "standalone": true,
+          "moduleScope": true,
+          "modifiers": [
+            {
+              "startLine": 5,
+              "startColumn": 0,
+              "endLine": 5,
+              "endColumn": 3
+            }
+          ],
+          "children": [
+            {
+              "id": "5:enumMember:Idle",
+              "kind": "enumMember",
+              "name": "Idle",
+              "startLine": 5,
+              "endLine": 5,
+              "headerEndLine": 5,
+              "standalone": true,
+              "moduleScope": false,
+              "children": []
+            },
+            {
+              "id": "5:enumMember:Busy",
+              "kind": "enumMember",
+              "name": "Busy",
+              "startLine": 5,
+              "endLine": 5,
+              "headerEndLine": 5,
+              "standalone": true,
+              "moduleScope": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "6:interface:Run",
+          "kind": "interface",
+          "name": "Run",
+          "startLine": 6,
+          "endLine": 6,
+          "headerEndLine": 6,
+          "standalone": true,
+          "moduleScope": true,
+          "modifiers": [
+            {
+              "startLine": 6,
+              "startColumn": 0,
+              "endLine": 6,
+              "endColumn": 3
+            }
+          ],
+          "children": [
+            {
+              "id": "6:method:step",
+              "kind": "method",
+              "name": "step",
+              "startLine": 6,
+              "endLine": 6,
+              "headerEndLine": 6,
+              "standalone": true,
+              "moduleScope": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "7:class:State",
+          "kind": "class",
+          "name": "State",
+          "startLine": 7,
+          "endLine": 7,
+          "headerEndLine": 7,
+          "standalone": true,
+          "moduleScope": true,
+          "children": [
+            {
+              "id": "7:method:step",
+              "kind": "method",
+              "name": "step",
+              "startLine": 7,
+              "endLine": 7,
+              "headerEndLine": 7,
+              "standalone": true,
+              "moduleScope": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "8:interface:Clock",
+          "kind": "interface",
+          "name": "Clock",
+          "startLine": 8,
+          "endLine": 8,
+          "headerEndLine": 8,
+          "standalone": true,
+          "moduleScope": true,
+          "modifiers": [
+            {
+              "startLine": 8,
+              "startColumn": 0,
+              "endLine": 8,
+              "endColumn": 3
+            }
+          ],
+          "children": [
+            {
+              "id": "8:method:now",
+              "kind": "method",
+              "name": "now",
+              "startLine": 8,
+              "endLine": 8,
+              "headerEndLine": 8,
+              "standalone": true,
+              "moduleScope": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "9:class:FixedClock",
+          "kind": "class",
+          "name": "FixedClock",
+          "startLine": 9,
+          "endLine": 9,
+          "headerEndLine": 9,
+          "standalone": true,
+          "moduleScope": true,
+          "modifiers": [
+            {
+              "startLine": 9,
+              "startColumn": 0,
+              "endLine": 9,
+              "endColumn": 3
+            }
+          ],
+          "children": [
+            {
+              "id": "9:method:now",
+              "kind": "method",
+              "name": "now",
+              "startLine": 9,
+              "endLine": 9,
+              "headerEndLine": 9,
+              "standalone": true,
+              "moduleScope": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "10:method:(Box) open",
+          "kind": "method",
+          "name": "(Box) open",
+          "bareName": "open",
+          "startLine": 10,
+          "endLine": 14,
+          "headerEndLine": 12,
+          "standalone": true,
+          "moduleScope": true,
+          "modifiers": [
+            {
+              "startLine": 10,
+              "startColumn": 0,
+              "endLine": 10,
+              "endColumn": 3
+            }
+          ],
+          "children": []
+        },
+        {
+          "id": "15:test:opens",
+          "kind": "test",
+          "name": "opens",
+          "startLine": 15,
+          "endLine": 16,
+          "headerEndLine": 15,
+          "standalone": true,
+          "moduleScope": true,
+          "children": []
+        }
+      ]
     }
   }
 }

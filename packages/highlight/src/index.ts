@@ -19,6 +19,7 @@ const LANGUAGES: Record<string, string> = {
   rb: "ruby",
   go: "go",
   rs: "rust",
+  blood: "blood",
   java: "java",
   kt: "kotlin",
   c: "c",

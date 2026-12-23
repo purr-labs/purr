@@ -462,6 +462,67 @@ void test("Python, Go, Rust, Java, Ruby, C#, Kotlin, Swift, PHP, C, C++, and Mar
     },
   ]);
 
+  // Blood
+  const blood = [
+    "namespace app.pool",
+    "pub struct Pool {",
+    "    size: u64",
+    "}",
+    "pub enum Mode { Fast, Safe }",
+    "pub service Clock {",
+    "    fn now() -> u64",
+    "}",
+    "pub layer FixedClock: Clock {",
+    "    let start = 1",
+    "    fn now() -> u64 { start }",
+    "}",
+    "pub fn Pool.grow(",
+    "    self: Pool,",
+    ") -> u64 {",
+    "    let local = 1",
+    "    local",
+    "}",
+    "pub fn app.pool.boot() {}",
+  ].join("\n");
+  assert.deepEqual(shape(await engine.extractOutline(blood, "blood")), [
+    {
+      id: "2:class:Pool",
+      kind: "class",
+      name: "Pool",
+      lines: [2, 2, 4],
+      children: [{ id: "3:field:size", kind: "field", name: "size", lines: [3, 3, 3] }],
+    },
+    {
+      id: "5:enum:Mode",
+      kind: "enum",
+      name: "Mode",
+      lines: [5, 5, 5],
+      children: [
+        { id: "5:enumMember:Fast", kind: "enumMember", name: "Fast", lines: [5, 5, 5] },
+        { id: "5:enumMember:Safe", kind: "enumMember", name: "Safe", lines: [5, 5, 5] },
+      ],
+    },
+    {
+      id: "6:interface:Clock",
+      kind: "interface",
+      name: "Clock",
+      lines: [6, 6, 8],
+      children: [{ id: "7:method:now", kind: "method", name: "now", lines: [7, 7, 7] }],
+    },
+    {
+      id: "9:class:FixedClock",
+      kind: "class",
+      name: "FixedClock",
+      lines: [9, 9, 12],
+      children: [
+        { id: "10:field:start", kind: "field", name: "start", lines: [10, 10, 10] },
+        { id: "11:method:now", kind: "method", name: "now", lines: [11, 11, 11] },
+      ],
+    },
+    { id: "13:method:(Pool) grow", kind: "method", name: "(Pool) grow", lines: [13, 15, 18] },
+    { id: "19:function:(pool) boot", kind: "function", name: "(pool) boot", lines: [19, 19, 19] },
+  ]);
+
   // Rust
   const rs = [
     "pub const MAX_POOL: usize = 8;",
@@ -2621,6 +2682,26 @@ void test("table-driven wrapper, standalone, and moduleScope guard across every 
       { code: "pub\nmod engine {}", expectedNames: ["engine"], expectedStartLine: 1 },
       { code: "impl Box {}", expectedNames: ["Box"], expectedStartLine: 1 },
       { code: "impl Runner for Box {}", expectedNames: ["Box"], expectedStartLine: 1 },
+    ],
+    blood: [
+      { code: "@inline\npub fn run() {}", expectedNames: ["run"], expectedStartLine: 1 },
+      { code: "pub\nfn Box.open() {}", expectedNames: ["(Box) open"], expectedStartLine: 1 },
+      {
+        code: "pub fn std.text.next<T>(s: T) {}",
+        expectedNames: ["(text) next"],
+        expectedStartLine: 1,
+      },
+      { code: "pub\nconst MAX: u64 = 1", expectedNames: ["MAX"], expectedStartLine: 1 },
+      { code: "@derive(Eq)\npub struct Box {}", expectedNames: ["Box"], expectedStartLine: 1 },
+      { code: "pub struct db.Row<T> {}", expectedNames: ["(db) Row"], expectedStartLine: 1 },
+      { code: "pub\nenum Mode { Fast }", expectedNames: ["Mode"], expectedStartLine: 1 },
+      { code: "pub\ntrait Runner {}", expectedNames: ["Runner"], expectedStartLine: 1 },
+      { code: "pub\ntype Id = u64", expectedNames: ["Id"], expectedStartLine: 1 },
+      { code: "pub\nservice Clock {}", expectedNames: ["Clock"], expectedStartLine: 1 },
+      { code: "pub\nlayer SysClock: Clock {}", expectedNames: ["SysClock"], expectedStartLine: 1 },
+      { code: "bundle App = { SysClock }", expectedNames: ["App"], expectedStartLine: 1 },
+      { code: "impl Runner for Box {}", expectedNames: ["Box"], expectedStartLine: 1 },
+      { code: 'test "adds" {\n}', expectedNames: ["adds"], expectedStartLine: 1 },
     ],
     java: [
       { code: "@Deprecated\npublic class Box {}", expectedNames: ["Box"], expectedStartLine: 1 },

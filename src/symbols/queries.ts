@@ -2,6 +2,7 @@ import "./scm.d.ts";
 import { grammarForLanguage, type GrammarId } from "../highlight/policy.ts";
 
 import bashQuery from "./queries/bash.scm" with { type: "text" };
+import bloodQuery from "./queries/blood.scm" with { type: "text" };
 import cQuery from "./queries/c.scm" with { type: "text" };
 import cppQuery from "./queries/cpp.scm" with { type: "text" };
 import csharpQuery from "./queries/csharp.scm" with { type: "text" };
@@ -31,6 +32,7 @@ import yamlQuery from "./queries/yaml.scm" with { type: "text" };
 
 export const OUTLINE_QUERIES: Record<GrammarId, string> = {
   bash: bashQuery,
+  blood: bloodQuery,
   c: cQuery,
   cpp: cppQuery,
   csharp: csharpQuery,

@@ -23,14 +23,14 @@ import {
  * Bumped whenever a query file (`src/symbols/queries/*.scm`) or extraction rule
  * in `src/symbols/{extract,identifiers,queries,scm.d}.ts` changes. Guarded by `test/outlineVersion.test.ts`.
  */
-export const OUTLINE_VERSION = "v21";
+export const OUTLINE_VERSION = "v22";
 
 /**
  * Expected SHA-256 hash of `src/symbols/{extract,identifiers,queries,scm.d}.ts` and
  * `src/symbols/queries/*.scm` (excluding this constant's own declaration line).
  */
 export const OUTLINE_SOURCE_HASH =
-  "d00dad404680167adfe24686c48ca03f8b2789523e2789691d000f75accd6254";
+  "9fb208358559f9ec600cab2b906dc5ee4703bc1abfd9f1df27a81cdd898664cb";
 
 export const MAX_OUTLINE_DEPTH = 8;
 export const MAX_OUTLINE_SYMBOLS = 5_000;

@@ -316,6 +316,23 @@ export const GOLDEN_SYNTHETIC_FIXTURES: readonly GoldenSyntheticFixture[] = [
     ].join("\n"),
   },
   {
+    id: "grammar-blood",
+    language: "blood",
+    code: [
+      "namespace app.pool",
+      "pub const LIMIT: u64 = 4",
+      "@derive(Eq)",
+      "pub struct Box<T> { v: T }",
+      "pub enum State { Idle, Busy(u64) }",
+      "pub trait Run { fn step(self: view Self) }",
+      "impl Run for State { fn step(self: view Self) {} }",
+      "pub service Clock { fn now() -> u64 }",
+      "pub layer FixedClock: Clock { fn now() -> u64 { 1 } }",
+      "pub fn Box.open<T>(\n  v: T,\n) -> Box<T> {\n  Box { v: v }\n}",
+      'test "opens" {\n}',
+    ].join("\n"),
+  },
+  {
     id: "grammar-java",
     language: "java",
     code: [

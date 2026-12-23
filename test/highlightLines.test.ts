@@ -44,7 +44,7 @@ void test("HIGHLIGHTER_VERSION embeds the installed web-tree-sitter version and 
       typeof wtsPkg.version === "string",
   );
   assert.equal(wtsPkg.version, "0.27.2");
-  assert.equal(HIGHLIGHTER_VERSION, `ts-${wtsPkg.version}-grammars-0.2.0-roles-4`);
+  assert.equal(HIGHLIGHTER_VERSION, `ts-${wtsPkg.version}-grammars-0.3.0-roles-4`);
 });
 
 void test("only src/highlightWorker.ts in src/ imports src/highlight/engine.ts, and @purr/highlight is pure", () => {
@@ -127,6 +127,7 @@ void test("languageFor knows C, C++, C#, Swift, PHP and the extra JS/TS/HTML/she
     ["lib.hpp", "cpp"],
     ["App.cs", "csharp"],
     ["View.swift", "swift"],
+    ["pool.blood", "blood"],
     ["index.php", "php-template"],
     ["eslint.config.cjs", "javascript"],
     ["vite.config.mts", "typescript"],
@@ -161,6 +162,7 @@ void test("languageForFence resolves fence info strings, extensions, and common 
     ["markdown", "markdown"],
     ["rs", "rust"],
     ["rust", "rust"],
+    ["blood", "blood"],
     ["go", "go"],
     ["golang", "go"],
     ["rb", "ruby"],

@@ -28,6 +28,12 @@ is done.
    grammar in `src/highlight/policy.ts` (`GRAMMAR_IDS`,
    `grammarForLanguage`).
 
+4. Check value-flow tracing on a small sample. `src/symbols/flow.ts` reads a
+   tree by node types shared across grammars. If the grammar names its
+   functions, calls and declarations differently, add it to
+   `FLOW_UNSUPPORTED_GRAMMARS` (`src/highlight/policy.ts`), so the panel says so
+   rather than showing a wrong trace.
+
 Done when: files in the language highlight, and the bundle tests
 (`test/desktopBundle.test.ts`) pass.
 

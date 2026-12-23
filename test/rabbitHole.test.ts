@@ -394,6 +394,37 @@ void test("Python: down & up across `self` methods, keyword arguments `fn(key=va
   assert.equal(callerEdge.targetLine, 10);
 });
 
+void test("Blood is not traced: the payload says so, and no engine query answers", async () => {
+  const source = "fn one(by: u64) -> u64 { by }\nfn two(by: u64) -> u64 { one(by) }\n";
+  const step = await runStep(makeMemoryDeps({ "a.blood": source, "a.go": "package main\n" }), {
+    path: "a.blood",
+    line: 1,
+    column: 7,
+    direction: "down",
+  });
+  assert.equal(step.unsupportedLanguage, true);
+  assert.equal(step.binding.name, "by");
+  assert.deepEqual(step.appearances, []);
+
+  for (const query of [
+    { mode: "slice", line: 1, column: 7 },
+    { mode: "callsites", targetName: "one" },
+    { mode: "returns", line: 1 },
+  ] as const) {
+    assert.equal(await sharedEngine.flow(source, "blood", query), null, query.mode);
+  }
+
+  // A supported language with nothing at the cursor is an ordinary empty trace.
+  const empty = await runStep(makeMemoryDeps({ "a.go": "package main\n\n" }), {
+    path: "a.go",
+    line: 2,
+    column: 0,
+    direction: "down",
+  });
+  assert.deepEqual(empty.appearances, []);
+  assert.equal(empty.unsupportedLanguage, undefined);
+});
+
 void test("Go & Rust: language-agnostic down & up value flow", async () => {
   const files: Record<string, string> = {
     "server.go": [

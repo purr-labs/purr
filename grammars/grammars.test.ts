@@ -46,10 +46,10 @@ const expectAsyncThrow = async (fn: () => Promise<unknown>, pattern: RegExp): Pr
 describe("grammars manifest", () => {
   const manifest = parseManifestJson(readFileSync(MANIFEST_PATH, "utf8"));
 
-  test("pins 30 grammars and 28 source repositories to 40-char commit SHAs", () => {
+  test("pins 31 grammars and 29 source repositories to 40-char commit SHAs", () => {
     const grammarEntries = Object.values(manifest.grammars);
-    expect(grammarEntries.length).toBe(30);
-    expect(manifest.sources.length).toBe(28);
+    expect(grammarEntries.length).toBe(31);
+    expect(manifest.sources.length).toBe(29);
 
     const sourceByLicensePath = new Map(manifest.sources.map((s) => [s.bundledLicensePath, s]));
 
@@ -70,7 +70,7 @@ describe("grammars manifest", () => {
     }
   });
 
-  test("computeExpectedOutputFiles returns the exact full 30-grammar output set without package.json", () => {
+  test("computeExpectedOutputFiles returns the exact full 31-grammar output set without package.json", () => {
     const expected = computeExpectedOutputFiles(manifest, null);
     expect(expected.has("package.json")).toBe(false);
     expect(expected.has("manifest.json")).toBe(true);

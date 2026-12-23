@@ -3865,6 +3865,8 @@ const RabbitHoleExplorerBody = ({
                     </Button>
                   </div>
                 </>
+              ) : rootPayload?.unsupportedLanguage ? (
+                <span>Tracing isn’t supported for this language yet.</span>
               ) : (
                 <span>No appearances found for {headerSymbol} in this scope.</span>
               )}

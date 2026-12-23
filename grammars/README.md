@@ -1,6 +1,6 @@
 # Purr Tree-Sitter Grammars
 
-Reproducible build pipeline for Purr's 30 tree-sitter `.wasm` grammars and `.scm` highlight/injection queries for `web-tree-sitter@0.27.2` (ABI versions 13–15).
+Reproducible build pipeline for Purr's 31 tree-sitter `.wasm` grammars and `.scm` highlight/injection queries for `web-tree-sitter@0.27.2` (ABI versions 13–15).
 
 Every grammar and query source is cloned at an exact 40-character git commit SHA from its upstream repository and compiled inside an offline (`--network none`) Docker container (defined in `grammars/Dockerfile` and invoked by content-addressed `sha256:...` digest) with SHA-256-verified toolchains (`tree-sitter` CLI `0.27.2`, `wasi-sdk` `34.0`, `binaryen` `version_133`).
 
@@ -19,7 +19,7 @@ Building produces the grammar artifacts in `grammars/dist/` (or `--out <dir>`):
 ## Build & Verify
 
 ```bash
-# Build all 30 grammars and run build-time verification into grammars/dist
+# Build all 31 grammars and run build-time verification into grammars/dist
 # (also `bun run build:grammars` from the repository root)
 bun grammars/build.ts
 

@@ -49,6 +49,7 @@ import {
   type ScopeTree,
 } from "../symbols/scopes.ts";
 import {
+  flowUnsupportedForLanguage,
   grammarForLanguage,
   MAX_HIGHLIGHT_CHARS,
   MAX_HIGHLIGHT_LINE,
@@ -1362,6 +1363,7 @@ export const createEngine = ({
       query: HighlightFlowEngineQuery,
     ): Promise<HighlightFlowEngineResult | null> => {
       if (!language || text.length > MAX_HIGHLIGHT_CHARS) return null;
+      if (flowUnsupportedForLanguage(language)) return null;
       const grammarId = grammarForLanguage(language);
       if (!grammarId || grammarId === "markdown_inline") {
         return null;

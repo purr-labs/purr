@@ -298,7 +298,7 @@ void test("per-grammar node-type rules in GRAMMAR_CAPTURE_RULES do not apply to 
   assert.equal(mdWithMdFence[3], '<span class="hl-quote">&gt; Quoted text</span>');
 });
 
-void test("every capture name across all 30 highlight queries is mapped to a role or explicitly unstyled", async () => {
+void test("every capture name across all 31 highlight queries is mapped to a role or explicitly unstyled", async () => {
   await Parser.init();
   const intentionallyUnstyled = new Set([
     "_class",
@@ -573,6 +573,21 @@ const GOLDEN_SNIPPETS: Record<
         /<span class="hl-keyword">type<\/span> <span class="hl-type">Config<\/span> <span class="hl-keyword">struct<\/span>/,
       ],
       [3, /<span class="hl-keyword">func<\/span> <span class="hl-fn">main<\/span>/],
+    ],
+  },
+  blood: {
+    code: "/// A mode.\npub enum Mode { Fast }\npub fn Mode.cost(self, n: u32) -> u32 needs { Clock } { self.base(n) + 16 }\n",
+    expected: [
+      [0, /<span class="hl-comment">\/\/\/ A mode\.<\/span>/],
+      [
+        1,
+        /<span class="hl-keyword">pub<\/span> <span class="hl-keyword">enum<\/span> .*<span class="hl-type">Fast<\/span>/,
+      ],
+      [2, /<span class="hl-fn">cost<\/span>/],
+      [2, /<span class="hl-keyword">needs<\/span>/],
+      [2, /<span class="hl-builtin">u32<\/span>/],
+      [2, /<span class="hl-builtin">self<\/span>\.<span class="hl-fn">base<\/span>/],
+      [2, /<span class="hl-attr">16<\/span>/],
     ],
   },
   rust: {
@@ -1245,6 +1260,10 @@ void test("determinism: fresh engine and pre-warmed engine produce identical out
     "pub fn check(flag: bool) -> u32 { if flag { 1 } else { 0 } }",
     "```",
     "",
+    "```blood",
+    "pub fn probe() needs { Clock } {}",
+    "```",
+    "",
   ].join("\n");
 
   const runtimeWasm = fileURLToPath(import.meta.resolve("web-tree-sitter/web-tree-sitter.wasm"));
@@ -1280,6 +1299,10 @@ void test("determinism: fresh engine and pre-warmed engine produce identical out
   assert.match(
     joined,
     /<span class="hl-keyword">pub<\/span> <span class="hl-keyword">fn<\/span> <span class="hl-fn">check<\/span>/,
+  );
+  assert.match(
+    joined,
+    /<span class="hl-fn">probe<\/span>\(\) <span class="hl-keyword">needs<\/span>/,
   );
 });
 

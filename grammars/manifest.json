@@ -252,6 +252,14 @@
       "license": "MIT",
       "licenseFile": "LICENSE",
       "bundledLicensePath": "LICENSES/bkegley__tree-sitter-graphql.LICENSE"
+    },
+    {
+      "id": "anomalyco/tree-sitter-blood",
+      "repo": "https://github.com/anomalyco/tree-sitter-blood",
+      "commit": "53868306130cb4039580b2d12bf9d57684f93ab8",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/anomalyco__tree-sitter-blood.LICENSE"
     }
   ],
   "grammars": {
@@ -1322,6 +1330,50 @@
       ],
       "injections": [],
       "notes": "Covers operations, fragments, fields, arguments, directives, types, scalars, and comments."
+    },
+    "blood": {
+      "id": "blood",
+      "purrNames": ["blood"],
+      "repo": "https://github.com/anomalyco/tree-sitter-blood",
+      "commit": "53868306130cb4039580b2d12bf9d57684f93ab8",
+      "pinnedRef": "v0.1.0 sync (HEAD of main)",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/anomalyco__tree-sitter-blood.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/anomalyco/tree-sitter-blood",
+          "commit": "53868306130cb4039580b2d12bf9d57684f93ab8",
+          "refDescription": "v0.1.0 sync (HEAD of main)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/anomalyco__tree-sitter-blood.LICENSE",
+          "replacements": [
+            {
+              "from": "(fn_item name: [(identifier) (raw_identifier)] @function)",
+              "to": "(fn_item [(identifier) (raw_identifier)] @function . [(type_parameters) (parameters)])",
+              "reason": "In a dotted name (`fn Pool.grow`), highlight the function's own name, not the first segment."
+            },
+            {
+              "from": "(member_expr property: [(identifier) (raw_identifier)] @property)\n",
+              "to": "",
+              "reason": "Moved before the call patterns (next replacement): the later pattern wins."
+            },
+            {
+              "from": ";;; Functions\n",
+              "to": ";;; Functions\n(member_expr property: [(identifier) (raw_identifier)] @property)\n",
+              "reason": "Keep @property ahead of @function.call, so a method call is highlighted as a function."
+            }
+          ]
+        }
+      ],
+      "injections": [],
+      "notes": "Official grammar, generated from editors/tree-sitter in anomalyco/blood. Covers items, types, effect clauses, attributes, interpolated strings, and comments. The language is pre-1.0, so expect to move the pin."
     }
   }
 }

@@ -642,6 +642,20 @@ describe("RabbitHole M3+M4 UI", () => {
     expect(items[4]?.textContent).toContain('"synced"');
   });
 
+  it("says a language is not traced instead of reporting no appearances", () => {
+    queryClient.setQueryData(rabbitHoleKey(fixtureRef, "unbound", ROOT_PARAMS), {
+      ...ROOT_PAYLOAD,
+      language: "blood",
+      appearances: [],
+      initialAppearanceIndex: 0,
+      unsupportedLanguage: true,
+    } satisfies RabbitHolePayload);
+    openRabbitHole(BASE_SEED);
+    renderTree(<RabbitHoleDock />);
+    expect(screen.getByText("Tracing isn’t supported for this language yet.")).toBeTruthy();
+    expect(screen.queryByText(/No appearances found/)).toBeNull();
+  });
+
   it("preserves appearance order when toggling Down | Up (Zero-Drift Invariant R4) and flips expandable chevrons", () => {
     openRabbitHole(BASE_SEED);
     const { container } = renderTree(<RabbitHoleDock />);
