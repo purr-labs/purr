@@ -3,7 +3,7 @@
 // part of the conversation document is a block, the per-PR scroll restore
 // and footnote jumps go through the keeper, and where the engine anchors
 // natively (Chrome) the keeper watches nothing, so no change is corrected
-// twice.
+// twice. The pane's width hold (lib/widthHold.ts) has its own tests.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -30,6 +30,7 @@ import { WebOriginContext } from "../queries/auth.ts";
 import { PrRevisionProvider } from "./PrRevisionProvider.tsx";
 
 const keeperCalls = vi.hoisted(() => ({
+  inSession: null as (() => boolean) | null,
   scrolls: [] as string[],
   revealed: [] as Element[],
   registered: new Map<Element, PlaceBlockOptions>(),
@@ -41,6 +42,7 @@ vi.mock("../lib/placeKeeper.ts", async (importOriginal) => {
     ...actual,
     createPlaceKeeper: (options: Parameters<typeof actual.createPlaceKeeper>[0]) => {
       const keeper = actual.createPlaceKeeper(options);
+      keeperCalls.inSession = options.inSession;
       return {
         ...keeper,
         register: (element: Element, block: PlaceBlockOptions) => {
@@ -60,6 +62,36 @@ vi.mock("../lib/placeKeeper.ts", async (importOriginal) => {
           keeper.revealInPane(element, reveal);
         },
       };
+    },
+  };
+});
+
+const holdCalls = vi.hoisted(() => ({ names: [] as string[], inSession: false }));
+
+vi.mock("../lib/widthHold.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/widthHold.ts")>();
+  const recording =
+    (name: string, run: () => void): (() => void) =>
+    () => {
+      holdCalls.names.push(name);
+      run();
+    };
+  const wrapped = new WeakMap<object, ReturnType<typeof actual.useWidthHold>>();
+  return {
+    ...actual,
+    useWidthHold: (...args: Parameters<typeof actual.useWidthHold>) => {
+      const hold = actual.useWidthHold(...args);
+      const known = wrapped.get(hold);
+      if (known) return known;
+      const recorded = {
+        ...hold,
+        inSession: () => holdCalls.inSession || hold.inSession(),
+        onScroll: recording("scroll", hold.onScroll),
+        navigate: recording("navigate", hold.navigate),
+        release: recording("release", hold.release),
+      };
+      wrapped.set(hold, recorded);
+      return recorded;
     },
   };
 });
@@ -132,6 +164,8 @@ describe("ConversationPane and its place keeper", () => {
     keeperCalls.revealed.length = 0;
     keeperCalls.registered.clear();
     observed.clear();
+    holdCalls.names.length = 0;
+    holdCalls.inSession = false;
   });
 
   afterEach(() => {
@@ -202,6 +236,8 @@ describe("ConversationPane and its place keeper", () => {
     fireEvent.click(reference);
     expect(keeperCalls.revealed).toHaveLength(1);
     expect(keeperCalls.revealed[0]?.id).toBeTruthy();
+    // A width change just before must not pull the reader back from the note.
+    expect(holdCalls.names.at(-1)).toBe("release");
   });
 
   it("watches every block where the engine has no scroll anchoring", () => {
@@ -212,10 +248,34 @@ describe("ConversationPane and its place keeper", () => {
     for (const part of found) expect(observed.has(part)).toBe(true);
   });
 
-  it("watches nothing where the engine anchors natively", () => {
+  it("the keeper watches nothing where the engine anchors natively", () => {
     stubAnchoring(true);
     const { container } = renderPane(conversationReview());
     expect(parts(container).length).toBeGreaterThan(0);
-    expect(observed.size).toBe(0);
+    // Only the width hold's: the pane and its document.
+    expect([...observed]).toEqual([
+      container.querySelector("[data-conversation-pane]"),
+      container.querySelector("[data-overview]"),
+    ]);
+  });
+
+  it("the keeper stands aside while the width hold has the line", () => {
+    renderPane(conversationReview());
+    expect(keeperCalls.inSession?.()).toBe(false);
+    holdCalls.inSession = true;
+    expect(keeperCalls.inSession?.()).toBe(true);
+  });
+
+  it("the width hold hears every scroll, and of another PR's conversation", () => {
+    const { container } = renderPane(conversationReview());
+    const pane = container.querySelector<HTMLElement>("[data-conversation-pane]");
+    if (!pane) throw new Error("no Conversation pane");
+    holdCalls.names.length = 0;
+    fireEvent.scroll(pane);
+    expect(holdCalls.names).toEqual(["scroll"]);
+    const pr = useUi.getState().pr;
+    if (!pr) throw new Error("the fixture has no PR");
+    act(() => useUi.setState({ pr: { ...pr, locator: `${pr.locator}-other` } }));
+    expect(holdCalls.names).toContain("navigate");
   });
 });

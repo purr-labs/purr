@@ -92,6 +92,7 @@ import { conversationDraftKey, toast, toggleConversation, useUi } from "../store
 import { withShortcut } from "../lib/shortcuts.ts";
 import { sessionHasCommit } from "../lib/scope.ts";
 import { createBlockHeights } from "../lib/blockHeights.ts";
+import { useWidthHold } from "../lib/widthHold.ts";
 import { createPlaceKeeper, PlaceDiv, PlaceKeeperContext } from "../lib/placeKeeper.ts";
 
 const conversationRecipe = sva({
@@ -1515,18 +1516,25 @@ export const ConversationPane = ({
   const paneClasses = conversationRecipe({ inInspector });
   // The pane's place keeper: content changing height above the reader (the
   // artifacts card arriving, an image loading, a comment growing) is
-  // corrected before paint on engines without scroll anchoring. The pane has
-  // no reader-place sessions, and no block records a height.
-  const placeKeeper = useMemo(
-    () =>
-      createPlaceKeeper({
-        scroller: () => own.current,
-        inSession: () => false,
-        heights: createBlockHeights(),
-        observeResize: anchorsNatively() ? () => null : undefined,
-      }),
-    [],
-  );
+  // corrected before paint on engines without scroll anchoring. It stands
+  // aside while the width hold has the reader's line, and a jump it makes ends
+  // that hold. No block records a height.
+  const hold = useWidthHold(own, "[data-overview]", useSession().data !== undefined);
+  const placeKeeper = useMemo(() => {
+    const keeper = createPlaceKeeper({
+      scroller: () => own.current,
+      inSession: hold.inSession,
+      heights: createBlockHeights(),
+      observeResize: anchorsNatively() ? () => null : undefined,
+    });
+    return {
+      ...keeper,
+      revealInPane: (element: Element, options?: ScrollIntoViewOptions): void => {
+        hold.release();
+        keeper.revealInPane(element, options);
+      },
+    };
+  }, [hold]);
   // One element, two consumers: this component restores its scroll, and App's
   // resize handle measures its rect.
   const attach = (node: HTMLElement | null): void => {
@@ -1536,7 +1544,8 @@ export const ConversationPane = ({
   useEffect(() => {
     // Through the keeper, so the restore is a move it has seen, not a drift.
     placeKeeper.scrollPaneTo(scrollMemory.get(key) ?? 0);
-  }, [key, placeKeeper]);
+    hold.navigate();
+  }, [key, placeKeeper, hold]);
   return (
     <aside
       data-conversation-pane=""
@@ -1545,7 +1554,10 @@ export const ConversationPane = ({
       tabIndex={-1}
       ref={attach}
       style={width === undefined ? undefined : { width: `${width}px` }}
-      onScroll={(event) => scrollMemory.set(key, event.currentTarget.scrollTop)}
+      onScroll={(event) => {
+        scrollMemory.set(key, event.currentTarget.scrollTop);
+        hold.onScroll();
+      }}
     >
       <div data-conversation-head="" className={paneClasses.head}>
         <strong>Conversation</strong>
