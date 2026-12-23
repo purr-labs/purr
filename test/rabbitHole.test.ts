@@ -6077,6 +6077,9 @@ void test("Python's names are looked up from where they are evaluated", async ()
   for (const line of [
     "    def f(self, x=c.fetch(SEED)): pass",
     "    def f(self, x: int = c.fetch(SEED)): pass",
+    "    def f(self, x: c.fetch(SEED)): pass",
+    "    def f(self) -> c.fetch(SEED): pass",
+    "    class D(c.fetch(SEED)): pass",
     "    f = lambda x=c.fetch(SEED): x",
     "    xs = [x for x in c.fetch(SEED)]",
     "    @c.fetch(SEED)\n    def f(self): pass",
@@ -6087,14 +6090,54 @@ void test("Python's names are looked up from where they are evaluated", async ()
   const before = "class Client:\n    def fetch(self, id): pass\nseed = 1\nc = Client()\nclass C:\n";
   const own = { "a.py": `${before}    def c(self, x=c.fetch(§seed)): pass\n` };
   assert.deepEqual(await calledFrom(own), ["id exact"]);
+  // A default runs in the class, and so does what its comprehension goes through.
+  const nested = "    def f(self, xs=[n for n in c.fetch(SEED)]): pass";
+  assert.deepEqual(await inClass(nested), ["id exact"]);
   // In a function, which doesn't see the class's names.
   for (const line of [
     "    def f(self): c.fetch(SEED)",
     "    f = lambda x: c.fetch(SEED)",
     "    xs = [c.fetch(SEED) for x in y]",
+    "    xs = [x for z in y for x in c.fetch(SEED)]",
   ]) {
     assert.deepEqual(await inClass(line), ["zz exact"], line);
   }
+});
+
+void test("a function or comprehension inside an expression keeps its own names", async () => {
+  const py = "def sink(arg): pass\n";
+  for (const body of [
+    "    return [n for n in sorted(items, key=lambda item: sink(§item))]\n",
+    "    return [n for n in (sink(§item) for item in items)]\n",
+    "    def f(a=lambda item: sink(§item)): pass\n",
+    "    @deco(lambda item: sink(§item))\n    def f(): pass\n",
+  ]) {
+    const plain = `${py}def run(item, items):\n${body.replace("§", "")}run(99, [])\n`;
+    await assertTraces("a.py", plain, [
+      ["down", "def run(§item, items)", []],
+      ["up", "sink(§item)", []],
+      ["down", "sink(§item)", ["call 1 arg"]],
+    ]);
+  }
+  const ts = "function sink(arg: number) {}\n";
+  for (const body of [
+    "@dec(item => sink(§item)) class M {}",
+    "class M { @dec(item => sink(§item)) m() {} }",
+    "class M { [[1].map(item => sink(§item))[0]]() {} }",
+  ]) {
+    const plain = `${ts}function run(item: number) {\n  ${body.replace("§", "")}\n}\nrun(99);\n`;
+    await assertTraces("a.ts", plain, [
+      ["down", "function run(§item: number)", []],
+      ["up", "sink(§item)", []],
+      ["down", "sink(§item)", ["call 1 arg"]],
+    ]);
+  }
+  // A parameter's decorator runs outside of the method.
+  const inject = `${ts}function run(item: number) {\n  class M { constructor(@dec(sink(item)) item: string) {} }\n}\nrun(99);\n`;
+  await assertTraces("a.ts", inject, [
+    ["down", "function run(§item: number)", ["call 1 arg"]],
+    ["up", "sink(§item)", ["caller 5 99"]],
+  ]);
 });
 
 void test("a Python name's uses are those of the variable it is", async () => {
