@@ -72,6 +72,11 @@ const ALL_PATTERN_CONTAINER_TYPES: Readonly<Record<string, true>> = {
   splat_pattern: true,
 };
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: node types
+const PYTHON_FUNCTION_TYPES = new Set(["function_definition", "lambda"]);
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: node types
+const PYTHON_DEFINITION_TYPES = new Set(["function_definition", "class_definition"]);
+
 const parentOf = (
   node: OutlineSyntaxNode,
   parentById?: ReadonlyMap<number, OutlineSyntaxNode>,
@@ -339,7 +344,25 @@ export interface ImportBindingMetadata {
 
 /** What an import names: `pkg.prod` for both `import pkg.prod as p` and `from pkg import prod`. */
 export const importedPath = ({ source, imported }: ImportBindingMetadata): string =>
-  imported === "*" ? source : `${source}.${imported}`;
+  imported === "*" ? source : `${source}${source.endsWith(".") ? "" : "."}${imported}`;
+
+/** `.prod.connect` for `pkg.prod.connect`; as far as only names are written, so `.a` for `x.a[i].b`. */
+export const memberPath = (node: OutlineSyntaxNode): string => {
+  const read = (n: OutlineSyntaxNode | null): { path: string; isWhole: boolean } => {
+    const inner = unwrapSyntaxExpression(n);
+    const member = inner?.childForFieldName("attribute") ?? inner?.childForFieldName("property");
+    const object = inner?.childForFieldName("object");
+    if (inner && object && member) {
+      const { path, isWhole } = read(object);
+      // What `prod.__dict__` holds are the members of `prod`.
+      if (member.text === "__dict__") return { path, isWhole: false };
+      return isWhole ? { path: `${path}.${member.text.trim()}`, isWhole } : { path, isWhole };
+    }
+    const first = inner?.namedChildren[0];
+    return first ? { path: read(first).path, isWhole: false } : { path: "", isWhole: true };
+  };
+  return read(node).path;
+};
 
 export interface ScopeDefinitionEntry {
   readonly name: string;
@@ -370,6 +393,23 @@ export interface ScopeNode {
   readonly implicitNames: ReadonlySet<string>;
 }
 
+const isPythonClass = ({ syntaxNode }: ScopeNode, { grammar }: ScopeTree): boolean =>
+  grammar.receiverStrategy === "python" && syntaxNode.type === "class_definition";
+
+/** Where to look for `name` next if `scope` doesn't define it. */
+export const scopeAround = (
+  scope: ScopeNode,
+  name: string,
+  scopeTree: ScopeTree,
+): ScopeNode | null => {
+  const { rootScope } = scopeTree;
+  if (scope.outerNames.get(name) === "global" && scope !== rootScope) return rootScope;
+  let outer = scope.parent;
+  // What a Python class defines isn't seen by the functions in it.
+  while (outer && isPythonClass(outer, scopeTree)) outer = outer.parent;
+  return outer;
+};
+
 export interface UncapturedStructuralBinding {
   readonly name: string | null;
   readonly nodeScopeId: number;
@@ -386,8 +426,8 @@ export interface ScopeTree {
   readonly uncapturedStructuralBindings: readonly UncapturedStructuralBinding[];
   readonly declarationCounts: ReadonlyMap<string, number>;
   readonly mutatedModuleRoots: ReadonlySet<string>;
-  /** The imported modules that the file assigns to members of, whatever it calls them. */
-  readonly mutatedModules: ReadonlySet<string>;
+  /** The members of imported modules that the file assigns to, and where it first does. */
+  readonly mutatedMembers: ReadonlyMap<string, number>;
   readonly globalScopeChangedNames: ReadonlySet<string>;
   readonly hasFileWideBan: boolean;
   readonly hasDecodeError: boolean;
@@ -1102,7 +1142,7 @@ export const buildScopeTree = (
   const declarationCounts = new Map<string, number>();
   const countedDeclNodeIds = new Set<number>();
   const mutatedModuleRoots = new Set<string>();
-  const mutatedModules = new Set<string>();
+  const mutatedMembers = new Map<string, number>();
   const globalScopeChangedNames = new Set<string>();
   const uncapturedStructuralBindings: UncapturedStructuralBinding[] = [];
 
@@ -1150,7 +1190,10 @@ export const buildScopeTree = (
       if (memberRoot) {
         const targetScope = findNearestValueBindingScope(scope, memberRoot);
         for (const { importMeta } of targetScope.definitions.get(memberRoot) ?? []) {
-          if (importMeta) mutatedModules.add(importedPath(importMeta));
+          if (!importMeta) continue;
+          const path = importedPath(importMeta) + memberPath(target);
+          const known = mutatedMembers.get(path) ?? Infinity;
+          mutatedMembers.set(path, Math.min(known, target.startIndex));
         }
         if (targetScope === rootScope) {
           mutatedModuleRoots.add(memberRoot);
@@ -1352,7 +1395,7 @@ export const buildScopeTree = (
     uncapturedStructuralBindings,
     declarationCounts,
     mutatedModuleRoots,
-    mutatedModules,
+    mutatedMembers,
     globalScopeChangedNames,
     hasFileWideBan,
     hasDecodeError,
@@ -1388,153 +1431,110 @@ const findDeepestTokenAt = (
   return cur;
 };
 
-const findDecoratorOrComputedOuterBoundary = (
+/** Whether `node` is a decorator or a computed key, which run before the class they are in exists. */
+const runsBeforeItsClass = (
   node: OutlineSyntaxNode,
   grammar: ScopeGrammarTable,
-  parentById?: ReadonlyMap<number, OutlineSyntaxNode>,
-): OutlineSyntaxNode | null => {
-  const {
-    decoratorTypes,
-    computedPropertyTypes,
-    classBodyMemberTypes,
-    signatureMemberTypes,
-    classContainerTypes,
-  } = grammar.decoratorBoundaries;
-
-  let cur: OutlineSyntaxNode | null = parentOf(node, parentById);
-  let triggerNode: OutlineSyntaxNode | null = null;
-
-  while (cur) {
-    if (decoratorTypes.has(cur.type)) {
-      triggerNode = cur;
-    } else if (computedPropertyTypes.has(cur.type)) {
-      const p = parentOf(cur, parentById);
-      const pType = p?.type;
-      const gpType = p ? parentOf(p, parentById)?.type : undefined;
-      if (pType !== undefined && classBodyMemberTypes.has(pType) && gpType === "class_body") {
-        triggerNode = cur;
-      } else if (pType !== undefined && signatureMemberTypes.has(pType)) {
-        triggerNode = cur;
-      }
-    }
-    cur = parentOf(cur, parentById);
-  }
-
-  if (!triggerNode) return null;
-
-  let anc: OutlineSyntaxNode | null = parentOf(triggerNode, parentById);
-  while (anc) {
-    if (classContainerTypes.has(anc.type)) {
-      return anc;
-    }
-    anc = parentOf(anc, parentById);
-  }
-  return triggerNode;
+  parentById: ReadonlyMap<number, OutlineSyntaxNode>,
+): boolean => {
+  const { decoratorTypes, computedPropertyTypes, classBodyMemberTypes, signatureMemberTypes } =
+    grammar.decoratorBoundaries;
+  if (decoratorTypes.has(node.type)) return true;
+  const member = computedPropertyTypes.has(node.type) ? parentOf(node, parentById) : null;
+  if (!member) return false;
+  return (
+    (signatureMemberTypes.has(member.type) || classBodyMemberTypes.has(member.type)) &&
+    parentOf(member, parentById)?.type === "class_body"
+  );
 };
 
-const resolveLookupAnchorNode = (
-  refNode: OutlineSyntaxNode,
+/** The node around `node` in which it is evaluated: for a parameter's default, the one around its function. */
+const evaluatedIn = (
+  node: OutlineSyntaxNode,
   grammar: ScopeGrammarTable,
-  parentById?: ReadonlyMap<number, OutlineSyntaxNode>,
-): OutlineSyntaxNode => {
-  if (grammar.receiverStrategy === "python") {
-    let cur: OutlineSyntaxNode | null = refNode;
-    while (cur) {
-      const p = parentOf(cur, parentById);
-      if (!p) break;
-      if (grammar.decoratorBoundaries.decoratorTypes.has(p.type)) {
-        const decDef = parentOf(p, parentById);
-        const decParent = decDef ? parentOf(decDef, parentById) : null;
-        if (decDef?.type === "decorated_definition" && decParent) {
-          return decParent;
-        }
-      }
-      if (
-        (p.type === "default_parameter" || p.type === "typed_default_parameter") &&
-        isNodeWithin(refNode, p.childForFieldName("value"), parentById)
-      ) {
-        let fnAnc: OutlineSyntaxNode | null = parentOf(p, parentById);
-        while (fnAnc && fnAnc.type !== "function_definition" && fnAnc.type !== "lambda") {
-          fnAnc = parentOf(fnAnc, parentById);
-        }
-        const fnParent = fnAnc ? parentOf(fnAnc, parentById) : null;
-        if (fnParent) {
-          return fnParent;
-        }
-      }
-      if (
-        ((p.type === "typed_parameter" || p.type === "typed_default_parameter") &&
-          isNodeWithin(refNode, p.childForFieldName("type"), parentById)) ||
-        (p.type === "function_definition" &&
-          isNodeWithin(refNode, p.childForFieldName("return_type"), parentById))
-      ) {
-        let fnAnc: OutlineSyntaxNode | null = p;
-        while (fnAnc && fnAnc.type !== "function_definition") {
-          fnAnc = parentOf(fnAnc, parentById);
-        }
-        if (fnAnc) {
-          const typeParams = fnAnc.childForFieldName("type_parameters");
-          if (typeParams) {
-            return fnAnc;
-          }
-          const fnParent = parentOf(fnAnc, parentById);
-          if (fnParent) return fnParent;
-        }
-      }
-      if (
-        p.type === "class_definition" &&
-        isNodeWithin(refNode, p.childForFieldName("superclasses"), parentById)
-      ) {
-        const typeParams = p.childForFieldName("type_parameters");
-        if (typeParams) {
-          return p;
-        }
-        const pParent = parentOf(p, parentById);
-        if (pParent) return pParent;
-      }
-      if (
-        p.type === "for_in_clause" &&
-        isNodeWithin(refNode, p.childForFieldName("right"), parentById)
-      ) {
-        const pParent = parentOf(p, parentById);
-        if (pParent && grammar.comprehensionScopeTypes.has(pParent.type)) {
-          let comp: OutlineSyntaxNode = pParent;
-          while (true) {
-            const cp = parentOf(comp, parentById);
-            const cpp = cp ? parentOf(cp, parentById) : null;
-            if (
-              cp?.type === "for_in_clause" &&
-              isNodeWithin(comp, cp.childForFieldName("right"), parentById) &&
-              cpp &&
-              grammar.comprehensionScopeTypes.has(cpp.type) &&
-              cpp.namedChildren.find((c) => c?.type === "for_in_clause")?.id === cp.id
-            ) {
-              comp = cpp;
-            } else {
-              break;
-            }
-          }
-          const firstFor = pParent.namedChildren.find((c) => c?.type === "for_in_clause");
-          const compParent = parentOf(comp, parentById);
-          if (firstFor?.id === p.id && compParent) {
-            return compParent;
-          }
-        }
-      }
-      if (p.type === "block") {
-        break;
-      }
-      cur = p;
-    }
-    return refNode;
-  }
+  parentById: ReadonlyMap<number, OutlineSyntaxNode>,
+): OutlineSyntaxNode | null => {
+  const parent = parentOf(node, parentById);
+  if (!parent) return null;
+  const around = (types: ReadonlySet<string>): OutlineSyntaxNode | null => {
+    let cur: OutlineSyntaxNode | null = parent;
+    while (cur && !types.has(cur.type)) cur = parentOf(cur, parentById);
+    return cur;
+  };
+  const isField = (field: string): boolean => parent.childForFieldName(field)?.id === node.id;
 
-  const boundary = findDecoratorOrComputedOuterBoundary(refNode, grammar, parentById);
-  const boundaryParent = boundary ? parentOf(boundary, parentById) : null;
-  if (boundaryParent) {
-    return boundaryParent;
+  let passed: OutlineSyntaxNode | null = null;
+  if (grammar.receiverStrategy !== "python") {
+    if (runsBeforeItsClass(node, grammar, parentById)) {
+      passed = around(grammar.decoratorBoundaries.classContainerTypes);
+    }
+  } else if (parent.type.endsWith("default_parameter") && isField("value")) {
+    passed = around(PYTHON_FUNCTION_TYPES);
+  } else if (
+    (parent.type.startsWith("typed_") && isField("type")) ||
+    (parent.type === "function_definition" && isField("return_type")) ||
+    (parent.type === "class_definition" && isField("superclasses"))
+  ) {
+    const owner = around(PYTHON_DEFINITION_TYPES);
+    // Type parameters are of the definition's own scope.
+    passed = owner?.childForFieldName("type_parameters") ? null : owner;
+  } else if (parent.type === "for_in_clause" && isField("right")) {
+    const whole = parentOf(parent, parentById);
+    const isFirst = whole?.namedChildren.find((c) => c?.type === "for_in_clause")?.id === parent.id;
+    passed = isFirst && grammar.comprehensionScopeTypes.has(whole.type) ? whole : null;
   }
-  return refNode;
+  return passed ? evaluatedIn(passed, grammar, parentById) : parent;
+};
+
+/** The scopes that `node` is evaluated in, from the inside out. */
+const scopesAt = (scopeTree: ScopeTree, node: OutlineSyntaxNode): ScopeNode[] => {
+  const { scopeBySyntaxId, parentById, grammar } = scopeTree;
+  const scopes: ScopeNode[] = [];
+  let cur: OutlineSyntaxNode | null = node;
+  while (cur) {
+    const scope = scopeBySyntaxId.get(cur.id);
+    if (scope) scopes.push(scope);
+    cur = evaluatedIn(cur, grammar, parentById);
+  }
+  return scopes;
+};
+
+/** Whether a class body has given `name` a value by the time it reaches `node`. */
+const isDefinedInClassBefore = (
+  scope: ScopeNode,
+  name: string,
+  node: OutlineSyntaxNode,
+  parentById: ReadonlyMap<number, OutlineSyntaxNode>,
+): boolean =>
+  (scope.definitions.get(name) ?? []).some(({ node: defined, declNode }) => {
+    if (defined.id === node.id) return true;
+    // The value of `x = x`, and the defaults of `def x(a=x)`, are read before `x` is set.
+    const readFirst = declNode.childForFieldName("name")
+      ? declNode
+      : declNode.childForFieldName("right");
+    return defined.startIndex < node.startIndex && !isNodeWithin(node, readFirst, parentById);
+  });
+
+/** The scope whose definition of `name` is meant at `node`. */
+export const definingScope = (
+  scopeTree: ScopeTree,
+  node: OutlineSyntaxNode,
+  name: string,
+): ScopeNode | null => {
+  const { parentById, rootScope } = scopeTree;
+  let isInClassItself = true;
+  for (const scope of scopesAt(scopeTree, node)) {
+    const isSeen =
+      !isPythonClass(scope, scopeTree) ||
+      // A Python class body reads the outer variable until it sets its own.
+      (isInClassItself && isDefinedInClassBefore(scope, name, node, parentById));
+    if (isSeen && scope.definitions.get(name)?.length) return scope;
+    if (scope.outerNames.get(name) === "global") {
+      return rootScope.definitions.get(name)?.length ? rootScope : null;
+    }
+    isInClassItself = false;
+  }
+  return null;
 };
 
 interface ExtractedChain {
@@ -3057,28 +3057,8 @@ export const resolveAt = (
     };
   }
 
-  const anchorNode = resolveLookupAnchorNode(chainRootNode, grammar, parentById);
-  let startScope: ScopeNode = scopeTree.rootScope;
-  let curSyntax: OutlineSyntaxNode | null = anchorNode;
-  while (curSyntax) {
-    const found = scopeTree.scopeBySyntaxId.get(curSyntax.id);
-    if (found) {
-      startScope = found;
-      break;
-    }
-    curSyntax = parentOf(curSyntax, parentById);
-  }
-
-  const enclosingScopes: ScopeNode[] = [];
-  const enclosingScopeIds = new Set<number>();
-  {
-    let cur: ScopeNode | null = startScope;
-    while (cur) {
-      enclosingScopes.push(cur);
-      enclosingScopeIds.add(cur.id);
-      cur = cur.parent;
-    }
-  }
+  const enclosingScopes = scopesAt(scopeTree, chainRootNode);
+  const enclosingScopeIds = new Set(enclosingScopes.map((scope) => scope.id));
 
   if (hasUncapturedBindingInEnclosingScopes(scopeTree, enclosingScopeIds, rootName)) {
     return unresolvedResult(identifier, chain, position);

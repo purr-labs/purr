@@ -16,8 +16,10 @@ import {
 import type { OutlineSyntaxNode } from "./extract.ts";
 import {
   importedPath,
+  definingScope,
   isNodeWithin,
-  type ScopeDefinitionEntry,
+  memberPath,
+  scopeAround,
   type ScopeNode,
   type ScopeSyntaxNode,
   type ScopeTree,
@@ -2076,16 +2078,6 @@ interface ResolvedScopeBinding {
   readonly scopeTree?: ScopeTree;
 }
 
-const findInnermostScopeNode = (scopeTree: ScopeTree, node: OutlineSyntaxNode): ScopeNode => {
-  let cur: OutlineSyntaxNode | null = node;
-  while (cur) {
-    const found = scopeTree.scopeBySyntaxId.get(cur.id);
-    if (found) return found;
-    cur = scopeTree.parentById.get(cur.id) ?? cur.parent;
-  }
-  return scopeTree.rootScope;
-};
-
 const findMatchingParamIndex = (
   fnNode: OutlineSyntaxNode,
   declNode: OutlineSyntaxNode,
@@ -2110,20 +2102,8 @@ const resolveWithScopeTree = (
   const identName = targetNode.text.trim();
   if (!identName || !IDENT_TEXT_RE.test(identName)) return null;
 
-  let curScope: ScopeNode | null = findInnermostScopeNode(scopeTree, targetNode);
-  let matchedScope: ScopeNode | null = null;
-  let matchedEntries: ScopeDefinitionEntry[] = [];
-
-  while (curScope) {
-    const entries = curScope.definitions.get(identName);
-    if (entries && entries.length > 0) {
-      matchedScope = curScope;
-      matchedEntries = entries;
-      break;
-    }
-    curScope = curScope.parent;
-  }
-
+  const matchedScope = definingScope(scopeTree, targetNode, identName);
+  const matchedEntries = matchedScope?.definitions.get(identName) ?? [];
   if (!matchedScope || matchedEntries.length === 0) return null;
 
   const primary = matchedEntries[0]!;
@@ -2500,23 +2480,6 @@ const isIdentInReferencePosition = (node: OutlineSyntaxNode): boolean => {
   return true;
 };
 
-const resolvesToScopeNode = (
-  scopeTree: ScopeTree,
-  node: OutlineSyntaxNode,
-  name: string,
-  targetScopeId: number,
-): boolean => {
-  let cur: ScopeNode | null = findInnermostScopeNode(scopeTree, node);
-  while (cur) {
-    const entries = cur.definitions.get(name);
-    if (entries && entries.length > 0) {
-      return cur.id === targetScopeId;
-    }
-    cur = cur.parent;
-  }
-  return false;
-};
-
 interface CalleeOwner {
   /** The type whose method is called, when the code says so. */
   readonly type: NominalTypeInfo | null;
@@ -2728,42 +2691,31 @@ const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntax
     if (isInNonCodeContext(node) || outsideIds.has(node.id)) return;
     if (binding.start !== undefined && node.endIndex <= binding.start) return;
 
-    // Respect lexical shadowing
-    if (node.id !== searchRoot.id) {
-      if (scopeTree && scopeNode) {
-        const innerScope = scopeTree.scopeBySyntaxId.get(node.id);
-        if (
-          innerScope &&
-          innerScope.id !== scopeNode.id &&
-          !innerScope.transparent &&
-          innerScope.definitions.has(name)
-        ) {
-          return;
-        }
-      } else {
-        const matched = patternScopeOf(node, name);
-        if (matched && !matched.decls.some((d) => declIdSet.has(d.id))) {
-          const visitOutside = (n: OutlineSyntaxNode): void => {
-            if (n.endIndex <= matched.start || matched.outside.some((o) => o.id === n.id)) {
-              visit(n);
-              return;
-            }
-            for (const c of n.namedChildren) {
-              if (c) visitOutside(c);
-            }
-          };
-          visitOutside(node);
-          return;
-        }
-        if (isFunctionNode(node)) {
-          const params = extractFunctionParams(node);
-          if (params.some((p) => p.bindings.some((b) => b.name === name))) return;
-          if (findDeclNodesInContainer(node, name, Number.MAX_SAFE_INTEGER).length > 0) return;
-        } else if (BLOCK_SCOPE_TYPES.has(node.type)) {
-          const blockDecls = findDirectBlockDecls(node, name, Number.MAX_SAFE_INTEGER);
-          if (blockDecls.length > 0 && !blockDecls.some((d) => declIdSet.has(d.id))) {
+    // Respect lexical shadowing. A scope tree tells it for each reference instead: Python's
+    // `global` and methods look past the names of a scope around them.
+    if (node.id !== searchRoot.id && !scopeTree) {
+      const matched = patternScopeOf(node, name);
+      if (matched && !matched.decls.some((d) => declIdSet.has(d.id))) {
+        const visitOutside = (n: OutlineSyntaxNode): void => {
+          if (n.endIndex <= matched.start || matched.outside.some((o) => o.id === n.id)) {
+            visit(n);
             return;
           }
+          for (const c of n.namedChildren) {
+            if (c) visitOutside(c);
+          }
+        };
+        visitOutside(node);
+        return;
+      }
+      if (isFunctionNode(node)) {
+        const params = extractFunctionParams(node);
+        if (params.some((p) => p.bindings.some((b) => b.name === name))) return;
+        if (findDeclNodesInContainer(node, name, Number.MAX_SAFE_INTEGER).length > 0) return;
+      } else if (BLOCK_SCOPE_TYPES.has(node.type)) {
+        const blockDecls = findDirectBlockDecls(node, name, Number.MAX_SAFE_INTEGER);
+        if (blockDecls.length > 0 && !blockDecls.some((d) => declIdSet.has(d.id))) {
+          return;
         }
       }
     }
@@ -2772,7 +2724,7 @@ const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntax
       if (
         declIdSet.has(node.id) ||
         (isIdentInReferencePosition(node) &&
-          (!scopeTree || !scopeNode || resolvesToScopeNode(scopeTree, node, name, scopeNode.id)))
+          (!scopeTree || !scopeNode || definingScope(scopeTree, node, name)?.id === scopeNode.id))
       ) {
         if (!seenIds.has(node.id)) {
           seenIds.add(node.id);
@@ -2872,11 +2824,9 @@ const writesTo = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
   const { name, declNodes, scopeNode, scopeTree } = binding;
   // The scope whose variable `name` is in `scope`.
   const ownerOf = (scope: ScopeNode): ScopeNode | null => {
-    const outer = scope.outerNames.get(name);
-    if (!outer) return scope;
-    if (outer === "global") return scopeTree?.rootScope ?? null;
-    let cur = scope.parent;
-    while (cur && !cur.definitions.has(name)) cur = cur.parent;
+    if (!scopeTree || !scope.outerNames.has(name)) return scope;
+    let cur = scopeAround(scope, name, scopeTree);
+    while (cur?.parent && !cur.definitions.has(name)) cur = scopeAround(cur, name, scopeTree);
     return cur && ownerOf(cur);
   };
   if (!scopeNode) {
@@ -2932,14 +2882,18 @@ const callsDeclaration = (
   const isQualified = qualifierOf(callee) !== "";
   if (called?.isImport) {
     const { name, scopeNode, scopeTree } = called;
-    const isMutated = scopeNode?.definitions
-      .get(name)
-      ?.some((d) => d.importMeta && scopeTree?.mutatedModules.has(importedPath(d.importMeta)));
-    return !(
-      called.isReassigned ||
-      scopeNode?.scopeChangedNames.has(name) ||
-      (isQualified && isMutated)
-    );
+    if (called.isReassigned || scopeNode?.scopeChangedNames.has(name)) return false;
+    const members = isQualified ? memberPath(callee.parent!) : "";
+    return !scopeNode?.definitions.get(name)?.some(({ importMeta, node }) => {
+      if (!importMeta || !scopeTree) return false;
+      const path = importedPath(importMeta) + members;
+      return [...scopeTree.mutatedMembers].some(
+        ([changed, at]) =>
+          `${path}.`.startsWith(`${changed}.`) &&
+          // `from sdk import connect` keeps the function that it finds.
+          (isQualified || at < node.startIndex),
+      );
+    });
   }
   if (!called || isQualified) return true;
   // Only a scope tree finds a function in a local variable.
