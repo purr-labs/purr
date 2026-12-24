@@ -29,9 +29,30 @@ const TABLE: [pattern: string, matching: string[], others: string[]][] = [
   ["{a,{b,c}}.ts", ["a.ts", "b.ts", "c.ts"], ["d.ts"]],
   // Case-sensitive, as git's paths are.
   ["README", ["README"], ["readme"]],
-  // A class stands for one character of a name, never for a `/`.
+  // A negated class never takes a `/`. One that lists or spans it still does, as in Bun.
   ["a[!x]b", ["a-b"], ["a/b", "axb"]],
   ["a[^]x]b", ["a-b"], ["a/b", "a]b", "axb"]],
+  ["x[!-a]y", ["xBy", "x5y", "x.y"], ["x-y", "xay", "x/y"]],
+  ["[^-_]*.ts", ["Foo.ts", "1.ts"], ["-a.ts", "_a.ts"]],
+  ["x[!--0]y", ["x1y", "xay"], ["x-y", "x.y", "x0y", "x/y"]],
+  ["x[!a-]y", ["xby"], ["x-y", "xay", "x/y"]],
+  // Doubled slashes and `.` segments say nothing.
+  ["src//", ["src/a", "lib/src/a"], ["lib/src.ts"]],
+  ["a//b", ["a/b", "a/b/c"], ["x/a/b"]],
+  ["a/./b", ["a/b"], ["x/a/b"]],
+  [String.raw`a\/\/b`, ["a/b"], ["x/a/b"]],
+  [".//a", ["a", "a/b"], ["x/a"]],
+  ["././a", ["a", "a/b"], ["x/a"]],
+  ["a/.", ["a/b"], ["ab"]],
+  [".", ["a", "src/b"], []],
+  // Each alternative of a brace means what it would alone.
+  ["{src/,docs/}", ["src/a", "docs/b"], ["lib/a", "srcs/a"]],
+  ["{./a,b}", ["a", "b", "x/b"], ["x/a"]],
+  ["{src/,docs}/*.ts", ["src/a.ts", "docs/a.ts"], ["src/b/a.ts", "a.ts"]],
+  ["src{/a,/b}", ["src/a", "src/b/c"], ["src/c"]],
+  ["src/{/a,./b}", ["src/a", "src/b"], ["src/c"]],
+  ["{,a}b", ["b", "ab"], ["a", "cb"]],
+  ["{,a}", ["a"], ["b"]],
 ];
 
 for (const [pattern, matching, others] of TABLE) {
@@ -98,6 +119,9 @@ void test("pathPatternProblem names the malformed entry and why", () => {
     ["./../x", "./../x", "outside-repository"],
     ["a/..", "a/..", "outside-repository"],
     ["/etc", "/etc", "outside-repository"],
+    ["{/a,b}", "{/a,b}", "outside-repository"],
+    ["{../a,b}", "{../a,b}", "outside-repository"],
+    ["a, {b,{c,.{.,d}}}/x", "{b,{c,.{.,d}}}/x", "outside-repository"],
   ];
   for (const [raw, entry, reason] of cases) {
     assert.deepEqual(pathPatternProblem(raw), { entry, reason }, raw);
@@ -116,8 +140,17 @@ void test("reading a long malformed pattern takes linear time", () => {
   assert.ok(performance.now() - started < 5000);
 });
 
+void test("a filter with more alternatives than can be matched quickly is refused", () => {
+  assert.ok(parsePathFilter("{a,b}{c,d}{e,f}", null));
+  for (const many of ["{a,b}".repeat(60), "a,".repeat(5000), "{a,b}{c,d}{e,f},".repeat(200)]) {
+    assert.throws(() => parsePathFilter(many, null), /too many/);
+  }
+  const deep = `${"{".repeat(50_000)}a${"}".repeat(50_000)}`;
+  assert.equal(parsePathFilter(deep, null)!.matches(["x/a"]), true);
+});
+
 void test("empty and blank filters mean every file", () => {
-  for (const blank of [null, "", "  ", " , "]) {
+  for (const blank of [null, "", "  ", " , ", "{}", "{,}"]) {
     assert.equal(parsePathFilter(blank, blank), null);
   }
 });

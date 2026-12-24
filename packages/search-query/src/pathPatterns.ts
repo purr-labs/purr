@@ -62,6 +62,60 @@ export const splitPathPatterns = (raw: string): string[] => {
   return entries;
 };
 
+/**
+ * The most alternatives read out of braces. Each is matched against every
+ * file, and they multiply: `{a,b}` ten times over is 1024.
+ */
+export const MAX_PATH_ALTERNATIVES = 500;
+
+/**
+ * An entry without its braces: `{src/,docs/}*.ts` is `src/*.ts` and
+ * `docs/*.ts`, so each alternative means what it would as its own entry. An
+ * empty one stays "". Null past `MAX_PATH_ALTERNATIVES`.
+ */
+export const pathPatternAlternatives = (entry: string): string[] | null => {
+  // The open braces, outermost first: the alternatives read so far, and what stood before.
+  const open: { before: string[]; done: string[] }[] = [];
+  let current = [""];
+  for (const { text } of tokensOf(entry)) {
+    const brace = open.at(-1);
+    if (text === "{") {
+      open.push({ before: current, done: [] });
+      current = [""];
+    } else if (brace && (text === "," || text === "}")) {
+      for (const alternative of current) brace.done.push(alternative);
+      if (brace.done.length * brace.before.length > MAX_PATH_ALTERNATIVES) return null;
+      if (text === ",") {
+        current = [""];
+      } else {
+        open.pop();
+        current = brace.before.flatMap((start) => brace.done.map((rest) => start + rest));
+      }
+    } else {
+      current = current.map((start) => start + text);
+    }
+  }
+  return current;
+};
+
+/** What a pattern without wildcards names: `text` without its escapes. */
+export const unescapePathPattern = (text: string): string => text.replace(/\\([\s\S])/g, "$1");
+
+/** One alternative's names, split at each `/` outside a class, escaped or not. */
+export const pathPatternSegments = (alternative: string): string[] => {
+  const segments = [""];
+  for (const { text } of tokensOf(alternative)) {
+    if (text === "/" || text === "\\/") segments.push("");
+    else segments[segments.length - 1] += text;
+  }
+  return segments;
+};
+
+const leavesRepository = (alternative: string): boolean => {
+  const names = pathPatternSegments(alternative).map(unescapePathPattern);
+  return (names.length > 1 && names[0] === "") || names.includes("..");
+};
+
 const problemOf = (entry: string): PathPatternProblem["reason"] | null => {
   let depth = 0;
   for (const { text: token, unclosed } of tokensOf(entry)) {
@@ -71,11 +125,13 @@ const problemOf = (entry: string): PathPatternProblem["reason"] | null => {
     else if (token === "}" && depth > 0) depth -= 1;
   }
   if (depth > 0) return "unclosed-brace";
-  const path = entry.replace(/\\([\s\S])/g, "$1");
-  return path.startsWith("/") || path.split("/").includes("..") ? "outside-repository" : null;
+  return pathPatternAlternatives(entry)?.some(leavesRepository) ? "outside-repository" : null;
 };
 
-/** The first entry of `raw` that can't be matched against, and why; null when all can. */
+/**
+ * The first malformed entry of `raw`, and why; null when there is none. Too
+ * many alternatives is not a malformed entry: the server refuses that.
+ */
 export const pathPatternProblem = (raw: string): PathPatternProblem | null => {
   for (const entry of splitPathPatterns(raw)) {
     const reason = problemOf(entry);
@@ -85,9 +141,11 @@ export const pathPatternProblem = (raw: string): PathPatternProblem | null => {
 };
 
 /**
- * The pattern that means exactly `path` (a trailing `/` keeps meaning a
- * folder), as one entry: `./` anchors it, and a space at its end is escaped
- * so that splitting keeps it.
+ * The one entry that means `path` and nothing beside it (a trailing `/` keeps
+ * meaning a folder): `./` anchors it, and a space at its end is escaped so
+ * that splitting keeps it. As any entry does, it also covers what is under
+ * `path`, which for a file matters only when the diff's other side has a
+ * folder of that name.
  */
 export const literalPathPattern = (path: string): string =>
   `./${path.replace(/[\\,{}[\]*?!]|\s$/g, "\\$&")}`;
