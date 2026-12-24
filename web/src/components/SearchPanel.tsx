@@ -647,14 +647,21 @@ const SearchGroup = ({
         const sign = resultSign(kind);
         const rowClasses = searchResultRecipe({ kind, active: selected });
         return (
-          <Tooltip key={index} layer="popover" content="Double-click to go to this line">
+          <Tooltip
+            key={index}
+            layer="popover"
+            content="Double-click to go to this line"
+            suppressed={!actionable}
+          >
             <button
               type="button"
               role="option"
               id={optionId(index)}
               aria-selected={selected}
               tabIndex={-1}
-              disabled={!actionable}
+              // Not `disabled`, which the tooltip would wrap in a tab stop and which lets a press
+              // move the focus.
+              aria-disabled={!actionable || undefined}
               data-kind={kind}
               data-active={selected ? "" : undefined}
               className={rowClasses.row}
@@ -936,7 +943,7 @@ const OpenSearchPanel = ({
   };
 
   const selectRow = (index: number): void => {
-    select(index);
+    if (actionable) select(index);
     inputRef.current?.focus({ preventScroll: true });
   };
 
