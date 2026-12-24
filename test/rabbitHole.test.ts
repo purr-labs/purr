@@ -6681,6 +6681,62 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     either,
   );
 
+  // What is said beside the field counts, wherever the call is.
+  const beside = async (
+    file: string,
+    types: string,
+    service: string,
+    caller: string,
+  ): Promise<{ to: string[]; from: string[]; back: number }> => {
+    const ext = file.slice(file.lastIndexOf("."));
+    const files = (inTypes: string, inCaller: string): Record<string, string> => ({
+      [file]: inTypes,
+      [`s${ext}`]: service,
+      [`run${ext}`]: inCaller,
+    });
+    const plain = caller.replace("§", "");
+    const [to, from, back] = await Promise.all([
+      calledFrom(files(types, caller)),
+      passedTo(files(types.replace("zz", "§zz"), plain)),
+      passedTo(files(types.replace("return zz", "return §zz"), plain), "down"),
+    ]);
+    return { to: to.toSorted(), from, back: back.length };
+  };
+  const guessed = { to: either, from: ["x heuristic"], back: 1 };
+  const kept = { to: ["id heuristic"], from: ["x heuristic"], back: 1 };
+  const told = { to: ["id exact"], from: [], back: 0 };
+  for (const [write, expected] of [
+    ["", told],
+    ["this.client.fetch = other.fetch;", kept],
+    ["Object.assign(this.client, { fetch: other.fetch });", kept],
+    ['Object.defineProperty(this.client, "fetch", { value: other.fetch });', kept],
+    ["Object.assign(this.client, other);", kept],
+    ["cache[key] = other;", { ...told, from: ["x heuristic"], back: 1 }],
+    ["this.client.close = other.close;", told],
+    ["this.client = other;", guessed],
+  ] as const) {
+    const got = await beside(
+      "c.ts",
+      "export class Client { fetch(id: any) { return id; } }\nexport class Other { fetch(zz: any) { return zz; } }\n",
+      `import { Client, Other } from "./c";\nexport class S { client: Client = new Client(); constructor() { const other = new Other(); ${write} } }\n`,
+      'import { S } from "./s";\nfunction run(s: S, §x: any) { const out = s.client.fetch(x); return out; }\n',
+    );
+    assert.deepEqual(got, expected, write);
+  }
+  for (const [write, expected] of [
+    ["pass", told],
+    ["self.client.fetch = Other().fetch", kept],
+    ['setattr(self.client, "fetch", Other().fetch)', kept],
+  ] as const) {
+    const got = await beside(
+      "c.py",
+      "class Client:\n    def fetch(self, id):\n        return id\nclass Other:\n    def fetch(self, zz):\n        return zz\n",
+      `from c import Client, Other\nclass S:\n    client: Client\n    def __init__(self):\n        ${write}\n`,
+      "from s import S\ndef run(s: S, §x):\n    out = s.client.fetch(x)\n    return out\n",
+    );
+    assert.deepEqual(got, expected, write);
+  }
+
   // A returned value goes back to the caller too.
   const returning = (param: string): string =>
     `class Client { fetch(id: any) { return id; } }\nclass Other { fetch(no: any) { return §no; } }\nclass S { client: Client; constructor(${param}) { this.client = client; } run(x: any) { return this.client.fetch(x); } }\n`;
@@ -6787,8 +6843,11 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   const goTypes =
     "package p\ntype Other struct{}\nfunc (*Other) fetch(zz int) {}\ntype Client struct{}\nfunc (*Client) fetch(id int) {}\n";
   await check("a.go", goTypes, go("*Other, *Client"), sure);
+  const swapped = go("*Client, *Other").replace("s.other, s.client", "s.client, s.other");
+  await check("a.go", goTypes, swapped, sure);
   const tagged = go("*Other, *Client").replace("client *Client", 'client *Client `json:"client"`');
   await check("a.go", goTypes, tagged, sure);
+  // This doesn't compile, so it isn't clear which is wrong.
   await check("a.go", goTypes, go("*Client, *Other"));
 
   // Two classes of one name have fields of their own.

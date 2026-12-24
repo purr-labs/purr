@@ -1274,7 +1274,11 @@ const traceRabbitHoleInternal = async (
     const methodsOfField = async (path: string, held: ValueType): Promise<MethodCandidate[]> => {
       const { isDeclared = true, isOpen = false, others = [] } = held.field ?? {};
       isAssumed ||= !isDeclared;
-      let isSure = !isOpen && held.from !== "factory";
+      // `this.client.fetch = other.fetch` beside the field changes what it holds.
+      const file = await getClasses(path);
+      isAssumed ||= !file || mayReplace(file, methodName);
+      const isReplaced = file?.replaceable.includes(methodName) === true;
+      let isSure = !isOpen && !isReplaced && held.from !== "factory";
       const methods = await follow(path, { ...held, fields: fieldsLeft });
       if (methods.length === 0) return [];
       const keyOf = (m: MethodCandidate): string => `${m.path}\0${m.line}\0${m.ownerName}`;
