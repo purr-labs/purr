@@ -6503,6 +6503,77 @@ void test("a call through a field reaches the method of the field's type", async
   assert.deepEqual(await callers("client = new Client();"), ["x heuristic"]);
 });
 
+void test("a field that may hold something else doesn't lose a caller", async () => {
+  const either = ["id heuristic", "zz heuristic"];
+  // What `run`'s argument may go to, and who calls the other class's method.
+  const check = async (
+    file: string,
+    types: string,
+    code: string,
+    expected: { to?: string[]; from?: string[] } = {},
+  ): Promise<void> => {
+    const [to, from] = await Promise.all([
+      calledFrom({ [file]: `${types}${code}` }),
+      passedTo({ [file]: `${types.replace("zz", "§zz")}${code.replace("§", "")}` }),
+    ]);
+    assert.deepEqual(to.toSorted(), expected.to ?? either, code);
+    assert.deepEqual(from, expected.from ?? ["x heuristic"], code);
+  };
+  const ts = (code: string, expected?: { to?: string[]; from?: string[] }): Promise<void> =>
+    check("a.ts", TS_TYPES, `${code}\n`, expected);
+  const run = "run(§x: any) { this.client.fetch(x); }";
+  for (const write of [
+    "Object.assign(this, { client })",
+    "Object.assign(this, client)",
+    'this["client"] = client',
+    "({ client: this.client } = client)",
+    "[this.client] = client",
+    "const own = this; own.client = client",
+  ]) {
+    await ts(`class S { client = new Client(); constructor(client: any) { ${write}; } ${run} }`);
+  }
+  // What it is declared as doesn't outweigh another type that it is seen to get.
+  const typed = `class S { client: Client = new Client(); ${run} }`;
+  await ts(`${typed}\nconst s = new S(); s.client = new Other();`);
+  await ts(typed, { to: ["id exact"], from: [] });
+  await ts(`${typed}\nObject.assign(s, { client });`, { to: ["id exact"] });
+  await ts(`${typed}\nclass T { client: Other; set() { this.client = new Other(); } }`, {
+    to: ["id exact"],
+    from: [],
+  });
+
+  await ts(`${typed}\nclass T extends S { set() { this.client = new Other(); } }`);
+
+  // `this` and `self` may be something else than the class around them.
+  await ts(
+    `class T { client = new Other(); }\nclass S { client: Client; run(this: T, §x: any) { this.client.fetch(x); } }`,
+    { to: ["zz exact"] },
+  );
+  await ts("class S { client: Client; run(self: any, §x: any) { self.client.fetch(x); } }");
+  const inClass = "class S:\n    api: client\n";
+  for (const code of [
+    `${inClass}    def run(self, §x):\n        self = get()\n        self.api.fetch(x)\n`,
+    `${inClass}    def make(self):\n        def run(self, §x):\n            self.api.fetch(x)\n`,
+    `${inClass}    @staticmethod\n    def run(self, §x):\n        self.api.fetch(x)\n`,
+    `${inClass}    def __init__(self, given):\n        setattr(self, "api", other())\n    def run(self, §x):\n        self.api.fetch(x)\n`,
+  ]) {
+    const isSet = code.includes("setattr");
+    await check("a.py", PY_TYPES, code, isSet ? { to: ["id exact"] } : {});
+  }
+
+  // Two classes of one name have fields of their own.
+  const two = `function a() { class S { client: Client; } }\nfunction b() {\n  class S { client = new Other(); ${run} }\n}`;
+  await ts(two, { to: ["zz exact"] });
+  const both = `${two}\nfunction c(s: S, §x: any) { s.client.fetch(x); }`.replace(
+    "run(§x",
+    "run(x",
+  );
+  await ts(both, { from: ["x heuristic", "x heuristic"] });
+  await ts(
+    "class S { client: Client; static client = make(); static run(§x: any) { this.client.fetch(x); } }",
+  );
+});
+
 void test("a Go import says which package's type is meant", async () => {
   const pkg = (name: string, param: string): string =>
     `package ${name}\ntype Client struct{}\nfunc (*Client) Fetch(${param} int) {}\nfunc New() (*Client, error) { return nil, nil }\n`;
@@ -6528,19 +6599,41 @@ void test("a Go import says which package's type is meant", async () => {
     await run("example.com/m/sdk", { body: "\tsdk := open()\n\tc := sdk.New()\n" }),
     either,
   );
+  const renamed =
+    'package p\nimport api "example.com/m/sdk"\nfunc run(c *api.Client, §x int) {\n\tc.Fetch(x)\n}\n';
+  assert.deepEqual(await run("", { files: { "p/p.go": renamed } }), ["id exact"]);
   // One from outside isn't the project's, even where a folder is called the same.
   assert.deepEqual(await run("other.org/sdk"), either);
   const another = pkg("old", "no").replaceAll("Client", "Other");
   assert.deepEqual(await run("other.org/sdk", { files: { "old/old.go": another } }), either);
-  // A module inside another has its own path, and so has a copy of one.
-  assert.deepEqual(
-    await run("in.org/s/sdk", { files: { "sdk/go.mod": "module in.org/s/sdk\n" } }),
-    ["id exact"],
-  );
-  assert.deepEqual(
-    await run("ext.org/sdk", { files: { "vendor/ext.org/sdk/a.go": pkg("sdk", "own") } }),
-    ["own exact"],
-  );
+  // Code may use a published copy of another module of the project.
+  const inner = { "sdk/go.mod": "module in.org/s/sdk\n" };
+  assert.deepEqual(await run("in.org/s/sdk", { files: inner }), ["id heuristic"]);
+  // A `vendor` folder is only for the module it is in.
+  const copy = pkg("sdk", "own");
+  assert.deepEqual(await run("ext.org/sdk", { files: { "vendor/ext.org/sdk/a.go": copy } }), [
+    "own exact",
+  ]);
+  const tools = { "tools/go.mod": "module t\n", "tools/vendor/ext.org/sdk/a.go": copy };
+  assert.deepEqual(await run("ext.org/sdk", { files: tools }), [...either, "own heuristic"]);
+  // A package may have another name than its folder, which the path of a second import has.
+  const versioned = {
+    "sdk/sdk.go": pkg("other", "zz"),
+    "v1/a.go": pkg("sdk", "id"),
+    "sdk/options/a.go": pkg("options", "no"),
+  };
+  const twoImports = 'example.com/m/v1"\nimport "example.com/m/sdk/options';
+  assert.deepEqual(await run(twoImports, { files: versioned }), ["id exact"]);
+  const user = `package p\nimport "${twoImports}"\nfunc run(c *sdk.Client, x int) {\n\tc.Fetch(x)\n}\n`;
+  const callersOf = (path: keyof typeof versioned, param: string): Promise<string[]> =>
+    passedTo({
+      "go.mod": "module example.com/m\n",
+      ...versioned,
+      [path]: versioned[path].replace(`(${param}`, `(§${param}`),
+      "p/p.go": user,
+    });
+  assert.deepEqual(await callersOf("v1/a.go", "id"), ["x exact"]);
+  assert.deepEqual(await callersOf("sdk/options/a.go", "no"), []);
   // Without a `go.mod`, the path doesn't tell.
   assert.deepEqual(await run("example.com/m/sdk", { files: { "go.mod": "" } }), either);
 });

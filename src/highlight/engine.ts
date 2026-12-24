@@ -1420,7 +1420,7 @@ export const createEngine = ({
         if (query.mode === "fieldType") {
           return {
             mode: "fieldType",
-            valueType: findFieldType(root, scopeTree, query.className, query.name),
+            valueType: findFieldType(root, scopeTree, query.className, query.name, query.line),
           };
         }
         return {
