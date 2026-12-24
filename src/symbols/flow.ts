@@ -8128,25 +8128,29 @@ const fieldWrites = (
   ours: OutlineSyntaxNode[];
   either: OutlineSyntaxNode[];
   isOpen: boolean;
-  /** Whether the file assigns to that part of a variable: `options.client = …`. */
-  isPartReplaced: (name: string, part: AskedPart) => boolean;
+  /** Whether the file may set a part of what is passed to it as `name`: `options.client = …`. */
+  isPartSet: (name: string, path: readonly AskedPart[]) => boolean;
 } => {
   const ours: OutlineSyntaxNode[] = [];
   const either: OutlineSyntaxNode[] = [];
   let isOpen = false;
-  // oxlint-disable-next-line purr/no-adhoc-state -- index: the members this one walk sees set, by what is before the dot
-  const replaced = new Map<string, Set<string | undefined>>();
-  const addReplaced = (object: OutlineSyntaxNode, member: string | undefined): void => {
-    const of = object.text.trim();
-    replaced.set(of, (replaced.get(of) ?? new Set()).add(member));
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: the members this one walk sees set, of any object
+  const membersSet = new Set<string>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: the variables this one walk sees get members it can't name
+  const filled = new Set<string>();
+  const addSet = (object: OutlineSyntaxNode, member: string | undefined): void => {
+    // `this.client = options.client` leaves `options` as it is.
+    if (RECEIVER_IDENT_NAMES.has(object.text.trim())) return;
+    if (member !== undefined) membersSet.add(member);
+    else filled.add(/^[\p{L}\p{N}_$]+/u.exec(object.text.trim())?.[0] ?? "");
   };
   const visit = (n: OutlineSyntaxNode): void => {
     const set = membersSetByCall(n);
-    const filled = set.length > 0 ? passedArguments(extractCalleeParts(n)!)[0]?.node : null;
-    if (filled) for (const member of set) addReplaced(filled, member);
+    const object = set.length > 0 ? passedArguments(extractCalleeParts(n)!)[0]?.node : null;
+    if (object) for (const member of set) addSet(object, member);
     // `Object.assign(this, options)` may set any.
     if (!isOpen && (set.includes(name) || set.includes(undefined))) {
-      isOpen = !filled || ownerOf(filled) !== "another";
+      isOpen = !object || ownerOf(object) !== "another";
     }
     const isInPattern = MEMBER_NODE_TYPES.has(n.type) && isInAssignedPattern(n);
     if (isInPattern || (MEMBER_NODE_TYPES.has(n.type) && isAssignmentLhs(n).isWrite)) {
@@ -8155,8 +8159,9 @@ const fieldWrites = (
       const member = key ? nameInQuotes(key) : propNode?.text.trim();
       // `cache[key] = x` is too common to ask of what isn't known to be ours.
       const isUnsaid = key !== null && member === undefined && !/^\d+$/.test(key.text.trim());
-      if (objectNode) addReplaced(objectNode, member);
       const owner = objectNode && (member === name || isUnsaid) ? ownerOf(objectNode) : "another";
+      // `s.client = options.client` leaves `options` as it is too, if `s` is known not to be one.
+      if (objectNode && (member !== name || owner === "either")) addSet(objectNode, member);
       if (isUnsaid) isOpen ||= owner === "ours";
       else if (isInPattern) isOpen ||= owner !== "another";
       else if (owner !== "another") (owner === "ours" ? ours : either).push(n);
@@ -8164,12 +8169,10 @@ const fieldWrites = (
     for (const c of n.namedChildren) if (c) visit(c);
   };
   visit(rootNode);
-  const isPartReplaced = (of: string, part: AskedPart): boolean => {
-    const members = replaced.get(of);
-    if (!members) return false;
-    return part === "any" || !("key" in part) || members.has(undefined) || members.has(part.key);
-  };
-  return { ours, either, isOpen, isPartReplaced };
+  // Another variable may stand for the same object, so any that gets a member of the name counts.
+  const isPartSet = (of: string, path: readonly AskedPart[]): boolean =>
+    filled.has(of) || path.some((p) => p === "any" || !("key" in p) || membersSet.has(p.key));
+  return { ours, either, isOpen, isPartSet };
 };
 
 /** All that a value may be: like `possibleValues`, and also either side of `a ?? b` or `a or b`. */
@@ -8214,7 +8217,7 @@ const MAX_VALUES_READ = 200;
 const typesGivenTo = (
   target: OutlineSyntaxNode,
   scope: NameScope,
-  isPartReplaced: (name: string, part: AskedPart) => boolean,
+  isPartSet: (name: string, path: readonly AskedPart[]) => boolean,
 ): HeldTypes => {
   const types: HeldTypes["types"] = [];
   let isOpen = false;
@@ -8341,13 +8344,14 @@ const typesGivenTo = (
   ): void => {
     const name = use.text.trim();
     if (RECEIVER_IDENT_NAMES.has(name)) return leaveOpen();
-    const [part] = path;
-    if (part !== undefined && isPartReplaced(name, part)) leaveOpen();
+    const isWhole = path.length === 0;
     const binding = bindingOfHead(use, scope);
+    // An object of this file may get other parts at any time, in more ways than can be told.
+    const isFromOutside = !binding || binding.isImport || binding.isParameter;
+    if (!isWhole && (!isFromOutside || isPartSet(name, path))) leaveOpen();
     if (!binding || binding.isImport) return addUnknown(isSaid);
     const declaring = binding.declNodes.filter((d) => !declaresType(d));
-    const said =
-      part === undefined ? declaring.map(declaredType).find((t) => t !== null) : undefined;
+    const said = isWhole ? declaring.map(declaredType).find((t) => t !== null) : undefined;
     if (said) types.push(said);
     const reaching = assignmentsReaching(
       writesTo(binding).filter((w) => !declaresType(w)),
@@ -8422,7 +8426,7 @@ export const findFieldType = (
   const scope = { searchRoot: rootNode, ...(scopeTree ? { scopeTree } : {}) };
   let isUnfollowed = false;
   const typesGiven = (target: OutlineSyntaxNode): HeldTypes["types"] => {
-    const held = typesGivenTo(target, scope, writes.isPartReplaced);
+    const held = typesGivenTo(target, scope, writes.isPartSet);
     isUnfollowed ||= held.isOpen;
     return held.types;
   };

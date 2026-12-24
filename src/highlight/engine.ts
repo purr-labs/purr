@@ -1397,8 +1397,8 @@ export const createEngine = ({
           };
         }
         const scopeTree = ensureScopeTree(unit, language, hostGrammar);
-        if (query.mode === "classes") {
-          // A class in a part that couldn't be read would seem not to be there.
+        /** Whether all of the file was read. What is in another part would seem not to be there. */
+        const isWhole = (): boolean => {
           const { rootNode } = unit.tree;
           // Go's grammar misses the line break after a type at the end, which no node says.
           const isRead =
@@ -1408,8 +1408,10 @@ export const createEngine = ({
               rootNode.children.every(
                 (c) => c && c.type !== "ERROR" && !c.hasError && !c.isMissing,
               ));
-          const isWhole = unit.long === null && isRead;
-          return { mode: "classes", file: isWhole ? findFileClasses(root, scopeTree) : null };
+          return unit.long === null && isRead;
+        };
+        if (query.mode === "classes") {
+          return { mode: "classes", file: isWhole() ? findFileClasses(root, scopeTree) : null };
         }
         if (query.mode === "valueType") {
           return {
@@ -1420,7 +1422,9 @@ export const createEngine = ({
         if (query.mode === "fieldType") {
           return {
             mode: "fieldType",
-            valueType: findFieldType(root, scopeTree, query.className, query.name, query.line),
+            valueType: isWhole()
+              ? findFieldType(root, scopeTree, query.className, query.name, query.line)
+              : null,
           };
         }
         return {

@@ -6560,10 +6560,10 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     "s.client = options.client",
     "const o: Client = options.client; s.client = o;",
     "const { o = new Client() } = options; s.client = o;",
-    "const all = { a: new Other(), o: new Client() }; s.client = all.o;",
-    "const all = { a: { o: new Client() }, o: new Other() }; s.client = all.a.o;",
-    'const all = { a: new Other(), o: new Client() }; s.client = all["o"];',
     "all.forEach((c) => { s.client = c; });",
+    "function set(all) { s.client = all.a.o; }",
+    "function set({ a: { o } }) { s.client = o; }",
+    "class X { set(all) { this.o = all.o; s.client = all.o; } }",
     'import { shared } from "./b"; s.client = shared;',
     "const { o, a } = { a: new Other(), o: new Client() }; s.client = o;",
     "let a = new Client(), b = a; function swap() { a = b; } s.client = b;",
@@ -6575,8 +6575,21 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   }
   // Nor is a value that can't be followed to where it comes from.
   for (const write of [
+    // What an object or a list of this file holds may change at any time.
+    "const all = { a: new Other(), o: new Client() }; s.client = all.o;",
+    "const all = { a: { o: new Client() }, o: new Other() }; s.client = all.a.o;",
+    'const all = { a: new Other(), o: new Client() }; s.client = all["o"];',
+    "const all = { a: { o: new Client() } }; all.a.o = make(); s.client = all.a.o;",
+    "const all = { o: new Client() }; const ref: All = all; ref.o = make(); s.client = all.o;",
+    "const all: Client[] = []; all.push(make()); s.client = all[0];",
+    "const all: Client[] = []; all.push(make()); const [o] = all; s.client = o;",
+    "function set(all) { all.a.o = make(); s.client = all.a.o; }",
+    "function set(all) { const ref = all; ref.o = make(); s.client = all.o; }",
+    "function set(all) { all[key] = make(); s.client = all.o; }",
+    "function set(all) { all.push(make()); s.client = all[0]; }",
     "s.client = load().client",
     "s.client = (y, new Other());",
+    `s.client = ${"y ? new Client() :\n".repeat(250)}new Other();`,
     "let a = { ...b }, b = { ...a }; s.client = a.o;",
     "for (const c of all) s.client = c;",
     "s.client = this.options.client",
@@ -6662,6 +6675,19 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   await ts(`class S { client; constructor(o = new Client()) { this.client = o; } ${run} }`);
   await ts(
     `class S { client; constructor(o) { const c: Client = o; this.client = c; this.client = o; } ${run} }`,
+  );
+
+  // A line that is too long to be read may set it.
+  const apart = (end: string): Promise<string[]> =>
+    calledFrom({
+      "c.ts": TS_TYPES.replaceAll("class", "export class"),
+      "s.ts": `import { Client, Other } from "./c";\nexport class S { client: Client }\nexport const s = new S();\n${end}`,
+      "a.ts": 'import { S } from "./s";\nfunction run(s: S, §x: any) { s.client.fetch(x); }\n',
+    });
+  assert.deepEqual(await apart(""), ["id exact"]);
+  assert.deepEqual(
+    (await apart(`s.client = new Other("${"x".repeat(3000)}");\n`)).toSorted(),
+    either,
   );
 
   // A returned value goes back to the caller too.
@@ -6846,7 +6872,8 @@ void test("a variable of the same statement is assigned before the next one", as
   const run = (body: string): Promise<string[]> =>
     calledFrom({ "a.ts": `${TS_TYPES}function run(§x: any) { ${body}; b.fetch(x); }` });
   assert.deepEqual(await run("const a = new Client(), b = a"), EITHER);
-  assert.deepEqual(await run("const a = 1, b = new Client()"), ["id exact"]);
+  const inOne = "function run(§x: any) { const a = new Client(), b = a.fetch(x); }";
+  assert.deepEqual(await calledFrom({ "a.ts": `${TS_TYPES}${inOne}` }), ["id exact"]);
 });
 
 void test("results are counted without the comments between them", async () => {
