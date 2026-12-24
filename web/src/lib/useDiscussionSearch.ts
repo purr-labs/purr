@@ -32,9 +32,17 @@ export interface Coverage {
 }
 
 export interface DiscussionSearch {
+  /** Until a new query's comments are matched, the last query's rows: see `current`. */
   readonly rows: readonly DiscussionRow[];
-  /** Every result there is; more than `rows` when the server capped the artifacts'. */
-  readonly total: number;
+  /** The query `rows` match. */
+  readonly rowsQuery: SearchQuerySpec;
+  /**
+   * Every result there is; more than `rows` when the server capped the artifacts'. Null until the
+   * comments are matched, unless that is at once: then the last query's, with its rows.
+   */
+  readonly total: number | null;
+  /** Whether nothing was answered here yet, for this query or one before it. */
+  readonly first: boolean;
   readonly coverage: Coverage;
   readonly loadArtifacts: () => void;
   readonly loadingArtifacts: boolean;
@@ -48,6 +56,9 @@ export interface DiscussionSearch {
 
 /** One run of the local matching, and what it answers. */
 interface Matched {
+  /** The tab and binding it ran in. */
+  readonly place: string;
+  readonly spec: SearchQuerySpec;
   readonly asked: string;
   /** Which run of the same search: `searchAgain` starts another. */
   readonly attempt: number;
@@ -71,6 +82,19 @@ const stillHeld = (
     const source = held.get(row.id);
     return source?.body === row.source.body ? [{ ...row, source }] : [];
   });
+};
+
+/** The local rows with the artifacts' in the groups' order: before notes and drafts. */
+const withArtifacts = (
+  rows: readonly DiscussionRow[],
+  artifacts: readonly DiscussionRow[],
+): readonly DiscussionRow[] => {
+  if (artifacts.length === 0) return rows;
+  const after = rows.findIndex(
+    ({ source }) => source.group === "notes" || source.group === "drafts",
+  );
+  const at = after === -1 ? rows.length : after;
+  return [...rows.slice(0, at), ...artifacts, ...rows.slice(at)];
 };
 
 /** How a source's read stands, when that affects the answer. */
@@ -153,8 +177,16 @@ const reasonCount = (
   reason: ArtifactSearchPayload["notSearched"][number]["reason"],
 ): number => payload?.notSearched.filter((version) => version.reason === reason).length ?? 0;
 
-/** The newest version of each artifact, searched by the server. `asked` names the search. */
-const useArtifactSource = (spec: SearchQuerySpec, enabled: boolean, asked: string) => {
+/**
+ * The newest version of each artifact, searched by the server. `asked` names the search. `held`
+ * is an earlier one whose answer is still shown.
+ */
+const useArtifactSource = (
+  spec: SearchQuerySpec,
+  enabled: boolean,
+  asked: string,
+  held: SearchQuerySpec | null,
+) => {
   const offered = useCapability("artifacts");
   const list = useArtifactsNewest({ keepFresh: false });
   const artifacts = offered ? list.data?.artifacts : undefined;
@@ -169,6 +201,14 @@ const useArtifactSource = (spec: SearchQuerySpec, enabled: boolean, asked: strin
   const rows = useMemo(
     () => (answer && artifacts ? artifactRows(answer.matches, artifacts) : NO_ROWS),
     [answer, artifacts],
+  );
+  // Under the same versions and binding only, as they are part of the query's key.
+  const heldAnswer = useArtifactSearch(held === null ? null : versions, held ?? spec, {
+    ask: false,
+  }).data;
+  const heldRows = useMemo(
+    () => (heldAnswer && artifacts ? artifactRows(heldAnswer.matches, artifacts) : NO_ROWS),
+    [heldAnswer, artifacts],
   );
 
   const load = useLoadArtifacts();
@@ -198,6 +238,8 @@ const useArtifactSource = (spec: SearchQuerySpec, enabled: boolean, asked: strin
   return {
     rows,
     total: answer?.total ?? 0,
+    heldRows,
+    heldTotal: heldAnswer?.total ?? 0,
     pending,
     toLoad: notHeld - failedToLoad,
     loadArtifacts,
@@ -210,7 +252,7 @@ const useArtifactSource = (spec: SearchQuerySpec, enabled: boolean, asked: strin
           ...readProblem(list, "Artifacts"),
           ...(list.data?.truncated ? ["The artifact list is incomplete"] : []),
           ...(searchable && search.isError && !searching ? ["Artifacts couldn't be searched"] : []),
-          ...(answer && answer.total > rows.length
+          ...(held === null && answer && answer.total > rows.length
             ? [`Showing the first ${rows.length} of ${answer.total} artifact matches`]
             : []),
           ...(tooLarge > 0
@@ -231,22 +273,29 @@ const useArtifactSource = (spec: SearchQuerySpec, enabled: boolean, asked: strin
 /**
  * Searches the open PR's discussion for `spec` while `enabled`. Asks GitHub nothing for data purr
  * holds, except through `loadArtifacts`.
+ *
+ * Between one query and the next the last rows stay, to be seen but not used, until the comments
+ * are matched; then this query's rows replace all of them, the artifacts' too.
  */
 export const useDiscussionSearch = (spec: SearchQuerySpec, enabled: boolean): DiscussionSearch => {
   const tab = useUi(searchTabKey);
   const incarnation = usePrIncarnation(useRoutedPr());
-  // Rows of another tab, binding or query are never shown as this one's.
-  const asked = JSON.stringify([tab, incarnation ?? null, querySpecKey(spec)]);
+  // Rows of another tab or binding are never shown. Those of another query are, while this one's
+  // comments are matched, but never as its own: `current` is false and `rowsQuery` names theirs.
+  const place = JSON.stringify([tab, incarnation ?? null]);
+  const asked = JSON.stringify([place, querySpecKey(spec)]);
 
   const local = useLocalSources();
   const { sources } = local;
   const [matched, setMatched] = useState<Matched | null>(null);
+  // An emptied or refused query, or another place, ends what was held.
+  if (matched !== null && (!enabled || matched.place !== place)) setMatched(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!enabled) return undefined;
     const run = new AbortController();
     const answer = (found: Pick<Matched, "rows" | "timedOut" | "failed">): void => {
-      if (!run.signal.aborted) setMatched({ asked, attempt, sources, ...found });
+      if (!run.signal.aborted) setMatched({ place, spec, asked, attempt, sources, ...found });
     };
     discussionRows(sources, spec, run.signal).then(
       (found) => answer({ ...found, failed: false }),
@@ -257,25 +306,29 @@ export const useDiscussionSearch = (spec: SearchQuerySpec, enabled: boolean): Di
     // oxlint-disable-next-line react/exhaustive-deps
   }, [enabled, asked, sources, attempt]);
 
-  const mine = enabled && matched?.asked === asked ? matched : null;
+  // Not `matched` of another place: that is about to be forgotten, before anything shows.
+  const last = enabled && matched?.place === place ? matched : null;
+  const mine = last?.asked === asked ? last : null;
+  const held = mine === null ? last : null;
   const current = mine?.sources === sources && mine.attempt === attempt;
-  const matching = enabled && !current && !matchedAtOnce(parseSearchQuery(spec));
+  const atOnce = enabled && matchedAtOnce(parseSearchQuery(spec));
+  const matching = enabled && !current && !atOnce;
   const localRows = useMemo(() => {
-    if (mine === null) return NO_ROWS;
-    return mine.sources === sources ? mine.rows : stillHeld(mine.rows, sources);
-  }, [mine, sources]);
+    if (last === null) return NO_ROWS;
+    return last.sources === sources ? last.rows : stillHeld(last.rows, sources);
+  }, [last, sources]);
 
-  const artifacts = useArtifactSource(spec, enabled, asked);
+  const artifacts = useArtifactSource(spec, enabled, asked, held?.spec ?? null);
   const { searchArtifactsAgain } = artifacts;
-  // In the groups' order: artifacts come before notes and drafts.
-  const rows = useMemo(() => {
-    if (artifacts.rows.length === 0) return localRows;
-    const after = localRows.findIndex(
-      ({ source }) => source.group === "notes" || source.group === "drafts",
-    );
-    const at = after === -1 ? localRows.length : after;
-    return [...localRows.slice(0, at), ...artifacts.rows, ...localRows.slice(at)];
-  }, [localRows, artifacts.rows]);
+  // For a first query, artifact rows needn't wait for a regex that is still matching comments.
+  const withRows = held ? artifacts.heldRows : mine === null && atOnce ? NO_ROWS : artifacts.rows;
+  const rows = useMemo(() => withArtifacts(localRows, withRows), [localRows, withRows]);
+  // Artifact matches alone, or an earlier query's rows, are no count of what this one finds.
+  const total = mine
+    ? localRows.length + artifacts.total
+    : held && atOnce
+      ? localRows.length + artifacts.heldTotal
+      : null;
 
   const localAgain = current && (mine.timedOut || mine.failed);
   const artifactsAgain = artifacts.timedOut || artifacts.failed;
@@ -296,7 +349,9 @@ export const useDiscussionSearch = (spec: SearchQuerySpec, enabled: boolean): Di
   );
   return {
     rows,
-    total: localRows.length + artifacts.total,
+    rowsQuery: held?.spec ?? spec,
+    total,
+    first: last === null,
     coverage: {
       loading: [
         ...local.loading,
