@@ -119,7 +119,7 @@ const alternation = (branches: Info[]): Info => {
  */
 interface CharRules {
   ignoreCase: boolean;
-  /** ASCII characters some non-ASCII code unit folds onto (substring queries only). */
+  /** ASCII characters some non-ASCII code unit folds onto (substring queries that ignore case only). */
   foldTargets: ReadonlySet<string>;
 }
 
@@ -238,10 +238,19 @@ const foldTargets = (): ReadonlySet<string> => {
   return targets;
 };
 
-/** The strings every line `query` matches must contain. */
+/**
+ * Whether git grep must ignore case (`-i`) for `query`'s prefilter. The
+ * strings `prefilterFor` picks are safe only under this answer.
+ */
+export const grepIgnoresCase = (query: SearchQuery): boolean =>
+  query.kind === "substring" ? !query.matchCase : query.ignoreCase;
+
+/** The strings every line `query` matches must contain, case as `grepIgnoresCase` says. */
 export const prefilterFor = (query: SearchQuery): Prefilter => {
   if (query.kind === "substring") {
-    const rules: CharRules = { ignoreCase: true, foldTargets: foldTargets() };
+    const rules: CharRules = query.matchCase
+      ? { ignoreCase: false, foldTargets: new Set() }
+      : { ignoreCase: true, foldTargets: foldTargets() };
     // By code point, so an emoji's two halves stay one piece.
     const chars = Array.from(query.text);
     return capped(requiredOf(sequence(chars.map((char) => charInfo(char, rules)))));

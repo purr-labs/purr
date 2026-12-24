@@ -14,12 +14,14 @@ import {
   matchSpans,
   MAX_QUERY_LENGTH,
   parseSearchQuery,
+  plainQuery,
   queryProblem,
   type MatchSpan,
   type SearchQuery,
+  type SearchQuerySpec,
 } from "@purr/search-query";
 import { findUsesQuery } from "@purr/symbols";
-import { grepPatternArgs, prefilterFor } from "./searchPrefilter.ts";
+import { grepIgnoresCase, grepPatternArgs, prefilterFor } from "./searchPrefilter.ts";
 import {
   regexSearchService,
   SearchTimedOutError,
@@ -36,31 +38,31 @@ const BATCH_CHARS = 1 << 20;
 export const DEFAULT_CONTEXT = 3;
 export const MAX_CONTEXT = 50;
 
-/** A validated query: as typed, and as the shared query language reads it. */
+/** A validated query: as asked, and as the shared query language reads it. */
 export interface ParsedQuery {
-  raw: string;
+  spec: SearchQuerySpec;
   query: SearchQuery;
 }
 
 /**
- * Validates and compiles the `q` param in the shared query language
- * (`@purr/search-query`): case-insensitive substring by default, `/re/` a
- * case-sensitive regex, `/re/i` a case-insensitive one. Lines are matched
- * against it through `openMatching`.
+ * Validates and compiles a query in the shared query language
+ * (`@purr/search-query`); a string, as the `q` param is, has every option
+ * off. Lines are matched against it through `openMatching`.
  */
-export const parseQuery = (raw: string | null): ParsedQuery => {
-  if (raw === null || raw === "") throw new SearchQueryError("q is required");
-  if (raw.length > MAX_QUERY_LENGTH) {
+export const parseQuery = (query: string | SearchQuerySpec | null): ParsedQuery => {
+  const spec = typeof query === "string" ? plainQuery(query) : query;
+  if (spec === null || spec.text === "") throw new SearchQueryError("q is required");
+  if (spec.text.length > MAX_QUERY_LENGTH) {
     throw new SearchQueryError(`q must be at most ${MAX_QUERY_LENGTH} characters`);
   }
-  const problem = queryProblem(raw);
+  const problem = queryProblem(spec);
   if (problem?.kind === "invalid-regex") {
     throw new SearchQueryError(`invalid regex: ${problem.reason}`);
   }
   if (problem?.kind === "line-break") {
     throw new SearchQueryError("search matches one line at a time, so a line break never matches");
   }
-  return { raw, query: parseSearchQuery(raw) };
+  return { spec, query: parseSearchQuery(spec) };
 };
 
 /** How one search's lines are matched against its query (`openMatching`). */
@@ -82,12 +84,12 @@ export interface Matching {
  * `regex`'s worker against a deadline from now; the matcher's signal aborts at it.
  */
 export const openMatching = (
-  { raw, query }: ParsedQuery,
+  { spec, query }: ParsedQuery,
   signal?: AbortSignal,
   regex: RegexSearchService = regexSearchService(),
 ): Matching => {
   if (query.kind === "regex") {
-    const matcher = regex.open(raw, signal);
+    const matcher = regex.open(spec, signal);
     return {
       match: (texts) => matcher.match(texts),
       signal: matcher.signal,
@@ -296,8 +298,7 @@ export const searchRepo = (
 ): Promise<{ results: SearchResult[]; total: number; timedOut: boolean }> =>
   collectMatches(
     git.grepRecordsAtRev(rev, grepPatternArgs(prefilterFor(query)), {
-      // A case-sensitive regex is the only query git grep should match by case.
-      ignoreCase: query.kind === "substring" || query.ignoreCase,
+      ignoreCase: grepIgnoresCase(query),
       ...(dir !== undefined ? { dir } : {}),
       ...(paths !== undefined ? { paths } : {}),
       ...(matching.signal !== undefined ? { signal: matching.signal } : {}),

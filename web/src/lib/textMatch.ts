@@ -4,7 +4,13 @@
 // and ending the thread it runs on is the one way to stop it. The deadline's timer
 // stays on the main thread, so it fires however busy the worker is. One worker per
 // call, ended when the call settles. Plain text matches in linear time and runs inline.
-import { matchSpans, parseSearchQuery, queryProblem, type MatchSpan } from "@purr/search-query";
+import {
+  matchSpans,
+  parseSearchQuery,
+  queryProblem,
+  type MatchSpan,
+  type SearchQuerySpec,
+} from "@purr/search-query";
 
 import type { TextMatchJob, TextMatchReply } from "./textMatchWorker.ts";
 
@@ -79,13 +85,15 @@ const matchInWorker = (
 
 /** Every match in each text, in order. Rejects with the signal's reason, or `TextMatchError` when the worker fails. */
 export const matchTexts = async (
-  query: string,
+  query: SearchQuerySpec,
   texts: readonly string[],
   options: { signal?: AbortSignal; deadlineMs?: number; createWorker?: () => Worker } = {},
 ): Promise<TextMatches> => {
   const { signal, deadlineMs = CLIENT_REGEX_DEADLINE_MS, createWorker = startWorker } = options;
   signal?.throwIfAborted();
-  if (query === "" || queryProblem(query)) return { spans: texts.map(() => []), timedOut: false };
+  if (query.text === "" || queryProblem(query)) {
+    return { spans: texts.map(() => []), timedOut: false };
+  }
   const parsed = parseSearchQuery(query);
   if (parsed.kind === "substring") {
     return { spans: texts.map((text) => matchSpans(parsed, text)), timedOut: false };
