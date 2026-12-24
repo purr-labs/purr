@@ -967,18 +967,6 @@ describe("find and occurrence marks stay readable on every surface", () => {
     );
   });
 
-  it("paints the conversation's matches with the same fills and underline", () => {
-    const diff = read("styles/diff-canvas.css");
-    for (const [name, fill] of [
-      ["purr-conversation-find", "--find-match-bg"],
-      ["purr-conversation-find-current", "--find-current-bg"],
-    ]) {
-      const rule = ruleBody(`::highlight(${name})`, diff);
-      expect(rule).toContain(`background-color: var(${fill})`);
-      expect(rule).toContain("text-decoration: underline solid var(--accent)");
-    }
-  });
-
   it("distinguishes search and occurrence marks even when their fills resemble a diff tint", () => {
     const diff = read("styles/diff-canvas.css");
     expect(ruleBody("mark.find-match", diff)).toContain(
@@ -1016,6 +1004,55 @@ describe("find and occurrence marks stay readable on every surface", () => {
       expect(current, "--text on --find-current-bg").toBeGreaterThanOrEqual(WCAG_AA_TEXT);
     },
   );
+});
+
+describe("find marks drawn over the conversation's text (MatchOverlay)", () => {
+  it.each(palettes)("$name: text of every colour keeps 4.5:1 under a mark", ({ props }) => {
+    expect(read("components/MatchOverlay.tsx")).toContain('background: "find.matchTint"');
+    expect(props["--find-match-tint"]).toBe(
+      "color-mix(in srgb, var(--accent) var(--find-match-tint-strength), transparent)",
+    );
+    const strength = Number.parseFloat(props["--find-match-tint-strength"] ?? "");
+    expect(strength).toBeGreaterThan(0);
+    const accent = resolveRgb(props, "--accent");
+    // The tint lies over the text as well as its background.
+    const marked = ([r, g, b]: Rgb): Rgb => [
+      mixChannel(accent[0], r, strength),
+      mixChannel(accent[1], g, strength),
+      mixChannel(accent[2], b, strength),
+    ];
+    // Inline code's own fill (prose.css): 28% of --border over the surface.
+    const border = resolveRgb(props, "--border");
+    const codeOn = ([r, g, b]: Rgb): Rgb => [
+      mixChannel(border[0], r, 28),
+      mixChannel(border[1], g, 28),
+      mixChannel(border[2], b, 28),
+    ];
+    const raised = resolveRgb(props, "--bg-raised");
+    const sunken = resolveRgb(props, "--bg-sunken");
+    const inks = [
+      ...["--text", "--text-muted", "--accent", "--green", "--red"].map((name) => ({
+        role: name,
+        colorExpr: `var(${name})`,
+      })),
+      ...roleColorRules,
+    ];
+    for (const [surface, under] of Object.entries({
+      raised,
+      sunken,
+      "code on raised": codeOn(raised),
+      "code on sunken": codeOn(sunken),
+    })) {
+      // The underline and the outline, which carry the mark where the tint is faint.
+      expect(contrastRatio(accent, under), surface).toBeGreaterThanOrEqual(WCAG_AA_LARGE);
+      for (const { role, colorExpr } of inks) {
+        const ink = marked(resolveCssColor(props, colorExpr));
+        expect(contrastRatio(ink, marked(under)), `${role}, ${surface}`).toBeGreaterThanOrEqual(
+          WCAG_AA_TEXT,
+        );
+      }
+    }
+  });
 });
 
 describe("color-vision (colorblind) recolors --green/--red the same way for every family", () => {

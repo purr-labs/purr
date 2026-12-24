@@ -295,6 +295,7 @@ export default defineConfig({
         find: {
           match: { value: "var(--find-match-bg)" },
           current: { value: "var(--find-current-bg)" },
+          matchTint: { value: "var(--find-match-tint)" },
         },
         occurrence: { value: "var(--occurrence-bg)" },
         backdrop: { value: "var(--backdrop)" },

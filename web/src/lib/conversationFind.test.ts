@@ -4,7 +4,6 @@ import {
   createConversationFind,
   displayedBlocks,
   FIND_EXPAND_EVENT,
-  paintMatches,
   type ConversationFind,
 } from "./conversationFind.ts";
 import { matchTexts, TextMatchError, type TextMatches } from "./textMatch.ts";
@@ -151,45 +150,6 @@ describe("displayedBlocks", () => {
       ["doc", "one"],
       ["doc", "two"],
     ]);
-  });
-});
-
-describe("paintMatches", () => {
-  class HighlightStub extends Set<AbstractRange> {
-    priority = 0;
-  }
-  const stubHighlights = (): Map<string, HighlightStub> => {
-    const registry = new Map<string, HighlightStub>();
-    vi.stubGlobal("Highlight", HighlightStub);
-    vi.stubGlobal("CSS", { highlights: registry });
-    return registry;
-  };
-  const range = (): Range => document.createRange();
-
-  it("keeps several names painted, and undoes only its own", () => {
-    const registry = stubHighlights();
-    vi.spyOn(navigator, "vendor", "get").mockReturnValue("Google Inc.");
-    const [a, b, c] = [range(), range(), range()];
-    const undoOne = paintMatches("one", [a, b], b);
-    const undoTwo = paintMatches("two", [c], null);
-    expect([...registry.get("one")!]).toEqual([a, b]);
-    expect([...registry.get("one-current")!]).toEqual([b]);
-    expect(registry.get("one-current")!.priority).toBeGreaterThan(registry.get("one")!.priority);
-    undoOne();
-    expect([...registry.keys()]).toEqual(["two", "two-current"]);
-    // Painted again before the older paint is undone.
-    const undoNewer = paintMatches("two", [a], a);
-    undoTwo();
-    expect([...registry.get("two")!]).toEqual([a]);
-    undoNewer();
-    expect(registry.size).toBe(0);
-  });
-
-  it("leaves painting to the overlay on WebKit, which mispaints highlights on macOS", () => {
-    const registry = stubHighlights();
-    vi.spyOn(navigator, "vendor", "get").mockReturnValue("Apple Computer, Inc.");
-    paintMatches("one", [range()], null);
-    expect(registry.size).toBe(0);
   });
 });
 
