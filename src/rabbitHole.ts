@@ -1,4 +1,4 @@
-import { dirname } from "node:path";
+import { dirname, join, relative } from "node:path/posix";
 import type {
   DefinitionCandidate,
   DefinitionCandidateKind,
@@ -721,6 +721,18 @@ const mayDeclareClasses = (path: string): boolean => {
 /** Whether the files of a folder share their names, and a type's methods are apart from it: Go. */
 const hasFolderPackages = (path: string): boolean => languageFor(path) === "go";
 
+interface GoModule {
+  readonly path: string;
+  readonly folder: string;
+}
+
+/** Where a Go package comes from, for the code that uses it. */
+interface GoOrigin {
+  readonly importPath: string;
+  /** It is of the same module, or that one's copy of another. */
+  readonly isOfModule: boolean;
+}
+
 interface Ancestors {
   /** Those in the project, by their keys. */
   readonly classes: ReadonlyMap<string, ClassId>;
@@ -1214,6 +1226,22 @@ const traceRabbitHoleInternal = async (
       )
     )?.[0];
 
+  const getFieldType = async (
+    filePath: string,
+    className: string,
+    name: string,
+    line: number,
+  ): Promise<ValueType | undefined> =>
+    (
+      await askFile(
+        companionCaches?.valueTypes,
+        filePath,
+        `field\0${className}\0${name}\0${line}`,
+        { mode: "fieldType", className, name, line },
+        (res) => (res.mode === "fieldType" && res.valueType ? [res.valueType] : null),
+      )
+    )?.[0];
+
   /**
    * The methods called `methodName` of the type that `type` names in `filePath`. The name
    * may also be a value's or a function's, which is then followed to where its type is written.
@@ -1230,8 +1258,63 @@ const traceRabbitHoleInternal = async (
     isComplete: boolean;
     isAssumed: boolean;
   }> => {
-    const methodsIn = async (path: string, typeName: string): Promise<MethodCandidate[]> =>
-      findMethodInOutline(
+    // `Client.create()` is only taken to give a `Client`; `Client.new()` does.
+    let isAssumed = type.from === "factory";
+    let total = 0;
+    let isComplete = true;
+    const follow = async (path: string, next: ValueType): Promise<MethodCandidate[]> => {
+      const inner = await findMethods(path, next, methodName, stepsLeft - 1);
+      total = Math.max(total, inner.total);
+      isComplete &&= inner.isComplete;
+      isAssumed ||= inner.isAssumed;
+      return inner.found;
+    };
+    const [field, ...fieldsLeft] = type.fields ?? [];
+    /** None if the field may also hold something whose method is another. */
+    const methodsOfField = async (path: string, held: ValueType): Promise<MethodCandidate[]> => {
+      const { isDeclared = true, isOpen = false, others = [] } = held.field ?? {};
+      isAssumed ||= !isDeclared;
+      // `this.client.fetch = other.fetch` beside the field changes what it holds.
+      const file = await getClasses(path);
+      isAssumed ||= !file || mayReplace(file, methodName);
+      const isReplaced = file?.replaceable.includes(methodName) === true;
+      let isSure = !isOpen && !isReplaced && held.from !== "factory";
+      const methods = await follow(path, { ...held, fields: fieldsLeft });
+      if (methods.length === 0) return [];
+      const keyOf = (m: MethodCandidate): string => `${m.path}\0${m.line}\0${m.ownerName}`;
+      const ours = methods.map(keyOf).toSorted().join();
+      for (const other of others) {
+        const { found, ...rest } = await findMethods(
+          path,
+          { ...other, fields: fieldsLeft },
+          methodName,
+          stepsLeft - 1,
+        );
+        const isTold =
+          rest.isComplete &&
+          !rest.isAssumed &&
+          found.length > 0 &&
+          found.length === rest.total &&
+          found.every((m) => m.match !== "name");
+        // What a function gives may be of the declared type; another type that is named isn't.
+        const isUnknown = !isTold && other.from === "call";
+        if (isUnknown ? !isDeclared : found.map(keyOf).toSorted().join() !== ours) return [];
+        // It is no surer than the least sure of them.
+        isSure &&= isTold;
+        isAssumed ||= rest.isAssumed;
+      }
+      return isSure ? methods : asGuesses(methods);
+    };
+    const methodsIn = async (
+      path: string,
+      typeName: string,
+      line: number,
+    ): Promise<MethodCandidate[]> => {
+      if (field !== undefined) {
+        const next = stepsLeft > 0 ? await getFieldType(path, typeName, field, line) : undefined;
+        return next ? methodsOfField(path, next) : [];
+      }
+      return findMethodInOutline(
         path === req.path ? rootOutline : await getOutline(path, "foreground"),
         path,
         typeName,
@@ -1239,6 +1322,7 @@ const traceRabbitHoleInternal = async (
         findDiffFile(diffFiles, path, isLeft),
         isLeft,
       );
+    };
     /** Whether two files are of one Go package. The tests of `package p_test` are apart, in the same folder. */
     const isInPackage = async (path: string, of: string): Promise<boolean> => {
       if (!hasFolderPackages(path) || dirname(path) !== dirname(of)) return false;
@@ -1248,7 +1332,7 @@ const traceRabbitHoleInternal = async (
     };
     /** A Go type's methods may be in any file of its package. */
     const methodsBeside = async (path: string, typeName: string): Promise<MethodCandidate[]> => {
-      if (!hasFolderPackages(path)) return [];
+      if (!hasFolderPackages(path) || field !== undefined) return [];
       // One that embeds another may get the method from that, and have its own on some systems only.
       const types = (await getClasses(path))?.classes.filter((c) => c.name === typeName) ?? [];
       const [only] = types;
@@ -1269,44 +1353,55 @@ const traceRabbitHoleInternal = async (
         return [];
       }
       const methodsOfPackage = async (p: string): Promise<MethodCandidate[]> => {
-        const methods = await methodsIn(p, typeName);
+        const methods = await methodsIn(p, typeName, 0);
         return methods.length > 0 && (await isInPackage(p, path)) ? methods : [];
       };
       return (await Promise.all(inFolder.map(methodsOfPackage))).flat();
     };
-    // `Client.create()` is only taken to give a `Client`; `Client.new()` does.
-    let isAssumed = type.from === "factory";
-    const own = type.elsewhere ? [] : await methodsIn(filePath, type.name);
-    if (own.length > 0) return { found: own, total: own.length, isComplete: true, isAssumed };
+    const own = type.elsewhere ? [] : await methodsIn(filePath, type.name, type.line);
+    if (own.length > 0) {
+      return { found: own, total: Math.max(total, own.length), isComplete, isAssumed };
+    }
 
     const defs = await findDefsMemo(filePath, type.line, type.column);
     if (defs.transient) crossTransient = true;
     if (!defs.complete) complete = false;
-    // A plain name in Go is one of the same package.
+    const { imported } = type;
+    const origins = await Promise.all(
+      defs.candidates.map(async (c) => (imported ? originOf(c.path, filePath) : null)),
+    );
+    // Without a `go.mod`, what a path means isn't known.
+    const isOutside = imported !== undefined && origins.every((o) => o !== null);
+    const isImported = async (path: string, i: number): Promise<boolean> =>
+      imported?.paths.includes(origins[i]?.importPath ?? "") === true &&
+      (!imported.packageName || (await getClasses(path))?.packageName === imported.packageName);
+    // A plain name in Go is one of the same package, and `sdk.Client` one of the package it imports.
     const isNear = await Promise.all(
       defs.candidates.map(
-        async (c) =>
-          type.isInFolder === true &&
+        async (c, i) =>
           // A name alone is never a method's or a field's.
           !/^(?:method|field|property)$/.test(c.kind) &&
-          (await isInPackage(c.path, filePath)),
+          (imported
+            ? await isImported(c.path, i)
+            : type.isInFolder === true && (await isInPackage(c.path, filePath))),
       ),
     );
+    const isSure = origins.every((o, i) => !isNear[i] || !imported || o?.isOfModule === true);
     const near = defs.candidates.filter((_, i) => isNear[i]);
-    // Go shows a name with a small letter to no other folder.
+    // Go shows a name with a small letter to no other folder, and an import says which one it means.
     const isPrivate = type.isInFolder === true && !/^\p{Lu}/u.test(type.name);
-    const candidates = near.length > 0 || isPrivate ? near : defs.candidates;
+    const candidates = near.length > 0 || isPrivate || isOutside ? near : defs.candidates;
     // One of several that only share the name may be meant, and so may one that isn't found.
     const isProven = (c: DefinitionCandidate): boolean =>
       c.match !== "name" ||
-      near.length === 1 ||
+      (near.length === 1 && isSure) ||
       (!type.elsewhere && !type.from && candidates.length === 1);
-    let total = candidates.length > effectiveMaxCandidates ? candidates.length : 0;
-    let isComplete = defs.complete;
+    if (candidates.length > effectiveMaxCandidates) total = Math.max(total, candidates.length);
+    isComplete &&= defs.complete;
     const methodsOf = async (cand: DefinitionCandidate): Promise<MethodCandidate[]> => {
       if (cand.kind === "class" || cand.kind === "interface" || cand.kind === "type") {
         // `import { Pot as Client }` leads to a type of another name.
-        const inFile = await methodsIn(cand.path, cand.name);
+        const inFile = await methodsIn(cand.path, cand.name, cand.line);
         const methods = inFile.length > 0 ? inFile : await methodsBeside(cand.path, cand.name);
         return isProven(cand) ? methods : asGuesses(methods);
       }
@@ -1316,12 +1411,12 @@ const traceRabbitHoleInternal = async (
       if (!isFollowed || cand.kind === "parameter" || stepsLeft === 0) return [];
       const next = await getValueType(cand.path, cand.line, cand.name, type.index);
       // `const Client = class { … }` is a type too.
-      if (!next) return isCallable ? [] : methodsIn(cand.path, type.name);
-      const inner = await findMethods(cand.path, next, methodName, stepsLeft - 1);
-      total = Math.max(total, inner.total);
-      isComplete &&= inner.isComplete;
-      isAssumed ||= inner.isAssumed;
-      return isProven(cand) ? inner.found : asGuesses(inner.found);
+      if (!next) return isCallable ? [] : methodsIn(cand.path, type.name, cand.line);
+      const found = await follow(cand.path, {
+        ...next,
+        ...(type.fields ? { fields: type.fields } : {}),
+      });
+      return isProven(cand) ? found : asGuesses(found);
     };
     const perCandidate = await Promise.all(
       candidates.slice(0, effectiveMaxCandidates).map(methodsOf),
@@ -1351,10 +1446,38 @@ const traceRabbitHoleInternal = async (
     };
   };
   const namingOnce = once<string[] | null>();
+  const moduleOnce = once<GoModule | null>();
   const methodsOnce = once<Awaited<ReturnType<typeof findMethods>>>();
   const ancestorsOnce = once<Ancestors | null>();
   const belowOnce = once<ClassId[] | null>();
   const relatedOnce = once<boolean>();
+
+  /** The Go module that `folder` is in: the nearest `go.mod` says. */
+  const moduleOf = (folder: string): Promise<GoModule | null> =>
+    moduleOnce(folder, async () => {
+      const file = await deps.fileText(req.commit, join(folder, "go.mod"));
+      const path = file && /^\s*module\s+"?([^\s"]+)/m.exec(file)?.[1];
+      if (path) return { path, folder };
+      return folder === "." ? null : moduleOf(dirname(folder));
+    });
+  /** What Go code in the file `user` imports the package of `path` by, if it can; null if that isn't known. */
+  const originOf = async (path: string, user: string): Promise<GoOrigin | null> => {
+    const none = { importPath: "", isOfModule: false };
+    if (!hasFolderPackages(path)) return none;
+    const folder = dirname(path);
+    const own = await moduleOf(dirname(user));
+    // Only its own module uses a `vendor` folder.
+    const [, holder, vendored] = /^(?:(.*)\/)?vendor\/(.+)$/.exec(folder) ?? [];
+    if (vendored)
+      return own?.folder === (holder ?? ".") ? { importPath: vendored, isOfModule: true } : none;
+    const module = await moduleOf(folder);
+    if (!module) return null;
+    // Whether another module of the project is used, or a published one, isn't looked up.
+    return {
+      importPath: join(module.path, relative(module.folder, folder)),
+      isOfModule: module.folder === own?.folder,
+    };
+  };
 
   /** All that a class extends, directly or not; null if that isn't known. */
   const ancestorsOf = async (start: ClassId): Promise<Ancestors | null> =>
