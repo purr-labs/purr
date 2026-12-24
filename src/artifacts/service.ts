@@ -55,7 +55,17 @@ export interface ArtifactService {
    * The stored version `fingerprint` of PR `prKey` (the frame token's change), for the frame
    * route. Another PR's version is not found: the same answer as an evicted one.
    */
-  body(prKey: string, fingerprint: string): ProviderArtifact | undefined;
+  readonly body: (prKey: string, fingerprint: string) => ProviderArtifact | undefined;
+  /**
+   * Reads the newest list again, past the cached one, handing `onPage` each page's artifacts (a
+   * revalidated page's too) and waiting for it before the next page can evict them.
+   */
+  reload(
+    ops: ArtifactOps,
+    prKey: string,
+    onPage: (items: readonly ProviderArtifact[]) => Promise<void>,
+    account?: CacheAccount,
+  ): Promise<void>;
 }
 
 export const createArtifactService = (deps: {
@@ -101,11 +111,15 @@ export const createArtifactService = (deps: {
     selection: ArtifactSelection,
     account: CacheAccount | undefined,
     via: ArtifactStore = store,
+    onPage?: (items: readonly ProviderArtifact[]) => Promise<void>,
   ): Promise<LoadedList> => {
     const key = artifactListKey(prKey, selection);
     const answer = await lists.get(
       key,
-      async () => ({ kind: "ok", value: await loadArtifactList(ops, via, key, selection) }),
+      async () => ({
+        kind: "ok",
+        value: await loadArtifactList(ops, via, key, selection, undefined, onPage),
+      }),
       account === undefined ? undefined : { account },
     );
     return answer.value;
@@ -210,5 +224,10 @@ export const createArtifactService = (deps: {
     },
 
     body: (prKey, fingerprint) => store.byFingerprint(prKey, fingerprint),
+
+    async reload(ops, prKey, onPage, account) {
+      lists.delete(artifactListKey(prKey, "all"));
+      await listOf(ops, prKey, "all", account, store, onPage);
+    },
   };
 };

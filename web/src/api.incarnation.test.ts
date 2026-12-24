@@ -317,6 +317,18 @@ describe("binding-gone on a scoped read", () => {
     expect(net.to("user/octo")).toHaveLength(2);
   });
 
+  it("sends an artifact search again, though it is a POST", async () => {
+    let gone = 1;
+    const net = server((path) => {
+      if (path === `${PR}/acting`) return json(acting(), "i1");
+      if (gone-- > 0) return json({ code: "binding-gone", error: "gone" }, null, 409);
+      return json({ total: 0 }, "i1");
+    });
+    await ensureActing(ref);
+    await expect(post(`${PR}/artifacts/search`, {})).resolves.toEqual({ total: 0 });
+    expect(net.to("artifacts/search")).toHaveLength(2);
+  });
+
   it("never sends a minting request again by itself", async () => {
     const net = server((path) =>
       path === `${PR}/acting`

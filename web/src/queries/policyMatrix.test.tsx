@@ -15,6 +15,7 @@ import { bootQuery } from "./boot.ts";
 import { browsePrsQuery } from "./browsePrs.ts";
 import { checkAnnotationsQuery } from "./checkAnnotations.ts";
 import { artifactContentQuery, artifactsNewestQuery, artifactsQuery } from "./artifacts.ts";
+import { artifactSearchQuery } from "./artifactSearch.ts";
 import { checksQuery } from "./checks.ts";
 import { cloneQuery } from "./clone.ts";
 import { commentAnchorQuery } from "./commentAnchor.ts";
@@ -346,6 +347,10 @@ const entries: PolicyEntry[] = [
   {
     name: "artifactContentQuery",
     def: artifactContentQuery(fixtureRef, "head", "k1", "fp".padEnd(22, "x"), null),
+  },
+  {
+    name: "artifactSearchQuery",
+    def: artifactSearchQuery(fixtureRef, null, [], plainQuery("q")),
   },
   { name: "activityQuery", def: activityQuery(["L1"]) },
   { name: "identityQuery", def: identityQuery("prs", "L1") },
