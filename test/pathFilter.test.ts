@@ -7,6 +7,7 @@ import {
   literalPathPattern,
   MAX_PATH_FILTER_LENGTH,
   pathPatternProblem,
+  pathPatternTokens,
   splitPathPatterns,
 } from "@purr/search-query";
 import { parsePathFilter } from "../src/pathFilter.ts";
@@ -138,11 +139,63 @@ void test("pathPatternProblem names the malformed entry and why", () => {
   }
 });
 
-void test("reading a long malformed pattern takes linear time", () => {
-  // Quadratic, this many took most of a minute; linear, a few milliseconds.
-  const started = performance.now();
-  for (const unit of ["[", "[a", "[!", "{", "{a,", "\\"]) pathPatternProblem(unit.repeat(100_000));
-  assert.ok(performance.now() - started < 5000);
+/** `text`, counting each character read from it by index. */
+const countingReads = (text: string): { text: string; reads: () => number } => {
+  let reads = 0;
+  const counting: string = new Proxy<any>(new String(text), {
+    get: (target, key) => {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+      const value: unknown = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { text: counting, reads: () => reads };
+};
+
+void test("pathPatternTokens reads each character a few times, however long the pattern", () => {
+  const units = ["[", "[a", "[!", "[![", "[]", "[\\]", "[a]", "{", "{a,", "\\", "a"];
+  for (const unit of units) {
+    const pattern = unit.repeat(2000);
+    const counted = countingReads(pattern);
+    const tokens = pathPatternTokens(counted.text);
+    assert.equal(tokens.map((token) => token.text).join(""), pattern);
+    assert.ok(counted.reads() >= 1, "it reads by index, or this counts nothing");
+    assert.ok(counted.reads() <= 5 * pattern.length, `${unit}: ${counted.reads()} reads`);
+  }
+});
+
+void test("pathPatternTokens tells escapes, classes and an unclosed bracket apart", () => {
+  const character = (text: string) => ({ kind: "character", text });
+  const escape = (text: string) => ({ kind: "escape", text });
+  const unclosed = (text: string) => ({ kind: "unclosed", text });
+  const cls = (text: string, negated: boolean, members: string) => ({
+    kind: "class",
+    text,
+    negated,
+    members,
+  });
+  const cases: [string, object[]][] = [
+    ["", []],
+    ["a*", [character("a"), character("*")]],
+    [String.raw`\[a`, [escape(String.raw`\[`), character("a")]],
+    ["a\\", [character("a"), character("\\")]],
+    ["[a,b]c", [cls("[a,b]", false, "a,b"), character("c")]],
+    ["[!a]", [cls("[!a]", true, "a")]],
+    ["[^]a]", [cls("[^]a]", true, "]a")]],
+    ["[]]", [cls("[]]", false, "]")]],
+    ["[a!]", [cls("[a!]", false, "a!")]],
+    [String.raw`[a\]b]`, [cls(String.raw`[a\]b]`, false, String.raw`a\]b`)]],
+    ["[[!a]", [cls("[[!a]", false, "[!a")]],
+    ["a[", [character("a"), unclosed("[")]],
+    ["[]", [unclosed("[]")]],
+    ["[!]", [unclosed("[!]")]],
+    [String.raw`[a\]`, [unclosed(String.raw`[a\]`)]],
+    ["[a\\", [unclosed("[a\\")]],
+    ["[a,{b", [unclosed("[a,{b")]],
+  ];
+  for (const [pattern, tokens] of cases) {
+    assert.deepEqual(pathPatternTokens(pattern), tokens, pattern);
+  }
 });
 
 void test("a filter with more alternatives than can be matched quickly is refused", () => {

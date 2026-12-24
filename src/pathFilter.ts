@@ -9,6 +9,7 @@ import {
   pathPatternProblem,
   pathPatternProblemText,
   pathPatternSegments,
+  pathPatternTokens,
   splitPathPatterns,
   unescapePathPattern,
 } from "@purr/search-query";
@@ -41,16 +42,15 @@ const bunEscapes = (text: string): string => text.replace(/\\([A-Za-z.])/g, "$1"
  * characters, where Bun has `@(a|b)`.
  */
 const globSegment = (segment: string): string =>
-  segment.replace(
-    /\\[\s\S]|\[([!^]?)([\]-]?)((?:\\[\s\S]|[^\\\]])*)\]|[()|]/g,
-    (token, negation: string | undefined, first: string | undefined, rest: string | undefined) => {
-      if (token.startsWith("\\")) return bunEscapes(token);
-      if (rest === undefined) return `\\${token}`;
-      if (!negation) return bunEscapes(token);
-      // After the `/`, a first `]` would close the class and a first `-` make a range.
-      return `[!/${first ? `\\${first}` : ""}${bunEscapes(rest)}]`;
-    },
-  );
+  pathPatternTokens(segment)
+    .map((token) => {
+      if (token.kind === "class" && token.negated) {
+        // After the `/`, a first `]` would close the class and a first `-` make a range.
+        return `[!/${bunEscapes(token.members.replace(/^[\]-]/, "\\$&"))}]`;
+      }
+      return /^[()|]$/.test(token.text) ? `\\${token.text}` : bunEscapes(token.text);
+    })
+    .join("");
 
 interface Reading {
   glob: string;
