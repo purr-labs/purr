@@ -80,7 +80,7 @@ const DiscussionStatus = ({
 }): ReactNode => {
   const { rows, total, coverage, searchAgain } = search;
   const { loading, problems, artifactsToLoad } = coverage;
-  // Each of these buttons goes away once pressed, so the input takes the focus back.
+  // Try again goes away once pressed and Load is disabled, so the input takes the focus back.
   const button = (label: string, onPress: () => void, busy = false): ReactNode => (
     <Button
       variant="ghost"
@@ -191,8 +191,13 @@ export const DiscussionMode = ({
   const asking = searchable && query.text !== "";
   const search = useDiscussionSearch(query, asking);
   const { rows } = search;
+  // What a row's own events read, so that no row renders because these change.
+  const latest = useRef({ usable: false, onActivate });
   // Rows of an earlier search, or of texts changed since, can't be used.
   const usable = asking && settled && search.current;
+  useLayoutEffect(() => {
+    latest.current = { usable, onActivate };
+  }, [usable, onActivate]);
   useKeptSelection(search, usable, query, selected);
 
   const index = useMemo(() => rows.findIndex(({ id }) => id === selected), [rows, selected]);
@@ -221,11 +226,14 @@ export const DiscussionMode = ({
   );
   const select = useCallback(
     (id: string): void => {
-      if (usable) updateSearch({ selected: id });
+      if (latest.current.usable) updateSearch({ selected: id });
       focusInput();
     },
-    [usable, focusInput],
+    [focusInput],
   );
+  const activate = useCallback((row: DiscussionRow, options: { split: boolean }): void => {
+    if (latest.current.usable) latest.current.onActivate(row, options);
+  }, []);
 
   const listRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -251,15 +259,15 @@ export const DiscussionMode = ({
             id={listId}
             role="listbox"
             aria-label="Search results"
+            aria-disabled={!usable || undefined}
             className={listClass}
           >
             <DiscussionResults
               rows={rows}
               selected={selected}
               onSelect={select}
-              onActivate={onActivate}
+              onActivate={activate}
               optionId={optionId}
-              actionable={usable}
             />
           </div>
           <DiscussionPreview row={previewed} query={query} />

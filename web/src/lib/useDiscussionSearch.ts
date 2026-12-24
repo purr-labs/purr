@@ -2,7 +2,7 @@
 // (discussionSearch.ts), artifacts by the server, and what neither could cover.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ArtifactSearchPayload } from "@purr/api-types";
-import { querySpecKey, type SearchQuerySpec } from "@purr/search-query";
+import { parseSearchQuery, querySpecKey, type SearchQuerySpec } from "@purr/search-query";
 
 import { useNotes, useReview, useSession } from "../queries.ts";
 import { useActingIdentityKey, usePrIncarnation } from "../queries/acting.ts";
@@ -19,10 +19,11 @@ import {
 } from "./discussionSearch.ts";
 import { resolveDrafts, shownReviewBody } from "./drafts.ts";
 import { searchTabKey } from "./searchTabs.ts";
+import { matchedAtOnce } from "./textMatch.ts";
 
 /** What an answer leaves out, for the status line. */
 export interface Coverage {
-  /** The sources still being read or searched, by name. */
+  /** What is still being read or searched, by name. Plain text is matched too fast to be named. */
   readonly loading: readonly string[];
   /** What is missing or may be out of date, a phrase each. */
   readonly problems: readonly string[];
@@ -37,7 +38,7 @@ export interface DiscussionSearch {
   readonly coverage: Coverage;
   readonly loadArtifacts: () => void;
   readonly loadingArtifacts: boolean;
-  /** Searches again what ran out of time or failed; null when nothing did. */
+  /** Searches again what ran out of time or failed; null when nothing did, or while it runs. */
   readonly searchAgain: (() => void) | null;
   /** Whether `rows` answer exactly what is asked now. If not they may be shown, never used. */
   readonly current: boolean;
@@ -48,6 +49,8 @@ export interface DiscussionSearch {
 /** One run of the local matching, and what it answers. */
 interface Matched {
   readonly asked: string;
+  /** Which run of the same search: `searchAgain` starts another. */
+  readonly attempt: number;
   readonly sources: readonly DiscussionSource[];
   readonly rows: readonly DiscussionRow[];
   readonly timedOut: boolean;
@@ -78,6 +81,10 @@ const readProblem = (
   if (!isError) return [];
   return [data === undefined ? `${name} couldn't be loaded` : `${name} may be out of date`];
 };
+
+/** Whether a source's own answer is still to come: one of the account's previous revision may stand in. */
+const isAwaited = (read: { isPending: boolean; isPlaceholderData: boolean }): boolean =>
+  read.isPending || read.isPlaceholderData;
 
 /** Everything of the discussion but the artifacts, as the open views show it. */
 const useLocalSources = () => {
@@ -120,7 +127,7 @@ const useLocalSources = () => {
   return {
     sources,
     loading: [
-      ...(session.isPending ? ["the description"] : []),
+      ...(isAwaited(session) ? ["the description"] : []),
       ...(review.isPending ? ["comments and threads"] : []),
       ...(notes.isPending ? ["notes"] : []),
     ],
@@ -157,6 +164,7 @@ const useArtifactSource = (spec: SearchQuerySpec, enabled: boolean, asked: strin
   );
   const searchable = enabled && versions !== null && versions.length > 0;
   const search = useArtifactSearch(searchable ? versions : null, spec);
+  const { refetch } = search;
   const answer = searchable ? search.data : undefined;
   const rows = useMemo(
     () => (answer && artifacts ? artifactRows(answer.matches, artifacts) : NO_ROWS),
@@ -178,22 +186,30 @@ const useArtifactSource = (spec: SearchQuerySpec, enabled: boolean, asked: strin
   const failedToLoad = isLoad && load.isSuccess ? notHeld : 0;
   const tooLarge = reasonCount(answer, "too-large");
   const unsupported = reasonCount(answer, "unsupported");
-  const pending = offered && (list.isPending || (searchable && search.isPending));
+  const loadingArtifacts = isLoad && load.isPending;
+  // Its last answer, if any, is about to be replaced.
+  const searching = searchable && (search.isFetching || loadingArtifacts);
+  const pending = offered && (isAwaited(list) || searching || (searchable && search.isPending));
+  const searchArtifactsAgain = useCallback((): void => {
+    // What this finds missing, Load has not tried.
+    setLoadedFor(null);
+    void refetch();
+  }, [refetch]);
   return {
     rows,
     total: answer?.total ?? 0,
     pending,
     toLoad: notHeld - failedToLoad,
     loadArtifacts,
-    loadingArtifacts: isLoad && load.isPending,
-    timedOut: answer?.timedOut === true,
-    failed: searchable && search.isError,
-    askAgain: search.refetch,
+    loadingArtifacts,
+    timedOut: answer?.timedOut === true && !searching,
+    failed: searchable && search.isError && !searching,
+    searchArtifactsAgain,
     problems: offered
       ? [
           ...readProblem(list, "Artifacts"),
           ...(list.data?.truncated ? ["The artifact list is incomplete"] : []),
-          ...(searchable && search.isError ? ["Artifacts couldn't be searched"] : []),
+          ...(searchable && search.isError && !searching ? ["Artifacts couldn't be searched"] : []),
           ...(answer && answer.total > rows.length
             ? [`Showing the first ${rows.length} of ${answer.total} artifact matches`]
             : []),
@@ -230,7 +246,7 @@ export const useDiscussionSearch = (spec: SearchQuerySpec, enabled: boolean): Di
     if (!enabled) return undefined;
     const run = new AbortController();
     const answer = (found: Pick<Matched, "rows" | "timedOut" | "failed">): void => {
-      if (!run.signal.aborted) setMatched({ asked, sources, ...found });
+      if (!run.signal.aborted) setMatched({ asked, attempt, sources, ...found });
     };
     discussionRows(sources, spec, run.signal).then(
       (found) => answer({ ...found, failed: false }),
@@ -242,14 +258,15 @@ export const useDiscussionSearch = (spec: SearchQuerySpec, enabled: boolean): Di
   }, [enabled, asked, sources, attempt]);
 
   const mine = enabled && matched?.asked === asked ? matched : null;
-  const current = mine?.sources === sources;
+  const current = mine?.sources === sources && mine.attempt === attempt;
+  const matching = enabled && !current && !matchedAtOnce(parseSearchQuery(spec));
   const localRows = useMemo(() => {
     if (mine === null) return NO_ROWS;
     return mine.sources === sources ? mine.rows : stillHeld(mine.rows, sources);
   }, [mine, sources]);
 
   const artifacts = useArtifactSource(spec, enabled, asked);
-  const { askAgain } = artifacts;
+  const { searchArtifactsAgain } = artifacts;
   // In the groups' order: artifacts come before notes and drafts.
   const rows = useMemo(() => {
     if (artifacts.rows.length === 0) return localRows;
@@ -260,15 +277,15 @@ export const useDiscussionSearch = (spec: SearchQuerySpec, enabled: boolean): Di
     return [...localRows.slice(0, at), ...artifacts.rows, ...localRows.slice(at)];
   }, [localRows, artifacts.rows]);
 
-  const localAgain = mine !== null && (mine.timedOut || mine.failed);
+  const localAgain = current && (mine.timedOut || mine.failed);
   const artifactsAgain = artifacts.timedOut || artifacts.failed;
   const searchAgain = useCallback((): void => {
     if (localAgain) setAttempt((n) => n + 1);
-    if (artifactsAgain) void askAgain();
-  }, [localAgain, artifactsAgain, askAgain]);
+    if (artifactsAgain) searchArtifactsAgain();
+  }, [localAgain, artifactsAgain, searchArtifactsAgain]);
 
   const timeouts = [
-    ...(mine?.timedOut ? ["comments, notes or drafts"] : []),
+    ...(current && mine.timedOut ? ["comments, notes or drafts"] : []),
     ...(artifacts.timedOut ? ["artifacts"] : []),
   ];
   const localPending = local.loading.length > 0;
@@ -281,11 +298,15 @@ export const useDiscussionSearch = (spec: SearchQuerySpec, enabled: boolean): Di
     rows,
     total: localRows.length + artifacts.total,
     coverage: {
-      loading: [...local.loading, ...(artifacts.pending ? ["artifacts"] : [])],
+      loading: [
+        ...local.loading,
+        ...(artifacts.pending ? ["artifacts"] : []),
+        ...(matching ? ["comments, notes and drafts"] : []),
+      ],
       problems: [
         ...local.problems,
         ...artifacts.problems,
-        ...(mine?.failed ? ["Comments, notes and drafts couldn't be searched"] : []),
+        ...(current && mine.failed ? ["Comments, notes and drafts couldn't be searched"] : []),
         ...(timeouts.length > 0
           ? [`The regex took too long, so some ${timeouts.join(" and ")} weren't searched`]
           : []),

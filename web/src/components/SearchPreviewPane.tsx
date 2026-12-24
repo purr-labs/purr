@@ -15,17 +15,24 @@ const previewClass = css({
   "@container search-panel (width < 720px)": { display: "none" },
 });
 
-const previewPathClass = css({
-  flexShrink: "0",
-  paddingInline: "4",
-  paddingBlockEnd: "2",
-  fontFamily: "mono",
-  fontSize: "small",
-  fontVariantNumeric: "tabular-nums",
-  color: "text.muted",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
+const previewHeadingRecipe = cva({
+  base: {
+    flexShrink: "0",
+    paddingInline: "4",
+    paddingBlockEnd: "2",
+    fontSize: "small",
+    fontVariantNumeric: "tabular-nums",
+    color: "text.muted",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  variants: {
+    code: {
+      true: { fontFamily: "mono" },
+      false: {},
+    },
+  },
 });
 
 const previewBodyRecipe = cva({
@@ -109,11 +116,12 @@ export const PreviewPane = ({
   heading: ReactNode;
   /** Names the scrolled text. */
   label: string;
+  /** Shows source lines, under their location. */
   code?: boolean;
   children: ReactNode;
 }): ReactNode => (
   <section ref={paneRef} className={previewClass} aria-label="Preview" data-search-preview="">
-    <div className={previewPathClass}>{heading}</div>
+    <div className={previewHeadingRecipe({ code })}>{heading}</div>
     {/* Focusable, so its keys scroll it and Escape still closes the panel. */}
     <div
       ref={scrollRef}

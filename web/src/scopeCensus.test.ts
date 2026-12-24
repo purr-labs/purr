@@ -119,6 +119,9 @@ const MARKDOWN_RENDERERS: Readonly<Record<string, string>> = {
   "components/MarkdownDiffView.tsx": "a Markdown file's rendered diff",
 };
 
+const RENDERS_MARKDOWN =
+  /\b(?:markdown|markdownBlock|buildMarkdownDiff|createMarkdownFileRenderer|markdownFile)\(/g;
+
 /** The files that show what they render, so must have its images judged. */
 const SHOWN = /^components\//;
 /** Shows no image at all: its resolver gives none an address, so there is nothing to judge. */
@@ -126,10 +129,10 @@ const IMAGELESS = "components/DiscussionPreview.tsx";
 
 it("every surface that renders content Markdown has its images judged by the server", () => {
   const files = productionFiles();
-  const users = files.filter((file) =>
-    /\b(?:markdown|markdownBlock|buildMarkdownDiff|createMarkdownFileRenderer|markdownFile)\(/.test(
-      code(file),
-    ),
+  const users = files.filter(
+    (file) =>
+      // `search` starts from the first character each time; `test` would not.
+      code(file).search(RENDERS_MARKDOWN) !== -1,
   );
   expect(users, "a content Markdown renderer outside its allowlist").toEqual(
     users.filter((file) => file in MARKDOWN_RENDERERS),
@@ -141,6 +144,8 @@ it("every surface that renders content Markdown has its images judged by the ser
     files.filter((file) => file !== "markdown.ts" && /\bmarkdown\(/.test(code(file))),
     "a shown surface renders through the block-less markdown()",
   ).toEqual([]);
+  // Its only render: another could give images an address.
+  expect(code(IMAGELESS).match(RENDERS_MARKDOWN)).toEqual(["markdownBlock("]);
   expect(code(IMAGELESS)).toMatch(/markdownBlock\(text, docId, undefined, noAddress\)/);
   expect(code(IMAGELESS)).toMatch(/const noAddress = \(\): null => null;/);
   for (const file of users.filter((user) => SHOWN.test(user) && user !== IMAGELESS)) {
