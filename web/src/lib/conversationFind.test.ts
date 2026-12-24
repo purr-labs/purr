@@ -190,6 +190,20 @@ describe("conversation find", () => {
     expect(find.getSnapshot().current).toBe(2);
   });
 
+  it("counts a block behind the pane's sticky header as out of sight", async () => {
+    const root = makeRoot(item("x", paragraphs("a retry", "b retry", "c retry")));
+    const header = document.createElement("div");
+    header.setAttribute("data-conversation-head", "");
+    header.getBoundingClientRect = () => rect(0, 15);
+    root.before(header);
+    layOut({ "a retry": 0, "b retry": 10, "c retry": 20 });
+    find.attach(root, reveal);
+    find.open();
+    find.typed("retry");
+    await settle();
+    expect(find.ranges().current?.startContainer.textContent).toBe("b retry");
+  });
+
   it("finds the top of the pane past a closed details, whatever rects its text has", async () => {
     // Chrome puts the hidden text where the content after the details is.
     layOut({ start: -50, More: -40, Inner: 5, "hidden retry": 5, "gone by": -15, "a retry": 5 });

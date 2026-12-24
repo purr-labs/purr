@@ -322,9 +322,12 @@ const shownBottom = (block: DisplayedBlock, root: Element): number => {
   return element?.getBoundingClientRect().bottom ?? 0;
 };
 
-/** The start of the block at the top of the pane, or of the first with none there. */
+/** The start of the block at the top of the pane, below its sticky header, or of the first with none there. */
 const topOfPane = (blocks: readonly DisplayedBlock[], root: Element): Range | null => {
-  const top = (root.parentElement ?? root).getBoundingClientRect().top;
+  const pane = root.parentElement ?? root;
+  // The header holds the find bar, which covers the text under it.
+  const header = pane.querySelector(":scope > [data-conversation-head]");
+  const top = header ? header.getBoundingClientRect().bottom : pane.getBoundingClientRect().top;
   const at = firstPassing(blocks.length, (i) => shownBottom(blocks[i]!, root) > top);
   const block = blocks[at] ?? blocks[0];
   return block?.range({ start: 0, end: block.text.length }) ?? null;
