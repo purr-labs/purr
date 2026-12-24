@@ -299,4 +299,24 @@ describe("a prefill", () => {
     expect(mode()).toBe("context");
     expect(readGlobal().searchMode).toBe("context");
   });
+
+  it("searches the diff in a commit tab while the discussion is remembered", () => {
+    setSearchMode("discussion");
+    openSearch();
+    expect(mode()).toBe("discussion");
+    openCommit("c1");
+    openSearch();
+    expect(mode()).toBe("diff");
+    expect(readGlobal().searchMode).toBe("discussion");
+  });
+
+  it("drops the selection between code and discussion, not between code modes", () => {
+    setSearchMode("diff");
+    openSearch();
+    updateSearch({ selected: "a" });
+    setSearchMode("context");
+    expect(search()?.selected).toBe("a");
+    setSearchMode("discussion");
+    expect(search()?.selected).toBeNull();
+  });
 });

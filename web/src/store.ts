@@ -73,7 +73,8 @@ import {
   isImageZoomMode,
   isProgressMode,
   isRenderedDiffViewMode,
-  isSearchMode,
+  isPanelMode,
+  type PanelMode,
   persistGlobal,
   persistPr,
   NO_TOGGLES,
@@ -143,6 +144,7 @@ import {
   searchFromView,
   searchTabKey,
   selectSearch,
+  selectSearchMode,
   selectSearchOpen,
   selectSearchToggles,
   type SearchTab,
@@ -818,7 +820,7 @@ export interface UiState extends PrSnapshot {
    */
   pendingIdentityQuestion: PendingIdentityQuestion | null;
   /** The search panel's last picked mode; persisted (see `setSearchMode`), queries are not. */
-  searchMode: SearchMode;
+  searchMode: PanelMode;
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
   searchCtx: number;
   /** Search's remembered options; a prefilled tab may override them (`toggleOverride`). */
@@ -1056,8 +1058,8 @@ const initialFileSortDirection = (fileSort: FileSortMode): SortDirection =>
 const SEARCH_DEFAULT_CTX = 3;
 export const SEARCH_MAX_CTX = 50;
 
-const initialSearchMode = (): SearchMode =>
-  saved.searchMode && isSearchMode(saved.searchMode) ? saved.searchMode : "diff";
+const initialSearchMode = (): PanelMode =>
+  saved.searchMode && isPanelMode(saved.searchMode) ? saved.searchMode : "diff";
 
 const initialSearchCtx = (): number => {
   const ctx = saved.searchCtx;
@@ -3980,10 +3982,16 @@ const patchSearch = (state: UiState, patch: Partial<SearchTab>): SearchTabs => {
 };
 
 /** The reader picks a mode: it is remembered, and replaces the one a prefill asked for. */
-export const setSearchMode = (searchMode: SearchMode): void => {
+export const setSearchMode = (searchMode: PanelMode): void => {
   useUi.setState((state) => ({
     searchMode,
-    searches: patchSearch(state, { modeOverride: null }),
+    searches: patchSearch(state, {
+      modeOverride: null,
+      // No result of code is one of the discussion.
+      ...((selectSearchMode(state) === "discussion") === (searchMode === "discussion")
+        ? {}
+        : { selected: null }),
+    }),
   }));
   persistGlobal({ searchMode });
 };

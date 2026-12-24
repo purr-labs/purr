@@ -1,8 +1,12 @@
+import { useMemo } from "react";
 import {
   useMutation,
+  useQuery,
   useQueryClient,
   type DefaultError,
   type UseMutationResult,
+  type UseQueryOptions,
+  type UseQueryResult,
 } from "@tanstack/react-query";
 import {
   prApiPath,
@@ -13,7 +17,8 @@ import {
 import type { SearchQuerySpec } from "@purr/search-query";
 import { api, captureWriteBinding, DiscardedResponseError, post } from "../api.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { artifactSearchKey, prKey } from "./keys.ts";
+import { usePrIncarnation } from "./acting.ts";
+import { artifactSearchKey, artifactsDisabledKey, prKey } from "./keys.ts";
 import { useRoutedPr } from "./session.ts";
 
 type Versions = ArtifactSearchBody["versions"];
@@ -42,6 +47,30 @@ export const artifactSearchQuery = (
         signal,
       }),
   });
+
+const noArtifactSearch = {
+  queryKey: artifactsDisabledKey(),
+  enabled: false,
+  queryFn: (): Promise<never> => Promise.reject(new Error("no artifacts to search")),
+};
+
+/** `artifactSearchQuery` for the routed PR, under its current binding. Without `versions` nothing is asked. */
+export const useArtifactSearch = (
+  versions: Versions | null,
+  spec: SearchQuerySpec,
+): UseQueryResult<ArtifactSearchPayload> => {
+  const pr = useRoutedPr();
+  const incarnation = usePrIncarnation(pr);
+  const options = useMemo(
+    () =>
+      pr === null || incarnation === undefined || versions === null
+        ? noArtifactSearch
+        : artifactSearchQuery(pr, incarnation, versions, spec),
+    [pr, incarnation, versions, spec],
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as `useSearch`
+  return useQuery(options as UseQueryOptions<ArtifactSearchPayload>);
+};
 
 /**
  * What **Load** runs: reads the routed PR's artifact list again and searches it, its answer stored

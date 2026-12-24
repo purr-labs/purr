@@ -373,6 +373,13 @@ describe("discussionSources", () => {
 });
 
 describe("discussionRows", () => {
+  it("rejects when cancelled while plain text was being matched", async () => {
+    const cancelled = new AbortController();
+    const answer = discussionRows(commentSources("retry"), plainQuery("retry"), cancelled.signal);
+    cancelled.abort(new Error("another query"));
+    await expect(answer).rejects.toThrow("another query");
+  });
+
   it("gives a comment one row, at its first match, however often it matches", async () => {
     const rows = await search(commentSources("intro\nretry\n\nretry\nthen retry"), "retry");
     expect(rows).toMatchObject([

@@ -1120,6 +1120,12 @@ export const usePrIncarnation = (ref: PrLocated | null): string | null | undefin
   return (matchesActive ? active.acting : otherActing)?.incarnation;
 };
 
+/** The user id of the identity the active PR's views act as; null while unknown, or for another PR. */
+export const useActingIdentityKey = (ref: PrLocated | null): string | null => {
+  const active = useContext(ActivePrActingContext);
+  return ref !== null && active?.pr === prKey(ref) ? (active.acting?.identityKey ?? null) : null;
+};
+
 /** The active PR's full acting answer, shared by `PrRevisionProvider` so tab identity surfaces avoid duplicate observers. */
 export interface ActivePrActing {
   readonly ref: PrLocated | null;
