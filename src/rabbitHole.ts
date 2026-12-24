@@ -72,6 +72,8 @@ const MAX_VALUE_TYPE_STEPS = 3;
 const MAX_RELATED_CLASSES = 48;
 /** In how many files a class's subclasses are looked for before giving up. */
 const MAX_SUBCLASS_FILES = 48;
+/** In how many files a Go type's method is looked for. */
+const MAX_METHOD_FILES = 48;
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: callable definition candidate kinds
 const CALLABLE_KINDS: ReadonlySet<DefinitionCandidateKind> = new Set([
@@ -719,6 +721,12 @@ const mayDeclareClasses = (path: string): boolean => {
 /** Whether the files of a folder share their names, and a type's methods are apart from it: Go. */
 const hasFolderPackages = (path: string): boolean => languageFor(path) === "go";
 
+/** Whether code in `user` may see what `path` adds to the package of `of`: only tests see that of a test. */
+const isInPackage = (path: string, user: string, of: string): boolean =>
+  hasFolderPackages(path) &&
+  dirname(path) === dirname(of) &&
+  (!path.endsWith("_test.go") || user.endsWith("_test.go"));
+
 interface Ancestors {
   /** Those in the project, by their keys. */
   readonly classes: ReadonlyMap<string, ClassId>;
@@ -1240,11 +1248,23 @@ const traceRabbitHoleInternal = async (
     /** A Go type's methods may be in any file of its folder. */
     const methodsBeside = async (path: string, typeName: string): Promise<MethodCandidate[]> => {
       if (!hasFolderPackages(path)) return [];
-      const naming = await deps.grepFiles(req.commit, methodName, req.signal);
-      const beside = naming.filter(
-        (p) => p !== path && dirname(p) === dirname(path) && hasFolderPackages(p),
-      );
-      return (await Promise.all(beside.map((p) => methodsIn(p, typeName)))).flat();
+      // One that embeds another may get the method from that, and have its own on some systems only.
+      const types = (await getClasses(path))?.classes.filter((c) => c.name === typeName) ?? [];
+      if (types.length !== 1 || types[0]!.bases.length > 0) return [];
+      const beside = await namingOnce(methodName, async () => {
+        try {
+          return await deps.grepFiles(req.commit, methodName, req.signal);
+        } catch (err: unknown) {
+          if (req.signal?.aborted) throw err;
+          return null;
+        }
+      });
+      const inPackage = beside?.filter((p) => p !== path && isInPackage(p, filePath, path));
+      if (!inPackage || inPackage.length > MAX_METHOD_FILES) {
+        complete = false;
+        return [];
+      }
+      return (await Promise.all(inPackage.map((p) => methodsIn(p, typeName)))).flat();
     };
     // `Client.create()` is only taken to give a `Client`; `Client.new()` does.
     let isAssumed = type.from === "factory";
@@ -1254,9 +1274,13 @@ const traceRabbitHoleInternal = async (
     const defs = await findDefsMemo(filePath, type.line, type.column);
     if (defs.transient) crossTransient = true;
     if (!defs.complete) complete = false;
-    // A plain name in Go is one of the same folder, and never a method's.
+    // A plain name in Go is one of the same folder.
     const near = defs.candidates.filter(
-      (c) => type.isInFolder && c.kind !== "method" && dirname(c.path) === dirname(filePath),
+      (c) =>
+        type.isInFolder === true &&
+        // A name alone is never a method's or a field's.
+        !/^(?:method|field|property)$/.test(c.kind) &&
+        isInPackage(c.path, filePath, filePath),
     );
     // Go shows a name with a small letter to no other folder.
     const isPrivate = type.isInFolder === true && !/^\p{Lu}/u.test(type.name);
@@ -1315,6 +1339,7 @@ const traceRabbitHoleInternal = async (
       return answer;
     };
   };
+  const namingOnce = once<string[] | null>();
   const methodsOnce = once<Awaited<ReturnType<typeof findMethods>>>();
   const ancestorsOnce = once<Ancestors | null>();
   const belowOnce = once<ClassId[] | null>();

@@ -6239,10 +6239,83 @@ void test("a Go name may be declared in any file of its folder", async () => {
     "m.go": lib["m.go"].replace("id", "§id"),
     "v.go": "package p\nvar api = &client{}\nvar oth = &other{}\n",
     "a.go": "package p\nfunc run() {\n\tapi.fetch(1)\n\toth.fetch(2)\n}\n",
-    // The grammar can't read a type at the very end of a file.
-    "u.go": "package p\ntype user struct{ c *client }\n",
+    // Embedding both types gives neither the other's method. The type is at the very end of the
+    // file, where the grammar misses a line break.
+    "u.go": "package p\ntype both struct {\n\t*client\n\t*other\n}\n",
   };
   assert.deepEqual(await passedTo(callers), ["1 exact"]);
+});
+
+void test("a folder alone doesn't prove what a Go name means", async () => {
+  const types =
+    "package p\ntype first struct{}\nfunc (*first) fetch(no int) {}\ntype second struct{}\nfunc (*second) fetch(id int) {}\nfunc pair() (*first, *second) { return nil, nil }\n";
+  const from = async (files: Record<string, string>): Promise<string[]> =>
+    (await calledFrom(files)).toSorted();
+  const either = ["id heuristic", "no heuristic"];
+  const run = (vars: string, body = "\tapi.fetch(x)\n", params = ""): Promise<string[]> =>
+    from({
+      "t.go": `${types}${vars}\n`,
+      "a.go": `package p\nfunc run${params}(§x int) {\n${body}}\n`,
+    });
+  // Each of several names has its own value.
+  for (const vars of [
+    "var a, api = &first{}, &second{}",
+    "var a, api = pair()",
+    "var _, /* the */ api = pair()",
+    "var a, api *second",
+  ]) {
+    assert.deepEqual(await run(vars), ["id exact"], vars);
+  }
+  const api = "var api = &second{}";
+  assert.deepEqual(await run(api, "\tif api == nil {\n\t\treturn\n\t}\n\tapi.fetch(x)\n"), [
+    "id exact",
+  ]);
+  assert.equal((await run(api, "\tapi.fetch(x)\n", "[api any]")).includes("id exact"), false);
+  assert.deepEqual(await run(api, "\tapi = open()\n\tapi.fetch(x)\n"), either);
+
+  // A field isn't a variable of the package, and an import may end with its version.
+  const field = "type options struct {\n\tapi *second\n}";
+  assert.deepEqual(await run(field), either);
+  const versioned = (path: string): Promise<string[]> =>
+    from({
+      "t.go": `${types}${api}\n`,
+      "a_test.go": `package p_test\nimport "${path}"\nfunc run(§x int) {\n\tapi.fetch(x)\n}\n`,
+    });
+  assert.deepEqual(await versioned("x/api/v2"), either);
+  assert.deepEqual(await versioned("gopkg.in/api.v3"), either);
+
+  // A type that embeds another may get the method from that, where its own isn't built.
+  const embeds = {
+    "t.go":
+      "package p\ntype base struct{}\nfunc (*base) fetch(id int) {}\ntype client struct{ *base }\n",
+    "a.go": "package p\nfunc run(c *client, §x int) {\n\tc.fetch(x)\n}\n",
+  };
+  const own = "func (*client) fetch(no int) {}\n";
+  assert.deepEqual(await from({ ...embeds, "t_windows.go": `package p\n${own}` }), either);
+  const fake = { "t_test.go": `package p_test\ntype client struct{}\n${own}` };
+  assert.deepEqual(await from({ ...embeds, ...fake }), either);
+  // Only tests see what a test declares.
+  const plain = {
+    "a.go": embeds["a.go"],
+    "t.go": "package p\ntype client struct{}\n",
+    "m.go": "package p\nfunc (*client) fetch(id int) {}\n",
+  };
+  assert.deepEqual(await from({ ...plain, ...fake }), ["id exact"]);
+
+  // A search that fails makes the trace incomplete, and doesn't end it.
+  const files = { ...plain, "a.go": plain["a.go"].replace("§", "") };
+  const deps = makeMemoryDeps(files);
+  const payload = await runStep(
+    {
+      ...deps,
+      grepFiles: async (commit, word, signal) => {
+        if (word === "fetch") throw new Error("git grep failed");
+        return deps.grepFiles(commit, word, signal);
+      },
+    },
+    { path: "a.go", line: 2, column: 20, direction: "down" },
+  );
+  assert.equal(payload.complete, false);
 });
 
 void test("a value goes before a type of the same name", async () => {

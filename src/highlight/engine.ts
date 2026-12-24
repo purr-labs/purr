@@ -1398,7 +1398,12 @@ export const createEngine = ({
         const scopeTree = ensureScopeTree(unit, language, hostGrammar);
         if (query.mode === "classes") {
           // A class in a part that couldn't be read would seem not to be there.
-          const isWhole = unit.long === null && !unit.tree.rootNode.hasError;
+          const { rootNode } = unit.tree;
+          // Go's grammar misses the line break after a type at the end, which no node says.
+          const isRead =
+            !rootNode.hasError ||
+            rootNode.children.every((c) => c && c.type !== "ERROR" && !c.hasError && !c.isMissing);
+          const isWhole = unit.long === null && isRead;
           return { mode: "classes", file: isWhole ? findFileClasses(root, scopeTree) : null };
         }
         if (query.mode === "valueType") {

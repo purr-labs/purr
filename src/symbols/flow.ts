@@ -2082,13 +2082,14 @@ const assignedType = (target: OutlineSyntaxNode): NominalTypeInfo | "nothing" | 
   if (!parent || !assignNode || !ASSIGN_DECL_TYPES.has(assignNode.type)) return null;
   const code = (n: OutlineSyntaxNode): OutlineSyntaxNode[] =>
     n.namedChildren.flatMap((c) => (c && !isTrivia(c) ? [c] : []));
-  // `c, err := f()` and `a, b := x, y`
-  const index = isListed
-    ? Math.max(
-        0,
-        code(parent).findIndex((c) => c.id === target.id),
-      )
-    : 0;
+  // `c, err := f()` and `a, b := x, y`. Go's `var a, b = f()` has its names in no list.
+  const index =
+    isListed || parent.type === "var_spec"
+      ? Math.max(
+          0,
+          code(parent).findIndex((c) => c.id === target.id),
+        )
+      : 0;
   const rhs =
     assignNode.childForFieldName("value") ??
     assignNode.childForFieldName("right") ??
@@ -2681,6 +2682,17 @@ const isDeclaredElsewhere = (
   return isQualified ? visibility !== "visible" : visibility === "hidden";
 };
 
+/** What names things in Go, besides what is to the left of something. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const NAMING_TYPES: ReadonlySet<string> = new Set([
+  "const_spec",
+  "parameter_declaration",
+  "type_arguments",
+  "type_parameter_declaration",
+  "var_spec",
+  "variadic_parameter_declaration",
+]);
+
 /** Whether a Go import, or anything in the functions around `use`, gives its name to something. */
 const isNamedAround = (use: OutlineSyntaxNode): boolean => {
   const name = use.text.trim();
@@ -2688,15 +2700,14 @@ const isNamedAround = (use: OutlineSyntaxNode): boolean => {
     n !== null && (n.type === "expression_list" ? n.namedChildren.some(isName) : n.text === name);
   const names = (n: OutlineSyntaxNode): boolean => {
     if (n.type === "import_spec") {
-      const path = n.childForFieldName("path")?.text.replace(/["`]/g, "");
-      return isName(n.childForFieldName("name")) || path?.split("/").at(-1) === name;
+      // The package of `math/rand/v2` is `rand`, and that of `gopkg.in/yaml.v3` is `yaml`.
+      const words = n.childForFieldName("path")?.text.split(/\W+/);
+      return isName(n.childForFieldName("name")) || words?.includes(name) === true;
     }
-    // `(a, b int)` and `var a, b int` have several names.
-    if (/^(?:variadic_)?parameter_declaration$|^var_spec$|^const_spec$/.test(n.type)) {
-      if (n.namedChildren.some(isName)) return true;
-    }
+    // `(a, b int)` and `var a, b int` have several names, and `(c *Box[T])` names a type.
+    if (NAMING_TYPES.has(n.type) && n.namedChildren.some(isName)) return true;
     return (
-      isName(n.childForFieldName("left")) ||
+      (n.type !== "binary_expression" && isName(n.childForFieldName("left"))) ||
       isName(n.childForFieldName("alias")) ||
       n.namedChildren.some((c) => c !== null && names(c))
     );
@@ -7321,6 +7332,17 @@ const membersSetByCall = (node: OutlineSyntaxNode): (string | undefined)[] => {
   );
 };
 
+/** The types that a Go struct has without a name, whose methods it gets. */
+const embeddedIn = (node: OutlineSyntaxNode): OutlineSyntaxNode[] => {
+  const type = node.type === "type_spec" ? node.childForFieldName("type") : null;
+  const fields = type?.type === "struct_type" ? type.namedChildren[0]?.namedChildren : [];
+  return (fields ?? []).flatMap((f) =>
+    f?.type === "field_declaration" && !f.childForFieldName("name")
+      ? (f.childForFieldName("type") ?? [])
+      : [],
+  );
+};
+
 /** What the file says about its classes. */
 export const findFileClasses = (
   rootNode: OutlineSyntaxNode,
@@ -7369,8 +7391,8 @@ export const findFileClasses = (
     const name = CLASS_CONTAINER_TYPES.has(node.type) && getClassName(node);
     if (name) {
       const lists = node.namedChildren.filter((c) => c && BASE_LIST_TYPES.has(c.type));
-      const found = [node.childForFieldName("superclasses"), ...lists].flatMap((list) =>
-        list ? [basesIn(list)] : [],
+      const found = [node.childForFieldName("superclasses"), ...lists, ...embeddedIn(node)].flatMap(
+        (list) => (list ? [basesIn(list)] : []),
       );
       classes.push({
         name,
