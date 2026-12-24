@@ -1,4 +1,5 @@
-// What an adopted session answer changes, by name: `sessionQuery`'s `onAdopt` acts on these.
+// What an adopted session answer changes, by name: `sessionQuery`'s `onAdopt` and a Refresh act on
+// these.
 
 import type { SessionPayload } from "@purr/api-types";
 

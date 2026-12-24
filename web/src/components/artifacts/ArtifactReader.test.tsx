@@ -126,11 +126,20 @@ const StepWatch = (): null => {
 const watchText = (): (() => string[]) => {
   const texts: string[] = [];
   const read = (records: MutationRecord[]): void => {
-    for (const record of records)
+    for (const record of records) {
       for (const node of record.addedNodes) texts.push(node.textContent ?? "");
+      if (record.type === "characterData") {
+        texts.push(record.oldValue ?? "", record.target.textContent ?? "");
+      }
+    }
   };
   const watcher = new MutationObserver(read);
-  watcher.observe(document.body, { childList: true, subtree: true, characterData: true });
+  watcher.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    characterDataOldValue: true,
+  });
   onTestFinished(() => watcher.disconnect());
   return () => {
     read(watcher.takeRecords());
@@ -1231,6 +1240,21 @@ describe("ArtifactReader", () => {
       fireEvent.error(second);
       expect(within(compare).getByText("Failed to load image")).toBeTruthy();
       expect(within(compare).getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(net.mints()).toBe(2);
+    });
+
+    it("the Markdown's copy of an image and Compare's share its one re-mint", async () => {
+      const net = mintServer();
+      renderReader(twoVersions(), { content: [markdownContent(FP_SEL, PAIR_BODY)] });
+      await openCompare();
+      const compare = screen.getByLabelText("Before and after images");
+      const markdowns = screen
+        .getAllByAltText("old screen")
+        .find((image) => !compare.contains(image));
+      fireEvent.error(markdowns!);
+      await waitFor(() => expect(net.mints()).toBe(2));
+      fireEvent.error(within(compare).getByAltText("old screen"));
+      expect(within(compare).getByText("Failed to load image")).toBeTruthy();
       expect(net.mints()).toBe(2);
     });
 

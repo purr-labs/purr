@@ -43,10 +43,23 @@ beforeAll(async () => {
     ["cssgen", "--log-level", "error", "--outfile", generated],
     { cwd: root },
   );
-  const styles = ["reset.css", "tokens.css", "families.css", "prose.css"].map((name) =>
-    join(root, "web", "src", "styles", name),
-  );
-  css = [...styles, generated].map((file) => readFileSync(file, "utf8")).join("\n");
+  // In the cascade layers styles/panda.css puts them in.
+  const layered = (
+    [
+      ["reset", "reset.css"],
+      ["tokens", "tokens.css"],
+      ["tokens", "families.css"],
+      ["base", "prose.css"],
+    ] as const
+  ).map(([layer, name]) => {
+    const text = readFileSync(join(root, "web", "src", "styles", name), "utf8");
+    return `@layer ${layer} {\n${text}\n}`;
+  });
+  css = [
+    "@layer reset, base, tokens, recipes, utilities;",
+    ...layered,
+    readFileSync(generated, "utf8"),
+  ].join("\n");
   chrome = await ChromeClient.launch(join(scratch, "profile"), {
     extraArgs: ["--remote-allow-origins=*"],
   });
@@ -173,7 +186,12 @@ describe("the artifact reader in a real browser", () => {
   it("a long unbroken token wraps inside the card; a table keeps its words whole and scrolls", async () => {
     const sha = "2c64f7feefb6ede471694910256e9c62cff0a1b2".repeat(3);
     const word = "Internationalisation";
-    const seen = await measure<{ overflow: number; token: number; cellLines: number }>(
+    const seen = await measure<{
+      overflow: number;
+      token: number;
+      cellLines: number;
+      tableMoved: number;
+    }>(
       by("al", false),
       markdown(
         `Arrived in ${sha}.\n\n| ${`${word} | `.repeat(4)}\n|${"-|".repeat(4)}\n| a | b | c | d |`,
@@ -182,14 +200,19 @@ describe("the artifact reader in a real browser", () => {
         const token = [...document.querySelectorAll("p")].find((p) => p.textContent.startsWith("Arrived"));
         const range = document.createRange();
         range.selectNodeContents(document.querySelector("th"));
+        let wide = document.querySelector("th");
+        while (wide !== scroller && wide.scrollWidth <= wide.clientWidth) wide = wide.parentElement;
+        const lastBefore = rect(document.querySelector("th:last-child")).left;
+        wide.scrollLeft = 50;
         return {
           overflow: scroller.scrollWidth - scroller.clientWidth,
           token: token.scrollWidth - token.clientWidth,
           cellLines: range.getClientRects().length,
+          tableMoved: lastBefore - rect(document.querySelector("th:last-child")).left,
         };
       })()`,
     );
-    expect(seen).toEqual({ overflow: 0, token: 0, cellLines: 1 });
+    expect(seen).toEqual({ overflow: 0, token: 0, cellLines: 1, tableMoved: 50 });
   });
 
   it("Markdown is inset from the card; an HTML preview's frame spans its inner width", async () => {
