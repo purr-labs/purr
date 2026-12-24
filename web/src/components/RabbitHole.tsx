@@ -76,16 +76,16 @@ import {
   Tooltip,
   type SegmentedOption,
 } from "@/ui";
-import { addComment, batchSetMarks, createNote, jumpToDefinition } from "../actions.ts";
+import { addCommentAt, batchSetMarks, createNote, jumpToDefinition } from "../actions.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
-import { fileInScope } from "../lib/files.ts";
+import { fileInScope, filesInScope } from "../lib/files.ts";
 import type { Segment } from "../lib/intraline.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
 import { markRanges } from "../lib/markRanges.ts";
 import { effectiveCoverage, fileCoverage, toggleOn } from "../lib/reviewProgress.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
-import { scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
+import { leftCommitOf, scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
 import { isIdentifierTerm, occurrenceSlotKey } from "../lib/selectionOccurrences.ts";
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { usePaneResize } from "../lib/usePaneResize.ts";
@@ -104,10 +104,12 @@ import {
   closeRabbitHole,
   effectiveContext,
   effectiveRabbitHolePlacement,
+  lineDraftKey,
   openLineComposer,
   openNoteForm,
   popRabbitHoleHistory,
   reRootRabbitHole,
+  saveDraft,
   setOccurrence,
   setRabbitHoleDirection,
   setRabbitHoleDockHeight,
@@ -1992,13 +1994,47 @@ const RabbitHolePreview = ({
     if (!chosenAncestor) return;
     const trimmed = ancestorCommentBody.trim();
     if (!trimmed) return;
-    void addComment({
-      path: chosenAncestor.scope.path,
-      side: chosenAncestor.scope.side,
-      line: chosenAncestor.app.line,
-      body: trimmed,
+    const { path: tracedPath, side } = chosenAncestor.scope;
+    const line = chosenAncestor.app.line;
+    // A deleted line is traced under the file's old name; a comment names the file as the diff does.
+    const renamed =
+      side === "LEFT" && session
+        ? filesInScope(session, seed.scope).find((file) => file.oldPath === tracedPath)
+        : undefined;
+    const path = renamed?.path ?? tracedPath;
+    // The trace reads its own side at `seed.commit`: that is what the line is numbered in.
+    const sides = session ? scopeRevs(session, seed.scope) : null;
+    const revs =
+      sides?.base != null
+        ? {
+            left: side === "LEFT" ? seed.commit : sides.base,
+            right: side === "RIGHT" ? seed.commit : sides.head,
+            leftCommit: leftCommitOf(session, seed.scope, tracedPath),
+          }
+        : undefined;
+    const target = { path, side, line, ...(revs ? { revs } : {}) };
+    // Kept as the line's unsent draft until it posts, like any composer's text, unless another
+    // draft is there: then the form keeps the text.
+    const key = lineDraftKey(path, side, line);
+    const existing = useUi.getState().drafts[key];
+    const saved = existing === undefined || existing.trim() === trimmed;
+    if (saved) {
+      saveDraft(key, trimmed, {
+        scope: seed.scope,
+        oldPath: tracedPath,
+        ...(revs ? { revs } : {}),
+      });
+      onSetComposerMode(null);
+    }
+    void addCommentAt(
+      { path, oldPath: tracedPath, displayPath: path },
+      target,
+      trimmed,
+      "review",
+      seed.scope,
+    ).then((outcome) => {
+      if (outcome.posted && !saved) onSetComposerMode(null);
     });
-    onSetComposerMode(null);
   };
 
   const sliceProps: DiffRowsSliceProps | null =

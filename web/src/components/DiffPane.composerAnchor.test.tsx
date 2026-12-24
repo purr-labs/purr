@@ -1074,3 +1074,139 @@ describe("a since scope's left-row composer", () => {
     );
   });
 });
+
+/* ------------------------------ "Show" on a failed post, after a push */
+
+describe('"Show" on a failed line comment reopens it on the rows it was written on', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  /** The first POST fails, later ones land; a line map from a revision that left the PR is refused. */
+  const stubFailOnce = (posted: Posted[], linemap: LineMapPayload | "refused"): void => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const answer = (ok: boolean, body: unknown) =>
+          Promise.resolve({ ok, status: ok ? 200 : 400, json: () => Promise.resolve(body) });
+        if (url.includes("/linemap?")) {
+          return linemap === "refused"
+            ? answer(false, { error: "rev must be a commit of this pull request" })
+            : answer(true, linemap);
+        }
+        if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
+          posted.push({ url, body: parseBody(init) });
+          return posted.length === 1 ? answer(false, { error: "boom" }) : answer(true, emptyReview);
+        }
+        return answer(true, url.includes("/marks") ? hiddenMarks : emptyReview);
+      }),
+    );
+  };
+
+  const seedScope = (view: typeof session, scope: string, diff: unknown): void => {
+    queryClient.setQueryData(sessionKey(fixtureRef), view);
+    queryClient.setQueryData(testMarksKey(scope), hiddenMarks);
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", scope, PATH, 3, true),
+      diffAt(queryClient, scope, diff),
+    );
+  };
+
+  /** Writes a comment on line 5, whose post fails, and closes the composer. */
+  const failOnLineFive = async (
+    target: { side: "LEFT" | "RIGHT"; line: number; startLine?: number } = {
+      side: "RIGHT",
+      line: 5,
+    },
+  ): Promise<void> => {
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    render(<DiffPane />, { wrapper });
+    await screen.findByText("clicked");
+    act(() => useUi.setState({ composer: { path: PATH, ...target } }));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "about clicked" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  };
+
+  const showAndPost = async (): Promise<void> => {
+    await act(async () => useUi.getState().toast?.action?.run());
+    const box = await screen.findByPlaceholderText<HTMLTextAreaElement>("Leave a comment…");
+    expect(box.value).toBe("about clicked");
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+  };
+
+  it.each([
+    ["a line", { side: "RIGHT", line: 5 }, { side: "RIGHT", line: 7 }],
+    [
+      "a range",
+      { side: "RIGHT", line: 5, startLine: 4 },
+      { side: "RIGHT", line: 7, startLine: 6, startSide: "RIGHT" },
+    ],
+    ["a deleted side's line", { side: "LEFT", line: 5 }, { side: "LEFT", line: 7 }],
+  ] as const)("posts %s at its place after a push, not at its old number", async (_, at, moved) => {
+    resetUi({ scope: "head", path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    const posted: Posted[] = [];
+    stubFailOnce(posted, C1_TO_HEAD);
+    seedScope(session, "head", C1_DIFF);
+    await failOnLineFive(at);
+    expect(posted[0]!.body).toMatchObject({ path: PATH, ...at });
+
+    // Two lines land above it, on both sides: line 5 is line 7 now.
+    const pushed = makeSession({
+      ...session,
+      base: "new-base",
+      head: "new-head",
+      commits: [...session.commits, commitView("head-sha", [makeFile(PATH)])],
+    });
+    act(() => seedScope(pushed, "head", C1_DIFF));
+    await showAndPost();
+
+    await waitFor(() => expect(posted).toHaveLength(2));
+    expect(posted[1]!.body).toEqual({
+      path: PATH,
+      ...moved,
+      body: "about clicked",
+      mode: "review",
+    });
+  });
+
+  it("whose commit has left the PR is not posted at that number of the head — kept, with the reason", async () => {
+    resetUi({ scope: C1, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    const posted: Posted[] = [];
+    // C1 is still in the PR for the first post.
+    stubFailOnce(posted, C1_TO_HEAD);
+    seedScope(session, C1, C1_DIFF);
+    await failOnLineFive();
+    expect(posted[0]!.body).toMatchObject({ path: PATH, side: "RIGHT", line: 7 });
+
+    // A force-push drops C1.
+    const calls = posted.slice();
+    stubFailOnce(calls, "refused");
+    const rewritten = makeSession({
+      ...session,
+      head: "new-head",
+      commits: [commitView("new-head", [makeFile(PATH)])],
+    });
+    act(() => seedScope(rewritten, "head", C1_DIFF));
+    await showAndPost();
+
+    await waitFor(() => expect(calls.length > 1 || screen.queryByRole("alert")).toBeTruthy());
+    expect(calls.slice(1)).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "rev must be a commit of this pull request",
+    );
+    expect(useUi.getState().scope).toBe("head");
+    expect(useUi.getState().drafts[lineDraftKey(PATH, "RIGHT", 5)]).toBe("about clicked");
+
+    // "Show" on this failure too names the rows the line was written on.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => useUi.getState().toast?.action?.run());
+    expect(useUi.getState().composer).toMatchObject({ line: 5, revs: { right: C1 } });
+  });
+});

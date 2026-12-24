@@ -39,8 +39,10 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import {
+  lineDraftKey,
   openExclusiveModal,
   openRabbitHole,
+  saveDraft,
   setRabbitHolePlacement,
   setView,
   useUi,
@@ -873,7 +875,7 @@ describe("RabbitHole M3+M4 UI", () => {
 
   it("offers 2-choice untouched-file comment prompt (private blob note vs prefilled changed-ancestor PR comment)", async () => {
     const addCommentSpy = vi
-      .spyOn(actions, "addComment")
+      .spyOn(actions, "addCommentAt")
       .mockResolvedValue({ posted: true, closes: true });
     const createNoteSpy = vi.spyOn(actions, "createNote").mockResolvedValue(undefined);
 
@@ -910,14 +912,20 @@ describe("RabbitHole M3+M4 UI", () => {
       within(promptEl).getByRole("button", { name: "Comment on OfflineIndicator.tsx:162" }),
     );
     await waitFor(() => {
-      expect(addCommentSpy).toHaveBeenCalledWith({
-        path: "src/components/OfflineIndicator.tsx",
-        side: "RIGHT",
-        line: 162,
-        body: expect.stringContaining(
+      expect(addCommentSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "src/components/OfflineIndicator.tsx" }),
+        {
+          path: "src/components/OfflineIndicator.tsx",
+          side: "RIGHT",
+          line: 162,
+          revs: { left: "base-sha-111", right: "head-sha-222", leftCommit: null },
+        },
+        expect.stringContaining(
           "https://github.com/octo/purr/blob/head-sha-222/src/store.ts#L3128",
         ),
-      });
+        "review",
+        "head",
+      );
     });
 
     // Re-open 2-choice prompt via 'c' and pick Choice 1 -> opens private note form for store-blob-222
@@ -2823,6 +2831,153 @@ describe("RabbitHole M7 clarity, leak-free shortcuts, scope sync & unified compo
       side: "RIGHT",
       line: 159,
       panelId: "rabbit-hole",
+    });
+  });
+
+  describe("the comment on a changed ancestor, with one commit in view", () => {
+    const COMMIT = "c1".repeat(20);
+    const FILE = "src/components/OfflineIndicator.tsx";
+    /** Three lines land above line 162 after the commit: it is line 165 of the head. */
+    const SHIFTED = {
+      status: "mapped",
+      hunks: [{ fromStart: 10, fromCount: 0, toStart: 11, toCount: 3 }],
+    };
+    const GONE = {
+      status: "mapped",
+      hunks: [{ fromStart: 162, fromCount: 1, toStart: 161, toCount: 0 }],
+    };
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** Opens the trace in the commit's scope, comments from the untouched hop; answers the posts. */
+    const commentFromCommit = async (
+      linemap: unknown,
+      side: "LEFT" | "RIGHT" = "RIGHT",
+      tracedPath = FILE,
+      headName = FILE,
+    ): Promise<Record<string, unknown>[]> => {
+      const posts: Record<string, unknown>[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string, init?: RequestInit) => {
+          const ok = !(url.includes("/linemap?") && linemap === "failed");
+          if (init?.method === "POST" && url.split("?")[0]!.endsWith("/review/comments")) {
+            // oxlint-disable-next-line no-unsafe-type-assertion -- our own JSON body
+            posts.push(JSON.parse(init.body as string) as Record<string, unknown>);
+          }
+          const body = !ok
+            ? { error: "no line map" }
+            : url.includes("/linemap?")
+              ? linemap
+              : emptyReview;
+          return Promise.resolve({
+            ok,
+            status: ok ? 200 : 400,
+            json: () => Promise.resolve(body),
+          });
+        }),
+      );
+      const changed = makeFile(FILE, { oldPath: tracedPath, blob: "verify-blob-111" });
+      queryClient.setQueryData(
+        sessionKey(fixtureRef),
+        makeSession({
+          base: "base-sha-111",
+          head: "head-sha-222",
+          headFiles: [makeFile(headName)],
+          commits: [
+            makeCommit({ oid: COMMIT, left: "parent-sha", files: [changed] }),
+            makeCommit({
+              oid: "head-sha-222",
+              left: COMMIT,
+              files: [makeFile(headName, { oldPath: FILE })],
+            }),
+          ],
+        }),
+      );
+      queryClient.setQueryData(
+        marksKey(fixtureRef, "unbound", COMMIT, "shown"),
+        makeMarks({}, { base: "parent-sha", head: COMMIT }),
+      );
+      const at = { commit: side === "LEFT" ? "parent-sha" : COMMIT, scope: COMMIT, side };
+      const root = { ...at, path: tracedPath };
+      queryClient.setQueryData(rabbitHoleKey(fixtureRef, "unbound", { ...ROOT_PARAMS, ...root }), {
+        ...ROOT_PAYLOAD,
+        side,
+        path: tracedPath,
+      });
+      queryClient.setQueryData(
+        rabbitHoleKey(fixtureRef, "unbound", { ...TOAST_PARAMS_FROM_162, ...at }),
+        { ...TOAST_PAYLOAD, side },
+      );
+      useUi.setState({ scope: COMMIT });
+      openRabbitHole({ ...BASE_SEED, ...root });
+      const { container } = renderTree(<RabbitHoleDock />);
+      const row = container.querySelector<HTMLElement>('[data-rabbit-appearance="app-162-1"]')!;
+      fireEvent.click(within(row).getByRole("button", { name: "Expand hop" }));
+      await waitFor(() =>
+        expect(container.querySelector('[data-rabbit-appearance="toast-use"]')).not.toBeNull(),
+      );
+      fireEvent.click(container.querySelector('[data-rabbit-appearance="toast-use"]')!);
+      fireEvent.keyDown(screen.getByRole("tree", { name: "Value flow tree" }), { key: "c" });
+      fireEvent.change(draft(), { target: { value: "about line 162" } });
+      fireEvent.click(screen.getByRole("button", { name: /^Comment on .*:162$/ }));
+      return posts;
+    };
+
+    const kept = (): string | undefined =>
+      useUi.getState().drafts[lineDraftKey(FILE, "RIGHT", 162)];
+
+    it("posts at the line's place in the head", async () => {
+      const posts = await commentFromCommit(SHIFTED);
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]).toEqual({
+        path: FILE,
+        side: "RIGHT",
+        line: 165,
+        body: "about line 162",
+        mode: "review",
+      });
+      await waitFor(() => expect(kept()).toBeUndefined());
+    });
+
+    it("posts at the commit when the head no longer has the line", async () => {
+      const posts = await commentFromCommit(GONE);
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]).toMatchObject({ path: FILE, side: "RIGHT", line: 162, commit: COMMIT });
+    });
+
+    it("posts a deleted line of a renamed file under the name the diff has now", async () => {
+      const posts = await commentFromCommit(SHIFTED, "LEFT", "src/components/Old.tsx");
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]).toMatchObject({ path: FILE, side: "LEFT", line: 165 });
+    });
+
+    it("posts under the name a later commit gave the file", async () => {
+      const posts = await commentFromCommit(SHIFTED, "RIGHT", FILE, "src/components/Later.tsx");
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]).toMatchObject({
+        path: "src/components/Later.tsx",
+        side: "RIGHT",
+        line: 165,
+      });
+    });
+
+    it("is not posted when its line can't be mapped: the text stays a draft, with the reason", async () => {
+      const posts = await commentFromCommit("failed");
+      await waitFor(() => expect(posts.length > 0 || useUi.getState().toast).toBeTruthy());
+      expect(posts).toEqual([]);
+      expect(useUi.getState().toast?.message).toBe("Comment failed: no line map");
+      expect(kept()).toBe("about line 162");
+      expect(useUi.getState().toast?.action?.label).toBe("Show");
+    });
+
+    it("leaves another unsent draft on that line alone, and keeps its own text in the form", async () => {
+      saveDraft(lineDraftKey(FILE, "RIGHT", 162), "an earlier draft");
+      const posts = await commentFromCommit("failed");
+      await waitFor(() => expect(posts.length > 0 || useUi.getState().toast).toBeTruthy());
+      expect(posts).toEqual([]);
+      expect(kept()).toBe("an earlier draft");
+      expect(draft().value).toBe("about line 162");
     });
   });
 });

@@ -232,6 +232,7 @@ import { checkAnnotationsQuery } from "./queries/checkAnnotations.ts";
 import {
   awaitsSinceBaseline,
   resolveCommentAnchor,
+  rowsAtHead,
   BASELINE_PENDING_TOAST,
   commentAnchorQuery,
 } from "./queries/commentAnchor.ts";
@@ -352,6 +353,7 @@ import {
   type ToastAction,
   useUi,
   type CommitTab,
+  type ComposerTarget,
   type UiState,
 } from "./store.ts";
 import { correspond, findOutlineSymbol, hunkLabel } from "@purr/symbols";
@@ -2931,6 +2933,7 @@ const addCommentTo = async (
       startLine?: number;
       startSide?: Side;
       rightStartLine?: number;
+      revs?: ComposerTarget["revs"];
       draftKey?: string;
     };
   },
@@ -3011,6 +3014,7 @@ const addCommentTo = async (
           failedStartLine,
           failedStartSide,
           failedRightStartLine,
+          target?.revs,
         ),
     });
     return { posted: false, reason: failureText("Comment failed", error) };
@@ -3183,6 +3187,7 @@ export const addCommentAt = (
           startLine: target.startLine,
           startSide: target.startSide,
           ...(target.rightStartLine === undefined ? {} : { rightStartLine: target.rightStartLine }),
+          ...(target.revs === undefined ? {} : { revs: target.revs }),
           ...(target.draftKey === undefined ? {} : { draftKey: target.draftKey }),
         },
       });
@@ -3195,8 +3200,8 @@ export const addCommentAt = (
     }
     // The head scope's rows at the current head need no translation and post
     // synchronously, within the click's own tick — see `resolveCommentAnchor`.
-    if (scope === "head") {
-      const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+    const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+    if (rowsAtHead(session, scope, target)) {
       const anchor = resolveCommentAnchor(pr, session, scope, anchorFile, target);
       if (!(anchor instanceof Promise)) return postAt(anchor);
     }
@@ -3247,6 +3252,7 @@ export const addCommentAt = (
               target.startLine,
               target.startSide,
               target.rightStartLine,
+              target.revs,
             ),
         });
         return { posted: false, reason: failureText("Comment failed", error) };
@@ -5815,6 +5821,8 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
 
 /**
  * Jumps to the anchor of a failed line comment and reopens its composer with the kept draft.
+ * `revs` are the revisions its line is numbered in (`ComposerTarget.revs`): the rows shown now
+ * may be another head's.
  */
 export const jumpToFailedLineComment = async (
   pr: PrTab,
@@ -5825,6 +5833,7 @@ export const jumpToFailedLineComment = async (
   startLine?: number,
   startSide?: Side,
   rightStartLine?: number,
+  revs?: ComposerTarget["revs"],
 ): Promise<void> => {
   const wasActive = isActive(pr);
   if (!wasActive) openTab(pr);
@@ -5847,6 +5856,7 @@ export const jumpToFailedLineComment = async (
               ...(startLine !== undefined ? { startLine } : {}),
               ...(startSide !== undefined ? { startSide } : {}),
               ...(rightStartLine !== undefined ? { rightStartLine } : {}),
+              ...(revs !== undefined ? { revs } : {}),
             },
             focusLine: `${side}:${line}`,
             lineSelection:
