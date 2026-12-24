@@ -28,8 +28,8 @@ const CEILING_MS = 500;
 const MAX_SCANS = 40;
 
 /**
- * Reads of a cached diff's key one switch may make per diff: a few for each pass over the cache,
- * and at least one for every other diff when each is compared with them all.
+ * Reads of any one cached diff's key one switch may make: a few for each pass over the cache, and
+ * at least one for every other diff when each is compared with them all.
  */
 const MAX_KEY_READS = 200;
 
@@ -70,11 +70,11 @@ describe("an account change over a large diff", () => {
     await setAccountRevision("rev-A");
     await harness.readActing(pr);
     const client = harness.client;
-    let keyReads = 0;
+    const keyReads = Array.from({ length: FILES }, () => 0);
     for (let file = 0; file < FILES; file++) {
       const key = new Proxy(diffKey(pr, "snap", "head", `src/file${String(file)}.ts`, 3, false), {
         get: (target, property, receiver): unknown => {
-          keyReads++;
+          keyReads[file]!++;
           return Reflect.get(target, property, receiver);
         },
       });
@@ -88,13 +88,13 @@ describe("an account change over a large diff", () => {
     await setAccountRevision("rev-B");
     // `find` and `findAll` go through `getAll` too.
     const scans = vi.spyOn(client.getQueryCache(), "getAll");
-    keyReads = 0;
+    keyReads.fill(0);
     const started = now();
     await handleAccountRevisionChange();
     const ms = now() - started;
     const count = scans.mock.calls.length;
     scans.mockRestore();
-    return { ms, scans: count, keyReads };
+    return { ms, scans: count, keyReads: Math.max(...keyReads) };
   };
 
   it(`decides ${String(FILES)} cached file diffs within ${String(BUDGET_MS)} ms`, async () => {
@@ -104,7 +104,7 @@ describe("an account change over a large diff", () => {
       expect(scans).toBeGreaterThan(0);
       expect(scans).toBeLessThanOrEqual(MAX_SCANS);
       expect(keyReads).toBeGreaterThan(0);
-      expect(keyReads / FILES).toBeLessThan(MAX_KEY_READS);
+      expect(keyReads).toBeLessThan(MAX_KEY_READS);
       expect(ms).toBeLessThan(CEILING_MS);
       elapsedMs.push(ms);
     }
