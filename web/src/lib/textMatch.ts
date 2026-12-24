@@ -9,6 +9,7 @@ import {
   parseSearchQuery,
   queryProblem,
   type MatchSpan,
+  type SearchQuery,
   type SearchQuerySpec,
 } from "@purr/search-query";
 
@@ -83,6 +84,9 @@ const matchInWorker = (
     }
   });
 
+/** Whether `matchTexts` answers without a wait: plain text is matched here, a regex in a worker. */
+export const matchedAtOnce = (query: SearchQuery): boolean => query.kind === "substring";
+
 /** Every match in each text, in order. Rejects with the signal's reason, or `TextMatchError` when the worker fails. */
 export const matchTexts = async (
   query: SearchQuerySpec,
@@ -95,7 +99,7 @@ export const matchTexts = async (
     return { spans: texts.map(() => []), timedOut: false };
   }
   const parsed = parseSearchQuery(query);
-  if (parsed.kind === "substring") {
+  if (matchedAtOnce(parsed)) {
     return { spans: texts.map((text) => matchSpans(parsed, text)), timedOut: false };
   }
   return matchInWorker({ query, texts }, signal, deadlineMs, createWorker);

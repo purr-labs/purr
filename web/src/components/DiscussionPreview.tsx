@@ -37,6 +37,8 @@ import { centreIn, PreviewLine, PreviewPane, useShown } from "./SearchPreviewPan
 
 const headingClass = css({ display: "inline-flex", alignItems: "center", gap: "3" });
 
+const locationClass = css({ fontFamily: "mono" });
+
 const itemClass = css({
   paddingBlock: "3",
   "& + &": { borderTopWidth: "1px", borderTopStyle: "solid", borderTopColor: "hairline" },
@@ -331,7 +333,11 @@ export const DiscussionPreview = ({
       scrollRef={scrollRef}
       heading={
         <span className={headingClass}>
-          {source.location ?? GROUP_LABELS[source.group]}
+          {source.location === null ? (
+            <span>{GROUP_LABELS[source.group]}</span>
+          ) : (
+            <span className={locationClass}>{source.location}</span>
+          )}
           {kind === "thread" && (
             <DiscussionBadges
               badges={source.badges.filter((badge) => badge === "resolved" || badge === "outdated")}

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type {
   ArtifactSearchBody,
@@ -36,6 +37,7 @@ import {
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
+import { DiscussionResults } from "./DiscussionResults.tsx";
 import { StaticMarkdown } from "./DiscussionPreview.tsx";
 import { SearchPanel } from "./SearchPanel.tsx";
 
@@ -384,6 +386,40 @@ describe("the Discussion mode", () => {
     });
   });
 
+  it("changes no row on a keystroke, and renders the list once for an arrow key", async () => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- what React's `memo` returns
+    const list = vi.spyOn(DiscussionResults as unknown as { type: () => ReactNode }, "type");
+    const many = Array.from({ length: 30 }, (_, n) => comment(`c${n}`, `retry ${n}`, n));
+    show({ review: { conversation: many } });
+    await rowWith("retry 29");
+    await waitFor(() => expect(selected()).toContain("retry 0"));
+    const changed: Node[] = [];
+    const observer = new MutationObserver((records) =>
+      changed.push(...records.map(({ target }) => target)),
+    );
+    const listbox = screen.getByRole("listbox");
+    observer.observe(listbox, { subtree: true, childList: true, attributes: true });
+    list.mockClear();
+    fireEvent.change(input(), { target: { value: "retry 1" } });
+    await act(() => Promise.resolve());
+    expect(listbox.getAttribute("aria-disabled")).toBe("true");
+    expect(new Set(changed)).toEqual(new Set([listbox]));
+    expect(list).not.toHaveBeenCalled();
+    fireEvent.click(rows()[3]!, { metaKey: true, detail: 1 });
+    fireEvent.doubleClick(rows()[3]!);
+    press("Enter");
+    expect(activated).not.toHaveBeenCalled();
+    expect(selected()).toContain("retry 0");
+
+    await waitFor(() => expect(rows()).toHaveLength(11));
+    await waitFor(() => expect(selected()).toContain("retry 1"));
+    expect(screen.getByRole("listbox").getAttribute("aria-disabled")).toBeNull();
+    list.mockClear();
+    press("ArrowDown");
+    expect(selected()).toContain("retry 10");
+    expect(list).toHaveBeenCalledOnce();
+  });
+
   it("applies the toggles", async () => {
     show({ review: { conversation: [comment("a", "Retry"), comment("b", "retrying", 1)] } });
     await waitFor(() => expect(rows()).toHaveLength(2));
@@ -421,29 +457,48 @@ describe("the Discussion mode", () => {
   });
 });
 
-describe("rows belong to what is asked", () => {
-  /** A regex worker that answers when told to. */
-  const heldWorker = (): (() => void)[] => {
-    const answers: (() => void)[] = [];
-    vi.stubGlobal(
-      "Worker",
-      class extends EventTarget {
-        postMessage({ query, texts }: TextMatchJob): void {
-          answers.push(() => {
-            const parsed = parseSearchQuery(query);
-            texts.forEach((text, index) => {
-              const data = { index, spans: matchSpans(parsed, text) };
-              this.dispatchEvent(new MessageEvent("message", { data }));
-            });
-            this.dispatchEvent(new MessageEvent("message", { data: { done: true } }));
+/** A regex worker that answers, or breaks, when told to. */
+const heldWorker = (): ((breaks?: "breaks") => void)[] => {
+  const answers: ((breaks?: "breaks") => void)[] = [];
+  vi.stubGlobal(
+    "Worker",
+    class extends EventTarget {
+      postMessage({ query, texts }: TextMatchJob): void {
+        answers.push((breaks) => {
+          if (breaks) {
+            this.dispatchEvent(new ErrorEvent("error", { message: "broken" }));
+            return;
+          }
+          const parsed = parseSearchQuery(query);
+          texts.forEach((text, index) => {
+            const data = { index, spans: matchSpans(parsed, text) };
+            this.dispatchEvent(new MessageEvent("message", { data }));
           });
-        }
-        terminate(): void {}
-      },
-    );
-    return answers;
-  };
+          this.dispatchEvent(new MessageEvent("message", { data: { done: true } }));
+        });
+      }
+      terminate(): void {}
+    },
+  );
+  return answers;
+};
 
+/** Binds the open PR to an identity, as its acting answer does. */
+const bind = (identity: string, incarnation: string, revision = "r"): void => {
+  const acting = {
+    identityKey: identity,
+    login: identity,
+    revision,
+    notice: null,
+    choices: [],
+    scopes: { repo: { key: "o/r", label: "o/r" }, owner: { key: "o", label: "o" } },
+  };
+  queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, acting, incarnation));
+};
+
+const LOCAL_LOADING = /Still loading: .*comments, notes and drafts/;
+
+describe("rows belong to what is asked", () => {
   it("matches a comment edited meanwhile against its new text", async () => {
     const answers = heldWorker();
     const kept = comment("b", "retry kept", 1);
@@ -472,20 +527,6 @@ describe("rows belong to what is asked", () => {
   it("shows nothing matched under another identity of the same PR", async () => {
     const uninstall = installPrScope();
     try {
-      const bind = (identity: string, incarnation: string): void => {
-        const acting = {
-          identityKey: identity,
-          login: identity,
-          revision: "r",
-          notice: null,
-          choices: [],
-          scopes: { repo: { key: "o/r", label: "o/r" }, owner: { key: "o", label: "o" } },
-        };
-        queryClient.setQueryData(
-          actingKey(fixtureRef),
-          adoptActing(fixtureRef, acting, incarnation),
-        );
-      };
       queryClient.setQueryData(resolvePrKey("locator", fixtureRef.locator), { ref: fixtureRef });
       bind("one", "i1");
       vi.stubGlobal("fetch", vi.fn(answering("i1")));
@@ -516,6 +557,64 @@ describe("rows belong to what is asked", () => {
 });
 
 describe("what the answer leaves out", () => {
+  it("says comments are still being matched, for a first answer and for a changed text", async () => {
+    const answers = heldWorker();
+    searchArtifacts = () => Promise.resolve({ ...nothing, matches: [matchOf()], total: 1 });
+    const kept = comment("a", "retry kept");
+    show({ query: "/retry/", review: { conversation: [kept] }, artifacts: [makeArtifact()] });
+    await rowWith("retry in artifact");
+    expect(screen.getByText("1 result")).toBeTruthy();
+    expect(screen.getByText(LOCAL_LOADING)).toBeTruthy();
+    await act(async () => answers.at(-1)!());
+    await rowWith("retry kept");
+    expect(screen.queryByText(LOCAL_LOADING)).toBeNull();
+
+    setReview({ conversation: [kept, comment("b", "retry new", 1)] });
+    await screen.findByText(LOCAL_LOADING);
+    expect(rows()).toHaveLength(2);
+    await act(async () => answers.at(-1)!());
+    await rowWith("retry new");
+    expect(screen.queryByText(LOCAL_LOADING)).toBeNull();
+  });
+
+  it("never says so for plain text, which is matched at once", async () => {
+    show({ review: { conversation: [comment("a", "retry one"), comment("b", "other", 1)] } });
+    await rowWith("retry one");
+    const seen: string[] = [];
+    const observer = new MutationObserver(() => seen.push(document.body.textContent));
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    fireEvent.change(input(), { target: { value: "other" } });
+    await rowWith("other");
+    observer.disconnect();
+    expect(seen).not.toHaveLength(0);
+    expect(seen.filter((text) => text.includes("Still loading"))).toEqual([]);
+  });
+
+  it("counts answers of the account's previous revision as still loading", async () => {
+    const uninstall = installPrScope();
+    try {
+      queryClient.setQueryData(resolvePrKey("locator", fixtureRef.locator), { ref: fixtureRef });
+      bind("one", "i1");
+      vi.stubGlobal("fetch", vi.fn(answering("i1")));
+      show({ body: "retry: description", artifacts: [version("a")] });
+      await rowWith("retry: description");
+      await waitFor(() => expect(screen.queryByText(/Still loading/)).toBeNull());
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => new Promise<Response>(() => {})),
+      );
+      // The same binding: a new one retires the old answers, so none could stand in.
+      act(() => bind("one", "i1", "r2"));
+      expect(await screen.findByText(/Still loading: the description,.*artifacts/)).toBeTruthy();
+      expect(rows().map(({ textContent }) => textContent)).toEqual([
+        expect.stringContaining("retry: description"),
+      ]);
+    } finally {
+      uninstall();
+      resetAccountRevisionForTests();
+    }
+  });
+
   const FP = makeArtifactVersion().fingerprint;
   const version = (key: string) =>
     makeArtifact({ key, newest: makeArtifactVersion({ title: key }) });
@@ -565,6 +664,51 @@ describe("what the answer leaves out", () => {
     await waitFor(() => expect(screen.queryByText(/The regex took too long/)).toBeNull());
     expect(asked("/artifacts/search")).toHaveLength(2);
     expect(asked("/artifacts/load")).toEqual([]);
+  });
+
+  it("offers Load again when Try again, after a Load ran out of time, finds versions not held", async () => {
+    searchArtifacts = () => Promise.resolve({ ...nothing, notSearched: [left("a", "not-held")] });
+    loadArtifacts = () =>
+      Promise.resolve({ ...nothing, timedOut: true, notSearched: [left("a", "not-reached")] });
+    show({ artifacts: [version("a")] });
+    fireEvent.click(await screen.findByRole("button", { name: "Load" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Load" })).toBeTruthy();
+    expect(screen.queryByText(/couldn't be loaded/)).toBeNull();
+  });
+
+  it("replaces Try again by what is loading while artifacts are searched again", async () => {
+    searchArtifacts = () => Promise.resolve({ ...nothing, timedOut: true });
+    show({ artifacts: [version("a")] });
+    const button = await screen.findByRole("button", { name: "Try again" });
+    let answer!: (payload: ArtifactSearchPayload) => void;
+    searchArtifacts = () => new Promise((resolve) => (answer = resolve));
+    button.focus();
+    fireEvent.click(button);
+    expect(await screen.findByText("Still loading: artifacts")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByText(/The regex took too long/)).toBeNull();
+    expect(document.activeElement).toBe(input());
+    await waitFor(() => expect(answer).toBeTypeOf("function"));
+    answer({ ...nothing, timedOut: true });
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("replaces Try again by what is loading while comments are matched again", async () => {
+    const answers = heldWorker();
+    show({ query: "/retry/", review: { conversation: [comment("a", "retry one")] } });
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+    await act(async () => answers.at(-1)!("breaks"));
+    const button = await screen.findByRole("button", { name: "Try again" });
+    button.focus();
+    fireEvent.click(button);
+    expect(screen.getByText(LOCAL_LOADING)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByText(/couldn't be searched/)).toBeNull();
+    expect(document.activeElement).toBe(input());
+    await act(async () => answers.at(-1)!());
+    await rowWith("retry one");
+    expect(screen.queryByText(LOCAL_LOADING)).toBeNull();
   });
 
   it("says a review is offline, its timeline failed and a thread is cut short", async () => {
@@ -756,6 +900,26 @@ describe("the preview", () => {
     expect(preview().textContent).toContain("<iframe src='https://example.com'></iframe>");
     expect(document.querySelector("iframe")).toBeNull();
     expect(preview().textContent).toContain("Report");
+  });
+
+  it("sets a location in the code font, and no other heading or badge", async () => {
+    const inCodeFont = (element: Element): boolean =>
+      element.closest('[class*="ff_mono"]') !== null;
+    show({
+      body: "retry: description",
+      review: {
+        threads: [
+          makeThread({ isResolved: true, comments: [makeComment({ id: "t1", body: "retry" })] }),
+        ],
+      },
+      artifacts: [makeArtifact()],
+    });
+    const heading = await waitFor(() => within(preview()).getByText("Description"));
+    expect(inCodeFont(heading)).toBe(false);
+    press("ArrowDown");
+    const location = await waitFor(() => within(preview()).getByText("src/widget.ts:3"));
+    expect(inCodeFont(location)).toBe(true);
+    expect(inCodeFont(within(preview()).getByText("Resolved"))).toBe(false);
   });
 
   it("renders nothing while the panel is too narrow for it", async () => {
