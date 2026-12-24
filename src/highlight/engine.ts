@@ -30,6 +30,7 @@ import {
   findFunctionParameters,
   findValueType,
   findFunctionReturns,
+  findClassBases,
   findVerifiedCallSites,
   sliceFlowInAst,
   type HighlightFlowEngineQuery,
@@ -1393,6 +1394,9 @@ export const createEngine = ({
             mode: "parameters",
             parameters: findFunctionParameters(root, query.line, query.calleeTypeName),
           };
+        }
+        if (query.mode === "classes") {
+          return { mode: "classes", classes: findClassBases(root) };
         }
         const scopeTree = ensureScopeTree(unit, language, hostGrammar);
         if (query.mode === "valueType") {

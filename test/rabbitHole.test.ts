@@ -5596,6 +5596,141 @@ const PY_TYPES =
   "class other:\n    def fetch(self, zz): pass\nclass client:\n    def fetch(self, id): pass\n";
 const EITHER = ["zz heuristic", "id heuristic"];
 
+/** What is passed to the parameter that `§` marks, in a project of several files. */
+const passedTo = async (
+  files: Record<string, string>,
+  direction: "up" | "down" = "up",
+  failsFor?: string,
+): Promise<string[]> => {
+  const path = Object.keys(files).find((p) => files[p]!.includes("§"))!;
+  const before = files[path]!.split("§")[0]!.split("\n");
+  const deps = makeMemoryDeps({ ...files, [path]: files[path]!.replace("§", "") });
+  const grepFiles: typeof deps.grepFiles = async (commit, word, signal) => {
+    if (word === failsFor) throw new Error("git grep failed");
+    return deps.grepFiles(commit, word, signal);
+  };
+  const payload = await runStep(
+    { ...deps, grepFiles },
+    { path, line: before.length, column: before.at(-1)!.length, direction },
+  );
+  return allEdges(payload, direction).map((e) => `${e.targetSymbol} ${e.confidence}`);
+};
+
+void test("a method's callers are those of its own type", async () => {
+  const ts = "class Other { fetch(zz: any) {} }\nclass Client { fetch(§id: any) {} }\n";
+  const call =
+    "function run(o: Other, c: Client, u: any) { o.fetch(1); c.fetch(2); u.fetch(3); }\n";
+  assert.deepEqual(await passedTo({ "a.ts": ts + call }), ["2 exact", "3 heuristic"]);
+  assert.deepEqual(
+    await passedTo({
+      "a.ts": ts.replaceAll("class", "export class"),
+      "b.ts": `import { Other, Client } from "./a";\n${call}`,
+    }),
+    ["2 exact", "3 heuristic"],
+  );
+  const own =
+    "class Other { fetch(zz: any) {} run() { this.fetch(1); } }\nclass Client { fetch(§id: any) {} run() { this.fetch(2); } }\n";
+  assert.deepEqual(await passedTo({ "a.ts": own }), ["2 exact"]);
+  const files: Record<string, string>[] = [
+    {
+      "a.py":
+        "class Other:\n    def fetch(self, zz): pass\n    def go(self): self.fetch(0)\nclass Client:\n    def fetch(self, §id): pass\ndef run(o: Other):\n    o.fetch(1)\n    c = Client()\n    c.fetch(2)\n",
+    },
+    {
+      "a.go":
+        "package p\ntype other struct{}\nfunc (o *other) fetch(zz int) {}\ntype client struct{}\nfunc (c *client) fetch(§id int) {}\nfunc run(o *other, c *client) {\n\to.fetch(1)\n\tc.fetch(2)\n}\n",
+    },
+    {
+      "a.rs":
+        "struct Other;\nimpl Other { fn fetch(&self, zz: u8) {} }\nstruct Client;\nimpl Client { fn fetch(&self, §id: u8) {} }\nfn run(o: Other, c: Client) {\n    o.fetch(1);\n    c.fetch(2);\n}\n",
+    },
+  ];
+  for (const f of files) assert.deepEqual(await passedTo(f), ["2 exact"], Object.keys(f)[0]);
+  // One call gives values of both types.
+  const both =
+    "package p\ntype other struct{}\nfunc (o *other) fetch(zz int) {}\ntype client struct{}\nfunc (c *client) fetch(§id int) {}\nfunc both() (*other, *client) { return nil, nil }\nfunc run() {\n\to, c := both()\n\to.fetch(1)\n\tc.fetch(2)\n}\n";
+  assert.deepEqual(await passedTo({ "a.go": both }), ["2 exact"]);
+  // What it returns goes to the same callers.
+  const returned =
+    "class Other { get() { return 1; } }\nclass Client { get() { const §v = 2; return v; } }\nfunction run(o: Other, c: Client) { const a = o.get(); const b = c.get(); }\n";
+  assert.deepEqual(await passedTo({ "a.ts": returned }, "down"), ["b exact"]);
+});
+
+void test("a call that may reach the method by another type stays a guess", async () => {
+  const guess = ["1 heuristic"];
+  const run = "function run(s: S) { s.fetch(1); }\n";
+  const s = "class S { fetch(q: any) {} }\n";
+  const client = "class Client { fetch(§id: any) {} }\n";
+  for (const code of [
+    `interface S { fetch(q: any): void }\n${client}`,
+    `type S = { fetch(q: any): void };\n${client}`,
+    `${s}class M extends S {}\n${client.replace("Client", "Client extends M")}`,
+    `${s}function mix(b: any) { return b; }\n${client.replace("Client", "Client extends mix(S)")}`,
+    `${s}function mix(): any {}\n${client.replace("Client", "Client extends mix()")}`,
+    // It inherits the method, and a field may hold it.
+    `${client}class S extends Client {}\n`,
+    `class S { fetch: (q: any) => void }\n${client}`,
+  ]) {
+    assert.deepEqual(await passedTo({ "a.ts": code + run }), guess, code);
+  }
+  const overrides = `${client}class S extends Client { fetch(q: any) {} }\n${run}`;
+  assert.deepEqual(await passedTo({ "a.ts": overrides }), []);
+  const elsewhere = `import { Z } from "zlib";\n${s}${client.replace("Client", "Client extends Z")}${run}`;
+  assert.deepEqual(await passedTo({ "a.ts": elsewhere }), []);
+  // Which `S` is meant isn't said.
+  const two = { "b.ts": `export ${s}`, "c.ts": `export ${s}`, "a.ts": client + run };
+  assert.deepEqual(await passedTo(two), guess);
+  // What can't be searched, or is in too many files, isn't ruled out.
+  const base = {
+    "a.ts": `import { M } from "./m";\n${client.replace("Client", "Client extends M")}`,
+    "m.ts": "export class M {}\n",
+    "s.ts": s + run,
+  };
+  assert.deepEqual(await passedTo(base), []);
+  assert.deepEqual(await passedTo({ "a.ts": s + client + run }), []);
+  assert.deepEqual(await passedTo({ "a.ts": s + client + run }, "up", "Client"), guess);
+  const lost = { "a.ts": s + client.replace("Client", "Client extends M") + run };
+  assert.deepEqual(await passedTo(lost), []);
+  assert.deepEqual(await passedTo(lost, "up", "M"), guess);
+  const many = Array.from({ length: 48 }, (_, i) => [`m${i}.ts`, "// Client\n"] as const);
+  assert.deepEqual(
+    await passedTo({ "a.ts": s + client + run, ...Object.fromEntries(many) }),
+    guess,
+  );
+  const py = "def run(s: S):\n    s.fetch(1)\n";
+  const pyClient = "class Client:\n    def fetch(self, §id): pass\n";
+  const pyS = "class S:\n    def fetch(self, q): pass\n";
+  for (const code of [
+    pyS.replace("S:", "S(Protocol):") + pyClient,
+    pyS + pyClient.replace("Client", "Client(S, metaclass=M)"),
+    `${pyS}${pyClient}class Both(Client, S): pass\n`,
+    `${pyS}${pyClient}class More(Client): pass\nclass Both(More, S): pass\n`,
+  ]) {
+    assert.deepEqual(await passedTo({ "a.py": code + py }), guess, code);
+  }
+  // Only `Z` is the base, not what it is taken from.
+  const member = `import lib\nsdk = lib.get()\n${pyS}${pyClient.replace("Client", "Client(sdk.Z)")}${py}`;
+  assert.deepEqual(await passedTo({ "a.py": member, "z.py": "class Z: pass\n" }), []);
+  const meta = pyS + pyClient.replace("Client", "Client(metaclass=S)");
+  assert.deepEqual(await passedTo({ "a.py": meta + py }), []);
+  assert.deepEqual(
+    await passedTo({
+      "a.py": pyClient,
+      "b.py": `import sdk\n${pyS}${py}`,
+      "c.py": "import a\nimport b\nclass Both(a.Client, b.S): pass\n",
+    }),
+    guess,
+  );
+  const java = (bases: string): Record<string, string> => ({
+    "A.java": `class S { void fetch(int q) {} }\ninterface I { void fetch(int q); }\nclass Client${bases} { void fetch(int §id) {} }\nclass R { void run(S s, I i) { s.fetch(1); i.fetch(2); } }\n`,
+  });
+  assert.deepEqual(await passedTo(java(" extends S implements I")), ["1 heuristic", "2 heuristic"]);
+  assert.deepEqual(await passedTo(java("")), ["2 heuristic"]);
+  const overloads =
+    "class Client { void fetch(int §id) {} void fetch(String s) {} }\nclass R { void run(Client c) { c.fetch(1); } }\n";
+  assert.deepEqual(await passedTo({ "A.java": overloads }), guess);
+});
+
 void test("a type needs no capital", async () => {
   const go = (body: string): Record<string, string> => ({
     "a.go": `package p\n${GO_TYPES}${body}`,

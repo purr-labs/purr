@@ -76,6 +76,12 @@ export interface ValueType {
   readonly index?: number;
 }
 
+/** A class, and the types that it says it extends or implements. */
+export interface ClassBases {
+  readonly name: string;
+  readonly bases: readonly ValueType[];
+}
+
 export interface FlowRawEdge {
   readonly kind: RabbitHoleEdgeKind;
   readonly direction: RabbitHoleDirection;
@@ -215,6 +221,8 @@ export interface VerifiedCallSite {
   readonly receiverName?: string;
   /** The type the callee is named through: `Box` in `Box::plus(b, n)`. */
   readonly calleeTypeName?: string;
+  /** The type whose method is called, when the code says so. */
+  readonly receiverType?: ValueType;
   readonly expression: string;
   readonly enclosingSymbol?: RabbitHoleEnclosingSymbol;
   readonly args: VerifiedCallSiteArg[];
@@ -288,14 +296,16 @@ export type HighlightFlowEngineQuery =
       name: string;
       /** Which of a function's results is asked for. */
       index?: number;
-    };
+    }
+  | { mode: "classes" };
 
 export type HighlightFlowEngineResult =
   | { mode: "slice"; slice: FlowSliceResult | null }
   | { mode: "callsites"; callsites: VerifiedCallSite[] }
   | { mode: "returns"; returns: FunctionReturnEntry[] }
   | { mode: "parameters"; parameters: FunctionParameter[] }
-  | { mode: "valueType"; valueType: ValueType | null };
+  | { mode: "valueType"; valueType: ValueType | null }
+  | { mode: "classes"; classes: ClassBases[] };
 
 /* ------------------------------------------------------------------ *
  * Declarative, language-agnostic AST classification tables            *
@@ -352,6 +362,23 @@ const CLASS_CONTAINER_TYPES: ReadonlySet<string> = new Set([
   "object_declaration",
   "interface_declaration",
   "type_spec",
+]);
+
+/** Where a class names the types it extends or implements. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const BASE_LIST_TYPES: ReadonlySet<string> = new Set([
+  "class_heritage",
+  "extends_type_clause",
+  "superclass",
+  "super_interfaces",
+  "extends_interfaces",
+  "base_list",
+  "base_clause",
+  "class_interface_clause",
+  "base_class_clause",
+  "delegation_specifiers",
+  "delegation_specifier",
+  "inheritance_specifier",
 ]);
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
@@ -7130,6 +7157,41 @@ const extractCallSiteContinuation = (
   return { captures, directReturn, directOuterCall };
 };
 
+/** The class that `this` or `self` is of at `node`. */
+const classTypeAround = (node: OutlineSyntaxNode): NominalTypeInfo | null => {
+  const around = findEnclosingClass(node);
+  return extractNominalTypeInfo(
+    around?.childForFieldName("name") ?? around?.childForFieldName("type") ?? null,
+  );
+};
+
+/** The classes of a file that extend or implement something. */
+export const findClassBases = (rootNode: OutlineSyntaxNode): ClassBases[] => {
+  const classes: ClassBases[] = [];
+  const namesIn = (node: OutlineSyntaxNode): ValueType[] => {
+    if (KEYWORD_ARG_TYPES.has(node.type)) return [];
+    if (IDENT_LEAF_TYPES.has(node.type)) {
+      const { row, column } = node.startPosition;
+      return [{ name: node.text.trim(), line: row + 1, column }];
+    }
+    // `sdk.Client` names `Client`.
+    const last = MEMBER_NODE_TYPES.has(node.type) ? getMemberParts(node).propNode : null;
+    return (last ? [last] : node.namedChildren).flatMap((child) => (child ? namesIn(child) : []));
+  };
+  const visit = (node: OutlineSyntaxNode): void => {
+    const name = CLASS_CONTAINER_TYPES.has(node.type) && getClassName(node);
+    if (name) {
+      const python = node.childForFieldName("superclasses");
+      const lists = node.namedChildren.filter((c) => c && BASE_LIST_TYPES.has(c.type));
+      const bases = [python, ...lists].flatMap((list) => (list ? namesIn(list) : []));
+      if (bases.length > 0) classes.push({ name, bases });
+    }
+    for (const child of node.namedChildren) if (child) visit(child);
+  };
+  visit(rootNode);
+  return classes;
+};
+
 const isConstructorCallSiteMatch = (
   node: OutlineSyntaxNode,
   parts: CallParts,
@@ -7285,7 +7347,9 @@ export const findVerifiedCallSites = (
           node,
           lines,
         );
-        const calleeTypeName = resolveCalleeOwner(parts, rootNode, scopeTree).named;
+        const owner = resolveCalleeOwner(parts, rootNode, scopeTree);
+        const ownClass =
+          receiverName && RECEIVER_IDENT_NAMES.has(receiverName) ? classTypeAround(node) : null;
 
         sites.push({
           callLine,
@@ -7293,7 +7357,7 @@ export const findVerifiedCallSites = (
           calleeName: parts.calleeName,
           isMethodCall: parts.isMethodCall,
           ...(receiverName ? { receiverName } : {}),
-          ...(calleeTypeName ? { calleeTypeName } : {}),
+          ...calleeOwnerFields(ownClass ? { ...owner, type: ownClass } : owner),
           expression,
           enclosingSymbol: extractEnclosingSymbol(node),
           args,
