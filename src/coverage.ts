@@ -102,8 +102,9 @@ export interface ScopeTally {
 /**
  * What a scope's listed files ask of the reader and how much is done. Pure:
  * callers already hold the files and the coverage map. A file's units are
- * its numstat churn with whitespace shown and its coverage total with
- * whitespace hidden (0 when absent); a reviewed file counts all of them.
+ * its coverage total, which counts the rows on screen; without an entry, its
+ * numstat churn with whitespace shown and 0 with whitespace hidden. A reviewed
+ * file counts all of them.
  */
 export const scopeTally = (
   files: readonly TallyFile[],
@@ -121,7 +122,7 @@ export const scopeTally = (
     if (!countsForReview(cov)) continue;
     tally.counted.push(file.path);
     const churn = file.additions + file.deletions;
-    const units = mode === "hidden" ? (cov?.total ?? 0) : churn;
+    const units = cov?.total ?? (mode === "hidden" ? 0 : churn);
     const covered = cov?.reviewed ? units : (cov?.covered ?? 0);
     if (cov?.reviewed) tally.reviewed += 1;
     tally.lines.total += units;

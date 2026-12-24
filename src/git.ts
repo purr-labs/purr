@@ -3077,6 +3077,39 @@ export const blobLineArray = (content: string): string[] => {
 };
 
 /**
+ * The text of each blob in `oids`, in one `cat-file --batch`; null for a blob
+ * over `maxBytes`. Throws when git fails or a blob is missing.
+ */
+export const blobTexts = async (
+  oids: readonly string[],
+  maxBytes: number,
+  dir?: string,
+  signal?: AbortSignal,
+): Promise<Map<string, string | null>> => {
+  const wanted = [...new Set(oids)];
+  const texts = new Map<string, string | null>();
+  if (wanted.length === 0) return texts;
+  const { status, stdout, stderr } = await gitRaw(inDir(dir, ["cat-file", "--batch"]), {
+    input: `${wanted.join("\n")}\n`,
+    signal,
+  });
+  signal?.throwIfAborted();
+  if (status !== 0) throw new Error(`git cat-file failed: ${stderr.trim()}`);
+  let offset = 0;
+  for (const oid of wanted) {
+    const headerEnd = stdout.indexOf(10, offset);
+    const header = headerEnd === -1 ? "" : stdout.toString("utf8", offset, headerEnd);
+    const size = /^[0-9a-f]+ blob (\d+)$/.exec(header)?.[1];
+    if (size === undefined) throw new Error(`git cat-file: no blob ${oid}`);
+    const start = headerEnd + 1;
+    const end = start + Number(size);
+    texts.set(oid, Number(size) > maxBytes ? null : stdout.toString("utf8", start, end));
+    offset = end + 1;
+  }
+  return texts;
+};
+
+/**
  * The largest file the file view reads: 5 MB. A bigger one is answered with
  * its size and no content (`FileBlobResult.tooLarge`), and the routes that
  * would read the whole of it for that view (blame `all`) refuse it, so

@@ -12,6 +12,8 @@ import { tmpDir } from "./helpers/tmp.ts";
 const DERIVATION_FILES = [
   "src/hideWhitespace.ts",
   "src/whitespace.ts",
+  "src/shownDiff.ts",
+  "src/realign.ts",
   "packages/diff/src/match.ts",
 ] as const;
 
@@ -67,7 +69,8 @@ DETECTOR SOURCE CODE HAS CHANGED WITHOUT UPDATING VERSION / HASH
 ======================================================================
 The cryptographic hash of src/movedCode.ts, src/moveWorker.ts,
 src/symbolMoves.ts, src/outlinesForMoves.ts, src/gitPins.ts,
-src/hideWhitespace.ts, src/whitespace.ts and/or packages/diff/src/match.ts
+src/hideWhitespace.ts, src/whitespace.ts, src/shownDiff.ts, src/realign.ts
+and/or packages/diff/src/match.ts
 does not match DETECTOR_SOURCE_HASH in src/movedCode.ts.
 
 Expected: "${DETECTOR_SOURCE_HASH}"

@@ -13,6 +13,7 @@ import {
   type MoveOutlinesMap,
 } from "./symbolMoves.ts";
 import type { BlobOutline, CodeMove, DiffFile, WhitespaceMode } from "@purr/api-types";
+import { shownDiffFiles } from "./shownDiff.ts";
 import { diffEntryFor, hiddenFilesOf } from "./whitespace.ts";
 
 export {
@@ -266,6 +267,8 @@ const BASE_DIFF_OPTIONS = [
   `--unified=${DIFF_CONTEXT}`,
   "-M",
   "--no-color",
+  // Names both blobs, which `shownDiffFiles` reads.
+  "--full-index",
   "--no-ext-diff",
   "--no-textconv",
   ...COMPARE_OPTIONS,
@@ -289,7 +292,11 @@ export const collectDiffFiles = async (
     revs: [req.baseRev, req.headRev],
   });
   const { stdout } = await git.execGit(["-C", req.repoDir, ...argv], execOpts);
-  const files = git.parseDiff(stdout);
+  const files = await shownDiffFiles(stdout, {
+    context: DIFF_CONTEXT,
+    dir: req.repoDir,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
   if (req.whitespaceMode !== "hidden") return files;
   // The hidden view is the pane's: derived from this shown diff at its context.
   return hiddenFilesOf(files.map((f) => diffEntryFor(f, DIFF_CONTEXT, true)));

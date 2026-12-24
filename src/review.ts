@@ -63,6 +63,7 @@ import {
 import type { GitHub, PullRequestCommit } from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
 import { isGeneratedFile } from "./generated.ts";
+import { shownDiffFiles } from "./shownDiff.ts";
 import { diffEntryFor, hiddenFilesOf, suppressedOf, type DiffEntry } from "./whitespace.ts";
 import { aggregateSuffixes } from "./suffix.ts";
 import * as store from "./state.ts";
@@ -3029,7 +3030,8 @@ const diffFiles = async (
   });
   if (raw === null) throw new Error("git diff failed");
   const context = options.context ?? 3;
-  return git.parseDiff(raw).map((file) => diffEntryFor(file, context, hide === true));
+  const files = await shownDiffFiles(raw, { context, dir: options.dir });
+  return files.map((file) => diffEntryFor(file, context, hide === true));
 };
 
 /**

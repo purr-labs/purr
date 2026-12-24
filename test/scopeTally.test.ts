@@ -23,7 +23,7 @@ void test("countsForReview: absent and ordinary entries count; nothingToReview d
   assert.equal(countsForReview(cov("a", { nothingToReview: true })), false);
 });
 
-void test("scopeTally shown mode uses numstat churn; absent coverage counts with nothing covered", () => {
+void test("scopeTally shown mode counts the rows on screen; absent coverage counts its numstat churn, nothing covered", () => {
   const t = scopeTally(
     [file("a", 3, 1), file("b", 2, 0)],
     new Map([["a", cov("a", { covered: 1, total: 9 })]]),
@@ -31,7 +31,8 @@ void test("scopeTally shown mode uses numstat churn; absent coverage counts with
   );
   assert.deepEqual(t.counted, ["a", "b"]);
   assert.equal(t.reviewed, 0);
-  assert.deepEqual(t.lines, { total: 6, reviewed: 1 });
+  // "a" is realigned: its diff has 9 rows where git counts 4.
+  assert.deepEqual(t.lines, { total: 11, reviewed: 1 });
 });
 
 void test("scopeTally hidden mode uses coverage.total and skips nothingToReview", () => {

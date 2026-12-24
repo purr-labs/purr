@@ -56,7 +56,7 @@ export const comparisonKey = (text: string, policy: WhitespacePolicy): string | 
 };
 
 /** A row and the "No newline at end of file" marker that qualifies it, if any. */
-interface Unit {
+export interface Unit {
   row: DiffLine;
   marker: DiffLine | null;
 }
@@ -155,7 +155,7 @@ const startOf = (units: Unit[], before: number, side: "oldNumber" | "newNumber")
  * started keeps git's section label: git derives it from lines above the
  * hunk, which purr does not reproduce.
  */
-const recut = (shown: DiffHunk, units: Unit[], c: number): DiffHunk[] => {
+export const recut = (shown: DiffHunk, units: Unit[], c: number): DiffHunk[] => {
   const changes = units.flatMap((u, i) => (isChange(u) ? [i] : []));
   const hunks: DiffHunk[] = [];
   // The line before the next slice on each side: the last numbered row above
