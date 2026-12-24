@@ -9,14 +9,8 @@ if [ "${PURR_SKIP_PERF:-}" = "1" ]; then
   exit 0
 fi
 
-# The commits the push destination's branches are at now, those this clone has.
-# git passes the destination's URL second; the remote's name would be read from
-# its fetch URL, which can be another repository.
-destination=${2:-${1:-origin}}
-remote_heads() {
-  GIT_TERMINAL_PROMPT=0 git ls-remote --heads "$destination" 2>/dev/null </dev/null | cut -f1 |
-    git cat-file --batch-check='%(objectname) %(objecttype)' | sed -n 's/ commit$//p'
-}
+# Fails closed: whenever what the push changes cannot be told (no base, a
+# remote commit this clone does not have, a diff that errors), the gate runs.
 
 # Whether `git diff $1` has a file the gate is for; a diff that errors counts.
 # git picks the paths itself: printed, a name with an accent or a newline is
@@ -33,33 +27,20 @@ zero=0000000000000000000000000000000000000000
 touches=0
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ "$local_sha" = "$zero" ] && continue
-  if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha" 2>/dev/null; then
-    if touches_gated "$remote_sha..$local_sha"; then touches=1; fi
-    continue
+  if [ "$remote_sha" = "$zero" ] || ! git cat-file -e "$remote_sha" 2>/dev/null; then
+    # A new branch, or a remote commit not present locally. Compared with main
+    # even when stacked on a pushed branch: the layers below may have been
+    # pushed with PURR_SKIP_PERF=1, leaving the top to answer for them all.
+    base=$(git merge-base "$local_sha" origin/main 2>/dev/null || true)
+    if [ -n "$base" ]; then
+      range="$base..$local_sha"
+    else
+      range="$(git hash-object -t tree /dev/null) $local_sha"
+    fi
+  else
+    range="$remote_sha..$local_sha"
   fi
-  # Compared with the main last fetched, and for a new branch with every branch
-  # the remote has now: one stacked on another then doesn't answer for the layers
-  # below it, which had their own pushes. The remote is asked, as a tracking ref
-  # here may name a branch it no longer has.
-  known=$(git rev-parse -q --verify 'origin/main^{commit}' || true)
-  [ "$remote_sha" != "$zero" ] || known="$known $(remote_heads)"
-  bases= status=1
-  if [ -n "${known# }" ]; then
-    status=0
-    bases=$(git merge-base --all "$local_sha" $known) || status=$?
-  fi
-  if [ "$status" -gt 1 ]; then
-    # Not "no base" (1): git failed, or the list was too long to pass.
-    echo "pre-push: could not find what $local_ref is based on; running the performance gate" >&2
-    touches=1
-  elif [ -z "$bases" ]; then
-    # With no base, the whole tree counts as changed.
-    if touches_gated "$(git hash-object -t tree /dev/null) $local_sha"; then touches=1; fi
-  fi
-  # After merges there can be several bases, and a change may show against only one.
-  for base in $bases; do
-    if touches_gated "$base..$local_sha"; then touches=1; fi
-  done
+  if touches_gated "$range"; then touches=1; fi
 done
 
 if [ "$touches" = "0" ]; then
