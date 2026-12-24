@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.9.0](https://github.com/purr-labs/purr/compare/v0.8.0...v0.9.0) (2026-12-24)
+
+
+### Features
+
+* **trace:** find Go methods and variables in the other files of a folder ([#113](https://github.com/purr-labs/purr/issues/113)) ([888d27a](https://github.com/purr-labs/purr/commit/888d27a45abff0b52521d1914f8ded74b236496c))
+* **trace:** find what a name refers to before taking it for a type ([#109](https://github.com/purr-labs/purr/issues/109)) ([6e98e59](https://github.com/purr-labs/purr/commit/6e98e59eac4edc83ea6ce5195d8ed31c3bba8088))
+* **trace:** follow a call through a field to the type it holds ([#117](https://github.com/purr-labs/purr/issues/117)) ([954bd33](https://github.com/purr-labs/purr/commit/954bd3381aaf62ea32fa23f5e94e791afdc4e18c))
+* **trace:** list only the callers that can reach the method ([#111](https://github.com/purr-labs/purr/issues/111)) ([f82f49a](https://github.com/purr-labs/purr/commit/f82f49af7d1d887202673bdc156d98a28fc2ed17))
+* **trace:** match arguments to parameters by one rule in both directions ([#105](https://github.com/purr-labs/purr/issues/105)) ([2e27e16](https://github.com/purr-labs/purr/commit/2e27e16e958a9cabe12e7c79bd3407e0942651e8))
+
+
+### Bug Fixes
+
+* **boot:** don't ask for a sign-in over a tab the launch may replace ([#119](https://github.com/purr-labs/purr/issues/119)) ([49af9b3](https://github.com/purr-labs/purr/commit/49af9b300df216c1e9b05546764c5968579cb8a0))
+* **browse:** select pull requests in a mode that moves nothing ([#124](https://github.com/purr-labs/purr/issues/124)) ([d07407a](https://github.com/purr-labs/purr/commit/d07407a8d499f25628ef57041f6fde264698b8b4)), closes [#122](https://github.com/purr-labs/purr/issues/122)
+* **conversation:** hold the reader's line while the pane's width changes ([#108](https://github.com/purr-labs/purr/issues/108)) ([02dc0cb](https://github.com/purr-labs/purr/commit/02dc0cb171233db18fd82364325f9b5764fcc9a7))
+* **diff:** align re-indented code with itself, not with stray brackets ([#133](https://github.com/purr-labs/purr/issues/133)) ([db423c2](https://github.com/purr-labs/purr/commit/db423c2a013e5f16e6830c65ae78ef7a28df62ae))
+* **diff:** keep the place focus or find scrolled to just after a layout change ([#115](https://github.com/purr-labs/purr/issues/115)) ([5b94816](https://github.com/purr-labs/purr/commit/5b94816e2cf7ae6999c9e9ead2e6fbb1945a2cfd))
+* **diff:** open a rendered Markdown file on its first change ([#130](https://github.com/purr-labs/purr/issues/130)) ([0098e96](https://github.com/purr-labs/purr/commit/0098e96444bb2101b2694dd8a26fa991e74be9ec))
+* **diff:** scroll to a comment in Markdown whose changes are hidden ([#125](https://github.com/purr-labs/purr/issues/125)) ([a8141cd](https://github.com/purr-labs/purr/commit/a8141cd35f40c142f68d63b318d3c350ce6ae1a1))
+* **history:** don't take a file's name for git's own error ([#126](https://github.com/purr-labs/purr/issues/126)) ([4966fa3](https://github.com/purr-labs/purr/commit/4966fa38013dea35bb50612090b0e024515a8cc0)), closes [#11](https://github.com/purr-labs/purr/issues/11)
+* **hooks:** compare a new branch with main again, not the branch below it ([#144](https://github.com/purr-labs/purr/issues/144)) ([4dd9718](https://github.com/purr-labs/purr/commit/4dd9718c60778452666d297e52f920b16f002e47))
+* **hooks:** compare a stacked branch with the branch below it ([#127](https://github.com/purr-labs/purr/issues/127)) ([3372f55](https://github.com/purr-labs/purr/commit/3372f550f6703540e94eba2932ee44f42d0b0da3)), closes [#9](https://github.com/purr-labs/purr/issues/9)
+* small gaps in bounded reads and the HTML preview ([#120](https://github.com/purr-labs/purr/issues/120)) ([231342d](https://github.com/purr-labs/purr/commit/231342d372ffc24cbc24c1c389e6949e10aac856))
+* **trace:** follow Python names to the scope and module they belong to ([#110](https://github.com/purr-labs/purr/issues/110)) ([b51540c](https://github.com/purr-labs/purr/commit/b51540c9ec913fbea32e5c42394ed2bf557b36be))
+* **trace:** read each call that sets members by what it takes ([#112](https://github.com/purr-labs/purr/issues/112)) ([6966b97](https://github.com/purr-labs/purr/commit/6966b97b0cd8d56b588e94d320a282ba4aaa0c8d))
+* **trace:** tell a type parameter from a type that shares its name ([#116](https://github.com/purr-labs/purr/issues/116)) ([d5305c8](https://github.com/purr-labs/purr/commit/d5305c8716ce68a722de669debe050ed94eda32a))
+* **web:** keep the keyboard's selection when a list moves under a resting pointer ([#123](https://github.com/purr-labs/purr/issues/123)) ([9f7c04c](https://github.com/purr-labs/purr/commit/9f7c04c51bb1ddd245f443ecd9c1391d38aedcfd))
+* **web:** start each new search at the top of its list ([#129](https://github.com/purr-labs/purr/issues/129)) ([e1ad7ba](https://github.com/purr-labs/purr/commit/e1ad7ba3fd41c452bbe78c36cce114408f7fafd9))
+
 ## [0.8.0](https://github.com/purr-labs/purr/compare/v0.7.0...v0.8.0) (2026-12-23)
 
 
