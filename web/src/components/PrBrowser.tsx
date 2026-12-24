@@ -613,12 +613,10 @@ const groupPopupClass = css({
 
 export const tableScrollClass = css({
   overflowX: "auto",
-  // Where the whole table fits, nothing scrolls sideways, and a scroll box would only keep the
-  // selection's actions (`selectionHeadClass`) from sticking to the top of the page.
-  "&[data-selecting]": {
-    "@media (min-width: 1100px)": {
-      overflowX: "visible",
-    },
+  // Nothing scrolls sideways, and a scroll box would only keep the selection's actions
+  // (`selectionHeadClass`) from sticking to the top of the page.
+  "&[data-fits]": {
+    overflowX: "visible",
   },
 });
 
@@ -3374,6 +3372,15 @@ const PrBrowserInner = (): ReactNode => {
     // Only a merged answer (one with `sources`) names identities per row.
     as: sources !== undefined,
   });
+  // Whether the table needs no sideways scroll, read while selecting. False until read: a box
+  // that stops scrolling loses its place, so it may only stop once it is known to have none.
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const [tableFits, setTableFits] = useState(false);
+  const columnIds = columns.map((column) => column.id).join(",");
+  useLayoutEffect(() => {
+    const box = tableScrollRef.current;
+    setTableFits(selecting && box !== null && box.scrollWidth <= box.clientWidth);
+  }, [selecting, layoutWidth, columnIds]);
   // The label chip cap rides the same breakpoint mechanism as the column set
   // (see `browseLabelChipLimit`): three unconditional `useMediaQuery` calls,
   // widest tier first, rather than a loop over the queries — hooks may not be
@@ -4357,7 +4364,11 @@ const PrBrowserInner = (): ReactNode => {
         </p>
       ) : (
         <>
-          <div className={tableScrollClass} {...(selecting ? { "data-selecting": "" } : {})}>
+          <div
+            ref={tableScrollRef}
+            className={tableScrollClass}
+            {...(selecting && tableFits ? { "data-fits": "" } : {})}
+          >
             <table data-browse-table="" className={tableClass}>
               {/* F15: `table-layout: fixed` (below) sizes columns off the
                * FIRST row of cells, which for a table with no per-`<th>`

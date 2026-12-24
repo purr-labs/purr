@@ -12,7 +12,8 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { BrowsePayload, BrowsePrRow } from "@purr/api-types";
 import { ChromeClient } from "../../../.smoke/cdp.mjs";
 import { bootKey, recentPrsKey } from "../queries.ts";
-import { resetUi } from "../test/fixtures.tsx";
+import { authKey } from "../queries/keys.ts";
+import { makeAuth, resetUi } from "../test/fixtures.tsx";
 import { generatePandaCss } from "../test/pandaCss.ts";
 import { useUi } from "../store.ts";
 import { PrBrowser } from "./PrBrowser.tsx";
@@ -71,11 +72,15 @@ interface Geometry {
   /** Buttons of the bar that something else covers. */
   covered: string[];
   buttons: number;
+  /** How far the table stays scrolled sideways when asked for 120px. */
+  scrolled: number;
 }
+
+const isTableBox = (el: Element): boolean => el.querySelector(":scope > table") !== null;
 
 const measure = async (width: number): Promise<Geometry> => {
   const html = `<!doctype html><html data-theme="light"><head><meta charset="utf-8" /><style>${css}</style>
-<style>body { margin: 0; width: ${width}px; }</style></head><body>${document.querySelector("[data-pr-browser] table")!.outerHTML}</body></html>`;
+<style>body { margin: 0; width: ${width}px; }</style></head><body>${document.querySelector("[data-pr-browser] table")!.parentElement!.outerHTML}</body></html>`;
   await chrome.send("Page.setDocumentContent", { frameId, html }, sessionId);
   const { result, exceptionDetails } = await chrome.send<{
     result: { value: Geometry };
@@ -90,7 +95,7 @@ const measure = async (width: number): Promise<Geometry> => {
         const text = document.createRange();
         text.selectNodeContents([...row.querySelectorAll("*")].find((el) => el.childElementCount === 0 && el.textContent === "PR One"));
         const buttons = [...document.querySelectorAll("thead button")];
-        return {
+        const geometry = {
           head: box(document.querySelector("thead tr")),
           firstRow: box(row),
           title: text.getBoundingClientRect().left,
@@ -102,6 +107,9 @@ const measure = async (width: number): Promise<Geometry> => {
           }).map((b) => b.textContent),
           buttons: buttons.length,
         };
+        const scroller = document.querySelector("table").parentElement;
+        scroller.scrollLeft = 120;
+        return { ...geometry, scrolled: scroller.scrollLeft };
       })()`,
     },
     sessionId,
@@ -139,16 +147,17 @@ const row = (number: number, title: string): BrowsePrRow => ({
   lastCommitAt: null,
 });
 
-it("starting to select moves nothing, and the actions over the header take their own clicks", async () => {
+const renderBrowser = async (as?: string[]): Promise<void> => {
   resetUi({ pr: null, tabs: [] });
   useUi.setState({
     tabGroups: [{ id: "g", name: "Triage", color: "blue", collapsed: false, keys: ["L9"] }],
   });
   const payload: BrowsePayload = {
-    rows: [row(1, "PR One"), row(2, "PR Two")],
+    rows: [row(1, "PR One"), row(2, "PR Two")].map((pr) => ({ ...pr, ...(as ? { as } : {}) })),
     total: 2,
     viewer: "octo",
     remote: { status: "ok" },
+    ...(as ? { sources: as.map((identityKey) => ({ identityKey, status: "ok" })) } : {}),
   };
   vi.stubGlobal(
     "fetch",
@@ -160,9 +169,21 @@ it("starting to select moves nothing, and the actions over the header take their
       ),
     ),
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
   client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
   client.setQueryData(recentPrsKey(), { prs: [] });
+  if (as) {
+    const identities = as.map((identityKey) => ({
+      identityKey,
+      login: identityKey.slice(2),
+      source: "token" as const,
+      status: "available" as const,
+      confirmed: true,
+    }));
+    client.setQueryData(authKey(), makeAuth({ identities }));
+  }
   render(
     <QueryClientProvider client={client}>
       <OpenTabRevisionsProvider>
@@ -171,7 +192,11 @@ it("starting to select moves nothing, and the actions over the header take their
     </QueryClientProvider>,
   );
   await waitFor(() => expect(screen.getByText("PR One")).toBeDefined());
+  expect(screen.queryByRole("columnheader", { name: "As" }) !== null).toBe(as !== undefined);
+};
 
+it("starting to select moves nothing, and the actions over the header take their own clicks", async () => {
+  await renderBrowser();
   // The table's narrowest, and a wide window.
   const widths = [980, 1328];
   const before: Geometry[] = [];
@@ -191,5 +216,23 @@ it("starting to select moves nothing, and the actions over the header take their
     for (const box of rows) expect([box[0], box[2]]).toEqual([all![0], all![2]]);
     expect(now.buttons).toBe(4);
     expect(now.covered).toEqual([]);
+  }
+}, 60_000);
+
+it("keeps the sideways scroll of a table wider than its room, here with two identities", async () => {
+  // jsdom lays nothing out: the widths Chrome gives this table in a 1100px window.
+  const width = (of: number) =>
+    function (this: Element): number {
+      return isTableBox(this) ? of : 0;
+    };
+  vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(width(1148));
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(width(988));
+  try {
+    await renderBrowser(["u-octo", "u-hubot"]);
+    expect((await measure(988)).scrolled).toBe(120);
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    expect((await measure(988)).scrolled).toBe(120);
+  } finally {
+    vi.restoreAllMocks();
   }
 }, 60_000);
