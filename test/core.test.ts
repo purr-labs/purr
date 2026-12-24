@@ -888,6 +888,22 @@ void test("grepRecordsAtRev reads a last record that has no newline", async (t) 
   assert.deepEqual(records, [{ path: "f", line: 1, text: "text" }]);
 });
 
+void test("grepRecordsAtRev keeps at most maxTextBytes of a line and reads on", async (t) => {
+  const root = tmpDir(t, "purr-grep-cap-");
+  shell(root, "git init -q -b main");
+  // The cap falls inside the second byte pair of "é"; the long line spans many stdout chunks.
+  writeFileSync(join(root, "a.txt"), `hit é${"x".repeat(1_000_000)}\nhit b\nhit cd\n`);
+  shell(root, "git add -A && git -c user.email=t@t -c user.name=t commit -qm lines");
+  const records = [];
+  const options = { dir: root, maxTextBytes: 5 };
+  for await (const record of grepRecordsAtRev("HEAD", ["-e", "hit"], options)) records.push(record);
+  assert.deepEqual(records, [
+    { path: "a.txt", line: 1, text: "hit ", cut: true },
+    { path: "a.txt", line: 2, text: "hit b" },
+    { path: "a.txt", line: 3, text: "hit c", cut: true },
+  ]);
+});
+
 void test("grepAtRev resolves with no lines when nothing matches — not an error", async (t) => {
   const { root, head } = buildFixture(t);
   assert.deepEqual(await grepLines(head, ["-e", "zzz_definitely_absent_zzz"], { dir: root }), []);

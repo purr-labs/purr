@@ -611,6 +611,24 @@ export const hasCommit = async (oid: string, dir?: string): Promise<boolean> => 
   }
 };
 
+/** The clone no longer holds a revision a read is pinned to (git pruned it after a force-push). */
+export class RevisionMissingError extends Error {
+  constructor(rev: string) {
+    super(`${rev} is no longer in the clone`);
+    this.name = "RevisionMissingError";
+  }
+}
+
+/**
+ * Throws `RevisionMissingError` when the clone lacks `rev`. The tree reads answer a missing
+ * revision like a path that isn't in it, so a caller that must tell them apart asks here.
+ */
+export const requireRevision = async (rev: string, dir?: string): Promise<void> => {
+  if ((await gitOrNull(...inDir(dir, ["cat-file", "-e", rev]))) === null) {
+    throw new RevisionMissingError(rev);
+  }
+};
+
 /** Whether any object (commit, tree, blob) named `oid` exists in `dir`. */
 export const hasObject = async (oid: string, dir?: string): Promise<boolean> => {
   try {
@@ -3208,21 +3226,25 @@ export class BlobRangeTooLargeError extends Error {
 }
 
 /**
- * Streams blob `oid` through `onText` (decoded as UTF-8 across chunk
+ * Streams git's output through `onText` (decoded as UTF-8 across chunk
  * boundaries, with each chunk's raw byte count) until `onText` answers true
- * or the blob ends (`ended`, with the decoder's last text); a stop kills git.
+ * or the output ends (`ended`, with the decoder's last text); a stop kills git.
  * Settles once git has exited (as `gitRaw` does), so an awaited read's git is
  * gone. Rejects when git or a pipe fails before a stop — `RepoMissingError`
- * for a gone clone, `GitError` otherwise — or when `onText` throws. The
- * bounded readers below are built on it, so neither ever holds a blob whole.
+ * for a gone clone, `GitError` otherwise — when `onText` throws, or with
+ * `signal`'s reason once it aborts. The bounded readers below are built on it,
+ * so none ever holds the whole output.
  */
-const streamBlob = (
-  oid: string,
-  dir: string | undefined,
+const streamGit = (
+  args: string[],
   onText: (text: string, bytes: number, ended: boolean) => boolean,
+  signal?: AbortSignal,
 ): Promise<void> =>
   new Promise((settleOk, settleError) => {
-    const args = inDir(dir, ["cat-file", "blob", oid]);
+    if (signal?.aborted) {
+      settleError(signal.reason);
+      return;
+    }
     const child = spawnGit(args, { env: gitEnv(), stdio: ["ignore", "pipe", "pipe"] });
     const decoder = new StringDecoder("utf8");
     let stderr = "";
@@ -3234,6 +3256,8 @@ const streamBlob = (
       stopped = { error };
       child.kill();
     };
+    const onAbort = (): void => stop(signal?.reason);
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout?.on("data", (chunk: Buffer) => {
       if (stopped) return;
       try {
@@ -3248,8 +3272,12 @@ const streamBlob = (
     });
     child.stderr?.on("error", (error) => stop(error));
     // Git never started: there is no exit to wait for.
-    child.once("error", (error) => settleError(error));
+    child.once("error", (error) => {
+      signal?.removeEventListener("abort", onAbort);
+      settleError(error);
+    });
     child.once("close", (code: number | null) => {
+      signal?.removeEventListener("abort", onAbort);
       if (stopped) {
         if (stopped.error === undefined) settleOk();
         else settleError(stopped.error);
@@ -3272,6 +3300,14 @@ const streamBlob = (
     });
   });
 
+/** Streams blob `oid` (`streamGit`). */
+const streamBlob = (
+  oid: string,
+  dir: string | undefined,
+  onText: (text: string, bytes: number, ended: boolean) => boolean,
+  signal?: AbortSignal,
+): Promise<void> => streamGit(inDir(dir, ["cat-file", "blob", oid]), onText, signal);
+
 /**
  * Lines `from..to` (1-based, inclusive, clipped at the end) of blob `oid`,
  * by `blobLineArray`'s rule, read as a stream: no text is kept before line
@@ -3285,12 +3321,13 @@ export const blobLinesInRange = async (
   from: number,
   to: number,
   dir?: string,
+  signal?: AbortSignal,
 ): Promise<string[]> => {
   const lines: string[] = [];
   let line = 1;
   let partial = "";
   let held = 0;
-  await streamBlob(oid, dir, (text, _bytes, ended) => {
+  const onText = (text: string, _bytes: number, ended: boolean): boolean => {
     let start = 0;
     for (let newline = text.indexOf("\n"); newline !== -1; newline = text.indexOf("\n", start)) {
       if (line >= from) {
@@ -3312,7 +3349,8 @@ export const blobLinesInRange = async (
     if (held > MAX_BLOB_VIEW_BYTES) throw new BlobRangeTooLargeError(oid, from, to);
     if (ended && partial !== "" && line >= from) lines.push(partial);
     return false;
-  });
+  };
+  await streamBlob(oid, dir, onText, signal);
   return lines;
 };
 
@@ -3338,6 +3376,60 @@ export const blobContentWithin = async (
     return false;
   });
   return over ? null : parts.join("");
+};
+
+/** One entry of a directory in a revision's tree. */
+export interface DirectoryEntry {
+  name: string;
+  kind: "file" | "directory" | "symlink" | "submodule";
+}
+
+const entryKindOf = (mode: string): DirectoryEntry["kind"] => {
+  if (mode === "040000") return "directory";
+  if (mode === "160000") return "submodule";
+  return mode === "120000" ? "symlink" : "file";
+};
+
+/** What git says when `<rev>:<path>` names nothing, or something other than a directory. */
+const NO_SUCH_TREE = /fatal: (?:Not a valid object name|not a tree object)/i;
+
+/**
+ * The entries of directory `path` (canonical, as git prints it; `""` for the root) at `rev`, a
+ * commit or a tree, in git's order: at most `maxEntries` of them, `cut` when there are more. Git
+ * is stopped there, so a huge directory is never held whole. Null when `rev` has no directory at
+ * `path`; a `RevisionMissingError` when the clone lacks `rev`.
+ */
+export const listDirectory = async (
+  rev: string,
+  path: string,
+  { dir, maxEntries, signal }: { dir?: string; maxEntries: number; signal?: AbortSignal },
+): Promise<{ entries: DirectoryEntry[]; cut: boolean } | null> => {
+  const entries: DirectoryEntry[] = [];
+  let cut = false;
+  let partial = "";
+  const onText = (text: string): boolean => {
+    const records = (partial + text).split("\0");
+    partial = records.pop()!;
+    for (const record of records) {
+      if (entries.length === maxEntries) {
+        cut = true;
+        return true;
+      }
+      // `<mode> <type> <oid>\t<name>`
+      const name = record.slice(record.indexOf("\t") + 1);
+      entries.push({ name, kind: entryKindOf(record.slice(0, record.indexOf(" "))) });
+    }
+    return false;
+  };
+  const args = gitArgv({ options: ["ls-tree", "-z", "--full-tree"], revs: [`${rev}:${path}`] });
+  try {
+    await streamGit(inDir(dir, args), onText, signal);
+  } catch (error) {
+    if (!(error instanceof GitError) || !NO_SUCH_TREE.test(error.stderr)) throw error;
+    await requireRevision(rev, dir);
+    return null;
+  }
+  return { entries, cut };
 };
 
 export type FileBlobResult =
@@ -3386,9 +3478,13 @@ export interface GrepRecord {
   path: string;
   line: number;
   text: string;
+  /** Set when `text` is only the line's start (`GrepOptions.maxTextBytes`). */
+  cut?: true;
 }
 
 export interface GrepOptions {
+  /** The most of one line's text kept, in bytes; the rest is read past, never held. */
+  maxTextBytes?: number;
   ignoreCase?: boolean;
   dir?: string;
   paths?: readonly string[];
@@ -3410,7 +3506,13 @@ export interface GrepOptions {
 export async function* grepRecordsAtRev(
   rev: string,
   patternArgs: readonly string[],
-  { ignoreCase = true, dir, paths, signal }: GrepOptions = {},
+  {
+    ignoreCase = true,
+    dir,
+    paths,
+    signal,
+    maxTextBytes = Number.POSITIVE_INFINITY,
+  }: GrepOptions = {},
 ): AsyncGenerator<GrepRecord, void, undefined> {
   signal?.throwIfAborted();
   // git grep rejects --end-of-options in 2.43; rev is validated by callers.
@@ -3455,11 +3557,14 @@ export async function* grepRecordsAtRev(
   let done = false;
   try {
     const prefix = `${rev}:`;
-    const toRecord = ([name, line, text]: Buffer[]): GrepRecord | null => {
+    const toRecord = ([name, line, text]: Buffer[], cut: boolean): GrepRecord | null => {
       const head = name!.toString("utf8");
       const number = Number(line!.toString("utf8"));
       if (!head.startsWith(prefix) || !Number.isInteger(number)) return null;
-      return { path: head.slice(prefix.length), line: number, text: text!.toString("utf8") };
+      const path = head.slice(prefix.length);
+      if (!cut) return { path, line: number, text: text!.toString("utf8") };
+      // The cap can fall inside a character: `write` leaves its first bytes out.
+      return { path, line: number, text: new StringDecoder("utf8").write(text!), cut };
     };
     // A record is `<rev>:<path>\0<line>\0<text>\n`. A path may hold a newline but never a
     // NUL, and text never holds a newline, so each field ends at its own delimiter. Fields
@@ -3467,22 +3572,33 @@ export async function* grepRecordsAtRev(
     const delimiters = [0x00, 0x00, 0x0a] as const;
     let fields: Buffer[] = [];
     let parts: Buffer[] = [];
+    let held = 0;
+    let cut = false;
+    const keep = (part: Buffer): void => {
+      const room = fields.length === 2 ? maxTextBytes - held : part.length;
+      if (part.length > room) cut = true;
+      const kept = part.length > room ? part.subarray(0, room) : part;
+      held += kept.length;
+      if (kept.length > 0 || parts.length === 0) parts.push(kept);
+    };
     try {
       for await (const chunk of stdout as AsyncIterable<Buffer>) {
         let from = 0;
         while (from < chunk.length) {
           const at = chunk.indexOf(delimiters[fields.length]!, from);
           if (at === -1) {
-            parts.push(chunk.subarray(from));
+            keep(chunk.subarray(from));
             break;
           }
-          parts.push(chunk.subarray(from, at));
+          keep(chunk.subarray(from, at));
           from = at + 1;
           fields.push(parts.length === 1 ? parts[0]! : Buffer.concat(parts));
           parts = [];
+          held = 0;
           if (fields.length < delimiters.length) continue;
-          const record = toRecord(fields);
+          const record = toRecord(fields, cut);
           fields = [];
+          cut = false;
           if (!record) continue;
           yield record;
           // Records already read would otherwise keep coming after an abort.
@@ -3497,7 +3613,7 @@ export async function* grepRecordsAtRev(
     }
     // A last record without its newline is still whole.
     if (fields.length === delimiters.length - 1) {
-      const record = toRecord([...fields, Buffer.concat(parts)]);
+      const record = toRecord([...fields, Buffer.concat(parts)], cut);
       if (record) yield record;
     }
     const status = await exited;

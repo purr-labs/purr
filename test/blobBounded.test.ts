@@ -4,7 +4,7 @@
 // holds a huge blob whole.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
@@ -126,6 +126,32 @@ void test("blobLinesInRange stops reading after the last line asked for", async 
   assert.deepEqual(await blobLinesInRange(oid, 2, 3, dir), ["0123456789", "0123456789"]);
   assert.equal(watch.blobReads.length, 1);
   assert.ok(watch.blobReads[0]!.killed(), "git was stopped before the end of the blob");
+});
+
+void test("blobLinesInRange stops git when its signal aborts", async (t) => {
+  // A git that prints one line and then works on: only a kill ends it.
+  const children: ChildProcess[] = [];
+  const restore = setGitLauncherForTests((base) => ({
+    ...base,
+    spawn: (_args, options) => {
+      const child = spawn("/bin/sh", ["-c", "echo first; exec sleep 5"], options);
+      children.push(child);
+      return child;
+    },
+  }));
+  t.after(restore);
+  const controller = new AbortController();
+  const reason = new Error("abandoned");
+  const reading = blobLinesInRange("0".repeat(40), 1, 9, undefined, controller.signal);
+  children[0]!.stdout!.once("data", () => controller.abort(reason));
+  await assert.rejects(reading, (error) => error === reason);
+  assert.equal(children[0]!.signalCode, "SIGTERM", "git is gone once the read has ended");
+
+  await assert.rejects(
+    blobLinesInRange("0".repeat(40), 1, 9, undefined, controller.signal),
+    (error) => error === reason,
+  );
+  assert.equal(children.length, 1, "an aborted read starts no git");
 });
 
 void test("blobLinesInRange rejects when git can't read the blob", async (t) => {

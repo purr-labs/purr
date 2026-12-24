@@ -1,0 +1,43 @@
+// A tool a model can call: one definition, whoever carries the call (an agent over MCP, or an API
+// provider's tool use). Its input comes from a model, so nothing runs before it is validated.
+import { z } from "zod";
+
+/** What a call answers the model. `refused`: it asked for something wrong, and `text` says what. */
+export interface ToolAnswer {
+  text: string;
+  refused: boolean;
+}
+
+export interface Tool {
+  name: string;
+  /** For the model: what the tool does and when to use it. */
+  description: string;
+  /** The input as JSON Schema, for the provider or agent to show the model. */
+  inputSchema: Record<string, unknown>;
+  /**
+   * Runs the tool on whatever the model sent. A mistake the model can correct is a refused answer;
+   * a throw (an abort, a revision the clone no longer holds, a failing git) is not for the model.
+   */
+  call(input: unknown, signal: AbortSignal): Promise<ToolAnswer>;
+}
+
+export const answered = (text: string): ToolAnswer => ({ text, refused: false });
+
+export const refused = (text: string): ToolAnswer => ({ text, refused: true });
+
+export const defineTool = <Input>(definition: {
+  name: string;
+  description: string;
+  input: z.ZodType<Input>;
+  run: (input: Input, signal: AbortSignal) => Promise<ToolAnswer>;
+}): Tool => ({
+  name: definition.name,
+  description: definition.description,
+  inputSchema: z.toJSONSchema(definition.input, { io: "input" }),
+  call: async (input, signal) => {
+    signal.throwIfAborted();
+    const parsed = definition.input.safeParse(input);
+    if (!parsed.success) return refused(z.prettifyError(parsed.error));
+    return definition.run(parsed.data, signal);
+  },
+});
