@@ -223,14 +223,16 @@ describe("MatchOverlay", () => {
     const pre = view.container.querySelector("pre")!;
     pre.innerHTML =
       "<details><summary>shown</summary><p>hidden</p>" +
-      "<details open><summary>hidden too</summary></details></details>";
+      "<details open><summary>hidden too</summary></details>bare hidden</details>";
     const rangeIn = (selector: string): Range => {
       const made = range(new DOMRect(0, 40, 30, 10));
       made.selectNodeContents(pre.querySelector(selector)!.firstChild!);
       return made;
     };
     const paragraph = rangeIn("p");
-    const all = [rangeIn("summary"), paragraph, rangeIn("details details summary")];
+    const bare = range(new DOMRect(0, 40, 30, 10));
+    bare.selectNodeContents(pre.firstElementChild!.lastChild!);
+    const all = [rangeIn("summary"), paragraph, rangeIn("details details summary"), bare];
     vi.spyOn(pre, "clientWidth", "get").mockReturnValue(100);
     vi.spyOn(pre, "clientHeight", "get").mockReturnValue(100);
     view.rerender(<Pane ranges={{ all, current: paragraph }} />);
@@ -239,7 +241,7 @@ describe("MatchOverlay", () => {
     expect(boxes(view, "current")).toHaveLength(0);
     pre.querySelector("details")!.open = true;
     resized!();
-    expect(boxes(view, "match")).toHaveLength(3);
+    expect(boxes(view, "match")).toHaveLength(4);
     expect(boxes(view, "current")).toHaveLength(1);
   });
 
