@@ -14,6 +14,8 @@ import { policyFor } from "./whitespace.ts";
 
 /** The largest side realigned. Fixed per file, so a file's rows never depend on the request. */
 const MAX_SIDE_BYTES = 2 * 1024 * 1024;
+/** How much text is read, and held, at once. */
+const MAX_BATCH_BYTES = 16 * 1024 * 1024;
 
 export interface ShownDiffOptions {
   /** The context `raw` was diffed with. */
@@ -35,23 +37,37 @@ export const shownDiffFiles = async (
   const candidates = files.filter(
     (file) => file.oldBlob && file.newBlob && policyFor(file) === "all" && mayRealign(file),
   );
-  if (candidates.length === 0) return files;
-  const texts = await git.blobTexts(
+  const sizes = await git.blobSizes(
     candidates.flatMap((file) => [file.oldBlob!, file.newBlob!]),
-    MAX_SIDE_BYTES,
     dir,
     signal,
   );
-  const side = (oid: string): SideText | null => {
-    const text = texts.get(oid);
-    if (text === undefined || text === null) return null;
-    return { lines: git.blobLineArray(text), finalNewline: text.endsWith("\n") };
-  };
-  const chosen = new Set(candidates);
-  return files.map((file) => {
-    if (!chosen.has(file)) return file;
-    const before = side(file.oldBlob!);
-    const after = side(file.newBlob!);
-    return before && after ? realign(file, before, after, context) : file;
-  });
+  const batches: DiffFile[][] = [];
+  let held = Infinity;
+  for (const file of candidates) {
+    const [before, after] = [sizes.get(file.oldBlob!)!, sizes.get(file.newBlob!)!];
+    if (Math.max(before, after) > MAX_SIDE_BYTES) continue;
+    held += before + after;
+    if (held > MAX_BATCH_BYTES) {
+      batches.push([]);
+      held = before + after;
+    }
+    batches.at(-1)!.push(file);
+  }
+  const repaired = new Map<DiffFile, DiffFile>();
+  for (const batch of batches) {
+    const oids = batch.flatMap((file) => [file.oldBlob!, file.newBlob!]);
+    const texts = await git.blobTexts(oids, dir, signal);
+    const side = (oid: string): SideText => {
+      const text = texts.get(oid)!;
+      return { lines: git.blobLineArray(text), finalNewline: text.endsWith("\n") };
+    };
+    for (const file of batch) {
+      repaired.set(file, realign(file, side(file.oldBlob!), side(file.newBlob!), context));
+      // A scope can hold many files, and the server answers other requests on this thread.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      signal?.throwIfAborted();
+    }
+  }
+  return files.map((file) => repaired.get(file) ?? file);
 };

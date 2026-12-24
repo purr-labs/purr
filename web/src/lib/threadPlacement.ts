@@ -1101,10 +1101,10 @@ export interface FilledRegion {
  * fetched line the diff does not already show becomes a context row numbered
  * `(n - delta, n)`; rows consecutive on BOTH sides form a hunk (a `-U0`
  * deletion between two fetched lines makes the old numbers jump — those rows
- * belong to two hunks, with git's deletion hunk ordered between them), and a
+ * belong to two hunks, with the deletion hunk ordered between them), and a
  * synthetic hunk that touches a real one is merged into it (rows
  * appended/prepended), so the table never shows a line twice and hunk heads
- * stay where git put them. Hunks made only of spliced rows carry
+ * stay where the diff has them. Hunks made only of spliced rows carry
  * `synthetic: true`; any hunk that gained spliced rows carries
  * `expanded: true`, so its head can say so. Returns `file` itself when
  * nothing needed splicing.

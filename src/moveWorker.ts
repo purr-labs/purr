@@ -1,7 +1,6 @@
 import { parentPort } from "node:worker_threads";
 import { correspond } from "@purr/symbols";
 import * as git from "./git.ts";
-import { COMPARE_OPTIONS, COMPARE_PINS, PATCH_OPTIONS, PATCH_PINS } from "./gitPins.ts";
 import { matchesBuiltinPattern } from "./generated.ts";
 import { MAX_HIGHLIGHT_CHARS } from "./highlight/policy.ts";
 import { detectMoves, MAX_SKIPPED_PATHS, PHASE_A_OPTIONS, PHASE_B_OPTIONS } from "./movedCode.ts";
@@ -71,7 +70,6 @@ export type MoveWorkerResponse =
   | MoveWorkerProgressMessage;
 
 export const MAX_CANDIDATE_BLOB_TOTAL_BYTES = 16 * 1024 * 1024;
-const CAT_FILE_BATCH_OBJECT_HEADER = /^[0-9a-f]{40,} (\S+) (\d+)$/;
 
 /**
  * Parses `git cat-file --batch` stdout buffer into per-query line arrays.
@@ -87,33 +85,16 @@ export const parseCatFileBatchOutput = (
   const maxBlobBytes = options?.maxBlobBytes ?? MAX_HIGHLIGHT_CHARS;
   const maxTotalBytes = options?.maxTotalBytes ?? MAX_CANDIDATE_BLOB_TOTAL_BYTES;
   const loadedLines = new Map<string, string[]>();
-  let offset = 0;
+  const objects = git.batchObjects(stdout);
   let totalBytes = 0;
 
   for (const q of queries) {
-    const headerEnd = stdout.indexOf(10, offset);
-    if (headerEnd === -1) break;
-    const header = stdout.toString("utf8", offset, headerEnd).replace(/\r$/, "");
-    offset = headerEnd + 1;
-
-    const match = CAT_FILE_BATCH_OBJECT_HEADER.exec(header);
-    if (!match) {
-      continue;
-    }
-
-    const objType = match[1]!;
-    const byteLen = Number.parseInt(match[2]!, 10);
-    if (!Number.isFinite(byteLen) || byteLen < 0 || offset + byteLen > stdout.length) {
-      break;
-    }
-
-    const nextOffset = offset + byteLen + 1;
-    if (objType === "blob" && byteLen <= maxBlobBytes && totalBytes + byteLen <= maxTotalBytes) {
-      const content = stdout.toString("utf8", offset, offset + byteLen);
-      loadedLines.set(q.key, git.blobLineArray(content));
-      totalBytes += byteLen;
-    }
-    offset = nextOffset;
+    const object = objects.next().value;
+    if (object === undefined) break;
+    if (object?.type !== "blob" || object.size > maxBlobBytes) continue;
+    if (totalBytes + object.size > maxTotalBytes) continue;
+    loadedLines.set(q.key, git.blobLineArray(object.text()));
+    totalBytes += object.size;
   }
 
   return loadedLines;
@@ -262,19 +243,6 @@ export const loadCandidateBlobLines = async (
 /** The context the worker diffs at, and derives the hidden view at. */
 const DIFF_CONTEXT = 3;
 
-const BASE_DIFF_OPTIONS = [
-  "diff",
-  `--unified=${DIFF_CONTEXT}`,
-  "-M",
-  "--no-color",
-  // Names both blobs, which `shownDiffFiles` reads.
-  "--full-index",
-  "--no-ext-diff",
-  "--no-textconv",
-  ...COMPARE_OPTIONS,
-  ...PATCH_OPTIONS,
-] as const;
-
 export const collectDiffFiles = async (
   req: MoveWorkerDetectRequest,
   timeoutMs: number,
@@ -286,12 +254,13 @@ export const collectDiffFiles = async (
     encoding: "utf8" as const,
   };
 
-  const argv = git.gitArgv({
-    pins: [...COMPARE_PINS, ...PATCH_PINS],
-    options: BASE_DIFF_OPTIONS,
-    revs: [req.baseRev, req.headRev],
+  // The pane's own diff arguments, so both start from the same rows.
+  const { args } = git.rawDiffArgs({
+    base: req.baseRev,
+    head: req.headRev,
+    context: DIFF_CONTEXT,
   });
-  const { stdout } = await git.execGit(["-C", req.repoDir, ...argv], execOpts);
+  const { stdout } = await git.execGit(["-C", req.repoDir, ...args], execOpts);
   const files = await shownDiffFiles(stdout, {
     context: DIFF_CONTEXT,
     dir: req.repoDir,

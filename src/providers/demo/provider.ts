@@ -580,7 +580,7 @@ const openDemoChange = async (
     if (!anchors.every((anchor) => shownIn(patch, anchor))) {
       throw new LineOutsideDiffError(
         input,
-        "This line isn't in the change's diff: comments go on changed lines and the lines around them.",
+        "This line isn't in git's own diff of the change: comments go on the lines it changes and the lines around them.",
       );
     }
   };

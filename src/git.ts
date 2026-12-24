@@ -2727,7 +2727,7 @@ const parseGeneratedAttrs = (stdout: string): Record<string, boolean | undefined
  * tell the two apart.
  */
 /** `git diff`'s arguments for `options`, and those of its root-commit fallback (see `rawDiffOrNull`). */
-const rawDiffArgs = ({
+export const rawDiffArgs = ({
   base,
   head,
   commit,
@@ -3076,35 +3076,90 @@ export const blobLineArray = (content: string): string[] => {
   return all;
 };
 
+/** One answer of `cat-file --batch`: an object, or null for a query it could not resolve. */
+export interface BatchObject {
+  type: string;
+  /** The object's size in bytes, known without decoding it. */
+  size: number;
+  text: () => string;
+}
+
 /**
- * The text of each blob in `oids`, in one `cat-file --batch`; null for a blob
- * over `maxBytes`. Throws when git fails or a blob is missing.
+ * The answers in `cat-file --batch` output, one per query, in order. Ends
+ * early when the output does, so a caller counts what it got.
  */
-export const blobTexts = async (
+export function* batchObjects(stdout: Buffer): Generator<BatchObject | null> {
+  let offset = 0;
+  while (offset < stdout.length) {
+    const headerEnd = stdout.indexOf(10, offset);
+    if (headerEnd === -1) return;
+    const header = stdout.toString("utf8", offset, headerEnd);
+    const start = headerEnd + 1;
+    const match = /^[0-9a-f]{40,} (\S+) (\d+)\r?$/.exec(header);
+    if (!match) {
+      offset = start;
+      yield null;
+      continue;
+    }
+    const size = Number(match[2]);
+    if (start + size > stdout.length) return;
+    yield { type: match[1]!, size, text: () => stdout.toString("utf8", start, start + size) };
+    offset = start + size + 1;
+  }
+}
+
+const catFileOver = async (
+  flag: string,
   oids: readonly string[],
-  maxBytes: number,
   dir?: string,
   signal?: AbortSignal,
-): Promise<Map<string, string | null>> => {
-  const wanted = [...new Set(oids)];
-  const texts = new Map<string, string | null>();
-  if (wanted.length === 0) return texts;
-  const { status, stdout, stderr } = await gitRaw(inDir(dir, ["cat-file", "--batch"]), {
-    input: `${wanted.join("\n")}\n`,
+): Promise<Buffer> => {
+  const { status, stdout, stderr } = await gitRaw(inDir(dir, ["cat-file", flag]), {
+    input: `${oids.join("\n")}\n`,
     signal,
   });
   signal?.throwIfAborted();
   if (status !== 0) throw new Error(`git cat-file failed: ${stderr.trim()}`);
-  let offset = 0;
-  for (const oid of wanted) {
-    const headerEnd = stdout.indexOf(10, offset);
-    const header = headerEnd === -1 ? "" : stdout.toString("utf8", offset, headerEnd);
-    const size = /^[0-9a-f]+ blob (\d+)$/.exec(header)?.[1];
+  return stdout;
+};
+
+/** Each blob's size in bytes, its content unread. Throws when git fails or a blob is missing. */
+export const blobSizes = async (
+  oids: readonly string[],
+  dir?: string,
+  signal?: AbortSignal,
+): Promise<Map<string, number>> => {
+  const sizes = new Map<string, number>();
+  const wanted = [...new Set(oids)];
+  if (wanted.length === 0) return sizes;
+  const flag = "--batch-check=%(objecttype) %(objectsize)";
+  const lines = (await catFileOver(flag, wanted, dir, signal)).toString("utf8").split("\n");
+  wanted.forEach((oid, i) => {
+    const size = /^blob (\d+)$/.exec(lines[i] ?? "")?.[1];
     if (size === undefined) throw new Error(`git cat-file: no blob ${oid}`);
-    const start = headerEnd + 1;
-    const end = start + Number(size);
-    texts.set(oid, Number(size) > maxBytes ? null : stdout.toString("utf8", start, end));
-    offset = end + 1;
+    sizes.set(oid, Number(size));
+  });
+  return sizes;
+};
+
+/**
+ * Each blob's text, in one `cat-file --batch`. The caller bounds the total
+ * (`blobSizes`): together they must fit git's output limit. Throws when git
+ * fails or a blob is missing.
+ */
+export const blobTexts = async (
+  oids: readonly string[],
+  dir?: string,
+  signal?: AbortSignal,
+): Promise<Map<string, string>> => {
+  const texts = new Map<string, string>();
+  const wanted = [...new Set(oids)];
+  if (wanted.length === 0) return texts;
+  const objects = batchObjects(await catFileOver("--batch", wanted, dir, signal));
+  for (const oid of wanted) {
+    const object = objects.next().value;
+    if (!object || object.type !== "blob") throw new Error(`git cat-file: no blob ${oid}`);
+    texts.set(oid, object.text());
   }
   return texts;
 };

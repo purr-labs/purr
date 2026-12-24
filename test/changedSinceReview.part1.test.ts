@@ -471,6 +471,49 @@ void test("a push that puts the reviewed code back raises nothing", async (t) =>
   assert.deepEqual((await changedSinceReview(pr.at([base, a, b, c]))).entries, []);
 });
 
+void test("a moved line stands reviewed when a later push edits something else", async (t) => {
+  const pr = setup(t, "purr-csr-moved-");
+  const calls = Array.from({ length: 20 }, (_, i) => `call${i}();`);
+  const wrapped = ["if (ready) {", ...calls.map((c) => `  ${c}`), "}", "x();"];
+  const text = (lines: string[]) => `${lines.join("\n")}\n`;
+  const base = pr.commit({ "f.ts": text(["x();", ...calls]) }, "base");
+  const a = pr.commit({ "f.ts": text(wrapped) });
+  await pr.check(pr.at([base, a]), "f.ts");
+  // Only the deletion of the first line is reviewed; git alone keeps that line.
+  const deletion = pr.state.marks.find((m) => m.oldRange?.[0] === 1);
+  assert.ok(deletion);
+  pr.state.marks = [{ ...deletion, oldRange: [1, 1], newRange: null }];
+  const b = pr.commit({ "f.ts": text([...wrapped, "tail();"]) });
+  assert.deepEqual((await signalOf(pr.at([base, a, b]))).entries, []);
+});
+
+void test("a restored block stands out whichever of its two places a diff puts it in", async (t) => {
+  const pr = setup(t, "purr-csr-slide-");
+  const block = "if (a) {\n  run();\n}\n";
+  const base = pr.commit({ f: `top\n${block}${block}end\n` }, "base");
+  const a = pr.commit({ f: `top\n${block}end\n` });
+  const mark = (oldRange: [number, number]): Mark => ({
+    id: "hand",
+    oldBlob: blobAt(pr.root, base, "f"),
+    newBlob: blobAt(pr.root, a, "f"),
+    oldRange,
+    newRange: null,
+    markedAt: a,
+    path: "f",
+    identityAt: a,
+  });
+  const b = pr.commit({ f: `top\n${block}${block}end\nmore\n` });
+  for (const oldRange of [
+    [2, 4],
+    [3, 5],
+    [5, 7],
+  ] as [number, number][]) {
+    pr.state.marks = [mark(oldRange)];
+    const { entries } = await signalOf(pr.at([base, a, b]));
+    assert.deepEqual(entries[0]?.groups[0]?.rows, [right(...oldRange)]);
+  }
+});
+
 void test("a restore reviewed in its commit view, then deleted again, is cleared by the older deletion review", async (t) => {
   const pr = setup(t, "purr-csr-aba-commit-");
   const base = pr.commit({ f: "1\nL\n3\n" }, "base");

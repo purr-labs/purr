@@ -13,7 +13,9 @@ import { join } from "node:path";
 
 import type { DiffFile, DiffHunk, DiffLine } from "@purr/api-types";
 import * as git from "../src/git.ts";
-import { comparisonKey, hideWhitespace, type WhitespacePolicy } from "../src/hideWhitespace.ts";
+import { comparisonKey, type WhitespacePolicy } from "../src/blockPairs.ts";
+import { hideWhitespace } from "../src/hideWhitespace.ts";
+import { shownDiffFiles } from "../src/shownDiff.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const CASES = 300;
@@ -308,7 +310,12 @@ void test("the derived hidden view satisfies the oracle on random pairs", async 
     const raw = await git.rawDiffOrNull({ base, head, context, dir: root });
     shownByContext.set(
       context,
-      new Map(git.parseDiff(raw ?? "").map((f) => [f.path ?? f.oldPath ?? "", f])),
+      new Map(
+        (await shownDiffFiles(raw ?? "", { context, dir: root })).map((f) => [
+          f.path ?? f.oldPath ?? "",
+          f,
+        ]),
+      ),
     );
   }
   let checked = 0;

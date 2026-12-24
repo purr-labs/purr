@@ -1429,7 +1429,7 @@ const lineName = (input: { side: Side; line: number }): string =>
   `${input.side === "LEFT" ? "L" : "R"}${input.line}`;
 
 const OUTSIDE_DIFF_RULE =
-  "it only allows them on changed lines and up to 3 lines above or below a change. To comment on it, use github.com — or pick another line here.";
+  "it only allows them on lines GitHub's own diff changes and up to 3 lines above or below. To comment on it, use github.com — or pick another line here.";
 
 /** GitHub's refusal of a comment on `input`'s line, which its diff does not show. */
 const lineOutsideDiff = (input: { side: Side; line: number }): LineOutsideDiffError =>

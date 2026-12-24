@@ -8,13 +8,15 @@
  * wrong code, and the hidden-whitespace view, which never pairs across an
  * unchanged line (hideWhitespace.ts), cannot recover.
  *
- * The repair keeps every match that identifies something: a line with a word
- * in it whose text, whitespace aside, occurs once on each side. Between two of
- * those, the lines are aligned again ignoring whitespace, and the new
- * alignment is taken only where it keeps at least `MIN_GAIN` more lines than
- * git's does. Every other region, and so nearly every file, stays exactly as
- * git has it. Extracting a helper is safe by construction: the caller's own
- * lines identify it, so the moved body cannot pull the diff away from them.
+ * The repair keeps git's matches that identify something: a line with a word
+ * in it whose text, whitespace aside, occurs once on each side of the file, or
+ * once between two such lines. Between them it aligns the lines again ignoring
+ * whitespace, and takes the result only where the reader gets at least
+ * `MIN_GAIN` fewer changed lines with whitespace hidden. Every other region,
+ * and so nearly every file, stays exactly as git has it.
+ *
+ * What this does not promise: when a long run of code moves past a line that
+ * identifies nothing (`}`, `x();`), the run is what stays in place.
  *
  * The result is an ordinary diff: a context row is byte-identical on both
  * sides, and a re-indented line is a deletion and an addition.
@@ -23,11 +25,21 @@
  */
 
 import type { DiffFile, DiffLine } from "@purr/api-types";
-import { matchSequences, type Match } from "@purr/diff";
-import { comparisonKey, HIDE_LIMITS, recut, type Unit } from "./hideWhitespace.ts";
+import type { Match } from "@purr/diff";
+import { BLOCK_LIMITS, isUnpairable, pairBlock, pairingKeys } from "./blockPairs.ts";
+import { countRows, isChange, recut, unitsOf, type Unit } from "./diffHunks.ts";
 
 /** How many more lines a region's new alignment must keep to replace git's. */
 export const MIN_GAIN = 10;
+
+/**
+ * The work one file may take, in the matcher's `D × (n + m)` steps. Fixed, so
+ * a file's rows never depend on its neighbours or on the request; a file past
+ * it stays as git has it.
+ */
+const MAX_WORK = 24_000_000;
+/** What reading one line of a region costs in those steps. */
+const LINE_WORK = 64;
 
 /** A side's whole text as lines, and whether its last line ends in a newline. */
 export interface SideText {
@@ -38,17 +50,55 @@ export interface SideText {
 /** Each old line's partner on the new side, or -1. Partners only increase. */
 type Alignment = Int32Array;
 
-const WORD = /[\p{L}\p{N}_]{3}/u;
+/** The old lines `[oldFrom, oldTo)` against the new lines `[newFrom, newTo)`. */
+interface Region {
+  oldFrom: number;
+  oldTo: number;
+  newFrom: number;
+  newTo: number;
+}
 
-const countOf = (keys: readonly string[]): Map<string, number> => {
-  const counts = new Map<string, number>();
-  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
-  return counts;
+/** Both sides' lines by whitespace-free text, and what of their bytes the repair asks for. */
+interface Sides {
+  olds: readonly string[];
+  news: readonly string[];
+  same: (o: number, n: number) => boolean;
+  /** An old line as it is written. */
+  text: (o: number) => string;
+}
+
+/** Thrown when a file's work passes `MAX_WORK`; never leaves this module. */
+class OverBudget extends Error {}
+
+/** The block matcher and line reads of one file, charged to one budget. */
+const meter = () => {
+  let left = MAX_WORK;
+  const spend = (work: number): void => {
+    left -= work;
+    if (left < 0) throw new OverBudget();
+  };
+  return {
+    read: (lines: number): void => spend(lines * LINE_WORK),
+    pair: (olds: readonly string[], news: readonly string[]): Match[] => {
+      const size = olds.length + news.length;
+      const pairs = pairBlock(olds, news);
+      const edits = pairs ? size - 2 * pairs.length : BLOCK_LIMITS.maxEdits;
+      spend(Math.min(edits * size, BLOCK_LIMITS.maxWork));
+      return pairs ?? [];
+    },
+  };
 };
+type Meter = ReturnType<typeof meter>;
 
-/** Lines by whitespace-free text. A line that must never pair gets a key of its own. */
-const keysOf = (lines: readonly string[], side: "old" | "new"): string[] =>
-  lines.map((text, i) => comparisonKey(text, "all") ?? `\n${side}${i}`);
+/** `run`'s answer, or `fallback` when it takes more than the budget. */
+const withinBudget = <T>(fallback: T, run: (work: Meter) => T): T => {
+  try {
+    return run(meter());
+  } catch (error) {
+    if (error instanceof OverBudget) return fallback;
+    throw error;
+  }
+};
 
 /**
  * Whether realigning `file` could keep `MIN_GAIN` more lines: enough removed
@@ -57,40 +107,78 @@ const keysOf = (lines: readonly string[], side: "old" | "new"): string[] =>
  * file gets the same answer, and only a file that passes has its text read.
  */
 export const mayRealign = (file: DiffFile): boolean => {
-  const unpaired = new Map<string, number>();
-  let common = 0;
-  let paired = 0;
-  const rows = file.hunks.flatMap((hunk) => hunk.lines);
-  for (const row of rows) {
-    if (row.type !== "del") continue;
-    const key = comparisonKey(row.text, "all");
-    if (key !== null) unpaired.set(key, (unpaired.get(key) ?? 0) + 1);
+  const blocks: { olds: string[]; news: string[] }[] = [];
+  for (const hunk of file.hunks) {
+    let inBlock = false;
+    for (const unit of unitsOf(hunk)) {
+      if (isChange(unit)) {
+        if (!inBlock) blocks.push({ olds: [], news: [] });
+        const block = blocks.at(-1)!;
+        (unit.row.type === "del" ? block.olds : block.news).push(unit.row.text);
+      }
+      inBlock = isChange(unit);
+    }
   }
-  for (const row of rows) {
-    if (row.type !== "add") continue;
-    const key = comparisonKey(row.text, "all");
-    const left = key === null ? 0 : (unpaired.get(key) ?? 0);
-    if (key === null || left === 0) continue;
+  const keyed = blocks.map(({ olds, news }) => ({
+    olds: pairingKeys(olds, "all", "old"),
+    news: pairingKeys(news, "all", "new"),
+  }));
+  const unpaired = countOf(keyed.flatMap((block) => block.olds));
+  let common = 0;
+  for (const key of keyed.flatMap((block) => block.news)) {
+    const left = unpaired.get(key) ?? 0;
+    if (left === 0) continue;
     unpaired.set(key, left - 1);
     common += 1;
   }
   if (common < MIN_GAIN) return false;
-  for (const hunk of file.hunks) {
-    let olds: string[] = [];
-    let news: string[] = [];
-    const flush = () => {
-      paired += matchSequences(olds, news, HIDE_LIMITS)?.length ?? 0;
-      olds = [];
-      news = [];
-    };
-    for (const row of hunk.lines) {
-      if (row.type === "del") olds.push(comparisonKey(row.text, "all") ?? `\no${olds.length}`);
-      else if (row.type === "add") news.push(comparisonKey(row.text, "all") ?? `\nn${news.length}`);
-      else if (row.type === "context") flush();
-    }
-    flush();
+  return withinBudget(false, (work) => {
+    let paired = 0;
+    for (const { olds, news } of keyed) paired += work.pair(olds, news).length;
+    return common - paired >= MIN_GAIN;
+  });
+};
+
+const countOf = (keys: readonly string[]): Map<string, number> => {
+  const counts = new Map<string, number>();
+  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return counts;
+};
+
+const WORD = /[\p{L}\p{N}_]{3}/u;
+
+/**
+ * The lines of `region` that identify something, as `[old, new]`: a word in
+ * them, and their text once on each side. In old-side order.
+ */
+const identifying = ({ olds, news }: Sides, region: Region, work: Meter): Match[] => {
+  const { oldFrom, oldTo, newFrom, newTo } = region;
+  work.read(oldTo - oldFrom + newTo - newFrom);
+  // The line that holds a text, or -1 for a text on several lines.
+  const placed = (keys: readonly string[], from: number, to: number): Map<string, number> => {
+    const at = new Map<string, number>();
+    for (let i = from; i < to; i += 1) at.set(keys[i]!, at.has(keys[i]!) ? -1 : i);
+    return at;
+  };
+  const newAt = placed(news, newFrom, newTo);
+  const pairs: Match[] = [];
+  for (const [key, o] of placed(olds, oldFrom, oldTo)) {
+    const n = newAt.get(key) ?? -1;
+    if (o >= 0 && n >= 0 && WORD.test(key)) pairs.push([o, n]);
   }
-  return common - paired >= MIN_GAIN;
+  return pairs.toSorted(([a], [b]) => a - b);
+};
+
+/** The gaps `anchors` leave in `region`, skipping those with nothing on either side. */
+const gapsOf = (region: Region, anchors: readonly Match[]): Region[] => {
+  const gaps: Region[] = [];
+  let { oldFrom, newFrom } = region;
+  for (const [o, n] of [...anchors, [region.oldTo, region.newTo] as const]) {
+    if (o > oldFrom && n > newFrom) gaps.push({ oldFrom, oldTo: o, newFrom, newTo: n });
+    oldFrom = o + 1;
+    newFrom = n + 1;
+  }
+  return gaps;
 };
 
 /** The longest run of `pairs` (ascending on the old side) that also ascends on the new side. */
@@ -114,49 +202,32 @@ const longestAscending = (pairs: readonly Match[]): Match[] => {
 };
 
 /**
- * Patience alignment of `olds` and `news`: the lines with a word that occur
- * once on each side anchor it, each gap between them is aligned the same way,
- * and Myers aligns a gap with no such line.
+ * Patience alignment of `region`, written to `out`: its identifying lines
+ * anchor it, each gap between them is aligned the same way, and the block
+ * matcher aligns a gap with none.
  */
-const patience = (olds: readonly string[], news: readonly string[]): Match[] => {
-  const out: Match[] = [];
-  const align = (oldFrom: number, oldTo: number, newFrom: number, newTo: number): void => {
-    let [o, n, oEnd, nEnd] = [oldFrom, newFrom, oldTo, newTo];
-    while (o < oEnd && n < nEnd && olds[o] === news[n]) out.push([o++, n++]);
-    while (o < oEnd && n < nEnd && olds[oEnd - 1] === news[nEnd - 1]) {
-      oEnd -= 1;
-      nEnd -= 1;
+const patience = (sides: Sides, whole: Region, out: Alignment, work: Meter): void => {
+  const { olds, news } = sides;
+  const open = [whole];
+  for (let region = open.pop(); region; region = open.pop()) {
+    let { oldFrom, oldTo, newFrom, newTo } = region;
+    while (oldFrom < oldTo && newFrom < newTo && olds[oldFrom] === news[newFrom]) {
+      out[oldFrom++] = newFrom++;
     }
-    if (o < oEnd && n < nEnd) {
-      const a = olds.slice(o, oEnd);
-      const b = news.slice(n, nEnd);
-      const oldCounts = countOf(a);
-      const newCounts = countOf(b);
-      const at = new Map(b.map((key, j) => [key, j]));
-      const unique = a.flatMap((key, i): Match[] =>
-        WORD.test(key) && oldCounts.get(key) === 1 && newCounts.get(key) === 1
-          ? [[i, at.get(key)!]]
-          : [],
-      );
-      const anchors = longestAscending(unique);
-      if (anchors.length === 0) {
-        for (const [i, j] of matchSequences(a, b, HIDE_LIMITS) ?? []) out.push([o + i, n + j]);
-      } else {
-        let oldNext = o;
-        let newNext = n;
-        for (const [i, j] of anchors) {
-          align(oldNext, o + i, newNext, n + j);
-          out.push([o + i, n + j]);
-          oldNext = o + i + 1;
-          newNext = n + j + 1;
-        }
-        align(oldNext, oEnd, newNext, nEnd);
-      }
+    while (oldFrom < oldTo && newFrom < newTo && olds[oldTo - 1] === news[newTo - 1]) {
+      out[--oldTo] = --newTo;
     }
-    for (; oEnd < oldTo; oEnd += 1, nEnd += 1) out.push([oEnd, nEnd]);
-  };
-  align(0, olds.length, 0, news.length);
-  return out;
+    if (oldFrom === oldTo || newFrom === newTo) continue;
+    const rest = { oldFrom, oldTo, newFrom, newTo };
+    const anchors = longestAscending(identifying(sides, rest, work));
+    for (const [o, n] of anchors) out[o] = n;
+    if (anchors.length > 0) {
+      for (const gap of gapsOf(rest, anchors)) open.push(gap);
+      continue;
+    }
+    const pairs = work.pair(olds.slice(oldFrom, oldTo), news.slice(newFrom, newTo));
+    for (const [o, n] of pairs) out[oldFrom + o] = newFrom + n;
+  }
 };
 
 /** Git's own alignment: the diff's context rows, and every line outside its hunks. */
@@ -178,68 +249,87 @@ const alignmentOf = (file: DiffFile, oldCount: number): Alignment => {
   return partner;
 };
 
-/** How many lines `partner` keeps in a region, with each change block paired as the hidden view pairs it. */
-const keptIn = (
-  partner: Alignment,
-  olds: readonly string[],
-  news: readonly string[],
-  [oldFrom, oldTo, newFrom, newTo]: readonly [number, number, number, number],
-): number => {
-  let kept = 0;
-  let o = oldFrom;
-  let n = newFrom;
-  for (let i = oldFrom; i <= oldTo; i += 1) {
-    if (i < oldTo && partner[i]! < 0) continue;
-    const j = i < oldTo ? partner[i]! : newTo;
-    kept += matchSequences(olds.slice(o, i), news.slice(n, j), HIDE_LIMITS)?.length ?? 0;
-    if (i < oldTo) kept += 1;
-    o = i + 1;
-    n = j + 1;
+/**
+ * How many lines of `region` read as unchanged under `partner` with whitespace
+ * hidden: its context rows, and what the hidden view pairs in the change
+ * blocks between them.
+ */
+const keptIn = (sides: Sides, region: Region, partner: Alignment, work: Meter): number => {
+  const context: Match[] = [];
+  for (let o = region.oldFrom; o < region.oldTo; o += 1) {
+    const n = partner[o]!;
+    if (n >= 0 && sides.same(o, n)) context.push([o, n]);
+  }
+  let kept = context.length;
+  for (const block of gapsOf(region, context)) {
+    const olds = sides.olds.slice(block.oldFrom, block.oldTo);
+    kept += work.pair(olds, sides.news.slice(block.newFrom, block.newTo)).length;
   }
   return kept;
 };
 
-/** `partner` with its misaligned regions aligned again, or null when it has none. */
-const repaired = (
-  partner: Alignment,
-  olds: readonly string[],
-  news: readonly string[],
-): Alignment | null => {
-  const oldCounts = countOf(olds);
-  const newCounts = countOf(news);
-  const identifies = (i: number): boolean => {
-    const key = olds[i]!;
-    // A line that never pairs by text is kept where git put it.
-    if (key.startsWith("\n")) return true;
-    return WORD.test(key) && oldCounts.get(key) === 1 && newCounts.get(key) === 1;
-  };
-  const out = partner.slice();
+/** How many words a line needs to identify something by being unique in its region only. */
+const SAYS_ENOUGH = 4;
+const WORDS = /[\p{L}\p{N}_]{3,}/gu;
+
+/**
+ * The regions of the file between git's identifying matches: first those whose
+ * text is unique in the file, then, region by region until none is left, those
+ * unique within one. In a region `return (` or `await Promise.all([` is easily
+ * unique and says nothing, so there a line needs `SAYS_ENOUGH` words.
+ */
+const regionsOf = (sides: Sides, git: Alignment, work: Meter): Region[] => {
+  const { olds, news } = sides;
+  const regions: Region[] = [];
+  // Git matched a line that never pairs by its text because its bytes are
+  // equal, so it stays where git put it.
+  const fixed = olds.flatMap((key, o): Match[] =>
+    git[o]! >= 0 && isUnpairable(key) ? [[o, git[o]!]] : [],
+  );
+  const whole = { oldFrom: 0, oldTo: olds.length, newFrom: 0, newTo: news.length };
+  const unique = identifying(sides, whole, work).filter(([o, n]) => git[o] === n);
+  const open = gapsOf(
+    whole,
+    [...fixed, ...unique].toSorted(([a], [b]) => a - b),
+  );
+  for (let region = open.pop(); region; region = open.pop()) {
+    const anchors = identifying(sides, region, work).filter(
+      ([o, n]) => git[o] === n && (sides.text(o).match(WORDS)?.length ?? 0) >= SAYS_ENOUGH,
+    );
+    if (anchors.length === 0) regions.push(region);
+    else for (const gap of gapsOf(region, anchors)) open.push(gap);
+  }
+  return regions;
+};
+
+/** `git` with its misaligned regions aligned again, or null when it has none. */
+const repaired = (sides: Sides, git: Alignment, work: Meter): Alignment | null => {
+  const proposal = new Int32Array(git.length).fill(-1);
+  const out = git.slice();
   let changed = false;
-  let oldFrom = 0;
-  let newFrom = 0;
-  let hasRemoved = false;
-  for (let i = 0; i <= olds.length; i += 1) {
-    if (i < olds.length && partner[i]! < 0) hasRemoved = true;
-    if (i < olds.length && (partner[i]! < 0 || !identifies(i))) continue;
-    const newTo = i < olds.length ? partner[i]! : news.length;
-    if (hasRemoved && newTo > newFrom) {
-      const matches = patience(olds.slice(oldFrom, i), news.slice(newFrom, newTo));
-      const kept = keptIn(partner, olds, news, [oldFrom, i, newFrom, newTo]);
-      if (matches.length - kept >= MIN_GAIN) {
-        changed = true;
-        out.fill(-1, oldFrom, i);
-        for (const [o, n] of matches) out[oldFrom + o] = newFrom + n;
-      }
-    }
-    oldFrom = i + 1;
-    newFrom = newTo + 1;
-    hasRemoved = false;
+  for (const region of regionsOf(sides, git, work)) {
+    const { oldFrom, oldTo } = region;
+    if (!git.subarray(oldFrom, oldTo).includes(-1)) continue;
+    patience(sides, region, proposal, work);
+    const gain = keptIn(sides, region, proposal, work) - keptIn(sides, region, git, work);
+    if (gain < MIN_GAIN) continue;
+    changed = true;
+    out.set(proposal.subarray(oldFrom, oldTo), oldFrom);
   }
   return changed ? out : null;
 };
 
+/** Whether line `i` is the last of a side that has no final newline. */
+const isOpen = (side: SideText, i: number): boolean =>
+  i === side.lines.length - 1 && !side.finalNewline;
+
 /** Every row of the file under `partner`, each change block's removals before its additions. */
-const unitsUnder = (partner: Alignment, before: SideText, after: SideText): Unit[] => {
+const unitsUnder = (
+  partner: Alignment,
+  { same }: Sides,
+  before: SideText,
+  after: SideText,
+): Unit[] => {
   const units: Unit[] = [];
   let removed: Unit[] = [];
   let added: Unit[] = [];
@@ -249,21 +339,19 @@ const unitsUnder = (partner: Alignment, before: SideText, after: SideText): Unit
     removed = [];
     added = [];
   };
-  const open = (side: SideText, i: number): boolean =>
-    i === side.lines.length - 1 && !side.finalNewline;
   const unit = (row: DiffLine, unterminated: boolean): Unit => ({
     row,
     marker: unterminated
-      ? { type: "meta", oldNumber: null, newNumber: null, text: "\\ No newline at end of file" }
+      ? { type: "meta", oldNumber: null, newNumber: null, text: "No newline at end of file" }
       : null,
   });
   const remove = (o: number) => {
     const text = before.lines[o]!;
-    removed.push(unit({ type: "del", oldNumber: o + 1, newNumber: null, text }, open(before, o)));
+    removed.push(unit({ type: "del", oldNumber: o + 1, newNumber: null, text }, isOpen(before, o)));
   };
   const add = (n: number) => {
     const text = after.lines[n]!;
-    added.push(unit({ type: "add", oldNumber: null, newNumber: n + 1, text }, open(after, n)));
+    added.push(unit({ type: "add", oldNumber: null, newNumber: n + 1, text }, isOpen(after, n)));
   };
   let n = 0;
   for (let o = 0; o < before.lines.length; o += 1) {
@@ -274,10 +362,10 @@ const unitsUnder = (partner: Alignment, before: SideText, after: SideText): Unit
     }
     while (n < partnerLine) add(n++);
     const text = after.lines[n]!;
-    if (before.lines[o] === text && open(before, o) === open(after, n)) {
+    if (same(o, n)) {
       flush();
       units.push(
-        unit({ type: "context", oldNumber: o + 1, newNumber: n + 1, text }, open(after, n)),
+        unit({ type: "context", oldNumber: o + 1, newNumber: n + 1, text }, isOpen(after, n)),
       );
     } else {
       remove(o);
@@ -300,19 +388,27 @@ export const realign = (
   after: SideText,
   context: number,
 ): DiffFile => {
-  const olds = keysOf(before.lines, "old");
-  const news = keysOf(after.lines, "new");
-  const partner = repaired(alignmentOf(file, olds.length), olds, news);
+  const sides: Sides = {
+    olds: pairingKeys(before.lines, "all", "old"),
+    news: pairingKeys(after.lines, "all", "new"),
+    same: (o, n) => before.lines[o] === after.lines[n] && isOpen(before, o) === isOpen(after, n),
+    text: (o) => before.lines[o]!,
+  };
+  const git = alignmentOf(file, before.lines.length);
+  const partner = withinBudget(null, (work) => repaired(sides, git, work));
   if (partner === null) return file;
   const whole = { header: "", oldStart: 1, newStart: 1, lines: [] };
   // Git's section label comes from the lines above a hunk, so a hunk that
   // starts where one of git's did keeps that one's.
   const labels = new Map(file.hunks.map((h) => [`${h.oldStart}:${h.newStart}`, h.header]));
-  const hunks = recut(whole, unitsUnder(partner, before, after), context).map((hunk) => ({
+  const hunks = recut(whole, unitsUnder(partner, sides, before, after), context).map((hunk) => ({
     ...hunk,
     header: labels.get(`${hunk.oldStart}:${hunk.newStart}`) ?? "",
   }));
-  const count = (type: DiffLine["type"]): number =>
-    hunks.reduce((sum, h) => sum + h.lines.filter((row) => row.type === type).length, 0);
-  return { ...file, hunks, additions: count("add"), deletions: count("del") };
+  return {
+    ...file,
+    hunks,
+    additions: countRows(hunks, "add"),
+    deletions: countRows(hunks, "del"),
+  };
 };

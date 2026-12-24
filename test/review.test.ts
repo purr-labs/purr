@@ -38,6 +38,7 @@ import { setWhitespaceMode } from "../src/whitespaceMode.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
+import { flakyGit } from "./helpers/flakyGit.ts";
 import { installGitBarrier } from "./helpers/gitBarrier.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
@@ -2135,6 +2136,51 @@ void test("syncViewed pushes local unreviewed state to GitHub even when remote i
       (r.body as { query: string }).query.includes("unmarkFileAsViewed"),
   );
   assert.ok(mutationReq, "syncViewed must push unmark to GitHub when local file is unreviewed");
+});
+
+void test("a diff git fails to give changes no Viewed flag and imports none", async (t) => {
+  isolateState(t);
+  const gh = fakeGitHub(t);
+  const { root, base, head } = buildFixture(t);
+  const deps = { github: gh.github, connectivity: gh.connectivity };
+  const reviewed = fakeSession(root, base, head, deps);
+  await applyReviewWrite(reviewed, {
+    scope: "head",
+    expectedHead: head,
+    mode: "shown",
+    changes: [],
+    files: [{ path: "stable.ts", reviewed: true }],
+  });
+  const nodes = ["stable.ts", "churn.ts"].map((path) => ({ path, viewerViewedState: "VIEWED" }));
+  const files = { nodes, pageInfo: { hasNextPage: false, endCursor: null } };
+  const answerViewed = () =>
+    gh.respondWhen(
+      "viewerViewedState",
+      JSON.stringify({ data: { repository: { pullRequest: { files } } } }),
+    );
+  answerViewed();
+  gh.respondWhen(
+    "unmarkFileAsViewed",
+    JSON.stringify({ data: { unmarkFileAsViewed: { clientMutationId: null } } }),
+  );
+  const unmarks = () =>
+    gh.requests().filter((r) => JSON.stringify(r.body ?? "").includes("unmarkFileAsViewed")).length;
+
+  // A new session over the same records, as after a restart, whose diff can't be read.
+  const session = fakeSession(root, base, head, deps);
+  session.state.marks = reviewed.state.marks;
+  const records = session.state.marks;
+  const gits = flakyGit(t, "diff", undefined, { glob: "*--unified=1*" });
+  gits.fail();
+  await assert.rejects(syncViewed(session), /could not read the diff/);
+  await importViewedStates(session);
+  assert.equal(unmarks(), 0);
+  assert.equal(session.state.marks, records);
+
+  gits.heal();
+  answerViewed();
+  assert.equal((await syncViewed(session)).pushed, 1);
+  assert.equal(unmarks(), 1);
 });
 
 void test("syncViewed where the address now names another PR reads nothing as its flags and pushes nothing", async (t) => {
