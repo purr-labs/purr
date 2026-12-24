@@ -18,6 +18,12 @@ const BUDGET_MS = 50;
 /** Switches timed; the fastest counts, since a busy machine slows some of them but not all. */
 const RUNS = 5;
 
+/**
+ * No single switch may take this long, the first included: far above what a busy machine makes of
+ * a few milliseconds, and below what looking at every query once per query takes.
+ */
+const CEILING_MS = 500;
+
 /** Whole-cache scans one switch may make, however many diffs are cached. Every switch counts. */
 const MAX_SCANS = 40;
 
@@ -84,6 +90,7 @@ describe("an account change over a large diff", () => {
       const { ms, scans } = await measureSwitch();
       expect(scans).toBeGreaterThan(0);
       expect(scans).toBeLessThanOrEqual(MAX_SCANS);
+      expect(ms).toBeLessThan(CEILING_MS);
       elapsedMs.push(ms);
     }
     expect(Math.min(...elapsedMs)).toBeLessThan(BUDGET_MS);
