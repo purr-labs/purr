@@ -540,6 +540,8 @@ interface ExecutedFetch {
   responseIncarnation: string | null;
   pathKind: AdoptionKind;
   isNonGet: boolean;
+  /** Whether it is a read that may be dropped or asked again (`isRetryableScopedRead`). */
+  isRead: boolean;
   /** The PR this request is scoped to; null for a global request or with no scoping installed. */
   pr: ScopedPr | null;
 }
@@ -583,6 +585,7 @@ const executeFetch = async (
 ): Promise<ExecutedFetch> => {
   const method = (options?.method ?? "GET").toUpperCase();
   const isNonGet = method !== "GET" && method !== "HEAD";
+  const isRead = isRetryableScopedRead(path, isNonGet);
   const pathKind = pathKindOf(path);
   const pr = scopedPrOf(path);
   // The binding the caller issued this request under, read before any wait: its keys were
@@ -614,7 +617,7 @@ const executeFetch = async (
       // again). Checked here, after the last wait, right before it is sent.
       const incarnation = pr.resolver.incarnationOf(pr.key);
       if (
-        !isNonGet &&
+        isRead &&
         issued !== null &&
         ((issued.revision !== null && pr.resolver.revisionOf(pr.key) !== issued.revision) ||
           (issued.incarnation !== null &&
@@ -690,6 +693,7 @@ const executeFetch = async (
     responseIncarnation,
     pathKind,
     isNonGet,
+    isRead,
     pr,
   };
 };
@@ -710,7 +714,9 @@ const resyncIfDefaultServed = async (
 };
 
 /**
- * Whether a scoped read is asked again after `binding-gone`: every GET, and the reads sent as
+ * Whether a request is a read, as its PR's binding moving treats one: dropped if the binding
+ * moved before it was sent, and asked again (or dropped) after `identity-changed` and
+ * `binding-gone`, where a write fails with the refusal. Every GET, and the scoped reads sent as
  * POST (a repo's highlighting, an artifact search or load). Minting (`asset-urls`) is not: it
  * names the content's incarnation, so it is minted again only once that content is read again.
  */
@@ -823,7 +829,7 @@ const identityChanged = async (
   path: string,
   awaitResync = true,
 ): Promise<"retry" | "not-changed"> => {
-  const { pr, pathKind, isNonGet, requestRevision, response } = fetched;
+  const { pr, pathKind, isRead, requestRevision, response } = fetched;
   if (
     pr === null ||
     pr.needsAccount === false ||
@@ -835,7 +841,7 @@ const identityChanged = async (
   pr.resolver.stale(pr.key);
   await resyncIfDefaultServed(requestRevision, awaitResync);
   // The server's refusal itself, not a discard: the write failed, visibly.
-  if (isNonGet) throw failureOf(response.status, payload, path);
+  if (!isRead) throw failureOf(response.status, payload, path);
   await pr.resolver.ensure(pr.ref);
   if (pr.resolver.revisionOf(pr.key) === requestRevision) return "retry";
   throw new DiscardedResponseError("Response discarded: the tab's identity changed");
@@ -849,15 +855,14 @@ const identityChanged = async (
 const bindingGone = async (
   fetched: ExecutedFetch,
   payload: Record<string, unknown> | undefined,
-  path: string,
 ): Promise<"retry" | "not-gone"> => {
-  const { pr, pathKind, isNonGet, requestRevision, response } = fetched;
+  const { pr, pathKind, isRead, requestRevision, response } = fetched;
   if (
     pr === null ||
     pathKind === "acting" ||
     response.status !== 409 ||
     payload?.code !== "binding-gone" ||
-    !isRetryableScopedRead(path, isNonGet)
+    !isRead
   ) {
     return "not-gone";
   }
@@ -949,7 +954,7 @@ const requestWithMeta = async <T>(
   if (!retried && (await identityChanged(fetched, payload, path)) === "retry") {
     return requestWithMeta<T>(path, options, binding, true, confirmed);
   }
-  if (!retried && (await bindingGone(fetched, payload, path)) === "retry") {
+  if (!retried && (await bindingGone(fetched, payload)) === "retry") {
     return requestWithMeta<T>(path, options, binding, true, confirmed);
   }
 
@@ -1053,7 +1058,7 @@ export const apiBytes = async (
   if (!retried && (await identityChanged(fetched, payload, path)) === "retry") {
     return apiBytes(path, options, maxBytes, true);
   }
-  if (!retried && (await bindingGone(fetched, payload, path)) === "retry") {
+  if (!retried && (await bindingGone(fetched, payload)) === "retry") {
     return apiBytes(path, options, maxBytes, true);
   }
   await adoptResponse(fetched, null);
@@ -1138,7 +1143,7 @@ export async function* apiNdjson<T extends { kind: string }>(
     yield* apiNdjson<T>(path, signal, true);
     return;
   }
-  if (!retried && (await bindingGone(fetched, payload, path)) === "retry") {
+  if (!retried && (await bindingGone(fetched, payload)) === "retry") {
     yield* apiNdjson<T>(path, signal, true);
     return;
   }
