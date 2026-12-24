@@ -170,6 +170,18 @@ const commitPath = (dir: string, path: string): string => {
   return execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 };
 
+/** The hook's run for the first push of a branch at `head` to `url`. */
+const pushNew = (dir: string, url: string, head: string, env: Record<string, string> = {}) => {
+  const hookTarget = join(dir, "pre-push");
+  copyFileSync(HOOK_SOURCE, hookTarget);
+  return spawnSync("sh", [hookTarget, "origin", url], {
+    cwd: dir,
+    input: `refs/heads/upper ${head} refs/heads/upper ${ZERO_SHA}\n`,
+    encoding: "utf8",
+    env: { ...process.env, PATH: noBunPath(), BUN_INSTALL: "/nonexistent", ...env },
+  });
+};
+
 /**
  * The hook's run for the first push of a branch stacked on another: `lower` is the layer below's
  * file, `upper` the pushed branch's own. The remote has the lower layer, one commit ahead of where
@@ -181,7 +193,13 @@ const runStacked = (
     lower,
     upper,
     lowerOn = "remote",
-  }: { lower: string; upper: string; lowerOn?: "remote" | "nowhere" | "deleted" },
+    env,
+  }: {
+    lower: string;
+    upper: string;
+    lowerOn?: "remote" | "nowhere" | "deleted";
+    env?: Record<string, string>;
+  },
 ) => {
   const dir = tmpDir(t, "purr-pre-push-stack-");
   const remote = tmpDir(t, "purr-pre-push-remote-");
@@ -203,15 +221,7 @@ const runStacked = (
   if (lowerOn === "deleted") {
     execFileSync("git", ["-C", remote, "update-ref", "-d", "refs/heads/lower"]);
   }
-  const head = commitPath(dir, upper);
-  const hookTarget = join(dir, "pre-push");
-  copyFileSync(HOOK_SOURCE, hookTarget);
-  return spawnSync("sh", [hookTarget, "origin", remote], {
-    cwd: dir,
-    input: `refs/heads/upper ${head} refs/heads/upper ${ZERO_SHA}\n`,
-    encoding: "utf8",
-    env: { ...process.env, PATH: noBunPath(), BUN_INSTALL: "/nonexistent" },
-  });
+  return pushNew(dir, remote, commitPath(dir, upper), env);
 };
 
 void test("a new branch stacked on a pushed one answers for its own files only", (t) => {
@@ -225,6 +235,9 @@ void test("a new branch stacked on a pushed one answers for its own files only",
     assert.equal(touching.status, 1, `${upper}: ${touching.stdout}`);
     assert.match(touching.stderr, /bun not found/);
   }
+  // As `git --literal-pathspecs push` runs it.
+  const env = { GIT_LITERAL_PATHSPECS: "1" };
+  assert.equal(runStacked(t, { lower: "docs/a.md", upper: "web/b.ts", env }).status, 1);
 });
 
 void test("a new branch answers for a lower layer the remote doesn't have", (t) => {
@@ -233,4 +246,51 @@ void test("a new branch answers for a lower layer the remote doesn't have", (t) 
     assert.equal(result.status, 1, `${lowerOn}: ${result.stdout}`);
     assert.match(result.stderr, /bun not found/);
   }
+});
+
+void test("a new branch answers for a gated change its merge makes against only one of its bases", (t) => {
+  const dir = tmpDir(t, "purr-pre-push-merge-");
+  const remote = tmpDir(t, "purr-pre-push-remote-");
+  initRepo(dir);
+  const git = (...args: string[]): string =>
+    execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  execFileSync("git", ["init", "-q", "--bare", remote]);
+  git("remote", "add", "origin", remote);
+  commitPath(dir, "README.md");
+  git("branch", "docs");
+  commitPath(dir, "web/a.ts");
+  git("checkout", "-q", "docs");
+  commitPath(dir, "docs/b.md");
+  git("push", "-q", "origin", "main", "docs");
+  // Whichever side the merge is made from, it drops the file main added.
+  for (const [ours, theirs] of [
+    ["docs", "main"],
+    ["main", "docs"],
+  ] as const) {
+    git("checkout", "-q", "--detach", ours);
+    git("merge", "-q", "--no-ff", "--no-commit", theirs);
+    git("rm", "-qf", "web/a.ts");
+    git("commit", "-qm", "merge");
+    const result = pushNew(dir, remote, git("rev-parse", "HEAD"));
+    assert.equal(result.status, 1, `${ours}: ${result.stdout}`);
+    assert.match(result.stderr, /bun not found/);
+  }
+});
+
+void test("a new branch is compared with the repository it is pushed to, not the one fetched from", (t) => {
+  const dir = tmpDir(t, "purr-pre-push-urls-");
+  const [fetched, pushed] = [tmpDir(t, "purr-pre-push-fetch-"), tmpDir(t, "purr-pre-push-dest-")];
+  initRepo(dir);
+  const git = (...args: string[]): void => {
+    execFileSync("git", ["-C", dir, ...args]);
+  };
+  for (const repo of [fetched, pushed]) execFileSync("git", ["init", "-q", "--bare", repo]);
+  git("remote", "add", "origin", fetched);
+  commitPath(dir, "README.md");
+  for (const repo of [fetched, pushed]) git("push", "-q", repo, "HEAD:refs/heads/main");
+  commitPath(dir, "web/a.ts");
+  git("push", "-q", fetched, "HEAD:refs/heads/lower");
+  const result = pushNew(dir, pushed, commitPath(dir, "docs/b.md"));
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /bun not found/);
 });
