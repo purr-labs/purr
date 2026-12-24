@@ -486,6 +486,25 @@ describe("ChangedSymbolsMenu breadcrumb segment and menu (§2)", () => {
     }
   });
 
+  it("starts each new filter at the top of the list", async () => {
+    seedSessionAndSymbols();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <JumpBar />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByTestId("changed-symbols-trigger"));
+    await screen.findByTestId("changed-symbols-menu");
+    const filterInput = screen.getByPlaceholderText("Filter symbols…");
+    const list = screen.getByRole("listbox", { name: "Changed symbols" });
+
+    list.scrollTop = 120;
+    fireEvent.keyDown(filterInput, { key: "ArrowDown" });
+    expect(list.scrollTop).toBe(120);
+    fireEvent.change(filterInput, { target: { value: "b" } });
+    expect(list.scrollTop).toBe(0);
+  });
+
   it("allows Tab inside the menu, syncs activeIndex on row focus, lets Enter on focused rows/toggle act natively, and searches unchanged symbols even when collapsed (S5)", async () => {
     seedSessionAndSymbols();
     render(

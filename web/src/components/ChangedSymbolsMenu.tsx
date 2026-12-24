@@ -681,6 +681,11 @@ const ChangedSymbolsOpenPopup = ({
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
+  // A new filter selects its top row, so the list starts at the top with it.
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [filter]);
+
   useEffect(() => {
     return pushDismissible(() => {
       onClose();

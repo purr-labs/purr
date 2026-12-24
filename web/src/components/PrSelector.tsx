@@ -26,6 +26,7 @@ import {
   Fragment,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -693,6 +694,13 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
 
   const client = useQueryClient();
   const currentScopeParam = scopeParam(scope);
+
+  // A new search selects its top row, so the list starts at the top with it.
+  const listRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [query, currentScopeParam, isCommandMode]);
+
   const trimmedQuery = query.trim();
   // What the text is decides what happens with it (`classifyFinderInput`): a pasted URL
   // never reaches GitHub's search; typed text (a typed PR reference too) searches as before. A bare `#42` resolves against the CHIP's repo when there is one
@@ -1254,6 +1262,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       )}
       {status}
       <div
+        ref={listRef}
         role="listbox"
         id={listId}
         aria-label={isCommandMode ? "Commands" : "Pull requests"}

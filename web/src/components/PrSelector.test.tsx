@@ -267,6 +267,34 @@ describe("PrSelector", () => {
     expect(options[0]?.textContent).toContain("#42");
   });
 
+  it("starts each new search at the top of the list; moving the selection leaves the scroll", () => {
+    renderSelector();
+    const list = screen.getByRole("listbox", { name: "Pull requests" });
+    const scrollDown = (): void => {
+      list.scrollTop = 120;
+    };
+
+    scrollDown();
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    expect(list.scrollTop).toBe(120);
+
+    type("t");
+    expect(list.scrollTop).toBe(0);
+
+    scrollDown();
+    fireEvent.keyDown(input(), { key: "Escape" }); // clears the query
+    expect(input().value).toBe("");
+    expect(list.scrollTop).toBe(0);
+
+    scrollDown();
+    fireEvent.keyDown(input(), { key: "Backspace" }); // widens the scope
+    expect(list.scrollTop).toBe(0);
+
+    scrollDown();
+    type(">"); // the command list
+    expect(list.scrollTop).toBe(0);
+  });
+
   it("navigates with arrows and opens the active option on Enter", () => {
     renderSelector({ global: true });
     fireEvent.keyDown(input(), { key: "ArrowDown" });
