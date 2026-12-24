@@ -21,6 +21,9 @@ export interface Tool {
   call(input: unknown, signal: AbortSignal): Promise<ToolAnswer>;
 }
 
+/** The most characters of what is wrong with an input; it can quote the input itself. */
+const MAX_PROBLEM_CHARS = 2000;
+
 export const answered = (text: string): ToolAnswer => ({ text, refused: false });
 
 export const refused = (text: string): ToolAnswer => ({ text, refused: true });
@@ -37,7 +40,7 @@ export const defineTool = <Input>(definition: {
   call: async (input, signal) => {
     signal.throwIfAborted();
     const parsed = definition.input.safeParse(input);
-    if (!parsed.success) return refused(z.prettifyError(parsed.error));
+    if (!parsed.success) return refused(z.prettifyError(parsed.error).slice(0, MAX_PROBLEM_CHARS));
     return definition.run(parsed.data, signal);
   },
 });

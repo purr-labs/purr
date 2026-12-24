@@ -1,5 +1,5 @@
 // `listDirectory` reads one directory of a revision's tree as a stream that stops at a cap, and
-// `requireRevision` tells a revision the clone no longer holds from a path that isn't in it.
+// `requireObject` tells a revision the clone no longer holds from a path that isn't in it.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import {
   listDirectory,
   RepoMissingError,
-  requireRevision,
+  requireObject,
   RevisionMissingError,
   setGitLauncherForTests,
 } from "../src/git.ts";
@@ -84,16 +84,44 @@ void test("listDirectory answers null where there is no directory", async (t) =>
   assert.equal(await listDirectory(rev, "nope", { dir, maxEntries: 9 }), null);
   assert.equal(await listDirectory(rev, "README.md", { dir, maxEntries: 9 }), null);
   assert.equal(await listDirectory(rev, "src/sub", { dir, maxEntries: 9 }), null);
+  // A submodule whose commit this very clone happens to hold is still not a directory of `rev`.
+  builderGit("-C", dir, "update-index", "--add", "--cacheinfo", `160000,${rev},own`);
+  builderGit("-C", dir, "commit", "-qm", "own commit as a submodule");
+  const next = builderGit("-C", dir, "rev-parse", "HEAD");
+  assert.equal(await listDirectory(next, "own", { dir, maxEntries: 9 }), null);
+  assert.equal(await listDirectory(next, "own/src", { dir, maxEntries: 9 }), null);
 });
 
 void test("a revision the clone lacks is not an absent path", async (t) => {
   const { dir, rev } = treeRepo(t);
   await assert.rejects(listDirectory(GONE, "", { dir, maxEntries: 9 }), RevisionMissingError);
   await assert.rejects(listDirectory(GONE, "src", { dir, maxEntries: 9 }), RevisionMissingError);
-  await assert.rejects(requireRevision(GONE, dir), RevisionMissingError);
-  await requireRevision(rev, dir);
+  await assert.rejects(requireObject(GONE, { dir }), RevisionMissingError);
+  await requireObject(rev, { dir });
   rmSync(dir, { recursive: true });
-  await assert.rejects(requireRevision(rev, dir), RepoMissingError);
+  await assert.rejects(requireObject(rev, { dir }), RepoMissingError);
+});
+
+void test("listDirectory stops git at its cap, and at a name with no end", async (t) => {
+  const { dir, rev } = treeRepo(t);
+  const entry = `100644 blob ${GONE}\\ta\\000`;
+  for (const printed of [`printf '${entry}${entry}'`, "head -c 200000 /dev/zero | tr '\\0' x"]) {
+    let listing: ChildProcess | undefined;
+    const restore = setGitLauncherForTests((base) => ({
+      ...base,
+      spawn: (args, options) => {
+        if (!args.includes("ls-tree")) return base.spawn(args, options);
+        listing = spawn("/bin/sh", ["-c", `${printed}; exec sleep 5`], options);
+        return listing;
+      },
+    }));
+    try {
+      assert.equal((await listDirectory(rev, "", { dir, maxEntries: 1 }))?.cut, true);
+      assert.equal(listing?.signalCode, "SIGTERM");
+    } finally {
+      restore();
+    }
+  }
 });
 
 void test("listDirectory stops git when its signal aborts", async (t) => {

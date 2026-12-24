@@ -103,6 +103,8 @@ void test("read_file bounds long lines and long answers, and shows no binary", a
     "wide.txt": wide.repeat(100),
     "huge.txt": `${"y".repeat(6_000_000)}\n`,
     bin: "a\0b\n",
+    "then-huge": `ok\n${"x".repeat(6_000_000)}\n`,
+    "then-nul": "ok\na\0b\n",
   });
   const read = (path: string) => call("read_file", { side: "before", path });
   assert.deepEqual(await read("min.js"), ok(`1\t${"x".repeat(2000)}[line cut]\n2\tafter`));
@@ -111,6 +113,15 @@ void test("read_file bounds long lines and long answers, and shows no binary", a
   const shown = text.split("\n").length - 1;
   assert.ok(text.endsWith(`[More lines follow. Read on from line ${String(shown + 1)}.]`));
   assert.equal((await read("huge.txt")).refused, true);
+  // What follows the lines asked for does not matter to them.
+  assert.deepEqual(
+    await call("read_file", { side: "before", path: "then-huge", to: 1 }),
+    ok("1\tok\n[More lines follow. Read on from line 2.]"),
+  );
+  assert.deepEqual(
+    await call("read_file", { side: "before", path: "then-nul", to: 1 }),
+    ok("1\tok\n[More lines follow. Read on from line 2.]"),
+  );
   assert.deepEqual(await read("bin"), { text: "bin is a binary file.", refused: true });
 });
 
@@ -156,6 +167,18 @@ void test("grep shows the lines around each match, groups apart", async (t) => {
   assert.deepEqual(await grep({}), ok("a:4:hit\na:10:hit\nb:1:hit"));
   assert.equal((await grep({ linesAfter: -1 })).refused, true);
   assert.equal((await grep({ linesAfter: 51 })).refused, true);
+});
+
+void test("grep counts the lines between groups in its bound", async (t) => {
+  // Groups of three lines and a separator: 500 lines end on a separator, which is not shown alone.
+  const { call } = change(t, { many: "x\nhit\nx\ny\n".repeat(200) });
+  const input = { side: "before", pattern: "hit", linesBefore: 1, linesAfter: 1 };
+  const lines = (await call("grep", input)).text.split("\n");
+  assert.equal(lines.length, 500);
+  assert.deepEqual(lines.slice(-2), [
+    "many:499:x",
+    "[More results follow. Narrow the pattern or the paths.]",
+  ]);
 });
 
 void test("grep bounds how many lines, and how much of each, it answers", async (t) => {
@@ -211,12 +234,16 @@ void test("no input reaches outside the two revisions", async (t) => {
     ["read_file", { side: "after", path: "keep", from: 0 }],
     ["grep", { side: "after", pattern: "a", paths: ["../x"] }],
     ["grep", { side: "after", pattern: "a\0b" }],
+    ["read_file", { side: "after", path: "x".repeat(5000) }],
+    ["grep", { side: "after", pattern: "x".repeat(5000) }],
     ["list_dir", { side: "after", path: ".." }],
     ["list_dir", { side: "after", path: ".git/../.." }],
   ];
   for (const [name, input] of refused) {
     assert.equal((await call(name, input)).refused, true, `${name} ${JSON.stringify(input)}`);
   }
+  const long = await call("list_dir", { side: "after", ["k".repeat(100_000)]: 1 });
+  assert.ok(long.refused && long.text.length < 3000, "a refusal is bounded too");
   assert.deepEqual(spawned, [], "refused before any git runs");
   assert.equal((await call("read_file", { side: "after", path: "untracked" })).refused, true);
   assert.equal((await call("read_file", { side: "after", path: ".git/config" })).refused, true);
@@ -236,6 +263,52 @@ void test("a pruned revision ends the call instead of looking like a missing fil
   }
 });
 
+void test("a revision held without all its objects ends the call too", async (t) => {
+  const { repo } = change(t, { "src/deep/a.ts": "a\n", b: "b\n" });
+  const drop = (spec: string): void => {
+    const oid = builderGit("-C", repo.dir, "rev-parse", `${repo.before}:${spec}`);
+    rmSync(join(repo.dir, ".git/objects", oid.slice(0, 2), oid.slice(2)));
+  };
+  const call = callerOf(repo);
+  drop("b");
+  await assert.rejects(call("read_file", { side: "before", path: "b" }), RevisionMissingError);
+  await assert.rejects(call("grep", { side: "before", pattern: "zzz" }), RevisionMissingError);
+  drop("src/deep");
+  const inputs: [string, object][] = [
+    ["read_file", { side: "before", path: "src/deep/a.ts" }],
+    ["list_dir", { side: "before", path: "src/deep" }],
+    ["list_dir", { side: "before", path: "src/deep/deeper" }],
+    ["grep", { side: "before", pattern: "zzz", paths: ["src"] }],
+  ];
+  for (const [name, input] of inputs) {
+    await assert.rejects(call(name, input), RevisionMissingError, JSON.stringify(input));
+  }
+  // What the clone still holds can still be read.
+  assert.deepEqual(await call("read_file", { side: "before", path: "keep" }), ok("1\tkeep"));
+});
+
+void test("a git that fails is not a missing revision", async (t) => {
+  const { call } = change(t, { a: "a\n" });
+  const restore = setGitLauncherForTests((base) => ({
+    ...base,
+    spawn: (_args, options) =>
+      spawn("/bin/sh", ["-c", "echo 'fatal: out of memory' >&2; exit 128"], options),
+  }));
+  t.after(restore);
+  const inputs: [string, object][] = [
+    ["read_file", { side: "before", path: "a" }],
+    ["grep", { side: "before", pattern: "a" }],
+    ["list_dir", { side: "before" }],
+  ];
+  for (const [name, input] of inputs) {
+    await assert.rejects(
+      call(name, input),
+      (error) => !(error instanceof RevisionMissingError) && /out of memory/.test(String(error)),
+      name,
+    );
+  }
+});
+
 void test("an aborted call throws the abort's reason", async (t) => {
   const { call } = change(t, { a: "a\n" });
   const reason = new Error("stopped");
@@ -252,29 +325,34 @@ void test("an aborted call throws the abort's reason", async (t) => {
 void test("a call aborted while git runs stops that git", async (t) => {
   const { call } = change(t, { a: "a\n" });
   const reason = new Error("stopped");
-  const inputs: [string, object, string][] = [
-    ["read_file", { side: "before", path: "a" }, "blob"],
-    ["grep", { side: "before", pattern: "a" }, "grep"],
-    ["list_dir", { side: "before" }, "ls-tree"],
+  const inputs: [string, object, number][] = [
+    ["read_file", { side: "before", path: "a" }, 3],
+    ["grep", { side: "before", pattern: "a" }, 1],
+    ["list_dir", { side: "before" }, 2],
   ];
-  for (const [name, input, command] of inputs) {
-    // The tool's main read never ends by itself: it prints a byte and works on.
-    const controller = new AbortController();
-    let reading: ChildProcess | undefined;
-    const restore = setGitLauncherForTests((base) => ({
-      ...base,
-      spawn: (args, options) => {
-        if (!args.includes(command)) return base.spawn(args, options);
-        reading = spawn("/bin/sh", ["-c", "printf x; exec sleep 5"], options);
-        reading.stdout!.once("data", () => controller.abort(reason));
-        return reading;
-      },
-    }));
-    try {
-      await assert.rejects(call(name, input, controller.signal), (e) => e === reason, name);
-      assert.equal(reading?.signalCode, "SIGTERM", name);
-    } finally {
-      restore();
+  for (const [name, input, reads] of inputs) {
+    // Whichever of the call's gits is running: it prints a byte and works on.
+    for (let stalled = 1; stalled <= reads; stalled++) {
+      const label = `${name}, git ${String(stalled)} of ${String(reads)}`;
+      const controller = new AbortController();
+      let started = 0;
+      let reading: ChildProcess | undefined;
+      const restore = setGitLauncherForTests((base) => ({
+        ...base,
+        spawn: (args, options) => {
+          if (++started !== stalled) return base.spawn(args, options);
+          reading = spawn("/bin/sh", ["-c", "printf x; exec sleep 5"], options);
+          reading.stdout!.once("data", () => controller.abort(reason));
+          return reading;
+        },
+      }));
+      try {
+        await assert.rejects(call(name, input, controller.signal), (e) => e === reason, label);
+        assert.equal(reading?.signalCode, "SIGTERM", label);
+        assert.equal(started, stalled, label);
+      } finally {
+        restore();
+      }
     }
   }
 });

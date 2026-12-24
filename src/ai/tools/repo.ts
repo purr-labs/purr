@@ -5,12 +5,13 @@ import { z } from "zod";
 
 import {
   BlobRangeTooLargeError,
-  blobLinesInRange,
+  GitError,
   GrepError,
   grepRecordsAtRev,
   listDirectory,
-  requireRevision,
-  viewableBlobAt,
+  readBlobRange,
+  requireObject,
+  treeEntryAt,
 } from "../../git.ts";
 import { answered, defineTool, refused, type Tool } from "./tool.ts";
 
@@ -35,6 +36,10 @@ const MAX_AROUND = 50;
 const MAX_GREP_LINE_BYTES = 500;
 const MAX_ENTRIES = 1000;
 
+/** The longest path and search text taken from the model. */
+const MAX_PATH_CHARS = 4096;
+const MAX_PATTERN_CHARS = 1000;
+
 const LINE_CUT = "[line cut]";
 
 const side = z
@@ -42,20 +47,23 @@ const side = z
   .describe("The version to read: before the change, or after it.");
 
 /** A path from the repository's root, as git prints it; `""` is the root. */
-const directoryPath = z.string().transform((raw, context) => {
-  const path = raw.replace(/^(?:\.\/+)+/, "").replace(/\/+$/, "");
-  if (!raw.startsWith("/") && (path === "" || path === ".")) return "";
-  const wrong =
-    raw.startsWith("/") ||
-    raw.includes("\0") ||
-    path.split("/").some((name) => name === "" || name === "." || name === "..");
-  if (!wrong) return path;
-  context.addIssue({
-    code: "custom",
-    message: "Give a path from the repository's root, without . or .. in it.",
+const directoryPath = z
+  .string()
+  .max(MAX_PATH_CHARS)
+  .transform((raw, context) => {
+    const path = raw.replace(/^(?:\.\/+)+/, "").replace(/\/+$/, "");
+    if (!raw.startsWith("/") && (path === "" || path === ".")) return "";
+    const wrong =
+      raw.startsWith("/") ||
+      raw.includes("\0") ||
+      path.split("/").some((name) => name === "" || name === "." || name === "..");
+    if (!wrong) return path;
+    context.addIssue({
+      code: "custom",
+      message: "Give a path from the repository's root, without . or .. in it.",
+    });
+    return z.NEVER;
   });
-  return z.NEVER;
-});
 
 const linesAround = z.int().min(0).max(MAX_AROUND).optional();
 
@@ -83,23 +91,27 @@ const readFile = (repo: RepoSides): Tool =>
     run: async ({ side: at, path, from = 1, to = Number.MAX_SAFE_INTEGER }, signal) => {
       if (to < from) return refused("`to` is before `from`.");
       const rev = repo[at];
-      const blob = await viewableBlobAt(rev, path, repo.dir);
-      if (blob === null) {
-        // Also what tells a revision that is gone from a path that isn't in it.
-        const listed = await listDirectory(rev, path, { dir: repo.dir, maxEntries: 0, signal });
-        return refused(
-          listed ? `${path} is a directory. Use list_dir.` : `No file ${path} on the ${at} side.`,
-        );
-      }
-      const last = Math.min(to, from + MAX_READ_LINES - 1);
-      let lines: string[];
+      const options = { dir: repo.dir, signal };
+      const entry = await treeEntryAt(rev, path, options);
+      if (entry === null) return refused(`No file ${path} on the ${at} side.`);
+      if (entry.kind === "directory") return refused(`${path} is a directory. Use list_dir.`);
+      if (entry.kind === "submodule") return refused(`${path} is a submodule, not a file.`);
+      let read;
       try {
-        // One line further, to know whether there is more.
-        lines = await blobLinesInRange(blob.oid, from, last + 1, repo.dir, signal);
+        read = await readBlobRange(
+          entry.oid,
+          from,
+          Math.min(to, from + MAX_READ_LINES - 1),
+          options,
+        );
       } catch (error) {
-        if (!(error instanceof BlobRangeTooLargeError)) throw error;
-        return refused(`These lines of ${path} are too long to read.`);
+        if (error instanceof BlobRangeTooLargeError) {
+          return refused(`These lines of ${path} are too long to read.`);
+        }
+        if (error instanceof GitError) await requireObject(entry.oid, options);
+        throw error;
       }
+      const { lines, more } = read;
       if (lines.some((line) => line.includes("\0"))) return refused(`${path} is a binary file.`);
       if (lines.length === 0) {
         return answered(
@@ -107,13 +119,13 @@ const readFile = (repo: RepoSides): Tool =>
         );
       }
       const shown = fit(
-        lines.slice(0, last - from + 1).map((line, index) => {
+        lines.map((line, index) => {
           const text =
             line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}${LINE_CUT}` : line;
           return `${String(from + index)}\t${text}`;
         }),
       );
-      if (shown.length < lines.length) {
+      if (more || shown.length < lines.length) {
         shown.push(`[More lines follow. Read on from line ${String(from + shown.length)}.]`);
       }
       return answered(shown.join("\n"));
@@ -133,6 +145,7 @@ const grep = (repo: RepoSides): Tool =>
       pattern: z
         .string()
         .min(1)
+        .max(MAX_PATTERN_CHARS)
         .regex(/^[^\n\0]*$/, "Search for one line of text.")
         .describe("The text to find, on one line."),
       paths: z
@@ -159,22 +172,24 @@ const grep = (repo: RepoSides): Tool =>
           linesBefore,
           linesAfter,
           maxTextBytes: MAX_GREP_LINE_BYTES,
+          requireAll: true,
           signal,
           ...(paths ? { paths } : {}),
         });
         for await (const { path, line, text, cut } of found) {
-          if (lines.length >= MAX_GREP_LINES) {
+          const follows = path === lastPath && line === lastLine + 1;
+          const apart = linesBefore + linesAfter > 0 && lines.length > 0 && !follows;
+          if (lines.length + (apart ? 2 : 1) > MAX_GREP_LINES) {
             more = true;
             break;
           }
-          const follows = path === lastPath && line === lastLine + 1;
-          if (linesBefore + linesAfter > 0 && lines.length > 0 && !follows) lines.push("--");
+          if (apart) lines.push("--");
           lastPath = path;
           lastLine = line;
           lines.push(`${path}:${String(line)}:${text}${cut ? LINE_CUT : ""}`);
         }
       } catch (error) {
-        if (error instanceof GrepError) await requireRevision(rev, repo.dir);
+        if (error instanceof GrepError) await requireObject(rev, { dir: repo.dir, signal });
         throw error;
       }
       if (lines.length === 0) return answered("No matches.");
