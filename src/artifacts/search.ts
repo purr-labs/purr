@@ -17,6 +17,7 @@ import {
 } from "@purr/search-query";
 import { collectMatches, MAX_RESULTS, openMatching, type ParsedQuery } from "../diffSearch.ts";
 import type { ProviderArtifact } from "../providers/operations.ts";
+import { REGEX_SEARCH_DEADLINE_MS, SearchTimedOutError } from "../regexSearchService.ts";
 import { artifactBodyBytes, artifactFingerprint } from "./identity.ts";
 import type { ArtifactService } from "./service.ts";
 
@@ -59,14 +60,12 @@ const searchable = (
   return held;
 };
 
-/** `searchArtifacts`, naming also the versions it held but ran out of time for. */
-const matchVersions = async (
+/** `versions` as they can be searched: the source of each one held, and why the others aren't. */
+const sortOut = (
   body: ArtifactService["body"],
   prKey: string,
   versions: readonly Version[],
-  query: ParsedQuery,
-  signal: AbortSignal | undefined,
-): Promise<{ answer: ArtifactSearchPayload; unreached: readonly Version[] }> => {
+): { held: { version: Version; source: string }[]; notSearched: NotSearched[] } => {
   const held: { version: Version; source: string }[] = [];
   const notSearched: NotSearched[] = [];
   for (const { key, fingerprint } of versions) {
@@ -75,47 +74,53 @@ const matchVersions = async (
     if (typeof found === "string") notSearched.push({ ...version, reason: found });
     else held.push({ version, source: found.body });
   }
-  const matches: ArtifactSearchMatch[] = [];
-  let total = 0;
-  const matching = openMatching(query, signal);
-  try {
-    for (const [index, { version, source }] of held.entries()) {
-      // Plain text matches on the event loop: other requests, and a cancellation, get in between.
-      await nextTurn();
-      const lines = splitLines(source);
-      const found = await collectMatches(
-        lines.map((text, at) => ({ text, at })),
-        matching,
-        ({ at }, span) => ({ at, span }),
-      );
-      total += found.total;
-      for (const { at, span } of found.results.slice(0, MAX_RESULTS - matches.length)) {
-        matches.push({
-          ...version,
-          line: at + 1,
-          excerpt: excerptAround(lines[at] ?? "", span),
-          context: contextOf(lines, at, span),
-        });
-      }
-      if (found.timedOut) {
-        // The one cut off counts as reached only if something was found in it.
-        const unreached = held.slice(found.total > 0 ? index + 1 : index);
-        return {
-          answer: { matches, total, notSearched, timedOut: true },
-          unreached: unreached.map((one) => one.version),
-        };
-      }
+  return { held, notSearched };
+};
+
+const notReached = ({ version }: { version: Version }): NotSearched => ({
+  ...version,
+  reason: "not-reached",
+});
+
+/** Sorts what names a version into the order `versions` were asked in. */
+const orderOf = (versions: readonly Version[]): ((a: Version, b: Version) => number) => {
+  const nameOf = ({ key, fingerprint }: Version): string => `${key} ${fingerprint}`;
+  const order = new Map(versions.map((version, index) => [nameOf(version), index]));
+  return (a, b) => (order.get(nameOf(a)) ?? 0) - (order.get(nameOf(b)) ?? 0);
+};
+
+/**
+ * How much of a body is split, and how many of its lines are matched, before the event loop takes
+ * another turn: a body is untrusted, and may be megabytes of line ends.
+ */
+const SPLIT_CHARS = 1 << 18;
+const LINES_PER_TURN = 10_000;
+
+/** `splitLines(source)`, a piece per turn of the event loop. Stops short once `signal` aborts. */
+const splitInTurns = async (source: string, signal: AbortSignal | undefined): Promise<string[]> => {
+  const lines: string[] = [];
+  let from = 0;
+  for (;;) {
+    // Cut only after a `\n`, so no line ending is ever cut in two.
+    const cut = source.indexOf("\n", from + SPLIT_CHARS);
+    if (cut === -1) {
+      for (const line of splitLines(source.slice(from))) lines.push(line);
+      return lines;
     }
-  } finally {
-    matching.close();
+    const piece = splitLines(source.slice(from, cut + 1));
+    piece.pop(); // what follows the last `\n`: the next piece's
+    for (const line of piece) lines.push(line);
+    from = cut + 1;
+    await nextTurn();
+    if (signal?.aborted) return lines;
   }
-  return { answer: { matches, total, notSearched }, unreached: [] };
 };
 
 /**
  * Searches `versions` of PR `prKey` among the bodies `body` holds, in order, keeping the first
  * `MAX_RESULTS` matches and counting them all. Asks the provider nothing: a version not held is
- * named in `notSearched`. A regex out of time keeps what it found (`timedOut`).
+ * named in `notSearched`. A regex out of time keeps what it found (`timedOut`), and names the
+ * versions it held but didn't reach.
  */
 export const searchArtifacts = async (
   body: ArtifactService["body"],
@@ -123,15 +128,61 @@ export const searchArtifacts = async (
   versions: readonly Version[],
   query: ParsedQuery,
   signal?: AbortSignal,
-): Promise<ArtifactSearchPayload> =>
-  (await matchVersions(body, prKey, versions, query, signal)).answer;
+): Promise<ArtifactSearchPayload> => {
+  const { held, notSearched } = sortOut(body, prKey, versions);
+  const matches: ArtifactSearchMatch[] = [];
+  let total = 0;
+  const matching = openMatching(query, signal);
+  try {
+    for (const [index, { version, source }] of held.entries()) {
+      // Plain text matches on the event loop: other requests, and a cancellation, get in between.
+      await nextTurn();
+      const lines = await splitInTurns(source, matching.signal);
+      const found: { at: number; span: MatchSpan }[] = [];
+      let count = 0;
+      let timedOut = false;
+      for (let from = 0; !timedOut && (from === 0 || from < lines.length); from += LINES_PER_TURN) {
+        if (from > 0) await nextTurn();
+        const batch = await collectMatches(
+          lines.slice(from, from + LINES_PER_TURN).map((text, i) => ({ text, at: from + i })),
+          matching,
+          ({ at }, span) => ({ at, span }),
+        );
+        count += batch.total;
+        timedOut = batch.timedOut;
+        found.push(...batch.results.slice(0, MAX_RESULTS - matches.length - found.length));
+      }
+      total += count;
+      for (const { at, span } of found) {
+        matches.push({
+          ...version,
+          line: at + 1,
+          excerpt: excerptAround(lines[at] ?? "", span),
+          context: contextOf(lines, at, span),
+        });
+      }
+      if (timedOut) {
+        // The one cut off counts as reached only if something was found in it.
+        const left = held.slice(count > 0 ? index + 1 : index).map(notReached);
+        return {
+          matches,
+          total,
+          notSearched: [...notSearched, ...left].toSorted(orderOf(versions)),
+          timedOut: true,
+        };
+      }
+    }
+  } finally {
+    matching.close();
+  }
+  return { matches, total, notSearched };
+};
 
 /**
  * `searchArtifacts` over the PR's newest list as `reload` reads it again: each page is searched as
- * it is handed over, so a list larger than the store is searched whole. Each page has a regex
- * deadline of its own (waiting for the provider doesn't use it up), and the first one to pass ends
- * the matching. Every version not matched against is in `notSearched`, those a timeout left out
- * included.
+ * it is handed over, so a list larger than the store is searched whole. A regex has `budgetMs` for
+ * all the pages together, not counting the time their reads take: a request that joined the list's
+ * read waits for the matching. Every version not matched against is in `notSearched`.
  */
 export const loadAndSearchArtifacts = async (
   reload: (onPage: (items: readonly ProviderArtifact[]) => Promise<void>) => Promise<void>,
@@ -139,37 +190,61 @@ export const loadAndSearchArtifacts = async (
   versions: readonly Version[],
   query: ParsedQuery,
   signal?: AbortSignal,
+  budgetMs: number = REGEX_SEARCH_DEADLINE_MS,
 ): Promise<ArtifactSearchPayload> => {
   const matches: ArtifactSearchMatch[] = [];
   const notSearched: NotSearched[] = [];
   let left = versions;
   let total = 0;
   let timedOut = false;
+  let budgetLeft = budgetMs;
   /** What ended the matching (a cancellation), once something did. */
   const failed: unknown[] = [];
 
+  /** One page's search, which runs out of time once the load's budget is spent. */
+  const searchPage = async (
+    body: ArtifactService["body"],
+    here: readonly Version[],
+  ): Promise<ArtifactSearchPayload> => {
+    // Plain text matches in linear time: only a regex is timed, as in every search.
+    if (query.query.kind !== "regex") {
+      return await searchArtifacts(body, prKey, here, query, signal);
+    }
+    const budget = new AbortController();
+    const startedAt = performance.now();
+    // Aborted with the matcher's own reason, it ends the search as the matcher's deadline does.
+    const timer = setTimeout(() => budget.abort(new SearchTimedOutError()), budgetLeft);
+    try {
+      const either = signal ? AbortSignal.any([signal, budget.signal]) : budget.signal;
+      return await searchArtifacts(body, prKey, here, query, either);
+    } finally {
+      clearTimeout(timer);
+      budgetLeft = Math.max(0, budgetLeft - (performance.now() - startedAt));
+    }
+  };
+
   await reload(async (items) => {
-    if (timedOut || failed.length > 0) return;
+    if (failed.length > 0) return;
     const wanted = new Set(left.map(({ key }) => key));
     const page = new Map(
       items.filter(({ id }) => wanted.has(id)).map((item) => [artifactFingerprint(item), item]),
     );
     const here = left.filter(({ key, fingerprint }) => page.get(fingerprint)?.id === key);
     if (here.length === 0) return;
+    const done = new Set(here);
+    left = left.filter((version) => !done.has(version));
+    const body: ArtifactService["body"] = (_prKey, fingerprint) => page.get(fingerprint);
+    if (timedOut) {
+      const late = sortOut(body, prKey, here);
+      notSearched.push(...late.notSearched, ...late.held.map(notReached));
+      return;
+    }
     try {
-      const { answer, unreached } = await matchVersions(
-        (_prKey, fingerprint) => page.get(fingerprint),
-        prKey,
-        here,
-        query,
-        signal,
-      );
+      const answer = await searchPage(body, here);
       matches.push(...answer.matches);
       notSearched.push(...answer.notSearched);
       total += answer.total;
       timedOut = answer.timedOut === true;
-      const done = new Set(here);
-      left = [...left.filter((version) => !done.has(version)), ...unreached];
     } catch (error) {
       // Not thrown into the list's read, which other requests may have joined.
       failed.push(error);
@@ -180,10 +255,7 @@ export const loadAndSearchArtifacts = async (
   notSearched.push(
     ...left.map(({ key, fingerprint }) => ({ key, fingerprint, reason: "not-held" as const })),
   );
-  const nameOf = ({ key, fingerprint }: Version): string => `${key} ${fingerprint}`;
-  const order = new Map(versions.map((version, index) => [nameOf(version), index]));
-  const asAsked = (a: Version, b: Version): number =>
-    (order.get(nameOf(a)) ?? 0) - (order.get(nameOf(b)) ?? 0);
+  const asAsked = orderOf(versions);
   return {
     matches: matches.toSorted(asAsked).slice(0, MAX_RESULTS),
     total,
