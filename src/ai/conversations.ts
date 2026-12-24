@@ -105,8 +105,8 @@ export interface ConversationCeilings extends ConversationLimits {
   /** What all of them hold together, counted as `chars` is. */
   totalChars: number;
   /**
-   * Starts remembered, the latest ones: repeating one of these never pays again, even once its
-   * conversation is gone.
+   * Starts remembered once their conversation is gone, the latest ones, so that repeating one
+   * doesn't pay again. One whose conversation is there, or being prepared, always is.
    */
   starts: number;
   /** How long closing waits for the models to let go. */
@@ -184,20 +184,28 @@ const joined = (records: readonly AiTurnRecord[]): AiTurnRecord[] => {
   return out;
 };
 
-/** As sent, so that a record costs something however little it says. */
-const sizeOf = (part: AiPart): number => JSON.stringify(part).length;
+type Unnumbered = AiPart | { kind: "end"; outcome: AiOutcome };
+
+/** `part` as the turn's next record, and its size as sent: one costs something however empty. */
+const nextRecord = (turn: Turn, part: Unnumbered): { record: AiTurnRecord; size: number } => {
+  const record: AiTurnRecord = { seq: turn.records.length + 1, ...part };
+  return { record, size: JSON.stringify(record).length + 1 };
+};
 
 /**
  * An error for the log: its class, code and place. Not its words, which can hold what was sent
- * to a provider, or its answer.
+ * to a provider, or its answer: a stack starts with them, so only what follows them is read.
  */
 const traceOf = (error: unknown): string => {
   if (!(error instanceof Error)) return typeof error;
-  const code = "code" in error && typeof error.code === "string" ? error.code : "";
-  const frames = (error.stack ?? "")
+  const word = (value: string): string => (/^\w{1,50}$/.test(value) ? value : "");
+  const code = "code" in error && typeof error.code === "string" ? word(error.code) : "";
+  const { stack = "", message } = error;
+  const after = stack.indexOf(message);
+  const frames = (after === -1 ? "" : stack.slice(after + message.length))
     .split("\n")
     .filter((line) => /^ +at .*:\d+:\d+\)?$/.test(line));
-  const named = /^\w{1,50}$/.test(code) ? `${error.name} ${code}` : error.name;
+  const named = `${word(error.name) || "Error"} ${code}`.trimEnd();
   return terminalSafeLines([named, ...frames].join("\n"));
 };
 
@@ -221,7 +229,7 @@ export const createAiConversations = (options: {
   const conversations = new Map<string, Conversation>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: conversations with a turn, each until its model let go, even once dropped
   const busy = new Set<ConversationState>();
-  // oxlint-disable-next-line purr/no-adhoc-state -- registry: what each start id began, the oldest first; bounded by `starts`
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: what each start id began, the oldest first; those whose conversation is gone bounded by `starts`
   const starts = new Map<string, { asked: string; started: Promise<AiStarted> | AiStarted }>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: turns and closing sessions, each until it settles
   const work = new Set<Promise<void>>();
@@ -254,20 +262,20 @@ export const createAiConversations = (options: {
    */
   const emit = (conversation: ConversationState, turn: Turn, part: AiPart): boolean => {
     if (!standing(conversation) || turn.state !== "running") return false;
-    const size = sizeOf(part);
+    const { size } = nextRecord(turn, part);
     let room = turn.chars + size <= conversation.limits.chars;
     while (room && held() + size > ceilings.totalChars) room = dropIdle();
     if (!room) {
       limit(turn, "The answer got too long, so it was stopped.");
       return false;
     }
-    turn.chars += size;
     push(turn, part);
     return true;
   };
 
-  const push = (turn: Turn, part: AiPart | { kind: "end"; outcome: AiOutcome }): void => {
-    const record: AiTurnRecord = { seq: turn.records.length + 1, ...part };
+  const push = (turn: Turn, part: Unnumbered): void => {
+    const { record, size } = nextRecord(turn, part);
+    turn.chars += size;
     turn.records.push(record);
     for (const follower of turn.followers) follower.record(record);
   };
@@ -399,13 +407,13 @@ export const createAiConversations = (options: {
   };
 
   /**
-   * Drops the idle conversations used longest ago until a turn may start: one of `replying`,
-   * which stays, or else of a new conversation.
+   * Drops the idle conversations used longest ago until a turn asking `prompt` may start: one of
+   * `replying`, which stays, or else of a new conversation.
    */
-  const makeRoom = (replying?: Conversation): void => {
+  const makeRoom = (prompt: string, replying?: Conversation): void => {
     if (busy.size >= ceilings.running) throw new AiRefusedError("ai-busy");
     const most = replying ? ceilings.conversations : ceilings.conversations - 1;
-    while (conversations.size > most || held() >= ceilings.totalChars) {
+    while (conversations.size > most || held() + prompt.length > ceilings.totalChars) {
       if (dropIdle(replying)) continue;
       throw new AiRefusedError(busy.size === 0 ? "ai-turn-limit" : "ai-busy");
     }
@@ -447,6 +455,10 @@ export const createAiConversations = (options: {
         let answer: ToolAnswer;
         try {
           answer = await tool.call(input, AbortSignal.any([signal, turn.stopping.signal]));
+          // The turn, its owner or the caller can have gone while the tool ran, whatever it made
+          // of its signal.
+          if (!standing(conversation) || turn.state !== "running") return OVER;
+          signal.throwIfAborted();
         } catch (error) {
           report("failed");
           // Ended here, not left to the provider: it may hand every error to the model.
@@ -455,8 +467,7 @@ export const createAiConversations = (options: {
         }
         if (result && !answer.refused) return save(turn, result, answer.data);
         report(answer.refused ? "failed" : "done");
-        // The turn, or its owner, can have gone while the tool ran, whatever it made of its signal.
-        return standing(conversation) && turn.state === "running" ? answer : OVER;
+        return answer;
       },
     };
   };
@@ -471,7 +482,7 @@ export const createAiConversations = (options: {
     const { instructions, prompt, tools = [] } = await beginFeature(prepared);
     // Nothing is awaited from here until the turn runs.
     if (closed || !request.owner.stands()) throw new AiRefusedError("ai-conversation-gone");
-    makeRoom();
+    makeRoom(prompt);
     const { repo } = prepared;
     const least = (name: keyof ConversationLimits): number =>
       Math.min(ceilings[name], feature.limits[name] ?? ceilings[name]);
@@ -499,23 +510,23 @@ export const createAiConversations = (options: {
     return beginTurn(Object.assign(state, { session }), null, prompt);
   };
 
+  const isGone = (started: Promise<AiStarted> | AiStarted): boolean =>
+    "conversation" in started && !conversations.has(started.conversation);
+
   /** What start id `key` began, when it was `asked` this very thing; null when it is new. */
   const begun = (key: string, asked: string): Promise<AiStarted> | AiStarted | null => {
     const known = starts.get(key);
     if (known === undefined) return null;
     if (known.asked !== asked) throw new AiRefusedError("ai-start-reused");
-    const { started } = known;
-    if ("conversation" in started && !conversations.has(started.conversation)) {
-      throw new AiRefusedError("ai-conversation-gone");
-    }
-    return started;
+    if (isGone(known.started)) throw new AiRefusedError("ai-conversation-gone");
+    return known.started;
   };
 
   /** Remembers a start that was paid for, or is about to be. */
   const remember = (key: string, asked: string, started: Promise<AiStarted> | AiStarted): void => {
     starts.set(key, { asked, started });
-    for (const [oldest] of starts) {
-      if (starts.size <= ceilings.starts) return;
+    const gone = [...starts].filter((entry) => isGone(entry[1].started));
+    for (const [oldest] of gone.slice(0, Math.max(0, gone.length - ceilings.starts))) {
       starts.delete(oldest);
     }
   };
@@ -574,7 +585,7 @@ export const createAiConversations = (options: {
       if (conversation.turns.length >= conversation.limits.turns) {
         throw new AiRefusedError("ai-turn-limit");
       }
-      makeRoom(conversation);
+      makeRoom(text, conversation);
       const started = beginTurn(conversation, text, text);
       remember(key, asked, started);
       return started;
