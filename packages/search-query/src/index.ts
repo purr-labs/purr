@@ -11,6 +11,7 @@
 
 import { RegExpParser, type AST } from "@eslint-community/regexpp";
 
+export { excerptAround, splitLines, type ArtifactContext, type Excerpt } from "./excerpt.ts";
 export {
   literalPathPattern,
   MAX_PATH_ALTERNATIVES,

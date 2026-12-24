@@ -34,6 +34,7 @@ import {
   parseDraftKey,
   resolveDrafts,
   reviewBodyDraftKey,
+  shownReviewBody,
   type ResolvedDraft,
 } from "../lib/drafts.ts";
 import {
@@ -722,11 +723,8 @@ const ReviewSheet = (): ReactNode => {
     );
   }
 
-  // The acting user's body that could not be saved earlier is what they last
-  // wrote, so it is shown in place of the saved one until it lands.
   const savedPendingBody = review.pending?.body ?? "";
-  const bodyDraftKey = reviewBodyDraftKey(actingIdentityKey);
-  const bodyDraft = drafts[bodyDraftKey];
+  const shownBody = shownReviewBody(drafts, actingIdentityKey, review);
   const pending = pendingComments(review.threads);
   const pendingCount = pending.length;
   const hasPending = review.pending !== null || pendingCount > 0;
@@ -865,7 +863,7 @@ const ReviewSheet = (): ReactNode => {
         placeholder="Overall comment…"
         readOnly={describedPr === null}
         {...(describedPr === null ? { "aria-label": `Overall comment (${PR_LOADING_LABEL})` } : {})}
-        defaultValue={bodyDraft ?? savedPendingBody}
+        defaultValue={shownBody?.text ?? ""}
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
@@ -885,8 +883,8 @@ const ReviewSheet = (): ReactNode => {
           if (value !== savedPendingBody) {
             if (describedPr === null) return;
             void setReviewBody(value, describedPr);
-          } else if (bodyDraft !== undefined) {
-            saveDraft(bodyDraftKey, "");
+          } else if (shownBody?.saved === false) {
+            saveDraft(reviewBodyDraftKey(actingIdentityKey), "");
           }
         }}
       />

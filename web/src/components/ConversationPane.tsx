@@ -1168,9 +1168,9 @@ type OverviewRow =
  * Stable sort (`Array.prototype.sort` is spec-guaranteed stable) keeps ties
  * (rare — same-instant events) in each source's own original order.
  */
-const overviewRows = (
-  conversation: ConversationCommentPayload[],
-  timeline: TimelineEventPayload[],
+export const overviewRows = (
+  conversation: readonly ConversationCommentPayload[],
+  timeline: readonly TimelineEventPayload[],
 ): OverviewRow[] =>
   [
     ...conversation.map((comment) => ({
@@ -1180,6 +1180,10 @@ const overviewRows = (
     })),
     ...timeline.map((event) => ({ kind: "event" as const, at: Date.parse(event.at), event })),
   ].toSorted((a, b) => a.at - b.at);
+
+/** An overview row's `data-conversation-item`: what find and search name it by. */
+export const overviewItem = (row: OverviewRow): string =>
+  row.kind === "comment" ? `comment:${row.comment.id}` : `event:${row.event.id}`;
 
 const ConversationReply = ({
   textareaOutRef,
@@ -1514,7 +1518,7 @@ const Overview = ({
             <PlaceDiv
               key={row.comment.id}
               data-conversation-block=""
-              data-conversation-item={`comment:${row.comment.id}`}
+              data-conversation-item={overviewItem(row)}
             >
               <ConversationComment comment={row.comment} onQuoteReply={quoteReply} />
             </PlaceDiv>
@@ -1522,7 +1526,7 @@ const Overview = ({
             <PlaceDiv
               key={row.event.id}
               data-conversation-block=""
-              data-conversation-item={`event:${row.event.id}`}
+              data-conversation-item={overviewItem(row)}
             >
               <TimelineEvent event={row.event} onQuoteReply={quoteReply} />
             </PlaceDiv>

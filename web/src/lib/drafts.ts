@@ -91,6 +91,20 @@ export const conversationDraftKey = (): string => "conversation";
  */
 export const reviewBodyDraftKey = (owner: string | null): string => `review-body|${owner ?? ""}`;
 
+/**
+ * The overall review text the drawer shows `owner`, or null for none: their body that could not
+ * be saved earlier, being what they last wrote, in place of the pending review's saved one.
+ */
+export const shownReviewBody = (
+  drafts: Readonly<Record<string, string>>,
+  owner: string | null,
+  review: Pick<ReviewPayload, "pending"> | undefined,
+): { readonly text: string; readonly saved: boolean } | null => {
+  const draft = drafts[reviewBodyDraftKey(owner)];
+  if (draft !== undefined) return { text: draft, saved: false };
+  return review?.pending ? { text: review.pending.body, saved: true } : null;
+};
+
 const LINE_ANCHOR_RE = /^(LEFT|RIGHT):(?:(\d+)-)?(\d+)(?::(LEFT|RIGHT))?$/;
 
 const isSide = (value: string | undefined): value is Side => value === "LEFT" || value === "RIGHT";
