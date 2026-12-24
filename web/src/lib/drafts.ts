@@ -911,13 +911,12 @@ export const clearMountedDraftDom = (key: string, prTab?: string | null, sent?: 
 
 /**
  * Focuses the editor of `(prTab, key)` shown inside `within`, a selector: the same draft can be
- * open in another panel, the inbox or the drawer. One not mounted yet is left to its own autofocus.
+ * open in another panel, the inbox or the drawer. False if none is.
  */
-export const focusMountedDraft = (key: string, prTab: string | null, within: string): void => {
-  for (const instance of activeInstances.get(instanceSlotKey(prTab, key)) ?? []) {
-    if (instance.focus(within)) return;
-  }
-};
+export const focusMountedDraft = (key: string, prTab: string | null, within: string): boolean =>
+  [...(activeInstances.get(instanceSlotKey(prTab, key)) ?? [])].some((instance) =>
+    instance.focus(within),
+  );
 
 /** Writes `text` back into any mounted textarea for `(prTab, key)` (e.g. Undo after Discard). */
 export const restoreMountedDraftDom = (key: string, text: string, prTab?: string | null): void => {

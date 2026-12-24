@@ -209,8 +209,6 @@ export interface RevealRequest {
   readonly item: string;
   /** What the bar opens with; null only scrolls to the item. */
   readonly spec: SearchQuerySpec | null;
-  /** Called once the item is in view. */
-  readonly onLanded?: () => void;
 }
 
 export interface ConversationFind {
@@ -531,7 +529,7 @@ export const createConversationFind = (): ConversationFind => {
 
   /** Carries out the reveal. `found` answers its spec, or is null without one or when that failed. */
   const land = (
-    { request: { item, spec, onLanded }, tx }: Reveal,
+    { request: { item, spec }, tx }: Reveal,
     read: readonly DisplayedBlock[],
     found: TextMatches | null,
     { root, reveal }: NonNullable<typeof host>,
@@ -565,7 +563,6 @@ export const createConversationFind = (): ConversationFind => {
       if (spec) mark(item);
     }
     endNav(tx, "landed");
-    onLanded?.();
   };
 
   const match = async (): Promise<void> => {

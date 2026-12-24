@@ -4,12 +4,7 @@
 import { useMemo, type ReactNode } from "react";
 import { ChevronDown, FileCode, FileQuestion, FileText } from "lucide-react";
 import { css, sva } from "styled-system/css";
-import type {
-  ArtifactFormat,
-  ArtifactSummary,
-  ArtifactsPayload,
-  ArtifactVersionRef,
-} from "@purr/api-types";
+import type { ArtifactFormat, ArtifactSummary, ArtifactsPayload } from "@purr/api-types";
 
 import {
   Badge,
@@ -38,6 +33,7 @@ import {
   missingEvidence,
   relationPill,
   shownVersion,
+  type ShownVersion,
 } from "../../lib/artifacts.ts";
 import { exactDate, exactTime } from "../../lib/time.ts";
 
@@ -166,7 +162,7 @@ export const ArtifactByline = ({
   version,
   strongLogin = false,
 }: {
-  version: ArtifactVersionRef;
+  version: ShownVersion;
   strongLogin?: boolean;
 }): ReactNode => {
   const author = version.createdBy;

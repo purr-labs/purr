@@ -815,6 +815,7 @@ import {
 } from "../actions.ts";
 import { DEFAULT_DIFF_SURFACE, DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
+import { composerTakesFocus, jumpAwaitsDraft } from "../lib/draftFocus.ts";
 import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
 import { useRepoFileBlame } from "../queries/blame.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
@@ -1588,8 +1589,8 @@ export const CommentEditor = ({
         defaultValue={draft.initial || initial}
         readOnly={busy}
         onBlur={draft.onBlur}
-        // One brought back with its unsent text opens as its comment mounts: nobody asked for it.
-        autoFocus={draft.initial === ""}
+        // One brought back with its unsent text opens as its comment mounts: only a jump to it asks.
+        autoFocus={draft.initial === "" || jumpAwaitsDraft(editDraftKey(commentId))}
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
@@ -1975,7 +1976,7 @@ const ReplyBox = ({
       <MarkdownEditor
         placeholder="Reply…"
         editorSize="compact"
-        autoFocus
+        autoFocus={composerTakesFocus()}
         readOnly={busy}
         defaultValue={draft.initial}
         onBlur={draft.onBlur}
@@ -2973,7 +2974,7 @@ export const Composer = ({
       <SuggestionAnchorProvider value={anchor}>
         <MarkdownEditor
           placeholder="Leave a comment…"
-          autoFocus
+          autoFocus={composerTakesFocus()}
           readOnly={busy}
           defaultValue={draft.initial}
           onBlur={draft.onBlur}
@@ -3197,7 +3198,7 @@ export const FileComposer = ({
       </header>
       <MarkdownEditor
         placeholder="Leave a comment on the whole file…"
-        autoFocus
+        autoFocus={composerTakesFocus()}
         readOnly={busy}
         defaultValue={draft.initial}
         onBlur={draft.onBlur}

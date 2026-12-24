@@ -11,14 +11,6 @@ import { cancelNav } from "../navTransaction.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import { matchTexts, TextMatchError, type TextMatches } from "./textMatch.ts";
 
-// The setup file has loaded the find with the real matcher (through `actions.ts`): load it again.
-vi.hoisted(() => vi.resetModules());
-
-vi.mock("./textMatch.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./textMatch.ts")>();
-  return { ...actual, matchTexts: vi.fn(actual.matchTexts) };
-});
-
 const item = (name: string, html: string): string =>
   `<div data-conversation-item="${name}">${html}</div>`;
 
@@ -347,11 +339,10 @@ describe("conversation find", () => {
 
     it("keeps the reader's own search when it only scrolls", async () => {
       await start(item("a", "<p>retry</p>") + item("b", "<p>other</p>"), "retry");
-      const landed = vi.fn();
-      find.revealItem({ ...target, spec: null, onLanded: landed });
+      find.revealItem({ ...target, spec: null });
       await nextFrame();
       await settle();
-      expect(landed).toHaveBeenCalledOnce();
+      expect(reveal.mock.lastCall![0].toString()).toBe("other");
       expect(find.getSnapshot()).toMatchObject({ open: true, marked: null });
       expect(find.getSnapshot().matches).toHaveLength(1);
     });

@@ -17,7 +17,6 @@ import { css, sva } from "styled-system/css";
 import {
   ARTIFACT_VERSION_GONE_CODE,
   type ArtifactSummary,
-  type ArtifactVersionRef,
   type ArtifactsPayload,
   type SessionPayload,
 } from "@purr/api-types";
@@ -32,6 +31,7 @@ import {
   newerPushSentence,
   shortOid,
   type OpenArtifact,
+  type ShownVersion,
 } from "../../lib/artifacts.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
@@ -238,7 +238,7 @@ const ContentBody = memo(function ContentBody({
   data: ContentAnswer;
   webUrl: string | null;
   title: string;
-  size: number;
+  size: number | null;
   onClose: () => void;
   /** Reads the version's content again: an expired HTML preview's recovery. */
   onReload: () => Promise<{ isError: boolean }>;
@@ -296,7 +296,7 @@ const HeadRelationView = ({
   version,
   payload,
 }: {
-  version: ArtifactVersionRef;
+  version: ShownVersion;
   payload: ArtifactsPayload;
 }): ReactNode => {
   const revision = version.revision;
@@ -379,7 +379,7 @@ const ReaderBody = ({
   row: ArtifactSummary;
   open: OpenArtifact;
   /** The version the reader shows (`useShownVersion`). */
-  version: ArtifactVersionRef;
+  version: ShownVersion;
   payload: ArtifactsPayload;
   stale: boolean;
   busy: boolean;

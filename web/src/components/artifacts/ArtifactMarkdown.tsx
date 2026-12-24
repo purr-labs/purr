@@ -174,7 +174,8 @@ function MarkdownViews({
 
 /**
  * `body` rendered as a comment is, bounded to `markdownPrefix` until "Show all". The reader keys
- * it by version, so a new version starts bounded again. `size` is the version's size in bytes.
+ * it by version, so a new version starts bounded again. `size` is the version's size in bytes,
+ * null when it isn't known.
  */
 export const ArtifactMarkdown = memo(function ArtifactMarkdown({
   body,
@@ -184,7 +185,7 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
   scrollerRef,
 }: {
   body: string;
-  size: number;
+  size: number | null;
   /** The binding incarnation `body` was read under (`ContentIncarnation`). */
   incarnation: string | null;
   /**
@@ -212,7 +213,7 @@ export const ArtifactMarkdown = memo(function ArtifactMarkdown({
         !showAll && (
           <div className={actionsClass}>
             <Button size="sm" onClick={() => setShowAll(true)}>
-              Show all ({formatBytes(size)})
+              {size === null ? "Show all" : `Show all (${formatBytes(size)})`}
             </Button>
           </div>
         )

@@ -147,8 +147,9 @@ export const ArtifactsPanel = (): ReactNode => {
   // pick its row as soon as the list has it. A list that lacks it may be older than the
   // discovery answer the card row came from (a list cached on an earlier visit, refetched as the
   // tab mounts), so the key is cleared only once a read made since the tab mounted has settled
-  // without it (a row gone upstream leaves the tab's default, with no notice), or failed, so it
-  // can't surprise a later load. Clearing the store is the one side effect, so this is an effect
+  // without it (a row gone upstream leaves the tab's default, with no notice), or failed. A search
+  // result's request outlives a failure, for Retry: the store drops it as the reader leaves the
+  // tab, so it can't surprise a later load either. Clearing the store is the one side effect, so this is an effect
   // and not a render-time adjustment.
   useEffect(() => {
     if (foreignRequest) {
@@ -161,7 +162,6 @@ export const ArtifactsPanel = (): ReactNode => {
     if (fingerprint === undefined) {
       if (row !== undefined) setPick(selectionOf(row));
     } else {
-      // A list that failed to load says nothing: the result opens once Retry has an answer.
       if (data === undefined) return;
       // What the search went by: it names the matched version when this scope's list doesn't.
       const searched =

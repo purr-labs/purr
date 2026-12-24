@@ -25,7 +25,13 @@ import {
 } from "../../test/fixtures.tsx";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { queryClient } from "../../queryClient.ts";
-import { artifactsKey, authKey, diffKey, sessionKey } from "../../queries/keys.ts";
+import {
+  artifactContentKey,
+  artifactsKey,
+  authKey,
+  diffKey,
+  sessionKey,
+} from "../../queries/keys.ts";
 import { OfflineError } from "../../api.ts";
 import { openArtifact, setActivePanelPath, useUi } from "../../store.ts";
 import { ArtifactsPanel } from "./ArtifactsPanel.tsx";
@@ -919,8 +925,15 @@ describe("ArtifactsPanel", () => {
 
     it("shows a version no list names, and claims nothing else about it", async () => {
       refuse();
-      open(listed([report(3, 3)]));
-      expect(await screen.findByText("Body 2")).toBeTruthy();
+      client.setQueryData(artifactContentKey(fixtureRef, "art1", "f8", null), {
+        ...content(8),
+        body: "Long line\n".repeat(8000),
+      });
+      open(listed([report(3, 3)]), { fingerprint: "f8" });
+      // Neither its size nor its title is known: the newest version's aren't its own.
+      expect(await screen.findByRole("button", { name: "Show all" })).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 4 }).textContent).not.toContain("Report v3");
+      expect(screen.getByText("Version 8")).toBeTruthy();
       const reader = screen.getByRole("region", { name: "Open artifact" });
       expect(within(reader).queryByText("PR-wide")).toBeNull();
       expect(within(reader).queryByText("Current commit")).toBeNull();

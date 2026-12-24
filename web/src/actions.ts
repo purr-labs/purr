@@ -283,7 +283,7 @@ import { cancelNav, currentNav, navMutate } from "./navTransaction.ts";
 import { activePanelId, pinCurrentPlace } from "./navRegistry.ts";
 import { conversationFind } from "./lib/conversationFind.ts";
 import type { DiscussionRow } from "./lib/discussionSearch.ts";
-import { isTypingTarget } from "./lib/keyTarget.ts";
+import { claimDraftFocus } from "./lib/draftFocus.ts";
 import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
 import {
   activatePanel,
@@ -305,7 +305,6 @@ import {
   resolveDraftScopePath,
   restoreMountedDraftDom,
   reviewBodyDraftKey,
-  focusMountedDraft,
   type DraftEntry,
   type DraftMeta,
   type LineDraftEntry,
@@ -315,6 +314,7 @@ import {
 import {
   adoptPanelLayout,
   beginLineSelection,
+  clearArtifactsOpenKey,
   clearDrafts,
   clearLineSelection,
   closeNoteForm,
@@ -5498,6 +5498,8 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
         token: bumpUndoIntentToken(),
         targetKey: `draft:${key}`,
         run: () => {
+          // A comment's editor comes back with its text; asked for here, it takes the focus.
+          if (parsed?.kind === "edit" && isActive(pr)) claimDraftFocus(key).opened();
           saveDraftFor(pr, key, previousText, previousMeta);
           restoreMountedDraftDom(key, previousText, prTab);
           if (isActive(pr)) {
@@ -5698,31 +5700,23 @@ const resolveDraftDestinationScope = (
 };
 
 /**
- * Focuses the editor of the draft `key` inside `within`, unless the reader has gone to another
- * text field since `from` had the focus. No `from`: it closed with the review drawer.
- */
-const focusDraftEditor = (key: string, within: string, from: Element | null | undefined): void => {
-  const now = document.activeElement;
-  if (from !== undefined && now !== from && now instanceof HTMLElement && isTypingTarget(now))
-    return;
-  focusMountedDraft(key, useUi.getState().pr?.locator ?? null, within);
-};
-
-/**
  * Navigates from any surface (FilePane draft badge, ReviewBar unsent-draft row)
  * straight to an unsent draft via the unified `jump()` executor and opens its composer.
  */
 export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
   const entry = "entry" in target ? target.entry : target;
-  const from = useUi.getState().drawerOpen ? undefined : document.activeElement;
   void jump(() => {
     const wasDrawerOpen = useUi.getState().drawerOpen;
-    // An editor that mounts for this takes the focus itself; one already open has to be given it.
-    void currentNav()?.done.then((outcome) => {
-      if (outcome === "cancelled" || entry.kind === "conversation") return;
-      const key = entry.kind === "posting-edit" ? editDraftKey(entry.commentId) : entry.key;
-      focusDraftEditor(key, `[data-panel-id="${activePanelId()}"]`, from);
-    });
+    if (entry.kind === "conversation") {
+      focusConversationReply();
+      return null;
+    }
+    const focus = claimDraftFocus(
+      entry.kind === "posting-edit" ? editDraftKey(entry.commentId) : entry.key,
+    );
+    void currentNav()?.done.then((outcome) =>
+      focus.settled(outcome, `[data-panel-id="${activePanelId()}"]`),
+    );
     useUi.setState({ drawerOpen: false });
     switch (entry.kind) {
       case "line": {
@@ -5752,6 +5746,7 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
                 : null,
             noteForm: null,
           });
+          focus.opened();
         };
         if (!targetPath) {
           navMutate(() => {
@@ -5777,6 +5772,7 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
         );
         if (!targetPath) {
           openFileComposer(entry.path);
+          focus.opened();
           return null;
         }
         return {
@@ -5785,7 +5781,10 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
           path: targetPath,
           folderMode: wasDrawerOpen ? "single-file" : "keep",
           target: { kind: "file-start" },
-          afterSelect: () => openFileComposer(targetPath),
+          afterSelect: () => {
+            openFileComposer(targetPath);
+            focus.opened();
+          },
         };
       }
       case "reply": {
@@ -5795,13 +5794,15 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
           : undefined;
         if (!thread) return null;
         const dest = resolveThreadJump(thread);
-        if (!dest) {
+        const openReply = (): void => {
           useUi.setState({ replyTo: thread.id });
+          focus.opened();
+        };
+        if (!dest) {
+          openReply();
           return null;
         }
-        return dest.kind === "diff"
-          ? { ...dest, afterSelect: () => useUi.setState({ replyTo: thread.id }) }
-          : dest;
+        return dest.kind === "diff" ? { ...dest, afterSelect: openReply } : dest;
       }
       case "edit":
       case "posting-edit": {
@@ -5819,7 +5820,10 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
         const thread = review?.threads.find((candidate) =>
           candidate.comments.some((c) => c.id === entry.commentId),
         );
-        if (thread) return resolveThreadJump(thread);
+        if (thread) {
+          const dest = resolveThreadJump(thread);
+          return dest?.kind === "diff" ? { ...dest, afterSelect: focus.opened } : dest;
+        }
         const row = overviewRows(review?.conversation ?? [], review?.timeline ?? []).find(
           (candidate) =>
             (candidate.kind === "comment" ? candidate.comment.id : candidate.event.id) ===
@@ -5829,21 +5833,15 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
           setInspectorTab("convo");
           return null;
         }
+        // A claim of its own: this jump ends where the reveal, the navigation from here on, starts.
+        const editFocus = claimDraftFocus(editDraftKey(entry.commentId));
         setInspectorTab("convo", { focus: false });
-        conversationFind.revealItem({
-          locator: pr.locator,
-          item: overviewItem(row),
-          spec: null,
-          onLanded: () =>
-            focusDraftEditor(editDraftKey(entry.commentId), "[data-conversation-pane]", from),
-        });
-        return null;
-      }
-      case "conversation": {
-        break;
+        conversationFind.revealItem({ locator: pr.locator, item: overviewItem(row), spec: null });
+        void currentNav()?.done.then((outcome) =>
+          editFocus.settled(outcome, "[data-conversation-pane]"),
+        );
       }
     }
-    focusConversationReply();
     return null;
   });
 };
@@ -6193,12 +6191,12 @@ const draftPlaceExists = (entry: DraftEntry, review: ReviewPayload | undefined):
     case "reply":
       return review?.threads.some(({ id }) => id === entry.threadId) ?? false;
     case "edit":
-    case "posting-edit":
-      return (
-        (review &&
-          findEditableCommentTarget(entry.commentId, review, undefined, "head")?.viewerCanUpdate) ??
-        false
-      );
+    case "posting-edit": {
+      const target =
+        review && findEditableCommentTarget(entry.commentId, review, undefined, "head");
+      if (!target?.viewerCanUpdate) return false;
+      return target.kind !== "review" || (target.body !== "" && sessionOffers("reviewEdits"));
+    }
     default:
       return true;
   }
@@ -6215,6 +6213,8 @@ export const openDiscussionResult = (
 ): void => {
   const { pr } = useUi.getState();
   if (!pr) return;
+  // An artifact result still waiting for its list is superseded, wherever this one goes.
+  clearArtifactsOpenKey();
   switch (target.kind) {
     case "conversation":
       setInspectorTab("convo", { focus: false });

@@ -6,13 +6,20 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationCommentPayload, ReviewPayload } from "@purr/api-types";
 
-import { jumpToSearchResult, openDiscussionResult } from "./actions.ts";
+import {
+  discardDraft,
+  jumpToNote,
+  jumpToSearchResult,
+  jumpToThread,
+  openDiscussionResult,
+} from "./actions.ts";
 import { DiffPane } from "./components/DiffPane.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { ReviewBar } from "./components/ReviewBar.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { conversationFind } from "./lib/conversationFind.ts";
 import { FULL_CONTEXT } from "./lib/diff.ts";
+import { jumpAwaitsDraft } from "./lib/draftFocus.ts";
 import type { DiscussionRow, DiscussionTarget } from "./lib/discussionSearch.ts";
 import {
   conversationDraftKey,
@@ -25,17 +32,19 @@ import {
 } from "./lib/drafts.ts";
 import { selectSearchOpen } from "./lib/searchTabs.ts";
 import { queryClient } from "./queryClient.ts";
-import { artifactsKey, artifactsNewestKey } from "./queries/keys.ts";
+import { artifactContentKey, artifactsKey, artifactsNewestKey } from "./queries/keys.ts";
 import { diffKey, notesKey, reviewKey, sessionKey } from "./queries.ts";
 import { clearFlashTimer } from "./reviewNavigation.ts";
-import { openSearch, setInspectorTab, updateSearch, useUi } from "./store.ts";
+import { openSearch, setInspectorTab, toggleInspector, updateSearch, useUi } from "./store.ts";
 import {
+  capabilitiesWithout,
   fixtureRef,
   makeArtifact,
   makeArtifactsPayload,
   makeArtifactVersion,
   makeComment,
   makeConversationComment,
+  makeFile,
   makeNote,
   makeNotes,
   makeReview,
@@ -163,6 +172,7 @@ interface Shown {
   readonly review?: Partial<ReviewPayload>;
   readonly notes?: Parameters<typeof makeNotes>[0];
   readonly drafts?: Record<string, string>;
+  readonly session?: Parameters<typeof makeSession>[0];
 }
 
 const setReview = (review: Partial<ReviewPayload>): void => {
@@ -170,8 +180,15 @@ const setReview = (review: Partial<ReviewPayload>): void => {
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview(review));
 };
 
-const show = ({ query = "retry", body = "", review = {}, notes = [], drafts }: Shown): void => {
-  const session = makeSession();
+const show = ({
+  query = "retry",
+  body = "",
+  review = {},
+  notes = [],
+  drafts,
+  session: overrides,
+}: Shown): ReturnType<typeof render> => {
+  const session = makeSession(overrides);
   queryClient.setQueryData(sessionKey(fixtureRef), {
     ...session,
     pr: { ...session.pr, body },
@@ -184,7 +201,7 @@ const show = ({ query = "retry", body = "", review = {}, notes = [], drafts }: S
   if (drafts) useUi.setState({ drafts });
   openSearch();
   updateSearch({ query });
-  render(
+  return render(
     <QueryClientProvider client={queryClient}>
       <App />
     </QueryClientProvider>,
@@ -578,9 +595,210 @@ describe("going to a draft", () => {
     await opensEditor("retry line", editorWith("retry line", inDiff));
   });
 
+  it("focuses a line comment opened from the review drawer, which gives the focus back", async () => {
+    show({ drafts: { [lineDraftKey(PATH, "RIGHT", 3)]: "retry line" } });
+    act(() => input().focus());
+    act(() => useUi.setState({ drawerOpen: true }));
+    const drawer = await screen.findByRole("dialog", { name: "Review" });
+    const row = within(drawer).getByRole("button", { name: /^(?!Edit|Copy|Discard).*retry line/ });
+    act(() => row.focus());
+    fireEvent.click(row);
+    const editor = editorWith("retry line", inDiff);
+    await waitFor(() => expect(editor()).not.toBeNull());
+    await settle();
+    expect(document.activeElement).toBe(editor());
+    expect(jumpAwaitsDraft(lineDraftKey(PATH, "RIGHT", 3))).toBe(false);
+  });
+
   it("goes to a new file comment", async () => {
     show({ drafts: { [fileDraftKey(PATH)]: "retry file" } });
     await opensEditor("retry file", editorWith("retry file", inDiff));
+  });
+
+  describe("whose diff is slow to load", () => {
+    const SLOW = "src/slow.ts";
+    const slowThread = makeThread({
+      id: "slow",
+      path: SLOW,
+      line: 3,
+      comments: [makeComment({ id: "sc", body: "was", ...editable })],
+    });
+    const kinds: [string, string][] = [
+      ["a reply", replyDraftKey("slow")],
+      ["a new line comment", lineDraftKey(SLOW, "RIGHT", 3)],
+      ["a new file comment", fileDraftKey(SLOW)],
+      ["a thread comment's edit", editDraftKey("sc")],
+    ];
+    const start = async (key: string): Promise<void> => {
+      useUi.setState({ inspector: { open: true, tab: "convo" }, conversationOpen: true });
+      show({
+        session: { headFiles: [makeFile(PATH), makeFile(SLOW)] },
+        review: { threads: [slowThread] },
+        drafts: { [key]: "retry slow" },
+      });
+      await go("retry slow");
+      await settle();
+      expect(useUi.getState().path).toBe(SLOW);
+    };
+    const answer = async (): Promise<HTMLElement> => {
+      const [file] = DIFF.files;
+      const diff = {
+        ...DIFF,
+        files: [{ ...file, oldPath: SLOW, path: SLOW, displayPath: SLOW }],
+      };
+      act(() => {
+        for (const context of [3, FULL_CONTEXT]) {
+          queryClient.setQueryData(
+            diffKey(fixtureRef, "unbound", "head", SLOW, context, true),
+            diff,
+          );
+        }
+      });
+      const editor = editorWith("retry slow", inDiff);
+      await waitFor(() => expect(editor()).not.toBeNull());
+      await settle();
+      return editor()!;
+    };
+
+    it.each(kinds)("focuses %s once it lands", async (_name, key) => {
+      await start(key);
+      // The Enter's own release, and its repeats, aren't the reader moving on.
+      fireEvent.keyDown(input(), { key: "Enter", repeat: true, isComposing: true });
+      fireEvent.keyUp(input(), { key: "Enter" });
+      const editor = await answer();
+      await waitFor(() => expect(document.activeElement).toBe(editor));
+    });
+
+    const meanwhile: [string, () => HTMLElement][] = [
+      [
+        "typing on in the search",
+        () => {
+          fireEvent.keyDown(input(), { key: "x" });
+          return input();
+        },
+      ],
+      [
+        "pasting in the search",
+        () => {
+          fireEvent.input(input());
+          return input();
+        },
+      ],
+      [
+        "focus on a button",
+        () => {
+          const button = screen.getByRole("button", { name: "Close search" });
+          act(() => button.focus());
+          return button;
+        },
+      ],
+      [
+        "focus in the reply box",
+        () => {
+          const reply = screen.getByPlaceholderText("Leave a comment on the conversation…");
+          act(() => reply.focus());
+          return reply;
+        },
+      ],
+    ];
+    it.each(
+      kinds.flatMap(([kind, key]) =>
+        meanwhile.map(([what, act_]) => [kind, what, key, act_] as const),
+      ),
+    )("lands on %s without taking the focus after %s", async (_kind, _what, key, move) => {
+      await start(key);
+      const held = move();
+      await answer();
+      expect(document.activeElement).toBe(held);
+    });
+
+    it("lands without taking the focus after a press, when asked from the review drawer", async () => {
+      show({
+        session: { headFiles: [makeFile(PATH), makeFile(SLOW)] },
+        drafts: { [lineDraftKey(SLOW, "RIGHT", 3)]: "retry slow" },
+      });
+      act(() => input().focus());
+      act(() => useUi.setState({ drawerOpen: true }));
+      const drawer = await screen.findByRole("dialog", { name: "Review" });
+      const row = within(drawer).getByRole("button", {
+        name: /^(?!Edit|Copy|Discard).*retry slow/,
+      });
+      act(() => row.focus());
+      fireEvent.click(row);
+      await settle();
+      expect(document.activeElement).toBe(input());
+      const button = screen.getByRole("button", { name: "Close search" });
+      fireEvent.pointerDown(button);
+      act(() => button.focus());
+      await answer();
+      expect(document.activeElement).toBe(button);
+    });
+
+    it("still focuses a composer the reader opens afterwards", async () => {
+      await start(replyDraftKey("slow"));
+      fireEvent.keyDown(input(), { key: "x" });
+      await answer();
+      act(() => useUi.setState({ replyTo: null }));
+      await waitFor(() => expect(editorWith("retry slow", inDiff)()).toBeNull());
+      act(() => useUi.setState({ replyTo: "slow" }));
+      await waitFor(() => expect(document.activeElement).toBe(editorWith("retry slow", inDiff)()));
+    });
+
+    it("stops listening once the draft has the focus or the reader has moved on", async () => {
+      const live = new Set<unknown>();
+      const add = document.addEventListener.bind(document);
+      vi.spyOn(document, "addEventListener").mockImplementation(
+        (type: string, listener: EventListenerOrEventListenerObject, options?: unknown) => {
+          const signal =
+            typeof options === "object" && options !== null && "signal" in options
+              ? options.signal
+              : undefined;
+          if (signal instanceof AbortSignal) {
+            live.add(signal);
+            signal.addEventListener("abort", () => live.delete(signal));
+          }
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- passed on as given
+          add(type, listener, options as AddEventListenerOptions);
+        },
+      );
+      await start(replyDraftKey("slow"));
+      expect(live.size).toBe(1);
+      fireEvent.keyDown(input(), { key: "x" });
+      expect(live.size).toBe(0);
+      enter();
+      await answer();
+      expect(live.size).toBe(0);
+    });
+  });
+
+  it("focuses a comment's edit again when its discard is undone", async () => {
+    show({
+      review: { conversation: [comment("b", "was", 2, editable)] },
+      drafts: { [editDraftKey("b")]: "retry edited" },
+    });
+    const editor = editorWith("retry edited", "[data-conversation-pane]");
+    await go("retry edited");
+    await waitFor(() => expect(document.activeElement).toBe(editor()));
+    act(() => discardDraft(editDraftKey("b")));
+    await waitFor(() => expect(pane().querySelectorAll("textarea")).toHaveLength(1));
+    act(() => useUi.getState().toast!.action!.run());
+    await waitFor(() => expect(editor()).not.toBeNull());
+    expect(document.activeElement).toBe(editor());
+  });
+
+  it("opens the drawer on a review's edit where the provider can't edit reviews", async () => {
+    show({
+      session: { capabilities: capabilitiesWithout("reviewEdits") },
+      review: { timeline: [makeTimelineReview({ id: "R", body: "was", ...editable })] },
+      drafts: { [editDraftKey("R")]: "retry edited" },
+    });
+    await go("retry edited");
+    const drawer = await screen.findByRole("dialog", { name: "Review" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(drawer).getByRole("button", { name: /^Copy draft/ }),
+      ),
+    );
   });
 
   it("opens the review drawer on the review's own text", async () => {
@@ -637,6 +855,66 @@ describe("going to a draft", () => {
   });
 });
 
+/** What each destination reads, beside opening the same view by hand. */
+describe("asking for no more than opening the view by hand", () => {
+  const thread = makeThread({ path: PATH, line: 3, comments: [makeComment({ body: "retry" })] });
+  const note = makeNote({ name: "retry note", line: 4 });
+  const list = makeArtifactsPayload([
+    makeArtifact({ selected: makeArtifactVersion({ fingerprint: "f2" }) }),
+  ]);
+  const content = {
+    key: "art1",
+    fingerprint: "f2",
+    version: 1,
+    tooLarge: false,
+    format: "markdown",
+    body: "retry",
+  };
+  const context = { from: 1, lines: ["retry"], match: { start: 0, end: 5, partial: false } };
+  const cases: [string, DiscussionTarget, () => void][] = [
+    [
+      "a comment, with the pane closed",
+      { kind: "conversation", item: "comment:b" },
+      () => setInspectorTab("convo"),
+    ],
+    [
+      "a loaded thread",
+      { kind: "thread", thread, commentId: "PRRC_1" },
+      () => jumpToThread(thread),
+    ],
+    ["a note", { kind: "note", note }, () => jumpToNote(note)],
+    [
+      "a cached artifact",
+      { kind: "artifact", key: "art1", fingerprint: "f2", line: 1, context },
+      () => setInspectorTab("artifacts"),
+    ],
+  ];
+
+  const reads = async (open: () => void): Promise<string[]> => {
+    queryClient.clear();
+    resetUi({ path: PATH, scope: "head", booted: true, hideWhitespace: true });
+    queryClient.setQueryData(artifactsNewestKey(fixtureRef), list);
+    queryClient.setQueryData(artifactsKey(fixtureRef, "head"), list);
+    queryClient.setQueryData(artifactContentKey(fixtureRef, "art1", "f2", null), content);
+    const { unmount } = show({ review: { conversation, threads: [thread] }, notes: [note] });
+    await settle();
+    requests = [];
+    act(open);
+    await settle();
+    const asked = requests.toSorted();
+    unmount();
+    return asked;
+  };
+
+  it.each(cases)("%s", async (_name, target, byHand) => {
+    const expected = await reads(byHand);
+    const plain = { text: "retry", matchCase: false, wholeWord: false, regex: false };
+    expect(await reads(() => openDiscussionResult(rowTo(target), plain))).toEqual(expected);
+    // Neither a loaded thread's place nor a note's is asked for.
+    if (target.kind === "thread" || target.kind === "note") expect(expected).toEqual([]);
+  });
+});
+
 describe("going to an artifact", () => {
   it("asks the Artifacts tab for the version that matched", async () => {
     const list = makeArtifactsPayload([
@@ -664,5 +942,76 @@ describe("going to an artifact", () => {
       requests.filter((url) => url.includes("/content")).every((url) => url.includes("f2")),
     ).toBe(true);
     searchKeepsFocus();
+  });
+
+  describe("whose list hasn't answered", () => {
+    const target: DiscussionTarget = {
+      kind: "artifact",
+      key: "art1",
+      fingerprint: "f2",
+      line: 1,
+      context: { from: 1, lines: ["retry"], match: { start: 0, end: 5, partial: false } },
+    };
+    const plain = { text: "retry", matchCase: false, wholeWord: false, regex: false };
+    const thread = makeThread({ path: PATH, line: 3, comments: [makeComment({ body: "was" })] });
+    const request = () => useUi.getState().artifactsOpenRequest;
+    const refuseLists = (): void => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() =>
+          Promise.resolve(
+            new Response(JSON.stringify({ error: "no" }), {
+              status: 400,
+              headers: { "content-type": "application/json" },
+            }),
+          ),
+        ),
+      );
+    };
+    const ask = async (): Promise<void> => {
+      act(() => openDiscussionResult(rowTo(target), plain));
+      await settle();
+      expect(request()).not.toBeNull();
+    };
+
+    it.each<[string, boolean, () => void]>([
+      ["another tab while it loads", false, () => setInspectorTab("notes")],
+      ["another tab after it failed", true, () => setInspectorTab("notes")],
+      ["closing the Inspector", false, () => toggleInspector()],
+      [
+        "another PR",
+        false,
+        () => useUi.setState({ pr: { ...fixtureRef, locator: "other", number: 8 } }),
+      ],
+      [
+        "another result",
+        false,
+        () => openDiscussionResult(rowTo({ kind: "thread", thread, commentId: "PRRC_1" }), plain),
+      ],
+    ])("is forgotten on %s", async (_name, fails, leave) => {
+      show({ review: { threads: [thread] } });
+      if (fails) refuseLists();
+      await ask();
+      if (fails) expect(await screen.findByText(/Couldn't load artifacts/)).toBeTruthy();
+      act(leave);
+      expect(request()).toBeNull();
+    });
+
+    it("opens after Retry while the tab stays open", async () => {
+      show({});
+      refuseLists();
+      await ask();
+      await screen.findByText(/Couldn't load artifacts/);
+      act(() => {
+        queryClient.setQueryData(
+          artifactsKey(fixtureRef, "head"),
+          makeArtifactsPayload([
+            makeArtifact({ newest: makeArtifactVersion({ fingerprint: "f2", title: "Report" }) }),
+          ]),
+        );
+      });
+      expect(await screen.findByRole("heading", { level: 4, name: "Report" })).toBeTruthy();
+      expect(request()).toBeNull();
+    });
   });
 });
