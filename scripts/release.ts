@@ -182,6 +182,9 @@ const buildNativeTarget = async (
         ...signingEnv,
         PURR_GRAMMARS_DIR: join(root, "grammars", "dist"),
         PURR_RELEASE: "1",
+        // linuxdeploy (AppImage) strips every binary it bundles, and `strip` refuses
+        // the compiled purr-helper; see compileHelper in scripts/build-desktop-sidecar.ts.
+        NO_STRIP: "1",
       },
     },
   );

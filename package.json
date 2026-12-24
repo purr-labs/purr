@@ -27,7 +27,7 @@
     "build:web:frame": "vite build --config web/mermaid-frame.vite.config.ts",
     "build:web:perf": "PURR_PERF=1 vite build --config web/vite.config.ts && bun run build:web:frame",
     "build:desktop": "cd desktop && tauri build",
-    "build:desktop:release": "cd desktop && tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":true,\"targets\":[\"app\",\"dmg\",\"deb\",\"appimage\",\"nsis\"]}}' -- --profile dist",
+    "build:desktop:release": "cd desktop && NO_STRIP=1 tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":true,\"targets\":[\"app\",\"dmg\",\"deb\",\"appimage\",\"nsis\"]}}' -- --profile dist",
     "build:desktop:server": "bun scripts/build-desktop-sidecar.ts",
     "build:grammars": "bun grammars/build.ts",
     "package:desktop": "bun scripts/package-desktop-release.ts",
@@ -81,7 +81,7 @@
     "@tauri-apps/cli": "^2.13.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
@@ -110,7 +110,7 @@
   "engines": {
     "bun": ">=1.4.3"
   },
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "trustedDependencies": [
     "esbuild"
   ]

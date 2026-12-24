@@ -283,6 +283,10 @@ function Write-Shim([string]$dir) {
     }
   }
   New-Item -ItemType Directory -Force -Path $bin | Out-Null
+  # The app's purr-helper reads no .env or bunfig.toml and trusts the system CA
+  # store by itself, and skips these flags. They are kept for a purr-helper that
+  # is a plain Bun (an older app, as PURR_VERSION can install), which would
+  # otherwise load the .env and bunfig.toml of the repo the CLI runs in.
   $lines = @(
     '@echo off',
     "rem $Marker; runs the CLI on the app's own Bun.",

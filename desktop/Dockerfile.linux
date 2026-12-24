@@ -49,7 +49,7 @@ RUN cargo install --locked --features cli cargo-about@0.9.3 \
 # Official Bun baseline Linux x64 binary (baseline avoids AVX2 faults under
 # Rosetta 2 on Apple silicon Macs as well as older x86_64 CPUs), verified against
 # the release's SHASUMS256.txt.
-ARG BUN_VERSION=1.4.5
+ARG BUN_VERSION=1.5.0
 RUN set -eux; \
     base="https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}"; \
     asset="bun-linux-x64-baseline.zip"; \
@@ -64,5 +64,8 @@ RUN set -eux; \
 # Tauri's linuxdeploy bundles AppImages by executing its own AppImage plugins;
 # APPIMAGE_EXTRACT_AND_RUN=1 lets it run in unprivileged Docker without /dev/fuse.
 ENV APPIMAGE_EXTRACT_AND_RUN=1
+# linuxdeploy strips every binary it bundles, and `strip` refuses the compiled
+# purr-helper; see compileHelper in scripts/build-desktop-sidecar.ts.
+ENV NO_STRIP=1
 
 WORKDIR /work
