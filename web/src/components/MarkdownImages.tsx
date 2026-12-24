@@ -156,10 +156,10 @@ export const useHeldNotices = (
 
 /**
  * Recovery for a block's failed images, owning the images in `containerRef` (all but those of a
- * block nested in it). A failed image loads again when `retryImage`, which alone counts how
- * often, says a fresh mint is coming; else it shows as failed. A re-mint under the same binding answers the same URL (signing is
- * deterministic), so the HTML doesn't change: the image loads again in a new element (an
- * unchanged source asks the browser for nothing).
+ * block nested in it). A failed image loads again when `retryImage`, which alone counts how often,
+ * says a fresh mint is coming; else it shows as failed. A re-mint under the same binding answers
+ * the same URL (signing is deterministic), so the HTML doesn't change: the image loads again in a
+ * new element (an unchanged source asks the browser for nothing).
  */
 export const useImageRecovery = (
   containerRef: RefObject<HTMLElement | null>,

@@ -518,9 +518,10 @@ const ReaderBody = ({
 };
 
 /**
- * The reader for the open artifact, as `payload` (the list as it stands) has it: a version gone upstream makes the lists read again, and the reader follows what they name; an
- * artifact a whole list no longer has was deleted (one cut short, `truncated`, says only that it
- * couldn't be loaded). `bar`, above it, is handed the title of the version it shows.
+ * The reader for the open artifact, as `payload` (the list as it stands) has it: a version gone
+ * upstream makes the lists read again, and the reader follows what they name; an artifact a whole
+ * list no longer has was deleted (one cut short, `truncated`, says only that it couldn't be
+ * loaded). `bar`, above it, is handed the title of the version it shows.
  */
 export const ArtifactReader = ({
   open,
