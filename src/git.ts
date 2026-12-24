@@ -3810,17 +3810,56 @@ const pathObject = async (rev: string, path: string, options: WalkOptions): Prom
  * read blob <oid> for path …", "bad object <oid>", "unable to read <oid>",
  * "unable to read tree <oid>", "unable to read tree (<oid>)", "unable to
  * read blob object <oid>". Hex anywhere else, or a phrase further into the
- * line, is a file name's text, not an object git failed to read. `gitEnv`
- * keeps these messages in English.
+ * line, is a file name's text, not an object git failed to read. A line
+ * starts after a newline only (`^` with the `m` flag would also match after
+ * U+2028, which a file name can hold). `gitEnv` keeps these messages in English.
  */
 const FAILED_READ =
-  /^(?:fatal|error): (?:could not fetch|cannot read blob|bad object|unable to read(?: tree| blob object)?) (?:\(([0-9a-f]{64}|[0-9a-f]{40})\)|([0-9a-f]{64}|[0-9a-f]{40})\b)/gim;
+  /(?<=^|\n)(?:fatal|error): (?:could not fetch|cannot read blob|bad object|unable to read(?: tree| blob object)?) (?:\(([0-9a-f]{64}|[0-9a-f]{40})\)|([0-9a-f]{64}|[0-9a-f]{40})\b)/gi;
 
 /** A path a git call resolved at a fixed commit. */
 export interface PathRead {
   rev: string;
   path: string;
 }
+
+/**
+ * What git's message has on a line before a path it prints: "file <path> has
+ * only 1 line", "no such path <path> in …", "path '<path>' does not exist".
+ */
+const BEFORE_PATH = /(?:^|\n)(?:fatal|error): (?:[^\n]* )?(?:file|path) '?$/;
+
+/**
+ * Whether `line`, at `index` of git's message, is text of `path`: git prints a
+ * requested path unquoted, so one with a newline can put a line of its own
+ * there. The path has to be printed around it, after words that announce one,
+ * in full or up to where git cut a long message short. Without those words, two
+ * of git's own lines can happen to read like the path.
+ */
+const isEchoed = (stderr: string, index: number, line: string, path: string): boolean => {
+  // git prints a control character other than tab and newline as `?`.
+  // oxlint-disable-next-line no-control-regex -- the characters git replaces
+  const asPrinted = (text: string): string => text.replace(/[\0-\x08\x0b-\x1f\x7f]/g, "?");
+  const message = asPrinted(stderr);
+  const printed = asPrinted(path);
+  for (
+    let at = printed.indexOf(`\n${line}`);
+    at !== -1;
+    at = printed.indexOf(`\n${line}`, at + 1)
+  ) {
+    const start = index - 1 - at;
+    if (start < 0 || !BEFORE_PATH.test(message.slice(0, start))) continue;
+    let length = 0;
+    while (length < printed.length && message[start + length] === printed[length]) length++;
+    if (length <= at + line.length) continue;
+    // Cut short, the message ends there, perhaps inside a character.
+    const next = message[start + length];
+    if (length === printed.length || next === undefined || next === "\n" || next === "\uFFFD") {
+      return true;
+    }
+  }
+  return false;
+};
 
 /**
  * Why a git call in the walk's environment failed, given what it read:
@@ -3843,7 +3882,8 @@ export const readFailure = async (
   const found = await Promise.all(reads.map(({ rev, path }) => pathObject(rev, path, options)));
   if (found.some((f) => f.kind === "absent")) return "absent";
   if (found.some((f) => f.kind === "missing" || f.kind === "unknown")) return "missing";
-  for (const [, inParens, bare] of stderr.matchAll(FAILED_READ)) {
+  for (const { index, 0: line, 1: inParens, 2: bare } of stderr.matchAll(FAILED_READ)) {
+    if (reads.some(({ path }) => isEchoed(stderr, index, line, path))) continue;
     if (!(await holdsObject((inParens ?? bare)!.toLowerCase(), options))) return "missing";
   }
   return "error";

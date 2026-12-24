@@ -3,13 +3,19 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { LineHistoryEnding } from "@purr/api-types";
 
 import { createCorrespondenceService } from "../src/correspondenceService.ts";
-import { readIgnoreList, setGitLauncherForTests, shallowRoots, standardBlame } from "../src/git.ts";
+import {
+  readFailure,
+  readIgnoreList,
+  setGitLauncherForTests,
+  shallowRoots,
+  standardBlame,
+} from "../src/git.ts";
 import {
   boundEntry,
   step,
@@ -373,6 +379,48 @@ void test("a partial clone missing only an older version's blob pauses as unavai
   assert.equal(reasonOf(result), "unavailable");
 });
 
+void test("a missing older blob of a file whose name has a newline pauses as unavailable", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  // The last two also match text across two lines of git's own.
+  for (const name of ["x\ny.ts", "available\nfatal", "\nf"]) {
+    const repo = historyRepo(t);
+    repo.commit({ [name]: lines("one();", "two();") }, "a");
+    const c = repo.commit({ [name]: lines("one();", "two(2);") }, "b");
+    const clone = partialClone(t, repo, { hydrate: [`${c}:${name}`] });
+    const ctx = await contextFor(t, clone);
+    const reason = async () => reasonOf(await step({ rev: c, path: name, line: 2 }, ctx));
+    assert.equal(await reason(), "unavailable", name);
+    // git's own complaint about something else, before the read that failed.
+    writeFileSync(join(clone, "objects", "info", "alternates"), "/nonexistent/objects\n");
+    assert.equal(await reason(), "unavailable", name);
+  }
+});
+
+void test("a missing older blob its file is named after pauses as unavailable", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  const old = lines("one();", "two();");
+  repo.commit({ "old.ts": old }, "a");
+  const oid = repo.git("rev-parse", "HEAD:old.ts");
+  // The names hold what git says of the blob, but git doesn't print them here. The second is in
+  // its message all the same, across a warning's end ("may not be available") and the next line.
+  const names = [`x\nfatal: could not fetch ${oid}.ts`, `available\nfatal: could not fetch ${oid}`];
+  const named = (text: string): Record<string, string> =>
+    Object.fromEntries(names.map((name) => [name, text]));
+  repo.commit(named(old), "b");
+  const c = repo.commit(named(lines("one();", "two(2);")), "c");
+  const clone = partialClone(t, repo, { hydrate: names.map((name) => `${c}:${name}`) });
+  const ctx = await contextFor(t, clone);
+  for (const name of names) {
+    const result = await step({ rev: c, path: name, line: 2 }, ctx);
+    assert.equal(reasonOf(result), "unavailable", name);
+  }
+  // Whichever git runs here: 2.43 prints that warning.
+  const message = `warning: lazy fetching disabled; some objects may not be available\nfatal: could not fetch ${oid} from promisor remote\n`;
+  const read = { rev: c, path: names[1]! };
+  assert.equal(await readFailure(message, [read], { dir: clone }), "missing");
+});
+
 void test("a missing blob from before a rename pauses as unavailable", async (t) => {
   if (skipIfGitFetchesRegardless(t)) return;
   const repo = historyRepo(t);
@@ -430,8 +478,16 @@ void test("a line past the end of a file whose name reads like git's diagnostics
   const lacked = repo.git("rev-parse", "HEAD:other.ts");
   // git's "has only 1 line" message echoes the name: an object id the clone
   // lacks, then a read-failure phrase with it ("fatal: file bad object
-  // <oid>.ts has only 1 line"). Neither is an object git failed to read.
-  const names = [`${lacked}.ts`, `bad object ${lacked}.ts`];
+  // <oid>.ts has only 1 line"). Neither is an object git failed to read. Nor is
+  // a whole diagnostic a name puts on a line of its own, after a newline or
+  // after U+2028 (which ends a line to a JavaScript regex, not to git).
+  const names = [
+    `${lacked}.ts`,
+    `bad object ${lacked}.ts`,
+    `x\nfatal: bad object ${lacked} and more`,
+    `x\u2028fatal: bad object ${lacked}`,
+    `x\u0001\nfatal: bad object ${lacked}`,
+  ];
   const c = repo.commit(
     {
       "other.ts": lines("other(1);"),
@@ -445,6 +501,10 @@ void test("a line past the end of a file whose name reads like git's diagnostics
     const result = await step({ rev: c, path: name, line: 2 }, ctx);
     assert.equal(reasonOf(result), "error", name);
   }
+  // git cuts a long message short, name and all.
+  const cut = `fatal: file x\nfatal: bad object ${lacked}`;
+  const read = { rev: c, path: names[2]! };
+  assert.equal(await readFailure(cut, [read], { dir: clone }), "error");
 });
 
 void test("a checked-out clone without its parent's trees pauses as unavailable", async (t) => {
