@@ -85,6 +85,17 @@ const renderDetails = (
   };
 };
 
+/**
+ * Waits for the opened details to take their initial focus. It lands a moment after the render;
+ * a test that focuses the picker sooner has it blurred, which closes its list for good.
+ */
+const initialFocus = (): Promise<void> =>
+  waitFor(() =>
+    expect(
+      screen.getByRole("dialog", { name: "PR details" }).contains(document.activeElement),
+    ).toBe(true),
+  );
+
 describe("PrDetailsPopover", () => {
   beforeEach(() => {
     resetUi();
@@ -883,9 +894,7 @@ describe("PrDetailsPopover", () => {
         users: [{ login: "dana", name: "Dana" }],
       });
       renderDetails({ open: true }, client);
-      await act(async () => {
-        await Promise.resolve();
-      });
+      await initialFocus();
 
       const reviewerPill = document.querySelector<HTMLElement>(
         "[data-details-popover] [data-reviewer-pill]",

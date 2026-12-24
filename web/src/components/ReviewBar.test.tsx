@@ -2,7 +2,7 @@ import { configure as configureTestingLibrary } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { useContext, type ReactElement } from "react";
 import type { ReviewPayload } from "@purr/api-types";
 
 import { deleteComment } from "../actions.ts";
@@ -27,7 +27,12 @@ import { editDraftKey } from "../lib/drafts.ts";
 import * as actions from "../actions.ts";
 import { ReviewBar, reviewBarRecipe } from "./ReviewBar.tsx";
 import { ReviewContext } from "../queries/review.ts";
-import { actingKey, adoptActing, installPrScope } from "../queries/acting.ts";
+import {
+  ActivePrActingContext,
+  actingKey,
+  adoptActing,
+  installPrScope,
+} from "../queries/acting.ts";
 import { ApiError } from "../api.ts";
 const acting = vi.hoisted(() => ({ login: null as string | null }));
 vi.mock("../queries/auth.ts", async (importOriginal) => ({
@@ -186,6 +191,21 @@ const withReview = (review: ReviewPayload): ReactElement => (
     <ReviewBar />
   </ReviewContext.Provider>
 );
+
+/**
+ * The drawer over the review the acting identity reads (`views`, by identity key). The app keys the
+ * review by the acting answer's revision, so the two always change in one render; a test that
+ * changes them in two steps shows one identity the other's review in between.
+ */
+const ActingReview = ({ views }: { views: Record<string, ReviewPayload> }): ReactElement | null => {
+  const key = useContext(ActivePrActingContext)?.acting?.identityKey;
+  const review = key == null ? undefined : views[key];
+  return review === undefined ? null : (
+    <div data-testid="acting" data-identity={key}>
+      {withReview(review)}
+    </div>
+  );
+};
 
 /* An edit refused while its queued comment is being posted (409 `outbox-sending`). */
 
@@ -1169,18 +1189,22 @@ describe("ReviewBar", () => {
       const forB = makeReview({
         threads: [makeThread({ comments: [makeComment({ id: "c1", viewerCanUpdate: false })] })],
       });
-      const view = renderWithData(withReview(forA), { client: queryClient });
+      const shownTo = (identityKey: string): Promise<void> =>
+        waitFor(() =>
+          expect(screen.getByTestId("acting").getAttribute("data-identity")).toBe(identityKey),
+        );
+      renderWithData(<ActingReview views={{ A: forA, B: forB }} />, { client: queryClient });
       await waitFor(() => expect(useUi.getState().draftMeta["edit|c1"]?.owner).toBe("A"));
       expect(useUi.getState().draftMeta["reply|t1"]?.owner).toBe("A");
 
       await switchTo("B");
-      await act(async () => view.rerender(withReview(forB)));
+      await shownTo("B");
       expect(useUi.getState().drafts["edit|c1"]).toBe("unsent correction");
       expect(useUi.getState().drafts["reply|t1"]).toBe("unsent reply");
 
       // Back as A, both are listed as A's unsent drafts again.
       await switchTo("A");
-      await act(async () => view.rerender(withReview(forA)));
+      await shownTo("A");
       act(() => useUi.setState({ drawerOpen: true }));
       const list = await screen.findByRole("list", { name: "Unsent draft list" });
       expect(within(list).getByText(/unsent correction/)).toBeTruthy();
