@@ -3,7 +3,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { LineHistoryEnding } from "@purr/api-types";
@@ -380,8 +380,11 @@ void test("a missing older blob of a file whose name has a newline pauses as una
   repo.commit({ [name]: lines("one();", "two();") }, "a");
   const c = repo.commit({ [name]: lines("one();", "two(2);") }, "b");
   const clone = partialClone(t, repo, { hydrate: [`${c}:${name}`] });
-  const result = await step({ rev: c, path: name, line: 2 }, await contextFor(t, clone));
-  assert.equal(reasonOf(result), "unavailable");
+  const ctx = await contextFor(t, clone);
+  assert.equal(reasonOf(await step({ rev: c, path: name, line: 2 }, ctx)), "unavailable");
+  // git's own complaint about something else, before the read that failed.
+  writeFileSync(join(clone, "objects", "info", "alternates"), "/nonexistent/objects\n");
+  assert.equal(reasonOf(await step({ rev: c, path: name, line: 2 }, ctx)), "unavailable");
 });
 
 void test("a missing blob from before a rename pauses as unavailable", async (t) => {
@@ -449,6 +452,7 @@ void test("a line past the end of a file whose name reads like git's diagnostics
     `bad object ${lacked}.ts`,
     `x\nfatal: bad object ${lacked}`,
     `x\u2028fatal: bad object ${lacked}`,
+    `x\u0001\nfatal: bad object ${lacked}`,
   ];
   const c = repo.commit(
     {
