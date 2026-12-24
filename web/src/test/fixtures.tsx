@@ -852,6 +852,7 @@ const initialUi = (): Partial<UiState> => ({
   replyTo: null,
   drafts: {},
   draftMeta: {},
+  unfinishedNotes: {},
   lineSelection: null,
   noteForm: null,
   flashLine: null,

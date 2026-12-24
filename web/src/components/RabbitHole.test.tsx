@@ -407,6 +407,7 @@ describe("RabbitHole M3+M4 UI", () => {
         body: expect.stringContaining(
           "https://github.com/octo/purr/blob/head-sha-222/src/store.ts#L3128",
         ),
+        onSaved: expect.any(Function),
       });
     });
 
@@ -427,6 +428,7 @@ describe("RabbitHole M3+M4 UI", () => {
           path: "src/store.ts",
           blobSha: "store-blob-222",
           scope: "head",
+          onSaved: expect.any(Function),
         },
       );
     });
