@@ -7383,11 +7383,11 @@ export const startServer = async ({
       view: { snapshotId: snapshot, resolution, scope: named },
       prepare: async () => {
         const session = await sessionOf();
+        // Once: the conversation keeps this session's revisions, the ones the page showed, even
+        // if another session serves the change by the time its scope is read.
         requireSnapshot(snapshot, () => session.snapshotId);
         const scopes = await prepareScopes(id, session, url, body, "POST ai/conversations");
         const scope = scopeFor(session, scopes, "body.scope");
-        // Again: the change may have moved on while its scope was read.
-        requireSnapshot(snapshot, () => session.snapshotId);
         if (resolutionOf(scope) !== resolution) throw new AiRefusedError("ai-view-changed");
         return {
           repo: { dir: session.dir, before: scope.left, after: scope.right },

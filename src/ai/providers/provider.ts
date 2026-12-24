@@ -21,7 +21,8 @@ export interface ProviderSession {
   /**
    * Asks the model. The iteration ends only once nothing of the turn runs any more, stopped or
    * not: no request, no process at work on it, no tool call to come. The next turn waits for
-   * that, so a provider bounds how long its own stopping takes. Never called while a turn runs.
+   * that, and so does quitting, but only for a second or two (`closeMs`): a provider bounds how
+   * long its own stopping takes to less. Never called while a turn runs.
    *
    * A turn that failed or was stopped may be followed by another: what of it stays in the
    * model's history is the provider's to decide, by what keeps that history valid.

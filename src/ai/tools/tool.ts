@@ -6,6 +6,8 @@ import { z } from "zod";
 export interface ToolAnswer {
   text: string;
   refused: boolean;
+  /** For the transcript instead of the model: what a result's tool checked (`ResultType`). */
+  data?: unknown;
 }
 
 export interface Tool {

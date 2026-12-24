@@ -4,7 +4,7 @@
 //
 // In memory only. A conversation keeps the revisions it started on, and goes with its owner (the
 // change's account binding, or the ownership of a local change).
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type {
   AiConversation,
@@ -33,7 +33,7 @@ import {
   type ProviderSession,
 } from "./providers/provider.ts";
 import { AiRefusedError } from "./refusal.ts";
-import { refused, type Tool } from "./tools/tool.ts";
+import { answered, refused, type Tool, type ToolAnswer } from "./tools/tool.ts";
 
 /** Who a conversation belongs to: a change, as served to one account in one binding of it. */
 export interface ConversationOwner {
@@ -100,10 +100,15 @@ export interface AiConversations {
 /** What no conversation, and all of them together, may pass. */
 export interface ConversationCeilings extends ConversationLimits {
   conversations: number;
-  /** Turns running at once. */
+  /** Turns running at once, those still being let go included. */
   running: number;
-  /** Characters of transcript held by all of them. */
+  /** What all of them hold together, counted as `chars` is. */
   totalChars: number;
+  /**
+   * Starts remembered, the latest ones: repeating one of these never pays again, even once its
+   * conversation is gone.
+   */
+  starts: number;
   /** How long closing waits for the models to let go. */
   closeMs: number;
 }
@@ -111,12 +116,14 @@ export interface ConversationCeilings extends ConversationLimits {
 const CEILINGS: ConversationCeilings = {
   steps: 100,
   ms: 15 * 60_000,
-  chars: 500_000,
+  chars: 1_000_000,
   turns: 50,
   conversations: 30,
   running: 4,
   totalChars: 10_000_000,
-  closeMs: 3000,
+  starts: 1000,
+  // Below `SHUTDOWN_GRACE_MS`, when purr exits whatever still runs.
+  closeMs: 1500,
 };
 
 /** For the reader, when the clone lost the revisions a conversation reads. */
@@ -138,7 +145,7 @@ interface Turn {
   unwatched: NodeJS.Timeout | undefined;
 }
 
-interface Conversation {
+interface ConversationState {
   id: string;
   owner: ConversationOwner;
   feature: Feature;
@@ -147,13 +154,18 @@ interface Conversation {
   dir: string;
   limits: ConversationLimits;
   provider: string;
-  session: ProviderSession;
   turns: Turn[];
   /** The turn that has not ended. */
   running: Turn | null;
   results: number;
   over: string | null;
 }
+
+interface Conversation extends ConversationState {
+  session: ProviderSession;
+}
+
+const OVER = refused("This turn is over.");
 
 /** `records` with text that came in pieces joined, under the last piece's `seq`. */
 const joined = (records: readonly AiTurnRecord[]): AiTurnRecord[] => {
@@ -172,8 +184,22 @@ const joined = (records: readonly AiTurnRecord[]): AiTurnRecord[] => {
   return out;
 };
 
-const sizeOf = (part: AiPart): number =>
-  part.kind === "text" ? part.text.length : JSON.stringify(part).length;
+/** As sent, so that a record costs something however little it says. */
+const sizeOf = (part: AiPart): number => JSON.stringify(part).length;
+
+/**
+ * An error for the log: its class, code and place. Not its words, which can hold what was sent
+ * to a provider, or its answer.
+ */
+const traceOf = (error: unknown): string => {
+  if (!(error instanceof Error)) return typeof error;
+  const code = "code" in error && typeof error.code === "string" ? error.code : "";
+  const frames = (error.stack ?? "")
+    .split("\n")
+    .filter((line) => /^ +at .*:\d+:\d+\)?$/.test(line));
+  const named = /^\w{1,50}$/.test(code) ? `${error.name} ${code}` : error.name;
+  return terminalSafeLines([named, ...frames].join("\n"));
+};
 
 const summaryOf = (conversation: Conversation): Omit<AiConversationSummary, "running"> => ({
   id: conversation.id,
@@ -193,7 +219,9 @@ export const createAiConversations = (options: {
   const ceilings = { ...CEILINGS, ...options.ceilings };
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: live conversations, the least recently used first; dropped with their owner, by `totalChars` and `conversations`, and on close
   const conversations = new Map<string, Conversation>();
-  // oxlint-disable-next-line purr/no-adhoc-state -- registry: what each start id began, dropped with its conversation
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: conversations with a turn, each until its model let go, even once dropped
+  const busy = new Set<ConversationState>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: what each start id began, the oldest first; bounded by `starts`
   const starts = new Map<string, { asked: string; started: Promise<AiStarted> | AiStarted }>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: turns and closing sessions, each until it settles
   const work = new Set<Promise<void>>();
@@ -204,14 +232,38 @@ export const createAiConversations = (options: {
     void task.finally(() => work.delete(task));
   };
 
-  /** Adds `part` to the running turn, unless that takes it past what it may hold. */
-  const emit = (conversation: Conversation, turn: Turn, part: AiPart): void => {
-    if (!standing(conversation) || turn.state !== "running") return;
-    turn.chars += sizeOf(part);
-    if (turn.chars > conversation.limits.chars) {
-      return limit(turn, "The answer got too long, so it was stopped.");
+  /** Every conversation that takes up memory or reads a clone, the least recently used first. */
+  const all = (): Set<ConversationState> => new Set([...conversations.values(), ...busy]);
+
+  const held = (): number => {
+    let total = 0;
+    for (const { turns } of all()) for (const { chars } of turns) total += chars;
+    return total;
+  };
+
+  /** Drops the conversation used longest ago that has no turn, besides `keep`; false for none. */
+  const dropIdle = (keep?: ConversationState): boolean => {
+    const idle = [...conversations.values()].find((one) => one.running === null && one !== keep);
+    if (idle !== undefined) drop(idle);
+    return idle !== undefined;
+  };
+
+  /**
+   * Adds `part` to the running turn, unless that takes it, or all of them together, past what may
+   * be held. False when the reader never gets it.
+   */
+  const emit = (conversation: ConversationState, turn: Turn, part: AiPart): boolean => {
+    if (!standing(conversation) || turn.state !== "running") return false;
+    const size = sizeOf(part);
+    let room = turn.chars + size <= conversation.limits.chars;
+    while (room && held() + size > ceilings.totalChars) room = dropIdle();
+    if (!room) {
+      limit(turn, "The answer got too long, so it was stopped.");
+      return false;
     }
+    turn.chars += size;
     push(turn, part);
+    return true;
   };
 
   const push = (turn: Turn, part: AiPart | { kind: "end"; outcome: AiOutcome }): void => {
@@ -236,7 +288,7 @@ export const createAiConversations = (options: {
   };
 
   /** Ends the running turn over `error`, and the conversation when it can go no further. */
-  const fail = (conversation: Conversation, turn: Turn, error: unknown): void => {
+  const fail = (conversation: ConversationState, turn: Turn, error: unknown): void => {
     if (!standing(conversation) || turn.state !== "running") return;
     let message = "Something went wrong while answering.";
     if (error instanceof RevisionMissingError) {
@@ -246,16 +298,16 @@ export const createAiConversations = (options: {
       message = error.message;
     }
     if (!(error instanceof RevisionMissingError)) {
-      const raw = error instanceof Error ? (error.stack ?? error.message) : String(error);
-      console.error("purr: an AI turn failed:", terminalSafeLines(raw));
+      console.error("purr: an AI turn failed:", traceOf(error));
     }
     push(turn, { kind: "error", message });
     stopTurn(turn, "failed");
   };
 
   /** Whether the conversation still has its owner; one that lost it is dropped here. */
-  const standing = (conversation: Conversation): boolean => {
-    if (!conversations.has(conversation.id)) return false;
+  const standing = ({ id }: ConversationState): boolean => {
+    const conversation = conversations.get(id);
+    if (conversation === undefined) return false;
     if (conversation.owner.stands()) return true;
     drop(conversation);
     return false;
@@ -265,15 +317,12 @@ export const createAiConversations = (options: {
     try {
       await session.close();
     } catch (error) {
-      console.error("purr: closing an AI session failed:", terminalSafeLines(String(error)));
+      console.error("purr: closing an AI session failed:", traceOf(error));
     }
   };
 
   const drop = (conversation: Conversation): void => {
     if (!conversations.delete(conversation.id)) return;
-    for (const [key, { started }] of starts) {
-      if ("conversation" in started && started.conversation === conversation.id) starts.delete(key);
-    }
     const turn = conversation.running;
     if (turn === null) return track(letGo(conversation.session));
     for (const follower of turn.followers) follower.cut();
@@ -318,6 +367,7 @@ export const createAiConversations = (options: {
     turn.followers.clear();
     conversation.running = null;
     if (!conversations.has(conversation.id)) await letGo(conversation.session);
+    busy.delete(conversation);
   };
 
   /** Takes the conversation's place for a turn, before anything is awaited, and runs it. */
@@ -340,6 +390,7 @@ export const createAiConversations = (options: {
     };
     conversation.turns.push(turn);
     conversation.running = turn;
+    busy.add(conversation);
     // The last in the map is the last used.
     conversations.delete(conversation.id);
     conversations.set(conversation.id, conversation);
@@ -352,105 +403,62 @@ export const createAiConversations = (options: {
    * which stays, or else of a new conversation.
    */
   const makeRoom = (replying?: Conversation): void => {
-    const all = (): Conversation[] => [...conversations.values()];
-    if (all().filter(({ running }) => running !== null).length >= ceilings.running) {
-      throw new AiRefusedError("ai-busy");
-    }
+    if (busy.size >= ceilings.running) throw new AiRefusedError("ai-busy");
     const most = replying ? ceilings.conversations : ceilings.conversations - 1;
-    const held = (): number =>
-      all()
-        .flatMap(({ turns }) => turns)
-        .reduce((total, { chars }) => total + chars, 0);
     while (conversations.size > most || held() >= ceilings.totalChars) {
-      const idle = all().find((one) => one.running === null && one !== replying);
-      if (idle === undefined) throw new AiRefusedError("ai-busy");
-      drop(idle);
+      if (dropIdle(replying)) continue;
+      throw new AiRefusedError(busy.size === 0 ? "ai-turn-limit" : "ai-busy");
     }
   };
 
-  /** `tool` as the model gets it: it works only for a running turn, which counts and shows it. */
+  /**
+   * `tool` as the model gets it: it works only for a running turn, which counts and shows it, and
+   * answers only that turn. What a result's tool answers is saved in it.
+   */
   const turnTool = (
-    conversationOf: () => Conversation,
-    { tool, result }: { tool: Tool; result: boolean },
-  ): Tool => ({
-    ...tool,
-    call: async (input, signal) => {
-      const conversation = conversationOf();
-      const turn = conversation.running;
-      if (!standing(conversation) || turn?.state !== "running") {
-        return refused("This turn is over.");
-      }
-      turn.steps += 1;
-      const { steps } = conversation.limits;
-      if (turn.steps > steps) {
-        limit(turn, `The answer took more than ${String(steps)} steps, so it was stopped.`);
-        return refused("This turn is over.");
-      }
-      const id = `call-${String(turn.steps)}`;
-      const label = tool.label(input);
-      const report = (state: "running" | "done" | "failed"): void => {
-        // A result shows as itself.
-        if (!result)
-          emit(conversation, turn, { kind: "activity", id, tool: tool.name, label, state });
-      };
-      report("running");
-      try {
-        const answer = await tool.call(input, AbortSignal.any([signal, turn.stopping.signal]));
-        report(answer.refused ? "failed" : "done");
-        return answer;
-      } catch (error) {
-        report("failed");
-        // Ended here, not left to the provider: it may hand every error to the model.
-        if (!signal.aborted) fail(conversation, turn, error);
-        throw error;
-      }
-    },
-  });
-
-  const open = (
-    { owner, view }: StartRequest,
-    feature: Feature,
-    subject: unknown,
-    provider: AiProvider,
-    dir: string,
-    openSession: (
-      save: (type: ResultType, data: unknown) => string,
-      guard: (given: { tool: Tool; result: boolean }) => Tool,
-    ) => ProviderSession,
-  ): Conversation => {
-    const least = (name: keyof ConversationLimits): number =>
-      Math.min(ceilings[name], feature.limits[name] ?? ceilings[name]);
-    const save = (type: ResultType, data: unknown): string => {
+    conversation: ConversationState,
+    { tool, result }: { tool: Tool; result: ResultType | null },
+  ): Tool => {
+    const save = (turn: Turn, { type, version }: ResultType, data: unknown): ToolAnswer => {
       conversation.results += 1;
-      const id = `${type.type}-${String(conversation.results)}`;
-      const { running } = conversation;
-      if (running !== null) {
-        const { type: name, version } = type;
-        emit(conversation, running, { kind: "result", id, type: name, version, data });
-      }
-      return id;
+      const id = `${type}-${String(conversation.results)}`;
+      const saved = emit(conversation, turn, { kind: "result", id, type, version, data });
+      return saved ? answered(`Saved as ${id}.`) : OVER;
     };
-    const conversation: Conversation = {
-      id: randomUUID(),
-      owner,
-      feature,
-      subject,
-      view,
-      dir,
-      limits: {
-        steps: least("steps"),
-        ms: least("ms"),
-        chars: least("chars"),
-        turns: least("turns"),
+    return {
+      ...tool,
+      call: async (input, signal) => {
+        const turn = conversation.running;
+        if (!standing(conversation) || turn?.state !== "running") return OVER;
+        turn.steps += 1;
+        const { steps } = conversation.limits;
+        if (turn.steps > steps) {
+          limit(turn, `The answer took more than ${String(steps)} steps, so it was stopped.`);
+          return OVER;
+        }
+        const id = `call-${String(turn.steps)}`;
+        const label = tool.label(input);
+        const report = (state: "running" | "done" | "failed"): void => {
+          // A result shows as itself.
+          if (result) return;
+          emit(conversation, turn, { kind: "activity", id, tool: tool.name, label, state });
+        };
+        report("running");
+        let answer: ToolAnswer;
+        try {
+          answer = await tool.call(input, AbortSignal.any([signal, turn.stopping.signal]));
+        } catch (error) {
+          report("failed");
+          // Ended here, not left to the provider: it may hand every error to the model.
+          if (!signal.aborted) fail(conversation, turn, error);
+          throw error;
+        }
+        if (result && !answer.refused) return save(turn, result, answer.data);
+        report(answer.refused ? "failed" : "done");
+        // The turn, or its owner, can have gone while the tool ran, whatever it made of its signal.
+        return standing(conversation) && turn.state === "running" ? answer : OVER;
       },
-      provider: provider.name,
-      session: openSession(save, (given) => turnTool(() => conversation, given)),
-      turns: [],
-      running: null,
-      results: 0,
-      over: null,
     };
-    return conversation;
   };
 
   const begin = async (request: StartRequest): Promise<AiStarted> => {
@@ -465,19 +473,55 @@ export const createAiConversations = (options: {
     if (closed || !request.owner.stands()) throw new AiRefusedError("ai-conversation-gone");
     makeRoom();
     const { repo } = prepared;
-    const conversation = open(request, feature, subject, provider, repo.dir, (save, guard) =>
-      provider.open({ instructions, tools: toolsOf(feature, repo, tools, save).map(guard) }),
-    );
-    return beginTurn(conversation, null, prompt);
+    const least = (name: keyof ConversationLimits): number =>
+      Math.min(ceilings[name], feature.limits[name] ?? ceilings[name]);
+    const state: ConversationState = {
+      id: randomUUID(),
+      owner: request.owner,
+      feature,
+      subject,
+      view: request.view,
+      dir: repo.dir,
+      limits: {
+        steps: least("steps"),
+        ms: least("ms"),
+        chars: least("chars"),
+        turns: least("turns"),
+      },
+      provider: provider.name,
+      turns: [],
+      running: null,
+      results: 0,
+      over: null,
+    };
+    const given = toolsOf(feature, repo, tools).map((tool) => turnTool(state, tool));
+    const session = provider.open({ instructions, tools: given });
+    return beginTurn(Object.assign(state, { session }), null, prompt);
   };
 
-  /** What start id `start` began, when it was `asked` this very thing; null when it is new. */
+  /** What start id `key` began, when it was `asked` this very thing; null when it is new. */
   const begun = (key: string, asked: string): Promise<AiStarted> | AiStarted | null => {
     const known = starts.get(key);
     if (known === undefined) return null;
     if (known.asked !== asked) throw new AiRefusedError("ai-start-reused");
-    return known.started;
+    const { started } = known;
+    if ("conversation" in started && !conversations.has(started.conversation)) {
+      throw new AiRefusedError("ai-conversation-gone");
+    }
+    return started;
   };
+
+  /** Remembers a start that was paid for, or is about to be. */
+  const remember = (key: string, asked: string, started: Promise<AiStarted> | AiStarted): void => {
+    starts.set(key, { asked, started });
+    for (const [oldest] of starts) {
+      if (starts.size <= ceilings.starts) return;
+      starts.delete(oldest);
+    }
+  };
+
+  const digest = (asked: readonly unknown[]): string =>
+    createHash("sha256").update(JSON.stringify(asked)).digest("base64");
 
   const startKey = (owner: ConversationOwner, start: string): string => `${owner.key}\0${start}`;
 
@@ -503,14 +547,14 @@ export const createAiConversations = (options: {
     start: async (request) => {
       if (closed) throw new AiRefusedError("ai-conversation-gone");
       const key = startKey(request.owner, request.start);
-      const asked = JSON.stringify([request.feature, request.subject, request.view]);
+      const asked = digest([request.feature, request.subject, request.view]);
       const known = begun(key, asked);
       if (known !== null) return known;
       const started = begin(request);
-      starts.set(key, { asked, started });
+      remember(key, asked, started);
       try {
         const answer = await started;
-        starts.set(key, { asked, started: answer });
+        remember(key, asked, answer);
         return answer;
       } catch (error) {
         // Nothing was sent, so the page may ask again with the same id.
@@ -521,7 +565,7 @@ export const createAiConversations = (options: {
     reply: (owner, id, { start, text }) => {
       const conversation = find(owner, id);
       const key = startKey(owner, start);
-      const asked = JSON.stringify([id, text]);
+      const asked = digest([id, text]);
       const known = begun(key, asked);
       // A reply's start is never pending: it begins at once.
       if (known !== null && "turn" in known) return known;
@@ -532,7 +576,7 @@ export const createAiConversations = (options: {
       }
       makeRoom(conversation);
       const started = beginTurn(conversation, text, text);
-      starts.set(key, { asked, started });
+      remember(key, asked, started);
       return started;
     },
     stop: (owner, id, turn) => stopTurn(findTurn(find(owner, id), turn), "stopped"),
@@ -573,7 +617,7 @@ export const createAiConversations = (options: {
         if (followers.delete(follower)) watch(conversation, turn);
       };
     },
-    dirs: () => new Set([...conversations.values()].map(({ dir }) => dir)),
+    dirs: () => new Set([...all()].map(({ dir }) => dir)),
     sweep,
     close: async () => {
       closed = true;
