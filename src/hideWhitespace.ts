@@ -37,6 +37,7 @@ export interface HiddenFile {
 const hideInBlock = (block: Unit[], policy: WhitespacePolicy): Unit[] | null => {
   const olds = block.filter((u) => u.row.type === "del");
   const news = block.filter((u) => u.row.type === "add");
+  if (olds.length === 0 || news.length === 0) return null;
   const textsOf = (units: Unit[]) => units.map((u) => u.row.text);
   const matches = pairBlock(
     pairingKeys(textsOf(olds), policy, "old"),

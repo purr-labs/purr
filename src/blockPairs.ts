@@ -51,4 +51,4 @@ export const isUnpairable = (key: string): boolean => key.startsWith("\n");
 
 /** The pairs of one block, in order; null when it is past `BLOCK_LIMITS`. */
 export const pairBlock = (olds: readonly string[], news: readonly string[]): Match[] | null =>
-  olds.length === 0 || news.length === 0 ? [] : matchSequences(olds, news, BLOCK_LIMITS);
+  matchSequences(olds, news, BLOCK_LIMITS);

@@ -257,6 +257,21 @@ void test("a file that would take too much work stays as git has it", () => {
   assert.equal(realign(whole, side(before), side(after), 3), whole);
 });
 
+void test("code added elsewhere in the file does not use up the work a repair may take", async (t) => {
+  const added = (k: number) => [
+    `const section${k} = ${k};`,
+    ...Array.from({ length: 2900 }, (_, i) => `const added${k}x${i} = ${i};`),
+  ];
+  const tail = [0, 1, 2, 3].map((k) => `const section${k} = ${k};`);
+  const small = commitBoth(t, file([...ROUTES_BEFORE, ...tail]), file([...ROUTES_AFTER, ...tail]));
+  const large = commitBoth(
+    t,
+    file([...ROUTES_BEFORE, ...tail]),
+    file([...ROUTES_AFTER, ...[0, 1, 2, 3].flatMap(added)]),
+  );
+  assert.equal(hiddenRows(await shown(large)), hiddenRows(await shown(small)) + 4 * 2900);
+});
+
 void test("large files are read a bounded amount at a time, and too large ones not at all", async (t) => {
   // One line no row shows makes each side 1.9 MB; the last file's is over the limit.
   const big = (bytes: number) => `// ${"x".repeat(bytes)}`;
@@ -358,7 +373,7 @@ void test("a repaired diff is a valid diff of both files, at any context", async
       const where = `${path} at ${context}`;
       if (!isDeepStrictEqual(plain, fixed)) {
         if (context === 3) repairedFiles += 1;
-        assert.ok(hiddenRows(plain) - hiddenRows(fixed) >= MIN_GAIN, where);
+        assert.ok(hiddenRows(plain) - hiddenRows(fixed) >= 2 * MIN_GAIN, where);
       }
       assert.deepEqual(changed(fixed).toSorted(), rowsAt3.get(path), where);
       const oldLines = git.blobLineArray(before[path]!);

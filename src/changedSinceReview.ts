@@ -683,31 +683,6 @@ const compute = async (
     return lines === null ? null : twinsIn(lines, n);
   };
 
-  /**
-   * Whether a line of `H` was added since `reviewed`, whichever of two equal
-   * places a diff puts an insertion in. True for every line when git can't say.
-   */
-  const arrivedSince = async (
-    reviewed: string,
-    H: string,
-    maps: ReturnType<typeof lineMaps>,
-  ): Promise<(line: number) => boolean> => {
-    if (reviewed === ABSENT_BLOB) return () => true;
-    const map = maps.now(reviewed, H) ?? (await maps.get(reviewed, H));
-    const lines = map.status === "mapped" ? await linesOf(H) : null;
-    if (map.status !== "mapped" || lines === null) return () => true;
-    const at = (n: number): string | undefined => lines[n - 1];
-    const ranges = map.hunks.flatMap(({ fromCount, toStart, toCount }): [number, number][] => {
-      if (toCount === 0) return [];
-      let [start, end] = [toStart, toStart + toCount - 1];
-      if (fromCount > 0) return [[start, end]];
-      while (start > 1 && at(start - 1) === at(start - 1 + toCount)) start -= 1;
-      while (end < lines.length && at(end + 1) === at(end + 1 - toCount)) end += 1;
-      return [[start, end]];
-    });
-    return (line) => ranges.some(([start, end]) => line >= start && line <= end);
-  };
-
   // Pass 1 (§5.4 step 1): per incarnation, the reviewed lines head took
   // away, and the reviewed deletions head lacks that the base may have
   // rewritten.
@@ -755,17 +730,9 @@ const compute = async (
         } else {
           const map = maps.now(m.oldBlob, H) ?? (await maps.get(m.oldBlob, H));
           if (map.status !== "absent") {
-            const present: [line: number, mapped: number][] = [];
-            walkRange(map.hunks, m.oldRange, (line, mapped) => present.push([line, mapped]));
-            // A line the reviewed post-image already had is not the deleted one
-            // back: git's map and the diff reviewed may pair the lines of one
-            // file differently.
-            const isBack =
-              present.length > 0 ? await arrivedSince(m.newBlob, H, maps) : () => false;
-            for (const [line, mapped] of present) {
-              if (isBack(mapped))
-                items.push({ kind: "undone", mark: m, rank, line, now: [mapped] });
-            }
+            walkRange(map.hunks, m.oldRange, (line, mapped) => {
+              items.push({ kind: "undone", mark: m, rank, line, now: [mapped] });
+            });
             unmapped = unmappedIntervals(map.hunks, m.oldRange);
           }
         }

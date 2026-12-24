@@ -9,14 +9,17 @@
  * unchanged line (hideWhitespace.ts), cannot recover.
  *
  * The repair keeps git's matches that identify something: a line with a word
- * in it whose text, whitespace aside, occurs once on each side of the file, or
- * once between two such lines. Between them it aligns the lines again ignoring
- * whitespace, and takes the result only where the reader gets at least
- * `MIN_GAIN` fewer changed lines with whitespace hidden. Every other region,
- * and so nearly every file, stays exactly as git has it.
+ * in it whose text, whitespace aside, occurs once on each side of the file, or a
+ * line of `SAYS_ENOUGH` words that occurs once between two of git's
+ * identifying matches. Between them it aligns the lines again ignoring
+ * whitespace, and takes the result only where at least `MIN_GAIN` more lines
+ * read as unchanged with whitespace hidden, each a removed and an added row
+ * fewer. Every other region, and so nearly every file, stays exactly as git
+ * has it.
  *
  * What this does not promise: when a long run of code moves past a line that
- * identifies nothing (`}`, `x();`), the run is what stays in place.
+ * identifies nothing (`}`, or the `run() {` of one class of several), the run
+ * is what stays in place.
  *
  * The result is an ordinary diff: a context row is byte-identical on both
  * sides, and a re-indented line is a deletion and an addition.
@@ -29,13 +32,14 @@ import type { Match } from "@purr/diff";
 import { BLOCK_LIMITS, isUnpairable, pairBlock, pairingKeys } from "./blockPairs.ts";
 import { countRows, isChange, recut, unitsOf, type Unit } from "./diffHunks.ts";
 
-/** How many more lines a region's new alignment must keep to replace git's. */
+/** How many more lines a region's new alignment must pair, by the hidden view, to replace git's. */
 export const MIN_GAIN = 10;
 
 /**
- * The work one file may take, in the matcher's `D × (n + m)` steps. Fixed, so
- * a file's rows never depend on its neighbours or on the request; a file past
- * it stays as git has it.
+ * The work one file may take in each of the two steps, `mayRealign` and
+ * `realign`, in the matcher's `D × (n + m)` steps. Fixed, so a file's rows
+ * never depend on its neighbours or on the request; a file past it stays as
+ * git has it.
  */
 const MAX_WORK = 24_000_000;
 /** What reading one line of a region costs in those steps. */
@@ -80,6 +84,8 @@ const meter = () => {
   return {
     read: (lines: number): void => spend(lines * LINE_WORK),
     pair: (olds: readonly string[], news: readonly string[]): Match[] => {
+      // Nothing to match, and nothing spent: a file may add any amount of code.
+      if (olds.length === 0 || news.length === 0) return [];
       const size = olds.length + news.length;
       const pairs = pairBlock(olds, news);
       const edits = pairs ? size - 2 * pairs.length : BLOCK_LIMITS.maxEdits;
