@@ -1,0 +1,203 @@
+// The model's read-only view of a change: the files of its two revisions, read from git objects.
+// There is no checkout, and the repository and revisions are fixed here, never taken from the
+// model. Every answer is bounded and says when it was cut.
+import { z } from "zod";
+
+import {
+  BlobRangeTooLargeError,
+  blobLinesInRange,
+  GrepError,
+  grepRecordsAtRev,
+  listDirectory,
+  requireRevision,
+  viewableBlobAt,
+} from "../../git.ts";
+import { answered, defineTool, refused, type Tool } from "./tool.ts";
+
+/** The clone and the two revisions (each a commit or a tree) the tools read. */
+export interface RepoSides {
+  dir: string;
+  before: string;
+  after: string;
+}
+
+/** The most lines one `read_file` answers. */
+const MAX_READ_LINES = 2000;
+/** The most characters of one line `read_file` answers. */
+const MAX_LINE_CHARS = 2000;
+/** The most characters of lines one answer holds. */
+const MAX_ANSWER_CHARS = 60_000;
+const MAX_MATCHES = 200;
+/** The most bytes of one matching line `grep` answers. */
+const MAX_MATCH_BYTES = 500;
+const MAX_ENTRIES = 1000;
+
+const LINE_CUT = "[line cut]";
+
+const side = z
+  .enum(["before", "after"])
+  .describe("The version to read: before the change, or after it.");
+
+/** A path from the repository's root, as git prints it; `""` is the root. */
+const directoryPath = z.string().transform((raw, context) => {
+  const path = raw.replace(/^(?:\.\/+)+/, "").replace(/\/+$/, "");
+  if (!raw.startsWith("/") && (path === "" || path === ".")) return "";
+  const wrong =
+    raw.startsWith("/") ||
+    raw.includes("\0") ||
+    path.split("/").some((name) => name === "" || name === "." || name === "..");
+  if (!wrong) return path;
+  context.addIssue({
+    code: "custom",
+    message: "Give a path from the repository's root, without . or .. in it.",
+  });
+  return z.NEVER;
+});
+
+const filePath = directoryPath.refine((path) => path !== "", "Give a file's path.");
+
+/** `lines` up to the answer's size limit, and how many of them that is. */
+const fit = (lines: readonly string[]): string[] => {
+  let size = 0;
+  const end = lines.findIndex((line) => (size += line.length + 1) > MAX_ANSWER_CHARS);
+  return end === -1 ? [...lines] : lines.slice(0, end);
+};
+
+const readFile = (repo: RepoSides): Tool =>
+  defineTool({
+    name: "read_file",
+    description:
+      `Read a file of the repository, each line after its number and a tab. ` +
+      `Answers up to ${String(MAX_READ_LINES)} lines; use from and to for another part.`,
+    input: z.strictObject({
+      side,
+      path: filePath.describe("The file's path from the repository's root."),
+      from: z.int().min(1).optional().describe("The first line, from 1."),
+      to: z.int().min(1).optional().describe("The last line, included."),
+    }),
+    run: async ({ side: at, path, from = 1, to = Number.MAX_SAFE_INTEGER }, signal) => {
+      if (to < from) return refused("`to` is before `from`.");
+      const rev = repo[at];
+      const blob = await viewableBlobAt(rev, path, repo.dir);
+      if (blob === null) {
+        // Also what tells a revision that is gone from a path that isn't in it.
+        const listed = await listDirectory(rev, path, { dir: repo.dir, maxEntries: 0, signal });
+        return refused(
+          listed ? `${path} is a directory. Use list_dir.` : `No file ${path} on the ${at} side.`,
+        );
+      }
+      const last = Math.min(to, from + MAX_READ_LINES - 1);
+      let lines: string[];
+      try {
+        // One line further, to know whether there is more.
+        lines = await blobLinesInRange(blob.oid, from, last + 1, repo.dir, signal);
+      } catch (error) {
+        if (!(error instanceof BlobRangeTooLargeError)) throw error;
+        return refused(`These lines of ${path} are too long to read.`);
+      }
+      if (lines.some((line) => line.includes("\0"))) return refused(`${path} is a binary file.`);
+      if (lines.length === 0) {
+        return answered(
+          from === 1 ? "[The file is empty.]" : `[The file ends before line ${String(from)}.]`,
+        );
+      }
+      const shown = fit(
+        lines.slice(0, last - from + 1).map((line, index) => {
+          const text =
+            line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}${LINE_CUT}` : line;
+          return `${String(from + index)}\t${text}`;
+        }),
+      );
+      if (shown.length < lines.length) {
+        shown.push(`[More lines follow. Read on from line ${String(from + shown.length)}.]`);
+      }
+      return answered(shown.join("\n"));
+    },
+  });
+
+const grep = (repo: RepoSides): Tool =>
+  defineTool({
+    name: "grep",
+    description:
+      `Find the lines of the repository's text files that contain a string, as path:line:text. ` +
+      `The string is matched as it is, not as a regular expression. ` +
+      `Answers up to ${String(MAX_MATCHES)} lines.`,
+    input: z.strictObject({
+      side,
+      pattern: z
+        .string()
+        .min(1)
+        .regex(/^[^\n\0]*$/, "Search for one line of text.")
+        .describe("The text to find, on one line."),
+      paths: z
+        .array(filePath)
+        .max(50)
+        .optional()
+        .describe("Search only these files and directories."),
+      ignoreCase: z.boolean().optional().describe("Match upper and lower case alike."),
+    }),
+    run: async ({ side: at, pattern, paths, ignoreCase = false }, signal) => {
+      const rev = repo[at];
+      const matches: string[] = [];
+      let more = false;
+      try {
+        const found = grepRecordsAtRev(rev, ["-e", pattern], {
+          dir: repo.dir,
+          ignoreCase,
+          maxTextBytes: MAX_MATCH_BYTES,
+          signal,
+          ...(paths ? { paths } : {}),
+        });
+        for await (const { path, line, text, cut } of found) {
+          if (matches.length === MAX_MATCHES) {
+            more = true;
+            break;
+          }
+          matches.push(`${path}:${String(line)}:${text}${cut ? LINE_CUT : ""}`);
+        }
+      } catch (error) {
+        if (error instanceof GrepError) await requireRevision(rev, repo.dir);
+        throw error;
+      }
+      if (matches.length === 0) return answered("No matches.");
+      const shown = fit(matches);
+      if (more || shown.length < matches.length) {
+        shown.push("[More lines match. Narrow the pattern or the paths.]");
+      }
+      return answered(shown.join("\n"));
+    },
+  });
+
+const listDir = (repo: RepoSides): Tool =>
+  defineTool({
+    name: "list_dir",
+    description:
+      `List one directory of the repository; a name ending in / is a directory. ` +
+      `Answers up to ${String(MAX_ENTRIES)} entries.`,
+    input: z.strictObject({
+      side,
+      path: directoryPath
+        .optional()
+        .describe("The directory's path from the repository's root, which is the default."),
+    }),
+    run: async ({ side: at, path = "" }, signal) => {
+      const listed = await listDirectory(repo[at], path, {
+        dir: repo.dir,
+        maxEntries: MAX_ENTRIES,
+        signal,
+      });
+      if (listed === null) return refused(`No directory ${path} on the ${at} side.`);
+      if (listed.entries.length === 0) return answered("[The directory is empty.]");
+      const shown = fit(
+        listed.entries.map(({ name, kind }) => {
+          if (kind === "directory") return `${name}/`;
+          return kind === "file" ? name : `${name} (${kind})`;
+        }),
+      );
+      if (listed.cut || shown.length < listed.entries.length) shown.push("[More entries follow.]");
+      return answered(shown.join("\n"));
+    },
+  });
+
+/** The tools that read `repo`, for one conversation. */
+export const repoTools = (repo: RepoSides): Tool[] => [readFile(repo), grep(repo), listDir(repo)];
