@@ -1,12 +1,13 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { css, cva } from "styled-system/css";
 
-import { highlightsPaint, type MatchRanges } from "../lib/conversationFind.ts";
+import type { MatchRanges } from "../lib/conversationFind.ts";
 
-// What a CSS highlight can't draw over found text: the current match's outline and, where
-// highlights can't paint, a mark on every match. The layer is a zero-height sibling right after
-// the searched root in the same scroller, so the boxes scroll with the text and a watcher of the
-// root's DOM never sees them. Positions are written to the boxes, never held in React state.
+// The marks on found text, and the current match's outline, drawn over text whose DOM must not
+// change. Not CSS custom highlights: macOS WebKit (the desktop app) mispaints them. The layer is
+// a zero-height sibling right after the searched root in the same scroller, so the boxes scroll
+// with the text and a watcher of the root's DOM never sees them. Positions are written to the
+// boxes, never held in React state.
 
 const layerClass = css({
   position: "relative",
@@ -22,10 +23,12 @@ const boxRecipe = cva({
   variants: {
     kind: {
       match: {
-        // Over the text, so translucent where the highlight is an opaque fill under it.
-        background: "[color-mix(in srgb, {colors.accent} 19%, transparent)]",
-        boxShadow: "[inset 0 -1px 0 {colors.accent}]",
+        // Translucent: a blend mode would keep the opaque fill off the glyphs, but WebKitGTK
+        // doesn't blend inside a scroller, and there the fill hides the text.
+        background: "find.matchTint",
+        boxShadow: "[inset 0 -2px 0 {colors.accent}]",
       },
+      // Over the match's own box. No `find.current` fill: that one needs the text recoloured.
       current: {
         outlineWidth: "1px",
         outlineStyle: "solid",
@@ -111,7 +114,6 @@ const createMarks = (
   layer: HTMLElement,
   root: Element,
 ): { show: (ranges: MatchRanges) => void; dispose: () => void } => {
-  const drawAll = !highlightsPaint();
   let shown: MatchRanges = { all: [], current: null };
   let matches: Mark[] = [];
   let current: Mark[] = [];
@@ -192,7 +194,7 @@ const createMarks = (
     show: (next) => {
       if (next.all !== shown.all) {
         observeSizes();
-        if (drawAll) matches = replace(matches, "match", next.all);
+        matches = replace(matches, "match", next.all);
       }
       if (next.current !== shown.current) {
         current = replace(current, "current", next.current ? [next.current] : []);
@@ -210,7 +212,7 @@ const createMarks = (
 };
 
 /**
- * The marks on found text that highlights can't paint. Render it right after `root`, inside the
+ * The marks on found text. Render it right after `root`, inside the
  * same scroller. With no ranges it renders and watches nothing.
  */
 export const MatchOverlay = ({

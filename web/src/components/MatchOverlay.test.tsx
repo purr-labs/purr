@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { act, render, type RenderResult } from "@testing-library/react";
 import type { ReactNode } from "react";
 
@@ -8,6 +8,7 @@ import { MatchOverlay } from "./MatchOverlay.tsx";
 const NONE: MatchRanges = { all: [], current: null };
 
 let resized: (() => void) | null = null;
+let readRects: MockInstance<(this: Range) => DOMRectList>;
 /** Each range's client rects; jsdom has no layout. */
 const rects = new Map<Range, DOMRect[]>();
 
@@ -43,14 +44,10 @@ const placeOf = (box: HTMLElement | undefined): string[] => [
   box?.style.width ?? "",
 ];
 
-const withHighlights = (): void => {
-  vi.stubGlobal("Highlight", Set);
-  vi.stubGlobal("CSS", { highlights: new Map() });
-  vi.spyOn(navigator, "vendor", "get").mockReturnValue("Google Inc.");
-};
-
 beforeEach(() => {
-  vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
+  readRects = vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (
+    this: Range,
+  ) {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- read by iterating
     return (rects.get(this) ?? []) as unknown as DOMRectList;
   });
@@ -76,28 +73,91 @@ afterEach(() => {
 });
 
 describe("MatchOverlay", () => {
-  it("outlines only the current match where highlights paint the rest", async () => {
-    withHighlights();
-    const [a, b] = [range(new DOMRect(0, 0, 10, 10)), range(new DOMRect(20, 30, 40, 10))];
-    const view = render(<Pane ranges={{ all: [a, b], current: b }} />);
-    await nextFrame();
-    expect(boxes(view, "match")).toHaveLength(0);
-    expect(boxes(view, "current").map(placeOf)).toEqual([["translate(20px, 30px)", "40px"]]);
-  });
-
-  it("marks every match itself without highlights, the current one differently", async () => {
+  it("marks every match, and outlines the current one in a box of its own", async () => {
     const [a, b] = [range(new DOMRect(0, 0, 10, 10)), range(new DOMRect(20, 30, 40, 10))];
     const all = [a, b];
     const view = render(<Pane ranges={{ all, current: a }} />);
     await nextFrame();
     const drawn = boxes(view, "match");
-    expect(drawn).toHaveLength(2);
-    expect(boxes(view, "current")).toHaveLength(1);
+    expect(drawn.map(placeOf)).toEqual([
+      ["translate(0px, 0px)", "10px"],
+      ["translate(20px, 30px)", "40px"],
+    ]);
+    expect(boxes(view, "current").map(placeOf)).toEqual([["translate(0px, 0px)", "10px"]]);
     expect(boxes(view, "current")[0]!.className).not.toBe(drawn[0]!.className);
     view.rerender(<Pane ranges={{ all, current: b }} />);
     await nextFrame();
+    // A step moves the outline and leaves the other marks alone.
     expect(boxes(view, "match")).toEqual(drawn);
     expect(boxes(view, "current").map(placeOf)).toEqual([["translate(20px, 30px)", "40px"]]);
+  });
+
+  it("draws for two roots at once, and unmounting one leaves the other", async () => {
+    const [a, b] = [range(new DOMRect(0, 0, 10, 10)), range(new DOMRect(20, 30, 40, 10))];
+    const other: { current: HTMLDivElement | null } = { current: null };
+    const Two = ({ first }: { first: boolean }): ReactNode => (
+      <>
+        {first && <Pane ranges={{ all: [a], current: a }} />}
+        <div ref={other}>text</div>
+        <MatchOverlay root={other} ranges={two} />
+      </>
+    );
+    const two: MatchRanges = { all: [b], current: b };
+    const view = render(<Two first />);
+    await nextFrame();
+    expect(boxes(view, "match").map(placeOf)).toEqual([
+      ["translate(0px, 0px)", "10px"],
+      ["translate(20px, 30px)", "40px"],
+    ]);
+    expect(boxes(view, "current")).toHaveLength(2);
+    view.rerender(<Two first={false} />);
+    await nextFrame();
+    for (const kind of ["match", "current"] as const) {
+      expect(boxes(view, kind).map(placeOf)).toEqual([["translate(20px, 30px)", "40px"]]);
+    }
+  });
+
+  it("places thousands of matches in one read pass and one write pass, and a sideways scroll only its own", async () => {
+    const log: string[] = [];
+    const view = render(<Pane ranges={NONE} />);
+    const pre = view.container.querySelector("pre")!;
+    const inside = Array.from({ length: 3 }, () => range(new DOMRect(0, 0, 10, 10)));
+    for (const made of inside) made.selectNodeContents(pre.firstChild!);
+    const outside = Array.from({ length: 3_000 }, () => range(new DOMRect(0, 50, 10, 10)));
+    vi.spyOn(pre, "clientWidth", "get").mockReturnValue(100);
+    vi.spyOn(pre, "clientHeight", "get").mockReturnValue(100);
+    readRects.mockImplementation(function (this: Range) {
+      log.push("read");
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- read by iterating
+      return rects.get(this) as unknown as DOMRectList;
+    });
+    const style = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "style")!;
+    vi.spyOn(HTMLElement.prototype, "style", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      log.push("write");
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the real getter's answer
+      return style.get!.call(this) as CSSStyleDeclaration;
+    });
+    /** The log with its runs collapsed: three boxes are `["read 3", "write 9"]` (three styles each). */
+    const passes = (): string[] => {
+      const runs: [string, number][] = [];
+      for (const entry of log.splice(0)) {
+        const last = runs.at(-1);
+        if (last?.[0] === entry) last[1]++;
+        else runs.push([entry, 1]);
+      }
+      return runs.map(([entry, count]) => `${entry} ${count}`);
+    };
+
+    view.rerender(<Pane ranges={{ all: [...inside, ...outside], current: null }} />);
+    log.length = 0; // React's own write to the pane's style.
+    await nextFrame();
+    expect(passes()).toEqual(["read 3003", `write ${3003 * 3}`]);
+    // Many scroll events in a frame are one placing.
+    for (let i = 0; i < 5; i++) pre.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(passes()).toEqual(["read 3", "write 9"]);
   });
 
   it("draws one box per line, however many elements the match crosses", async () => {

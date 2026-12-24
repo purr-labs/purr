@@ -1180,19 +1180,6 @@ mark.find-current * {
   color: var(--text);
 }
 
-/* The same marks over text whose DOM must not change (lib/conversationFind.ts). A highlight
-   can't draw an outline: the current match's is MatchOverlay's. */
-::highlight(purr-conversation-find) {
-  background-color: var(--find-match-bg);
-  text-decoration: underline solid var(--accent);
-}
-
-::highlight(purr-conversation-find-current) {
-  background-color: var(--find-current-bg);
-  text-decoration: underline solid var(--accent);
-  color: var(--text);
-}
-
 .diff .diff-document {
   padding-bottom: var(--find-tail, 0px);
 }

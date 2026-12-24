@@ -1,7 +1,7 @@
 // Find in the Conversation pane: matches in the text as displayed, across bold, links and
 // inline code, within one block at a time. The code find (findController.ts) reads diff rows
 // it holds as data; a rendered conversation has no such rows, so this one reads the DOM, and
-// never writes to it: marks are painted over the text (`paintMatches`, `MatchOverlay`).
+// never writes to it: `MatchOverlay` draws the marks over the text.
 //
 // While the bar is closed nothing here watches, reads or listens.
 import type { MatchSpan } from "@purr/search-query";
@@ -161,44 +161,6 @@ export const displayedBlocks = (root: Element, item?: string): DisplayedBlock[] 
     readItem(element, element.getAttribute("data-conversation-item") ?? "", blocks);
   }
   return blocks;
-};
-
-/* ------------------------------------------------------------------ painting */
-
-/**
- * Whether highlights can paint the matches; where not, `MatchOverlay` draws every one. WebKit
- * has the API, but on macOS (the desktop app) it paints stray boxes over other text, which is
- * why occurrences of the selection are not highlights either.
- */
-export const highlightsPaint = (): boolean =>
-  typeof Highlight !== "undefined" &&
-  typeof CSS !== "undefined" &&
-  CSS.highlights !== undefined &&
-  !navigator.vendor.startsWith("Apple");
-
-/** Paints ranges under a name, several names at once; returns the undo. */
-export const paintMatches = (
-  name: string,
-  all: readonly Range[],
-  current: Range | null,
-): (() => void) => {
-  if (!highlightsPaint()) return () => {};
-  const paint = (key: string, ranges: readonly Range[], priority: number): (() => void) => {
-    const highlight = new Highlight();
-    for (const range of ranges) highlight.add(range);
-    highlight.priority = priority;
-    CSS.highlights.set(key, highlight);
-    // A later paint under the same name is not this one's to undo.
-    return () => {
-      if (CSS.highlights.get(key) === highlight) CSS.highlights.delete(key);
-    };
-  };
-  const undoAll = paint(name, all, 0);
-  const undoCurrent = paint(`${name}-current`, current ? [current] : [], 1);
-  return () => {
-    undoAll();
-    undoCurrent();
-  };
 };
 
 /* ---------------------------------------------------------------- controller */
@@ -370,19 +332,10 @@ export const createConversationFind = (): ConversationFind => {
   let run: AbortController | null = null;
   /** A query was typed and its answer hasn't taken the reader to a match yet. */
   let goToFirst = false;
-  let unpaint = (): void => {};
 
   const publish = (patch: Partial<ConversationFindSnapshot>, nextRanges = ranges): void => {
     snapshot = { ...snapshot, ...patch };
-    if (nextRanges !== ranges) {
-      ranges = nextRanges;
-      const undo = unpaint;
-      unpaint =
-        ranges === NO_RANGES
-          ? () => {}
-          : paintMatches("purr-conversation-find", ranges.all, ranges.current);
-      undo();
-    }
+    ranges = nextRanges;
     listeners.forEach((listener) => listener());
   };
 
