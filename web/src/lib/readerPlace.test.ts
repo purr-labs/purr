@@ -282,7 +282,73 @@ describe("readerPlace", () => {
       ],
       placed,
     );
-    expect(state).toEqual(INITIAL_PLACE);
+    expect(state).toEqual({ ...INITIAL_PLACE, cancellations: 1 });
+  });
+
+  it("a viewport that changed height aligns during a session, and is nobody's business outside one", () => {
+    const held = run(
+      [
+        [{ kind: "extend", windowMs: 600 }, 0],
+        [{ kind: "viewport-resized" }, 100],
+      ],
+      placed,
+    );
+    expect(held.commands).toEqual(["none", "align"]);
+    expect(run([[{ kind: "viewport-resized" }, 0]], placed).commands).toEqual(["none"]);
+  });
+});
+
+describe("cancellations", () => {
+  const cancelling: PlaceEvent[] = [
+    { kind: "gesture" },
+    { kind: "release" },
+    { kind: "navigate" },
+    { kind: "restore-begin", windowMs: 1000 },
+  ];
+
+  it("rise with whatever takes the reader's place away, with or without a session", () => {
+    for (const event of cancelling) {
+      expect(run([[event, 0]], placed).state.cancellations, event.kind).toBe(1);
+      const live = run(
+        [
+          [{ kind: "extend", windowMs: 600 }, 0],
+          [event, 10],
+        ],
+        placed,
+      );
+      expect(live.state.cancellations, event.kind).toBe(1);
+    }
+  });
+
+  it("rise with a scroll that ends a session, not with one outside a session or the browser's clamp", () => {
+    const scrolled = (scroll: PlaceEvent, at: number): number =>
+      run(
+        [
+          [{ kind: "extend", windowMs: 600 }, 0],
+          [scroll, at],
+        ],
+        placed,
+      ).state.cancellations;
+    expect(scrolled({ kind: "scroll", scrollTop: 900 }, 100)).toBe(1);
+    expect(scrolled({ kind: "scroll", scrollTop: 900 }, 5000)).toBe(0);
+    expect(scrolled({ kind: "scroll", scrollTop: 900, clamped: true }, 100)).toBe(0);
+  });
+
+  it("never fall, whatever follows, and don't rise when a session runs out", () => {
+    const { state } = run(
+      [
+        [{ kind: "gesture" }, 0],
+        [{ kind: "navigate" }, 10],
+        [{ kind: "captured" }, 20],
+        [{ kind: "restore-begin", windowMs: 1000 }, 30],
+        [{ kind: "gesture" }, 40],
+        [{ kind: "extend", windowMs: 600 }, 50],
+        [{ kind: "tick" }, 5000],
+      ],
+      placed,
+    );
+    expect(state.cancellations).toBe(4);
+    expect(state.session).toBeNull();
   });
 });
 

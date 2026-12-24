@@ -2,8 +2,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { css, cva } from "styled-system/css";
 
 import { DockCoveredContext } from "../lib/dockCovered.ts";
-import { selectSearchOpen } from "../lib/searchTabs.ts";
-import { effectiveRabbitHolePlacement, useUi, type UiState } from "../store.ts";
+import { dockOccupant, traceDocked, useUi } from "../store.ts";
 import { SearchPanel } from "./SearchPanel.tsx";
 
 export { DockCoveredContext };
@@ -24,15 +23,6 @@ const traceSlotRecipe = cva({
 });
 
 const dockClass = css({ position: "relative", flexShrink: "0", minWidth: "[0]" });
-
-const traceDocked = (s: UiState): boolean =>
-  s.rabbitHole !== null &&
-  effectiveRabbitHolePlacement(s.rabbitHolePlacement, s.pr !== null, s.activeCommit !== null) ===
-    "dock";
-
-/** Which occupant shows. The only place that decides. */
-export const dockOccupant = (s: UiState): "search" | "rabbit" | null =>
-  selectSearchOpen(s) ? "search" : traceDocked(s) ? "rabbit" : null;
 
 /**
  * The one slot below the diff, shared by search and a docked trace. Search shows over the trace,

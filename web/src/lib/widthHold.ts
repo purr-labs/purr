@@ -7,9 +7,15 @@
 
 import { useEffect, useMemo, type RefObject } from "react";
 
-import { INITIAL_PLACE, isPaneScrollKey, step, type PlaceEvent } from "./readerPlace.ts";
+import {
+  INITIAL_PLACE,
+  LAYOUT_CORRECTION_MS,
+  isPaneScrollKey,
+  step,
+  type PlaceEvent,
+} from "./readerPlace.ts";
 import { captureTextAnchor, holdsText, textAnchorDrift, type TextAnchor } from "./textAnchor.ts";
-import { LAYOUT_CORRECTION_MS, now as monotonicNow } from "./useReaderPlace.ts";
+import { now as monotonicNow } from "./useReaderPlace.ts";
 
 /** A held character this close to its place has not moved (scroll positions round to half a pixel). */
 const KEPT_PX = 0.5;

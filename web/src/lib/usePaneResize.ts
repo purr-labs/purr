@@ -97,6 +97,11 @@ export interface UsePaneResizeOptions {
    */
   direction?: "forward" | "reverse";
   /**
+   * Called once before a resize changes anything: on pointer-down, on a key
+   * that resizes, and on the double-click reset.
+   */
+  onStart?: () => void;
+  /**
    * Applies a MID-DRAG value straight to the DOM, bypassing React entirely.
    *
    * A drag used to call `setValue` on every `pointermove`, which re-rendered
@@ -161,6 +166,7 @@ export const usePaneResize = ({
   fromPointer,
   step = 16,
   direction = "forward",
+  onStart,
   onLive,
 }: UsePaneResizeOptions): UsePaneResizeResult => {
   const [value, setValue] = useState(() => clampStored(stored, defaultValue, min, max));
@@ -185,10 +191,12 @@ export const usePaneResize = ({
     [clamp],
   );
 
-  // `onLive`, `persist` and `fromPointer` are read through refs so callers can
+  // `onStart`, `onLive`, `persist` and `fromPointer` are read through refs so callers can
   // keep passing inline closures (App.tsx does) without that making the drag's
   // own listeners stale — they are installed once per drag, not per render —
   // and without it forcing a new `handleProps` object on every render.
+  const startRef = useRef(onStart);
+  startRef.current = onStart;
   const liveRef = useRef(onLive);
   liveRef.current = onLive;
   const persistRef = useRef(persist);
@@ -224,6 +232,7 @@ export const usePaneResize = ({
       const target = targetRef.current;
       if (!target) return;
       event.preventDefault();
+      startRef.current?.();
       // Not implemented in jsdom (the test environment) — real browsers
       // always have it, but the drag still works fine without it either way.
       event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -296,6 +305,7 @@ export const usePaneResize = ({
   );
 
   const onDoubleClick = useCallback((): void => {
+    startRef.current?.();
     const next = request(defaultValue);
     liveRef.current?.(next);
     persistRef.current(next);
@@ -317,6 +327,7 @@ export const usePaneResize = ({
       else if (event.key === "End") next = max;
       if (next === null) return;
       event.preventDefault();
+      startRef.current?.();
       const applied = request(next);
       // Keep the imperatively-written property in step with the committed value:
       // a drag leaves the live var set, and a keyboard nudge straight afterwards

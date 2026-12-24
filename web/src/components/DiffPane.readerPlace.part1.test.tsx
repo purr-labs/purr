@@ -10,6 +10,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 
 import { diffKey, highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { holdPanes } from "../lib/paneHolds.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -323,6 +324,31 @@ describe("reader place: the pane's width", TIMEOUT, () => {
     act(() => fireResize());
     await settle(100);
     expect(topOf('tr[data-right-key="RIGHT:40"]')).toBe(before);
+  });
+
+  it("answers holdPanes: a height change that moved the pane is undone, but only when held", async () => {
+    seed("src/a.ts", alternatingLong);
+    renderPane("src/a.ts", "RIGHT:40");
+    await vi.waitFor(() =>
+      expect(document.querySelector('tr[data-right-key="RIGHT:40"]')).toBeTruthy(),
+    );
+    let viewport = 500;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => viewport });
+    act(() => fireResize());
+    scrollTo(500);
+    const before = topOf('tr[data-right-key="RIGHT:40"]');
+    /** The pane takes another height, and the browser scrolls it to the document's new end. */
+    const resizeTo = (height: number): void => {
+      viewport = height;
+      scroller.scrollTop = 460;
+      act(() => fireResize());
+    };
+    holdPanes();
+    resizeTo(480);
+    expect(topOf('tr[data-right-key="RIGHT:40"]')).toBe(before);
+    fireEvent.wheel(scroller);
+    resizeTo(500);
+    expect(topOf('tr[data-right-key="RIGHT:40"]')).toBe(before + 40);
   });
 });
 

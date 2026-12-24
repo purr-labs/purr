@@ -6,7 +6,8 @@ import {
   displayPrefsKey,
   type DisplayPrefs,
 } from "./displayPrefs.ts";
-import { CONTEXT_CORRECTION_MS, LAYOUT_CORRECTION_MS } from "./useReaderPlace.ts";
+import { LAYOUT_CORRECTION_MS } from "./readerPlace.ts";
+import { CONTEXT_CORRECTION_MS } from "./useReaderPlace.ts";
 
 const base: DisplayPrefs = {
   context: 3,

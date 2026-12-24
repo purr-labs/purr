@@ -974,7 +974,9 @@ import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts
 import { REACTION_CONTENTS, REACTION_EMOJI } from "../lib/reactions.ts";
 import { displayPrefsChange, displayPrefsKey, useDisplayPrefs } from "../lib/displayPrefs.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
-import { LAYOUT_CORRECTION_MS, useReaderPlace, type ReaderPlace } from "../lib/useReaderPlace.ts";
+import { registerPaneHold } from "../lib/paneHolds.ts";
+import { LAYOUT_CORRECTION_MS } from "../lib/readerPlace.ts";
+import { useReaderPlace, type ReaderPlace } from "../lib/useReaderPlace.ts";
 import { noteSplitStrip, registerFindPane } from "../lib/findGeometry.ts";
 import { findController, peekFindController, useFindSelector } from "../lib/findController.ts";
 import { docIdOf } from "../lib/findEnv.ts";
@@ -10391,6 +10393,7 @@ const DiffViewport = ({
     () => publishReaderAnchor(pane, () => reader.placeRef.current?.anchors[0] ?? null),
     [pane, reader],
   );
+  useEffect(() => registerPaneHold(pane, reader), [pane, reader]);
 
   useEffect(
     () =>

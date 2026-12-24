@@ -64,7 +64,7 @@ import { Landing } from "./components/Landing.tsx";
 import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
 import { SessionTelemetry } from "./components/SessionTelemetry.tsx";
-import { BottomDock, dockOccupant } from "./components/BottomDock.tsx";
+import { BottomDock } from "./components/BottomDock.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
 import { UsageNoticeDialog } from "./components/UsageNoticeDialog.tsx";
 import {
@@ -170,6 +170,7 @@ import {
   useUi,
   type UiState,
   closeSearch,
+  dockOccupant,
   openSearch,
 } from "./store.ts";
 import { hashPrText, resolvePr } from "./queries/resolve.ts";

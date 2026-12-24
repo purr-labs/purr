@@ -1662,6 +1662,179 @@ export const SCENARIOS = [
       return { maxDriftPx: result.max, readerDriftPx: result.readerMax ?? 0 };
     },
   },
+  {
+    // Opening, resizing and closing the search panel docked below the diff (AGENTS.md §3.1): the
+    // line being read must not move in any pane. Only the document's end may move it, as far as
+    // the browser's own scroll limit does, and the hold gives that back. Every change is measured
+    // against where the lines were when the case began, in frames the browser painted; the resizes
+    // are real pointer drags of the handle.
+    name: "search-dock-drift",
+    hash: hashFor({ file: BIG_FILE }),
+    run: async ({ send, evaluate }) => {
+      const page = (body) => evaluate(`(async () => { ${HELPERS}\n${body}\n})()`);
+      await page(String.raw`
+        await until(() => pane());
+        await loadAllInView();
+        await setContext("3 lines");
+        await until(() => rows() > 0);
+        const dock = { max: 0, steps: [], held: [] };
+        window.__dock = dock;
+        dock.panel = () => document.querySelector("[data-search-panel]");
+        dock.handle = () => document.querySelector('[role="separator"][aria-label="Resize search"]');
+        dock.panes = () => [...document.querySelectorAll("[data-diff-root]")].filter((el) => el.clientHeight > 0 && el.clientWidth > 0);
+        dock.settle = async () => { for (const sc of dock.panes()) await quiet(sc, 300); await painted(); };
+        dock.open = async () => { if (dock.panel()) return; document.querySelector('button[aria-label="Search"][aria-pressed]').click(); await until(() => dock.panel()); await dock.settle(); };
+        dock.close = async () => { if (!dock.panel()) return; document.querySelector('button[aria-label="Close search"]').click(); await until(() => !dock.panel()); await dock.settle(); };
+        dock.reset = async () => { dock.handle().dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await dock.settle(); };
+        const keyOf = (tr) => tr.dataset.rightKey;
+        const rowsOf = (sc) => [...sc.querySelectorAll("tr[data-right-key]")];
+        const offsetOf = (sc, tr) => tr.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+        /**
+         * Starts a case: scrolls every pane with place(sc), clicks the line nearest the
+         * offset lineAt in the last one, and remembers a line and its offset in each.
+         */
+        dock.begin = async (place, lineAt) => {
+          for (const sc of dock.panes()) { await heightSettled(sc, 1000); place(sc); }
+          // Past any hold's window, so the scroll is the reader's and the place is captured from it.
+          await wait(1000);
+          for (const sc of dock.panes()) place(sc);
+          await wait(1000);
+          dock.held = dock.panes().map((sc, index, all) => {
+            const near = (tr) => Math.abs(offsetOf(sc, tr) - lineAt);
+            const row = rowsOf(sc).filter((tr) => tr.getBoundingClientRect().height > 0).reduce((a, b) => (near(b) < near(a) ? b : a));
+            if (near(row) > 60) throw new Error("no line near " + lineAt + "px in the pane");
+            if (index === all.length - 1) {
+              const cell = row.querySelector('td.num[data-side="RIGHT"]') ?? row.querySelector("td.num");
+              cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); cell.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })); cell.click();
+            }
+            return { sc, key: keyOf(row), section: row.closest("[data-section-path]")?.dataset.sectionPath ?? null };
+          });
+          await wait(400);
+          for (const line of dock.held) {
+            line.offset = offsetOf(line.sc, dock.rowOf(line));
+            line.height = line.sc.clientHeight;
+            line.room = line.sc.scrollHeight - line.sc.clientHeight - line.sc.scrollTop;
+          }
+        };
+        dock.rowOf = ({ sc, key, section }) => {
+          const row = rowsOf(sc).find((tr) => keyOf(tr) === key && (section === null || tr.closest("[data-section-path]")?.dataset.sectionPath === section));
+          if (!row) throw new Error("a held line left the document");
+          return row;
+        };
+        /** Folds in how far each held line is from its place, beyond what the document's end forces. */
+        dock.measure = (label) => {
+          let clamp = 0;
+          dock.held.forEach((line, index) => {
+            const forced = Math.max(0, line.sc.clientHeight - line.height - line.room);
+            const drift = Math.abs(offsetOf(line.sc, dock.rowOf(line)) - line.offset - forced);
+            clamp = Math.max(clamp, forced);
+            dock.max = Math.max(dock.max, drift);
+            if (drift > 0) dock.steps.push(label + "[" + index + "]:" + drift.toFixed(2));
+          });
+          return clamp;
+        };`);
+      /** Drags the handle through the offsets `stops` (up is negative) in one gesture; answers the largest forced clamp. */
+      const drag = async (label, stops) => {
+        const { x, y } = await page(String.raw`
+          const r = window.__dock.handle().getBoundingClientRect();
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };`);
+        const mouse = (type, dy, extra) =>
+          send("Input.dispatchMouseEvent", { type, x, y: y + dy, ...extra });
+        await mouse("mouseMoved", 0, {});
+        await mouse("mousePressed", 0, { button: "left", clickCount: 1 });
+        let from = 0;
+        let clamp = 0;
+        for (const to of stops) {
+          for (let i = 1; i <= 10; i++) {
+            await mouse("mouseMoved", from + Math.round(((to - from) * i) / 10), {
+              button: "left",
+              buttons: 1,
+            });
+            clamp = Math.max(
+              clamp,
+              await page(
+                `await painted(); await painted(); return window.__dock.measure(${JSON.stringify(label)});`,
+              ),
+            );
+          }
+          from = to;
+        }
+        await mouse("mouseReleased", from, { button: "left", clickCount: 1 });
+        await page(
+          `await window.__dock.settle(); window.__dock.measure(${JSON.stringify(`${label}-released`)});`,
+        );
+        return clamp;
+      };
+      const change = (label, act) =>
+        page(
+          `await window.__dock.${act}(); return window.__dock.measure(${JSON.stringify(label)});`,
+        );
+      /** Open, drag taller and shorter, reset, close: none of it may move a held line. */
+      const openResizeClose = async (label) => {
+        await change(`${label}-open`, "open");
+        const height = () => page("return window.__dock.panel().getBoundingClientRect().height;");
+        const before = await height();
+        await drag(`${label}-taller`, [-120]);
+        if ((await height()) < before + 100)
+          throw new Error(`${label}: the drag did not resize the panel`);
+        await drag(`${label}-shorter`, [200]);
+        await change(`${label}-reset`, "reset");
+        await change(`${label}-close`, "close");
+      };
+      const middle = "(sc) => { sc.scrollTop = Math.round(sc.scrollHeight * 0.4); }";
+      const nearEnd =
+        "(sc) => { sc.scrollTop = sc.scrollHeight; sc.scrollTop = sc.scrollHeight - sc.clientHeight - 200; }";
+      const begin = (place, lineAt) => page(`await window.__dock.begin(${place}, ${lineAt});`);
+
+      // The panel's height is remembered: every run starts from the default, closed.
+      await page(
+        "await window.__dock.open(); await window.__dock.reset(); await window.__dock.close();",
+      );
+
+      await begin(middle, 150);
+      await openResizeClose("file");
+      // The panel covers the focused line: the text stays where it is all the same.
+      await begin(middle, 600);
+      await openResizeClose("covered");
+      await begin(nearEnd, 150);
+      await openResizeClose("end");
+
+      // Reading 200px above the end with a tall panel: a shorter one clamps the pane, and the
+      // same gesture back, or closing and opening again, gives the place back.
+      await page("await window.__dock.open();");
+      await drag("end-prepare", [-160]);
+      await begin(nearEnd, 100);
+      const dragClamp = await drag("end-there-and-back", [320, 0]);
+      const closeClamp = await change("end-clamped-close", "close");
+      if (!(dragClamp > 0) || !(closeClamp > 0))
+        throw new Error(`the document's end never clamped: ${dragClamp}, ${closeClamp}`);
+      await change("end-clamped-open", "open");
+      await page("await window.__dock.reset(); await window.__dock.close();");
+
+      await page(String.raw`
+        document.querySelector('button[aria-label="Split panel"]').click();
+        await until(() => window.__dock.panes().length === 2 && window.__dock.panes().every((sc) => sc.querySelector("tr[data-right-key]")));`);
+      await begin(middle, 150);
+      await openResizeClose("split");
+      await page(String.raw`
+        const tabs = document.querySelectorAll("[data-dock-tab-close]");
+        tabs[tabs.length - 1].click();
+        await until(() => window.__dock.panes().length === 1);`);
+
+      await page(String.raw`
+        location.hash = ${JSON.stringify(hashFor({ file: `${APP_DIR}/mod-00.ts`, dir: "/" }))};
+        await until(() => pane()?.querySelectorAll("[data-section-path]").length > 1 && rows() > 0);
+        await loadAllInView();`);
+      await begin(middle, 150);
+      await openResizeClose("folder");
+
+      const { max, steps } = await page(
+        "return { max: window.__dock.max, steps: window.__dock.steps };",
+      );
+      if (steps.length > 0) console.error(`search-dock-drift: ${steps.join(" ")}`);
+      return { maxDriftPx: max };
+    },
+  },
   /**
    * The Conversation pane holds the reader's line when content above it changes height: a part
    * of the conversation growing and shrinking (as the artifacts card arriving or a description

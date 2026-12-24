@@ -65,6 +65,7 @@ import {
 import { isLegacyPrParam, isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import type { InboxFilter } from "./lib/inbox.ts";
 import { panelLayoutOf } from "./lib/layoutStorage.ts";
+import { holdPanes } from "./lib/paneHolds.ts";
 
 import {
   hadPriorGlobalWithoutReleases,
@@ -3236,7 +3237,7 @@ export const clearArtifactsOpenKey = (): void => {
  * Sets the active tab on the Inspector and ensures it is open.
  */
 export const setInspectorTab = (tab: InspectorTab): void => {
-  useUi.setState((state) => {
+  setDockState((state) => {
     const nextInspector: InspectorState = { open: true, tab };
     const adoptActiveRabbitHole =
       tab === "rabbit" && state.rabbitHole !== null && state.rabbitHolePlacement !== "inspector";
@@ -3941,6 +3942,27 @@ export const setGroupByDirectory = (groupByDirectory: boolean): void => {
   persistGlobal({ groupByDirectory });
 };
 
+/** Whether an open trace belongs in the slot below the diff. */
+export const traceDocked = (s: UiState): boolean =>
+  s.rabbitHole !== null &&
+  effectiveRabbitHolePlacement(s.rabbitHolePlacement, s.pr !== null, s.activeCommit !== null) ===
+    "dock";
+
+/** What the slot below the diff shows. The only place that decides. */
+export const dockOccupant = (s: UiState): "search" | "rabbit" | null =>
+  selectSearchOpen(s) ? "search" : traceDocked(s) ? "rabbit" : null;
+
+/**
+ * Makes a change that may open, close or swap what is docked below the diff. When it does, the
+ * diff's height is about to change, so its panes are told to hold the reader's place first.
+ */
+const setDockState = (change: (state: UiState) => Partial<UiState>): void => {
+  const state = useUi.getState();
+  const patch = change(state);
+  if (dockOccupant({ ...state, ...patch }) !== dockOccupant(state)) holdPanes();
+  useUi.setState(patch);
+};
+
 /** `state`'s searches with the active tab's changed; the same ones when it has no search yet. */
 const patchSearch = (state: UiState, patch: Partial<SearchTab>): SearchTabs => {
   const key = searchTabKey(state);
@@ -4010,7 +4032,7 @@ export const openSearch = (prefill?: {
   path: string | null;
   mode: SearchMode;
 }): void => {
-  useUi.setState((state) => {
+  setDockState((state) => {
     const key = searchTabKey(state);
     if (key === null) return state;
     const searchFocusNonce = state.searchFocusNonce + 1;
@@ -4032,7 +4054,7 @@ export const openSearch = (prefill?: {
 };
 
 export const closeSearch = (): void =>
-  useUi.setState((state) =>
+  setDockState((state) =>
     selectSearchOpen(state) ? { searches: patchSearch(state, { open: false }) } : state,
   );
 
@@ -4356,7 +4378,7 @@ export const toggleSymbolFold = (
 
 /** Opens a trace. In the bottom dock it takes the slot from this tab's search, which keeps its query. */
 export const openRabbitHole = (seed: RabbitHoleSeed): void => {
-  useUi.setState((state) => {
+  setDockState((state) => {
     const placement = effectiveRabbitHolePlacement(
       state.rabbitHolePlacement,
       state.pr !== null,
@@ -4403,7 +4425,7 @@ export const closeTraceForms = (): void => {
 };
 
 export const closeRabbitHole = (): void => {
-  useUi.setState((state) => {
+  setDockState((state) => {
     const clearSliceForms = withoutTraceForms(state);
     if (state.inspector.open && state.inspector.tab === "rabbit") {
       return {
@@ -4458,7 +4480,7 @@ export const effectiveRabbitHolePlacement = (
 
 export const setRabbitHolePlacement = (placement: RabbitHolePlacement): void => {
   persistGlobal({ rabbitHolePlacement: placement });
-  useUi.setState((state) => {
+  setDockState((state) => {
     const docked =
       effectiveRabbitHolePlacement(placement, state.pr !== null, state.activeCommit !== null) ===
       "dock";
