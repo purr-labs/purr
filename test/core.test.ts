@@ -20,6 +20,7 @@ import {
   fileContentAt,
   commitMeta,
   grepAtRev,
+  grepFilesAtRev,
   grepRecordsAtRev,
   gitOrNull,
   GrepError,
@@ -918,9 +919,10 @@ void test("grepRecordsAtRev reads the lines around each match, group separators 
   );
 });
 
-void test("grepRecordsAtRev reads a line's text whatever the user's grep.column says", async (t) => {
+void test("the greps read their records whatever the user's git config prints", async (t) => {
   const { root, head } = manyLinesRepo(t);
-  shell(root, "git config grep.column true");
+  shell(root, "git config grep.column true && git config color.grep always");
+  assert.deepEqual(await grepFilesAtRev(head, ["-e", "line"], { dir: root }), ["lines.txt"]);
   assert.deepEqual(await grepLines(head, ["-e", "line 20"], { dir: root }), [
     ["lines.txt", 21, "line 20"],
   ]);

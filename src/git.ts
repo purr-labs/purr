@@ -611,22 +611,28 @@ export const hasCommit = async (oid: string, dir?: string): Promise<boolean> => 
   }
 };
 
-/** The clone no longer holds a revision a read is pinned to (git pruned it after a force-push). */
+/**
+ * The clone lacks a revision a read is pinned to, or some of its objects: git pruned them after
+ * a force-push, or never downloaded them.
+ */
 export class RevisionMissingError extends Error {
-  constructor(rev: string) {
-    super(`${rev} is no longer in the clone`);
+  constructor(object: string) {
+    super(`${object} is not in the clone`);
     this.name = "RevisionMissingError";
   }
 }
 
 /**
- * Throws `RevisionMissingError` when the clone lacks `rev`. The tree reads answer a missing
- * revision like a path that isn't in it, so a caller that must tell them apart asks here.
+ * Throws `RevisionMissingError` when the clone lacks `oid`, without fetching it. Any other
+ * failure to tell is git's own error, never taken for a missing object.
  */
-export const requireRevision = async (rev: string, dir?: string): Promise<void> => {
-  if ((await gitOrNull(...inDir(dir, ["cat-file", "-e", rev]))) === null) {
-    throw new RevisionMissingError(rev);
-  }
+export const requireObject = async (oid: string, options: WalkOptions = {}): Promise<void> => {
+  const args = ["cat-file", "-e", oid];
+  const { status, stderr } = await walkGit(args, options);
+  if (status === 0) return;
+  if (status === 1) throw new RevisionMissingError(oid);
+  if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
+  throw new GitError(args, status, stderr);
 };
 
 /** Whether any object (commit, tree, blob) named `oid` exists in `dir`. */
@@ -3310,26 +3316,29 @@ const streamBlob = (
 
 /**
  * Lines `from..to` (1-based, inclusive, clipped at the end) of blob `oid`,
- * by `blobLineArray`'s rule, read as a stream: no text is kept before line
- * `from`, and git is stopped after line `to`. So a file past the file view's
- * limit can still answer a context range without being held whole. Rejects
- * with `BlobRangeTooLargeError` when the range's own text passes
+ * by `blobLineArray`'s rule, and whether the blob goes on after them (`more`),
+ * read as a stream: no text is kept before line `from` or after line `to`, and
+ * git is stopped there. So a file past the file view's limit can still answer
+ * a context range without being held whole. Rejects with
+ * `BlobRangeTooLargeError` when the range's own text passes
  * `MAX_BLOB_VIEW_BYTES` UTF-8 bytes.
  */
-export const blobLinesInRange = async (
+export const readBlobRange = async (
   oid: string,
   from: number,
   to: number,
-  dir?: string,
-  signal?: AbortSignal,
-): Promise<string[]> => {
+  { dir, signal }: WalkOptions = {},
+): Promise<{ lines: string[]; more: boolean }> => {
   const lines: string[] = [];
+  let more = false;
   let line = 1;
   let partial = "";
   let held = 0;
   const onText = (text: string, _bytes: number, ended: boolean): boolean => {
     let start = 0;
-    for (let newline = text.indexOf("\n"); newline !== -1; newline = text.indexOf("\n", start)) {
+    while (line <= to) {
+      const newline = text.indexOf("\n", start);
+      if (newline === -1) break;
       if (line >= from) {
         const tail = text.slice(start, newline);
         lines.push(partial + tail);
@@ -3339,7 +3348,10 @@ export const blobLinesInRange = async (
       partial = "";
       line += 1;
       start = newline + 1;
-      if (line > to) return true;
+    }
+    if (line > to) {
+      more = start < text.length;
+      return more;
     }
     if (line >= from) {
       const rest = text.slice(start);
@@ -3351,8 +3363,16 @@ export const blobLinesInRange = async (
     return false;
   };
   await streamBlob(oid, dir, onText, signal);
-  return lines;
+  return { lines, more };
 };
+
+/** `readBlobRange`'s lines alone. */
+export const blobLinesInRange = async (
+  oid: string,
+  from: number,
+  to: number,
+  dir?: string,
+): Promise<string[]> => (await readBlobRange(oid, from, to, dir ? { dir } : {})).lines;
 
 /**
  * Blob `oid`'s content when it is at most `maxBytes` bytes, else null, read
@@ -3378,32 +3398,37 @@ export const blobContentWithin = async (
   return over ? null : parts.join("");
 };
 
+/** What an entry of a tree is. */
+export type EntryKind = "file" | "directory" | "symlink" | "submodule";
+
 /** One entry of a directory in a revision's tree. */
 export interface DirectoryEntry {
   name: string;
-  kind: "file" | "directory" | "symlink" | "submodule";
+  kind: EntryKind;
 }
 
-const entryKindOf = (mode: string): DirectoryEntry["kind"] => {
+const entryKindOf = (mode: string): EntryKind => {
   if (mode === "040000") return "directory";
   if (mode === "160000") return "submodule";
   return mode === "120000" ? "symlink" : "file";
 };
 
-/** What git says when `<rev>:<path>` names nothing, or something other than a directory. */
-const NO_SUCH_TREE = /fatal: (?:Not a valid object name|not a tree object)/i;
+/** The longest path or name kept while reading a list of them, far past what a file system takes. */
+const MAX_PATH_TEXT = 64 * 1024;
 
 /**
  * The entries of directory `path` (canonical, as git prints it; `""` for the root) at `rev`, a
  * commit or a tree, in git's order: at most `maxEntries` of them, `cut` when there are more. Git
  * is stopped there, so a huge directory is never held whole. Null when `rev` has no directory at
- * `path`; a `RevisionMissingError` when the clone lacks `rev`.
+ * `path`; fails as `treeEntryAt` does.
  */
 export const listDirectory = async (
   rev: string,
   path: string,
-  { dir, maxEntries, signal }: { dir?: string; maxEntries: number; signal?: AbortSignal },
+  { maxEntries, ...options }: WalkOptions & { maxEntries: number },
 ): Promise<{ entries: DirectoryEntry[]; cut: boolean } | null> => {
+  const directory = await treeEntryAt(rev, path, options);
+  if (directory?.kind !== "directory") return null;
   const entries: DirectoryEntry[] = [];
   let cut = false;
   let partial = "";
@@ -3419,15 +3444,15 @@ export const listDirectory = async (
       const name = record.slice(record.indexOf("\t") + 1);
       entries.push({ name, kind: entryKindOf(record.slice(0, record.indexOf(" "))) });
     }
-    return false;
+    cut = partial.length > MAX_PATH_TEXT;
+    return cut;
   };
-  const args = gitArgv({ options: ["ls-tree", "-z", "--full-tree"], revs: [`${rev}:${path}`] });
+  const args = ["ls-tree", "-z", "--full-tree", directory.oid];
   try {
-    await streamGit(inDir(dir, args), onText, signal);
+    await streamGit(inDir(options.dir, args), onText, options.signal);
   } catch (error) {
-    if (!(error instanceof GitError) || !NO_SUCH_TREE.test(error.stderr)) throw error;
-    await requireRevision(rev, dir);
-    return null;
+    if (error instanceof GitError) await requireObject(directory.oid, options);
+    throw error;
   }
   return { entries, cut };
 };
@@ -3473,6 +3498,9 @@ export class GrepError extends Error {}
 /** Most of git grep's stderr kept for an error message. */
 const GREP_STDERR_CAP = 64 * 1024;
 
+/** What git grep says of a file (it goes on without it) or directory (it stops) it can't read. */
+const GREP_UNREADABLE = /unable to read/;
+
 /** One line `git grep` printed: the file it is in, its 1-based number, and its text. */
 export interface GrepRecord {
   path: string;
@@ -3483,8 +3511,16 @@ export interface GrepRecord {
 }
 
 export interface GrepOptions {
-  /** The most of one line's text kept, in bytes; the rest is read past, never held. */
+  /**
+   * The most of one line's text kept, in bytes; purr reads past the rest. Git itself still holds
+   * one file's results at a time before printing them.
+   */
   maxTextBytes?: number;
+  /**
+   * Fail with `RevisionMissingError` when git can't read a file or directory it searches. Without
+   * it git skips such a file, and its matches are missing without a word.
+   */
+  requireAll?: boolean;
   /** Lines read before and after each match too, as records like any other. */
   linesBefore?: number;
   linesAfter?: number;
@@ -3517,6 +3553,7 @@ export async function* grepRecordsAtRev(
     maxTextBytes = Number.POSITIVE_INFINITY,
     linesBefore = 0,
     linesAfter = 0,
+    requireAll = false,
   }: GrepOptions = {},
 ): AsyncGenerator<GrepRecord, void, undefined> {
   signal?.throwIfAborted();
@@ -3526,8 +3563,9 @@ export async function* grepRecordsAtRev(
   const args = inDir(dir, [
     "grep",
     "-n",
-    // A user's `grep.column` would add a field to every record.
+    // A user's `grep.column` and `color.grep` would change what a record looks like.
     "--no-column",
+    "--no-color",
     "-I",
     ...(ignoreCase ? ["-i"] : []),
     ...(linesBefore > 0 ? [`-B${String(linesBefore)}`] : []),
@@ -3585,6 +3623,9 @@ export async function* grepRecordsAtRev(
     let held = 0;
     let cut = false;
     const keep = (part: Buffer): void => {
+      if (fields.length < 2 && held + part.length > MAX_PATH_TEXT) {
+        throw new GrepError("git grep: a path is too long to read");
+      }
       const room = fields.length === 2 ? maxTextBytes - held : part.length;
       if (part.length > room) cut = true;
       const kept = part.length > room ? part.subarray(0, room) : part;
@@ -3628,6 +3669,7 @@ export async function* grepRecordsAtRev(
     }
     const status = await exited;
     signal?.throwIfAborted();
+    if (requireAll && GREP_UNREADABLE.test(errText)) throw new RevisionMissingError(rev);
     if (status !== 0 && status !== 1) {
       throw new GrepError(errText.trim() || `git grep exited with ${String(status)}`);
     }
@@ -3687,6 +3729,7 @@ export const grepFilesAtRev = (
     const args = inDir(dir, [
       "grep",
       "-l",
+      "--no-color",
       ...(wordRegexp ? ["-w"] : []),
       "-I",
       ...(ignoreCase ? ["-i"] : []),
@@ -3961,24 +4004,46 @@ export const walkGit = (args: string[], { dir, signal }: WalkOptions = {}) =>
 const holdsObject = async (oid: string, options: WalkOptions): Promise<boolean> =>
   (await walkGit(["cat-file", "-e", oid], options)).status === 0;
 
-/** `name`'s entry in the tree `tree` (one level, `ls-tree`), or null. */
-const treeEntry = async (
-  tree: string,
-  name: string,
-  options: WalkOptions,
-): Promise<{ type: string; oid: string } | null> => {
-  const listed = await walkGit(
-    gitArgv({ options: ["ls-tree", "-z"], revs: [tree], paths: [name] }),
-    options,
-  );
-  if (listed.status !== 0) return null;
-  for (const entry of listed.stdout.toString("utf8").split("\0")) {
-    const tab = entry.indexOf("\t");
-    if (entry.slice(tab + 1) !== name) continue;
-    const [, type, oid] = entry.slice(0, tab).split(" ");
-    if (type && oid) return { type, oid };
+/**
+ * What `path` (literal, from the repository root; `""` for the root itself) names at `rev`, a
+ * commit or a tree, or null when `rev` has nothing there. Read from trees alone, without
+ * fetching. A `RevisionMissingError` when the clone lacks `rev` or a tree on the way; the object
+ * `path` names may itself be missing.
+ *
+ * One level at a time, by each tree's own oid: since git 2.45 a longer path through an unreadable
+ * tree fails exactly like one that isn't there, and `<rev>:<path>` walks on into a submodule
+ * whose commit the clone happens to hold.
+ */
+export const treeEntryAt = async (
+  rev: string,
+  path: string,
+  options: WalkOptions = {},
+): Promise<{ kind: EntryKind; oid: string } | null> => {
+  const read = async (args: string[], object: string): Promise<string> => {
+    const { status, stdout, stderr } = await walkGit(args, options);
+    if (status === 0) return stdout.toString("utf8");
+    await requireObject(object, options);
+    throw new GitError(args, status, stderr);
+  };
+  const root = (await read(["rev-parse", "--verify", `${rev}^{tree}`], rev)).trim();
+  let entry: { kind: EntryKind; oid: string } = { kind: "directory", oid: root };
+  if (path === "") return entry;
+  for (const name of path.split("/")) {
+    if (entry.kind !== "directory") return null;
+    const args = gitArgv({
+      options: ["ls-tree", "-z", "--full-tree"],
+      revs: [entry.oid],
+      paths: [name],
+    });
+    // `<mode> <type> <oid>\t<name>`
+    const record = (await read(args, entry.oid))
+      .split("\0")
+      .find((listed) => listed.slice(listed.indexOf("\t") + 1) === name);
+    if (!record) return null;
+    const [mode, , oid] = record.slice(0, record.indexOf("\t")).split(" ");
+    entry = { kind: entryKindOf(mode!), oid: oid! };
   }
-  return null;
+  return entry;
 };
 
 type PathObject =
@@ -3987,33 +4052,21 @@ type PathObject =
   | { kind: "unknown" };
 
 /**
- * What `path` (literal, from the repository root) names at the commit `rev`,
- * from trees alone and without fetching: a file (a blob: a regular file or a
- * symlink) whose blob the clone holds or lacks; `absent` when the held trees
- * say there's no file there (no entry, a directory or a submodule at the
- * path, or something other than a directory on the way); `unknown` when the
- * commit or a tree on the way isn't held.
- *
- * One level at a time, asking whether each tree is held before reading it:
- * since git 2.45 an unreadable tree fails exactly like an entry that isn't
- * there.
+ * Whether the clone holds the file `path` names at `rev` (`treeEntryAt`): a blob (a regular file
+ * or a symlink) it holds or lacks; `absent` when the held trees say there's no file there (no
+ * entry, a directory or a submodule at the path, or something other than a directory on the
+ * way); `unknown` when the commit or a tree on the way isn't held.
  */
 const pathObject = async (rev: string, path: string, options: WalkOptions): Promise<PathObject> => {
-  const commit = await walkGit(["cat-file", "commit", rev], options);
-  if (commit.status !== 0) return { kind: "unknown" };
-  let tree = /^tree ([0-9a-f]+)$/m.exec(commit.stdout.toString("utf8"))?.[1];
-  const names = path.split("/");
-  for (const [depth, name] of names.entries()) {
-    if (tree === undefined || !(await holdsObject(tree, options))) return { kind: "unknown" };
-    const entry = await treeEntry(tree, name, options);
-    if (depth < names.length - 1) {
-      if (entry?.type !== "tree") return { kind: "absent" };
-      tree = entry.oid;
-    } else if (entry?.type === "blob") {
-      return { kind: (await holdsObject(entry.oid, options)) ? "held" : "missing", oid: entry.oid };
-    }
+  let entry;
+  try {
+    entry = await treeEntryAt(rev, path, options);
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    return { kind: "unknown" };
   }
-  return { kind: "absent" };
+  if (entry?.kind !== "file" && entry?.kind !== "symlink") return { kind: "absent" };
+  return { kind: (await holdsObject(entry.oid, options)) ? "held" : "missing", oid: entry.oid };
 };
 
 /**
