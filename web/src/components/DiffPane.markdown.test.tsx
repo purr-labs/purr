@@ -16,7 +16,12 @@ import { queryProblem } from "@purr/search-query";
 import { jumpToSearchResult, toggleCurrentHunkReviewed, toggleLineMark } from "../actions.ts";
 import { findController } from "../lib/findController.ts";
 import { matchExists, readFindSources } from "../lib/findSources.ts";
-import { captureContextAnchors, queryLineElement, stickyTopEdge } from "../lib/panels.ts";
+import {
+  captureContextAnchors,
+  queryLineElement,
+  scrollMemory,
+  stickyTopEdge,
+} from "../lib/panels.ts";
 import { reviewModel } from "../lib/reviewModels.ts";
 import { fileData } from "../navReady.ts";
 import { resetNav } from "../navTransaction.ts";
@@ -256,6 +261,7 @@ const renderMdPane = (opts?: {
 describe("DiffPane rendered markdown view (Part 2)", () => {
   beforeEach(() => {
     queryClient.clear();
+    scrollMemory.clear();
     resetNav();
     resetUi({
       scope: "head",
@@ -1205,6 +1211,129 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     } finally {
       rectSpy.mockRestore();
     }
+  });
+
+  describe("where a file opens", () => {
+    const ROW_PX = 28;
+    const PANE_PX = 600;
+    /** 80 paragraphs, two source lines each; `changed` is the one the diff edits. */
+    const longDoc = (changed: number, word: string): string =>
+      `${Array.from({ length: 80 }, (_, i) => `Paragraph ${i + 1}${i + 1 === changed ? ` ${word}` : ""}.`).join("\n\n")}\n`;
+    const seedChangeAt = (changed: number): DiffFile => {
+      seedMdBlobs(longDoc(changed, "old"), longDoc(changed, "new"));
+      const line = changed * 2 - 1;
+      return makeMdDiffFile({
+        hunks: [
+          {
+            header: `@@ -${line},1 +${line},1 @@`,
+            oldStart: line,
+            newStart: line,
+            lines: [
+              {
+                type: "del",
+                oldNumber: line,
+                newNumber: null,
+                text: `Paragraph ${changed} old.`,
+              },
+              {
+                type: "add",
+                oldNumber: null,
+                newNumber: line,
+                text: `Paragraph ${changed} new.`,
+              },
+            ],
+          },
+        ],
+      });
+    };
+    let revealed: { text: string | null; block: unknown }[] = [];
+    beforeEach(() => {
+      revealed = [];
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: HTMLElement,
+      ): DOMRect {
+        if (this.hasAttribute("data-diff-root")) return new DOMRect(0, 0, 800, PANE_PX);
+        const row = this.closest("tr");
+        if (!row) return new DOMRect(0, 0, 0, 0);
+        const top = [...row.closest("table")!.querySelectorAll("tr")].indexOf(row) * ROW_PX;
+        return new DOMRect(0, top, 800, ROW_PX);
+      });
+      vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (
+        this: HTMLElement,
+        options,
+      ): void {
+        revealed.push({
+          text: this.textContent,
+          block: typeof options === "object" ? options.block : options,
+        });
+      });
+    });
+
+    it("opens on the first change when it is below the fold", () => {
+      renderMdPane({ file: seedChangeAt(60) });
+      expect(revealed).toHaveLength(1);
+      expect(revealed[0]?.text).toContain("Paragraph 60");
+      expect(revealed[0]?.block).toBe("start");
+    });
+
+    it("stays at the top when the first change already shows there", () => {
+      renderMdPane({ file: seedChangeAt(4) });
+      expect(revealed).toEqual([]);
+    });
+
+    it("waits for the document's text, and gives way to a reader who scrolls first", async () => {
+      const file = seedChangeAt(60);
+      const head = prBlobQuery(fixtureRef, SNAPSHOT, MD_PATH, "head-sha").queryKey;
+      const blob = queryClient.getQueryData<BlobPayload>(head)!;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<() => Promise<Response>>(() => new Promise(() => {})),
+      );
+      try {
+        for (const gesture of [false, true]) {
+          revealed = [];
+          queryClient.removeQueries({ queryKey: head });
+          scrollMemory.clear();
+          const { container } = renderMdPane({ file });
+          if (gesture) fireEvent.wheel(container.querySelector("[data-diff-root]")!);
+          act(() => {
+            queryClient.setQueryData(head, blob);
+          });
+          await waitFor(() => expect(screen.getByText(/Paragraph 60/)).toBeDefined());
+          await act(() => new Promise((done) => setTimeout(done, 60)));
+          expect(revealed).toHaveLength(gesture ? 0 : 1);
+          cleanup();
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("returns to the remembered place, the top included, not to the first change", () => {
+      const file = seedChangeAt(60);
+      for (const place of [140, 0]) {
+        scrollMemory.clear();
+        const first = renderMdPane({ file });
+        const pane = first.container.querySelector("[data-diff-root]")!;
+        for (const top of [200, place]) {
+          pane.scrollTop = top;
+          fireEvent.scroll(pane);
+        }
+        cleanup();
+        revealed = [];
+        const again = renderMdPane({ file });
+        expect(again.container.querySelector("[data-diff-root]")!.scrollTop).toBe(place);
+        expect(revealed).toEqual([]);
+        cleanup();
+      }
+    });
+
+    it("leaves a focused line's own landing alone", () => {
+      useUi.setState({ focusLine: "RIGHT:141" });
+      renderMdPane({ file: seedChangeAt(60) });
+      expect(revealed.map((r) => r.block)).toEqual(["center"]);
+      expect(revealed[0]?.text).toContain("Paragraph 71");
+    });
   });
 
   it("pressing g (toggleCurrentHunkReviewed) when focused on an interior source line (RIGHT:9) of a multi-line paragraph marks its owning block reviewed (Finding #4)", async () => {

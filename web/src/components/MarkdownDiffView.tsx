@@ -45,6 +45,7 @@ import {
   type RenderedMarkdownLine,
   type SplitMarkdownRow,
 } from "../lib/markdownDiff.ts";
+import type { Coverage } from "../lib/reviewProgress.ts";
 import { markRanges } from "../lib/markRanges.ts";
 import { jumpToMermaidSourceLine, useMermaidSemanticDiff } from "../lib/useMermaidSemanticDiff.ts";
 import { createPanZoomSyncGroup } from "../lib/usePanZoom.ts";
@@ -978,6 +979,8 @@ const MermaidSplitPreviewRow = memo(function MermaidSplitPreviewRow({
     </tr>
   );
 });
+
+const NOTHING_REVIEWED: Coverage = { coveredOld: new Set(), coveredNew: new Set() };
 
 export interface MarkdownDiffViewProps {
   file: DiffFile;
@@ -3267,6 +3270,12 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     };
   }, [model, file, isSplit]);
 
+  // Its chunk mounts with the view, for the pane to open the file there (`firstChangeTop`).
+  const firstChange = useMemo(
+    () => renderedReviewModel?.renderedNav.targets(NOTHING_REVIEWED)[0] ?? null,
+    [renderedReviewModel],
+  );
+
   const colgroupRef = useRef<HTMLTableColElement | null>(null);
   const ratioRef = useRef(splitRatio);
   const draggingRatioRef = useRef(false);
@@ -3585,6 +3594,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                     ref={tableRef}
                     className={`diff-table md-diff-table${isSplit ? " split" : ""}`}
                     data-md-rendered=""
+                    data-first-change={firstChange ?? undefined}
                     data-path={path}
                     data-old-path={file.oldPath ?? path}
                     data-rev-left={revs.left}
@@ -3628,7 +3638,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                           splitRows={splitRows}
                           splitRatio={splitRatio}
                           fenceHighlights={fenceHighlights}
-                          targetAnchor={revealAnchor ?? targetAnchor}
+                          targetAnchor={revealAnchor ?? targetAnchor ?? firstChange}
                           noteGroups={noteGroups}
                           ownerBySourceKey={ownerBySourceKey}
                           expandedMermaidKeys={expandedMermaidKeys}
@@ -3648,7 +3658,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                           file={file}
                           model={model}
                           fenceHighlights={fenceHighlights}
-                          targetAnchor={revealAnchor ?? targetAnchor}
+                          targetAnchor={revealAnchor ?? targetAnchor ?? firstChange}
                           noteGroups={noteGroups}
                           ownerBySourceKey={ownerBySourceKey}
                           expandedMermaidKeys={expandedMermaidKeys}

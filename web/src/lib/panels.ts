@@ -501,6 +501,30 @@ export const queryLineElement = (
   return binarySearchMdTable(mdTable, side, lineNum);
 };
 
+/**
+ * A rendered Markdown file's first change, and the top row of the hunk that holds it. Null while
+ * the file isn't drawn.
+ */
+export const firstChangeTop = (
+  root: ParentNode,
+): { change: HTMLElement; top: HTMLElement } | "unchanged" | null => {
+  const table = root.querySelector<HTMLElement>("table[data-md-rendered]");
+  if (!table) return null;
+  const key = table.dataset.firstChange;
+  if (key === undefined) return "unchanged";
+  const change = queryLineElement(table, key, null);
+  if (!change) return null;
+  let top = change;
+  for (
+    let row = change.previousElementSibling;
+    row instanceof HTMLElement && row.dataset.hunkId === change.dataset.hunkId;
+    row = row.previousElementSibling
+  ) {
+    top = row;
+  }
+  return { change, top };
+};
+
 export const scrollMemory = new Map<string, number>();
 export const panelAnchors = new Map<string, CapturedContext>();
 

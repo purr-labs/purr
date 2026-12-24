@@ -9786,7 +9786,7 @@ export const FileDiffBody = memo(function FileDiffBody({
  * position on every refresh, which is the worse trade for the common case (a
  * refresh that changes nothing about the file being read).
  */
-import { copyPanelScrollMemory, scrollMemory } from "../lib/panels.ts";
+import { copyPanelScrollMemory, firstChangeTop, scrollMemory } from "../lib/panels.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 export { copyPanelScrollMemory };
 
@@ -10284,6 +10284,13 @@ const DiffViewport = ({
   const prefsChange = displayPrefsChange(prevPrefsRef.current, prefs);
   const focusSectionPath = dir === null ? null : path;
 
+  const cancelOpeningRef = useRef<(() => void) | null>(null);
+  const stopOpening = useCallback((): void => {
+    cancelOpeningRef.current?.();
+    cancelOpeningRef.current = null;
+  }, []);
+  useEffect(() => stopOpening, [stopOpening]);
+
   const focusedLine = useUi((state) => (active ? state.focusLine : null));
   const reader = useReaderPlace({
     container,
@@ -10294,7 +10301,10 @@ const DiffViewport = ({
     scrollSlot,
     hasContent,
     documentKey: navKey,
-    onGesture: () => peekFindController(pane)?.gesture(),
+    onGesture: () => {
+      stopOpening();
+      peekFindController(pane)?.gesture();
+    },
     onRestored: noteRestored,
   });
 
@@ -10357,6 +10367,38 @@ const DiffViewport = ({
     if (was && !isPlaceholderData) reader.dataArrived();
   }, [isPlaceholderData]);
 
+  /**
+   * Opens a rendered Markdown file on its first change. It shows the whole document, where the
+   * raw diff starts at the first hunk; a change already in view leaves it at the top. Anything
+   * that takes the reader somewhere (a jump, a focused line, their own scroll) comes first.
+   */
+  const openAtFirstChange = (): void => {
+    if (dir !== null || !hasContent || path === null || !isMarkdownFilename(path)) return;
+    if (useUi.getState().markdownDiffMode !== "rendered") return;
+    const taken = (): boolean => {
+      const ui = useUi.getState();
+      return (
+        ui.revealRequest?.panelId === pane ||
+        restorePending() ||
+        (active && ui.focusLine !== null) ||
+        (container.current?.scrollTop ?? 0) !== 0
+      );
+    };
+    cancelOpeningRef.current = whenPresent(
+      () => (taken() ? "taken" : container.current && firstChangeTop(container.current)),
+      LANDING_DEADLINE_MS,
+      (found) => {
+        const scroller = container.current;
+        if (found === null || typeof found === "string" || !scroller) return;
+        const shown = found.change.getBoundingClientRect();
+        if (shown.bottom <= scroller.getBoundingClientRect().bottom) return;
+        reader.release();
+        placeKeeper.revealInPane(found.top, { block: "start" });
+        reader.onScroll(scroller.scrollTop);
+      },
+    );
+  };
+
   const [scrollKey, setScrollKey] = useState(contentKey);
   useEffect(() => {
     if (scrollKey === contentKey) return;
@@ -10370,9 +10412,11 @@ const DiffViewport = ({
     }
     prevPrefsRef.current = prefs;
 
+    stopOpening();
     if (restorePending()) return;
     if (container.current) {
-      placeKeeper.scrollPaneTo(scrollMemory.get(scrollSlot) ?? 0);
+      const remembered = scrollMemory.get(scrollSlot);
+      placeKeeper.scrollPaneTo(remembered ?? 0);
       const currentFocus = active ? useUi.getState().focusLine : null;
       if (currentFocus) {
         const target = queryLineElement(container.current, currentFocus, focusSectionPath);
@@ -10381,6 +10425,7 @@ const DiffViewport = ({
         }
       }
       reader.onScroll(container.current.scrollTop);
+      if (remembered === undefined) openAtFirstChange();
       noteRestored();
     }
   }, [scrollKey, contentKey, scrollSlot, navKey, prefs, noteRestored]);
@@ -10416,6 +10461,7 @@ const DiffViewport = ({
       }
     }
     reader.onScroll(container.current.scrollTop);
+    if (remembered === undefined) openAtFirstChange();
     noteRestored();
   }, [hasContent, scrollSlot, active, noteRestored]);
 
