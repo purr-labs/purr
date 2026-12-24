@@ -115,6 +115,23 @@ describe("SearchPanel", () => {
     expect(screen.queryByPlaceholderText("Search…")).toBeNull();
   });
 
+  it("Enter takes a selected discussion result to its place and keeps the focus", async () => {
+    resetUi({ scope: "head", path: null, booted: true, searchMode: "discussion" });
+    openSearch();
+    const session = makeSession();
+    renderPanel({ ...session, pr: { ...session.pr, body: "retry it" } });
+    type("retry");
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    fireEvent.click(screen.getByRole("option", { name: /retry it/ }));
+    expect(useUi.getState().inspector.open).toBe(false);
+    act(() => input().focus());
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "convo" });
+    expect(useUi.getState().conversationFocusNonce).toBe(0);
+    expect(document.activeElement).toBe(input());
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
+  });
+
   it("the syntax help tooltip renders above the panel", () => {
     renderPanel();
     fireEvent.focus(screen.getByRole("button", { name: "Search syntax help" }));

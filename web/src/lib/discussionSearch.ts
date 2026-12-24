@@ -20,7 +20,6 @@ import {
   type SearchQuerySpec,
 } from "@purr/search-query";
 
-import { overviewItem, overviewRows } from "../components/ConversationPane.tsx";
 import {
   conversationDraftKey,
   editDraftKey,
@@ -28,6 +27,7 @@ import {
   replyDraftKey,
   type ResolvedDraft,
 } from "./drafts.ts";
+import { overviewItem, overviewRows } from "./overviewRows.ts";
 import { matchTexts } from "./textMatch.ts";
 import { threadLocationLine } from "./threads.ts";
 

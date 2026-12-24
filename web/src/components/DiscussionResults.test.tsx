@@ -11,8 +11,8 @@ import type {
 } from "@purr/api-types";
 import { matchSpans, parseSearchQuery, plainQuery } from "@purr/search-query";
 
+import type { openDiscussionResult } from "../actions.ts";
 import { resetAccountRevisionForTests } from "../api.ts";
-import type { DiscussionRow } from "../lib/discussionSearch.ts";
 import { conversationDraftKey, reviewBodyDraftKey } from "../lib/drafts.ts";
 import { selectSearch } from "../lib/searchTabs.ts";
 import type { TextMatchJob } from "../lib/textMatchWorker.ts";
@@ -123,7 +123,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const activated = vi.fn<(row: DiscussionRow, options: { split: boolean }) => void>();
+const activated = vi.fn<typeof openDiscussionResult>();
 
 const show = ({
   query = "retry",
@@ -302,7 +302,10 @@ describe("the Discussion mode", () => {
     press("Enter");
     expect(activated).toHaveBeenCalledOnce();
     expect(activated.mock.calls[0]![0].id).toBe("comment:c");
-    expect(activated.mock.calls[0]![1]).toEqual({ split: false });
+    expect(activated.mock.calls[0]!.slice(1)).toEqual([
+      { text: "retry", matchCase: false, wholeWord: false, regex: false },
+      { split: false },
+    ]);
     setReview({ conversation: [a] });
     await waitFor(() => expect(selected()).toContain("retry a"));
   });
@@ -364,14 +367,14 @@ describe("the Discussion mode", () => {
     expect(document.activeElement).toBe(input());
     expect(activated).not.toHaveBeenCalled();
     fireEvent.doubleClick(await rowWith("retry b"));
-    expect(activated.mock.calls.map(([{ id }, options]) => [id, options])).toEqual([
+    expect(activated.mock.calls.map(([{ id }, , options]) => [id, options])).toEqual([
       ["comment:b", { split: false }],
     ]);
     fireEvent.click(row, { detail: 1, metaKey: true });
     fireEvent.click(row, { detail: 2, metaKey: true });
     fireEvent.doubleClick(row, { metaKey: true });
     expect(activated).toHaveBeenCalledTimes(2);
-    expect(activated.mock.calls[1]![1]).toEqual({ split: true });
+    expect(activated.mock.calls[1]![2]).toEqual({ split: true });
     press("Enter", { metaKey: true });
     expect(activated).toHaveBeenCalledTimes(3);
   });
