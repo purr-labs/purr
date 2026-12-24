@@ -1,6 +1,17 @@
 // Holds the reader's place in the diff pane. `lib/readerPlace.ts` decides what
 // each event means; this hook turns DOM events into those events and carries
 // out the commands.
+//
+// What changes the saved place (`placeRef`), and what doesn't:
+// - Replaced: a capture (the reader scrolled or focused a line, idle content settled), a restore,
+//   and a dock change right after the pane had to centre its target, whose old offset no longer
+//   says where it is.
+// - Its lines re-measured: a height change covers the focused line (or thread) after that held the
+//   text through a content change, which moved the lines around it. Once, until that happens again.
+// - Only the covered line or thread re-measured: a content change was aligned on one of the
+//   place's own lines instead. The lines keep their offsets.
+// - Untouched: everything else. Above all, while its lines are out of the document, and when only
+//   a section's top could be held: they come back, and are then held where they were.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 
@@ -102,7 +113,7 @@ interface AlignTarget {
   readonly el: HTMLElement;
   /** Null when no offset was remembered: it can only be centred. */
   readonly offsetTop: number | null;
-  readonly isThread: boolean;
+  readonly kind: "focus" | "thread" | "line" | "section";
 }
 
 const threadCard = (
@@ -128,7 +139,7 @@ function* alignTargets(
     // section yet (its chunk has not mounted), the reconciler simply tries
     // again on the next frame.
     const el = queryLineElement(root, focusTarget, saved.focusedSectionPath);
-    if (el) yield { el, offsetTop: saved.focusedOffsetTop, isThread: false };
+    if (el) yield { el, offsetTop: saved.focusedOffsetTop, kind: "focus" };
   }
   // 2. Priority: the thread card the reader was in (see `ThreadAnchor`).
   // Held at its exact offset, unless the card has shrunk so far (a
@@ -136,19 +147,19 @@ function* alignTargets(
   // top goes to the viewport top, so the summary is what the reader sees.
   if (saved.thread) {
     const el = threadCard(root, saved.thread);
-    if (el) yield { el, offsetTop: saved.thread.offsetTop, isThread: true };
+    if (el) yield { el, offsetTop: saved.thread.offsetTop, kind: "thread" };
   }
   // 3. Priority: lines that were previously visible in view
   for (const anchor of saved.anchors) {
     const el = queryLineElement(root, anchor.key, anchor.sectionPath);
-    if (el) yield { el, offsetTop: anchor.offsetTop, isThread: false };
+    if (el) yield { el, offsetTop: anchor.offsetTop, kind: "line" };
   }
   // 4. Priority: visible section in Folder View if no code row matched (e.g. section header/placeholder in view)
   if (saved.visibleSectionPath) {
     const el = root.querySelector<HTMLElement>(
       `[data-section-path="${cssEscape(saved.visibleSectionPath)}"]`,
     );
-    if (el) yield { el, offsetTop: saved.sectionOffsetTop ?? null, isThread: false };
+    if (el) yield { el, offsetTop: saved.sectionOffsetTop ?? null, kind: "section" };
   }
 }
 
@@ -174,30 +185,29 @@ const offsetsBeside = (
   };
 };
 
-/** `saved` with its focused line and thread where they are now; without them when they are gone. */
+/** `saved` with its focused line and thread where they are now; as they were when unmounted. */
 const withLiveTargets = (
   root: HTMLElement,
   saved: CapturedContext,
   focusTarget: string | null,
   offsetOf: (el: Element) => number,
 ): CapturedContext => {
-  const { thread, ...rest } = saved;
+  const { thread } = saved;
   const line =
     focusTarget && saved.focusedInView
       ? queryLineElement(root, focusTarget, saved.focusedSectionPath)
       : null;
   const card = thread ? threadCard(root, thread) : null;
   return {
-    ...rest,
-    focusedInView: line !== null,
-    focusedOffsetTop: line ? offsetOf(line) : null,
+    ...saved,
+    ...(line ? { focusedOffsetTop: offsetOf(line) } : {}),
     ...(thread && card ? { thread: { ...thread, offsetTop: offsetOf(card) } } : {}),
   };
 };
 
 /**
- * The place once an alignment held one of its lines and passed over what is covered: the covered
- * parts are where the content now has them. `shift` is what the alignment added to `held`.
+ * The place once an alignment held one of its lines and passed over a covered one, which is where
+ * the content now has it. `shift` is what the alignment added to `held`.
  */
 const placeWithCovered = (
   root: HTMLElement,
@@ -205,45 +215,27 @@ const placeWithCovered = (
   focusTarget: string | null,
   held: HeldTarget,
   shift: number,
-): CapturedContext => {
-  const { of } = offsetsBeside(root, held);
-  const place = withLiveTargets(root, saved, focusTarget, of);
-  if (!held.el.hasAttribute("data-section-path")) {
-    return {
-      ...place,
-      anchors: saved.anchors.map((a) => ({ ...a, offsetTop: a.offsetTop + shift })),
-    };
-  }
-  // The section's own top is held: every line of the place is covered, or gone.
-  for (const anchor of saved.anchors) {
-    const el = queryLineElement(root, anchor.key, anchor.sectionPath);
-    if (!el) continue;
-    return {
-      ...place,
-      sectionOffsetTop: held.offsetTop,
-      anchors: [{ ...anchor, offsetTop: of(el) }],
-    };
-  }
-  return { ...place, sectionOffsetTop: held.offsetTop, anchors: [] };
-};
+): CapturedContext => ({
+  ...withLiveTargets(root, saved, focusTarget, offsetsBeside(root, held).of),
+  anchors: saved.anchors.map((a) => ({ ...a, offsetTop: a.offsetTop + shift })),
+});
 
 /**
  * The place once the pane has shrunk over `held`: `held` keeps its offset, and the lines above it,
  * which a content change will hold instead, are where they are now. They may have moved since they
- * were captured, while `held` was what stayed put.
+ * were captured, while `held` was what stayed put. Null while no line shows.
  */
 const placeAboveCovered = (
   root: HTMLElement,
   saved: CapturedContext,
   focusTarget: string | null,
   held: HeldTarget,
-): CapturedContext => {
-  const { gap, of } = offsetsBeside(root, held);
-  const place = withLiveTargets(root, saved, focusTarget, of);
+): CapturedContext | null => {
   const showing = captureContextAnchors(root, null);
-  if (showing.anchors.length === 0) return place;
+  if (showing.anchors.length === 0) return null;
+  const { gap, of } = offsetsBeside(root, held);
   return {
-    ...place,
+    ...withLiveTargets(root, saved, focusTarget, of),
     visibleSectionPath: showing.visibleSectionPath,
     sectionOffsetTop:
       typeof showing.sectionOffsetTop === "number" ? showing.sectionOffsetTop + gap : null,
@@ -281,7 +273,8 @@ export interface ReaderPlace {
   extend: (windowMs: number) => void;
   /**
    * Before a change that has not reached layout yet: holds the place already
-   * captured, reading nothing now. The pane is aligned as the change is laid out.
+   * captured, reading nothing now (unless the pane last centred its target, which left
+   * the captured offset behind). The pane is aligned as the change is laid out.
    */
   begin: (windowMs: number) => PlaceHold;
   /**
@@ -315,6 +308,10 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
    * card (see `effectiveAnchorOffsetTop`): the text stands there, so a height change keeps it.
    */
   const placeShiftRef = useRef(0);
+  /** The focused line or thread held the text since the place's lines were measured: they may have moved. */
+  const linesStaleRef = useRef(false);
+  /** The last alignment had to centre its target: the place's offset for it is not where it is. */
+  const centredRef = useRef(false);
   /** The Back/Forward restore this pane is carrying out, if any. */
   const restoreRef = useRef<{ intent: RestoreIntent } | null>(null);
   const onGestureRef = useRef(options.onGesture);
@@ -332,9 +329,14 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     );
     placeRef.current = captured;
     placeShiftRef.current = 0;
+    linesStaleRef.current = false;
+    centredRef.current = false;
     panelAnchors.set(memoryKey, captured);
     stateRef.current = step(stateRef.current, { kind: "captured" }, now()).state;
   }, [container, active, focusSectionPath, memoryKey]);
+
+  const captureRef = useRef(capture);
+  captureRef.current = capture;
 
   // alignTargetInView, moved from DiffPane.tsx, except that it
   // reports its final write as `aligned` (via a ref, so the callback does not
@@ -388,7 +390,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       // in a folder document is a jump of thousands of pixels.
       if (!target && focusTarget && !exact) {
         const el = queryLineElement(node, focusTarget, saved.focusedSectionPath);
-        if (el) target = { el, offsetTop: null, isThread: false };
+        if (el) target = { el, offsetTop: null, kind: "focus" };
       }
       if (!target) {
         lastAlignDeltaRef.current = 0;
@@ -406,9 +408,15 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
               el,
               elRect.height,
               target.offsetTop,
-              target.isThread,
+              target.kind === "thread",
             ).offsetTop;
-        if (!exact) placeShiftRef.current = offsetTop - target.offsetTop;
+        // A section's top stands in for lines that are out of the document: the place is theirs.
+        const ownLine = target.kind !== "section";
+        if (!exact && ownLine) {
+          placeShiftRef.current = offsetTop - target.offsetTop;
+          // A covered line held for want of any other says nothing about the rest.
+          if (!heldBelow) linesStaleRef.current = target.kind !== "line";
+        }
         const delta = elRect.top - containerRect.top - offsetTop;
         // A zero delta writes nothing: no scroll event, no scroll-anchoring pass.
         if (delta !== 0) node.scrollTop += delta;
@@ -416,6 +424,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         // decide whether the geometry has settled; a residual near zero means
         // the anchor is where it was asked to be and the loop can stop.
         lastAlignDeltaRef.current = delta;
+        if (!exact) centredRef.current = false;
         if (!exact && !heldBelow) {
           const scopeEl = el.closest("[data-section-path]") ?? node;
           const afterRect = el.getBoundingClientRect();
@@ -424,19 +433,22 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
           if (afterRect.bottom <= afterVisibleTop || afterRect.top >= cRect.bottom) {
             el.scrollIntoView({ block: "center" });
             lastAlignDeltaRef.current = Infinity;
+            centredRef.current = ownLine;
           }
         }
-        // While part of the place is covered, the rest of it changes: a content change settles on
-        // the lines still showing, and the covered line is where that leaves it, not where it was.
-        const targetCovered = exact && offsetTop >= height;
-        if ((passedOver || targetCovered) && placeRef.current === saved) {
+        // See the rules at the top of this file.
+        const refreshLines = exact && offsetTop >= height && linesStaleRef.current;
+        if ((refreshLines || (passedOver && ownLine)) && placeRef.current === saved) {
           const held = { el, offsetTop };
-          const place = targetCovered
+          const place = refreshLines
             ? placeAboveCovered(node, saved, focusTarget, held)
             : placeWithCovered(node, saved, focusTarget, held, placeShiftRef.current);
-          placeRef.current = place;
-          panelAnchors.set(memoryKey, place);
-          placeShiftRef.current = 0;
+          if (place !== null) {
+            placeRef.current = place;
+            panelAnchors.set(memoryKey, place);
+            placeShiftRef.current = 0;
+            linesStaleRef.current = false;
+          }
         }
       } else {
         // No usable geometry (jsdom, a zero-height pane) or no remembered
@@ -685,6 +697,8 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     restoreRef.current = { intent };
     placeRef.current = restoreContext(intent.place.context, intent.place.anchor);
     placeShiftRef.current = 0;
+    linesStaleRef.current = false;
+    centredRef.current = false;
     dispatchRef.current({ kind: "restore-begin", windowMs: RESTORE_WINDOW_MS });
   }, []);
 
@@ -820,6 +834,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     [],
   );
   const begin = useCallback((windowMs: number): PlaceHold => {
+    if (centredRef.current && restoreRef.current === null) captureRef.current();
     dispatchRef.current({ kind: "extend", windowMs });
     const begunAt = stateRef.current.cancellations;
     return {

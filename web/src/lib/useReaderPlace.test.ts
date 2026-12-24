@@ -283,6 +283,7 @@ describe("useReaderPlace", () => {
      * A pane over 3000 px of rows, 20 px each, laid out as a browser would. `lead` px without
      * line keys come before them, in a folder's section with `section`; `toolbar` sticks a
      * Rendered/Raw toolbar to the pane's top; the row `card` stands in for a thread card.
+     * The rows from `secondFile` on are another section's, which has the focused line.
      */
     const layOut = (
       from: number,
@@ -292,12 +293,14 @@ describe("useReaderPlace", () => {
         section = false,
         toolbar = false,
         card = -1,
+        secondFile = Infinity,
       }: {
         height?: number;
         lead?: number;
         section?: boolean;
         toolbar?: boolean;
         card?: number;
+        secondFile?: number;
       } = {},
     ) => {
       const observers: { callback: ResizeObserverCallback; self: ResizeObserver }[] = [];
@@ -316,7 +319,9 @@ describe("useReaderPlace", () => {
       const view = { height, top: from };
       /** Rows added to the document: `px` of them, before the line `at`. */
       const added = { at: Infinity, px: 0 };
-      const total = (): number => lead + 3000 + added.px;
+      /** How much taller than 20 px one row is: a long line, wrapped. */
+      const tall = { line: -1, px: 0 };
+      const total = (): number => lead + 3000 + added.px + tall.px;
       const end = (): number => total() - view.height;
       Object.defineProperties(node, {
         scrollHeight: { get: total },
@@ -343,19 +348,42 @@ describe("useReaderPlace", () => {
       }
       root.append(rows.parentElement!);
       node.append(root);
+      const secondRows = document.createElement("table").createTBody();
+      const secondRoot = document.createElement("div");
+      secondRoot.setAttribute("data-section-path", "src/b.ts");
+      secondRoot.append(secondRows.parentElement!);
+      if (secondFile < 150) node.append(secondRoot);
+      const allRows: HTMLTableRowElement[] = [];
       for (let line = 0; line < 150; line++) {
-        const row = rows.insertRow();
+        const row = (line < secondFile ? rows : secondRows).insertRow();
+        allRows.push(row);
         row.setAttribute("data-right-key", `RIGHT:${line}`);
         if (line === card) row.setAttribute("data-thread-id", "t");
-        const above = (): number => lead + line * 20 + (line >= added.at ? added.px : 0);
-        row.getBoundingClientRect = () => new DOMRect(0, above() - view.top, 100, 20);
+        const above = (): number =>
+          lead +
+          line * 20 +
+          (line >= added.at ? added.px : 0) +
+          (tall.line >= 0 && line > tall.line ? tall.px : 0);
+        row.getBoundingClientRect = () =>
+          new DOMRect(0, above() - view.top, 100, 20 + (line === tall.line ? tall.px : 0));
         row.scrollIntoView = () => {
           centred();
           node.scrollTop = above() - view.height / 2 + 10;
         };
       }
+      const top = (line: number): number => allRows[line]!.getBoundingClientRect().top;
+      secondRoot.getBoundingClientRect = () => new DOMRect(0, top(secondFile), 100, 1000);
+      if (secondFile < 150) {
+        root.getBoundingClientRect = () =>
+          new DOMRect(0, -view.top, 100, top(secondFile) + view.top);
+      }
       const memoryKey = `pane-${Math.random()}`;
-      const { result } = renderReaderPlace({ container: { current: node }, memoryKey });
+      const focusSectionPath = secondFile < 150 ? "src/b.ts" : section ? "src/a.ts" : null;
+      const { result } = renderReaderPlace({
+        container: { current: node },
+        memoryKey,
+        focusSectionPath,
+      });
       const notify = (): void =>
         act(() => {
           for (const { callback, self } of observers) callback([], self);
@@ -379,8 +407,36 @@ describe("useReaderPlace", () => {
         Object.assign(added, { at, px });
         notify();
       };
-      const topOf = (line: number): number => rows.rows[line]!.getBoundingClientRect().top;
-      return { result, view, centred, resizeTo, dockTo, addRows, topOf, memoryKey };
+      /** A long line wraps, taking `px` more. */
+      const wrapLine = (line: number, px: number): void => {
+        act(() => result.current.hold(LAYOUT_CORRECTION_MS));
+        Object.assign(tall, { line, px });
+        notify();
+      };
+      /** A view or context change that unmounts the rows before `until`, then `mount`s them again. */
+      const unmountRows = (until: number): { mount: () => void } => {
+        for (const row of allRows.slice(0, until)) row.removeAttribute("data-right-key");
+        act(() => result.current.hold(LAYOUT_CORRECTION_MS));
+        return {
+          mount: () => {
+            for (const [line, row] of allRows.entries()) {
+              row.setAttribute("data-right-key", `RIGHT:${line}`);
+            }
+          },
+        };
+      };
+      return {
+        result,
+        view,
+        centred,
+        resizeTo,
+        dockTo,
+        addRows,
+        wrapLine,
+        unmountRows,
+        topOf: top,
+        memoryKey,
+      };
     };
     let clock = 0;
     /** Longer than any session. */
@@ -526,6 +582,80 @@ describe("useReaderPlace", () => {
       later();
       dockTo(750);
       expect(view.top).toBe(500);
+    });
+
+    it.each([
+      ["another file of a folder", { section: true, secondFile: 50 }],
+      ["the same file of a folder", { section: true }],
+      ["a file on its own", {}],
+    ])(
+      "keeps its lines while they are unmounted and a covered line of %s is not",
+      (_name, layout) => {
+        useUi.setState({ focusLine: "RIGHT:55" }); // 600 px down the pane
+        const { result, view, dockTo, addRows, unmountRows, topOf } = layOut(500, {
+          height: 750,
+          ...layout,
+        });
+        dockTo(390);
+        const place = result.current.placeRef.current;
+        const rows = unmountRows(50);
+        expect(view.top).toBe(500);
+        expect(result.current.placeRef.current).toBe(place);
+        rows.mount();
+        addRows(10, 300);
+        expect(topOf(25)).toBe(0);
+        later();
+        dockTo(750);
+        expect(topOf(25)).toBe(0);
+        // The focused line is held again, where it is.
+        later();
+        addRows(10, 400);
+        expect(topOf(55)).toBe(600);
+      },
+    );
+
+    it("stays at a line that was centred when the dock then opens", () => {
+      useUi.setState({ focusLine: "RIGHT:50" });
+      const { result, view, centred, dockTo, wrapLine, topOf } = layOut(1000, { height: 750 });
+      wrapLine(50, 60);
+      act(() => {
+        view.top = 1050;
+        result.current.onScroll(1050);
+      });
+      expect(topOf(50)).toBe(-50);
+      wrapLine(50, 0); // the line now ends above the pane, so it is centred
+      expect(centred).toHaveBeenCalledTimes(1);
+      const at = view.top;
+      later();
+      dockTo(390);
+      expect(view.top).toBe(at);
+    });
+
+    it("stays where a restore centred its line when the dock then closes", () => {
+      const { centred, view, dockTo, memoryKey } = layOut(1000, { height: 390 });
+      const intent = sampleIntent();
+      intent.place.context.focusLine = "RIGHT:60";
+      intent.place.context.focusedOffsetTop = 600;
+      intent.place.anchor = { kind: "focus", sectionPath: null, key: "RIGHT:60", offsetTop: 600 };
+      act(() => paneApi(memoryKey)?.restore?.(intent));
+      expect(centred).toHaveBeenCalled();
+      const at = view.top;
+      act(() => useUi.setState({ restoreIntent: null })); // its navigation is over
+      dockTo(750);
+      expect(view.top).toBe(at);
+    });
+
+    it("measures the lines above a covered one once, not on every frame of a drag", () => {
+      useUi.setState({ focusLine: "RIGHT:35" });
+      const { result, dockTo, addRows, resizeTo } = layOut(500, { height: 750 });
+      addRows(30, 300);
+      later();
+      dockTo(190);
+      const measured = result.current.placeRef.current;
+      expect(measured?.anchors[0]?.offsetTop).toBe(100); // just below the rows added
+      resizeTo(180);
+      resizeTo(170);
+      expect(result.current.placeRef.current).toBe(measured);
     });
 
     it("writes nothing to a pane squeezed to no height", () => {
