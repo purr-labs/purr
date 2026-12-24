@@ -174,6 +174,33 @@ describe("SearchCodePreview", () => {
     expect(lastLines()).toMatchObject({ route, rev: "right-rev", path: "far.txt" });
   });
 
+  it("reads a renamed repository by the name its session opened at, not the PR's old one", async () => {
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({ repo: "octo/renamed", snapshotId: "snap" }),
+    );
+    // As the server does: another name than the session's is refused.
+    const fetched = vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : input, "http://localhost");
+      requested.push(url);
+      return Promise.resolve(
+        url.pathname.startsWith(REPO_ROUTE)
+          ? new Response(JSON.stringify({ error: "other repository", code: "repo-mismatch" }), {
+              status: 400,
+            })
+          : answer(url),
+      );
+    });
+    vi.stubGlobal("fetch", fetched);
+    renderPreview(
+      makeSearchResult({ kind: "repo", side: undefined, path: "far.txt", line: 40, inDiff: false }),
+    );
+    sizePreview(500);
+    await pass(30_000);
+    expect(requested.map((url) => url.pathname)).toEqual([`${PR_ROUTE}/repo/octo/renamed/lines`]);
+    expect(previewLines()).toHaveLength(25);
+  });
+
   it("shows the matched line alone when its lines can't be read", async () => {
     linesFail = true;
     renderPreview(makeSearchResult({ path: "a.txt", line: 40, text: "the match" }));
