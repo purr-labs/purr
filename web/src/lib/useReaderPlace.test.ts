@@ -14,7 +14,7 @@ vi.mock("../navTransaction.ts", async (importOriginal) => {
 import { act, fireEvent, renderHook } from "@testing-library/react";
 
 import { paneApi } from "../navRegistry.ts";
-import type { RestoreIntent } from "../store.ts";
+import { useUi, type RestoreIntent } from "../store.ts";
 import { useReaderPlace, type ReaderPlaceOptions } from "./useReaderPlace.ts";
 
 const renderReaderPlace = (overrides: Partial<ReaderPlaceOptions> = {}) => {
@@ -154,6 +154,73 @@ describe("useReaderPlace", () => {
     act(() => result.current.release());
     expect(result.current.inSession()).toBe(false);
     expect(onGesture).not.toHaveBeenCalled();
+  });
+
+  /** A pane 500 px tall over `content.height` px of document, which clamps its scroll as a browser does. */
+  const scrollingPane = (
+    from: number,
+  ): { node: HTMLDivElement; content: { height: number }; scroll: { top: number } } => {
+    const node = document.createElement("div");
+    const content = { height: 3000 };
+    const scroll = { top: from };
+    Object.defineProperties(node, {
+      scrollHeight: { get: () => content.height },
+      clientHeight: { value: 500 },
+      scrollTop: {
+        get: () => scroll.top,
+        set: (top: number) => {
+          scroll.top = Math.min(top, content.height - 500);
+        },
+      },
+    });
+    return { node, content, scroll };
+  };
+
+  it("a scroll nobody announced ends a session, wherever it lands", () => {
+    for (const to of [900, 2100, 2500]) {
+      const { node, scroll } = scrollingPane(1600);
+      const { result } = renderReaderPlace({ container: { current: node } });
+      act(() => result.current.onScroll(1600));
+      act(() => result.current.extend(4000));
+      scroll.top = to; // 2500 is the document's end
+      act(() => result.current.onScroll(to));
+      expect(result.current.inSession()).toBe(false);
+    }
+  });
+
+  it("the browser's clamp when the content shrinks doesn't end a session", () => {
+    const { node, content, scroll } = scrollingPane(1600);
+    const { result } = renderReaderPlace({ container: { current: node } });
+    act(() => result.current.onScroll(1600));
+    act(() => result.current.extend(4000));
+    content.height = 1400;
+    scroll.top = 900;
+    act(() => result.current.onScroll(900));
+    expect(result.current.inSession()).toBe(true);
+  });
+
+  it("centring the focused line is the pane's own scroll, and gives the session a place to hold", () => {
+    const { node, scroll } = scrollingPane(0);
+    const row = document.createElement("div");
+    row.setAttribute("data-line-key", "RIGHT:1");
+    node.append(row);
+    let rowAt = 1450;
+    row.getBoundingClientRect = () => new DOMRect(0, rowAt - scroll.top, 100, 20);
+    node.getBoundingClientRect = () => new DOMRect(0, 0, 100, 500);
+    row.scrollIntoView = () => {
+      scroll.top = rowAt - 240;
+    };
+    useUi.setState({ focusLine: "RIGHT:1" });
+    try {
+      const { result } = renderReaderPlace({ container: { current: node }, hasContent: false });
+      act(() => result.current.hold(4000));
+      expect(scroll.top).toBe(1210);
+      act(() => result.current.onScroll(1210));
+      expect(result.current.inSession()).toBe(true);
+      expect(result.current.placeRef.current?.focusedOffsetTop).toBe(240);
+    } finally {
+      useUi.setState({ focusLine: null });
+    }
   });
 
   it("release calls off a restore it ends, with its navigation (no gesture)", () => {
