@@ -6558,6 +6558,8 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   const sure = { to: ["id exact"], from: [] };
   for (const write of [
     "s.client = options.client",
+    "const o: Client = options.client; s.client = o;",
+    "let a = new Client(), b = a; function swap() { a = b; } s.client = b;",
     "s.client = make();\nfunction make(): Client {}",
     "class T { set(o: T) { o.client = new Other(); } }",
     "class B {}\nclass T extends B { client = new Other(); }",
@@ -6578,6 +6580,10 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     "s.client = y && new Other();",
     "let o: any; s.client = o = new Other();",
     "const o = y ? new Other() : new Client(); s.client = o;",
+    "const o: Client = y ? new Other() : new Client(); s.client = o;",
+    "let o: Client = new Client(); if (y) o = new Other(); s.client = o;",
+    "function set(o: Client = new Other()) { s.client = o; }",
+    "function set(o = new Other()) { s.client = o; }",
   ]) {
     await ts(`${typed}\n${s}\n${write}`);
   }
@@ -6598,11 +6604,19 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     `class A { client: Client; }\nclass B { client: Client; ${body} }\nclass S { box: A = new A(); ${run.replace("this.", "this.box.")} }\nconst s = new S(); s.box = new B();`;
   await ts(box(""), sure);
   await ts(box("constructor() { Object.assign(this, { client: make() }); }"), open);
-  await check(
-    "a.ts",
-    TS_TYPES.replace("fetch(id: any) {}", "fetch(id: any) {} static create(): Other {}"),
-    `class S { client: Client = Client.create(); ${run} }`,
-    open,
+  const factory = TS_TYPES.replace(
+    "fetch(id: any) {}",
+    "fetch(id: any) {} static create(): Other {}",
+  );
+  await check("a.ts", factory, `class S { client: Client = Client.create(); ${run} }`, open);
+  await check("a.ts", factory, `class S { client = Client.create(); ${run} }`, open);
+  await ts(`class S { constructor(private client: Client = new Other()) {} ${run} }`);
+  await ts(`class S { constructor(private client: Client = new Client()) {} ${run} }`, sure);
+
+  // What a caller may give it instead of the default isn't known, however often it is read.
+  await ts(`class S { client; constructor(o = new Client()) { this.client = o; } ${run} }`);
+  await ts(
+    `class S { client; constructor(o) { const c: Client = o; this.client = c; this.client = o; } ${run} }`,
   );
 
   // What isn't known to be this field doesn't say of what type it is.
@@ -6651,6 +6665,16 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   const inPython = `${inClass}    def run(self, §x):\n        self.api.fetch(x)\nclass P:\n    pass\n`;
   await check("a.py", PY_TYPES, `${inPython}p = P()\np.api = other()\n`, sure);
   await check("a.py", PY_TYPES, `${inPython}s = S()\ns.api = other()\n`);
+  await check("a.py", PY_TYPES, `${inPython}s = S()\nfor s.api in [other()]:\n    pass\n`, open);
+  for (const [given, expected] of [
+    ["any=None", sure],
+    ["any=client()", sure],
+    ["any: client = other()", {}],
+  ] as const) {
+    const init = `    def __init__(self, ${given}):\n        self.api = any\n`;
+    const code = `${inClass}${init}    def run(self, §x):\n        self.api.fetch(x)\n`;
+    await check("a.py", PY_TYPES, code, expected);
+  }
   const mixin = "class M:\n    def set(self):\n        self.api = other()\n";
   await check("a.py", PY_TYPES, `${inPython}${mixin}`, sure);
   await check("a.py", PY_TYPES, `${inPython}${mixin}class T(M, S):\n    pass\n`);

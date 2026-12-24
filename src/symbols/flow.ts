@@ -8214,28 +8214,47 @@ export const findFieldType = (
   });
 
   const scope = { searchRoot: rootNode, ...(scopeTree ? { scopeTree } : {}) };
-  const typesGiven = (
-    target: OutlineSyntaxNode,
-    seen: readonly number[] = [],
-  ): (NominalTypeInfo | null)[] => {
-    const given = assignedValue(target);
-    if (given === null || seen.includes(target.id)) return [null];
+  // Each assignment is read once, however many ways lead to it.
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: what the assignments give that this one lookup has read
+  const read = new Map<number, (NominalTypeInfo | null)[]>();
+  const typesGiven = (target: OutlineSyntaxNode): (NominalTypeInfo | null)[] => {
+    const known = read.get(target.id);
+    if (known) return known;
+    // `a = b` and `b = a` give each other nothing new.
+    read.set(target.id, []);
+    const found = readTypes(target);
+    read.set(target.id, found);
+    return found;
+  };
+  const readTypes = (target: OutlineSyntaxNode): (NominalTypeInfo | null)[] => {
+    // A caller may give a parameter something else than its default.
+    const isParameter = target.parent?.type.endsWith("parameter") === true;
+    const written = isParameter ? target.parent.childForFieldName("value") : null;
+    const given = written ? { value: written, index: 0 } : assignedValue(target);
+    if (given === null) return [null];
     if (given === "nothing") return [];
-    return heldValues(given.value).flatMap((value) => {
+    const held = heldValues(given.value).flatMap((value) => {
       const type = typeOfValue(value, given.index);
       if (type) return type === "nothing" ? [] : [type];
-      // `self.client = client` gives it the type of the parameter, or all that a variable may hold.
       const binding = IDENT_LEAF_TYPES.has(value.type) ? bindingOfHead(value, scope) : null;
-      const ofVariable = binding && typeOfVariable(binding, value);
-      if (!binding || ofVariable) return [ofVariable];
-      const reaching = assignmentsReaching(
-        writesTo(binding).filter((w) => !declaresType(w)),
-        value,
-      );
-      return reaching.length > 0
-        ? reaching.flatMap((w) => typesGiven(w, [...seen, target.id]))
-        : [null];
+      return binding ? typesOfVariable(binding, value) : [null];
     });
+    return isParameter ? [null, ...held] : held;
+  };
+  /** `self.client = client` gives it the type of the parameter, and all that a variable may hold. */
+  const typesOfVariable = (
+    binding: ResolvedScopeBinding,
+    use: OutlineSyntaxNode,
+  ): (NominalTypeInfo | null)[] => {
+    const declaring = binding.declNodes.filter((d) => !declaresType(d));
+    const said = declaring.map(declaredType).find((t) => t !== null);
+    const reaching = assignmentsReaching(
+      writesTo(binding).filter((w) => !declaresType(w)),
+      use,
+    );
+    const held = reaching.flatMap(typesGiven);
+    if (said) return [said, ...held.filter((t) => t !== null)];
+    return reaching.length > 0 ? held : [null];
   };
   const isTyped = (t: OutlineSyntaxNode): boolean =>
     [t.parent, t.parent?.parent].some((n) => Boolean(n?.childForFieldName("type")));
@@ -8243,13 +8262,13 @@ export const findFieldType = (
   const own = [...decls, ...writes.ours];
   const typed = own.filter(isTyped);
   const isDeclared = typed.length > 0;
-  const given = own.flatMap((t) => typesGiven(t));
+  const given = own.flatMap(typesGiven);
   const type = agreedType(isDeclared ? typed.map(declaredType) : given, scope);
   if (!type) return null;
 
   const maybe = [...writes.either, ...overriding];
   const said = maybe.filter(isTyped).map(declaredType);
-  const all = [...given, ...said, ...maybe.flatMap((t) => typesGiven(t))];
+  const all = [...given, ...said, ...maybe.flatMap(typesGiven)];
   const others: NominalTypeInfo[] = [];
   for (const t of all) {
     // What `Client.create()` gives is only taken to be a `Client`.
