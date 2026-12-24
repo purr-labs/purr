@@ -36,6 +36,17 @@ export const lineDraftKey = (
   return `line|${path ?? ""}|${side}:${startLine === undefined ? "" : `${startLine}-`}${line}${crossSide}`;
 };
 
+/**
+ * A key of the same anchor that no draft uses: the line's digits, padded with zeros, which
+ * `parseDraftKey` reads as the same line. For a second draft on one path and line whose rows
+ * read differently in the two revisions.
+ */
+export const freeLineDraftKey = (key: string, drafts: Readonly<Record<string, string>>): string => {
+  let free = key;
+  while (drafts[free] !== undefined) free = free.replace(/(\d+)(:(?:LEFT|RIGHT))?$/, "0$1$2");
+  return free;
+};
+
 /** The draft key for a whole-file comment composer. */
 export const fileDraftKey = (path: string): string => `file|${path}`;
 

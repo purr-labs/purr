@@ -24,14 +24,17 @@ import {
   useDeferredValue,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -817,6 +820,7 @@ import { useRepoFileBlame } from "../queries/blame.ts";
 import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 import type { ReadScope } from "../lib/prRef.ts";
 import { RowRevsContext } from "../lib/rowRevs.ts";
+import { useUnfinishedNote } from "../lib/unfinishedNote.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
   effectiveCoverage,
@@ -1098,6 +1102,7 @@ import {
   fileDraftForScopePath,
   lineDraftShortAnchor,
   lineDraftsForScopePath,
+  freeLineDraftKey,
   NO_DRAFT_PLACEMENTS,
   placeLineDrafts,
   registerDraftInstance,
@@ -1127,6 +1132,7 @@ import {
   lineDraftKey,
   loadLargeDiff,
   openFileComposer,
+  openLineComposer,
   openNoteForm,
   pruneThreadCollapse,
   registerEditing,
@@ -1141,6 +1147,7 @@ import {
   setSvgMode,
   setThreadCollapsed,
   toast,
+  unfinishedNoteKey,
   unregisterEditing,
   useUi,
   type ComposerTarget,
@@ -2610,6 +2617,45 @@ export const useEditing = (commentId: string): [boolean, (editing: boolean) => v
 };
 
 const DraftPlacementsContext = createContext<DraftPlacements>(NO_DRAFT_PLACEMENTS);
+
+/** Where an excerpt's saved line drafts stand, for its hover strip, which sits outside its rows. */
+const SliceDraftsContext = createContext<RefObject<DraftPlacements> | null>(null);
+
+const SliceDraftsReader = ({ into }: { into: { current: DraftPlacements } }): ReactNode => {
+  const placements = useContext(DraftPlacementsContext);
+  useLayoutEffect(() => {
+    into.current = placements;
+  }, [into, placements]);
+  return null;
+};
+
+/**
+ * The draft a composer opened on a row writes to: the one placed on that row, whatever line it
+ * was typed at. When the row's own key holds a draft of another revision's text, one that isn't
+ * placed here, a new key, so neither overwrites the other.
+ */
+const draftKeyOnRow = (
+  target: Pick<ComposerTarget, "path" | "side" | "line" | "startLine" | "startSide">,
+  placements: DraftPlacements,
+  drafts: Readonly<Record<string, string>>,
+): { draftKey?: string } => {
+  const placed = placements.groups
+    .get(`${target.side}:${target.line}`)
+    ?.find(
+      (item) =>
+        (item.startLine ?? undefined) === target.startLine && item.startSide === target.startSide,
+    );
+  if (placed) return { draftKey: placed.draft.key };
+  const own = lineDraftKey(
+    target.path,
+    target.side,
+    target.line,
+    target.startLine,
+    target.startSide,
+  );
+  const free = freeLineDraftKey(own, drafts);
+  return free === own ? {} : { draftKey: free };
+};
 
 const DraftCard = ({
   draftKey,
@@ -4345,12 +4391,15 @@ const UnplacedAnnotationsBlock = ({
  *
  * If targetPath or panelId are provided, the panel is activated so split
  * panels (including inactive / left panes) can open composers directly.
+ *
+ * `placedDrafts`, from an excerpt's rows, decides which saved draft opens there.
  */
 export const openComposer = (
   side: Side,
   line: number,
   targetPath?: string,
   panelId?: string,
+  placedDrafts?: DraftPlacements,
 ): void => {
   useUi.setState((state) => {
     const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
@@ -4374,7 +4423,9 @@ export const openComposer = (
         panelId,
       };
       return {
-        composer: target,
+        composer: placedDrafts
+          ? { ...target, ...draftKeyOnRow(target, placedDrafts, state.drafts) }
+          : target,
         lineSelection: hasMatchingSelection ? lineSelection : null,
         noteForm: null,
       };
@@ -4527,6 +4578,7 @@ const CommentButton = ({
   line: number;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
+  const sliceDrafts = useContext(SliceDraftsContext);
   return (
     <Tooltip content={withShortcut("Comment on this line", "pr.commentLine")}>
       <button
@@ -4534,7 +4586,7 @@ const CommentButton = ({
         aria-label="Comment on this line"
         onClick={(event) => {
           event.stopPropagation();
-          openComposer(side, line, path, panelId);
+          openComposer(side, line, path, panelId, sliceDrafts?.current);
         }}
       >
         +
@@ -4846,8 +4898,6 @@ const NoteFormRow = ({
 
 /** The inline "new note" form, opened from the gutter's note button or the `l` shortcut. */
 const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
-  const name = useRef<HTMLInputElement>(null);
-  const note = useRef<HTMLInputElement>(null);
   const contextPath = useContext(FilePathContext);
   const sliceScope = useContext(SliceScopeContext);
   const diffFile = useContext(DiffFileContext);
@@ -4855,6 +4905,32 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const targetPath = target.path ?? contextPath ?? uiPath;
   const targetBlob =
     target.side === "LEFT" ? (diffFile?.oldBlob ?? undefined) : (diffFile?.newBlob ?? undefined);
+  const rowRevs = useContext(RowRevsContext);
+  const rowCommit =
+    target.side === "LEFT" ? (rowRevs?.leftCommit ?? rowRevs?.left) : rowRevs?.right;
+  const unfinished = useUnfinishedNote(
+    unfinishedNoteKey({
+      kind: "note",
+      on: {
+        path: targetPath ?? "",
+        side: target.side,
+        line: target.line,
+        content: targetBlob ?? `commit:${rowCommit ?? ""}`,
+      },
+    }),
+  );
+  const { name, body } = unfinished.value;
+  // The trace moved to another revision with this form open (`closeTraceForms`, a scope switch):
+  // say that the text is kept, once, also when that closing ran before this effect.
+  const { hasText } = unfinished;
+  useEffect(() => {
+    if (target.panelId !== "rabbit-hole" || useUi.getState().noteForm === null) return undefined;
+    return () => {
+      const state = useUi.getState();
+      if (state.noteForm !== null || state.composer !== null || state.rabbitHole === null) return;
+      if (hasText()) toast(`Unfinished note kept on ${targetPath ?? ""}:${target.line}`);
+    };
+  }, [target, targetPath, hasText]);
   // The form stays open until the note is created (`createNote` closes it on
   // success), so the Add button is the pending surface — and Enter in either
   // input rides the same key, no keyboard-specific guard needed.
@@ -4862,25 +4938,29 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const busy = useInflight(
     pr ? createNoteKey(pr, target.side, target.line) + (targetPath ? `:${targetPath}` : "") : null,
   );
+  const dismiss = (): void => {
+    unfinished.drop();
+    closeNoteForm();
+  };
   const save = (): void => {
-    const text = name.current?.value.trim() ?? "";
+    const text = name.trim();
     if (!text) {
       closeNoteForm();
       return;
     }
-    void createNote(
-      target.side,
-      target.line,
-      text,
-      note.current?.value.trim() || undefined,
-      targetPath !== null || sliceScope !== undefined || targetBlob !== undefined
-        ? {
-            path: targetPath,
-            ...(targetBlob !== undefined ? { blobSha: targetBlob } : {}),
-            ...(sliceScope !== undefined ? { scope: sliceScope } : {}),
-          }
-        : undefined,
-    );
+    void createNote(target.side, target.line, text, body.trim() || undefined, {
+      path: targetPath,
+      ...(targetBlob !== undefined ? { blobSha: targetBlob } : {}),
+      ...(sliceScope !== undefined ? { scope: sliceScope } : {}),
+      onSaved: unfinished.dropSent(),
+    });
+  };
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (event.key !== "Enter" && event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Enter") save();
+    else dismiss();
   };
   return (
     <div
@@ -4897,37 +4977,19 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
         {...NO_AUTOCORRECT}
         placeholder="Name (required)"
         autoFocus
-        ref={name}
+        value={name}
+        onChange={(event) => unfinished.save({ name: event.target.value, body })}
         maxLength={50}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            event.stopPropagation();
-            save();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            closeNoteForm();
-          }
-        }}
+        onKeyDown={onKeyDown}
       />
       <input
         placeholder="Note (optional)"
-        ref={note}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            event.stopPropagation();
-            save();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            closeNoteForm();
-          }
-        }}
+        value={body}
+        onChange={(event) => unfinished.save({ name, body: event.target.value })}
+        onKeyDown={onKeyDown}
       />
       <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
-        <Button onClick={closeNoteForm}>Cancel</Button>
+        <Button onClick={dismiss}>Cancel</Button>
         <Button variant="primary" disabled={busy} aria-busy={busy || undefined} onClick={save}>
           <ButtonProgress busy={busy} idleLabel="Add note" busyLabel="Adding…" />
         </Button>
@@ -11977,6 +12039,13 @@ export interface DiffRowsSliceProps {
   wrap?: boolean;
   /** Dedicated panel ID (defaults to `"rabbit-hole"`) for isolated `ReviewModel` registration. */
   panelId?: string;
+  /** Null while the excerpt has no rows to draw. */
+  ref?: Ref<DiffRowsSliceHandle | null>;
+}
+
+export interface DiffRowsSliceHandle {
+  /** Opens the line composer on a row, with the saved draft placed there, if any. */
+  readonly openComposer: (side: Side, line: number) => void;
 }
 
 const DiffRowsSliceTable = ({
@@ -12070,8 +12139,10 @@ export const DiffRowsSlice = ({
   view: viewProp,
   wrap: wrapProp,
   panelId = "rabbit-hole",
+  ref,
 }: DiffRowsSliceProps): ReactNode => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const placedDraftsRef = useRef<DraftPlacements>(NO_DRAFT_PLACEMENTS);
   const pr = useUi((state) => state.pr);
   const storeView = useUi((state) => state.view);
   const storeWrap = useUi((state) => state.wrap);
@@ -12102,6 +12173,24 @@ export const DiffRowsSlice = ({
     }),
     [revs.left, revs.right, slicedFile.leftCommit],
   );
+  const hasRows = slicedFile.hunks.length > 0;
+  useImperativeHandle<DiffRowsSliceHandle | null, DiffRowsSliceHandle | null>(
+    ref,
+    () =>
+      hasRows
+        ? {
+            openComposer: (side, line) => {
+              const { draftKey } = draftKeyOnRow(
+                { path, side, line },
+                placedDraftsRef.current,
+                useUi.getState().drafts,
+              );
+              openLineComposer(side, line, path, panelId, draftKey);
+            },
+          }
+        : null,
+    [hasRows, path, panelId],
+  );
   const focusKey = `${focusSide}:${focusLine}`;
   const sliceFocusValue = useMemo<SliceFocusValue>(
     () => ({
@@ -12112,7 +12201,7 @@ export const DiffRowsSlice = ({
     [focusKey, activeSpan, peerSpansByKey],
   );
 
-  if (slicedFile.hunks.length === 0) return null;
+  if (!hasRows) return null;
 
   return (
     <SessionContext.Provider value={sessionContextValue}>
@@ -12132,7 +12221,9 @@ export const DiffRowsSlice = ({
                             data-panel-id={panelId}
                             className="diff-table-wrap"
                           >
-                            <PaneLineActions pane={containerRef} active={false} />
+                            <SliceDraftsContext.Provider value={placedDraftsRef}>
+                              <PaneLineActions pane={containerRef} active={false} />
+                            </SliceDraftsContext.Provider>
                             <PlacementsProvider
                               file={slicedFile}
                               revs={revs}
@@ -12143,6 +12234,7 @@ export const DiffRowsSlice = ({
                             >
                               {(shown) => (
                                 <RowRevsContext.Provider value={rowIdentity}>
+                                  <SliceDraftsReader into={placedDraftsRef} />
                                   <DiffRowsSliceTable
                                     shown={shown}
                                     fullHunks={file.hunks}

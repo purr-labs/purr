@@ -184,6 +184,21 @@ export interface ComposerTarget {
   panelId?: string;
 }
 
+/** Text typed in a note form: its label and its details (a comment has no label). */
+export interface UnfinishedNote {
+  readonly name: string;
+  readonly body: string;
+}
+
+/** A row by what it reads, not by its revision. */
+export interface UnfinishedPlace {
+  readonly path: string;
+  readonly side: Side;
+  readonly line: number;
+  /** The file's blob, or `commit:<sha>` where it is unknown. */
+  readonly content: string;
+}
+
 /** The line an inline "new note" form is open on — single-line, unlike comments. */
 export interface NoteFormTarget {
   side: Side;
@@ -280,6 +295,11 @@ export interface PrSnapshot {
   drafts: Readonly<Record<string, string>>;
   /** Companion blob/scope metadata keyed identically to `drafts`. */
   draftMeta: Readonly<Record<string, DraftMeta>>;
+  /**
+   * Text typed in a note form, or in the trace's comment on a changed ancestor, and neither
+   * saved nor dismissed, by `unfinishedNoteKey`. For this run only, not persisted.
+   */
+  unfinishedNotes: Readonly<Record<string, UnfinishedNote>>;
   /** An in-progress gutter line-range selection (multi-line comments). */
   lineSelection: LineSelection | null;
   /** The line an open "new note" inline form belongs to, if any. */
@@ -446,6 +466,7 @@ export const freshSnapshot = (): PrSnapshot => {
     replyTo: null,
     drafts: {},
     draftMeta: EMPTY_DRAFT_META,
+    unfinishedNotes: {},
     lineSelection: null,
     noteForm: null,
     flashLine: null,
@@ -487,6 +508,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   replyTo: state.replyTo,
   drafts: state.drafts,
   draftMeta: state.draftMeta,
+  unfinishedNotes: state.unfinishedNotes,
   lineSelection: state.lineSelection,
   noteForm: state.noteForm,
   // Deliberately NOT `state.flashLine`: it's a one-shot animation cue, not
@@ -2840,6 +2862,68 @@ export const saveDraftFor = (pr: PrLocated, key: string, text: string, meta?: Dr
   if (persistedPatch !== null) persistPr(pr, persistedPatch);
 };
 
+/**
+ * The key unfinished text is kept under. `on`: the row it was typed at. `postsTo`: for a
+ * comment, the changed ancestor it will be posted on.
+ */
+export const unfinishedNoteKey = (
+  target:
+    | { kind: "note"; on: UnfinishedPlace }
+    | { kind: "comment"; on: UnfinishedPlace; postsTo: UnfinishedPlace },
+): string => {
+  const place = (at: UnfinishedPlace): unknown[] => [at.path, at.side, at.line, at.content];
+  return JSON.stringify(
+    target.kind === "note"
+      ? [target.kind, place(target.on)]
+      : [target.kind, place(target.on), place(target.postsTo)],
+  );
+};
+
+/** Changes `pr`'s own unfinished notes, whether its tab is the active one or stashed. */
+const patchUnfinishedNotes = (
+  pr: PrLocated,
+  change: (notes: PrSnapshot["unfinishedNotes"]) => PrSnapshot["unfinishedNotes"],
+): void =>
+  useUi.setState((state) => {
+    if (state.pr && sameKey(state.pr, pr)) {
+      const unfinishedNotes = change(state.unfinishedNotes);
+      return unfinishedNotes === state.unfinishedNotes ? state : { unfinishedNotes };
+    }
+    const snapshot = state.stash[pr.locator];
+    if (!snapshot) return state;
+    const unfinishedNotes = change(snapshot.unfinishedNotes);
+    return unfinishedNotes === snapshot.unfinishedNotes
+      ? state
+      : { stash: { ...state.stash, [pr.locator]: { ...snapshot, unfinishedNotes } } };
+  });
+
+const withoutNote = (
+  notes: PrSnapshot["unfinishedNotes"],
+  key: string,
+): PrSnapshot["unfinishedNotes"] => {
+  if (!(key in notes)) return notes;
+  const next = { ...notes };
+  delete next[key];
+  return next;
+};
+
+/** Keeps `value` for `pr`; an empty one drops the entry. */
+export const saveUnfinishedNote = (pr: PrLocated, key: string, value: UnfinishedNote): void =>
+  patchUnfinishedNotes(pr, (notes) =>
+    value.name === "" && value.body === "" ? withoutNote(notes, key) : { ...notes, [key]: value },
+  );
+
+/**
+ * Drops it from `pr`'s own tab, active or not. With `sent`, only if the text is still what was
+ * sent.
+ */
+export const dropUnfinishedNote = (pr: PrLocated, key: string, sent?: UnfinishedNote): void =>
+  patchUnfinishedNotes(pr, (notes) => {
+    const kept = notes[key];
+    if (sent !== undefined && (kept?.name !== sent.name || kept.body !== sent.body)) return notes;
+    return withoutNote(notes, key);
+  });
+
 /** Drops multiple draft keys in one batch (e.g. orphan pruning after a comment/review delete). */
 export const clearDrafts = (keys: readonly string[]): void => {
   if (keys.length === 0) return;
@@ -3588,6 +3672,7 @@ export const openLineComposer = (
   line: number,
   targetPath?: string,
   panelId?: string,
+  draftKey?: string,
 ): void =>
   useUi.setState((state) => {
     const path = targetPath ?? state.path;
@@ -3597,6 +3682,7 @@ export const openLineComposer = (
         side,
         line,
         ...(panelId ? { panelId } : {}),
+        ...(draftKey ? { draftKey } : {}),
       },
       noteForm: null,
     };
@@ -4278,12 +4364,20 @@ export const openRabbitHole = (seed: RabbitHoleSeed): void => {
   });
 };
 
+/** The shared line composer and note form, closed where they are open on the trace's own rows. */
+const withoutTraceForms = (
+  state: Pick<UiState, "composer" | "noteForm">,
+): Partial<Pick<UiState, "composer" | "noteForm">> => ({
+  ...(state.composer?.panelId === "rabbit-hole" ? { composer: null } : {}),
+  ...(state.noteForm?.panelId === "rabbit-hole" ? { noteForm: null } : {}),
+});
+
+/** Closes the forms open on the trace's rows, their text kept: its rows are about to change. */
+export const closeTraceForms = (): void => useUi.setState(withoutTraceForms);
+
 export const closeRabbitHole = (): void => {
   useUi.setState((state) => {
-    const clearSliceForms = {
-      ...(state.composer?.panelId === "rabbit-hole" ? { composer: null } : {}),
-      ...(state.noteForm?.panelId === "rabbit-hole" ? { noteForm: null } : {}),
-    };
+    const clearSliceForms = withoutTraceForms(state);
     if (state.inspector.open && state.inspector.tab === "rabbit") {
       return {
         rabbitHole: null,

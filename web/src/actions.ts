@@ -1543,6 +1543,9 @@ const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
   const composer = state.composer;
   const keepLine =
     composer !== null &&
+    // The trace starts again at its root in the new scope, so a composer on its rows closes; its
+    // text is a draft.
+    composer.panelId !== "rabbit-hole" &&
     state.drafts[
       composer.draftKey ??
         lineDraftKey(
@@ -3057,13 +3060,17 @@ export const addComment = (args: {
   body: string;
   mode?: CommentMode;
   path?: string | null;
+  /** Called by the request that ran, once it posted; never for a call that only joined it. */
+  onSaved?: () => void;
 }): Promise<CommentOutcome> => {
   const pr = activePr();
   // The anchor's file is the supplied target path or the ACTIVE panel's — the same value the request posts.
   const path = args.path ?? useUi.getState().path;
-  return runExclusive(commentKey(pr, path ?? "", args.side, args.line), () =>
-    addCommentTo(pr, path, args),
-  );
+  return runExclusive(commentKey(pr, path ?? "", args.side, args.line), async () => {
+    const outcome = await addCommentTo(pr, path, args);
+    if (outcome.posted) args.onSaved?.();
+    return outcome;
+  });
 };
 
 /**
@@ -4690,7 +4697,13 @@ export const createNote = (
   line: number,
   name: string,
   note?: string,
-  target?: { path?: string | null; blobSha?: string | null; scope?: string },
+  target?: {
+    path?: string | null;
+    blobSha?: string | null;
+    scope?: string;
+    /** Called by the request that ran, once it saved; never for a call that only joined it. */
+    onSaved?: () => void;
+  },
 ): Promise<void> => {
   const pr = activePr();
   const targetPath = target?.path ?? useUi.getState().path;
@@ -4711,15 +4724,20 @@ export const createNote = (
         return;
       }
       try {
-        await mutateNotes(pr, (suffix) =>
-          post<NotesPayload>(prUrl(pr, `/notes${suffix}`), {
+        // The write can also end without being sent, or with an answer nothing here can show.
+        let saved = false;
+        await mutateNotes(pr, async (suffix) => {
+          const notes = await post<NotesPayload>(prUrl(pr, `/notes${suffix}`), {
             blobSha,
             line,
             side,
             name,
             ...(note ? { note } : {}),
-          }),
-        );
+          });
+          saved = true;
+          return notes;
+        });
+        if (saved) target?.onSaved?.();
         if (isActive(pr)) closeNoteForm();
       } catch (error) {
         toast(`Note failed: ${message(error)}`);
