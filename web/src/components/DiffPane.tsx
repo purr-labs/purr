@@ -1129,7 +1129,7 @@ import {
   effectiveContext,
   fileDraftKey,
   focusOn,
-  lineDraftKey,
+  composerDraftKey,
   loadLargeDiff,
   openFileComposer,
   openLineComposer,
@@ -2279,16 +2279,7 @@ export const SplitCommentRow = ({
    * its cell between the halves draws the arrows crossing there. */
   laneBoundary?: number;
 }): ReactNode => {
-  const openKey = composer
-    ? (composer.draftKey ??
-      lineDraftKey(
-        composer.path,
-        composer.side,
-        composer.line,
-        composer.startLine,
-        composer.startSide,
-      ))
-    : null;
+  const openKey = composer ? composerDraftKey(composer) : null;
   const visibleLeftDrafts = openKey
     ? leftDrafts.filter((d) => d.draft.key !== openKey)
     : leftDrafts;
@@ -2618,41 +2609,24 @@ export const useEditing = (commentId: string): [boolean, (editing: boolean) => v
 
 const DraftPlacementsContext = createContext<DraftPlacements>(NO_DRAFT_PLACEMENTS);
 
-/** Where an excerpt's saved line drafts stand, for its hover strip, which sits outside its rows. */
-const SliceDraftsContext = createContext<RefObject<DraftPlacements> | null>(null);
-
-const SliceDraftsReader = ({ into }: { into: { current: DraftPlacements } }): ReactNode => {
-  const placements = useContext(DraftPlacementsContext);
-  useLayoutEffect(() => {
-    into.current = placements;
-  }, [into, placements]);
-  return null;
-};
-
 /**
  * The draft a composer opened on a row writes to: the one placed on that row, whatever line it
  * was typed at. When the row's own key holds a draft of another revision's text, one that isn't
- * placed here, a new key, so neither overwrites the other.
+ * placed here (or not known to be), a new key, so neither overwrites the other.
  */
 const draftKeyOnRow = (
   target: Pick<ComposerTarget, "path" | "side" | "line" | "startLine" | "startSide">,
-  placements: DraftPlacements,
+  placements: DraftPlacements | undefined,
   drafts: Readonly<Record<string, string>>,
 ): { draftKey?: string } => {
-  const placed = placements.groups
-    .get(`${target.side}:${target.line}`)
-    ?.find(
-      (item) =>
-        (item.startLine ?? undefined) === target.startLine && item.startSide === target.startSide,
-    );
-  if (placed) return { draftKey: placed.draft.key };
-  const own = lineDraftKey(
-    target.path,
-    target.side,
-    target.line,
-    target.startLine,
-    target.startSide,
+  const own = composerDraftKey(target);
+  const here = placements?.groups.get(`${target.side}:${target.line}`) ?? EMPTY_PLACED_DRAFTS;
+  if (here.some((item) => item.draft.key === own)) return {};
+  const startSide = target.startSide === target.side ? undefined : target.startSide;
+  const placed = here.find(
+    (item) => (item.startLine ?? undefined) === target.startLine && item.startSide === startSide,
   );
+  if (placed) return { draftKey: placed.draft.key };
   const free = freeLineDraftKey(own, drafts);
   return free === own ? {} : { draftKey: free };
 };
@@ -2855,10 +2829,12 @@ export const Composer = ({
   const submitRefusal = reviewOffered ? reviewRefusal : singleRefusal;
   /** Why the last submit didn't post — shown where the text is, until the next try. */
   const [failure, setFailure] = useState<string | null>(null);
-  const draftKey =
-    target.draftKey ??
-    lineDraftKey(target.path, target.side, target.line, target.startLine, target.startSide);
-  const draftMeta = useMemo(
+  const draftKey = composerDraftKey(target);
+  // A saved draft's metadata says where its KEY's line is numbered, which need not be this row
+  // (a draft placed here from another revision): the text is saved, the metadata kept. The post
+  // still goes to this box's own target.
+  const savedMeta = useMemo(() => useUi.getState().draftMeta[draftKey], [draftKey]);
+  const rowMeta = useMemo(
     (): DraftMeta => ({
       scope,
       oldPath: effectiveOldPath,
@@ -2867,7 +2843,10 @@ export const Composer = ({
     }),
     [scope, effectiveOldPath, anchored.rightStartLine, anchored.revs],
   );
-  const draft = useComposerDraft(draftKey, mention.textareaRef, { meta: draftMeta, pinVisit });
+  const draft = useComposerDraft(draftKey, mention.textareaRef, {
+    meta: savedMeta ?? rowMeta,
+    pinVisit,
+  });
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
   draft.bindUpload(attach);
   // An in-flight image upload blocks submission too: the body still holds the
@@ -3799,16 +3778,7 @@ const UnplacedDraftsBlock = ({
     openComposerTarget && !shownPresent.has(`${openComposerTarget.side}:${openComposerTarget.line}`)
       ? openComposerTarget
       : null;
-  const openKey = openComposerTarget
-    ? (openComposerTarget.draftKey ??
-      lineDraftKey(
-        openComposerTarget.path,
-        openComposerTarget.side,
-        openComposerTarget.line,
-        openComposerTarget.startLine,
-        openComposerTarget.startSide,
-      ))
-    : null;
+  const openKey = openComposerTarget ? composerDraftKey(openComposerTarget) : null;
   const visibleUnplaced = useMemo(
     () => (openKey ? unplaced.filter((u) => u.draft.key !== openKey) : unplaced),
     [unplaced, openKey],
@@ -4391,15 +4361,12 @@ const UnplacedAnnotationsBlock = ({
  *
  * If targetPath or panelId are provided, the panel is activated so split
  * panels (including inactive / left panes) can open composers directly.
- *
- * `placedDrafts`, from an excerpt's rows, decides which saved draft opens there.
  */
 export const openComposer = (
   side: Side,
   line: number,
   targetPath?: string,
   panelId?: string,
-  placedDrafts?: DraftPlacements,
 ): void => {
   useUi.setState((state) => {
     const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
@@ -4423,9 +4390,7 @@ export const openComposer = (
         panelId,
       };
       return {
-        composer: placedDrafts
-          ? { ...target, ...draftKeyOnRow(target, placedDrafts, state.drafts) }
-          : target,
+        composer: target,
         lineSelection: hasMatchingSelection ? lineSelection : null,
         noteForm: null,
       };
@@ -4578,7 +4543,6 @@ const CommentButton = ({
   line: number;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
-  const sliceDrafts = useContext(SliceDraftsContext);
   return (
     <Tooltip content={withShortcut("Comment on this line", "pr.commentLine")}>
       <button
@@ -4586,7 +4550,7 @@ const CommentButton = ({
         aria-label="Comment on this line"
         onClick={(event) => {
           event.stopPropagation();
-          openComposer(side, line, path, panelId, sliceDrafts?.current);
+          openComposer(side, line, path, panelId);
         }}
       >
         +
@@ -4908,15 +4872,23 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const rowRevs = useContext(RowRevsContext);
   const rowCommit =
     target.side === "LEFT" ? (rowRevs?.leftCommit ?? rowRevs?.left) : rowRevs?.right;
+  const content = target.content ?? targetBlob ?? `commit:${rowCommit ?? ""}`;
+  const { side, line } = target;
+  useEffect(() => {
+    useUi.setState(({ noteForm: open }) =>
+      open !== null &&
+      open.content === undefined &&
+      open.side === side &&
+      open.line === line &&
+      (open.path ?? targetPath) === targetPath
+        ? { noteForm: { ...open, content } }
+        : {},
+    );
+  }, [side, line, targetPath, content]);
   const unfinished = useUnfinishedNote(
     unfinishedNoteKey({
       kind: "note",
-      on: {
-        path: targetPath ?? "",
-        side: target.side,
-        line: target.line,
-        content: targetBlob ?? `commit:${rowCommit ?? ""}`,
-      },
+      on: { path: targetPath ?? "", side: target.side, line: target.line, content },
     }),
   );
   const { name, body } = unfinished.value;
@@ -6021,16 +5993,7 @@ const UnifiedRow = memo(function UnifiedRow({
     leftLineDrafts && rightLineDrafts
       ? [...leftLineDrafts, ...rightLineDrafts]
       : (leftLineDrafts ?? rightLineDrafts ?? EMPTY_PLACED_DRAFTS);
-  const openComposerKey = composer
-    ? (composer.draftKey ??
-      lineDraftKey(
-        composer.path,
-        composer.side,
-        composer.line,
-        composer.startLine,
-        composer.startSide,
-      ))
-    : null;
+  const openComposerKey = composer ? composerDraftKey(composer) : null;
   const lineNotes = [
     ...(leftAnchor === null ? [] : notesAt(noteGroups, "LEFT", leftAnchor)),
     ...(rightAnchor === null ? [] : notesAt(noteGroups, "RIGHT", rightAnchor)),
@@ -10107,9 +10070,16 @@ export const DiffTableWithMarks = ({
         : undefined,
     [symbolMeta.splicedSymbols],
   );
+  // Read when a composer opens, so a saved draft doesn't publish the table again.
+  const draftPlacements = useContext(DraftPlacementsContext);
+  const placedDraftsRef = useRef(draftPlacements);
+  useLayoutEffect(() => {
+    placedDraftsRef.current = draftPlacements;
+  }, [draftPlacements]);
   useEffect(
     () =>
       publishReviewModel(panelId, {
+        placedDrafts: () => placedDraftsRef.current,
         path: tablePath,
         scope,
         revs: revs ?? undefined,
@@ -11861,16 +11831,23 @@ const buildComposerTarget = (
       : null;
   const model =
     path !== null ? (reviewModel(activePanelId, path) ?? reviewModel(undefined, path)) : undefined;
-  if (model?.commentTarget) {
-    const selStart = activeSelection
-      ? Math.min(activeSelection.anchor, activeSelection.head)
-      : line;
-    const selEnd = activeSelection ? Math.max(activeSelection.anchor, activeSelection.head) : line;
-    return { path: path ?? "", ...model.commentTarget(side, selStart, selEnd) };
-  }
-  return activeSelection
-    ? { path: path ?? "", ...selectionAnchor(activeSelection) }
-    : { path: path ?? "", side, line };
+  const placed = (): Omit<ComposerTarget, "path"> => {
+    if (model?.commentTarget) {
+      const selStart = activeSelection
+        ? Math.min(activeSelection.anchor, activeSelection.head)
+        : line;
+      const selEnd = activeSelection
+        ? Math.max(activeSelection.anchor, activeSelection.head)
+        : line;
+      return model.commentTarget(side, selStart, selEnd);
+    }
+    return activeSelection ? selectionAnchor(activeSelection) : { side, line };
+  };
+  const target: ComposerTarget = { path: path ?? "", ...placed() };
+  return {
+    ...target,
+    ...draftKeyOnRow(target, model?.placedDrafts?.(), useUi.getState().drafts),
+  };
 };
 
 const hunkHeaderSuffix = (header: string): string => {
@@ -12142,7 +12119,6 @@ export const DiffRowsSlice = ({
   ref,
 }: DiffRowsSliceProps): ReactNode => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const placedDraftsRef = useRef<DraftPlacements>(NO_DRAFT_PLACEMENTS);
   const pr = useUi((state) => state.pr);
   const storeView = useUi((state) => state.view);
   const storeWrap = useUi((state) => state.wrap);
@@ -12182,7 +12158,7 @@ export const DiffRowsSlice = ({
             openComposer: (side, line) => {
               const { draftKey } = draftKeyOnRow(
                 { path, side, line },
-                placedDraftsRef.current,
+                reviewModel(panelId, path)?.placedDrafts?.(),
                 useUi.getState().drafts,
               );
               openLineComposer(side, line, path, panelId, draftKey);
@@ -12221,9 +12197,7 @@ export const DiffRowsSlice = ({
                             data-panel-id={panelId}
                             className="diff-table-wrap"
                           >
-                            <SliceDraftsContext.Provider value={placedDraftsRef}>
-                              <PaneLineActions pane={containerRef} active={false} />
-                            </SliceDraftsContext.Provider>
+                            <PaneLineActions pane={containerRef} active={false} />
                             <PlacementsProvider
                               file={slicedFile}
                               revs={revs}
@@ -12234,7 +12208,6 @@ export const DiffRowsSlice = ({
                             >
                               {(shown) => (
                                 <RowRevsContext.Provider value={rowIdentity}>
-                                  <SliceDraftsReader into={placedDraftsRef} />
                                   <DiffRowsSliceTable
                                     shown={shown}
                                     fullHunks={file.hunks}

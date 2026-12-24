@@ -321,7 +321,7 @@ import {
   fileDraftKey,
   focusConversationReply,
   focusOn,
-  lineDraftKey,
+  composerDraftKey,
   loadLargeDiff,
   markSeen,
   onTabClose,
@@ -335,6 +335,7 @@ import {
   draftOf,
   saveDraft,
   saveDraftFor,
+  sayTraceCommentKept,
   setActivePanelLocation,
   setActivePanelPath,
   setCommitActiveSurface,
@@ -1546,16 +1547,7 @@ const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
     // The trace starts again at its root in the new scope, so a composer on its rows closes; its
     // text is a draft.
     composer.panelId !== "rabbit-hole" &&
-    state.drafts[
-      composer.draftKey ??
-        lineDraftKey(
-          composer.path,
-          composer.side,
-          composer.line,
-          composer.startLine,
-          composer.startSide,
-        )
-    ] !== undefined;
+    state.drafts[composerDraftKey(composer)] !== undefined;
   const session = getSession();
   const keepFile =
     state.fileComposerPath !== null &&
@@ -1645,6 +1637,7 @@ export const switchScope = (
   // Selecting the scope you are already in is a no-op, not a re-pick: it must
   // not shuffle inactive panels (or the active file) under the user.
   if (state.scope === scope) return;
+  sayTraceCommentKept();
   // Before the first file pick there is nothing to remember and nothing to
   // resolve against — `useFileBoot` owns the initial selection, including a
   // deep link's own `file=`/`dir=`, and re-resolving here would throw away the
@@ -2942,15 +2935,7 @@ const addCommentTo = async (
     };
   },
 ): Promise<CommentOutcome> => {
-  const targetKey =
-    target?.draftKey ??
-    lineDraftKey(
-      target ? (target.path ?? null) : path,
-      target ? target.side : side,
-      target ? target.line : line,
-      target ? target.startLine : startLine,
-      target ? target.startSide : startSide,
-    );
+  const targetKey = composerDraftKey(target ?? { path, side, line, startLine, startSide });
   try {
     const review = await mutateReview(
       pr,
@@ -2985,9 +2970,7 @@ const addCommentTo = async (
     const closes = settleSentDraft(pr, targetKey, body, () =>
       useUi.setState((state) => {
         const c = state.composer;
-        return c &&
-          (c.draftKey ?? lineDraftKey(c.path, c.side, c.line, c.startLine, c.startSide)) ===
-            targetKey
+        return c && composerDraftKey(c) === targetKey
           ? { composer: null, lineSelection: null }
           : {};
       }),
@@ -3018,6 +3001,7 @@ const addCommentTo = async (
           failedStartLine,
           failedStartSide,
           failedRightStartLine,
+          target?.draftKey,
         ),
     });
     return { posted: false, reason: failureText("Comment failed", error) };
@@ -3241,13 +3225,7 @@ export const addCommentAt = (
       .then(postAt, (error: unknown) => {
         failureToast("Comment failed", error, {
           label: "Show",
-          key: lineDraftKey(
-            targetPath,
-            target.side,
-            target.line,
-            target.startLine,
-            target.startSide,
-          ),
+          key: composerDraftKey({ ...target, path: targetPath }),
           run: () =>
             void jumpToFailedLineComment(
               pr,
@@ -3258,6 +3236,7 @@ export const addCommentAt = (
               target.startLine,
               target.startSide,
               target.rightStartLine,
+              target.draftKey,
             ),
         });
         return { posted: false, reason: failureText("Comment failed", error) };
@@ -5468,16 +5447,7 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
   const prTab = pr ? pr.locator : null;
   const parsed = parseDraftKey(key);
   const closedComposer =
-    parsed?.kind === "line" &&
-    state.composer &&
-    (state.composer.draftKey ??
-      lineDraftKey(
-        state.composer.path,
-        state.composer.side,
-        state.composer.line,
-        state.composer.startLine,
-        state.composer.startSide,
-      )) === parsed.key
+    parsed?.kind === "line" && state.composer && composerDraftKey(state.composer) === parsed.key
       ? state.composer
       : null;
   const closedFileComposer =
@@ -5493,11 +5463,7 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
     useUi.setState((current) => {
       if (parsed.kind === "line") {
         const c = current.composer;
-        if (
-          c &&
-          (c.draftKey ?? lineDraftKey(c.path, c.side, c.line, c.startLine, c.startSide)) ===
-            parsed.key
-        ) {
+        if (c && composerDraftKey(c) === parsed.key) {
           return { composer: null, lineSelection: null };
         }
       } else if (parsed.kind === "file") {
@@ -5847,6 +5813,7 @@ export const jumpToFailedLineComment = async (
   startLine?: number,
   startSide?: Side,
   rightStartLine?: number,
+  draftKey?: string,
 ): Promise<void> => {
   const wasActive = isActive(pr);
   if (!wasActive) openTab(pr);
@@ -5869,6 +5836,7 @@ export const jumpToFailedLineComment = async (
               ...(startLine !== undefined ? { startLine } : {}),
               ...(startSide !== undefined ? { startSide } : {}),
               ...(rightStartLine !== undefined ? { rightStartLine } : {}),
+              ...(draftKey !== undefined ? { draftKey } : {}),
             },
             focusLine: `${side}:${line}`,
             lineSelection:

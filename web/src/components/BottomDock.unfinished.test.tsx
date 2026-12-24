@@ -5,10 +5,11 @@ import type { RabbitHoleAppearance, RabbitHolePayload } from "@purr/api-types";
 
 import * as actions from "../actions.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
+import { resolveDrafts } from "../lib/drafts.ts";
 import { resetUiState } from "../lib/uiState.ts";
 import { WebOriginContext } from "../queries/auth.ts";
 import { diffKey, sessionKey } from "../queries.ts";
-import { rabbitHoleKey, searchKey } from "../queries/keys.ts";
+import { lineMapKey, rabbitHoleKey, searchKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   closeSearch,
@@ -40,6 +41,7 @@ import {
   TOAST_PAYLOAD,
 } from "../test/rabbitHoleFixture.ts";
 import { BottomDock } from "./BottomDock.tsx";
+import { DraftSurfaceEditor } from "./DraftSurfaceEditor.tsx";
 
 const CHANGED = "src/components/OfflineIndicator.tsx";
 /** A commit whose files read as they do at head, one where they don't, and one with no blob ids. */
@@ -47,6 +49,7 @@ const SAME = "c1oid";
 const OTHER = "c2oid";
 const UNKNOWN = "c3oid";
 const NEXT_HEAD = "head-sha-333";
+const COMMENT_KEPT = `Unfinished comment on ${CHANGED}:159 kept in your unsent drafts`;
 
 const headFiles = [makeFile(CHANGED, { status: "modified", blob: "verify-blob-111" })];
 const session = (head = "head-sha-222"): ReturnType<typeof makeSession> =>
@@ -55,7 +58,14 @@ const session = (head = "head-sha-222"): ReturnType<typeof makeSession> =>
     head,
     headFiles,
     commits: [SAME, OTHER, UNKNOWN].map((oid) =>
-      makeCommit({ oid, left: "base-sha-111", files: headFiles }),
+      makeCommit({
+        oid,
+        left: "base-sha-111",
+        files:
+          oid === OTHER
+            ? [makeFile(CHANGED, { status: "modified", blob: "verify-blob-111-other" })]
+            : headFiles,
+      }),
     ),
   });
 
@@ -307,6 +317,7 @@ describe("a trace's forms", () => {
     await waitFor(() => expect(lineDraft()).not.toBeNull());
     expect(lineDraft().value).toBe("");
     expect(Object.values(useUi.getState().drafts)).toEqual(["Why drop the old check?"]);
+    expect(toasts).toEqual([COMMENT_KEPT]);
 
     type(lineDraft(), "Another one here");
     act(() => lineDraft().blur());
@@ -331,6 +342,102 @@ describe("a trace's forms", () => {
     act(() => void queryClient.setQueryData(sessionKey(fixtureRef), session(NEXT_HEAD)));
     await waitFor(() => expect(useUi.getState().composer).toBeNull());
     expect(Object.values(useUi.getState().drafts)).toEqual(["Why drop the old check?"]);
+    expect(toasts).toEqual([COMMENT_KEPT]);
+  });
+
+  it("says nothing of a line comment that had no text", async () => {
+    await renderTrace();
+    await selectChanged();
+    pressOnTree("c");
+    await waitFor(() => expect(lineDraft()).not.toBeNull());
+    toScope(OTHER);
+    expect(useUi.getState().composer).toBeNull();
+    expect(toasts).toEqual([]);
+  });
+
+  it.each([
+    ["left as it was", null],
+    ["edited", "Why drop the old check? It guards the first sync."],
+  ])("keeps a draft on its row when it is opened on another line and %s", async (_name, edit) => {
+    seedRevision("head", "head-sha-222");
+    // The other revision has three more lines above the row, so it reads as line 162 there.
+    queryClient.setQueryData(
+      lineMapKey(
+        fixtureRef,
+        "unbound",
+        { rev: "head-sha-222", path: CHANGED },
+        { rev: OTHER, path: CHANGED },
+      ),
+      {
+        status: "mapped",
+        hunks: [{ fromStart: 158, fromCount: 0, toStart: 159, toCount: 3 }],
+      },
+    );
+    await renderTrace();
+    await selectChanged();
+    pressOnTree("c");
+    await waitFor(() => expect(lineDraft()).not.toBeNull());
+    type(lineDraft(), "Why drop the old check?");
+    toScope(OTHER);
+    const { drafts, draftMeta } = useUi.getState();
+    const key = `line|${CHANGED}|RIGHT:159`;
+    expect(draftMeta[key]?.revs?.right).toBe("head-sha-222");
+
+    await waitFor(() => expect(row("app-162-1")).not.toBeNull());
+    fireEvent.click(row("app-162-1"));
+    await waitFor(() => expect(document.querySelector("[data-diff-slice]")).not.toBeNull());
+    pressOnTree("c");
+    await waitFor(() => expect(lineDraft()).not.toBeNull());
+    expect(useUi.getState().composer).toMatchObject({ line: 162, draftKey: key });
+    expect(lineDraft().value).toBe("Why drop the old check?");
+    if (edit !== null) type(lineDraft(), edit);
+    fireEvent.blur(lineDraft());
+    act(() => useUi.setState({ composer: null }));
+    const text = edit ?? "Why drop the old check?";
+    expect(useUi.getState().drafts).toEqual({ ...drafts, [key]: text });
+    expect(useUi.getState().draftMeta).toEqual(draftMeta);
+
+    // On its row in both revisions, and nowhere else.
+    pressOnTree("c");
+    await waitFor(() => expect(lineDraft()).not.toBeNull());
+    expect(lineDraft().value).toBe(text);
+    await selectChanged();
+    pressOnTree("c");
+    await waitFor(() => expect(useUi.getState().composer?.line).toBe(159));
+    expect(lineDraft().value).toBe("");
+    toScope("head");
+    await selectChanged();
+    pressOnTree("c");
+    await waitFor(() => expect(lineDraft()).not.toBeNull());
+    expect(lineDraft().value).toBe(text);
+
+    // From the drafts drawer, whatever the scope on screen.
+    act(() => useUi.setState({ composer: null }));
+    toScope(OTHER);
+    const post = vi
+      .spyOn(actions, "addCommentAt")
+      .mockResolvedValue({ posted: true, closes: true });
+    const ui = useUi.getState();
+    const resolved = resolveDrafts(ui.drafts, undefined, session(), ui.scope, ui.draftMeta);
+    expect(resolved).toHaveLength(1);
+    const drawer = render(
+      <QueryClientProvider client={queryClient}>
+        <DraftSurfaceEditor resolved={resolved[0]!} onClose={() => {}} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(drawer.getByRole("button", { name: "Add single comment" }));
+    expect(post.mock.calls[0]).toEqual([
+      expect.anything(),
+      expect.objectContaining({
+        path: CHANGED,
+        side: "RIGHT",
+        line: 159,
+        revs: expect.objectContaining({ right: "head-sha-222" }),
+      }),
+      text,
+      "single",
+      "head",
+    ]);
   });
 
   it("closes a line comment on a scope switch made while the trace isn't on screen", () => {
@@ -339,6 +446,7 @@ describe("a trace's forms", () => {
     useUi.setState({ drafts: { [`line|${CHANGED}|RIGHT:159`]: "mine" } });
     toScope(OTHER);
     expect(useUi.getState().composer).toBeNull();
+    expect(toasts).toEqual([COMMENT_KEPT]);
   });
 
   it("opens the row's comment button on the same draft its shortcut does", async () => {

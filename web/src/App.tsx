@@ -971,7 +971,8 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
       matchesShortcut(event, "pr.changedSymbols") &&
       (ready || gate.inCommitTab) &&
       !signedOut &&
-      (Boolean(target?.closest("[data-symbols-menu]")) || (!typing && !hasBlockingOverlay(gate)))
+      (Boolean(target?.closest("[data-symbols-menu]")) ||
+        (!typing && !target?.closest("[data-search-panel]") && !hasBlockingOverlay(gate)))
     ) {
       if (toggleChangedSymbolsMenu()) {
         event.preventDefault();

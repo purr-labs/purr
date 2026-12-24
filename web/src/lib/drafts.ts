@@ -37,6 +37,21 @@ export const lineDraftKey = (
 };
 
 /**
+ * The key a line composer's text is kept under: the draft it was opened with, or the one its
+ * own anchor names. Two drafts can share an anchor, so a key is never rebuilt from it elsewhere.
+ */
+export const composerDraftKey = (target: {
+  readonly path?: string | null;
+  readonly side: Side;
+  readonly line: number;
+  readonly startLine?: number;
+  readonly startSide?: Side;
+  readonly draftKey?: string;
+}): string =>
+  target.draftKey ??
+  lineDraftKey(target.path ?? null, target.side, target.line, target.startLine, target.startSide);
+
+/**
  * A key of the same anchor that no draft uses: the line's digits, padded with zeros, which
  * `parseDraftKey` reads as the same line. For a second draft on one path and line whose rows
  * read differently in the two revisions.

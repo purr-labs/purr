@@ -73,7 +73,7 @@ import { useCommentLinkContext, useConsumerSession } from "../queries.ts";
 import { useWebUrl } from "../queries/auth.ts";
 import type { DraftPlacements, PlacedLineDraft } from "../lib/drafts.ts";
 import { inSelection } from "../lib/lineSelection.ts";
-import { focusOn, lineDraftKey, useUi, type RenderedDiffViewMode } from "../store.ts";
+import { composerDraftKey, focusOn, useUi, type RenderedDiffViewMode } from "../store.ts";
 import { useTheme } from "../theme.ts";
 import { css, cva } from "styled-system/css";
 import { Badge, Button, Notice, Segmented, Toggle } from "@/ui";
@@ -1536,16 +1536,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
     return ownerBySourceKey.get(`${target.side}:${target.line}`) === line.id ? target : null;
   });
 
-  const openComposerKey = composer
-    ? (composer.draftKey ??
-      lineDraftKey(
-        composer.path,
-        composer.side,
-        composer.line,
-        composer.startLine,
-        composer.startSide,
-      ))
-    : null;
+  const openComposerKey = composer ? composerDraftKey(composer) : null;
 
   const noteFormTarget = useUi((state) => {
     if (
