@@ -11,6 +11,7 @@ import type {
 } from "@purr/api-types";
 import { prCommitOf } from "@purr/scope";
 import { mapLine } from "../lib/lineMap.ts";
+import type { DraftRevs } from "../lib/drafts.ts";
 import { leftCommitOf, parseScope, scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
 import { headPathOf, type BlobRef } from "../lib/threadPlacement.ts";
 import { useUi } from "../store.ts";
@@ -35,7 +36,7 @@ export interface CommentAnchorTarget {
   startLine?: number;
   startSide?: Side;
   rightStartLine?: number;
-  revs?: { left: string; right: string; leftCommit: string | null };
+  revs?: DraftRevs;
 }
 
 export const BASELINE_PENDING_TOAST =
@@ -53,13 +54,14 @@ const composerBlob = (
   scope: string,
   file: Pick<DiffFile, "path" | "oldPath">,
   side: Side,
-  rowRevs?: { left: string; right: string },
+  rowRevs?: DraftRevs,
 ): BlobRef | null => {
   const scoped = scopeRevs(session, scope);
   const revs = rowRevs ? { base: rowRevs.left, head: rowRevs.right } : scoped;
   if (side === "RIGHT") return file.path === null ? null : { rev: revs.head, path: file.path };
   if (revs.base === null) throw new BaselinePendingError();
-  return file.oldPath === null ? null : { rev: revs.base, path: file.oldPath };
+  const leftPath = rowRevs?.leftPath === undefined ? file.oldPath : rowRevs.leftPath;
+  return leftPath === null ? null : { rev: revs.base, path: leftPath };
 };
 
 export const rowsAtHead = (
@@ -129,7 +131,7 @@ export const resolveCommentAnchor = (
     startLine?: number;
     startSide?: Side;
     rightStartLine?: number;
-    revs?: { left: string; right: string; leftCommit: string | null };
+    revs?: DraftRevs;
   },
   options?: { snapshotId?: string },
 ): CommentAnchor | null | Promise<CommentAnchor | null> => {

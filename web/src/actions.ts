@@ -234,6 +234,7 @@ import { checkAnnotationsQuery } from "./queries/checkAnnotations.ts";
 import {
   awaitsSinceBaseline,
   resolveCommentAnchor,
+  rowsAtHead,
   BASELINE_PENDING_TOAST,
   commentAnchorQuery,
 } from "./queries/commentAnchor.ts";
@@ -312,6 +313,7 @@ import {
   reviewBodyDraftKey,
   type DraftEntry,
   type DraftMeta,
+  type DraftRevs,
   type LineDraftEntry,
   type PlacedLineDraft,
   type ResolvedDraft,
@@ -2940,6 +2942,12 @@ const temporaryComment = (
   target,
 });
 
+/** A failed comment whose text is still in the form it was sent from: the reason, and no "Show". */
+const failedWithoutShow = (error: unknown): CommentOutcome => {
+  failureToast("Comment failed", error);
+  return { posted: false, reason: failureText("Comment failed", error) };
+};
+
 const addCommentTo = async (
   pr: PrTab,
   path: string | null,
@@ -2954,6 +2962,7 @@ const addCommentTo = async (
     scope = "head",
     target,
     gesture,
+    ownsText = false,
   }: {
     side: Side;
     line: number;
@@ -2966,6 +2975,8 @@ const addCommentTo = async (
     /** An earlier PR commit to anchor at — see `CommentAnchor.commit`. */
     commit?: string;
     scope?: string;
+    /** As `addCommentAt`'s. */
+    ownsText?: boolean;
     /** The composer's original target in the active scope (which may differ from head anchor). */
     target?: {
       path?: string | null;
@@ -2974,6 +2985,7 @@ const addCommentTo = async (
       startLine?: number;
       startSide?: Side;
       rightStartLine?: number;
+      revs?: DraftRevs;
       draftKey?: string;
     };
   },
@@ -3010,21 +3022,24 @@ const addCommentTo = async (
       gesture,
     );
     // Only the composer that posted closes, leaving one opened on another anchor meanwhile.
-    const closes = settleSentDraft(pr, targetKey, body, () =>
-      useUi.setState((state) => {
-        const c = state.composer;
-        return c && composerDraftKey(c) === targetKey
-          ? { composer: null, lineSelection: null }
-          : {};
-      }),
-    );
-    dismissToastFor(targetKey);
+    const closes =
+      !ownsText &&
+      settleSentDraft(pr, targetKey, body, () =>
+        useUi.setState((state) => {
+          const c = state.composer;
+          return c && composerDraftKey(c) === targetKey
+            ? { composer: null, lineSelection: null }
+            : {};
+        }),
+      );
+    if (!ownsText) dismissToastFor(targetKey);
     // Accepted into the server's offline outbox rather than posted: it
     // renders with the pending-sync chip and syncs on reconnect — say so.
     if (review.receipt?.queued === true) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
     return { posted: true, closes };
   } catch (error) {
+    if (ownsText) return failedWithoutShow(error);
     const failedPath = target ? (target.path ?? "") : (path ?? "");
     const failedSide = target ? target.side : side;
     const failedLine = target ? target.line : line;
@@ -3045,6 +3060,7 @@ const addCommentTo = async (
           failedStartSide,
           failedRightStartLine,
           target?.draftKey,
+          target?.revs,
         ),
     });
     return { posted: false, reason: failureText("Comment failed", error) };
@@ -3066,6 +3082,9 @@ const refuse = (reason: string): Promise<Extract<CommentOutcome, { posted: false
 };
 
 /**
+ * Posts at the PR head's own line numbers, exactly as given: it maps nothing. A line read
+ * anywhere else (another scope, rows from before a push) goes through `addCommentAt`.
+ *
  * Deliberately NOT optimistic: the server assigns the comment's id and url,
  * and a synthetic pending entry is the offline outbox layer's job, not this
  * one's. In-flight feedback (a disabled, "Adding…" submit button) is the answer
@@ -3174,7 +3193,8 @@ export { commentAnchorQuery };
  * outcome says whether it went up and, if not, why — the composer keeps its
  * draft until it did. Single-flight on the same key `ComposerRow` reads (the
  * active panel's path and the scope-local anchor), so the resolution's await
- * is covered too.
+ * is covered too. `ownsText` is for a form that keeps its text itself: the line's own draft
+ * isn't its text, so a post leaves it alone, and a failure offers no "Show" (which opens it).
  */
 export const addCommentAt = (
   file: Pick<DiffFile, "path" | "oldPath" | "displayPath"> | null,
@@ -3185,12 +3205,13 @@ export const addCommentAt = (
     startSide?: Side;
     rightStartLine?: number;
     path?: string | null;
-    revs?: { left: string; right: string; leftCommit: string | null };
+    revs?: DraftRevs;
     draftKey?: string;
   },
   body: string,
   mode: CommentMode = "review",
   scopeOverride?: string,
+  ownsText = false,
 ): Promise<CommentOutcome> => {
   const pr = activePr();
   const state = useUi.getState();
@@ -3214,6 +3235,7 @@ export const addCommentAt = (
         ...(anchor.commit === undefined ? {} : { commit: anchor.commit }),
         scope,
         gesture,
+        ownsText,
         target: {
           path: targetPath,
           side: target.side,
@@ -3221,6 +3243,7 @@ export const addCommentAt = (
           startLine: target.startLine,
           startSide: target.startSide,
           ...(target.rightStartLine === undefined ? {} : { rightStartLine: target.rightStartLine }),
+          ...(target.revs === undefined ? {} : { revs: target.revs }),
           ...(target.draftKey === undefined ? {} : { draftKey: target.draftKey }),
         },
       });
@@ -3233,8 +3256,8 @@ export const addCommentAt = (
     }
     // The head scope's rows at the current head need no translation and post
     // synchronously, within the click's own tick — see `resolveCommentAnchor`.
-    if (scope === "head") {
-      const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+    const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+    if (rowsAtHead(session, scope, target)) {
       const anchor = resolveCommentAnchor(pr, session, scope, anchorFile, target);
       if (!(anchor instanceof Promise)) return postAt(anchor);
     }
@@ -3266,6 +3289,7 @@ export const addCommentAt = (
         staleTime: 0,
       })
       .then(postAt, (error: unknown) => {
+        if (ownsText) return failedWithoutShow(error);
         failureToast("Comment failed", error, {
           label: "Show",
           key: composerDraftKey({ ...target, path: targetPath }),
@@ -3280,6 +3304,7 @@ export const addCommentAt = (
               target.startSide,
               target.rightStartLine,
               target.draftKey,
+              target.revs,
             ),
         });
         return { posted: false, reason: failureText("Comment failed", error) };
@@ -5993,6 +6018,8 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
 
 /**
  * Jumps to the anchor of a failed line comment and reopens its composer with the kept draft.
+ * `revs` are the revisions its line is numbered in (`ComposerTarget.revs`): the rows shown now
+ * may be another head's.
  */
 export const jumpToFailedLineComment = async (
   pr: PrTab,
@@ -6004,6 +6031,7 @@ export const jumpToFailedLineComment = async (
   startSide?: Side,
   rightStartLine?: number,
   draftKey?: string,
+  revs?: DraftRevs,
 ): Promise<void> => {
   const wasActive = isActive(pr);
   if (!wasActive) openTab(pr);
@@ -6027,6 +6055,7 @@ export const jumpToFailedLineComment = async (
               ...(startSide !== undefined ? { startSide } : {}),
               ...(rightStartLine !== undefined ? { rightStartLine } : {}),
               ...(draftKey !== undefined ? { draftKey } : {}),
+              ...(revs !== undefined ? { revs } : {}),
             },
             focusLine: `${side}:${line}`,
             lineSelection:

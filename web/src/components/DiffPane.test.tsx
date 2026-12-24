@@ -913,7 +913,12 @@ describe("DiffPane unified view anchoring", () => {
       side: "RIGHT",
       line: 7,
       // The rows it was opened on, recorded on the target.
-      revs: { left: "base-sha", right: "head-sha", leftCommit: null },
+      revs: {
+        left: "base-sha",
+        right: "head-sha",
+        leftCommit: null,
+        leftPath: "src/widget.ts",
+      },
     });
     expect(screen.getByText("New comment on line R7")).toBeTruthy();
     // The composer wears `data-pin` — one of `isPinned`'s DOM sources.
@@ -5246,7 +5251,12 @@ describe("adding comments on inactive left split panes in multiple split panes",
       side: "RIGHT",
       line: 7,
       // The rows it was opened on, recorded on the target.
-      revs: { left: "base-sha", right: "head-sha", leftCommit: null },
+      revs: {
+        left: "base-sha",
+        right: "head-sha",
+        leftCommit: null,
+        leftPath: "src/widget.ts",
+      },
     });
   });
 
@@ -5303,7 +5313,12 @@ describe("adding comments on inactive left split panes in multiple split panes",
       side: "RIGHT",
       line: 7,
       // The rows it was opened on, recorded on the target.
-      revs: { left: "base-sha", right: "head-sha", leftCommit: null },
+      revs: {
+        left: "base-sha",
+        right: "head-sha",
+        leftCommit: null,
+        leftPath: "src/widget.ts",
+      },
     });
   });
 

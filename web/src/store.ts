@@ -61,6 +61,7 @@ import {
   lineDraftKey,
   replyDraftKey,
   type DraftMeta,
+  type DraftRevs,
 } from "./lib/drafts.ts";
 import { isLegacyPrParam, isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import type { InboxFilter } from "./lib/inbox.ts";
@@ -180,7 +181,7 @@ export interface ComposerTarget {
    * blobs, and a push that refetches them while the draft is open must not
    * renumber it. The comment's anchor is resolved from these.
    */
-  revs?: { left: string; right: string; leftCommit: string | null };
+  revs?: DraftRevs;
   /**
    * Optional canonical draft key when resuming a blob-mapped draft in a scope
    * whose mapped coordinates differ from the original authoring anchor.

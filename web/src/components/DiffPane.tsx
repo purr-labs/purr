@@ -2867,16 +2867,21 @@ const LineComposer = ({
   // draft's line stays numbered in these rows' blobs even if a push refetches
   // them while it is open (see `ComposerTarget.revs`).
   const rowRevs = useContext(RowRevsContext);
-  const anchored =
-    target.revs !== undefined || rowRevs === null ? target : { ...target, revs: rowRevs };
-  useEffect(() => {
-    if (target.revs !== undefined || rowRevs === null) return;
-    useUi.setState((state) =>
-      state.composer === target ? { composer: { ...target, revs: rowRevs } } : {},
-    );
-  }, [target, rowRevs]);
-  const effectiveOldPath =
+  const shownOldPath =
     oldPathOverride !== undefined ? oldPathOverride : (diffFile?.oldPath ?? path);
+  const anchored = useMemo(
+    () =>
+      target.revs !== undefined || rowRevs === null
+        ? target
+        : { ...target, revs: { ...rowRevs, leftPath: shownOldPath } },
+    [target, rowRevs, shownOldPath],
+  );
+  useEffect(() => {
+    if (anchored === target) return;
+    useUi.setState((state) => (state.composer === target ? { composer: anchored } : {}));
+  }, [target, anchored]);
+  const effectiveOldPath =
+    anchored.revs?.leftPath === undefined ? shownOldPath : anchored.revs.leftPath;
   const anchorFile = useMemo(
     () => diffFile ?? { path, oldPath: effectiveOldPath, displayPath: path },
     [diffFile, path, effectiveOldPath],
