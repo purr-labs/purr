@@ -696,12 +696,10 @@ describe("what wins the active tab", () => {
 
   it.each([
     { known: "in full", tab: prA },
-    // Its ref is read only once the boot answer leaves it on screen.
     { known: "by its locator alone", tab: { locator: prA.locator } },
   ])(
     "signed out, a restored GitHub tab known $known asks for a sign-in once the boot names no other change",
     async ({ tab }) => {
-      const requested: string[] = [];
       const { makeAuth } = await import("./test/fixtures.tsx");
       let answerBoot = (): void => {};
       const bootAnswered = new Promise<void>((resolve) => {
@@ -712,6 +710,8 @@ describe("what wins the active tab", () => {
         session: { tabs: [tab], activeTab: prA.locator },
       });
       const { App } = await import("./App.tsx");
+      const { installPrScope } = await import("./queries/acting.ts");
+      uninstallPrScope = installPrScope();
       const { authKey } = await import("./queries.ts");
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -719,7 +719,6 @@ describe("what wins the active tab", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn((path: string) => {
-          requested.push(path);
           if (path === "/api/boot") {
             return bootAnswered.then(
               () =>
@@ -739,6 +738,8 @@ describe("what wins the active tab", () => {
             return Promise.resolve(
               new Response(JSON.stringify(makeAuth({ state: "signed-out", anyCanAct: undefined }))),
             );
+          if (path === "/api/prs/resolve")
+            return Promise.resolve(new Response(JSON.stringify({ ref: prA })));
           if (path.includes("/session"))
             return Promise.resolve(
               new Response(JSON.stringify({ error: "signed out", code: "signed-out" }), {
@@ -754,12 +755,12 @@ describe("what wins the active tab", () => {
         </QueryClientProvider>,
       );
       await waitFor(() => expect(client.getQueryData(authKey())).toBeDefined());
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Everything but the boot has answered, the tab's own description included.
+      await waitFor(() => expect(store.useUi.getState().pr?.needsAccount).toBe(true));
       expect(document.querySelector("[data-signin]")).toBeNull();
-      expect(requested).not.toContain("/api/prs/resolve");
       answerBoot();
       await waitFor(() => expect(document.querySelector("[data-signin]")).not.toBeNull());
-      expect(store.useUi.getState().pr).toEqual(tab);
+      expect(store.useUi.getState().pr?.locator).toBe(prA.locator);
     },
     BOOT_APP_TIMEOUT_MS,
   );

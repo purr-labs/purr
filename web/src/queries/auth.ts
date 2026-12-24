@@ -179,8 +179,8 @@ const useHeldAccountRequirement = (): AccountRequirement => {
 /**
  * `AccountRequirement` while the default account is signed out; null while it is not: nothing is
  * read then. A tab known by its locator alone is resolved meanwhile, since the Sign in screen
- * cannot wait for a load it stands in front of; not while the boot answer may still replace it.
- * The Sign in screen and the sign-in notice both stand on this one value.
+ * cannot wait for a load it stands in front of. The Sign in screen and the sign-in notice both
+ * stand on this one value.
  */
 export const useSignedOutRequirement = (
   auth: AuthPayload | undefined,
@@ -189,10 +189,7 @@ export const useSignedOutRequirement = (
   const held = useHeldAccountRequirement();
   const provisional = useUi(onProvisionalTab);
   const locator = useUi((state) => screenChange(state)?.locator ?? null);
-  const resolved = useResolvedPr(
-    "locator",
-    signedOut && !provisional && held === "opening" ? locator : null,
-  );
+  const resolved = useResolvedPr("locator", signedOut && held === "opening" ? locator : null);
   if (!signedOut) return null;
   if (provisional) return "opening";
   if (held !== "opening") return held;
