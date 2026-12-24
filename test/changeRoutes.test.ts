@@ -35,7 +35,7 @@ const neutralBut = (...left: string[]): Record<string, ChangeHandle> =>
 void test("a server serves the recorded routes, each with its needs and the paths that serve it", async (t) => {
   const { server } = await startWith(t, "purr-change-routes-", {});
   const census = changeRoutesOf(server);
-  assert.equal(census?.length, 102);
+  assert.equal(census?.length, 109);
   // As JSON, as the fixture is: a field a route does not have is left out.
   assert.deepEqual(JSON.parse(JSON.stringify(census)), recorded("changeRoutes.json"));
 });
@@ -46,7 +46,7 @@ void test("each route is admitted as recorded", () => {
     const validate = meta.validate === undefined ? undefined : true;
     return [key, { mutation, write, scopedRead, quiet, lease, identityFree, validate }];
   });
-  assert.equal(admitted.length, 102);
+  assert.equal(admitted.length, 109);
   assert.deepEqual(
     JSON.parse(JSON.stringify(Object.fromEntries(admitted))),
     recorded("changeRouteAdmission.json"),
@@ -143,6 +143,8 @@ void test("the patterns of a method are tried in the table's order, once no rout
     "GET artifact-frame/:token",
     "GET repo/:owner/:repo/*",
     "GET user/:login",
+    "GET ai/conversations/:id",
+    "GET ai/conversations/:id/turns/:turn/stream",
     "GET artifacts/:key/content",
   ]);
 });
@@ -158,6 +160,19 @@ void test("each pattern route is found by its tail, with what the tail captures"
     ["GET user/:login", "user/octocat", ["octocat"]],
     ["PATCH notes/:id", "notes/n-1", ["n-1"]],
     ["DELETE notes/:id", "notes/n-1", ["n-1"]],
+    ["GET ai/conversations/:id", "ai/conversations/c-1", ["c-1"]],
+    ["DELETE ai/conversations/:id", "ai/conversations/c-1", ["c-1"]],
+    ["POST ai/conversations/:id/turns", "ai/conversations/c-1/turns", ["c-1"]],
+    [
+      "POST ai/conversations/:id/turns/:turn/stop",
+      "ai/conversations/c-1/turns/t-1/stop",
+      ["c-1", "t-1"],
+    ],
+    [
+      "GET ai/conversations/:id/turns/:turn/stream",
+      "ai/conversations/c-1/turns/t-1/stream",
+      ["c-1", "t-1"],
+    ],
     ["GET artifacts/:key/content", "artifacts/123/content", ["123"]],
   ] as const;
   assert.deepEqual(

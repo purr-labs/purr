@@ -1048,9 +1048,12 @@ const restrictToConfirmed = (plan: Plan, repos: string[] | undefined): Plan => {
   return { evict, keep };
 };
 
-/** Someone in this process who uses clones: a host's engine, by its open sessions and downloads. */
+/**
+ * Someone in this process who uses clones: a host's engine, by its open sessions and downloads, or
+ * the AI conversations, by what they read.
+ */
 export interface StorageUser {
-  /** The host, by which a failure of this user is logged. */
+  /** The host, or "AI", by which a failure of this user is logged. */
   readonly host: string;
   /** Directories that must not be deleted now. Asked at plan time and again at delete time. */
   protectedDirs(): ReadonlySet<string>;
@@ -1180,18 +1183,19 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
 
   /**
    * The first user that knows this clone's host answers. One that fails is passed over, so it costs
-   * the others nothing. With no others the failure is the answer: a row can't say that its history
-   * is unknown, and must not pass for a whole one. Null when none knows, or when the clone is
-   * gone: a row is up to a minute old, and one that vanished must not cost the others.
+   * the others nothing. With no others to ask the failure is the answer: a row can't say that its
+   * history is unknown, and must not pass for a whole one. Null when none knows, or when the clone
+   * is gone: a row is up to a minute old, and one that vanished must not cost the others.
    */
   const cloneStateOf = async (dir: string, id: CloneId): Promise<ClonePayload | null> => {
-    for (const user of users) {
+    const asked = [...users].filter((user) => user.cloneState !== undefined);
+    for (const user of asked) {
       try {
         const state = user.cloneState?.(dir, id);
         if (state) return await state;
       } catch (error) {
         if (error instanceof RepoMissingError) return null;
-        if (users.size === 1) throw error;
+        if (asked.length === 1) throw error;
         console.error(
           `purr: ${user.host} does not know the history of ${dir}: ${errorMessage(error)}`,
         );

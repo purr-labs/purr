@@ -14,6 +14,8 @@ export interface Tool {
   description: string;
   /** The input as JSON Schema, for the provider or agent to show the model. */
   inputSchema: Record<string, unknown>;
+  /** What a call is about, in a few words for the reader; empty when there is nothing to say. */
+  label(input: unknown): string;
   /**
    * Runs the tool on whatever the model sent. A mistake the model can correct is a refused answer;
    * a throw (an abort, a revision the clone no longer holds, a failing git) is not for the model.
@@ -32,11 +34,16 @@ export const defineTool = <Input>(definition: {
   name: string;
   description: string;
   input: z.ZodType<Input>;
+  label?: (input: Input) => string;
   run: (input: Input, signal: AbortSignal) => Promise<ToolAnswer>;
 }): Tool => ({
   name: definition.name,
   description: definition.description,
   inputSchema: z.toJSONSchema(definition.input, { io: "input" }),
+  label: (input) => {
+    const parsed = definition.input.safeParse(input);
+    return parsed.success ? (definition.label?.(parsed.data) ?? "") : "";
+  },
   call: async (input, signal) => {
     signal.throwIfAborted();
     const parsed = definition.input.safeParse(input);

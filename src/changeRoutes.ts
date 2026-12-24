@@ -384,6 +384,13 @@ const DECLARED_TAIL = /^([^/]+)\/([^/]+)$/;
 /** `GET /api/pr/<change>/user/:login`: the hovercard read as the PR's identity. */
 const USER_TAIL = /^user\/([^/]+)$/;
 
+/** A conversation with a model, by id. */
+const AI_TAIL = /^ai\/conversations\/([^/]+)$/;
+const AI_TURNS_TAIL = /^ai\/conversations\/([^/]+)\/turns$/;
+/** One of its turns. */
+const AI_STREAM_TAIL = /^ai\/conversations\/([^/]+)\/turns\/([^/]+)\/stream$/;
+const AI_STOP_TAIL = /^ai\/conversations\/([^/]+)\/turns\/([^/]+)\/stop$/;
+
 /** `pattern`'s match on a tail, as a pattern route's `match`. */
 const matching =
   (pattern: RegExp) =>
@@ -453,6 +460,18 @@ export const CHANGE_ROUTES = {
   "PATCH notes/:id": noteRoute,
   "DELETE notes/:id": noteRoute,
   "GET line-history": { scopedRead: true },
+  // Served by the change's binding as it stands. One that changes something names the account,
+  // identity and binding it acts in, or is refused (`admitConversation`).
+  "GET ai/conversations": { scopedRead: true },
+  "POST ai/conversations": { scopedRead: true },
+  "GET ai/conversations/:id": { match: matching(AI_TAIL), scopedRead: true },
+  "DELETE ai/conversations/:id": { match: matching(AI_TAIL), scopedRead: true },
+  "POST ai/conversations/:id/turns": { match: matching(AI_TURNS_TAIL), scopedRead: true },
+  "POST ai/conversations/:id/turns/:turn/stop": { match: matching(AI_STOP_TAIL), scopedRead: true },
+  "GET ai/conversations/:id/turns/:turn/stream": {
+    match: matching(AI_STREAM_TAIL),
+    scopedRead: true,
+  },
   // A file's bytes at a commit, read as the PR's binding. A change that needs no account reads
   // them through its repo route.
   "GET raw": { scopedRead: true, offeredWhen: "account" },

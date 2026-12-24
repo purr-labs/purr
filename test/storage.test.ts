@@ -1421,7 +1421,7 @@ void test("a user that fails to describe a clone costs the others nothing", asyn
   assert.match(errors.join("\n"), /ghe\.example.*no answer/);
 });
 
-void test("with one user, a clone whose history it cannot tell fails the answer", async (t) => {
+void test("with one user to ask, a clone whose history it cannot tell fails the answer", async (t) => {
   useTempDirs(t);
   makeIdleAt(clonePlaces({ host: "github.com", owner: "octo", repo: "smoke" }).usual);
   const storage = createStorageJanitorScoped();
@@ -1434,6 +1434,8 @@ void test("with one user, a clone whose history it cannot tell fails the answer"
         ? Promise.reject(new Error("git is broken"))
         : Promise.resolve({ ...LARGE, repo: `${owner}/${repo}` }),
   });
+  // One that only protects clones has no history to tell in its place.
+  storage.addUser({ host: "AI", protectedDirs: () => new Set() });
   await assert.rejects(storage.payload(), /git is broken/, "not shown as whole");
   broken = false;
   const { repos } = await storage.payload();

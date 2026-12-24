@@ -1,0 +1,26 @@
+// Why a request about a conversation is refused: its code for the page, its status and its words.
+import type { AiRefusalCode } from "@purr/api-types";
+
+const REFUSALS: Readonly<Record<AiRefusalCode, { status: number; message: string }>> = {
+  "ai-not-set-up": { status: 409, message: "No AI provider is set up" },
+  "ai-unknown-feature": { status: 404, message: "purr has no such AI feature" },
+  "ai-view-changed": { status: 409, message: "The change moved on; look at it again and retry" },
+  "ai-conversation-gone": { status: 404, message: "This conversation has ended" },
+  "ai-conversation-over": { status: 409, message: "This conversation takes no more replies" },
+  "ai-turn-running": { status: 409, message: "The last question is still being answered" },
+  "ai-turn-limit": { status: 409, message: "This conversation is as long as it can get" },
+  "ai-busy": { status: 429, message: "Too many AI answers are in progress" },
+  "ai-start-reused": { status: 409, message: "This start id was used for another question" },
+  "ai-unknown-position": { status: 409, message: "The answer has no such position" },
+};
+
+export class AiRefusedError extends Error {
+  readonly code: AiRefusalCode;
+  readonly status: number;
+  constructor(code: AiRefusalCode) {
+    super(REFUSALS[code].message);
+    this.name = "AiRefusedError";
+    this.code = code;
+    this.status = REFUSALS[code].status;
+  }
+}

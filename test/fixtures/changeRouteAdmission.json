@@ -31,6 +31,27 @@
   "GET line-history": {
     "scopedRead": true
   },
+  "GET ai/conversations": {
+    "scopedRead": true
+  },
+  "POST ai/conversations": {
+    "scopedRead": true
+  },
+  "GET ai/conversations/:id": {
+    "scopedRead": true
+  },
+  "DELETE ai/conversations/:id": {
+    "scopedRead": true
+  },
+  "POST ai/conversations/:id/turns": {
+    "scopedRead": true
+  },
+  "POST ai/conversations/:id/turns/:turn/stop": {
+    "scopedRead": true
+  },
+  "GET ai/conversations/:id/turns/:turn/stream": {
+    "scopedRead": true
+  },
   "GET raw": {
     "scopedRead": true
   },

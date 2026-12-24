@@ -21,6 +21,8 @@ import {
   reviewedBulkAnswer,
   sameLogin,
 } from "./changeWrites.ts";
+import type { ConversationOwner } from "./ai/conversations.ts";
+import { githubAiHandlers, type ChangeConversations } from "./changeConversations.ts";
 import { type EarlyBody, admitRoute, readEarly } from "./changeRequests.ts";
 import { IMMUTABLE_BYTES_CACHE } from "./repoReads.ts";
 import {
@@ -1635,6 +1637,29 @@ export const admitMutation = async (
 };
 
 /**
+ * Admits a request that spends or changes something of `live`'s without writing to GitHub: it
+ * must name the account revision, the identity and the binding incarnation it was made in. Unlike
+ * a PR write, one that names none of them is refused, not let through; a scoped read that names
+ * another identity is refused before it gets here.
+ */
+const requireNamedBinding = (
+  req: IncomingMessage,
+  host: string,
+  live: BindingIncarnation,
+): void => {
+  const revision = revisionOf(req);
+  if (revision === undefined) {
+    throw new BadRequest("missing X-Purr-Account header", "account-revision-required");
+  }
+  if (namedIdentityOf(req, host) === undefined) throw new BadRequest("missing X-Purr-Identity");
+  if (namedIncarnationOf(req) === undefined) {
+    throw new BadRequest(`missing ${BINDING_INCARNATION_HEADER}`);
+  }
+  checkRevision(live.ctx.account, revision);
+  admitIncarnation(req, live);
+};
+
+/**
  * Sign-in starts without an authenticated principal (when signed out there is no
  * revision to protect). However, if the client sends an X-Purr-Account header
  * (e.g. from an existing session switching accounts), a stale revision must still be refused with 409.
@@ -2121,6 +2146,8 @@ export interface SharedServices {
   readonly events: EventBroker;
   /** The handlers and caches any provider's change is served through, keyed by the change. */
   readonly services: ChangeServices;
+  /** The conversations with a model about any change, and how their routes are served. */
+  readonly conversations: ChangeConversations;
   /** Moved-block detection and its workers: an engine drops what rests on a clone that went. */
   readonly moves: Pick<MoveService, "clearCache">;
   /** The writes sent under an operation id, recorded in the ledgers `owners` holds. */
@@ -2259,6 +2286,7 @@ export const createEngine = async (
     owners,
     events: eventBroker,
     services,
+    conversations,
     moves: moveService,
     operations,
     storage,
@@ -2373,8 +2401,14 @@ export const createEngine = async (
   const bindings = createSessionBindings(
     identities,
     {
-      leave: (ref, from) => leavePr(ref, from),
-      changed: publishPrActing,
+      leave: (ref, from) => {
+        leavePr(ref, from);
+        conversations.sweep();
+      },
+      changed: (ref) => {
+        publishPrActing(ref);
+        conversations.sweep();
+      },
       // A window shows a tab for the PR: it leases it (`PUT /api/presence`).
       shown: (ref) => hostOwners.leased(ref),
       // A session open or opening keeps its PR's binding (S4-05).
@@ -4863,6 +4897,7 @@ export const createEngine = async (
       initialAccountState.kind === "signed-in" ? initialAccountState.principal : null;
 
     return ctxAccount.onChange(({ previous }) => {
+      conversations.sweep();
       if (previous !== null) {
         lastKnownPrincipal = previous;
       }
@@ -5209,8 +5244,28 @@ export const createEngine = async (
     },
   };
 
+  /** A PR's conversations: those of its binding as it stands, `live`. */
+  const prConversationOwner = (ref: PrRef, live: BindingIncarnation): ConversationOwner => ({
+    key: `${changeKey(changeOnHost(ref))}@${live.incarnation}`,
+    stands: () => bindings.incarnationOf(ref)?.incarnation === live.incarnation,
+    hold: () => bindings.hold(ref),
+  });
+  /** The conversations a PR's request reaches; one that changes something is admitted strictly. */
+  const admitConversation = ({ req, ref, scopedRead }: GitHubRequest): ConversationOwner => {
+    if (scopedRead === null) throw new BindingGoneError();
+    if (req.method !== "GET") requireNamedBinding(req, host, scopedRead);
+    return prConversationOwner(ref, scopedRead);
+  };
+
   /** The routes a GitHub PR is served through GitHub's own path. */
   const githubHandlers: GitHubHandlers = {
+    ...githubAiHandlers(
+      conversations.handlers,
+      githubHost,
+      ({ ref }) => changeOnHost(ref),
+      admitConversation,
+    ),
+
     "GET review/ops/:id": {
       direct: async ({ res, url, ref, params }) => {
         return sendJson(
