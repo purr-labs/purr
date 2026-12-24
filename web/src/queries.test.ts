@@ -8,6 +8,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import type { ReactNode } from "react";
 import { prApiPath } from "@purr/api-types";
+import { plainQuery, querySpecKey } from "@purr/search-query";
 import type { CarryOverEntry, DiffResponse, PrRefPayload, SessionPayload } from "@purr/api-types";
 import { queryClient } from "./queryClient.ts";
 import { need, resetReviewDemandForTests, reviewGeneration } from "./lib/reviewDemand.ts";
@@ -352,11 +353,12 @@ describe("the session query", () => {
     queryClient.setQueryData(sessionKey(prA), cached);
 
     const searchK = searchKey(prA, cached.snapshotId ?? "unbound", {
-      q: "query",
+      query: plainQuery("query"),
       mode: "diff",
       ctx: 3,
       scope: "head",
-      path: null,
+      include: "",
+      exclude: "",
       hideWhitespace: false,
     });
     queryClient.setQueryData(searchK, makeSearchResponse([]));
@@ -488,11 +490,12 @@ describe("fetchBulkDiff", () => {
 describe("searchKey", () => {
   it("drops ctx outside context mode and includes scope, path, ws", () => {
     const contextParams: SearchParams = {
-      q: "needle",
+      query: plainQuery("needle"),
       mode: "context",
       ctx: 5,
       scope: "c1..c2",
-      path: "src/file.ts",
+      include: "./src/file.ts",
+      exclude: "",
       hideWhitespace: true,
     };
     expect(searchKey(prA, "snap-1", contextParams)).toEqual([
@@ -500,20 +503,22 @@ describe("searchKey", () => {
       prKey(prA),
       "search",
       "snap-1",
-      "needle",
+      querySpecKey(plainQuery("needle")),
       "context",
       5,
       "c1..c2",
-      "src/file.ts",
+      "./src/file.ts",
+      "",
       true,
     ]);
 
     const diffParams: SearchParams = {
-      q: "needle",
+      query: plainQuery("needle"),
       mode: "diff",
       ctx: 5,
       scope: "head",
-      path: null,
+      include: "",
+      exclude: "",
       hideWhitespace: false,
     };
     expect(searchKey(prA, "snap-1", diffParams)).toEqual([
@@ -521,20 +526,22 @@ describe("searchKey", () => {
       prKey(prA),
       "search",
       "snap-1",
-      "needle",
+      querySpecKey(plainQuery("needle")),
       "diff",
       null,
       "head",
-      null,
+      "",
+      "",
       false,
     ]);
 
     const repoParams: SearchParams = {
-      q: "needle",
+      query: plainQuery("needle"),
       mode: "repo",
       ctx: 5,
       scope: "head",
-      path: "src/file.ts",
+      include: "./src/file.ts",
+      exclude: "",
       hideWhitespace: true,
     };
     expect(searchKey(prA, "snap-1", repoParams)).toEqual([
@@ -542,11 +549,12 @@ describe("searchKey", () => {
       prKey(prA),
       "search",
       "snap-1",
-      "needle",
+      querySpecKey(plainQuery("needle")),
       "repo",
       null,
       "head",
-      "src/file.ts",
+      "./src/file.ts",
+      "",
       null,
     ]);
   });
@@ -577,11 +585,12 @@ describe("useSearch", () => {
       () =>
         useSearch(
           {
-            q: "needle",
+            query: plainQuery("needle"),
             mode: "diff",
             ctx: 3,
             scope: "head",
-            path: null,
+            include: "",
+            exclude: "",
             hideWhitespace: false,
           },
           true,
@@ -600,7 +609,7 @@ describe("useSearch", () => {
     expect(calledUrl.searchParams.get("mode")).toBe("diff");
     expect(calledUrl.searchParams.has("ctx")).toBe(false);
     expect(calledUrl.searchParams.has("scope")).toBe(false);
-    expect(calledUrl.searchParams.has("path")).toBe(false);
+    expect(calledUrl.searchParams.has("include")).toBe(false);
     expect(calledUrl.searchParams.has("ws")).toBe(false);
   });
 
@@ -620,11 +629,12 @@ describe("useSearch", () => {
       () =>
         useSearch(
           {
-            q: "needle",
+            query: plainQuery("needle"),
             mode: "context",
             ctx: 7,
             scope: "c1..c2",
-            path: "web/src/a.ts",
+            include: "./web/src/a.ts",
+            exclude: "",
             hideWhitespace: true,
           },
           true,
@@ -643,7 +653,7 @@ describe("useSearch", () => {
     expect(calledUrl.searchParams.get("mode")).toBe("context");
     expect(calledUrl.searchParams.get("ctx")).toBe("7");
     expect(calledUrl.searchParams.get("scope")).toBe("c1..c2");
-    expect(calledUrl.searchParams.get("path")).toBe("web/src/a.ts");
+    expect(calledUrl.searchParams.get("include")).toBe("./web/src/a.ts");
     expect(calledUrl.searchParams.get("ws")).toBe("hide");
   });
 
@@ -663,11 +673,12 @@ describe("useSearch", () => {
       () =>
         useSearch(
           {
-            q: "needle",
+            query: plainQuery("needle"),
             mode: "repo",
             ctx: 3,
             scope: "head",
-            path: null,
+            include: "",
+            exclude: "",
             hideWhitespace: true,
           },
           true,

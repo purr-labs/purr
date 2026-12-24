@@ -1,46 +1,33 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Check } from "lucide-react";
-import { css, cva } from "styled-system/css";
+import { css } from "styled-system/css";
 import { Menu } from "@/ui";
 
 import { pushDismissible } from "../lib/dismissStack.ts";
 
-const triggerRecipe = cva({
-  base: {
-    position: "relative",
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: "2",
-    paddingBlock: "0",
-    paddingInline: "2",
-    borderRadius: "sm",
-    height: "[20px]",
-    whiteSpace: "nowrap",
-    maxWidth: "[280px]",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    border: "none",
-    background: "transparent",
+const triggerClass = css({
+  position: "relative",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "2",
+  paddingBlock: "0",
+  paddingInline: "2",
+  borderRadius: "sm",
+  height: "[20px]",
+  whiteSpace: "nowrap",
+  maxWidth: "[220px]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  border: "none",
+  background: "transparent",
+  color: "text",
+  font: "[inherit]",
+  fontSize: "caption",
+  cursor: "pointer",
+  "&:hover, &[data-state='open']": {
+    background: "control.bg",
     color: "text",
-    font: "[inherit]",
-    fontSize: "caption",
-    cursor: "pointer",
-    "&:hover, &[data-state='open']": {
-      background: "control.bg",
-      color: "text",
-    },
-  },
-  variants: {
-    wide: {
-      true: {
-        maxWidth: "[220px]",
-      },
-      false: {},
-    },
-  },
-  defaultVariants: {
-    wide: false,
   },
 });
 
@@ -125,7 +112,6 @@ const menuHintClass = css({
 export interface CrumbMenuItem {
   key: string;
   label: ReactNode;
-  icon?: ReactNode;
   checked?: boolean;
 }
 
@@ -133,7 +119,6 @@ export interface SearchCrumbMenuProps {
   ariaLabel: string;
   icon: ReactNode;
   text: ReactNode;
-  wide?: boolean;
   heading?: string;
   hint?: string;
   items: readonly CrumbMenuItem[];
@@ -145,7 +130,6 @@ export const SearchCrumbMenu = ({
   ariaLabel,
   icon,
   text,
-  wide,
   heading,
   hint,
   items,
@@ -166,11 +150,7 @@ export const SearchCrumbMenu = ({
 
   return (
     <Menu.Root open={open} onOpenChange={setOpen}>
-      <Menu.Trigger
-        ref={triggerRef}
-        className={triggerRecipe({ wide: Boolean(wide) })}
-        aria-label={ariaLabel}
-      >
+      <Menu.Trigger ref={triggerRef} className={triggerClass} aria-label={ariaLabel}>
         {icon}
         <span className={contentPathClass}>{text}</span>
         <span className={caretWrapClass}>
@@ -202,8 +182,7 @@ export const SearchCrumbMenu = ({
                 {hasCheck && (
                   <span className={menuCheckClass}>{item.checked ? CHECK_MARK : null}</span>
                 )}
-                {item.icon}
-                <span className={item.icon ? contentPathClass : undefined}>{item.label}</span>
+                <span>{item.label}</span>
               </Menu.Item>
             ))}
             {hint !== undefined && (

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { SearchMode, SearchResponse, SearchResult } from "@purr/api-types";
+import { plainQuery } from "@purr/search-query";
 
 import * as actions from "../actions.ts";
 import { codeResultId } from "../lib/searchResults.ts";
@@ -293,11 +294,12 @@ describe("selecting and opening results", () => {
       matchEnd: 6,
     });
   const paramsOf = (q: string, mode: SearchMode = "diff") => ({
-    q,
+    query: plainQuery(q),
     mode,
     ctx: 3,
     scope: "head",
-    path: null,
+    include: "",
+    exclude: "",
     hideWhitespace: false,
   });
   const seed = (response: SearchResponse, q = "needle", mode: SearchMode = "diff"): void => {

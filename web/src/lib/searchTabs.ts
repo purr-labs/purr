@@ -1,9 +1,11 @@
 import type { CommitRefPayload, SearchMode } from "@purr/api-types";
+import { literalPathPattern, MAX_PATH_FILTER_LENGTH } from "@purr/search-query";
 
 import type { UiState } from "../store.ts";
 import { getFindSurface } from "./findSurfaces.ts";
 import { COMMIT_MAIN_PANEL_ID } from "./reviewModels.ts";
 import { viewSearchPath } from "./searchSheet.ts";
+import type { SearchToggles } from "./uiState.ts";
 
 /** One tab's search, kept for the session: it outlives closing the panel and goes with the tab. */
 export interface SearchTab {
@@ -12,17 +14,33 @@ export interface SearchTab {
   /** The selected result's id. */
   readonly selected: string | null;
   readonly scope: string;
-  readonly path: string | null;
+  /** Files to include and exclude, as typed; "" for every file and none. */
+  readonly include: string;
+  readonly exclude: string;
   /**
    * The mode a prefill asked for, over the remembered `searchMode`; null once the reader picks a
    * mode or types.
    */
   readonly modeOverride: SearchMode | null;
+  /**
+   * The options a prefill asked for, all off, over the remembered `searchToggles`; null once the
+   * reader changes one or types.
+   */
+  readonly toggleOverride: SearchToggles | null;
   /** The commit tab's commit and parent these results belong to; null in a PR. */
   readonly target: string | null;
 }
 
 export type SearchTabs = Readonly<Record<string, SearchTab>>;
+
+/**
+ * The Include that means the file or folder (`src/`) at `path` and nothing else; "" for none,
+ * and for one whose pattern is too long, since a cut one would name another file.
+ */
+export const includeOf = (path: string | null): string => {
+  const pattern = path === null ? "" : literalPathPattern(path);
+  return pattern.length > MAX_PATH_FILTER_LENGTH ? "" : pattern;
+};
 
 export const commitSearchKey = (tab: string): string => `commit:${tab}`;
 
@@ -42,6 +60,10 @@ export const selectSearchOpen = (s: UiState): boolean => selectSearch(s)?.open ?
 export const selectSearchMode = (s: UiState): SearchMode =>
   selectSearch(s)?.modeOverride ?? s.searchMode;
 
+/** The options the active tab searches with. */
+export const selectSearchToggles = (s: UiState): SearchToggles =>
+  selectSearch(s)?.toggleOverride ?? s.searchToggles;
+
 export const searchTargetOf = (
   commit: Pick<CommitRefPayload, "oid" | "parent"> | null,
 ): string | null => (commit === null ? null : `${commit.oid}^${commit.parent ?? ""}`);
@@ -52,11 +74,14 @@ export const searchFromView = (s: UiState): SearchTab => ({
   query: "",
   selected: null,
   scope: s.scope,
-  path:
+  include: includeOf(
     s.activeCommit !== null
       ? (getFindSurface(COMMIT_MAIN_PANEL_ID)?.activePath() ?? s.activeCommit.path ?? null)
       : viewSearchPath(s.path, s.dir),
+  ),
+  exclude: "",
   modeOverride: null,
+  toggleOverride: null,
   target: searchTargetOf(s.activeCommit),
 });
 

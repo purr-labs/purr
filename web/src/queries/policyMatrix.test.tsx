@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { plainQuery } from "@purr/search-query";
 import { queryClient } from "../queryClient.ts";
 import { retryThreadPlacement } from "../actions.ts";
 import { dependencyItem } from "../test/dependencyFixtures.tsx";
@@ -110,11 +111,12 @@ interface PolicyRow {
 }
 
 const defaultSearchParams: SearchParams = {
-  q: "needle",
+  query: plainQuery("needle"),
   mode: "diff",
   ctx: 3,
   scope: "head",
-  path: null,
+  include: "",
+  exclude: "",
   hideWhitespace: false,
 };
 

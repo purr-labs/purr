@@ -1044,7 +1044,7 @@ describe("DefinitionPeek and ⌘-hover / ⌘-click / F12", () => {
     expect(selectSearchMode(useUi.getState())).toBe("repo");
     expect(selectSearch(useUi.getState())).toMatchObject({
       query: String.raw`/\breport\b/`,
-      path: null,
+      include: "",
     });
   });
 
@@ -1468,7 +1468,7 @@ describe("DefinitionPeek and ⌘-hover / ⌘-click / F12", () => {
       expect(selectSearchMode(useUi.getState())).toBe("repo");
       expect(selectSearch(useUi.getState())).toMatchObject({
         query: String.raw`/\breport\b/`,
-        path: null,
+        include: "",
       });
 
       // 6. Collapsing the selection dismisses the actions
@@ -1933,7 +1933,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
         expect(selectSearchOpen(useUi.getState())).toBe(true);
         expect(selectSearch(useUi.getState())).toMatchObject({
           query: String.raw`/\battempt\b/`,
-          path: null,
+          include: "",
         });
       } finally {
         cleanup();
@@ -2135,7 +2135,7 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       expect(selectSearchMode(useUi.getState())).toBe("repo");
       expect(selectSearch(useUi.getState())).toMatchObject({
         query: String.raw`/\bbackoffDelay\b/`,
-        path: null,
+        include: "",
       });
     });
 

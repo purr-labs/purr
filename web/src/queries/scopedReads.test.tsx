@@ -9,6 +9,7 @@ import type {
   SessionPayload,
   UserProfilePayload,
 } from "@purr/api-types";
+import { plainQuery } from "@purr/search-query";
 import { ApiError } from "../api.ts";
 import { moveFile, openCommitSession } from "../actions.ts";
 import { CommitViewer } from "../components/CommitViewer.tsx";
@@ -185,11 +186,12 @@ describe("PR-scoped reads, commit tab scope, repo-mismatch and profiles", () => 
     );
     await queryClient.fetchQuery(
       repoSearchQuery(scope, "octo/smoke", "c1", "first", {
-        q: "foo",
+        query: plainQuery("foo"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
     );

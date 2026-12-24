@@ -1238,7 +1238,8 @@ describe("find state and actions", () => {
     expect(selectSearch(useUi.getState())).toMatchObject({
       open: true,
       query: "findQuery",
-      path: "src/target.ts",
+      include: "./src/target.ts",
+      exclude: "",
       modeOverride: "context",
     });
   });

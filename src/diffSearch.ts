@@ -11,7 +11,6 @@ import * as review from "./review.ts";
 import type { ResolvedScope } from "./scopeResolver.ts";
 import type { DiffFile, SearchMode, SearchResponse, SearchResult, Side } from "@purr/api-types";
 import {
-  literalPathPattern,
   matchSpans,
   MAX_QUERY_LENGTH,
   parseSearchQuery,
@@ -48,8 +47,8 @@ export interface ParsedQuery {
 
 /**
  * Validates and compiles a query in the shared query language
- * (`@purr/search-query`); a string, as the `q` param is, has every option
- * off. Lines are matched against it through `openMatching`.
+ * (`@purr/search-query`); a string has every option off. Lines are matched
+ * against it through `openMatching`.
  */
 export const parseQuery = (query: string | SearchQuerySpec | null): ParsedQuery => {
   const spec = typeof query === "string" ? plainQuery(query) : query;
@@ -176,35 +175,6 @@ export const parseCtx = (raw: string | null): number => {
     throw new SearchQueryError(`ctx must be an integer between 0 and ${MAX_CONTEXT}`);
   }
   return value;
-};
-
-/** A validated search path: a file, or a folder matched at segment boundaries. */
-export interface SearchPath {
-  path: string;
-  folder: boolean;
-}
-
-/**
- * Validates the `path` param. One trailing `/` marks a folder; a leading `/`
- * is dropped. Empty, `.` and `..` segments and NUL are rejected, so nothing
- * odd reaches a pathspec. Null or empty means "all files".
- */
-export const parseSearchPath = (raw: string | null): SearchPath | null => {
-  if (raw === null || raw === "") return null;
-  const folder = raw.endsWith("/");
-  const path = (folder ? raw.slice(0, -1) : raw).replace(/^\/+/, "");
-  if (path === "" || path.includes("\0")) throw new SearchQueryError(`invalid path: ${raw}`);
-  if (path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) {
-    throw new SearchQueryError(`invalid path: ${raw}`);
-  }
-  return { path, folder };
-};
-
-/** Whether repo path `name` lies at `at`: equal, or under it when it's a folder. */
-export const pathMatches = (name: string | null | undefined, at: SearchPath): boolean => {
-  if (!name) return false;
-  if (name === at.path) return true;
-  return at.folder && name.startsWith(`${at.path}/`);
 };
 
 /**
@@ -495,15 +465,34 @@ export const commitSearchSourcesFor = async (
 };
 
 export interface SearchOptions {
-  q: string | null;
+  /** A string has every option off. */
+  q: string | SearchQuerySpec | null;
   mode: string | null;
   ctx: string | null;
-  /** One file or folder (`parseSearchPath`), read as the Include that means exactly it. */
-  path: string | null;
-  /** Files to include and exclude, as comma-separated patterns; `path` replaces `include`. */
+  /** Files to include and exclude, as comma-separated patterns (`parsePathFilter`). */
   include?: string | null;
   exclude?: string | null;
 }
+
+/** The search a request asks for: the parameters both search routes take. */
+export const searchOptionsOf = (params: URLSearchParams): SearchOptions => {
+  const text = params.get("q");
+  return {
+    q:
+      text === null
+        ? null
+        : {
+            text,
+            matchCase: params.get("case") === "1",
+            wholeWord: params.get("word") === "1",
+            regex: params.get("regex") === "1",
+          },
+    mode: params.get("mode"),
+    ctx: params.get("ctx"),
+    include: params.get("include"),
+    exclude: params.get("exclude"),
+  };
+};
 
 /** Each file's added line numbers (new side), by the file's new path. */
 export const addedLinesOf = (files: readonly DiffFile[]): Map<string, Set<number>> => {
@@ -549,11 +538,7 @@ export const runSearch = async (
   const parsed = parseQuery(options.q);
   const parsedMode = parseMode(options.mode);
   const parsedCtx = parseCtx(options.ctx);
-  const at = parseSearchPath(options.path);
-  const filter = parsePathFilter(
-    at ? literalPathPattern(at.folder ? `${at.path}/` : at.path) : (options.include ?? null),
-    options.exclude ?? null,
-  );
+  const filter = parsePathFilter(options.include ?? null, options.exclude ?? null);
   const revs = { left: sources.left, right: sources.right };
   const matched = async (
     search: (matching: Matching) => Promise<{

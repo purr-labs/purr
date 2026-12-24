@@ -21,11 +21,11 @@ import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";
 
 const url = (query: string) => new URL(`http://x/api/pr/o/r/1/search?${query}`);
-const opts = (q: string, mode: string, path: string | null = null) => ({
+const opts = (q: string, mode: string, include: string | null = null) => ({
   q,
   mode,
   ctx: null,
-  path,
+  include,
 });
 
 const p2Session = (t: import("node:test").TestContext) => {
