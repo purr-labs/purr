@@ -391,6 +391,8 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       coveredRoutes.add(highlightQuery(fixtureRef, "b", "r", "p").meta?.route ?? "");
       coveredRoutes.add("POST highlight/bulk");
       coveredRoutes.add("GET raw");
+      // Starts a conversation: a mutation, so no query definition names it.
+      coveredRoutes.add("POST ai/conversations");
 
       for (const route of SNAPSHOT_BINDING_ROUTES) {
         expect(coveredRoutes.has(route), `missing binding route in coverage: ${route}`).toBe(true);

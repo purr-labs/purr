@@ -1812,6 +1812,11 @@ const PATTERN_TAILS: Readonly<Record<string, string>> = {
   "GET user/:login": "user/octocat",
   "PATCH notes/:id": "notes/some-note",
   "DELETE notes/:id": "notes/some-note",
+  "GET ai/conversations/:id": "ai/conversations/some-id",
+  "DELETE ai/conversations/:id": "ai/conversations/some-id",
+  "POST ai/conversations/:id/turns": "ai/conversations/some-id/turns",
+  "POST ai/conversations/:id/turns/:turn/stop": "ai/conversations/some-id/turns/some-turn/stop",
+  "GET ai/conversations/:id/turns/:turn/stream": "ai/conversations/some-id/turns/some-turn/stream",
 };
 
 void test("every PR route a local change is not served is one its session tells the client not to offer", async (t) => {

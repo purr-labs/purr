@@ -5614,6 +5614,131 @@ export interface DependencyScreenPayload {
   screens: DependencyScreen[];
 }
 
+/* --------------------------------------------------------- AI conversations */
+
+/**
+ * One piece of what a turn produced. A page builds the transcript by applying records in order:
+ * `text` goes on from the text before it, an `activity` replaces the one with its id, `usage`
+ * replaces the turn's earlier one.
+ */
+export type AiPart =
+  | { kind: "text"; text: string }
+  /**
+   * What the model is doing, such as reading a file; `label` says which. One still `running`
+   * when the turn ends was cut off by it.
+   */
+  | {
+      kind: "activity";
+      id: string;
+      tool: string;
+      label: string;
+      state: "running" | "done" | "failed";
+    }
+  /** Data the feature declared a type for, checked by the server; `id` is the conversation's. */
+  | { kind: "result"; id: string; type: string; version: number; data: unknown }
+  /** The turn's tokens so far. */
+  | { kind: "usage"; inputTokens: number; outputTokens: number }
+  | { kind: "error"; message: string };
+
+/**
+ * How a turn ended: the model finished, the reader stopped it, nobody was watching, it reached
+ * a limit, or it failed.
+ */
+export type AiOutcome = "done" | "stopped" | "unwatched" | "limit" | "failed";
+
+/**
+ * One NDJSON record of a turn's stream. `seq` rises within the turn, and `?after=` follows on
+ * from one; every stream that runs to its end closes with the turn's `end`.
+ */
+export type AiTurnRecord = (AiPart | { kind: "end"; outcome: AiOutcome }) & { seq: number };
+
+/** `stopping`: asked to stop, and the model has not let go yet. */
+export type AiTurnState = "running" | "stopping" | "ended";
+
+export interface AiTurn {
+  id: string;
+  /** What the reader asked; null for the first turn, which the feature asks. */
+  question: string | null;
+  state: AiTurnState;
+  /** What it produced up to `lastSeq`, text that came in pieces joined under its last one's `seq`. */
+  records: AiTurnRecord[];
+  lastSeq: number;
+}
+
+/** The view a conversation was started on, whose revisions it keeps. */
+export interface AiView {
+  snapshotId: string;
+  /** The view's resolution token: another one for the same scope is another version of it. */
+  resolution: string;
+  /** The scope it was asked on; null for the whole change. */
+  scope: string | null;
+}
+
+export interface AiConversationSummary extends AiView {
+  id: string;
+  feature: string;
+  subject: unknown;
+  /** Who answers, by name. */
+  provider: string;
+  /** Why it takes no more replies, for the reader; null while it does. */
+  over: string | null;
+  /** The turn in progress, if any. */
+  running: string | null;
+}
+
+/** `GET ai/conversations`: the change's conversations, the least recently used first. */
+export interface AiConversationsPayload {
+  conversations: AiConversationSummary[];
+}
+
+/** `GET ai/conversations/:id`: the whole conversation at one moment. */
+export interface AiConversation extends Omit<AiConversationSummary, "running"> {
+  turns: AiTurn[];
+}
+
+/** `POST ai/conversations?snapshot=`. */
+export interface AiStartBody {
+  /** The page's id for this start: repeating it answers the same turn, never a second one. */
+  start: string;
+  feature: string;
+  subject: unknown;
+  /** The resolution token of the view on screen. */
+  resolution: string;
+  scope?: string;
+}
+
+/** `POST ai/conversations/:id/turns`. */
+export interface AiReplyBody {
+  /** As `AiStartBody.start`. */
+  start: string;
+  text: string;
+}
+
+export interface AiStarted {
+  conversation: string;
+  turn: string;
+}
+
+/** Why a request about a conversation was refused. */
+export type AiRefusalCode =
+  /** No provider is set up. */
+  | "ai-not-set-up"
+  | "ai-unknown-feature"
+  /** The view on screen is not the one served now: read it again. */
+  | "ai-view-changed"
+  /** No such conversation or turn on this change, any more. */
+  | "ai-conversation-gone"
+  /** It takes no more replies (`AiConversationSummary.over`). */
+  | "ai-conversation-over"
+  | "ai-turn-running"
+  | "ai-turn-limit"
+  /** Too many turns run at once. */
+  | "ai-busy"
+  /** The start id was used for something else. */
+  | "ai-start-reused"
+  /** `?after=` is past the turn's last record: read the conversation again. */
+  | "ai-unknown-position";
+
 /**
  * Generic-dispatch routes that require a matching snapshotId when sent,
  * validated by the server dispatch wrapper.
@@ -5654,7 +5779,11 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
 /**
  * Special routes that check snapshot binding inside their own handlers.
  */
-export const SNAPSHOT_SPECIAL_ROUTES = ["GET line-history", "GET raw"] as const;
+export const SNAPSHOT_SPECIAL_ROUTES = [
+  "GET line-history",
+  "GET raw",
+  "POST ai/conversations",
+] as const;
 
 /**
  * All routes that accept or bind a snapshot parameter on the client.

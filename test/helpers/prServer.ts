@@ -222,6 +222,8 @@ export const startPrServer = async (
     capabilities?: CapabilitySource;
     /** Local providers registered beside GitHub, with where their changes keep directories. */
     local?: Pick<StartServerOptions, "providers">;
+    /** The AI features the server has and who answers them (none by default). */
+    ai?: StartServerOptions["ai"];
   },
 ): Promise<{
   pr: string;
@@ -538,6 +540,7 @@ export const startPrServer = async (
     jsonFs,
     ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
     ...opts.local,
+    ...(opts.ai ? { ai: opts.ai } : {}),
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no server address");

@@ -1085,6 +1085,8 @@ export interface StorageJanitor {
    * exists.
    */
   attachDeepen: (activeDirs: () => ReadonlySet<string>) => void;
+  /** Called once with the clones AI conversations read, protected as those of open sessions are. */
+  attachConversations: (dirs: () => ReadonlySet<string>) => void;
   /** A per-repo clone state for the inventory rows — set by whoever owns the `Deepener`. */
   attachCloneState: (state: (dir: string, repo: string) => Promise<ClonePayload>) => void;
   payload: () => Promise<StoragePayload>;
@@ -1142,10 +1144,14 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
   let sessions: SessionManager | null = null;
   let sessionsHost: string | (() => string) | null = null;
   let activeDeepenDirs: (() => ReadonlySet<string>) | null = null;
+  let conversationDirs: (() => ReadonlySet<string>) | null = null;
   let cloneState: ((dir: string, repo: string) => Promise<ClonePayload>) | null = null;
 
   const getProtectedDirs = (): ReadonlySet<string> => {
-    const protectedDirs = new Set<string>(activeDeepenDirs?.() ?? new Set());
+    const protectedDirs = new Set<string>([
+      ...(activeDeepenDirs?.() ?? []),
+      ...(conversationDirs?.() ?? []),
+    ]);
     if (sessions) {
       if (sessions.openDirs) {
         for (const dir of sessions.openDirs()) {
@@ -1304,6 +1310,9 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     },
     attachDeepen: (activeDirs) => {
       activeDeepenDirs = activeDirs;
+    },
+    attachConversations: (dirs) => {
+      conversationDirs = dirs;
     },
     attachCloneState: (state) => {
       cloneState = state;

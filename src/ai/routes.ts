@@ -1,0 +1,80 @@
+// What the AI routes of a change read from a request and write back, whichever provider serves
+// the change: `server.ts` says whose conversation it is and prepares what it is about.
+import type { ServerResponse } from "node:http";
+
+import type { AiReplyBody, AiStartBody, AiTurnRecord } from "@purr/api-types";
+import { z } from "zod";
+
+import { BadRequest } from "../scope.ts";
+import type { AiConversations, ConversationOwner } from "./conversations.ts";
+
+/** The longest question a reader may send. */
+const MAX_QUESTION_CHARS = 20_000;
+
+const startId = z.string().regex(/^[\w-]{8,100}$/);
+
+const startBody: z.ZodType<AiStartBody> = z.strictObject({
+  start: startId,
+  feature: z.string(),
+  subject: z.unknown(),
+  resolution: z.string(),
+  scope: z.string().min(1).optional(),
+});
+
+const replyBody: z.ZodType<AiReplyBody> = z.strictObject({
+  start: startId,
+  text: z.string().trim().min(1).max(MAX_QUESTION_CHARS),
+});
+
+const bodyAs = <Body>(schema: z.ZodType<Body>, body: unknown): Body => {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) throw new BadRequest(z.prettifyError(parsed.error));
+  return parsed.data;
+};
+
+export const startBodyOf = (body: unknown): AiStartBody => bodyAs(startBody, body);
+
+export const replyBodyOf = (body: unknown): AiReplyBody => bodyAs(replyBody, body);
+
+/** `?after=`: the last record the page has; none when it has none. */
+const afterOf = (url: URL): number => {
+  const raw = url.searchParams.get("after") ?? "0";
+  if (!/^\d{1,9}$/.test(raw)) throw new BadRequest("after: not a record's number");
+  return Number(raw);
+};
+
+/**
+ * Follows a turn as NDJSON, one `AiTurnRecord` a line. A connection that ends without the turn's
+ * `end` was lost, or its conversation is gone: the page asks again from its last record, and is
+ * told which. A slow reader holds at most what one turn may produce.
+ */
+export const streamTurn = (
+  res: ServerResponse,
+  url: URL,
+  conversations: AiConversations,
+  owner: ConversationOwner,
+  conversation: string,
+  turn: string,
+): void => {
+  const open = (): void => {
+    if (res.headersSent) return;
+    res.writeHead(200, {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    res.flushHeaders();
+  };
+  const leave = conversations.follow(owner, conversation, turn, afterOf(url), {
+    record: (record: AiTurnRecord) => {
+      open();
+      res.write(`${JSON.stringify(record)}\n`);
+      if (record.kind === "end") res.end();
+    },
+    cut: () => res.destroy(),
+  });
+  // Refused by now if it is to be: the page learns it is following before there is a record.
+  open();
+  if (res.closed || res.destroyed) leave();
+  else res.on("close", leave);
+};

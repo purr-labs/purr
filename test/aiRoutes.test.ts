@@ -1,0 +1,441 @@
+// The AI routes of a change: who may start, follow and stop a conversation, on which view, and
+// what ends it. The model is scripted; everything else is the server's own.
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import {
+  BINDING_INCARNATION_HEADER,
+  SERVED_IDENTITY_HEADER,
+  type AiConversation,
+  type AiConversationsPayload,
+  type AiStarted,
+  type AiTurnRecord,
+  type SessionPayload,
+} from "@purr/api-types";
+
+import { createPrOwners } from "../src/prOwners.ts";
+import { localOriginDir } from "../src/providers/local/namespace.ts";
+import { startServer } from "../src/server.ts";
+import { withEnv } from "./helpers/env.ts";
+import {
+  aborted,
+  askFeature,
+  fakeAi,
+  outlineFeature,
+  says,
+  type FakeAi,
+  type Script,
+} from "./helpers/fakeAi.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
+import {
+  createLocalProvider,
+  LOCAL_TEST_COLUMN,
+  localRegistration,
+  TEST_PROVIDER,
+} from "./helpers/localProvider.ts";
+import { asHubot, eventually, hubot, startWith } from "./helpers/multiAccountServer.ts";
+import { commitFile } from "./helpers/prServer.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+
+/** `response`'s JSON once it is a 200. */
+const ok = async <T>(response: Response): Promise<T> => {
+  assert.equal(response.status, 200, await response.clone().text());
+  return await json<T>(response);
+};
+
+const codeOf = async (response: Response): Promise<unknown> =>
+  (await json<{ code?: unknown }>(response)).code;
+
+const refusedAs = async (response: Response, status: number, code: string): Promise<void> => {
+  assert.equal(response.status, status, await response.clone().text());
+  assert.equal(await codeOf(response), code);
+};
+
+const recordsOf = async (response: Response): Promise<AiTurnRecord[]> => {
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.match(response.headers.get("content-type") ?? "", /application\/x-ndjson/);
+  const lines = (await response.text()).split("\n").filter(Boolean);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the route's own wire format
+  return lines.map((line) => JSON.parse(line) as AiTurnRecord);
+};
+
+const text = (records: readonly AiTurnRecord[]): string =>
+  records.map((record) => (record.kind === "text" ? record.text : "")).join("");
+
+const hello: Script = async function* () {
+  yield says("Hello.");
+};
+
+const talksUntilStopped: Script = async function* ({ signal }) {
+  yield says("Hello");
+  await aborted(signal);
+};
+
+let starts = 0;
+const newStart = (): string => `start-${String(++starts).padStart(8, "0")}`;
+
+const aiOf = (ai: FakeAi) => ({
+  features: [askFeature(), outlineFeature()],
+  provider: () => ai.provider,
+});
+
+/** A page showing a change at `path`: what it knows of the change, and what it sends. */
+const pageOf = async (path: string) => {
+  const opened = await fetch(`${path}/session`);
+  const session = await ok<SessionPayload>(opened);
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  for (const [name, from] of [
+    ["X-Purr-Account", "X-Purr-Account"],
+    ["X-Purr-Identity", SERVED_IDENTITY_HEADER],
+    [BINDING_INCARNATION_HEADER, BINDING_INCARNATION_HEADER],
+  ] as const) {
+    const value = opened.headers.get(from);
+    if (value !== null) headers[name] = value;
+  }
+  const send = (method: string, tail: string, body?: unknown, changed = {}): Promise<Response> =>
+    fetch(`${path}/ai/conversations${tail}`, {
+      method,
+      headers: { ...headers, ...changed },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const asking = (changes = {}) => ({
+    start: newStart(),
+    feature: "ask",
+    subject: { path: "file.txt", line: 2 },
+    resolution: session.identities?.head,
+    ...changes,
+  });
+  const at = `?snapshot=${session.snapshotId ?? ""}`;
+  return {
+    session,
+    headers,
+    send,
+    asking,
+    at,
+    start: async (changes = {}): Promise<AiStarted> =>
+      await ok(await send("POST", at, asking(changes))),
+    stream: ({ conversation, turn }: AiStarted, after = 0, init: RequestInit = {}) =>
+      fetch(
+        `${path}/ai/conversations/${conversation}/turns/${turn}/stream?after=${String(after)}`,
+        init,
+      ),
+  };
+};
+
+const pr = async (t: TestContext, ...scripts: Script[]) => {
+  const ai = fakeAi(...scripts);
+  const s = await startWith(t, "purr-ai-routes-", {}, { ai: aiOf(ai) });
+  return { ai, s, page: await pageOf(s.pr) };
+};
+
+void test("a PR's conversation: start, follow, reply, read, stop, delete", async (t) => {
+  const { ai, page } = await pr(
+    t,
+    async function* ({ call }) {
+      yield says((await call("read_file", { side: "after", path: "file.txt" })).text);
+      const before = await call("read_file", { side: "before", path: "file.txt" });
+      yield says(` was ${before.text}`);
+    },
+    talksUntilStopped,
+  );
+  const started = await page.start();
+  const first = await recordsOf(await page.stream(started));
+  assert.equal(text(first), "1\tline1\n2\tline2 was 1\tline1");
+  assert.equal(ai.opened[0]?.instructions.includes('"'), true);
+
+  const reply = await ok<AiStarted>(
+    await page.send("POST", `/${started.conversation}/turns`, { start: newStart(), text: "Why?" }),
+  );
+  assert.equal(reply.conversation, started.conversation);
+  const streaming = page.stream(reply);
+  const { conversations } = await ok<AiConversationsPayload>(await page.send("GET", ""));
+  assert.deepEqual(conversations, [
+    {
+      id: started.conversation,
+      feature: "ask",
+      subject: { path: "file.txt", line: 2 },
+      provider: "Fake",
+      snapshotId: page.session.snapshotId,
+      resolution: page.session.identities?.head,
+      scope: null,
+      over: null,
+      running: reply.turn,
+    },
+  ]);
+  const stop = `/${started.conversation}/turns/${reply.turn}/stop`;
+  assert.equal((await page.send("POST", stop, {})).status, 200);
+  assert.deepEqual((await recordsOf(await streaming)).at(-1), {
+    seq: 2,
+    kind: "end",
+    outcome: "stopped",
+  });
+  assert.equal((await page.send("POST", stop, {})).status, 200);
+  const whole = await ok<AiConversation>(await page.send("GET", `/${started.conversation}`));
+  assert.deepEqual(
+    whole.turns.map(({ question, state }) => [question, state]),
+    [
+      [null, "ended"],
+      ["Why?", "ended"],
+    ],
+  );
+  assert.equal((await page.send("DELETE", `/${started.conversation}`)).status, 200);
+  await refusedAs(await page.send("GET", `/${started.conversation}`), 404, "ai-conversation-gone");
+});
+
+void test("a stream opens before the model says anything, stays open while it is silent, and resumes", async (t) => {
+  const words = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+  const { page } = await pr(t, async function* () {
+    await words[0].promise;
+    yield says("one ");
+    await words[1].promise;
+    yield says("two");
+  });
+  const started = await page.start();
+  const leaving = new AbortController();
+  // Its headers come while there is nothing to send yet.
+  const response = await page.stream(started, 0, { signal: leaving.signal });
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const reader = response.body?.getReader();
+  assert.ok(reader);
+  words[0].resolve();
+  const chunk = await reader.read();
+  assert.equal(new TextDecoder().decode(chunk.value), '{"seq":1,"kind":"text","text":"one "}\n');
+  // The connection is lost and the page follows on from what it has.
+  leaving.abort();
+  await reader.read().catch(() => {});
+  const resumed = page.stream(started, 1);
+  words[1].resolve();
+  assert.deepEqual(await recordsOf(await resumed), [
+    { seq: 2, kind: "text", text: "two" },
+    { seq: 3, kind: "end", outcome: "done" },
+  ]);
+  await refusedAs(await page.stream(started, 9), 409, "ai-unknown-position");
+  assert.equal((await page.stream(started, -1)).status, 400);
+});
+
+void test("everything that changes a conversation names its account, identity and binding", async (t) => {
+  const { ai, page } = await pr(t, talksUntilStopped);
+  const started = await page.start();
+  const { conversation, turn } = started;
+  const requests: [string, string, unknown][] = [
+    ["POST", page.at, page.asking()],
+    ["POST", `/${conversation}/turns`, { start: newStart(), text: "?" }],
+    ["POST", `/${conversation}/turns/${turn}/stop`, {}],
+    ["DELETE", `/${conversation}`, undefined],
+  ];
+  for (const [method, tail, body] of requests) {
+    for (const [name, wrong, code] of [
+      ["X-Purr-Account", "0", "account-changed"],
+      ["X-Purr-Identity", "github:github.com:U_other", "identity-changed"],
+      [BINDING_INCARNATION_HEADER, "other", "rebound"],
+    ] as const) {
+      const missing = await page.send(method, tail, body, { [name]: "" });
+      assert.equal(missing.status, 400, `${method} ${tail} without ${name}`);
+      await refusedAs(await page.send(method, tail, body, { [name]: wrong }), 409, code);
+    }
+  }
+  assert.equal(ai.prompts.length, 1);
+  const { turns } = await ok<AiConversation>(await page.send("GET", `/${conversation}`));
+  assert.equal(turns[0]?.state, "running");
+});
+
+void test("a start is refused on another view than the one served, and a repeated one is not", async (t) => {
+  const { ai, s, page } = await pr(t, hello);
+  const { send, at, asking } = page;
+  assert.equal((await send("POST", "", asking())).status, 400, "it names a snapshot");
+  await refusedAs(await send("POST", "?snapshot=old", asking()), 409, "snapshot-changed");
+  // Whatever scope it names: one the change no longer has is no mistake of the page's.
+  const scoped = asking({ scope: "0".repeat(40) });
+  await refusedAs(await send("POST", "?snapshot=old", scoped), 409, "snapshot-changed");
+  await refusedAs(
+    await send("POST", at, asking({ resolution: "0000000000000000" })),
+    409,
+    "ai-view-changed",
+  );
+  // One commit's view is another view than the whole change's.
+  const scope = s.head.oid;
+  const resolution = page.session.identities?.commits[scope];
+  assert.ok(resolution);
+  const one = await page.start({ scope, resolution });
+  const asked = asking();
+  const first = await ok<AiStarted>(await send("POST", at, asked));
+
+  const next = commitFile(s.root, "file.txt", "line1\nline2\nline3\n", "next");
+  await s.refresh(next.oid, [
+    { oid: s.head.oid, headline: "head" },
+    { oid: next.oid, headline: "next" },
+  ]);
+  await refusedAs(await send("POST", at, asking()), 409, "snapshot-changed");
+  // The page never got the answer to this one.
+  assert.deepEqual(await ok(await send("POST", at, asked)), first);
+  assert.equal(ai.prompts.length, 2);
+  // The conversations keep the version they started on, and take replies.
+  const reply = await send("POST", `/${one.conversation}/turns`, { start: newStart(), text: "?" });
+  assert.equal(reply.status, 200);
+  const read = await ok<AiConversation>(await send("GET", `/${one.conversation}`));
+  assert.deepEqual([read.scope, read.snapshotId], [scope, page.session.snapshotId]);
+});
+
+void test("a request that is not well formed is refused before anything is read", async (t) => {
+  const { ai, page } = await pr(t, hello);
+  const { send, at, asking } = page;
+  for (const [change, expected] of [
+    [{ start: "x" }, /start/],
+    [{ start: 7 }, /start/],
+    [{ feature: undefined }, /feature/],
+    [{ resolution: undefined }, /resolution/],
+    [{ more: 1 }, /more/],
+    [{ subject: { path: "file.txt" } }, /line/],
+    [{ scope: "nonsense" }, /scope|commit/],
+  ] as const) {
+    const response = await send("POST", at, asking(change));
+    assert.equal(response.status, 400, JSON.stringify(change));
+    assert.match(await response.text(), expected);
+  }
+  await refusedAs(await send("POST", at, asking({ feature: "none" })), 404, "ai-unknown-feature");
+  const { conversation } = await page.start();
+  for (const body of [{ start: newStart(), text: "  " }, { start: newStart() }, null]) {
+    assert.equal((await send("POST", `/${conversation}/turns`, body)).status, 400);
+  }
+  assert.equal(ai.prompts.length, 1);
+});
+
+void test("a server with no provider set up says so, and has no conversations", async (t) => {
+  const s = await startWith(t, "purr-ai-none-", {});
+  const page = await pageOf(s.pr);
+  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+  await refusedAs(await page.send("POST", page.at, page.asking()), 404, "ai-unknown-feature");
+});
+
+void test("signing out ends the account's conversations and cuts who follows them", async (t) => {
+  const { ai, s, page } = await pr(t, talksUntilStopped);
+  const started = await page.start();
+  const response = await page.stream(started);
+  const reader = response.body?.getReader();
+  await reader?.read();
+  await s.gh.account.signOut();
+  // Without anybody asking for anything.
+  await eventually(() => ai.closed === 1, "the model let go");
+  // Cut, never ended as if it were whole.
+  const rest = await reader?.read().then(
+    ({ done, value }) => (done ? "" : new TextDecoder().decode(value)),
+    () => "",
+  );
+  assert.equal(rest, "");
+});
+
+void test("a PR moved to another identity takes no conversation along", async (t) => {
+  const ai = fakeAi(talksUntilStopped);
+  const s = await startWith(t, "purr-ai-moved-", { others: [hubot] }, { ai: aiOf(ai) });
+  const page = await pageOf(s.pr);
+  const { conversation } = await page.start();
+  await s.hook.rebind(s.ref, asHubot);
+  await eventually(() => ai.closed === 1, "the model let go");
+  const listed = await fetch(`${s.pr}/ai/conversations/${conversation}`);
+  assert.equal(listed.status, 404);
+});
+
+void test("following keeps no change from being handed to another purr", async (t) => {
+  const { s, page } = await pr(t, talksUntilStopped);
+  const started = await page.start();
+  const following = await page.stream(started);
+  const session = s.sessions.peek(s.ref);
+  assert.ok(session);
+  const { ledger } = session;
+  await eventually(() => ledger.admitted === 0, "the start's request let go");
+  assert.equal(following.status, 200);
+  await following.body?.cancel();
+});
+
+void test("a closing server ends its conversations and their followers first", async (t) => {
+  const { ai, s, page } = await pr(t, talksUntilStopped);
+  const started = await page.start();
+  const response = await page.stream(started);
+  const body = response.text().catch(() => "cut");
+  await sleep(20);
+  const closed = Promise.withResolvers<void>();
+  s.server.close(() => closed.resolve());
+  await closed.promise;
+  assert.equal(ai.closed, 1);
+  assert.doesNotMatch(await body, /"end"/);
+});
+
+const LOCATOR = "testlocal:local:sandbox#1";
+
+void test("a local change's conversation needs no account, and goes with its ownership", async (t) => {
+  withEnv(t, {
+    PURR_STATE_DIR: tmpDir(t, "purr-ai-local-state-"),
+    PURR_CACHE_DIR: tmpDir(t, "purr-ai-local-cache-"),
+    PURR_GC: "0",
+  });
+  const dir = localOriginDir(TEST_PROVIDER, "sandbox");
+  builderGit("init", "-q", "-b", "main", dir);
+  const commit = (content: string): void => {
+    writeFileSync(join(dir, "file.txt"), content);
+    builderGit("-C", dir, "add", "-A");
+    builderGit("-C", dir, "commit", "-qm", "change");
+  };
+  commit("line1\n");
+  builderGit("-C", dir, "checkout", "-q", "-b", "feature");
+  commit("line1\nline2\n");
+  const provider = createLocalProvider({
+    repo: dir,
+    viewer: "sandbox-reviewer",
+    now: () => "2026-12-01T00:00:00Z",
+    capabilities: LOCAL_TEST_COLUMN,
+  });
+  const gh = fakeGitHub(t, {});
+  await gh.account.ready;
+  await gh.account.signOut();
+  const ai = fakeAi(async function* ({ call, signal }) {
+    yield says((await call("read_file", { side: "after", path: "file.txt" })).text);
+    await aborted(signal);
+  });
+  const owners = createPrOwners();
+  const seed = {
+    number: 1,
+    title: "Change",
+    body: "",
+    author: "hubot",
+    baseBranch: "main",
+    headBranch: "feature",
+  };
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+    owners,
+    providers: new Map([[TEST_PROVIDER, localRegistration(provider, { sandbox: [seed] })]]),
+    ai: aiOf(ai),
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const path = `http://127.0.0.1:${String(address.port)}/api/pr/${encodeURIComponent(LOCATOR)}`;
+  assert.deepEqual(await ok(await fetch(`${path}/ai/conversations`)), { conversations: [] });
+
+  const page = await pageOf(path);
+  assert.equal(page.headers["X-Purr-Account"], undefined);
+  const started = await page.start();
+  const response = await page.stream(started);
+  const reader = response.body?.getReader();
+  const said = new TextDecoder().decode((await reader?.read())?.value);
+  assert.match(said, /read_file/);
+  const { conversations } = await ok<AiConversationsPayload>(await page.send("GET", ""));
+  assert.equal(conversations[0]?.running, started.turn);
+
+  // Released while somebody follows: that waits for nobody, and ends it.
+  await owners.release(LOCATOR);
+  await eventually(() => ai.closed === 1, "the model let go");
+  assert.deepEqual(await ok(await page.send("GET", "")), { conversations: [] });
+});

@@ -348,6 +348,7 @@ export const startWith = async (
     owners?: PrOwners;
     capabilities?: CapabilitySource;
     local?: Pick<StartServerOptions, "providers">;
+    ai?: StartServerOptions["ai"];
   } = {},
 ) => {
   const root = initRepo(t, prefix);
@@ -366,6 +367,7 @@ export const startWith = async (
     ...(server.owners ? { owners: server.owners } : {}),
     ...(server.capabilities ? { capabilities: server.capabilities } : {}),
     ...(server.local ? { local: server.local } : {}),
+    ...(server.ai ? { ai: server.ai } : {}),
   });
   answerReviews(gh);
   answerRoutingByDefault(gh);

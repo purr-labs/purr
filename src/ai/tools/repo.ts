@@ -89,6 +89,10 @@ const readFile = (repo: RepoSides): Tool =>
       from: z.int().min(1).optional().describe("The first line, from 1."),
       to: z.int().min(1).optional().describe("The last line, included."),
     }),
+    label: ({ path, from, to }) => {
+      if (from === undefined && to === undefined) return path;
+      return `${path}:${String(from ?? 1)}-${to === undefined ? "" : String(to)}`;
+    },
     run: async ({ side: at, path, from = 1, to = Number.MAX_SAFE_INTEGER }, signal) => {
       if (to < from) return refused("`to` is before `from`.");
       const rev = repo[at];
@@ -156,6 +160,7 @@ const grep = (repo: RepoSides): Tool =>
       linesBefore: linesAround.describe("Lines to show before each match, like grep -B."),
       linesAfter: linesAround.describe("Lines to show after each match, like grep -A."),
     }),
+    label: ({ pattern }) => pattern,
     run: async (input, signal) => {
       const { side: at, pattern, paths, ignoreCase = false } = input;
       const { linesBefore = 0, linesAfter = 0 } = input;
@@ -212,6 +217,7 @@ const listDir = (repo: RepoSides): Tool =>
         .optional()
         .describe("The directory's path from the repository's root, which is the default."),
     }),
+    label: ({ path = "" }) => path,
     run: async ({ side: at, path = "" }, signal) => {
       const listed = await listDirectory(repo[at], path, {
         dir: repo.dir,

@@ -85,6 +85,10 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST repo/:owner/:repo/*", "a read of the change's repository (highlighting); mutates nothing"],
   ["PATCH notes/:id", "purr-local notes; never leaves the machine"],
   ["DELETE notes/:id", "purr-local notes; never leaves the machine"],
+  ["POST ai/conversations", "purr's own conversation with a model; posts nothing to GitHub"],
+  ["POST ai/conversations/:id/turns", "as above"],
+  ["POST ai/conversations/:id/turns/:turn/stop", "as above"],
+  ["DELETE ai/conversations/:id", "as above"],
   ["DELETE acting/remembered", "forgets a locally remembered identity choice; no GitHub state"],
   [
     "POST attachments",

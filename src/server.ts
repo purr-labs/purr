@@ -99,6 +99,11 @@ import {
 } from "./operations.ts";
 import { planCarryOver, strandedRevisions, type CarryOverEnv } from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
+import { createAiConversations, type ConversationOwner } from "./ai/conversations.ts";
+import type { Feature } from "./ai/features/feature.ts";
+import type { AiProvider } from "./ai/providers/provider.ts";
+import { AiRefusedError } from "./ai/refusal.ts";
+import { replyBodyOf, startBodyOf, streamTurn } from "./ai/routes.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
 import { resolveSince, parseSinceScope } from "./range.ts";
 import {
@@ -466,6 +471,7 @@ import type {
   WriteRefusalCode,
   ArtifactsPayload,
   ArtifactContentPayload,
+  AiStarted,
 } from "@purr/api-types";
 import {
   ChangeRefusedError,
@@ -2825,6 +2831,12 @@ const NOTE_ID_TAIL = /^notes\/([^/]+)$/;
 const DECLARED_TAIL = /^([^/]+)\/([^/]+)$/;
 /** `GET /api/pr/<change>/user/:login`: the hovercard read as the PR's identity. */
 const USER_TAIL = /^user\/([^/]+)$/;
+/** A conversation, by id. */
+const AI_TAIL = /^ai\/conversations\/([^/]+)$/;
+const AI_TURNS_TAIL = /^ai\/conversations\/([^/]+)\/turns$/;
+/** One of its turns. */
+const AI_STREAM_TAIL = /^ai\/conversations\/([^/]+)\/turns\/([^/]+)\/stream$/;
+const AI_STOP_TAIL = /^ai\/conversations\/([^/]+)\/turns\/([^/]+)\/stop$/;
 
 /**
  * The login a profile route names, from its encoded path segment. Malformed percent-encoding
@@ -3067,6 +3079,10 @@ export interface StartServerOptions {
    * clones through gh exactly as before.
    */
   cloneRemoteUrl?: (repo: string) => string;
+  /**
+   * The AI features offered, and who answers them (null: nobody is set up). Defaults to none.
+   */
+  ai?: { features: readonly Feature[]; provider: () => AiProvider | null };
   /**
    * Whether to use the on-disk session cache for instant startup without
    * network blocking. Defaults to true.
@@ -4041,6 +4057,7 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "POST marks/batch": ["body.scope"],
   "POST reviewed": ["body.commit"],
   "POST reviewed/bulk": ["body.commit"],
+  "POST ai/conversations": ["body.scope"],
 };
 
 export const routeScopeParams = (route: string): readonly ScopeParam[] => ROUTE_SCOPES[route] ?? [];
@@ -4876,6 +4893,29 @@ export const admitMutation = async (
 };
 
 /**
+ * Admits a request that spends or changes something of `live`'s without writing to GitHub: it
+ * must name the account revision, the identity and the binding incarnation it was made in. Unlike
+ * a PR write, one that names none of them is refused, not let through; a scoped read that names
+ * another identity is refused before it gets here.
+ */
+const requireNamedBinding = (
+  req: IncomingMessage,
+  host: string,
+  live: BindingIncarnation,
+): void => {
+  const revision = revisionOf(req);
+  if (revision === undefined) {
+    throw new BadRequest("missing X-Purr-Account header", "account-revision-required");
+  }
+  if (namedIdentityOf(req, host) === undefined) throw new BadRequest("missing X-Purr-Identity");
+  if (namedIncarnationOf(req) === undefined) {
+    throw new BadRequest(`missing ${BINDING_INCARNATION_HEADER}`);
+  }
+  checkRevision(live.ctx.account, revision);
+  admitIncarnation(req, live);
+};
+
+/**
  * Sign-in starts without an authenticated principal (when signed out there is no
  * revision to protect). However, if the client sends an X-Purr-Account header
  * (e.g. from an existing session switching accounts), a stale revision must still be refused with 409.
@@ -5606,6 +5646,7 @@ export const startServer = async ({
   reachRefresh = true,
   jsonFs,
   capabilities: capabilitySource = providerCapabilities,
+  ai = { features: [], provider: () => null },
 }: StartServerOptions): Promise<PurrServer> => {
   const account = explicitAccount ?? unadmittedRootGithub.account;
   /** What the server's host's provider supports: its column, for every PR, read and route. */
@@ -5700,11 +5741,24 @@ export const startServer = async ({
       if (lowered.has(ref.owner.toLowerCase())) publishPrActing(ref);
     }
   };
+  const conversations = createAiConversations(ai);
+  storage?.attachConversations(() => conversations.dirs());
+  /**
+   * Ends the AI conversations whose change was let go or moved to another account, once what is
+   * moving it is done. They would find out by themselves at the model's next word or request.
+   */
+  const sweepConversations = (): void => queueMicrotask(() => conversations.sweep());
   const bindings = createSessionBindings(
     identities,
     {
-      leave: (ref, from) => leavePr(ref, from),
-      changed: publishPrActing,
+      leave: (ref, from) => {
+        leavePr(ref, from);
+        sweepConversations();
+      },
+      changed: (ref) => {
+        publishPrActing(ref);
+        sweepConversations();
+      },
       // A window shows a tab for the PR: it leases it (`PUT /api/presence`).
       shown: (ref) => owners.leased(legacyKey(ref)),
       // A session open or opening keeps its PR's binding (S4-05).
@@ -7292,6 +7346,81 @@ export const startServer = async ({
     }
   };
 
+  /** A PR's conversations: those of its binding as it stands, `live`. */
+  const prConversationOwner = (ref: PrRef, live: BindingIncarnation): ConversationOwner => ({
+    key: `${legacyKey(ref)}@${live.incarnation}`,
+    stands: () => bindings.incarnationOf(ref)?.incarnation === live.incarnation,
+    hold: () => bindings.hold(ref),
+  });
+  /** A local change's conversations: those of this process's ownership of it. */
+  const localConversationOwner = (id: LocalChangeId): ConversationOwner => {
+    const ledger = owners.getChange(id);
+    return {
+      key: `${changeKey(id)}@${ledger === undefined ? "" : String(ledger.epoch)}`,
+      stands: () => ledger !== undefined && owners.getChange(id) === ledger,
+      hold: () => () => {},
+    };
+  };
+  /**
+   * Starts a conversation on the view the page shows: the snapshot and the resolution it names
+   * must be the ones served, unless this very start was already made (`AiStartBody.start`).
+   */
+  const startConversation = async (
+    owner: ConversationOwner,
+    id: ChangeRef,
+    url: URL,
+    body: unknown,
+    snapshot: string | null,
+    sessionOf: () => Promise<Session>,
+  ): Promise<AiStarted> => {
+    const { start, feature, subject, resolution, scope: named = null } = startBodyOf(body);
+    if (snapshot === null) throw new BadRequest("missing snapshot");
+    return await conversations.start({
+      owner,
+      start,
+      feature,
+      subject,
+      view: { snapshotId: snapshot, resolution, scope: named },
+      prepare: async () => {
+        const session = await sessionOf();
+        requireSnapshot(snapshot, () => session.snapshotId);
+        const scopes = await prepareScopes(id, session, url, body, "POST ai/conversations");
+        const scope = scopeFor(session, scopes, "body.scope");
+        // Again: the change may have moved on while its scope was read.
+        requireSnapshot(snapshot, () => session.snapshotId);
+        if (resolutionOf(scope) !== resolution) throw new AiRefusedError("ai-view-changed");
+        return {
+          repo: { dir: session.dir, before: scope.left, after: scope.right },
+          title: session.pr.title,
+        };
+      },
+    });
+  };
+  /**
+   * An AI route: whose conversations a request reaches, then what it asks of them. It is served
+   * by the change's binding as it stands and opens nothing, so following a turn never holds the
+   * change; a request that changes something names the account, identity and binding it acts in.
+   */
+  const aiRoute = (
+    serve: (
+      owner: ConversationOwner,
+      request: Pick<LocalRequest, "res" | "url" | "params" | "body">,
+    ) => unknown,
+  ): Pick<ChangeRouteEntry, "scopedRead"> & { github: GitHubServe; local: LocalServe } => ({
+    scopedRead: true,
+    github: {
+      direct: async (request) =>
+        answerRoute(request.res, serve(admitConversation(request), request)),
+    },
+    local: { unadmitted: async (request) => serve(localConversationOwner(request.id), request) },
+  });
+  /** The conversations a PR's request reaches; one that changes something is admitted strictly. */
+  const admitConversation = ({ req, ref, scopedRead }: GitHubRequest): ConversationOwner => {
+    if (scopedRead === null) throw new BindingGoneError();
+    if (req.method !== "GET") requireNamedBinding(req, account.host().host, scopedRead);
+    return prConversationOwner(ref, scopedRead);
+  };
+
   /**
    * Runs declared operation `name` in the change's lane. What it moved (the change's head, its
    * commits) is served before it answers, so the next read and a mark's head check see it. A
@@ -7481,6 +7610,7 @@ export const startServer = async ({
   // request acquires it again. A local change's release is its own sessions'
   // (`createLocalSessions`): nothing of GitHub's.
   const stopOwnerReleases = owners.onRelease((_ledger, change) => {
+    sweepConversations();
     if (change.kind !== "github") return;
     const { ref } = change;
     sessions.drop(ref);
@@ -9961,6 +10091,7 @@ export const startServer = async ({
       initialAccountState.kind === "signed-in" ? initialAccountState.principal : null;
 
     return ctxAccount.onChange(({ previous }) => {
+      sweepConversations();
       if (previous !== null) {
         lastKnownPrincipal = previous;
       }
@@ -10655,6 +10786,57 @@ export const startServer = async ({
         read: async ({ res, url, id, session, snapshot }) =>
           await lineHistoryRoute(res, url, null, id, laneRouteChange(id, session), snapshot),
       },
+    },
+
+    "GET ai/conversations": aiRoute((owner) => ({ conversations: conversations.list(owner) })),
+    "POST ai/conversations": {
+      scopedRead: true,
+      github: {
+        direct: async (request) => {
+          const { res, url, ref, body, snapshot, openSession } = request;
+          const owner = admitConversation(request);
+          const session = async (): Promise<Session> => (await openSession()).session;
+          const id = githubChangeRef(ref);
+          answerRoute(res, await startConversation(owner, id, url, body, snapshot, session));
+        },
+      },
+      local: {
+        read: async ({ url, id, body, snapshot, session }) =>
+          await startConversation(
+            localConversationOwner(id),
+            id,
+            url,
+            body,
+            snapshot,
+            async () => session,
+          ),
+      },
+    },
+    "GET ai/conversations/:id": {
+      match: matching(AI_TAIL),
+      ...aiRoute((owner, { params: [, id = ""] }) => conversations.read(owner, id)),
+    },
+    "DELETE ai/conversations/:id": {
+      match: matching(AI_TAIL),
+      ...aiRoute((owner, { params: [, id = ""] }) => conversations.remove(owner, id)),
+    },
+    "POST ai/conversations/:id/turns": {
+      match: matching(AI_TURNS_TAIL),
+      ...aiRoute((owner, { params: [, id = ""], body }) =>
+        conversations.reply(owner, id, replyBodyOf(body)),
+      ),
+    },
+    "POST ai/conversations/:id/turns/:turn/stop": {
+      match: matching(AI_STOP_TAIL),
+      ...aiRoute((owner, { params: [, id = "", turn = ""] }) =>
+        conversations.stop(owner, id, turn),
+      ),
+    },
+    "GET ai/conversations/:id/turns/:turn/stream": {
+      match: matching(AI_STREAM_TAIL),
+      ...aiRoute((owner, { params: [, id = "", turn = ""], res, url }) =>
+        streamTurn(res, url, conversations, owner, id, turn),
+      ),
     },
 
     // A file's bytes at a commit, read as the PR's binding. A change that needs no account reads
@@ -15610,6 +15792,7 @@ export const startServer = async ({
   // shutdown to proceed immediately.
   const rawClose = server.close.bind(server);
   server.close = (callback?: (err?: Error) => void): Server => {
+    const conversationsClosed = conversations.close();
     eventBroker.close();
     poller.stop();
     reachController?.dispose();
@@ -15618,7 +15801,7 @@ export const startServer = async ({
     // The PR locks go with the server, released before `callback` runs, so a
     // server started after it (a test's restart, another worktree) owns them.
     return rawClose((err) => {
-      void owners.closeAll().finally(() => {
+      void Promise.all([conversationsClosed, owners.closeAll()]).finally(() => {
         stopAccountChanges();
         stopOwnerReleases();
         stopOwnerAcquires();

@@ -1043,6 +1043,19 @@ void test("createStorageJanitor.gc re-checks protection FRESH at apply time — 
   assert.ok(existsSync(dir), "never actually touched");
 });
 
+void test("a clone an AI conversation reads is kept while the conversation lives", async (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeClone(cache, "o", "r", daysAgo(40));
+  const storage = createStorageJanitorScoped();
+  const reading = new Set([dir]);
+  storage.attachConversations(() => reading);
+  assert.deepEqual((await storage.gc({ dryRun: false })).evicted, []);
+  assert.ok(existsSync(dir));
+  reading.clear();
+  assert.equal((await storage.gc({ dryRun: false })).evicted.length, 1);
+  assert.ok(!existsSync(dir));
+});
+
 void test("createStorageJanitor protects GHES mid-clone sessions via account host", async (t) => {
   const ghesHost = "ghe.corp.internal";
   const { cache } = useTempDirs(t);
