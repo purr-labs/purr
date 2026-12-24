@@ -513,7 +513,8 @@ describe("reader place: recycled chunks", TIMEOUT, () => {
       report(late, false);
     });
     await settle(50);
-    expect(late.classList.contains("row-chunk-placeholder")).toBe(true);
+    // The mount is a transition: on a slow machine it can land after any fixed wait.
+    await vi.waitFor(() => expect(late.classList.contains("row-chunk-placeholder")).toBe(true));
   });
 
   it("an unmount waits for the correction session to end", async () => {

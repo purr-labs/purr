@@ -9,6 +9,12 @@ import { pollerOf, sessionsOf } from "../src/server.ts";
 import { commitFile, initRepo, startPrServer, boundOf } from "./helpers/prServer.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
+/**
+ * How long a session read may take while a background page is held back. A read that waits for
+ * that page never answers; one that doesn't needs well over a second on a busy CI runner.
+ */
+const SESSION_ANSWER_MS = 15_000;
+
 void test("GET commit-checks answers each commit's rollup; assigning session.commitChecks updates route without advancing ledger.revision", async (t) => {
   const root = initRepo(t, "purr-commit-checks-");
   const base = commitFile(root, "a.ts", "0\n", "base").oid;
@@ -778,7 +784,9 @@ void test("commitChecks background paging: a failed follow-up page ends loading 
   const sse = await listenSse(server.pr);
   t.after(() => sse.close());
 
-  const sessionRes = await fetch(`${server.pr}/session`, { signal: AbortSignal.timeout(1000) });
+  const sessionRes = await fetch(`${server.pr}/session`, {
+    signal: AbortSignal.timeout(SESSION_ANSWER_MS),
+  });
   assert.equal(sessionRes.status, 200);
 
   const initialChecksRes = await fetch(`${server.pr}/commit-checks`);
@@ -921,7 +929,9 @@ void test("commitChecks background paging: a session replaced mid-job keeps the 
   const sse = await listenSse(server.pr);
   t.after(() => sse.close());
 
-  const sessionRes = await fetch(`${server.pr}/session`, { signal: AbortSignal.timeout(1000) });
+  const sessionRes = await fetch(`${server.pr}/session`, {
+    signal: AbortSignal.timeout(SESSION_ANSWER_MS),
+  });
   assert.equal(sessionRes.status, 200);
   await page2Gate.reached();
 
@@ -1163,7 +1173,9 @@ void test("commitChecks background paging: after a failed follow-up page, the ne
   const sse = await listenSse(server.pr);
   t.after(() => sse.close());
 
-  const sessionRes = await fetch(`${server.pr}/session`, { signal: AbortSignal.timeout(1000) });
+  const sessionRes = await fetch(`${server.pr}/session`, {
+    signal: AbortSignal.timeout(SESSION_ANSWER_MS),
+  });
   assert.equal(sessionRes.status, 200);
   await failGate.reached();
 
@@ -1352,7 +1364,9 @@ void test("commitChecks background paging: a failing poll retry keeps the first-
   const sse = await listenSse(server.pr);
   t.after(() => sse.close());
 
-  const sessionRes = await fetch(`${server.pr}/session`, { signal: AbortSignal.timeout(1000) });
+  const sessionRes = await fetch(`${server.pr}/session`, {
+    signal: AbortSignal.timeout(SESSION_ANSWER_MS),
+  });
   assert.equal(sessionRes.status, 200);
   await failGate.reached();
 

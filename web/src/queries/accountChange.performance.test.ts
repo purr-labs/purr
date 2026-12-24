@@ -2,7 +2,7 @@
 // PR. A tab with a large diff holds thousands of file-diff queries, so that decision must not
 // scan the query cache once per query: the switch stays a few milliseconds.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
 
 import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
@@ -14,6 +14,9 @@ import { activityKey, diffKey, identityQueryKey } from "./keys.ts";
 const FILES = 2_000;
 /** About ten times what the switch takes here; a per-query cache scan takes hundreds. */
 const BUDGET_MS = 50;
+
+/** Switches timed; the fastest counts, since a busy machine slows some of them but not all. */
+const RUNS = 5;
 
 /** The real clock, taken before the harness fakes timers (which freezes `performance`). */
 const now = performance.now.bind(performance);
@@ -30,24 +33,27 @@ const pr: PrRefPayload = {
 };
 
 describe("an account change over a large diff", () => {
-  let harness: ProductionHarness;
+  let harness: ProductionHarness | undefined;
 
-  beforeEach(async () => {
-    resetUi({ pr, tabs: [pr] });
-    resetAccountRevisionForTests();
-    harness = createProductionHarness();
-    await setAccountRevision("rev-A");
-    await harness.readActing(pr);
-  });
-
-  afterEach(() => {
-    harness.cleanup();
+  const reset = (): void => {
+    harness?.cleanup();
+    harness = undefined;
     resetAccountRevisionForTests();
     resetUi();
+  };
+
+  afterEach(() => {
+    reset();
     vi.restoreAllMocks();
   });
 
-  it(`decides ${String(FILES)} cached file diffs within ${String(BUDGET_MS)} ms`, async () => {
+  /** How long one switch takes in a fresh window holding `FILES` cached diffs. */
+  const timeSwitch = async (): Promise<number> => {
+    reset();
+    resetUi({ pr, tabs: [pr] });
+    harness = createProductionHarness();
+    await setAccountRevision("rev-A");
+    await harness.readActing(pr);
     const client = harness.client;
     for (let file = 0; file < FILES; file++) {
       const key = diffKey(pr, "snap", "head", `src/file${String(file)}.ts`, 3, false);
@@ -61,8 +67,12 @@ describe("an account change over a large diff", () => {
     await setAccountRevision("rev-B");
     const started = now();
     await handleAccountRevisionChange();
-    const elapsedMs = now() - started;
+    return now() - started;
+  };
 
-    expect(elapsedMs).toBeLessThan(BUDGET_MS);
+  it(`decides ${String(FILES)} cached file diffs within ${String(BUDGET_MS)} ms`, async () => {
+    const elapsedMs: number[] = [];
+    for (let run = 0; run < RUNS; run++) elapsedMs.push(await timeSwitch());
+    expect(Math.min(...elapsedMs)).toBeLessThan(BUDGET_MS);
   });
 });
