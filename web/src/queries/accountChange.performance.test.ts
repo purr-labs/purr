@@ -27,6 +27,12 @@ const CEILING_MS = 500;
 /** Whole-cache scans one switch may make, however many diffs are cached. Every switch counts. */
 const MAX_SCANS = 40;
 
+/**
+ * Reads of a cached diff's key one switch may make per diff: a few for each pass over the cache,
+ * and at least one for every other diff when each is compared with them all.
+ */
+const MAX_KEY_READS = 200;
+
 /** The real clock, taken before the harness fakes timers (which freezes `performance`). */
 const now = performance.now.bind(performance);
 
@@ -57,15 +63,21 @@ describe("an account change over a large diff", () => {
   });
 
   /** What one switch costs in a fresh window holding `FILES` cached diffs. */
-  const measureSwitch = async (): Promise<{ ms: number; scans: number }> => {
+  const measureSwitch = async (): Promise<{ ms: number; scans: number; keyReads: number }> => {
     reset();
     resetUi({ pr, tabs: [pr] });
     harness = createProductionHarness();
     await setAccountRevision("rev-A");
     await harness.readActing(pr);
     const client = harness.client;
+    let keyReads = 0;
     for (let file = 0; file < FILES; file++) {
-      const key = diffKey(pr, "snap", "head", `src/file${String(file)}.ts`, 3, false);
+      const key = new Proxy(diffKey(pr, "snap", "head", `src/file${String(file)}.ts`, 3, false), {
+        get: (target, property, receiver): unknown => {
+          keyReads++;
+          return Reflect.get(target, property, receiver);
+        },
+      });
       client.getQueryCache().build(client, { queryKey: key, meta: { account: "local" } });
       client.setQueryData(key, { files: [] });
     }
@@ -76,20 +88,23 @@ describe("an account change over a large diff", () => {
     await setAccountRevision("rev-B");
     // `find` and `findAll` go through `getAll` too.
     const scans = vi.spyOn(client.getQueryCache(), "getAll");
+    keyReads = 0;
     const started = now();
     await handleAccountRevisionChange();
     const ms = now() - started;
     const count = scans.mock.calls.length;
     scans.mockRestore();
-    return { ms, scans: count };
+    return { ms, scans: count, keyReads };
   };
 
   it(`decides ${String(FILES)} cached file diffs within ${String(BUDGET_MS)} ms`, async () => {
     const elapsedMs: number[] = [];
     for (let run = 0; run < RUNS; run++) {
-      const { ms, scans } = await measureSwitch();
+      const { ms, scans, keyReads } = await measureSwitch();
       expect(scans).toBeGreaterThan(0);
       expect(scans).toBeLessThanOrEqual(MAX_SCANS);
+      expect(keyReads).toBeGreaterThan(0);
+      expect(keyReads / FILES).toBeLessThan(MAX_KEY_READS);
       expect(ms).toBeLessThan(CEILING_MS);
       elapsedMs.push(ms);
     }
