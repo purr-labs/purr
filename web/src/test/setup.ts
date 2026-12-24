@@ -29,6 +29,7 @@ import { queryClient } from "../queryClient.ts";
 import { nextEpochSnapshot } from "../queries/snapshot.ts";
 import * as streams from "node:stream/web";
 import { renderInFrame } from "../lib/mermaidFrame.ts";
+import { matchTexts } from "../lib/textMatch.ts";
 
 // Mermaid renders in a sandboxed frame jsdom cannot run, and this setup file
 // already loads `lib/mermaid.ts` (through `queries.ts`), so a test file's own
@@ -39,6 +40,13 @@ vi.mock("../lib/mermaidFrame.ts", () => ({
   renderInFrame: vi.fn(() => Promise.reject(new Error("No diagram renderer in tests"))),
   disposeMermaidFrame: vi.fn(),
 }));
+
+// The same goes for the conversation's text matcher (loaded through `actions.ts`): every test runs
+// the real one, and one about slow or failed matching answers through `vi.mocked(matchTexts)`.
+vi.mock("../lib/textMatch.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/textMatch.ts")>();
+  return { ...actual, matchTexts: vi.fn(actual.matchTexts) };
+});
 
 // Pin the test runner's timezone before anything touches Date/Intl — several
 // tests (e.g. lib/time.test.ts's exactTime assertions) assert a literal GMT
@@ -64,6 +72,7 @@ if (!process.env.PURR_STATE_DIR || !process.env.PURR_CACHE_DIR) {
 afterEach(() => {
   cleanup();
   vi.mocked(renderInFrame).mockReset();
+  vi.mocked(matchTexts).mockReset();
   queryClient.clear();
   nextEpochSnapshot();
   vi.unstubAllGlobals();
