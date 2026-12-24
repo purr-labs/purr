@@ -3,12 +3,13 @@
 // out the commands.
 //
 // A change of the pane's height (the dock) and a change of its content are answered apart:
-// - Height: the pane keeps its scroll position, never a line. The position is remembered until
-//   the text moves otherwise, so what the document's end took is given back.
+// - Height: the pane keeps its scroll position, never a line. The position outlives the hold, so
+//   what the document's end took is given back, until the reader scrolls or content is aligned.
 // - Content: the pane keeps the line the reader sees, from the last captured place cut to the
 //   pane's height (`cutPlace`). Once content was aligned on a cut place, that is the place.
 // The place is captured again when the dock is about to change and once its change has settled,
-// not in between, and not while a session or a restore runs or its lines are unmounted.
+// not in between (save when the pane went back past every line it names), not while a session or a restore runs, and not while none of its lines is
+// mounted and the pane shows placeholders. Lines that are gone for good don't keep it.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 
@@ -38,6 +39,7 @@ import {
   type HeldPlace,
   type PlaceEvent,
   type PlaceState,
+  wholeFrom,
 } from "./readerPlace.ts";
 
 /** Consecutive frames needing no meaningful scroll correction before the
@@ -75,6 +77,22 @@ const anchorElement = (root: HTMLElement, anchor: RestoreAnchor): HTMLElement | 
     return root.querySelector<HTMLElement>(`${section}[data-thread-id="${cssEscape(anchor.id)}"]`);
   }
   return queryLineElement(root, anchor.key, anchor.sectionPath);
+};
+
+/** Whether some of what the pane shows is still to be mounted. */
+const showsPlaceholder = (root: HTMLElement): boolean => {
+  const pane = root.getBoundingClientRect();
+  return [...root.querySelectorAll("[data-place-placeholder]")].some((placeholder) => {
+    const { top, bottom } = placeholder.getBoundingClientRect();
+    return bottom > pane.top && top < pane.bottom;
+  });
+};
+
+/** Scrolls by as much as the content above the pane moved: as the last line `place` names did. */
+const followContent = (root: HTMLElement, paneTop: number, place: CapturedContext): void => {
+  const last = place.anchors.toSorted((a, b) => b.offsetTop - a.offsetTop)[0];
+  const el = last && queryLineElement(root, last.key, last.sectionPath);
+  if (el) root.scrollTop += el.getBoundingClientRect().top - paneTop - last.offsetTop;
 };
 
 /** `performance.now()` where available (monotonic), else the wall clock. */
@@ -416,7 +434,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       // Where the pane was asked to be: its end may have kept it from there.
       const delta = lastAlignDeltaRef.current;
       setPlace(placeRef.current, Number.isFinite(delta) ? before + delta : scrollTop);
-      if (scrollTop !== before) dispatchRef.current({ kind: "followed", scrollTop });
+      dispatchRef.current({ kind: "followed", scrollTop });
     }
     return Math.abs(scrollTop - before);
   }, [container, alignTargetInView, setPlace]);
@@ -587,15 +605,19 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     return session !== null && now() <= session.until;
   }, []);
 
-  /** Captures the place for the dock, when it may (see the rules at the top of this file). */
-  const recapture = useCallback((): void => {
+  /** Captures the place for the dock, unless its lines are only unmounted (see the top of this file). */
+  const captureMounted = useCallback((): void => {
     const node = container.current;
     const place = placeRef.current;
-    if (!node || !place || inSession()) return;
-    const mounted = ({ key, sectionPath }: CapturedContext["anchors"][number]): boolean =>
-      queryLineElement(node, key, sectionPath) !== null;
-    if (place.anchors.length === 0 || place.anchors.some(mounted)) capture();
-  }, [container, capture, inSession]);
+    if (!node || !place) return;
+    const mounted = place.anchors.some(
+      ({ key, sectionPath }) => queryLineElement(node, key, sectionPath) !== null,
+    );
+    if (mounted || !showsPlaceholder(node)) capture();
+  }, [container, capture]);
+  const recapture = useCallback((): void => {
+    if (!inSession()) captureMounted();
+  }, [captureMounted, inSession]);
   const recaptureRef = useRef(recapture);
   recaptureRef.current = recapture;
 
@@ -615,20 +637,26 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       // The loop is for content still settling, which restarts it.
       stopLoop();
       if (node.scrollTop !== top) node.scrollTop = top;
-      scrollMemory.set(scrollSlot, node.scrollTop);
-      ownWrite(node.scrollTop);
       // Content that changed too may have clamped the pane: that is not the dock's shift.
       const shownTop = withContent ? top : node.scrollTop;
-      const { height } = node.getBoundingClientRect();
+      const pane = node.getBoundingClientRect();
       const uncut = uncutRef.current;
       if (uncut) {
         const shift = uncut.top - shownTop;
-        placeRef.current = cutPlace(uncut.place, height, shift);
+        const cut = cutPlace(uncut.place, pane.height, shift);
+        placeRef.current = cut;
         uncutRef.current = { ...uncut, shift };
+        // The text moved back up past every line captured: another file's are shown now.
+        if (shift < 0 && !cut.anchors.some(({ offsetTop }) => offsetTop >= wholeFrom(cut))) {
+          if (withContent) followContent(node, pane.top, cut);
+          captureMounted();
+        }
       }
+      scrollMemory.set(scrollSlot, node.scrollTop);
+      ownWrite(node.scrollTop);
       recaptureOnceSettled();
     },
-    [container, scrollSlot, stopLoop, ownWrite, recaptureOnceSettled],
+    [container, scrollSlot, stopLoop, ownWrite, captureMounted, recaptureOnceSettled],
   );
 
   const dispatch = useCallback(
@@ -773,8 +801,15 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       viewportRef.current = nextViewport;
       // Before the content, which is then aligned on what this height shows.
       if (viewport !== null && nextViewport !== viewport) {
-        const withContent = nextWidth !== widthRef.current || nextHeight !== heightRef.current;
+        // Content shorter than the pane reads as the pane's own height.
+        const withContent =
+          nextWidth !== widthRef.current ||
+          Math.max(heightRef.current ?? 0, nextViewport) !== Math.max(nextHeight, viewport);
         dispatchRef.current({ kind: "viewport-resized", withContent });
+        if (!withContent && now() <= stateRef.current.holdUntil) {
+          heightRef.current = nextHeight;
+          return;
+        }
       }
       const width = widthRef.current;
       widthRef.current = nextWidth;
@@ -834,23 +869,6 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     (windowMs: number) => dispatchRef.current({ kind: "extend", windowMs }),
     [],
   );
-  const begin = useCallback(
-    (windowMs: number): PlaceHold => {
-      const holdOn = (): void => {
-        const scrollTop = stateRef.current.heldTop ?? container.current?.scrollTop ?? 0;
-        dispatchRef.current({ kind: "hold", windowMs, scrollTop });
-      };
-      const { cancellations } = stateRef.current;
-      recaptureRef.current();
-      holdOn();
-      return {
-        extend: () => {
-          if (stateRef.current.cancellations === cancellations) holdOn();
-        },
-      };
-    },
-    [container],
-  );
   const gesture = useCallback(() => signalGesture(), []);
   const release = useCallback(() => dispatchRef.current({ kind: "release" }), []);
   // The rows land in one commit; chunks that re-key remount over the next
@@ -908,6 +926,31 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       dispatchRef.current({ kind: "scroll", scrollTop, clamped });
     },
     [container, scrollSlot, inSession],
+  );
+  const begin = useCallback(
+    (windowMs: number): PlaceHold => {
+      const holdOn = (): void => {
+        const scrollTop = stateRef.current.heldTop ?? container.current?.scrollTop ?? 0;
+        dispatchRef.current({ kind: "hold", windowMs, scrollTop });
+      };
+      // The loop would align again before the observer sees the new height. A restore needs it.
+      if (restoreRef.current === null) stopLoop();
+      // A scroll whose event is still to come is from before this change.
+      const top = container.current?.scrollTop ?? null;
+      if (top !== null && lastTopRef.current !== null && top !== lastTopRef.current) {
+        onScroll(top);
+        ownWrite(top);
+      }
+      const { cancellations } = stateRef.current;
+      recaptureRef.current();
+      holdOn();
+      return {
+        extend: () => {
+          if (stateRef.current.cancellations === cancellations) holdOn();
+        },
+      };
+    },
+    [container, stopLoop, onScroll, ownWrite],
   );
   // Stable identity: this object is a context value (DiffPane's
   // ReaderPlaceContext), and a fresh one per render would re-render every

@@ -3,7 +3,7 @@
 // feeds it DOM events and carries out its commands.
 
 import { isTypingTarget, type KeyTarget } from "./keyTarget.ts";
-import type { CapturedContext } from "./panels.ts";
+import { STICKY_TOLERANCE_PX, type CapturedContext } from "./panels.ts";
 
 /** What the hook must do after an event. */
 export type PlaceCommand =
@@ -70,9 +70,14 @@ export interface HeldPlace extends CapturedContext {
   readonly focusCovered?: boolean;
 }
 
+/** Where a line of `place` that is seen whole starts, at the earliest: below the sticky headers. */
+export const wholeFrom = ({ stickyPx = 0 }: CapturedContext): number =>
+  stickyPx - STICKY_TOLERANCE_PX;
+
 /**
  * What of `place` a pane `height` px tall shows, its text moved down by `shift`. What starts at or
- * below the pane's end is dropped; a focused line there is covered.
+ * below the pane's end is dropped; a focused line there is covered. Lines that moved above the
+ * pane, or under its sticky headers, come last, and a focused line there is no longer in view.
  */
 export const cutPlace = (place: HeldPlace, height: number, shift = 0): HeldPlace => {
   const shown = <T extends { readonly offsetTop: number }>(items: readonly T[]): T[] =>
@@ -82,6 +87,9 @@ export const cutPlace = (place: HeldPlace, height: number, shift = 0): HeldPlace
   const { thread, nextSection, covered: underHeaders, ...rest } = place;
   const focused = (place.focusedOffsetTop ?? 0) + shift;
   const covered = place.focusedInView && focused >= height;
+  const top = wholeFrom(place);
+  const above = shift < 0 && focused < top;
+  const anchors = shown(place.anchors);
   const section = (place.sectionOffsetTop ?? 0) + shift;
   const [shownThread] = thread ? shown([thread]) : [];
   const [shownNext] = nextSection ? shown([nextSection]) : [];
@@ -91,11 +99,15 @@ export const cutPlace = (place: HeldPlace, height: number, shift = 0): HeldPlace
     ...(shownThread ? { thread: shownThread } : {}),
     ...(shownNext ? { nextSection: shownNext } : {}),
     ...(shownUnder ? { covered: shownUnder } : {}),
-    ...(covered ? { focusCovered: true, focusedInView: false } : {}),
+    ...(covered ? { focusCovered: true } : {}),
+    focusedInView: place.focusedInView && !covered && !above,
     focusedOffsetTop: place.focusedOffsetTop === null ? null : focused,
     visibleSectionPath: section < height ? (place.visibleSectionPath ?? null) : null,
     sectionOffsetTop: section,
-    anchors: shown(place.anchors),
+    anchors: [
+      ...anchors.filter(({ offsetTop }) => offsetTop >= top),
+      ...anchors.filter(({ offsetTop }) => offsetTop < top),
+    ],
   };
 };
 
@@ -165,7 +177,7 @@ export type PlaceEvent =
   | { kind: "data-arrived"; windowMs: number }
   /** The pane wrote `scrollTop` to align; `scrollTop` is the value it reads back. */
   | { kind: "aligned"; scrollTop: number }
-  /** That followed content which moved: a hold keeps this position from now on. */
+  /** The content was aligned, moved or not: a hold keeps this position from now on. */
   | { kind: "followed"; scrollTop: number }
   /** The hook captured the place. */
   | { kind: "captured" }

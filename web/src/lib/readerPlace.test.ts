@@ -384,6 +384,35 @@ describe("cutPlace", () => {
     expect(keys(cutPlace(place, 115, 100))).toEqual(["RIGHT:1"]);
   });
 
+  it("puts lines that moved above the pane last, and doesn't hold a focused line there", () => {
+    const cut = cutPlace(place, 200, -30);
+    expect(keys(cut)).toEqual(["RIGHT:3", "RIGHT:1", "RIGHT:2"]);
+    expect(cut.focusedInView).toBe(true);
+    const gone = cutPlace(place, 200, -50);
+    expect(gone.focusedInView).toBe(false);
+    expect(gone.focusCovered).toBeUndefined();
+  });
+
+  it("counts a line that moved under the sticky headers as above the pane", () => {
+    const cut = cutPlace({ ...place, stickyPx: 20 }, 200, -10);
+    expect(keys(cut)).toEqual(["RIGHT:3", "RIGHT:1", "RIGHT:2"]);
+    expect(cut.focusedInView).toBe(true);
+    expect(cutPlace({ ...place, stickyPx: 20 }, 200, -30).focusedInView).toBe(false);
+  });
+
+  it("moves the next file's header and a line under the headers, and drops what is not shown", () => {
+    const headers = {
+      ...place,
+      nextSection: { path: "b.ts", offsetTop: 60 },
+      covered: line(9, -5),
+    };
+    expect(cutPlace(headers, 200, 10)).toMatchObject({
+      nextSection: { path: "b.ts", offsetTop: 70 },
+      covered: { key: "RIGHT:9", offsetTop: 5 },
+    });
+    expect(cutPlace(headers, 60).nextSection).toBeUndefined();
+  });
+
   it("leaves the place whole, so a pane that grows again shows all of it", () => {
     cutPlace(place, 10);
     expect(cutPlace(place, 500)).toEqual(place);
