@@ -13,7 +13,14 @@ import {
 
 import { Button, EmptyState, Notice } from "@/ui";
 import { ApiError } from "../../api.ts";
-import { answeredForOtherHead, groupArtifacts } from "../../lib/artifacts.ts";
+import {
+  answeredForOtherHead,
+  groupArtifacts,
+  openArtifactOf,
+  selectionOf,
+  type ArtifactSelection,
+  type OpenArtifact,
+} from "../../lib/artifacts.ts";
 import { openInBrowser } from "../../lib/openInBrowser.ts";
 import { prPagePath } from "../../lib/prRef.ts";
 import { useArtifacts } from "../../queries/artifacts.ts";
@@ -25,19 +32,6 @@ import { LoadingLine } from "../Spinner.tsx";
 import { ArtifactList, NO_ARTIFACT_FILTER, type ArtifactFilter } from "./ArtifactList.tsx";
 import { ArtifactReader } from "./ArtifactReader.tsx";
 import { ArtifactSwitcher } from "./ArtifactSwitcher.tsx";
-
-/**
- * The open artifact. Which of its versions shows is derived from the row as it stands for the
- * scope (the commit's own, else the newest as missing evidence), except after an explicit "View
- * latest version", which holds only for the scope it was picked in. `summary` is the row as it was
- * opened: the reader re-picks it by key from the list as it stands.
- */
-interface OpenPick {
-  key: string;
-  summary: ArtifactSummary;
-  /** The scope "View latest version" was picked in; null when it was not. */
-  newestIn: string | null;
-}
 
 const panelRecipe = sva({
   slots: ["panel", "header", "title", "list", "notice"],
@@ -92,7 +86,7 @@ export const ArtifactsPanel = (): ReactNode => {
   // The panel shows only while its tab does, so the scope's list is read only then.
   const query = useArtifacts(scope, true);
   // null until the first list names a default; "closed" after Close, until a row is opened.
-  const [pick, setPick] = useState<OpenPick | "closed" | null>(null);
+  const [pick, setPick] = useState<ArtifactSelection | "closed" | null>(null);
   // A deliberate pick, close or version switch is newer than any Conversation card request still
   // waiting for its list (below), so it consumes that request: its answer must not replace it.
   // Stable, so the reader's memoized body (and an HTML frame's Escape handler) keeps its props.
@@ -105,7 +99,7 @@ export const ArtifactsPanel = (): ReactNode => {
   const [filter, setFilter] = useState<ArtifactFilter>(NO_ARTIFACT_FILTER);
   const openRow = (picked: ArtifactSummary): void => {
     clearArtifactsOpenKey();
-    setPick({ key: picked.key, summary: picked, newestIn: null });
+    setPick(selectionOf(picked));
   };
 
   // A Conversation card row's request to open one artifact (consumed once, below).
@@ -155,8 +149,8 @@ export const ArtifactsPanel = (): ReactNode => {
       return;
     }
     if (requestedKey === null || placeholder) return;
-    const summary = data?.artifacts.find((artifact) => artifact.key === requestedKey);
-    if (summary !== undefined) setPick({ key: summary.key, summary, newestIn: null });
+    const row = data?.artifacts.find((artifact) => artifact.key === requestedKey);
+    if (row !== undefined) setPick(selectionOf(row));
     else if (!isFetchedAfterMount) return; // a fresher answer is on its way
     clearArtifactsOpenKey();
   }, [foreignRequest, requestedKey, data, placeholder, isFetchedAfterMount]);
@@ -164,7 +158,7 @@ export const ArtifactsPanel = (): ReactNode => {
   let body: ReactNode;
   let switcher: ((title: string) => ReactNode) | null = null;
   let notices: ReactNode = null;
-  let open: OpenPick | null = null;
+  let open: OpenArtifact | null = null;
   if (code === ARTIFACTS_UNAVAILABLE_CODE) {
     body = <EmptyState compact>Artifacts aren't available for this repository</EmptyState>;
   } else if (isResponseRefusal(error)) {
@@ -198,14 +192,13 @@ export const ArtifactsPanel = (): ReactNode => {
       // place. Set while rendering, as React's "adjusting state when a prop changes" pattern does.
       const first = defaultOpen(data.artifacts);
       // Not while a card row's request is pending: it names what opens instead.
-      if (first !== null && requestedKey === null)
-        setPick({ key: first.key, summary: first, newestIn: null });
+      if (first !== null && requestedKey === null) setPick(selectionOf(first));
     } else if (pick !== "closed") {
       if (pick.newestIn !== null && pick.newestIn !== scope) {
         // A "View latest version" pick lasts only for the scope it was made in.
         setPick({ ...pick, newestIn: null });
       }
-      open = pick;
+      open = openArtifactOf(pick, data.artifacts, scope);
     }
     // Above the full list, or above the switcher's bar while the list is folded: always in
     // sight, since they say the list (and the bar's "n of m") is out of date or incomplete.
@@ -282,8 +275,7 @@ export const ArtifactsPanel = (): ReactNode => {
           payload={data}
           stale={stale}
           busy={busy}
-          openKey={opened.key}
-          openSummary={opened.summary}
+          open={opened}
           title={title}
           onOpen={openRow}
           onClose={closeReader}
@@ -299,15 +291,14 @@ export const ArtifactsPanel = (): ReactNode => {
   const reader =
     shown !== null && data !== undefined ? (
       <ArtifactReader
-        summary={shown.summary}
-        which={shown.newestIn === scope ? "newest" : "selected"}
+        open={shown}
         payload={data}
         stale={stale}
         busy={busy}
         onClose={closeReader}
-        onShow={(which) => {
+        onShowNewest={(row) => {
           clearArtifactsOpenKey();
-          setPick({ ...shown, newestIn: which === "newest" ? scope : null });
+          setPick(selectionOf(row, scope));
         }}
         bar={switcher ?? undefined}
       />

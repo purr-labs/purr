@@ -9,7 +9,7 @@ import { css } from "styled-system/css";
 import type { ArtifactSummary, ArtifactsPayload } from "@purr/api-types";
 
 import { Button, IconButton, Popover } from "@/ui";
-import { groupArtifacts } from "../../lib/artifacts.ts";
+import { groupArtifacts, type OpenArtifact } from "../../lib/artifacts.ts";
 import { FormatIcon, Judged } from "./ArtifactList.tsx";
 
 const barClass = css({
@@ -86,8 +86,7 @@ export const ArtifactSwitcher = ({
   payload,
   stale,
   busy,
-  openKey,
-  openSummary,
+  open,
   title,
   onOpen,
   onClose,
@@ -98,9 +97,7 @@ export const ArtifactSwitcher = ({
   stale: boolean;
   /** A placeholder stands in or a read is running: the bar is `aria-busy`. */
   busy: boolean;
-  openKey: string;
-  /** The open artifact as it was opened: its title when the list no longer has it. */
-  openSummary: ArtifactSummary;
+  open: OpenArtifact;
   /** The title of the version the reader shows, from the reader: it changes with the content. */
   title: string;
   onOpen: (artifact: ArtifactSummary) => void;
@@ -109,7 +106,7 @@ export const ArtifactSwitcher = ({
   /** The panel's list (its filter bar and groups), handed what a pick does. */
   list: (onPick: (artifact: ArtifactSummary) => void) => ReactNode;
 }): ReactNode => {
-  const [open, setOpen] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   // The full grouped order, whatever the list's filter: filters are for finding, stepping walks
@@ -118,14 +115,13 @@ export const ArtifactSwitcher = ({
     () => groupArtifacts(payload.artifacts).flatMap((group) => group.items),
     [payload.artifacts],
   );
-  const index = order.findIndex((artifact) => artifact.key === openKey);
+  const index = order.findIndex((artifact) => artifact.key === open.key);
   // An artifact deleted upstream has no place in the order: no count, and nowhere to step from.
-  const current = order[index] ?? openSummary;
   const count = index < 0 ? null : `${index + 1} of ${order.length}`;
   const previous = index > 0 ? order[index - 1] : undefined;
   const next = index >= 0 ? order[index + 1] : undefined;
   const pick = (artifact: ArtifactSummary): void => {
-    setOpen(false);
+    setListOpen(false);
     onOpen(artifact);
   };
   const closeOnEscape = (event: KeyboardEvent<HTMLButtonElement>): void => {
@@ -143,7 +139,7 @@ export const ArtifactSwitcher = ({
     >
       <div ref={rowRef} className={barRowClass}>
         {/* guardNested: a pick in the author menu (its own portal) or its Escape is not this one's. */}
-        <Popover.Root open={open} onOpenChange={setOpen} guardNested>
+        <Popover.Root open={listOpen} onOpenChange={setListOpen} guardNested>
           {/* The open artifact's heading, named by its title alone; the trigger inside it says
               what it does. */}
           <div role="heading" aria-level={4} aria-labelledby={titleId} className={headingClass}>
@@ -152,7 +148,7 @@ export const ArtifactSwitcher = ({
                 <Button
                   aria-label={`Switch artifact: ${title}${count === null ? "" : `, ${count}`}`}
                 >
-                  <FormatIcon format={current.format} />
+                  <FormatIcon format={open.format} />
                   <span id={titleId} className={triggerTitleClass}>
                     {title}
                   </span>
