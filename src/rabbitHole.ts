@@ -1287,11 +1287,16 @@ const traceRabbitHoleInternal = async (
           stepsLeft - 1,
         );
         const isTold =
-          rest.isComplete && found.length > 0 && found.every((m) => m.match !== "name");
+          rest.isComplete &&
+          !rest.isAssumed &&
+          found.length > 0 &&
+          found.length === rest.total &&
+          found.every((m) => m.match !== "name");
         // What a function gives may be of the declared type; another type that is named isn't.
         const isUnknown = !isTold && other.from === "call";
         if (isUnknown ? !isDeclared : found.map(keyOf).toSorted().join() !== ours) return [];
-        isSure &&= !isUnknown;
+        // It is no surer than the least sure of them.
+        isSure &&= isTold;
         isAssumed ||= rest.isAssumed;
       }
       return isSure ? methods : asGuesses(methods);

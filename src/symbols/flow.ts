@@ -8031,11 +8031,13 @@ const fieldDeclarations = (container: OutlineSyntaxNode, name: string): OutlineS
   return found;
 };
 
-/** Whether a member is assigned to as a part of a pattern, as in `({ a: this.a } = given)`. */
+/** Whether a member gets a part of a value, as in `({ a: this.a } = given)` or `for (this.a of all)`. */
 const isInAssignedPattern = (node: OutlineSyntaxNode): boolean => {
   let cur = node;
   while (cur.parent && cur.parent.type.endsWith("_pattern")) cur = cur.parent;
-  return cur.id !== node.id && cur.parent?.childForFieldName("left")?.id === cur.id;
+  const isWhole = cur.id === node.id;
+  if (!cur.parent || (isWhole && !FOR_LOOP_NODE_TYPES.has(cur.parent.type))) return false;
+  return cur.parent.childForFieldName("left")?.id === cur.id;
 };
 
 /**
@@ -8052,27 +8054,40 @@ const fieldOwners = (
   types: readonly OutlineSyntaxNode[],
 ): {
   ownerOf: (receiver: OutlineSyntaxNode) => FieldOwner;
-  mayExtend: (type: OutlineSyntaxNode) => boolean;
+  isRelated: (type: OutlineSyntaxNode) => boolean;
+  /** Whether a member of `type` may be there instead of the one of `container`. */
+  mayReplace: (type: OutlineSyntaxNode) => boolean;
 } => {
-  const ourName = getClassName(container);
+  const ourName = getClassName(container)!;
   let known: FileClasses["classes"] | undefined;
-  const extendsOurs = (name: string, seen: readonly string[] = []): boolean => {
+  /** A class with all that it extends in this file. */
+  const lineOf = (name: string): { names: ReadonlySet<string>; isUnclear: boolean } => {
     known ??= findFileClasses(rootNode, scopeTree).classes;
-    return known.some(
-      (c) =>
-        c.name === name &&
-        (c.isUnclear ||
-          c.bases.some(
-            (b) =>
-              b.name === ourName ||
-              (!seen.includes(b.name) && extendsOurs(b.name, [...seen, name])),
-          )),
-    );
+    const names = new Set([name]);
+    let isUnclear = false;
+    for (const n of names) {
+      for (const c of known) {
+        if (c.name !== n) continue;
+        isUnclear ||= c.isUnclear;
+        for (const b of c.bases) names.add(b.name);
+      }
+    }
+    return { names, isUnclear };
   };
-  const mayExtend = (type: OutlineSyntaxNode): boolean => {
+  /** Whether one object may be of both classes: one extends the other, or a third extends both. */
+  const isRelated = (type: OutlineSyntaxNode): boolean => {
     const name = getClassName(type);
-    return name === undefined || extendsOurs(name);
+    if (name === undefined) return true;
+    known ??= findFileClasses(rootNode, scopeTree).classes;
+    return known.some((c) => {
+      const { names, isUnclear } = lineOf(c.name);
+      const [isIts, isOurs] = [names.has(name), names.has(ourName)];
+      return (isIts && isOurs) || (isUnclear && (isIts || isOurs));
+    });
   };
+  const mayReplace = (type: OutlineSyntaxNode): boolean =>
+    // What it extends itself doesn't replace its fields.
+    !lineOf(ourName).names.has(getClassName(type) ?? "") && isRelated(type);
   const ownerOf = (receiver: OutlineSyntaxNode): FieldOwner => {
     const node = unwrapExpr(receiver) ?? receiver;
     // `Object.assign({}, options)` fills a new object.
@@ -8091,10 +8106,14 @@ const fieldOwners = (
     const meant = around ? [around] : types.filter((t) => getClassName(t) === type.name);
     if (meant.length === 1 && meant[0]!.id === container.id) return "ours";
     const isApart = (t: OutlineSyntaxNode): boolean =>
-      t.id !== container.id && !/^(?:interface|trait)_/.test(t.type) && !mayExtend(t);
+      t.id !== container.id &&
+      // An alias or an interface may stand for ours.
+      CLASS_CONTAINER_TYPES.has(t.type) &&
+      !/^(?:interface|trait)_/.test(t.type) &&
+      !isRelated(t);
     return meant.length > 0 && meant.every(isApart) ? "another" : "either";
   };
-  return { ownerOf, mayExtend };
+  return { ownerOf, isRelated, mayReplace };
 };
 
 /** Every place in a file that gives the member `name` of a class a value. */
@@ -8131,14 +8150,22 @@ const fieldWrites = (
   return { ours, either, isOpen };
 };
 
-/** `a` and `b` in `a ?? b`, `a || b` or Python's `a or b`. */
-const eitherSide = (value: OutlineSyntaxNode): OutlineSyntaxNode[] => {
-  const node = unwrapExpr(value) ?? value;
-  const isChoice = node.children?.some((c) => c && /^(?:\?\?|\|\||or)$/.test(c.type)) === true;
-  return isChoice
-    ? node.namedChildren.flatMap((c) => (c && !isTrivia(c) ? eitherSide(c) : []))
-    : [node];
-};
+/** All that a value may be: like `possibleValues`, and also either side of `a ?? b` or `a or b`. */
+const heldValues = (value: OutlineSyntaxNode): OutlineSyntaxNode[] =>
+  possibleValues(value).flatMap((v) => {
+    const node = unwrapExpr(v) ?? v;
+    const code = node.namedChildren.filter((c) => c !== null && !isTrivia(c));
+    const has = (operator: RegExp): boolean =>
+      node.children?.some((c) => c && operator.test(c.type)) === true;
+    if (has(/^(?:\?\?|\|\||or)$/)) return code.flatMap((c) => (c ? heldValues(c) : []));
+    // `isTest && fake`, and `a = b = c`
+    const last = has(/^(?:&&|and)$/) ? code.at(-1) : null;
+    const right = last ?? (isAssignment(node) ? node.childForFieldName("right") : null);
+    return right ? heldValues(right) : [node];
+  });
+
+const isAssignment = (node: OutlineSyntaxNode): boolean =>
+  /^assignment(?:_expression)?$/.test(node.type);
 
 /** More types than a field is likely to be given: then which one it holds isn't asked. */
 const MAX_FIELD_TYPES = 4;
@@ -8177,31 +8204,38 @@ export const findFieldType = (
     (d.parent?.children ?? []).some((c) => c?.type === "static");
   if (new Set(decls.map(isStatic)).size > 1) return null;
 
-  const { ownerOf, mayExtend } = fieldOwners(rootNode, scopeTree, container, types);
+  const { ownerOf, isRelated, mayReplace } = fieldOwners(rootNode, scopeTree, container, types);
   const writes = fieldWrites(rootNode, name, ownerOf);
   const overriding = types.flatMap((t) => {
     const found = t.id === container.id ? [] : fieldDeclarations(t, name);
-    return found.length > 0 && mayExtend(t) ? found : [];
+    // A static field leaves the one that each object inherits.
+    const isBeside = found.length > 0 && decls.some(isStatic) && !found.some(isStatic);
+    return found.length > 0 && (mayReplace(t) || (isBeside && isRelated(t))) ? found : [];
   });
 
   const scope = { searchRoot: rootNode, ...(scopeTree ? { scopeTree } : {}) };
-  // `self.client = client` gives it the type of the parameter.
-  const typeGiven = (
-    value: OutlineSyntaxNode,
-    index: number,
-  ): NominalTypeInfo | "nothing" | null => {
-    const node = unwrapExpr(value) ?? value;
-    const binding = IDENT_LEAF_TYPES.has(node.type) ? bindingOfHead(node, scope) : null;
-    return typeOfValue(node, index) ?? (binding && typeOfVariable(binding, node));
-  };
-  const typesGiven = (target: OutlineSyntaxNode): (NominalTypeInfo | null)[] => {
+  const typesGiven = (
+    target: OutlineSyntaxNode,
+    seen: readonly number[] = [],
+  ): (NominalTypeInfo | null)[] => {
     const given = assignedValue(target);
-    if (given === null) return [null];
+    if (given === null || seen.includes(target.id)) return [null];
     if (given === "nothing") return [];
-    return possibleValues(given.value)
-      .flatMap(eitherSide)
-      .map((v) => typeGiven(v, given.index))
-      .filter((t) => t !== "nothing");
+    return heldValues(given.value).flatMap((value) => {
+      const type = typeOfValue(value, given.index);
+      if (type) return type === "nothing" ? [] : [type];
+      // `self.client = client` gives it the type of the parameter, or all that a variable may hold.
+      const binding = IDENT_LEAF_TYPES.has(value.type) ? bindingOfHead(value, scope) : null;
+      const ofVariable = binding && typeOfVariable(binding, value);
+      if (!binding || ofVariable) return [ofVariable];
+      const reaching = assignmentsReaching(
+        writesTo(binding).filter((w) => !declaresType(w)),
+        value,
+      );
+      return reaching.length > 0
+        ? reaching.flatMap((w) => typesGiven(w, [...seen, target.id]))
+        : [null];
+    });
   };
   const isTyped = (t: OutlineSyntaxNode): boolean =>
     [t.parent, t.parent?.parent].some((n) => Boolean(n?.childForFieldName("type")));
@@ -8209,16 +8243,19 @@ export const findFieldType = (
   const own = [...decls, ...writes.ours];
   const typed = own.filter(isTyped);
   const isDeclared = typed.length > 0;
-  const given = own.flatMap(typesGiven);
+  const given = own.flatMap((t) => typesGiven(t));
   const type = agreedType(isDeclared ? typed.map(declaredType) : given, scope);
   if (!type) return null;
 
   const maybe = [...writes.either, ...overriding];
   const said = maybe.filter(isTyped).map(declaredType);
-  const all = [...given, ...said, ...maybe.flatMap(typesGiven)];
+  const all = [...given, ...said, ...maybe.flatMap((t) => typesGiven(t))];
   const others: NominalTypeInfo[] = [];
   for (const t of all) {
-    if (t && ![type, ...others].some((o) => isSameType(o, t, scope))) others.push(t);
+    // What `Client.create()` gives is only taken to be a `Client`.
+    const says = (o: NominalTypeInfo): boolean =>
+      isSameType(o, t!, scope) && (t!.from !== "factory" || o.from === "factory");
+    if (t && ![type, ...others].some(says)) others.push(t);
   }
   const found = (t: NominalTypeInfo): ValueType | null =>
     isUnfound(t, scope)
@@ -8231,7 +8268,7 @@ export const findFieldType = (
     writes.isOpen ||
     isUntold ||
     foundOthers.length < others.length ||
-    types.some((t) => t.id !== container.id && hasGetter(t) && mayExtend(t));
+    types.some((t) => t.id !== container.id && hasGetter(t) && mayReplace(t));
   if ((isOpen && !isDeclared) || others.length > MAX_FIELD_TYPES) return null;
   const ours = found(type);
   return ours && { ...ours, field: { isDeclared, isOpen, others: foundOthers } };

@@ -6546,6 +6546,7 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     "({ client: s.client } = options)",
     "s.client = make()",
     "class T extends S { get client() { return make(); } }",
+    "for (s.client of all) {}",
     "function set(make: any) { s.client = make(); }\nfunction make(): Client {}",
   ]) {
     await ts(`${typed}\n${s}\n${write};`, open);
@@ -6571,9 +6572,39 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     "function set(this: S) { this.client = new Other(); }",
     "class T extends S { client = new Other(); }",
     "class M extends S {}\nclass T extends M { client: Other; }",
+    "type T = S;\nfunction set(t: T) { t.client = new Other(); }",
+    "s.client = given ?? (y ? new Other() : new Client());",
+    "s.client = y ? given || new Other() : new Client();",
+    "s.client = y && new Other();",
+    "let o: any; s.client = o = new Other();",
+    "const o = y ? new Other() : new Client(); s.client = o;",
   ]) {
     await ts(`${typed}\n${s}\n${write}`);
   }
+  // A base class runs on objects of this one, but its field is replaced.
+  const derived = `class S extends B { client: Client = new Client(); ${run} }`;
+  await ts(`class B { client: any; set() { this.client = new Other(); } }\n${derived}`);
+  await ts(
+    `class B { client: Client; }\nfunction set(b: B) { b.client = new Other(); }\n${derived}`,
+  );
+  await ts(`class B { client = new Other(); }\n${derived}`, sure);
+  const setter = "class B { set() { this.client = new Other(); } }";
+  await ts(`${setter}\n${derived.replace("extends B", "extends mix(B)")}`);
+  await ts(
+    `class B { client = new Other(); }\nclass S extends B { static client: Client; ${run} }`,
+  );
+  // A guess on the way stays one.
+  const box = (body: string): string =>
+    `class A { client: Client; }\nclass B { client: Client; ${body} }\nclass S { box: A = new A(); ${run.replace("this.", "this.box.")} }\nconst s = new S(); s.box = new B();`;
+  await ts(box(""), sure);
+  await ts(box("constructor() { Object.assign(this, { client: make() }); }"), open);
+  await check(
+    "a.ts",
+    TS_TYPES.replace("fetch(id: any) {}", "fetch(id: any) {} static create(): Other {}"),
+    `class S { client: Client = Client.create(); ${run} }`,
+    open,
+  );
+
   // What isn't known to be this field doesn't say of what type it is.
   const stub = "const stub: any = {}; stub.client = new Client();";
   await ts(`class B { client = new Other(); }\nclass S extends B { ${run} }\n${stub}`);
@@ -6620,6 +6651,9 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   const inPython = `${inClass}    def run(self, §x):\n        self.api.fetch(x)\nclass P:\n    pass\n`;
   await check("a.py", PY_TYPES, `${inPython}p = P()\np.api = other()\n`, sure);
   await check("a.py", PY_TYPES, `${inPython}s = S()\ns.api = other()\n`);
+  const mixin = "class M:\n    def set(self):\n        self.api = other()\n";
+  await check("a.py", PY_TYPES, `${inPython}${mixin}`, sure);
+  await check("a.py", PY_TYPES, `${inPython}${mixin}class T(M, S):\n    pass\n`);
 
   // Two classes of one name have fields of their own.
   const two = `function a() { class S { client: Client; } }\nfunction b() {\n  class S { client = new Other(); ${run} }\n}`;
