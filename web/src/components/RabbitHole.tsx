@@ -76,16 +76,17 @@ import {
   Tooltip,
   type SegmentedOption,
 } from "@/ui";
-import { addComment, batchSetMarks, createNote, jumpToDefinition } from "../actions.ts";
+import { addCommentAt, batchSetMarks, createNote, jumpToDefinition } from "../actions.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
-import { fileInScope } from "../lib/files.ts";
+import { fileInScope, filesInScope } from "../lib/files.ts";
+import { commentKey, isInflight, useInflight } from "../lib/inflight.ts";
 import type { Segment } from "../lib/intraline.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
 import { markRanges } from "../lib/markRanges.ts";
 import { effectiveCoverage, fileCoverage, toggleOn } from "../lib/reviewProgress.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
-import { scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
+import { leftCommitOf, scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
 import { isIdentifierTerm, occurrenceSlotKey } from "../lib/selectionOccurrences.ts";
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { usePaneResize } from "../lib/usePaneResize.ts";
@@ -1969,11 +1970,22 @@ const RabbitHolePreview = ({
     composerMode?.kind === "untouched-comment"
       ? `${previewTargetKey}\0${chosenAncestor ? `${chosenAncestor.scope.scopeKey}\0${chosenAncestor.app.key}` : ""}`
       : null;
-  const [draftedFor, setDraftedFor] = useState<string | null>(null);
-  if (draftedFor !== draftTarget) {
-    setDraftedFor(draftTarget);
+  // A new object each time the form opens or its target changes: which form a post was sent from.
+  const [form, setForm] = useState<{ target: string | null }>({ target: null });
+  if (form.target !== draftTarget) {
+    setForm({ target: draftTarget });
     if (draftTarget !== null) setAncestorCommentBody(buildDefaultAncestorDraft(chosenAncestor));
   }
+
+  const [submittedForm, setSubmittedForm] = useState<{ target: string | null } | null>(null);
+  /** The form on screen, read when a post lands. */
+  const shownFormRef = useRef<{ target: string | null } | null>(null);
+  useEffect(() => {
+    shownFormRef.current = form;
+    return () => {
+      shownFormRef.current = null;
+    };
+  }, [form]);
 
   const handleSubmitNote = (): void => {
     const trimmedName = noteName.trim() || scope.binding.displayName;
@@ -1988,17 +2000,53 @@ const RabbitHolePreview = ({
     onSetComposerMode(null);
   };
 
-  const handleSubmitAncestorComment = (): void => {
-    if (!chosenAncestor) return;
-    const trimmed = ancestorCommentBody.trim();
-    if (!trimmed) return;
-    void addComment({
-      path: chosenAncestor.scope.path,
-      side: chosenAncestor.scope.side,
-      line: chosenAncestor.app.line,
-      body: trimmed,
-    });
-    onSetComposerMode(null);
+  const ancestorSide = chosenAncestor?.scope.side ?? "RIGHT";
+  const ancestorLine = chosenAncestor?.app.line ?? 0;
+  const tracedPath = chosenAncestor?.scope.path ?? "";
+  // A deleted line is traced under the file's old name; a comment names the file as the diff does.
+  const ancestorPath =
+    (ancestorSide === "LEFT" && session
+      ? filesInScope(session, seed.scope).find((file) => file.oldPath === tracedPath)?.path
+      : undefined) ?? tracedPath;
+  const ancestorKey =
+    pr && chosenAncestor ? commentKey(pr, ancestorPath, ancestorSide, ancestorLine) : null;
+  const ancestorInflight = useInflight(ancestorKey);
+  /** This form's own post is out. */
+  const submitting = submittedForm === form;
+
+  const handleSubmitAncestorComment = async (): Promise<void> => {
+    const body = ancestorCommentBody.trim();
+    // One comment per anchor at a time, wherever it was sent from (as the diff's composer).
+    if (!body || ancestorKey === null || isInflight(ancestorKey)) return;
+    // The trace reads its own side at `seed.commit`: that is what the line is numbered in.
+    const sides = session ? scopeRevs(session, seed.scope) : null;
+    const revs =
+      sides?.base != null
+        ? {
+            left: ancestorSide === "LEFT" ? seed.commit : sides.base,
+            right: ancestorSide === "RIGHT" ? seed.commit : sides.head,
+            leftCommit: leftCommitOf(session, seed.scope, tracedPath),
+          }
+        : undefined;
+    setSubmittedForm(form);
+    try {
+      const outcome = await addCommentAt(
+        { path: ancestorPath, oldPath: tracedPath, displayPath: ancestorPath },
+        {
+          path: ancestorPath,
+          side: ancestorSide,
+          line: ancestorLine,
+          ...(revs ? { revs } : {}),
+        },
+        body,
+        "review",
+        seed.scope,
+        false,
+      );
+      if (outcome.posted && shownFormRef.current === form) onSetComposerMode(null);
+    } finally {
+      setSubmittedForm((current) => (current === form ? null : current));
+    }
   };
 
   const sliceProps: DiffRowsSliceProps | null =
@@ -2140,11 +2188,17 @@ const RabbitHolePreview = ({
             <Button
               variant="default"
               size="sm"
+              disabled={submitting}
               onClick={() => onSetComposerMode({ kind: "blob-note" })}
             >
               Save private note on {shortPath(scope.path)}:{app.line}
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => onSetComposerMode(null)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={submitting}
+              onClick={() => onSetComposerMode(null)}
+            >
               Cancel
             </Button>
           </div>
@@ -2157,6 +2211,7 @@ const RabbitHolePreview = ({
                   <select
                     aria-label="Changed PR ancestor"
                     className={ancestorSelectClass}
+                    disabled={submitting}
                     value={String(selectedAncestorIdx)}
                     onChange={(event) => {
                       const nextIdx = Number(event.target.value);
@@ -2183,14 +2238,16 @@ const RabbitHolePreview = ({
                 autoFocus
                 aria-label="Comment on changed PR ancestor"
                 value={ancestorCommentBody}
+                disabled={submitting}
                 onChange={(event) => setAncestorCommentBody(event.target.value)}
               />
               <div className={composerRowClass}>
                 <Button
                   variant="primary"
                   size="sm"
-                  disabled={!ancestorCommentBody.trim()}
-                  onClick={handleSubmitAncestorComment}
+                  disabled={!ancestorCommentBody.trim() || ancestorInflight}
+                  aria-busy={submitting || undefined}
+                  onClick={() => void handleSubmitAncestorComment()}
                 >
                   Comment on {shortPath(chosenAncestor.scope.path)}:{chosenAncestor.app.line}
                 </Button>

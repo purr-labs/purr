@@ -39,8 +39,10 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import {
+  lineDraftKey,
   openExclusiveModal,
   openRabbitHole,
+  saveDraft,
   setRabbitHolePlacement,
   setView,
   useUi,
@@ -873,7 +875,7 @@ describe("RabbitHole M3+M4 UI", () => {
 
   it("offers 2-choice untouched-file comment prompt (private blob note vs prefilled changed-ancestor PR comment)", async () => {
     const addCommentSpy = vi
-      .spyOn(actions, "addComment")
+      .spyOn(actions, "addCommentAt")
       .mockResolvedValue({ posted: true, closes: true });
     const createNoteSpy = vi.spyOn(actions, "createNote").mockResolvedValue(undefined);
 
@@ -910,14 +912,21 @@ describe("RabbitHole M3+M4 UI", () => {
       within(promptEl).getByRole("button", { name: "Comment on OfflineIndicator.tsx:162" }),
     );
     await waitFor(() => {
-      expect(addCommentSpy).toHaveBeenCalledWith({
-        path: "src/components/OfflineIndicator.tsx",
-        side: "RIGHT",
-        line: 162,
-        body: expect.stringContaining(
+      expect(addCommentSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "src/components/OfflineIndicator.tsx" }),
+        {
+          path: "src/components/OfflineIndicator.tsx",
+          side: "RIGHT",
+          line: 162,
+          revs: { left: "base-sha-111", right: "head-sha-222", leftCommit: null },
+        },
+        expect.stringContaining(
           "https://github.com/octo/purr/blob/head-sha-222/src/store.ts#L3128",
         ),
-      });
+        "review",
+        "head",
+        false,
+      );
     });
 
     // Re-open 2-choice prompt via 'c' and pick Choice 1 -> opens private note form for store-blob-222
@@ -2823,6 +2832,314 @@ describe("RabbitHole M7 clarity, leak-free shortcuts, scope sync & unified compo
       side: "RIGHT",
       line: 159,
       panelId: "rabbit-hole",
+    });
+  });
+
+  describe("the comment on a changed ancestor", () => {
+    const COMMIT = "c1".repeat(20);
+    const FILE = "src/components/OfflineIndicator.tsx";
+    /** Three lines land above line 162 after the commit: it is line 165 of the head. */
+    const SHIFTED = {
+      status: "mapped",
+      hunks: [{ fromStart: 10, fromCount: 0, toStart: 11, toCount: 3 }],
+    };
+    const GONE = {
+      status: "mapped",
+      hunks: [{ fromStart: 162, fromCount: 1, toStart: 161, toCount: 0 }],
+    };
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** Answers a comment's post: `landed` unless a test holds it or fails it. */
+    let answerPost: () => Promise<unknown>;
+    const landed = () => ({ ok: true, status: 200, json: () => Promise.resolve(emptyReview) });
+    const failed = () => ({
+      ok: false,
+      status: 400,
+      json: () => Promise.resolve({ error: "boom" }),
+    });
+    beforeEach(() => {
+      answerPost = () => Promise.resolve(landed());
+    });
+    /** Holds every post until the returned function answers the first one. */
+    const holdPost = (): ((answer: unknown) => Promise<void>) => {
+      const waiting: ((answer: unknown) => void)[] = [];
+      answerPost = () => new Promise((resolve) => waiting.push(resolve));
+      return (answer) => act(async () => waiting.shift()!(answer));
+    };
+
+    const stubNetwork = (linemap: unknown): Record<string, unknown>[] => {
+      const posts: Record<string, unknown>[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string, init?: RequestInit) => {
+          const ok = !(url.includes("/linemap?") && linemap === "failed");
+          if (init?.method === "POST" && url.split("?")[0]!.endsWith("/review/comments")) {
+            // oxlint-disable-next-line no-unsafe-type-assertion -- our own JSON body
+            posts.push(JSON.parse(init.body as string) as Record<string, unknown>);
+            return answerPost();
+          }
+          const body = !ok
+            ? { error: "no line map" }
+            : url.includes("/linemap?")
+              ? linemap
+              : emptyReview;
+          return Promise.resolve({
+            ok,
+            status: ok ? 200 : 400,
+            json: () => Promise.resolve(body),
+          });
+        }),
+      );
+      return posts;
+    };
+
+    const pressComment = (): void => {
+      fireEvent.keyDown(screen.getByRole("tree", { name: "Value flow tree" }), { key: "c" });
+    };
+    const type = (value: string): void => {
+      fireEvent.change(draft(), { target: { value } });
+    };
+    const submitButton = (): HTMLElement =>
+      screen.getByRole("button", { name: /^Comment on .*:162$/ });
+
+    /** Opens the trace, and the comment form on its changed line 162 from the untouched hop. */
+    const openForm = async (seed: RabbitHoleSeed): Promise<void> => {
+      openRabbitHole(seed);
+      const { container } = renderTree(<RabbitHoleDock />);
+      const row = container.querySelector<HTMLElement>('[data-rabbit-appearance="app-162-1"]')!;
+      fireEvent.click(within(row).getByRole("button", { name: "Expand hop" }));
+      await waitFor(() =>
+        expect(container.querySelector('[data-rabbit-appearance="toast-use"]')).not.toBeNull(),
+      );
+      fireEvent.click(container.querySelector('[data-rabbit-appearance="toast-use"]')!);
+      pressComment();
+      type("about line 162");
+    };
+
+    /** Comments from a trace opened with one commit in view; answers the posts. */
+    const commentFromCommit = async (
+      linemap: unknown,
+      side: "LEFT" | "RIGHT" = "RIGHT",
+      tracedPath = FILE,
+      headName = FILE,
+    ): Promise<Record<string, unknown>[]> => {
+      const posts = stubNetwork(linemap);
+      const changed = makeFile(FILE, { oldPath: tracedPath, blob: "verify-blob-111" });
+      queryClient.setQueryData(
+        sessionKey(fixtureRef),
+        makeSession({
+          base: "base-sha-111",
+          head: "head-sha-222",
+          headFiles: [makeFile(headName)],
+          commits: [
+            makeCommit({ oid: COMMIT, left: "parent-sha", files: [changed] }),
+            makeCommit({
+              oid: "head-sha-222",
+              left: COMMIT,
+              files: [makeFile(headName, { oldPath: FILE })],
+            }),
+          ],
+        }),
+      );
+      queryClient.setQueryData(
+        marksKey(fixtureRef, "unbound", COMMIT, "shown"),
+        makeMarks({}, { base: "parent-sha", head: COMMIT }),
+      );
+      const at = { commit: side === "LEFT" ? "parent-sha" : COMMIT, scope: COMMIT, side };
+      const root = { ...at, path: tracedPath };
+      queryClient.setQueryData(rabbitHoleKey(fixtureRef, "unbound", { ...ROOT_PARAMS, ...root }), {
+        ...ROOT_PAYLOAD,
+        side,
+        path: tracedPath,
+      });
+      queryClient.setQueryData(
+        rabbitHoleKey(fixtureRef, "unbound", { ...TOAST_PARAMS_FROM_162, ...at }),
+        { ...TOAST_PAYLOAD, side },
+      );
+      useUi.setState({ scope: COMMIT });
+      await openForm({ ...BASE_SEED, ...root });
+      fireEvent.click(submitButton());
+      return posts;
+    };
+
+    const formBox = (): HTMLElement | null =>
+      screen.queryByRole("textbox", { name: "Comment on changed PR ancestor" });
+    const disabledOf = (element: HTMLElement): unknown => Reflect.get(element, "disabled");
+
+    it("posts at the line's place in the head", async () => {
+      const posts = await commentFromCommit(SHIFTED);
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]).toEqual({
+        path: FILE,
+        side: "RIGHT",
+        line: 165,
+        body: "about line 162",
+        mode: "review",
+      });
+      await waitFor(() => expect(formBox()).toBeNull());
+    });
+
+    it("posts at the commit when the head no longer has the line", async () => {
+      const posts = await commentFromCommit(GONE);
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]).toMatchObject({ path: FILE, side: "RIGHT", line: 162, commit: COMMIT });
+    });
+
+    it("posts a deleted line of a renamed file under the name the diff has now", async () => {
+      const posts = await commentFromCommit(SHIFTED, "LEFT", "src/components/Old.tsx");
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]).toMatchObject({ path: FILE, side: "LEFT", line: 165 });
+    });
+
+    it("posts under the name a later commit gave the file", async () => {
+      const posts = await commentFromCommit(SHIFTED, "RIGHT", FILE, "src/components/Later.tsx");
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]).toMatchObject({
+        path: "src/components/Later.tsx",
+        side: "RIGHT",
+        line: 165,
+      });
+    });
+
+    it("posts at the line's new place when a push lands under a trace of All changes", async () => {
+      // A trace opened on a file's own view stays on the revision it was read at.
+      const seed: RabbitHoleSeed = { ...BASE_SEED, surface: "blob" };
+      queryClient.setQueryData(
+        rabbitHoleKey(fixtureRef, "unbound", { ...ROOT_PARAMS, surface: "blob" }),
+        ROOT_PAYLOAD,
+      );
+      queryClient.setQueryData(
+        rabbitHoleKey(fixtureRef, "unbound", { ...TOAST_PARAMS_FROM_162, surface: "blob" }),
+        TOAST_PAYLOAD,
+      );
+      const posts = stubNetwork(SHIFTED);
+      await openForm(seed);
+      act(() => {
+        queryClient.setQueryData(
+          sessionKey(fixtureRef),
+          makeSession({
+            base: "base-sha-111",
+            head: "new-head",
+            headFiles: [makeFile(FILE)],
+            commits: [
+              makeCommit({ oid: "head-sha-222", left: "base-sha-111", files: [makeFile(FILE)] }),
+              makeCommit({ oid: "new-head", left: "head-sha-222", files: [makeFile(FILE)] }),
+            ],
+          }),
+        );
+      });
+      expect(draft().value).toBe("about line 162");
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]).toMatchObject({ path: FILE, side: "RIGHT", line: 165 });
+    });
+
+    it("is disabled with its text while its post is out, then closes", async () => {
+      const answer = holdPost();
+      const posts = await commentFromCommit(SHIFTED);
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(draft().value).toBe("about line 162");
+      for (const control of [
+        draft(),
+        submitButton(),
+        screen.getByRole("button", { name: /^Save private note on/ }),
+        screen.getByRole("button", { name: "Cancel" }),
+      ]) {
+        expect(disabledOf(control)).toBe(true);
+      }
+      await answer(landed());
+      await waitFor(() => expect(formBox()).toBeNull());
+    });
+
+    it.each([
+      ["its line can't be mapped", "failed", "Comment failed: no line map", 0],
+      ["its post fails", SHIFTED, "Comment failed: boom", 1],
+    ])("keeps its text, ready to send again, when %s", async (_, linemap, reason, sent) => {
+      answerPost = () => Promise.resolve(failed());
+      const posts = await commentFromCommit(linemap);
+      await waitFor(() => expect(useUi.getState().toast?.message).toBe(reason));
+      expect(posts).toHaveLength(sent);
+      // The text is here: "Show" would open the line's own, empty composer.
+      expect(useUi.getState().toast?.action).toBeUndefined();
+      await waitFor(() => expect(disabledOf(submitButton())).toBe(false));
+      expect(draft().value).toBe("about line 162");
+      expect(disabledOf(draft())).toBe(false);
+    });
+
+    it("keeps its text when the post is refused before it is sent", async () => {
+      const posts = stubNetwork(SHIFTED);
+      const scope = `since:${COMMIT}`;
+      const at = { scope, surface: "blob" as const };
+      queryClient.setQueryData(
+        rabbitHoleKey(fixtureRef, "unbound", { ...ROOT_PARAMS, ...at }),
+        ROOT_PAYLOAD,
+      );
+      queryClient.setQueryData(
+        rabbitHoleKey(fixtureRef, "unbound", { ...TOAST_PARAMS_FROM_162, ...at }),
+        TOAST_PAYLOAD,
+      );
+      await openForm({ ...BASE_SEED, ...at });
+      fireEvent.click(submitButton());
+      await waitFor(() =>
+        expect(useUi.getState().toast?.message).toBe(actions.BASELINE_PENDING_TOAST),
+      );
+      expect(posts).toEqual([]);
+      await waitFor(() => expect(disabledOf(submitButton())).toBe(false));
+      expect(draft().value).toBe("about line 162");
+    });
+
+    it("an edited retry leaves no draft behind, and another draft on the line is untouched", async () => {
+      const key = lineDraftKey(FILE, "RIGHT", 162);
+      answerPost = () => Promise.resolve(failed());
+      const posts = await commentFromCommit(SHIFTED);
+      await waitFor(() => expect(useUi.getState().toast?.message).toBe("Comment failed: boom"));
+      expect(useUi.getState().drafts[key]).toBeUndefined();
+      saveDraft(key, "an earlier draft");
+      await waitFor(() => expect(disabledOf(submitButton())).toBe(false));
+      type("edited");
+      answerPost = () => Promise.resolve(landed());
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(formBox()).toBeNull());
+      expect(posts[1]).toMatchObject({ line: 165, body: "edited" });
+      expect(useUi.getState().drafts).toEqual({ [key]: "an earlier draft" });
+    });
+
+    it("a late post leaves a note form opened since alone", async () => {
+      saveDraft(lineDraftKey(FILE, "RIGHT", 162), "an earlier draft");
+      const answer = holdPost();
+      const posts = await commentFromCommit(SHIFTED);
+      await waitFor(() => expect(posts).toHaveLength(1));
+      fireEvent.keyDown(screen.getByRole("tree", { name: "Value flow tree" }), { key: "m" });
+      const label = screen.getByRole<HTMLInputElement>("textbox", { name: "Note label" });
+      fireEvent.change(label, { target: { value: "my note" } });
+      await answer(landed());
+      expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Note label" }).value).toBe(
+        "my note",
+      );
+    });
+
+    it("a second comment on the line waits for the first, and is not taken for it", async () => {
+      const answer = holdPost();
+      const posts = await commentFromCommit(SHIFTED);
+      await waitFor(() => expect(posts).toHaveLength(1));
+      fireEvent.keyDown(draft(), { key: "Escape" });
+      await waitFor(() => expect(formBox()).toBeNull());
+      pressComment();
+      type("a second comment");
+      expect(disabledOf(draft())).toBe(false);
+      expect(disabledOf(submitButton())).toBe(true);
+      fireEvent.click(submitButton());
+
+      // The first lands: this form, on the same line, is another one.
+      await answer(landed());
+      await waitFor(() => expect(disabledOf(submitButton())).toBe(false));
+      expect(draft().value).toBe("a second comment");
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(posts).toHaveLength(2));
+      expect(posts[1]).toMatchObject({ line: 165, body: "a second comment" });
+      await answer(landed());
+      await waitFor(() => expect(formBox()).toBeNull());
     });
   });
 });
