@@ -14,7 +14,7 @@ import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { blobLinesDisabledKey, blobLinesKey, repoBlobLinesKey } from "./keys.ts";
 import { scopedRepoApi } from "./repoRead.ts";
-import { useSnapshotId } from "./session.ts";
+import { useSessionRepo, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 import { prReadScope, type ReadScope } from "../lib/prRef.ts";
 import { commitTabScope } from "../lib/readScope.tsx";
@@ -173,6 +173,7 @@ export const useResultLines = (
   const activeCommit = useUi((state) => state.activeCommit);
   const pr = useUi((state) => state.pr);
   const snapshotId = useSnapshotId(pr, SNAPSHOT_DISABLED_OPTIONS);
+  const prRepo = useSessionRepo(pr);
 
   const options = useMemo(() => {
     if (result === null || revs === null) return blobLinesDisabledQueryOptions;
@@ -187,16 +188,16 @@ export const useResultLines = (
       return repoLines(commitTabScope(activeCommit), activeCommit.repoPath);
     if (pr === null) return blobLinesDisabledQueryOptions;
     if (result.kind === "repo" && result.inDiff !== true) {
-      return pr.repoPath === undefined
+      return prRepo === undefined
         ? blobLinesDisabledQueryOptions
-        : repoLines(prReadScope(pr), pr.repoPath);
+        : repoLines(prReadScope(pr), prRepo);
     }
     if (snapshotId === undefined) return blobLinesDisabledQueryOptions;
     return {
       ...blobLinesQuery(pr, snapshotId, rev, path, from, to),
       notifyOnChangeProps: LINES_NOTIFY_PROPS,
     };
-  }, [result, revs, radius, activeCommit, pr, snapshotId]);
+  }, [result, revs, radius, activeCommit, pr, prRepo, snapshotId]);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const { data, isError } = useQuery(options as UseQueryOptions<BlobLinesPayload>);
