@@ -2,7 +2,15 @@
 // syntax; here they become `Bun.Glob`s. Bun reads more into a pattern than search
 // does, so an entry is rewritten first (`globSource`).
 
-import { pathPatternProblem, splitPathPatterns, type PathPatternProblem } from "@purr/search-query";
+import {
+  MAX_PATH_ALTERNATIVES,
+  pathPatternAlternatives,
+  pathPatternProblem,
+  pathPatternSegments,
+  splitPathPatterns,
+  unescapePathPattern,
+  type PathPatternProblem,
+} from "@purr/search-query";
 import { SearchQueryError } from "./diffSearch.ts";
 
 interface Glob {
@@ -26,45 +34,65 @@ const PROBLEMS: Record<PathPatternProblem["reason"], string> = {
 };
 
 /** Escapes as Bun reads them: it takes `\n`, `\t`, `\r` and `\b` for control characters. */
-const bunEscapes = (text: string): string => text.replace(/\\([A-Za-z/.])/g, "$1");
+const bunEscapes = (text: string): string => text.replace(/\\([A-Za-z.])/g, "$1");
 
 /**
- * `entry` as a glob that means to Bun what it means to search: an escaped character is
- * itself, `[!…]` never matches a `/`, and `(`, `)`, `|` and a leading `!` are plain
- * characters, where Bun has `@(a|b)` and negation.
+ * One name of a pattern as Bun must be given it to read what search means: an escaped
+ * character is itself, `[!…]` never matches a `/`, and `(`, `)` and `|` are plain
+ * characters, where Bun has `@(a|b)`.
  */
-const globSource = (entry: string): string => {
-  const source = entry.replace(
-    /\\[\s\S]|\[([!^]?)(\]?)((?:\\[\s\S]|[^\\\]])*)\]|[()|]/g,
-    (
-      token,
-      negation: string | undefined,
-      bracket: string | undefined,
-      rest: string | undefined,
-    ) => {
+const globSegment = (segment: string): string =>
+  segment.replace(
+    /\\[\s\S]|\[([!^]?)([\]-]?)((?:\\[\s\S]|[^\\\]])*)\]|[()|]/g,
+    (token, negation: string | undefined, first: string | undefined, rest: string | undefined) => {
       if (token.startsWith("\\")) return bunEscapes(token);
       if (rest === undefined) return `\\${token}`;
       if (!negation) return bunEscapes(token);
-      return `[!/${bracket ? "\\]" : ""}${bunEscapes(rest)}]`;
+      // After the `/`, a first `]` would close the class and a first `-` make a range.
+      return `[!/${first ? `\\${first}` : ""}${bunEscapes(rest)}]`;
     },
   );
-  const anchored = source.startsWith("./");
-  const path = source.replace(/^\.\//, "").replace(/\/$/, "");
-  if (path === "") return "**";
-  if (!anchored && !/\//.test(entry.replace(/\/$/, ""))) return `**/${path}`;
+
+/**
+ * One alternative of an entry as a glob, or null when it is blank. Empty and `.` names say
+ * nothing, but a `.` first anchors at the root, as a second name does.
+ */
+const globSource = (alternative: string): string | null => {
+  if (alternative === "") return null;
+  const segments = pathPatternSegments(alternative);
+  const isDot = (segment: string): boolean => unescapePathPattern(segment) === ".";
+  const names = segments.filter((segment) => segment !== "" && !isDot(segment));
+  if (names.length === 0) return "**";
+  const path = names.map(globSegment).join("/");
+  if (names.length === 1 && !isDot(segments[0]!)) return `**/${path}`;
+  // Bun negates a pattern that starts with `!`.
   return path.startsWith("!") ? `\\${path}` : path;
 };
 
-/** Whether a path is at, or under, what one of the entries of `raw` matches; null without entries. */
-const compile = (raw: string | null): ((path: string) => boolean) | null => {
-  if (raw === null) return null;
+/** The alternatives of every entry of `raw`; throws `SearchQueryError` when it can't be matched. */
+const alternativesOf = (raw: string): string[] => {
   const problem = pathPatternProblem(raw);
   if (problem) {
     throw new SearchQueryError(`invalid pattern ${problem.entry}: ${PROBLEMS[problem.reason]}`);
   }
-  const globs = splitPathPatterns(raw).flatMap((entry) => {
-    const source = globSource(entry);
-    return [new Bun.Glob(source), new Bun.Glob(`${source}/**`)];
+  const all: string[] = [];
+  for (const entry of splitPathPatterns(raw)) {
+    const alternatives = pathPatternAlternatives(entry);
+    if (alternatives === null || all.length + alternatives.length > MAX_PATH_ALTERNATIVES) {
+      throw new SearchQueryError(
+        `too many file patterns: at most ${MAX_PATH_ALTERNATIVES}, counting each alternative in {}`,
+      );
+    }
+    all.push(...alternatives);
+  }
+  return all;
+};
+
+/** Whether a path is at, or under, what one of `alternatives` matches; null when all are blank. */
+const compile = (alternatives: readonly string[]): ((path: string) => boolean) | null => {
+  const globs = alternatives.flatMap((alternative) => {
+    const source = globSource(alternative);
+    return source === null ? [] : [new Bun.Glob(source), new Bun.Glob(`${source}/**`)];
   });
   return globs.length === 0 ? null : (path) => globs.some((glob) => glob.match(path));
 };
@@ -78,8 +106,8 @@ export const parsePathFilter = (
   include: string | null,
   exclude: string | null,
 ): PathFilter | null => {
-  const included = compile(include);
-  const excluded = compile(exclude);
+  const included = compile(alternativesOf(include ?? ""));
+  const excluded = compile(alternativesOf(exclude ?? ""));
   if (!included && !excluded) return null;
   return {
     matches: (names) => {

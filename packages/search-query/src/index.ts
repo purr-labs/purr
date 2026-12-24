@@ -13,8 +13,12 @@ import { RegExpParser, type AST } from "@eslint-community/regexpp";
 
 export {
   literalPathPattern,
+  MAX_PATH_ALTERNATIVES,
+  pathPatternAlternatives,
   pathPatternProblem,
+  pathPatternSegments,
   splitPathPatterns,
+  unescapePathPattern,
   type PathPatternProblem,
 } from "./pathPatterns.ts";
 
