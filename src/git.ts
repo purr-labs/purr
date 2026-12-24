@@ -3824,28 +3824,6 @@ export interface PathRead {
 }
 
 /**
- * Where git's message repeats a path it was asked for. git prints it unquoted,
- * so a name holding a newline puts text of its own at the start of a line. git
- * writes a control character other than tab and newline as `?`.
- */
-const echoedPaths = (
-  stderr: string,
-  reads: readonly PathRead[],
-): { start: number; end: number }[] => {
-  // oxlint-disable-next-line no-control-regex -- the characters git replaces
-  const asPrinted = (text: string): string => text.replace(/[\0-\x08\x0b-\x1f\x7f]/g, "?");
-  const message = asPrinted(stderr);
-  return reads.flatMap(({ path }) => {
-    const printed = asPrinted(path);
-    const spans: { start: number; end: number }[] = [];
-    for (let at = message.indexOf(printed); at !== -1; at = message.indexOf(printed, at + 1)) {
-      spans.push({ start: at, end: at + printed.length });
-    }
-    return spans;
-  });
-};
-
-/**
  * Why a git call in the walk's environment failed, given what it read:
  * `reads` are the paths it resolved at fixed commits; an object git says it
  * failed to read (`FAILED_READ`) is what it couldn't read further along
@@ -3866,9 +3844,10 @@ export const readFailure = async (
   const found = await Promise.all(reads.map(({ rev, path }) => pathObject(rev, path, options)));
   if (found.some((f) => f.kind === "absent")) return "absent";
   if (found.some((f) => f.kind === "missing" || f.kind === "unknown")) return "missing";
-  const echoed = echoedPaths(stderr, reads);
-  for (const { index, 1: inParens, 2: bare } of stderr.matchAll(FAILED_READ)) {
-    if (echoed.some(({ start, end }) => index > start && index < end)) continue;
+  for (const [line, inParens, bare] of stderr.matchAll(FAILED_READ)) {
+    // git prints a requested path unquoted: one that itself has this line, after a newline, put
+    // it there.
+    if (reads.some(({ path }) => path.includes(`\n${line}`))) continue;
     if (!(await holdsObject((inParens ?? bare)!.toLowerCase(), options))) return "missing";
   }
   return "error";

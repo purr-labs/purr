@@ -9,7 +9,13 @@ import { join } from "node:path";
 import type { LineHistoryEnding } from "@purr/api-types";
 
 import { createCorrespondenceService } from "../src/correspondenceService.ts";
-import { readIgnoreList, setGitLauncherForTests, shallowRoots, standardBlame } from "../src/git.ts";
+import {
+  readFailure,
+  readIgnoreList,
+  setGitLauncherForTests,
+  shallowRoots,
+  standardBlame,
+} from "../src/git.ts";
 import {
   boundEntry,
   step,
@@ -375,16 +381,19 @@ void test("a partial clone missing only an older version's blob pauses as unavai
 
 void test("a missing older blob of a file whose name has a newline pauses as unavailable", async (t) => {
   if (skipIfGitFetchesRegardless(t)) return;
-  const name = "x\ny.ts";
-  const repo = historyRepo(t);
-  repo.commit({ [name]: lines("one();", "two();") }, "a");
-  const c = repo.commit({ [name]: lines("one();", "two(2);") }, "b");
-  const clone = partialClone(t, repo, { hydrate: [`${c}:${name}`] });
-  const ctx = await contextFor(t, clone);
-  assert.equal(reasonOf(await step({ rev: c, path: name, line: 2 }, ctx)), "unavailable");
-  // git's own complaint about something else, before the read that failed.
-  writeFileSync(join(clone, "objects", "info", "alternates"), "/nonexistent/objects\n");
-  assert.equal(reasonOf(await step({ rev: c, path: name, line: 2 }, ctx)), "unavailable");
+  // The last two also match text across two lines of git's own.
+  for (const name of ["x\ny.ts", "available\nfatal", "\nf"]) {
+    const repo = historyRepo(t);
+    repo.commit({ [name]: lines("one();", "two();") }, "a");
+    const c = repo.commit({ [name]: lines("one();", "two(2);") }, "b");
+    const clone = partialClone(t, repo, { hydrate: [`${c}:${name}`] });
+    const ctx = await contextFor(t, clone);
+    const reason = async () => reasonOf(await step({ rev: c, path: name, line: 2 }, ctx));
+    assert.equal(await reason(), "unavailable", name);
+    // git's own complaint about something else, before the read that failed.
+    writeFileSync(join(clone, "objects", "info", "alternates"), "/nonexistent/objects\n");
+    assert.equal(await reason(), "unavailable", name);
+  }
 });
 
 void test("a missing blob from before a rename pauses as unavailable", async (t) => {
@@ -450,7 +459,7 @@ void test("a line past the end of a file whose name reads like git's diagnostics
   const names = [
     `${lacked}.ts`,
     `bad object ${lacked}.ts`,
-    `x\nfatal: bad object ${lacked}`,
+    `x\nfatal: bad object ${lacked} and more`,
     `x\u2028fatal: bad object ${lacked}`,
     `x\u0001\nfatal: bad object ${lacked}`,
   ];
@@ -467,6 +476,10 @@ void test("a line past the end of a file whose name reads like git's diagnostics
     const result = await step({ rev: c, path: name, line: 2 }, ctx);
     assert.equal(reasonOf(result), "error", name);
   }
+  // git cuts a long message short, name and all.
+  const cut = `fatal: file x\nfatal: bad object ${lacked}`;
+  const read = { rev: c, path: names[2]! };
+  assert.equal(await readFailure(cut, [read], { dir: clone }), "error");
 });
 
 void test("a checked-out clone without its parent's trees pauses as unavailable", async (t) => {
