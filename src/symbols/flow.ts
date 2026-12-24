@@ -60,7 +60,7 @@ export type ValuePart =
  * What a name must be to give a value its type: in `x = f()` a type or a function that
  * returns one, in `x = F.create()` a type. Without it, any type or value will do.
  */
-export type TypeSource = "call" | "factory";
+export type TypeSource = "call" | "factory" | "constructor";
 
 /** The name in a file that says of what type a value is. */
 export interface ValueType {
@@ -74,6 +74,26 @@ export interface ValueType {
   readonly from?: TypeSource;
   /** Which of several results of the call it is, as in Go's `c, err := f()`. */
   readonly index?: number;
+}
+
+/** What a file says about its classes. */
+export interface FileClasses {
+  readonly classes: readonly {
+    readonly name: string;
+    /** The types that it extends or implements, by the names they are declared with. */
+    readonly bases: readonly ValueType[];
+    /** It also extends what a call or a variable gives. */
+    readonly isUnclear: boolean;
+  }[];
+  /** Other names that it gives to what has one: `from a import Client as Mixin`, `M = Client`. */
+  readonly renames: readonly { readonly from: string; readonly to: string }[];
+  /** The members that may hold another function: those assigned to, and getters. */
+  readonly replaceable: readonly string[];
+  /**
+   * It also assigns to members whose names it doesn't say, as `api[key] = f` does. Of which
+   * object isn't asked: a cast, an alias or a renamed import may stand for any.
+   */
+  readonly isOpen: boolean;
 }
 
 export interface FlowRawEdge {
@@ -215,6 +235,8 @@ export interface VerifiedCallSite {
   readonly receiverName?: string;
   /** The type the callee is named through: `Box` in `Box::plus(b, n)`. */
   readonly calleeTypeName?: string;
+  /** The type whose method is called, when the code says so. */
+  readonly receiverType?: ValueType;
   readonly expression: string;
   readonly enclosingSymbol?: RabbitHoleEnclosingSymbol;
   readonly args: VerifiedCallSiteArg[];
@@ -288,14 +310,16 @@ export type HighlightFlowEngineQuery =
       name: string;
       /** Which of a function's results is asked for. */
       index?: number;
-    };
+    }
+  | { mode: "classes" };
 
 export type HighlightFlowEngineResult =
   | { mode: "slice"; slice: FlowSliceResult | null }
   | { mode: "callsites"; callsites: VerifiedCallSite[] }
   | { mode: "returns"; returns: FunctionReturnEntry[] }
   | { mode: "parameters"; parameters: FunctionParameter[] }
-  | { mode: "valueType"; valueType: ValueType | null };
+  | { mode: "valueType"; valueType: ValueType | null }
+  | { mode: "classes"; file: FileClasses | null };
 
 /* ------------------------------------------------------------------ *
  * Declarative, language-agnostic AST classification tables            *
@@ -352,6 +376,59 @@ const CLASS_CONTAINER_TYPES: ReadonlySet<string> = new Set([
   "object_declaration",
   "interface_declaration",
   "type_spec",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const TYPE_ARGUMENTS_TYPES: ReadonlySet<string> = new Set(["type_arguments", "type_argument_list"]);
+
+/** What may give a thing another name. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const RENAME_TYPES: ReadonlySet<string> = new Set([
+  "aliased_import",
+  "assignment",
+  "export_specifier",
+  "import_specifier",
+  "namespace_use_clause",
+  "type_alias",
+  "type_alias_declaration",
+  "type_item",
+  "use_as_clause",
+  "using_directive",
+  "variable_declarator",
+]);
+
+/** What a renamed thing's name may be written in, besides a member's. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const RENAME_PART_TYPES: ReadonlySet<string> = new Set([
+  "dotted_name",
+  "namespace_name",
+  "qualified_name",
+]);
+
+/** Functions that give their first argument members: JavaScript's `Object.assign`, Python's `setattr`. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static function name set
+const MEMBER_SETTING_CALLS: ReadonlySet<string> = new Set([
+  "assign",
+  "defineProperties",
+  "defineProperty",
+  "setattr",
+]);
+
+/** Where a class names the types it extends or implements. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const BASE_LIST_TYPES: ReadonlySet<string> = new Set([
+  "class_heritage",
+  "extends_type_clause",
+  "superclass",
+  "super_interfaces",
+  "extends_interfaces",
+  "base_list",
+  "base_clause",
+  "class_interface_clause",
+  "base_class_clause",
+  "delegation_specifiers",
+  "delegation_specifier",
+  "inheritance_specifier",
 ]);
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
@@ -1362,12 +1439,15 @@ const isReceiverParameterNode = (
   return false;
 };
 
-/** Python passes a class method its class, whatever the first parameter is called. */
-const isPythonClassMethod = (fnNode: OutlineSyntaxNode): boolean =>
+const hasPythonDecorator = (fnNode: OutlineSyntaxNode, name: string): boolean =>
   fnNode.parent?.type === "decorated_definition" &&
   fnNode.parent.namedChildren.some(
-    (c) => c?.type === "decorator" && /^@\s*(?:\w+\s*\.\s*)*classmethod\b/.test(c.text),
+    (c) => c?.type === "decorator" && /^@\s*(?:\w+\s*\.\s*)*(\w+)/.exec(c.text)?.[1] === name,
   );
+
+/** Python passes a class method its class, whatever the first parameter is called. */
+const isPythonClassMethod = (fnNode: OutlineSyntaxNode): boolean =>
+  hasPythonDecorator(fnNode, "classmethod");
 
 /**
  * The name a method declares for a receiver that a call through its type passes:
@@ -2048,7 +2128,7 @@ const assignedType = (target: OutlineSyntaxNode): NominalTypeInfo | "nothing" | 
       ? extractNominalTypeInfo(receiverNode)
       : null;
   return factory
-    ? { ...factory, from: "factory" }
+    ? { ...factory, from: calleeName === "new" ? "constructor" : "factory" }
     : { name: calleeName, node, from: "call", index };
 };
 
@@ -2931,7 +3011,11 @@ const typeOfVariable = (
     qualifierOf(t.node) === qualifierOf(first!.node) &&
     headOf(t)?.declNodes[0]?.id === headOf(first!)?.declNodes[0]?.id;
   if (!first || !types.every(isSame)) return null;
-  return first.from === "call" && !callsDeclaration(first.node, headOf(first)) ? null : first;
+  const isUnfound = (t: NominalTypeInfo | null): boolean =>
+    t?.from === "call" && !callsDeclaration(t.node, headOf(t));
+  if (types.some(isUnfound)) return null;
+  // The type is no surer than the least sure of them.
+  return types.find((t) => t?.from === "factory") ?? first;
 };
 
 /* ------------------------------------------------------------------ *
@@ -7130,6 +7214,162 @@ const extractCallSiteContinuation = (
   return { captures, directReturn, directOuterCall };
 };
 
+/** The class that `receiver`, a `this` or `self`, is of, if it is that of the method around it. */
+const ownClassOf = (
+  receiver: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+): NominalTypeInfo | null => {
+  let from = receiver;
+  if (receiver.type === "identifier") {
+    // Python's `self` is a name like others, which any function may declare. As a method's
+    // receiver it has no place among the parameters.
+    const binding = scopeTree && resolveWithScopeTree(scopeTree, receiver);
+    if (
+      !binding?.isParameter ||
+      binding.paramIndex !== undefined ||
+      writesTo(binding).length !== 1
+    ) {
+      return null;
+    }
+    from = findEnclosingFunction(binding.declNodes[0]!) ?? receiver;
+    if (hasPythonDecorator(from, "staticmethod")) return null;
+  }
+  for (let n = from.parent; n; n = n.parent) {
+    if (CLASS_CONTAINER_TYPES.has(n.type)) {
+      return extractNominalTypeInfo(n.childForFieldName("name") ?? n.childForFieldName("type"));
+    }
+    const isOfObject = n.type === "method_definition" && n.parent?.type === "object";
+    if (isOfObject || REBINDS_THIS_FUNCTION_TYPES.has(n.type)) return null;
+    if (from !== receiver && isFunctionNode(n)) return null;
+  }
+  return null;
+};
+
+/** The two names in `Client as Mixin` or `Mixin = sdk.Client`. */
+const renameIn = (node: OutlineSyntaxNode): { from: string; to: string } | null => {
+  const parts = node.namedChildren.filter((c) => c !== null);
+  const isNewFirst = node.children?.some((c) => c?.type === "=") === true;
+  if (!isNewFirst && !node.children?.some((c) => c?.type === "as")) return null;
+  // The rest may be a type: `Mixin: TypeAlias = Client`.
+  const [to, from] = isNewFirst ? [parts[0], parts.at(-1)] : [parts.at(-1), parts[0]];
+  const names: string[] = [];
+  const visit = (n: OutlineSyntaxNode): boolean => {
+    if (IDENT_LEAF_TYPES.has(n.type) && n.namedChildren.length === 0) names.push(n.text.trim());
+    else if (!RENAME_PART_TYPES.has(n.type) && !MEMBER_NODE_TYPES.has(n.type)) return false;
+    return n.namedChildren.every((c) => c === null || visit(c));
+  };
+  const old = unwrapExpr(from ?? null);
+  // `self.kind = Client` gives a member a value.
+  if (!to || !IDENT_LEAF_TYPES.has(to.type) || !old || !visit(old)) return null;
+  const [oldName, newName] = [names.at(-1), to.text.trim()];
+  return oldName && oldName !== newName ? { from: oldName, to: newName } : null;
+};
+
+/** The name in `"fetch"`, or undefined if it isn't written there. */
+const nameInQuotes = (node: OutlineSyntaxNode | null | undefined): string | undefined =>
+  /^(["'`])([\p{L}\p{N}_$]+)\1$/u.exec(node?.text.trim() ?? "")?.[2];
+
+/**
+ * The members that `Object.assign(api, { fetch })` or `setattr(api, "fetch", f)` sets: undefined
+ * for one that it doesn't name.
+ */
+const membersSetByCall = (node: OutlineSyntaxNode): (string | undefined)[] => {
+  const parts = CALL_NODE_TYPES.has(node.type) ? extractCalleeParts(node) : null;
+  if (!parts || !MEMBER_SETTING_CALLS.has(parts.calleeName)) return [];
+  const [, ...given] = passedArguments(parts).map((a) => unwrapExpr(a.node));
+  if (given[0]?.type !== "object") return [nameInQuotes(given[0])];
+  return given.flatMap((o) =>
+    o?.type === "object"
+      ? o.namedChildren.map((member) => {
+          const key =
+            member?.childForFieldName("key") ?? member?.childForFieldName("name") ?? member;
+          return key && IDENT_LEAF_TYPES.has(key.type) ? key.text.trim() : nameInQuotes(key);
+        })
+      : [undefined],
+  );
+};
+
+/** What the file says about its classes. */
+export const findFileClasses = (
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+): FileClasses => {
+  const classes: FileClasses["classes"][number][] = [];
+  const renames: FileClasses["renames"][number][] = [];
+  const replaceable = new Set<string>();
+  let isOpen = false;
+  const baseAt = (
+    { startPosition: { row, column } }: OutlineSyntaxNode,
+    name: string,
+  ): ValueType => ({
+    name,
+    line: row + 1,
+    column,
+  });
+  const basesIn = (node: OutlineSyntaxNode): { bases: ValueType[]; isUnclear: boolean } => {
+    if (KEYWORD_ARG_TYPES.has(node.type) || TYPE_ARGUMENTS_TYPES.has(node.type)) {
+      return { bases: [], isUnclear: false };
+    }
+    if (CALL_NODE_TYPES.has(node.type)) return { bases: [], isUnclear: true };
+    if (IDENT_LEAF_TYPES.has(node.type)) {
+      const binding = scopeTree && resolveWithScopeTree(scopeTree, node);
+      const name = binding?.importedName ?? node.text.trim();
+      return {
+        bases: [baseAt(node, name)],
+        isUnclear:
+          binding !== null &&
+          (binding.isReassigned === true ||
+            (!binding.isImport && binding.declNodes.some((d) => !declaresType(d)))),
+      };
+    }
+    // `sdk.Client` names `Client`, and `Base[T]` names `Base`.
+    if (MEMBER_NODE_TYPES.has(node.type)) {
+      const { objectNode, propNode } = getMemberParts(node);
+      const { isUnclear } = objectNode ? basesIn(objectNode) : { isUnclear: true };
+      return { bases: propNode ? [baseAt(propNode, propNode.text.trim())] : [], isUnclear };
+    }
+    const parts =
+      node.type === "subscript" ? [node.childForFieldName("value")] : node.namedChildren;
+    const found = parts.flatMap((child) => (child ? [basesIn(child)] : []));
+    return { bases: found.flatMap((f) => f.bases), isUnclear: found.some((f) => f.isUnclear) };
+  };
+  const visit = (node: OutlineSyntaxNode): void => {
+    const name = CLASS_CONTAINER_TYPES.has(node.type) && getClassName(node);
+    if (name) {
+      const lists = node.namedChildren.filter((c) => c && BASE_LIST_TYPES.has(c.type));
+      const found = [node.childForFieldName("superclasses"), ...lists].flatMap((list) =>
+        list ? [basesIn(list)] : [],
+      );
+      classes.push({
+        name,
+        bases: found.flatMap((f) => f.bases),
+        isUnclear: found.some((f) => f.isUnclear),
+      });
+    }
+    const rename = RENAME_TYPES.has(node.type) && renameIn(node);
+    if (rename) renames.push(rename);
+    const set = membersSetByCall(node);
+    if (MEMBER_NODE_TYPES.has(node.type) && isAssignmentLhs(node).isWrite) {
+      const key = node.childForFieldName("index");
+      const isNumber = key !== null && /^\d+$/.test(key.text.trim());
+      if (!isNumber) set.push(key ? nameInQuotes(key) : getMemberParts(node).propNode?.text.trim());
+    }
+    for (const member of set) {
+      if (member) replaceable.add(member);
+      else isOpen = true;
+    }
+    const isGetter =
+      node.children?.some((c) => c?.type === "get") === true ||
+      (node.type === "decorated_definition" && /^@(?:\w+\.)*\w*property\b/m.test(node.text));
+    const getter = isGetter && (node.childForFieldName("definition") ?? node);
+    const getterName = getter && getter.childForFieldName("name")?.text.trim();
+    if (getterName) replaceable.add(getterName);
+    for (const child of node.namedChildren) if (child) visit(child);
+  };
+  visit(rootNode);
+  return { classes, renames, replaceable: [...replaceable], isOpen };
+};
+
 const isConstructorCallSiteMatch = (
   node: OutlineSyntaxNode,
   parts: CallParts,
@@ -7285,7 +7525,12 @@ export const findVerifiedCallSites = (
           node,
           lines,
         );
-        const calleeTypeName = resolveCalleeOwner(parts, rootNode, scopeTree).named;
+        const owner = resolveCalleeOwner(parts, rootNode, scopeTree);
+        const receiverNode = parts.isMethodCall ? unwrapExpr(parts.receiverNode) : null;
+        const ownClass =
+          receiverNode && RECEIVER_IDENT_NAMES.has(receiverNode.text.trim())
+            ? ownClassOf(receiverNode, scopeTree)
+            : null;
 
         sites.push({
           callLine,
@@ -7293,7 +7538,7 @@ export const findVerifiedCallSites = (
           calleeName: parts.calleeName,
           isMethodCall: parts.isMethodCall,
           ...(receiverName ? { receiverName } : {}),
-          ...(calleeTypeName ? { calleeTypeName } : {}),
+          ...calleeOwnerFields(ownClass ? { ...owner, type: ownClass } : owner),
           expression,
           enclosingSymbol: extractEnclosingSymbol(node),
           args,

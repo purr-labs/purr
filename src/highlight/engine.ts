@@ -30,6 +30,7 @@ import {
   findFunctionParameters,
   findValueType,
   findFunctionReturns,
+  findFileClasses,
   findVerifiedCallSites,
   sliceFlowInAst,
   type HighlightFlowEngineQuery,
@@ -1395,6 +1396,11 @@ export const createEngine = ({
           };
         }
         const scopeTree = ensureScopeTree(unit, language, hostGrammar);
+        if (query.mode === "classes") {
+          // A class in a part that couldn't be read would seem not to be there.
+          const isWhole = unit.long === null && !unit.tree.rootNode.hasError;
+          return { mode: "classes", file: isWhole ? findFileClasses(root, scopeTree) : null };
+        }
         if (query.mode === "valueType") {
           return {
             mode: "valueType",

@@ -46,10 +46,14 @@ import {
   partsMeet,
   partTransfer,
   takenByName,
+  type FileClasses,
+  type FlowParamOrigin,
+  type FlowReturnOrigin,
   type VerifiedCallSite,
   type VerifiedCallSiteCapture,
   type ValueType,
 } from "./symbols/flow.ts";
+import { grammarForLanguage } from "./highlight/policy.ts";
 import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
 
 const DEFAULT_MAX_CALL_CANDIDATES = 4;
@@ -64,6 +68,10 @@ const MAX_RETURN_STACK = 16;
 const FLOW_CACHE_MAX_ENTRIES = 1000;
 // `x = make()`, where `make` returns what another file's variable holds
 const MAX_VALUE_TYPE_STEPS = 3;
+/** How many related classes are looked at before giving up. */
+const MAX_RELATED_CLASSES = 48;
+/** In how many files a class's subclasses are looked for before giving up. */
+const MAX_SUBCLASS_FILES = 48;
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: callable definition candidate kinds
 const CALLABLE_KINDS: ReadonlySet<DefinitionCandidateKind> = new Set([
@@ -84,6 +92,7 @@ interface RabbitHoleCompanionCaches {
   readonly returns: Cache<string, FunctionReturnEntry[] | null>;
   readonly parameters: Cache<string, FunctionParameter[] | null>;
   readonly valueTypes: Cache<string, ValueType[] | null>;
+  readonly classes: Cache<string, FileClasses[] | null>;
   readonly defs: Cache<string, FindDefinitionsResult>;
 }
 
@@ -187,6 +196,20 @@ export const createRabbitHoleFlowCache = (
     { scope },
     (k) => k,
   );
+  const classes = createCache<string, FileClasses[] | null>(
+    {
+      name: "rabbit-hole-classes",
+      invalidation: {
+        on: "never",
+        why: "What a file says about its classes is a pure function of immutable git blob oid and language",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: FLOW_CACHE_MAX_ENTRIES,
+    },
+    { scope },
+    (k) => k,
+  );
   const defs = createCache<string, FindDefinitionsResult>(
     {
       name: "rabbit-hole-defs",
@@ -201,7 +224,14 @@ export const createRabbitHoleFlowCache = (
     { scope },
     (k) => k,
   );
-  companionCachesByFlowCache.set(sliceCache, { callsites, returns, parameters, valueTypes, defs });
+  companionCachesByFlowCache.set(sliceCache, {
+    callsites,
+    returns,
+    parameters,
+    valueTypes,
+    classes,
+    defs,
+  });
   return sliceCache;
 };
 
@@ -656,8 +686,67 @@ const fileImportsFromPath = (
   return false;
 };
 
-const asGuesses = (found: DefinitionCandidate[]): DefinitionCandidate[] =>
+const asGuesses = <T extends DefinitionCandidate>(found: readonly T[]): T[] =>
   found.map((c) => ({ ...c, match: "name" }));
+
+interface ClassId {
+  readonly path: string;
+  readonly name: string;
+}
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: grammars that have no classes
+const GRAMMARS_WITHOUT_CLASSES: ReadonlySet<string> = new Set([
+  "bash",
+  "dockerfile",
+  "graphql",
+  "html",
+  "ini",
+  "json",
+  "markdown",
+  "markdown_inline",
+  "sql",
+  "toml",
+  "xml",
+  "yaml",
+]);
+
+/** Whether a file may declare a class, unlike a changelog that only mentions one. */
+const mayDeclareClasses = (path: string): boolean => {
+  const grammar = grammarForLanguage(languageFor(path) ?? null);
+  return grammar !== null && !GRAMMARS_WITHOUT_CLASSES.has(grammar);
+};
+
+interface Ancestors {
+  /** Those in the project, by their keys. */
+  readonly classes: ReadonlyMap<string, ClassId>;
+  /** There are no others. */
+  readonly isWhole: boolean;
+}
+
+/** Where a class may have several methods of one name, and inherit more. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: languages that choose a method by its arguments
+const LANGUAGES_WITH_OVERLOADS: ReadonlySet<string> = new Set([
+  "cpp",
+  "csharp",
+  "java",
+  "kotlin",
+  "swift",
+]);
+
+/** Whether a file may give an object another method of that name. */
+const mayReplace = (file: FileClasses, method: string): boolean =>
+  file.isOpen || file.replaceable.includes(method);
+
+const classKey = ({ path, name }: ClassId): string => `${path}\0${name}`;
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: the kinds of a type's definition
+const TYPE_KINDS: ReadonlySet<string> = new Set(["class", "interface", "type"]);
+
+/** A method, and the type that has it. */
+interface MethodCandidate extends DefinitionCandidate {
+  readonly ownerName: string;
+  readonly ownerKind: DefinitionCandidate["kind"];
+}
 
 const findMethodInOutline = (
   outline: ServerBlobOutline | null,
@@ -666,9 +755,9 @@ const findMethodInOutline = (
   methodName: string,
   diffFile: DiffFile | undefined,
   isLeft: boolean,
-): DefinitionCandidate[] => {
+): MethodCandidate[] => {
   if (!outline || !className || !methodName) return [];
-  const results: DefinitionCandidate[] = [];
+  const results: MethodCandidate[] = [];
   const walk = (syms: readonly ServerOutlineSymbol[]): void => {
     for (const sym of syms) {
       const symBare = sym.bareName ?? sym.name;
@@ -686,6 +775,8 @@ const findMethodInOutline = (
               name: childBare,
               prStatus: symbolPrStatus(diffFile, child, isLeft),
               match: "member",
+              ownerName: className,
+              ownerKind: sym.kind,
             });
           }
         }
@@ -704,6 +795,9 @@ const findMethodInOutline = (
           name: symBare,
           prStatus: symbolPrStatus(diffFile, sym, isLeft),
           match: "member",
+          ownerName: className,
+          // Only a type of its own has methods outside of it.
+          ownerKind: "class",
         });
       }
       if (sym.children.length > 0) walk(sym.children);
@@ -1125,8 +1219,13 @@ const traceRabbitHoleInternal = async (
     type: ValueType,
     methodName: string,
     stepsLeft = MAX_VALUE_TYPE_STEPS,
-  ): Promise<{ found: DefinitionCandidate[]; total: number; isComplete: boolean }> => {
-    const methodsIn = async (path: string, typeName: string): Promise<DefinitionCandidate[]> =>
+  ): Promise<{
+    found: MethodCandidate[];
+    total: number;
+    isComplete: boolean;
+    isAssumed: boolean;
+  }> => {
+    const methodsIn = async (path: string, typeName: string): Promise<MethodCandidate[]> =>
       findMethodInOutline(
         path === req.path ? rootOutline : await getOutline(path, "foreground"),
         path,
@@ -1135,8 +1234,10 @@ const traceRabbitHoleInternal = async (
         findDiffFile(diffFiles, path, isLeft),
         isLeft,
       );
+    // `Client.create()` is only taken to give a `Client`; `Client.new()` does.
+    let isAssumed = type.from === "factory";
     const own = type.elsewhere ? [] : await methodsIn(filePath, type.name);
-    if (own.length > 0) return { found: own, total: own.length, isComplete: true };
+    if (own.length > 0) return { found: own, total: own.length, isComplete: true, isAssumed };
 
     const defs = await findDefsMemo(filePath, type.line, type.column);
     if (defs.transient) crossTransient = true;
@@ -1153,7 +1254,7 @@ const traceRabbitHoleInternal = async (
       (!type.elsewhere && !type.from && candidates.length === 1);
     let total = candidates.length > effectiveMaxCandidates ? candidates.length : 0;
     let isComplete = defs.complete;
-    const methodsOf = async (cand: DefinitionCandidate): Promise<DefinitionCandidate[]> => {
+    const methodsOf = async (cand: DefinitionCandidate): Promise<MethodCandidate[]> => {
       if (cand.kind === "class" || cand.kind === "interface" || cand.kind === "type") {
         // `import { Pot as Client }` leads to a type of another name.
         const methods = await methodsIn(cand.path, cand.name);
@@ -1169,6 +1270,7 @@ const traceRabbitHoleInternal = async (
       const inner = await findMethods(cand.path, next, methodName, stepsLeft - 1);
       total = Math.max(total, inner.total);
       isComplete &&= inner.isComplete;
+      isAssumed ||= inner.isAssumed;
       return isProven(cand) ? inner.found : asGuesses(inner.found);
     };
     const perCandidate = await Promise.all(
@@ -1177,7 +1279,216 @@ const traceRabbitHoleInternal = async (
     // One that only shares the name may be the right one, so all of them must have the method.
     const isUnsaid = candidates.some((c, i) => c.match === "name" && perCandidate[i]?.length === 0);
     const found = perCandidate.flat().filter((c) => !isUnsaid || c.match !== "name");
-    return { found, total: Math.max(total, found.length), isComplete };
+    return { found, total: Math.max(total, found.length), isComplete, isAssumed };
+  };
+
+  /** What a file says about its classes, or null if it couldn't be read as a whole. */
+  const getClasses = async (filePath: string): Promise<FileClasses | null> =>
+    (
+      await askFile(companionCaches?.classes, filePath, "", { mode: "classes" }, (res) =>
+        res.mode === "classes" && res.file ? [res.file] : null,
+      )
+    )?.[0] ?? null;
+
+  // One trace asks the same of many calls, so each question is answered once.
+  const once = <T>(): ((key: string, load: () => Promise<T>) => Promise<T>) => {
+    // oxlint-disable-next-line purr/no-adhoc-state -- controller: lives as long as this one request
+    const asked = new Map<string, Promise<T>>();
+    return (key, load) => {
+      const answer = asked.get(key) ?? load();
+      asked.set(key, answer);
+      return answer;
+    };
+  };
+  const methodsOnce = once<Awaited<ReturnType<typeof findMethods>>>();
+  const ancestorsOnce = once<Ancestors | null>();
+  const belowOnce = once<ClassId[] | null>();
+  const relatedOnce = once<boolean>();
+
+  /** All that a class extends, directly or not; null if that isn't known. */
+  const ancestorsOf = async (start: ClassId): Promise<Ancestors | null> =>
+    ancestorsOnce(classKey(start), async () => {
+      const found = new Map([[classKey(start), start]]);
+      let isWhole = true;
+      for (const { path, name } of found.values()) {
+        const file = await getClasses(path);
+        if (!file) return null;
+        const own = file.classes.filter((c) => c.name === name);
+        const isRenamed = (as: string): boolean => file.renames.some(({ to }) => to === as);
+        if (own.length === 0 || own.some((c) => c.isUnclear) || found.size > MAX_RELATED_CLASSES)
+          return null;
+        for (const base of own.flatMap((c) => c.bases)) {
+          const defs = await findDefsMemo(path, base.line, base.column);
+          if (defs.transient) crossTransient = true;
+          if (!defs.complete) return null;
+          // A type that isn't in the project extends none that is.
+          const { candidates } = defs;
+          if (candidates.length === 0 && isRenamed(base.name)) return null;
+          if (candidates.length === 0) isWhole = false;
+          if (candidates.length > 0 && !candidates.some((c) => TYPE_KINDS.has(c.kind))) return null;
+          for (const c of candidates) found.set(classKey(c), { path: c.path, name: c.name });
+        }
+      }
+      found.delete(classKey(start));
+      return { classes: found, isWhole };
+    });
+
+  /** The classes that may extend `className`, directly or not; null if that isn't known. */
+  const classesBelow = async (className: string): Promise<ClassId[] | null> =>
+    belowOnce(className, async () => {
+      const below = new Map<string, ClassId>();
+      const names = new Set([className]);
+      const paths = new Set([req.path]);
+      for (const name of names) {
+        let naming: string[];
+        try {
+          naming = (await deps.grepFiles(req.commit, name, req.signal)).filter(mayDeclareClasses);
+        } catch (err: unknown) {
+          if (req.signal?.aborted) throw err;
+          complete = false;
+          return null;
+        }
+        for (const path of naming) paths.add(path);
+        if (paths.size > MAX_SUBCLASS_FILES || names.size > MAX_RELATED_CLASSES) return null;
+        const files = await Promise.all(
+          [...new Set([req.path, ...naming])].map(async (path) => ({
+            path,
+            file: await getClasses(path),
+          })),
+        );
+        for (const { path, file } of files) {
+          if (!file) return null;
+          // The name that another file knows the class by.
+          for (const { from, to } of file.renames) if (from === name) names.add(to);
+          for (const c of file.classes) {
+            if (!c.isUnclear && !c.bases.some((b) => b.name === name)) continue;
+            below.set(classKey({ path, name: c.name }), { path, name: c.name });
+            names.add(c.name);
+          }
+        }
+      }
+      return [...below.values()];
+    });
+
+  /**
+   * Whether a value that is said to be of `owner`'s type may call the traced method of `ours`
+   * instead: only for two classes that are known to have nothing in common is it false.
+   */
+  const mayReachOurs = async (ours: ClassId, method: MethodCandidate): Promise<boolean> => {
+    // An interface may be implemented without saying so, and a field may hold any function.
+    if (method.ownerKind !== "class") return true;
+    if (method.kind !== "method" && method.kind !== "function") return true;
+    const owner = { path: method.path, name: method.ownerName };
+    const file = await getClasses(owner.path);
+    if (!file || mayReplace(file, method.name)) return true;
+    const isProtocol = file.classes.some(
+      (c) => c.name === owner.name && c.bases.some((b) => b.name === "Protocol"),
+    );
+    if (isProtocol) return true;
+    const mayExtend = async (c: ClassId, other: ClassId): Promise<boolean> =>
+      (await ancestorsOf(c))?.classes.has(classKey(other)) ?? true;
+    // `owner` may add an overload to the method that it inherits from `ours`.
+    if ((await mayExtend(ours, owner)) || (await mayExtend(owner, ours))) return true;
+    // `class Both(Ours, Other)` calls our method where `Other` calls its own.
+    const below = await classesBelow(ours.name);
+    if (!below) return true;
+    return (await Promise.all(below.map((c) => mayExtend(c, owner)))).includes(true);
+  };
+
+  /** Whether a call of `ours`' method may mean one of the same name that it inherits. */
+  const mayBeOverload = async (ours: ClassId, methodName: string): Promise<boolean> => {
+    if (!language || !LANGUAGES_WITH_OVERLOADS.has(language)) return false;
+    const ancestors = await ancestorsOf(ours);
+    // A class from outside the project may have any method.
+    if (!ancestors?.isWhole) return true;
+    const inherited = await Promise.all(
+      [...ancestors.classes.values()].map(async ({ path, name }) =>
+        findMethodInOutline(
+          await getOutline(path, "foreground"),
+          path,
+          name,
+          methodName,
+          undefined,
+          isLeft,
+        ),
+      ),
+    );
+    return inherited.some((methods) => methods.length > 0);
+  };
+
+  const isCallsiteExact = (
+    callerPath: string,
+    callerOutline: ServerBlobOutline | null,
+    site: VerifiedCallSite,
+    originInfo: {
+      readonly fnName: string;
+      readonly isMethod: boolean;
+      readonly className?: string;
+    },
+  ): boolean => {
+    const isCtor = isConstructorOrigin(originInfo.fnName, originInfo.className);
+    if (callerPath === req.path) {
+      if (!originInfo.isMethod || isCtor) return true;
+      return (
+        !site.receiverName ||
+        site.receiverName === "this" ||
+        site.receiverName === "self" ||
+        site.receiverName === "$this" ||
+        (Boolean(originInfo.className) && site.receiverName === originInfo.className)
+      );
+    }
+    const importSym = isConstructorOrigin(originInfo.fnName, originInfo.className)
+      ? originInfo.className
+      : originInfo.fnName;
+    return fileImportsFromPath(callerOutline, callerPath, req.path, importSym);
+  };
+
+  /**
+   * How sure it is that a call reaches the method `origin`, or null if it is another type's.
+   * "exact" means that it is the method of the type that the receiver is said to be of: a class
+   * that extends that type may still replace it.
+   */
+  const reachOf = async (
+    callerPath: string,
+    callerOutline: ServerBlobOutline | null,
+    site: VerifiedCallSite,
+    origin: FlowParamOrigin | FlowReturnOrigin,
+  ): Promise<RabbitHoleConfidence | null> => {
+    const { fnName, className } = origin;
+    const isCtor = isConstructorOrigin(fnName, className);
+    if (origin.isMethod && className && !isCtor && site.receiverType) {
+      const type = site.receiverType;
+      const { found, total, isComplete, isAssumed } = await methodsOnce(
+        JSON.stringify([callerPath, fnName, type]),
+        () => findMethods(callerPath, type, fnName),
+      );
+      const isKnown =
+        isComplete &&
+        total === found.length &&
+        !isAssumed &&
+        found.every((m) => m.match !== "name");
+      const ours = { path: req.path, name: className };
+      if (found.some((m) => m.path === ours.path && m.ownerName === ours.name)) {
+        return isKnown && found.length === 1 && !(await mayBeOverload(ours, fnName))
+          ? "exact"
+          : "heuristic";
+      }
+      if (found.length > 0) {
+        if (!isKnown) return "heuristic";
+        // `api.fetch = other.fetch` before the call.
+        const caller = await getClasses(callerPath);
+        if (!caller || mayReplace(caller, fnName)) return "heuristic";
+        const mayBeOurs = await Promise.all(
+          found.map((m) =>
+            relatedOnce(JSON.stringify([ours, m.path, m.ownerName, m.name, m.kind]), () =>
+              mayReachOurs(ours, m),
+            ),
+          ),
+        );
+        return mayBeOurs.includes(true) ? "heuristic" : null;
+      }
+    }
+    return isCallsiteExact(callerPath, callerOutline, site, origin) ? "exact" : "heuristic";
   };
 
   const runCrossFileCallSites = async (
@@ -1579,33 +1890,6 @@ const traceRabbitHoleInternal = async (
       return { edges: out, truncations };
     }
 
-    const isCallsiteExact = (
-      callerPath: string,
-      callerOutline: ServerBlobOutline | null,
-      site: VerifiedCallSite,
-      originInfo: {
-        readonly fnName: string;
-        readonly isMethod: boolean;
-        readonly className?: string;
-      },
-    ): boolean => {
-      const isCtor = isConstructorOrigin(originInfo.fnName, originInfo.className);
-      if (callerPath === req.path) {
-        if (!originInfo.isMethod || isCtor) return true;
-        return (
-          !site.receiverName ||
-          site.receiverName === "this" ||
-          site.receiverName === "self" ||
-          site.receiverName === "$this" ||
-          (Boolean(originInfo.className) && site.receiverName === originInfo.className)
-        );
-      }
-      const importSym = isConstructorOrigin(originInfo.fnName, originInfo.className)
-        ? originInfo.className
-        : originInfo.fnName;
-      return fileImportsFromPath(callerOutline, callerPath, req.path, importSym);
-    };
-
     // 2. Return out (`return x`, `controls return`)
     if (rawEdge.targetKind === "return_out") {
       const capturesOf = (site: VerifiedCallSite): VerifiedCallSiteCapture[] =>
@@ -1693,14 +1977,8 @@ const traceRabbitHoleInternal = async (
 
             const edgesPerSite = await Promise.all(
               sites.map(async (site): Promise<Omit<RabbitHoleEdge, "id">[]> => {
-                const confidence: RabbitHoleConfidence = isCallsiteExact(
-                  callerPath,
-                  callerOutline,
-                  site,
-                  retOrigin,
-                )
-                  ? "exact"
-                  : "heuristic";
+                const confidence = await reachOf(callerPath, callerOutline, site, retOrigin);
+                if (!confidence) return [];
                 if (site.captures.length > 0) {
                   return Promise.all(
                     capturesOf(site).map(async (cap): Promise<Omit<RabbitHoleEdge, "id">> => {
@@ -1878,7 +2156,12 @@ const traceRabbitHoleInternal = async (
             getBlobOid(callerPath),
           ]);
 
-          const matchedSites = sites.flatMap((site) => {
+          const reaches = await Promise.all(
+            sites.map((site) => reachOf(callerPath, callerOutline, site, origin)),
+          );
+          const matchedSites = sites.flatMap((site, i) => {
+            const reach = reaches[i];
+            if (!reach) return [];
             // `Box::plus(b, n)` passes the receiver first; the parameters start after it.
             const explicitReceiver =
               origin.takesReceiver && isCalleeType(site.calleeTypeName, origin.className);
@@ -1907,7 +2190,8 @@ const traceRabbitHoleInternal = async (
               if (memberName && matchedArg.objectProps && !propHit) {
                 return [];
               }
-              return [{ site, matchedArg, memberName, propHit, carrier, isSure }];
+              const confidence: RabbitHoleConfidence = isSure ? reach : "heuristic";
+              return [{ site, matchedArg, memberName, propHit, carrier, confidence }];
             });
           });
 
@@ -1919,12 +2203,8 @@ const traceRabbitHoleInternal = async (
                 memberName,
                 propHit,
                 carrier,
-                isSure,
+                confidence,
               }): Promise<Omit<RabbitHoleEdge, "id">> => {
-                const confidence: RabbitHoleConfidence =
-                  isSure && isCallsiteExact(callerPath, callerOutline, site, origin)
-                    ? "exact"
-                    : "heuristic";
                 const isSpreadPropHit = propHit?.key === "*";
                 const argLine = propHit
                   ? (propHit.identLine ?? propHit.line)
