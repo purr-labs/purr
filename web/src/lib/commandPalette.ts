@@ -41,6 +41,7 @@ import {
   toggleSidebar,
   triggerRabbitHoleFromActiveCode,
   useUi,
+  openSearch,
 } from "../store.ts";
 import { conversationFind } from "./conversationFind.ts";
 import { findController } from "./findController.ts";
@@ -356,7 +357,7 @@ export const COMMAND_HANDLERS = {
   "pr.search": {
     title: "Search PR diff or repo",
     keywords: ["search", "grep", "repo", "diff"],
-    run: () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen })),
+    run: () => openSearch(),
   },
   "pr.openReviewBar": {
     title: "Open review bar",

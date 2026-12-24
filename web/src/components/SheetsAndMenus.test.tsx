@@ -4,7 +4,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { fixtureRef, makeReview, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
 import { reviewKey, sessionKey } from "../queries.ts";
-import { useUi } from "../store.ts";
+import { closeSearch, openSearch, useUi } from "../store.ts";
+import { selectSearchOpen } from "../lib/searchTabs.ts";
 import { App } from "../App.tsx";
 import { focusableIn } from "../lib/focusTrap.ts";
 import { SearchPanel } from "./SearchPanel.tsx";
@@ -28,22 +29,22 @@ describe("Phase 6 — Base UI Sheets and Menus", () => {
   describe("Search Sheet (s)", () => {
     it("opens with key 's' and closes with Escape", () => {
       renderWithData(<App />);
-      expect(useUi.getState().searchPanelOpen).toBe(false);
+      expect(selectSearchOpen(useUi.getState())).toBe(false);
       expect(screen.queryByPlaceholderText("Search…")).toBeNull();
 
       // Press 's' to open
       fireEvent.keyDown(document.body, { key: "s" });
-      expect(useUi.getState().searchPanelOpen).toBe(true);
+      expect(selectSearchOpen(useUi.getState())).toBe(true);
       expect(screen.getByPlaceholderText("Search…")).toBeTruthy();
 
       // Press 'Escape' to close
       fireEvent.keyDown(document, { key: "Escape" });
-      expect(useUi.getState().searchPanelOpen).toBe(false);
+      expect(selectSearchOpen(useUi.getState())).toBe(false);
       expect(screen.queryByPlaceholderText("Search…")).toBeNull();
     });
 
     it("has three line kinds segmented: Changed lines, + Context, Whole tree", () => {
-      useUi.setState({ searchPanelOpen: true });
+      openSearch();
       renderWithData(<SearchPanel />);
 
       const group = screen.getByRole("group", { name: "Search lines" });
@@ -126,15 +127,16 @@ describe("Phase 6 — Base UI Sheets and Menus", () => {
       expect(screen.queryByRole("dialog", { name: "Review" })).toBeNull();
     });
 
-    it("does not open with '⌘↵' when searchPanelOpen is true or an activeModal is open", () => {
+    it("does not open with '⌘↵' when search is open or an activeModal is open", () => {
       renderWithData(<App />);
       expect(useUi.getState().drawerOpen).toBe(false);
 
-      useUi.setState({ searchPanelOpen: true });
+      openSearch();
       fireEvent.keyDown(document.body, { key: "Enter", metaKey: true });
       expect(useUi.getState().drawerOpen).toBe(false);
 
-      useUi.setState({ searchPanelOpen: false, activeModal: "settings" });
+      closeSearch();
+      useUi.setState({ activeModal: "settings" });
       fireEvent.keyDown(document.body, { key: "Enter", metaKey: true });
       expect(useUi.getState().drawerOpen).toBe(false);
     });
@@ -206,7 +208,7 @@ describe("Phase 6 — Base UI Sheets and Menus", () => {
     });
 
     it("SearchPanel traps focus on Tab", () => {
-      useUi.setState({ searchPanelOpen: true });
+      openSearch();
       renderWithData(<SearchPanel />);
       const dialog = screen.getByRole("dialog", { name: "Search" });
       const focusables = focusableIn(dialog);
@@ -246,7 +248,7 @@ describe("Phase 6 — Base UI Sheets and Menus", () => {
     });
 
     it("SearchPanel is on the dismiss stack: tooltip peels first, panel peels second", () => {
-      useUi.setState({ searchPanelOpen: true });
+      openSearch();
       renderWithData(<SearchPanel />);
       expect(screen.getByRole("dialog", { name: "Search" })).toBeTruthy();
 
@@ -257,11 +259,11 @@ describe("Phase 6 — Base UI Sheets and Menus", () => {
       // First Escape: closes tooltip only
       fireEvent.keyDown(document, { key: "Escape" });
       expect(screen.queryByRole("tooltip")).toBeNull();
-      expect(useUi.getState().searchPanelOpen).toBe(true);
+      expect(selectSearchOpen(useUi.getState())).toBe(true);
 
       // Second Escape: closes SearchPanel
       fireEvent.keyDown(document, { key: "Escape" });
-      expect(useUi.getState().searchPanelOpen).toBe(false);
+      expect(selectSearchOpen(useUi.getState())).toBe(false);
     });
 
     it("ReviewBar is on the dismiss stack: closes on Escape directly through dismissStack", () => {

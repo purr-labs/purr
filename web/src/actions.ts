@@ -356,6 +356,7 @@ import {
 } from "./store.ts";
 import { correspond, findOutlineSymbol, hunkLabel } from "@purr/symbols";
 import { COMMIT_MAIN_PANEL_ID, panelModelPath } from "./lib/reviewModels.ts";
+import { commitSearchKey, dropSearches, retargetSearch } from "./lib/searchTabs.ts";
 import { pickFocusedHunkSymbolId } from "./lib/symbolExpand.ts";
 import { commitDetailQuery, repoCommitDetailQuery } from "./queries/commits.ts";
 import { cachedActiveFileSymbols } from "./queries/symbols.ts";
@@ -1274,6 +1275,7 @@ const replaceActiveCommit = (next: CommitRefPayload & { scope?: ReadScope }): vo
       commitTabs: current
         ? tabs.map((other) => (other.tab === tab ? shown : other))
         : [...tabs, shown],
+      searches: retargetSearch(state.searches, shown),
     };
   });
 };
@@ -1436,6 +1438,7 @@ export const closeCommitSession = (tab: CommitTab): void => {
     return {
       commitTabs: nextCommits,
       activeCommit: nextActive,
+      searches: dropSearches(state.searches, [commitSearchKey(tab.tab)]),
       ...(wasActive
         ? {
             commitBlobPanelId: nextBlob?.id ?? null,
@@ -5348,16 +5351,16 @@ export const jumpToDependencyItem = (item: DependencyChangeItem): void => {
 /* ---------------------------------------------------------------- blame */
 
 /**
- * Every OTHER fixed overlay panel (Notes/Search/Inbox all share the same
+ * Every OTHER fixed overlay panel (Notes/Inbox share the same
  * top-right position, and nothing today closes one when another opens —
  * see NIT (d) on the Blame layer's review). Opening Blame from the gutter
  * is the first of these that's reachable from deep inside the diff itself
  * while any of the others might already be up, so it's the one that closes
  * its siblings rather than stacking on top of them; the pre-existing
- * Notes/Search/Inbox mutual collision is untouched.
+ * Notes/Inbox mutual collision is untouched. Search stays open.
  */
 const closeOtherPanels = (): void => {
-  useUi.setState({ notesPanelOpen: false, searchPanelOpen: false, inboxOpen: false });
+  useUi.setState({ notesPanelOpen: false, inboxOpen: false });
 };
 
 /** Opens the Blame panel on a specific gutter line — the third line-actions
@@ -5923,7 +5926,7 @@ export const jumpToFailedFileComment = (pr: PrTab, path: string): void => {
 };
 
 /**
- * Jumps to a search result: `repo` hits outside the diff open as a blob
+ * Jumps to a search result, leaving search open: `repo` hits outside the diff open as a blob
  * snapshot at `revs.right`; diff hits open in `scope`, widening context
  * transiently for `context` and `repo` rows.
  */
@@ -5936,7 +5939,6 @@ export const jumpToSearchResult = (
   }: { scope: string; revs: { left: string; right: string }; split?: boolean },
 ): void => {
   void jump(() => {
-    useUi.setState({ searchPanelOpen: false });
     if (result.kind === "repo" && result.inDiff !== true) {
       return { kind: "blob", scope, path: result.path, rev: revs.right, line: result.line };
     }

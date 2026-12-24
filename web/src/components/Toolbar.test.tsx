@@ -1913,3 +1913,14 @@ describe("Toolbar acting identity", () => {
     }
   });
 });
+
+it("the Search button opens and closes the tab's search", () => {
+  resetUi({ pr: fixtureRef });
+  renderWithData(<Toolbar />, { session: makeSession() });
+  const button = screen.getByRole("button", { name: "Search" });
+  expect(button.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(button);
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(button);
+  expect(button.getAttribute("aria-pressed")).toBe("false");
+});

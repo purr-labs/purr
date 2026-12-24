@@ -4,7 +4,14 @@ import { act, configure, fireEvent, screen, waitFor } from "@testing-library/rea
 import { resetUi, fixtureRef, makeComment, makeReview, makeThread } from "./test/fixtures.tsx";
 import { bootApp } from "./test/appHarness.tsx";
 import { COMMIT_MAIN_PANEL_ID, registerFindSurface } from "./lib/findSources.ts";
-import { buildShortcutGateSnapshot, setInspectorTab, useUi } from "./store.ts";
+import {
+  buildShortcutGateSnapshot,
+  closeSearch,
+  openSearch,
+  setInspectorTab,
+  useUi,
+} from "./store.ts";
+import { selectSearchOpen } from "./lib/searchTabs.ts";
 import { reviewKey, symbolsKey } from "./queries.ts";
 import { findController, disposeFindController } from "./lib/findController.ts";
 import { PALETTE_COMMANDS } from "./lib/commandPalette.ts";
@@ -38,7 +45,7 @@ describe("App find keyboard bindings", () => {
 
     // 1. With search sheet open
     act(() => {
-      useUi.setState({ searchPanelOpen: true });
+      openSearch();
     });
     const evSearch = new KeyboardEvent("keydown", { key: "f", metaKey: true, cancelable: true });
     document.dispatchEvent(evSearch);
@@ -47,7 +54,7 @@ describe("App find keyboard bindings", () => {
 
     // Reset search panel
     act(() => {
-      useUi.setState({ searchPanelOpen: false });
+      closeSearch();
     });
 
     // 2. With activeModal set (e.g. selector)
@@ -418,12 +425,12 @@ describe("App changed-symbols shortcut (⇧⌘O)", () => {
     });
   });
 
-  it("⇧⌘O does not open when searchPanelOpen, activeModal, or an unrelated text input has focus", async () => {
+  it("⇧⌘O does not open when search, activeModal, or an unrelated text input has focus", async () => {
     await bootApp(undefined, seedChangedSymbols);
 
-    // 1. With searchPanelOpen
+    // 1. With search open
     act(() => {
-      useUi.setState({ searchPanelOpen: true });
+      openSearch();
     });
     const evSearch = new KeyboardEvent("keydown", {
       key: "O",
@@ -436,7 +443,8 @@ describe("App changed-symbols shortcut (⇧⌘O)", () => {
     expect(screen.queryByTestId("changed-symbols-menu")).toBeNull();
 
     act(() => {
-      useUi.setState({ searchPanelOpen: false, activeModal: "selector" });
+      closeSearch();
+      useUi.setState({ activeModal: "selector" });
     });
 
     // 2. With activeModal set
@@ -498,11 +506,11 @@ describe("App changed-symbols shortcut (⇧⌘O)", () => {
     const evS = new KeyboardEvent("keydown", { key: "s", cancelable: true });
     document.dispatchEvent(evS);
     expect(evS.defaultPrevented).toBe(true);
-    expect(useUi.getState().searchPanelOpen).toBe(true);
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
 
     // Close SearchPanel, open commit FindBar via ⌘F, then peel FindBar via Escape
     act(() => {
-      useUi.setState({ searchPanelOpen: false });
+      closeSearch();
     });
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", metaKey: true }));
     expect(findController(COMMIT_MAIN_PANEL_ID).getSnapshot().open).toBe(true);
@@ -516,6 +524,25 @@ describe("Keyboard gating, Escape peeling, and Inbox Undo", () => {
     resetUi({ pr: null, booted: false, activeCommit: null });
   });
 
+  it("while search is open, j and ⌘K are blocked, and the palette command keeps it open", async () => {
+    await bootApp();
+    const runSearchCommand = (): void =>
+      act(() => void PALETTE_COMMANDS.find((command) => command.id === "pr.search")!.run());
+    runSearchCommand();
+    runSearchCommand();
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
+
+    const path = useUi.getState().path;
+    fireEvent.keyDown(document, { key: "j" });
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    expect(useUi.getState().path).toBe(path);
+    expect(useUi.getState().activeModal).toBeNull();
+
+    act(() => closeSearch());
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    expect(useUi.getState().activeModal).toBe("selector");
+  });
+
   it("blocks single-key workspace bindings when Settings, Help, ReviewBar, Search, Lightbox, or CommitViewer is active", async () => {
     await bootApp();
     useUi.setState({ scope: "head", path: "a.ts" });
@@ -524,7 +551,7 @@ describe("Keyboard gating, Escape peeling, and Inbox Undo", () => {
       { activeModal: "settings" as const },
       { activeModal: "help" as const },
       { drawerOpen: true },
-      { searchPanelOpen: true },
+      "search" as const,
       { sessionsMenuOpen: true },
       { lightboxImage: { url: "https://example.com/a.png" } },
     ]) {
@@ -532,12 +559,14 @@ describe("Keyboard gating, Escape peeling, and Inbox Undo", () => {
         useUi.setState({
           activeModal: null,
           drawerOpen: false,
-          searchPanelOpen: false,
           sessionsMenuOpen: false,
           lightboxImage: null,
-          ...overlay,
+          ...(overlay === "search" ? {} : overlay),
         });
+        if (overlay === "search") openSearch();
+        else closeSearch();
       });
+      expect(selectSearchOpen(useUi.getState())).toBe(overlay === "search");
       const beforePath = useUi.getState().path;
       const beforeBlame = useUi.getState().blameGutterOpen;
       const evMove = new KeyboardEvent("keydown", { key: "j", cancelable: true });
@@ -557,7 +586,6 @@ describe("Keyboard gating, Escape peeling, and Inbox Undo", () => {
       useUi.setState({
         activeModal: null,
         drawerOpen: false,
-        searchPanelOpen: false,
         sessionsMenuOpen: false,
         lightboxImage: null,
         activeCommit: {

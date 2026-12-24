@@ -2,7 +2,7 @@ import type { DiffLine, DiffResponse } from "@purr/api-types";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { queryClient } from "../queryClient.ts";
 import { diffKey } from "../queries.ts";
-import { useUi } from "../store.ts";
+import { openSearch, useUi } from "../store.ts";
 import { fixtureRef, makeFile, makeSession, resetUi, seedSession } from "../test/fixtures.tsx";
 import { publishReviewModel } from "./reviewModels.ts";
 import { publishCollapsedSections } from "./collapsedSections.ts";
@@ -326,7 +326,7 @@ it("routes commit and blob surfaces and withdraws only the matching registration
     expect(getFindSurface("blob")).toBeDefined();
     notifyFindSurface("blob");
     expect(changes).toBe(4);
-    useUi.setState({ searchPanelOpen: true });
+    openSearch();
     expect(activeFindPanelId(useUi.getState())).toBeNull();
   } finally {
     offCommit();

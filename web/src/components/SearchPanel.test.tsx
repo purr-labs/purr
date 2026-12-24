@@ -29,7 +29,15 @@ import {
   resetUi,
   testRef,
 } from "../test/fixtures.tsx";
-import { openFindUses, openSearchSheet, useUi } from "../store.ts";
+import {
+  closeSearch,
+  openFindUses,
+  openSearch,
+  openSearchSheet,
+  openTab,
+  useUi,
+} from "../store.ts";
+import { selectSearchMode, selectSearchOpen } from "../lib/searchTabs.ts";
 import { resultLineHtml, SearchPanel, searchResultRecipe } from "./SearchPanel.tsx";
 
 /**
@@ -68,7 +76,7 @@ const settle = (): void => {
 /** Mirrors App.tsx's own global keymap closely enough for the two tests
  * below: a bubble-phase `document` Escape listener that closes the panel. */
 const closePanelOnEscape = (event: KeyboardEvent): void => {
-  if (event.key === "Escape") useUi.setState({ searchPanelOpen: false });
+  if (event.key === "Escape") closeSearch();
 };
 
 /** Installs `closePanelOnEscape` for the duration of a test; returns the
@@ -94,7 +102,8 @@ const makeIntersectionEntry = (
 describe("SearchPanel", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    resetUi({ scope: "head", path: null, booted: true, searchPanelOpen: true, searchMode: "diff" });
+    resetUi({ scope: "head", path: null, booted: true, searchMode: "diff" });
+    openSearch();
   });
 
   afterEach(() => {
@@ -103,7 +112,7 @@ describe("SearchPanel", () => {
   });
 
   it("renders nothing when closed", () => {
-    resetUi({ searchPanelOpen: false });
+    resetUi({});
     renderPanel();
     expect(screen.queryByPlaceholderText("Search…")).toBeNull();
   });
@@ -119,7 +128,8 @@ describe("SearchPanel", () => {
   });
 
   it("opens with the view's scope and path (test 1)", () => {
-    resetUi({ searchPanelOpen: true, scope: "c1oid", path: "src/app/x.ts", dir: null });
+    resetUi({ scope: "c1oid", path: "src/app/x.ts", dir: null });
+    openSearch();
     const session = makeSession({
       commits: [makeCommit({ oid: "c1oid", subject: "first commit" })],
       headFiles: [makeFile("src/app/x.ts")],
@@ -132,13 +142,15 @@ describe("SearchPanel", () => {
   });
 
   it("folder view reads folder path, and root folder view reads All files without clear button (test 2)", () => {
-    resetUi({ searchPanelOpen: true, dir: "src/app", path: null });
+    resetUi({ dir: "src/app", path: null });
+    openSearch();
     renderPanel();
     expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("src/app/");
     expect(screen.getByRole("button", { name: "Clear the folder: search all files" })).toBeTruthy();
 
     cleanup();
-    resetUi({ searchPanelOpen: true, dir: "", path: null });
+    resetUi({ dir: "", path: null });
+    openSearch();
     renderPanel();
     expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("All files");
     expect(screen.queryByRole("button", { name: "Clear the folder: search all files" })).toBeNull();
@@ -147,12 +159,12 @@ describe("SearchPanel", () => {
   it("reopen with a surviving query after the view changed keeps scope and path and issues exactly ONE request (test 3)", () => {
     resetUi({
       pr: fixtureRef,
-      searchPanelOpen: true,
       scope: "c1oid",
       path: "src/a.ts",
       dir: null,
       searchMode: "diff",
     });
+    openSearch();
     const payload = makeSearchResponse([]);
     const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload))));
     vi.stubGlobal("fetch", fetchMock);
@@ -165,14 +177,14 @@ describe("SearchPanel", () => {
 
     // Close panel
     act(() => {
-      useUi.setState({ searchPanelOpen: false });
+      closeSearch();
     });
     // View changes while closed
     useUi.setState({ scope: "head", dir: "lib", path: null });
     client.removeQueries({ queryKey: searchPrefix(fixtureRef) });
     // Reopen panel
     act(() => {
-      useUi.setState({ searchPanelOpen: true });
+      openSearch();
     });
     settle();
 
@@ -189,7 +201,8 @@ describe("SearchPanel", () => {
   });
 
   it("choosing a commit in the revision menu changes the crumb and the search key's scope but not useUi scope (test 4)", () => {
-    resetUi({ searchPanelOpen: true, scope: "head", path: null });
+    resetUi({ scope: "head", path: null });
+    openSearch();
     const session = makeSession({
       commits: [
         makeCommit({ oid: "c1oid", subject: "commit one" }),
@@ -228,7 +241,8 @@ describe("SearchPanel", () => {
   });
 
   it("revision menu lists range scope first when range, then All changes, since review, each commit (test 5)", () => {
-    resetUi({ searchPanelOpen: true, scope: "a1..b2", path: null });
+    resetUi({ scope: "a1..b2", path: null });
+    openSearch();
     const session = makeSession({
       commits: [
         makeCommit({ oid: "c1oid", subject: "c1" }),
@@ -249,7 +263,8 @@ describe("SearchPanel", () => {
   });
 
   it("revision menu offers the view's own scope when it is an arbitrary since scope not matching lastReview (item 2)", () => {
-    resetUi({ searchPanelOpen: true, scope: "since:otheroid", path: null });
+    resetUi({ scope: "since:otheroid", path: null });
+    openSearch();
     const session = makeSession({
       commits: [makeCommit({ oid: "c1oid", subject: "c1" })],
       lastReview: makeLastReview({
@@ -268,7 +283,8 @@ describe("SearchPanel", () => {
 
   it("path menu lists ancestors then subfolders, top-level folders for root, and compressed chains (test 6)", () => {
     // Part A: ancestors then subfolders
-    resetUi({ searchPanelOpen: true, dir: "src/app", path: null });
+    resetUi({ dir: "src/app", path: null });
+    openSearch();
     const sessionA = makeSession({
       headFiles: [
         makeFile("src/app/x.ts"),
@@ -284,7 +300,8 @@ describe("SearchPanel", () => {
 
     // Part B: with no path, root lists top-level folders
     cleanup();
-    resetUi({ searchPanelOpen: true, dir: null, path: null });
+    resetUi({ dir: null, path: null });
+    openSearch();
     renderPanel(sessionA);
     fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
     items = screen.getAllByRole("menuitem").map((i) => i.textContent?.trim());
@@ -295,7 +312,8 @@ describe("SearchPanel", () => {
     const sessionB = makeSession({
       headFiles: [makeFile("src/app/x.ts"), makeFile("src/app/y.ts")],
     });
-    resetUi({ searchPanelOpen: true, dir: null, path: null });
+    resetUi({ dir: null, path: null });
+    openSearch();
     renderPanel(sessionB);
     fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
     items = screen.getAllByRole("menuitem").map((i) => i.textContent?.trim());
@@ -303,7 +321,8 @@ describe("SearchPanel", () => {
 
     // Choosing src/ ancestor from dir: "src/app"
     cleanup();
-    resetUi({ searchPanelOpen: true, dir: "src/app", path: null });
+    resetUi({ dir: "src/app", path: null });
+    openSearch();
     renderPanel(sessionB);
     fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
     const srcAncestor = screen.getByRole("menuitem", { name: "src/" });
@@ -316,7 +335,8 @@ describe("SearchPanel", () => {
   });
 
   it("'all files' clears the path (test 7)", () => {
-    resetUi({ searchPanelOpen: true, path: "src/app/x.ts" });
+    resetUi({ path: "src/app/x.ts" });
+    openSearch();
     renderPanel();
     expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
       "src/app/x.ts",
@@ -328,7 +348,8 @@ describe("SearchPanel", () => {
   });
 
   it("a query that can't run says why and sends no request", () => {
-    resetUi({ searchPanelOpen: true });
+    resetUi({});
+    openSearch();
     const fetchMock = vi.fn(() =>
       Promise.resolve(new Response(JSON.stringify(makeSearchResponse([])))),
     );
@@ -383,12 +404,12 @@ describe("SearchPanel", () => {
     // Wait, let's reset with path
     cleanup();
     resetUi({
-      searchPanelOpen: true,
       scope: "c1oid",
       path: "src/app/x.ts",
       searchMode: "context",
       searchCtx: 3,
     });
+    openSearch();
     const client2 = renderPanel(session);
     client2.setQueryData(
       searchKey(fixtureRef, "unbound", {
@@ -410,7 +431,8 @@ describe("SearchPanel", () => {
 
     // Truncated matches
     cleanup();
-    resetUi({ searchPanelOpen: true, scope: "head", path: null, searchMode: "diff" });
+    resetUi({ scope: "head", path: null, searchMode: "diff" });
+    openSearch();
     const client3 = renderPanel(session);
     client3.setQueryData(
       searchKey(fixtureRef, "unbound", {
@@ -442,7 +464,8 @@ describe("SearchPanel", () => {
         path: null,
         hideWhitespace: false,
       });
-    resetUi({ searchPanelOpen: true, scope: "head", path: null, searchMode: "diff" });
+    resetUi({ scope: "head", path: null, searchMode: "diff" });
+    openSearch();
     const client = renderPanel(makeSession({ headFiles: [makeFile("src/app/x.ts")] }));
     client.setQueryData(
       key("/(a+)+$/"),
@@ -457,7 +480,8 @@ describe("SearchPanel", () => {
     ).toBeTruthy();
 
     cleanup();
-    resetUi({ searchPanelOpen: true, scope: "head", path: null, searchMode: "diff" });
+    resetUi({ scope: "head", path: null, searchMode: "diff" });
+    openSearch();
     const empty = renderPanel(makeSession({ headFiles: [makeFile("src/app/x.ts")] }));
     empty.setQueryData(key("/(b+)+$/"), makeSearchResponse([], { timedOut: true }));
     type("/(b+)+$/");
@@ -470,7 +494,8 @@ describe("SearchPanel", () => {
   });
 
   it("empty state restates axes and offers widen buttons when scope ≠ head or path is set (test 9)", () => {
-    resetUi({ searchPanelOpen: true, scope: "c1oid", dir: "src/app", path: null });
+    resetUi({ scope: "c1oid", dir: "src/app", path: null });
+    openSearch();
     const session = makeSession({
       commits: [makeCommit({ oid: "c1oid", subject: "c1" })],
       headFiles: [makeFile("src/app/x.ts")],
@@ -534,7 +559,8 @@ describe("SearchPanel", () => {
   });
 
   it("clicking a result calls jumpToSearchResult with the search scope (test 10)", () => {
-    resetUi({ searchPanelOpen: true, scope: "head", path: null });
+    resetUi({ scope: "head", path: null });
+    openSearch();
     const session = makeSession({
       commits: [makeCommit({ oid: "c1oid", subject: "c1" })],
       headFiles: [makeFile("src/widget.ts")],
@@ -574,7 +600,7 @@ describe("SearchPanel", () => {
     expect(useUi.getState().scope).toBe("c1oid");
     expect(useUi.getState().path).toBe("src/widget.ts");
     expect(useUi.getState().focusLine).toBe("RIGHT:4");
-    expect(useUi.getState().searchPanelOpen).toBe(false);
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
   });
 
   it("Segmented shows Changed lines, + Context, Whole tree; ctx field shows only for + Context (test 11)", () => {
@@ -595,7 +621,8 @@ describe("SearchPanel", () => {
   });
 
   it("changing the ctx number input persists the value", () => {
-    resetUi({ searchPanelOpen: true, searchMode: "context", searchCtx: 3 });
+    resetUi({ searchMode: "context", searchCtx: 3 });
+    openSearch();
     renderPanel();
     fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "7" } });
     expect(useUi.getState().searchCtx).toBe(7);
@@ -694,8 +721,9 @@ describe("SearchPanel", () => {
     expect(useUi.getState().path).toBe("b.ts");
   });
 
-  it("Cmd+Enter on input opens the active result in split view and closes the search panel", () => {
-    resetUi({ searchPanelOpen: true, scope: "head", path: "a.ts" });
+  it("Cmd+Enter on input opens the active result in split view and leaves search open", () => {
+    resetUi({ scope: "head", path: "a.ts" });
+    openSearch();
     const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
     const client = renderPanel(session);
     client.setQueryData(
@@ -736,12 +764,13 @@ describe("SearchPanel", () => {
     fireEvent.keyDown(input(), { key: "Enter", metaKey: true });
     expect(useUi.getState().path).toBe("b.ts");
     expect(useUi.getState().panels.panels).toHaveLength(2);
-    expect(useUi.getState().searchPanelOpen).toBe(false);
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
     expect(useUi.getState().drawerOpen).toBe(false);
   });
 
   it("Ctrl+Enter on input opens the active result in split view", () => {
-    resetUi({ searchPanelOpen: true, scope: "head", path: "a.ts" });
+    resetUi({ scope: "head", path: "a.ts" });
+    openSearch();
     const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
     const client = renderPanel(session);
     client.setQueryData(
@@ -772,11 +801,12 @@ describe("SearchPanel", () => {
     fireEvent.keyDown(input(), { key: "Enter", ctrlKey: true });
     expect(useUi.getState().path).toBe("b.ts");
     expect(useUi.getState().panels.panels).toHaveLength(2);
-    expect(useUi.getState().searchPanelOpen).toBe(false);
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
   });
 
   it("Cmd+Enter on a focused result button opens it in split view", () => {
-    resetUi({ searchPanelOpen: true, scope: "head", path: "a.ts" });
+    resetUi({ scope: "head", path: "a.ts" });
+    openSearch();
     const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
     const client = renderPanel(session);
     client.setQueryData(
@@ -817,11 +847,12 @@ describe("SearchPanel", () => {
     fireEvent.keyDown(buttons[1]!, { key: "Enter", metaKey: true });
     expect(useUi.getState().path).toBe("b.ts");
     expect(useUi.getState().panels.panels).toHaveLength(2);
-    expect(useUi.getState().searchPanelOpen).toBe(false);
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
   });
 
   it("Cmd+Enter with no search results does not open any file or drawer", () => {
-    resetUi({ searchPanelOpen: true, scope: "head", path: "a.ts" });
+    resetUi({ scope: "head", path: "a.ts" });
+    openSearch();
     const session = makeSession({ headFiles: [makeFile("a.ts")] });
     const client = renderPanel(session);
     client.setQueryData(
@@ -841,7 +872,7 @@ describe("SearchPanel", () => {
     fireEvent.keyDown(input(), { key: "Enter", metaKey: true });
     expect(useUi.getState().path).toBe("a.ts");
     expect(useUi.getState().panels.panels).toHaveLength(1);
-    expect(useUi.getState().searchPanelOpen).toBe(true);
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
     expect(useUi.getState().drawerOpen).toBe(false);
   });
 
@@ -862,7 +893,7 @@ describe("SearchPanel", () => {
       const uninstall = installEscapeClosesPanel();
       try {
         fireEvent.keyDown(document, { key: "Escape" });
-        expect(useUi.getState().searchPanelOpen).toBe(false);
+        expect(selectSearchOpen(useUi.getState())).toBe(false);
       } finally {
         uninstall();
       }
@@ -879,10 +910,10 @@ describe("SearchPanel", () => {
         fireEvent.keyDown(document, { key: "Escape" });
         // The tooltip (topmost) closes first; the panel itself does not.
         expect(screen.queryByRole("tooltip")).toBeNull();
-        expect(useUi.getState().searchPanelOpen).toBe(true);
+        expect(selectSearchOpen(useUi.getState())).toBe(true);
 
         fireEvent.keyDown(document, { key: "Escape" });
-        expect(useUi.getState().searchPanelOpen).toBe(false);
+        expect(selectSearchOpen(useUi.getState())).toBe(false);
       } finally {
         uninstall();
       }
@@ -907,12 +938,12 @@ describe("SearchPanel", () => {
       try {
         fireEvent.keyDown(document, { key: "Escape" });
         expect(screen.queryByRole("menuitem")).toBeNull();
-        expect(useUi.getState().searchPanelOpen).toBe(true);
+        expect(selectSearchOpen(useUi.getState())).toBe(true);
         expect(screen.getByPlaceholderText("Search…")).toBeTruthy();
         expect(document.activeElement).toBe(trigger);
 
         fireEvent.keyDown(document, { key: "Escape" });
-        expect(useUi.getState().searchPanelOpen).toBe(false);
+        expect(selectSearchOpen(useUi.getState())).toBe(false);
       } finally {
         uninstall();
       }
@@ -940,12 +971,12 @@ describe("SearchPanel", () => {
       try {
         fireEvent.keyDown(document, { key: "Escape" });
         expect(screen.queryByRole("menuitem")).toBeNull();
-        expect(useUi.getState().searchPanelOpen).toBe(true);
+        expect(selectSearchOpen(useUi.getState())).toBe(true);
         expect(screen.getByPlaceholderText("Search…")).toBeTruthy();
         expect(document.activeElement).toBe(trigger);
 
         fireEvent.keyDown(document, { key: "Escape" });
-        expect(useUi.getState().searchPanelOpen).toBe(false);
+        expect(selectSearchOpen(useUi.getState())).toBe(false);
       } finally {
         uninstall();
       }
@@ -953,7 +984,8 @@ describe("SearchPanel", () => {
   });
 
   it("never acts on placeholder results while a new scope search is pending (item 1)", () => {
-    resetUi({ searchPanelOpen: true, scope: "head", path: null });
+    resetUi({ scope: "head", path: null });
+    openSearch();
     const session = makeSession({
       commits: [makeCommit({ oid: "c1oid", subject: "commit one" })],
       headFiles: [makeFile("src/widget.ts")],
@@ -1012,16 +1044,17 @@ describe("SearchPanel", () => {
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(useUi.getState().scope).toBe("head");
     expect(useUi.getState().path).toBeNull();
-    expect(useUi.getState().searchPanelOpen).toBe(true);
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
 
     fireEvent.keyDown(input(), { key: "Enter", metaKey: true });
     expect(useUi.getState().scope).toBe("head");
     expect(useUi.getState().path).toBeNull();
-    expect(useUi.getState().searchPanelOpen).toBe(true);
+    expect(selectSearchOpen(useUi.getState())).toBe(true);
   });
 
   it("shows Searching… while a new search loads after an empty result set", () => {
-    resetUi({ searchPanelOpen: true, scope: "head", path: null });
+    resetUi({ scope: "head", path: null });
+    openSearch();
     const session = makeSession({
       commits: [makeCommit({ oid: "c1oid", subject: "commit one" })],
       headFiles: [makeFile("src/widget.ts")],
@@ -1062,7 +1095,8 @@ describe("SearchPanel", () => {
   });
 
   it("keeps the result groups, their focus and their elements when a refetch returns the same results", async () => {
-    resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+    resetUi({ pr: fixtureRef, scope: "head", path: null });
+    openSearch();
     const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
     const client = renderPanel(session);
     const key = searchKey(fixtureRef, "unbound", {
@@ -1109,7 +1143,8 @@ describe("SearchPanel", () => {
   });
 
   it("shows Search failed and disables result buttons when a refetch errors with retained results", async () => {
-    resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+    resetUi({ pr: fixtureRef, scope: "head", path: null });
+    openSearch();
     const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
     const client = renderPanel(session);
     const key = searchKey(fixtureRef, "unbound", {
@@ -1160,82 +1195,126 @@ describe("SearchPanel", () => {
     expect(resultButton.hasAttribute("disabled")).toBe(true);
   });
 
-  it("consumes searchPrefill on open, clears it in effect, and keeps path on subsequent reopen", () => {
-    resetUi({
-      pr: fixtureRef,
-      scope: "head",
-      path: "src/view.ts",
-      searchPanelOpen: false,
-    });
-    useUi.setState({ searchPrefill: { query: "needle", path: "src/a.ts" } });
-    const session = makeSession({ headFiles: [makeFile("src/view.ts"), makeFile("src/a.ts")] });
-    renderPanel(session);
+  it.each([false, true])(
+    "a find hand-off fills the query and path, kept on reopening (already open: %s)",
+    (alreadyOpen) => {
+      resetUi({ pr: fixtureRef, scope: "head", path: "src/view.ts" });
+      if (alreadyOpen) openSearch();
+      renderPanel(makeSession({ headFiles: [makeFile("src/view.ts"), makeFile("src/a.ts")] }));
 
-    // Now open the panel
-    act(() => {
-      useUi.setState({ searchPanelOpen: true });
-    });
+      act(() => openSearchSheet({ query: "needle", path: "src/a.ts" }));
+      const shown = (): void => {
+        expect(input().value).toBe("needle");
+        expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
+          "src/a.ts",
+        );
+        expect(screen.getByRole("radio", { name: "+ Context" })).toHaveProperty(
+          "ariaChecked",
+          "true",
+        );
+      };
+      shown();
 
-    // Check input shows "needle" and path crumb reads "src/a.ts"
-    expect(input().value).toBe("needle");
-    const pathTrigger = screen.getByRole("button", { name: /^Search path/ });
-    expect(pathTrigger.textContent).toContain("src/a.ts");
+      act(() => closeSearch());
+      act(() => useUi.setState({ path: "src/view.ts" }));
+      act(() => openSearch());
+      shown();
+    },
+  );
 
-    // After the effect, searchPrefill is null
-    expect(useUi.getState().searchPrefill).toBeNull();
+  /** The searches requested, as `q/mode/path`. */
+  const recordSearches = (): string[] => {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const params = new URL(url, "http://localhost").searchParams;
+        if (params.has("q")) {
+          asked.push(`${params.get("q")}/${params.get("mode")}/${params.get("path")}`);
+        }
+        return Promise.resolve(new Response(JSON.stringify(makeSearchResponse([]))));
+      }),
+    );
+    return asked;
+  };
 
-    // Reopen later: close then reopen
-    act(() => {
-      useUi.setState({ searchPanelOpen: false, path: "src/view.ts" });
-    });
-    act(() => {
-      useUi.setState({ searchPanelOpen: true });
-    });
-
-    const reopenedPathTrigger = screen.getByRole("button", { name: /^Search path/ });
-    expect(reopenedPathTrigger.textContent).toContain("src/a.ts");
-    expect(useUi.getState().searchPrefill).toBeNull();
+  it("never searches the old query with a prefill's path and mode, or with the mode typing returns to", () => {
+    const asked = recordSearches();
+    renderPanel();
+    type("old");
+    settle();
+    act(() => openSearchSheet({ query: "needle", path: "src/a.ts" }));
+    settle();
+    type("needles");
+    settle();
+    expect(asked).toEqual(["old/diff/null", "needle/context/src/a.ts", "needles/diff/src/a.ts"]);
   });
 
-  it("consumes searchPrefill when called while the sheet is already open", () => {
-    resetUi({
-      pr: fixtureRef,
-      scope: "head",
-      path: "src/view.ts",
-      searchPanelOpen: true,
-    });
-    const session = makeSession({ headFiles: [makeFile("src/view.ts"), makeFile("a.ts")] });
-    renderPanel(session);
-
+  it("each tab shows its own query, and never searches another tab's", () => {
+    const asked = recordSearches();
+    renderPanel();
+    type("inA");
+    settle();
     act(() => {
-      openSearchSheet({ query: "x", path: "a.ts" });
+      openTab(testRef(42));
+      openSearch();
     });
+    expect(input().value).toBe("");
+    type("inB");
+    settle();
+    asked.length = 0;
 
-    expect(input().value).toBe("x");
-    const pathTrigger = screen.getByRole("button", { name: /^Search path/ });
-    expect(pathTrigger.textContent).toContain("a.ts");
-    expect(useUi.getState().searchPrefill).toBeNull();
+    act(() => openTab(fixtureRef));
+    expect(input().value).toBe("inA");
+    settle();
+    expect(asked.every((search) => search.startsWith("inA/"))).toBe(true);
+  });
 
+  it("another tab's results are gone at once, even while this tab's load", () => {
+    const client = renderPanel();
+    client.setQueryData(
+      searchKey(fixtureRef, "unbound", {
+        q: "same",
+        mode: "diff",
+        ctx: 3,
+        scope: "head",
+        path: null,
+        hideWhitespace: false,
+      }),
+      makeSearchResponse([makeSearchResult({ path: "a.ts", line: 1, text: "same in A" })]),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    type("same");
+    settle();
+    expect(screen.getByRole("button", { name: /same in A/ })).toBeTruthy();
+    client.setQueryData(sessionKey(testRef(42)), makeSession());
     act(() => {
-      useUi.setState({ searchPanelOpen: false, path: "src/view.ts" });
+      openTab(testRef(42));
+      openSearch({ query: "same", path: null, mode: "diff" });
     });
-    act(() => {
-      useUi.setState({ searchPanelOpen: true });
-    });
+    settle();
+    expect(input().value).toBe("same");
+    expect(screen.queryByRole("button", { name: /same in A/ })).toBeNull();
+  });
 
-    const reopenedPathTrigger = screen.getByRole("button", { name: /^Search path/ });
-    expect(reopenedPathTrigger.textContent).toContain("a.ts");
-    expect(useUi.getState().searchPrefill).toBeNull();
+  it("asking for search again while it is open focuses the input", () => {
+    renderPanel();
+    screen.getByRole("button", { name: "Close search" }).focus();
+    act(() => openSearch());
+    expect(document.activeElement).toBe(input());
   });
 
   it("reopening keeps the revision and path picked via crumb menus even if the view moved (a)", () => {
     resetUi({
       pr: fixtureRef,
-      searchPanelOpen: true,
       scope: "head",
       path: null,
       dir: null,
     });
+    openSearch();
     const session = makeSession({
       commits: [
         makeCommit({ oid: "c1oid", subject: "commit one" }),
@@ -1262,7 +1341,7 @@ describe("SearchPanel", () => {
 
     // Close panel
     act(() => {
-      useUi.setState({ searchPanelOpen: false });
+      closeSearch();
     });
 
     // Move view in store
@@ -1272,7 +1351,7 @@ describe("SearchPanel", () => {
 
     // Reopen panel
     act(() => {
-      useUi.setState({ searchPanelOpen: true });
+      openSearch();
     });
 
     // The crumbs still show the picked revision and path
@@ -1283,7 +1362,8 @@ describe("SearchPanel", () => {
   });
 
   it("a find hand-off searches the view's revision, not an earlier pick", () => {
-    resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null, dir: null });
+    resetUi({ pr: fixtureRef, scope: "head", path: null, dir: null });
+    openSearch();
     const session = makeSession({
       commits: [makeCommit({ oid: "c1oid", subject: "commit one" })],
       headFiles: [makeFile("src/widget.ts")],
@@ -1292,7 +1372,7 @@ describe("SearchPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Search revision/ }));
     fireEvent.click(screen.getByRole("menuitem", { name: /commit one/ }));
     act(() => {
-      useUi.setState({ searchPanelOpen: false });
+      closeSearch();
     });
 
     act(() => {
@@ -1310,7 +1390,6 @@ describe("SearchPanel", () => {
   it("first open still follows the view even if the view moved between mount and first open (b)", () => {
     resetUi({
       pr: fixtureRef,
-      searchPanelOpen: false,
       scope: "c1oid",
       path: "src/initial.ts",
       dir: null,
@@ -1331,7 +1410,7 @@ describe("SearchPanel", () => {
 
     // First open
     act(() => {
-      useUi.setState({ searchPanelOpen: true });
+      openSearch();
     });
 
     expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
@@ -1347,11 +1426,11 @@ describe("SearchPanel", () => {
     const prB = testRef(42);
     resetUi({
       pr: prA,
-      searchPanelOpen: true,
       scope: "head",
       path: null,
       dir: null,
     });
+    openSearch();
     const sessionA = makeSession({
       pr: { ...makeSession().pr, number: 7 },
       commits: [
@@ -1383,7 +1462,7 @@ describe("SearchPanel", () => {
 
     // Close panel
     act(() => {
-      useUi.setState({ searchPanelOpen: false });
+      closeSearch();
     });
 
     // Switch PR to prB with different view scope and path
@@ -1398,7 +1477,7 @@ describe("SearchPanel", () => {
 
     // Open panel on prB
     act(() => {
-      useUi.setState({ searchPanelOpen: true });
+      openSearch();
     });
 
     // Opening follows prB's view again, rather than PR A's picks
@@ -1414,12 +1493,12 @@ describe("SearchPanel", () => {
     it("highlights results from a non-view scope using SearchResponse.revs (left rev + old line for del, right rev + new line for add/context/repo), never the view's scope", () => {
       resetUi({
         pr: fixtureRef,
-        searchPanelOpen: true,
         scope: "head",
         path: null,
         dir: null,
         searchMode: "context",
       });
+      openSearch();
       const session = makeSession({
         base: "view-base-rev",
         head: "view-head-rev",
@@ -1568,12 +1647,12 @@ describe("SearchPanel", () => {
     it("tints a whole-tree match on a line the diff adds as added, and leaves the others plain", () => {
       resetUi({
         pr: fixtureRef,
-        searchPanelOpen: true,
         scope: "head",
         path: null,
         dir: null,
         searchMode: "repo",
       });
+      openSearch();
       const client = renderPanel(makeSession({ headFiles: [makeFile("src/widget.ts")] }));
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
@@ -1621,7 +1700,6 @@ describe("SearchPanel", () => {
     it("groups whole-tree results on SearchResult.inDiff into 'Changed in this scope' and 'Not in this scope', and openFindUses pre-fills /\\bname\\b/", () => {
       resetUi({
         pr: fixtureRef,
-        searchPanelOpen: false,
         scope: "head",
         path: "src/widget.ts",
         dir: null,
@@ -1634,8 +1712,8 @@ describe("SearchPanel", () => {
         openFindUses("SchedulerOptions");
       });
 
-      expect(useUi.getState().searchPanelOpen).toBe(true);
-      expect(useUi.getState().searchMode).toBe("repo");
+      expect(selectSearchOpen(useUi.getState())).toBe(true);
+      expect(selectSearchMode(useUi.getState())).toBe("repo");
       expect(input().value).toBe(String.raw`/\bSchedulerOptions\b/`);
 
       client.setQueryData(
@@ -1691,7 +1769,8 @@ describe("SearchPanel", () => {
     });
 
     it("highlights a del result in a renamed file using oldPath at revs.left while grouping under path", () => {
-      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      resetUi({ pr: fixtureRef, scope: "head", path: null });
+      openSearch();
       const session = makeSession({
         headFiles: [makeFile("src/new.ts", { oldPath: "src/old.ts", status: "renamed" })],
       });
@@ -1771,7 +1850,8 @@ describe("SearchPanel", () => {
     });
 
     it("renders escaped plain text with <mark> first, then swaps to highlighted HTML with <mark> on arrival", () => {
-      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      resetUi({ pr: fixtureRef, scope: "head", path: null });
+      openSearch();
       const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
       const client = renderPanel(session);
       const revs = { left: "left-rev", right: "right-rev" };
@@ -1831,7 +1911,8 @@ describe("SearchPanel", () => {
     });
 
     it("applies tint classes and +/−/empty signs per result kind (add, del, context, repo)", () => {
-      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      resetUi({ pr: fixtureRef, scope: "head", path: null });
+      openSearch();
       const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
       const client = renderPanel(session);
 
@@ -1904,7 +1985,8 @@ describe("SearchPanel", () => {
     });
 
     it("falls back to plain text without issuing a highlight request for unsupported languages or generated files", () => {
-      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      resetUi({ pr: fixtureRef, scope: "head", path: null });
+      openSearch();
       const session = makeSession({
         headFiles: [makeFile("notes.txt"), makeFile("dist/bundle.js", { generated: true })],
       });
@@ -1963,7 +2045,8 @@ describe("SearchPanel", () => {
     });
 
     it("falls back to plain text without issuing a highlight request or adopting cached highlights when a result has no server blob", () => {
-      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      resetUi({ pr: fixtureRef, scope: "head", path: null });
+      openSearch();
       const session = makeSession({
         headFiles: [makeFile("src/widget.ts")],
       });
@@ -2092,7 +2175,8 @@ describe("SearchPanel", () => {
         }),
       );
 
-      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      resetUi({ pr: fixtureRef, scope: "head", path: null });
+      openSearch();
       const session = makeSession({
         headFiles: [
           makeFile("src/visible.ts"),
@@ -2282,7 +2366,7 @@ describe("SearchPanel", () => {
 
       requestedUrls.length = 0;
       act(() => {
-        useUi.setState({ searchPanelOpen: false });
+        closeSearch();
       });
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
@@ -2307,7 +2391,7 @@ describe("SearchPanel", () => {
         ),
       );
       act(() => {
-        useUi.setState({ searchPanelOpen: true });
+        openSearch();
       });
       expect(document.querySelector('[data-group-path="src/visible.ts"]')).toBeTruthy();
       expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([]);
@@ -2315,7 +2399,8 @@ describe("SearchPanel", () => {
 
     it("deduplicates onto one canonical blob-keyed query when search and a diff row mount concurrently or sequentially", async () => {
       vi.useRealTimers();
-      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      resetUi({ pr: fixtureRef, scope: "head", path: null });
+      openSearch();
       const session = makeSession({
         headFiles: [makeFile("src/shared.ts", { blob: "shared-blob" })],
       });
@@ -2457,7 +2542,8 @@ describe("SearchPanel", () => {
       );
 
       // 2. Full SearchPanel render check
-      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      resetUi({ pr: fixtureRef, scope: "head", path: null });
+      openSearch();
       const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
       const client = renderPanel(session);
       const revs = { left: "left-rev", right: "right-rev" };
@@ -2568,11 +2654,11 @@ describe("SearchPanel", () => {
         tabs: [],
         activeCommit: tab,
         commitTabs: [tab],
-        searchPanelOpen: true,
         searchMode: "repo",
         scope: "head",
         path: null,
       });
+      openSearch();
       const client = renderPanel();
       act(() => {
         client.setQueryData(
@@ -2615,7 +2701,7 @@ describe("SearchPanel", () => {
       expect(screen.queryByRole("button", { name: "Search all changes" })).toBeNull();
 
       fireEvent.click(screen.getByRole("button", { name: /widget\(\);/ }));
-      expect(useUi.getState().searchPanelOpen).toBe(false);
+      expect(selectSearchOpen(useUi.getState())).toBe(true);
       expect(useUi.getState().activeCommit?.focus).toEqual({
         path: "src/app/a.ts",
         line: 7,
@@ -2623,8 +2709,6 @@ describe("SearchPanel", () => {
         fullContext: true,
         seq: 1,
       });
-
-      act(() => useUi.setState({ searchPanelOpen: true }));
       fireEvent.click(screen.getByRole("button", { name: /use\(widget\);/ }));
       expect(useUi.getState().activeCommit?.blob).toMatchObject({
         path: "src/other.ts",
@@ -2646,11 +2730,11 @@ describe("SearchPanel", () => {
         pr: fixtureRef,
         activeCommit: sameRepoTab,
         commitTabs: [sameRepoTab],
-        searchPanelOpen: true,
         searchMode: "repo",
         scope: "head",
         path: "src/widget.ts",
       });
+      openSearch();
       const client = renderPanel(makeSession({ headFiles: [makeFile("src/widget.ts")] }));
       act(() => {
         client.setQueryData(
@@ -2686,7 +2770,10 @@ describe("SearchPanel", () => {
       expect(document.querySelector("[data-group-path='src/app/a.ts'] .hl-fn")).toBeTruthy();
 
       // Back in the PR, the picks follow the PR's view again.
-      act(() => useUi.setState({ activeCommit: null }));
+      act(() => {
+        useUi.setState({ activeCommit: null });
+        openSearch();
+      });
       expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
         "src/widget.ts",
       );

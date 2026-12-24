@@ -23,6 +23,7 @@ import {
   closePanelById,
   closeTab,
   dragLineSelection,
+  expandThread,
   findCurrentStart,
   loadLargeDiff,
   markSeen,
@@ -34,24 +35,24 @@ import {
   openTab,
   openTabBackground,
   projectFind,
-  expandThread,
   setActivePanel,
   setActivePanelPath,
   setCommentsMode,
-  setThreadCollapsed,
-  toggleCommentsCollapsed,
   setFileSort,
   setGroupByDirectory,
   setSessionsMenuOpen,
   setTabActing,
+  setThreadCollapsed,
   showLanding,
+  toggleCommentsCollapsed,
   toggleConversation,
   toggleExclusiveModal,
   toggleSessionsMenu,
+  type UiState,
   upsertTabIdentity,
   useUi,
-  type UiState,
 } from "./store.ts";
+import { selectSearch } from "./lib/searchTabs.ts";
 
 const prA: PrRefPayload = {
   locator: "L1",
@@ -1207,12 +1208,15 @@ describe("find state and actions", () => {
     expect(findCurrentStart(useUi.getState(), "main", "src/a.ts", "RIGHT", 10)).toBe(-1);
   });
 
-  it("openSearchSheet sets mode to context in persisted state, sets prefill and opens the sheet", () => {
+  it("openSearchSheet opens search on its prefill, in + Context without remembering it", () => {
     openSearchSheet({ query: "findQuery", path: "src/target.ts" });
-    expect(readGlobal().searchMode).toBe("context");
-    expect(useUi.getState().searchMode).toBe("context");
-    expect(useUi.getState().searchPrefill).toEqual({ query: "findQuery", path: "src/target.ts" });
-    expect(useUi.getState().searchPanelOpen).toBe(true);
+    expect(readGlobal().searchMode).toBeUndefined();
+    expect(selectSearch(useUi.getState())).toMatchObject({
+      open: true,
+      query: "findQuery",
+      path: "src/target.ts",
+      modeOverride: "context",
+    });
   });
 
   it("find starts as {} for each PR tab and is not persisted", () => {
@@ -1227,8 +1231,6 @@ describe("find state and actions", () => {
     expect(useUi.getState().find).toEqual({});
 
     expect("find" in readPr(prA.locator)).toBe(false);
-    expect("searchPrefill" in readPr(prA.locator)).toBe(false);
     expect("find" in readGlobal()).toBe(false);
-    expect("searchPrefill" in readGlobal()).toBe(false);
   });
 });

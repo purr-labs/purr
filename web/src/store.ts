@@ -133,6 +133,15 @@ import {
   type CollapseOverrides,
   type CommentsMode,
 } from "./lib/threadCollapse.ts";
+import {
+  dropSearches,
+  searchFromView,
+  searchTabKey,
+  selectSearch,
+  selectSearchOpen,
+  type SearchTab,
+  type SearchTabs,
+} from "./lib/searchTabs.ts";
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 import { nextSymbolFoldState, nextSymbolViewState } from "./lib/symbolExpand.ts";
 import { EMPTY_VISITS, type Place, type VisitList } from "./lib/visitList.ts";
@@ -621,8 +630,6 @@ export interface UiState extends PrSnapshot {
   find: Record<string, FindPanelState>;
   /** Settled selection occurrence highlight across code panes, or null when inactive. */
   occurrence: OccurrenceState | null;
-  /** One-shot search-sheet prefill consumed on the open edge. */
-  searchPrefill: { query: string; path: string | null } | null;
   /** The open PR — the app's top-level route key. Null shows the landing. */
   pr: PrTab | null;
   /** Image currently displayed in the in-app lightbox modal, or null when closed. */
@@ -748,8 +755,10 @@ export interface UiState extends PrSnapshot {
   artifactsOpenRequest: { locator: string; key: string } | null;
   /** The Notes panel — global like the PR selector, not per-tab UI state. */
   notesPanelOpen: boolean;
-  /** The diff-search panel — global like the Notes panel, not per-tab UI state. */
-  searchPanelOpen: boolean;
+  /** Each tab's search, by `searchTabKey`; a tab has none before its first open. Session-only. */
+  searches: SearchTabs;
+  /** Bumped by each request to open search, so an open panel takes focus; switching tabs doesn't. */
+  searchFocusNonce: number;
   /** Whether the sessions dropdown is open — transient, global like the PR selector. */
   sessionsMenuOpen: boolean;
   /**
@@ -774,7 +783,7 @@ export interface UiState extends PrSnapshot {
    * same mechanism as `pendingConfirmation`, for the same reason.
    */
   pendingIdentityQuestion: PendingIdentityQuestion | null;
-  /** The search panel's scope; persisted (see `setSearchMode`), query itself is not. */
+  /** The search panel's last picked mode; persisted (see `setSearchMode`), queries are not. */
   searchMode: SearchMode;
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
   searchCtx: number;
@@ -1226,10 +1235,10 @@ export const useUi = create<UiState>(() => ({
   conversationReplyFocusRequest: false,
   artifactsOpenRequest: null,
   notesPanelOpen: false,
-  searchPanelOpen: false,
+  searches: {},
+  searchFocusNonce: 0,
   find: {},
   occurrence: null,
-  searchPrefill: null,
   sessionsMenuOpen: false,
   identityMenuOpenFor: null,
   sinceNotice: null,
@@ -1621,6 +1630,7 @@ const closeTabsInternal = (
     cleanPanelMemory(key);
   }
   const tabRouteVia = nextRouteVia ?? state.tabRouteVia;
+  const searches = dropSearches(state.searches, closeKeys);
 
   const nextTabGroups: TabGroupRecord[] = [];
   for (const g of state.tabGroups) {
@@ -1641,6 +1651,7 @@ const closeTabsInternal = (
       identities,
       tabActing,
       tabRouteVia,
+      searches,
       tabGroups: nextTabGroups,
       lastReviewRef,
     };
@@ -1655,6 +1666,7 @@ const closeTabsInternal = (
       identities,
       tabActing,
       tabRouteVia,
+      searches,
       tabGroups: nextTabGroups,
       pr: null,
       lastReviewRef: null,
@@ -1675,6 +1687,7 @@ const closeTabsInternal = (
     identities,
     tabActing,
     tabRouteVia,
+    searches,
     tabGroups: nextTabGroups,
     pr: next,
     lastReviewRef: next,
@@ -3473,7 +3486,7 @@ export const buildShortcutGateSnapshot = (
     activeModal:
       options.activeModalOverride !== undefined ? options.activeModalOverride : ui.activeModal,
     drawerOpen: ui.drawerOpen,
-    searchPanelOpen: ui.searchPanelOpen,
+    searchPanelOpen: selectSearchOpen(ui),
     lightboxOpen: ui.lightboxImage !== null,
     sessionsMenuOpen: ui.sessionsMenuOpen,
     prReady: options.prReady,
@@ -3826,8 +3839,21 @@ export const setGroupByDirectory = (groupByDirectory: boolean): void => {
   persistGlobal({ groupByDirectory });
 };
 
+/** `state`'s searches with the active tab's changed; the same ones when it has no search yet. */
+const patchSearch = (state: UiState, patch: Partial<SearchTab>): SearchTabs => {
+  const key = searchTabKey(state);
+  const search = selectSearch(state);
+  return key === null || search === null
+    ? state.searches
+    : { ...state.searches, [key]: { ...search, ...patch } };
+};
+
+/** The reader picks a mode: it is remembered, and replaces the one a prefill asked for. */
 export const setSearchMode = (searchMode: SearchMode): void => {
-  useUi.setState({ searchMode });
+  useUi.setState((state) => ({
+    searchMode,
+    searches: patchSearch(state, { modeOverride: null }),
+  }));
   persistGlobal({ searchMode });
 };
 
@@ -3873,27 +3899,59 @@ export const setOccurrence = (next: OccurrenceState | null): void => {
   useUi.setState({ occurrence: next });
 };
 
-export const openSearchSheet = (prefill: { query: string; path: string | null }): void => {
-  persistGlobal({ searchMode: "context" });
-  useUi.setState({
-    searchMode: "context",
-    searchPrefill: prefill,
-    searchPanelOpen: true,
+/**
+ * Opens the active tab's search, or refocuses it when open. A `prefill` replaces its query, path
+ * and mode, and searches the revision the view shows; without one, a reopened search is as it was.
+ */
+export const openSearch = (prefill?: {
+  query: string;
+  path: string | null;
+  mode: SearchMode;
+}): void => {
+  useUi.setState((state) => {
+    const key = searchTabKey(state);
+    if (key === null) return state;
+    const searchFocusNonce = state.searchFocusNonce + 1;
+    const search = selectSearch(state);
+    if (prefill === undefined && search?.open) return { searchFocusNonce };
+    const next: SearchTab = {
+      ...(search ?? searchFromView(state)),
+      open: true,
+      ...(prefill && {
+        query: prefill.query,
+        path: prefill.path,
+        modeOverride: prefill.mode,
+        scope: state.scope,
+        selected: null,
+      }),
+    };
+    return { searchFocusNonce, searches: { ...state.searches, [key]: next } };
   });
 };
+
+export const closeSearch = (): void =>
+  useUi.setState((state) =>
+    selectSearchOpen(state) ? { searches: patchSearch(state, { open: false }) } : state,
+  );
+
+export const toggleSearch = (): void => {
+  if (selectSearchOpen(useUi.getState())) closeSearch();
+  else openSearch();
+};
+
+/** Changes the active tab's search; does nothing before its first open. */
+export const updateSearch = (patch: Partial<Omit<SearchTab, "open">>): void =>
+  useUi.setState((state) => ({ searches: patchSearch(state, patch) }));
+
+export const openSearchSheet = (prefill: { query: string; path: string | null }): void =>
+  openSearch({ ...prefill, mode: "context" });
 
 /**
  * Opens the whole-tree search panel pre-filled with `/\bname\b/` (escaped)
  * across all files in the current scope ("Find uses", spec §4).
  */
-export const openFindUses = (name: string): void => {
-  persistGlobal({ searchMode: "repo" });
-  useUi.setState({
-    searchMode: "repo",
-    searchPrefill: { query: findUsesQuery(name), path: null },
-    searchPanelOpen: true,
-  });
-};
+export const openFindUses = (name: string): void =>
+  openSearch({ query: findUsesQuery(name), path: null, mode: "repo" });
 
 export const findCurrentStart = (
   state: UiState,
