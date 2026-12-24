@@ -18,6 +18,7 @@ import {
   openSearchSheet,
   openTab,
   setSearchMode,
+  setSearchToggles,
   showLanding,
   toggleSearch,
   updateSearch,
@@ -32,9 +33,10 @@ import {
   selectSearch,
   selectSearchMode,
   selectSearchOpen,
+  selectSearchToggles,
   type SearchTab,
 } from "./searchTabs.ts";
-import { readGlobal } from "./uiState.ts";
+import { NO_TOGGLES, readGlobal } from "./uiState.ts";
 
 const prA = fixtureRef;
 const prB = testRef(42);
@@ -140,7 +142,7 @@ describe("a tab's search", () => {
     expect(search()).toMatchObject({
       open: true,
       query: "needle",
-      path: "src/a.ts",
+      include: "./src/a.ts",
       selected: null,
     });
     expect(second).not.toBe(first);
@@ -193,18 +195,23 @@ describe("opening and closing", () => {
   it("the first open takes the view's revision and folder; later ones keep them", () => {
     useUi.setState({ scope: "c1oid", path: null, dir: "src/app" });
     openSearch();
-    expect(search()).toMatchObject({ scope: "c1oid", path: "src/app/", target: null });
+    expect(search()).toMatchObject({
+      scope: "c1oid",
+      include: "./src/app/",
+      exclude: "",
+      target: null,
+    });
     closeSearch();
     useUi.setState({ scope: "head", path: "lib/b.ts", dir: null });
     openSearch();
-    expect(search()).toMatchObject({ scope: "c1oid", path: "src/app/" });
+    expect(search()).toMatchObject({ scope: "c1oid", include: "./src/app/" });
   });
 
   it("in a commit tab the first open takes the commit's file, not the PR's", () => {
     useUi.setState({ path: "src/pr.ts" });
     openCommit("c1", { parent: "p1" });
     openSearch();
-    expect(search()).toMatchObject({ path: "src/a.ts", target: "c1^p1" });
+    expect(search()).toMatchObject({ include: "./src/a.ts", target: "c1^p1" });
   });
 
   it("stays open when a result or Blame opens", () => {
@@ -222,11 +229,53 @@ describe("opening and closing", () => {
 });
 
 describe("a prefill", () => {
-  it("replaces the query and path together, over the view's revision", () => {
+  it("replaces the query and filters together, over the view's revision", () => {
     openSearch();
-    updateSearch({ query: "old", path: "lib/", scope: "c1oid", selected: "r1" });
-    openSearch({ query: "new", path: null, mode: "repo" });
-    expect(search()).toMatchObject({ query: "new", path: null, scope: "head", selected: null });
+    updateSearch({
+      query: "old",
+      include: "lib/",
+      exclude: "dist",
+      scope: "c1oid",
+      selected: "r1",
+    });
+    openSearch({ query: "new", include: "", mode: "repo" });
+    expect(search()).toMatchObject({
+      query: "new",
+      include: "",
+      exclude: "",
+      scope: "head",
+      selected: null,
+    });
+  });
+
+  it("leaves Include empty rather than cut a path too long for it", () => {
+    const path = `${"a/".repeat(499)}b`;
+    openSearchSheet({ query: "x", path });
+    expect(search()!.include).toBe("");
+    openSearchSheet({ query: "x", path: path.slice(2) });
+    expect(search()!.include).toBe(`./${path.slice(2)}`);
+    // Escapes count: it is the pattern that has to fit.
+    openSearchSheet({ query: "x", path: "[".repeat(500) });
+    expect(search()!.include).toBe("");
+  });
+
+  it("turns this tab's options off without forgetting them, until the reader changes one", () => {
+    const on = { matchCase: true, wholeWord: true, regex: true };
+    setSearchToggles(on);
+    openFindUses("report");
+    expect(selectSearchToggles(useUi.getState())).toEqual(NO_TOGGLES);
+    expect(readGlobal().searchToggles).toEqual(on);
+    // Picking a mode isn't changing an option.
+    setSearchMode("diff");
+    expect(selectSearchToggles(useUi.getState())).toEqual(NO_TOGGLES);
+    openTab(prB);
+    openSearch();
+    expect(selectSearchToggles(useUi.getState())).toEqual(on);
+    openTab(prA);
+    setSearchToggles({ regex: true });
+    expect(selectSearchToggles(useUi.getState())).toEqual({ ...NO_TOGGLES, regex: true });
+    expect(search()?.toggleOverride).toBeNull();
+    expect(readGlobal().searchToggles).toEqual({ ...NO_TOGGLES, regex: true });
   });
 
   it("sets this tab's mode without remembering it, until the reader picks one", () => {

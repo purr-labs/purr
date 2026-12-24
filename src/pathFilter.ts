@@ -4,12 +4,13 @@
 
 import {
   MAX_PATH_ALTERNATIVES,
+  MAX_PATH_FILTER_LENGTH,
   pathPatternAlternatives,
   pathPatternProblem,
+  pathPatternProblemText,
   pathPatternSegments,
   splitPathPatterns,
   unescapePathPattern,
-  type PathPatternProblem,
 } from "@purr/search-query";
 import { SearchQueryError } from "./diffSearch.ts";
 
@@ -30,13 +31,6 @@ export interface PathFilter {
    */
   readonly literalPaths: readonly string[] | null;
 }
-
-const PROBLEMS: Record<PathPatternProblem["reason"], string> = {
-  "unclosed-brace": "{ is never closed",
-  "unclosed-bracket": "[ is never closed",
-  "trailing-backslash": "nothing follows the last backslash",
-  "outside-repository": "paths start at the repository root and can't use ..",
-};
 
 /** Escapes as Bun reads them: it takes `\n`, `\t`, `\r` and `\b` for control characters. */
 const bunEscapes = (text: string): string => text.replace(/\\([A-Za-z.])/g, "$1");
@@ -88,9 +82,7 @@ const readAlternative = (alternative: string): Reading | null => {
 const readPatterns = (raw: string | null): Reading[] => {
   if (raw === null) return [];
   const problem = pathPatternProblem(raw);
-  if (problem) {
-    throw new SearchQueryError(`invalid pattern ${problem.entry}: ${PROBLEMS[problem.reason]}`);
-  }
+  if (problem) throw new SearchQueryError(pathPatternProblemText(problem));
   const all: string[] = [];
   for (const entry of splitPathPatterns(raw)) {
     const alternatives = pathPatternAlternatives(entry);
@@ -113,12 +105,17 @@ const compile = (readings: readonly Reading[]): ((path: string) => boolean) => {
 /**
  * The files a search reads: those with a name `include` matches (every file when it is
  * blank) and none `exclude` does. Null when that is every file; throws
- * `SearchQueryError` for a malformed pattern.
+ * `SearchQueryError` for one that is too long, before reading either, or malformed.
  */
 export const parsePathFilter = (
   include: string | null,
   exclude: string | null,
 ): PathFilter | null => {
+  for (const [name, raw] of Object.entries({ include, exclude })) {
+    if (raw !== null && raw.length > MAX_PATH_FILTER_LENGTH) {
+      throw new SearchQueryError(`${name} must be at most ${MAX_PATH_FILTER_LENGTH} characters`);
+    }
+  }
   const including = readPatterns(include);
   const excluding = readPatterns(exclude);
   if (including.length === 0 && excluding.length === 0) return null;

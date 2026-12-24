@@ -9,6 +9,9 @@ export type PathPatternProblem = {
   reason: "unclosed-brace" | "unclosed-bracket" | "trailing-backslash" | "outside-repository";
 };
 
+/** The longest text search's files to include, or to exclude, take, in UTF-16 code units. */
+export const MAX_PATH_FILTER_LENGTH = 1000;
+
 /**
  * One piece of a pattern: an escaped character, a whole `[…]` class (a `]`
  * first in it is a member), an unclosed `[` with all that follows it, or any
@@ -139,6 +142,17 @@ export const pathPatternProblem = (raw: string): PathPatternProblem | null => {
   }
   return null;
 };
+
+const PROBLEM_TEXTS: Record<PathPatternProblem["reason"], string> = {
+  "unclosed-brace": "{ is never closed",
+  "unclosed-bracket": "[ is never closed",
+  "trailing-backslash": "nothing follows the last backslash",
+  "outside-repository": "paths start at the repository root and can't use ..",
+};
+
+/** What is wrong with a malformed entry, in words. */
+export const pathPatternProblemText = ({ entry, reason }: PathPatternProblem): string =>
+  `invalid pattern ${entry}: ${PROBLEM_TEXTS[reason]}`;
 
 /**
  * The one entry that means `path` and nothing beside it (a trailing `/` keeps

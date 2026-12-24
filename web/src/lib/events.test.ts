@@ -51,6 +51,7 @@ import {
   seedSession,
 } from "../test/fixtures.tsx";
 import type { RangeViewPayload, SessionPayload } from "@purr/api-types";
+import { plainQuery } from "@purr/search-query";
 import {
   usePurrEvents,
   COALESCE_WINDOW_MS,
@@ -1322,11 +1323,12 @@ describe("handleScopeBaselineChanged", () => {
     const client = newClient();
     seedSession(client, fixtureRef, makeSession());
     const search = searchKey(fixtureRef, "unbound", {
-      q: "term",
+      query: plainQuery("term"),
       mode: "diff",
       ctx: 3,
       scope: "head",
-      path: null,
+      include: "",
+      exclude: "",
       hideWhitespace: false,
     });
     client.setQueryData(search, makeSearchResponse([]));

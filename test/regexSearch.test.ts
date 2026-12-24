@@ -94,7 +94,7 @@ for (const [mode, fast] of [
     const { value: response, ticks } = await countingTicks(() =>
       runSearch(
         gitSources(base, head, root),
-        { q: SLOW, mode, ctx: null, path: null },
+        { q: SLOW, mode, ctx: null },
         undefined,
         service(t, 400),
       ),
@@ -114,7 +114,7 @@ void test("a regex search that finishes says nothing of a deadline", async (t) =
   const { root, base, head } = buildFixture(t);
   const response = await runSearch(
     gitSources(base, head, root),
-    { q: "/^a{3}$/", mode: "repo", ctx: null, path: null },
+    { q: "/^a{3}$/", mode: "repo", ctx: null },
     undefined,
     service(t, 5_000),
   );
@@ -132,7 +132,7 @@ void test("a plain-text search matches on the event loop, never in the worker", 
   };
   const response = await runSearch(
     gitSources(base, head, root),
-    { q: "aaa", mode: "repo", ctx: null, path: null },
+    { q: "aaa", mode: "repo", ctx: null },
     undefined,
     never,
   );
@@ -148,7 +148,7 @@ void test("an abandoned regex search stops at once with its signal's reason", as
   await assert.rejects(
     runSearch(
       gitSources(base, head, root),
-      { q: SLOW, mode: "repo", ctx: null, path: null },
+      { q: SLOW, mode: "repo", ctx: null },
       controller.signal,
       service(t, 60_000),
     ),
@@ -175,7 +175,7 @@ for (const [kind, q, files] of [
           return loaded;
         },
       },
-      { q, mode: "diff", ctx: null, path: null },
+      { q, mode: "diff", ctx: null },
       controller.signal,
       service(t, 60_000),
     );
@@ -196,7 +196,7 @@ void test("a repo search abandoned while its matches' files load stops with the 
         return {};
       },
     },
-    { q: "aaa", mode: "repo", ctx: null, path: null },
+    { q: "aaa", mode: "repo", ctx: null },
     controller.signal,
     service(t, 60_000),
   );
@@ -233,7 +233,7 @@ void test("the deadline stops a grep that has given the regex nothing to match y
   const started = Date.now();
   const response = await runSearch(
     gitSources(base, head, root),
-    { q: SLOW, mode: "repo", ctx: null, path: null },
+    { q: SLOW, mode: "repo", ctx: null },
     undefined,
     service(t, 300),
   );

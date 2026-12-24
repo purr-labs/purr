@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { CommitDetailPayload, HighlightPayload, SessionPayload } from "@purr/api-types";
+import { plainQuery } from "@purr/search-query";
 import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 
 import {
@@ -68,6 +69,15 @@ const type = (text: string): void => {
   fireEvent.change(input(), { target: { value: text } });
 };
 
+const includeField = (): HTMLInputElement =>
+  screen.getByRole<HTMLInputElement>("textbox", { name: "Files to include" });
+/** What Include holds; "" while the fields are hidden. */
+const includeText = (): string =>
+  screen.queryByRole<HTMLInputElement>("textbox", { name: "Files to include" })?.value ?? "";
+const typeInto = (field: HTMLInputElement, value: string): void => {
+  fireEvent.change(field, { target: { value } });
+};
+
 const settle = (): void => {
   act(() => {
     vi.advanceTimersByTime(300);
@@ -125,23 +135,22 @@ describe("SearchPanel", () => {
     renderPanel(session);
     const revTrigger = screen.getByRole("button", { name: /^Search revision/ });
     expect(revTrigger.textContent).toContain(scopeCrumbLabel(session, "c1oid"));
-    const pathTrigger = screen.getByRole("button", { name: /^Search path/ });
-    expect(pathTrigger.textContent).toContain("src/app/x.ts");
+    expect(includeText()).toBe("./src/app/x.ts");
   });
 
   it("folder view reads folder path, and root folder view reads All files without clear button (test 2)", () => {
     resetUi({ dir: "src/app", path: null });
     openSearch();
     renderPanel();
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("src/app/");
-    expect(screen.getByRole("button", { name: "Clear the folder: search all files" })).toBeTruthy();
+    expect(includeText()).toBe("./src/app/");
+    expect(screen.getByRole("button", { name: "All files" })).toBeTruthy();
 
     cleanup();
     resetUi({ dir: "", path: null });
     openSearch();
     renderPanel();
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("All files");
-    expect(screen.queryByRole("button", { name: "Clear the folder: search all files" })).toBeNull();
+    expect(includeText()).toBe("");
+    expect(screen.queryByRole("button", { name: "All files" })).toBeNull();
   });
 
   it("reopen with a surviving query after the view changed keeps scope and path and issues exactly ONE request (test 3)", () => {
@@ -179,12 +188,12 @@ describe("SearchPanel", () => {
     expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
       "add widget core",
     );
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("src/a.ts");
+    expect(includeText()).toBe("./src/a.ts");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const firstCall = (fetchMock.mock.calls as unknown[][])[0]!;
     const calledUrl = new URL(String(firstCall[0]), "http://localhost");
-    expect(calledUrl.searchParams.get("path")).toBe("src/a.ts");
+    expect(calledUrl.searchParams.get("include")).toBe("./src/a.ts");
     expect(calledUrl.searchParams.get("scope")).toBe("c1oid");
   });
 
@@ -200,11 +209,12 @@ describe("SearchPanel", () => {
     const client = renderPanel(session);
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "query",
+        query: plainQuery("query"),
         mode: "diff",
         ctx: 3,
         scope: "c1oid",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([
@@ -269,70 +279,15 @@ describe("SearchPanel", () => {
     expect(labels[0]).toBe("Since my review · otheroi");
   });
 
-  it("path menu lists ancestors then subfolders, top-level folders for root, and compressed chains (test 6)", () => {
-    // Part A: ancestors then subfolders
-    resetUi({ dir: "src/app", path: null });
-    openSearch();
-    const sessionA = makeSession({
-      headFiles: [
-        makeFile("src/app/x.ts"),
-        makeFile("src/app/deep/y.ts"),
-        makeFile("src/other/z.ts"),
-      ],
-    });
-    renderPanel(sessionA);
-
-    fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
-    let items = screen.getAllByRole("menuitem").map((i) => i.textContent?.trim());
-    expect(items).toEqual(["src/", "All files", "src/app/deep/"]);
-
-    // Part B: with no path, root lists top-level folders
-    cleanup();
-    resetUi({ dir: null, path: null });
-    openSearch();
-    renderPanel(sessionA);
-    fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
-    items = screen.getAllByRole("menuitem").map((i) => i.textContent?.trim());
-    expect(items).toEqual(["src/"]);
-
-    // Part C: compressed chain
-    cleanup();
-    const sessionB = makeSession({
-      headFiles: [makeFile("src/app/x.ts"), makeFile("src/app/y.ts")],
-    });
-    resetUi({ dir: null, path: null });
-    openSearch();
-    renderPanel(sessionB);
-    fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
-    items = screen.getAllByRole("menuitem").map((i) => i.textContent?.trim());
-    expect(items).toEqual(["src/app/"]);
-
-    // Choosing src/ ancestor from dir: "src/app"
-    cleanup();
-    resetUi({ dir: "src/app", path: null });
-    openSearch();
-    renderPanel(sessionB);
-    fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
-    const srcAncestor = screen.getByRole("menuitem", { name: "src/" });
-    fireEvent.click(srcAncestor);
-
-    // Reopen menu: now searchPath is "src/", menu lists All files and src/app/
-    fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
-    items = screen.getAllByRole("menuitem").map((i) => i.textContent?.trim());
-    expect(items).toEqual(["All files", "src/app/"]);
-  });
-
   it("'all files' clears the path (test 7)", () => {
     resetUi({ path: "src/app/x.ts" });
     openSearch();
     renderPanel();
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
-      "src/app/x.ts",
-    );
+    expect(includeText()).toBe("./src/app/x.ts");
 
-    fireEvent.click(screen.getByRole("button", { name: "Clear the folder: search all files" }));
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("All files");
-    expect(screen.queryByRole("button", { name: "Clear the folder: search all files" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "All files" }));
+    expect(includeText()).toBe("");
+    expect(screen.queryByRole("button", { name: "All files" })).toBeNull();
   });
 
   it("a query that can't run says why and sends no request", () => {
@@ -371,11 +326,12 @@ describe("SearchPanel", () => {
     // 1 match, diff mode, head, null path
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "test",
+        query: plainQuery("test"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([makeSearchResult({ path: "src/app/x.ts", text: "test match" })]),
@@ -401,11 +357,12 @@ describe("SearchPanel", () => {
     const client2 = renderPanel(session);
     client2.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "test",
+        query: plainQuery("test"),
         mode: "context",
         ctx: 3,
         scope: "c1oid",
-        path: "src/app/x.ts",
+        include: "./src/app/x.ts",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([
@@ -415,7 +372,7 @@ describe("SearchPanel", () => {
     );
     type("test");
     settle();
-    expect(screen.getByText("2 matches · + context ±3 · 1 · c1 · src/app/x.ts")).toBeTruthy();
+    expect(screen.getByText("2 matches · + context ±3 · 1 · c1 · ./src/app/x.ts")).toBeTruthy();
 
     // Truncated matches
     cleanup();
@@ -424,11 +381,12 @@ describe("SearchPanel", () => {
     const client3 = renderPanel(session);
     client3.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "test",
+        query: plainQuery("test"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([makeSearchResult()], { total: 812 }),
@@ -445,11 +403,12 @@ describe("SearchPanel", () => {
   it("says a search that ran out of time shows only what it found, results or none", () => {
     const key = (q: string) =>
       searchKey(fixtureRef, "unbound", {
-        q,
+        query: plainQuery(q),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       });
     resetUi({ scope: "head", path: null, searchMode: "diff" });
@@ -491,33 +450,36 @@ describe("SearchPanel", () => {
     const client = renderPanel(session);
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "nomatch",
+        query: plainQuery("nomatch"),
         mode: "diff",
         ctx: 3,
         scope: "c1oid",
-        path: "src/app/",
+        include: "./src/app/",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([]),
     );
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "nomatch",
+        query: plainQuery("nomatch"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: "src/app/",
+        include: "./src/app/",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([]),
     );
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "nomatch",
+        query: plainQuery("nomatch"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([]),
@@ -525,7 +487,7 @@ describe("SearchPanel", () => {
     type("nomatch");
     settle();
 
-    expect(screen.getByText("No matches · changed lines · 1 · c1 · src/app/")).toBeTruthy();
+    expect(screen.getByText("No matches · changed lines · 1 · c1 · ./src/app/")).toBeTruthy();
     const widenChanges = screen.getByRole("button", { name: "Search all changes" });
     const widenFiles = screen.getByRole("button", { name: "Search all files" });
     expect(widenChanges).toBeTruthy();
@@ -543,7 +505,7 @@ describe("SearchPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Search all files" }));
     settle();
     expect(screen.queryByRole("button", { name: "Search all files" })).toBeNull();
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("All files");
+    expect(includeText()).toBe("");
   });
 
   it("double-clicking a result calls jumpToSearchResult with the search scope (test 10)", () => {
@@ -561,11 +523,12 @@ describe("SearchPanel", () => {
 
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "widget",
+        query: plainQuery("widget"),
         mode: "diff",
         ctx: 3,
         scope: "c1oid",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([
@@ -632,11 +595,12 @@ describe("SearchPanel", () => {
     const client = renderPanel(session);
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "widget",
+        query: plainQuery("widget"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([
@@ -672,11 +636,12 @@ describe("SearchPanel", () => {
     const client = renderPanel(session);
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "x",
+        query: plainQuery("x"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([
@@ -716,11 +681,12 @@ describe("SearchPanel", () => {
     const client = renderPanel(session);
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "x",
+        query: plainQuery("x"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: "a.ts",
+        include: "./a.ts",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([
@@ -763,11 +729,12 @@ describe("SearchPanel", () => {
     const client = renderPanel(session);
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "x",
+        query: plainQuery("x"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: "a.ts",
+        include: "./a.ts",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([
@@ -799,11 +766,12 @@ describe("SearchPanel", () => {
     const client = renderPanel(session);
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "x",
+        query: plainQuery("x"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: "a.ts",
+        include: "./a.ts",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([
@@ -849,11 +817,12 @@ describe("SearchPanel", () => {
     const client = renderPanel(session);
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "nomatch",
+        query: plainQuery("nomatch"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: "a.ts",
+        include: "./a.ts",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([]),
@@ -906,25 +875,9 @@ describe("SearchPanel", () => {
       expect(help.querySelector("[data-button-icon]")?.textContent).toBe("?");
     });
 
-    it("Escape closes the path crumb menu before the panel and restores focus to trigger (item 3)", () => {
-      renderPanel();
-      const trigger = screen.getByRole("button", { name: /^Search path/ });
-      fireEvent.click(trigger);
-      expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(0);
-
-      fireEvent.keyDown(document, { key: "Escape" });
-      expect(screen.queryByRole("menuitem")).toBeNull();
-      expect(selectSearchOpen(useUi.getState())).toBe(true);
-      expect(screen.getByPlaceholderText("Search…")).toBeTruthy();
-      expect(document.activeElement).toBe(trigger);
-
-      fireEvent.keyDown(trigger, { key: "Escape" });
-      expect(selectSearchOpen(useUi.getState())).toBe(false);
-    });
-
     it("Tab inside an open crumb menu popup closes menu and focuses trigger (item 3)", () => {
       renderPanel();
-      const trigger = screen.getByRole("button", { name: /^Search path/ });
+      const trigger = screen.getByRole("button", { name: /^Search revision/ });
       fireEvent.click(trigger);
       const items = screen.getAllByRole("menuitem");
       expect(items.length).toBeGreaterThan(0);
@@ -966,11 +919,12 @@ describe("SearchPanel", () => {
     // Seed results for key A (head scope)
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "widget",
+        query: plainQuery("widget"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([
@@ -1035,11 +989,12 @@ describe("SearchPanel", () => {
     // Seed EMPTY results for key A (head scope)
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "nomatch",
+        query: plainQuery("nomatch"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([]),
@@ -1068,11 +1023,12 @@ describe("SearchPanel", () => {
     const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
     const client = renderPanel(session);
     const key = searchKey(fixtureRef, "unbound", {
-      q: "widget",
+      query: plainQuery("widget"),
       mode: "diff",
       ctx: 3,
       scope: "head",
-      path: null,
+      include: "",
+      exclude: "",
       hideWhitespace: false,
     });
     const response = makeSearchResponse([
@@ -1116,11 +1072,12 @@ describe("SearchPanel", () => {
     const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
     const client = renderPanel(session);
     const key = searchKey(fixtureRef, "unbound", {
-      q: "widget",
+      query: plainQuery("widget"),
       mode: "diff",
       ctx: 3,
       scope: "head",
-      path: null,
+      include: "",
+      exclude: "",
       hideWhitespace: false,
     });
     client.setQueryData(
@@ -1173,9 +1130,7 @@ describe("SearchPanel", () => {
       act(() => openSearchSheet({ query: "needle", path: "src/a.ts" }));
       const shown = (): void => {
         expect(input().value).toBe("needle");
-        expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
-          "src/a.ts",
-        );
+        expect(includeText()).toBe("./src/a.ts");
         expect(screen.getByRole("radio", { name: "+ Context" })).toHaveProperty(
           "ariaChecked",
           "true",
@@ -1190,7 +1145,7 @@ describe("SearchPanel", () => {
     },
   );
 
-  /** The searches requested, as `q/mode/path`. */
+  /** The searches requested, as `q/mode/include`. */
   const recordSearches = (): string[] => {
     const asked: string[] = [];
     vi.stubGlobal(
@@ -1198,7 +1153,7 @@ describe("SearchPanel", () => {
       vi.fn((url: string) => {
         const params = new URL(url, "http://localhost").searchParams;
         if (params.has("q")) {
-          asked.push(`${params.get("q")}/${params.get("mode")}/${params.get("path")}`);
+          asked.push(`${params.get("q")}/${params.get("mode")}/${params.get("include")}`);
         }
         return Promise.resolve(new Response(JSON.stringify(makeSearchResponse([]))));
       }),
@@ -1215,10 +1170,14 @@ describe("SearchPanel", () => {
     settle();
     type("needle ");
     settle();
-    expect(asked).toEqual(["old/diff/null", "needle/context/src/a.ts"]);
+    expect(asked).toEqual(["old/diff/null", "needle/context/./src/a.ts"]);
     type("needles");
     settle();
-    expect(asked).toEqual(["old/diff/null", "needle/context/src/a.ts", "needles/diff/src/a.ts"]);
+    expect(asked).toEqual([
+      "old/diff/null",
+      "needle/context/./src/a.ts",
+      "needles/diff/./src/a.ts",
+    ]);
   });
 
   it("each tab shows its own query, and never searches another tab's", () => {
@@ -1245,11 +1204,12 @@ describe("SearchPanel", () => {
     const client = renderPanel();
     client.setQueryData(
       searchKey(fixtureRef, "unbound", {
-        q: "same",
+        query: plainQuery("same"),
         mode: "diff",
         ctx: 3,
         scope: "head",
-        path: null,
+        include: "",
+        exclude: "",
         hideWhitespace: false,
       }),
       makeSearchResponse([makeSearchResult({ path: "a.ts", line: 1, text: "same in A" })]),
@@ -1264,7 +1224,7 @@ describe("SearchPanel", () => {
     client.setQueryData(sessionKey(testRef(42)), makeSession());
     act(() => {
       openTab(testRef(42));
-      openSearch({ query: "same", path: null, mode: "diff" });
+      openSearch({ query: "same", include: "", mode: "diff" });
     });
     settle();
     expect(input().value).toBe("same");
@@ -1300,15 +1260,14 @@ describe("SearchPanel", () => {
     const revItem = screen.getByRole("menuitem", { name: /commit one/ });
     fireEvent.click(revItem);
 
-    // Pick src/ in path menu
-    fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
-    const pathItem = screen.getByRole("menuitem", { name: /^src\// });
-    fireEvent.click(pathItem);
+    // Include src/
+    fireEvent.click(screen.getByRole("button", { name: "Files…" }));
+    typeInto(includeField(), "./src/");
 
     expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
       "commit one",
     );
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("src/");
+    expect(includeText()).toBe("./src/");
 
     // Close panel
     act(() => {
@@ -1329,7 +1288,7 @@ describe("SearchPanel", () => {
     expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
       "commit one",
     );
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("src/");
+    expect(includeText()).toBe("./src/");
   });
 
   it("a find hand-off searches the view's revision, not an earlier pick", () => {
@@ -1353,9 +1312,7 @@ describe("SearchPanel", () => {
     expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
       scopeCrumbLabel(session, "head"),
     );
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
-      "src/widget.ts",
-    );
+    expect(includeText()).toBe("./src/widget.ts");
   });
 
   it("first open still follows the view even if the view moved between mount and first open (b)", () => {
@@ -1387,9 +1344,7 @@ describe("SearchPanel", () => {
     expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
       "commit two",
     );
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
-      "src/moved.ts",
-    );
+    expect(includeText()).toBe("./src/moved.ts");
   });
 
   it("after a PR switch, opening follows the view again (c)", () => {
@@ -1423,13 +1378,13 @@ describe("SearchPanel", () => {
     // Pick c2oid and src/ on PR A
     fireEvent.click(screen.getByRole("button", { name: /^Search revision/ }));
     fireEvent.click(screen.getByRole("menuitem", { name: /commit A2/ }));
-    fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /^src\// }));
+    fireEvent.click(screen.getByRole("button", { name: "Files…" }));
+    typeInto(includeField(), "./src/");
 
     expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
       "commit A2",
     );
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("src/");
+    expect(includeText()).toBe("./src/");
 
     // Close panel
     act(() => {
@@ -1455,9 +1410,7 @@ describe("SearchPanel", () => {
     expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
       "commit B",
     );
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
-      "src/feature.ts",
-    );
+    expect(includeText()).toBe("./src/feature.ts");
   });
 
   describe("result line syntax highlighting and diff row marking", () => {
@@ -1489,11 +1442,12 @@ describe("SearchPanel", () => {
       const searchRevs = { left: "search-left-rev", right: "search-right-rev" };
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "val",
+          query: plainQuery("val"),
           mode: "context",
           ctx: 3,
           scope: "c1oid",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse(
@@ -1627,11 +1581,12 @@ describe("SearchPanel", () => {
       const client = renderPanel(makeSession({ headFiles: [makeFile("src/widget.ts")] }));
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "val",
+          query: plainQuery("val"),
           mode: "repo",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse([
@@ -1689,11 +1644,12 @@ describe("SearchPanel", () => {
 
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: String.raw`/\bSchedulerOptions\b/`,
+          query: plainQuery(String.raw`/\bSchedulerOptions\b/`),
           mode: "repo",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse([
@@ -1750,11 +1706,12 @@ describe("SearchPanel", () => {
 
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "renamed",
+          query: plainQuery("renamed"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse(
@@ -1829,11 +1786,12 @@ describe("SearchPanel", () => {
 
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "a < b",
+          query: plainQuery("a < b"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse(
@@ -1889,11 +1847,12 @@ describe("SearchPanel", () => {
 
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "item",
+          query: plainQuery("item"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse([
@@ -1979,11 +1938,12 @@ describe("SearchPanel", () => {
       const client = renderPanel(session);
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "plain",
+          query: plainQuery("plain"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse([
@@ -2053,11 +2013,12 @@ describe("SearchPanel", () => {
 
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "noblob",
+          query: plainQuery("noblob"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse(
@@ -2160,11 +2121,12 @@ describe("SearchPanel", () => {
 
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "hit",
+          query: plainQuery("hit"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse(
@@ -2225,11 +2187,12 @@ describe("SearchPanel", () => {
       requestedUrls.length = 0;
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "hit",
+          query: plainQuery("hit"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse(
@@ -2271,11 +2234,12 @@ describe("SearchPanel", () => {
       // 1. Switch query to "other" where src/visible.ts is absent (so its group unmounts).
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "other",
+          query: plainQuery("other"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse(
@@ -2300,11 +2264,12 @@ describe("SearchPanel", () => {
       requestedUrls.length = 0;
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "reappear",
+          query: plainQuery("reappear"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse(
@@ -2341,11 +2306,12 @@ describe("SearchPanel", () => {
       });
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "reappear",
+          query: plainQuery("reappear"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse(
@@ -2384,11 +2350,12 @@ describe("SearchPanel", () => {
       queryClient.setQueryData(sessionKey(fixtureRef), session);
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "shared",
+          query: plainQuery("shared"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse(
@@ -2521,11 +2488,12 @@ describe("SearchPanel", () => {
 
       client.setQueryData(
         searchKey(fixtureRef, "unbound", {
-          q: "const",
+          query: plainQuery("const"),
           mode: "diff",
           ctx: 3,
           scope: "head",
-          path: null,
+          include: "",
+          exclude: "",
           hideWhitespace: false,
         }),
         makeSearchResponse(
@@ -2606,11 +2574,12 @@ describe("SearchPanel", () => {
       { revs: { left: "p2", right: OID } },
     );
     const params = {
-      q: "widget",
+      query: plainQuery("widget"),
       mode: "repo" as const,
       ctx: 3,
       scope: "head",
-      path: null,
+      include: "",
+      exclude: "",
       hideWhitespace: false,
     };
     const highlight: HighlightPayload = {
@@ -2619,7 +2588,7 @@ describe("SearchPanel", () => {
       lines: ["", "", "", "", "", "", '<span class="hl-fn">widget</span>();'],
     };
 
-    it("with no PR open: searches the commit, lists its folders, groups by the commit's diff, highlights in its repository and opens hits in the commit or at it", () => {
+    it("with no PR open: searches the commit, groups by the commit's diff, highlights in its repository and opens hits in the commit or at it", () => {
       resetUi({
         pr: null,
         tabs: [],
@@ -2649,15 +2618,6 @@ describe("SearchPanel", () => {
 
       const revTrigger = screen.getByRole("button", { name: /^Search revision/ });
       expect(revTrigger.textContent).toContain("@c0ffee1");
-      fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
-      // The commit's own changed folders, not the PR's.
-      expect(
-        screen
-          .getAllByRole("menuitem")
-          .map((item) => item.textContent?.trim())
-          .toSorted(),
-      ).toEqual(["lib/", "src/app/"]);
-      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
 
       type("widget");
       settle();
@@ -2715,12 +2675,12 @@ describe("SearchPanel", () => {
         client.setQueryData(
           repoSearchKey(prReadScope(fixtureRef), "octo/purr", OID, "p2", {
             ...params,
-            path: "src/app/a.ts",
+            include: "./src/app/a.ts",
           }),
           repoResults,
         );
         client.setQueryData(
-          searchKey(fixtureRef, "unbound", { ...params, path: "src/app/a.ts" }),
+          searchKey(fixtureRef, "unbound", { ...params, include: "./src/app/a.ts" }),
           makeSearchResponse([
             makeSearchResult({ text: "from the PR", matchStart: 0, matchEnd: 4 }),
           ]),
@@ -2731,9 +2691,7 @@ describe("SearchPanel", () => {
         );
       });
       // The commit tab's own file is the default path, not the PR view's.
-      expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
-        "src/app/a.ts",
-      );
+      expect(includeText()).toBe("./src/app/a.ts");
       type("widget");
       settle();
       expect(screen.queryByText(/from the PR/)).toBeNull();
@@ -2745,9 +2703,7 @@ describe("SearchPanel", () => {
         useUi.setState({ activeCommit: null });
         openSearch();
       });
-      expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
-        "src/widget.ts",
-      );
+      expect(includeText()).toBe("./src/widget.ts");
     });
   });
 });

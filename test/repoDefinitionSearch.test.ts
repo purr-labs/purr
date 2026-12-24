@@ -357,12 +357,13 @@ void test("GET /api/repos/.../search searches a commit's diff, context and tree"
   assert.equal(stable.results[0]?.inDiff, false);
   assert.equal(stable.results[0]?.blob, blobOf(c1, "src/keep.ts"));
 
-  // 4. path: a file, a folder, and a path outside the matches.
-  assert.deepEqual(where(await run({ rev: c1, mode: "repo", q: "helper", path: "src/lib.ts" })), [
-    "src/lib.ts:1:repo",
-  ]);
-  assert.equal((await run({ rev: c1, mode: "repo", q: "helper", path: "src/" })).total, 3);
-  assert.equal((await run({ rev: c1, mode: "diff", q: "helper", path: "README.md" })).total, 0);
+  // 4. include and exclude: a file, a folder, and a file outside the matches.
+  assert.deepEqual(
+    where(await run({ rev: c1, mode: "repo", q: "helper", include: "./src/lib.ts" })),
+    ["src/lib.ts:1:repo"],
+  );
+  assert.equal((await run({ rev: c1, mode: "repo", q: "helper", include: "src/" })).total, 3);
+  assert.equal((await run({ rev: c1, mode: "diff", q: "helper", include: "README.md" })).total, 0);
 
   // 5. ws=hide: c1's README change is whitespace only, so it has no changed lines.
   assert.deepEqual(where(await run({ rev: c1, mode: "diff", q: "hello" })), [
@@ -404,7 +405,11 @@ void test("GET /api/repos/.../search searches a commit's diff, context and tree"
   assert.equal(await status({ rev: c1, mode: "diff", q: "/(/" }), 400, "invalid regex");
   assert.equal(await status({ rev: c1, mode: "everything", q: "x" }), 400, "bad mode");
   assert.equal(await status({ rev: c1, mode: "context", ctx: 99, q: "x" }), 400, "bad ctx");
-  assert.equal(await status({ rev: c1, mode: "repo", q: "x", path: "../x" }), 400, "bad path");
+  assert.equal(
+    await status({ rev: c1, mode: "repo", q: "x", include: "../x" }),
+    400,
+    "bad pattern",
+  );
   assert.equal(await status({ mode: "diff", q: "x" }), 400, "missing rev");
   assert.equal(await status({ rev: "f".repeat(40), mode: "diff", q: "x" }), 400, "unknown rev");
   assert.equal(await status({ rev: c1, mode: "diff", q: "x", parent: side }), 400, "bad parent");

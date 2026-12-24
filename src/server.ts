@@ -9275,12 +9275,7 @@ export const startServer = async ({
           ws: isWhitespaceHidden(url.searchParams.get("ws")),
           parent: url.searchParams.get("parent"),
         }),
-        {
-          q: url.searchParams.get("q"),
-          mode: url.searchParams.get("mode"),
-          ctx: url.searchParams.get("ctx"),
-          path: url.searchParams.get("path"),
-        },
+        diffSearch.searchOptionsOf(url.searchParams),
         signal,
       );
       rememberSearchBlobs(dir, response);
@@ -11244,12 +11239,7 @@ export const startServer = async ({
             scopeFor(session, scopes, "query.scope"),
             isWhitespaceHidden(url.searchParams.get("ws")),
           ),
-          {
-            q: url.searchParams.get("q"),
-            mode: url.searchParams.get("mode"),
-            ctx: url.searchParams.get("ctx"),
-            path: url.searchParams.get("path"),
-          },
+          diffSearch.searchOptionsOf(url.searchParams),
           opts?.signal,
         );
         rememberSearchBlobs(session.dir, response);

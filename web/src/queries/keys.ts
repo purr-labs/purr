@@ -15,6 +15,7 @@ import type {
   WhitespaceMode,
 } from "@purr/api-types";
 
+import { querySpecKey, type SearchQuerySpec } from "@purr/search-query";
 import { formatScope, HEAD_SCOPE, parseScope } from "../lib/scope.ts";
 import type { ReadScope } from "../lib/prRef.ts";
 import type { BlobRef } from "../lib/threadPlacement.ts";
@@ -31,11 +32,13 @@ export interface LineBeforeAsk {
 }
 
 export interface SearchParams {
-  q: string;
+  query: SearchQuerySpec;
   mode: SearchMode;
   ctx: number;
   scope: string;
-  path: string | null;
+  /** Files to include and exclude, as typed; "" for every file and none. */
+  include: string;
+  exclude: string;
   hideWhitespace: boolean;
 }
 
@@ -1476,11 +1479,12 @@ export const searchKey = (ref: PrLocated | string, snapshotId: string, p: Search
     typeof ref === "string" ? ref : prKey(ref),
     "search",
     snapshotId,
-    p.q,
+    querySpecKey(p.query),
     p.mode,
     p.mode === "context" ? p.ctx : null,
     p.scope,
-    p.path,
+    p.include,
+    p.exclude,
     p.mode === "repo" ? null : p.hideWhitespace,
   ] as const;
 
@@ -1519,10 +1523,11 @@ export const repoSearchKey = (
     "search",
     rev,
     repoParentParam(parent),
-    p.q,
+    querySpecKey(p.query),
     p.mode,
     p.mode === "context" ? p.ctx : null,
-    p.path,
+    p.include,
+    p.exclude,
     p.mode === "repo" ? null : p.hideWhitespace,
   ] as const;
 

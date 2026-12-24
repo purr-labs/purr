@@ -12,6 +12,7 @@ import {
   type MergeReadPayload,
   type PrRefPayload,
 } from "@purr/api-types";
+import { plainQuery } from "@purr/search-query";
 
 import {
   fixtureRef,
@@ -130,11 +131,12 @@ const makeMergeOp = (overrides?: Partial<MergeOperationView>): MergeOperationVie
 });
 
 const defaultSearchParams: SearchParams = {
-  q: "needle",
+  query: plainQuery("needle"),
   mode: "diff",
   ctx: 3,
   scope: "head",
-  path: null,
+  include: "",
+  exclude: "",
   hideWhitespace: false,
 };
 
@@ -648,7 +650,12 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       const r = renderHook(({ params }) => useSearch(params, true), {
         wrapper: createWrapper(queryClient),
         initialProps: {
-          params: { ...defaultSearchParams, q: "first", scope: "since:abc", path: "src/" },
+          params: {
+            ...defaultSearchParams,
+            query: plainQuery("first"),
+            scope: "since:abc",
+            include: "src/",
+          },
         },
       });
       await waitFor(() => expect(r.result.current.isSuccess).toBe(true));
@@ -659,12 +666,17 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         parent: "p2",
         q: "first",
         mode: "diff",
-        path: "src/",
+        include: "src/",
       });
       expect(urls.some((u) => u.includes("/api/pr/"))).toBe(false);
 
       r.rerender({
-        params: { ...defaultSearchParams, q: "second", scope: "since:abc", path: "src/" },
+        params: {
+          ...defaultSearchParams,
+          query: plainQuery("second"),
+          scope: "since:abc",
+          include: "src/",
+        },
       });
       await waitFor(() => expect(urls.some((u) => u.includes("q=second"))).toBe(true));
       expect(r.result.current.isPlaceholderData).toBe(true);

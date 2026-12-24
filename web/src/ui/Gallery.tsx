@@ -1,5 +1,15 @@
 import { useState, type ReactNode } from "react";
-import { Check, ChevronDown, Code, Eye, Search, Settings, Trash2, X } from "lucide-react";
+import {
+  CaseSensitive,
+  Check,
+  ChevronDown,
+  Code,
+  Eye,
+  Search,
+  Settings,
+  Trash2,
+  X,
+} from "lucide-react";
 import { css } from "styled-system/css";
 import { ButtonProgress } from "../components/Spinner.tsx";
 import { shortcutText } from "../lib/shortcuts.ts";
@@ -216,6 +226,15 @@ export function UiGallery(): ReactNode {
               <HStack gap="2">
                 <Toggle size="sm" pressed={toggled} onPressedChange={setToggled}>
                   Small
+                </Toggle>
+                <Toggle
+                  size="icon"
+                  variant="ghost"
+                  pressed={toggled}
+                  aria-label="Match case"
+                  onPressedChange={setToggled}
+                >
+                  <CaseSensitive size={14} aria-hidden="true" />
                 </Toggle>
                 <span className={pairClass}>
                   <Toggle size="sm" pressed={toggled} attached="left" onPressedChange={setToggled}>

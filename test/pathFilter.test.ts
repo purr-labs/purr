@@ -3,7 +3,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { literalPathPattern, pathPatternProblem, splitPathPatterns } from "@purr/search-query";
+import {
+  literalPathPattern,
+  MAX_PATH_FILTER_LENGTH,
+  pathPatternProblem,
+  splitPathPatterns,
+} from "@purr/search-query";
 import { parsePathFilter } from "../src/pathFilter.ts";
 import { SearchQueryError } from "../src/diffSearch.ts";
 
@@ -142,11 +147,21 @@ void test("reading a long malformed pattern takes linear time", () => {
 
 void test("a filter with more alternatives than can be matched quickly is refused", () => {
   assert.ok(parsePathFilter("{a,b}{c,d}{e,f}", null));
-  for (const many of ["{a,b}".repeat(60), "a,".repeat(5000), "{a,b}{c,d}{e,f},".repeat(200)]) {
+  for (const many of ["{a,b}".repeat(60), "{a,b}{c,d}{e,f}{g,h},".repeat(40)]) {
     assert.throws(() => parsePathFilter(many, null), /too many/);
   }
-  const deep = `${"{".repeat(50_000)}a${"}".repeat(50_000)}`;
+  const deep = `${"{".repeat(499)}a${"}".repeat(499)}`;
   assert.equal(parsePathFilter(deep, null)!.matches(["x/a"]), true);
+});
+
+void test("a filter longer than the limit is refused for that, before it is read", () => {
+  const longest = "a".repeat(MAX_PATH_FILTER_LENGTH);
+  assert.ok(parsePathFilter(longest, longest));
+  for (const long of [`${longest}a`, "{".repeat(MAX_PATH_FILTER_LENGTH + 1)]) {
+    assert.throws(() => parsePathFilter(long, null), /^Error: include must be at most 1000/);
+    // Even when the other one is malformed.
+    assert.throws(() => parsePathFilter("[", long), /^Error: exclude must be at most 1000/);
+  }
 });
 
 void test("empty and blank filters mean every file", () => {

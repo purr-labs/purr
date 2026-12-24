@@ -14,8 +14,10 @@ import { RegExpParser, type AST } from "@eslint-community/regexpp";
 export {
   literalPathPattern,
   MAX_PATH_ALTERNATIVES,
+  MAX_PATH_FILTER_LENGTH,
   pathPatternAlternatives,
   pathPatternProblem,
+  pathPatternProblemText,
   pathPatternSegments,
   splitPathPatterns,
   unescapePathPattern,

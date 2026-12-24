@@ -1,11 +1,14 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { plainQuery } from "@purr/search-query";
+import type { DiffResponse } from "@purr/api-types";
 import type { QueryClient } from "@tanstack/react-query";
 
 import * as changedSymbols from "./components/ChangedSymbolsMenu.tsx";
 import { disposeFindController, findController } from "./lib/findController.ts";
 import { selectSearch, selectSearchOpen } from "./lib/searchTabs.ts";
-import { searchKey } from "./queries/keys.ts";
+import { queryClient } from "./queryClient.ts";
+import { diffKey, searchKey } from "./queries/keys.ts";
 import {
   closeSearch,
   openRabbitHole,
@@ -27,16 +30,49 @@ import {
 const seedResults = (client: QueryClient): void => {
   client.setQueryData(
     searchKey(fixtureRef, "unbound", {
-      q: "needle",
+      query: plainQuery("needle"),
       mode: "diff",
       ctx: 3,
       scope: "head",
-      path: null,
+      include: "",
+      exclude: "",
       hideWhitespace: false,
     }),
     makeSearchResponse([makeSearchResult({ path: "a.ts", line: 1, text: "needle one" })]),
   );
 };
+
+/** The diff of a file that only adds `texts`. */
+const addedLines = (path: string, texts: readonly string[]): DiffResponse => ({
+  revs: { left: "base", right: "head" },
+  whitespaceOnly: false,
+  files: [
+    {
+      path,
+      displayPath: path,
+      oldPath: path,
+      oldBlob: "b",
+      newBlob: "h",
+      status: "modified",
+      binary: false,
+      additions: texts.length,
+      deletions: 0,
+      hunks: [
+        {
+          header: "",
+          oldStart: 0,
+          newStart: 1,
+          lines: texts.map((text, i) => ({
+            type: "add",
+            text,
+            oldNumber: null,
+            newNumber: i + 1,
+          })),
+        },
+      ],
+    },
+  ],
+});
 
 const input = (): HTMLInputElement => screen.getByPlaceholderText("Search…");
 const modeButton = (): HTMLElement => screen.getByRole("radio", { name: "+ Context" });
@@ -58,7 +94,7 @@ const bootWithResults = async (): Promise<void> => {
   act(() => {
     useUi.setState({ path: "a.ts", focusLine: "RIGHT:1", searchMode: "diff" });
     openSearch();
-    updateSearch({ query: "needle", path: null });
+    updateSearch({ query: "needle", include: "" });
   });
   await waitFor(() => expect(result()).not.toBeNull());
 };
@@ -238,6 +274,23 @@ describe("search and the app around it", () => {
     expect(button.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(button);
     expect(searchOpen()).toBe(false);
+  });
+
+  it("opens a result past the code find bar, which stays open and can't move the diff off it", async () => {
+    await bootWithResults();
+    const { scope, context, hideWhitespace } = useUi.getState();
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", scope, "a.ts", context, hideWhitespace),
+      addedLines("a.ts", ["needle one", "other"]),
+    );
+    act(() => codeFind().open("missing"));
+    act(() => codeFind().typed("other"));
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useUi.getState().focusLine).toBe("RIGHT:1");
+    await waitFor(() => expect(codeFind().getSnapshot().current?.line).toBe(2));
+    expect(codeFind().getSnapshot().open).toBe(true);
+    expect(codeFind().getSnapshot().reveal).toBeNull();
+    expect(useUi.getState().focusLine).toBe("RIGHT:1");
   });
 
   it("stays open in its tab while the reader visits another", async () => {
