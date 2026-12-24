@@ -206,6 +206,11 @@ with the merge box at the foot of it.
   changes what the diff shows while the conversation stays put. Commits a later
   force-push removed link out to GitHub rather than opening a diff that no
   longer exists.
+- Find text in the conversation with the find button at the top of its pane, or
+  "Find in conversation" in the Command Palette. It searches the description,
+  the comments and the timeline as you see them, collapsed parts included, and
+  `/like this/` is a regex. `Enter` and `⇧Enter` go to the next and previous
+  match, and `Esc` closes the bar. `⌘F` still finds in the code.
 - Each scope remembers where you left it: come back to a commit and it reopens
   the file — and the place in it — you were reading, in the panel you were
   reading it in.

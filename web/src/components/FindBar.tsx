@@ -1,10 +1,9 @@
 import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
-import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { css } from "styled-system/css";
-import { Button, IconButton } from "@/ui";
-import { matchesShortcut, useDocumentShortcuts, withShortcut } from "../lib/shortcuts.ts";
+import { Button } from "@/ui";
+import { useDocumentShortcuts } from "../lib/shortcuts.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
-import { Tooltip } from "./Tooltip.tsx";
+import { FindControls } from "./FindControls.tsx";
 import { queryProblem } from "@purr/search-query";
 import { FIND_CAP, indexOfCurrent } from "../lib/find.ts";
 import { queryProblemText } from "../lib/searchSheet.ts";
@@ -17,7 +16,6 @@ import {
   subscribeFindSurfaces,
 } from "../lib/findSources.ts";
 import { useUi } from "../store.ts";
-import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 const findBarClass = css({
   position: "absolute",
@@ -40,36 +38,7 @@ const findBarClass = css({
   gap: "2",
 });
 
-const findRowClass = css({
-  display: "flex",
-  alignItems: "center",
-  gap: "3",
-});
-
-const findInputClass = css({
-  background: "bg",
-  borderWidth: "1px",
-  borderStyle: "solid",
-  borderColor: "hairline",
-  borderRadius: "sm",
-  color: "text",
-  fontSize: "caption",
-  paddingBlock: "1.5",
-  paddingInline: "3",
-  outline: "[none]",
-  minWidth: "[140px]",
-  "&:focus": {
-    borderColor: "accent",
-  },
-});
-
-const findCountClass = css({
-  color: "text.muted",
-  fontSize: "caption",
-  whiteSpace: "nowrap",
-  paddingBlock: "0",
-  paddingInline: "2",
-});
+const STEP_SHORTCUTS = { next: "pr.findNext", prev: "pr.findPrev" } as const;
 
 export interface FindBarProps {
   panelId: string;
@@ -196,60 +165,24 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
         }
       }}
     >
-      <div className={findRowClass}>
-        <input
-          {...NO_AUTOCORRECT}
-          ref={inputRef}
-          aria-label="Find in pane"
-          placeholder="Find — /regex/ for a regex"
-          aria-invalid={problem !== null}
-          className={findInputClass}
-          value={draft}
-          onChange={(e) => controller.typed(e.target.value)}
-          onCompositionStart={() => controller.compositionStart()}
-          onCompositionEnd={(e) => controller.compositionEnd(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || composing) return;
-            if (matchesShortcut(e, "findBar.prev")) {
-              e.preventDefault();
-              controller.prev();
-            } else if (matchesShortcut(e, "findBar.next")) {
-              e.preventDefault();
-              controller.next();
-            }
-          }}
-        />
-        <span
-          role="status"
-          aria-live="polite"
-          className={findCountClass}
-          title={problemText?.sentence}
-        >
-          {countText()}
-        </span>
-        <Tooltip content={withShortcut("Previous match", "pr.findPrev")}>
-          <IconButton
-            variant="ghost"
-            aria-label="Previous match"
-            icon={<ChevronUp size={16} />}
-            onClick={() => controller.prev()}
-          />
-        </Tooltip>
-        <Tooltip content={withShortcut("Next match", "pr.findNext")}>
-          <IconButton
-            variant="ghost"
-            aria-label="Next match"
-            icon={<ChevronDown size={16} />}
-            onClick={() => controller.next()}
-          />
-        </Tooltip>
-        <IconButton
-          variant="ghost"
-          aria-label="Close find"
-          icon={<X size={16} />}
-          onClick={() => controller.close()}
-        />
-      </div>
+      <FindControls
+        inputRef={inputRef}
+        input={{
+          "aria-label": "Find in pane",
+          "aria-invalid": problem !== null,
+          value: draft,
+          onChange: (e) => controller.typed(e.target.value),
+          onCompositionStart: () => controller.compositionStart(),
+          onCompositionEnd: (e) => controller.compositionEnd(e.currentTarget.value),
+        }}
+        composing={composing}
+        count={countText()}
+        countTitle={problemText?.sentence}
+        stepShortcuts={STEP_SHORTCUTS}
+        onNext={() => controller.next()}
+        onPrev={() => controller.prev()}
+        onClose={() => controller.close()}
+      />
       {query && canSearchWholeFile ? (
         <Button variant="quiet" size="sm" onClick={() => controller.searchWholeFile()}>
           Search whole file…

@@ -322,6 +322,17 @@ describe("conversation find", () => {
     expect(reveal).not.toHaveBeenCalled();
   });
 
+  it("has no answer once detached, also after one with no matches", async () => {
+    const detach = find.attach(makeRoot(item("a", "<p>limit</p>")), reveal);
+    find.open();
+    find.typed("retry");
+    expect(find.getSnapshot().answered).toBeNull();
+    await settle();
+    expect(find.getSnapshot()).toMatchObject({ answered: "retry", matches: [] });
+    detach();
+    expect(find.getSnapshot().answered).toBeNull();
+  });
+
   it("goes to the match of a query typed before the pane was there", async () => {
     find.open();
     find.typed("retry");
