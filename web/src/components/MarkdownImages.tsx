@@ -156,11 +156,10 @@ export const useHeldNotices = (
 
 /**
  * Recovery for a block's failed images, owning the images in `containerRef` (all but those of a
- * block nested in it). A failed image is asked for once more, then loads again once before it
- * shows as failed. A re-mint under the same binding answers the same URL (signing is
+ * block nested in it). A failed image loads again when `retryImage`, which alone counts how
+ * often, says a fresh mint is coming; else it shows as failed. A re-mint under the same binding answers the same URL (signing is
  * deterministic), so the HTML doesn't change: the image loads again in a new element (an
- * unchanged source asks the browser for nothing). The mark rides on the element and lives as
- * long as this HTML; new HTML (a new binding's sources) starts over.
+ * unchanged source asks the browser for nothing).
  */
 export const useImageRecovery = (
   containerRef: RefObject<HTMLElement | null>,
@@ -189,12 +188,8 @@ export const useImageRecovery = (
         return;
       }
       const src = target.getAttribute("src") ?? "";
-      if (!target.dataset.reloaded && latest.current.retryImage(src)) {
-        const again = target.cloneNode(false);
-        if (again instanceof HTMLImageElement) {
-          again.dataset.reloaded = "true";
-          target.replaceWith(again);
-        }
+      if (latest.current.retryImage(src)) {
+        target.replaceWith(target.cloneNode(false));
         return;
       }
       if (target.dataset.hasError) return;

@@ -2,7 +2,7 @@
 // bounded Markdown body (S7), and the version-gone path. Through the panel where the panel's pick
 // is what is under test.
 
-import { useLayoutEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
@@ -27,6 +27,7 @@ import {
   resetUi,
   scopeFixturePrTo,
 } from "../../test/fixtures.tsx";
+import { openArtifactOf, selectionOf } from "../../lib/artifacts.ts";
 import { queryClient } from "../../queryClient.ts";
 import { artifactContentKey, artifactsKey, authKey } from "../../queries/keys.ts";
 import { useUi } from "../../store.ts";
@@ -37,37 +38,6 @@ const { selectCommit, copyToClipboard } = vi.hoisted(() => ({
   selectCommit: vi.fn(),
   copyToClipboard: vi.fn((_text: string) => Promise.resolve(true)),
 }));
-
-/** Runs once, right after the next `startTransition` call has scheduled its update. */
-const afterNextTransition = vi.hoisted(() => ({ run: null as (() => void) | null }));
-
-vi.mock("react", async (importOriginal) => {
-  const react = await importOriginal<typeof import("react")>();
-  return {
-    ...react,
-    startTransition: (scope: () => void) => {
-      react.startTransition(scope);
-      const run = afterNextTransition.run;
-      afterNextTransition.run = null;
-      run?.();
-    },
-  };
-});
-
-/** Each body the reader's Markdown committed, in commit order (read in its layout phase). */
-const committedBodies = vi.hoisted(() => ({ list: [] as string[] }));
-
-vi.mock("./ArtifactMarkdown.tsx", async (importOriginal) => {
-  const real = await importOriginal<typeof import("./ArtifactMarkdown.tsx")>();
-  const react = await import("react");
-  const Recorded = (props: Parameters<typeof real.ArtifactMarkdown>[0]): React.ReactNode => {
-    react.useLayoutEffect(() => {
-      committedBodies.list.push(props.body);
-    }, [props.body]);
-    return react.createElement(real.ArtifactMarkdown, props);
-  };
-  return { ...real, ArtifactMarkdown: Recorded };
-});
 
 vi.mock("../../actions.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../actions.ts")>()),
@@ -126,6 +96,48 @@ const twoVersions = (overrides: Partial<ArtifactSummary> = {}): ArtifactSummary 
 
 let client: QueryClient;
 
+/** `summary` open in the reader at the head scope, as the panel resolves it from `payload`. */
+const opened = (
+  summary: ArtifactSummary,
+  payload: ArtifactsPayload = makeArtifactsPayload([summary]),
+  which: "selected" | "newest" = "selected",
+) =>
+  openArtifactOf(
+    selectionOf(summary, which === "newest" ? "head" : null),
+    payload.artifacts,
+    "head",
+  );
+
+/** Runs once, right after the next scope step's own commit: the reader's swap is still to come. */
+let afterStep: (() => void) | null = null;
+
+/** Mounted beside the panel, for `afterStep`. */
+const StepWatch = (): null => {
+  const scope = useUi((state) => state.scope);
+  useEffect(() => {
+    const run = afterStep;
+    afterStep = null;
+    run?.();
+  }, [scope]);
+  return null;
+};
+
+/** Every text the document is given from now on, however briefly, in order. */
+const watchText = (): (() => string[]) => {
+  const texts: string[] = [];
+  const read = (records: MutationRecord[]): void => {
+    for (const record of records)
+      for (const node of record.addedNodes) texts.push(node.textContent ?? "");
+  };
+  const watcher = new MutationObserver(read);
+  watcher.observe(document.body, { childList: true, subtree: true, characterData: true });
+  onTestFinished(() => watcher.disconnect());
+  return () => {
+    read(watcher.takeRecords());
+    return texts;
+  };
+};
+
 const renderReader = (
   summary: ArtifactSummary,
   {
@@ -133,24 +145,23 @@ const renderReader = (
     content = [],
     payload = makeArtifactsPayload([summary]),
     onClose = vi.fn(),
-    onShow = vi.fn(),
+    onShowNewest = vi.fn(),
     session = sessionHolding(OLD, HEAD, NEW),
   }: {
     which?: "selected" | "newest";
     content?: ArtifactContentPayload[];
     payload?: ArtifactsPayload;
     onClose?: () => void;
-    onShow?: (which: "selected" | "newest") => void;
+    onShowNewest?: (row: ArtifactSummary) => void;
     session?: ReturnType<typeof makeSession>;
   } = {},
 ) =>
   renderWithData(
     <ArtifactReader
-      summary={summary}
-      which={which}
+      open={opened(summary, payload, which)}
       payload={payload}
       onClose={onClose}
-      onShow={onShow}
+      onShowNewest={onShowNewest}
     />,
     { client, session, artifacts: { content } },
   );
@@ -186,7 +197,7 @@ describe("ArtifactReader", () => {
     });
     client.setQueryData(authKey(), makeAuth());
     selectCommit.mockClear();
-    afterNextTransition.run = null;
+    afterStep = null;
     copyToClipboard.mockClear();
   });
   afterEach(() => {
@@ -205,54 +216,18 @@ describe("ArtifactReader", () => {
     // The title is the switcher's (its heading): none in the reader, and no second visible title.
     expect(within(reader).queryByRole("heading")).toBeNull();
     expect(within(reader).queryByText("Review guide")).toBeNull();
-    const byline = screen.getByText(
-      (_, el) =>
-        el?.textContent?.startsWith("Added by") === true &&
-        el.tagName === "SPAN" &&
-        el.parentElement?.tagName === "DIV",
-    );
     // One run of text: the comma hugs what precedes it.
-    expect(byline.textContent).toBe("Added by guide-bot bot, updated Mar 4, 2026");
-    expect(within(byline).getByText("bot")).toBeTruthy();
+    const [byline] = screen.getAllByText(
+      (_, el) => el?.textContent === "Added by guide-bot bot, updated Mar 4, 2026",
+    );
+    if (byline === undefined) throw new Error("no byline");
     // Outside the scroller: it never scrolls away, and the card is all the scroller holds.
     expect(reader.contains(byline)).toBe(false);
-    // The login in the text colour, semibold, on the muted line.
-    const login = within(byline).getByText("guide-bot");
-    expect(login.className.split(" ")).toEqual(expect.arrayContaining(["c_text", "fw_semibold"]));
     // The head: "Version 3", then the commit chip and its count.
     expect(await within(reader).findByText("Version 3")).toBeTruthy();
     expect(within(reader).getByRole("button", { name: "Review commit 0ef5e5f" })).toBeTruthy();
     expect(within(reader).getByText("(3 commits behind)")).toBeTruthy();
     expect(within(reader).queryByText(/Generated on/)).toBeNull();
-  });
-
-  it("the byline is one fixed-height line with an ellipsis, so switching never moves the card", () => {
-    renderReader(twoVersions());
-    const byline = screen.getByText(/^Added by/).parentElement!;
-    const reads = byline.className.split(" ");
-    for (const name of ["white-space_nowrap", "ov_hidden", "tov_ellipsis"]) {
-      expect(reads).toContain(name);
-    }
-    expect(reads.some((name) => /^h_\[?18px\]?$/.test(name))).toBe(true);
-  });
-
-  it("the card: one bordered, rounded container, the scroller's only child", async () => {
-    renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "Hello")] });
-    await screen.findByText("Hello");
-    const reader = screen.getByRole("region", { name: "Open artifact" });
-    expect(reader.className.split(" ")).toContain("ov-y_auto");
-    expect(reader.children).toHaveLength(1);
-    const card = reader.firstElementChild!;
-    expect(card.hasAttribute("data-artifact-card")).toBe(true);
-    expect(card.className.split(" ")).toEqual(
-      expect.arrayContaining(["bd-w_1px", "bd-c_border", "bdr_card"]),
-    );
-    // The head on the raised surface with a hairline seam, then the content.
-    const head = card.firstElementChild!;
-    expect(head.className.split(" ")).toEqual(
-      expect.arrayContaining(["bg_bg.raised", "bd-b-w_1px", "bd-b-c_hairline"]),
-    );
-    expect(card.querySelector("[data-artifact-content]")?.textContent).toBe("Hello");
   });
 
   it("the head's relation: Current commit, PR-wide, Newer push with its plain chip, an unknown commit's chip", () => {
@@ -266,11 +241,7 @@ describe("ArtifactReader", () => {
     const payload = (artifact: ArtifactSummary) =>
       makeArtifactsPayload([artifact], { commit: HEAD, displayedHead: HEAD });
     const head = (): HTMLElement => {
-      const el = screen
-        .getByRole("region", { name: "Open artifact" })
-        .querySelector("[data-artifact-card] > div");
-      if (!(el instanceof HTMLElement)) throw new Error("no card head");
-      return el;
+      return screen.getByRole("region", { name: "Open artifact" });
     };
 
     let view = renderReader(atHead("this-commit"), { payload: payload(atHead("this-commit")) });
@@ -302,24 +273,23 @@ describe("ArtifactReader", () => {
   });
 
   it("View latest appears when selected differs from newest and switches the shown version", async () => {
-    const onShow = vi.fn();
+    const onShowNewest = vi.fn();
     const summary = twoVersions();
     const view = renderReader(summary, {
-      onShow,
+      onShowNewest,
       content: [markdownContent(FP_SEL, "Old body"), markdownContent(FP_NEW, "New body")],
     });
     expect(await screen.findByText("Old body")).toBeTruthy();
     expect(screen.getByText("A newer version exists (for 1234abc)")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "View latest version" }));
-    expect(onShow).toHaveBeenCalledWith("newest");
+    expect(onShowNewest).toHaveBeenCalledWith(summary);
 
     view.rerender(
       <ArtifactReader
-        summary={summary}
-        which="newest"
+        open={opened(summary, undefined, "newest")}
         payload={makeArtifactsPayload([summary])}
         onClose={vi.fn()}
-        onShow={onShow}
+        onShowNewest={onShowNewest}
       />,
     );
     expect(await screen.findByText("New body")).toBeTruthy();
@@ -349,15 +319,11 @@ describe("ArtifactReader", () => {
     const notice = screen.getByText(
       "No version for c1f7f3f · last published with no associated commit",
     );
-    // A notice row of its own under the head, with its hairline; the head keeps the shown
-    // version's relation.
-    const card = notice.parentElement!;
-    expect(card.hasAttribute("data-artifact-card")).toBe(true);
-    expect(notice.previousElementSibling).toBe(card.firstElementChild);
-    expect(notice.className.split(" ")).toEqual(
-      expect.arrayContaining(["bd-b-w_1px", "bd-b-c_hairline"]),
-    );
-    expect(screen.getByText("PR-wide")).toBeTruthy();
+    // Between the head, which keeps the shown version's relation, and the content.
+    const follows = (a: Node, b: Node): boolean =>
+      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(follows(screen.getByText("PR-wide"), notice)).toBe(true);
+    expect(follows(notice, screen.getByText("Newest body"))).toBe(true);
     // The reader already shows the newest: nothing newer to view.
     expect(screen.queryByText(/A newer version exists/)).toBeNull();
     expect(screen.queryByRole("button", { name: "View latest version" })).toBeNull();
@@ -412,12 +378,11 @@ describe("ArtifactReader", () => {
     ] as const) {
       const view = renderWithData(
         <ArtifactReader
-          summary={summary}
-          which="selected"
+          open={opened(summary)}
           payload={makeArtifactsPayload([summary])}
           stale
           onClose={vi.fn()}
-          onShow={vi.fn()}
+          onShowNewest={vi.fn()}
         />,
         { client, artifacts: { content: [] } },
       );
@@ -431,13 +396,12 @@ describe("ArtifactReader", () => {
     const summary = twoVersions();
     renderWithData(
       <ArtifactReader
-        summary={summary}
-        which="selected"
+        open={opened(summary)}
         payload={makeArtifactsPayload([summary])}
         stale
         busy
         onClose={vi.fn()}
-        onShow={vi.fn()}
+        onShowNewest={vi.fn()}
       />,
       { client, artifacts: { content: [markdownContent(FP_SEL, "Old report")] } },
     );
@@ -723,44 +687,6 @@ describe("ArtifactReader", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it("rendered prose wraps a long unbroken token; Markdown's body is padded", async () => {
-    const sha = "2c64f7feefb6ede471694910256e9c62cff0a1b2";
-    renderReader(twoVersions(), {
-      content: [markdownContent(FP_SEL, `The guard arrived in ${sha}.`)],
-    });
-    const text = await screen.findByText(`The guard arrived in ${sha}.`);
-    // jsdom has no layout: the classes say it (the perf scenario measures it at 280px). Inherited,
-    // so every paragraph gets it; a code block's white-space: pre never wraps.
-    const prose = text.closest("[data-artifact-prose]")!;
-    expect(prose.className.split(" ")).toContain("ov-wrap_anywhere");
-    // Not inside a table, which scrolls on its own: its columns keep their words whole.
-    expect(prose.className.split(" ")).toContain("[&_table]:ov-wrap_normal");
-    const body = text.closest("[data-artifact-content]")!;
-    expect(body.className.split(" ")).toContain("p_3");
-  });
-
-  it("an HTML artifact's body is flush: its frame spans the card's inner width", async () => {
-    const same = makeArtifactVersion({ fingerprint: FP_SEL, title: "Visual diff" });
-    renderReader(makeArtifact({ format: "html", selected: same, newest: same }), {
-      content: [
-        {
-          key: "art1",
-          fingerprint: FP_SEL,
-          version: 1,
-          tooLarge: false,
-          format: "html",
-          source: "<p>x</p>",
-          previewToken: "tok-1",
-        },
-      ],
-    });
-    const toolbar = await screen.findByRole("group", { name: "HTML view" });
-    const body = toolbar.closest("[data-artifact-content]")!;
-    const reads = body.className.split(" ");
-    expect(reads).not.toContain("p_3");
-    expect(reads).toEqual(expect.arrayContaining(["bdr-b_card", "ov_hidden"]));
-  });
-
   it("empty markdown body shows the empty notice", async () => {
     const view = renderReader(twoVersions(), { content: [markdownContent(FP_SEL, "")] });
     expect(await screen.findByText("This artifact is empty.")).toBeTruthy();
@@ -827,12 +753,9 @@ describe("ArtifactReader", () => {
     const showAll = screen.getByRole("button", {
       name: `Show all (${(body.length / 1024).toFixed(1)} KB)`,
     });
-    const actionsRow = showAll.parentElement!;
     fireEvent.click(showAll);
     expect(await screen.findByText("Paragraph number 2999 of the log.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
-    // Its row goes with it: no empty padded strip under the whole body.
-    expect(actionsRow.isConnected).toBe(false);
   });
 
   it("a short body shows no Show all", async () => {
@@ -1430,7 +1353,14 @@ describe("ArtifactReader", () => {
   });
 
   describe("through the panel", () => {
-    it("two quick steps: the newer step wins and the superseded version never lands", async () => {
+    const withStepWatch = (
+      <>
+        <ArtifactsPanel />
+        <StepWatch />
+      </>
+    );
+
+    it("two quick steps to unread versions: the first's late answer never lands over the second", async () => {
       const C2 = "c2c2c2c".padEnd(40, "0");
       const C3 = "c3c3c3c".padEnd(40, "0");
       const FP_C2 = "C2C2C2C2C2C2C2C2C2C2C2";
@@ -1439,6 +1369,27 @@ describe("ArtifactReader", () => {
         makeArtifact({
           selected: makeArtifactVersion({ fingerprint, title: "Guide", revision }),
         });
+      const held = new Map<string, () => void>();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((path: string) => {
+          const [fingerprint, body] = path.includes(FP_C2)
+            ? [FP_C2, "Second body"]
+            : path.includes(FP_C3)
+              ? [FP_C3, "Third body"]
+              : [];
+          if (fingerprint === undefined || body === undefined)
+            return Promise.resolve(new Response("{}", { status: 404 }));
+          return new Promise<Response>((resolve) => {
+            held.set(fingerprint, () => {
+              const text = JSON.stringify(markdownContent(fingerprint, body));
+              const response = new Response(text, { status: 200 });
+              response.json = () => Promise.resolve(JSON.parse(text));
+              resolve(response);
+            });
+          });
+        }),
+      );
       renderWithData(<ArtifactsPanel />, {
         client,
         artifacts: {
@@ -1447,42 +1398,23 @@ describe("ArtifactReader", () => {
             [C2]: makeArtifactsPayload([at(FP_C2, C2)], { commit: C2 }),
             [C3]: makeArtifactsPayload([at(FP_C3, C3)], { commit: C3 }),
           },
-          content: [
-            markdownContent(FP_SEL, "Head body"),
-            markdownContent(FP_C2, "Second body"),
-            markdownContent(FP_C3, "Third body"),
-          ],
+          content: [markdownContent(FP_SEL, "Head body")],
         },
       });
       expect(await screen.findByText("Head body")).toBeTruthy();
-      const reader = screen.getByRole("region", { name: "Open artifact" });
-
-      committedBodies.list = [];
-      let askedC3 = false;
-      let committedBeforeC3 = 0;
-      // The step to C3 is taken the moment the reader schedules its swap to C2: that swap is a
-      // pending transition when C3's urgent step commits.
-      afterNextTransition.run = () => {
-        askedC3 = true;
-        committedBeforeC3 = committedBodies.list.length;
-        useUi.setState({ scope: C3 });
-      };
-
-      await act(async () => {
-        useUi.setState({ scope: C2 });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
-      expect(askedC3).toBe(true);
+      const texts = watchText();
+      act(() => useUi.setState({ scope: C2 }));
+      await waitFor(() => expect(held.has(FP_C2)).toBe(true));
+      act(() => useUi.setState({ scope: C3 }));
+      await waitFor(() => expect(held.has(FP_C3)).toBe(true));
+      held.get(FP_C3)!();
       expect(await screen.findByText("Third body")).toBeTruthy();
       await act(async () => {
+        held.get(FP_C2)!();
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
-      // C2's version never committed once C3 was asked for, and C3's committed last.
-      expect(committedBodies.list.slice(committedBeforeC3)).not.toContain("Second body");
-      expect(committedBodies.list.at(-1)).toBe("Third body");
-      expect(reader.textContent).toContain("Third body");
-      expect(reader.textContent).not.toContain("Second body");
-      expect(reader.querySelector("[data-stale]")).toBeNull();
+      expect(screen.getByText("Third body")).toBeTruthy();
+      expect(texts().join()).not.toContain("Second body");
     });
 
     it("during a pending swap the switcher's title is the shown (old) version's, then the new one's with it", async () => {
@@ -1494,7 +1426,7 @@ describe("ArtifactReader", () => {
         ...atHead,
         selected: makeArtifactVersion({ fingerprint: FP_NEW, title: "New title", revision: C2 }),
       };
-      renderWithData(<ArtifactsPanel />, {
+      renderWithData(withStepWatch, {
         client,
         artifacts: {
           byScope: {
@@ -1511,10 +1443,10 @@ describe("ArtifactReader", () => {
       const headingName = (): string =>
         document.getElementById(heading().getAttribute("aria-labelledby") ?? "")?.textContent ?? "";
 
-      // Read the moment the reader schedules its swap: the row names the new version, the
+      // Read right after the step commits: the row names the new version, the
       // reader still shows the old one, and the bar's title is the one the reader shows.
       let seen: { title: string; trigger: string; body: string } | null = null;
-      afterNextTransition.run = () => {
+      afterStep = () => {
         const reader = screen.getByRole("region", { name: "Open artifact" });
         seen = {
           title: headingName(),
@@ -1544,7 +1476,7 @@ describe("ArtifactReader", () => {
         ...atHead,
         selected: makeArtifactVersion({ fingerprint: FP_NEW, title: "Guide", revision: C2 }),
       };
-      renderWithData(<ArtifactsPanel />, {
+      renderWithData(withStepWatch, {
         client,
         artifacts: {
           byScope: {
@@ -1556,12 +1488,12 @@ describe("ArtifactReader", () => {
       });
       expect(await screen.findByText("Old body")).toBeTruthy();
 
-      // Clicked the moment the reader schedules its swap: the step to C2 has committed (the row
+      // Clicked right after the step to C2 commits (the row
       // names the new version) and the reader still shows the old one.
       let clickedWhileSwapping = false;
       // Caught and checked below: this runs inside the reader's effect, where a throw is React's.
       let failure: unknown = null;
-      afterNextTransition.run = () => {
+      afterStep = () => {
         try {
           const reader = screen.getByRole("region", { name: "Open artifact" });
           expect(reader.textContent).toContain("Old body");

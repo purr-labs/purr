@@ -463,13 +463,12 @@ describe("ImageCompareView", () => {
   it("a source whose promised fresh one never came fails on its next error instead of spinning", () => {
     resetUi({ booted: true, pr: fixtureRef });
     // Refused at first, then a re-mint is promised on Retry, which never changes the source.
-    const onImageError = vi.fn((_src: string) => onImageError.mock.calls.length > 1);
+    const onImageError = vi.fn((_src: string) => onImageError.mock.calls.length === 2);
     render(<ImageCompareView aria-label="Compare" {...sides} onImageError={onImageError} />);
     fireEvent.error(screen.getByAltText("old"));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onImageError).toHaveBeenCalledTimes(2);
     fireEvent.error(screen.getByAltText("old"));
-    expect(onImageError).toHaveBeenCalledTimes(2);
     const pane = screen.getByAltText("old").parentElement!;
     expect(within(pane).getByText("Failed to load image")).toBeTruthy();
     expect(within(pane).queryByText("Loading image…")).toBeNull();
@@ -514,7 +513,8 @@ describe("ImageCompareView", () => {
     (alt) => {
       resetUi({ booted: true, pr: fixtureRef });
       // A re-mint under the same binding answers the same URL: the source never changes.
-      const onImageError = vi.fn((_src: string) => true);
+      // Its owner allows each image one (`useMintedRender`).
+      const onImageError = vi.fn((_src: string) => onImageError.mock.calls.length === 1);
       render(<ImageCompareView aria-label="Compare" {...sides} onImageError={onImageError} />);
       const first = screen.getByAltText(alt);
       fireEvent.error(first);
@@ -523,7 +523,6 @@ describe("ImageCompareView", () => {
       expect(second).not.toBe(first);
       expect(within(second.parentElement!).getByText("Loading image…")).toBeTruthy();
       fireEvent.error(second);
-      expect(onImageError).toHaveBeenCalledTimes(1);
       expect(within(second.parentElement!).getByText("Failed to load image")).toBeTruthy();
     },
   );
