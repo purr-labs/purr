@@ -19,7 +19,7 @@ import { ReviewBar } from "./components/ReviewBar.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { conversationFind } from "./lib/conversationFind.ts";
 import { FULL_CONTEXT } from "./lib/diff.ts";
-import { jumpAwaitsDraft } from "./lib/draftFocus.ts";
+import { claimDraftFocus, takesFocusOnMount } from "./lib/draftFocus.ts";
 import type { DiscussionRow, DiscussionTarget } from "./lib/discussionSearch.ts";
 import {
   conversationDraftKey,
@@ -607,7 +607,7 @@ describe("going to a draft", () => {
     await waitFor(() => expect(editor()).not.toBeNull());
     await settle();
     expect(document.activeElement).toBe(editor());
-    expect(jumpAwaitsDraft(lineDraftKey(PATH, "RIGHT", 3))).toBe(false);
+    expect(takesFocusOnMount(lineDraftKey(PATH, "RIGHT", 3), true)).toBe(false);
   });
 
   it("goes to a new file comment", async () => {
@@ -685,6 +685,29 @@ describe("going to a draft", () => {
         },
       ],
       [
+        "a press on blank space",
+        () => {
+          // The browser takes the focus from the input, and gives it to nothing.
+          fireEvent.pointerDown(document.body);
+          act(() => input().blur());
+          return document.body;
+        },
+      ],
+      [
+        "scrolling by wheel",
+        () => {
+          fireEvent.wheel(document.body, { deltaY: 40 });
+          return input();
+        },
+      ],
+      [
+        "scrolling by touch",
+        () => {
+          fireEvent.touchMove(document.body);
+          return input();
+        },
+      ],
+      [
         "focus on a button",
         () => {
           const button = screen.getByRole("button", { name: "Close search" });
@@ -710,6 +733,78 @@ describe("going to a draft", () => {
       const held = move();
       await answer();
       expect(document.activeElement).toBe(held);
+    });
+
+    it("focuses that draft, not another edit that mounts with it", async () => {
+      const other = makeThread({
+        id: "other",
+        path: SLOW,
+        line: 4,
+        comments: [makeComment({ id: "oc", body: "was", ...editable })],
+      });
+      show({
+        session: { headFiles: [makeFile(PATH), makeFile(SLOW)] },
+        review: { threads: [slowThread, other] },
+        drafts: { [editDraftKey("sc")]: "retry slow", [editDraftKey("oc")]: "half done" },
+      });
+      await go("retry slow");
+      await settle();
+      const editor = await answer();
+      expect(editorWith("half done", inDiff)()).not.toBeNull();
+      expect(document.activeElement).toBe(editor);
+    });
+
+    it("owes nothing on another PR", () => {
+      show({});
+      const focus = claimDraftFocus("a draft");
+      focus.opened();
+      expect(takesFocusOnMount("a draft", false)).toBe(true);
+      act(() => useUi.setState({ pr: { ...fixtureRef, locator: "other", number: 8 } }));
+      expect(takesFocusOnMount("a draft", false)).toBe(false);
+    });
+
+    /** A press and its click, as a pointer makes them. */
+    const press = (target: Element, modifiers = {}, detail = 1): void => {
+      fireEvent.pointerDown(target, modifiers);
+      fireEvent.mouseDown(target, modifiers);
+      fireEvent.pointerUp(target, modifiers);
+      fireEvent.mouseUp(target, modifiers);
+      fireEvent.click(target, { ...modifiers, detail });
+    };
+    it.each<[string, (row: Element) => void]>([
+      [
+        "a double-click",
+        (row) => {
+          press(row);
+          press(row, {}, 2);
+          fireEvent.doubleClick(row, { detail: 2 });
+        },
+      ],
+      ["a ctrl-click", (row) => press(row, { ctrlKey: true })],
+    ])("focuses the editor after %s", async (_name, open) => {
+      show({
+        session: { headFiles: [makeFile(PATH), makeFile(SLOW)] },
+        drafts: { [lineDraftKey(SLOW, "RIGHT", 3)]: "retry slow" },
+      });
+      await select("retry slow");
+      open(screen.getByRole("option", { name: /retry slow/ }));
+      const editor = await answer();
+      await waitFor(() => expect(document.activeElement).toBe(editor));
+    });
+
+    it("leaves the focus alone once the place has taken too long to show", async () => {
+      await start(replyDraftKey("slow"));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        enter();
+        await act(() => vi.advanceTimersByTimeAsync(30_000));
+      } finally {
+        vi.useRealTimers();
+      }
+      // The landing's own wait is up, and the focus's after it.
+      await settle();
+      await answer();
+      expect(document.activeElement).toBe(input());
     });
 
     it("lands without taking the focus after a press, when asked from the review drawer", async () => {
@@ -784,6 +879,75 @@ describe("going to a draft", () => {
     act(() => useUi.getState().toast!.action!.run());
     await waitFor(() => expect(editor()).not.toBeNull());
     expect(document.activeElement).toBe(editor());
+  });
+
+  it.each<[string, () => void, (text: string) => HTMLElement]>([
+    [
+      "the review drawer",
+      () => useUi.setState({ drawerOpen: true }),
+      (text) => {
+        const row = within(screen.getByRole("dialog", { name: "Review" }))
+          .getAllByRole("listitem")
+          .find(({ textContent }) => textContent?.includes(text));
+        return within(row!).getByRole("button", { name: /^Edit draft/ });
+      },
+    ],
+    [
+      "the Inbox",
+      () => setInspectorTab("inbox"),
+      (text) => {
+        const head = [...document.querySelectorAll<HTMLElement>("[data-inbox-item-head]")].find(
+          ({ textContent }) => textContent?.includes(text),
+        );
+        return head!;
+      },
+    ],
+  ])("leaves an edit in %s to focus its own editor afterwards", async (_name, open, buttonFor) => {
+    show({
+      drafts: {
+        [lineDraftKey(PATH, "RIGHT", 3)]: "retry line",
+        [fileDraftKey(PATH)]: "other file",
+      },
+    });
+    await go("retry line");
+    await waitFor(() => expect(document.activeElement).toBe(editorWith("retry line", inDiff)()));
+    act(open);
+    await settle();
+    for (const text of ["other file", "retry line"]) {
+      const button = buttonFor(text);
+      fireEvent.pointerDown(button);
+      act(() => button.focus());
+      fireEvent.click(button);
+      const surface = (): Element | undefined =>
+        [...document.querySelectorAll("textarea")].find(
+          (area) => area.value === text && !area.closest(inDiff),
+        );
+      await waitFor(() => expect(surface()).toBeDefined());
+      expect(document.activeElement).toBe(surface());
+    }
+  });
+
+  it("forgets an undone discard's focus when its editor doesn't show in time", async () => {
+    useUi.setState({ inspector: { open: false, tab: "convo" }, conversationOpen: false });
+    show({
+      review: { conversation: [comment("b", "was", 2, editable)] },
+      drafts: { [editDraftKey("b")]: "retry edited" },
+    });
+    act(() => discardDraft(editDraftKey("b")));
+    const undo = useUi.getState().toast!.action!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      act(() => input().focus());
+      act(() => undo.run());
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+    } finally {
+      vi.useRealTimers();
+    }
+    act(() => setInspectorTab("convo", { focus: false }));
+    await waitFor(() =>
+      expect(editorWith("retry edited", "[data-conversation-pane]")()).not.toBeNull(),
+    );
+    expect(document.activeElement).toBe(input());
   });
 
   it("opens the drawer on a review's edit where the provider can't edit reviews", async () => {
