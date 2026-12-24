@@ -6561,7 +6561,10 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     "const o: Client = options.client; s.client = o;",
     "const { o = new Client() } = options; s.client = o;",
     "const all = { a: new Other(), o: new Client() }; s.client = all.o;",
-    "let a = { ...b }, b = { ...a }; s.client = a.o;",
+    "const all = { a: { o: new Client() }, o: new Other() }; s.client = all.a.o;",
+    'const all = { a: new Other(), o: new Client() }; s.client = all["o"];',
+    "all.forEach((c) => { s.client = c; });",
+    'import { shared } from "./b"; s.client = shared;',
     "const { o, a } = { a: new Other(), o: new Client() }; s.client = o;",
     "let a = new Client(), b = a; function swap() { a = b; } s.client = b;",
     "s.client = make();\nfunction make(): Client {}",
@@ -6569,6 +6572,19 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     "class B {}\nclass T extends B { client = new Other(); }",
   ]) {
     await ts(`${typed}\n${s}\n${write}`, sure);
+  }
+  // Nor is a value that can't be followed to where it comes from.
+  for (const write of [
+    "s.client = load().client",
+    "s.client = (y, new Other());",
+    "let a = { ...b }, b = { ...a }; s.client = a.o;",
+    "for (const c of all) s.client = c;",
+    "s.client = this.options.client",
+    "const o = { a: new Client() }; o.b = make(); s.client = o.b;",
+    "const o = {}; Object.assign(o, options); s.client = o.b;",
+    "let o = { a: y }; function next() { o = o.a; } s.client = o;",
+  ]) {
+    await ts(`${typed}\n${s}\n${write}`, open);
   }
   // It is seen to get another type, in whatever way.
   for (const write of [
@@ -6600,6 +6616,18 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     "function set(options = { o: new Other() }) { s.client = options.o; }",
     "const all = { ...options, o: new Other() }; s.client = all.o;",
     "const all = { o: new Other() }; const { o } = { ...all, ...options }; s.client = o;",
+    "let all = { o: new Other() }; function set(a) { all = { o: a.o ?? all.o }; } s.client = all.o;",
+    "const all = { a: { o: new Other() } }; s.client = all.a.o;",
+    "const { a } = { a: { o: new Other() } }; s.client = a.o;",
+    "const all = { a: { o: new Other() } }; const { o } = all.a; s.client = o;",
+    "function set({ a = { o: new Other() } }: Options = {}) { s.client = a.o; }",
+    'const all = { o: new Other() }; s.client = all["o"];',
+    "const all = { o: new Client(), b: new Other() }; s.client = all[o];",
+    "const all = [new Client(), new Other()]; s.client = all[1];",
+    "const a = { o: new Other() }, b = { ...a, x: 1 }, c = { ...b, y: 2 }; s.client = c.o;",
+    "const a = [new Other()]; const [o] = [...a]; s.client = o;",
+    "const a = [new Other(), new Client()]; const [x, o] = [y, ...a]; s.client = o;",
+    "const { x, ...rest } = { x: 1, o: new Other() }; s.client = rest.o;",
     "const [a, o] = [new Client(), new Other()]; s.client = o;",
   ]) {
     await ts(`${typed}\n${s}\n${write}`);
@@ -6812,6 +6840,13 @@ void test("a value goes before a type of the same name", async () => {
     }),
     ["id exact"],
   );
+});
+
+void test("a variable of the same statement is assigned before the next one", async () => {
+  const run = (body: string): Promise<string[]> =>
+    calledFrom({ "a.ts": `${TS_TYPES}function run(§x: any) { ${body}; b.fetch(x); }` });
+  assert.deepEqual(await run("const a = new Client(), b = a"), EITHER);
+  assert.deepEqual(await run("const a = 1, b = new Client()"), ["id exact"]);
 });
 
 void test("results are counted without the comments between them", async () => {

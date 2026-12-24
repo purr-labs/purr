@@ -2234,7 +2234,8 @@ const assignedValue = (
     assignNode.childForFieldName("value") ??
     assignNode.childForFieldName("right") ??
     code(assignNode).at(-1);
-  if (!rhs || isNodeWithin(target, rhs)) return "nothing";
+  const isTypeOnly = rhs?.id === assignNode.childForFieldName("type")?.id;
+  if (!rhs || isTypeOnly || isNodeWithin(target, rhs)) return "nothing";
   let init = unwrapExpr(rhs);
   if (init?.type === "expression_list") {
     const values = code(init);
@@ -3093,8 +3094,10 @@ const assignmentsReaching = (
   for (let n = use.parent; n && n.id !== fnId && n.id !== block?.id; n = n.parent) {
     if (isLoop(n)) return since;
   }
-  // `c = f(c.m())` calls the method before it assigns.
-  return since.filter((w) => (assigningStatement(w) ?? w).endIndex <= use.startIndex);
+  // `c = f(c.m())` calls the method before it assigns, but `let a = f(), b = a` assigns `a` first.
+  return since.filter(
+    (w) => (isAssignmentLhs(w).assignNode ?? assigningStatement(w) ?? w).endIndex <= use.startIndex,
+  );
 };
 
 /** What qualifies a name: `sdk` in `sdk.connect()`. */
@@ -8121,16 +8124,29 @@ const fieldWrites = (
   rootNode: OutlineSyntaxNode,
   name: string,
   ownerOf: (receiver: OutlineSyntaxNode) => FieldOwner,
-): { ours: OutlineSyntaxNode[]; either: OutlineSyntaxNode[]; isOpen: boolean } => {
+): {
+  ours: OutlineSyntaxNode[];
+  either: OutlineSyntaxNode[];
+  isOpen: boolean;
+  /** Whether the file assigns to that part of a variable: `options.client = …`. */
+  isPartReplaced: (name: string, part: AskedPart) => boolean;
+} => {
   const ours: OutlineSyntaxNode[] = [];
   const either: OutlineSyntaxNode[] = [];
   let isOpen = false;
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: the members this one walk sees set, by what is before the dot
+  const replaced = new Map<string, Set<string | undefined>>();
+  const addReplaced = (object: OutlineSyntaxNode, member: string | undefined): void => {
+    const of = object.text.trim();
+    replaced.set(of, (replaced.get(of) ?? new Set()).add(member));
+  };
   const visit = (n: OutlineSyntaxNode): void => {
     const set = membersSetByCall(n);
+    const filled = set.length > 0 ? passedArguments(extractCalleeParts(n)!)[0]?.node : null;
+    if (filled) for (const member of set) addReplaced(filled, member);
     // `Object.assign(this, options)` may set any.
     if (!isOpen && (set.includes(name) || set.includes(undefined))) {
-      const target = passedArguments(extractCalleeParts(n)!)[0]?.node;
-      isOpen = !target || ownerOf(target) !== "another";
+      isOpen = !filled || ownerOf(filled) !== "another";
     }
     const isInPattern = MEMBER_NODE_TYPES.has(n.type) && isInAssignedPattern(n);
     if (isInPattern || (MEMBER_NODE_TYPES.has(n.type) && isAssignmentLhs(n).isWrite)) {
@@ -8139,6 +8155,7 @@ const fieldWrites = (
       const member = key ? nameInQuotes(key) : propNode?.text.trim();
       // `cache[key] = x` is too common to ask of what isn't known to be ours.
       const isUnsaid = key !== null && member === undefined && !/^\d+$/.test(key.text.trim());
+      if (objectNode) addReplaced(objectNode, member);
       const owner = objectNode && (member === name || isUnsaid) ? ownerOf(objectNode) : "another";
       if (isUnsaid) isOpen ||= owner === "ours";
       else if (isInPattern) isOpen ||= owner !== "another";
@@ -8147,7 +8164,12 @@ const fieldWrites = (
     for (const c of n.namedChildren) if (c) visit(c);
   };
   visit(rootNode);
-  return { ours, either, isOpen };
+  const isPartReplaced = (of: string, part: AskedPart): boolean => {
+    const members = replaced.get(of);
+    if (!members) return false;
+    return part === "any" || !("key" in part) || members.has(undefined) || members.has(part.key);
+  };
+  return { ours, either, isOpen, isPartReplaced };
 };
 
 /** All that a value may be: like `possibleValues`, and also either side of `a ?? b` or `a or b`. */
@@ -8167,37 +8189,192 @@ const heldValues = (value: OutlineSyntaxNode): OutlineSyntaxNode[] =>
 const isAssignment = (node: OutlineSyntaxNode): boolean =>
   /^assignment(?:_expression)?$/.test(node.type);
 
+/** What a value is told to be, null for one that comes from outside of the file. */
+interface HeldTypes {
+  readonly types: (NominalTypeInfo | null)[];
+  /** Not all of it could be followed. */
+  readonly isOpen: boolean;
+}
+
+/** Which part of an object or list is asked for; "any" if the code computes it. */
+type AskedPart = ValuePart | "any";
+
+/** A value written in place: it is what it says, and no class of the project. */
+const PLAIN_VALUE_RE =
+  /^(?:array|object|dictionary|list|tuple|set|true|false|null|none|number|integer|float|regex|.*(?:string|literal|function|function_expression|lambda))$/i;
+
+/** How many expressions to look at for one assignment. */
+const MAX_VALUES_READ = 200;
+
 /**
- * What `target` may get of `value` through `pattern`, defaults included: `a` and `b` in
- * `{ x: target = a } = { x: b }`. Null for what isn't written there. `sourcesOf` finds a part of a value.
+ * Follows what the assignment to `target` gives it, through variables, choices, patterns, defaults
+ * and the parts of objects that the file writes out. What comes from a parameter or an import is
+ * unknown. All that it can't follow to such an end leaves the answer open.
  */
-const valuesThrough = (
-  pattern: OutlineSyntaxNode,
-  value: OutlineSyntaxNode | null,
+const typesGivenTo = (
   target: OutlineSyntaxNode,
-  sourcesOf: (value: OutlineSyntaxNode, part: ValuePart) => OutlineSyntaxNode[],
-): (OutlineSyntaxNode | null)[] => {
-  if (pattern.id === target.id) return [value];
-  const inner = pattern.namedChildren.find(
-    (c) => c !== null && (c.id === target.id || isNodeWithin(target, c)),
-  );
-  if (!inner) return [null];
-  const through = (v: OutlineSyntaxNode | null): (OutlineSyntaxNode | null)[] =>
-    valuesThrough(inner, v, target, sourcesOf);
-  const isDefaulted = pattern.type.endsWith("assignment_pattern");
-  const right = isDefaulted ? pattern.childForFieldName("right") : null;
-  if (right) return [value, right].flatMap(through);
-  if (pattern.type === "pair_pattern") return through(value);
-  const part = partTaken(target, pattern);
-  // `...rest` holds the target in something new.
-  const sources = part && value && !("exceptKeys" in part) ? sourcesOf(value, part) : [];
-  return sources.length > 0 ? sources.flatMap(through) : through(null);
+  scope: NameScope,
+  isPartReplaced: (name: string, part: AskedPart) => boolean,
+): HeldTypes => {
+  const types: HeldTypes["types"] = [];
+  let isOpen = false;
+  let valuesLeft = MAX_VALUES_READ;
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: what this one walk has looked at, so that cycles end
+  const seen = new Set<string>();
+  const leaveOpen = (): void => {
+    isOpen = true;
+    types.push(null);
+  };
+  // `isSaid`: a variable's written type says more than a value from outside.
+  const addUnknown = (isSaid: boolean): void => {
+    if (!isSaid) types.push(null);
+  };
+
+  const ofTarget = (to: OutlineSyntaxNode, path: readonly AskedPart[], isSaid: boolean): void => {
+    let pattern = to;
+    while (pattern.parent?.type.endsWith("_pattern")) pattern = pattern.parent;
+    const holder = pattern.parent;
+    const isParameter =
+      holder !== null &&
+      (/parameter(?:s|_declaration)?$/.test(holder.type) ||
+        holder.childForFieldName("parameter")?.id === pattern.id);
+    // A caller may give something else than the default.
+    if (isParameter) addUnknown(isSaid);
+    if (!isParameter && pattern.id === to.id) {
+      const given = assignedValue(to);
+      if (given === null) leaveOpen();
+      else if (given !== "nothing") ofValue(given.value, path, isSaid, given.index);
+      return;
+    }
+    const isGiven = holder && (isParameter || ASSIGN_DECL_TYPES.has(holder.type));
+    const whole = isGiven
+      ? (holder.childForFieldName("value") ?? holder.childForFieldName("right"))
+      : null;
+    if (!whole && !isParameter) leaveOpen();
+    throughPattern(pattern, whole ? [{ value: whole, path: [] }] : [], to, path, isSaid);
+  };
+
+  /** `{ x: to = a } = { x: b }` gives `to` either `a` or `b`. */
+  const throughPattern = (
+    pattern: OutlineSyntaxNode,
+    given: readonly { value: OutlineSyntaxNode; path: readonly AskedPart[] }[],
+    to: OutlineSyntaxNode,
+    path: readonly AskedPart[],
+    isSaid: boolean,
+  ): void => {
+    if (pattern.id === to.id) {
+      for (const g of given) ofValue(g.value, [...g.path, ...path], isSaid);
+      return;
+    }
+    const inner = pattern.namedChildren.find(
+      (c) => c !== null && (c.id === to.id || isNodeWithin(to, c)),
+    );
+    if (!inner) return leaveOpen();
+    const into = (next: typeof given): void => throughPattern(inner, next, to, path, isSaid);
+    const isDefaulted = pattern.type.endsWith("assignment_pattern");
+    const right = isDefaulted ? pattern.childForFieldName("right") : null;
+    if (right) return into([...given, { value: right, path: [] }]);
+    if (pattern.type === "pair_pattern" || isSpreadLike(pattern)) return into(given);
+    const part = partTaken(to, pattern);
+    if (!part) {
+      leaveOpen();
+      return into([]);
+    }
+    // `...rest` has the parts of the whole by the same names.
+    if ("exceptKeys" in part) return into(given);
+    const asked = "index" in part && (part.orLater || part.isRun) ? "any" : part;
+    into(given.map((g) => ({ ...g, path: [...g.path, asked] })));
+  };
+
+  const ofValue = (
+    written: OutlineSyntaxNode,
+    path: readonly AskedPart[],
+    isSaid: boolean,
+    index = 0,
+  ): void => {
+    for (const value of heldValues(written)) {
+      const key = JSON.stringify([value.id, path, isSaid]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      valuesLeft--;
+      if (valuesLeft < 0) return leaveOpen();
+      if (IDENT_LEAF_TYPES.has(value.type)) {
+        ofVariable(value, path, isSaid);
+        continue;
+      }
+      if (MEMBER_NODE_TYPES.has(value.type) || value.type === "subscript") {
+        const object = getMemberParts(value).objectNode ?? value.childForFieldName("value") ?? null;
+        if (object) ofValue(object, [partRead(value), ...path], isSaid);
+        else leaveOpen();
+        continue;
+      }
+      const type = typeOfValue(value, index);
+      if (type === "nothing") continue;
+      const [part, ...inside] = path;
+      if (part === undefined) {
+        if (type) types.push(type);
+        else if (PLAIN_VALUE_RE.test(value.type)) addUnknown(isSaid);
+        else leaveOpen();
+        continue;
+      }
+      const sources = part === "any" ? partsOfValue(value) : sourcesOfPart(value, part);
+      if (!sources) leaveOpen();
+      for (const { node } of sources ?? []) {
+        const spread = spreadOf(node);
+        if (!spread) ofValue(node, inside, isSaid);
+        else if (!spread.value) leaveOpen();
+        // Where a list's items are isn't known once others come before them.
+        else
+          ofValue(
+            spread.value,
+            [part !== "any" && "index" in part ? "any" : part, ...inside],
+            isSaid,
+          );
+      }
+    }
+  };
+
+  const ofVariable = (
+    use: OutlineSyntaxNode,
+    path: readonly AskedPart[],
+    isSaid: boolean,
+  ): void => {
+    const name = use.text.trim();
+    if (RECEIVER_IDENT_NAMES.has(name)) return leaveOpen();
+    const [part] = path;
+    if (part !== undefined && isPartReplaced(name, part)) leaveOpen();
+    const binding = bindingOfHead(use, scope);
+    if (!binding || binding.isImport) return addUnknown(isSaid);
+    const declaring = binding.declNodes.filter((d) => !declaresType(d));
+    const said =
+      part === undefined ? declaring.map(declaredType).find((t) => t !== null) : undefined;
+    if (said) types.push(said);
+    const reaching = assignmentsReaching(
+      writesTo(binding).filter((w) => !declaresType(w)),
+      use,
+    );
+    if (reaching.length === 0) leaveOpen();
+    for (const w of reaching) ofTarget(w, path, isSaid || said !== undefined);
+  };
+
+  ofTarget(target, [], false);
+  return { types, isOpen };
+};
+
+/** The part that `a.b`, `a["b"]` or `a[0]` reads. */
+const partRead = (member: OutlineSyntaxNode): AskedPart => {
+  const index = member.childForFieldName("index") ?? member.childForFieldName("subscript");
+  if (index) {
+    const key = nameInQuotes(index);
+    if (key !== undefined) return { key };
+    return /^\d+$/.test(index.text.trim()) ? { index: Number(index.text) } : "any";
+  }
+  const key = getMemberParts(member).propNode?.text.trim();
+  return key ? { key } : "any";
 };
 
 /** More types than a field is likely to be given: then which one it holds isn't asked. */
 const MAX_FIELD_TYPES = 4;
-/** How many variables and spreads to go through for a part of an object. */
-const MAX_OBJECT_STEPS = 4;
 
 /**
  * Of what type the field `name` is, of the class or struct `className` that `line` declares or names.
@@ -8243,99 +8420,11 @@ export const findFieldType = (
   });
 
   const scope = { searchRoot: rootNode, ...(scopeTree ? { scopeTree } : {}) };
-  // Each assignment is read once, however many ways lead to it.
-  // oxlint-disable-next-line purr/no-adhoc-state -- index: what the assignments give that this one lookup has read
-  const read = new Map<number, (NominalTypeInfo | null)[]>();
-  const typesGiven = (target: OutlineSyntaxNode): (NominalTypeInfo | null)[] => {
-    const known = read.get(target.id);
-    if (known) return known;
-    // `a = b` and `b = a` give each other nothing new.
-    read.set(target.id, []);
-    // Several ways may lead to one that is written once.
-    const found = [...new Map(readTypes(target).map((t) => [t?.node.id, t])).values()];
-    read.set(target.id, found);
-    return found;
-  };
-  /** The pattern that `target` is in, or itself, and what that is given as a whole. */
-  const givenWhole = (
-    target: OutlineSyntaxNode,
-  ): { pattern: OutlineSyntaxNode; value: OutlineSyntaxNode | null; isParameter: boolean } => {
-    let pattern = target;
-    while (pattern.parent?.type.endsWith("_pattern")) pattern = pattern.parent;
-    const holder = pattern.parent;
-    const isParameter = holder?.type.endsWith("parameter") === true;
-    const isGiven = holder && (isParameter || ASSIGN_DECL_TYPES.has(holder.type));
-    const value = isGiven
-      ? (holder.childForFieldName("value") ?? holder.childForFieldName("right"))
-      : null;
-    return { pattern, value, isParameter };
-  };
-  const reachingWrites = (
-    binding: ResolvedScopeBinding,
-    use: OutlineSyntaxNode,
-  ): readonly OutlineSyntaxNode[] =>
-    assignmentsReaching(
-      writesTo(binding).filter((w) => !declaresType(w)),
-      use,
-    );
-  /** `part` of a value that is written out in the file, also in a variable or behind a spread. */
-  const sourcesOf = (
-    value: OutlineSyntaxNode,
-    part: ValuePart,
-    stepsLeft = MAX_OBJECT_STEPS,
-  ): OutlineSyntaxNode[] => {
-    if (stepsLeft === 0) return [];
-    return heldValues(value).flatMap((v) => {
-      if (IDENT_LEAF_TYPES.has(v.type)) {
-        const binding = bindingOfHead(v, scope);
-        return (binding ? reachingWrites(binding, v) : []).flatMap((w) => {
-          const { pattern, value: whole } = givenWhole(w);
-          return whole && pattern.id === w.id ? sourcesOf(whole, part, stepsLeft - 1) : [];
-        });
-      }
-      return (sourcesOfPart(v, part) ?? []).flatMap(({ node }) => {
-        const spread = spreadOf(node);
-        if (!spread) return [node];
-        return spread.value && "key" in part ? sourcesOf(spread.value, part, stepsLeft - 1) : [];
-      });
-    });
-  };
-  const readTypes = (target: OutlineSyntaxNode): (NominalTypeInfo | null)[] => {
-    const { pattern, value, isParameter } = givenWhole(target);
-    if (!isParameter && pattern.id === target.id) {
-      const given = assignedValue(target);
-      if (given === null) return [null];
-      return given === "nothing" ? [] : typesHeld(given.value, given.index);
-    }
-    const values = valuesThrough(pattern, value, target, sourcesOf);
-    // A caller may give something else than the default.
-    return [null, ...values.flatMap((v) => (v ? typesHeld(v, 0) : []))];
-  };
-  const typesHeld = (written: OutlineSyntaxNode, index: number): (NominalTypeInfo | null)[] =>
-    heldValues(written).flatMap((value) => {
-      const type = typeOfValue(value, index);
-      if (type) return type === "nothing" ? [] : [type];
-      if (MEMBER_NODE_TYPES.has(value.type)) {
-        // `options.client`, with `options = { client: new Client() }`
-        const { objectNode, propNode } = getMemberParts(value);
-        const key = propNode?.text.trim();
-        const sources = objectNode && key ? sourcesOf(objectNode, { key }) : [];
-        return [null, ...sources.flatMap((v) => typesHeld(v, 0))];
-      }
-      const binding = IDENT_LEAF_TYPES.has(value.type) ? bindingOfHead(value, scope) : null;
-      return binding ? typesOfVariable(binding, value) : [null];
-    });
-  /** `self.client = client` gives it the type of the parameter, and all that a variable may hold. */
-  const typesOfVariable = (
-    binding: ResolvedScopeBinding,
-    use: OutlineSyntaxNode,
-  ): (NominalTypeInfo | null)[] => {
-    const declaring = binding.declNodes.filter((d) => !declaresType(d));
-    const said = declaring.map(declaredType).find((t) => t !== null);
-    const reaching = reachingWrites(binding, use);
-    const held = reaching.flatMap(typesGiven);
-    if (said) return [said, ...held.filter((t) => t !== null)];
-    return reaching.length > 0 ? held : [null];
+  let isUnfollowed = false;
+  const typesGiven = (target: OutlineSyntaxNode): HeldTypes["types"] => {
+    const held = typesGivenTo(target, scope, writes.isPartReplaced);
+    isUnfollowed ||= held.isOpen;
+    return held.types;
   };
   const isTyped = (t: OutlineSyntaxNode): boolean =>
     [t.parent, t.parent?.parent].some((n) => Boolean(n?.childForFieldName("type")));
@@ -8366,6 +8455,7 @@ export const findFieldType = (
   const isUntold = isDeclared ? said.includes(null) : all.includes(null);
   const isOpen =
     writes.isOpen ||
+    isUnfollowed ||
     isUntold ||
     foundOthers.length < others.length ||
     types.some((t) => t.id !== container.id && hasGetter(t) && mayReplace(t));
