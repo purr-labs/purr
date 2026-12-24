@@ -1588,7 +1588,8 @@ export const CommentEditor = ({
         defaultValue={draft.initial || initial}
         readOnly={busy}
         onBlur={draft.onBlur}
-        autoFocus
+        // One brought back with its unsent text opens as its comment mounts: nobody asked for it.
+        autoFocus={draft.initial === ""}
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
@@ -2477,6 +2478,13 @@ export const useComposerDraft = (
         typeof document !== "undefined" &&
         textareaRef.current !== null &&
         document.activeElement === textareaRef.current,
+      focus: (within) => {
+        const textarea = textareaRef.current;
+        if (!textarea?.closest(within)) return false;
+        textarea.focus();
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+        return true;
+      },
       shouldFlush: () => {
         if (done.current) return false;
         const textarea = textareaRef.current;

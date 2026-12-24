@@ -2,7 +2,16 @@
 // comments, its overall body, and submission as Approve / Comment / Request
 // changes — plus discarding the whole pending review.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Copy, PenLine, Trash2 } from "lucide-react";
 import type { SubmitEvent } from "@purr/api-types";
 
@@ -398,9 +407,12 @@ const LocalChip = (): ReactNode => (
 
 const UnsentDraftRow = ({
   draft,
+  copyRef,
   onEditingChange,
 }: {
   draft: ResolvedDraft;
+  /** Its Copy button, for the row the drawer was opened on. */
+  copyRef: RefObject<HTMLButtonElement | null> | undefined;
   onEditingChange: (id: string, editing: boolean) => void;
 }): ReactNode => {
   const [editing, setEditing] = useState(false);
@@ -453,6 +465,7 @@ const UnsentDraftRow = ({
         )}
         <Tooltip content="Copy markdown">
           <IconButton
+            ref={copyRef}
             variant="ghost"
             icon={<Copy size={13} aria-hidden="true" />}
             aria-label={`Copy draft on ${draft.locationLabel}`}
@@ -600,6 +613,9 @@ export const ReviewBar = (): ReactNode => (useCapability("batchedReview") ? <Rev
 
 const ReviewSheet = (): ReactNode => {
   const open = useUi((state) => state.drawerOpen);
+  const target = useUi((state) => state.drawerTarget);
+  const targetDraft = target === "review-body" ? null : (target?.draft ?? null);
+  const targetCopyRef = useRef<HTMLButtonElement | null>(null);
   const pr = useUi((state) => state.pr);
   // What this drawer writes to. While the tab is still opening every field and action that
   // writes to the PR is read-only or disabled, so no edit made meanwhile can be lost.
@@ -615,6 +631,11 @@ const ReviewSheet = (): ReactNode => {
 
   useLayoutEffect(() => {
     if (open) flushActiveDrafts();
+  }, [open]);
+
+  useEffect(() => {
+    // The next opening starts at the top again.
+    if (!open) useUi.setState({ drawerTarget: null });
   }, [open]);
 
   // The review shown is read under the acting answer's revision, so it is the
@@ -755,6 +776,9 @@ const ReviewSheet = (): ReactNode => {
       trap="manual"
       aria-label="Review"
       className={reviewBarClasses.sheet}
+      initialFocus={
+        target === "review-body" ? mention.textareaRef : targetDraft === null ? null : targetCopyRef
+      }
     >
       <div className={reviewBarClasses.drawerHead}>
         <strong className={reviewBarClasses.drawerTitle}>
@@ -829,7 +853,12 @@ const ReviewSheet = (): ReactNode => {
           </div>
           <ul className={reviewBarClasses.unsentDraftsList} aria-label="Unsent draft list">
             {unsentDrafts.map((draft) => (
-              <UnsentDraftRow key={draft.key} draft={draft} onEditingChange={handleEditingChange} />
+              <UnsentDraftRow
+                key={draft.key}
+                draft={draft}
+                copyRef={draft.key === targetDraft ? targetCopyRef : undefined}
+                onEditingChange={handleEditingChange}
+              />
             ))}
           </ul>
         </div>

@@ -839,6 +839,8 @@ export const settleHiddenDrafts = (
 
 export interface DraftInstanceHandlers {
   readonly isFocused: () => boolean;
+  /** Focuses the textarea, at its end, if it is shown inside `within`; false if it isn't. */
+  readonly focus: (within: string) => boolean;
   readonly shouldFlush: () => boolean;
   readonly flush: () => void;
   /** Clears the textarea; given `sent`, only while it holds that text (or nothing). */
@@ -904,6 +906,16 @@ export const clearMountedDraftDom = (key: string, prTab?: string | null, sent?: 
     if (slot.endsWith(suffix)) {
       for (const instance of set) instance.clearDom(sent);
     }
+  }
+};
+
+/**
+ * Focuses the editor of `(prTab, key)` shown inside `within`, a selector: the same draft can be
+ * open in another panel, the inbox or the drawer. One not mounted yet is left to its own autofocus.
+ */
+export const focusMountedDraft = (key: string, prTab: string | null, within: string): void => {
+  for (const instance of activeInstances.get(instanceSlotKey(prTab, key)) ?? []) {
+    if (instance.focus(within)) return;
   }
 };
 

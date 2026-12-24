@@ -17,7 +17,7 @@ import type { FileView, SearchResponse, SearchResult } from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
 import { pathPatternProblem, queryProblem } from "@purr/search-query";
 
-import { jumpToSearchResult } from "../actions.ts";
+import { jumpToSearchResult, openDiscussionResult } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { fileInScope } from "../lib/files.ts";
@@ -46,7 +46,6 @@ import {
   type SearchTab,
 } from "../lib/searchTabs.ts";
 import { showInList } from "../lib/showInList.ts";
-import type { DiscussionRow } from "../lib/discussionSearch.ts";
 import type { PanelMode } from "../lib/uiState.ts";
 import { useBlobHighlight, type HighlightRepoRef } from "../lib/useBlobHighlight.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
@@ -682,10 +681,6 @@ const SearchGroup = ({
   );
 };
 
-type OpenDiscussionRow = (row: DiscussionRow, options: { split: boolean }) => void;
-/** Until there is a destination to open. */
-const ignoreActivation: OpenDiscussionRow = () => {};
-
 const NO_OPTION: ActiveOption = { expanded: false, id: undefined };
 
 /**
@@ -693,10 +688,10 @@ const NO_OPTION: ActiveOption = { expanded: false, id: undefined };
  * mounts its own panel, so no result, placeholder or half-typed query of one shows in the other.
  */
 export const SearchPanel = ({
-  onActivate = ignoreActivation,
+  onActivate = openDiscussionResult,
 }: {
   /** Opens a discussion result. */
-  onActivate?: OpenDiscussionRow;
+  onActivate?: typeof openDiscussionResult;
 } = {}): ReactNode => {
   const key = useUi(searchTabKey);
   const tab = useUi(selectSearch);
@@ -733,7 +728,7 @@ const OpenSearchPanel = ({
 }: {
   tab: SearchTab;
   focusedFor: RefObject<number>;
-  onActivate: OpenDiscussionRow;
+  onActivate: typeof openDiscussionResult;
 }): ReactNode => {
   const { query, selected, scope: currentScope, include, exclude } = tab;
   const mode = useUi(selectSearchMode);
@@ -1143,7 +1138,7 @@ const OpenSearchPanel = ({
             keys={discussionKeys}
             onActiveOption={setDiscussionOption}
             focusInput={focusInput}
-            onActivate={onActivate}
+            onActivate={(row, options) => onActivate(row, searched.query, options)}
           />
         ) : (
           <>

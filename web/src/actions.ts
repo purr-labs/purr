@@ -1,3 +1,4 @@
+import type { SearchQuerySpec } from "@purr/search-query";
 import { diffPrefix, identityPrefix } from "./queries/keys.ts";
 // The imperative flows of the app: every server mutation, plus the selection
 // logic that ties them together. Ported behavior-for-behavior from the
@@ -278,8 +279,12 @@ import {
   type WriteBounds,
 } from "./lib/reviewProgress.ts";
 import { clearFlashTimer, jump, type JumpDestination } from "./reviewNavigation.ts";
-import { currentNav, navMutate } from "./navTransaction.ts";
-import { pinCurrentPlace } from "./navRegistry.ts";
+import { cancelNav, currentNav, navMutate } from "./navTransaction.ts";
+import { activePanelId, pinCurrentPlace } from "./navRegistry.ts";
+import { conversationFind } from "./lib/conversationFind.ts";
+import type { DiscussionRow } from "./lib/discussionSearch.ts";
+import { isTypingTarget } from "./lib/keyTarget.ts";
+import { overviewItem, overviewRows } from "./lib/overviewRows.ts";
 import {
   activatePanel,
   activePanelPath,
@@ -300,6 +305,7 @@ import {
   resolveDraftScopePath,
   restoreMountedDraftDom,
   reviewBodyDraftKey,
+  focusMountedDraft,
   type DraftEntry,
   type DraftMeta,
   type LineDraftEntry,
@@ -343,6 +349,8 @@ import {
   setInboxCursor,
   setInboxFilter,
   setInboxReplyOpen,
+  openArtifact,
+  openReviewDrawer,
   setInspectorTab,
   setHideWhitespace,
   setView,
@@ -5416,11 +5424,16 @@ export const jumpToBlameCommit = (oid: string): void => {
   switchScope(oid);
 };
 
-const pendingCommentDestination = (path: string, side: Side, line: number): JumpDestination => ({
+/** A comment's line on head, or its file's start without one. */
+const pendingCommentDestination = (
+  path: string,
+  side: Side,
+  line: number | null,
+): Extract<JumpDestination, { kind: "diff" }> => ({
   kind: "diff",
   scope: "head",
   path,
-  target: { kind: "line", side, line },
+  target: line === null ? { kind: "file-start" } : { kind: "line", side, line },
   folderMode: "single-file",
 });
 
@@ -5685,13 +5698,31 @@ const resolveDraftDestinationScope = (
 };
 
 /**
+ * Focuses the editor of the draft `key` inside `within`, unless the reader has gone to another
+ * text field since `from` had the focus. No `from`: it closed with the review drawer.
+ */
+const focusDraftEditor = (key: string, within: string, from: Element | null | undefined): void => {
+  const now = document.activeElement;
+  if (from !== undefined && now !== from && now instanceof HTMLElement && isTypingTarget(now))
+    return;
+  focusMountedDraft(key, useUi.getState().pr?.locator ?? null, within);
+};
+
+/**
  * Navigates from any surface (FilePane draft badge, ReviewBar unsent-draft row)
  * straight to an unsent draft via the unified `jump()` executor and opens its composer.
  */
 export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
   const entry = "entry" in target ? target.entry : target;
+  const from = useUi.getState().drawerOpen ? undefined : document.activeElement;
   void jump(() => {
     const wasDrawerOpen = useUi.getState().drawerOpen;
+    // An editor that mounts for this takes the focus itself; one already open has to be given it.
+    void currentNav()?.done.then((outcome) => {
+      if (outcome === "cancelled" || entry.kind === "conversation") return;
+      const key = entry.kind === "posting-edit" ? editDraftKey(entry.commentId) : entry.key;
+      focusDraftEditor(key, `[data-panel-id="${activePanelId()}"]`, from);
+    });
     useUi.setState({ drawerOpen: false });
     switch (entry.kind) {
       case "line": {
@@ -5789,7 +5820,23 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
           candidate.comments.some((c) => c.id === entry.commentId),
         );
         if (thread) return resolveThreadJump(thread);
-        setInspectorTab("convo");
+        const row = overviewRows(review?.conversation ?? [], review?.timeline ?? []).find(
+          (candidate) =>
+            (candidate.kind === "comment" ? candidate.comment.id : candidate.event.id) ===
+            entry.commentId,
+        );
+        if (!pr || !row) {
+          setInspectorTab("convo");
+          return null;
+        }
+        setInspectorTab("convo", { focus: false });
+        conversationFind.revealItem({
+          locator: pr.locator,
+          item: overviewItem(row),
+          spec: null,
+          onLanded: () =>
+            focusDraftEditor(editDraftKey(entry.commentId), "[data-conversation-pane]", from),
+        });
         return null;
       }
       case "conversation": {
@@ -6116,6 +6163,90 @@ export const jumpToThread = (
   options: { split?: boolean; scope?: string } = {},
 ): void => {
   void jump(() => resolveThreadJump(thread, options));
+};
+
+/** Goes to a thread as it is now, or to its line or file, saying so, once it has gone. */
+const openThreadResult = (
+  pr: PrTab,
+  found: ReviewThreadPayload,
+  options: { split?: boolean },
+): void => {
+  const review = getReviewFor(pr);
+  const thread = review ? review.threads.find(({ id }) => id === found.id) : found;
+  if (thread) {
+    jumpToThread(thread, options);
+    return;
+  }
+  const line = found.subjectType === "FILE" ? null : found.line;
+  toast(
+    `That thread is no longer on this pull request — showing its ${line === null ? "file" : "line"}`,
+  );
+  void jump(() => ({
+    ...pendingCommentDestination(found.path, found.side, line),
+    split: options.split,
+  }));
+};
+
+/** Whether a draft's own place is still there to open; without it only its text is left. */
+const draftPlaceExists = (entry: DraftEntry, review: ReviewPayload | undefined): boolean => {
+  switch (entry.kind) {
+    case "reply":
+      return review?.threads.some(({ id }) => id === entry.threadId) ?? false;
+    case "edit":
+    case "posting-edit":
+      return (
+        (review &&
+          findEditableCommentTarget(entry.commentId, review, undefined, "head")?.viewerCanUpdate) ??
+        false
+      );
+    default:
+      return true;
+  }
+};
+
+/**
+ * Goes to where a discussion result's text lives. The search stays open and keeps the focus, save
+ * where a draft's editor takes it. `split` is for what the diff shows: threads and notes.
+ */
+export const openDiscussionResult = (
+  { source: { target } }: DiscussionRow,
+  spec: SearchQuerySpec,
+  options: { split?: boolean } = {},
+): void => {
+  const { pr } = useUi.getState();
+  if (!pr) return;
+  switch (target.kind) {
+    case "conversation":
+      setInspectorTab("convo", { focus: false });
+      conversationFind.revealItem({ locator: pr.locator, item: target.item, spec });
+      return;
+    case "thread":
+      openThreadResult(pr, target.thread, options);
+      return;
+    case "note":
+      jumpToNote(target.note, options);
+      return;
+    case "draft": {
+      const { entry } = target.draft;
+      if (draftPlaceExists(entry, getReviewFor(pr))) {
+        jumpToDraft(entry);
+        return;
+      }
+      cancelNav();
+      // The Inbox lists the unsent drafts where there is no review drawer.
+      if (sessionOffers("batchedReview")) openReviewDrawer({ draft: entry.key });
+      else setInspectorTab("inbox");
+      return;
+    }
+    case "review-body":
+      cancelNav();
+      openReviewDrawer("review-body");
+      return;
+    case "artifact":
+      cancelNav();
+      openArtifact(target.key, target.fingerprint);
+      return;
+  }
 };
 
 /** Jumps to the exclusive `since:<originalCommit>` scope comparing the commented revision to HEAD. */

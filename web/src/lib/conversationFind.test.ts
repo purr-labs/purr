@@ -7,7 +7,12 @@ import {
   FIND_EXPAND_EVENT,
   type ConversationFind,
 } from "./conversationFind.ts";
+import { cancelNav } from "../navTransaction.ts";
+import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import { matchTexts, TextMatchError, type TextMatches } from "./textMatch.ts";
+
+// The setup file has loaded the find with the real matcher (through `actions.ts`): load it again.
+vi.hoisted(() => vi.resetModules());
 
 vi.mock("./textMatch.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./textMatch.ts")>();
@@ -319,6 +324,62 @@ describe("conversation find", () => {
     find.typed({ ...cased });
     await settle();
     expect(matchTexts).not.toHaveBeenCalled();
+  });
+
+  describe("revealItem", () => {
+    const target = { locator: fixtureRef.locator, item: "b" };
+    beforeEach(() => resetUi({ pr: fixtureRef }));
+
+    it("still goes to the item when matching fails, and stops watching", async () => {
+      const root = makeRoot(item("a", "<p>retry</p>") + item("b", "<p>retry</p>"));
+      find.attach(root, reveal);
+      vi.mocked(matchTexts).mockRejectedValueOnce(new TextMatchError("no worker"));
+      find.revealItem({ ...target, spec: plainQuery("/retry/") });
+      await nextFrame();
+      await settle();
+      expect(find.getSnapshot()).toMatchObject({ open: false, marked: "b" });
+      expect(reveal).toHaveBeenCalledOnce();
+      vi.mocked(matchTexts).mockClear();
+      root.firstElementChild!.append("more");
+      await nextFrame();
+      expect(matchTexts).not.toHaveBeenCalled();
+    });
+
+    it("keeps the reader's own search when it only scrolls", async () => {
+      await start(item("a", "<p>retry</p>") + item("b", "<p>other</p>"), "retry");
+      const landed = vi.fn();
+      find.revealItem({ ...target, spec: null, onLanded: landed });
+      await nextFrame();
+      await settle();
+      expect(landed).toHaveBeenCalledOnce();
+      expect(find.getSnapshot()).toMatchObject({ open: true, marked: null });
+      expect(find.getSnapshot().matches).toHaveLength(1);
+    });
+
+    it("answers the reader's query after a reveal is given up", async () => {
+      await start(item("a", "<p>retry</p>") + item("b", "<p>other</p>"), "other");
+      // The reveal takes over from a query still being answered, and is itself never answered.
+      vi.mocked(matchTexts)
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockImplementationOnce(() => new Promise(() => {}));
+      find.typed(plainQuery("retry"));
+      find.revealItem({ ...target, spec: plainQuery("other") });
+      await nextFrame();
+      cancelNav();
+      await settle();
+      await nextFrame();
+      await settle();
+      expect(find.getSnapshot().answered?.text).toBe("retry");
+      expect(find.getSnapshot().matches).toMatchObject([{ item: "a" }]);
+    });
+
+    it("does nothing for another pull request", async () => {
+      find.attach(makeRoot(item("b", "<p>retry</p>")), reveal);
+      find.revealItem({ ...target, locator: "other", spec: plainQuery("retry") });
+      await nextFrame();
+      await settle();
+      expect(reveal).not.toHaveBeenCalled();
+    });
   });
 
   it("ignores a step while a typed query waits for its answer", async () => {

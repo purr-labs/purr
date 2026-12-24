@@ -20,6 +20,9 @@ import {
 import { ConversationPane } from "./ConversationPane.tsx";
 import { PrRevisionProvider } from "./PrRevisionProvider.tsx";
 
+// The setup file has loaded the find with the real matcher (through `actions.ts`): load it again.
+vi.hoisted(() => vi.resetModules());
+
 vi.mock("../lib/textMatch.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/textMatch.ts")>();
   return { ...actual, matchTexts: vi.fn(actual.matchTexts) };

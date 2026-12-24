@@ -49,6 +49,8 @@ const OpenBar = ({ onClose, onHeight }: ConversationFindBarProps): ReactNode => 
   const inputRef = useRef<HTMLInputElement>(null);
 
   useLayoutEffect(() => {
+    // A search result opened it: the focus stays in the search.
+    if (focusSeq === 0) return;
     // Its header is stuck to the pane's top: there is nothing to scroll to.
     inputRef.current?.focus({ preventScroll: true });
     inputRef.current?.select();

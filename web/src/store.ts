@@ -564,6 +564,9 @@ export interface LightboxImage {
   title?: string;
 }
 
+/** What the review drawer opens on: an unsent draft's row, by its key, or the overall comment. */
+export type DrawerTarget = { draft: string } | "review-body";
+
 /** A toast's optional button: its label and what choosing it does. */
 export interface ToastAction {
   label: string;
@@ -786,9 +789,11 @@ export interface UiState extends PrSnapshot {
   /**
    * The artifact a Conversation card row asked the Artifacts tab to open, with the PR it was asked
    * on (a panel for another PR ignores and clears it); the tab consumes it once its list answers,
-   * then clears it.
+   * then clears it. A search result names the version that matched by its `fingerprint`.
    */
-  artifactsOpenRequest: { locator: string; key: string } | null;
+  artifactsOpenRequest: { locator: string; key: string; fingerprint?: string } | null;
+  /** What the review drawer was opened on, until it closes; null opens it at its top. */
+  drawerTarget: DrawerTarget | null;
   /** The Notes panel — global like the PR selector, not per-tab UI state. */
   notesPanelOpen: boolean;
   /** Each tab's search, by `searchTabKey`; a tab has none before its first open. Session-only. */
@@ -1274,6 +1279,7 @@ export const useUi = create<UiState>(() => ({
   conversationFocusNonce: 0,
   conversationReplyFocusRequest: false,
   artifactsOpenRequest: null,
+  drawerTarget: null,
   notesPanelOpen: false,
   searches: {},
   searchFocusNonce: 0,
@@ -3229,11 +3235,25 @@ export const toggleConversation = (): void => {
   });
 };
 
-/** Opens the Artifacts tab on the artifact `key` (the tab consumes the key once). */
-export const openArtifact = (key: string): void => {
+/** Opens the review drawer with the focus on one of its drafts. */
+export const openReviewDrawer = (target: DrawerTarget): void => {
+  useUi.setState({ drawerOpen: true, drawerTarget: target });
+};
+
+/**
+ * Opens the Artifacts tab on the artifact `key` (the tab consumes the key once), on exactly the
+ * version `fingerprint` names when given one.
+ */
+export const openArtifact = (key: string, fingerprint?: string): void => {
   const pr = useUi.getState().pr;
   if (pr === null) return;
-  useUi.setState({ artifactsOpenRequest: { locator: pr.locator, key } });
+  useUi.setState({
+    artifactsOpenRequest: {
+      locator: pr.locator,
+      key,
+      ...(fingerprint === undefined ? {} : { fingerprint }),
+    },
+  });
   setInspectorTab("artifacts");
 };
 
@@ -3243,9 +3263,13 @@ export const clearArtifactsOpenKey = (): void => {
 };
 
 /**
- * Sets the active tab on the Inspector and ensures it is open.
+ * Sets the active tab on the Inspector and ensures it is open. The Conversation takes the focus
+ * unless `focus` is false.
  */
-export const setInspectorTab = (tab: InspectorTab): void => {
+export const setInspectorTab = (
+  tab: InspectorTab,
+  { focus = true }: { focus?: boolean } = {},
+): void => {
   setDockState((state) => {
     const nextInspector: InspectorState = { open: true, tab };
     const adoptActiveRabbitHole =
@@ -3262,7 +3286,7 @@ export const setInspectorTab = (tab: InspectorTab): void => {
       inboxOpen: tab === "inbox",
       notesPanelOpen: tab === "notes",
       conversationFocusNonce:
-        tab === "convo" ? state.conversationFocusNonce + 1 : state.conversationFocusNonce,
+        tab === "convo" && focus ? state.conversationFocusNonce + 1 : state.conversationFocusNonce,
     };
   });
 };
