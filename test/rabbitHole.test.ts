@@ -6563,7 +6563,6 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     'import { shared } from "./b"; s.client = shared;',
     "let a = new Client(), b = a; function swap() { a = b; } s.client = b;",
     "s.client = make();\nfunction make(): Client {}",
-    "s.client = {} as Client;",
     "class T { set(o: T) { o.client = new Other(); } }",
     "class B {}\nclass T extends B { client = new Other(); }",
   ]) {
@@ -6577,6 +6576,10 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     "for (const c of all) s.client = c;",
     "s.client = this.client",
     "class T extends Client { attach() { s.client = this; } }",
+    "s.client = { fetch: other.fetch };",
+    "s.client = { ...s.client, fetch: other.fetch.bind(other) };",
+    "const o: Client = { fetch: other.fetch }; s.client = o;",
+    "const o = {} as Client; o.fetch = other.fetch; s.client = o;",
     "const { a: { o } = new Other() } = options; s.client = o;",
     "s.client = c; const c = new Client();",
     // What an object or a list holds may change at any time, whoever made it.
@@ -6759,6 +6762,15 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     ["a, self.api = any", open],
     ["pair = (client(), other())\n        a, self.api = pair", open],
     ["(a, self.api) = any", open],
+    ["self.api, = any", open],
+    ["api, = any; self.api = api", open],
+    ["a, (self.api, b) = any", open],
+    ["a, (api, b) = any; self.api = api", open],
+    ["*a, self.api = 1, client(), other()", open],
+    ["a, *self.api = any", open],
+    ["for a, self.api in any: pass", open],
+    ["a, self.api = make()", open],
+    ["self.api, = client(),", sure],
     ["a, self.api = other(), client()", sure],
     ["a, self.api = client(), other()", {}],
   ] as const) {
@@ -6775,6 +6787,8 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   const goTypes =
     "package p\ntype Other struct{}\nfunc (*Other) fetch(zz int) {}\ntype Client struct{}\nfunc (*Client) fetch(id int) {}\n";
   await check("a.go", goTypes, go("*Other, *Client"), sure);
+  const tagged = go("*Other, *Client").replace("client *Client", 'client *Client `json:"client"`');
+  await check("a.go", goTypes, tagged, sure);
   await check("a.go", goTypes, go("*Client, *Other"));
 
   // Two classes of one name have fields of their own.

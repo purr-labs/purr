@@ -2237,12 +2237,15 @@ const assignedValue = (
     assignNode.childForFieldName("value") ??
     assignNode.childForFieldName("right") ??
     code(assignNode).at(-1);
-  const isTypeOnly = rhs?.id === assignNode.childForFieldName("type")?.id;
-  if (!rhs || isTypeOnly || isNodeWithin(target, rhs)) return "nothing";
-  const isSeveral = isListed && code(parent).length > 1;
+  // Go's fields may end with a tag: `Routes []Route `json:"routes"``
+  const isNoValue = ["type", "tag"].some((f) => assignNode.childForFieldName(f)?.id === rhs?.id);
+  if (!rhs || isNoValue || isNodeWithin(target, rhs)) return "nothing";
   const values = rhs.type === "expression_list" ? code(rhs) : [rhs];
   const init = unwrapExpr(values[values.length === 1 ? 0 : index] ?? null);
-  const isPart = isSeveral && values.length === 1 && !CALL_NODE_TYPES.has(init?.type ?? "");
+  const isOneEach = rhs.type === "expression_list" && values.length === code(parent).length;
+  // Go's `a, b := f()` gets the results of a call, and Python's the items of what it returns.
+  const isResult = parent.type !== "pattern_list" && CALL_NODE_TYPES.has(init?.type ?? "");
+  const isPart = isListed && !isOneEach && !isResult;
   return init && { value: init, index, isPart };
 };
 
@@ -8041,6 +8044,8 @@ const isInAssignedPattern = (node: OutlineSyntaxNode): boolean => {
   let cur = node;
   while (cur.parent && cur.parent.type.endsWith("_pattern")) cur = cur.parent;
   const isWhole = cur.id === node.id;
+  // `a, (b, this.c) = given`
+  if (cur.parent && /^(?:pattern|expression)_list$/.test(cur.parent.type)) cur = cur.parent;
   if (!cur.parent || (isWhole && !FOR_LOOP_NODE_TYPES.has(cur.parent.type))) return false;
   return cur.parent.childForFieldName("left")?.id === cur.id;
 };
@@ -8179,10 +8184,6 @@ interface HeldTypes {
   readonly isOpen: boolean;
 }
 
-/** A value written in place: it is what it says, and no class of the project. */
-const PLAIN_VALUE_RE =
-  /^(?:array|object|dictionary|list|tuple|set|true|false|null|none|number|integer|float|regex|.*(?:string|literal|function|function_expression|lambda))$/i;
-
 /** How many expressions to look at for one assignment. */
 const MAX_VALUES_READ = 200;
 
@@ -8245,7 +8246,6 @@ const typesGivenTo = (target: OutlineSyntaxNode, scope: NameScope): HeldTypes =>
       if (type === "nothing") continue;
       if (type) types.push(type);
       else if (IDENT_LEAF_TYPES.has(value.type)) ofVariable(value, isSaid);
-      else if (PLAIN_VALUE_RE.test(value.type)) addUnknown(isSaid);
       else leaveOpen();
     }
   };
