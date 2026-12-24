@@ -43,7 +43,8 @@ import {
   insertMention,
   type MentionTrigger,
 } from "../lib/mentions.ts";
-import { pushDismissible } from "../lib/dismissStack.ts";
+import { useDismissible } from "../lib/dismissStack.ts";
+import { useDockCovered } from "../lib/dockCovered.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { isEditableField } from "../lib/editableField.ts";
 import { useMentionable } from "../queries.ts";
@@ -345,13 +346,12 @@ export const useMentionAutocomplete = (): UseMentionAutocompleteResult => {
   }, [node, trigger, candidates, activeIndexClamped, accept]);
 
   const popupOpen = Boolean(trigger && position && candidates.length > 0);
-  useEffect(() => {
-    if (!popupOpen) return undefined;
-    return pushDismissible(() => setTrigger(null));
-  }, [popupOpen]);
+  useDismissible(popupOpen, () => setTrigger(null));
+  // The popup portals out of the dock occupant that is covered.
+  const covered = useDockCovered();
 
   const popup =
-    trigger && position
+    trigger && position && !covered
       ? createPortal(
           <MentionPopup
             position={position}

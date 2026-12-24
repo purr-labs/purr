@@ -76,9 +76,8 @@ const caretClass = css({
   borderTopColor: "text.muted",
 });
 
-/* The crumb menus open over the sheet: the Positioner is the positioned
-   element, so the layer goes on it (the Popup's own z-index does not lift
-   it out of the sheet). */
+/* The Positioner is the positioned element, so the layer goes on it (the
+   Popup's own z-index does not lift it over the panes). */
 const menuLayerClass = css({
   zIndex: "popoverLayer",
 });

@@ -263,7 +263,7 @@ export const scopeChipLabel = (commits: readonly CommitView[], scope: string): s
 };
 
 /**
- * The breadcrumb label of `scope` in the search sheet's revision crumb. Labels
+ * The breadcrumb label of `scope` in the search panel's revision crumb. Labels
  * a since or range scope whose range view isn't loaded too (the reviewed
  * commit's short oid).
  */

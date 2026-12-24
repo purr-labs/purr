@@ -73,19 +73,6 @@ const settle = (): void => {
   });
 };
 
-/** Mirrors App.tsx's own global keymap closely enough for the two tests
- * below: a bubble-phase `document` Escape listener that closes the panel. */
-const closePanelOnEscape = (event: KeyboardEvent): void => {
-  if (event.key === "Escape") closeSearch();
-};
-
-/** Installs `closePanelOnEscape` for the duration of a test; returns the
- * matching teardown. */
-const installEscapeClosesPanel = (): (() => void) => {
-  document.addEventListener("keydown", closePanelOnEscape);
-  return () => document.removeEventListener("keydown", closePanelOnEscape);
-};
-
 const makeIntersectionEntry = (
   target: Element,
   isIntersecting: boolean,
@@ -117,7 +104,7 @@ describe("SearchPanel", () => {
     expect(screen.queryByPlaceholderText("Search…")).toBeNull();
   });
 
-  it("the syntax help tooltip renders above the sheet", () => {
+  it("the syntax help tooltip renders above the panel", () => {
     renderPanel();
     fireEvent.focus(screen.getByRole("button", { name: "Search syntax help" }));
     act(() => {
@@ -877,26 +864,17 @@ describe("SearchPanel", () => {
   });
 
   describe("the search-syntax hint is a separate '?' affordance, not a tooltip on the input itself", () => {
-    it("does not open any tooltip just from the panel (and its autoFocus'd input) mounting", () => {
+    it("does not open any tooltip just from the panel mounting", () => {
       renderPanel();
       expect(screen.queryByRole("tooltip")).toBeNull();
     });
 
     it("lets Escape close the panel in a single press — nothing else is capturing it first", () => {
       renderPanel();
-      // The bug this guards against: the OLD input tooltip combined
-      // `autoFocus` with focus-opens-instantly, so it was ALWAYS open the
-      // moment the panel mounted, and its own CAPTURE-phase Escape listener
-      // consumed the very first Escape (closing the tooltip) before the
-      // bubble-phase global keymap ever saw it — closing the panel took two
-      // presses.
-      const uninstall = installEscapeClosesPanel();
-      try {
-        fireEvent.keyDown(document, { key: "Escape" });
-        expect(selectSearchOpen(useUi.getState())).toBe(false);
-      } finally {
-        uninstall();
-      }
+      act(() => openSearch());
+      expect(document.activeElement).toBe(input());
+      fireEvent.keyDown(input(), { key: "Escape" });
+      expect(selectSearchOpen(useUi.getState())).toBe(false);
     });
 
     it("still offers the syntax hint, via the '?' button, and Escape dismisses ONLY that when it's open", () => {
@@ -905,18 +883,13 @@ describe("SearchPanel", () => {
       fireEvent.focus(help);
       expect(screen.getByRole("tooltip").textContent).toContain("Case-insensitive");
 
-      const uninstall = installEscapeClosesPanel();
-      try {
-        fireEvent.keyDown(document, { key: "Escape" });
-        // The tooltip (topmost) closes first; the panel itself does not.
-        expect(screen.queryByRole("tooltip")).toBeNull();
-        expect(selectSearchOpen(useUi.getState())).toBe(true);
+      fireEvent.keyDown(document, { key: "Escape" });
+      // The tooltip (topmost) closes first; the panel itself does not.
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(selectSearchOpen(useUi.getState())).toBe(true);
 
-        fireEvent.keyDown(document, { key: "Escape" });
-        expect(selectSearchOpen(useUi.getState())).toBe(false);
-      } finally {
-        uninstall();
-      }
+      fireEvent.keyDown(help, { key: "Escape" });
+      expect(selectSearchOpen(useUi.getState())).toBe(false);
     });
 
     // The `?` is the pill's icon: the xs icon square, round, 22x22 (as a text Button it was sm).
@@ -928,25 +901,20 @@ describe("SearchPanel", () => {
       expect(help.querySelector("[data-button-icon]")?.textContent).toBe("?");
     });
 
-    it("Escape closes the path crumb menu before the sheet and restores focus to trigger (item 3)", () => {
+    it("Escape closes the path crumb menu before the panel and restores focus to trigger (item 3)", () => {
       renderPanel();
       const trigger = screen.getByRole("button", { name: /^Search path/ });
       fireEvent.click(trigger);
       expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(0);
 
-      const uninstall = installEscapeClosesPanel();
-      try {
-        fireEvent.keyDown(document, { key: "Escape" });
-        expect(screen.queryByRole("menuitem")).toBeNull();
-        expect(selectSearchOpen(useUi.getState())).toBe(true);
-        expect(screen.getByPlaceholderText("Search…")).toBeTruthy();
-        expect(document.activeElement).toBe(trigger);
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("menuitem")).toBeNull();
+      expect(selectSearchOpen(useUi.getState())).toBe(true);
+      expect(screen.getByPlaceholderText("Search…")).toBeTruthy();
+      expect(document.activeElement).toBe(trigger);
 
-        fireEvent.keyDown(document, { key: "Escape" });
-        expect(selectSearchOpen(useUi.getState())).toBe(false);
-      } finally {
-        uninstall();
-      }
+      fireEvent.keyDown(trigger, { key: "Escape" });
+      expect(selectSearchOpen(useUi.getState())).toBe(false);
     });
 
     it("Tab inside an open crumb menu popup closes menu and focuses trigger (item 3)", () => {
@@ -961,25 +929,20 @@ describe("SearchPanel", () => {
       expect(document.activeElement).toBe(trigger);
     });
 
-    it("Escape closes the revision crumb menu before the sheet and restores focus to trigger", () => {
+    it("Escape closes the revision crumb menu before the panel and restores focus to trigger", () => {
       renderPanel();
       const trigger = screen.getByRole("button", { name: /^Search revision/ });
       fireEvent.click(trigger);
       expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(0);
 
-      const uninstall = installEscapeClosesPanel();
-      try {
-        fireEvent.keyDown(document, { key: "Escape" });
-        expect(screen.queryByRole("menuitem")).toBeNull();
-        expect(selectSearchOpen(useUi.getState())).toBe(true);
-        expect(screen.getByPlaceholderText("Search…")).toBeTruthy();
-        expect(document.activeElement).toBe(trigger);
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("menuitem")).toBeNull();
+      expect(selectSearchOpen(useUi.getState())).toBe(true);
+      expect(screen.getByPlaceholderText("Search…")).toBeTruthy();
+      expect(document.activeElement).toBe(trigger);
 
-        fireEvent.keyDown(document, { key: "Escape" });
-        expect(selectSearchOpen(useUi.getState())).toBe(false);
-      } finally {
-        uninstall();
-      }
+      fireEvent.keyDown(trigger, { key: "Escape" });
+      expect(selectSearchOpen(useUi.getState())).toBe(false);
     });
   });
 

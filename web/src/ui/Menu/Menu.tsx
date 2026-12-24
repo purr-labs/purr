@@ -3,6 +3,7 @@ import { Menu as BaseMenu } from "@base-ui/react";
 import { Check } from "lucide-react";
 import { cx, sva } from "styled-system/css";
 import { useDismissible } from "../../lib/dismissStack.ts";
+import { useDockCovered } from "../../lib/dockCovered.ts";
 import { Surface, type SurfaceTone } from "../Surface/Surface.tsx";
 
 const menuRecipe = sva({
@@ -109,7 +110,10 @@ export function MenuRoot({
 }: BaseMenu.Root.Props): ReactElement {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const isControlled = controlledOpen !== undefined;
-  const isOpen = isControlled ? controlledOpen : uncontrolledOpen;
+  // Its popup portals out of the dock occupant that is covered, so the root closes it.
+  const covered = useDockCovered();
+  if (covered && uncontrolledOpen) setUncontrolledOpen(false);
+  const isOpen = !covered && (isControlled ? controlledOpen : uncontrolledOpen);
 
   // Register uncontrolled menus on the shared Escape stack so opening a menu
   // inside a modal/sheet (e.g. `PrSelector`'s row `⋯` menu) peels off the menu

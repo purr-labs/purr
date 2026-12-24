@@ -170,7 +170,6 @@ import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.t
 import { sumDiffSizes } from "../lib/diffSize.ts";
 import { prPagePath } from "../lib/prRef.ts";
 import { isSortField, sortRows, type SortField } from "../lib/prSort.ts";
-import { selectSearchOpen } from "../lib/searchTabs.ts";
 import { browseRowState, sessionSince } from "../lib/sessionRow.ts";
 import { groupByStack, type StackGroupKey } from "../lib/stackGrouping.ts";
 import { stackChipLabel } from "../lib/stackLayers.ts";
@@ -3228,7 +3227,6 @@ const PrBrowserInner = (): ReactNode => {
       !canRunShortcutScope("browse", event, {
         activeModal: ui.activeModal,
         drawerOpen: ui.drawerOpen,
-        searchPanelOpen: selectSearchOpen(ui),
         lightboxOpen: ui.lightboxImage !== null,
         sessionsMenuOpen: ui.sessionsMenuOpen,
         prReady: false,

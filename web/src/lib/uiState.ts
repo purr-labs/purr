@@ -213,6 +213,8 @@ export interface GlobalUiState {
   rabbitHolePlacement?: RabbitHolePlacement;
   /** Height in pixels of the docked bottom Rabbit Hole drawer (default 280). */
   rabbitHoleDockHeight?: number;
+  /** Height in pixels of the docked search panel (default 360). */
+  searchDockHeight?: number;
   /** Width in pixels of the floating Rabbit Hole peek overlay (default 820). */
   rabbitHolePeekWidth?: number;
   /** Height in pixels of the floating Rabbit Hole peek overlay (default 440). */
@@ -764,6 +766,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "tourOfferDismissed", asBoolean(raw.tourOfferDismissed));
   set(out, "rabbitHolePlacement", asGuarded(raw.rabbitHolePlacement, isRabbitHolePlacement));
   set(out, "rabbitHoleDockHeight", asFiniteNumber(raw.rabbitHoleDockHeight));
+  set(out, "searchDockHeight", asFiniteNumber(raw.searchDockHeight));
   set(out, "rabbitHolePeekWidth", asFiniteNumber(raw.rabbitHolePeekWidth));
   set(out, "rabbitHolePeekHeight", asFiniteNumber(raw.rabbitHolePeekHeight));
   return out;

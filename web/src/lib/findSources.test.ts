@@ -327,6 +327,8 @@ it("routes commit and blob surfaces and withdraws only the matching registration
     notifyFindSurface("blob");
     expect(changes).toBe(4);
     openSearch();
+    expect(activeFindPanelId(useUi.getState())).toBe(COMMIT_MAIN_PANEL_ID);
+    useUi.setState({ activeModal: "settings" });
     expect(activeFindPanelId(useUi.getState())).toBeNull();
   } finally {
     offCommit();

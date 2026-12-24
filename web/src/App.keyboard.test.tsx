@@ -4,13 +4,7 @@ import { act, configure, fireEvent, screen, waitFor } from "@testing-library/rea
 import { resetUi, fixtureRef, makeComment, makeReview, makeThread } from "./test/fixtures.tsx";
 import { bootApp } from "./test/appHarness.tsx";
 import { COMMIT_MAIN_PANEL_ID, registerFindSurface } from "./lib/findSources.ts";
-import {
-  buildShortcutGateSnapshot,
-  closeSearch,
-  openSearch,
-  setInspectorTab,
-  useUi,
-} from "./store.ts";
+import { buildShortcutGateSnapshot, closeSearch, setInspectorTab, useUi } from "./store.ts";
 import { selectSearchOpen } from "./lib/searchTabs.ts";
 import { reviewKey, symbolsKey } from "./queries.ts";
 import { findController, disposeFindController } from "./lib/findController.ts";
@@ -39,25 +33,11 @@ describe("App find keyboard bindings", () => {
     });
   });
 
-  it("⌘F with the search sheet open, with activeModal set, no bar opens; commit tabs open their own bar", async () => {
+  it("⌘F with activeModal set, no bar opens; commit tabs open their own bar", async () => {
     await bootApp();
     const pid = useUi.getState().panels.active;
 
-    // 1. With search sheet open
-    act(() => {
-      openSearch();
-    });
-    const evSearch = new KeyboardEvent("keydown", { key: "f", metaKey: true, cancelable: true });
-    document.dispatchEvent(evSearch);
-    expect(evSearch.defaultPrevented).toBe(false);
-    expect(findController(pid).getSnapshot().open).toBe(false);
-
-    // Reset search panel
-    act(() => {
-      closeSearch();
-    });
-
-    // 2. With activeModal set (e.g. selector)
+    // 1. With activeModal set (e.g. selector)
     act(() => {
       useUi.setState({ activeModal: "selector" });
     });
@@ -71,7 +51,7 @@ describe("App find keyboard bindings", () => {
       useUi.setState({ activeModal: null });
     });
 
-    // 3. In a commit tab
+    // 2. In a commit tab
     act(() => {
       useUi.setState({
         activeCommit: { repoPath: "octo/purr", oid: "c1oid0000000000", tab: "tab-1" },
@@ -425,29 +405,14 @@ describe("App changed-symbols shortcut (⇧⌘O)", () => {
     });
   });
 
-  it("⇧⌘O does not open when search, activeModal, or an unrelated text input has focus", async () => {
+  it("⇧⌘O does not open when activeModal is set or an unrelated text input has focus", async () => {
     await bootApp(undefined, seedChangedSymbols);
 
-    // 1. With search open
     act(() => {
-      openSearch();
-    });
-    const evSearch = new KeyboardEvent("keydown", {
-      key: "O",
-      metaKey: true,
-      shiftKey: true,
-      cancelable: true,
-    });
-    document.dispatchEvent(evSearch);
-    expect(evSearch.defaultPrevented).toBe(false);
-    expect(screen.queryByTestId("changed-symbols-menu")).toBeNull();
-
-    act(() => {
-      closeSearch();
       useUi.setState({ activeModal: "selector" });
     });
 
-    // 2. With activeModal set
+    // 1. With activeModal set
     const evModal = new KeyboardEvent("keydown", {
       key: "O",
       metaKey: true,
@@ -462,7 +427,7 @@ describe("App changed-symbols shortcut (⇧⌘O)", () => {
       useUi.setState({ activeModal: null });
     });
 
-    // 3. When typing in an unrelated input (#file-filter)
+    // 2. When typing in an unrelated input (#file-filter)
     const fileFilter = document.getElementById("file-filter")!;
     fileFilter.focus();
     const evTyping = new KeyboardEvent("keydown", {
@@ -524,26 +489,16 @@ describe("Keyboard gating, Escape peeling, and Inbox Undo", () => {
     resetUi({ pr: null, booted: false, activeCommit: null });
   });
 
-  it("while search is open, j and ⌘K are blocked, and the palette command keeps it open", async () => {
+  it("the palette command keeps an open search open", async () => {
     await bootApp();
     const runSearchCommand = (): void =>
       act(() => void PALETTE_COMMANDS.find((command) => command.id === "pr.search")!.run());
     runSearchCommand();
     runSearchCommand();
     expect(selectSearchOpen(useUi.getState())).toBe(true);
-
-    const path = useUi.getState().path;
-    fireEvent.keyDown(document, { key: "j" });
-    fireEvent.keyDown(document, { key: "k", metaKey: true });
-    expect(useUi.getState().path).toBe(path);
-    expect(useUi.getState().activeModal).toBeNull();
-
-    act(() => closeSearch());
-    fireEvent.keyDown(document, { key: "k", metaKey: true });
-    expect(useUi.getState().activeModal).toBe("selector");
   });
 
-  it("blocks single-key workspace bindings when Settings, Help, ReviewBar, Search, Lightbox, or CommitViewer is active", async () => {
+  it("blocks single-key workspace bindings when Settings, Help, ReviewBar, Lightbox, or CommitViewer is active", async () => {
     await bootApp();
     useUi.setState({ scope: "head", path: "a.ts" });
 
@@ -551,7 +506,6 @@ describe("Keyboard gating, Escape peeling, and Inbox Undo", () => {
       { activeModal: "settings" as const },
       { activeModal: "help" as const },
       { drawerOpen: true },
-      "search" as const,
       { sessionsMenuOpen: true },
       { lightboxImage: { url: "https://example.com/a.png" } },
     ]) {
@@ -561,12 +515,9 @@ describe("Keyboard gating, Escape peeling, and Inbox Undo", () => {
           drawerOpen: false,
           sessionsMenuOpen: false,
           lightboxImage: null,
-          ...(overlay === "search" ? {} : overlay),
+          ...overlay,
         });
-        if (overlay === "search") openSearch();
-        else closeSearch();
       });
-      expect(selectSearchOpen(useUi.getState())).toBe(overlay === "search");
       const beforePath = useUi.getState().path;
       const beforeBlame = useUi.getState().blameGutterOpen;
       const evMove = new KeyboardEvent("keydown", { key: "j", cancelable: true });

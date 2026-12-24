@@ -48,7 +48,6 @@ const openGate: ShortcutGateSnapshot = {
   signedOut: false,
   activeModal: null,
   drawerOpen: false,
-  searchPanelOpen: false,
   lightboxOpen: false,
   sessionsMenuOpen: false,
   prReady: true,

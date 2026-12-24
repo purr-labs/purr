@@ -38,7 +38,6 @@ import {
   withShortcut,
 } from "../lib/shortcuts.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
-import { selectSearchOpen } from "../lib/searchTabs.ts";
 import {
   cellAt,
   codeCellOf,
@@ -1054,7 +1053,6 @@ export const DefinitionPeekCard = ({
         hasNonExclusiveModal({
           activeModal: ui.activeModal,
           drawerOpen: ui.drawerOpen,
-          searchPanelOpen: selectSearchOpen(ui),
           lightboxOpen: ui.lightboxImage !== null,
           prReady: true,
           hasPr: ui.pr !== null,
@@ -1991,7 +1989,6 @@ export const useDefinitionPeek = (
       !canRunShortcutScope("code", event, {
         activeModal: ui.activeModal,
         drawerOpen: ui.drawerOpen,
-        searchPanelOpen: selectSearchOpen(ui),
         lightboxOpen: ui.lightboxImage !== null,
         sessionsMenuOpen: ui.sessionsMenuOpen,
         prReady: true,

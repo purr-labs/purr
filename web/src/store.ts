@@ -909,6 +909,8 @@ export interface UiState extends PrSnapshot {
   moveComparisonOpen: MoveComparisonShown | null;
   rabbitHoleHistory: readonly RabbitHoleSeed[];
   rabbitHolePlacement: RabbitHolePlacement;
+  /** Height in pixels of the docked search panel. */
+  searchDockHeight: number;
   rabbitHoleDockHeight: number;
   rabbitHolePeekWidth: number;
   rabbitHolePeekHeight: number;
@@ -1288,6 +1290,7 @@ export const useUi = create<UiState>(() => ({
   rabbitHoleHistory: [],
   rabbitHolePlacement: saved.rabbitHolePlacement ?? "dock",
   rabbitHoleDockHeight: saved.rabbitHoleDockHeight ?? 280,
+  searchDockHeight: saved.searchDockHeight ?? 360,
   rabbitHolePeekWidth: saved.rabbitHolePeekWidth ?? 820,
   rabbitHolePeekHeight: saved.rabbitHolePeekHeight ?? 440,
   rabbitHoleDirection: "down",
@@ -3486,7 +3489,6 @@ export const buildShortcutGateSnapshot = (
     activeModal:
       options.activeModalOverride !== undefined ? options.activeModalOverride : ui.activeModal,
     drawerOpen: ui.drawerOpen,
-    searchPanelOpen: selectSearchOpen(ui),
     lightboxOpen: ui.lightboxImage !== null,
     sessionsMenuOpen: ui.sessionsMenuOpen,
     prReady: options.prReady,
@@ -4252,23 +4254,26 @@ export const toggleSymbolFold = (
   });
 };
 
+/** Opens a trace. In the bottom dock it takes the slot from this tab's search, which keeps its query. */
 export const openRabbitHole = (seed: RabbitHoleSeed): void => {
   useUi.setState((state) => {
-    const openInInspector =
-      state.rabbitHolePlacement === "inspector" && state.pr !== null && state.activeCommit === null;
-    if (!openInInspector) {
-      return {
-        rabbitHole: seed,
-        rabbitHoleHistory: [],
-      };
-    }
+    const placement = effectiveRabbitHolePlacement(
+      state.rabbitHolePlacement,
+      state.pr !== null,
+      state.activeCommit !== null,
+    );
     return {
       rabbitHole: seed,
       rabbitHoleHistory: [],
-      inspector: { open: true, tab: "rabbit" },
-      conversationOpen: false,
-      inboxOpen: false,
-      notesPanelOpen: false,
+      ...(placement === "dock" ? { searches: patchSearch(state, { open: false }) } : {}),
+      ...(placement === "inspector"
+        ? {
+            inspector: { open: true, tab: "rabbit" },
+            conversationOpen: false,
+            inboxOpen: false,
+            notesPanelOpen: false,
+          }
+        : {}),
     };
   });
 };
@@ -4333,6 +4338,12 @@ export const effectiveRabbitHolePlacement = (
 export const setRabbitHolePlacement = (placement: RabbitHolePlacement): void => {
   persistGlobal({ rabbitHolePlacement: placement });
   useUi.setState((state) => {
+    const docked =
+      effectiveRabbitHolePlacement(placement, state.pr !== null, state.activeCommit !== null) ===
+      "dock";
+    // An open trace that docks takes the bottom slot from this tab's search.
+    const searches =
+      state.rabbitHole !== null && docked ? patchSearch(state, { open: false }) : state.searches;
     if (
       state.rabbitHole !== null &&
       placement === "inspector" &&
@@ -4349,6 +4360,7 @@ export const setRabbitHolePlacement = (placement: RabbitHolePlacement): void => 
     }
     if (placement !== "inspector" && state.inspector.open && state.inspector.tab === "rabbit") {
       return {
+        searches,
         rabbitHolePlacement: placement,
         inspector: { open: false, tab: "convo" },
         conversationOpen: false,
@@ -4356,13 +4368,18 @@ export const setRabbitHolePlacement = (placement: RabbitHolePlacement): void => 
         notesPanelOpen: false,
       };
     }
-    return { rabbitHolePlacement: placement };
+    return { searches, rabbitHolePlacement: placement };
   });
 };
 
 export const setRabbitHoleDockHeight = (height: number): void => {
   useUi.setState({ rabbitHoleDockHeight: height });
   persistGlobal({ rabbitHoleDockHeight: height });
+};
+
+export const setSearchDockHeight = (height: number): void => {
+  useUi.setState({ searchDockHeight: height });
+  persistGlobal({ searchDockHeight: height });
 };
 
 export const setRabbitHolePeekSize = (width: number, height: number): void => {
