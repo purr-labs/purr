@@ -3,6 +3,7 @@ import { join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 
 import { ArtifactsUnavailableError } from "./artifacts/errors.ts";
+import { ARTIFACT_PAGE_SIZE } from "./artifacts/load.ts";
 import { createConnectivity, type Connectivity } from "./connectivity.ts";
 import { createGitHubBudget, type RateLimitReport } from "./githubBudget.ts";
 import { createCache, createDisposerScope, type DisposerScope } from "./cache.ts";
@@ -6345,7 +6346,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
             method: "GET",
             endpoint: "rest",
             path: artifactsPath(repo, number),
-            query: { commit_oid: selection, per_page: 100, page },
+            query: { commit_oid: selection, per_page: ARTIFACT_PAGE_SIZE, page },
             write: false,
           },
           validator,

@@ -110,12 +110,12 @@ export const openMatching = (
  * off included, and says so (`timedOut`); the lines not read yet are left, which stops
  * their source.
  */
-const collectMatches = async <L extends { text: string }>(
+export const collectMatches = async <L extends { text: string }, R>(
   lines: Iterable<L> | AsyncIterable<L>,
   matching: Matching,
-  toResult: (line: L, span: MatchSpan) => SearchResult,
-): Promise<{ results: SearchResult[]; total: number; timedOut: boolean }> => {
-  const results: SearchResult[] = [];
+  toResult: (line: L, span: MatchSpan) => R,
+): Promise<{ results: R[]; total: number; timedOut: boolean }> => {
+  const results: R[] = [];
   let total = 0;
   const record = (batch: readonly L[], spans: readonly (MatchSpan | null)[]): void => {
     batch.forEach((line, index) => {

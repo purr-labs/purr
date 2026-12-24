@@ -1,6 +1,7 @@
 // Wire types and runtime schemas shared between purr's local HTTP server (src/server.ts)
 // and the browser UI (web/app.ts).
 import { z } from "zod";
+import type { ArtifactContext, Excerpt, SearchQuerySpec } from "@purr/search-query";
 import type { UsageReport } from "@purr/usage-wire";
 
 /** User-selectable color-scheme mode (`system` defers to the OS). */
@@ -1496,6 +1497,38 @@ export const ARTIFACTS_UNAVAILABLE_CODE = "artifacts-unavailable";
 
 /** The `code` a route answers with when the requested artifact version no longer exists. */
 export const ARTIFACT_VERSION_GONE_CODE = "artifact-version-gone";
+
+/** One line of an artifact version's source (Markdown or HTML, as plain text) that matched. */
+export interface ArtifactSearchMatch {
+  readonly key: string;
+  readonly fingerprint: string;
+  readonly line: number;
+  readonly excerpt: Excerpt;
+  /** Source lines around the match for the preview, each at most 400 characters. */
+  readonly context: ArtifactContext;
+}
+
+/**
+ * `POST …/artifacts/search`, which searches the versions purr holds and asks GitHub nothing, and
+ * `POST …/artifacts/load`, which reads the PR's newest list again to search them.
+ */
+export interface ArtifactSearchBody {
+  readonly versions: readonly { readonly key: string; readonly fingerprint: string }[];
+  readonly query: SearchQuerySpec;
+}
+
+/** Both routes' answer: the first matches in the order of the versions asked, and their `total`. */
+export interface ArtifactSearchPayload {
+  readonly matches: readonly ArtifactSearchMatch[];
+  readonly total: number;
+  readonly notSearched: readonly {
+    readonly key: string;
+    readonly fingerprint: string;
+    readonly reason: "not-held" | "too-large" | "unsupported";
+  }[];
+  /** A regex ran out of time: the versions after the last match may not have been searched. */
+  readonly timedOut?: true;
+}
 
 /** The most bytes of an artifact's body the server reads and sends. */
 export const MAX_ARTIFACT_BODY_BYTES = 5 * 1024 * 1024;

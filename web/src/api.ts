@@ -710,14 +710,15 @@ const resyncIfDefaultServed = async (
 };
 
 /**
- * Whether a scoped read is asked again after `binding-gone`: every GET, and the two repo
- * reads sent as POST (highlighting). Minting (`asset-urls`) is not: it names the content's
- * incarnation, so it is minted again only once that content is read again.
+ * Whether a scoped read is asked again after `binding-gone`: every GET, and the reads sent as
+ * POST (a repo's highlighting, an artifact search or load). Minting (`asset-urls`) is not: it
+ * names the content's incarnation, so it is minted again only once that content is read again.
  */
 const isRetryableScopedRead = (path: string, isNonGet: boolean): boolean => {
   if (!isNonGet) return true;
   const parsed = parsePrApiPath(pathnameOf(path));
   if (!parsed) return false;
+  if (parsed.tail === "artifacts/search" || parsed.tail === "artifacts/load") return true;
   return (
     parsed.tail.startsWith("repo/") &&
     (parsed.tail.endsWith("/highlight/bulk") || parsed.tail.endsWith("/highlight/snippets"))

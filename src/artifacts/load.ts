@@ -14,6 +14,10 @@ import { artifactPageKey, listedArtifact, type ListedArtifact } from "./identity
 import type { ArtifactStore } from "./store.ts";
 
 export const ARTIFACT_PAGE_CAP = 10;
+/** The versions a list page holds at most: the page size the provider is asked for. */
+export const ARTIFACT_PAGE_SIZE = 100;
+/** The most versions a discovery can list. */
+export const MAX_LISTED_ARTIFACTS = ARTIFACT_PAGE_CAP * ARTIFACT_PAGE_SIZE;
 
 /** A list's versions without their bodies, which only the store holds (`ListedArtifact`). */
 export interface LoadedList {
@@ -21,12 +25,17 @@ export interface LoadedList {
   readonly truncated: boolean;
 }
 
+/**
+ * `onPage` is handed each page's artifacts, bodies included (a revalidated page's too), and
+ * awaited before the next page is read: the store may evict a page once the next one is stored.
+ */
 export const loadArtifactList = async (
   ops: Pick<ChangeOperations, "artifactsPage">,
   store: ArtifactStore,
   listKey: string,
   selection: ArtifactSelection,
   cap: number = ARTIFACT_PAGE_CAP,
+  onPage?: (items: readonly ProviderArtifact[]) => Promise<void>,
 ): Promise<LoadedList> => {
   const items: ListedArtifact[] = [];
   for (let page = 1; page <= cap; page++) {
@@ -48,6 +57,7 @@ export const loadArtifactList = async (
       return { items, truncated: true };
     }
     items.push(...current.items.map(listedArtifact));
+    await onPage?.(current.items);
     if (!current.hasNext) return { items, truncated: false };
   }
   return { items, truncated: true };

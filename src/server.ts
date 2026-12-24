@@ -466,6 +466,8 @@ import type {
   WriteRefusalCode,
   ArtifactsPayload,
   ArtifactContentPayload,
+  ArtifactSearchBody,
+  ArtifactSearchPayload,
 } from "@purr/api-types";
 import {
   ChangeRefusedError,
@@ -549,6 +551,8 @@ import {
 } from "./whitespaceMode.ts";
 import { movedSinceReview } from "./movedSinceReview.ts";
 import { ArtifactsUnavailableError, ArtifactVersionGoneError } from "./artifacts/errors.ts";
+import { MAX_LISTED_ARTIFACTS } from "./artifacts/load.ts";
+import { loadAndSearchArtifacts, searchArtifacts } from "./artifacts/search.ts";
 import { createArtifactService } from "./artifacts/service.ts";
 import {
   ARTIFACT_FRAME_EXPIRED_HTML,
@@ -2788,6 +2792,8 @@ const LOCAL_FRAME_INCARNATION = "local";
 const ARTIFACT_CONTENT_TAIL = /^artifacts\/([0-9A-Za-z_-]{1,64})\/content$/;
 /** The same tail where it ends a request's path. */
 const ARTIFACT_CONTENT_PATH_END = /\/artifacts\/([0-9A-Za-z_-]{1,64})\/content$/;
+/** An artifact's key, as those tails hold it. */
+const ARTIFACT_KEY = /^[0-9A-Za-z_-]{1,64}$/;
 /** An artifact version's fingerprint, as the server mints it (`artifactFingerprint`). */
 const ARTIFACT_FINGERPRINT = /^[A-Za-z0-9_-]{22}$/;
 /**
@@ -3694,6 +3700,43 @@ const asAssetUrlsBody = (body: unknown): AssetUrlsBody => {
   // Anything but exactly "published" is unpublished: never sent to GitHub to render.
   const source: ContentSource = body.source === "published" ? "published" : "unpublished";
   return { incarnation: body.incarnation, urls: body.urls, source };
+};
+
+/** An artifact search's body (`ArtifactSearchBody`), its query validated as code search's is. */
+const asArtifactSearchBody = (
+  body: unknown,
+): { versions: ArtifactSearchBody["versions"]; query: diffSearch.ParsedQuery } => {
+  if (!isRecord(body) || !Array.isArray(body.versions) || !isRecord(body.query)) {
+    throw new BadRequest("expected { versions, query }", "invalid-body");
+  }
+  if (body.versions.length > MAX_LISTED_ARTIFACTS) {
+    throw new BadRequest(`at most ${MAX_LISTED_ARTIFACTS} versions`, "invalid-body");
+  }
+  const versions = body.versions.map((version: unknown) => {
+    if (
+      !isRecord(version) ||
+      typeof version.key !== "string" ||
+      !ARTIFACT_KEY.test(version.key) ||
+      typeof version.fingerprint !== "string" ||
+      !ARTIFACT_FINGERPRINT.test(version.fingerprint)
+    ) {
+      throw new BadRequest(
+        "a version is an artifact's key and that version's fingerprint",
+        "invalid-body",
+      );
+    }
+    return { key: version.key, fingerprint: version.fingerprint };
+  });
+  const { text, matchCase, wholeWord, regex } = body.query;
+  if (
+    typeof text !== "string" ||
+    typeof matchCase !== "boolean" ||
+    typeof wholeWord !== "boolean" ||
+    typeof regex !== "boolean"
+  ) {
+    throw new BadRequest("query must be { text, matchCase, wholeWord, regex }", "invalid-body");
+  }
+  return { versions, query: diffSearch.parseQuery({ text, matchCase, wholeWord, regex }) };
 };
 
 /** `{ ghAccount?: string }`; an absent body is `{}`. */
@@ -8674,6 +8717,18 @@ export const startServer = async ({
     if (review.isGitHubSession(session)) throw new Error("a GitHub session on a local change");
     return { ops: session.source.operations, account: undefined, ctx: ctx(null) };
   };
+  /**
+   * Searches change `id`'s artifacts among the versions the store holds. It takes the change's
+   * key and nothing else, so no session is opened and nothing is asked of GitHub.
+   */
+  const searchHeldArtifacts = async (
+    id: ChangeRef,
+    body: unknown,
+    signal: AbortSignal,
+  ): Promise<ArtifactSearchPayload> => {
+    const { versions, query } = asArtifactSearchBody(body);
+    return await searchArtifacts(artifacts.body, changeKey(id), versions, query, signal);
+  };
   /** The tokens HTML artifacts' frame URLs carry (`artifact-frame/:token`): purr's, never GitHub's. */
   const frameTokens = createSignedTokens(isFrameToken);
   /**
@@ -12507,6 +12562,47 @@ export const startServer = async ({
         const read = artifactReadOf(change, resolvedHeadScope(change.session).right);
         return await artifacts.newest(read.ops, changeKey(change.id), read.ctx, read.account);
       }),
+    },
+
+    /**
+     * Searches the versions named among those purr holds. Never reaches GitHub, so it is not a
+     * `changeRoute`: opening the PR's session can refresh the viewer's state from GitHub.
+     */
+    "POST artifacts/search": {
+      needs: ["artifacts"],
+      scopedRead: true,
+      github: {
+        direct: async ({ res, ref, body }) =>
+          sendJson<ArtifactSearchPayload>(
+            res,
+            200,
+            await searchHeldArtifacts(githubChangeRef(ref), body, requestSignal(res)),
+          ),
+      },
+      local: {
+        unadmitted: async ({ res, id, body }): Promise<ArtifactSearchPayload> =>
+          await searchHeldArtifacts(id, body, requestSignal(res)),
+      },
+    },
+
+    /** Reads the PR's newest list again, and searches the versions named as its pages come. */
+    "POST artifacts/load": {
+      needs: ["artifacts"],
+      scopedRead: true,
+      ...changeRoute(
+        async (change, _url, body, _scopes, { signal }): Promise<ArtifactSearchPayload> => {
+          const { versions, query } = asArtifactSearchBody(body);
+          const read = artifactReadOf(change, resolvedHeadScope(change.session).right);
+          const key = changeKey(change.id);
+          return await loadAndSearchArtifacts(
+            (onPage) => artifacts.reload(read.ops, key, onPage, read.account),
+            key,
+            versions,
+            query,
+            signal,
+          );
+        },
+      ),
     },
 
     /** One exact version's content, by its fingerprint; a version gone upstream answers 409. */
