@@ -6536,13 +6536,67 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   const typed = `class S { client: Client = new Client(); ${run} }`;
   await ts(`${typed}\nconst s = new S(); s.client = new Other();`);
   await ts(typed, { to: ["id exact"], from: [] });
-  await ts(`${typed}\nObject.assign(s, { client });`, { to: ["id exact"] });
+  // It may be one that can't be told.
+  const open = { to: ["id heuristic"] };
+  const s = "const s = new S();";
+  for (const write of [
+    "Object.assign(s, { client })",
+    "Object.assign(s, options)",
+    "s[key] = client",
+    "({ client: s.client } = options)",
+    "s.client = make()",
+    "class T extends S { get client() { return make(); } }",
+    "function set(make: any) { s.client = make(); }\nfunction make(): Client {}",
+  ]) {
+    await ts(`${typed}\n${s}\n${write};`, open);
+  }
+  // Either may replace a method of any object, so they keep the caller, but not set this field.
+  for (const write of ["Object.assign({}, options)", "cache[key] = client"]) {
+    await ts(`${typed}\n${s}\n${write}`, { to: ["id exact"] });
+  }
+  const sure = { to: ["id exact"], from: [] };
+  for (const write of [
+    "s.client = options.client",
+    "s.client = make();\nfunction make(): Client {}",
+    "class T { set(o: T) { o.client = new Other(); } }",
+    "class B {}\nclass T extends B { client = new Other(); }",
+  ]) {
+    await ts(`${typed}\n${s}\n${write}`, sure);
+  }
+  // It is seen to get another type, in whatever way.
+  for (const write of [
+    "s.client = make();\nfunction make(): Other {}",
+    "s.client = given ?? new Other();",
+    "const o = new Other(); s.client = o;",
+    "function set(this: S) { this.client = new Other(); }",
+    "class T extends S { client = new Other(); }",
+    "class M extends S {}\nclass T extends M { client: Other; }",
+  ]) {
+    await ts(`${typed}\n${s}\n${write}`);
+  }
+  // What isn't known to be this field doesn't say of what type it is.
+  const stub = "const stub: any = {}; stub.client = new Client();";
+  await ts(`class B { client = new Other(); }\nclass S extends B { ${run} }\n${stub}`);
+  await ts(`class S { get client() { return new Other(); } ${run} }\n${stub}`);
+  await ts(`class S { client = new Client(); ${run} }\nstub.client = make();`);
   await ts(`${typed}\nclass T { client: Other; set() { this.client = new Other(); } }`, {
     to: ["id exact"],
     from: [],
   });
 
   await ts(`${typed}\nclass T extends S { set() { this.client = new Other(); } }`);
+
+  // Two modules may each have a `Client`, and a function may be another file's.
+  const files = (write: string): Record<string, string> => ({
+    "a.ts": "export class Client { fetch(id: any) { return id; } }\n",
+    "b.ts":
+      "export class Client { fetch(no: any) { return §no; } }\nexport function make(): Client {}\n",
+    "s.ts": `import * as a from "./a";\nimport * as b from "./b";\nimport { make } from "./b";\nclass S { client: a.Client = new a.Client(); run(x: any) { return this.client.fetch(x); } }\nconst s = new S();\n${write}\n`,
+  });
+  assert.deepEqual(await passedTo(files(""), "down"), []);
+  for (const write of ["s.client = new b.Client();", "s.client = make();"]) {
+    assert.equal((await passedTo(files(write), "down")).length, 1, write);
+  }
 
   // `this` and `self` may be something else than the class around them.
   await ts(
@@ -6554,12 +6608,18 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   for (const code of [
     `${inClass}    def run(self, §x):\n        self = get()\n        self.api.fetch(x)\n`,
     `${inClass}    def make(self):\n        def run(self, §x):\n            self.api.fetch(x)\n`,
+    `class P:\n    api: other\n${inClass}    def run(self, cls, §x):\n        cls.api.fetch(x)\n`,
+    `${inClass}    def __init__(self, given):\n        self.api = given or other()\n    def run(self, §x):\n        self.api.fetch(x)\n`,
     `${inClass}    @staticmethod\n    def run(self, §x):\n        self.api.fetch(x)\n`,
     `${inClass}    def __init__(self, given):\n        setattr(self, "api", other())\n    def run(self, §x):\n        self.api.fetch(x)\n`,
   ]) {
     const isSet = code.includes("setattr");
-    await check("a.py", PY_TYPES, code, isSet ? { to: ["id exact"] } : {});
+    await check("a.py", PY_TYPES, code, isSet ? open : {});
   }
+
+  const inPython = `${inClass}    def run(self, §x):\n        self.api.fetch(x)\nclass P:\n    pass\n`;
+  await check("a.py", PY_TYPES, `${inPython}p = P()\np.api = other()\n`, sure);
+  await check("a.py", PY_TYPES, `${inPython}s = S()\ns.api = other()\n`);
 
   // Two classes of one name have fields of their own.
   const two = `function a() { class S { client: Client; } }\nfunction b() {\n  class S { client = new Other(); ${run} }\n}`;
@@ -6569,6 +6629,12 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     "run(x",
   );
   await ts(both, { from: ["x heuristic", "x heuristic"] });
+  await ts(
+    `function a() { class S { client: Client; } } function b() { class S { client = new Other(); ${run} } }`,
+  );
+  await ts(
+    "class S { client: Client; static get client() { return make(); } static run(§x: any) { this.client.fetch(x); } }",
+  );
   await ts(
     "class S { client: Client; static client = make(); static run(§x: any) { this.client.fetch(x); } }",
   );
@@ -6634,6 +6700,20 @@ void test("a Go import says which package's type is meant", async () => {
     });
   assert.deepEqual(await callersOf("v1/a.go", "id"), ["x exact"]);
   assert.deepEqual(await callersOf("sdk/options/a.go", "no"), []);
+  const returned = (path: string): Promise<string[]> => {
+    const files: Record<string, string> = {
+      "go.mod": "module example.com/m\n",
+      "sdk/sdk.go":
+        "package sdk\ntype Client struct{}\nfunc (*Client) Fetch(id int) int { return id }\n",
+      "old/old.go":
+        "package old\ntype Client struct{}\nfunc (*Client) Fetch(no int) int { return no }\n",
+      "p/p.go":
+        'package p\nimport "example.com/m/sdk"\nfunc run(c *sdk.Client, x int) int {\n\treturn c.Fetch(x)\n}\n',
+    };
+    return passedTo({ ...files, [path]: files[path]!.replace("return ", "return §") }, "down");
+  };
+  assert.equal((await returned("sdk/sdk.go")).length, 1);
+  assert.deepEqual(await returned("old/old.go"), []);
   // Without a `go.mod`, the path doesn't tell.
   assert.deepEqual(await run("example.com/m/sdk", { files: { "go.mod": "" } }), either);
 });

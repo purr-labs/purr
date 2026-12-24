@@ -1259,7 +1259,7 @@ const traceRabbitHoleInternal = async (
     isAssumed: boolean;
   }> => {
     // `Client.create()` is only taken to give a `Client`; `Client.new()` does.
-    let isAssumed = type.from === "factory" || type.isInferred === true;
+    let isAssumed = type.from === "factory";
     let total = 0;
     let isComplete = true;
     const follow = async (path: string, next: ValueType): Promise<MethodCandidate[]> => {
@@ -1270,6 +1270,32 @@ const traceRabbitHoleInternal = async (
       return inner.found;
     };
     const [field, ...fieldsLeft] = type.fields ?? [];
+    /** None if the field may also hold something whose method is another. */
+    const methodsOfField = async (path: string, held: ValueType): Promise<MethodCandidate[]> => {
+      const { isDeclared = true, isOpen = false, others = [] } = held.field ?? {};
+      isAssumed ||= !isDeclared;
+      let isSure = !isOpen;
+      const methods = await follow(path, { ...held, fields: fieldsLeft });
+      if (methods.length === 0) return [];
+      const keyOf = (m: MethodCandidate): string => `${m.path}\0${m.line}\0${m.ownerName}`;
+      const ours = methods.map(keyOf).toSorted().join();
+      for (const other of others) {
+        const { found, ...rest } = await findMethods(
+          path,
+          { ...other, fields: fieldsLeft },
+          methodName,
+          stepsLeft - 1,
+        );
+        const isTold =
+          rest.isComplete && found.length > 0 && found.every((m) => m.match !== "name");
+        // What a function gives may be of the declared type; another type that is named isn't.
+        const isUnknown = !isTold && other.from === "call";
+        if (isUnknown ? !isDeclared : found.map(keyOf).toSorted().join() !== ours) return [];
+        isSure &&= !isUnknown;
+        isAssumed ||= rest.isAssumed;
+      }
+      return isSure ? methods : asGuesses(methods);
+    };
     const methodsIn = async (
       path: string,
       typeName: string,
@@ -1277,7 +1303,7 @@ const traceRabbitHoleInternal = async (
     ): Promise<MethodCandidate[]> => {
       if (field !== undefined) {
         const next = stepsLeft > 0 ? await getFieldType(path, typeName, field, line) : undefined;
-        return next ? follow(path, { ...next, fields: fieldsLeft }) : [];
+        return next ? methodsOfField(path, next) : [];
       }
       return findMethodInOutline(
         path === req.path ? rootOutline : await getOutline(path, "foreground"),

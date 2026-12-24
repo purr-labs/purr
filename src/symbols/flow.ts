@@ -78,8 +78,18 @@ export interface ValueType {
   readonly index?: number;
   /** The value is what these fields of that type hold, one in the other: `a.b` in `s.a.b.m()`. */
   readonly fields?: readonly string[];
-  /** Only assignments in its own file say so, and another may assign something else. */
-  readonly isInferred?: boolean;
+  /** How sure it is, if a field holds it. */
+  readonly field?: FieldEvidence;
+}
+
+/** What the file of a field shows about its type, besides that type. */
+export interface FieldEvidence {
+  /** The field is declared with it. Otherwise only assignments say so, and another file may have more. */
+  readonly isDeclared: boolean;
+  /** Something may set the field to what can't be told. */
+  readonly isOpen: boolean;
+  /** What else it is, or may be, given: that may have the same methods, or others. */
+  readonly others: readonly ValueType[];
 }
 
 export interface GoImport {
@@ -1564,6 +1574,7 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
   const classParam = isPythonClassMethod(fnNode) ? rawNodes.find((n) => !isTrivia(n)) : undefined;
   const result: ExtractedParam[] = [];
   let idx = 0;
+  let isReceiverNext = true;
   let isKeywordOnly = false;
   // Python's parameters before `/`
   const positionalEnd = rawNodes.findIndex((n) => n.type === "positional_separator");
@@ -1589,7 +1600,10 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
       if (multiNames.length > 1) {
         for (const nameNode of multiNames) {
           const bindings: ExtractedBinding[] = [{ name: nameNode.text.trim(), node: nameNode }];
-          if (idx === 0 && isReceiverParameterNode(rawNode, bindings)) continue;
+          if (isReceiverNext && idx === 0 && isReceiverParameterNode(rawNode, bindings)) {
+            isReceiverNext = false;
+            continue;
+          }
           result.push({
             index: idx++,
             rawNode,
@@ -1617,8 +1631,10 @@ const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
     ) {
       continue;
     }
+    const mayBeReceiver = isReceiverNext && idx === 0;
+    isReceiverNext = false;
     if (
-      idx === 0 &&
+      mayBeReceiver &&
       (isReceiverParameterNode(rawNode, bindings) ||
         // `*args` takes the caller's arguments too.
         (rawNode === classParam && bindings.length === 1 && !bindings[0]!.isRest))
@@ -2194,8 +2210,10 @@ const FIELD_DECL_TYPES: ReadonlySet<string> = new Set([
   "public_field_definition",
 ]);
 
-/** What is assigned to `target`: "nothing" for `let c` and `c = null`, null if it can't be told. */
-const assignedType = (target: OutlineSyntaxNode): NominalTypeInfo | "nothing" | null => {
+/** The value that `target` is assigned, or "nothing" for `let c`. `index` is which result of a call it is. */
+const assignedValue = (
+  target: OutlineSyntaxNode,
+): { value: OutlineSyntaxNode; index: number } | "nothing" | null => {
   const { parent } = target;
   const isListed = parent?.type === "expression_list" || parent?.type === "pattern_list";
   const assignNode = isListed ? parent.parent : parent;
@@ -2222,7 +2240,15 @@ const assignedType = (target: OutlineSyntaxNode): NominalTypeInfo | "nothing" | 
     const values = code(init);
     init = unwrapExpr(values[values.length === 1 ? 0 : index] ?? null);
   }
-  if (!init) return null;
+  return init && { value: init, index };
+};
+
+/** Of what type a value is: "nothing" for `null`, and null if it can't be told. */
+const typeOfValue = (
+  value: OutlineSyntaxNode,
+  index: number,
+): NominalTypeInfo | "nothing" | null => {
+  let init = value;
   if (init.namedChildren.length === 0 && /^(?:null|None|nil|undefined)$/.test(init.text.trim())) {
     return "nothing";
   }
@@ -2252,6 +2278,11 @@ const assignedType = (target: OutlineSyntaxNode): NominalTypeInfo | "nothing" | 
   return factory
     ? { ...factory, from: calleeName === "new" ? "constructor" : "factory" }
     : { name: calleeName, node, from: "call", index };
+};
+
+const assignedType = (target: OutlineSyntaxNode): NominalTypeInfo | "nothing" | null => {
+  const given = assignedValue(target);
+  return given === null || given === "nothing" ? given : typeOfValue(given.value, given.index);
 };
 
 /* ------------------------------------------------------------------ *
@@ -2849,7 +2880,7 @@ const isNamedAround = (use: OutlineSyntaxNode): boolean => {
  * longer path whose first name is unknown says nothing.
  */
 const resolveCalleeOwner = (
-  parts: CallParts,
+  parts: Pick<CallParts, "calleeNode" | "isMethodCall" | "receiverNode">,
   rootNode: OutlineSyntaxNode,
   scopeTree: ScopeTree | null,
 ): CalleeOwner => {
@@ -3179,23 +3210,27 @@ const typeOfVariable = (
   return agreedType(types, binding);
 };
 
+type NameScope = Pick<ResolvedScopeBinding, "scopeTree" | "searchRoot">;
+
+const isSameType = (a: NominalTypeInfo, b: NominalTypeInfo, scope: NameScope): boolean =>
+  a.name === b.name &&
+  a.index === b.index &&
+  qualifierOf(a.node) === qualifierOf(b.node) &&
+  bindingOfHead(a.node, scope)?.declNodes[0]?.id === bindingOfHead(b.node, scope)?.declNodes[0]?.id;
+
+/** Whether it is what a call gives whose function can't be looked up. */
+const isUnfound = (type: NominalTypeInfo, scope: NameScope): boolean =>
+  type.from === "call" && !callsDeclaration(type.node, bindingOfHead(type.node, scope));
+
 /** The one type that all of `types` name, if they do. */
 const agreedType = (
   types: readonly (NominalTypeInfo | null)[],
-  scope: Pick<ResolvedScopeBinding, "scopeTree" | "searchRoot">,
+  scope: NameScope,
 ): NominalTypeInfo | null => {
   const [first] = types;
-  const headOf = (t: NominalTypeInfo): ResolvedScopeBinding | null => bindingOfHead(t.node, scope);
-  const isSame = (t: NominalTypeInfo | null): boolean =>
-    t !== null &&
-    t.name === first!.name &&
-    t.index === first!.index &&
-    qualifierOf(t.node) === qualifierOf(first!.node) &&
-    headOf(t)?.declNodes[0]?.id === headOf(first!)?.declNodes[0]?.id;
-  if (!first || !types.every(isSame)) return null;
-  const isUnfound = (t: NominalTypeInfo | null): boolean =>
-    t?.from === "call" && !callsDeclaration(t.node, headOf(t));
-  if (types.some(isUnfound)) return null;
+  if (!first || !types.every((t) => t && isSameType(t, first, scope) && !isUnfound(t, scope))) {
+    return null;
+  }
   // The type is no surer than the least sure of them.
   return types.find((t) => t?.from === "factory") ?? first;
 };
@@ -7499,6 +7534,15 @@ const embeddedIn = (spec: OutlineSyntaxNode): OutlineSyntaxNode[] | null => {
   );
 };
 
+/** What `get client() {}` or Python's `@property def client(self)` is called, if `node` is one. */
+const getterName = (node: OutlineSyntaxNode): string | undefined => {
+  const isGetter =
+    node.children?.some((c) => c?.type === "get") === true ||
+    (node.type === "decorated_definition" && /^@(?:\w+\.)*\w*property\b/m.test(node.text));
+  const getter = isGetter ? (node.childForFieldName("definition") ?? node) : null;
+  return getter?.childForFieldName("name")?.text.trim();
+};
+
 /** What the file says about its classes. */
 export const findFileClasses = (
   rootNode: OutlineSyntaxNode,
@@ -7569,12 +7613,8 @@ export const findFileClasses = (
       if (member) replaceable.add(member);
       else isOpen = true;
     }
-    const isGetter =
-      node.children?.some((c) => c?.type === "get") === true ||
-      (node.type === "decorated_definition" && /^@(?:\w+\.)*\w*property\b/m.test(node.text));
-    const getter = isGetter && (node.childForFieldName("definition") ?? node);
-    const getterName = getter && getter.childForFieldName("name")?.text.trim();
-    if (getterName) replaceable.add(getterName);
+    const getter = getterName(node);
+    if (getter) replaceable.add(getter);
     for (const child of node.namedChildren) if (child) visit(child);
   };
   visit(rootNode);
@@ -7998,32 +8038,116 @@ const isInAssignedPattern = (node: OutlineSyntaxNode): boolean => {
   return cur.id !== node.id && cur.parent?.childForFieldName("left")?.id === cur.id;
 };
 
-/** Every place in a file that gives the member `name` of the class in `container` a value. */
+/**
+ * Whose field a write to `receiver.client` sets: that of the class in question, that of another,
+ * or either, for all that can be told.
+ */
+type FieldOwner = "ours" | "another" | "either";
+
+/** Tells whose member a receiver's is, for the class or struct in `container`. */
+const fieldOwners = (
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+  container: OutlineSyntaxNode,
+  types: readonly OutlineSyntaxNode[],
+): {
+  ownerOf: (receiver: OutlineSyntaxNode) => FieldOwner;
+  mayExtend: (type: OutlineSyntaxNode) => boolean;
+} => {
+  const ourName = getClassName(container);
+  let known: FileClasses["classes"] | undefined;
+  const extendsOurs = (name: string, seen: readonly string[] = []): boolean => {
+    known ??= findFileClasses(rootNode, scopeTree).classes;
+    return known.some(
+      (c) =>
+        c.name === name &&
+        (c.isUnclear ||
+          c.bases.some(
+            (b) =>
+              b.name === ourName ||
+              (!seen.includes(b.name) && extendsOurs(b.name, [...seen, name])),
+          )),
+    );
+  };
+  const mayExtend = (type: OutlineSyntaxNode): boolean => {
+    const name = getClassName(type);
+    return name === undefined || extendsOurs(name);
+  };
+  const ownerOf = (receiver: OutlineSyntaxNode): FieldOwner => {
+    const node = unwrapExpr(receiver) ?? receiver;
+    // `Object.assign({}, options)` fills a new object.
+    if (node.type === "object") return "another";
+    const isThis = RECEIVER_IDENT_NAMES.has(node.text.trim());
+    const { type, fields, named, elsewhere } = isThis
+      ? { type: ownClassOf(node, scopeTree) }
+      : resolveCalleeOwner(
+          { calleeNode: receiver, isMethodCall: true, receiverNode: receiver },
+          rootNode,
+          scopeTree,
+        );
+    if (!type || fields || named || elsewhere) return "either";
+    // `this` leads to the class around it, and a type to all that have its name.
+    const around = types.find((t) => t.childForFieldName("name")?.id === type.node.id);
+    const meant = around ? [around] : types.filter((t) => getClassName(t) === type.name);
+    if (meant.length === 1 && meant[0]!.id === container.id) return "ours";
+    const isApart = (t: OutlineSyntaxNode): boolean =>
+      t.id !== container.id && !/^(?:interface|trait)_/.test(t.type) && !mayExtend(t);
+    return meant.length > 0 && meant.every(isApart) ? "another" : "either";
+  };
+  return { ownerOf, mayExtend };
+};
+
+/** Every place in a file that gives the member `name` of a class a value. */
 const fieldWrites = (
   rootNode: OutlineSyntaxNode,
-  container: OutlineSyntaxNode,
   name: string,
-  isOurs: (receiver: OutlineSyntaxNode) => boolean,
-): { targets: OutlineSyntaxNode[]; isSetByCall: boolean } => {
-  const targets: OutlineSyntaxNode[] = [];
-  let isSetByCall = false;
-  const visit = (n: OutlineSyntaxNode, isInside: boolean): void => {
+  ownerOf: (receiver: OutlineSyntaxNode) => FieldOwner,
+): { ours: OutlineSyntaxNode[]; either: OutlineSyntaxNode[]; isOpen: boolean } => {
+  const ours: OutlineSyntaxNode[] = [];
+  const either: OutlineSyntaxNode[] = [];
+  let isOpen = false;
+  const visit = (n: OutlineSyntaxNode): void => {
     const set = membersSetByCall(n);
     // `Object.assign(this, options)` may set any.
-    if (set.includes(name) || (isInside && set.includes(undefined))) isSetByCall = true;
-    if (MEMBER_NODE_TYPES.has(n.type) && (isAssignmentLhs(n).isWrite || isInAssignedPattern(n))) {
+    if (!isOpen && (set.includes(name) || set.includes(undefined))) {
+      const target = passedArguments(extractCalleeParts(n)!)[0]?.node;
+      isOpen = !target || ownerOf(target) !== "another";
+    }
+    const isInPattern = MEMBER_NODE_TYPES.has(n.type) && isInAssignedPattern(n);
+    if (isInPattern || (MEMBER_NODE_TYPES.has(n.type) && isAssignmentLhs(n).isWrite)) {
       const { objectNode, propNode } = getMemberParts(n);
       const key = n.childForFieldName("index");
       const member = key ? nameInQuotes(key) : propNode?.text.trim();
-      if (member === name && objectNode && isOurs(objectNode)) targets.push(n);
+      // `cache[key] = x` is too common to ask of what isn't known to be ours.
+      const isUnsaid = key !== null && member === undefined && !/^\d+$/.test(key.text.trim());
+      const owner = objectNode && (member === name || isUnsaid) ? ownerOf(objectNode) : "another";
+      if (isUnsaid) isOpen ||= owner === "ours";
+      else if (isInPattern) isOpen ||= owner !== "another";
+      else if (owner !== "another") (owner === "ours" ? ours : either).push(n);
     }
-    for (const c of n.namedChildren) if (c) visit(c, isInside || c.id === container.id);
+    for (const c of n.namedChildren) if (c) visit(c);
   };
-  visit(rootNode, false);
-  return { targets, isSetByCall };
+  visit(rootNode);
+  return { ours, either, isOpen };
 };
 
-/** Of what type the field `name` is, of the class or struct `className` that `line` declares or names. */
+/** `a` and `b` in `a ?? b`, `a || b` or Python's `a or b`. */
+const eitherSide = (value: OutlineSyntaxNode): OutlineSyntaxNode[] => {
+  const node = unwrapExpr(value) ?? value;
+  const isChoice = node.children?.some((c) => c && /^(?:\?\?|\|\||or)$/.test(c.type)) === true;
+  return isChoice
+    ? node.namedChildren.flatMap((c) => (c && !isTrivia(c) ? eitherSide(c) : []))
+    : [node];
+};
+
+/** More types than a field is likely to be given: then which one it holds isn't asked. */
+const MAX_FIELD_TYPES = 4;
+
+/**
+ * Of what type the field `name` is, of the class or struct `className` that `line` declares or names.
+ * Only its declaration and what is known to set it say so. All else that may set it, or replace it
+ * in a class that extends this one, can only make that less sure.
+ */
 export const findFieldType = (
   rootNode: OutlineSyntaxNode,
   scopeTree: ScopeTree | null,
@@ -8031,61 +8155,86 @@ export const findFieldType = (
   name: string,
   line: number,
 ): ValueType | null => {
-  const declared: OutlineSyntaxNode[] = [];
+  const types: OutlineSyntaxNode[] = [];
   const collect = (n: OutlineSyntaxNode): void => {
     // A Rust `impl` declares no fields.
-    if (n.type !== "impl_item" && isTypeDeclaration(n) && getClassName(n) === className)
-      declared.push(n);
+    if (n.type !== "impl_item" && isTypeDeclaration(n)) types.push(n);
     for (const c of n.namedChildren) if (c) collect(c);
   };
   collect(rootNode);
+  const declared = types.filter((t) => getClassName(t) === className);
   const isAt = (n: OutlineSyntaxNode): boolean =>
     [n, n.childForFieldName("name")].some((c) => c?.startPosition.row === line - 1);
-  const container = declared.length === 1 ? declared[0] : declared.find(isAt);
-  if (!container) return null;
+  const meant = declared.length === 1 ? declared : declared.filter(isAt);
+  const [container] = meant;
+  if (!container || meant.length > 1) return null;
+  const hasGetter = (t: OutlineSyntaxNode): boolean =>
+    t.childForFieldName("body")?.namedChildren.some((m) => m && getterName(m) === name) === true;
+  if (hasGetter(container)) return null;
 
   const decls = fieldDeclarations(container, name);
   const isStatic = (d: OutlineSyntaxNode): boolean =>
     (d.parent?.children ?? []).some((c) => c?.type === "static");
   if (new Set(decls.map(isStatic)).size > 1) return null;
-  // Another class's `this.client` is a field of its own, if it doesn't extend this one.
-  const { targets, isSetByCall } = fieldWrites(rootNode, container, name, (receiver) => {
-    const isThis = RECEIVER_IDENT_NAMES.has(receiver.text.trim());
-    const own = isThis ? ownClassOf(receiver, scopeTree) : null;
-    if (!own || isNodeWithin(own.node, container)) return true;
-    const other = own.node.parent;
-    return (
-      (other?.type === "impl_item" && own.name === className) ||
-      Boolean(other?.childForFieldName("superclasses")) ||
-      other?.namedChildren.some((c) => c && BASE_LIST_TYPES.has(c.type)) === true
-    );
+
+  const { ownerOf, mayExtend } = fieldOwners(rootNode, scopeTree, container, types);
+  const writes = fieldWrites(rootNode, name, ownerOf);
+  const overriding = types.flatMap((t) => {
+    const found = t.id === container.id ? [] : fieldDeclarations(t, name);
+    return found.length > 0 && mayExtend(t) ? found : [];
   });
+
+  const scope = { searchRoot: rootNode, ...(scopeTree ? { scopeTree } : {}) };
   // `self.client = client` gives it the type of the parameter.
-  const typeGiven = (target: OutlineSyntaxNode): NominalTypeInfo | "nothing" | null => {
-    const value = unwrapExpr(target.parent?.childForFieldName("right") ?? null);
-    const binding =
-      value && IDENT_LEAF_TYPES.has(value.type)
-        ? scopeTree
-          ? resolveWithScopeTree(scopeTree, value)
-          : resolveLexicalFallback(rootNode, value)
-        : null;
-    return assignedType(target) ?? (value && binding && typeOfVariable(binding, value));
+  const typeGiven = (
+    value: OutlineSyntaxNode,
+    index: number,
+  ): NominalTypeInfo | "nothing" | null => {
+    const node = unwrapExpr(value) ?? value;
+    const binding = IDENT_LEAF_TYPES.has(node.type) ? bindingOfHead(node, scope) : null;
+    return typeOfValue(node, index) ?? (binding && typeOfVariable(binding, node));
+  };
+  const typesGiven = (target: OutlineSyntaxNode): (NominalTypeInfo | null)[] => {
+    const given = assignedValue(target);
+    if (given === null) return [null];
+    if (given === "nothing") return [];
+    return possibleValues(given.value)
+      .flatMap(eitherSide)
+      .map((v) => typeGiven(v, given.index))
+      .filter((t) => t !== "nothing");
   };
   const isTyped = (t: OutlineSyntaxNode): boolean =>
     [t.parent, t.parent?.parent].some((n) => Boolean(n?.childForFieldName("type")));
-  const all = [...decls, ...targets];
-  const typed = all.filter(isTyped);
-  const given = all.map(typeGiven).filter((t) => t !== "nothing");
+
+  const own = [...decls, ...writes.ours];
+  const typed = own.filter(isTyped);
   const isDeclared = typed.length > 0;
-  if (isSetByCall && !isDeclared) return null;
-  const type = agreedType(isDeclared ? typed.map(declaredType) : given, {
-    searchRoot: rootNode,
-    ...(scopeTree ? { scopeTree } : {}),
-  });
-  // A declared type says more than a value whose type can't be told, but not than one of another.
-  if (!type || given.some((t) => t && t.from !== "call" && t.name !== type.name)) return null;
-  const found = toValueType(type, isDeclaredElsewhere(type.node, rootNode, scopeTree, type.from));
-  return found && (!isDeclared || isSetByCall) ? { ...found, isInferred: true } : found;
+  const given = own.flatMap(typesGiven);
+  const type = agreedType(isDeclared ? typed.map(declaredType) : given, scope);
+  if (!type) return null;
+
+  const maybe = [...writes.either, ...overriding];
+  const said = maybe.filter(isTyped).map(declaredType);
+  const all = [...given, ...said, ...maybe.flatMap(typesGiven)];
+  const others: NominalTypeInfo[] = [];
+  for (const t of all) {
+    if (t && ![type, ...others].some((o) => isSameType(o, t, scope))) others.push(t);
+  }
+  const found = (t: NominalTypeInfo): ValueType | null =>
+    isUnfound(t, scope)
+      ? null
+      : toValueType(t, isDeclaredElsewhere(t.node, rootNode, scopeTree, t.from));
+  const foundOthers = others.map(found).filter((t) => t !== null);
+  // A declared type says more than a value whose type can't be told: `this.client = options.client`.
+  const isUntold = isDeclared ? said.includes(null) : all.includes(null);
+  const isOpen =
+    writes.isOpen ||
+    isUntold ||
+    foundOthers.length < others.length ||
+    types.some((t) => t.id !== container.id && hasGetter(t) && mayExtend(t));
+  if ((isOpen && !isDeclared) || others.length > MAX_FIELD_TYPES) return null;
+  const ours = found(type);
+  return ours && { ...ours, field: { isDeclared, isOpen, others: foundOthers } };
 };
 
 /* ------------------------------------------------------------------ *
