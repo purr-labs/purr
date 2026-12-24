@@ -172,28 +172,41 @@ const commitPath = (dir: string, path: string): string => {
 
 /**
  * The hook's run for the first push of a branch stacked on another: `lower` is the layer below's
- * file, `upper` the pushed branch's own. The lower layer is on origin, one commit ahead of where
- * the stack left it, unless `lowerPushed` is false.
+ * file, `upper` the pushed branch's own. The remote has the lower layer, one commit ahead of where
+ * the stack left it, unless `lowerOn` says it never had it, or has deleted it since.
  */
 const runStacked = (
   t: TestContext,
-  { lower, upper, lowerPushed = true }: { lower: string; upper: string; lowerPushed?: boolean },
+  {
+    lower,
+    upper,
+    lowerOn = "remote",
+  }: { lower: string; upper: string; lowerOn?: "remote" | "nowhere" | "deleted" },
 ) => {
   const dir = tmpDir(t, "purr-pre-push-stack-");
+  const remote = tmpDir(t, "purr-pre-push-remote-");
   initRepo(dir);
-  const track = (branch: string, sha: string): void => {
-    execFileSync("git", ["-C", dir, "update-ref", `refs/remotes/origin/${branch}`, sha]);
+  const git = (...args: string[]): void => {
+    execFileSync("git", ["-C", dir, ...args]);
   };
-  track("main", commitPath(dir, "README.md"));
+  execFileSync("git", ["init", "-q", "--bare", remote]);
+  git("remote", "add", "origin", remote);
+  commitPath(dir, "README.md");
+  git("push", "-q", "origin", "HEAD:refs/heads/main");
   const lowerSha = commitPath(dir, lower);
-  if (lowerPushed) {
-    track("lower", commitPath(dir, "web/later.ts"));
-    execFileSync("git", ["-C", dir, "reset", "-q", "--hard", lowerSha]);
+  if (lowerOn !== "nowhere") {
+    commitPath(dir, "web/later.ts");
+    git("push", "-q", "origin", "HEAD:refs/heads/lower");
+    git("reset", "-q", "--hard", lowerSha);
+  }
+  // Deleted by someone else: the tracking ref stays here.
+  if (lowerOn === "deleted") {
+    execFileSync("git", ["-C", remote, "update-ref", "-d", "refs/heads/lower"]);
   }
   const head = commitPath(dir, upper);
   const hookTarget = join(dir, "pre-push");
   copyFileSync(HOOK_SOURCE, hookTarget);
-  return spawnSync("sh", [hookTarget], {
+  return spawnSync("sh", [hookTarget, "origin", remote], {
     cwd: dir,
     input: `refs/heads/upper ${head} refs/heads/upper ${ZERO_SHA}\n`,
     encoding: "utf8",
@@ -206,13 +219,18 @@ void test("a new branch stacked on a pushed one answers for its own files only",
   assert.equal(own.status, 0, own.stderr);
   assert.match(own.stdout, /performance gate not needed/);
 
-  const touching = runStacked(t, { lower: "docs/a.md", upper: "web/b.ts" });
-  assert.equal(touching.status, 1, touching.stdout);
-  assert.match(touching.stderr, /bun not found/);
+  // git prints the last two names quoted.
+  for (const upper of ["web/b.ts", "web/café.ts", "web/a\nb.ts"]) {
+    const touching = runStacked(t, { lower: "docs/a.md", upper });
+    assert.equal(touching.status, 1, `${upper}: ${touching.stdout}`);
+    assert.match(touching.stderr, /bun not found/);
+  }
 });
 
-void test("a new branch stacked on one never pushed answers for that one's files too", (t) => {
-  const result = runStacked(t, { lower: "web/a.ts", upper: "docs/b.md", lowerPushed: false });
-  assert.equal(result.status, 1, result.stdout);
-  assert.match(result.stderr, /bun not found/);
+void test("a new branch answers for a lower layer the remote doesn't have", (t) => {
+  for (const lowerOn of ["nowhere", "deleted"] as const) {
+    const result = runStacked(t, { lower: "web/a.ts", upper: "docs/b.md", lowerOn });
+    assert.equal(result.status, 1, `${lowerOn}: ${result.stdout}`);
+    assert.match(result.stderr, /bun not found/);
+  }
 });
