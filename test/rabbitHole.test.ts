@@ -5915,6 +5915,9 @@ function run(flag) {
     "Object.assign(o, {}, more);",
     "Object.assign(o, { ...more });",
     "Object.assign(o, more);",
+    'Object.assign(o, "x", { fetch });',
+    "Object.assign(...all);",
+    "Object.assign(o, ...more);",
     "const alias = o; Object.assign(alias, { [key]: f });",
     'Object.defineProperty(Other.prototype, "fetch", { value: f });',
     "Object.defineProperty(o, key, { value: f });",
@@ -5928,6 +5931,8 @@ function run(flag) {
     "o[0] = f;",
     "Object.assign(o, { other: f });",
     "Object.assign(o, { other() {} });",
+    "Object.assign(o, { /* why */ other: f });",
+    'location.assign("/settings");',
     'Object.defineProperty(o, "other", { value: f });',
     "x = o[key];",
   ]) {
