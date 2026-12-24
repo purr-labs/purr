@@ -222,17 +222,18 @@ void test("two-message protocol: fake worker resolves highlight lines on the fir
   });
   t.after(() => service.stop());
 
-  const b2Queued = Promise.withResolvers<void>();
   const pHl1 = service.highlight("b1", "typescript", async () => "export function f1() {}\n");
   const pOut1 = service.outline("b1", "typescript", async () => "export function f1() {}\n");
+  while (dispatched.length < 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+  // Only now that b1 holds the slot: each request reads the disk cache first, so two started
+  // together reach the worker in either order.
+  const b2Queued = Promise.withResolvers<void>();
   const pHl2 = service.highlight("b2", "typescript", async () => {
     b2Queued.resolve();
     return "export function f2() {}\n";
   });
-
-  while (dispatched.length < 1) {
-    await new Promise((r) => setImmediate(r));
-  }
   await b2Queued.promise;
   assert.equal(dispatched.length, 1);
   const firstJob = dispatched[0];
