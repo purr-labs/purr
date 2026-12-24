@@ -1402,7 +1402,11 @@ export const createEngine = ({
           // Go's grammar misses the line break after a type at the end, which no node says.
           const isRead =
             !rootNode.hasError ||
-            rootNode.children.every((c) => c && c.type !== "ERROR" && !c.hasError && !c.isMissing);
+            (grammarId === "go" &&
+              rootNode.type === "source_file" &&
+              rootNode.children.every(
+                (c) => c && c.type !== "ERROR" && !c.hasError && !c.isMissing,
+              ));
           const isWhole = unit.long === null && isRead;
           return { mode: "classes", file: isWhole ? findFileClasses(root, scopeTree) : null };
         }

@@ -78,6 +78,8 @@ export interface ValueType {
 
 /** What a file says about its classes. */
 export interface FileClasses {
+  /** What Go's `package p` says. */
+  readonly packageName?: string;
   readonly classes: readonly {
     readonly name: string;
     /** The types that it extends or implements, by the names they are declared with. */
@@ -380,6 +382,17 @@ const CLASS_CONTAINER_TYPES: ReadonlySet<string> = new Set([
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
 const TYPE_ARGUMENTS_TYPES: ReadonlySet<string> = new Set(["type_arguments", "type_argument_list"]);
+
+/** Go's types that have no methods of their own, and get none. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const GO_PLAIN_TYPES: ReadonlySet<string> = new Set([
+  "array_type",
+  "channel_type",
+  "function_type",
+  "map_type",
+  "slice_type",
+]);
+const GO_BASIC_TYPE_RE = /^(?:bool|byte|complex\d+|float\d+|rune|string|u?int\d*|uintptr)$/;
 
 /** What may give a thing another name. */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
@@ -1817,24 +1830,50 @@ const isFolderPackage = (node: OutlineSyntaxNode): boolean => {
   );
 };
 
-const toValueType = (type: NominalTypeInfo, elsewhere = false): ValueType => ({
-  name: type.name,
-  line: type.node.startPosition.row + 1,
-  column: type.node.startPosition.column,
-  ...(elsewhere ? { elsewhere } : isFolderPackage(type.node) ? { isInFolder: true } : {}),
-  ...(type.from ? { from: type.from } : {}),
-  ...(type.index ? { index: type.index } : {}),
-});
+/** Whether the name `at` stands for any type: `T` in `f[T any](c T)` or `(b *Box[T]) f(c T)`. */
+const isTypeParameter = (at: OutlineSyntaxNode): boolean => {
+  const name = at.text.trim();
+  const declares = (p: OutlineSyntaxNode | null): boolean =>
+    p !== null &&
+    [p, ...p.namedChildren].some((n) => n && IDENT_LEAF_TYPES.has(n.type) && n.text === name);
+  const isGiven = (n: OutlineSyntaxNode): boolean =>
+    n.type === "type_arguments"
+      ? n.namedChildren.some(declares)
+      : n.namedChildren.some((c) => c !== null && isGiven(c));
+  for (let n = at.parent; n; n = n.parent) {
+    const lists = n.namedChildren.filter((c) => c && /^type_parameter(?:s|_list)$/.test(c.type));
+    if (lists.some((list) => list?.namedChildren.some(declares))) return true;
+    const receiver = n.type === "method_declaration" ? n.childForFieldName("receiver") : null;
+    if (receiver && isGiven(receiver)) return true;
+  }
+  return false;
+};
+
+/** Where to look for a type, or null for one that isn't any in particular. */
+const toValueType = (type: NominalTypeInfo, elsewhere = false): ValueType | null =>
+  isTypeParameter(type.node)
+    ? null
+    : {
+        name: type.name,
+        line: type.node.startPosition.row + 1,
+        column: type.node.startPosition.column,
+        ...(elsewhere ? { elsewhere } : isFolderPackage(type.node) ? { isInFolder: true } : {}),
+        ...(type.from ? { from: type.from } : {}),
+        ...(type.index ? { index: type.index } : {}),
+      };
 
 /** The fields of an edge that say which type's method a call reaches. */
 const calleeOwnerFields = ({
   type,
   named,
   elsewhere,
-}: CalleeOwner): Pick<FlowRawEdge, "receiverType" | "calleeTypeName"> => ({
-  ...(type ? { receiverType: toValueType(type, elsewhere) } : {}),
-  ...(named ? { calleeTypeName: named } : {}),
-});
+}: CalleeOwner): Pick<FlowRawEdge, "receiverType" | "calleeTypeName"> => {
+  const receiverType = type && toValueType(type, elsewhere);
+  return {
+    ...(receiverType ? { receiverType } : {}),
+    ...(named ? { calleeTypeName: named } : {}),
+  };
+};
 
 const extractKeywordArgParts = (
   argNode: OutlineSyntaxNode,
@@ -7332,11 +7371,17 @@ const membersSetByCall = (node: OutlineSyntaxNode): (string | undefined)[] => {
   );
 };
 
-/** The types that a Go struct has without a name, whose methods it gets. */
-const embeddedIn = (node: OutlineSyntaxNode): OutlineSyntaxNode[] => {
-  const type = node.type === "type_spec" ? node.childForFieldName("type") : null;
-  const fields = type?.type === "struct_type" ? type.namedChildren[0]?.namedChildren : [];
-  return (fields ?? []).flatMap((f) =>
+/**
+ * The types that a Go type has without a name, whose methods it gets. Null for `type A B` and an
+ * interface, whose methods may come from elsewhere.
+ */
+const embeddedIn = (spec: OutlineSyntaxNode): OutlineSyntaxNode[] | null => {
+  const type = spec.childForFieldName("type");
+  if (!type) return null;
+  if (type.type === "type_identifier") return GO_BASIC_TYPE_RE.test(type.text) ? [] : null;
+  if (type.type !== "struct_type") return GO_PLAIN_TYPES.has(type.type) ? [] : null;
+  const fields = type.namedChildren.find((c) => c?.type === "field_declaration_list");
+  return (fields?.namedChildren ?? []).flatMap((f) =>
     f?.type === "field_declaration" && !f.childForFieldName("name")
       ? (f.childForFieldName("type") ?? [])
       : [],
@@ -7391,13 +7436,14 @@ export const findFileClasses = (
     const name = CLASS_CONTAINER_TYPES.has(node.type) && getClassName(node);
     if (name) {
       const lists = node.namedChildren.filter((c) => c && BASE_LIST_TYPES.has(c.type));
-      const found = [node.childForFieldName("superclasses"), ...lists, ...embeddedIn(node)].flatMap(
+      const embedded = node.type === "type_spec" ? embeddedIn(node) : [];
+      const found = [node.childForFieldName("superclasses"), ...lists, ...(embedded ?? [])].flatMap(
         (list) => (list ? [basesIn(list)] : []),
       );
       classes.push({
         name,
         bases: found.flatMap((f) => f.bases),
-        isUnclear: found.some((f) => f.isUnclear),
+        isUnclear: embedded === null || found.some((f) => f.isUnclear),
       });
     }
     const rename = RENAME_TYPES.has(node.type) && renameIn(node);
@@ -7421,7 +7467,15 @@ export const findFileClasses = (
     for (const child of node.namedChildren) if (child) visit(child);
   };
   visit(rootNode);
-  return { classes, renames, replaceable: [...replaceable], isOpen };
+  const clause = rootNode.namedChildren.find((c) => c?.type === "package_clause");
+  const packageName = clause?.namedChildren.find((c) => c && !isTrivia(c))?.text.trim();
+  return {
+    ...(packageName ? { packageName } : {}),
+    classes,
+    renames,
+    replaceable: [...replaceable],
+    isOpen,
+  };
 };
 
 const isConstructorCallSiteMatch = (

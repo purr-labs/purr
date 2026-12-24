@@ -5816,6 +5816,10 @@ function run(c: Client) { c.fetch(1); }\n`;
   assert.deepEqual(await renamed("from a import Client\nMixin: TypeAlias = Client\n"), guess);
   assert.deepEqual(await renamed("from a import Client\nMixin = (Client)\n"), guess);
   assert.deepEqual(await renamed("class Mixin: pass\n"), []);
+  // A file that breaks off may say more.
+  const cutOff =
+    "from a import Client\nfrom b import Other\nclass Both(Client, Other):\n    value = (\n";
+  assert.deepEqual(await passedTo({ ...mine, ...theirs, "c.py": cutOff }), guess);
   const kept = "from a import Client\nclass Mixin:\n    def __init__(Mixin): Mixin.kind = Client\n";
   assert.deepEqual(await renamed(kept), []);
   const reexport = {
@@ -6294,7 +6298,43 @@ void test("a folder alone doesn't prove what a Go name means", async () => {
   assert.deepEqual(await from({ ...embeds, "t_windows.go": `package p\n${own}` }), either);
   const fake = { "t_test.go": `package p_test\ntype client struct{}\n${own}` };
   assert.deepEqual(await from({ ...embeds, ...fake }), either);
-  // Only tests see what a test declares.
+  // So may one that is declared by another's name, but not a plain one.
+  const declared = (type: string): Promise<string[]> =>
+    from({
+      ...embeds,
+      "t.go": `package p\ntype base struct{}\nfunc (*base) fetch(id int) {}\ntype inner struct{ *base }\ntype client ${type}\n`,
+      "t_windows.go": `package p\n${own}`,
+    });
+  for (const type of ["inner", "(struct{ *base })", "struct /* c */ { *base }"]) {
+    assert.deepEqual(await declared(type), either, type);
+  }
+  for (const type of ["int", "func(int)", "struct{ b base }"]) {
+    assert.deepEqual(await declared(type), ["no exact"], type);
+  }
+  // A type parameter stands for any type, whatever the package calls so.
+  const generic = (head: string): Promise<string[]> =>
+    from({
+      "t.go": "package p\ntype client struct{}\n",
+      "m.go": `package p\n${own}`,
+      "a.go": `package p\ntype box[T any] struct{}\ntype other struct{}\nfunc (*other) fetch(id int) {}\n${head} {\n\tc.fetch(x)\n}\n`,
+    });
+  assert.deepEqual(await generic("func run[client any](c client, §x int)"), either);
+  assert.deepEqual(await generic("func (b *box[client]) run(c client, §x int)"), either);
+  assert.deepEqual(await generic("func run[T any](b box[client], c client, §x int)"), ["no exact"]);
+  // The tests of `p_test` are a package of their own, in the same folder.
+  const apart = {
+    "t.go": `package p\ntype client struct{}\n${own}`,
+    "a_test.go":
+      "package p_test\ntype other struct{}\nfunc (*other) fetch(id int) {}\ntype client interface{ fetch(int) }\nfunc run(c client, §x int) {\n\tc.fetch(x)\n}\n",
+  };
+  assert.deepEqual(await from(apart), either);
+  const inside = {
+    ...apart,
+    "a_test.go": "package p\nfunc run(c *client, §x int) {\n\tc.fetch(x)\n}\n",
+    "b_test.go": "package p_test\ntype client struct{}\nfunc (*client) fetch(id int) {}\n",
+  };
+  assert.deepEqual(await from(inside), ["no exact"]);
+  // What a test of `p_test` declares isn't the package's.
   const plain = {
     "a.go": embeds["a.go"],
     "t.go": "package p\ntype client struct{}\n",

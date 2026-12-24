@@ -721,12 +721,6 @@ const mayDeclareClasses = (path: string): boolean => {
 /** Whether the files of a folder share their names, and a type's methods are apart from it: Go. */
 const hasFolderPackages = (path: string): boolean => languageFor(path) === "go";
 
-/** Whether code in `user` may see what `path` adds to the package of `of`: only tests see that of a test. */
-const isInPackage = (path: string, user: string, of: string): boolean =>
-  hasFolderPackages(path) &&
-  dirname(path) === dirname(of) &&
-  (!path.endsWith("_test.go") || user.endsWith("_test.go"));
-
 interface Ancestors {
   /** Those in the project, by their keys. */
   readonly classes: ReadonlyMap<string, ClassId>;
@@ -1245,12 +1239,20 @@ const traceRabbitHoleInternal = async (
         findDiffFile(diffFiles, path, isLeft),
         isLeft,
       );
-    /** A Go type's methods may be in any file of its folder. */
+    /** Whether two files are of one Go package. The tests of `package p_test` are apart, in the same folder. */
+    const isInPackage = async (path: string, of: string): Promise<boolean> => {
+      if (!hasFolderPackages(path) || dirname(path) !== dirname(of)) return false;
+      if (path === of) return true;
+      const [a, b] = await Promise.all([getClasses(path), getClasses(of)]);
+      return !a || !b || a.packageName === b.packageName;
+    };
+    /** A Go type's methods may be in any file of its package. */
     const methodsBeside = async (path: string, typeName: string): Promise<MethodCandidate[]> => {
       if (!hasFolderPackages(path)) return [];
       // One that embeds another may get the method from that, and have its own on some systems only.
       const types = (await getClasses(path))?.classes.filter((c) => c.name === typeName) ?? [];
-      if (types.length !== 1 || types[0]!.bases.length > 0) return [];
+      const [only] = types;
+      if (types.length !== 1 || !only || only.isUnclear || only.bases.length > 0) return [];
       const beside = await namingOnce(methodName, async () => {
         try {
           return await deps.grepFiles(req.commit, methodName, req.signal);
@@ -1259,12 +1261,18 @@ const traceRabbitHoleInternal = async (
           return null;
         }
       });
-      const inPackage = beside?.filter((p) => p !== path && isInPackage(p, filePath, path));
-      if (!inPackage || inPackage.length > MAX_METHOD_FILES) {
+      const inFolder = beside?.filter(
+        (p) => p !== path && hasFolderPackages(p) && dirname(p) === dirname(path),
+      );
+      if (!inFolder || inFolder.length > MAX_METHOD_FILES) {
         complete = false;
         return [];
       }
-      return (await Promise.all(inPackage.map((p) => methodsIn(p, typeName)))).flat();
+      const methodsOfPackage = async (p: string): Promise<MethodCandidate[]> => {
+        const methods = await methodsIn(p, typeName);
+        return methods.length > 0 && (await isInPackage(p, path)) ? methods : [];
+      };
+      return (await Promise.all(inFolder.map(methodsOfPackage))).flat();
     };
     // `Client.create()` is only taken to give a `Client`; `Client.new()` does.
     let isAssumed = type.from === "factory";
@@ -1274,14 +1282,17 @@ const traceRabbitHoleInternal = async (
     const defs = await findDefsMemo(filePath, type.line, type.column);
     if (defs.transient) crossTransient = true;
     if (!defs.complete) complete = false;
-    // A plain name in Go is one of the same folder.
-    const near = defs.candidates.filter(
-      (c) =>
-        type.isInFolder === true &&
-        // A name alone is never a method's or a field's.
-        !/^(?:method|field|property)$/.test(c.kind) &&
-        isInPackage(c.path, filePath, filePath),
+    // A plain name in Go is one of the same package.
+    const isNear = await Promise.all(
+      defs.candidates.map(
+        async (c) =>
+          type.isInFolder === true &&
+          // A name alone is never a method's or a field's.
+          !/^(?:method|field|property)$/.test(c.kind) &&
+          (await isInPackage(c.path, filePath)),
+      ),
     );
+    const near = defs.candidates.filter((_, i) => isNear[i]);
     // Go shows a name with a small letter to no other folder.
     const isPrivate = type.isInFolder === true && !/^\p{Lu}/u.test(type.name);
     const candidates = near.length > 0 || isPrivate ? near : defs.candidates;
