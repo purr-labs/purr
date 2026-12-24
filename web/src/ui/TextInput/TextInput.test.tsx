@@ -39,6 +39,15 @@ describe("TextInput primitive (Panda recipe, sealed API)", () => {
     });
   });
 
+  it("marks an invalid value with a thicker, red edge, and keeps the focus colour", () => {
+    const styles: Record<string, unknown> = { ...textInputRecipe.raw({ size: "sm" }) };
+    expect(styles["&[aria-invalid='true']"]).toEqual({
+      boxShadow: "[inset 0 0 0 1px {colors.red}]",
+    });
+    expect(styles["&[aria-invalid='true']:not(:focus)"]).toEqual({ borderColor: "red" });
+    expect(styles["&:focus"]).toMatchObject({ borderColor: "accent" });
+  });
+
   it("applies NO_AUTOCORRECT attributes when noAutocorrect={true}", () => {
     const { rerender } = render(<TextInput aria-label="Filter" />);
     let input = screen.getByRole("textbox", { name: "Filter" });

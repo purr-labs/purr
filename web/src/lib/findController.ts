@@ -497,8 +497,9 @@ const controllers = new Map<string, FindController>();
 let watching = false;
 
 /**
- * Disposes controllers whose panel closed, and all of them when the PR changes; tells them of a jump,
- * after which no earlier reveal may move a diff.
+ * Disposes controllers whose panel closed, and all of them when the PR changes; tells them of
+ * each navigation command, after which no earlier reveal may move a diff. A find's own steps are not
+ * commands, nor is the place a pane restores at boot or on a tab switch.
  */
 const watchPanels = (): void => {
   if (watching) return;
@@ -510,8 +511,7 @@ const watchPanels = (): void => {
       if (!getFindSurface(COMMIT_MAIN_PANEL_ID)) disposeFindController(COMMIT_MAIN_PANEL_ID);
     });
   });
-  onNavStart((kind) => {
-    if (kind !== "jump") return;
+  onNavStart(() => {
     for (const controller of controllers.values()) controller.navigated();
   });
   let pr = useUi.getState().pr;

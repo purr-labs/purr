@@ -364,6 +364,14 @@ export function UiGallery(): ReactNode {
                   TextInput & ListRow
                 </Text>
                 <TextInput size="sm" placeholder="Filter files…" fullWidth noAutocorrect />
+                <TextInput
+                  size="sm"
+                  aria-label="Invalid"
+                  aria-invalid
+                  defaultValue="{a,b"
+                  fullWidth
+                  noAutocorrect
+                />
                 <ListRow as="button" active>
                   <Text size="caption" weight="medium">
                     Active row

@@ -7,7 +7,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import * as changedSymbols from "./components/ChangedSymbolsMenu.tsx";
 import { disposeFindController, findController } from "./lib/findController.ts";
 import { selectSearch, selectSearchOpen } from "./lib/searchTabs.ts";
+import type { Place } from "./lib/visitList.ts";
 import { queryClient } from "./queryClient.ts";
+import { goBack, navigateUnreviewed } from "./reviewNavigation.ts";
 import { diffKey, searchKey } from "./queries/keys.ts";
 import {
   closeSearch,
@@ -73,6 +75,15 @@ const addedLines = (path: string, texts: readonly string[]): DiffResponse => ({
     },
   ],
 });
+
+/** Loads the shown diff of a.ts for the find bar, whose pane never shows it: a reveal stays due. */
+const loadDiff = (): void => {
+  const { scope, context, hideWhitespace } = useUi.getState();
+  queryClient.setQueryData(
+    diffKey(fixtureRef, "unbound", scope, "a.ts", context, hideWhitespace),
+    addedLines("a.ts", ["needle one", "other"]),
+  );
+};
 
 const input = (): HTMLInputElement => screen.getByPlaceholderText("Search…");
 const modeButton = (): HTMLElement => screen.getByRole("radio", { name: "+ Context" });
@@ -278,11 +289,7 @@ describe("search and the app around it", () => {
 
   it("opens a result past the code find bar, which stays open and can't move the diff off it", async () => {
     await bootWithResults();
-    const { scope, context, hideWhitespace } = useUi.getState();
-    queryClient.setQueryData(
-      diffKey(fixtureRef, "unbound", scope, "a.ts", context, hideWhitespace),
-      addedLines("a.ts", ["needle one", "other"]),
-    );
+    loadDiff();
     act(() => codeFind().open("missing"));
     act(() => codeFind().typed("other"));
     fireEvent.keyDown(input(), { key: "Enter" });
@@ -291,6 +298,29 @@ describe("search and the app around it", () => {
     expect(codeFind().getSnapshot().open).toBe(true);
     expect(codeFind().getSnapshot().reveal).toBeNull();
     expect(useUi.getState().focusLine).toBe("RIGHT:1");
+  });
+
+  it.each([
+    ["the next unreviewed change", (): void => void navigateUnreviewed(1)],
+    ["Back", (): void => void goBack()],
+  ])("%s ends a reveal the code find bar still owes; its own step doesn't", async (_name, go) => {
+    await bootWithResults();
+    loadDiff();
+    // Back within the same file: only the command itself can end the reveal.
+    const start: Place = {
+      kind: "file-start",
+      scope: "head",
+      panelId: "main",
+      dir: null,
+      path: "a.ts",
+    };
+    act(() => useUi.setState({ visits: { stack: [start, start], at: 1 } }));
+    act(() => codeFind().open("other"));
+    act(() => codeFind().next());
+    const { id, docId } = codeFind().getSnapshot().reveal!;
+    expect(codeFind().isPending(id, docId)).toBe(true);
+    act(go);
+    expect(codeFind().isPending(id, docId)).toBe(false);
   });
 
   it("stays open in its tab while the reader visits another", async () => {
