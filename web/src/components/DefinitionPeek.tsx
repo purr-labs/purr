@@ -27,6 +27,7 @@ import { caretFromPoint } from "../lib/caretFromPoint.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import { fileInScope } from "../lib/files.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
+import { pointerMoved } from "../lib/pointerMoved.ts";
 import {
   canRunShortcutScope,
   formatChord,
@@ -221,9 +222,6 @@ const peekCandidateRecipe = cva({
     fontFamily: "mono",
     fontSize: "caption",
     lineHeight: "[18px]",
-    "&:hover": {
-      background: "bg.sunken",
-    },
   },
   variants: {
     active: {
@@ -1213,7 +1211,9 @@ export const DefinitionPeekCard = ({
                   aria-selected={idx === activeIndex}
                   data-candidate-index={idx}
                   className={peekCandidateRecipe({ active: idx === activeIndex })}
-                  onMouseEnter={() => setActiveIndex(idx)}
+                  onMouseMove={(event) => {
+                    if (pointerMoved(event)) setActiveIndex(idx);
+                  }}
                   onClick={(event) => handleOpen(cand, event.metaKey || event.ctrlKey)}
                 >
                   <span className={peekCandidateLeftClass}>

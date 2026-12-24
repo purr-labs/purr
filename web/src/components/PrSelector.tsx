@@ -30,6 +30,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { Ellipsis, X } from "lucide-react";
@@ -72,6 +73,7 @@ import { identityFromSearchHit } from "../lib/tabIdentity.ts";
 import { relativeTime } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useFocusTrap } from "../lib/focusTrap.ts";
+import { pointerMoved } from "../lib/pointerMoved.ts";
 import { formatChord, matchesShortcut, shortcutText } from "../lib/shortcuts.ts";
 import { useModalDismiss } from "../lib/useModalDismiss.ts";
 import {
@@ -939,6 +941,10 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     document.getElementById(`${listId}-${nextIndex}`)?.scrollIntoView?.({ block: "nearest" });
   };
 
+  const selectOnPointerMove = (event: MouseEvent, key: string): void => {
+    if (pointerMoved(event)) setActiveKey(key);
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     // Mid-composition (an IME candidate window is open) the arrows and Enter
     // belong to the IME: Enter commits the candidate, the arrows walk it. Acting
@@ -1281,7 +1287,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
                   data-disabled={isAvailable ? undefined : ""}
                   data-command-id={cmd.id}
                   className={commandRowRecipe({ active: isActive, disabled: !isAvailable })}
-                  onMouseEnter={() => setActiveKey(`cmd:${cmd.id}`)}
+                  onMouseMove={(event) => selectOnPointerMove(event, `cmd:${cmd.id}`)}
                   onMouseDown={(event) => {
                     event.preventDefault();
                     if (!isAvailable) return;
@@ -1318,7 +1324,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
                   aria-selected={isActive}
                   data-active={isActive ? "" : undefined}
                   className={resultRecipe({ active: isActive, kind: row.kind })}
-                  onMouseEnter={() => setActiveKey(row.key)}
+                  onMouseMove={(event) => selectOnPointerMove(event, row.key)}
                   onMouseDown={(event) => {
                     // mousedown, not click: the input keeps focus and blur never races the open.
                     event.preventDefault();
@@ -1339,7 +1345,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
                   aria-selected={isActive}
                   data-active={isActive ? "" : undefined}
                   className={resultRecipe({ active: isActive, kind: "default" })}
-                  onMouseEnter={() => setActiveKey(keyOf(pr))}
+                  onMouseMove={(event) => selectOnPointerMove(event, keyOf(pr))}
                   onMouseDown={(event) => {
                     // mousedown, not click: the input keeps focus and blur never races the open.
                     event.preventDefault();
