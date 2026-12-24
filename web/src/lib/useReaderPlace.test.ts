@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const navCalls = vi.hoisted(() => ({ cancelNav: vi.fn() }));
 vi.mock("../navTransaction.ts", async (importOriginal) => {
@@ -15,7 +15,9 @@ import { act, fireEvent, renderHook } from "@testing-library/react";
 
 import { paneApi } from "../navRegistry.ts";
 import { useUi, type RestoreIntent } from "../store.ts";
-import { useReaderPlace, type ReaderPlaceOptions } from "./useReaderPlace.ts";
+import { holdPanes, registerPaneHold } from "./paneHolds.ts";
+import { LAYOUT_CORRECTION_MS } from "./readerPlace.ts";
+import { useReaderPlace, type ReaderPlace, type ReaderPlaceOptions } from "./useReaderPlace.ts";
 
 const renderReaderPlace = (overrides: Partial<ReaderPlaceOptions> = {}) => {
   const container = { current: document.createElement("div") };
@@ -197,6 +199,178 @@ describe("useReaderPlace", () => {
     scroll.top = 900;
     act(() => result.current.onScroll(900));
     expect(result.current.inSession()).toBe(true);
+  });
+
+  describe("a hold begun before a layout change", () => {
+    let clock = 0;
+    beforeEach(() => {
+      clock = 1000;
+      vi.spyOn(performance, "now").mockImplementation(() => clock);
+    });
+    afterEach(() => vi.restoreAllMocks());
+    const pause = (): void => {
+      clock += LAYOUT_CORRECTION_MS + 1;
+    };
+
+    it("holds again when extended after a pause longer than its window", () => {
+      const { result } = renderReaderPlace();
+      const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+      expect(result.current.inSession()).toBe(true);
+      pause();
+      expect(result.current.inSession()).toBe(false);
+      act(() => hold.extend());
+      expect(result.current.inSession()).toBe(true);
+    });
+
+    it.each<[string, (reader: ReaderPlace) => void]>([
+      ["a wheel or touch", (reader) => reader.gesture()],
+      ["a scroll key", () => fireEvent.keyDown(document.body, { key: "PageDown" })],
+      ["a landing", (reader) => reader.release()],
+    ])("ends for good with %s, even once its window has run out", (_name, cancel) => {
+      for (const lapsed of [false, true]) {
+        const { result, unmount } = renderReaderPlace();
+        const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+        if (lapsed) pause();
+        act(() => cancel(result.current));
+        act(() => hold.extend());
+        expect(result.current.inSession()).toBe(false);
+        // The next layout change starts a hold of its own.
+        act(() => void result.current.begin(LAYOUT_CORRECTION_MS));
+        expect(result.current.inSession()).toBe(true);
+        unmount();
+      }
+    });
+
+    it("ends for good with a navigation, though the new document has a place of its own", () => {
+      const container = { current: document.createElement("div") };
+      const { result, rerender } = renderReaderPlace({ container, memoryKey: "nav" });
+      const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+      rerender({
+        container,
+        active: true,
+        focusLine: null,
+        focusSectionPath: null,
+        memoryKey: "nav",
+        scrollSlot: "other-slot",
+        hasContent: true,
+        documentKey: "another-document",
+      });
+      act(() => result.current.onScroll(40));
+      expect(result.current.placeRef.current).not.toBeNull();
+      act(() => hold.extend());
+      expect(result.current.inSession()).toBe(false);
+    });
+
+    it("lives on in one split pane when the reader scrolls the other", () => {
+      const left = renderReaderPlace().result;
+      const right = renderReaderPlace().result;
+      const drops = [
+        registerPaneHold("left", left.current),
+        registerPaneHold("right", right.current),
+      ];
+      const hold = holdPanes();
+      act(() => left.current.gesture());
+      pause();
+      act(() => hold.extend());
+      expect(left.current.inSession()).toBe(false);
+      expect(right.current.inSession()).toBe(true);
+      for (const drop of drops) drop();
+    });
+  });
+
+  describe("a pane whose height alone changes", () => {
+    /** A pane over 3000 px of rows, 20 px each, laid out as a browser would. */
+    const layOut = (from: number) => {
+      const observers: { callback: ResizeObserverCallback; self: ResizeObserver }[] = [];
+      vi.stubGlobal(
+        "ResizeObserver",
+        class implements ResizeObserver {
+          constructor(callback: ResizeObserverCallback) {
+            observers.push({ callback, self: this });
+          }
+          observe(): void {}
+          unobserve(): void {}
+          disconnect(): void {}
+        },
+      );
+      const node = document.createElement("div");
+      const view = { height: 500, top: from };
+      const end = (): number => 3000 - view.height;
+      Object.defineProperties(node, {
+        scrollHeight: { get: () => 3000 },
+        clientHeight: { get: () => view.height },
+        scrollTop: {
+          get: () => view.top,
+          set: (top: number) => {
+            view.top = Math.max(0, Math.min(top, end()));
+          },
+        },
+      });
+      node.getBoundingClientRect = () => new DOMRect(0, 0, 100, view.height);
+      const centred = vi.fn();
+      const rows = document.createElement("table").createTBody();
+      node.append(rows.parentElement!);
+      for (let line = 0; line < 150; line++) {
+        const row = rows.insertRow();
+        row.setAttribute("data-right-key", `RIGHT:${line}`);
+        row.getBoundingClientRect = () => new DOMRect(0, line * 20 - view.top, 100, 20);
+        row.scrollIntoView = centred;
+      }
+      const { result } = renderReaderPlace({ container: { current: node } });
+      const notify = (): void =>
+        act(() => {
+          for (const { callback, self } of observers) callback([], self);
+        });
+      notify(); // the first measurement
+      act(() => result.current.onScroll(from));
+      /** The dock takes or gives back height: the browser clamps, then the observer runs. */
+      const resizeTo = (height: number): void => {
+        view.height = height;
+        view.top = Math.min(view.top, end());
+        notify();
+      };
+      return { result, view, centred, resizeTo };
+    };
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      useUi.setState({ focusLine: null });
+    });
+
+    it("gives back, within a hold, what the document's end took", () => {
+      const { result, view, resizeTo } = layOut(2400);
+      const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+      resizeTo(800);
+      expect(view.top).toBe(2200); // the browser's limit
+      hold.extend();
+      resizeTo(500);
+      expect(view.top).toBe(2400);
+    });
+
+    it("is left alone outside a hold", () => {
+      const { view, resizeTo } = layOut(2400);
+      resizeTo(800);
+      resizeTo(500);
+      expect(view.top).toBe(2200);
+    });
+
+    it("doesn't move the text when the change covers the focused line", () => {
+      useUi.setState({ focusLine: "RIGHT:70" }); // 400 px down the pane
+      const { result, view, centred, resizeTo } = layOut(1000);
+      expect(result.current.placeRef.current?.focusedOffsetTop).toBe(400);
+      result.current.begin(LAYOUT_CORRECTION_MS);
+      resizeTo(200);
+      expect(view.top).toBe(1000);
+      expect(centred).not.toHaveBeenCalled();
+    });
+
+    it("writes nothing to a pane squeezed to no height", () => {
+      const { result, view, centred, resizeTo } = layOut(1000);
+      result.current.begin(LAYOUT_CORRECTION_MS);
+      resizeTo(0);
+      expect(centred).not.toHaveBeenCalled();
+      resizeTo(500);
+      expect(view.top).toBe(1000);
+    });
   });
 
   it("centring the focused line is the pane's own scroll, and gives the session a place to hold", () => {

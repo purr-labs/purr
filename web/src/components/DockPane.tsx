@@ -8,7 +8,9 @@ import {
 } from "react";
 import { css } from "styled-system/css";
 
+import { holdPanes } from "../lib/paneHolds.ts";
 import { usePaneResize } from "../lib/usePaneResize.ts";
+import type { PlaceHold } from "../lib/useReaderPlace.ts";
 
 /** What stays of the window above and below a docked pane at its tallest. */
 const VIEWPORT_RESERVE = 120;
@@ -49,7 +51,7 @@ export interface DockPaneProps extends Omit<HTMLAttributes<HTMLElement>, "classN
   readonly children: ReactNode;
 }
 
-/** A pane docked below the diff, resized by its top edge. */
+/** A pane docked below the diff, resized by its top edge. The diff keeps its place meanwhile. */
 export const DockPane = ({
   resizeLabel,
   height,
@@ -67,17 +69,26 @@ export const DockPane = ({
   }, []);
 
   const paneRef = useRef<HTMLElement | null>(null);
+  const hold = useRef<PlaceHold | null>(null);
   const resize = usePaneResize({
     axis: "row",
     direction: "reverse",
     stored: height,
-    persist: (value) => onHeight(Math.round(value)),
+    persist: (value) => {
+      // A release can commit a height no frame has written yet.
+      hold.current?.extend();
+      onHeight(Math.round(value));
+    },
     defaultValue: defaultHeight,
     min: minHeight,
     max: Math.max(minHeight + 40, viewportHeight - VIEWPORT_RESERVE),
     targetRef: paneRef,
     fromPointer: (clientY, rect) => rect.bottom - clientY,
+    onStart: () => {
+      hold.current = holdPanes();
+    },
     onLive: (value) => {
+      hold.current?.extend();
       paneRef.current?.style.setProperty("--dock-height", `${Math.round(value)}px`);
     },
   });

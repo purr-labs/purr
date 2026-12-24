@@ -15,7 +15,8 @@ import {
 } from "../store.ts";
 import type { ViewMode } from "./hash.ts";
 import type { CommentsMode } from "./threadCollapse.ts";
-import { CONTEXT_CORRECTION_MS, LAYOUT_CORRECTION_MS } from "./useReaderPlace.ts";
+import { LAYOUT_CORRECTION_MS } from "./readerPlace.ts";
+import { CONTEXT_CORRECTION_MS } from "./useReaderPlace.ts";
 
 export interface DisplayPrefs {
   /** Context lines around each hunk (reveals or hides rows; refetches). */

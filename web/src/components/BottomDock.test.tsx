@@ -4,23 +4,28 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
+import { registerPaneHold } from "../lib/paneHolds.ts";
 import { selectSearch, selectSearchOpen } from "../lib/searchTabs.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { WebOriginContext } from "../queries/auth.ts";
 import { queryClient } from "../queryClient.ts";
 import {
+  closeRabbitHole,
   closeSearch,
+  dockOccupant,
   openRabbitHole,
   openSearch,
   openTab,
+  setInspectorTab,
   setRabbitHolePlacement,
+  toggleSearch,
   updateSearch,
   useUi,
   type CommitTab,
 } from "../store.ts";
 import { fixtureRef, resetUi, testRef } from "../test/fixtures.tsx";
 import { BASE_SEED, seedQueryData } from "../test/rabbitHoleFixture.ts";
-import { BottomDock, dockOccupant } from "./BottomDock.tsx";
+import { BottomDock } from "./BottomDock.tsx";
 
 const inProviders = (ui: ReactElement): ReactElement => (
   <QueryClientProvider client={queryClient}>
@@ -230,5 +235,56 @@ describe("the bottom slot", () => {
 
     showSearch();
     expect(document.activeElement).toBe(searchInput());
+  });
+});
+
+describe("the diff's place", () => {
+  /** What the slot showed each time the diff's panes were asked to hold. */
+  let heldAt: ReturnType<typeof dockOccupant>[] = [];
+  let withdraw = (): void => {};
+  beforeEach(() => {
+    heldAt = [];
+    withdraw = registerPaneHold("main", {
+      begin: () => {
+        heldAt.push(dockOccupant(useUi.getState()));
+        return { extend: () => {} };
+      },
+    });
+  });
+  afterEach(() => withdraw());
+
+  /** Runs `change`, answering what the slot showed when the panes were held. */
+  const holdsOf = (change: () => void): typeof heldAt => {
+    heldAt = [];
+    change();
+    return heldAt;
+  };
+
+  it("is held once, before each change of what the slot shows", () => {
+    expect(holdsOf(() => openSearch())).toEqual([null]);
+    expect(holdsOf(() => openRabbitHole(BASE_SEED))).toEqual(["search"]);
+    expect(holdsOf(() => openSearch())).toEqual(["rabbit"]);
+    expect(holdsOf(closeSearch)).toEqual(["search"]);
+    expect(holdsOf(closeRabbitHole)).toEqual(["rabbit"]);
+    expect(holdsOf(toggleSearch)).toEqual([null]);
+    expect(holdsOf(toggleSearch)).toEqual(["search"]);
+  });
+
+  it("is held when the trace leaves the slot for the Inspector or a floating card, and comes back", () => {
+    openRabbitHole(BASE_SEED);
+    expect(holdsOf(() => setRabbitHolePlacement("peek"))).toEqual(["rabbit"]);
+    expect(holdsOf(() => setRabbitHolePlacement("dock"))).toEqual([null]);
+    expect(holdsOf(() => setInspectorTab("rabbit"))).toEqual(["rabbit"]);
+    expect(dockOccupant(useUi.getState())).toBeNull();
+  });
+
+  it("is not held when the slot shows the same thing", () => {
+    expect(holdsOf(closeSearch)).toEqual([]);
+    openSearch();
+    expect(holdsOf(() => openSearch())).toEqual([]);
+    expect(holdsOf(() => setRabbitHolePlacement("peek"))).toEqual([]);
+    expect(holdsOf(() => openRabbitHole(BASE_SEED))).toEqual([]);
+    expect(holdsOf(closeRabbitHole)).toEqual([]);
+    expect(holdsOf(() => setInspectorTab("convo"))).toEqual([]);
   });
 });
