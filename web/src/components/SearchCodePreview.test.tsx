@@ -7,7 +7,7 @@ import * as actions from "../actions.ts";
 import { codeResultId } from "../lib/searchResults.ts";
 import { selectSearch, selectSearchOpen } from "../lib/searchTabs.ts";
 import { prReadScope } from "../lib/prRef.ts";
-import { repoSearchKey, searchKey, sessionKey } from "../queries.ts";
+import { repoSearchKey, searchKey, searchPrefix, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { closeSearch, openSearch, updateSearch, useUi } from "../store.ts";
 import {
@@ -543,6 +543,49 @@ describe("selecting and opening results", () => {
     await pass(300);
     expect(selectedText()).toEqual(["needle 80"]);
     expect(selectSearch(useUi.getState())?.selected).toBe(codeResultId(resultAt(80)));
+  });
+
+  it.each([
+    ["while typing settles", () => type("another"), 0],
+    ["while the next search loads", () => type("another"), 300],
+    [
+      "after a failed refresh",
+      () => {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(() => Promise.reject(new Error("offline"))),
+        );
+        void queryClient.invalidateQueries({ queryKey: searchPrefix(fixtureRef) });
+      },
+      30_000,
+    ],
+  ])("%s, old rows take no focus, no selection and no tooltip", async (_name, make, wait) => {
+    const opened = jump();
+    await openWith(responseOf(40, 80));
+    act(() => input().focus());
+    act(make);
+    await pass(wait);
+    const list = screen.getByRole("listbox", { name: "Search results" });
+    const row = option(80);
+    expect(
+      list.querySelectorAll('[tabindex="0"], :not([tabindex="-1"]):is(button, a)'),
+    ).toHaveLength(0);
+    expect(row.parentElement?.getAttribute("role")).toBe("group");
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+
+    // A prevented press is what keeps the browser from moving the focus.
+    expect(fireEvent.mouseDown(row)).toBe(false);
+    fireEvent.click(row, { detail: 1 });
+    fireEvent.click(row, { metaKey: true, detail: 1 });
+    fireEvent.doubleClick(row, { detail: 2 });
+    expect(selectedText()).toEqual(["needle 40"]);
+    expect(opened).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input());
+
+    fireEvent.mouseEnter(row);
+    fireEvent.mouseEnter(row.parentElement!);
+    await pass(1000);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("opens and selects nothing among an earlier query's results", async () => {

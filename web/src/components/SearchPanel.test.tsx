@@ -992,7 +992,7 @@ describe("SearchPanel", () => {
     // Verify key A results are showing and enabled
     const resultBtn = screen.getByRole("option", { name: /widget/ });
     expect(resultBtn).toBeTruthy();
-    expect(resultBtn.hasAttribute("disabled")).toBe(false);
+    expect(resultBtn.getAttribute("aria-disabled")).not.toBe("true");
     expect(screen.getByText("1 match · changed lines · All changes")).toBeTruthy();
 
     // Change revision crumb to c1oid (key B)
@@ -1006,7 +1006,7 @@ describe("SearchPanel", () => {
 
     // Result buttons must be disabled
     const buttons = screen.getAllByRole("option", { name: /widget/ });
-    expect(buttons[0]!.hasAttribute("disabled")).toBe(true);
+    expect(buttons[0]!.getAttribute("aria-disabled")).toBe("true");
 
     // Enter and Cmd+Enter on the input must not call jumpToSearchResult or change scope
     fireEvent.keyDown(input(), { key: "Enter" });
@@ -1144,7 +1144,7 @@ describe("SearchPanel", () => {
     // Verify results are showing and enabled
     const button = screen.getByRole("option", { name: /widget/ });
     expect(button).toBeTruthy();
-    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(button.getAttribute("aria-disabled")).not.toBe("true");
 
     // Mock fetch to reject
     const fetchMock = vi.fn(() => Promise.reject(new Error("network error")));
@@ -1160,7 +1160,7 @@ describe("SearchPanel", () => {
     // Assert that "Search failed" shows and the result buttons are disabled
     expect(screen.getByText("Search failed")).toBeTruthy();
     const resultButton = screen.getByRole("option", { name: /widget/ });
-    expect(resultButton.hasAttribute("disabled")).toBe(true);
+    expect(resultButton.getAttribute("aria-disabled")).toBe("true");
   });
 
   it.each([false, true])(
