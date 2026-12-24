@@ -73,7 +73,7 @@ import { identityFromSearchHit } from "../lib/tabIdentity.ts";
 import { relativeTime } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useFocusTrap } from "../lib/focusTrap.ts";
-import { usePointerMoved } from "../lib/usePointerMoved.ts";
+import { pointerMoved } from "../lib/pointerMoved.ts";
 import { formatChord, matchesShortcut, shortcutText } from "../lib/shortcuts.ts";
 import { useModalDismiss } from "../lib/useModalDismiss.ts";
 import {
@@ -941,7 +941,6 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     document.getElementById(`${listId}-${nextIndex}`)?.scrollIntoView?.({ block: "nearest" });
   };
 
-  const pointerMoved = usePointerMoved();
   const selectOnPointerMove = (event: MouseEvent, key: string): void => {
     if (pointerMoved(event)) setActiveKey(key);
   };

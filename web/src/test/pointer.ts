@@ -1,18 +1,13 @@
 import { fireEvent } from "@testing-library/react";
 
-/** Where the test pointer rests, in viewport coordinates. */
-const pointer = { clientX: 50, clientY: 50 };
-
-/** What the browser sends when a row appears or scrolls under a pointer that did not move. */
+/** What WebKit sends when a row appears or scrolls under a resting pointer (Chrome omits the move). */
 export const slideUnderPointer = (row: HTMLElement): void => {
-  fireEvent.mouseEnter(row, pointer);
-  fireEvent.mouseMove(row, pointer);
+  fireEvent.mouseEnter(row);
+  fireEvent.mouseMove(row, { movementX: 0, movementY: 0 });
 };
 
-/** A real pointer movement: onto `row`, then within it. */
+/** A real pointer movement onto `row`, delivered as one event. */
 export const movePointerOnto = (row: HTMLElement): void => {
-  pointer.clientY += 10;
-  slideUnderPointer(row);
-  pointer.clientY += 1;
-  fireEvent.mouseMove(row, pointer);
+  fireEvent.mouseEnter(row);
+  fireEvent.mouseMove(row, { movementX: 3, movementY: 4 });
 };

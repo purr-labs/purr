@@ -34,9 +34,9 @@ import { isMarkdownFilename, isMermaidFilename, isSvgFilename } from "../lib/dif
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { isSubsequence } from "../lib/fuzzy.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
+import { pointerMoved } from "../lib/pointerMoved.ts";
 import { fileCoverage, progressLabel, symbolProgress } from "../lib/reviewProgress.ts";
 import { scopeRevs } from "../lib/scope.ts";
-import { usePointerMoved } from "../lib/usePointerMoved.ts";
 import { prKey } from "../queries/keys.ts";
 import { useMarks } from "../queries/marks.ts";
 import { extractSessionContext, SessionContext, useSession } from "../queries/session.ts";
@@ -231,7 +231,7 @@ const symRowRecipe = cva({
     textAlign: "left",
     boxSizing: "border-box",
     transition: "[none]",
-    "&:hover, &[data-highlighted]": {
+    "&[data-highlighted]": {
       background: "selection.quiet",
     },
     "&:focus, &:focus-visible": {
@@ -785,7 +785,6 @@ const ChangedSymbolsOpenPopup = ({
       ?.scrollIntoView?.({ block: "nearest" });
   };
 
-  const pointerMoved = usePointerMoved();
   const selectOnPointerMove = (event: ReactMouseEvent, index: number): void => {
     if (pointerMoved(event)) setActiveIndex(index);
   };
