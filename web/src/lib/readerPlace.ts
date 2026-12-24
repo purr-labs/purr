@@ -72,7 +72,8 @@ export interface HeldPlace extends CapturedContext {
 
 /**
  * What of `place` a pane `height` px tall shows, its text moved down by `shift`. What starts at or
- * below the pane's end is dropped; a focused line there is covered.
+ * below the pane's end is dropped; a focused line there is covered. Lines that moved above the
+ * pane come last, and a focused line there is no longer in view.
  */
 export const cutPlace = (place: HeldPlace, height: number, shift = 0): HeldPlace => {
   const shown = <T extends { readonly offsetTop: number }>(items: readonly T[]): T[] =>
@@ -82,16 +83,22 @@ export const cutPlace = (place: HeldPlace, height: number, shift = 0): HeldPlace
   const { thread, ...rest } = place;
   const focused = (place.focusedOffsetTop ?? 0) + shift;
   const covered = place.focusedInView && focused >= height;
+  const above = shift < 0 && focused < 0;
+  const anchors = shown(place.anchors);
   const section = (place.sectionOffsetTop ?? 0) + shift;
   const [shownThread] = thread ? shown([thread]) : [];
   return {
     ...rest,
     ...(shownThread ? { thread: shownThread } : {}),
-    ...(covered ? { focusCovered: true, focusedInView: false } : {}),
+    ...(covered ? { focusCovered: true } : {}),
+    focusedInView: place.focusedInView && !covered && !above,
     focusedOffsetTop: place.focusedOffsetTop === null ? null : focused,
     visibleSectionPath: section < height ? (place.visibleSectionPath ?? null) : null,
     sectionOffsetTop: section,
-    anchors: shown(place.anchors),
+    anchors: [
+      ...anchors.filter(({ offsetTop }) => offsetTop >= 0),
+      ...anchors.filter(({ offsetTop }) => offsetTop < 0),
+    ],
   };
 };
 
@@ -161,7 +168,7 @@ export type PlaceEvent =
   | { kind: "data-arrived"; windowMs: number }
   /** The pane wrote `scrollTop` to align; `scrollTop` is the value it reads back. */
   | { kind: "aligned"; scrollTop: number }
-  /** That followed content which moved: a hold keeps this position from now on. */
+  /** The content was aligned, moved or not: a hold keeps this position from now on. */
   | { kind: "followed"; scrollTop: number }
   /** The hook captured the place. */
   | { kind: "captured" }

@@ -322,9 +322,9 @@ describe("useReaderPlace", () => {
       /** How much taller than 20 px one row is: a long line, wrapped. */
       const tall = { line: -1, px: 0 };
       const total = (): number => lead + 3000 + added.px + tall.px;
-      const end = (): number => total() - view.height;
+      const end = (): number => Math.max(0, total() - view.height);
       Object.defineProperties(node, {
-        scrollHeight: { get: total },
+        scrollHeight: { get: () => Math.max(total(), view.height) },
         clientHeight: { get: () => view.height },
         scrollTop: {
           get: () => view.top,
@@ -437,12 +437,16 @@ describe("useReaderPlace", () => {
       };
       /** A view or context change that unmounts the rows before `until`, then `mount`s them again. */
       const unmountRows = (until: number): { mount: () => void } => {
-        for (const row of allRows.slice(0, until)) row.removeAttribute("data-right-key");
+        for (const row of allRows.slice(0, until)) {
+          row.removeAttribute("data-right-key");
+          row.setAttribute("data-place-placeholder", "");
+        }
         act(() => result.current.hold(LAYOUT_CORRECTION_MS));
         return {
           mount: () => {
             for (const [line, row] of allRows.entries()) {
               row.setAttribute("data-right-key", `RIGHT:${line}`);
+              row.removeAttribute("data-place-placeholder");
             }
           },
         };
@@ -461,6 +465,7 @@ describe("useReaderPlace", () => {
         reads,
         unmountRows,
         topOf: top,
+        rowOf: (line: number) => allRows[line]!,
         memoryKey,
       };
     };
@@ -785,6 +790,119 @@ describe("useReaderPlace", () => {
       later();
       late.dockTo(500);
       expect(late.view.top).toBe(2200);
+    });
+
+    it("forgets its position when less content leaves the pane at the end", () => {
+      const { view, dockTo, removeRows } = layOut(2200);
+      dockTo(300);
+      dockTo(500);
+      later();
+      removeRows(125, 150); // below what is read: the browser clamps, and nothing else moves
+      expect(view.top).toBe(2000);
+      later();
+      dockTo(300);
+      expect(view.top).toBe(2000);
+    });
+
+    it("forgets its position when content goes and some comes back", () => {
+      const { view, dockTo, removeRows, wrapLine } = layOut(2200);
+      dockTo(300);
+      dockTo(500);
+      later();
+      wrapLine(149, 1000);
+      removeRows(5, 140); // every line shown
+      expect(view.top).toBe(800);
+      later();
+      wrapLine(149, 1500);
+      later();
+      dockTo(300);
+      expect(view.top).toBe(800);
+    });
+
+    it("gives back what closing took from a document shorter than the pane", () => {
+      const { view, dockTo, removeRows } = layOut(150, { height: 300 });
+      removeRows(25, 150); // 500 px are left
+      later();
+      dockTo(700);
+      expect(view.top).toBe(0);
+      later();
+      dockTo(300);
+      expect(view.top).toBe(150);
+    });
+
+    it.each([
+      ["in the hold", false],
+      ["later", true],
+    ])("holds what is shown after its lines left for good, a row growing %s", (_name, wait) => {
+      const { view, dockTo, removeRows, wrapLine, rowOf } = layOut(1600, {
+        lead: 1000,
+        section: true,
+        secondFile: 50,
+      });
+      rowOf(149).setAttribute("data-place-placeholder", ""); // far below what is shown
+      removeRows(3, 50);
+      const at = view.top;
+      later();
+      dockTo(300);
+      if (wait) later();
+      wrapLine(100, 40);
+      expect(view.top).toBe(at);
+    });
+
+    it.each([
+      ["no focused line", null],
+      ["a focused line now above the pane", "RIGHT:112"],
+    ])("holds a line still shown after the pane gave its position back: %s", (_name, focusLine) => {
+      useUi.setState({ focusLine });
+      const { dockTo, addRows, topOf } = layOut(2400);
+      dockTo(800);
+      later();
+      dockTo(500);
+      expect(topOf(120)).toBe(0);
+      addRows(140, 300);
+      expect(topOf(120)).toBe(0);
+    });
+
+    it("stays when the dock opens one frame after a line was centred", () => {
+      useUi.setState({ focusLine: "RIGHT:50" });
+      const { result, view, wrapLine, resizeTo } = layOut(1000, { height: 750 });
+      wrapLine(50, 60);
+      act(() => {
+        view.top = 1050;
+        result.current.onScroll(1050);
+      });
+      wrapLine(50, 0);
+      const at = view.top;
+      result.current.begin(LAYOUT_CORRECTION_MS);
+      view.height = 390;
+      frame(); // before the observer
+      resizeTo(390);
+      expect(view.top).toBe(at);
+    });
+
+    it("keeps its hold when a scroll event from before it arrives late", () => {
+      const { result, view, removeRows, resizeTo } = layOut(2400);
+      removeRows(125, 150); // clamps the pane to 2000, and its session is still open
+      view.top = 1990; // scrolled, and the event is still to come
+      const hold = result.current.begin(LAYOUT_CORRECTION_MS);
+      act(() => result.current.onScroll(1990));
+      resizeTo(800);
+      expect(view.top).toBe(1700);
+      later();
+      hold.extend();
+      resizeTo(500);
+      expect(view.top).toBe(1990);
+    });
+
+    it("lets a restore finish that the dock opens during", () => {
+      const { result, memoryKey } = layOut(1000);
+      const intent = sampleIntent();
+      intent.place.context.focusLine = "RIGHT:60";
+      intent.place.anchor = { kind: "focus", sectionPath: null, key: "RIGHT:60", offsetTop: 10 };
+      act(() => paneApi(memoryKey)?.restore?.(intent));
+      result.current.begin(LAYOUT_CORRECTION_MS);
+      for (let i = 0; i < 6; i++) frame();
+      expect(result.current.inSession()).toBe(false);
     });
 
     it("never writes for a hold the reader cancelled", () => {

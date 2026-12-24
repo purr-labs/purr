@@ -384,6 +384,15 @@ describe("cutPlace", () => {
     expect(keys(cutPlace(place, 115, 100))).toEqual(["RIGHT:1"]);
   });
 
+  it("puts lines that moved above the pane last, and doesn't hold a focused line there", () => {
+    const cut = cutPlace(place, 200, -30);
+    expect(keys(cut)).toEqual(["RIGHT:3", "RIGHT:1", "RIGHT:2"]);
+    expect(cut.focusedInView).toBe(true);
+    const gone = cutPlace(place, 200, -50);
+    expect(gone.focusedInView).toBe(false);
+    expect(gone.focusCovered).toBeUndefined();
+  });
+
   it("leaves the place whole, so a pane that grows again shows all of it", () => {
     cutPlace(place, 10);
     expect(cutPlace(place, 500)).toEqual(place);
