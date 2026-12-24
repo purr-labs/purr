@@ -5919,6 +5919,7 @@ function run(flag) {
     "Object.assign(o, {}, more);",
     "Object.assign(o, { ...more });",
     "Object.assign(o, more);",
+    "Object.assign(o, { other: f }, { fetch: f });",
     'Object.assign(o, "x", { fetch });',
     "Object.assign(...all);",
     "Object.assign(o, ...more);",
@@ -6356,6 +6357,37 @@ void test("a folder alone doesn't prove what a Go name means", async () => {
     { path: "a.go", line: 2, column: 20, direction: "down" },
   );
   assert.equal(payload.complete, false);
+});
+
+void test("a type parameter is told from a type of the same name", async () => {
+  const either = ["id heuristic", "no heuristic"];
+  const from = async (files: Record<string, string>): Promise<string[]> =>
+    (await calledFrom(files)).toSorted();
+  // What a path ends in is the module's, whatever the function calls its type parameters.
+  const ts = (made: string): Promise<string[]> =>
+    from({
+      "sdk.ts": "export class Client { fetch(id: any) {} }\n",
+      "a.ts": `import * as sdk from "./sdk";\nclass Other { fetch(no: any) {} }\nfunction run<Client>(§x: any) { const c = ${made}; c.fetch(x); }\n`,
+    });
+  assert.deepEqual(await ts("new sdk.Client()"), ["id exact"]);
+  const java = {
+    "Client.java": "package sdk;\npublic class Client { void fetch(int id) {} }\n",
+    "Run.java":
+      "class Other { void fetch(int no) {} }\nclass Run { <Client> void run(sdk.Client c, int §x) { c.fetch(x); } }\n",
+  };
+  assert.deepEqual(await from(java), ["id heuristic"]);
+
+  const classes =
+    "class Client:\n    def fetch(self, id): pass\nclass Other:\n    def fetch(self, no): pass\n";
+  const python = (head: string): Promise<string[]> =>
+    from({ "a.py": `${classes}${head}\n        c.fetch(x)\n` });
+  for (const list of ["Client", "T, Client", "Client: Other", "*Client"]) {
+    assert.deepEqual(await python(`def run[${list}](c: Client, §x):`), either, list);
+  }
+  assert.deepEqual(await python("class Box[Client]:\n    def run(self, c: Client, §x):"), either);
+  for (const list of ["T", "T: Client"]) {
+    assert.deepEqual(await python(`def run[${list}](c: Client, §x):`), ["id exact"], list);
+  }
 });
 
 void test("a value goes before a type of the same name", async () => {

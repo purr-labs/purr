@@ -1830,18 +1830,32 @@ const isFolderPackage = (node: OutlineSyntaxNode): boolean => {
   );
 };
 
+/** The name in Python's `[T]` or `[T: Base]`. */
+const pythonParameterName = (p: OutlineSyntaxNode | null): OutlineSyntaxNode | null =>
+  p && /^(?:type|constrained_type)$/.test(p.type)
+    ? pythonParameterName(p.namedChildren[0] ?? null)
+    : p;
+
 /** Whether the name `at` stands for any type: `T` in `f[T any](c T)` or `(b *Box[T]) f(c T)`. */
 const isTypeParameter = (at: OutlineSyntaxNode): boolean => {
+  // `Client` in `sdk.Client` is the module's.
+  const path = at.parent && isPathNode(at.parent) ? at.parent : null;
+  if (path && path.namedChildren.find((c) => c && !isTrivia(c))?.id !== at.id) return false;
   const name = at.text.trim();
-  const declares = (p: OutlineSyntaxNode | null): boolean =>
-    p !== null &&
-    [p, ...p.namedChildren].some((n) => n && IDENT_LEAF_TYPES.has(n.type) && n.text === name);
+  const declares = (parameter: OutlineSyntaxNode | null): boolean => {
+    const p = pythonParameterName(parameter);
+    return (
+      p !== null &&
+      [p, ...p.namedChildren].some((n) => n && IDENT_LEAF_TYPES.has(n.type) && n.text === name)
+    );
+  };
   const isGiven = (n: OutlineSyntaxNode): boolean =>
     n.type === "type_arguments"
       ? n.namedChildren.some(declares)
       : n.namedChildren.some((c) => c !== null && isGiven(c));
   for (let n = at.parent; n; n = n.parent) {
-    const lists = n.namedChildren.filter((c) => c && /^type_parameter(?:s|_list)$/.test(c.type));
+    // Python calls the whole list a `type_parameter`.
+    const lists = n.namedChildren.filter((c) => c && /^type_parameter(?:s|_list)?$/.test(c.type));
     if (lists.some((list) => list?.namedChildren.some(declares))) return true;
     const receiver = n.type === "method_declaration" ? n.childForFieldName("receiver") : null;
     if (receiver && isGiven(receiver)) return true;
