@@ -285,9 +285,10 @@ const firstPassing = (length: number, passes: (index: number) => boolean): numbe
  */
 export const closedDetailsAround = (node: Node, root: Element): HTMLDetailsElement[] => {
   const closed: HTMLDetailsElement[] = [];
-  let inside = node.parentElement;
+  // From the text itself: it can sit in the details with no element of its own.
+  let inside: Node | null = node;
   while (inside && inside !== root) {
-    const around = inside.parentElement;
+    const around: Element | null = inside.parentElement;
     if (
       around instanceof HTMLDetailsElement &&
       !around.open &&
@@ -365,6 +366,9 @@ const uncollapse = ({ startContainer }: Range, root: Element): void => {
     ?.dispatchEvent(new CustomEvent(FIND_EXPAND_EVENT, { bubbles: true }));
 };
 
+/** How soon after the reader's input a scroll of the pane is theirs: a few slow frames. */
+const SCROLL_AFTER_INPUT_MS = 250;
+
 export const createConversationFind = (): ConversationFind => {
   let snapshot: ConversationFindSnapshot = {
     open: false,
@@ -391,8 +395,8 @@ export const createConversationFind = (): ConversationFind => {
    * stepped to. Null once the reader scrolls: the next search begins at what they see then.
    */
   let origin: Range | null = null;
-  /** The reader's latest input can scroll the pane; a reveal since then takes this back. */
-  let readerScrolls = false;
+  /** When the reader last gave input that scrolls the pane; a reveal since then takes it back. */
+  let scrollInputAt = Number.NEGATIVE_INFINITY;
   let listening: AbortController | null = null;
 
   const publish = (patch: Partial<ConversationFindSnapshot>, nextRanges = ranges): void => {
@@ -422,7 +426,7 @@ export const createConversationFind = (): ConversationFind => {
       publish({ current: index }, { all: ranges.all, current: range });
     }
     uncollapse(range, host.root);
-    readerScrolls = false;
+    scrollInputAt = Number.NEGATIVE_INFINITY;
     host.reveal(range);
   };
 
@@ -487,29 +491,37 @@ export const createConversationFind = (): ConversationFind => {
     }
   };
 
-  /** Clears `origin` when the reader scrolls. A press alone isn't one: the bar is in the pane. */
+  /**
+   * Clears `origin` when the reader scrolls. The pane also scrolls itself (a reveal, a
+   * correction for content above), so a scroll is the reader's only right after input that
+   * scrolls the pane. One is enough: the rest of the gesture has nothing left to clear.
+   */
   const watchReader = (scroller: Element | null): void => {
+    if (!(scroller instanceof HTMLElement)) return;
     listening = new AbortController();
     const options = { passive: true, signal: listening.signal };
-    const drives = (): void => {
-      readerScrolls = true;
+    const scrolls = (): void => {
+      scrollInputAt = performance.now();
     };
-    for (const name of ["wheel", "touchstart", "pointerdown"]) {
-      scroller?.addEventListener(name, drives, options);
-    }
-    scroller?.addEventListener(
+    scroller.addEventListener("wheel", ({ deltaY }) => deltaY !== 0 && scrolls(), options);
+    scroller.addEventListener("touchmove", scrolls, options);
+    // A press on the scroller itself can be on its scrollbar; one on the bar or the text can't.
+    scroller.addEventListener(
+      "pointerdown",
+      ({ target }) => target === scroller && scrolls(),
+      options,
+    );
+    scroller.addEventListener(
       "keydown",
-      (event) => {
-        if (!(event instanceof KeyboardEvent)) return;
-        const target = event.target instanceof HTMLElement ? event.target : null;
-        if (isPaneScrollKey(event.key, target)) drives();
+      ({ key, target }) => {
+        if (isPaneScrollKey(key, target instanceof HTMLElement ? target : null)) scrolls();
       },
       options,
     );
-    scroller?.addEventListener(
+    scroller.addEventListener(
       "scroll",
       () => {
-        if (readerScrolls) origin = null;
+        if (performance.now() - scrollInputAt <= SCROLL_AFTER_INPUT_MS) origin = null;
       },
       options,
     );
@@ -539,7 +551,7 @@ export const createConversationFind = (): ConversationFind => {
     observer = null;
     listening?.abort();
     listening = null;
-    readerScrolls = false;
+    scrollInputAt = Number.NEGATIVE_INFINITY;
     origin = null;
     goToFirst = false;
     place = null;

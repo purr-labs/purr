@@ -217,6 +217,8 @@ describe("conversation find", () => {
       layOut({ "a ret": 5, "b retr": 15, "c retry": 25, "d retry": 35 });
       return root;
     };
+    const pressed = (): Event => new Event("pointerdown", { bubbles: true });
+    const keyed = (key: string): Event => new KeyboardEvent("keydown", { key, bubbles: true });
     const shownName = (): string | null | undefined =>
       find.ranges().current?.startContainer.textContent;
     const type = async (query: string): Promise<void> => {
@@ -226,9 +228,8 @@ describe("conversation find", () => {
 
     it("searches from where the search started, not from the pane's top after a reveal", async () => {
       const root = await begin();
-      // The reveal's own scroll is not the reader's, nor is a press on the bar.
+      // The reveal's own scroll is not the reader's.
       root.parentElement!.dispatchEvent(new Event("scroll"));
-      root.parentElement!.dispatchEvent(new Event("pointerdown"));
       await type("re");
       expect(shownName()).toBe("b retr");
       await type("retry");
@@ -247,7 +248,9 @@ describe("conversation find", () => {
     });
 
     it.each([
-      ["wheel", new Event("wheel")],
+      ["wheel", new WheelEvent("wheel", { deltaY: -40 })],
+      ["touch", new Event("touchmove")],
+      ["scrollbar", new Event("pointerdown")],
       ["key", new KeyboardEvent("keydown", { key: "PageUp" })],
     ])("searches from the pane's top once the reader scrolls (%s)", async (_name, input) => {
       const root = await begin();
@@ -255,6 +258,37 @@ describe("conversation find", () => {
       root.parentElement!.dispatchEvent(new Event("scroll"));
       await type("re");
       expect(shownName()).toBe("a ret");
+    });
+
+    it.each<[string, (pane: HTMLElement, bar: HTMLElement) => void]>([
+      ["a press in the bar", (_, bar) => bar.dispatchEvent(pressed())],
+      ["a key typed in the bar", (_, bar) => bar.dispatchEvent(keyed("End"))],
+      ["a sideways wheel", (pane) => pane.dispatchEvent(new WheelEvent("wheel", { deltaX: 40 }))],
+      [
+        "a wheel that scrolled nothing, long before",
+        (pane) => {
+          pane.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
+          const now = performance.now();
+          vi.spyOn(performance, "now").mockReturnValue(now + 1_000);
+        },
+      ],
+      [
+        "a wheel before the last reveal",
+        (pane) => {
+          pane.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
+          find.next();
+          find.prev();
+        },
+      ],
+    ])("keeps its start when the pane corrects itself after %s", async (_name, input) => {
+      const root = await begin();
+      const pane = root.parentElement!;
+      const bar = document.createElement("input");
+      pane.prepend(bar);
+      input(pane, bar);
+      pane.dispatchEvent(new Event("scroll"));
+      await type("re");
+      expect(shownName()).toBe("b retr");
     });
   });
 
@@ -344,6 +378,26 @@ describe("conversation find", () => {
     await nextFrame();
     await settle();
     expect(find.getSnapshot().current).toBe(1);
+  });
+
+  it("treats text directly in a closed details as hidden: not at the pane's top, opened to reveal", async () => {
+    layOut({ start: -50, More: -40, "bare retry": 5, "gone by": -15, "a retry": 5 });
+    vi.spyOn(HTMLDetailsElement.prototype, "getBoundingClientRect").mockReturnValue(rect(-40));
+    const root = await start(
+      item(
+        "a",
+        paragraphs("start") +
+          "<details><summary>More</summary>bare retry</details>" +
+          paragraphs("gone by", "a retry"),
+      ),
+      "retry",
+    );
+    const details = root.querySelector("details")!;
+    expect(find.ranges().current?.startContainer.textContent).toBe("a retry");
+    expect(details.open).toBe(false);
+    find.prev();
+    expect(find.ranges().current?.startContainer.textContent).toBe("bare retry");
+    expect(details.open).toBe(true);
   });
 
   it("opens collapsed content around a match before revealing it", async () => {
