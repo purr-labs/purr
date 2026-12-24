@@ -294,6 +294,30 @@ void test("a new branch answers for a gated change its merge makes against only 
   assert.match(unfetched.stderr, /bun not found/);
 });
 
+void test("a new branch runs the gate when the remote has too many branches to compare with", (t) => {
+  const dir = tmpDir(t, "purr-pre-push-many-");
+  const remote = tmpDir(t, "purr-pre-push-remote-");
+  initRepo(dir);
+  const git = (...args: string[]): void => {
+    execFileSync("git", ["-C", dir, ...args]);
+  };
+  execFileSync("git", ["init", "-q", "--bare", remote]);
+  git("remote", "add", "origin", remote);
+  commitPath(dir, "docs/a.md");
+  const base = commitPath(dir, "web/a.ts");
+  git("push", "-q", "origin", "HEAD:refs/heads/main");
+  // More than a command's arguments may hold. The only gated file goes, so nothing is left to
+  // find in the tree itself.
+  const refs = Array.from({ length: 160_000 }, (_, i) => `${base} refs/heads/b${String(i)}\n`);
+  writeFileSync(join(remote, "packed-refs"), refs.join(""));
+  git("rm", "-q", "web/a.ts");
+  git("commit", "-qm", "remove web file");
+  const head = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const result = pushNew(dir, remote, head);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /could not find what refs\/heads\/upper is based on/);
+});
+
 void test("a new branch is compared with the repository it is pushed to, not the one fetched from", (t) => {
   const dir = tmpDir(t, "purr-pre-push-urls-");
   const [fetched, pushed] = [tmpDir(t, "purr-pre-push-fetch-"), tmpDir(t, "purr-pre-push-dest-")];

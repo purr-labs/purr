@@ -43,8 +43,16 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   # here may name a branch it no longer has.
   known=$(git rev-parse -q --verify 'origin/main^{commit}' || true)
   [ "$remote_sha" != "$zero" ] || known="$known $(remote_heads)"
-  bases=$(git merge-base --all "$local_sha" $known 2>/dev/null || true)
-  if [ -z "$bases" ]; then
+  bases= status=1
+  if [ -n "${known# }" ]; then
+    status=0
+    bases=$(git merge-base --all "$local_sha" $known) || status=$?
+  fi
+  if [ "$status" -gt 1 ]; then
+    # Not "no base" (1): git failed, or the list was too long to pass.
+    echo "pre-push: could not find what $local_ref is based on; running the performance gate" >&2
+    touches=1
+  elif [ -z "$bases" ]; then
     # With no base, the whole tree counts as changed.
     if touches_gated "$(git hash-object -t tree /dev/null) $local_sha"; then touches=1; fi
   fi
