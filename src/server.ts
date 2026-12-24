@@ -1074,11 +1074,16 @@ const requireString = (value: unknown, field: string): string => {
 
 /**
  * Validates and normalizes a repo-relative file path from query/request parameters.
- * Strips leading '/', rejects empty strings, NUL bytes, and '..' path segments.
+ * Strips leading '/' and '.' segments (a git tree lists its paths without either), and rejects
+ * empty strings, NUL bytes, and '..' path segments.
  */
 export const requireRepoPath = (raw: unknown, name = "path"): string => {
   const str = requireString(raw, name);
-  const stripped = str.replace(/^\/+/, "");
+  const stripped = str
+    .split("/")
+    .filter((segment) => segment !== ".")
+    .join("/")
+    .replace(/^\/+/, "");
   if (stripped.length === 0) {
     throw new BadRequest(`${name} must not be empty`);
   }

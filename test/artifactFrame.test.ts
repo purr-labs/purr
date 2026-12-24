@@ -217,6 +217,33 @@ void test("helper: every color-scheme meta's content goes along, in tree order",
   assert.deepEqual(both.schemes, [schemeMessage("light", false, ["dark"])]);
 });
 
+void test("helper: run again in its document, it still sends one link and one Escape per press", async () => {
+  const { win, doc, posted, guard, settle, click } = runHelper(
+    '<a href="https://example.com/x">x</a>',
+  );
+  await settle();
+  // As a page that re-inserts its scripts does.
+  const again = doc.createElement("script");
+  again.textContent = doc.querySelector("script")!.textContent;
+  doc.head.append(again);
+  await settle();
+  assert.equal(guard.length, 2, "both runs said hello");
+  const press = async (): Promise<void> => {
+    doc.body.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
+  };
+
+  assert.equal(await click(doc.querySelector("a")!), true, "the link never navigates the frame");
+  await press();
+  const link = { type: "purr-artifact-link", href: "https://example.com/x" };
+  const escape = { type: "purr-artifact-escape" };
+  assert.deepEqual(posted, [link, escape]);
+  // Per event, not once for the page's life.
+  await click(doc.querySelector("a")!);
+  await press();
+  assert.deepEqual(posted, [link, escape, link, escape]);
+});
+
 void test("helper: a prefers-color-scheme change reports again", async () => {
   const frame = runHelper(`<p>x</p>`, `<style>:root { color-scheme: light dark }</style>`);
   await frame.settle();

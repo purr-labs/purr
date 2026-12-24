@@ -32,7 +32,10 @@ const textOf = (bytes: number): string => {
 
 const OVER = MAX_BLOB_VIEW_BYTES + 1;
 
-/** base, then one PR commit adding `big.txt` (one byte past the limit) and `edge.txt` (exactly at it). */
+/**
+ * base, then one PR commit adding `big.txt` (one byte past the limit), `edge.txt` (exactly at it)
+ * and `wide.txt` (a short line, then one that passes the limit by itself).
+ */
 const makeRepos = (root: string): { cloneDir: string; baseOid: string; headOid: string } => {
   const originDir = join(root, "github.com", "octo", "bigfile.git");
   mkdirSync(originDir, { recursive: true });
@@ -49,6 +52,7 @@ const makeRepos = (root: string): { cloneDir: string; baseOid: string; headOid: 
   const baseOid = git(cloneDir, "rev-parse", "HEAD");
   writeFileSync(join(cloneDir, "big.txt"), textOf(OVER));
   writeFileSync(join(cloneDir, "edge.txt"), textOf(MAX_BLOB_VIEW_BYTES));
+  writeFileSync(join(cloneDir, "wide.txt"), `short\n${"x".repeat(OVER)}\n`);
   git(cloneDir, "add", ".");
   git(cloneDir, "commit", "-qm", "add big files");
   const headOid = git(cloneDir, "rev-parse", "HEAD");
@@ -71,9 +75,9 @@ const prJson = (headOid: string): string =>
     headRefOid: headOid,
     isDraft: false,
     state: "OPEN",
-    additions: 2,
+    additions: 3,
     deletions: 0,
-    changedFiles: 2,
+    changedFiles: 3,
     commits: [
       {
         oid: headOid,
@@ -87,6 +91,7 @@ const prJson = (headOid: string): string =>
     files: [
       { path: "big.txt", additions: 1, deletions: 0 },
       { path: "edge.txt", additions: 1, deletions: 0 },
+      { path: "wide.txt", additions: 2, deletions: 0 },
     ],
     reviewDecision: null,
     statusCheckRollup: [],
@@ -225,11 +230,22 @@ void test("the file view refuses a file past MAX_BLOB_VIEW_BYTES: GET blob and b
       `${route} GET lines stops reading after the range`,
     );
 
-    // Under the limit, the lines route answers as before.
+    // A range whose own text passes the limit is refused; the same file's short line is not.
+    const short = await fetch(`${prefix}/lines?path=wide.txt&rev=${headOid}&from=1&to=1`);
+    assert.equal(short.status, 200);
+    assert.deepEqual((await json<{ lines: string[] }>(short)).lines, ["short"]);
+    const wide = await fetch(`${prefix}/lines?path=wide.txt&rev=${headOid}&from=1&to=2`);
+    assert.equal(wide.status, 400, `${route} GET lines refuses a range too large to send`);
+    assert.match((await json<{ error: string }>(wide)).error, /^lines 1–2 of .* are too large/);
+
+    // Under the limit, the lines route answers as before, a `./` before the path included.
     const edgeLines = await fetch(`${prefix}/lines?path=edge.txt&rev=${headOid}&from=1&to=2`);
     assert.equal(edgeLines.status, 200);
     const edgeLine = textOf(64).slice(0, -1);
     assert.deepEqual((await json<{ lines: string[] }>(edgeLines)).lines, [edgeLine, edgeLine]);
+    const dotted = await fetch(`${prefix}/lines?path=./edge.txt&rev=${headOid}&from=1&to=1`);
+    assert.equal(dotted.status, 200);
+    assert.deepEqual((await json<{ lines: string[] }>(dotted)).lines, [edgeLine]);
 
     const blameAll = await fetch(`${prefix}/blame?path=big.txt&rev=${headOid}&all=true`);
     assert.equal(blameAll.status, 400, `${route} blame all refuses a too-large file`);

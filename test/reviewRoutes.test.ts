@@ -72,6 +72,12 @@ void test("requireRepoPath strips leading slashes and rejects empty, traversal, 
   assert.equal(requireRepoPath("///foo/bar.ts"), "foo/bar.ts");
   assert.equal(requireRepoPath("foo/bar.ts"), "foo/bar.ts");
 
+  // Drops `.` segments: a tree lists its paths without them
+  assert.equal(requireRepoPath("./foo/bar.ts"), "foo/bar.ts");
+  assert.equal(requireRepoPath("/./foo/./bar.ts"), "foo/bar.ts");
+  assert.equal(requireRepoPath(".//foo/bar.ts"), "foo/bar.ts");
+  assert.equal(requireRepoPath("./.github/x.yml"), ".github/x.yml");
+
   // Allows non-traversal names containing dots
   assert.equal(requireRepoPath("foo/..bar/baz.ts"), "foo/..bar/baz.ts");
 
@@ -79,6 +85,8 @@ void test("requireRepoPath strips leading slashes and rejects empty, traversal, 
   assert.throws(() => requireRepoPath(""), BadRequest);
   assert.throws(() => requireRepoPath("/"), BadRequest);
   assert.throws(() => requireRepoPath("///"), BadRequest);
+  assert.throws(() => requireRepoPath("."), BadRequest);
+  assert.throws(() => requireRepoPath("./"), BadRequest);
   assert.throws(() => requireRepoPath(null), BadRequest);
 
   // Rejects NUL
@@ -88,6 +96,7 @@ void test("requireRepoPath strips leading slashes and rejects empty, traversal, 
   // Rejects .. path segments
   assert.throws(() => requireRepoPath("../etc/passwd"), BadRequest);
   assert.throws(() => requireRepoPath("a/../b"), BadRequest);
+  assert.throws(() => requireRepoPath("./../b"), BadRequest);
   assert.throws(() => requireRepoPath("/a/b/.."), BadRequest);
   assert.throws(() => requireRepoPath(".."), BadRequest);
 });
