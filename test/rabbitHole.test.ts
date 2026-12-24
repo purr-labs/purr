@@ -5906,17 +5906,57 @@ function run(flag) {
   for (const change of [
     'o["fetch"] = f;',
     "o[key] = f;",
+    "(o as any)[key] = f;",
+    "o![key] = f;",
     "Object.assign(o, { fetch: f });",
+    "Object.assign(o, { fetch });",
+    'Object.assign(o as any, { "fetch": f });',
+    "Object.assign(o, { fetch() {} });",
+    "Object.assign(o, {}, more);",
+    "Object.assign(o, { ...more });",
+    "Object.assign(o, more);",
+    "const alias = o; Object.assign(alias, { [key]: f });",
     'Object.defineProperty(Other.prototype, "fetch", { value: f });',
+    "Object.defineProperty(o, key, { value: f });",
+    "Object.defineProperties(o, { fetch: { value: f } });",
   ]) {
     assert.deepEqual(await inTs(change), guess, change);
   }
-  assert.deepEqual(await inTs("", "constructor(m: any) { Object.assign(this, m); }"), guess);
-  for (const change of ['o["other"] = f;', "list[key] = f;", "o[0] = f;", "Object.assign(p, o);"]) {
+  assert.deepEqual(await inTs("", "constructor(m: any) { (this as any)[key] = m; }"), guess);
+  for (const change of [
+    'o["other"] = f;',
+    "o[0] = f;",
+    "Object.assign(o, { other: f });",
+    "Object.assign(o, { other() {} });",
+    'Object.defineProperty(o, "other", { value: f });',
+    "x = o[key];",
+  ]) {
     assert.deepEqual(await inTs(change), [], change);
   }
-  const byName = `${py("Other", "q")}o = Other()\nsetattr(o, "fetch", f)\no.fetch(1)\n`;
-  assert.deepEqual(await passedTo({ ...mine, "b.py": byName }), guess);
+  // The class's own file may replace it too.
+  const inOwn = "export class Other { fetch(q) {} constructor(m) { Object.assign(this, m); } }\n";
+  const useOther = 'import { Other } from "./b";\nconst o = new Other();\no.fetch(1);\n';
+  const apart = { "a.ts": `export ${client}`, "c.ts": useOther };
+  assert.deepEqual(await passedTo({ ...apart, "b.ts": inOwn }), guess);
+  assert.deepEqual(
+    await passedTo({ ...apart, "b.ts": inOwn.replace(/constructor.*?\} /, "") }),
+    [],
+  );
+  const renamedOther = `import { Other as Service } from "./b";
+const o = new Service();
+Object.assign(Service.prototype, { fetch: f });
+o.fetch(1);\n`;
+  const others = { "a.ts": `export ${client}`, "b.ts": "export class Other { fetch(q) {} }\n" };
+  assert.deepEqual(await passedTo({ ...others, "c.ts": renamedOther }), guess);
+  const service = (name: string): Promise<string[]> =>
+    passedTo({
+      ...mine,
+      "b.py": py("Other", "q"),
+      "c.py": `from b import Other as Service\no = Service()\nsetattr(Service, ${name}, f)\no.fetch(1)\n`,
+    });
+  assert.deepEqual(await service('"fetch"'), guess);
+  assert.deepEqual(await service("name"), guess);
+  assert.deepEqual(await service('"other"'), []);
   const news =
     "struct Other;\nimpl Other { fn new() -> Self { Other } fn fetch(&self, zz: u8) {} }\nstruct Client;\nimpl Client { fn new() -> Self { Client } fn fetch(&self, §id: u8) {} }\nfn run() {\n    let o = Other::new();\n    let c = Client::new();\n    o.fetch(1);\n    c.fetch(2);\n}\n";
   assert.deepEqual(await passedTo({ "a.rs": news }), ["2 exact"]);

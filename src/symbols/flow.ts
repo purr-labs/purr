@@ -89,8 +89,11 @@ export interface FileClasses {
   readonly renames: readonly { readonly from: string; readonly to: string }[];
   /** The members that may hold another function: those assigned to, and getters. */
   readonly replaceable: readonly string[];
-  /** The objects given members whose names aren't known: `api[key] = f`, `setattr(api, key, f)`. */
-  readonly openObjects: readonly string[];
+  /**
+   * It also assigns to members whose names it doesn't say, as `api[key] = f` does. Of which
+   * object isn't asked: a cast, an alias or a renamed import may stand for any.
+   */
+  readonly isOpen: boolean;
 }
 
 export interface FlowRawEdge {
@@ -7262,12 +7265,28 @@ const renameIn = (node: OutlineSyntaxNode): { from: string; to: string } | null 
   return oldName && oldName !== newName ? { from: oldName, to: newName } : null;
 };
 
-/** The object that a call such as `Object.assign(api, more)` or `setattr(api, key, f)` changes. */
-const changedByCall = (node: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+/** The name in `"fetch"`, or undefined if it isn't written there. */
+const nameInQuotes = (node: OutlineSyntaxNode | null | undefined): string | undefined =>
+  /^(["'`])([\p{L}\p{N}_$]+)\1$/u.exec(node?.text.trim() ?? "")?.[2];
+
+/**
+ * The members that `Object.assign(api, { fetch })` or `setattr(api, "fetch", f)` sets: undefined
+ * for one that it doesn't name.
+ */
+const membersSetByCall = (node: OutlineSyntaxNode): (string | undefined)[] => {
   const parts = CALL_NODE_TYPES.has(node.type) ? extractCalleeParts(node) : null;
-  return parts && MEMBER_SETTING_CALLS.has(parts.calleeName)
-    ? unwrapExpr(passedArguments(parts)[0]?.node ?? null)
-    : null;
+  if (!parts || !MEMBER_SETTING_CALLS.has(parts.calleeName)) return [];
+  const [, ...given] = passedArguments(parts).map((a) => unwrapExpr(a.node));
+  if (given[0]?.type !== "object") return [nameInQuotes(given[0])];
+  return given.flatMap((o) =>
+    o?.type === "object"
+      ? o.namedChildren.map((member) => {
+          const key =
+            member?.childForFieldName("key") ?? member?.childForFieldName("name") ?? member;
+          return key && IDENT_LEAF_TYPES.has(key.type) ? key.text.trim() : nameInQuotes(key);
+        })
+      : [undefined],
+  );
 };
 
 /** What the file says about its classes. */
@@ -7278,7 +7297,7 @@ export const findFileClasses = (
   const classes: FileClasses["classes"][number][] = [];
   const renames: FileClasses["renames"][number][] = [];
   const replaceable = new Set<string>();
-  const openObjects = new Set<string>();
+  let isOpen = false;
   const baseAt = (
     { startPosition: { row, column } }: OutlineSyntaxNode,
     name: string,
@@ -7329,17 +7348,16 @@ export const findFileClasses = (
     }
     const rename = RENAME_TYPES.has(node.type) && renameIn(node);
     if (rename) renames.push(rename);
+    const set = membersSetByCall(node);
     if (MEMBER_NODE_TYPES.has(node.type) && isAssignmentLhs(node).isWrite) {
-      const { objectNode, propNode } = getMemberParts(node);
-      const text = propNode?.text.trim() ?? "";
-      // `api["fetch"] = f` names the member, and `api[key] = f` doesn't.
-      const isKey = node.type === "subscript_expression";
-      const member = isKey ? /^(["'`])([\w$]+)\1$/.exec(text)?.[2] : text;
-      if (member) replaceable.add(member);
-      else if (objectNode && !/^\d+$/.test(text)) openObjects.add(objectNode.text.trim());
+      const key = node.childForFieldName("index");
+      const isNumber = key !== null && /^\d+$/.test(key.text.trim());
+      if (!isNumber) set.push(key ? nameInQuotes(key) : getMemberParts(node).propNode?.text.trim());
     }
-    const changed = changedByCall(node);
-    if (changed) openObjects.add(changed.text.trim());
+    for (const member of set) {
+      if (member) replaceable.add(member);
+      else isOpen = true;
+    }
     const isGetter =
       node.children?.some((c) => c?.type === "get") === true ||
       (node.type === "decorated_definition" && /^@(?:\w+\.)*\w*property\b/m.test(node.text));
@@ -7349,7 +7367,7 @@ export const findFileClasses = (
     for (const child of node.namedChildren) if (child) visit(child);
   };
   visit(rootNode);
-  return { classes, renames, replaceable: [...replaceable], openObjects: [...openObjects] };
+  return { classes, renames, replaceable: [...replaceable], isOpen };
 };
 
 const isConstructorCallSiteMatch = (

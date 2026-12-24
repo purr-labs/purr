@@ -733,15 +733,9 @@ const LANGUAGES_WITH_OVERLOADS: ReadonlySet<string> = new Set([
   "swift",
 ]);
 
-/** Whether a file may give the class `owner`, or one of `objects`, another method of that name. */
-const mayReplace = (
-  file: FileClasses,
-  method: string,
-  owner: string,
-  objects: readonly string[],
-): boolean =>
-  file.replaceable.includes(method) ||
-  [owner, `${owner}.prototype`, ...objects].some((o) => file.openObjects.includes(o));
+/** Whether a file may give an object another method of that name. */
+const mayReplace = (file: FileClasses, method: string): boolean =>
+  file.isOpen || file.replaceable.includes(method);
 
 const classKey = ({ path, name }: ClassId): string => `${path}\0${name}`;
 
@@ -1386,7 +1380,7 @@ const traceRabbitHoleInternal = async (
     if (method.kind !== "method" && method.kind !== "function") return true;
     const owner = { path: method.path, name: method.ownerName };
     const file = await getClasses(owner.path);
-    if (!file || mayReplace(file, method.name, owner.name, ["this", "self"])) return true;
+    if (!file || mayReplace(file, method.name)) return true;
     const isProtocol = file.classes.some(
       (c) => c.name === owner.name && c.bases.some((b) => b.name === "Protocol"),
     );
@@ -1483,9 +1477,7 @@ const traceRabbitHoleInternal = async (
         if (!isKnown) return "heuristic";
         // `api.fetch = other.fetch` before the call.
         const caller = await getClasses(callerPath);
-        const objects = site.receiverName ? [site.receiverName] : [];
-        if (!caller || found.some((m) => mayReplace(caller, fnName, m.ownerName, objects)))
-          return "heuristic";
+        if (!caller || mayReplace(caller, fnName)) return "heuristic";
         const mayBeOurs = await Promise.all(
           found.map((m) =>
             relatedOnce(JSON.stringify([ours, m.path, m.ownerName, m.name, m.kind]), () =>
