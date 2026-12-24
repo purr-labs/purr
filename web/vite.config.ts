@@ -32,6 +32,7 @@ const pkgVersion: string = (() => {
  * compiler (its config loader bundles with Rolldown too).
  */
 const NEEDS_FULL_WORKER = [
+  "src/components/PrBrowser.browser.test.tsx",
   "src/test/Scratch.test.tsx",
   "src/ui/Button/buttonRecipeCss.test.ts",
   "src/multiIdentityChunk.test.ts",

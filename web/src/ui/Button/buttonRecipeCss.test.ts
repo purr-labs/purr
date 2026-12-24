@@ -1,8 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
+import { generatePandaCss } from "../../test/pandaCss.ts";
 
 // The class names a recipe puts on an element say nothing about whether Panda generated a
 // rule for them: Panda emits a variant's CSS only when it sees that variant used on a
@@ -80,40 +80,11 @@ let css = "";
 let buttonVariants: unknown;
 
 beforeAll(async () => {
-  const req = createRequire(import.meta.url);
-  const reqVite = createRequire(req.resolve("@pandacss/vite"));
-  const compilerMod: unknown = reqVite("@pandacss/compiler");
-  if (
-    typeof compilerMod !== "object" ||
-    compilerMod === null ||
-    !("createNodeDriver" in compilerMod) ||
-    typeof compilerMod.createNodeDriver !== "function"
-  ) {
-    throw new Error("Expected @pandacss/compiler's createNodeDriver");
-  }
-  const driver: unknown = await Reflect.apply(compilerMod.createNodeDriver, undefined, [
-    { cwd: repoRoot, configPath: resolve(repoRoot, "panda.config.ts") },
-  ]);
-  if (
-    typeof driver !== "object" ||
-    driver === null ||
-    !("parseFiles" in driver) ||
-    typeof driver.parseFiles !== "function" ||
-    !("cssgen" in driver) ||
-    typeof driver.cssgen !== "function" ||
-    !("config" in driver)
-  ) {
-    throw new Error("Expected a Panda NodeDriver");
-  }
-  Reflect.apply(driver.parseFiles, driver, []);
-  const output: unknown = Reflect.apply(driver.cssgen, driver, []);
-  if (typeof output !== "object" || output === null || !("css" in output)) {
-    throw new Error("Expected cssgen output");
-  }
-  css = String(output.css);
+  const generated = await generatePandaCss();
+  css = generated.css;
   // The config as Panda resolved it, not a second import of panda.config.ts.
   buttonVariants = field(
-    field(field(field(driver.config, "theme"), "recipes"), "button"),
+    field(field(field(generated.config, "theme"), "recipes"), "button"),
     "variants",
   );
   if (buttonVariants === undefined) throw new Error("Expected the button recipe's variants");
