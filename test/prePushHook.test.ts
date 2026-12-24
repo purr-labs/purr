@@ -160,3 +160,59 @@ void test("pre-push hook fails closed when git cannot diff the pushed range", (t
   );
   assert.match(result.stderr, /bun not found/);
 });
+
+/** Commits `path` on the current branch of `dir`; returns the commit. */
+const commitPath = (dir: string, path: string): string => {
+  mkdirSync(join(dir, path, ".."), { recursive: true });
+  writeFileSync(join(dir, path), `${path}\n`);
+  execFileSync("git", ["-C", dir, "add", path]);
+  execFileSync("git", ["-C", dir, "commit", "-qm", `add ${path}`]);
+  return execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+};
+
+/**
+ * The hook's run for the first push of a branch stacked on another: `lower` is the layer below's
+ * file, `upper` the pushed branch's own. The lower layer is on origin, one commit ahead of where
+ * the stack left it, unless `lowerPushed` is false.
+ */
+const runStacked = (
+  t: TestContext,
+  { lower, upper, lowerPushed = true }: { lower: string; upper: string; lowerPushed?: boolean },
+) => {
+  const dir = tmpDir(t, "purr-pre-push-stack-");
+  initRepo(dir);
+  const track = (branch: string, sha: string): void => {
+    execFileSync("git", ["-C", dir, "update-ref", `refs/remotes/origin/${branch}`, sha]);
+  };
+  track("main", commitPath(dir, "README.md"));
+  const lowerSha = commitPath(dir, lower);
+  if (lowerPushed) {
+    track("lower", commitPath(dir, "web/later.ts"));
+    execFileSync("git", ["-C", dir, "reset", "-q", "--hard", lowerSha]);
+  }
+  const head = commitPath(dir, upper);
+  const hookTarget = join(dir, "pre-push");
+  copyFileSync(HOOK_SOURCE, hookTarget);
+  return spawnSync("sh", [hookTarget], {
+    cwd: dir,
+    input: `refs/heads/upper ${head} refs/heads/upper ${ZERO_SHA}\n`,
+    encoding: "utf8",
+    env: { ...process.env, PATH: noBunPath(), BUN_INSTALL: "/nonexistent" },
+  });
+};
+
+void test("a new branch stacked on a pushed one answers for its own files only", (t) => {
+  const own = runStacked(t, { lower: "web/a.ts", upper: "docs/b.md" });
+  assert.equal(own.status, 0, own.stderr);
+  assert.match(own.stdout, /performance gate not needed/);
+
+  const touching = runStacked(t, { lower: "docs/a.md", upper: "web/b.ts" });
+  assert.equal(touching.status, 1, touching.stdout);
+  assert.match(touching.stderr, /bun not found/);
+});
+
+void test("a new branch stacked on one never pushed answers for that one's files too", (t) => {
+  const result = runStacked(t, { lower: "web/a.ts", upper: "docs/b.md", lowerPushed: false });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /bun not found/);
+});
