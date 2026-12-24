@@ -2681,6 +2681,32 @@ const isDeclaredElsewhere = (
   return isQualified ? visibility !== "visible" : visibility === "hidden";
 };
 
+/** Whether a Go import, or anything in the functions around `use`, gives its name to something. */
+const isNamedAround = (use: OutlineSyntaxNode): boolean => {
+  const name = use.text.trim();
+  const isName = (n: OutlineSyntaxNode | null): boolean =>
+    n !== null && (n.type === "expression_list" ? n.namedChildren.some(isName) : n.text === name);
+  const names = (n: OutlineSyntaxNode): boolean => {
+    if (n.type === "import_spec") {
+      const path = n.childForFieldName("path")?.text.replace(/["`]/g, "");
+      return isName(n.childForFieldName("name")) || path?.split("/").at(-1) === name;
+    }
+    // `(a, b int)` and `var a, b int` have several names.
+    if (/^(?:variadic_)?parameter_declaration$|^var_spec$|^const_spec$/.test(n.type)) {
+      if (n.namedChildren.some(isName)) return true;
+    }
+    return (
+      isName(n.childForFieldName("left")) ||
+      isName(n.childForFieldName("alias")) ||
+      n.namedChildren.some((c) => c !== null && names(c))
+    );
+  };
+  let top = use;
+  while (top.parent?.parent) top = top.parent;
+  const imports = top.parent?.namedChildren.filter((c) => c?.type === "import_declaration") ?? [];
+  return [...imports, top].some((n) => n !== null && names(n));
+};
+
 /**
  * Whose method a call reaches. `box.plus(n)` and `cfg.Client.fetch(n)` go through
  * a value; `Box::plus(b, n)` and `(*Pot).Plus(p, n)` go through a type. What the
@@ -2756,7 +2782,9 @@ const resolveCalleeOwner = (
     return throughValue(bindingOf(own, fnNode ?? rootNode));
   const outer = visibleValue(rootNode, head);
   if (outer) return throughValue(bindingOf(outer, rootNode));
-  return isChain && typeVisibility(rootNode, head) !== "visible" ? { type: null } : throughType();
+  if (isChain) return typeVisibility(rootNode, head) === "visible" ? throughType() : { type: null };
+  // In Go, `api` may be a variable of another file of the folder.
+  return throughType(undefined, isFolderPackage(rootNode) && !isNamedAround(head));
 };
 
 const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {

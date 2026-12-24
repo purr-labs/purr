@@ -716,6 +716,9 @@ const mayDeclareClasses = (path: string): boolean => {
   return grammar !== null && !GRAMMARS_WITHOUT_CLASSES.has(grammar);
 };
 
+/** Whether the files of a folder share their names, and a type's methods are apart from it: Go. */
+const hasFolderPackages = (path: string): boolean => languageFor(path) === "go";
+
 interface Ancestors {
   /** Those in the project, by their keys. */
   readonly classes: ReadonlyMap<string, ClassId>;
@@ -1234,6 +1237,15 @@ const traceRabbitHoleInternal = async (
         findDiffFile(diffFiles, path, isLeft),
         isLeft,
       );
+    /** A Go type's methods may be in any file of its folder. */
+    const methodsBeside = async (path: string, typeName: string): Promise<MethodCandidate[]> => {
+      if (!hasFolderPackages(path)) return [];
+      const naming = await deps.grepFiles(req.commit, methodName, req.signal);
+      const beside = naming.filter(
+        (p) => p !== path && dirname(p) === dirname(path) && hasFolderPackages(p),
+      );
+      return (await Promise.all(beside.map((p) => methodsIn(p, typeName)))).flat();
+    };
     // `Client.create()` is only taken to give a `Client`; `Client.new()` does.
     let isAssumed = type.from === "factory";
     const own = type.elsewhere ? [] : await methodsIn(filePath, type.name);
@@ -1246,7 +1258,9 @@ const traceRabbitHoleInternal = async (
     const near = defs.candidates.filter(
       (c) => type.isInFolder && c.kind !== "method" && dirname(c.path) === dirname(filePath),
     );
-    const candidates = near.length > 0 ? near : defs.candidates;
+    // Go shows a name with a small letter to no other folder.
+    const isPrivate = type.isInFolder === true && !/^\p{Lu}/u.test(type.name);
+    const candidates = near.length > 0 || isPrivate ? near : defs.candidates;
     // One of several that only share the name may be meant, and so may one that isn't found.
     const isProven = (c: DefinitionCandidate): boolean =>
       c.match !== "name" ||
@@ -1257,7 +1271,8 @@ const traceRabbitHoleInternal = async (
     const methodsOf = async (cand: DefinitionCandidate): Promise<MethodCandidate[]> => {
       if (cand.kind === "class" || cand.kind === "interface" || cand.kind === "type") {
         // `import { Pot as Client }` leads to a type of another name.
-        const methods = await methodsIn(cand.path, cand.name);
+        const inFile = await methodsIn(cand.path, cand.name);
+        const methods = inFile.length > 0 ? inFile : await methodsBeside(cand.path, cand.name);
         return isProven(cand) ? methods : asGuesses(methods);
       }
       // `x = f()` has the type that `f` returns, and `x` in `x.m()` the one it is declared with.
@@ -1311,6 +1326,8 @@ const traceRabbitHoleInternal = async (
       const found = new Map([[classKey(start), start]]);
       let isWhole = true;
       for (const { path, name } of found.values()) {
+        // A Go type extends none.
+        if (hasFolderPackages(path)) continue;
         const file = await getClasses(path);
         if (!file) return null;
         const own = file.classes.filter((c) => c.name === name);
@@ -1336,6 +1353,7 @@ const traceRabbitHoleInternal = async (
   /** The classes that may extend `className`, directly or not; null if that isn't known. */
   const classesBelow = async (className: string): Promise<ClassId[] | null> =>
     belowOnce(className, async () => {
+      if (hasFolderPackages(req.path)) return [];
       const below = new Map<string, ClassId>();
       const names = new Set([className]);
       const paths = new Set([req.path]);
