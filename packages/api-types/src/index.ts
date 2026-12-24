@@ -5736,6 +5736,8 @@ export type AiRefusalCode =
   | "ai-conversation-over"
   | "ai-turn-running"
   | "ai-turn-limit"
+  /** Its answer would have no room left in the turn. */
+  | "ai-question-too-long"
   /** Too many turns run at once. */
   | "ai-busy"
   /** The start id was used for something else. */

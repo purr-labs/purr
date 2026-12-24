@@ -126,6 +126,10 @@ const CEILINGS: ConversationCeilings = {
   closeMs: 1500,
 };
 
+/** The least room a turn starts with for its answer, so that none is paid for only to be cut. */
+const LEAST_ANSWER_CHARS = 100;
+const roomFor = (prompt: string): number => prompt.length + LEAST_ANSWER_CHARS;
+
 /** For the reader, when the clone lost the revisions a conversation reads. */
 const REVISION_GONE =
   "This version of the code is no longer in purr's copy of the repository, so the conversation ended.";
@@ -142,6 +146,8 @@ interface Turn {
   outcome: AiOutcome | null;
   steps: number;
   chars: number;
+  /** What it was let start with: its question, and the least its answer takes. */
+  room: number;
   unwatched: NodeJS.Timeout | undefined;
 }
 
@@ -243,9 +249,18 @@ export const createAiConversations = (options: {
   /** Every conversation that takes up memory or reads a clone, the least recently used first. */
   const all = (): Set<ConversationState> => new Set([...conversations.values(), ...busy]);
 
-  const held = (): number => {
+  /**
+   * What all of them hold, each running turn at least the room it started with, once `turn` has
+   * taken `size` more.
+   */
+  const held = (turn?: Turn, size = 0): number => {
     let total = 0;
-    for (const { turns } of all()) for (const { chars } of turns) total += chars;
+    for (const { turns } of all()) {
+      for (const one of turns) {
+        const chars = one.chars + (one === turn ? size : 0);
+        total += one.state === "ended" ? chars : Math.max(chars, one.room);
+      }
+    }
     return total;
   };
 
@@ -264,7 +279,7 @@ export const createAiConversations = (options: {
     if (!standing(conversation) || turn.state !== "running") return false;
     const { size } = nextRecord(turn, part);
     let room = turn.chars + size <= conversation.limits.chars;
-    while (room && held() + size > ceilings.totalChars) room = dropIdle();
+    while (room && held(turn, size) > ceilings.totalChars) room = dropIdle();
     if (!room) {
       limit(turn, "The answer got too long, so it was stopped.");
       return false;
@@ -394,6 +409,7 @@ export const createAiConversations = (options: {
       outcome: null,
       steps: 0,
       chars: prompt.length,
+      room: roomFor(prompt),
       unwatched: undefined,
     };
     conversation.turns.push(turn);
@@ -408,12 +424,14 @@ export const createAiConversations = (options: {
 
   /**
    * Drops the idle conversations used longest ago until a turn asking `prompt` may start: one of
-   * `replying`, which stays, or else of a new conversation.
+   * `replying`, which stays, or else of a new conversation. `chars` is what the turn may hold.
    */
-  const makeRoom = (prompt: string, replying?: Conversation): void => {
+  const makeRoom = (prompt: string, chars: number, replying?: Conversation): void => {
+    const needed = roomFor(prompt);
+    if (needed > chars) throw new AiRefusedError("ai-question-too-long");
     if (busy.size >= ceilings.running) throw new AiRefusedError("ai-busy");
     const most = replying ? ceilings.conversations : ceilings.conversations - 1;
-    while (conversations.size > most || held() + prompt.length > ceilings.totalChars) {
+    while (conversations.size > most || held() + needed > ceilings.totalChars) {
       if (dropIdle(replying)) continue;
       throw new AiRefusedError(busy.size === 0 ? "ai-turn-limit" : "ai-busy");
     }
@@ -467,7 +485,8 @@ export const createAiConversations = (options: {
         }
         if (result && !answer.refused) return save(turn, result, answer.data);
         report(answer.refused ? "failed" : "done");
-        return answer;
+        // Its own end may be what took the turn past its limit.
+        return turn.stopping.signal.aborted ? OVER : answer;
       },
     };
   };
@@ -482,10 +501,10 @@ export const createAiConversations = (options: {
     const { instructions, prompt, tools = [] } = await beginFeature(prepared);
     // Nothing is awaited from here until the turn runs.
     if (closed || !request.owner.stands()) throw new AiRefusedError("ai-conversation-gone");
-    makeRoom(prompt);
     const { repo } = prepared;
     const least = (name: keyof ConversationLimits): number =>
       Math.min(ceilings[name], feature.limits[name] ?? ceilings[name]);
+    makeRoom(prompt, least("chars"));
     const state: ConversationState = {
       id: randomUUID(),
       owner: request.owner,
@@ -585,7 +604,7 @@ export const createAiConversations = (options: {
       if (conversation.turns.length >= conversation.limits.turns) {
         throw new AiRefusedError("ai-turn-limit");
       }
-      makeRoom(text, conversation);
+      makeRoom(text, conversation.limits.chars, conversation);
       const started = beginTurn(conversation, text, text);
       remember(key, asked, started);
       return started;
