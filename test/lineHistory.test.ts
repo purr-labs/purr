@@ -396,6 +396,21 @@ void test("a missing older blob of a file whose name has a newline pauses as una
   }
 });
 
+void test("a missing older blob its file is named after pauses as unavailable", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  const old = lines("one();", "two();");
+  repo.commit({ "old.ts": old }, "a");
+  const oid = repo.git("rev-parse", "HEAD:old.ts");
+  // The name holds what git says of the blob, but git doesn't print the name here.
+  const name = `x\nfatal: could not fetch ${oid}.ts`;
+  repo.commit({ [name]: old }, "b");
+  const c = repo.commit({ [name]: lines("one();", "two(2);") }, "c");
+  const clone = partialClone(t, repo, { hydrate: [`${c}:${name}`] });
+  const result = await step({ rev: c, path: name, line: 2 }, await contextFor(t, clone));
+  assert.equal(reasonOf(result), "unavailable");
+});
+
 void test("a missing blob from before a rename pauses as unavailable", async (t) => {
   if (skipIfGitFetchesRegardless(t)) return;
   const repo = historyRepo(t);
