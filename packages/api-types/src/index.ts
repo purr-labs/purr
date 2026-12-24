@@ -5698,7 +5698,11 @@ export interface AiConversation extends Omit<AiConversationSummary, "running"> {
 
 /** `POST ai/conversations?snapshot=`. */
 export interface AiStartBody {
-  /** The page's id for this start: repeating it answers the same turn, never a second one. */
+  /**
+   * The page's id for this start: repeating it answers the same turn, never a second one. Once
+   * the conversation is gone it is refused (`ai-conversation-gone`), for as long as the server
+   * remembers it: past its latest 1000 such starts, and across a restart, it is a new start.
+   */
   start: string;
   feature: string;
   subject: unknown;

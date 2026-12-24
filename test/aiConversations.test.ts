@@ -16,7 +16,7 @@ import {
   type ConversationOwner,
   type StartRequest,
 } from "../src/ai/conversations.ts";
-import { defineFeature, type Feature, type ResultType } from "../src/ai/features/feature.ts";
+import { defineFeature, type Feature } from "../src/ai/features/feature.ts";
 import { ProviderError, type ProviderEvent } from "../src/ai/providers/provider.ts";
 import { AiRefusedError } from "../src/ai/refusal.ts";
 import { SHUTDOWN_GRACE_MS } from "../src/launch.ts";
@@ -234,6 +234,42 @@ void test("a start whose conversation is gone is refused, never paid for again",
     await assert.rejects(conversations.start(asked), refusal("ai-conversation-gone"));
   }
   assert.equal(ai.prompts.length, 2);
+});
+
+void test("a start in preparation, or whose conversation is kept, is never forgotten", async (t) => {
+  const ready = Promise.withResolvers<void>();
+  const { ai, conversations, repo, request } = world(t, [talksUntilStopped], {
+    ceilings: { starts: 1 },
+  });
+  const slow = request({
+    prepare: async () => {
+      await ready.promise;
+      return { repo, title: "" };
+    },
+  });
+  const pending = conversations.start(slow);
+  const kept = request();
+  const first = await conversations.start(kept);
+  await conversations.start(request());
+  const again = conversations.start(slow);
+  ready.resolve();
+  assert.deepEqual(await again, await pending);
+  assert.deepEqual(await conversations.start(kept), first);
+  assert.equal(ai.prompts.length, 3);
+});
+
+void test("of the starts whose conversation is gone, the latest are remembered", async (t) => {
+  const { ai, conversations, owner, request } = world(t, [hello], { ceilings: { starts: 1 } });
+  const asked = [request(), request(), request()];
+  for (const one of asked) {
+    const started = await conversations.start(one);
+    await watch(conversations, owner, started).ended;
+    conversations.remove(owner, started.conversation);
+  }
+  await assert.rejects(conversations.start(asked[2]!), refusal("ai-conversation-gone"));
+  assert.equal(ai.prompts.length, 3);
+  await conversations.start(asked[0]!);
+  assert.equal(ai.prompts.length, 4, "forgotten, so it is a new start");
 });
 
 void test("a start that failed can be asked again with its id", async (t) => {
@@ -575,7 +611,7 @@ void test("a provider that fails ends the turn with a message, and only its own 
     },
     // oxlint-disable-next-line require-yield -- fails before it says anything
     async function* () {
-      throw Object.assign(new TypeError("POST failed: secret\n    at secret"), {
+      throw Object.assign(new TypeError("POST failed: secret\n    at secret:12:34"), {
         code: "ECONNRESET",
       });
     },
@@ -682,6 +718,32 @@ const withSlowTool = (go: Promise<void>, begun: () => void): Feature =>
     unwatched: "runs-on",
   });
 
+/** Its one result is checked only once `go` resolves, whatever its signal says. */
+const withSlowResult = (go: Promise<void>, checking: () => void): Feature =>
+  defineFeature({
+    id: "ask",
+    subject: z.unknown(),
+    begin: () => ({ instructions: "", prompt: "?" }),
+    results: [
+      {
+        type: "note",
+        version: 1,
+        tool: () =>
+          defineTool({
+            name: "note",
+            description: "Saves a note.",
+            input: z.strictObject({}),
+            run: async () => {
+              checking();
+              await go;
+              return { ...answered(""), data: "late" };
+            },
+          }),
+      },
+    ],
+    unwatched: "runs-on",
+  });
+
 void test("a tool that finishes after its owner went, or its turn, answers nothing", async (t) => {
   for (const leaving of ["owner", "turn"]) {
     const go = Promise.withResolvers<void>();
@@ -706,32 +768,34 @@ void test("a tool that finishes after its owner went, or its turn, answers nothi
   }
 });
 
+void test("a tool whose call was given up on saves nothing, and the turn goes on", async (t) => {
+  const go = Promise.withResolvers<void>();
+  const checking = Promise.withResolvers<void>();
+  const { conversations, owner, request } = world(
+    t,
+    [
+      async function* ({ call }) {
+        const caller = new AbortController();
+        const calling = call("note", {}, caller.signal);
+        await checking.promise;
+        caller.abort();
+        go.resolve();
+        await assert.rejects(calling, { name: "AbortError" });
+        yield says("still here");
+      },
+    ],
+    { features: [withSlowResult(go.promise, checking.resolve)] },
+  );
+  const { records, ended } = watch(conversations, owner, await conversations.start(request()));
+  await ended;
+  assert.deepEqual(kinds(records), ["text", "end"]);
+  assert.equal(outcomeOf(records), "done");
+});
+
 void test("a result counts as saved only when the reader gets it, in the turn that made it", async (t) => {
   const go = Promise.withResolvers<void>();
   const checking = Promise.withResolvers<void>();
   const told = Promise.withResolvers<ToolAnswer>();
-  const slowResult: ResultType = {
-    type: "note",
-    version: 1,
-    tool: () =>
-      defineTool({
-        name: "note",
-        description: "Saves a note.",
-        input: z.strictObject({}),
-        run: async () => {
-          checking.resolve();
-          await go.promise;
-          return { ...answered(""), data: "late" };
-        },
-      }),
-  };
-  const feature = defineFeature({
-    id: "ask",
-    subject: z.unknown(),
-    begin: () => ({ instructions: "", prompt: "?" }),
-    results: [slowResult],
-    unwatched: "runs-on",
-  });
   const { conversations, owner, request } = world(
     t,
     [
@@ -742,7 +806,7 @@ void test("a result counts as saved only when the reader gets it, in the turn th
       },
       talksUntilStopped,
     ],
-    { features: [feature] },
+    { features: [withSlowResult(go.promise, checking.resolve)] },
   );
   const first = await conversations.start(request());
   await checking.promise;
@@ -897,7 +961,8 @@ void test("text in endless little pieces, even empty ones, reaches the limit", a
   const { records, ended } = watch(conversations, owner, await conversations.start(request()));
   await ended;
   assert.equal(outcomeOf(records), "limit");
-  assert.ok(records.length < 50, String(records.length));
+  const sent = records.map((record) => `${JSON.stringify(record)}\n`).join("");
+  assert.ok(sent.length < 1200, "at most the limit, and why it stopped");
 });
 
 void test("an answer makes room as it grows, and stops when there is none left to make", async (t) => {
@@ -930,6 +995,34 @@ void test("an answer makes room as it grows, and stops when there is none left t
   );
   assert.equal(text(watched.records).length, 600);
   assert.equal(outcomeOf(watched.records), "limit");
+});
+
+void test("a question counts too: what it takes is freed before it is sent", async (t) => {
+  const { ai, conversations, owner, request } = world(
+    t,
+    [
+      async function* () {
+        yield says("x".repeat(600));
+      },
+    ],
+    { ceilings: { totalChars: 1500 } },
+  );
+  const first = await conversations.start(request());
+  await watch(conversations, owner, first).ended;
+  const second = await conversations.start(request());
+  await watch(conversations, owner, second).ended;
+  const reply = (length: number) => () =>
+    conversations.reply(owner, second.conversation, {
+      start: newStart(),
+      text: "?".repeat(length),
+    });
+  assert.throws(reply(1000), refusal("ai-turn-limit"));
+  assert.equal(ai.prompts.length, 2);
+  reply(300)();
+  assert.deepEqual(
+    conversations.list(owner).map(({ id }) => id),
+    [second.conversation],
+  );
 });
 
 void test("conversations past the memory they may hold together make room too", async (t) => {
