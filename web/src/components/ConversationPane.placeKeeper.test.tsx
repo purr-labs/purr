@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, waitFor, type RenderResult } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { ReviewPayload, SessionPayload } from "@purr/api-types";
+import { plainQuery } from "@purr/search-query";
 
 import { conversationFind } from "../lib/conversationFind.ts";
 import type { PlaceBlockOptions } from "../lib/placeKeeper.ts";
@@ -310,12 +311,12 @@ describe("ConversationPane and its place keeper", () => {
       renderPane(conversationReview());
       act(() => conversationFind.open());
       holdCalls.names.length = 0;
-      act(() => conversationFind.typed("last"));
+      act(() => conversationFind.typed(plainQuery("last")));
       await waitFor(() => expect(conversationFind.getSnapshot().current).toBe(0));
       expect(holdCalls.names).toEqual(["release"]);
     } finally {
       act(() => {
-        conversationFind.typed("");
+        conversationFind.typed(plainQuery(""));
         conversationFind.close();
       });
       vi.restoreAllMocks();

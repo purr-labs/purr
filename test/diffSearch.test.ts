@@ -27,21 +27,20 @@ import {
 import { grepAtRev, parseDiff, rawDiffOrNull } from "../src/git.ts";
 import { withEnv } from "./helpers/env.ts";
 import type { DiffFile } from "@purr/api-types";
-import { MAX_QUERY_LENGTH } from "@purr/search-query";
-import { matchSpans } from "@purr/search-query";
+import { matchSpans, MAX_QUERY_LENGTH, plainQuery, type SearchQuerySpec } from "@purr/search-query";
 
-/** The first match of query `raw` in `text`, as the shared query language reads it. */
-const firstMatch = (raw: string, text: string) =>
-  matchSpans(parseQuery(raw).query, text, 1)[0] ?? null;
+/** The first match of `query` in `text`, as the shared query language reads it. */
+const firstMatch = (query: string | SearchQuerySpec, text: string) =>
+  matchSpans(parseQuery(query).query, text, 1)[0] ?? null;
 
-/** `searchDiff`'s results for query `raw`, matched the way a search matches them. */
+/** `searchDiff`'s results for `query`, matched the way a search matches them. */
 const diffResults = async (
   files: DiffFile[],
-  raw: string,
+  query: string | SearchQuerySpec,
   mode: "diff" | "context",
   ctx: number,
 ) => {
-  const matching = openMatching(parseQuery(raw));
+  const matching = openMatching(parseQuery(query));
   try {
     return (await searchDiff(files, matching, mode, ctx)).results;
   } finally {
@@ -49,9 +48,9 @@ const diffResults = async (
   }
 };
 
-/** `searchRepo` for query `raw`, matched the way a search matches it. */
-const repoSearch = async (raw: string, scope: { rev: string; dir: string }) => {
-  const parsed = parseQuery(raw);
+/** `searchRepo` for `query`, matched the way a search matches it. */
+const repoSearch = async (query: string | SearchQuerySpec, scope: { rev: string; dir: string }) => {
+  const parsed = parseQuery(query);
   const matching = openMatching(parsed);
   try {
     return await searchRepo(parsed, matching, scope);
@@ -435,12 +434,12 @@ const TRICKY_QUERIES = [
 ];
 
 /** Every line of `root`'s files a query matches, by a plain JS scan: the answer searchRepo must give. */
-const jsScan = (files: Record<string, string>, raw: string): string[] => {
+const jsScan = (files: Record<string, string>, query: string | SearchQuerySpec): string[] => {
   return Object.entries(files).flatMap(([path, content]) =>
     content
       .split("\n")
       .slice(0, -1)
-      .flatMap((text, i) => (firstMatch(raw, text) ? [`${path}:${i + 1}`] : [])),
+      .flatMap((text, i) => (firstMatch(query, text) ? [`${path}:${i + 1}`] : [])),
   );
 };
 
@@ -507,6 +506,57 @@ void test("searchRepo finds exactly what a JS scan finds, for every query", asyn
         `query ${raw} (LC_ALL=${locale})`,
       );
     }
+  }
+});
+
+void test("searchRepo finds exactly what a JS scan finds, with every combination of options", async (t) => {
+  const root = tmpDir(t, "purr-grep-options-");
+  shell(root, "git init -q -b main");
+  const files = { "tricky.txt": `${TRICKY_LINES.join("\n")}\n` };
+  writeFileSync(join(root, "tricky.txt"), files["tricky.txt"]);
+  const rev = commitAll(root);
+  const texts = [
+    "kelvin",
+    "Kelvin",
+    "foo",
+    "CAFÉ",
+    "café",
+    "getname|foo",
+    "/foo/",
+    "/CAFÉ/i",
+    "ab",
+  ];
+  for (const text of [...texts, "😀", "[ab]+c", String.raw`(ab)\1`, "(paren)"]) {
+    for (let bits = 0; bits < 8; bits++) {
+      const spec: SearchQuerySpec = {
+        text,
+        matchCase: (bits & 1) !== 0,
+        wholeWord: (bits & 2) !== 0,
+        regex: (bits & 4) !== 0,
+      };
+      const { results } = await repoSearch(spec, { rev, dir: root });
+      assert.deepEqual(
+        results.map((r) => `${r.path}:${r.line}`),
+        jsScan(files, spec),
+        JSON.stringify(spec),
+      );
+    }
+  }
+});
+
+void test("a query's options reach the matching of a diff, in the worker and out of it", async () => {
+  const [file] = parseDiff(
+    "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1,3 @@\n+foobar\n+Foo\n+foo\n",
+  );
+  const lines = async (options: Partial<SearchQuerySpec>) =>
+    (await diffResults([file!], { ...plainQuery("foo"), ...options }, "diff", 0)).map(
+      (r) => r.line,
+    );
+  for (const regex of [false, true]) {
+    assert.deepEqual(await lines({ regex }), [1, 2, 3]);
+    assert.deepEqual(await lines({ regex, matchCase: true }), [1, 3]);
+    assert.deepEqual(await lines({ regex, wholeWord: true }), [2, 3]);
+    assert.deepEqual(await lines({ regex, matchCase: true, wholeWord: true }), [3]);
   }
 });
 

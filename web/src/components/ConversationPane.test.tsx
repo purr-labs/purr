@@ -17,6 +17,7 @@ import {
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { NotesPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
+import { plainQuery } from "@purr/search-query";
 
 import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
@@ -675,7 +676,7 @@ describe("ConversationPane timeline events", () => {
         const found = displayedBlocks(container).filter(({ text }) => text.includes(query));
         expect(found.map(({ item }) => item)).toEqual(["event:commits:c1"]);
       }
-      act(() => conversationFind.typed("ccc3333"));
+      act(() => conversationFind.typed(plainQuery("ccc3333")));
       await waitFor(() => expect(reveal).toHaveBeenCalledOnce());
       expect(screen.getByRole("button", { name: "hide" })).toBeTruthy();
       expect(container.querySelector("[data-match-overlay]")).not.toBeNull();

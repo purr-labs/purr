@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode
 import { Search } from "lucide-react";
 import { css } from "styled-system/css";
 import { IconButton, Tooltip } from "@/ui";
-import { MAX_QUERY_LENGTH, queryProblem } from "@purr/search-query";
+import { MAX_QUERY_LENGTH, plainQuery, queryProblem, querySpecKey } from "@purr/search-query";
 
 import { conversationFind, type ConversationFindSnapshot } from "../lib/conversationFind.ts";
 import { queryProblemText } from "../lib/searchSheet.ts";
@@ -22,7 +22,7 @@ const STEP_SHORTCUTS = { next: "findBar.next", prev: "findBar.prev" } as const;
 
 const countText = (snapshot: ConversationFindSnapshot): string => {
   const { query, answered, matches, current, timedOut, failed } = snapshot;
-  if (query === "") return "";
+  if (query.text === "") return "";
   if (failed) return "Search failed";
   if (matches.length > 0) {
     const count = `${current + 1} of ${matches.length}`;
@@ -30,7 +30,7 @@ const countText = (snapshot: ConversationFindSnapshot): string => {
   }
   if (timedOut) return "Timed out";
   // A regex still running has found nothing yet, which is not the same.
-  return answered === query ? "No matches" : "";
+  return answered && querySpecKey(answered) === querySpecKey(query) ? "No matches" : "";
 };
 
 interface ConversationFindBarProps {
@@ -59,7 +59,7 @@ const OpenBar = ({ onClose, onHeight }: ConversationFindBarProps): ReactNode => 
     return () => onHeight(0);
   }, [onHeight]);
 
-  const problem = query === "" ? null : queryProblem(query);
+  const problem = query.text === "" ? null : queryProblem(query);
   const problemText = problem && queryProblemText(problem, "Find");
   return (
     <div
@@ -83,13 +83,15 @@ const OpenBar = ({ onClose, onHeight }: ConversationFindBarProps): ReactNode => 
           "aria-label": "Find in conversation",
           "aria-invalid": problem !== null,
           maxLength: MAX_QUERY_LENGTH,
-          value: composition ?? query,
+          value: composition ?? query.text,
           onChange: (e) =>
-            composing ? setComposition(e.target.value) : conversationFind.typed(e.target.value),
+            composing
+              ? setComposition(e.target.value)
+              : conversationFind.typed(plainQuery(e.target.value)),
           onCompositionStart: (e) => setComposition(e.currentTarget.value),
           onCompositionEnd: (e) => {
             setComposition(null);
-            conversationFind.typed(e.currentTarget.value);
+            conversationFind.typed(plainQuery(e.currentTarget.value));
           },
         }}
         composing={composing}
