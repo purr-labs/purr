@@ -8167,8 +8167,37 @@ const heldValues = (value: OutlineSyntaxNode): OutlineSyntaxNode[] =>
 const isAssignment = (node: OutlineSyntaxNode): boolean =>
   /^assignment(?:_expression)?$/.test(node.type);
 
+/**
+ * What `target` may get of `value` through `pattern`, defaults included: `a` and `b` in
+ * `{ x: target = a } = { x: b }`. Null for what isn't written there. `sourcesOf` finds a part of a value.
+ */
+const valuesThrough = (
+  pattern: OutlineSyntaxNode,
+  value: OutlineSyntaxNode | null,
+  target: OutlineSyntaxNode,
+  sourcesOf: (value: OutlineSyntaxNode, part: ValuePart) => OutlineSyntaxNode[],
+): (OutlineSyntaxNode | null)[] => {
+  if (pattern.id === target.id) return [value];
+  const inner = pattern.namedChildren.find(
+    (c) => c !== null && (c.id === target.id || isNodeWithin(target, c)),
+  );
+  if (!inner) return [null];
+  const through = (v: OutlineSyntaxNode | null): (OutlineSyntaxNode | null)[] =>
+    valuesThrough(inner, v, target, sourcesOf);
+  const isDefaulted = pattern.type.endsWith("assignment_pattern");
+  const right = isDefaulted ? pattern.childForFieldName("right") : null;
+  if (right) return [value, right].flatMap(through);
+  if (pattern.type === "pair_pattern") return through(value);
+  const part = partTaken(target, pattern);
+  // `...rest` holds the target in something new.
+  const sources = part && value && !("exceptKeys" in part) ? sourcesOf(value, part) : [];
+  return sources.length > 0 ? sources.flatMap(through) : through(null);
+};
+
 /** More types than a field is likely to be given: then which one it holds isn't asked. */
 const MAX_FIELD_TYPES = 4;
+/** How many variables and spreads to go through for a part of an object. */
+const MAX_OBJECT_STEPS = 4;
 
 /**
  * Of what type the field `name` is, of the class or struct `className` that `line` declares or names.
@@ -8222,25 +8251,80 @@ export const findFieldType = (
     if (known) return known;
     // `a = b` and `b = a` give each other nothing new.
     read.set(target.id, []);
-    const found = readTypes(target);
+    // Several ways may lead to one that is written once.
+    const found = [...new Map(readTypes(target).map((t) => [t?.node.id, t])).values()];
     read.set(target.id, found);
     return found;
   };
+  /** The pattern that `target` is in, or itself, and what that is given as a whole. */
+  const givenWhole = (
+    target: OutlineSyntaxNode,
+  ): { pattern: OutlineSyntaxNode; value: OutlineSyntaxNode | null; isParameter: boolean } => {
+    let pattern = target;
+    while (pattern.parent?.type.endsWith("_pattern")) pattern = pattern.parent;
+    const holder = pattern.parent;
+    const isParameter = holder?.type.endsWith("parameter") === true;
+    const isGiven = holder && (isParameter || ASSIGN_DECL_TYPES.has(holder.type));
+    const value = isGiven
+      ? (holder.childForFieldName("value") ?? holder.childForFieldName("right"))
+      : null;
+    return { pattern, value, isParameter };
+  };
+  const reachingWrites = (
+    binding: ResolvedScopeBinding,
+    use: OutlineSyntaxNode,
+  ): readonly OutlineSyntaxNode[] =>
+    assignmentsReaching(
+      writesTo(binding).filter((w) => !declaresType(w)),
+      use,
+    );
+  /** `part` of a value that is written out in the file, also in a variable or behind a spread. */
+  const sourcesOf = (
+    value: OutlineSyntaxNode,
+    part: ValuePart,
+    stepsLeft = MAX_OBJECT_STEPS,
+  ): OutlineSyntaxNode[] => {
+    if (stepsLeft === 0) return [];
+    return heldValues(value).flatMap((v) => {
+      if (IDENT_LEAF_TYPES.has(v.type)) {
+        const binding = bindingOfHead(v, scope);
+        return (binding ? reachingWrites(binding, v) : []).flatMap((w) => {
+          const { pattern, value: whole } = givenWhole(w);
+          return whole && pattern.id === w.id ? sourcesOf(whole, part, stepsLeft - 1) : [];
+        });
+      }
+      return (sourcesOfPart(v, part) ?? []).flatMap(({ node }) => {
+        const spread = spreadOf(node);
+        if (!spread) return [node];
+        return spread.value && "key" in part ? sourcesOf(spread.value, part, stepsLeft - 1) : [];
+      });
+    });
+  };
   const readTypes = (target: OutlineSyntaxNode): (NominalTypeInfo | null)[] => {
-    // A caller may give a parameter something else than its default.
-    const isParameter = target.parent?.type.endsWith("parameter") === true;
-    const written = isParameter ? target.parent.childForFieldName("value") : null;
-    const given = written ? { value: written, index: 0 } : assignedValue(target);
-    if (given === null) return [null];
-    if (given === "nothing") return [];
-    const held = heldValues(given.value).flatMap((value) => {
-      const type = typeOfValue(value, given.index);
+    const { pattern, value, isParameter } = givenWhole(target);
+    if (!isParameter && pattern.id === target.id) {
+      const given = assignedValue(target);
+      if (given === null) return [null];
+      return given === "nothing" ? [] : typesHeld(given.value, given.index);
+    }
+    const values = valuesThrough(pattern, value, target, sourcesOf);
+    // A caller may give something else than the default.
+    return [null, ...values.flatMap((v) => (v ? typesHeld(v, 0) : []))];
+  };
+  const typesHeld = (written: OutlineSyntaxNode, index: number): (NominalTypeInfo | null)[] =>
+    heldValues(written).flatMap((value) => {
+      const type = typeOfValue(value, index);
       if (type) return type === "nothing" ? [] : [type];
+      if (MEMBER_NODE_TYPES.has(value.type)) {
+        // `options.client`, with `options = { client: new Client() }`
+        const { objectNode, propNode } = getMemberParts(value);
+        const key = propNode?.text.trim();
+        const sources = objectNode && key ? sourcesOf(objectNode, { key }) : [];
+        return [null, ...sources.flatMap((v) => typesHeld(v, 0))];
+      }
       const binding = IDENT_LEAF_TYPES.has(value.type) ? bindingOfHead(value, scope) : null;
       return binding ? typesOfVariable(binding, value) : [null];
     });
-    return isParameter ? [null, ...held] : held;
-  };
   /** `self.client = client` gives it the type of the parameter, and all that a variable may hold. */
   const typesOfVariable = (
     binding: ResolvedScopeBinding,
@@ -8248,10 +8332,7 @@ export const findFieldType = (
   ): (NominalTypeInfo | null)[] => {
     const declaring = binding.declNodes.filter((d) => !declaresType(d));
     const said = declaring.map(declaredType).find((t) => t !== null);
-    const reaching = assignmentsReaching(
-      writesTo(binding).filter((w) => !declaresType(w)),
-      use,
-    );
+    const reaching = reachingWrites(binding, use);
     const held = reaching.flatMap(typesGiven);
     if (said) return [said, ...held.filter((t) => t !== null)];
     return reaching.length > 0 ? held : [null];

@@ -6559,6 +6559,10 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   for (const write of [
     "s.client = options.client",
     "const o: Client = options.client; s.client = o;",
+    "const { o = new Client() } = options; s.client = o;",
+    "const all = { a: new Other(), o: new Client() }; s.client = all.o;",
+    "let a = { ...b }, b = { ...a }; s.client = a.o;",
+    "const { o, a } = { a: new Other(), o: new Client() }; s.client = o;",
     "let a = new Client(), b = a; function swap() { a = b; } s.client = b;",
     "s.client = make();\nfunction make(): Client {}",
     "class T { set(o: T) { o.client = new Other(); } }",
@@ -6584,6 +6588,19 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     "let o: Client = new Client(); if (y) o = new Other(); s.client = o;",
     "function set(o: Client = new Other()) { s.client = o; }",
     "function set(o = new Other()) { s.client = o; }",
+    "function set({ o = new Other() }: Options = {}) { s.client = o; }",
+    "function set({ o } = { o: new Other() }) { s.client = o; }",
+    "const { o = new Other() } = options; s.client = o;",
+    "const { client: o = new Other() } = options; s.client = o;",
+    "const { o } = { o: new Other() }; s.client = o;",
+    "const { a: { o } = { o: new Other() } } = options; s.client = o;",
+    "const { a: { o } } = { a: { o: new Other() } }; s.client = o;",
+    "const [a, o = new Other()] = options; s.client = o;",
+    "const { o = new Client() } = { o: new Other() }; s.client = o;",
+    "function set(options = { o: new Other() }) { s.client = options.o; }",
+    "const all = { ...options, o: new Other() }; s.client = all.o;",
+    "const all = { o: new Other() }; const { o } = { ...all, ...options }; s.client = o;",
+    "const [a, o] = [new Client(), new Other()]; s.client = o;",
   ]) {
     await ts(`${typed}\n${s}\n${write}`);
   }
@@ -6618,6 +6635,17 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   await ts(
     `class S { client; constructor(o) { const c: Client = o; this.client = c; this.client = o; } ${run} }`,
   );
+
+  // A returned value goes back to the caller too.
+  const returning = (param: string): string =>
+    `class Client { fetch(id: any) { return id; } }\nclass Other { fetch(no: any) { return §no; } }\nclass S { client: Client; constructor(${param}) { this.client = client; } run(x: any) { return this.client.fetch(x); } }\n`;
+  for (const [param, count] of [
+    ["client: Client = new Other()", 1],
+    ["{ client = new Other() }: { client?: Client } = {}", 1],
+    ["{ client = new Client() }: { client?: Client } = {}", 0],
+  ] as const) {
+    assert.equal((await passedTo({ "a.ts": returning(param) }, "down")).length, count, param);
+  }
 
   // What isn't known to be this field doesn't say of what type it is.
   const stub = "const stub: any = {}; stub.client = new Client();";
