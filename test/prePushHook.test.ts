@@ -275,6 +275,23 @@ void test("a new branch answers for a gated change its merge makes against only 
     assert.equal(result.status, 1, `${ours}: ${result.stdout}`);
     assert.match(result.stderr, /bun not found/);
   }
+
+  // The remote's main has moved on since the last fetch.
+  const merge = git("rev-parse", "HEAD");
+  const other = tmpDir(t, "purr-pre-push-other-");
+  execFileSync("git", ["clone", "-q", "-b", "main", remote, other]);
+  for (const [key, value] of [
+    ["user.name", "test"],
+    ["user.email", "test@example.com"],
+    ["commit.gpgsign", "false"],
+  ] as const) {
+    execFileSync("git", ["-C", other, "config", key, value]);
+  }
+  commitPath(other, "docs/later.md");
+  execFileSync("git", ["-C", other, "push", "-q", "origin", "main"]);
+  const unfetched = pushNew(dir, remote, merge);
+  assert.equal(unfetched.status, 1, unfetched.stdout);
+  assert.match(unfetched.stderr, /bun not found/);
 });
 
 void test("a new branch is compared with the repository it is pushed to, not the one fetched from", (t) => {

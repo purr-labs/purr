@@ -37,16 +37,13 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     if touches_gated "$remote_sha..$local_sha"; then touches=1; fi
     continue
   fi
-  bases=
-  if [ "$remote_sha" = "$zero" ]; then
-    # A new branch: compared with what the remote has, so a branch stacked on
-    # another doesn't answer for the layers below it, which had their own
-    # pushes. The remote is asked: a tracking ref here may name a branch it no
-    # longer has.
-    bases=$(git merge-base --all "$local_sha" $(remote_heads) 2>/dev/null || true)
-  fi
-  # The remote can't be asked, or holds a commit this clone doesn't.
-  [ -n "$bases" ] || bases=$(git merge-base --all "$local_sha" origin/main 2>/dev/null || true)
+  # Compared with the main last fetched, and for a new branch with every branch
+  # the remote has now: one stacked on another then doesn't answer for the layers
+  # below it, which had their own pushes. The remote is asked, as a tracking ref
+  # here may name a branch it no longer has.
+  known=$(git rev-parse -q --verify 'origin/main^{commit}' || true)
+  [ "$remote_sha" != "$zero" ] || known="$known $(remote_heads)"
+  bases=$(git merge-base --all "$local_sha" $known 2>/dev/null || true)
   if [ -z "$bases" ]; then
     # With no base, the whole tree counts as changed.
     if touches_gated "$(git hash-object -t tree /dev/null) $local_sha"; then touches=1; fi
