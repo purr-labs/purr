@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type {
   ArtifactSearchBody,
@@ -9,7 +9,7 @@ import type {
   ReviewPayload,
   SessionPayload,
 } from "@purr/api-types";
-import { matchSpans, parseSearchQuery } from "@purr/search-query";
+import { matchSpans, parseSearchQuery, plainQuery } from "@purr/search-query";
 
 import { resetAccountRevisionForTests } from "../api.ts";
 import type { DiscussionRow } from "../lib/discussionSearch.ts";
@@ -17,10 +17,11 @@ import { conversationDraftKey, reviewBodyDraftKey } from "../lib/drafts.ts";
 import { selectSearch } from "../lib/searchTabs.ts";
 import type { TextMatchJob } from "../lib/textMatchWorker.ts";
 import { readGlobal } from "../lib/uiState.ts";
+import { useDiscussionSearch } from "../lib/useDiscussionSearch.ts";
 import { queryClient } from "../queryClient.ts";
 import { actingKey, adoptActing, installPrScope } from "../queries/acting.ts";
 import { artifactsNewestKey, reviewKey, resolvePrKey } from "../queries/keys.ts";
-import { openSearch, updateSearch, useUi } from "../store.ts";
+import { openSearch, openTab, updateSearch, useUi } from "../store.ts";
 import {
   capabilitiesWithout,
   fixtureRef,
@@ -36,6 +37,8 @@ import {
   makeThread,
   renderWithData,
   resetUi,
+  seedSession,
+  testRef,
 } from "../test/fixtures.tsx";
 import { DiscussionResults } from "./DiscussionResults.tsx";
 import { StaticMarkdown } from "./DiscussionPreview.tsx";
@@ -496,6 +499,7 @@ const bind = (identity: string, incarnation: string, revision = "r"): void => {
   queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, acting, incarnation));
 };
 
+const COUNT = /^\d+ results?$/;
 const LOCAL_LOADING = /Still loading: .*comments, notes and drafts/;
 
 describe("rows belong to what is asked", () => {
@@ -556,6 +560,190 @@ describe("rows belong to what is asked", () => {
   });
 });
 
+describe("between one query and the next", () => {
+  const type = (value: string): void => {
+    fireEvent.change(input(), { target: { value } });
+  };
+  const both = comment("b", "retry other", 1);
+  const conversation = [comment("a", "retry one"), both, comment("c", "other two", 2)];
+
+  it("keeps the list and preview, and the row that matches both, across a plain query", async () => {
+    show({ review: { conversation } });
+    fireEvent.click(await rowWith("retry other"));
+    await waitFor(() => expect(preview().textContent).toContain("retry other"));
+    const listbox = screen.getByRole("listbox");
+    const pane = preview();
+    const row = await rowWith("retry other");
+    const seen: { rows: number; text: string }[] = [];
+    const removed: Node[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) removed.push(...record.removedNodes);
+      seen.push({ rows: rows().length, text: document.body.textContent });
+    });
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+    type("other");
+    await rowWith("other two");
+    observer.disconnect();
+    expect(seen.filter(({ rows: count }) => count === 0)).toEqual([]);
+    expect(seen.filter(({ text }) => text.includes("Searching…"))).toEqual([]);
+    expect(removed.filter((node) => node.contains(listbox) || node.contains(pane))).toEqual([]);
+    expect(screen.getByRole("listbox")).toBe(listbox);
+    expect(preview()).toBe(pane);
+    expect(await rowWith("retry other")).toBe(row);
+    expect(rows()).toHaveLength(2);
+  });
+
+  it("holds comment and artifact rows, unusable and uncounted, until a regex answers", async () => {
+    const answers = heldWorker();
+    searchArtifacts = () => Promise.resolve({ ...nothing, matches: [matchOf()], total: 1 });
+    show({ review: { conversation }, artifacts: [makeArtifact()] });
+    await rowWith("retry in artifact");
+    fireEvent.click(await rowWith("retry other"));
+    await waitFor(() => expect(preview().textContent).toContain("retry other"));
+    const shown = preview().querySelector("article");
+    searchArtifacts = () => new Promise(() => {});
+    type("/two/");
+    await screen.findByText(LOCAL_LOADING);
+    expect(rows()).toHaveLength(3);
+    expect(screen.queryByText(COUNT)).toBeNull();
+    expect(screen.getByRole("listbox").getAttribute("aria-disabled")).toBe("true");
+    // Still previewed for the query it matched: only the comments wait for a worker.
+    expect(preview().querySelector("article")).toBe(shown);
+    expect(answers).toHaveLength(1);
+    press("Enter");
+    press("Enter", { ctrlKey: true });
+    press("ArrowDown");
+    fireEvent.doubleClick(rows()[0]!);
+    fireEvent.click(rows()[0]!, { metaKey: true, detail: 1 });
+    expect(activated).not.toHaveBeenCalled();
+    expect(selected()).toContain("retry other");
+
+    // A row whose text is gone can't be held.
+    setReview({ conversation: conversation.slice(1) });
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    await waitFor(() => expect(answers.length).toBeGreaterThan(1));
+    await act(async () => answers.at(-1)!());
+    await rowWith("other two");
+    // The old query's artifact row goes with its comments.
+    expect(rows()).toHaveLength(1);
+    expect(screen.getByText("1 result")).toBeTruthy();
+    expect(screen.getByText("Still loading: artifacts")).toBeTruthy();
+  });
+
+  it("forgets the rows of a query that was emptied or can't be searched", async () => {
+    heldWorker();
+    show({ review: { conversation } });
+    await rowWith("retry one");
+    type("");
+    await waitFor(() => expect(rows()).toEqual([]));
+    type("/two/");
+    await screen.findByText(LOCAL_LOADING);
+    expect(rows()).toEqual([]);
+    type("retry");
+    await rowWith("retry one");
+    type("/(/");
+    await waitFor(() => expect(rows()).toEqual([]));
+    type("/two/");
+    await screen.findByText(LOCAL_LOADING);
+    expect(rows()).toEqual([]);
+  });
+
+  it("never counts artifact matches it has at once before the comments", async () => {
+    const texts = ["retry a", "retry b", "other a", "other b", "other c", "other d"];
+    searchArtifacts = ({ query }) =>
+      Promise.resolve(
+        query.text === "retry" ? { ...nothing, matches: [matchOf()], total: 1 } : nothing,
+      );
+    show({
+      review: { conversation: texts.map((text, n) => comment(`c${n}`, text, n)) },
+      artifacts: [makeArtifact()],
+    });
+    await screen.findByText("3 results");
+    type("other");
+    await screen.findByText("4 results");
+    await waitFor(() => expect(screen.queryByText(/Still loading/)).toBeNull());
+    const seen = new Set<string>();
+    const observer = new MutationObserver(() => {
+      seen.add(`${rows().length} rows, ${screen.queryByText(COUNT)?.textContent ?? "no count"}`);
+    });
+    const watch = { subtree: true, childList: true, characterData: true };
+    observer.observe(document.body, watch);
+    type("retry");
+    await screen.findByText("3 results");
+    observer.disconnect();
+    expect(asked("/artifacts/search")).toHaveLength(2);
+    // The last query's, as they were, may be seen on the way.
+    seen.delete("4 rows, 4 results");
+    expect([...seen]).toEqual(["3 rows, 3 results"]);
+
+    // Nor when there are no earlier rows to hold.
+    type("");
+    await screen.findByText("Type to search.");
+    seen.clear();
+    observer.observe(document.body, watch);
+    type("retry");
+    await screen.findByText("3 results");
+    observer.disconnect();
+    seen.delete("0 rows, no count");
+    expect([...seen]).toEqual(["3 rows, 3 results"]);
+  });
+
+  it("keeps saying there are no matches from one plain query without any to the next", async () => {
+    show({ query: "nowhere", review: { conversation } });
+    await screen.findByText("No matches");
+    const seen: string[] = [];
+    const observer = new MutationObserver(() => seen.push(document.body.textContent));
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    type("nowhere else");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+    type("two");
+    await rowWith("other two");
+    observer.disconnect();
+    expect(seen.filter((text) => text.includes("Searching…"))).toEqual([]);
+  });
+
+  it("stops the last query's artifact search", async () => {
+    heldWorker();
+    searchArtifacts = () => new Promise(() => {});
+    show({ review: { conversation }, artifacts: [makeArtifact()] });
+    await rowWith("retry one");
+    await waitFor(() => expect(asked("/artifacts/search")).toHaveLength(1));
+    const at = requests.findIndex(({ path }) => path.endsWith("/artifacts/search"));
+    const signal = vi.mocked(fetch).mock.calls[at]![1]!.signal!;
+    expect(signal.aborted).toBe(false);
+    type("/two/");
+    await screen.findByText(LOCAL_LOADING);
+    expect(rows()).toHaveLength(2);
+    await waitFor(() => expect(signal.aborted).toBe(true));
+    // And doesn't ask it again to hold its rows.
+    await waitFor(() => expect(asked("/artifacts/search").at(-1)!.body).toContain("/two/"));
+    expect(asked("/artifacts/search")).toHaveLength(2);
+  });
+
+  it("holds no row for another tab, though its texts are the same", async () => {
+    heldWorker();
+    const Probe = ({ text }: { text: string }): ReactNode => {
+      const query = useMemo(() => plainQuery(text), [text]);
+      const found = useDiscussionSearch(query, true);
+      return <output>{found.rows.map(({ id }) => id).join(" ")}</output>;
+    };
+    const other = testRef(42);
+    const session = makeSession();
+    const withBody = { ...session, pr: { ...session.pr, body: "retry" } };
+    const { rerender } = renderWithData(<Probe text="retry" />, {
+      client: queryClient,
+      session: withBody,
+    });
+    seedSession(queryClient, other, withBody);
+    const output = screen.getByRole("status");
+    await waitFor(() => expect(output.textContent).toBe("description"));
+    rerender(<Probe text="/r/" />);
+    expect(output.textContent).toBe("description");
+    act(() => openTab(other));
+    expect(output.textContent).toBe("");
+  });
+});
+
 describe("what the answer leaves out", () => {
   it("says comments are still being matched, for a first answer and for a changed text", async () => {
     const answers = heldWorker();
@@ -563,7 +751,7 @@ describe("what the answer leaves out", () => {
     const kept = comment("a", "retry kept");
     show({ query: "/retry/", review: { conversation: [kept] }, artifacts: [makeArtifact()] });
     await rowWith("retry in artifact");
-    expect(screen.getByText("1 result")).toBeTruthy();
+    expect(screen.queryByText(COUNT)).toBeNull();
     expect(screen.getByText(LOCAL_LOADING)).toBeTruthy();
     await act(async () => answers.at(-1)!());
     await rowWith("retry kept");

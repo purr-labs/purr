@@ -54,10 +54,14 @@ const noArtifactSearch = {
   queryFn: (): Promise<never> => Promise.reject(new Error("no artifacts to search")),
 };
 
-/** `artifactSearchQuery` for the routed PR, under its current binding. Without `versions` nothing is asked. */
+/**
+ * `artifactSearchQuery` for the routed PR, under its current binding. Without `versions` nothing
+ * is asked. `ask: false` gives only an answer already here.
+ */
 export const useArtifactSearch = (
   versions: Versions | null,
   spec: SearchQuerySpec,
+  { ask = true }: { ask?: boolean } = {},
 ): UseQueryResult<ArtifactSearchPayload> => {
   const pr = useRoutedPr();
   const incarnation = usePrIncarnation(pr);
@@ -65,8 +69,8 @@ export const useArtifactSearch = (
     () =>
       pr === null || incarnation === undefined || versions === null
         ? noArtifactSearch
-        : artifactSearchQuery(pr, incarnation, versions, spec),
-    [pr, incarnation, versions, spec],
+        : { ...artifactSearchQuery(pr, incarnation, versions, spec), enabled: ask },
+    [pr, incarnation, versions, spec, ask],
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as `useSearch`
   return useQuery(options as UseQueryOptions<ArtifactSearchPayload>);

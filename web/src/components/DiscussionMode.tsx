@@ -98,7 +98,7 @@ const DiscussionStatus = ({
   );
   return (
     <div role="status" aria-live="polite" className={statusClass}>
-      {rows.length > 0 && (
+      {rows.length > 0 && total !== null && (
         <div>
           {total} result{total === 1 ? "" : "s"}
         </div>
@@ -270,9 +270,9 @@ export const DiscussionMode = ({
               optionId={optionId}
             />
           </div>
-          <DiscussionPreview row={previewed} query={query} />
+          <DiscussionPreview row={previewed} query={search.rowsQuery} />
         </div>
-      ) : search.current && search.coverage.loading.length === 0 ? (
+      ) : !search.first && search.coverage.loading.length === 0 ? (
         <div className={emptyClass}>No matches</div>
       ) : (
         <LoadingLine text="Searching…" className={emptyClass} />
