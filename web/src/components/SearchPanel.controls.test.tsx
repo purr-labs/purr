@@ -118,6 +118,15 @@ const ALL_ON = { matchCase: true, wholeWord: true, regex: true };
 describe("the query's options", () => {
   beforeEach(() => openSearch());
 
+  it("the syntax help says slashes make a regex only while the regex button is off", async () => {
+    renderPanel();
+    fireEvent.focus(screen.getByRole("button", { name: "Search syntax help" }));
+    await wait(1000);
+    expect(screen.getByRole("tooltip").textContent).toContain(
+      "With the regex button off, /regex/ is",
+    );
+  });
+
   it("each toggle shows its state, changes the request at once, and is remembered", async () => {
     renderPanel();
     await searchFor("widget");
@@ -265,10 +274,37 @@ describe("the files to include and exclude", () => {
       await settle();
       expect(screen.getByText("Invalid pattern {a,b: { is never closed")).toBeTruthy();
       expect(field(name)!.getAttribute("aria-invalid")).toBe("true");
+      const reason = screen.getByRole("status");
+      expect(reason.textContent).toBe("Invalid pattern {a,b: { is never closed");
+      expect(field(name)!.getAttribute("aria-describedby")).toBe(reason.id);
+      const other = field(name === "include" ? "exclude" : "include")!;
+      expect(other.getAttribute("aria-invalid")).toBe("false");
+      expect(other.hasAttribute("aria-describedby")).toBe(false);
+      expect(field(name)!.parentElement!.querySelector("svg")).toBeTruthy();
+      expect(other.parentElement!.querySelector("svg")).toBeNull();
       expect(screen.queryAllByRole("option")).toEqual([]);
       expect(asked).toHaveLength(1);
     },
   );
+
+  it("a malformed one says why before anything is searched for, in a region already there", async () => {
+    openSearch();
+    renderPanel();
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+    fireEvent.click(filesButton());
+    type(field("include")!, "{a,b");
+    await settle();
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region.textContent).toBe("Invalid pattern {a,b: { is never closed");
+    expect(screen.queryByText("Type to search.")).toBeNull();
+
+    type(field("include")!, "{a,b}");
+    await settle();
+    expect(region.textContent).toBe("");
+    expect(screen.getByText("Type to search.")).toBeTruthy();
+    expect(asked).toEqual([]);
+  });
 
   it("shows the server's reason for refusing them", async () => {
     answer = (params) =>
@@ -280,6 +316,10 @@ describe("the files to include and exclude", () => {
     await settle();
     expect(screen.getByText("Too many file patterns: at most 500")).toBeTruthy();
     expect(screen.queryByText("Search failed")).toBeNull();
+    // It doesn't say which field it means.
+    for (const name of ["include", "exclude"] as const) {
+      expect(field(name)!.getAttribute("aria-invalid")).toBe("false");
+    }
   });
 
   it("Enter in one searches now, and opens nothing", async () => {
@@ -307,9 +347,25 @@ describe("the files to include and exclude", () => {
     fireEvent.click(filesButton());
     type(field("exclude")!, "dist");
     await searchFor("widget");
-    fireEvent.click(screen.getByRole("button", { name: "Search all files" }));
+    const widen = screen.getByRole("button", { name: "Search all files" });
+    act(() => widen.focus());
+    fireEvent.click(widen);
     await wait(0);
+    expect(document.activeElement).toBe(input());
     expect(asked.at(-1)).toEqual({ q: "widget" });
+  });
+
+  it("the empty state's Search all changes keeps the focus in the panel too", async () => {
+    answer = () => [];
+    resetUi({ scope: "c1", path: null, booted: true, searchMode: "diff" });
+    openSearch();
+    renderPanel();
+    await searchFor("widget");
+    const widen = screen.getByRole("button", { name: "Search all changes" });
+    act(() => widen.focus());
+    fireEvent.click(widen);
+    await wait(0);
+    expect(document.activeElement).toBe(input());
   });
 });
 

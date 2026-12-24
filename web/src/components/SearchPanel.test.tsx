@@ -395,7 +395,7 @@ describe("SearchPanel", () => {
     settle();
     expect(
       screen.getByText(
-        "812 matches — showing the first 1 · changed lines · All changes · narrow it with a folder or a /regex/",
+        "812 matches — showing the first 1 · changed lines · All changes · narrow it with Files…",
       ),
     ).toBeTruthy();
   });
@@ -422,7 +422,7 @@ describe("SearchPanel", () => {
     settle();
     expect(
       screen.getByText(
-        "1 match before the regex took too long, so the search stopped · changed lines · All changes · a simpler regex or a folder may let it finish",
+        "1 match before the regex took too long, so the search stopped · changed lines · All changes · a simpler regex, or fewer files under Files…, may let it finish",
       ),
     ).toBeTruthy();
 
@@ -435,7 +435,7 @@ describe("SearchPanel", () => {
     settle();
     expect(
       screen.getByText(
-        "No matches before the regex took too long, so the search stopped · changed lines · All changes · a simpler regex or a folder may let it finish",
+        "No matches before the regex took too long, so the search stopped · changed lines · All changes · a simpler regex, or fewer files under Files…, may let it finish",
       ),
     ).toBeTruthy();
   });

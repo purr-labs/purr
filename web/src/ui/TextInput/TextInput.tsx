@@ -17,6 +17,13 @@ export const textInputRecipe = cva({
       borderColor: "accent",
       outline: "[none]",
     },
+    // Twice as thick, so not by colour alone; focused, the outer edge stays the accent.
+    "&[aria-invalid='true']": {
+      boxShadow: "[inset 0 0 0 1px {colors.red}]",
+    },
+    "&[aria-invalid='true']:not(:focus)": {
+      borderColor: "red",
+    },
     "&:disabled": {
       opacity: "[0.5]",
       cursor: "default",

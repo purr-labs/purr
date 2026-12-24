@@ -101,7 +101,7 @@ export const serverRefusal = (error: unknown): SearchRefusal | null =>
 
 /** What a search that ran out of time adds: it stopped, and what might let it finish. */
 export const TIMED_OUT_NOTE = "the regex took too long, so the search stopped";
-const TIMED_OUT_HINT = "a simpler regex or a folder may let it finish";
+const TIMED_OUT_HINT = "a simpler regex, or fewer files under Files…, may let it finish";
 
 /**
  * The summary line over a result list: `shown` of `total` matches, all of them unless
@@ -116,9 +116,7 @@ export const summaryText = (
   const count = `${total} match${total === 1 ? "" : "es"}`;
   const capped = total > shown ? ` — showing the first ${shown}` : "";
   if (timedOut) return `${count} before ${TIMED_OUT_NOTE}${capped} · ${axes} · ${TIMED_OUT_HINT}`;
-  return capped
-    ? `${count}${capped} · ${axes} · narrow it with a folder or a /regex/`
-    : `${count} · ${axes}`;
+  return capped ? `${count}${capped} · ${axes} · narrow it with Files…` : `${count} · ${axes}`;
 };
 
 /** The empty state's line: no matches, or none before the search ran out of time. */
@@ -144,8 +142,8 @@ export const searchStatus = (s: {
   stale: boolean;
   resultCount: number;
 }): SearchStatus => {
-  if (s.query === "") return "idle";
   if (s.unsearchable) return "unsearchable";
+  if (s.query === "") return "idle";
   if (s.isError) return "failed";
   if (s.stale || s.isPending) return "searching";
   return s.resultCount === 0 ? "empty" : "results";

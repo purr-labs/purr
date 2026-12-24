@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { CaseSensitive, Regex, WholeWord, X, type LucideIcon } from "lucide-react";
+import { CaseSensitive, CircleAlert, Regex, WholeWord, X, type LucideIcon } from "lucide-react";
 import { MAX_PATH_FILTER_LENGTH } from "@purr/search-query";
 import { css } from "styled-system/css";
 import { Button, TextInput, Toggle } from "@/ui";
@@ -78,6 +78,8 @@ const fieldLabelClass = css({
   color: "text.muted",
 });
 
+const invalidIconClass = css({ flex: "none", color: "red" });
+
 const fieldNameClass = css({ flex: "none", width: "[48px]" });
 
 export interface SearchFileFiltersProps {
@@ -85,6 +87,8 @@ export interface SearchFileFiltersProps {
   exclude: string;
   /** The field whose pattern can't be read, when one can't. */
   invalid: "include" | "exclude" | null;
+  /** The id of the element that says why. */
+  reasonId: string;
   onType: (change: { include: string } | { exclude: string }) => void;
   /** Enter in a field: search now, without waiting for typing to pause. */
   onSubmit: () => void;
@@ -99,6 +103,7 @@ export const SearchFileFilters = ({
   include,
   exclude,
   invalid,
+  reasonId,
   onType,
   onSubmit,
   onAllFiles,
@@ -118,6 +123,7 @@ export const SearchFileFilters = ({
         noAutocorrect
         aria-label={`Files to ${name}`}
         aria-invalid={invalid === name}
+        aria-describedby={invalid === name ? reasonId : undefined}
         placeholder={placeholder}
         maxLength={MAX_PATH_FILTER_LENGTH}
         value={name === "include" ? include : exclude}
@@ -136,6 +142,9 @@ export const SearchFileFilters = ({
         }}
         {...(name === "include" ? { ref: includeRef, autoFocus: open } : {})}
       />
+      {invalid === name && (
+        <CircleAlert size={14} aria-hidden="true" className={invalidIconClass} />
+      )}
     </label>
   );
 

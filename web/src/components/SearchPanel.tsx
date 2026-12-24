@@ -407,8 +407,6 @@ const ctxOnChange = (event: ChangeEvent<HTMLInputElement>): void => {
 
 interface SearchStatusLineProps {
   status: SearchStatus;
-  /** Why it can't run, or was refused, when `status` is "unsearchable". */
-  problem?: SearchRefusal | null;
   error?: unknown;
   hasResults?: boolean;
   axes: string;
@@ -424,7 +422,6 @@ interface SearchStatusLineProps {
 // oxlint-disable-next-line typescript/consistent-return
 export const SearchStatusLine = ({
   status,
-  problem = null,
   error,
   hasResults = false,
   axes,
@@ -439,14 +436,8 @@ export const SearchStatusLine = ({
     case "idle":
       return <div className={searchEmptyClass}>Type to search.</div>;
     case "unsearchable":
-      return (
-        problem && (
-          <div className={searchEmptyClass}>
-            {problem.sentence}
-            {problem.hint && <div>{problem.hint}</div>}
-          </div>
-        )
-      );
+      // `SearchRefusalLine` says why.
+      return null;
     case "searching":
       return <LoadingLine text="Searching…" className={searchEmptyClass} />;
     case "failed":
@@ -482,6 +473,23 @@ export const SearchStatusLine = ({
       return <div className={searchSummaryClass}>{summary}</div>;
   }
 };
+
+/**
+ * Why a search can't run, or was refused. Always there, empty when it can: a screen reader hears
+ * what appears in a live region, not one that appears with its text.
+ */
+const SearchRefusalLine = ({
+  id,
+  refusal,
+}: {
+  id: string;
+  refusal: SearchRefusal | null;
+}): ReactNode => (
+  <div id={id} role="status" aria-live="polite" className={refusal ? searchEmptyClass : undefined}>
+    {refusal?.sentence}
+    {refusal?.hint && <div>{refusal.hint}</div>}
+  </div>
+);
 
 interface SearchGroupProps {
   group: Group;
@@ -837,6 +845,7 @@ const OpenSearchPanel = ({
   );
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
+  const reasonId = useId();
   const optionId = useCallback((index: number) => `${listId}-${index}`, [listId]);
   // Groups remount (invisible, observing afresh) when the response changes.
   // The key is the response's content, so a refetch that returns the same
@@ -936,6 +945,9 @@ const OpenSearchPanel = ({
     inputRef.current?.focus({ preventScroll: true });
   };
 
+  /** After a button that goes away once pressed, so the panel's keys still work. */
+  const focusInput = (): void => inputRef.current?.focus();
+
   // The first result stands in for the render before one is selected.
   const previewed = orderedResults[Math.max(selectedIndex, 0)];
 
@@ -1012,7 +1024,7 @@ const OpenSearchPanel = ({
             focus, and the first Escape would close it instead of the panel. */}
             <Tooltip
               layer="popover"
-              content="Case-insensitive text by default; the buttons in the input change that. /regex/ is a case-sensitive JavaScript regex and /regex/i a case-insensitive one — the same in every mode."
+              content="Case-insensitive text by default; the buttons in the input change that. With the regex button off, /regex/ is a case-sensitive JavaScript regex and /regex/i a case-insensitive one — the same in every mode."
             >
               <IconButton
                 variant="ghost"
@@ -1062,6 +1074,7 @@ const OpenSearchPanel = ({
             include={include}
             exclude={exclude}
             invalid={badInclude ? "include" : badExclude ? "exclude" : null}
+            reasonId={reasonId}
             onType={(change) => {
               setTyping(true);
               updateSearch(change);
@@ -1070,8 +1083,7 @@ const OpenSearchPanel = ({
             onAllFiles={() => {
               setTyping(false);
               updateSearch({ include: "" });
-              // The button goes with the filter.
-              inputRef.current?.focus();
+              focusInput();
             }}
           />
         </div>
@@ -1080,9 +1092,9 @@ const OpenSearchPanel = ({
         </Button>
       </header>
       <div className={searchBodyClass}>
+        <SearchRefusalLine id={reasonId} refusal={problem} />
         <SearchStatusLine
           status={status}
-          problem={problem}
           error={search.error}
           hasResults={results.length > 0}
           axes={axes}
@@ -1090,10 +1102,14 @@ const OpenSearchPanel = ({
           timedOut={timedOut}
           canWidenScope={canWidenScope}
           canWidenPath={canWidenPath}
-          onWidenScope={() => setSearchScope("head")}
+          onWidenScope={() => {
+            setSearchScope("head");
+            focusInput();
+          }}
           onWidenPath={() => {
             setTyping(false);
             updateSearch({ include: "", exclude: "" });
+            focusInput();
           }}
         />
         {results.length > 0 && (

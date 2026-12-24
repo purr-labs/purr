@@ -91,10 +91,10 @@ const finish = (state: TxState, outcome: NavOutcome): void => {
   if (current === state) current = null;
 };
 
-const startListeners = new Set<(kind: NavKind) => void>();
+const startListeners = new Set<() => void>();
 
-/** Calls `listener` as each command starts, before it changes anything. */
-export const onNavStart = (listener: (kind: NavKind) => void): (() => void) => {
+/** Calls `listener` as each command starts, of any kind, before it changes anything. */
+export const onNavStart = (listener: () => void): (() => void) => {
   startListeners.add(listener);
   return () => {
     startListeners.delete(listener);
@@ -113,7 +113,7 @@ export const beginNav = (
   });
   const tx: NavTx = { token: {}, kind, departure: options.departure, record: options.record, done };
   current = { tx, settle, queued: null, request: null };
-  for (const listener of startListeners) listener(kind);
+  for (const listener of startListeners) listener();
   return tx;
 };
 
