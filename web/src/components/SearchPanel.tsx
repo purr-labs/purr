@@ -911,7 +911,12 @@ const OpenSearchPanel = ({ tab }: { tab: SearchTab }): ReactNode => {
           placeholder="Search…"
           autoFocus
           value={query}
-          onChange={(event) => updateSearch({ query: event.target.value, modeOverride: null })}
+          onChange={(event) => {
+            const next = event.target.value;
+            // Another query ends a prefill's mode; a space the search trims off doesn't.
+            const same = next.trim() === query.trim();
+            updateSearch({ query: next, ...(same ? {} : { modeOverride: null }) });
+          }}
           onKeyDown={onQueryKeyDown}
         />
         {/* NOT the input itself: `autoFocus` + focus-opens-instantly would

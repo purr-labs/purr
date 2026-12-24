@@ -1109,6 +1109,7 @@ export const openCommitSession = (
   useUi.setState((state) => ({
     activeCommit: commitRef,
     commitTabs: nextCommits,
+    searches: retargetSearch(state.searches, commitRef, { sameView: true }),
     commitBlobPanelId: null,
     commitActiveSurface: "diff",
     lastReviewRef: currentPr ?? state.lastReviewRef,

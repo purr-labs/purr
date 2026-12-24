@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { CommitRefPayload } from "@purr/api-types";
+import type { CommitDetailPayload, CommitRefPayload } from "@purr/api-types";
 
 import {
   closeCommitSession,
@@ -23,7 +23,10 @@ import {
   updateSearch,
   useUi,
 } from "../store.ts";
-import { fixtureRef, makeSearchResult, resetUi, testRef } from "../test/fixtures.tsx";
+import { repoCommitDetailKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import { emptyChurn, fixtureRef, makeSearchResult, resetUi, testRef } from "../test/fixtures.tsx";
+import { prReadScope } from "./prRef.ts";
 import {
   searchTabKey,
   selectSearch,
@@ -44,6 +47,21 @@ const keys = (): string[] => Object.keys(useUi.getState().searches);
 
 const openCommit = (oid: string, extra: Pick<CommitRefPayload, "parent"> = {}): void =>
   openCommitSession("octo/purr", oid, "src/a.ts", extra);
+
+const commitDetail = (oid: string, parents: string[]): CommitDetailPayload => ({
+  owner: "octo",
+  repo: "purr",
+  oid,
+  short: oid,
+  subject: "commit",
+  body: "",
+  author: "a",
+  authorTime: "2026-11-01T00:00:00Z",
+  parents,
+  parent: parents[0] ?? null,
+  files: [],
+  churn: emptyChurn,
+});
 
 beforeEach(() => resetUi({ pr: prA, scope: "head", path: null, dir: null, searchMode: "diff" }));
 
@@ -117,15 +135,35 @@ describe("a tab's search", () => {
     updateSearch({ query: "needle", selected: "r1" });
     const first = search()!.target;
 
-    stepToCommit("c2", "src/a.ts");
+    stepToCommit("c2", "src/b.ts");
     const second = search()!.target;
-    expect(search()).toMatchObject({ open: true, query: "needle", selected: null });
+    expect(search()).toMatchObject({
+      open: true,
+      query: "needle",
+      path: "src/a.ts",
+      selected: null,
+    });
     expect(second).not.toBe(first);
 
     updateSearch({ selected: "r2" });
     selectCommitParent("p2");
     expect(search()).toMatchObject({ query: "needle", selected: null });
     expect(search()!.target).not.toBe(second);
+  });
+
+  it("follows a commit tab taken again without naming its first parent, keeping its selection", () => {
+    queryClient.setQueryData(
+      repoCommitDetailKey(prReadScope(prA), "octo/purr", "c1", "p1"),
+      commitDetail("c1", ["p1"]),
+    );
+    openCommit("c1", { parent: "p1" });
+    openSearch();
+    updateSearch({ selected: "r1" });
+    const { tab } = useUi.getState().activeCommit!;
+
+    openCommit("c1");
+    expect(useUi.getState().activeCommit!.tab).toBe(tab);
+    expect(search()).toMatchObject({ target: "c1^", selected: "r1" });
   });
 
   it("another tab's commit moving leaves it alone", () => {

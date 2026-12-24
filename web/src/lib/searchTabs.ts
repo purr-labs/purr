@@ -67,14 +67,18 @@ export const dropSearches = (searches: SearchTabs, keys: Iterable<string>): Sear
   return kept.length === Object.keys(searches).length ? searches : Object.fromEntries(kept);
 };
 
-/** `searches` once a commit tab shows `commit`: a move keeps its query, not its results' selection. */
+/**
+ * `searches` once a commit tab shows `commit`: a move keeps its query, not its results' selection.
+ * `sameView` says the tab already showed it, its first parent named or not: the selection stays.
+ */
 export const retargetSearch = (
   searches: SearchTabs,
   commit: Pick<CommitRefPayload, "oid" | "parent"> & { readonly tab: string },
+  { sameView = false }: { sameView?: boolean } = {},
 ): SearchTabs => {
   const key = commitSearchKey(commit.tab);
   const search = searches[key];
   const target = searchTargetOf(commit);
   if (search === undefined || search.target === target) return searches;
-  return { ...searches, [key]: { ...search, selected: null, target } };
+  return { ...searches, [key]: { ...search, target, ...(sameView ? {} : { selected: null }) } };
 };
