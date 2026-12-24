@@ -224,7 +224,7 @@ void test("helper: run again in its document, it still sends one link and one Es
   await settle();
   // As a page that re-inserts its scripts does.
   const again = doc.createElement("script");
-  again.textContent = helper.replace(/^<script>|<\/script>$/g, "");
+  again.textContent = doc.querySelector("script")!.textContent;
   doc.head.append(again);
   await settle();
   assert.equal(guard.length, 2, "both runs said hello");
