@@ -82,6 +82,7 @@ import {
   X,
 } from "lucide-react";
 import { css, cva, cx, sva } from "styled-system/css";
+import { visuallyHidden } from "styled-system/patterns";
 import { Button, Chip, Kbd, Menu, Popover, Tooltip } from "@/ui";
 
 import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
@@ -675,12 +676,16 @@ const selectionRowClass = css({
   },
 });
 
-/** Twice the class, so it wins over the header row's own cell padding. */
+/**
+ * The title's header cell while selecting: its actions run on over the later columns' names.
+ * Twice the class, so it wins over the header row's own cells.
+ */
 const selectionHeadClass = css({
   "&&": {
     paddingBlock: "0",
     overflow: "visible",
     color: "text",
+    zIndex: "canvasCard",
   },
 });
 
@@ -2392,7 +2397,7 @@ const Row = ({
       {...(isOpenTab ? { "data-open-tab": "" } : {})}
       {...(selected ? { "data-selected": "" } : {})}
       {...(member ? { "data-stack-member": "" } : {})}
-      aria-selected={isActive}
+      aria-selected={selecting ? selected : isActive}
       // While selecting, the whole row is the checkbox's target; Ctrl/Cmd-click still opens in
       // the background. Shift extends the selection, not the page's text selection.
       onMouseDown={(event) => {
@@ -2492,8 +2497,9 @@ const PrBrowserInner = (): ReactNode => {
   const [lastGoodPage, setLastGoodPage] = useState<BrowsePage>(EMPTY_BROWSE_PAGE);
   const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<Set<string>>(() => new Set());
   const [groupingOpen, setGroupingOpen] = useState(false);
-  // Turned on by the Select button; selecting a row by keyboard selects without it.
-  const [selectMode, setSelectMode] = useState(false);
+  // On from the Select button or the first row selected by keyboard, until the reader leaves it:
+  // a filter that hides every selected row doesn't.
+  const [selecting, setSelecting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const authorTriggerRef = useRef<HTMLButtonElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -3156,10 +3162,9 @@ const PrBrowserInner = (): ReactNode => {
     toggleSelectAllVisible,
     clearSelection,
   } = useRangeSelection(rowKeys, sortedKeySet);
-  const selecting = selectMode || activeSelectedKeys.size > 0;
   const stopSelecting = (): void => {
     clearSelection();
-    setSelectMode(false);
+    setSelecting(false);
     setGroupingOpen(false);
   };
 
@@ -3291,6 +3296,7 @@ const PrBrowserInner = (): ReactNode => {
       (matchesShortcut(event, "browse.selectRow") || matchesShortcut(event, "browse.selectRange"))
     ) {
       event.preventDefault();
+      setSelecting(true);
       toggleSelect(keyOf(activeRow), event.shiftKey || event.key === "X");
       return;
     }
@@ -3928,7 +3934,7 @@ const PrBrowserInner = (): ReactNode => {
           <OfflineIndicator variant="landing" />
         </div>
         <div data-browse-part="toolbar-right" className={toolbarRightClass}>
-          {sorted.length > 0 && (
+          {(sorted.length > 0 || selecting) && (
             <Tooltip
               content={
                 selecting ? (
@@ -3945,7 +3951,7 @@ const PrBrowserInner = (): ReactNode => {
                 type="button"
                 className={smallToggleRecipe()}
                 aria-pressed={selecting}
-                onClick={() => (selecting ? stopSelecting() : setSelectMode(true))}
+                onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
               >
                 Select
               </button>
@@ -4370,23 +4376,34 @@ const PrBrowserInner = (): ReactNode => {
               </colgroup>
               <thead>
                 <tr className={cx(theadRowClass, selecting && selectionRowClass)}>
-                  {(selecting ? columns.slice(0, titleIndex) : columns).map((column) =>
-                    column.id === "title" ? (
-                      <th key="title">
-                        <span className={thTitleInnerClass}>
-                          <span className={checkboxSlotClass} aria-hidden="true" />
-                          <span>Title</span>
-                        </span>
+                  {columns.map((column, index) => {
+                    const { children, ...header } = COLUMN_HEADERS[column.id];
+                    if (column.id === "title") {
+                      return selecting ? (
+                        <th key="title" aria-label="Title" className={selectionHeadClass}>
+                          {selectionBar}
+                        </th>
+                      ) : (
+                        <th key="title">
+                          <span className={thTitleInnerClass}>
+                            <span className={checkboxSlotClass} aria-hidden="true" />
+                            <span>{children}</span>
+                          </span>
+                        </th>
+                      );
+                    }
+                    // The selection's actions lie over these; each still names its column.
+                    const covered = selecting && index > titleIndex;
+                    return (
+                      <th key={column.id} {...header}>
+                        {covered && children !== undefined ? (
+                          <span className={visuallyHidden()}>{children}</span>
+                        ) : (
+                          children
+                        )}
                       </th>
-                    ) : (
-                      <th key={column.id} {...COLUMN_HEADERS[column.id]} />
-                    ),
-                  )}
-                  {selecting && (
-                    <th colSpan={columns.length - titleIndex} className={selectionHeadClass}>
-                      {selectionBar}
-                    </th>
-                  )}
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>{tableBody}</tbody>

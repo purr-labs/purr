@@ -2593,6 +2593,56 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     expect(useUi.getState().tabs).toHaveLength(0);
   });
 
+  it("keeps selecting while a filter hides what was selected, and leaves nothing behind it", async () => {
+    stubBrowseFetch(() =>
+      okPayload([row({ number: 1, title: "Alpha" }), row({ number: 2, title: "Bravo" })]),
+    );
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Alpha")).toBeDefined());
+    const browserRoot = container.querySelector('[tabindex="-1"]')!;
+    const filterTo = async (value: string, shown: string): Promise<void> => {
+      fireEvent.change(screen.getByLabelText("Filter visible pull requests"), {
+        target: { value },
+      });
+      await waitFor(() => {
+        expect(screen.getByText(shown)).toBeDefined();
+        expect(screen.queryByText("Alpha") === null).toBe(value !== "");
+      });
+    };
+
+    fireEvent.click(screen.getByText("Bravo"), { ctrlKey: true });
+    fireEvent.keyDown(browserRoot, { key: "k" });
+    fireEvent.keyDown(browserRoot, { key: "x" });
+    expect(screen.getByText("1 selected")).toBeDefined();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /#1$/ }).checked).toBe(true);
+
+    await filterTo("Bravo", "Bravo");
+    expect(screen.getByText("0 selected")).toBeDefined();
+    const select = screen.getByRole("button", { name: "Select" });
+    expect(select.getAttribute("aria-pressed")).toBe("true");
+    // Leaving and starting again drops the hidden one too.
+    fireEvent.click(select);
+    fireEvent.click(select);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select octo/purr#2" }));
+    await filterTo("", "Alpha");
+    expect(screen.getByText("1 selected")).toBeDefined();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /#1$/ }).checked).toBe(false);
+  });
+
+  it("names every column while selecting", async () => {
+    stubBrowseFetch(() => okPayload([row({ number: 1, title: "PR One" })]));
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("PR One")).toBeDefined());
+    const names = (): string[] =>
+      screen
+        .getAllByRole("columnheader")
+        .map((th) => th.getAttribute("aria-label") ?? th.textContent ?? "");
+    const before = names();
+    expect(before).toContain("Author");
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    expect(names()).toEqual(before);
+  });
+
   it("selects by a click anywhere in a row while selecting, and opens the row otherwise", async () => {
     stubBrowseFetch(() =>
       okPayload([
@@ -2701,7 +2751,11 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     expect(screen.getByText("1 selected")).toBeDefined();
     fireEvent.keyDown(browserRoot, { key: "k" });
     fireEvent.keyDown(browserRoot, { key: "k" });
-    expect(container.querySelector('[aria-selected="true"]')?.textContent).toContain("Alpha One");
+    expect(container.querySelector("tr[data-active]")?.textContent).toContain("Alpha One");
+    // The rows assistive technology hears as selected are the ones checked, not the cursor's.
+    expect(
+      [...container.querySelectorAll('tr[aria-selected="true"]')].map((r) => r.textContent),
+    ).toEqual([expect.stringContaining("Alpha Three")]);
     fireEvent.keyDown(browserRoot, { key: "X", shiftKey: true });
     expect(screen.getByText("3 selected")).toBeDefined();
 

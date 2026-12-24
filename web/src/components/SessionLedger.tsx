@@ -996,8 +996,9 @@ const selectionBarRecipe = cva({
   variants: {
     variant: {
       flush: {},
-      // Stands in a table's header row, in the height that row already has.
+      // Stands in a table's header row, in the height that row already has, as wide as it needs.
       header: {
+        width: "[max-content]",
         justifyContent: "flex-start",
         paddingBlock: "0",
         paddingInlineStart: "0",
