@@ -139,16 +139,21 @@ export const useActingLogin = (pr?: PrTab | null): string | null => {
 /**
  * What the change on screen asks of an account: an account (`needs-account`; with no change on
  * screen too), none (`no-account`: a change a local provider serves), or nothing yet (`opening`:
- * a tab restored with its locator alone, while the server reads what it names; a ref it does not
- * resolve, or a read that failed, needs one as any other change). The change's own `needsAccount`
- * decides, as the server sent it. Every notice about the default account stands on this value:
- * none is shown over a change that needs no account.
+ * a restored tab while the boot answer may still name another change to open, or one restored with
+ * its locator alone, while the server reads what it names; a ref it does not resolve, or a read
+ * that failed, needs one as any other change). The change's own `needsAccount` decides, as the
+ * server sent it. Every notice about the default account stands on this value: none is shown over
+ * a change that needs no account.
  */
 export type AccountRequirement = "needs-account" | "no-account" | "opening";
 
 /** The change on screen: the PR, or the one a commit view was opened from. */
 const screenChange = (state: UiState): PrTab | null =>
   (state.activeCommit === null ? state.pr : scopePr(state.activeCommit.scope)) ?? null;
+
+/** Whether a restored tab stands on screen before the boot answer has settled the route. */
+const onProvisionalTab = (state: UiState): boolean =>
+  !state.routeSettled && state.pr !== null && state.activeCommit === null;
 
 /**
  * Whether the change on screen needs no account, as its held ref says, with no read. False while
@@ -182,9 +187,11 @@ export const useSignedOutRequirement = (
 ): AccountRequirement | null => {
   const signedOut = auth?.state === "signed-out";
   const held = useHeldAccountRequirement();
+  const provisional = useUi(onProvisionalTab);
   const locator = useUi((state) => screenChange(state)?.locator ?? null);
   const resolved = useResolvedPr("locator", signedOut && held === "opening" ? locator : null);
   if (!signedOut) return null;
+  if (provisional) return "opening";
   if (held !== "opening") return held;
   if (resolved.isPending) return "opening";
   return resolved.data?.ref?.needsAccount === false ? "no-account" : "needs-account";

@@ -205,6 +205,8 @@ describe("a strip with a GitHub PR and a local change, relaunched", () => {
     const state = w.store.useUi.getState();
     expect(state.tabs.map((tab) => tab.locator)).toEqual([githubRef.locator, localRef.locator]);
     expect(state.pr?.locator).toBe(localRef.locator);
+    // The boot answer, as the app applies it: it named no other change.
+    w.store.useUi.setState({ routeSettled: true });
 
     // Signed out, the local change is shown, not the sign-in screen; the GitHub PR beside it
     // still gets the screen when it is the one shown.

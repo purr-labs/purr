@@ -21,7 +21,7 @@ import {
   scopeFixturePrTo,
 } from "../../test/fixtures.tsx";
 import { queryClient } from "../../queryClient.ts";
-import { FRAME_ALLOW } from "../../lib/artifacts.ts";
+import { FRAME_ALLOW, openArtifactOf, selectionOf } from "../../lib/artifacts.ts";
 import type { CommentLinkContext } from "../../lib/commentLinkTarget.ts";
 import { artifactFrameUrl } from "../../queries/artifacts.ts";
 import { authKey, highlightSnippetKey } from "../../queries/keys.ts";
@@ -986,11 +986,10 @@ describe("ArtifactHtml in the reader", () => {
     queryClient.setQueryData(authKey(), makeAuth());
     renderWithData(
       <ArtifactReader
-        summary={row}
-        which="selected"
+        open={openArtifactOf(selectionOf(row), [row], "head")}
         payload={makeArtifactsPayload([row])}
         onClose={onClose}
-        onShow={vi.fn()}
+        onShowNewest={vi.fn()}
       />,
       { client: queryClient, artifacts: { content: [content], incarnation: INCARNATION } },
     );

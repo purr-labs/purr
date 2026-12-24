@@ -587,38 +587,49 @@ describe("what wins the active tab", () => {
    */
   // Signed out too: a local change (`purr <local change>`) needs no account, and the signed-out
   // boot answer must hold the splash for it just the same.
+  // A restored GitHub tab is no destination until the boot answer lands: signed out, it must not
+  // ask for a sign-in the change `purr` was launched with may not need.
   it.each([
-    { state: "signed-in", opened: prC },
-    { state: "signed-out", opened: localChange },
+    { state: "signed-in", restored: "nothing", tabs: [], opened: prC },
+    { state: "signed-out", restored: "nothing", tabs: [], opened: localChange },
+    { state: "signed-out", restored: "a GitHub tab", tabs: [prA], opened: localChange },
   ] as const)(
-    "`purr <pr>` with nothing restored opens its PR without mounting the landing first ($state)",
-    async ({ state, opened }) => {
+    "`purr <pr>` with $restored restored opens its PR with no other screen first ($state)",
+    async ({ state, tabs, opened }) => {
       const requested: string[] = [];
-      const store = await bootStore({ global: {}, session: { tabs: [] } });
-      expect(store.restoredActiveTab).toBe(false);
+      const store = await bootStore({
+        global: {},
+        session: { tabs: [...tabs], activeTab: tabs[0]?.locator ?? null },
+      });
+      expect(store.restoredActiveTab).toBe(tabs.length > 0);
       const { App } = await import("./App.tsx");
       const { emptyReview, makeAuth, makeSession } = await import("./test/fixtures.tsx");
-      const { reviewKey } = await import("./queries.ts");
+      const { authKey, reviewKey } = await import("./queries.ts");
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
       client.setQueryData(reviewKey(opened), emptyReview);
+      let answerBoot = (): void => {};
+      const bootAnswered = new Promise<void>((resolve) => {
+        answerBoot = resolve;
+      });
       vi.stubGlobal(
         "fetch",
         vi.fn((path: string) => {
           requested.push(path);
           if (path === "/api/boot") {
-            return Promise.resolve(
-              new Response(
-                JSON.stringify({
-                  initialPr: opened,
-                  currentRepo: null,
-                  viewer: null,
-                  historyPolicy: "eager",
-                  localChanges: [],
-                  state,
-                } satisfies BootPayload),
-              ),
+            return bootAnswered.then(
+              () =>
+                new Response(
+                  JSON.stringify({
+                    initialPr: opened,
+                    currentRepo: null,
+                    viewer: null,
+                    historyPolicy: "eager",
+                    localChanges: [],
+                    state,
+                  } satisfies BootPayload),
+                ),
             );
           }
           if (path === "/api/auth")
@@ -661,6 +672,11 @@ describe("what wins the active tab", () => {
         </QueryClientProvider>,
       );
 
+      // The account is known before the boot answer is, the order that leaves most room for a
+      // wrong screen.
+      await waitFor(() => expect(client.getQueryData(authKey())).toBeDefined());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      answerBoot();
       await waitFor(() =>
         expect(
           requested.some((path) =>
@@ -674,6 +690,77 @@ describe("what wins the active tab", () => {
       expect(requested.filter((path) => landing.test(path))).toEqual([]);
       watcher.disconnect();
       expect(noPrScreens).toEqual([]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it.each([
+    { known: "in full", tab: prA },
+    { known: "by its locator alone", tab: { locator: prA.locator } },
+  ])(
+    "signed out, a restored GitHub tab known $known asks for a sign-in once the boot names no other change",
+    async ({ tab }) => {
+      const { makeAuth } = await import("./test/fixtures.tsx");
+      let answerBoot = (): void => {};
+      const bootAnswered = new Promise<void>((resolve) => {
+        answerBoot = resolve;
+      });
+      const store = await bootStore({
+        global: {},
+        session: { tabs: [tab], activeTab: prA.locator },
+      });
+      const { App } = await import("./App.tsx");
+      const { installPrScope } = await import("./queries/acting.ts");
+      uninstallPrScope = installPrScope();
+      const { authKey } = await import("./queries.ts");
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((path: string) => {
+          if (path === "/api/boot") {
+            return bootAnswered.then(
+              () =>
+                new Response(
+                  JSON.stringify({
+                    initialPr: null,
+                    currentRepo: null,
+                    viewer: null,
+                    historyPolicy: "eager",
+                    localChanges: [],
+                    state: "signed-out",
+                  } satisfies BootPayload),
+                ),
+            );
+          }
+          if (path === "/api/auth")
+            return Promise.resolve(
+              new Response(JSON.stringify(makeAuth({ state: "signed-out", anyCanAct: undefined }))),
+            );
+          if (path === "/api/prs/resolve")
+            return Promise.resolve(new Response(JSON.stringify({ ref: prA })));
+          if (path.includes("/session"))
+            return Promise.resolve(
+              new Response(JSON.stringify({ error: "signed out", code: "signed-out" }), {
+                status: 401,
+              }),
+            );
+          return Promise.resolve(new Response("{}", { status: 404 }));
+        }),
+      );
+      render(
+        <QueryClientProvider client={client}>
+          <App />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(client.getQueryData(authKey())).toBeDefined());
+      // Everything but the boot has answered, the tab's own description included.
+      await waitFor(() => expect(store.useUi.getState().pr?.needsAccount).toBe(true));
+      expect(document.querySelector("[data-signin]")).toBeNull();
+      answerBoot();
+      await waitFor(() => expect(document.querySelector("[data-signin]")).not.toBeNull());
+      expect(store.useUi.getState().pr?.locator).toBe(prA.locator);
     },
     BOOT_APP_TIMEOUT_MS,
   );

@@ -9,6 +9,7 @@ import { authKey } from "../queries/keys.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { shortcutText } from "../lib/shortcuts.ts";
 import { fixtureRef, makeAuth, makeSession, resetUi } from "../test/fixtures.tsx";
+import { movePointerOnto, slideUnderPointer } from "../test/pointer.ts";
 import { openCommandPalette, openExclusiveModal, toggleExclusiveModal, useUi } from "../store.ts";
 import { PrSelector } from "./PrSelector.tsx";
 
@@ -266,6 +267,34 @@ describe("PrSelector", () => {
     expect(options[0]?.textContent).toContain("#42");
   });
 
+  it("starts each new search at the top of the list; moving the selection leaves the scroll", () => {
+    renderSelector();
+    const list = screen.getByRole("listbox", { name: "Pull requests" });
+    const scrollDown = (): void => {
+      list.scrollTop = 120;
+    };
+
+    scrollDown();
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    expect(list.scrollTop).toBe(120);
+
+    type("t");
+    expect(list.scrollTop).toBe(0);
+
+    scrollDown();
+    fireEvent.keyDown(input(), { key: "Escape" }); // clears the query
+    expect(input().value).toBe("");
+    expect(list.scrollTop).toBe(0);
+
+    scrollDown();
+    fireEvent.keyDown(input(), { key: "Backspace" }); // widens the scope
+    expect(list.scrollTop).toBe(0);
+
+    scrollDown();
+    type(">"); // the command list
+    expect(list.scrollTop).toBe(0);
+  });
+
   it("navigates with arrows and opens the active option on Enter", () => {
     renderSelector({ global: true });
     fireEvent.keyDown(input(), { key: "ArrowDown" });
@@ -282,6 +311,28 @@ describe("PrSelector", () => {
       repoOwner: "other",
       number: 5,
     });
+  });
+
+  it("a resting pointer never takes the selection; moving it does", () => {
+    renderSelector({ global: true });
+    const rows = screen.getAllByRole("option");
+    const last = rows.length - 1;
+    const selected = (): number =>
+      rows.findIndex((row) => row.getAttribute("aria-selected") === "true");
+
+    // The dialog opens with a row already under the pointer.
+    slideUnderPointer(rows[last]!);
+    expect(selected()).toBe(0);
+
+    // Wrapping scrolls the list, which slides another row under the pointer.
+    fireEvent.keyDown(input(), { key: "ArrowUp" });
+    expect(selected()).toBe(last);
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    slideUnderPointer(rows[last]!);
+    expect(selected()).toBe(0);
+
+    movePointerOnto(rows[last]!);
+    expect(selected()).toBe(last);
   });
 
   /* ------------------------------------------------------------ the chip */
@@ -374,7 +425,7 @@ describe("PrSelector", () => {
       expect(tab).toBe(true);
       expect(chipText()).toBe(chipBefore);
       // Hovering counts as an explicit highlight, and then Tab does narrow.
-      fireEvent.mouseEnter(screen.getAllByRole("option")[0]!);
+      movePointerOnto(screen.getAllByRole("option")[0]!);
       expect(fireEvent.keyDown(input(), { key: "Tab" })).toBe(false);
       expect(chipText()).toBe("faux-org/demo");
     });
@@ -1918,6 +1969,19 @@ describe("PrSelector Command Mode", () => {
     fireEvent.mouseDown(heatmapOption);
     expect(useUi.getState().blameGutterOpen).toBe(true);
     expect(useUi.getState().activeModal).toBeNull();
+  });
+
+  it("a resting pointer never takes the selection from the keyboard; moving it does", () => {
+    renderSelector();
+    act(() => openCommandPalette());
+    const rows = screen.getAllByRole("option");
+    slideUnderPointer(rows[3]!);
+    expect(rows[0]!.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    slideUnderPointer(rows[3]!);
+    expect(rows[1]!.getAttribute("aria-selected")).toBe("true");
+    movePointerOnto(rows[3]!);
+    expect(rows[3]!.getAttribute("aria-selected")).toBe("true");
   });
 
   it("reacts when openCommandPalette() is invoked while the PR selector is already open", () => {

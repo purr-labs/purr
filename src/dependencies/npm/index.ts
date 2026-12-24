@@ -113,17 +113,21 @@ const getBlobSize = async (oid: string, dir: string): Promise<number> => {
   return parseInt(out.trim(), 10) || 0;
 };
 
-/** A config blob's text, or null past `maxBytes` (never read whole, never cached). */
+/**
+ * A config blob's text, or null past `maxBytes` (never read whole, never cached). Keyed by the
+ * cap it was read under, so a warm cache answers a smaller cap as a cold one does.
+ */
 const getBlobContentCached = async (
   oid: string,
   dir: string,
   caches: NpmCaches | null,
   maxBytes: number,
 ): Promise<string | null> => {
-  const cached = caches?.configCache.peek(oid)?.value;
+  const cacheKey = `${oid}:${maxBytes}`;
+  const cached = caches?.configCache.peek(cacheKey)?.value;
   if (cached !== undefined) return cached;
   const content = await blobContentWithin(oid, maxBytes, dir);
-  if (content !== null) caches?.configCache.put(oid, { kind: "ok", value: content });
+  if (content !== null) caches?.configCache.put(cacheKey, { kind: "ok", value: content });
   return content;
 };
 
@@ -169,7 +173,8 @@ const collectWorkspaceInfo = async (
     // fallback
   }
 
-  const cacheKey = `${treeOid}:${wsRoot}`;
+  // The caps decide which manifests are read, so an answer holds only for the ones it was read under.
+  const cacheKey = `${treeOid}:${wsRoot}:${caps.manifestBytes}:${caps.scanFiles}`;
   const cached = caches?.workspaceNamesCache.peek(cacheKey)?.value;
   if (cached) return cached;
 

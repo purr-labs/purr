@@ -316,6 +316,42 @@ packages:
 // ---------------------------------------------------------------------------
 // 4. Unscoped prepare runs uncached without borrowing any ambient cache
 // ---------------------------------------------------------------------------
+void test("npm caches: an answer read under a larger size cap is not reused under a smaller one", async (t) => {
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const dir = initRepo(t, "purr-npm-caps-");
+  commitFile(dir, ".npmrc", `; ${"padding ".repeat(8)}\nfund=false\n`, "config");
+  commitFile(dir, "package.json", '{"name":"root"}\n', "root package");
+  const head = commitFile(dir, "sub/package.json", '{"name":"sub"}\n', "second package");
+  const under = (manifestBytes: number, scanFiles = 100): ReturnType<typeof prepareNpmManifest> =>
+    prepareNpmManifest({
+      dir,
+      side: "right",
+      rev: head.oid,
+      path: "package.json",
+      owner: "octo",
+      caps: { manifestBytes, lockfileBytes: 1_000_000, scanFiles },
+      ownerScope: scope,
+    });
+
+  assert.deepEqual((await under(1_000)).notes, []);
+  // The config no longer fits, so it can't vouch for a registry: as on a cold cache.
+  const [note] = (await under(20)).notes;
+  assert.match(note?.message ?? "", /insights are off/);
+  assert.deepEqual((await under(1_000)).notes, []);
+
+  // The names come from the manifests that fit: none under a cap smaller than `package.json`.
+  const names = async (manifestBytes: number, scanFiles?: number): Promise<unknown> => {
+    const prepared = await under(manifestBytes, scanFiles);
+    assert.ok("workspaceNames" in prepared && prepared.workspaceNames instanceof Set);
+    return [...prepared.workspaceNames];
+  };
+  assert.deepEqual(await names(1_000), ["root", "sub"]);
+  assert.deepEqual(await names(10), []);
+  // And from no more manifests than the scan reads.
+  assert.deepEqual(await names(1_000, 1), ["root"]);
+});
+
 void test("npm: unscoped npm prepare runs uncached without populating or borrowing scope caches", async (t) => {
   const scope = createDisposerScope();
   t.after(() => scope.dispose());

@@ -28,6 +28,7 @@ import {
   makeSession,
   resetUi,
 } from "../test/fixtures.tsx";
+import { movePointerOnto, slideUnderPointer } from "../test/pointer.ts";
 import { useUi } from "../store.ts";
 import { setupSelectionOccurrences } from "../lib/selectionOccurrences.ts";
 import { clampPeekPosition, pointInsideTokenRect, useDefinitionPeek } from "./DefinitionPeek.tsx";
@@ -1110,11 +1111,15 @@ describe("DefinitionPeek and ⌘-hover / ⌘-click / F12", () => {
     expect(options[8]?.textContent).not.toContain("reportFromCand9");
 
     // Hovering 9th candidate enables its preview
-    fireEvent.mouseEnter(options[8]!);
+    // A candidate that appears under a resting pointer does not take the selection
+    slideUnderPointer(options[8]!);
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    movePointerOnto(options[8]!);
+    expect(options[8]?.getAttribute("aria-selected")).toBe("true");
     expect(options[8]?.textContent).toContain("export function reportFromCand9() {}");
 
     // Moving pointer to 1st candidate keeps the 9th candidate's loaded preview (F5)
-    fireEvent.mouseEnter(options[0]!);
+    movePointerOnto(options[0]!);
     expect(options[8]?.textContent).toContain("export function reportFromCand9() {}");
 
     // When filesCapped: true (on line 10), header says "· first 40 files"

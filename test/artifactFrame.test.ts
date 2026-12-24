@@ -168,7 +168,16 @@ const runHelper = (body: string, head = "") => {
     await parsed;
     await new Promise((resolve) => setTimeout(resolve, 5));
   };
-  return { win, doc: win.document, posted, schemes, guard, darkQuery, settle, click };
+  /**
+   * Waits for the frame the helper reports in, then for the post's delivery. By the timeout, the
+   * helper's mutation observer has asked for its frame; ours is asked for after it, so runs after.
+   */
+  const nextFrame = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => win.requestAnimationFrame(resolve));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  return { win, doc: win.document, posted, schemes, guard, darkQuery, settle, nextFrame, click };
 };
 
 const GUARD_TYPES = new Set(["purr-artifact-hello", "purr-artifact-ping", "purr-artifact-pong"]);
@@ -180,11 +189,6 @@ const schemeMessage = (scheme: string, prefersDark = false, metas: string[] = []
   metas,
   prefersDark,
 });
-
-/** Waits past the next animation frame (jsdom's runs at 60 Hz), then for the post's delivery. */
-const nextFrame = async () => {
-  await new Promise((resolve) => setTimeout(resolve, 40));
-};
 
 void test("helper: once parsed, the frame reports its declared scheme and its preference", async () => {
   // Nothing declared.
@@ -217,13 +221,40 @@ void test("helper: every color-scheme meta's content goes along, in tree order",
   assert.deepEqual(both.schemes, [schemeMessage("light", false, ["dark"])]);
 });
 
+void test("helper: run again in its document, it still sends one link and one Escape per press", async () => {
+  const { win, doc, posted, guard, settle, click } = runHelper(
+    '<a href="https://example.com/x">x</a>',
+  );
+  await settle();
+  // As a page that re-inserts its scripts does.
+  const again = doc.createElement("script");
+  again.textContent = doc.querySelector("script")!.textContent;
+  doc.head.append(again);
+  await settle();
+  assert.equal(guard.length, 2, "both runs said hello");
+  const press = async (): Promise<void> => {
+    doc.body.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
+  };
+
+  assert.equal(await click(doc.querySelector("a")!), true, "the link never navigates the frame");
+  await press();
+  const link = { type: "purr-artifact-link", href: "https://example.com/x" };
+  const escape = { type: "purr-artifact-escape" };
+  assert.deepEqual(posted, [link, escape]);
+  // Per event, not once for the page's life.
+  await click(doc.querySelector("a")!);
+  await press();
+  assert.deepEqual(posted, [link, escape, link, escape]);
+});
+
 void test("helper: a prefers-color-scheme change reports again", async () => {
   const frame = runHelper(`<p>x</p>`, `<style>:root { color-scheme: light dark }</style>`);
   await frame.settle();
   frame.darkQuery.set(true);
-  await nextFrame();
+  await frame.nextFrame();
   frame.darkQuery.set(false);
-  await nextFrame();
+  await frame.nextFrame();
   assert.deepEqual(frame.schemes, [
     schemeMessage("light dark"),
     schemeMessage("light dark", true),
@@ -236,12 +267,12 @@ void test("helper: an author's theme toggle on the root reports again, once", as
   const frame = runHelper(`<p>x</p>`, `<style>html.dark { color-scheme: dark }</style>`);
   await frame.settle();
   frame.doc.documentElement.classList.add("dark");
-  await nextFrame();
+  await frame.nextFrame();
   assert.deepEqual(frame.schemes, [schemeMessage("normal"), schemeMessage("dark")]);
   // An attribute change that leaves the scheme alone posts nothing.
   frame.doc.documentElement.setAttribute("data-x", "1");
   frame.doc.body.setAttribute("class", "wide");
-  await nextFrame();
+  await frame.nextFrame();
   assert.equal(frame.schemes.length, 2);
 });
 
@@ -253,7 +284,7 @@ void test("helper: changes in one frame report once", async () => {
   frame.win.dispatchEvent(new frame.win.Event("resize"));
   frame.doc.documentElement.style.colorScheme = "dark";
   frame.doc.body.setAttribute("data-y", "1");
-  await nextFrame();
+  await frame.nextFrame();
   assert.deepEqual(frame.schemes, [schemeMessage("normal"), schemeMessage("dark", true)]);
 });
 
@@ -261,16 +292,16 @@ void test("helper: a meta or head style change reports again", async () => {
   const frame = runHelper(`<p>x</p>`, `<meta name="color-scheme" content="light">`);
   await frame.settle();
   frame.doc.querySelector("meta")?.setAttribute("content", "dark");
-  await nextFrame();
+  await frame.nextFrame();
   const style = frame.doc.createElement("style");
   style.textContent = ":root { color-scheme: light dark }";
   frame.doc.head.append(style);
-  await nextFrame();
+  await frame.nextFrame();
   // The style's text edited in place: a characterData change.
   const text = style.firstChild;
   assert.ok(text instanceof frame.win.Text);
   text.data = ":root { color-scheme: dark }";
-  await nextFrame();
+  await frame.nextFrame();
   assert.deepEqual(frame.schemes, [
     schemeMessage("normal", false, ["light"]),
     schemeMessage("normal", false, ["dark"]),
@@ -286,12 +317,12 @@ void test("helper: a resize reports again when a width rule changes the scheme",
   // in for a width rule that starts to match.
   const style = frame.doc.createElement("style");
   frame.doc.body.append(style);
-  await nextFrame();
+  await frame.nextFrame();
   style.sheet?.insertRule(":root { color-scheme: dark }");
-  await nextFrame();
+  await frame.nextFrame();
   assert.deepEqual(frame.schemes, [schemeMessage("normal")]);
   frame.win.dispatchEvent(new frame.win.Event("resize"));
-  await nextFrame();
+  await frame.nextFrame();
   assert.deepEqual(frame.schemes, [schemeMessage("normal"), schemeMessage("dark")]);
 });
 
@@ -302,7 +333,7 @@ void test("helper: after pagehide nothing reports", async () => {
   frame.doc.documentElement.style.colorScheme = "dark";
   frame.win.dispatchEvent(new frame.win.Event("resize"));
   frame.darkQuery.set(true);
-  await nextFrame();
+  await frame.nextFrame();
   assert.deepEqual(frame.schemes, [schemeMessage("normal")]);
 });
 
@@ -313,7 +344,7 @@ void test("helper: a missing root reports nothing and throws nothing into the pa
   frame.win.addEventListener("error", (event) => errors.push(event.error));
   frame.darkQuery.set(true);
   frame.doc.documentElement.remove();
-  await nextFrame();
+  await frame.nextFrame();
   // A root whose computed style can't be read: no report either.
   const other = runHelper(`<p>x</p>`);
   other.win.getComputedStyle = () => {
