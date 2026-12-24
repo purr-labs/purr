@@ -279,8 +279,27 @@ describe("useReaderPlace", () => {
   });
 
   describe("a pane whose height alone changes", () => {
-    /** A pane over 3000 px of rows, 20 px each, laid out as a browser would. */
-    const layOut = (from: number) => {
+    /**
+     * A pane over 3000 px of rows, 20 px each, laid out as a browser would. `lead` px without
+     * line keys come before them, in a folder's section with `section`; `toolbar` sticks a
+     * Rendered/Raw toolbar to the pane's top; the row `card` stands in for a thread card.
+     */
+    const layOut = (
+      from: number,
+      {
+        height = 500,
+        lead = 0,
+        section = false,
+        toolbar = false,
+        card = -1,
+      }: {
+        height?: number;
+        lead?: number;
+        section?: boolean;
+        toolbar?: boolean;
+        card?: number;
+      } = {},
+    ) => {
       const observers: { callback: ResizeObserverCallback; self: ResizeObserver }[] = [];
       vi.stubGlobal(
         "ResizeObserver",
@@ -294,10 +313,13 @@ describe("useReaderPlace", () => {
         },
       );
       const node = document.createElement("div");
-      const view = { height: 500, top: from };
-      const end = (): number => 3000 - view.height;
+      const view = { height, top: from };
+      /** Rows added to the document: `px` of them, before the line `at`. */
+      const added = { at: Infinity, px: 0 };
+      const total = (): number => lead + 3000 + added.px;
+      const end = (): number => total() - view.height;
       Object.defineProperties(node, {
-        scrollHeight: { get: () => 3000 },
+        scrollHeight: { get: total },
         clientHeight: { get: () => view.height },
         scrollTop: {
           get: () => view.top,
@@ -309,14 +331,31 @@ describe("useReaderPlace", () => {
       node.getBoundingClientRect = () => new DOMRect(0, 0, 100, view.height);
       const centred = vi.fn();
       const rows = document.createElement("table").createTBody();
-      node.append(rows.parentElement!);
+      const root = document.createElement("div");
+      root.getBoundingClientRect = () => new DOMRect(0, -view.top, 100, total());
+      root.scrollIntoView = centred;
+      if (section) root.setAttribute("data-section-path", "src/a.ts");
+      if (toolbar) {
+        const bar = document.createElement("div");
+        bar.setAttribute("data-rendered-raw-toolbar", "");
+        bar.getBoundingClientRect = () => new DOMRect(0, 0, 100, 36);
+        root.append(bar);
+      }
+      root.append(rows.parentElement!);
+      node.append(root);
       for (let line = 0; line < 150; line++) {
         const row = rows.insertRow();
         row.setAttribute("data-right-key", `RIGHT:${line}`);
-        row.getBoundingClientRect = () => new DOMRect(0, line * 20 - view.top, 100, 20);
-        row.scrollIntoView = centred;
+        if (line === card) row.setAttribute("data-thread-id", "t");
+        const above = (): number => lead + line * 20 + (line >= added.at ? added.px : 0);
+        row.getBoundingClientRect = () => new DOMRect(0, above() - view.top, 100, 20);
+        row.scrollIntoView = () => {
+          centred();
+          node.scrollTop = above() - view.height / 2 + 10;
+        };
       }
-      const { result } = renderReaderPlace({ container: { current: node } });
+      const memoryKey = `pane-${Math.random()}`;
+      const { result } = renderReaderPlace({ container: { current: node }, memoryKey });
       const notify = (): void =>
         act(() => {
           for (const { callback, self } of observers) callback([], self);
@@ -324,14 +363,39 @@ describe("useReaderPlace", () => {
       notify(); // the first measurement
       act(() => result.current.onScroll(from));
       /** The dock takes or gives back height: the browser clamps, then the observer runs. */
-      const resizeTo = (height: number): void => {
-        view.height = height;
+      const resizeTo = (next: number): void => {
+        view.height = next;
         view.top = Math.min(view.top, end());
         notify();
       };
-      return { result, view, centred, resizeTo };
+      /** The dock opens, closes or is dragged: held, as the store and the handle do. */
+      const dockTo = (next: number): void => {
+        result.current.begin(LAYOUT_CORRECTION_MS);
+        resizeTo(next);
+      };
+      /** A context or wrap change: its intent, then rows added before the line `at`. */
+      const addRows = (at: number, px: number): void => {
+        act(() => result.current.hold(LAYOUT_CORRECTION_MS));
+        Object.assign(added, { at, px });
+        notify();
+      };
+      const topOf = (line: number): number => rows.rows[line]!.getBoundingClientRect().top;
+      return { result, view, centred, resizeTo, dockTo, addRows, topOf, memoryKey };
     };
+    let clock = 0;
+    /** Longer than any session. */
+    const later = (): void => {
+      clock += 10_000;
+    };
+    beforeEach(() => {
+      clock = 1000;
+      vi.spyOn(performance, "now").mockImplementation(() => clock);
+      // No reconcile frame: each change is aligned where the observer sees it.
+      vi.stubGlobal("requestAnimationFrame", () => 1);
+      vi.stubGlobal("cancelAnimationFrame", () => {});
+    });
     afterEach(() => {
+      vi.restoreAllMocks();
       vi.unstubAllGlobals();
       useUi.setState({ focusLine: null });
     });
@@ -361,6 +425,107 @@ describe("useReaderPlace", () => {
       resizeTo(200);
       expect(view.top).toBe(1000);
       expect(centred).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a folder", true],
+      ["a file, its focused line too", false],
+    ])("doesn't move the text when every line in the pane is covered: %s", (_name, section) => {
+      useUi.setState({ focusLine: section ? null : "RIGHT:0" });
+      const { view, centred, dockTo, addRows } = layOut(0, { height: 750, lead: 600, section });
+      dockTo(390);
+      expect(view.top).toBe(0);
+      // Nor when a wrap change that alters nothing here follows.
+      addRows(100, 0);
+      expect(view.top).toBe(0);
+      expect(centred).not.toHaveBeenCalled();
+      later();
+      dockTo(750);
+      expect(view.top).toBe(0);
+    });
+
+    it("keeps the text through a content change that moved the covered focused line", () => {
+      useUi.setState({ focusLine: "RIGHT:55" }); // 600 px down the pane
+      const { view, dockTo, addRows } = layOut(500, { height: 750 });
+      dockTo(390);
+      addRows(40, 200);
+      expect(view.top).toBe(500);
+      later();
+      dockTo(750);
+      expect(view.top).toBe(500);
+      later();
+      addRows(40, 200);
+      expect(view.top).toBe(500);
+    });
+
+    it("holds the focused line again, where it is now, once it is uncovered", () => {
+      useUi.setState({ focusLine: "RIGHT:55" });
+      const { view, dockTo, addRows, topOf } = layOut(500, { height: 750 });
+      dockTo(390);
+      addRows(40, 100);
+      later();
+      dockTo(750);
+      expect(view.top).toBe(500);
+      expect(topOf(55)).toBe(700);
+      later();
+      addRows(40, 300);
+      expect(topOf(55)).toBe(700);
+    });
+
+    it("holds the text where the focused line held it, not where its top line first was", () => {
+      useUi.setState({ focusLine: "RIGHT:35" }); // 200 px down the pane
+      const { view, dockTo, addRows, topOf } = layOut(500, { height: 750 });
+      addRows(30, 300);
+      expect(topOf(35)).toBe(200);
+      expect(view.top).toBe(800);
+      later();
+      dockTo(180);
+      addRows(30, 300); // a wrap change that alters nothing here
+      expect(view.top).toBe(800);
+      later();
+      dockTo(750);
+      expect(view.top).toBe(800);
+    });
+
+    it("leaves a line half under the sticky toolbar where it is", () => {
+      useUi.setState({ focusLine: "RIGHT:51" });
+      const { view, dockTo, topOf } = layOut(1000, { toolbar: true });
+      expect(topOf(51)).toBe(20); // the toolbar ends at 36
+      dockTo(300);
+      dockTo(500);
+      expect(view.top).toBe(1000);
+    });
+
+    it("keeps what an earlier wrap change moved out from under the toolbar", () => {
+      useUi.setState({ focusLine: "RIGHT:51" });
+      const { view, dockTo, addRows, topOf } = layOut(1000, { toolbar: true });
+      addRows(100, 200);
+      expect(topOf(51)).toBe(36);
+      later();
+      dockTo(300);
+      expect(view.top).toBe(984);
+    });
+
+    it("still brings a restored line into view in a pane too short for its old place", () => {
+      const { centred, topOf, memoryKey, view } = layOut(1000, { height: 390 });
+      const intent = sampleIntent();
+      intent.place.context.focusLine = "RIGHT:60";
+      intent.place.context.focusedOffsetTop = 600;
+      intent.place.anchor = { kind: "focus", sectionPath: null, key: "RIGHT:60", offsetTop: 600 };
+      act(() => paneApi(memoryKey)?.restore?.(intent));
+      expect(centred).toHaveBeenCalled();
+      expect(topOf(60)).toBeLessThan(view.height);
+    });
+
+    it("keeps a covered thread card's place through a content change", () => {
+      const { result, view, dockTo, addRows } = layOut(500, { height: 750, card: 55 });
+      const place = result.current.placeRef.current!;
+      Object.assign(place, { thread: { id: "t", sectionPath: null, offsetTop: 600 } });
+      dockTo(390);
+      addRows(40, 200);
+      later();
+      dockTo(750);
+      expect(view.top).toBe(500);
     });
 
     it("writes nothing to a pane squeezed to no height", () => {
