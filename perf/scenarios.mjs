@@ -1688,10 +1688,14 @@ export const SCENARIOS = [
         dock.reset = async () => { dock.handle().dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await dock.settle(); };
         const keyOf = (tr) => tr.dataset.rightKey;
         const rowsOf = (sc) => [...sc.querySelectorAll("tr[data-right-key]")];
+        /** The pane's height with its fraction, which clientHeight rounds away. */
+        const heightOf = (sc) => sc.getBoundingClientRect().height;
         const offsetOf = (sc, tr) => tr.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+        const inPane = (sc, tr) => { const box = tr.getBoundingClientRect(); const view = sc.getBoundingClientRect(); return box.height > 0 && box.top >= view.top && box.bottom <= view.bottom; };
         /**
          * Starts a case: scrolls every pane with place(sc), clicks the line nearest the
-         * offset lineAt in the last one, and remembers a line and its offset in each.
+         * offset lineAt in the last one, and remembers a line and its offset in each. Every line
+         * is in its pane when the case begins, and the clicked one has the focus.
          */
         dock.begin = async (place, lineAt) => {
           for (const sc of dock.panes()) { await heightSettled(sc, 1000); place(sc); }
@@ -1701,20 +1705,43 @@ export const SCENARIOS = [
           await wait(1000);
           dock.held = dock.panes().map((sc, index, all) => {
             const near = (tr) => Math.abs(offsetOf(sc, tr) - lineAt);
-            const row = rowsOf(sc).filter((tr) => tr.getBoundingClientRect().height > 0).reduce((a, b) => (near(b) < near(a) ? b : a));
-            if (near(row) > 60) throw new Error("no line near " + lineAt + "px in the pane");
+            const row = rowsOf(sc).filter((tr) => inPane(sc, tr)).reduce((a, b) => (a !== null && near(a) <= near(b) ? a : b), null);
+            if (row === null || near(row) > 60) throw new Error("no line near " + lineAt + "px in the pane");
             if (index === all.length - 1) {
               const cell = row.querySelector('td.num[data-side="RIGHT"]') ?? row.querySelector("td.num");
               cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); cell.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })); cell.click();
             }
-            return { sc, key: keyOf(row), section: row.closest("[data-section-path]")?.dataset.sectionPath ?? null };
+            return { sc, key: keyOf(row), section: row.closest("[data-section-path]")?.dataset.sectionPath ?? null, focused: index === all.length - 1 };
           });
           await wait(400);
           for (const line of dock.held) {
             line.offset = offsetOf(line.sc, dock.rowOf(line));
-            line.height = line.sc.clientHeight;
+            const row = dock.rowOf(line);
+            if (!inPane(line.sc, row)) throw new Error("the held line is not in its pane");
+            if (line.focused && !row.classList.contains("focus") && !row.querySelector(".focus")) throw new Error("the clicked line did not take the focus");
+            line.height = heightOf(line.sc);
             line.room = line.sc.scrollHeight - line.sc.clientHeight - line.sc.scrollTop;
           }
+        };
+        /** Throws unless the open panel covers the focused line. */
+        dock.checkCovered = () => {
+          const line = dock.held.find((l) => l.focused);
+          if (offsetOf(line.sc, dock.rowOf(line)) < heightOf(line.sc)) throw new Error("the panel does not cover the focused line");
+        };
+        /** At the document's top, pushes its first row down to at with a block without rows, as an image diff would. */
+        dock.addBlock = async (at) => {
+          const sc = pane();
+          sc.scrollTop = 0;
+          await dock.settle();
+          await until(() => rowsOf(sc).length > 0);
+          const row = rowsOf(sc)[0];
+          const height = at - offsetOf(sc, row);
+          if (height < 200) throw new Error("the first row is already " + offsetOf(sc, row) + "px down");
+          const block = document.createElement("div");
+          block.style.height = height + "px"; block.style.flex = "none";
+          row.closest("table").before(block);
+          dock.block = block;
+          await dock.settle();
         };
         dock.rowOf = ({ sc, key, section }) => {
           const row = rowsOf(sc).find((tr) => keyOf(tr) === key && (section === null || tr.closest("[data-section-path]")?.dataset.sectionPath === section));
@@ -1725,8 +1752,12 @@ export const SCENARIOS = [
         dock.measure = (label) => {
           let clamp = 0;
           dock.held.forEach((line, index) => {
-            const forced = Math.max(0, line.sc.clientHeight - line.height - line.room);
-            const drift = Math.abs(offsetOf(line.sc, dock.rowOf(line)) - line.offset - forced);
+            const past = heightOf(line.sc) - line.height - line.room;
+            const forced = Math.max(0, past);
+            const off = Math.abs(offsetOf(line.sc, dock.rowOf(line)) - line.offset - forced);
+            // At the end the room left was read in whole pixels (scrollHeight and clientHeight
+            // round), so where the clamp starts is known to a pixel. Elsewhere nothing is allowed.
+            const drift = past > -1 && off <= 1 ? 0 : off;
             clamp = Math.max(clamp, forced);
             dock.max = Math.max(dock.max, drift);
             if (drift > 0) dock.steps.push(label + "[" + index + "]:" + drift.toFixed(2));
@@ -1770,8 +1801,9 @@ export const SCENARIOS = [
           `await window.__dock.${act}(); return window.__dock.measure(${JSON.stringify(label)});`,
         );
       /** Open, drag taller and shorter, reset, close: none of it may move a held line. */
-      const openResizeClose = async (label) => {
+      const openResizeClose = async (label, { covers = false } = {}) => {
         await change(`${label}-open`, "open");
+        if (covers) await page("window.__dock.checkCovered();");
         const height = () => page("return window.__dock.panel().getBoundingClientRect().height;");
         const before = await height();
         await drag(`${label}-taller`, [-120]);
@@ -1795,7 +1827,16 @@ export const SCENARIOS = [
       await openResizeClose("file");
       // The panel covers the focused line: the text stays where it is all the same.
       await begin(middle, 600);
-      await openResizeClose("covered");
+      await openResizeClose("covered", { covers: true });
+      // The same with nothing but a tall block without rows above it: no line of the place is left
+      // showing. The file's first row takes the focus.
+      const underBlock = async (label) => {
+        await page("await window.__dock.addBlock(620);");
+        await begin("(sc) => { sc.scrollTop = 0; }", 620);
+        await openResizeClose(label, { covers: true });
+        await page("window.__dock.block.remove(); await window.__dock.settle();");
+      };
+      await underBlock("block");
       await begin(nearEnd, 150);
       await openResizeClose("end");
 
@@ -1827,6 +1868,7 @@ export const SCENARIOS = [
         await loadAllInView();`);
       await begin(middle, 150);
       await openResizeClose("folder");
+      await underBlock("folder-block");
 
       const { max, steps } = await page(
         "return { max: window.__dock.max, steps: window.__dock.steps };",
