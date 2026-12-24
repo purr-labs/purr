@@ -34,6 +34,7 @@ import { isMarkdownFilename, isMermaidFilename, isSvgFilename } from "../lib/dif
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { isSubsequence } from "../lib/fuzzy.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
+import { pointerMoved } from "../lib/pointerMoved.ts";
 import { fileCoverage, progressLabel, symbolProgress } from "../lib/reviewProgress.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { prKey } from "../queries/keys.ts";
@@ -230,7 +231,7 @@ const symRowRecipe = cva({
     textAlign: "left",
     boxSizing: "border-box",
     transition: "[none]",
-    "&:hover, &[data-highlighted]": {
+    "&[data-highlighted]": {
       background: "selection.quiet",
     },
     "&:focus, &:focus-visible": {
@@ -680,6 +681,11 @@ const ChangedSymbolsOpenPopup = ({
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
+  // A new filter selects its top row, so the list starts at the top with it.
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [filter]);
+
   useEffect(() => {
     return pushDismissible(() => {
       onClose();
@@ -782,6 +788,10 @@ const ChangedSymbolsOpenPopup = ({
     listRef.current
       ?.querySelector<HTMLElement>(`[data-symbol-index="${index}"]`)
       ?.scrollIntoView?.({ block: "nearest" });
+  };
+
+  const selectOnPointerMove = (event: ReactMouseEvent, index: number): void => {
+    if (pointerMoved(event)) setActiveIndex(index);
   };
 
   const onPopupKeyDown = (event: ReactKeyboardEvent<HTMLElement>): void => {
@@ -948,7 +958,7 @@ const ChangedSymbolsOpenPopup = ({
                     data-symbol-name={leaf.name}
                     className={symRowRecipe()}
                     style={depth > 0 ? { paddingLeft: 8 + depth * 14 } : undefined}
-                    onMouseEnter={() => setActiveIndex(idx)}
+                    onMouseMove={(event) => selectOnPointerMove(event, idx)}
                     onFocus={() => setActiveIndex(idx)}
                     onClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
                       activateChanged(item, isSplitClick(event));
@@ -1015,7 +1025,7 @@ const ChangedSymbolsOpenPopup = ({
                   data-highlighted={toggleIdx === activeIdx ? "" : undefined}
                   data-symbol-index={toggleIdx}
                   data-testid="unchanged-symbols-toggle"
-                  onMouseEnter={() => setActiveIndex(toggleIdx)}
+                  onMouseMove={(event) => selectOnPointerMove(event, toggleIdx)}
                   onFocus={() => setActiveIndex(toggleIdx)}
                   onClick={() => {
                     setActiveIndex(toggleIdx);
@@ -1061,7 +1071,7 @@ const ChangedSymbolsOpenPopup = ({
                         className={symRowRecipe()}
                         style={depth > 0 ? { paddingLeft: 8 + depth * 14 } : undefined}
                         data-testid="unchanged-symbol-row"
-                        onMouseEnter={() => setActiveIndex(rowIndex)}
+                        onMouseMove={(event) => selectOnPointerMove(event, rowIndex)}
                         onFocus={() => setActiveIndex(rowIndex)}
                         onClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
                           activateUnchanged(symPath, isSplitClick(event));

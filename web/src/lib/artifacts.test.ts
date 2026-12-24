@@ -18,9 +18,11 @@ import {
   groupArtifacts,
   markdownPrefix,
   missingEvidence,
+  openArtifactOf,
   parseFrameMessage,
   answeredForOtherHead,
   relationPill,
+  selectionOf,
   headRelation,
   hasText,
   newerPushSentence,
@@ -573,6 +575,31 @@ describe("frameLinkAction", () => {
       kind: "strip",
       href: "https://example.com/",
       inPurr: null,
+    });
+  });
+});
+
+describe("openArtifactOf", () => {
+  const selected = makeArtifactVersion({ fingerprint: "commit's" });
+  const newest = makeArtifactVersion({ fingerprint: "newest" });
+  const row = makeArtifact({ selected, newest });
+
+  it("shows the newest version only in the scope it was asked for in", () => {
+    const asked = selectionOf(row, "head");
+    expect(openArtifactOf(asked, [row], "head").version).toBe(newest);
+    expect(openArtifactOf(asked, [row], "c2").version).toBe(selected);
+  });
+
+  it("follows the row as the list has it now, and without a row keeps what it last knew", () => {
+    const moved = { ...row, selected: makeArtifactVersion({ fingerprint: "moved" }) };
+    const selection = selectionOf(row);
+    expect(openArtifactOf(selection, [moved], "head").version).toBe(moved.selected);
+    expect(openArtifactOf(selection, [], "head")).toEqual({
+      key: row.key,
+      row: undefined,
+      which: "selected",
+      version: selected,
+      format: row.format,
     });
   });
 });

@@ -360,8 +360,9 @@ export interface ImageCompareViewProps {
   readonly status?: ReactNode;
   /**
    * For an image that failed to load: asks its owner for a fresh source (the Markdown view's
-   * `retryImage`). True when one is coming: the image loads again in a new element (the fresh
-   * source may be the same URL), and its next failure shows. Retry asks it too.
+   * `retryImage`, which alone counts how often). True when one is coming: the image loads again in
+   * a new element (the fresh source may be the same URL); false, and it shows as failed. Retry
+   * asks it too.
    */
   readonly onImageError?: (src: string) => boolean;
   /**
@@ -415,10 +416,6 @@ export const ImageCompareView = ({
   // the source again even when it is the same one (setting an unchanged src requests nothing).
   const [beforeAttempt, setBeforeAttempt] = useState(0);
   const [afterAttempt, setAfterAttempt] = useState(0);
-  // The sources the owner already promised a fresh one for (`onImageError` answered true). A
-  // source that fails again is failed: a re-mint under the same binding answers the same URL
-  // (signing is deterministic), so its second load is the retry, and it failed too.
-  const asked = useRef(new Set<string>());
   // A new source is a new image: a failure of the old one says nothing about it (adjusting state
   // while rendering, when the owner's content is read again under a new binding).
   const beforeUrl = before.kind === "image" ? before.src : null;
@@ -457,12 +454,8 @@ export const ImageCompareView = ({
   const imagesLoading =
     !beforeLoaded && !afterLoaded && ((hasBefore && !beforeError) || (hasAfter && !afterError));
 
-  // Asks the owner for a fresh source for `src`, once per source: true when one is coming.
-  const askFresh = (src: string | null): boolean => {
-    if (src === null || asked.current.has(src) || !onImageError?.(src)) return false;
-    asked.current.add(src);
-    return true;
-  };
+  // Asks the owner for a fresh source for `src`: true when one is coming.
+  const askFresh = (src: string | null): boolean => src !== null && onImageError?.(src) === true;
   // A failed image whose owner can hand it a fresh source loads again in a new element, so it
   // ends loaded or failed whether or not the fresh source differs; else it shows as failed.
   const failBefore = (): void => {

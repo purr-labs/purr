@@ -14,6 +14,7 @@ import {
 } from "../api.ts";
 import { includesLedgerRevision } from "../lib/stamp.ts";
 import { invalidateReviewViews } from "../lib/reviewDemand.ts";
+import { outdatesReviewViews } from "../lib/sessionChange.ts";
 import { sessionKey, prKey } from "./keys.ts";
 import { previousGithubData } from "./account.ts";
 import { sessionQuery } from "./session.ts";
@@ -210,12 +211,11 @@ export function runSessionRefresh(
       stored = client.setQueryData<SessionPayload>(sessionKey(ref), result);
       if (!current() || client.getQueryData(sessionKey(ref)) !== stored) return;
       def.meta.onAdopt?.({ prev: previous, next: result, attempt: attempt! });
-      if (
-        previous?.snapshotId === result.snapshotId &&
-        previous?.mode === result.mode &&
-        previous?.head === result.head
-      )
+      // A Refresh reads the views again even when the session says nothing about them changed
+      // (`onAdopt` did so already when it does).
+      if (previous !== undefined && !outdatesReviewViews(previous, result)) {
         invalidateReviewViews(ref);
+      }
       if (!current() || client.getQueryData(sessionKey(ref)) !== stored) return;
       adopted = true;
       release(result.snapshotId);

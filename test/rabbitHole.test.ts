@@ -5919,6 +5919,7 @@ function run(flag) {
     "Object.assign(o, {}, more);",
     "Object.assign(o, { ...more });",
     "Object.assign(o, more);",
+    "Object.assign(o, { other: f }, { fetch: f });",
     'Object.assign(o, "x", { fetch });',
     "Object.assign(...all);",
     "Object.assign(o, ...more);",
@@ -6358,6 +6359,594 @@ void test("a folder alone doesn't prove what a Go name means", async () => {
   assert.equal(payload.complete, false);
 });
 
+void test("a type parameter is told from a type of the same name", async () => {
+  const either = ["id heuristic", "no heuristic"];
+  const from = async (files: Record<string, string>): Promise<string[]> =>
+    (await calledFrom(files)).toSorted();
+  // What a path ends in is the module's, whatever the function calls its type parameters.
+  const ts = (made: string): Promise<string[]> =>
+    from({
+      "sdk.ts": "export class Client { fetch(id: any) {} }\n",
+      "a.ts": `import * as sdk from "./sdk";\nclass Other { fetch(no: any) {} }\nfunction run<Client>(§x: any) { const c = ${made}; c.fetch(x); }\n`,
+    });
+  assert.deepEqual(await ts("new sdk.Client()"), ["id exact"]);
+  const java = {
+    "Client.java": "package sdk;\npublic class Client { public void fetch(int id) {} }\n",
+    "Run.java":
+      "class Other { void fetch(int no) {} }\nclass Run { <Client> void run(sdk.Client c, int §x) { c.fetch(x); } }\n",
+  };
+  assert.deepEqual(await from(java), ["id heuristic"]);
+
+  const classes =
+    "class Client:\n    def fetch(self, id): pass\nclass Other:\n    def fetch(self, no): pass\n";
+  const python = (head: string): Promise<string[]> =>
+    from({ "a.py": `${classes}${head}\n        c.fetch(x)\n` });
+  for (const list of ["Client", "T, Client", "Client: Other", "*Client"]) {
+    assert.deepEqual(await python(`def run[${list}](c: Client, §x):`), either, list);
+  }
+  assert.deepEqual(await python("class Box[Client]:\n    def run(self, c: Client, §x):"), either);
+  for (const list of ["T", "T: Client"]) {
+    assert.deepEqual(await python(`def run[${list}](c: Client, §x):`), ["id exact"], list);
+  }
+  // What `Optional` is given isn't a parameter that it declares.
+  assert.deepEqual(await python("def run(c: Optional[Client], §x):"), ["id exact"]);
+  assert.deepEqual(await python("def run[T](c: Optional[Client], §x):"), ["id exact"]);
+  assert.deepEqual(await python("def run[Client](c: Optional[Client], §x):"), either);
+
+  // Rust's `T::Client` is whatever `T` says.
+  const rust = (type: string): Promise<string[]> =>
+    from({
+      "sdk.rs": "pub struct Client;\nimpl Client { pub fn fetch(&self, id: i32) {} }\n",
+      "a.rs": `struct Other;\nimpl Other { fn fetch(&self, no: i32) {} }\nfn run<Client, T: Provider<Client = Client>>(c: ${type}, §x: i32) { c.fetch(x); }\n`,
+    });
+  assert.deepEqual(await rust("T::Client"), either);
+  assert.deepEqual(await rust("sdk::Client"), ["id heuristic"]);
+});
+
+void test("a call through a field reaches the method of the field's type", async () => {
+  const exact = ["id exact"];
+  const either = ["id heuristic", "zz heuristic"];
+  const from = async (files: Record<string, string>): Promise<string[]> =>
+    (await calledFrom(files)).toSorted();
+
+  const go = (types: string, call = "s.client", head = "(s *service) run"): Promise<string[]> =>
+    from({
+      "a.go": `package p\n${GO_TYPES}${types}\nfunc ${head}(§x int) {\n\t${call}.fetch(x)\n}\n`,
+    });
+  const service = "type service struct {\n\ta, client *client\n}";
+  assert.deepEqual(await go(service), exact);
+  assert.deepEqual(await go(service, "self.client", "(self *service) run"), exact);
+  assert.deepEqual(
+    await go(`${service}\ntype app struct{ svc service }`, "s.svc.client", "(s *app) run"),
+    exact,
+  );
+  assert.deepEqual(
+    await go("type service struct {\n\topts struct{ client *other }\n\tclient *client\n}"),
+    exact,
+  );
+  for (const type of [
+    "type base struct{ client *client }\ntype service struct{ base }",
+    "type service struct{ client []client }",
+    "type doer interface{ fetch(int) }\ntype service struct{ client doer }",
+  ]) {
+    assert.deepEqual(await go(type), either, type);
+  }
+  assert.deepEqual(await go(service, "s.client[0]"), either);
+
+  const ts = (body: string): Promise<string[]> => from({ "a.ts": `${TS_TYPES}${body}\n` });
+  const run = "run(§x: any) { this.client.fetch(x); }";
+  for (const field of [
+    "private client?: Client | null;",
+    "client = new Client();",
+    "constructor(private readonly client: Client) {}",
+    "client; constructor() { this.client = new Client(); }",
+  ]) {
+    assert.deepEqual(await ts(`class S { ${field} ${run} }`), exact, field);
+  }
+  for (const field of [
+    "client: any = new Client();",
+    "client: Client | Other;",
+    "client = new Client(); reset() { this.client = new Other(); }",
+    "constructor(client: Client) {}",
+    "opts: { client: Client };",
+  ]) {
+    assert.deepEqual(await ts(`class S { ${field} ${run} }`), either, field);
+  }
+  assert.deepEqual(await ts(`class S<Client> { client: Client; ${run} }`), either);
+  assert.deepEqual(
+    await ts("class S { client: Client; run(§x: any) { this[client].fetch(x); } }"),
+    either,
+  );
+  assert.deepEqual(await ts(`class S { client: Client; make() { return { ${run} }; } }`), either);
+  assert.deepEqual(
+    await ts("interface S { client: Client }\nfunction run(s: S, §x: any) { s.client.fetch(x); }"),
+    exact,
+  );
+
+  const python = (body: string): Promise<string[]> =>
+    from({
+      "a.py": `${PY_TYPES}class S:\n${body}    def run(self, §x):\n        self.api.fetch(x)\n`,
+    });
+  const init = "    def __init__(self, given: client, any=None):\n        self.api = ";
+  assert.deepEqual(await python("    api: client\n"), exact);
+  assert.deepEqual(await python(`${init}client()\n`), exact);
+  assert.deepEqual(await python(`${init}given\n`), exact);
+  assert.deepEqual(await python(`${init}any\n`), either);
+
+  const java = `class Other { void fetch(int zz) {} }\nclass Client { void fetch(int id) {} }\n`;
+  const inJava = "void run(int §x) { this.client.fetch(x); }";
+  assert.deepEqual(
+    await from({ "A.java": `${java}class S { Client a, client; ${inJava} }\n` }),
+    exact,
+  );
+  assert.deepEqual(
+    await from({ "A.java": `${java}record S(Client client) { ${inJava} }\n` }),
+    exact,
+  );
+
+  // The type and its field may each be in a file of their own.
+  assert.deepEqual(
+    await from({
+      "c.ts": "export class Client { fetch(id: any) {} }\n",
+      "s.ts": 'import { Client } from "./c";\nexport class S { client: Client }\n',
+      "a.ts":
+        'import { S } from "./s";\nclass Other { fetch(zz: any) {} }\nfunction run(s: S, §x: any) { s.client.fetch(x); }\n',
+    }),
+    exact,
+  );
+
+  // Another type's method doesn't get the caller, unless only assignments say what the field holds.
+  const other = "class Other { fetch(§zz: any) {} }\nclass Client { fetch(id: any) {} }\n";
+  const callers = (field: string): Promise<string[]> =>
+    passedTo({ "a.ts": `${other}class S { ${field} run(x: any) { this.client.fetch(x); } }\n` });
+  assert.deepEqual(await callers("client: Client;"), []);
+  assert.deepEqual(await callers("client = new Client();"), ["x heuristic"]);
+});
+
+void test("a field that may hold something else doesn't lose a caller", async () => {
+  const either = ["id heuristic", "zz heuristic"];
+  // What `run`'s argument may go to, and who calls the other class's method.
+  const check = async (
+    file: string,
+    types: string,
+    code: string,
+    expected: { to?: string[]; from?: string[] } = {},
+  ): Promise<void> => {
+    const [to, from] = await Promise.all([
+      calledFrom({ [file]: `${types}${code}` }),
+      passedTo({ [file]: `${types.replace("zz", "§zz")}${code.replace("§", "")}` }),
+    ]);
+    assert.deepEqual(to.toSorted(), expected.to ?? either, code);
+    assert.deepEqual(from, expected.from ?? ["x heuristic"], code);
+  };
+  const ts = (code: string, expected?: { to?: string[]; from?: string[] }): Promise<void> =>
+    check("a.ts", TS_TYPES, `${code}\n`, expected);
+  const run = "run(§x: any) { this.client.fetch(x); }";
+  for (const write of [
+    "Object.assign(this, { client })",
+    "Object.assign(this, client)",
+    'this["client"] = client',
+    "({ client: this.client } = client)",
+    "[this.client] = client",
+    "const own = this; own.client = client",
+  ]) {
+    await ts(`class S { client = new Client(); constructor(client: any) { ${write}; } ${run} }`);
+  }
+  // What it is declared as doesn't outweigh another type that it is seen to get.
+  const typed = `class S { client: Client = new Client(); ${run} }`;
+  await ts(`${typed}\nconst s = new S(); s.client = new Other();`);
+  await ts(typed, { to: ["id exact"], from: [] });
+  // It may be one that can't be told.
+  const open = { to: ["id heuristic"] };
+  const s = "const s = new S();";
+  for (const write of [
+    "Object.assign(s, { client })",
+    "Object.assign(s, options)",
+    "s[key] = client",
+    "({ client: s.client } = options)",
+    "s.client = make()",
+    "class T extends S { get client() { return make(); } }",
+    "for (s.client of all) {}",
+    "function set(make: any) { s.client = make(); }\nfunction make(): Client {}",
+  ]) {
+    await ts(`${typed}\n${s}\n${write};`, open);
+  }
+  // Either may replace a method of any object, so they keep the caller, but not set this field.
+  for (const write of ["Object.assign({}, options)", "cache[key] = client"]) {
+    await ts(`${typed}\n${s}\n${write}`, { to: ["id exact"] });
+  }
+  const sure = { to: ["id exact"], from: [] };
+  for (const write of [
+    "all.forEach((c) => { s.client = c; });",
+    "function set(o: Client) { s.client = o; }",
+    "function set(o: Client = new Client()) { s.client = o ?? new Client(); }",
+    'import { shared } from "./b"; s.client = shared;',
+    "let a = new Client(), b = a; function swap() { a = b; } s.client = b;",
+    "s.client = make();\nfunction make(): Client {}",
+    "class T { set(o: T) { o.client = new Other(); } }",
+    "class B {}\nclass T extends B { client = new Other(); }",
+  ]) {
+    await ts(`${typed}\n${s}\n${write}`, sure);
+  }
+  // Nor can a value be told that can't be followed to where it comes from.
+  for (const write of [
+    "s.client = load().client",
+    "s.client = (y, new Other());",
+    `s.client = ${"y ? new Client() :\n".repeat(250)}new Other();`,
+    "for (const c of all) s.client = c;",
+    "s.client = this.client",
+    "class T extends Client { attach() { s.client = this; } }",
+    "s.client = { fetch: other.fetch };",
+    "s.client = { ...s.client, fetch: other.fetch.bind(other) };",
+    "const o: Client = { fetch: other.fetch }; s.client = o;",
+    "const o = {} as Client; o.fetch = other.fetch; s.client = o;",
+    "const { a: { o } = new Other() } = options; s.client = o;",
+    "s.client = c; const c = new Client();",
+    // What an object or a list holds may change at any time, whoever made it.
+    ...[
+      "const all = { o: new Client() };",
+      "function set(all: Options) {",
+      "class All { o: Client }\nfunction set(all: All) {",
+    ].flatMap((start) =>
+      [
+        "s.client = all.o;",
+        's.client = all["o"];',
+        "s.client = all[0];",
+        "s.client = all.a.o;",
+        "const o: Client = all.o; s.client = o;",
+        "const { o } = all; s.client = o;",
+        "const { a: o } = all; s.client = o;",
+        "const { o = new Client() } = all; s.client = o;",
+        "const { a: { o } = { o: new Other() } } = all; s.client = o;",
+        "const { x, ...rest } = all; s.client = rest.o;",
+        "const [o] = all; s.client = o;",
+        "all.o = make(); s.client = all.o;",
+        "all.push(make()); s.client = all[0];",
+      ].map((rest) => `${start} ${rest}${start.endsWith("{") ? " }" : ""}`),
+    ),
+    "function set({ o }: Options) { s.client = o; }",
+    "function set({ a: { o } }: Options) { s.client = o; }",
+    "function set([o]: Client[]) { s.client = o; }",
+    "let all = { o: new Other() }; function set(a) { all = { o: a.o ?? all.o }; } s.client = all.o;",
+  ]) {
+    await ts(`${typed}\n${s}\n${write}`, open);
+  }
+  // It is seen to get another type, in whatever way.
+  for (const write of [
+    "s.client = make();\nfunction make(): Other {}",
+    "s.client = given ?? new Other();",
+    "const o = new Other(); s.client = o;",
+    "function set(this: S) { this.client = new Other(); }",
+    "class T extends S { client = new Other(); }",
+    "class M extends S {}\nclass T extends M { client: Other; }",
+    "type T = S;\nfunction set(t: T) { t.client = new Other(); }",
+    "s.client = given ?? (y ? new Other() : new Client());",
+    "s.client = y ? given || new Other() : new Client();",
+    "s.client = y && new Other();",
+    "let o: any; s.client = o = new Other();",
+    "const o = y ? new Other() : new Client(); s.client = o;",
+    "const o: Client = y ? new Other() : new Client(); s.client = o;",
+    "let o: Client = new Client(); if (y) o = new Other(); s.client = o;",
+    "function set(o: Client = new Other()) { s.client = o; }",
+    "function set(o = new Other()) { s.client = o; }",
+    "function set({ o = new Other() }: Options = {}) { s.client = o; }",
+    "const { o = new Other() } = options; s.client = o;",
+    "const { client: o = new Other() } = options; s.client = o;",
+    "const [a, o = new Other()] = options; s.client = o;",
+  ]) {
+    await ts(`${typed}\n${s}\n${write}`);
+  }
+  // A base class runs on objects of this one, but its field is replaced.
+  const derived = `class S extends B { client: Client = new Client(); ${run} }`;
+  await ts(`class B { client: any; set() { this.client = new Other(); } }\n${derived}`);
+  await ts(
+    `class B { client: Client; }\nfunction set(b: B) { b.client = new Other(); }\n${derived}`,
+  );
+  await ts(`class B { client = new Other(); }\n${derived}`, sure);
+  const setter = "class B { set() { this.client = new Other(); } }";
+  await ts(`${setter}\n${derived.replace("extends B", "extends mix(B)")}`);
+  await ts(
+    `class B { client = new Other(); }\nclass S extends B { static client: Client; ${run} }`,
+  );
+  // A guess on the way stays one.
+  const box = (body: string): string =>
+    `class A { client: Client; }\nclass B { client: Client; ${body} }\nclass S { box: A = new A(); ${run.replace("this.", "this.box.")} }\nconst s = new S(); s.box = new B();`;
+  await ts(box(""), sure);
+  await ts(box("constructor() { Object.assign(this, { client: make() }); }"), open);
+  const factory = TS_TYPES.replace(
+    "fetch(id: any) {}",
+    "fetch(id: any) {} static create(): Other {}",
+  );
+  await check("a.ts", factory, `class S { client: Client = Client.create(); ${run} }`, open);
+  await check("a.ts", factory, `class S { client = Client.create(); ${run} }`, open);
+  await ts(`class S { constructor(private client: Client = new Other()) {} ${run} }`);
+  await ts(`class S { constructor(private client: Client = new Client()) {} ${run} }`, sure);
+
+  // What a caller may give it instead of the default isn't known, however often it is read.
+  await ts(`class S { client; constructor(o = new Client()) { this.client = o; } ${run} }`);
+  await ts(
+    `class S { client; constructor(o) { const c: Client = o; this.client = c; this.client = o; } ${run} }`,
+  );
+
+  // A line that is too long to be read may set it.
+  const apart = (end: string): Promise<string[]> =>
+    calledFrom({
+      "c.ts": TS_TYPES.replaceAll("class", "export class"),
+      "s.ts": `import { Client, Other } from "./c";\nexport class S { client: Client }\nexport const s = new S();\n${end}`,
+      "a.ts": 'import { S } from "./s";\nfunction run(s: S, §x: any) { s.client.fetch(x); }\n',
+    });
+  assert.deepEqual(await apart(""), ["id exact"]);
+  assert.deepEqual(
+    (await apart(`s.client = new Other("${"x".repeat(3000)}");\n`)).toSorted(),
+    either,
+  );
+
+  // What is said beside the field counts, wherever the call is.
+  const beside = async (
+    file: string,
+    types: string,
+    service: string,
+    caller: string,
+  ): Promise<{ to: string[]; from: string[]; back: number }> => {
+    const ext = file.slice(file.lastIndexOf("."));
+    const files = (inTypes: string, inCaller: string): Record<string, string> => ({
+      [file]: inTypes,
+      [`s${ext}`]: service,
+      [`run${ext}`]: inCaller,
+    });
+    const plain = caller.replace("§", "");
+    const [to, from, back] = await Promise.all([
+      calledFrom(files(types, caller)),
+      passedTo(files(types.replace("zz", "§zz"), plain)),
+      passedTo(files(types.replace("return zz", "return §zz"), plain), "down"),
+    ]);
+    return { to: to.toSorted(), from, back: back.length };
+  };
+  const guessed = { to: either, from: ["x heuristic"], back: 1 };
+  const kept = { to: ["id heuristic"], from: ["x heuristic"], back: 1 };
+  const told = { to: ["id exact"], from: [], back: 0 };
+  for (const [write, expected] of [
+    ["", told],
+    ["this.client.fetch = other.fetch;", kept],
+    ["Object.assign(this.client, { fetch: other.fetch });", kept],
+    ['Object.defineProperty(this.client, "fetch", { value: other.fetch });', kept],
+    ["Object.assign(this.client, other);", kept],
+    ["cache[key] = other;", { ...told, from: ["x heuristic"], back: 1 }],
+    ["this.client.close = other.close;", told],
+    ["this.client = other;", guessed],
+  ] as const) {
+    const got = await beside(
+      "c.ts",
+      "export class Client { fetch(id: any) { return id; } }\nexport class Other { fetch(zz: any) { return zz; } }\n",
+      `import { Client, Other } from "./c";\nexport class S { client: Client = new Client(); constructor() { const other = new Other(); ${write} } }\n`,
+      'import { S } from "./s";\nfunction run(s: S, §x: any) { const out = s.client.fetch(x); return out; }\n',
+    );
+    assert.deepEqual(got, expected, write);
+  }
+  for (const [write, expected] of [
+    ["pass", told],
+    ["self.client.fetch = Other().fetch", kept],
+    ['setattr(self.client, "fetch", Other().fetch)', kept],
+  ] as const) {
+    const got = await beside(
+      "c.py",
+      "class Client:\n    def fetch(self, id):\n        return id\nclass Other:\n    def fetch(self, zz):\n        return zz\n",
+      `from c import Client, Other\nclass S:\n    client: Client\n    def __init__(self):\n        ${write}\n`,
+      "from s import S\ndef run(s: S, §x):\n    out = s.client.fetch(x)\n    return out\n",
+    );
+    assert.deepEqual(got, expected, write);
+  }
+
+  // A returned value goes back to the caller too.
+  const returning = (param: string): string =>
+    `class Client { fetch(id: any) { return id; } }\nclass Other { fetch(no: any) { return §no; } }\nclass S { client: Client; constructor(${param}) { this.client = client; } run(x: any) { return this.client.fetch(x); } }\n`;
+  for (const [param, count] of [
+    ["client: Client = new Other()", 1],
+    ["{ client = new Other() }: { client?: Client } = {}", 1],
+    ["{ client = new Client() }: { client?: Client } = {}", 1],
+    ["{ client }: { client: Client }", 1],
+    ["[client]: Client[]", 1],
+    ["client: Client = new Client()", 0],
+  ] as const) {
+    assert.equal((await passedTo({ "a.ts": returning(param) }, "down")).length, count, param);
+  }
+
+  // What isn't known to be this field doesn't say of what type it is.
+  const stub = "const stub: any = {}; stub.client = new Client();";
+  await ts(`class B { client = new Other(); }\nclass S extends B { ${run} }\n${stub}`);
+  await ts(`class S { get client() { return new Other(); } ${run} }\n${stub}`);
+  await ts(`class S { client = new Client(); ${run} }\nstub.client = make();`);
+  await ts(`${typed}\nclass T { client: Other; set() { this.client = new Other(); } }`, {
+    to: ["id exact"],
+    from: [],
+  });
+
+  await ts(`${typed}\nclass T extends S { set() { this.client = new Other(); } }`);
+
+  // Two modules may each have a `Client`, and a function may be another file's.
+  const files = (write: string): Record<string, string> => ({
+    "a.ts": "export class Client { fetch(id: any) { return id; } }\n",
+    "b.ts":
+      "export class Client { fetch(no: any) { return §no; } }\nexport function make(): Client {}\n",
+    "s.ts": `import * as a from "./a";\nimport * as b from "./b";\nimport { make } from "./b";\nclass S { client: a.Client = new a.Client(); run(x: any) { return this.client.fetch(x); } }\nconst s = new S();\n${write}\n`,
+  });
+  assert.deepEqual(await passedTo(files(""), "down"), []);
+  for (const write of ["s.client = new b.Client();", "s.client = make();"]) {
+    assert.equal((await passedTo(files(write), "down")).length, 1, write);
+  }
+
+  // `this` and `self` may be something else than the class around them.
+  await ts(
+    `class T { client = new Other(); }\nclass S { client: Client; run(this: T, §x: any) { this.client.fetch(x); } }`,
+    { to: ["zz exact"] },
+  );
+  await ts("class S { client: Client; run(self: any, §x: any) { self.client.fetch(x); } }");
+  const inClass = "class S:\n    api: client\n";
+  for (const code of [
+    `${inClass}    def run(self, §x):\n        self = get()\n        self.api.fetch(x)\n`,
+    `${inClass}    def make(self):\n        def run(self, §x):\n            self.api.fetch(x)\n`,
+    `class P:\n    api: other\n${inClass}    def run(self, cls, §x):\n        cls.api.fetch(x)\n`,
+    `${inClass}    def __init__(self, given):\n        self.api = given or other()\n    def run(self, §x):\n        self.api.fetch(x)\n`,
+    `${inClass}    @staticmethod\n    def run(self, §x):\n        self.api.fetch(x)\n`,
+    `${inClass}    def __init__(self, given):\n        setattr(self, "api", other())\n    def run(self, §x):\n        self.api.fetch(x)\n`,
+  ]) {
+    const isSet = code.includes("setattr");
+    await check("a.py", PY_TYPES, code, isSet ? open : {});
+  }
+
+  const inPython = `${inClass}    def run(self, §x):\n        self.api.fetch(x)\nclass P:\n    pass\n`;
+  await check("a.py", PY_TYPES, `${inPython}p = P()\np.api = other()\n`, sure);
+  await check("a.py", PY_TYPES, `${inPython}s = S()\ns.api = other()\n`);
+  await check("a.py", PY_TYPES, `${inPython}s = S()\nfor s.api in [other()]:\n    pass\n`, open);
+  for (const [given, expected] of [
+    ["any=None", sure],
+    ["any=client()", sure],
+    ["any: client = other()", {}],
+  ] as const) {
+    const init = `    def __init__(self, ${given}):\n        self.api = any\n`;
+    const code = `${inClass}${init}    def run(self, §x):\n        self.api.fetch(x)\n`;
+    await check("a.py", PY_TYPES, code, expected);
+  }
+  for (const read of ["any.api", 'any["api"]', "any[0]"]) {
+    for (const write of ["", `        ${read} = other()\n`]) {
+      const init = `    def __init__(self, any: dict):\n${write}        self.api = ${read}\n`;
+      const code = `${inClass}${init}    def run(self, §x):\n        self.api.fetch(x)\n`;
+      await check("a.py", PY_TYPES, code, write.includes(".api") ? {} : open);
+    }
+  }
+  for (const [set, expected] of [
+    ["a, self.api = any", open],
+    ["pair = (client(), other())\n        a, self.api = pair", open],
+    ["(a, self.api) = any", open],
+    ["self.api, = any", open],
+    ["api, = any; self.api = api", open],
+    ["a, (self.api, b) = any", open],
+    ["a, (api, b) = any; self.api = api", open],
+    ["*a, self.api = 1, client(), other()", open],
+    ["a, *self.api = any", open],
+    ["for a, self.api in any: pass", open],
+    ["a, self.api = make()", open],
+    ["self.api, = client(),", sure],
+    ["a, self.api = other(), client()", sure],
+    ["a, self.api = client(), other()", {}],
+  ] as const) {
+    const init = `    def __init__(self, any: client):\n        ${set}\n`;
+    const code = `${inClass}${init}    def run(self, §x):\n        self.api.fetch(x)\n`;
+    await check("a.py", PY_TYPES, code, expected);
+  }
+  const mixin = "class M:\n    def set(self):\n        self.api = other()\n";
+  await check("a.py", PY_TYPES, `${inPython}${mixin}`, sure);
+  await check("a.py", PY_TYPES, `${inPython}${mixin}class T(M, S):\n    pass\n`);
+
+  const go = (results: string): string =>
+    `type S struct {\n\tother *Other\n\tclient *Client\n}\nfunc open() (${results}) { return nil, nil }\nfunc (s *S) Open() {\n\ts.other, s.client = open()\n}\nfunc (s *S) run(§x int) {\n\ts.client.fetch(x)\n}\n`;
+  const goTypes =
+    "package p\ntype Other struct{}\nfunc (*Other) fetch(zz int) {}\ntype Client struct{}\nfunc (*Client) fetch(id int) {}\n";
+  await check("a.go", goTypes, go("*Other, *Client"), sure);
+  const swapped = go("*Client, *Other").replace("s.other, s.client", "s.client, s.other");
+  await check("a.go", goTypes, swapped, sure);
+  const tagged = go("*Other, *Client").replace("client *Client", 'client *Client `json:"client"`');
+  await check("a.go", goTypes, tagged, sure);
+  // This doesn't compile, so it isn't clear which is wrong.
+  await check("a.go", goTypes, go("*Client, *Other"));
+
+  // Two classes of one name have fields of their own.
+  const two = `function a() { class S { client: Client; } }\nfunction b() {\n  class S { client = new Other(); ${run} }\n}`;
+  await ts(two, { to: ["zz exact"] });
+  const both = `${two}\nfunction c(s: S, §x: any) { s.client.fetch(x); }`.replace(
+    "run(§x",
+    "run(x",
+  );
+  await ts(both, { from: ["x heuristic", "x heuristic"] });
+  await ts(
+    `function a() { class S { client: Client; } } function b() { class S { client = new Other(); ${run} } }`,
+  );
+  await ts(
+    "class S { client: Client; static get client() { return make(); } static run(§x: any) { this.client.fetch(x); } }",
+  );
+  await ts(
+    "class S { client: Client; static client = make(); static run(§x: any) { this.client.fetch(x); } }",
+  );
+});
+
+void test("a Go import says which package's type is meant", async () => {
+  const pkg = (name: string, param: string): string =>
+    `package ${name}\ntype Client struct{}\nfunc (*Client) Fetch(${param} int) {}\nfunc New() (*Client, error) { return nil, nil }\n`;
+  const either = ["id heuristic", "no heuristic"];
+  const run = async (
+    path: string,
+    { files = {}, body = "" }: { files?: Record<string, string>; body?: string } = {},
+  ): Promise<string[]> =>
+    (
+      await calledFrom({
+        "go.mod": "module example.com/m\n\ngo 1.22\n",
+        "sdk/sdk.go": pkg("sdk", "id"),
+        "old/old.go": pkg("old", "no"),
+        "p/p.go": `package p\nimport "${path}"\nfunc run(${body ? "" : "c *sdk.Client, "}§x int) {\n${body}\tc.Fetch(x)\n}\n`,
+        ...files,
+      })
+    ).toSorted();
+  assert.deepEqual(await run("example.com/m/sdk"), ["id exact"]);
+  assert.deepEqual(await run("example.com/m/sdk", { body: "\tc, err := sdk.New()\n" }), [
+    "id exact",
+  ]);
+  assert.deepEqual(
+    await run("example.com/m/sdk", { body: "\tsdk := open()\n\tc := sdk.New()\n" }),
+    either,
+  );
+  const renamed =
+    'package p\nimport api "example.com/m/sdk"\nfunc run(c *api.Client, §x int) {\n\tc.Fetch(x)\n}\n';
+  assert.deepEqual(await run("", { files: { "p/p.go": renamed } }), ["id exact"]);
+  // One from outside isn't the project's, even where a folder is called the same.
+  assert.deepEqual(await run("other.org/sdk"), either);
+  const another = pkg("old", "no").replaceAll("Client", "Other");
+  assert.deepEqual(await run("other.org/sdk", { files: { "old/old.go": another } }), either);
+  // Code may use a published copy of another module of the project.
+  const inner = { "sdk/go.mod": "module in.org/s/sdk\n" };
+  assert.deepEqual(await run("in.org/s/sdk", { files: inner }), ["id heuristic"]);
+  // A `vendor` folder is only for the module it is in.
+  const copy = pkg("sdk", "own");
+  assert.deepEqual(await run("ext.org/sdk", { files: { "vendor/ext.org/sdk/a.go": copy } }), [
+    "own exact",
+  ]);
+  const tools = { "tools/go.mod": "module t\n", "tools/vendor/ext.org/sdk/a.go": copy };
+  assert.deepEqual(await run("ext.org/sdk", { files: tools }), [...either, "own heuristic"]);
+  // A package may have another name than its folder, which the path of a second import has.
+  const versioned = {
+    "sdk/sdk.go": pkg("other", "zz"),
+    "v1/a.go": pkg("sdk", "id"),
+    "sdk/options/a.go": pkg("options", "no"),
+  };
+  const twoImports = 'example.com/m/v1"\nimport "example.com/m/sdk/options';
+  assert.deepEqual(await run(twoImports, { files: versioned }), ["id exact"]);
+  const user = `package p\nimport "${twoImports}"\nfunc run(c *sdk.Client, x int) {\n\tc.Fetch(x)\n}\n`;
+  const callersOf = (path: keyof typeof versioned, param: string): Promise<string[]> =>
+    passedTo({
+      "go.mod": "module example.com/m\n",
+      ...versioned,
+      [path]: versioned[path].replace(`(${param}`, `(§${param}`),
+      "p/p.go": user,
+    });
+  assert.deepEqual(await callersOf("v1/a.go", "id"), ["x exact"]);
+  assert.deepEqual(await callersOf("sdk/options/a.go", "no"), []);
+  const returned = (path: string): Promise<string[]> => {
+    const files: Record<string, string> = {
+      "go.mod": "module example.com/m\n",
+      "sdk/sdk.go":
+        "package sdk\ntype Client struct{}\nfunc (*Client) Fetch(id int) int { return id }\n",
+      "old/old.go":
+        "package old\ntype Client struct{}\nfunc (*Client) Fetch(no int) int { return no }\n",
+      "p/p.go":
+        'package p\nimport "example.com/m/sdk"\nfunc run(c *sdk.Client, x int) int {\n\treturn c.Fetch(x)\n}\n',
+    };
+    return passedTo({ ...files, [path]: files[path]!.replace("return ", "return §") }, "down");
+  };
+  assert.equal((await returned("sdk/sdk.go")).length, 1);
+  assert.deepEqual(await returned("old/old.go"), []);
+  // Without a `go.mod`, the path doesn't tell.
+  assert.deepEqual(await run("example.com/m/sdk", { files: { "go.mod": "" } }), either);
+});
+
 void test("a value goes before a type of the same name", async () => {
   assert.deepEqual(
     await calledFrom({
@@ -6366,6 +6955,14 @@ void test("a value goes before a type of the same name", async () => {
     }),
     ["id exact"],
   );
+});
+
+void test("a variable of the same statement is assigned before the next one", async () => {
+  const run = (body: string): Promise<string[]> =>
+    calledFrom({ "a.ts": `${TS_TYPES}function run(§x: any) { ${body}; b.fetch(x); }` });
+  assert.deepEqual(await run("const a = new Client(), b = a"), EITHER);
+  const inOne = "function run(§x: any) { const a = new Client(), b = a.fetch(x); }";
+  assert.deepEqual(await calledFrom({ "a.ts": `${TS_TYPES}${inOne}` }), ["id exact"]);
 });
 
 void test("results are counted without the comments between them", async () => {

@@ -8,12 +8,14 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type {
   BlobLinesPayload,
+  BlobPayload,
   CommitView,
   LineMapPayload,
   ReviewThreadPayload,
 } from "@purr/api-types";
 
 import { diffKey, lineMapKey, notesKey, rangeViewKey, reviewKey, sessionKey } from "../queries.ts";
+import { prBlobQuery } from "../queries/blob.ts";
 import { resetGestureTrackingForTests, setGestureActiveForTesting } from "../lib/gesture.ts";
 import { queryClient } from "../queryClient.ts";
 import {
@@ -146,6 +148,22 @@ const cardRow = (threadId: string): string | null => {
     row = row.previousElementSibling;
   }
   return null;
+};
+
+const makeBlob = (path: string, rev: string, lines: string[]): BlobPayload => {
+  const content = `${lines.join("\n")}\n`;
+  return {
+    owner: "octo",
+    repo: "purr",
+    rev,
+    oid: rev,
+    path,
+    content,
+    lines,
+    totalLines: lines.length,
+    size: content.length,
+    binary: false,
+  };
 };
 
 const atReviewed = (line: number): ReviewThreadPayload =>
@@ -530,5 +548,37 @@ describe("Jump to diff lands on the thread's placed row", () => {
     await waitFor(() => expect(reveals).toEqual([{ scroll: "thread" }, { scroll: "file-start" }]));
     expect(useUi.getState().flashLine).toBeNull();
     expect(useUi.getState().focusLine).toBeNull();
+  });
+
+  it("scrolls to a comment in a rendered Markdown file whose only change is hidden whitespace", async () => {
+    const path = "docs/guide.md";
+    const lines = ["# Guide", "", "First paragraph.", "", "Second paragraph."];
+    const thread = makeThread({ id: "T_md", path, side: "RIGHT", line: 5, originalLine: 5 });
+    resetUi({ scope: "head", path, hideWhitespace: true, booted: true });
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({ base: "base-sha", head: "head-sha", headFiles: [makeFile(path)] }),
+    );
+    queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [thread] }));
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    // The diff has no entry for the file: rendered view draws it from its blobs.
+    for (const context of [3, FULL_CONTEXT]) {
+      queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, context, true), {
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: true,
+        files: [],
+      });
+    }
+    for (const rev of ["base-sha", "head-sha"]) {
+      queryClient.setQueryData(
+        prBlobQuery(fixtureRef, "unbound", path, rev).queryKey,
+        makeBlob(path, rev, lines),
+      );
+    }
+    render(<DiffPane panelId={useUi.getState().panels.active} />, { wrapper });
+    const scrolls = recordScrolls();
+    jumpToThread(thread);
+    await waitFor(() => expect(scrolls).toContain("RIGHT:5"));
+    expect(useUi.getState().toast).toBeNull();
   });
 });

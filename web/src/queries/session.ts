@@ -29,6 +29,7 @@ import { queryClient } from "../queryClient.ts";
 import { getClientEpoch } from "./clientEpoch.ts";
 import { SupersededAnswer, adopts } from "../lib/adoption.ts";
 import { adoptMode, modeGen } from "../lib/whitespaceMode.ts";
+import { outdatesArtifactLists, outdatesReviewViews } from "../lib/sessionChange.ts";
 import { handleNewCarryOver, sameCarryOver, toastNewCarryOver } from "../lib/carryOver.ts";
 import { applyPendingReview, usePendingReview } from "../lib/pendingReview.ts";
 import { getUndoIntentToken } from "../lib/undoToken.ts";
@@ -113,27 +114,14 @@ export const sessionQuery = (
           toastNewCarryOver(ref, beforeCarry, next.summary.carryOver);
         }
       }
-      if (
-        prev?.snapshotId !== next.snapshotId ||
-        prev?.mode !== next.mode ||
-        prev?.head !== next.head
-      ) {
+      // The first answer replaces nothing, but a range read begun before it is dropped too.
+      if (prev === undefined || outdatesReviewViews(prev, next)) {
         void queryClient.cancelQueries({ queryKey: rangePrefix(ref) });
         if (prev !== undefined) invalidateReviewViews(ref);
       }
-      // A replaced session (another head or snapshot) is judged afresh by the artifact lists: the
-      // server relates each version to the head it holds now, so a shown list read again names
-      // the new head's "Current commit" instead of the old one's until the next poll. Its last
-      // answer stands in meanwhile (no placeholder, so the reader stays mounted with its scroll).
-      // So is a session whose commit list grew: paging finished under the same snapshot, and the
-      // server judged versions against the incomplete list (`unknown-commit`). A list grows only
-      // when it completes (one drain), whether or not this window saw it loading.
-      if (
-        prev !== undefined &&
-        (prev.snapshotId !== next.snapshotId ||
-          prev.head !== next.head ||
-          prev.commits.length !== next.commits.length)
-      )
+      // The lists' last answers stand in while they are read again (no placeholder, so the
+      // artifact reader stays mounted with its scroll).
+      if (prev !== undefined && outdatesArtifactLists(prev, next))
         void invalidateArtifactLists(ref);
     },
     queryFn: async (ctx?: unknown): Promise<SessionPayload & ContentIncarnation> => {

@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import type {
   BlobPayload,
   DiffFile,
+  DiffLine,
   DiffResponse,
   MarksPayload,
   NotesPayload,
@@ -19,6 +20,7 @@ import { matchExists, readFindSources } from "../lib/findSources.ts";
 import {
   captureContextAnchors,
   queryLineElement,
+  panelAnchors,
   scrollMemory,
   stickyTopEdge,
 } from "../lib/panels.ts";
@@ -1326,6 +1328,198 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
         expect(revealed).toEqual([]);
         cleanup();
       }
+    });
+
+    it("shows the change itself when its hunk is too tall to show both, as with full context", () => {
+      const file = seedChangeAt(78);
+      const [del, add] = file.hunks[0]!.lines;
+      const text = (i: number): string => (i % 2 ? `Paragraph ${(i + 1) / 2}.` : "");
+      const context = (from: number, to: number): DiffLine[] =>
+        Array.from({ length: to - from + 1 }, (_, i) => ({
+          type: "context",
+          oldNumber: from + i,
+          newNumber: from + i,
+          text: text(from + i),
+        }));
+      const lines = [...context(1, 154), del!, add!, ...context(156, 159)];
+      const whole = {
+        ...file,
+        hunks: [{ header: "@@ -1,159 +1,159 @@", oldStart: 1, newStart: 1, lines }],
+      };
+      renderMdPane({ file: whole });
+      expect(revealed).toHaveLength(1);
+      expect(revealed[0]?.text).toContain("Paragraph 78");
+    });
+
+    /** Renders with the head's text still loading; `arrive` delivers it. */
+    const renderLoading = (
+      file: DiffFile,
+    ): { pane: () => Element; arrive: () => Promise<void> } => {
+      const head = prBlobQuery(fixtureRef, SNAPSHOT, MD_PATH, "head-sha").queryKey;
+      const blob = queryClient.getQueryData<BlobPayload>(head)!;
+      queryClient.removeQueries({ queryKey: head });
+      const { container } = renderMdPane({ file });
+      return {
+        pane: () => container.querySelector("[data-diff-root]")!,
+        arrive: async () => {
+          act(() => {
+            queryClient.setQueryData(head, blob);
+          });
+          await screen.findByText(/Paragraph 60/);
+        },
+      };
+    };
+    const neverFetch = (): void => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<() => Promise<Response>>(() => new Promise(() => {})),
+      );
+    };
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
+
+    it("still opens on the change when its text takes longer than any landing waits", async () => {
+      neverFetch();
+      const { arrive } = renderLoading(seedChangeAt(60));
+      const later = performance.now() + 60_000;
+      vi.spyOn(performance, "now").mockReturnValue(later);
+      await act(() => new Promise((done) => setTimeout(done, 60)));
+      await arrive();
+      expect(revealed).toHaveLength(1);
+    });
+
+    it("opens on the change after leaving while the text loaded, unless the reader had scrolled", async () => {
+      neverFetch();
+      for (const scrolled of [false, true]) {
+        scrollMemory.clear();
+        revealed = [];
+        const file = seedChangeAt(60);
+        const first = renderLoading(file);
+        if (scrolled) fireEvent.wheel(first.pane());
+        cleanup();
+        seedChangeAt(60);
+        renderMdPane({ file });
+        expect(revealed).toHaveLength(scrolled ? 0 : 1);
+        cleanup();
+      }
+    });
+
+    it("opens on the change when the same pane comes back to a file it left loading", async () => {
+      neverFetch();
+      const elsewhere = seedChangeAt(1);
+      const file = seedChangeAt(60);
+      const head = prBlobQuery(fixtureRef, SNAPSHOT, MD_PATH, "head-sha").queryKey;
+      const blob = queryClient.getQueryData<BlobPayload>(head)!;
+      const { context, hideWhitespace } = useUi.getState();
+      const other = "src/other.ts";
+      queryClient.setQueryData<DiffResponse>(
+        diffKey(fixtureRef, SNAPSHOT, "head", other, context, hideWhitespace),
+        {
+          revs: { left: "base-sha", right: "head-sha" },
+          files: [{ ...elsewhere, path: other, oldPath: other, displayPath: other }],
+          whitespaceOnly: false,
+        },
+      );
+      queryClient.removeQueries({ queryKey: head });
+      // Chunks mount as they near the pane, as in a browser: here, only those asked for by line.
+      vi.stubGlobal(
+        "IntersectionObserver",
+        class {
+          observe(): void {}
+          unobserve(): void {}
+          disconnect(): void {}
+        },
+      );
+      const { container } = renderMdPane({ file });
+      const pane = container.querySelector("[data-diff-root]")!;
+      const show = (path: string): void =>
+        act(() =>
+          useUi.setState({
+            path,
+            panels: { active: "main", panels: [{ id: "main", path, dir: null }] },
+          }),
+        );
+      // As a browser does, showing the row moves the pane.
+      vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {
+        pane.scrollTop = 900;
+      });
+      show(other);
+      await waitFor(() => expect(container.querySelector("table[data-md-rendered]")).toBeNull());
+      act(() => {
+        queryClient.setQueryData(head, blob);
+      });
+      // The pane is scrolled in the other file, and remembers the line it is at.
+      pane.scrollTop = 300;
+      fireEvent.scroll(pane);
+      await waitFor(() =>
+        expect(panelAnchors.get(`${fixtureRef.locator}|main`)?.anchors[0]?.key).toMatch(/:1$/),
+      );
+      show(MD_PATH);
+      await waitFor(() =>
+        expect(container.querySelector("table[data-md-rendered]")).not.toBeNull(),
+      );
+      await waitFor(() => expect(pane.scrollTop).toBe(900));
+    });
+
+    it("gives way to a scroll made before the diff itself arrived", async () => {
+      neverFetch();
+      for (const scrolled of [false, true]) {
+        scrollMemory.clear();
+        queryClient.clear();
+        revealed = [];
+        const file = seedChangeAt(60);
+        const { context, hideWhitespace } = useUi.getState();
+        const key = diffKey(fixtureRef, SNAPSHOT, "head", MD_PATH, context, hideWhitespace);
+        const { container } = renderWithData(<DiffPane />, {
+          client: queryClient,
+          session: makeSession({
+            base: "base-sha",
+            head: "head-sha",
+            headFiles: [makeFile(MD_PATH, { additions: 4, deletions: 3 })],
+          }),
+          marks: defaultMdMarks,
+        });
+        expect(container.querySelector("table")).toBeNull();
+        if (scrolled) fireEvent.wheel(container.querySelector("[data-diff-root]")!);
+        act(() => {
+          queryClient.setQueryData<DiffResponse>(key, {
+            revs: { left: "base-sha", right: "head-sha" },
+            files: [file],
+            whitespaceOnly: false,
+          });
+        });
+        await screen.findByText(/Paragraph 60/);
+        expect(revealed).toHaveLength(scrolled ? 0 : 1);
+        cleanup();
+      }
+    });
+
+    it("waits for the new scope's own diff, not the last one it shows meanwhile", async () => {
+      neverFetch();
+      const at60 = seedChangeAt(60);
+      renderMdPane({ file: seedChangeAt(4) });
+      expect(revealed).toEqual([]);
+      act(() => useUi.setState({ scope: "base..head" }));
+      await act(() => new Promise((done) => setTimeout(done, 60)));
+      expect(revealed).toEqual([]);
+      act(() => {
+        seedChangeAt(60);
+        queryClient.setQueryData(
+          diffKey(
+            fixtureRef,
+            SNAPSHOT,
+            "base..head",
+            MD_PATH,
+            useUi.getState().context,
+            useUi.getState().hideWhitespace,
+          ),
+          { revs: { left: "base-sha", right: "head-sha" }, files: [at60], whitespaceOnly: false },
+        );
+      });
+      await waitFor(() => expect(revealed).toHaveLength(1));
+      expect(revealed[0]?.text).toContain("Paragraph 60");
     });
 
     it("leaves a focused line's own landing alone", () => {

@@ -9145,6 +9145,16 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
 });
 
 /**
+ * Whether a file with no entry in its diff is still drawn as rows: a Markdown file whose only
+ * changes are hidden whitespace, which rendered view draws from its blobs.
+ */
+const drawsHiddenMarkdown = (
+  path: string | null,
+  whitespaceOnly: boolean,
+  mode: RenderedDiffViewMode,
+): boolean => whitespaceOnly && mode === "rendered" && isMarkdownFilename(path);
+
+/**
  * One file's diff body: the empty/binary/whitespace states plus the actual
  * unified/split diff table — everything below a file's header. Reused by the
  * single-file pane and by every folder-view section, so threads, composers,
@@ -9648,7 +9658,7 @@ export const FileDiffBody = memo(function FileDiffBody({
         deletions: 0,
         whitespace: "hidden",
       };
-      if (markdownMode === "rendered") {
+      if (drawsHiddenMarkdown(path, whitespaceOnly, markdownMode)) {
         return (
           <BlameGutterContext.Provider value={blameGutter}>
             <FilePathContext.Provider value={path}>
@@ -9786,7 +9796,8 @@ export const FileDiffBody = memo(function FileDiffBody({
  * position on every refresh, which is the worse trade for the common case (a
  * refresh that changes nothing about the file being read).
  */
-import { copyPanelScrollMemory, firstChangeTop, scrollMemory } from "../lib/panels.ts";
+import { copyPanelScrollMemory, scrollMemory } from "../lib/panels.ts";
+import { OpenAtChangeContext, hunkTop, unopened } from "../lib/openAtChange.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 export { copyPanelScrollMemory };
 
@@ -10157,6 +10168,7 @@ interface DiffViewportProps {
   path: string | null;
   dir: string | null;
   hasContent: boolean;
+  /** Whether the pane draws rows for its file, so a line reveal has somewhere to look. */
   hasFileRows: boolean;
   isPlaceholderData: boolean;
   findDoc: string | null;
@@ -10284,12 +10296,14 @@ const DiffViewport = ({
   const prefsChange = displayPrefsChange(prevPrefsRef.current, prefs);
   const focusSectionPath = dir === null ? null : path;
 
-  const cancelOpeningRef = useRef<(() => void) | null>(null);
-  const stopOpening = useCallback((): void => {
-    cancelOpeningRef.current?.();
-    cancelOpeningRef.current = null;
-  }, []);
-  useEffect(() => stopOpening, [stopOpening]);
+  const documentSlot = `${memoryKey}|${navKey}`;
+  /** The document this pane is still to open on its first change. */
+  const [opening, setOpening] = useState<string | null>(null);
+  /** The document the reader has scrolled in, which may be before its diff arrived. */
+  const scrolledInRef = useRef<string | null>(null);
+  const stopOpening = (): void => {
+    if (unopened.delete(documentSlot)) setOpening(null);
+  };
 
   const focusedLine = useUi((state) => (active ? state.focusLine : null));
   const reader = useReaderPlace({
@@ -10302,6 +10316,7 @@ const DiffViewport = ({
     hasContent,
     documentKey: navKey,
     onGesture: () => {
+      scrolledInRef.current = documentSlot;
       stopOpening();
       peekFindController(pane)?.gesture();
     },
@@ -10367,37 +10382,47 @@ const DiffViewport = ({
     if (was && !isPlaceholderData) reader.dataArrived();
   }, [isPlaceholderData]);
 
-  /**
-   * Opens a rendered Markdown file on its first change. It shows the whole document, where the
-   * raw diff starts at the first hunk; a change already in view leaves it at the top. Anything
-   * that takes the reader somewhere (a jump, a focused line, their own scroll) comes first.
-   */
-  const openAtFirstChange = (): void => {
+  /** Leaves a rendered Markdown file to open on its first change, once that is drawn. */
+  const awaitOpening = (): void => {
     if (dir !== null || !hasContent || path === null || !isMarkdownFilename(path)) return;
     if (useUi.getState().markdownDiffMode !== "rendered") return;
-    const taken = (): boolean => {
-      const ui = useUi.getState();
-      return (
-        ui.revealRequest?.panelId === pane ||
-        restorePending() ||
-        (active && ui.focusLine !== null) ||
-        (container.current?.scrollTop ?? 0) !== 0
-      );
-    };
-    cancelOpeningRef.current = whenPresent(
-      () => (taken() ? "taken" : container.current && firstChangeTop(container.current)),
-      LANDING_DEADLINE_MS,
-      (found) => {
-        const scroller = container.current;
-        if (found === null || typeof found === "string" || !scroller) return;
-        const shown = found.change.getBoundingClientRect();
-        if (shown.bottom <= scroller.getBoundingClientRect().bottom) return;
-        reader.release();
-        placeKeeper.revealInPane(found.top, { block: "start" });
-        reader.onScroll(scroller.scrollTop);
-      },
-    );
+    if (scrolledInRef.current === documentSlot) return;
+    unopened.add(documentSlot);
+    setOpening(documentSlot);
   };
+
+  /**
+   * Anything that took the reader somewhere meanwhile (a jump, a focused line, find) comes first,
+   * and a change already in view leaves the document at its top.
+   */
+  const openAtChange = useCallback(
+    (change: HTMLElement | null): void => {
+      if (!unopened.delete(documentSlot)) return;
+      setOpening(null);
+      const scroller = container.current;
+      const ui = useUi.getState();
+      if (
+        !scroller ||
+        change === null ||
+        ui.revealRequest?.panelId === pane ||
+        ui.restoreIntent?.panelId === pane ||
+        (active && ui.focusLine !== null) ||
+        scroller.scrollTop !== 0
+      ) {
+        return;
+      }
+      const shown = scroller.getBoundingClientRect();
+      const { bottom } = change.getBoundingClientRect();
+      if (bottom <= shown.bottom) return;
+      // With enough context one hunk is most of the document: its top is no use then.
+      const top = hunkTop(change);
+      const fits = bottom - top.getBoundingClientRect().top <= shown.height;
+      reader.release();
+      placeKeeper.revealInPane(fits ? top : change, { block: "start" });
+      reader.onScroll(scroller.scrollTop);
+    },
+    [documentSlot, pane, active, reader, placeKeeper],
+  );
 
   const [scrollKey, setScrollKey] = useState(contentKey);
   useEffect(() => {
@@ -10412,10 +10437,13 @@ const DiffViewport = ({
     }
     prevPrefsRef.current = prefs;
 
-    stopOpening();
+    if (prevNav !== navKey) scrolledInRef.current = null;
+    // Kept, it would let the view open the file on return while the pane still has the scroll
+    // of the file it came from.
+    setOpening(null);
     if (restorePending()) return;
     if (container.current) {
-      const remembered = scrollMemory.get(scrollSlot);
+      const remembered = unopened.has(documentSlot) ? undefined : scrollMemory.get(scrollSlot);
       placeKeeper.scrollPaneTo(remembered ?? 0);
       const currentFocus = active ? useUi.getState().focusLine : null;
       if (currentFocus) {
@@ -10425,7 +10453,7 @@ const DiffViewport = ({
         }
       }
       reader.onScroll(container.current.scrollTop);
-      if (remembered === undefined) openAtFirstChange();
+      if (remembered === undefined) awaitOpening();
       noteRestored();
     }
   }, [scrollKey, contentKey, scrollSlot, navKey, prefs, noteRestored]);
@@ -10449,7 +10477,7 @@ const DiffViewport = ({
     if (restored.current || !hasContent || !container.current) return;
     restored.current = true;
     if (restorePending()) return;
-    const remembered = scrollMemory.get(scrollSlot);
+    const remembered = unopened.has(documentSlot) ? undefined : scrollMemory.get(scrollSlot);
     if (remembered !== undefined) {
       placeKeeper.scrollPaneTo(remembered);
     }
@@ -10461,7 +10489,7 @@ const DiffViewport = ({
       }
     }
     reader.onScroll(container.current.scrollTop);
-    if (remembered === undefined) openAtFirstChange();
+    if (remembered === undefined) awaitOpening();
     noteRestored();
   }, [hasContent, scrollSlot, active, noteRestored]);
 
@@ -10625,7 +10653,13 @@ const DiffViewport = ({
                       <PrefetchContext.Provider value={prefetchFiles}>
                         <SessionContext.Provider value={sessionContextValue}>
                           <ReviewContext.Provider value={reviewData}>
-                            <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
+                            <OpenAtChangeContext.Provider
+                              value={
+                                opening === documentSlot && !isPlaceholderData ? openAtChange : null
+                              }
+                            >
+                              <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
+                            </OpenAtChangeContext.Provider>
                           </ReviewContext.Provider>
                         </SessionContext.Provider>
                       </PrefetchContext.Provider>
@@ -10727,6 +10761,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const file =
     diff.data?.files?.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
+  const markdownMode = useUi((state) => state.markdownDiffMode);
   const viewedKey = dir === null ? path : `dir:${dir}`;
   const hasContent = dir !== null || file !== null || gate.collapsed;
 
@@ -10785,7 +10820,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       path={path}
       dir={dir}
       hasContent={hasContent}
-      hasFileRows={Boolean(file)}
+      hasFileRows={
+        file !== null || drawsHiddenMarkdown(path, diff.data?.whitespaceOnly ?? false, markdownMode)
+      }
       isPlaceholderData={diff.isPlaceholderData}
       findDoc={findDoc}
       findReady={findReady}

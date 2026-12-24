@@ -45,12 +45,14 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
   "components/BlobPane.tsx": { writes: 1, scrolls: "the blob view" },
   "components/SessionsMenu.tsx": { writes: 1, scrolls: "the sessions menu" },
   "components/ChangedSymbolsMenu.tsx": {
-    writes: 1,
-    scrolls: "the changed-symbols menu list, to keep the arrow-key row visible",
+    writes: 2,
+    scrolls:
+      "the changed-symbols menu list, to keep the arrow-key row visible and start a new filter at the top",
   },
   "components/PrSelector.tsx": {
-    writes: 1,
-    scrolls: "the PR finder / command palette listbox, to keep the arrow-key row visible",
+    writes: 2,
+    scrolls:
+      "the PR finder / command palette listbox, to keep the arrow-key row visible and start a new search at the top",
   },
   "lib/widthHold.ts": {
     writes: 1,

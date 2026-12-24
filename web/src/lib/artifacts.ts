@@ -65,6 +65,59 @@ export const shownVersion = (
 ): ArtifactVersionRef =>
   which === "newest" ? artifact.newest : (artifact.selected ?? artifact.newest);
 
+/**
+ * The panel's one record of what the reader has open. Which version shows is derived from the
+ * row as it stands (`openArtifactOf`); only what the list can no longer say once the artifact is
+ * deleted is kept beside its key.
+ */
+export interface ArtifactSelection {
+  readonly key: string;
+  /** The version and format to describe it by once no list has its row. */
+  readonly lastKnown: { readonly version: ArtifactVersionRef; readonly format: ArtifactFormat };
+  /** The scope "View latest version" was picked in, the only one it holds for; null for none. */
+  readonly newestIn: string | null;
+}
+
+/** `row` opened: at the scope's own version, or its newest when asked for in `newestIn`. */
+export const selectionOf = (
+  row: ArtifactSummary,
+  newestIn: string | null = null,
+): ArtifactSelection => ({
+  key: row.key,
+  lastKnown: {
+    version: shownVersion(row, newestIn === null ? "selected" : "newest"),
+    format: row.format,
+  },
+  newestIn,
+});
+
+/** The open artifact as the list stands, resolved once for the switcher and the reader. */
+export interface OpenArtifact {
+  readonly key: string;
+  /** Its row; undefined once the list no longer has it (deleted, or a list cut short). */
+  readonly row: ArtifactSummary | undefined;
+  readonly which: ArtifactWhich;
+  /** The version the row names now, or the last known one without a row. */
+  readonly version: ArtifactVersionRef;
+  readonly format: ArtifactFormat;
+}
+
+export const openArtifactOf = (
+  selection: ArtifactSelection,
+  artifacts: readonly ArtifactSummary[],
+  scope: string,
+): OpenArtifact => {
+  const row = artifacts.find((artifact) => artifact.key === selection.key);
+  const which = selection.newestIn === scope ? "newest" : "selected";
+  return {
+    key: selection.key,
+    row,
+    which,
+    version: row === undefined ? selection.lastKnown.version : shownVersion(row, which),
+    format: (row ?? selection.lastKnown).format,
+  };
+};
+
 /** The row's title, as GitHub names the artifact. */
 export const artifactTitle = (artifact: ArtifactSummary): string => shownVersion(artifact).title;
 

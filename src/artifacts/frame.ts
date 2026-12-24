@@ -78,6 +78,11 @@ export const ARTIFACT_FRAME_HEADERS: Readonly<Record<string, string>> = Object.f
  * `SVGAnimatedString`, which `postMessage` can't clone: its `baseVal` (else its `href` or
  * `xlink:href` attribute) is resolved against the document's base and posted as a string.
  *
+ * A page that re-inserts its scripts runs the helper again in the same document, whose listeners
+ * then all see each event. The first to see one marks it (`once`), and the others leave it, so a
+ * press is still posted once: a second Escape would close the reader behind the Expand sheet. The
+ * mark is on the event, not the page: `document.open()` drops the listeners but keeps the globals.
+ *
  * An empty href names the frame's own document (its token URL): the click is cancelled and
  * nothing is posted. A fragment-only href (`#part`, after stripping what the URL parser strips: C0
  * controls and space, never NBSP) is a same-document scroll, which loads nothing,
@@ -131,7 +136,10 @@ export const FRAME_HELPER_SCRIPT =
   'if (trimmed.startsWith("#")) return undefined;' +
   'try { return new URL(trimmed, document.baseURI).href; } catch { return ""; }' +
   "};" +
+  'const seen = Symbol.for("purr-artifact-seen");' +
+  "const once = (event) => !event[seen] && (event[seen] = true);" +
   'addEventListener("click", (event) => {' +
+  "if (!once(event)) return;" +
   "for (const node of event.composedPath()) {" +
   "const href = hrefOf(node);" +
   "if (href === null) continue;" +
@@ -142,7 +150,7 @@ export const FRAME_HELPER_SCRIPT =
   "}" +
   "}, true);" +
   'addEventListener("keydown", (event) => {' +
-  'if (event.key === "Escape") parent.postMessage({ type: "purr-artifact-escape" }, "*");' +
+  'if (event.key === "Escape" && once(event)) parent.postMessage({ type: "purr-artifact-escape" }, "*");' +
   "}, true);" +
   'const dark = matchMedia("(prefers-color-scheme: dark)");' +
   "let last = null;" +
