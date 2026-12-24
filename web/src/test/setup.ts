@@ -175,3 +175,9 @@ if (typeof globalThis.location === "undefined") {
 if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView === "undefined") {
   Element.prototype.scrollIntoView = () => {};
 }
+
+// Nor do its ranges have boxes: find in the conversation reads them for the outlines it draws.
+if (typeof Range !== "undefined" && typeof Range.prototype.getClientRects === "undefined") {
+  Range.prototype.getClientRects = () => document.createElement("div").getClientRects();
+  Range.prototype.getBoundingClientRect = () => new DOMRect();
+}
