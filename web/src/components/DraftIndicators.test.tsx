@@ -1042,4 +1042,106 @@ describe("text typed on one revision of a file and opened on another", () => {
     act(() => openNoteForm("RIGHT", 8));
     expect(name().value).toBe("half typed, and more");
   });
+
+  describe("Add note", () => {
+    const path = "src/widget.ts";
+    /** Line 8 as it reads at `head`; `blob` null when the diff doesn't name one. */
+    const show = (blob: string | null, head: string): void => {
+      const diff = makeDiffPayload(path);
+      queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, false), {
+        ...diff,
+        revs: { left: "base-sha", right: head },
+        files: diff.files.map((file) => ({
+          ...file,
+          ...(blob === null ? {} : { newBlob: blob }),
+          hunks: file.hunks.map((hunk) => ({
+            ...hunk,
+            lines: hunk.lines.map((line) => ({ ...line, text: `${line.text} // ${blob} ${head}` })),
+          })),
+        })),
+      });
+    };
+    const seedHead = (blob: string, head: string): void =>
+      void seedSession(
+        queryClient,
+        fixtureRef,
+        makeSession({ head, headFiles: [makeFile(path, { blob })] }),
+      );
+    const swapped = (text: string): Promise<void> =>
+      waitFor(() =>
+        expect(document.querySelector(".diff-table")!.textContent).toContain(`// ${text}`),
+      );
+    const name = (): HTMLInputElement => screen.getByPlaceholderText("Name (required)");
+    const add = (): HTMLButtonElement => screen.getByRole("button", { name: "Add note" });
+    const typeNote = (blob: string | null): void => {
+      seedPrWorkspace();
+      seedHead("blob-1", "head-sha");
+      show(blob, "head-sha");
+      render(
+        <QueryClientProvider client={queryClient}>
+          <DiffPane />
+        </QueryClientProvider>,
+      );
+      act(() => openNoteForm("RIGHT", 8));
+      fireEvent.change(name(), { target: { value: "half typed" } });
+    };
+    let posts: unknown[];
+
+    beforeEach(() => {
+      posts = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (!url.includes("/notes") || typeof init?.body !== "string") {
+            return new Response("{}", { status: 404 });
+          }
+          posts.push(JSON.parse(init.body));
+          return new Response(JSON.stringify(emptyNotes), {
+            headers: { "content-type": "application/json" },
+          });
+        }),
+      );
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    const saved = { blobSha: "blob-1", line: 8, side: "RIGHT", name: "half typed" };
+
+    it.each([
+      ["its blob is unchanged", "blob-1", "blob-1", "head-sha"],
+      ["its file has another blob since", "blob-1", "blob-2", "head-2"],
+      ["its blob is unknown and its revision unchanged", null, null, "head-sha"],
+    ])("saves on the content the form was opened on when %s", async (_name, opened, now, head) => {
+      typeNote(opened);
+      if (now !== opened) {
+        act(() => {
+          seedHead("blob-2", head);
+          show(now, head);
+        });
+        await swapped(`${now} ${head}`);
+      }
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(add());
+      await waitFor(() => expect(useUi.getState().noteForm).toBeNull());
+      expect(posts).toEqual([saved]);
+      expect(useUi.getState().unfinishedNotes).toEqual({});
+    });
+
+    it.each([
+      ["the rows are at another revision", true],
+      ["only the session is, its rows not refetched yet", false],
+    ])("saves nothing when the blob was unknown and %s", async (_name, rowsToo) => {
+      typeNote(null);
+      act(() => {
+        seedHead("blob-2", "head-2");
+        if (rowsToo) show("blob-2", "head-2");
+      });
+      if (rowsToo) await swapped("blob-2 head-2");
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("This file changed while you were writing");
+      expect(add().disabled).toBe(true);
+      await act(async () => void fireEvent.keyDown(name(), { key: "Enter" }));
+      expect(posts).toEqual([]);
+      expect(name().value).toBe("half typed");
+    });
+  });
 });

@@ -4872,7 +4872,21 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const rowRevs = useContext(RowRevsContext);
   const rowCommit =
     target.side === "LEFT" ? (rowRevs?.leftCommit ?? rowRevs?.left) : rowRevs?.right;
-  const content = target.content ?? targetBlob ?? `commit:${rowCommit ?? ""}`;
+  const rowContent = `commit:${rowCommit ?? ""}`;
+  const content = target.content ?? targetBlob ?? rowContent;
+  // The note goes on the content the form was opened on, also once the row reads another: it is
+  // then listed like any note of an earlier revision. Opened with the blob unknown, it can only be
+  // saved while its rows, and the session its blob is looked up in, are still at that revision.
+  const session = useConsumerSession();
+  const activeScope = useUi((state) => state.scope);
+  const noteBlob = content.startsWith("commit:") ? targetBlob : content;
+  const fileChanged =
+    content.startsWith("commit:") &&
+    (content !== rowContent ||
+      (noteBlob === undefined &&
+        rowRevs !== null &&
+        session !== undefined &&
+        scopeRevs(session, sliceScope ?? activeScope).head !== rowRevs.right));
   const { side, line } = target;
   useEffect(() => {
     useUi.setState(({ noteForm: open }) =>
@@ -4920,9 +4934,10 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
       closeNoteForm();
       return;
     }
+    if (fileChanged) return;
     void createNote(target.side, target.line, text, body.trim() || undefined, {
       path: targetPath,
-      ...(targetBlob !== undefined ? { blobSha: targetBlob } : {}),
+      ...(noteBlob !== undefined ? { blobSha: noteBlob } : {}),
       ...(sliceScope !== undefined ? { scope: sliceScope } : {}),
       onSaved: unfinished.dropSent(),
     });
@@ -4960,9 +4975,20 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
         onChange={(event) => unfinished.save({ name, body: event.target.value })}
         onKeyDown={onKeyDown}
       />
+      {fileChanged && (
+        <div className={composerErrorClass} role="alert">
+          This file changed while you were writing, so the note can't be added to this line. Copy
+          your text before you cancel.
+        </div>
+      )}
       <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
         <Button onClick={dismiss}>Cancel</Button>
-        <Button variant="primary" disabled={busy} aria-busy={busy || undefined} onClick={save}>
+        <Button
+          variant="primary"
+          disabled={busy || fileChanged}
+          aria-busy={busy || undefined}
+          onClick={save}
+        >
           <ButtonProgress busy={busy} idleLabel="Add note" busyLabel="Adding…" />
         </Button>
       </HStack>
