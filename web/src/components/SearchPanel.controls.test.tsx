@@ -287,6 +287,22 @@ describe("the files to include and exclude", () => {
     },
   );
 
+  it("a malformed one isn't marked while the reason shown is the query's", async () => {
+    openSearch();
+    renderPanel();
+    fireEvent.click(filesButton());
+    type(field("include")!, "{a,b");
+    await searchFor("/(widget/");
+    expect(screen.getByRole("status").textContent).toMatch(/^Invalid regex: /);
+    expect(field("include")!.getAttribute("aria-invalid")).toBe("false");
+    expect(field("include")!.hasAttribute("aria-describedby")).toBe(false);
+
+    await searchFor("widget");
+    expect(screen.getByRole("status").textContent).toBe("Invalid pattern {a,b: { is never closed");
+    expect(field("include")!.getAttribute("aria-invalid")).toBe("true");
+    expect(asked).toEqual([]);
+  });
+
   it("a malformed one says why before anything is searched for, in a region already there", async () => {
     openSearch();
     renderPanel();

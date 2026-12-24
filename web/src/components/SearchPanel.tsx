@@ -1073,7 +1073,8 @@ const OpenSearchPanel = ({
           <SearchFileFilters
             include={include}
             exclude={exclude}
-            invalid={badInclude ? "include" : badExclude ? "exclude" : null}
+            // The reason shown is the query's while that is refused.
+            invalid={badQuery ? null : badInclude ? "include" : badExclude ? "exclude" : null}
             reasonId={reasonId}
             onType={(change) => {
               setTyping(true);
