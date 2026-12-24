@@ -405,14 +405,13 @@ const RENAME_PART_TYPES: ReadonlySet<string> = new Set([
   "qualified_name",
 ]);
 
-/** Functions that give their first argument members: JavaScript's `Object.assign`, Python's `setattr`. */
+/** Functions that give their first argument the members of the objects after it. */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static function name set
-const MEMBER_SETTING_CALLS: ReadonlySet<string> = new Set([
-  "assign",
-  "defineProperties",
-  "defineProperty",
-  "setattr",
-]);
+const MEMBER_COPYING_CALLS: ReadonlySet<string> = new Set(["assign", "defineProperties"]);
+
+/** Functions that give their first argument the member that the second one names. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static function name set
+const MEMBER_NAMING_CALLS: ReadonlySet<string> = new Set(["defineProperty", "setattr"]);
 
 /** Where a class names the types it extends or implements. */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
@@ -7275,16 +7274,21 @@ const nameInQuotes = (node: OutlineSyntaxNode | null | undefined): string | unde
  */
 const membersSetByCall = (node: OutlineSyntaxNode): (string | undefined)[] => {
   const parts = CALL_NODE_TYPES.has(node.type) ? extractCalleeParts(node) : null;
-  if (!parts || !MEMBER_SETTING_CALLS.has(parts.calleeName)) return [];
-  const [, ...given] = passedArguments(parts).map((a) => unwrapExpr(a.node));
-  if (given[0]?.type !== "object") return [nameInQuotes(given[0])];
-  return given.flatMap((o) =>
+  const isNaming = parts !== null && MEMBER_NAMING_CALLS.has(parts.calleeName);
+  if (!parts || (!isNaming && !MEMBER_COPYING_CALLS.has(parts.calleeName))) return [];
+  const [target, ...given] = passedArguments(parts).map((a) => a.node);
+  // `Object.assign(...all)` doesn't say what it is given, but `location.assign(url)` changes nothing.
+  if (target && spreadOf(target)) return [undefined];
+  if (isNaming) return [nameInQuotes(unwrapExpr(given[0] ?? null))];
+  return given.map(unwrapExpr).flatMap((o) =>
     o?.type === "object"
-      ? o.namedChildren.map((member) => {
-          const key =
-            member?.childForFieldName("key") ?? member?.childForFieldName("name") ?? member;
-          return key && IDENT_LEAF_TYPES.has(key.type) ? key.text.trim() : nameInQuotes(key);
-        })
+      ? o.namedChildren
+          .filter((c) => c !== null && !isTrivia(c))
+          .map((member) => {
+            const key =
+              member?.childForFieldName("key") ?? member?.childForFieldName("name") ?? member;
+            return key && IDENT_LEAF_TYPES.has(key.type) ? key.text.trim() : nameInQuotes(key);
+          })
       : [undefined],
   );
 };
