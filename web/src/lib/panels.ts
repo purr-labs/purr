@@ -503,6 +503,12 @@ export const queryLineElement = (
 
 export const scrollMemory = new Map<string, number>();
 export const panelAnchors = new Map<string, CapturedContext>();
+/**
+ * Documents a pane showed but hasn't opened on their first change yet (`openAtChange.ts`), as
+ * `<PR>|<panel>|<document>`. The scroll position they have meanwhile is the loading state's, not
+ * a place the reader left.
+ */
+export const unopened = new Set<string>();
 
 export const cleanPanelMemory = (prKeyStr: string): void => {
   for (const k of scrollMemory.keys()) {
@@ -510,6 +516,9 @@ export const cleanPanelMemory = (prKeyStr: string): void => {
   }
   for (const k of panelAnchors.keys()) {
     if (k.startsWith(`${prKeyStr}|`)) panelAnchors.delete(k);
+  }
+  for (const k of unopened) {
+    if (k.startsWith(`${prKeyStr}|`)) unopened.delete(k);
   }
 };
 
@@ -894,6 +903,12 @@ export const copyPanelScrollMemory = (
           scrollMemory.set(`${targetPrefix}${contentKey}`, val);
         }
       }
+    }
+  }
+
+  for (const key of unopened) {
+    if (key.startsWith(sourcePrefix)) {
+      unopened.add(`${targetPrefix}${key.slice(sourcePrefix.length)}`);
     }
   }
 

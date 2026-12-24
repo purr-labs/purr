@@ -12,12 +12,6 @@ export const OpenAtChangeContext = createContext<((change: HTMLElement | null) =
   null,
 );
 
-/**
- * Documents a pane showed but hasn't opened on their change yet. The scroll position they
- * have meanwhile is the loading state's, not a place the reader left.
- */
-export const unopened = new Set<string>();
-
 /** The first of the rows drawn next to `change` that belong to its hunk. */
 export const hunkTop = (change: HTMLElement): HTMLElement => {
   let top = change;

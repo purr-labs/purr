@@ -19,10 +19,12 @@ import { findController } from "../lib/findController.ts";
 import { matchExists, readFindSources } from "../lib/findSources.ts";
 import {
   captureContextAnchors,
+  cleanPanelMemory,
   queryLineElement,
   panelAnchors,
   scrollMemory,
   stickyTopEdge,
+  unopened,
 } from "../lib/panels.ts";
 import { reviewModel } from "../lib/reviewModels.ts";
 import { fileData } from "../navReady.ts";
@@ -37,7 +39,7 @@ import { diffKey, marksKey } from "../queries.ts";
 import { actingKey, adoptActing, installPrScope } from "../queries/acting.ts";
 import { authKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
-import { setOccurrence, setView, useUi } from "../store.ts";
+import { openSplitPanel, setOccurrence, setView, useUi } from "../store.ts";
 import { useTheme } from "../theme.ts";
 import {
   emptyMarks,
@@ -1349,6 +1351,116 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       renderMdPane({ file: whole });
       expect(revealed).toHaveLength(1);
       expect(revealed[0]?.text).toContain("Paragraph 78");
+    });
+
+    it("counts the room the sticky headers take when it decides whether the hunk fits", () => {
+      // Its chunk's rows down to paragraph 70 are 560px: they fit the pane, but not under 64px
+      // of headers.
+      const real = window.getComputedStyle.bind(window);
+      vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) =>
+        Object.assign(real(el, pseudo), el.closest("tr") ? { scrollMarginTop: "64px" } : {}),
+      );
+      const file = seedChangeAt(70);
+      const [del, add] = file.hunks[0]!.lines;
+      const lines = Array.from({ length: 159 }, (_, i): DiffLine[] =>
+        i + 1 === 139
+          ? [del!, add!]
+          : [
+              {
+                type: "context",
+                oldNumber: i + 1,
+                newNumber: i + 1,
+                text: i % 2 ? "" : `Paragraph ${i / 2 + 1}.`,
+              },
+            ],
+      ).flat();
+      const hunks = [{ header: "@@ -1,159 +1,159 @@", oldStart: 1, newStart: 1, lines }];
+      renderMdPane({ file: { ...file, hunks } });
+      expect(revealed).toHaveLength(1);
+      expect(revealed[0]?.text).toContain("Paragraph 70");
+    });
+
+    it("stays at the top for a jump there, however late the text or the diff arrives", async () => {
+      neverFetch();
+      for (const late of ["text", "diff"] as const) {
+        queryClient.clear();
+        scrollMemory.clear();
+        revealed = [];
+        const file = seedChangeAt(60);
+        const { context, hideWhitespace } = useUi.getState();
+        const key =
+          late === "text"
+            ? prBlobQuery(fixtureRef, SNAPSHOT, MD_PATH, "head-sha").queryKey
+            : diffKey(fixtureRef, SNAPSHOT, "head", MD_PATH, context, hideWhitespace);
+        const response: DiffResponse = {
+          revs: { left: "base-sha", right: "head-sha" },
+          files: [file],
+          whitespaceOnly: false,
+        };
+        const data = late === "text" ? queryClient.getQueryData(key) : response;
+        if (late === "text") {
+          queryClient.setQueryData(
+            diffKey(fixtureRef, SNAPSHOT, "head", MD_PATH, context, hideWhitespace),
+            response,
+          );
+        }
+        queryClient.removeQueries({ queryKey: key });
+        renderWithData(<DiffPane />, {
+          client: queryClient,
+          session: makeSession({
+            base: "base-sha",
+            head: "head-sha",
+            headFiles: [makeFile(MD_PATH, { additions: 4, deletions: 3 })],
+          }),
+          marks: defaultMdMarks,
+        });
+        act(() =>
+          useUi.setState({
+            revealRequest: {
+              prTab: fixtureRef.locator,
+              panelId: "main",
+              path: MD_PATH,
+              scroll: "file-start",
+              token: {},
+              id: {},
+            },
+          }),
+        );
+        act(() => useUi.setState({ revealRequest: null }));
+        act(() => {
+          queryClient.setQueryData(key, data);
+        });
+        await screen.findByText(/Paragraph 60/);
+        expect(revealed, late).toEqual([]);
+        cleanup();
+      }
+    });
+
+    it("opens on the change in a pane split off while the text loaded", async () => {
+      neverFetch();
+      const { arrive } = renderLoading(seedChangeAt(60));
+      const id = openSplitPanel(MD_PATH);
+      cleanup();
+      renderWithData(<DiffPane panelId={id} />, {
+        client: queryClient,
+        session: makeSession({
+          base: "base-sha",
+          head: "head-sha",
+          headFiles: [makeFile(MD_PATH, { additions: 4, deletions: 3 })],
+        }),
+        marks: defaultMdMarks,
+      });
+      await arrive();
+      expect(revealed).toHaveLength(1);
+    });
+
+    it("keeps nothing of a file left loading once its PR is closed", () => {
+      neverFetch();
+      renderLoading(seedChangeAt(60));
+      const kept = (): string[] => [...unopened].filter((k) => k.startsWith(fixtureRef.locator));
+      expect(kept()).not.toEqual([]);
+      cleanPanelMemory(fixtureRef.locator);
+      expect(kept()).toEqual([]);
     });
 
     /** Renders with the head's text still loading; `arrive` delivers it. */
