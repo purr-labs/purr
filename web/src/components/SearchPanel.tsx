@@ -43,46 +43,52 @@ import {
   closeSearch,
   SEARCH_MAX_CTX,
   setSearchCtx,
+  setSearchDockHeight,
   setSearchMode,
   updateSearch,
   useUi,
 } from "../store.ts";
 import { css, sva } from "styled-system/css";
-import { Button, IconButton, Kbd, Segmented, Sheet, SheetKeys, Text } from "@/ui";
+import { Button, IconButton, Kbd, Segmented } from "@/ui";
 import { formatChord, matchesShortcut, shortcutText } from "../lib/shortcuts.ts";
 import { CommitIcon, FileIcon, FolderIcon } from "./icons.tsx";
+import { DockPane } from "./DockPane.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { SearchCrumbMenu } from "./SearchCrumbMenu.tsx";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
-const searchPanelClass = css({
-  display: "flex",
-  flexDirection: "column",
-  paddingBlock: "5",
-  paddingInline: "5.5",
-  minHeight: "[0]",
-  overflowX: "hidden",
-  overflowY: "hidden",
-});
-
+/** The controls wrap in a narrow column; the close button keeps the corner. */
 const searchHeaderClass = css({
   display: "flex",
+  alignItems: "flex-start",
+  gap: "3",
+  flexShrink: "0",
+  paddingBlockEnd: "3",
+  paddingInline: "4",
+});
+
+const searchControlsClass = css({
+  display: "flex",
+  flexWrap: "wrap",
   alignItems: "center",
-  justifyContent: "space-between",
-  paddingBlockEnd: "4",
+  columnGap: "4",
+  rowGap: "2",
+  flex: "[1]",
+  minWidth: "[0]",
 });
 
 const searchInputRowClass = css({
   display: "flex",
   alignItems: "center",
-  gap: "3",
-  paddingBlockEnd: "4",
+  gap: "2",
+  flex: "[1 1 220px]",
+  minWidth: "[0]",
 });
 
 const searchInputClass = css({
   flex: "[1]",
-  width: "full",
+  minWidth: "[0]",
   font: "[inherit]",
   background: "bg",
   color: "text",
@@ -90,15 +96,31 @@ const searchInputClass = css({
   borderStyle: "solid",
   borderColor: "border.muted",
   borderRadius: "control",
-  paddingBlock: "3",
+  paddingBlock: "2",
   paddingInline: "4",
 });
 
-const searchLinesClass = css({
+const searchBodyClass = css({
   display: "flex",
-  alignItems: "center",
-  gap: "3",
-  paddingBlockEnd: "3",
+  flexDirection: "column",
+  flex: "[1]",
+  minHeight: "[0]",
+  paddingInline: "4",
+});
+
+const searchKeysClass = css({
+  display: "flex",
+  flexWrap: "wrap",
+  columnGap: "5.5",
+  rowGap: "1",
+  flexShrink: "0",
+  paddingBlock: "2",
+  paddingInline: "4",
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "hairline",
+  fontSize: "small",
+  color: "text.muted",
 });
 
 const searchCtxClass = css({
@@ -127,7 +149,6 @@ const searchCrumbsClass = css({
   alignItems: "center",
   gap: "2",
   minWidth: "[0]",
-  paddingBlockEnd: "4",
   fontSize: "caption",
 });
 
@@ -177,7 +198,7 @@ const clearPathIconClass = css({
 const searchEmptyClass = css({
   display: "grid",
   placeItems: "center",
-  height: "full",
+  flex: "[1]",
   color: "text.muted",
 });
 
@@ -185,7 +206,7 @@ const searchWidenClass = css({
   display: "flex",
   justifyContent: "center",
   gap: "3",
-  paddingBlockStart: "4",
+  paddingBlock: "4",
 });
 
 const searchSummaryClass = css({
@@ -196,6 +217,8 @@ const searchSummaryClass = css({
 
 const searchResultsClass = css({
   flex: "[1]",
+  minHeight: "[0]",
+  paddingBlockEnd: "4",
   overflowY: "auto",
   display: "flex",
   flexDirection: "column",
@@ -221,10 +244,6 @@ const searchGroupPathClass = css({
   color: "text.muted",
   paddingBlockEnd: "1",
   wordBreak: "break-all",
-});
-
-const footerKeyClass = css({
-  paddingInlineStart: "2",
 });
 
 export const searchResultRecipe = sva({
@@ -370,6 +389,8 @@ export const searchResultRecipe = sva({
 
 /** How long after the last keystroke a search actually fires. */
 const SEARCH_DEBOUNCE_MS = 300;
+const SEARCH_DEFAULT_HEIGHT = 360;
+const SEARCH_MIN_HEIGHT = 220;
 const SEARCH_GROUP_OVERSCAN = "200px 0px";
 const BACKGROUND_HIGHLIGHT = { priority: "background" } as const;
 
@@ -676,29 +697,38 @@ const SearchGroup = ({
 export const SearchPanel = (): ReactNode => {
   const key = useUi(searchTabKey);
   const tab = useUi(selectSearch);
+  // The last `openSearch` the panel took focus for: coming back to a tab whose panel is open
+  // mounts one too, and must leave focus where it is.
+  const focusedFor = useRef(useUi.getState().searchFocusNonce);
   if (key === null || !tab?.open) return null;
-  return <OpenSearchPanel key={`${key} ${tab.target ?? ""}`} tab={tab} />;
+  return <OpenSearchPanel key={`${key} ${tab.target ?? ""}`} tab={tab} focusedFor={focusedFor} />;
 };
 
 const setSearchScope = (scope: string): void => updateSearch({ scope });
 const setSearchPath = (path: string | null): void => updateSearch({ path });
 
 /**
- * The diff-search sheet: searches the scope and path the view showed when the
+ * The search panel, docked below the diff: searches the scope and path the view showed when the
  * tab's search first opened, which can be widened or narrowed from the crumbs.
- * Opening a result switches the view to the searched scope and leaves the sheet
- * open. A failed refresh disables the earlier results. Drops from the toolbar
- * as a Base UI Dialog sheet.
+ * Opening a result switches the view to the searched scope and leaves the panel
+ * open. A failed refresh disables the earlier results.
  *
  * In a commit tab it searches that commit (its diff, and the tree at it):
  * the revision is the commit, the folders are the ones it changes, and a
  * result opens in the commit's diff or as the file at the commit.
  */
-const OpenSearchPanel = ({ tab }: { tab: SearchTab }): ReactNode => {
+const OpenSearchPanel = ({
+  tab,
+  focusedFor,
+}: {
+  tab: SearchTab;
+  focusedFor: RefObject<number>;
+}): ReactNode => {
   const { query, scope: currentScope, path: currentPath } = tab;
   const mode = useUi(selectSearchMode);
   const ctx = useUi((state) => state.searchCtx);
   const focusNonce = useUi((state) => state.searchFocusNonce);
+  const height = useUi((state) => state.searchDockHeight);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const session = useSession().data;
@@ -721,7 +751,11 @@ const OpenSearchPanel = ({ tab }: { tab: SearchTab }): ReactNode => {
   const settled = useDebouncedValue(wanted, SEARCH_DEBOUNCE_MS);
   const searched = settled.q === wanted.q ? wanted : settled;
 
-  useEffect(() => inputRef.current?.focus(), [focusNonce]);
+  useEffect(() => {
+    if (focusedFor.current === focusNonce) return;
+    focusedFor.current = focusNonce;
+    inputRef.current?.focus();
+  }, [focusNonce, focusedFor]);
 
   // A query that can't run is never sent; the status line says why.
   const problem = searched.q ? queryProblem(searched.q) : null;
@@ -873,6 +907,12 @@ const OpenSearchPanel = ({ tab }: { tab: SearchTab }): ReactNode => {
   };
 
   const onPanelKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
+    if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSearch();
+      return;
+    }
     if (matchesShortcut(event, "search.openResultSplit")) {
       event.preventDefault();
       event.stopPropagation();
@@ -882,181 +922,175 @@ const OpenSearchPanel = ({ tab }: { tab: SearchTab }): ReactNode => {
   };
 
   return (
-    <Sheet
-      open
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) closeSearch();
-      }}
-      variant="drop"
-      trap="manual"
-      restoreFocus={false}
+    <DockPane
       aria-label="Search"
-      className={searchPanelClass}
+      data-search-panel=""
+      resizeLabel="Resize search"
+      height={height}
+      onHeight={setSearchDockHeight}
+      defaultHeight={SEARCH_DEFAULT_HEIGHT}
+      minHeight={SEARCH_MIN_HEIGHT}
       onKeyDown={onPanelKeyDown}
     >
       <header className={searchHeaderClass}>
-        <Text as="div" role="heading" aria-level={3} size="body" weight="semibold">
-          Search
-        </Text>
-        <Button variant="ghost" aria-label="Close search" onClick={closeSearch}>
-          <X size={16} aria-hidden="true" />
+        <div className={searchControlsClass}>
+          <div className={searchInputRowClass}>
+            <input
+              {...NO_AUTOCORRECT}
+              ref={inputRef}
+              className={searchInputClass}
+              type="search"
+              placeholder="Search…"
+              value={query}
+              onChange={(event) => {
+                const next = event.target.value;
+                // Another query ends a prefill's mode; a space the search trims off doesn't.
+                const same = next.trim() === query.trim();
+                updateSearch({ query: next, ...(same ? {} : { modeOverride: null }) });
+              }}
+              onKeyDown={onQueryKeyDown}
+            />
+            {/* Its own button, not the input's tooltip: that would open whenever the panel takes
+            focus, and the first Escape would close it instead of the panel. */}
+            <Tooltip
+              layer="popover"
+              content="Case-insensitive substring by default. Wrap in /regex/ for a case-sensitive JavaScript regex, /regex/i for case-insensitive — the same in every mode."
+            >
+              <IconButton
+                variant="ghost"
+                size="xs"
+                shape="pill"
+                tabIndex={0}
+                aria-label="Search syntax help"
+                icon="?"
+              />
+            </Tooltip>
+          </div>
+          <Segmented<SearchMode>
+            size="mini"
+            aria-label="Search lines"
+            value={mode}
+            onValueChange={setSearchMode}
+            options={MODES.map((value) => ({ value, label: LINE_LABELS[value] }))}
+          />
+          {mode === "context" && (
+            <label className={searchCtxClass}>
+              ±
+              <input
+                type="number"
+                min={0}
+                max={SEARCH_MAX_CTX}
+                value={ctx}
+                onChange={ctxOnChange}
+                className={searchCtxInputClass}
+              />
+              lines
+            </label>
+          )}
+          <div className={searchCrumbsClass}>
+            <SearchCrumbMenu
+              ariaLabel={`Search revision: ${revisionLabel}`}
+              icon={<CommitIcon />}
+              text={revisionLabel}
+              wide
+              heading="Search in"
+              hint="Opening a result switches the view to it."
+              items={revisionItems}
+              onChoose={(key) => {
+                if (activeCommit === null) setSearchScope(key);
+              }}
+            />
+            <span className={crumbSepClass}>/</span>
+            <SearchCrumbMenu
+              ariaLabel={`Search path: ${currentPath ?? "All files"}`}
+              icon={
+                currentPath !== null && !currentPath.endsWith("/") ? <FileIcon /> : <FolderIcon />
+              }
+              text={currentPath ?? "All files"}
+              items={pathMenuEntries(tree, currentPath).map((entry) => ({
+                key: entry ?? "",
+                label: entry ?? "All files",
+                icon: <FolderIcon />,
+              }))}
+              onChoose={(key) => setSearchPath(key === "" ? null : key)}
+            />
+            {currentPath !== null && (
+              <button
+                type="button"
+                className={clearPathBtnClass}
+                aria-label="Clear the folder: search all files"
+                onClick={() => setSearchPath(null)}
+              >
+                <X size={12} className={clearPathIconClass} aria-hidden="true" />
+                all files
+              </button>
+            )}
+          </div>
+        </div>
+        <Button variant="ghost" size="sm" aria-label="Close search" onClick={closeSearch}>
+          <X size={14} aria-hidden="true" />
         </Button>
       </header>
-      <div className={searchInputRowClass}>
-        <input
-          {...NO_AUTOCORRECT}
-          ref={inputRef}
-          className={searchInputClass}
-          type="search"
-          placeholder="Search…"
-          autoFocus
-          value={query}
-          onChange={(event) => {
-            const next = event.target.value;
-            // Another query ends a prefill's mode; a space the search trims off doesn't.
-            const same = next.trim() === query.trim();
-            updateSearch({ query: next, ...(same ? {} : { modeOverride: null }) });
-          }}
-          onKeyDown={onQueryKeyDown}
+      <div className={searchBodyClass}>
+        <SearchStatusLine
+          status={status}
+          problem={problem}
+          error={search.error}
+          hasResults={results.length > 0}
+          axes={axes}
+          summary={summary}
+          timedOut={timedOut}
+          canWidenScope={canWidenScope}
+          canWidenPath={canWidenPath}
+          onWidenScope={() => setSearchScope("head")}
+          onWidenPath={() => setSearchPath(null)}
         />
-        {/* NOT the input itself: `autoFocus` + focus-opens-instantly would
-            pop this up the moment the panel opens and never let go — its own
-            capture-phase Escape (dismissing the tooltip) would eat the FIRST
-            Escape that was supposed to close the whole panel, so closing it
-            took two presses. A separate "?" affordance keeps the hint one
-            hover/focus away without hijacking the input's own focus state. */}
-        <Tooltip
-          layer="popover"
-          content="Case-insensitive substring by default. Wrap in /regex/ for a case-sensitive JavaScript regex, /regex/i for case-insensitive — the same in every mode."
-        >
-          <IconButton
-            variant="ghost"
-            size="xs"
-            shape="pill"
-            tabIndex={0}
-            aria-label="Search syntax help"
-            icon="?"
-          />
-        </Tooltip>
-      </div>
-      <div className={searchLinesClass}>
-        <Segmented<SearchMode>
-          size="mini"
-          aria-label="Search lines"
-          value={mode}
-          onValueChange={setSearchMode}
-          options={MODES.map((value) => ({ value, label: LINE_LABELS[value] }))}
-        />
-        {mode === "context" && (
-          <label className={searchCtxClass}>
-            ±
-            <input
-              type="number"
-              min={0}
-              max={SEARCH_MAX_CTX}
-              value={ctx}
-              onChange={ctxOnChange}
-              className={searchCtxInputClass}
-            />
-            lines
-          </label>
+        {results.length > 0 && (
+          <div ref={resultsRef} className={searchResultsClass}>
+            <Fragment key={resultSetKey}>
+              {sections.map((section) => (
+                <Fragment key={section.key}>
+                  {section.label !== null && (
+                    <div className={searchSectionLabelClass} data-search-section={section.key}>
+                      {section.label}
+                    </div>
+                  )}
+                  {section.groups.map((group) => (
+                    <SearchGroup
+                      key={`${section.key}:${group.path}`}
+                      group={group}
+                      revs={revs}
+                      fileOf={fileOf}
+                      repoRef={repoRef}
+                      resultsRef={resultsRef}
+                      placeholder={search.isPlaceholderData}
+                      actionable={actionable}
+                      activeIndex={activeIndex}
+                      indexOfResult={indexOfResult}
+                      onActivate={setActiveIndex}
+                      onOpen={openResult}
+                    />
+                  ))}
+                </Fragment>
+              ))}
+            </Fragment>
+          </div>
         )}
       </div>
-      <div className={searchCrumbsClass}>
-        <SearchCrumbMenu
-          ariaLabel={`Search revision: ${revisionLabel}`}
-          icon={<CommitIcon />}
-          text={revisionLabel}
-          wide
-          heading="Search in"
-          hint="Opening a result switches the view to it."
-          items={revisionItems}
-          onChoose={(key) => {
-            if (activeCommit === null) setSearchScope(key);
-          }}
-        />
-        <span className={crumbSepClass}>/</span>
-        <SearchCrumbMenu
-          ariaLabel={`Search path: ${currentPath ?? "All files"}`}
-          icon={currentPath !== null && !currentPath.endsWith("/") ? <FileIcon /> : <FolderIcon />}
-          text={currentPath ?? "All files"}
-          items={pathMenuEntries(tree, currentPath).map((entry) => ({
-            key: entry ?? "",
-            label: entry ?? "All files",
-            icon: <FolderIcon />,
-          }))}
-          onChoose={(key) => setSearchPath(key === "" ? null : key)}
-        />
-        {currentPath !== null && (
-          <button
-            type="button"
-            className={clearPathBtnClass}
-            aria-label="Clear the folder: search all files"
-            onClick={() => setSearchPath(null)}
-          >
-            <X size={12} className={clearPathIconClass} aria-hidden="true" />
-            all files
-          </button>
-        )}
-      </div>
-      <SearchStatusLine
-        status={status}
-        problem={problem}
-        error={search.error}
-        hasResults={results.length > 0}
-        axes={axes}
-        summary={summary}
-        timedOut={timedOut}
-        canWidenScope={canWidenScope}
-        canWidenPath={canWidenPath}
-        onWidenScope={() => setSearchScope("head")}
-        onWidenPath={() => setSearchPath(null)}
-      />
-      {results.length > 0 && (
-        <div ref={resultsRef} className={searchResultsClass}>
-          <Fragment key={resultSetKey}>
-            {sections.map((section) => (
-              <Fragment key={section.key}>
-                {section.label !== null && (
-                  <div className={searchSectionLabelClass} data-search-section={section.key}>
-                    {section.label}
-                  </div>
-                )}
-                {section.groups.map((group) => (
-                  <SearchGroup
-                    key={`${section.key}:${group.path}`}
-                    group={group}
-                    revs={revs}
-                    fileOf={fileOf}
-                    repoRef={repoRef}
-                    resultsRef={resultsRef}
-                    placeholder={search.isPlaceholderData}
-                    actionable={actionable}
-                    activeIndex={activeIndex}
-                    indexOfResult={indexOfResult}
-                    onActivate={setActiveIndex}
-                    onOpen={openResult}
-                  />
-                ))}
-              </Fragment>
-            ))}
-          </Fragment>
-        </div>
-      )}
-      <SheetKeys>
-        <span className={footerKeyClass}>
+      <footer className={searchKeysClass}>
+        <span>
           <Kbd>{`${formatChord({ key: "ArrowUp" })}${formatChord({ key: "ArrowDown" })}`}</Kbd> move
         </span>
-        <span className={footerKeyClass}>
+        <span>
           <Kbd>{shortcutText("search.openResult")}</Kbd> open in diff
         </span>
-        <span className={footerKeyClass}>
+        <span>
           <Kbd>{shortcutText("search.openResultSplit")}</Kbd> open in split
         </span>
-        <span className={footerKeyClass}>
+        <span>
           <Kbd>{formatChord({ key: "Escape" })}</Kbd> close
         </span>
-      </SheetKeys>
-    </Sheet>
+      </footer>
+    </DockPane>
   );
 };

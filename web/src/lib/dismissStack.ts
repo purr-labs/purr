@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
 
+import { useDockCovered } from "./dockCovered.ts";
+
 /**
  * Shared LIFO Escape dismissal stack for floating overlays (modals, sheets,
  * popovers, menus, tooltips, hovercards, `@mention` autocomplete, `NoteChip`,
@@ -49,16 +51,18 @@ export const pushDismissible = (close: CloseFn): (() => void) => {
 
 /**
  * Registers `close` on the Escape stack for exactly as long as `open` is true,
- * holding `close` behind a ref so parent re-renders never disturb LIFO order.
+ * holding `close` behind a ref so parent re-renders never disturb LIFO order. Inside a covered
+ * dock occupant (`DockCoveredContext`) it is off the stack: Escape belongs to what covers it.
  */
 export const useDismissible = (open: boolean, close: CloseFn): void => {
+  const covered = useDockCovered();
   const closeRef = useRef(close);
   closeRef.current = close;
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || covered) return undefined;
     return pushDismissible(() => closeRef.current());
-  }, [open]);
+  }, [open, covered]);
 };
 
 /** Test-only: clears the stack between test cases. */

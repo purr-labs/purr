@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CommitRefPayload } from "@purr/api-types";
 import {
   ArrowUpDown,
@@ -53,9 +53,6 @@ import { withShortcut } from "../lib/shortcuts.ts";
 import { BlobPane } from "./BlobPane.tsx";
 import { FindBar } from "./FindBar.tsx";
 
-const LazyRabbitHoleDock = lazy(() =>
-  import("./RabbitHole.tsx").then((m) => ({ default: m.RabbitHoleDock })),
-);
 import { fetchNextCommit, useCommitDetail, useLineHistoryStep } from "../queries.ts";
 import { isRepoMismatchError, REPO_MISMATCH_MESSAGE } from "../queries/repoRead.ts";
 import type { ReadScope } from "../lib/prRef.ts";
@@ -66,6 +63,7 @@ import {
   toggleDiffBlameGutter,
   useUi,
 } from "../store.ts";
+import { BottomDock } from "./BottomDock.tsx";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { sbNameClass, sbRowBaseStyles } from "./sidebarListStyles.ts";
 
@@ -567,7 +565,6 @@ const CommitViewerInner = ({
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
   const blamePanelOpen = useUi((state) => state.blamePanelOpen);
   const blameTarget = useUi((state) => state.blameTarget);
-  const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
   const baseContext = useUi(effectiveContext);
   const historyButtonRef = useRef<HTMLButtonElement | null>(null);
   const detailQuery = useCommitDetail(
@@ -1146,11 +1143,7 @@ const CommitViewerInner = ({
             />
             {findOpen && <FindBar panelId={pane} />}
           </div>
-          {hasRabbitHole && (
-            <Suspense fallback={null}>
-              <LazyRabbitHoleDock />
-            </Suspense>
-          )}
+          <BottomDock />
         </div>
 
         {openBlobId && (

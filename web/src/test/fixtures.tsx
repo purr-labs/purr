@@ -942,6 +942,7 @@ const initialUi = (): Partial<UiState> => ({
   rabbitHoleHistory: [],
   rabbitHolePlacement: "dock",
   rabbitHoleDockHeight: 280,
+  searchDockHeight: 360,
   rabbitHolePeekWidth: 820,
   rabbitHolePeekHeight: 440,
   rabbitHoleDirection: "down",

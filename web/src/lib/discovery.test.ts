@@ -53,7 +53,6 @@ const diffGate: ShortcutGateSnapshot = {
   signedOut: false,
   activeModal: "selector",
   drawerOpen: false,
-  searchPanelOpen: false,
   lightboxOpen: false,
   sessionsMenuOpen: false,
   prReady: true,

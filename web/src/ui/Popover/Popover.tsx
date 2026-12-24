@@ -12,6 +12,7 @@ import {
 import { Popover as BasePopover } from "@base-ui/react";
 import { css, cx } from "styled-system/css";
 
+import { useDockCovered } from "../../lib/dockCovered.ts";
 import { shouldCancelNestedClose } from "../surface.ts";
 import { Surface, type SurfaceTone } from "../Surface/Surface.tsx";
 
@@ -44,6 +45,8 @@ export function PopoverRoot({
   ...props
 }: PopoverRootProps): ReactElement {
   const popupRef = useRef<HTMLElement | null>(null);
+  // Its popup portals out of the dock occupant that is covered.
+  const covered = useDockCovered();
 
   const handleOpenChange: NonNullable<BasePopover.Root.Props["onOpenChange"]> = (
     nextOpen,
@@ -62,6 +65,7 @@ export function PopoverRoot({
         modal={modal}
         onOpenChange={guardNested ? handleOpenChange : onOpenChange}
         {...props}
+        {...(covered && props.open ? { open: false } : {})}
       >
         {children}
       </BasePopover.Root>

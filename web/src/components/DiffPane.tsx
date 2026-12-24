@@ -935,7 +935,6 @@ import {
   type ChunkRanges,
   type CollapseReason,
 } from "../lib/largeDiff.ts";
-import { selectSearchOpen } from "../lib/searchTabs.ts";
 import { OVERSCAN_PX, ROW_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import {
   cachedMonoCharPx,
@@ -10298,7 +10297,6 @@ const DiffViewport = ({
         !canRunShortcutScope("diffOrCommit", event, {
           activeModal: ui.activeModal,
           drawerOpen: ui.drawerOpen,
-          searchPanelOpen: selectSearchOpen(ui),
           lightboxOpen: ui.lightboxImage !== null,
           sessionsMenuOpen: ui.sessionsMenuOpen,
           prReady: ui.activeCommit === null,

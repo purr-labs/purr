@@ -79,6 +79,7 @@ import {
 import { addComment, batchSetMarks, createNote, jumpToDefinition } from "../actions.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
+import { useDockCovered } from "../lib/dockCovered.ts";
 import { fileInScope } from "../lib/files.ts";
 import type { Segment } from "../lib/intraline.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
@@ -88,7 +89,6 @@ import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
 import { scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
 import { isIdentifierTerm, occurrenceSlotKey } from "../lib/selectionOccurrences.ts";
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
-import { usePaneResize } from "../lib/usePaneResize.ts";
 import { prKey, SessionContext, useConsumerSession, useSnapshotId } from "../queries.ts";
 import { useWebUrl } from "../queries/auth.ts";
 import { useDiff } from "../queries/diff.ts";
@@ -121,6 +121,7 @@ import {
 import { isInsideSurface } from "../ui/surface.ts";
 import { PrStatusBadge, useCandidateFileLines } from "./DefinitionPeek.tsx";
 import { DiffRowsSlice, type DiffRowsSliceProps, type SliceTokenSpan } from "./DiffPane.tsx";
+import { DockPane } from "./DockPane.tsx";
 import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
 
 const DEFAULT_SPLIT_RATIO = 0.44;
@@ -128,7 +129,6 @@ const MIN_SPLIT_RATIO = 0.16;
 const MAX_SPLIT_RATIO = 0.84;
 const DEFAULT_DOCK_HEIGHT = 280;
 const MIN_DOCK_HEIGHT = 180;
-const DOCK_VIEWPORT_RESERVE = 120;
 const PREVIEW_MAX_LINES = 40;
 const PEEK_DEFAULT_WIDTH = 820;
 const PEEK_DEFAULT_HEIGHT = 440;
@@ -1000,30 +1000,6 @@ const popoverLayerClass = css({
   zIndex: "popoverLayer",
 });
 
-const dockShellClass = css({
-  flexShrink: "0",
-  display: "flex",
-  flexDirection: "column",
-  height: "[var(--rabbit-dock-height, 280px)]",
-  minHeight: "[180px]",
-  maxHeight: "[calc(100vh - 120px)]",
-  background: "bg",
-  borderTopWidth: "1px",
-  borderTopStyle: "solid",
-  borderTopColor: "hairline",
-  position: "relative",
-});
-
-const dockResizeHandleClass = css({
-  height: "[5px]",
-  flexShrink: "0",
-  cursor: "row-resize",
-  background: "transparent",
-  "&:hover, &:active": {
-    background: "[color-mix(in srgb, {colors.accent} 28%, transparent)]",
-  },
-});
-
 const peekShellClass = css({
   position: "fixed",
   zIndex: "popoverLayer",
@@ -1877,14 +1853,30 @@ const RabbitHolePreview = ({
     [useDiffSliceMode, htmlLines, plainLines, app.line, windowStart, windowEnd, maxLines],
   );
 
+  // Covered by search the preview writes no scroll, and showing again moves it only if what it
+  // shows changed meanwhile.
+  const covered = useDockCovered();
+  const landing = JSON.stringify([
+    scope.path,
+    scope.side,
+    app.key,
+    app.line,
+    snippetRows?.length ?? null,
+    useDiffSliceMode,
+    view,
+    previewScope,
+  ]);
+  const landedRef = useRef<string | null>(null);
   useEffect(() => {
     const root = previewRootRef.current;
-    if (!root) return undefined;
+    if (!root || covered || landedRef.current === landing) return undefined;
+    landedRef.current = null;
     const selector = useDiffSliceMode ? '[data-slice-focus="true"]' : '[data-preview-focus="true"]';
     const scrollNow = (): boolean => {
       const targetRow = root.querySelector<HTMLElement>(selector);
       if (!targetRow) return false;
       targetRow.scrollIntoView?.({ block: "center" });
+      landedRef.current = landing;
       return true;
     };
     if (scrollNow()) return undefined;
@@ -1892,16 +1884,7 @@ const RabbitHolePreview = ({
       scrollNow();
     });
     return () => cancelAnimationFrame(frameId);
-  }, [
-    scope.path,
-    scope.side,
-    app.key,
-    app.line,
-    snippetRows?.length,
-    useDiffSliceMode,
-    view,
-    previewScope,
-  ]);
+  }, [landing, useDiffSliceMode, covered]);
 
   // Changed ancestors along active trail (nearest to root) for untouched-file comments.
   const changedAncestors = useMemo(() => {
@@ -3271,14 +3254,29 @@ const RabbitHoleExplorerBody = ({
     [seed],
   );
 
-  const selectRowAndScroll = useCallback((rowId: string): void => {
-    setSelectedRowId(rowId);
-    setComposerMode(null);
-    const list = treeListRef.current;
-    if (!list) return;
-    const el = list.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(rowId)}"]`);
-    el?.scrollIntoView?.({ block: "nearest" });
+  // Covered by search the list writes no scroll: the row waits until the trace shows again.
+  const covered = useDockCovered();
+  const rowToShowRef = useRef<string | null>(null);
+  const showRow = useCallback((rowId: string): void => {
+    treeListRef.current
+      ?.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(rowId)}"]`)
+      ?.scrollIntoView?.({ block: "nearest" });
   }, []);
+  useEffect(() => {
+    if (covered || rowToShowRef.current === null) return;
+    showRow(rowToShowRef.current);
+    rowToShowRef.current = null;
+  }, [covered, showRow]);
+
+  const selectRowAndScroll = useCallback(
+    (rowId: string): void => {
+      setSelectedRowId(rowId);
+      setComposerMode(null);
+      if (covered) rowToShowRef.current = rowId;
+      else showRow(rowId);
+    },
+    [covered, showRow],
+  );
 
   const handleLoadMore = useCallback(
     (scopeInstanceId: string, cap: RabbitHoleTruncationCap, appRowId: string | null): void => {
@@ -4169,64 +4167,27 @@ export const RabbitHoleExplorer = ({
 export const RabbitHoleDock = (): ReactNode => {
   const rabbitHole = useUi((state) => state.rabbitHole);
   const placement = useUi((state) => state.rabbitHolePlacement);
-  const storedHeight = useUi((state) => state.rabbitHoleDockHeight);
+  const height = useUi((state) => state.rabbitHoleDockHeight);
   const hasPr = useUi((state) => state.pr !== null);
   const inCommitTab = useUi((state) => state.activeCommit !== null);
-  const effective = effectiveRabbitHolePlacement(placement, hasPr, inCommitTab);
-  const open = rabbitHole !== null && effective === "dock";
-
-  const [viewportHeight, setViewportHeight] = useState<number>(() =>
-    typeof window !== "undefined" ? window.innerHeight || 900 : 900,
-  );
-  useEffect(() => {
-    if (typeof window === "undefined") return undefined;
-    const onResize = (): void => {
-      setViewportHeight(window.innerHeight || 900);
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  const maxDockHeight = Math.max(MIN_DOCK_HEIGHT + 40, viewportHeight - DOCK_VIEWPORT_RESERVE);
-  const dockRef = useRef<HTMLDivElement | null>(null);
-  const resize = usePaneResize({
-    axis: "row",
-    direction: "reverse",
-    stored: storedHeight,
-    persist: (value) => setRabbitHoleDockHeight(Math.round(value)),
-    defaultValue: DEFAULT_DOCK_HEIGHT,
-    min: MIN_DOCK_HEIGHT,
-    max: maxDockHeight,
-    targetRef: dockRef,
-    fromPointer: (clientY, rect) => rect.bottom - clientY,
-    onLive: (value) => {
-      dockRef.current?.style.setProperty("--rabbit-dock-height", `${Math.round(value)}px`);
-    },
-  });
-
-  if (!open) return null;
-
-  const dockStyle = {
-    "--rabbit-dock-height": `${Math.round(resize.value)}px`,
-  } as CSSProperties;
-
+  if (
+    rabbitHole === null ||
+    effectiveRabbitHolePlacement(placement, hasPr, inCommitTab) !== "dock"
+  ) {
+    return null;
+  }
   return (
-    <section
-      ref={dockRef}
+    <DockPane
       aria-label="Value flow dock"
       data-rabbit-dock=""
-      className={dockShellClass}
-      style={dockStyle}
+      resizeLabel="Resize value flow dock"
+      height={height}
+      onHeight={setRabbitHoleDockHeight}
+      defaultHeight={DEFAULT_DOCK_HEIGHT}
+      minHeight={MIN_DOCK_HEIGHT}
     >
-      <div
-        data-rabbit-dock-resize=""
-        className={dockResizeHandleClass}
-        aria-label="Resize value flow dock"
-        title="Drag to resize (double-click to reset)"
-        {...resize.handleProps}
-      />
       <RabbitHoleExplorer placement="dock" />
-    </section>
+    </DockPane>
   );
 };
 

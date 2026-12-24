@@ -35,7 +35,8 @@ import { css, cva, cx } from "styled-system/css";
 
 import { useUserProfile } from "../queries.ts";
 import { useWebUrl } from "../queries/auth.ts";
-import { pushDismissible } from "../lib/dismissStack.ts";
+import { useDismissible } from "../lib/dismissStack.ts";
+import { useDockCovered } from "../lib/dockCovered.ts";
 import { placeTooltip, VIEWPORT_MARGIN } from "../lib/useTooltip.ts";
 import { Surface } from "@/ui";
 import { Avatar } from "./Avatar.tsx";
@@ -264,18 +265,19 @@ export function useHoverIntent<T>(): HoverIntent<T> {
     setOpen(null);
   }, []);
 
-  useEffect(() => {
-    if (!open) return undefined;
-    // Registers with the shared dismiss stack (`lib/dismissStack.ts`)
-    // rather than its own independent capture listener: N independent
-    // `document` capture listeners for Escape all fire on a single
-    // keypress regardless of any one of them calling `stopPropagation`
-    // (that only stops propagation to OTHER nodes/phases, not sibling
-    // listeners already on this same node/phase) — so a tooltip open over
-    // an open hovercard used to close BOTH on one Escape instead of
-    // peeling off the topmost only.
-    return pushDismissible(closeNow);
-  }, [open, closeNow]);
+  // Registers with the shared dismiss stack (`lib/dismissStack.ts`)
+  // rather than its own independent capture listener: N independent
+  // `document` capture listeners for Escape all fire on a single
+  // keypress regardless of any one of them calling `stopPropagation`
+  // (that only stops propagation to OTHER nodes/phases, not sibling
+  // listeners already on this same node/phase) — so a tooltip open over
+  // an open hovercard used to close BOTH on one Escape instead of
+  // peeling off the topmost only.
+  useDismissible(open !== null, closeNow);
+
+  // Covered, it closes rather than coming back when it shows again.
+  const covered = useDockCovered();
+  if (covered && open !== null) setOpen(null);
 
   // Timers must never fire past unmount (a trigger removed mid-hover, e.g. a
   // comment deleted while its card is pending open).
@@ -316,6 +318,8 @@ export const HoverSurface = ({
   onPointerLeave: () => void;
   children: ReactNode;
 }): ReactNode => {
+  // The card portals out of the dock occupant that is covered.
+  const covered = useDockCovered();
   const surfaceRef = useRef<HTMLElement | null>(null);
   const triggerRef = useRef(trigger);
   triggerRef.current = trigger;
@@ -358,6 +362,8 @@ export const HoverSurface = ({
     observer.observe(card);
     return () => observer.disconnect();
   }, [applyPlacement]);
+
+  if (covered) return null;
 
   return createPortal(
     <Surface

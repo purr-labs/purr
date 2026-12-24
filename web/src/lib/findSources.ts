@@ -20,7 +20,6 @@ import {
   registerFindSurface,
   type RegisteredFindSurface,
 } from "./findSurfaces.ts";
-import { selectSearchOpen } from "./searchTabs.ts";
 import { sectionOrder } from "./sectionOrder.ts";
 
 export { COMMIT_MAIN_PANEL_ID };
@@ -34,7 +33,7 @@ export {
 } from "./findSurfaces.ts";
 
 export const activeFindPanelId = (state: UiState): string | null => {
-  if (state.activeModal !== null || selectSearchOpen(state)) return null;
+  if (state.activeModal !== null) return null;
   if (state.activeCommit !== null) {
     if (
       state.commitActiveSurface === "blob" &&
