@@ -11,6 +11,7 @@ import {
   listDirectory,
   readBlobRange,
   requireObject,
+  requireTreeOf,
   treeEntryAt,
 } from "../../git.ts";
 import { answered, defineTool, refused, type Tool } from "./tool.ts";
@@ -98,12 +99,10 @@ const readFile = (repo: RepoSides): Tool =>
       if (entry.kind === "submodule") return refused(`${path} is a submodule, not a file.`);
       let read;
       try {
-        read = await readBlobRange(
-          entry.oid,
-          from,
-          Math.min(to, from + MAX_READ_LINES - 1),
-          options,
-        );
+        read = await readBlobRange(entry.oid, from, Math.min(to, from + MAX_READ_LINES - 1), {
+          ...options,
+          noFetch: true,
+        });
       } catch (error) {
         if (error instanceof BlobRangeTooLargeError) {
           return refused(`These lines of ${path} are too long to read.`);
@@ -189,7 +188,7 @@ const grep = (repo: RepoSides): Tool =>
           lines.push(`${path}:${String(line)}:${text}${cut ? LINE_CUT : ""}`);
         }
       } catch (error) {
-        if (error instanceof GrepError) await requireObject(rev, { dir: repo.dir, signal });
+        if (error instanceof GrepError) await requireTreeOf(rev, { dir: repo.dir, signal });
         throw error;
       }
       if (lines.length === 0) return answered("No matches.");
