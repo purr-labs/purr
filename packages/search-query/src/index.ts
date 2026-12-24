@@ -11,6 +11,13 @@
 
 import { RegExpParser, type AST } from "@eslint-community/regexpp";
 
+export {
+  literalPathPattern,
+  pathPatternProblem,
+  splitPathPatterns,
+  type PathPatternProblem,
+} from "./pathPatterns.ts";
+
 /** A query wrapped like `/this/` or `/this/i` is a regex; anything else is a substring. */
 const REGEX_WRAP = /^\/(.*)\/(i?)$/s;
 

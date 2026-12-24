@@ -11,6 +11,7 @@ import * as review from "./review.ts";
 import type { ResolvedScope } from "./scopeResolver.ts";
 import type { DiffFile, SearchMode, SearchResponse, SearchResult, Side } from "@purr/api-types";
 import {
+  literalPathPattern,
   matchSpans,
   MAX_QUERY_LENGTH,
   parseSearchQuery,
@@ -21,6 +22,7 @@ import {
   type SearchQuerySpec,
 } from "@purr/search-query";
 import { findUsesQuery } from "@purr/symbols";
+import { parsePathFilter, type PathFilter } from "./pathFilter.ts";
 import { grepIgnoresCase, grepPatternArgs, prefilterFor } from "./searchPrefilter.ts";
 import {
   regexSearchService,
@@ -28,7 +30,7 @@ import {
   type RegexSearchService,
 } from "./regexSearchService.ts";
 
-/** Thrown for a bad `q` (one `queryProblem` names), `mode`, or `ctx` — mapped to an HTTP 400. */
+/** Thrown for a bad `q` (one `queryProblem` names), `mode`, `ctx`, or file filter — mapped to an HTTP 400. */
 export class SearchQueryError extends Error {}
 
 export const MAX_RESULTS = 500;
@@ -276,6 +278,29 @@ function* diffCandidates(
   }
 }
 
+/** The files a whole-tree search reads: those `filter` takes, by their names on both sides. */
+export interface RepoFileFilter {
+  filter: PathFilter;
+  /** Each changed file's old name, by its path at the searched rev (`scopePathsOf`). */
+  oldPaths: ReadonlyMap<string, string | null>;
+}
+
+/** The records of the files `files` takes. A file's records come together, so each is asked about once. */
+async function* recordsWithin(
+  records: AsyncIterable<git.GrepRecord>,
+  { filter, oldPaths }: RepoFileFilter,
+): AsyncGenerator<git.GrepRecord> {
+  let path: string | undefined;
+  let taken = false;
+  for await (const record of records) {
+    if (record.path !== path) {
+      path = record.path;
+      taken = filter.matches([path, oldPaths.get(path)]);
+    }
+    if (taken) yield record;
+  }
+}
+
 export interface RepoSearchScope {
   rev: string;
   dir?: string;
@@ -289,20 +314,20 @@ export interface RepoSearchScope {
  * which of them match — so a query means the same here as in every other
  * mode, whatever git and platform run it. git's output waits while a batch is
  * matched, and git stops with the matching's signal (a regex search's
- * deadline included).
+ * deadline included). Lines of files `files` leaves out are never matched.
  */
 export const searchRepo = (
   { query }: ParsedQuery,
   matching: Matching,
-  { rev, dir, paths }: Omit<RepoSearchScope, "signal">,
-): Promise<{ results: SearchResult[]; total: number; timedOut: boolean }> =>
-  collectMatches(
-    git.grepRecordsAtRev(rev, grepPatternArgs(prefilterFor(query)), {
-      ignoreCase: grepIgnoresCase(query),
-      ...(dir !== undefined ? { dir } : {}),
-      ...(paths !== undefined ? { paths } : {}),
-      ...(matching.signal !== undefined ? { signal: matching.signal } : {}),
-    }),
+  { rev, dir, files }: { rev: string; dir?: string; files?: RepoFileFilter },
+): Promise<{ results: SearchResult[]; total: number; timedOut: boolean }> => {
+  const records = git.grepRecordsAtRev(rev, grepPatternArgs(prefilterFor(query)), {
+    ignoreCase: grepIgnoresCase(query),
+    ...(dir !== undefined ? { dir } : {}),
+    ...(matching.signal !== undefined ? { signal: matching.signal } : {}),
+  });
+  return collectMatches(
+    files === undefined ? records : recordsWithin(records, files),
     matching,
     ({ path, line, text }, span): SearchResult => ({
       path,
@@ -313,6 +338,7 @@ export const searchRepo = (
       kind: "repo",
     }),
   );
+};
 
 const ASCII_WORD_EDGES_RE = /^[A-Za-z0-9_](?:[\s\S]*[A-Za-z0-9_])?$/;
 
@@ -349,8 +375,8 @@ export interface SearchSources {
   changedFiles: () => Promise<DiffFile[]>;
   /** The scope's diff at `-U<ctx>`, for `context` mode with a positive `ctx`. */
   contextFiles: (ctx: number) => Promise<DiffFile[]>;
-  /** The paths of the scope's diff (each file's `path ?? oldPath`), for `inDiff`. */
-  scopePaths: () => Promise<ReadonlySet<string>>;
+  /** The files of the scope's diff, as `scopePathsOf` reads them. */
+  scopePaths: () => Promise<ReadonlyMap<string, string | null>>;
   /** Resolves right-side blob oids for `paths` (for `repo` mode results). */
   blobsAtRight?: (paths: readonly string[]) => Promise<Record<string, string>>;
 }
@@ -444,7 +470,11 @@ export interface SearchOptions {
   q: string | null;
   mode: string | null;
   ctx: string | null;
+  /** One file or folder (`parseSearchPath`), read as the Include that means exactly it. */
   path: string | null;
+  /** Files to include and exclude, as comma-separated patterns; `path` replaces `include`. */
+  include?: string | null;
+  exclude?: string | null;
 }
 
 /** Each file's added line numbers (new side), by the file's new path. */
@@ -463,17 +493,17 @@ export const addedLinesOf = (files: readonly DiffFile[]): Map<string, Set<number
   return added;
 };
 
-/** The paths a diff lists (each file's `path ?? oldPath`): what `inDiff` asks about. */
-export const scopePathsOf = (files: readonly DiffFile[]): Set<string> =>
-  new Set(
-    files.flatMap((f) => {
+/**
+ * The paths a diff lists (each file's `path ?? oldPath`), which `inDiff` asks about, each
+ * with the file's old name: a file filter reads both names of a rename.
+ */
+export const scopePathsOf = (files: readonly DiffFile[]): Map<string, string | null> =>
+  new Map(
+    files.flatMap((f): [string, string | null][] => {
       const name = f.path ?? f.oldPath;
-      return name ? [name] : [];
+      return name ? [[name, f.oldPath]] : [];
     }),
   );
-
-const withinPath = (files: DiffFile[], at: SearchPath | null): DiffFile[] =>
-  at === null ? files : files.filter((f) => pathMatches(f.path, at) || pathMatches(f.oldPath, at));
 
 /**
  * Runs a validated search and caps the results, counting them all. `signal` stops it,
@@ -492,6 +522,10 @@ export const runSearch = async (
   const parsedMode = parseMode(options.mode);
   const parsedCtx = parseCtx(options.ctx);
   const at = parseSearchPath(options.path);
+  const filter = parsePathFilter(
+    at ? literalPathPattern(at.folder ? `${at.path}/` : at.path) : (options.include ?? null),
+    options.exclude ?? null,
+  );
   const revs = { left: sources.left, right: sources.right };
   const matched = async (
     search: (matching: Matching) => Promise<{
@@ -509,15 +543,17 @@ export const runSearch = async (
   };
 
   if (parsedMode === "repo") {
+    // Loaded before the matching opens: its deadline is for the lines, not for the diff.
+    const files = filter ? { filter, oldPaths: await sources.scopePaths() } : undefined;
     const [{ results, total, timedOut }, inScope, addedLines] = await Promise.all([
       matched((matching) =>
         searchRepo(parsed, matching, {
           rev: sources.right,
           ...(sources.dir !== undefined ? { dir: sources.dir } : {}),
-          ...(at ? { paths: [at.path] } : {}),
+          ...(files ? { files } : {}),
         }),
       ),
-      sources.scopePaths(),
+      files?.oldPaths ?? sources.scopePaths(),
       // Which matches the diff adds; without the diff, none are marked.
       sources
         .changedFiles()
@@ -556,12 +592,13 @@ export const runSearch = async (
   // A zero radius needs exactly the changed rows: those of the changed-lines
   // load (a positive context), never a `-U0` diff, whose edit script can
   // place a change elsewhere (design 2026-12-09 §4.1).
-  const files =
+  const all =
     parsedMode === "context" && parsedCtx > 0
       ? await sources.contextFiles(parsedCtx)
       : await sources.changedFiles();
+  const files = filter ? all.filter((f) => filter.matches([f.path, f.oldPath])) : all;
   const { results, total, timedOut } = await matched((matching) =>
-    searchDiff(withinPath(files, at), matching, parsedMode, parsedCtx),
+    searchDiff(files, matching, parsedMode, parsedCtx),
   );
   return { results, total, revs, ...(timedOut ? { timedOut: true as const } : {}) };
 };

@@ -670,8 +670,120 @@ void test("runSearch filters every mode by path, renames by either name", async 
   const repo = await runSearch(sources, { q: "word", mode: "repo", ctx: null, path: "src/" });
   assert.deepEqual(
     repo.results.map((r) => r.path),
+    ["lib/new.ts", "src/apple.ts"],
+  );
+  const file = await runSearch(sources, {
+    q: "word",
+    mode: "repo",
+    ctx: null,
+    path: "src/apple.ts",
+  });
+  assert.deepEqual(
+    file.results.map((r) => r.path),
     ["src/apple.ts"],
   );
+});
+
+void test("runSearch mode=repo includes and excludes a renamed file by either name", async (t) => {
+  const root = tmpDir(t, "purr-diffsearch-rename-");
+  shell(root, "git init -q -b main && mkdir -p src/app lib");
+  const keep = Array.from({ length: 10 }, (_, i) => `const keep${i} = 1;`).join("\n");
+  writeFileSync(join(root, "src/app/old.ts"), `${keep}\nconst word = 1;\n`);
+  writeFileSync(join(root, "lib/other.ts"), "const word = 0;\n");
+  const before = commitAll(root);
+  shell(root, "git mv src/app/old.ts lib/new.ts");
+  const after = commitAll(root);
+
+  const paths = async (
+    [base, head]: [string, string],
+    filter: { include?: string; exclude?: string },
+  ): Promise<string[]> => {
+    const { results, total } = await runSearch(gitSources(base, head, root), {
+      q: "word",
+      mode: "repo",
+      ctx: null,
+      path: null,
+      ...filter,
+    });
+    assert.equal(total, results.length);
+    return results.map((r) => r.path);
+  };
+  const out: [string, string] = [before, after];
+  assert.deepEqual(await paths(out, { include: "src/app/" }), ["lib/new.ts"]);
+  assert.deepEqual(await paths(out, { exclude: "src/app/" }), ["lib/other.ts"]);
+  const back: [string, string] = [after, before];
+  assert.deepEqual(await paths(back, { include: "lib/new.ts" }), ["src/app/old.ts"]);
+  assert.deepEqual(await paths(back, { exclude: "lib/new.ts" }), ["lib/other.ts"]);
+  assert.deepEqual(await paths(back, { include: "src/app/" }), ["src/app/old.ts"]);
+});
+
+void test("runSearch filters files before it counts and caps, in every mode", async (t) => {
+  const root = tmpDir(t, "purr-diffsearch-filter-cap-");
+  shell(root, "git init -q -b main && mkdir -p gen src");
+  writeFileSync(join(root, "gen/a.ts"), "");
+  writeFileSync(join(root, "src/b.ts"), "");
+  const base = commitAll(root);
+  const many = Array.from({ length: MAX_RESULTS + 100 }, (_, i) => `const word${i} = 1;`);
+  writeFileSync(join(root, "gen/a.ts"), `${many.join("\n")}\n`);
+  writeFileSync(join(root, "src/b.ts"), "const word = 1;\n");
+  const head = commitAll(root);
+  for (const mode of ["diff", "context", "repo"]) {
+    for (const filter of [{ include: "src" }, { exclude: "gen" }]) {
+      const { results, total } = await runSearch(gitSources(base, head, root), {
+        q: "word",
+        mode,
+        ctx: null,
+        path: null,
+        ...filter,
+      });
+      const label = `${mode} ${JSON.stringify(filter)}`;
+      assert.deepEqual(
+        results.map((r) => r.path),
+        ["src/b.ts"],
+        label,
+      );
+      assert.equal(total, 1, label);
+    }
+  }
+});
+
+void test("runSearch rejects a malformed pattern before touching git", async () => {
+  const untouched = async (): Promise<never> => assert.fail("read a diff");
+  const sources: SearchSources = {
+    left: "none",
+    right: "none",
+    changedFiles: untouched,
+    contextFiles: untouched,
+    scopePaths: untouched,
+  };
+  for (const mode of ["diff", "context", "repo"]) {
+    for (const filter of [{ include: "{a,b" }, { exclude: "[" }]) {
+      await assert.rejects(
+        () => runSearch(sources, { q: "x", mode, ctx: null, path: null, ...filter }),
+        SearchQueryError,
+      );
+    }
+  }
+});
+
+void test("runSearch's path takes a name full of pattern characters literally", async (t) => {
+  const root = tmpDir(t, "purr-diffsearch-literal-");
+  shell(root, "git init -q -b main && mkdir -p 'app/[slug]' app/s");
+  writeFileSync(join(root, "app/[slug]/a,{b}.ts"), "const word = 1;\n");
+  writeFileSync(join(root, "app/s/a,{b}.ts"), "const word = 1;\n");
+  const rev = commitAll(root);
+  for (const path of ["app/[slug]/", "app/[slug]/a,{b}.ts"]) {
+    const { results } = await runSearch(gitSources(rev, rev, root), {
+      q: "word",
+      mode: "repo",
+      ctx: null,
+      path,
+    });
+    assert.deepEqual(
+      results.map((r) => r.path),
+      ["app/[slug]/a,{b}.ts"],
+    );
+  }
 });
 
 void test("runSearch rejects a bad path before touching git", async (t) => {
