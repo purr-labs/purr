@@ -38,7 +38,8 @@ import {
   useUi,
 } from "../store.ts";
 import { selectSearchMode, selectSearchOpen } from "../lib/searchTabs.ts";
-import { resultLineHtml, SearchPanel, searchResultRecipe } from "./SearchPanel.tsx";
+import { resultLineHtml } from "../lib/searchResults.ts";
+import { SearchPanel, searchResultRecipe } from "./SearchPanel.tsx";
 
 /**
  * Mirrors the app-wide singleton into a fresh, render-local client: `useSearch`
@@ -224,7 +225,7 @@ describe("SearchPanel", () => {
 
     type("query");
     settle();
-    expect(screen.getByRole("button", { name: /query match/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /query match/ })).toBeTruthy();
   });
 
   it("revision menu lists range scope first when range, then All changes, since review, each commit (test 5)", () => {
@@ -545,7 +546,7 @@ describe("SearchPanel", () => {
     expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("All files");
   });
 
-  it("clicking a result calls jumpToSearchResult with the search scope (test 10)", () => {
+  it("double-clicking a result calls jumpToSearchResult with the search scope (test 10)", () => {
     resetUi({ scope: "head", path: null });
     openSearch();
     const session = makeSession({
@@ -582,7 +583,7 @@ describe("SearchPanel", () => {
     type("widget");
     settle();
 
-    fireEvent.click(screen.getByRole("button", { name: /widget/ }));
+    fireEvent.doubleClick(screen.getByRole("option", { name: /widget/ }));
     // Jump switched view scope to the search scope c1oid
     expect(useUi.getState().scope).toBe("c1oid");
     expect(useUi.getState().path).toBe("src/widget.ts");
@@ -702,7 +703,7 @@ describe("SearchPanel", () => {
     type("x");
     settle();
     fireEvent.keyDown(input(), { key: "ArrowDown" });
-    const buttons = screen.getAllByRole("button", { name: /x (one|two)/ });
+    const buttons = screen.getAllByRole("option", { name: /x (one|two)/ });
     expect(buttons[1]?.hasAttribute("data-active")).toBe(true);
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(useUi.getState().path).toBe("b.ts");
@@ -791,7 +792,7 @@ describe("SearchPanel", () => {
     expect(selectSearchOpen(useUi.getState())).toBe(true);
   });
 
-  it("Cmd+Enter on a focused result button opens it in split view", () => {
+  it("Cmd+Enter elsewhere in the panel opens the selected result in split view", () => {
     resetUi({ scope: "head", path: "a.ts" });
     openSearch();
     const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
@@ -828,10 +829,14 @@ describe("SearchPanel", () => {
     );
     type("x");
     settle();
-    const buttons = screen.getAllByRole("button", { name: /x (one|two)/ });
+    const buttons = screen.getAllByRole("option", { name: /x (one|two)/ });
     expect(useUi.getState().panels.panels).toHaveLength(1);
 
-    fireEvent.keyDown(buttons[1]!, { key: "Enter", metaKey: true });
+    fireEvent.click(buttons[1]!);
+    fireEvent.keyDown(screen.getByRole("radio", { name: "+ Context" }), {
+      key: "Enter",
+      metaKey: true,
+    });
     expect(useUi.getState().path).toBe("b.ts");
     expect(useUi.getState().panels.panels).toHaveLength(2);
     expect(selectSearchOpen(useUi.getState())).toBe(true);
@@ -985,7 +990,7 @@ describe("SearchPanel", () => {
     settle();
 
     // Verify key A results are showing and enabled
-    const resultBtn = screen.getByRole("button", { name: /widget/ });
+    const resultBtn = screen.getByRole("option", { name: /widget/ });
     expect(resultBtn).toBeTruthy();
     expect(resultBtn.hasAttribute("disabled")).toBe(false);
     expect(screen.getByText("1 match · changed lines · All changes")).toBeTruthy();
@@ -1000,7 +1005,7 @@ describe("SearchPanel", () => {
     expect(screen.queryByText(/1 match/)).toBeNull();
 
     // Result buttons must be disabled
-    const buttons = screen.getAllByRole("button", { name: /widget/ });
+    const buttons = screen.getAllByRole("option", { name: /widget/ });
     expect(buttons[0]!.hasAttribute("disabled")).toBe(true);
 
     // Enter and Cmd+Enter on the input must not call jumpToSearchResult or change scope
@@ -1085,7 +1090,7 @@ describe("SearchPanel", () => {
 
     type("widget");
     settle();
-    const before = screen.getByRole("button", { name: /widget/ });
+    const before = screen.getByRole("option", { name: /widget/ });
     act(() => before.focus());
 
     vi.stubGlobal(
@@ -1100,7 +1105,7 @@ describe("SearchPanel", () => {
     settle();
 
     expect(client.getQueryState(key)?.dataUpdatedAt).toBeGreaterThan(0);
-    const after = screen.getByRole("button", { name: /widget/ });
+    const after = screen.getByRole("option", { name: /widget/ });
     expect(after).toBe(before);
     expect(document.activeElement).toBe(before);
   });
@@ -1137,7 +1142,7 @@ describe("SearchPanel", () => {
     settle();
 
     // Verify results are showing and enabled
-    const button = screen.getByRole("button", { name: /widget/ });
+    const button = screen.getByRole("option", { name: /widget/ });
     expect(button).toBeTruthy();
     expect(button.hasAttribute("disabled")).toBe(false);
 
@@ -1154,7 +1159,7 @@ describe("SearchPanel", () => {
     settle();
     // Assert that "Search failed" shows and the result buttons are disabled
     expect(screen.getByText("Search failed")).toBeTruthy();
-    const resultButton = screen.getByRole("button", { name: /widget/ });
+    const resultButton = screen.getByRole("option", { name: /widget/ });
     expect(resultButton.hasAttribute("disabled")).toBe(true);
   });
 
@@ -1255,7 +1260,7 @@ describe("SearchPanel", () => {
     );
     type("same");
     settle();
-    expect(screen.getByRole("button", { name: /same in A/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /same in A/ })).toBeTruthy();
     client.setQueryData(sessionKey(testRef(42)), makeSession());
     act(() => {
       openTab(testRef(42));
@@ -1263,7 +1268,7 @@ describe("SearchPanel", () => {
     });
     settle();
     expect(input().value).toBe("same");
-    expect(screen.queryByRole("button", { name: /same in A/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /same in A/ })).toBeNull();
   });
 
   it("asking for search again while it is open focuses the input", () => {
@@ -1594,20 +1599,20 @@ describe("SearchPanel", () => {
 
       // 1. del row uses search-left-rev line 2
       expect(rows[0]!.getAttribute("data-kind")).toBe("del");
-      expect(rows[0]!.querySelector(".hl-attr")?.innerHTML).toBe("<mark>val</mark>");
+      expect(rows[0]!.querySelector(".hl-attr > mark")?.textContent).toBe("val");
       expect(rows[0]!.innerHTML).not.toContain("WRONG_VIEW");
 
       // 2. add row uses search-right-rev line 3
       expect(rows[1]!.getAttribute("data-kind")).toBe("add");
-      expect(rows[1]!.querySelector(".hl-fn")?.innerHTML).toBe("<mark>val</mark>");
+      expect(rows[1]!.querySelector(".hl-fn > mark")?.textContent).toBe("val");
 
       // 3. context row uses search-right-rev line 4
       expect(rows[2]!.getAttribute("data-kind")).toBe("context");
-      expect(rows[2]!.querySelector(".hl-builtin")?.innerHTML).toBe("<mark>val</mark>");
+      expect(rows[2]!.querySelector(".hl-builtin > mark")?.textContent).toBe("val");
 
       // 4. repo row uses search-right-rev line 5
       expect(rows[3]!.getAttribute("data-kind")).toBe("repo");
-      expect(rows[3]!.querySelector(".hl-tag")?.innerHTML).toBe("<mark>val</mark>");
+      expect(rows[3]!.querySelector(".hl-tag > mark")?.textContent).toBe("val");
     });
 
     it("tints a whole-tree match on a line the diff adds as added, and leaves the others plain", () => {
@@ -1811,8 +1816,8 @@ describe("SearchPanel", () => {
       const rows = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-kind]"));
       expect(rows).toHaveLength(2);
       expect(rows[0]!.innerHTML).not.toContain("WRONG_NEW_PATH_AT_LEFT");
-      expect(rows[0]!.querySelector(".hl-attr")?.innerHTML).toBe("<mark>renamed</mark>");
-      expect(rows[1]!.querySelector(".hl-fn")?.innerHTML).toBe("<mark>renamed</mark>");
+      expect(rows[0]!.querySelector(".hl-attr > mark")?.textContent).toBe("renamed");
+      expect(rows[1]!.querySelector(".hl-fn > mark")?.textContent).toBe("renamed");
     });
 
     it("renders escaped plain text with <mark> first, then swaps to highlighted HTML with <mark> on arrival", () => {
@@ -2468,7 +2473,7 @@ describe("SearchPanel", () => {
 
       await vi.waitFor(() => {
         const textEl = document.querySelector("[data-search-result-text]");
-        expect(textEl?.querySelector(".hl-fn")?.innerHTML).toBe("<mark>shared</mark>");
+        expect(textEl?.querySelector(".hl-fn > mark")?.textContent).toBe("shared");
         expect(screen.getByTestId("diff-probe").textContent).toContain("shared");
       });
 
@@ -2485,7 +2490,7 @@ describe("SearchPanel", () => {
       });
       expect(rawMalicious).not.toContain("<script");
       expect(rawMalicious).not.toContain("<img");
-      expect(rawMalicious).toContain("<mark>&lt;img</mark>");
+      expect(rawMalicious).toContain('<mark class="find-match">&lt;img</mark>');
 
       const highlightedMalicious = resultLineHtml(
         [
@@ -2504,7 +2509,7 @@ describe("SearchPanel", () => {
       expect(highlightedMalicious).not.toContain("style=");
       expect(highlightedMalicious).not.toContain("danger-zone");
       expect(highlightedMalicious).toBe(
-        '<span class="hl-keyword"><mark>const</mark></span> x = 1;',
+        '<span class="hl-keyword"><mark class="find-match">const</mark></span> x = 1;',
       );
 
       // 2. Full SearchPanel render check
@@ -2553,7 +2558,7 @@ describe("SearchPanel", () => {
       expect(textEl.querySelector("script")).toBeNull();
       expect(textEl.querySelector("[onclick]")).toBeNull();
       expect(textEl.querySelector(".toolbar-btn")).toBeNull();
-      expect(textEl.querySelector(".hl-keyword")?.innerHTML).toBe("<mark>const</mark>");
+      expect(textEl.querySelector(".hl-keyword > mark")?.textContent).toBe("const");
     });
   });
 
@@ -2666,7 +2671,7 @@ describe("SearchPanel", () => {
       expect(changed.querySelector(".hl-fn mark, mark .hl-fn, .hl-fn")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Search all changes" })).toBeNull();
 
-      fireEvent.click(screen.getByRole("button", { name: /widget\(\);/ }));
+      fireEvent.doubleClick(screen.getByRole("option", { name: /widget\(\);/ }));
       expect(selectSearchOpen(useUi.getState())).toBe(true);
       expect(useUi.getState().activeCommit?.focus).toEqual({
         path: "src/app/a.ts",
@@ -2675,7 +2680,7 @@ describe("SearchPanel", () => {
         fullContext: true,
         seq: 1,
       });
-      fireEvent.click(screen.getByRole("button", { name: /use\(widget\);/ }));
+      fireEvent.doubleClick(screen.getByRole("option", { name: /use\(widget\);/ }));
       expect(useUi.getState().activeCommit?.blob).toMatchObject({
         path: "src/other.ts",
         rev: OID,
