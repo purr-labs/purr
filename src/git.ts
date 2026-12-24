@@ -630,9 +630,20 @@ export const requireObject = async (oid: string, options: WalkOptions = {}): Pro
   const args = ["cat-file", "-e", oid];
   const { status, stderr } = await walkGit(args, options);
   if (status === 0) return;
-  if (status === 1) throw new RevisionMissingError(oid);
+  // Git before 2.45 dies on an object a partial clone lacks, instead of answering 1.
+  if (status === 1 || stderr.includes(`could not fetch ${oid} from promisor remote`)) {
+    throw new RevisionMissingError(oid);
+  }
   if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
   throw new GitError(args, status, stderr);
+};
+
+/** `requireObject` for `rev`, a commit or a tree, and for the commit's own tree. */
+export const requireTreeOf = async (rev: string, options: WalkOptions = {}): Promise<void> => {
+  await requireObject(rev, options);
+  const { stdout } = await walkGit(["cat-file", "commit", rev], options);
+  const tree = /^tree ([0-9a-f]+)$/m.exec(stdout.toString("utf8"))?.[1];
+  if (tree !== undefined) await requireObject(tree, options);
 };
 
 /** Whether any object (commit, tree, blob) named `oid` exists in `dir`. */
@@ -3231,6 +3242,15 @@ export class BlobRangeTooLargeError extends Error {
   }
 }
 
+interface StreamOptions {
+  signal?: AbortSignal | undefined;
+  /**
+   * Leave an object a partial clone lacks missing, where git would fetch it: as far as this git
+   * can be told to (`walkEnv` lists the versions).
+   */
+  noFetch?: boolean;
+}
+
 /**
  * Streams git's output through `onText` (decoded as UTF-8 across chunk
  * boundaries, with each chunk's raw byte count) until `onText` answers true
@@ -3244,14 +3264,16 @@ export class BlobRangeTooLargeError extends Error {
 const streamGit = (
   args: string[],
   onText: (text: string, bytes: number, ended: boolean) => boolean,
-  signal?: AbortSignal,
+  { signal, noFetch = false }: StreamOptions = {},
 ): Promise<void> =>
   new Promise((settleOk, settleError) => {
     if (signal?.aborted) {
       settleError(signal.reason);
       return;
     }
-    const child = spawnGit(args, { env: gitEnv(), stdio: ["ignore", "pipe", "pipe"] });
+    const env = noFetch ? walkEnv() : gitEnv();
+    const localExtraEnv = noFetch ? NO_LAZY_FETCH : {};
+    const child = spawnGit(args, { env, localExtraEnv, stdio: ["ignore", "pipe", "pipe"] });
     const decoder = new StringDecoder("utf8");
     let stderr = "";
     // Why the read was stopped (`error` undefined: `onText` had what it needed). It settles once
@@ -3311,8 +3333,8 @@ const streamBlob = (
   oid: string,
   dir: string | undefined,
   onText: (text: string, bytes: number, ended: boolean) => boolean,
-  signal?: AbortSignal,
-): Promise<void> => streamGit(inDir(dir, ["cat-file", "blob", oid]), onText, signal);
+  options?: StreamOptions,
+): Promise<void> => streamGit(inDir(dir, ["cat-file", "blob", oid]), onText, options);
 
 /**
  * Lines `from..to` (1-based, inclusive, clipped at the end) of blob `oid`,
@@ -3327,7 +3349,7 @@ export const readBlobRange = async (
   oid: string,
   from: number,
   to: number,
-  { dir, signal }: WalkOptions = {},
+  { dir, signal, noFetch = false }: WalkOptions & StreamOptions = {},
 ): Promise<{ lines: string[]; more: boolean }> => {
   const lines: string[] = [];
   let more = false;
@@ -3362,7 +3384,7 @@ export const readBlobRange = async (
     if (ended && partial !== "" && line >= from) lines.push(partial);
     return false;
   };
-  await streamBlob(oid, dir, onText, signal);
+  await streamBlob(oid, dir, onText, { signal, noFetch });
   return { lines, more };
 };
 
@@ -3449,7 +3471,7 @@ export const listDirectory = async (
   };
   const args = ["ls-tree", "-z", "--full-tree", directory.oid];
   try {
-    await streamGit(inDir(options.dir, args), onText, options.signal);
+    await streamGit(inDir(options.dir, args), onText, { signal: options.signal, noFetch: true });
   } catch (error) {
     if (error instanceof GitError) await requireObject(directory.oid, options);
     throw error;
@@ -3498,8 +3520,11 @@ export class GrepError extends Error {}
 /** Most of git grep's stderr kept for an error message. */
 const GREP_STDERR_CAP = 64 * 1024;
 
-/** What git grep says of a file (it goes on without it) or directory (it stops) it can't read. */
-const GREP_UNREADABLE = /unable to read/;
+/**
+ * What git grep says of a file (it goes on without it) or directory (it stops) it can't read, and
+ * before 2.45 of one a partial clone lacks (it stops).
+ */
+const GREP_UNREADABLE = /unable to read|could not fetch [0-9a-f]+ from promisor remote/;
 
 /** One line `git grep` printed: the file it is in, its 1-based number, and its text. */
 export interface GrepRecord {
@@ -3517,8 +3542,9 @@ export interface GrepOptions {
    */
   maxTextBytes?: number;
   /**
-   * Fail with `RevisionMissingError` when git can't read a file or directory it searches. Without
-   * it git skips such a file, and its matches are missing without a word.
+   * Fail with `RevisionMissingError` when git can't read a file or directory it searches, and
+   * fetch none a partial clone lacks (`StreamOptions.noFetch`). Without it git skips a file it can't read, and its matches
+   * are missing without a word.
    */
   requireAll?: boolean;
   /** Lines read before and after each match too, as records like any other. */
@@ -3579,7 +3605,9 @@ export async function* grepRecordsAtRev(
   ]);
   // `gitEnv`'s C locale pins what `-i` folds to ASCII A–Z alone; the
   // prefilter's strings are built for that rule.
-  const child = spawnGit(args, { env: gitEnv(), stdio: "pipe" });
+  const env = requireAll ? walkEnv() : gitEnv();
+  const localExtraEnv = requireAll ? NO_LAZY_FETCH : {};
+  const child = spawnGit(args, { env, localExtraEnv, stdio: "pipe" });
   const { stdout, stderr } = child;
   if (!stdout || !stderr) {
     child.kill();
@@ -4025,7 +4053,14 @@ export const treeEntryAt = async (
     await requireObject(object, options);
     throw new GitError(args, status, stderr);
   };
-  const root = (await read(["rev-parse", "--verify", `${rev}^{tree}`], rev)).trim();
+  // Git fails on a commit it holds without its tree, naming neither: `requireTreeOf` tells.
+  const peel = ["rev-parse", "--verify", `${rev}^{tree}`];
+  const peeled = await walkGit(peel, options);
+  if (peeled.status !== 0) {
+    await requireTreeOf(rev, options);
+    throw new GitError(peel, peeled.status, peeled.stderr);
+  }
+  const root = peeled.stdout.toString("utf8").trim();
   let entry: { kind: EntryKind; oid: string } = { kind: "directory", oid: root };
   if (path === "") return entry;
   for (const name of path.split("/")) {

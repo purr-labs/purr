@@ -3,7 +3,7 @@
 // hostile pull request can steer.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -11,7 +11,13 @@ import { repoTools } from "../src/ai/tools/repo.ts";
 import type { ToolAnswer } from "../src/ai/tools/tool.ts";
 import { RevisionMissingError, setGitLauncherForTests } from "../src/git.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
-import { recordGitSpawns } from "./helpers/gitSpawnLog.ts";
+import { recordGitLaunches, recordGitSpawns } from "./helpers/gitSpawnLog.ts";
+import {
+  historyRepo,
+  partialClone,
+  skipIfGitFetchesRegardless,
+} from "./helpers/historyFixtures.ts";
+import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const GONE = "1".repeat(40);
@@ -285,6 +291,50 @@ void test("a revision held without all its objects ends the call too", async (t)
   }
   // What the clone still holds can still be read.
   assert.deepEqual(await call("read_file", { side: "before", path: "keep" }), ok("1\tkeep"));
+});
+
+void test("a revision held without its root directory ends the call too", async (t) => {
+  const { repo } = change(t, { a: "a\n" });
+  const oid = builderGit("-C", repo.dir, "rev-parse", `${repo.before}^{tree}`);
+  rmSync(join(repo.dir, ".git/objects", oid.slice(0, 2), oid.slice(2)));
+  const call = callerOf(repo);
+  const inputs: [string, object][] = [
+    ["read_file", { side: "before", path: "a" }],
+    ["grep", { side: "before", pattern: "a" }],
+    ["list_dir", { side: "before" }],
+  ];
+  for (const [name, input] of inputs) {
+    await assert.rejects(call(name, input), RevisionMissingError, name);
+  }
+});
+
+void test("every read tells git to fetch nothing", async (t) => {
+  const { call } = change(t, { "src/a.ts": "a\n" });
+  const launches = recordGitLaunches(t);
+  await call("read_file", { side: "before", path: "src/a.ts" });
+  await call("grep", { side: "before", pattern: "a" });
+  await call("list_dir", { side: "before", path: "src" });
+  assert.ok(launches.length > 0);
+  const fetching = launches.filter(({ env }) => env?.GIT_NO_LAZY_FETCH !== "1");
+  assert.deepEqual(
+    fetching.map(({ args }) => args),
+    [],
+  );
+});
+
+void test("what a partial clone lacks is missing, not fetched", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const origin = historyRepo(t);
+  const rev = origin.commit({ "src/a.ts": "one();\n" }, "a");
+  const dir = partialClone(t, origin);
+  const trace = join(tmpDir(t, "purr-ai-trace-"), "trace");
+  withEnv(t, { GIT_TRACE: trace });
+  const call = callerOf({ dir, before: rev, after: rev });
+  const read = call("read_file", { side: "after", path: "src/a.ts" });
+  await assert.rejects(read, RevisionMissingError);
+  await assert.rejects(call("grep", { side: "after", pattern: "one" }), RevisionMissingError);
+  assert.deepEqual(await call("list_dir", { side: "after", path: "src" }), ok("a.ts"));
+  assert.doesNotMatch(readFileSync(trace, "utf8"), /run_command: git.* fetch|built-in: git fetch/);
 });
 
 void test("a git that fails is not a missing revision", async (t) => {
