@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { AiRefusalCode, AiTurnRecord } from "@purr/api-types";
+import { z } from "zod";
 
 import {
   createAiConversations,
@@ -15,9 +16,11 @@ import {
   type ConversationOwner,
   type StartRequest,
 } from "../src/ai/conversations.ts";
-import type { Feature } from "../src/ai/features/feature.ts";
+import { defineFeature, type Feature, type ResultType } from "../src/ai/features/feature.ts";
 import { ProviderError, type ProviderEvent } from "../src/ai/providers/provider.ts";
 import { AiRefusedError } from "../src/ai/refusal.ts";
+import { SHUTDOWN_GRACE_MS } from "../src/launch.ts";
+import { answered, defineTool, type Tool, type ToolAnswer } from "../src/ai/tools/tool.ts";
 import {
   aborted,
   askFeature,
@@ -215,6 +218,22 @@ void test("a start repeated with its id is the same turn, however it comes, and 
     conversations.start({ ...asked, subject: { path: "src/a.ts", line: 1 } }),
     refusal("ai-start-reused"),
   );
+});
+
+void test("a start whose conversation is gone is refused, never paid for again", async (t) => {
+  const { ai, conversations, owner, request } = world(t, [hello], {
+    ceilings: { conversations: 1 },
+  });
+  const evicted = request();
+  await watch(conversations, owner, await conversations.start(evicted)).ended;
+  const removed = request();
+  const second = await conversations.start(removed);
+  await watch(conversations, owner, second).ended;
+  conversations.remove(owner, second.conversation);
+  for (const asked of [evicted, removed]) {
+    await assert.rejects(conversations.start(asked), refusal("ai-conversation-gone"));
+  }
+  assert.equal(ai.prompts.length, 2);
 });
 
 void test("a start that failed can be asked again with its id", async (t) => {
@@ -556,7 +575,9 @@ void test("a provider that fails ends the turn with a message, and only its own 
     },
     // oxlint-disable-next-line require-yield -- fails before it says anything
     async function* () {
-      throw new Error("ECONNRESET /home/me/secret");
+      throw Object.assign(new TypeError("POST failed: secret\n    at secret"), {
+        code: "ECONNRESET",
+      });
     },
     hello,
   ]);
@@ -573,7 +594,10 @@ void test("a provider that fails ends the turn with a message, and only its own 
   await second.ended;
   assert.equal(outcomeOf(second.records), "failed");
   assert.doesNotMatch(JSON.stringify(second.records), /secret|ECONNRESET/);
-  assert.match(logged.mock.calls.map((call) => String(call.arguments)).join(), /ECONNRESET/);
+  // The log says what failed and where, never the error's own words: they can hold a request.
+  const log = logged.mock.calls.map((call) => String(call.arguments)).join();
+  assert.match(log, /TypeError ECONNRESET\n +at /);
+  assert.doesNotMatch(log, /secret|refused/);
   // The conversation goes on.
   const third = watch(conversations, owner, ask());
   await third.ended;
@@ -635,6 +659,100 @@ void test("a conversation goes with its owner: followers are cut, the model stop
     refusal("ai-conversation-gone"),
   );
   assert.deepEqual(conversations.list(owner), []);
+});
+
+/** A tool that answers only once `go` resolves, whatever its signal says. */
+const slowTool = (go: Promise<void>, begun: () => void): Tool =>
+  defineTool({
+    name: "slow",
+    description: "Answers late.",
+    input: z.strictObject({}),
+    run: async () => {
+      begun();
+      await go;
+      return answered("the code");
+    },
+  });
+
+const withSlowTool = (go: Promise<void>, begun: () => void): Feature =>
+  defineFeature({
+    id: "ask",
+    subject: z.unknown(),
+    begin: () => ({ instructions: "", prompt: "?", tools: [slowTool(go, begun)] }),
+    unwatched: "runs-on",
+  });
+
+void test("a tool that finishes after its owner went, or its turn, answers nothing", async (t) => {
+  for (const leaving of ["owner", "turn"]) {
+    const go = Promise.withResolvers<void>();
+    const begun = Promise.withResolvers<void>();
+    const told = Promise.withResolvers<ToolAnswer>();
+    const { conversations, owner, request } = world(
+      t,
+      [
+        async function* ({ call }) {
+          yield says("Hello");
+          told.resolve(await call("slow", {}));
+        },
+      ],
+      { features: [withSlowTool(go.promise, begun.resolve)] },
+    );
+    const started = await conversations.start(request());
+    await begun.promise;
+    if (leaving === "owner") owner.standing = false;
+    else conversations.stop(owner, started.conversation, started.turn);
+    go.resolve();
+    assert.deepEqual(await told.promise, { text: "This turn is over.", refused: true });
+  }
+});
+
+void test("a result counts as saved only when the reader gets it, in the turn that made it", async (t) => {
+  const go = Promise.withResolvers<void>();
+  const checking = Promise.withResolvers<void>();
+  const told = Promise.withResolvers<ToolAnswer>();
+  const slowResult: ResultType = {
+    type: "note",
+    version: 1,
+    tool: () =>
+      defineTool({
+        name: "note",
+        description: "Saves a note.",
+        input: z.strictObject({}),
+        run: async () => {
+          checking.resolve();
+          await go.promise;
+          return { ...answered(""), data: "late" };
+        },
+      }),
+  };
+  const feature = defineFeature({
+    id: "ask",
+    subject: z.unknown(),
+    begin: () => ({ instructions: "", prompt: "?" }),
+    results: [slowResult],
+    unwatched: "runs-on",
+  });
+  const { conversations, owner, request } = world(
+    t,
+    [
+      // Ends without waiting for the tool it called.
+      async function* ({ call }) {
+        void call("note", {}).then(told.resolve);
+        yield says("Hello");
+      },
+      talksUntilStopped,
+    ],
+    { features: [feature] },
+  );
+  const first = await conversations.start(request());
+  await checking.promise;
+  await watch(conversations, owner, first).ended;
+  const second = conversations.reply(owner, first.conversation, { start: newStart(), text: "?" });
+  const watched = watch(conversations, owner, second);
+  await until(() => watched.records.length === 1, "the second answer");
+  go.resolve();
+  assert.deepEqual(await told.promise, { text: "This turn is over.", refused: true });
+  assert.deepEqual(kinds(watched.records), ["text"]);
 });
 
 void test("nothing is said to a follower whose owner went, not even how the turn ended", async (t) => {
@@ -743,6 +861,77 @@ void test("an idle conversation goes before a running one that is older", async 
   );
 });
 
+void test("a turn still being let go counts as running, and its clone is still read", async (t) => {
+  const go = Promise.withResolvers<void>();
+  const { ai, conversations, owner, repo, request } = world(
+    t,
+    [
+      async function* () {
+        yield says("Hello");
+        await go.promise;
+      },
+      hello,
+    ],
+    { ceilings: { running: 1 } },
+  );
+  const started = await conversations.start(request());
+  conversations.remove(owner, started.conversation);
+  assert.deepEqual([...conversations.dirs()], [repo.dir]);
+  await assert.rejects(conversations.start(request()), refusal("ai-busy"));
+  go.resolve();
+  await until(() => ai.closed === 1, "the model let go");
+  assert.deepEqual([...conversations.dirs()], []);
+  await conversations.start(request());
+});
+
+void test("text in endless little pieces, even empty ones, reaches the limit", async (t) => {
+  const { conversations, owner, request } = world(
+    t,
+    [
+      async function* ({ signal }) {
+        for (let n = 0; n < 10_000 && !signal.aborted; n++) yield says("");
+      },
+    ],
+    { ceilings: { chars: 1000 } },
+  );
+  const { records, ended } = watch(conversations, owner, await conversations.start(request()));
+  await ended;
+  assert.equal(outcomeOf(records), "limit");
+  assert.ok(records.length < 50, String(records.length));
+});
+
+void test("an answer makes room as it grows, and stops when there is none left to make", async (t) => {
+  const more = Promise.withResolvers<void>();
+  const { conversations, owner, request } = world(
+    t,
+    [
+      async function* () {
+        yield says("x".repeat(600));
+      },
+      async function* () {
+        yield says("y".repeat(300));
+        await more.promise;
+        yield says("y".repeat(300));
+        yield says("y".repeat(600));
+      },
+    ],
+    { ceilings: { totalChars: 1100 } },
+  );
+  await watch(conversations, owner, await conversations.start(request())).ended;
+  const second = await conversations.start(request());
+  const watched = watch(conversations, owner, second);
+  await until(() => watched.records.length === 1, "the first words");
+  assert.equal(conversations.list(owner).length, 2);
+  more.resolve();
+  await watched.ended;
+  assert.deepEqual(
+    conversations.list(owner).map(({ id }) => id),
+    [second.conversation],
+  );
+  assert.equal(text(watched.records).length, 600);
+  assert.equal(outcomeOf(watched.records), "limit");
+});
+
 void test("conversations past the memory they may hold together make room too", async (t) => {
   const { conversations, owner, request } = world(
     t,
@@ -761,7 +950,7 @@ void test("conversations past the memory they may hold together make room too", 
   }
   assert.deepEqual(
     conversations.list(owner).map(({ id }) => id),
-    ids.slice(1),
+    ids.slice(2),
   );
 });
 
@@ -785,13 +974,16 @@ void test("closing ends every turn and waits for the models, but not forever", a
   assert.equal(ai.opened.length, 1);
   await assert.rejects(conversations.start(request()), refusal("ai-conversation-gone"));
 
+  // Without ceilings of its own: purr exits this long after it was asked to, done or not.
   const stuck: Script = async function* () {
     await new Promise<ProviderEvent>(() => {});
     yield says("never");
   };
-  const other = world(t, [stuck], { ceilings: { closeMs: 30 } });
+  const other = world(t, [stuck]);
   await other.conversations.start(other.request());
+  const asked = performance.now();
   await other.conversations.close();
+  assert.ok(performance.now() - asked < SHUTDOWN_GRACE_MS);
 });
 
 void test("a tool call after its turn ended is refused", async (t) => {

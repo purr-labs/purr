@@ -35,7 +35,7 @@ export interface ConversationLimits {
   steps: number;
   /** How long a turn runs. */
   ms: number;
-  /** Characters a turn may add to the transcript. */
+  /** What a turn may add to the transcript, in characters of the JSON a page gets. */
   chars: number;
   turns: number;
 }
@@ -52,8 +52,8 @@ export interface CodePlace {
 export interface ResultType {
   type: string;
   version: number;
-  /** The tool: `save` puts checked data in the transcript and answers the id it got. */
-  tool(repo: RepoSides, save: (data: unknown) => string): Tool;
+  /** The tool: it checks the data and answers it (`ToolAnswer.data`); the conversation saves it. */
+  tool(repo: RepoSides): Tool;
 }
 
 export interface Feature {
@@ -108,7 +108,7 @@ const placeProblem = async (
   if (entry.kind !== "file") return `${path} is not a file.`;
   if (from < 1 || to < from) return "The first line is at least 1, and the last not before it.";
   try {
-    const { lines } = await readBlobRange(entry.oid, to, to, options);
+    const { lines } = await readBlobRange(entry.oid, to, to, { ...options, noFetch: true });
     return lines.length > 0 ? null : `${path} has no line ${String(to)} on the ${side} side.`;
   } catch (error) {
     // Too long to read, so there.
@@ -130,7 +130,7 @@ export const defineResult = <Data>(definition: {
 }): ResultType => ({
   type: definition.type,
   version: definition.version,
-  tool: (repo, save) =>
+  tool: (repo) =>
     defineTool({
       name: definition.type,
       description: definition.description,
@@ -140,7 +140,7 @@ export const defineResult = <Data>(definition: {
           const problem = await placeProblem(repo, place, signal);
           if (problem !== null) return refused(problem);
         }
-        return answered(`Saved as ${save(data)}.`);
+        return { ...answered(""), data };
       },
     }),
 });
@@ -150,11 +150,7 @@ export const toolsOf = (
   feature: Feature,
   repo: RepoSides,
   own: readonly Tool[],
-  save: (type: ResultType, data: unknown) => string,
-): { tool: Tool; result: boolean }[] => [
-  ...[...repoTools(repo), ...own].map((tool) => ({ tool, result: false })),
-  ...feature.results.map((type) => ({
-    tool: type.tool(repo, (data) => save(type, data)),
-    result: true,
-  })),
+): { tool: Tool; result: ResultType | null }[] => [
+  ...[...repoTools(repo), ...own].map((tool) => ({ tool, result: null })),
+  ...feature.results.map((result) => ({ tool: result.tool(repo), result })),
 ];
