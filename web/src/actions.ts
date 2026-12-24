@@ -5535,7 +5535,11 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
           restoreMountedDraftDom(key, text, prTab);
 =======
           // A comment's editor comes back with its text; asked for here, it takes the focus.
-          if (parsed?.kind === "edit" && isActive(pr)) claimDraftFocus(key).opened();
+          if (parsed?.kind === "edit" && isActive(pr)) {
+            const focus = claimDraftFocus(key);
+            focus.opened();
+            focus.settled("landed", "body");
+          }
           saveDraftFor(pr, key, previousText, previousMeta);
           restoreMountedDraftDom(key, previousText, prTab);
 >>>>>>> 094606e1 (fix(search): drop an opened result's late effects)

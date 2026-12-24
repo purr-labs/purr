@@ -1,81 +1,90 @@
 // The focus a jump to an unsent draft owes its editor. The diff can take seconds to show it, and
-// by then the reader may be typing elsewhere: from the jump on, any key, input or focus of theirs
-// withdraws it. The editor asks as it mounts, and the jump gives it to one already mounted.
-import type { NavOutcome } from "../navTransaction.ts";
+// by then the reader may be elsewhere: any key, input, press, scroll or focus of theirs since the
+// jump withdraws it, and so does time.
+//
+// One rule, for the draft's own key: its editor takes the focus as it mounts in the diff while it
+// is owed, and doesn't once it is withdrawn. One already mounted is given it as the jump ends.
+import { LANDING_DEADLINE_MS, type NavOutcome } from "../navTransaction.ts";
 import { composerDraftKey, useUi, type UiState } from "../store.ts";
 import { focusMountedDraft } from "./drafts.ts";
 
+/** How long after the jump its editor may still mount and take the focus. */
+const MOUNT_MS = LANDING_DEADLINE_MS;
+
 interface Claim {
   readonly key: string;
-  /** The composers as the jump left them; null until it opened the draft's place. */
+  /** The PR and its composers as the jump left them; null until it opened the draft's place. */
   opened: string | null;
-  /** The reader has moved on, or the editor has the focus. */
-  over: boolean;
-  readonly listening: AbortController;
+  /** Aborted once nothing is owed: the reader has moved on, the editor has it, or time is up. */
+  readonly owed: AbortController;
 }
 
 let claim: Claim | null = null;
 
-const openComposers = ({ composer, fileComposerPath, replyTo }: UiState): string =>
-  JSON.stringify([composer && composerDraftKey(composer), fileComposerPath, replyTo]);
-
-const finish = (mine: Claim): void => {
-  mine.over = true;
-  mine.listening.abort();
-};
+const placeOf = ({ pr, composer, fileComposerPath, replyTo }: UiState): string =>
+  JSON.stringify([pr?.locator, composer && composerDraftKey(composer), fileComposerPath, replyTo]);
 
 const drop = (mine: Claim): void => {
-  finish(mine);
+  mine.owed.abort();
   if (claim === mine) claim = null;
 };
 
-// A composer opened or closed since is the reader's, whatever the jump was owed.
+// Another PR, or a composer opened or closed since, is the reader's.
 useUi.subscribe((state) => {
-  if (claim && claim.opened !== null && openComposers(state) !== claim.opened) drop(claim);
+  if (claim && claim.opened !== null && placeOf(state) !== claim.opened) drop(claim);
 });
 
 export interface DraftFocus {
-  /** The jump has opened the draft's place: an editor that mounts there takes the focus. */
+  /** The jump has opened the draft's place. */
   opened: () => void;
   /** The jump is over: focuses the draft's editor inside `within` if it is mounted already. */
   settled: (outcome: NavOutcome, within: string) => void;
 }
 
-/** Starts a jump to the draft `key`, in place of any before it. */
+/**
+ * Starts a jump to the draft `key`, in place of any before it. Called from the key or click that
+ * asks for it, whose own press has come and gone.
+ */
 export const claimDraftFocus = (key: string): DraftFocus => {
   if (claim) drop(claim);
-  const mine: Claim = { key, opened: null, over: false, listening: new AbortController() };
+  const owed = new AbortController();
+  const mine: Claim = { key, opened: null, owed };
   claim = mine;
-  const from = document.activeElement;
-  const options = { capture: true, signal: mine.listening.signal };
+  const { signal } = owed;
+  const options = { capture: true, passive: true, signal };
+  const withdraw = (): void => owed.abort();
+  for (const type of ["input", "pointerdown", "wheel", "touchmove"]) {
+    document.addEventListener(type, withdraw, options);
+  }
   // A key held since the jump only repeats it.
   // oxlint-disable-next-line purr/shortcut-discipline -- no shortcut: it handles no key, only notes that one was pressed
-  document.addEventListener("keydown", ({ repeat }) => !repeat && finish(mine), options);
-  document.addEventListener("input", () => finish(mine), options);
-  // Once what the jump was asked from has closed (the review drawer), a focus that moves can be the
-  // one it gives back; the reader's own then starts with a press or a key.
-  const asked = (): boolean => from?.isConnected ?? false;
-  document.addEventListener("focusin", () => asked() && finish(mine), options);
-  document.addEventListener("pointerdown", () => !asked() && finish(mine), options);
+  document.addEventListener("keydown", ({ repeat }) => !repeat && withdraw(), options);
+  // Once what the jump was asked from has closed (the review drawer), the focus it gives back
+  // isn't the reader's; theirs starts with a press or a key.
+  const from = document.activeElement;
+  document.addEventListener("focusin", () => from?.isConnected && withdraw(), options);
   return {
     opened: () => {
-      if (claim === mine) mine.opened = openComposers(useUi.getState());
+      if (claim === mine) mine.opened = placeOf(useUi.getState());
     },
     settled: (outcome, within) => {
-      if (outcome === "cancelled") finish(mine);
-      else if (!mine.over) {
-        const pr = useUi.getState().pr?.locator ?? null;
-        if (focusMountedDraft(key, pr, within)) finish(mine);
+      if (outcome === "cancelled") withdraw();
+      if (signal.aborted) return;
+      const pr = useUi.getState().pr?.locator ?? null;
+      if (focusMountedDraft(key, pr, within) || mine.opened === null) {
+        withdraw();
+        return;
       }
-      // An editor still to mount asks for itself.
-      if (mine.opened === null) drop(mine);
+      const timer = setTimeout(withdraw, MOUNT_MS);
+      signal.addEventListener("abort", () => clearTimeout(timer));
     },
   };
 };
 
-/** Whether a composer that mounts takes the focus: not one a jump opened for a reader since gone. */
-export const composerTakesFocus = (): boolean => !(claim?.opened != null && claim.over);
-
-/** Whether a jump under way is owed the focus by the draft `key`'s editor. */
-export const jumpAwaitsDraft = (key: string): boolean =>
-  claim !== null && claim.key === key && claim.opened !== null && !claim.over;
+/**
+ * Whether the draft `key`'s editor takes the focus as it mounts in the diff: `byDefault`, unless a
+ * jump to that very draft decides. The drawer's and the Inbox's editors are the reader's to open,
+ * and don't ask.
+ */
+export const takesFocusOnMount = (key: string, byDefault: boolean): boolean =>
+  claim?.key === key && claim.opened !== null ? !claim.owed.signal.aborted : byDefault;
