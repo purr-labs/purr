@@ -6557,45 +6557,54 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   }
   const sure = { to: ["id exact"], from: [] };
   for (const write of [
-    "s.client = options.client",
-    "const o: Client = options.client; s.client = o;",
-    "const { o = new Client() } = options; s.client = o;",
     "all.forEach((c) => { s.client = c; });",
-    "function set(all) { s.client = all.a.o; }",
-    "function set({ a: { o } }) { s.client = o; }",
-    "class X { set(all) { this.o = all.o; s.client = all.o; } }",
+    "function set(o: Client) { s.client = o; }",
+    "function set(o: Client = new Client()) { s.client = o ?? new Client(); }",
     'import { shared } from "./b"; s.client = shared;',
-    "const { o, a } = { a: new Other(), o: new Client() }; s.client = o;",
     "let a = new Client(), b = a; function swap() { a = b; } s.client = b;",
     "s.client = make();\nfunction make(): Client {}",
+    "s.client = {} as Client;",
     "class T { set(o: T) { o.client = new Other(); } }",
     "class B {}\nclass T extends B { client = new Other(); }",
   ]) {
     await ts(`${typed}\n${s}\n${write}`, sure);
   }
-  // Nor is a value that can't be followed to where it comes from.
+  // Nor can a value be told that can't be followed to where it comes from.
   for (const write of [
-    // What an object or a list of this file holds may change at any time.
-    "const all = { a: new Other(), o: new Client() }; s.client = all.o;",
-    "const all = { a: { o: new Client() }, o: new Other() }; s.client = all.a.o;",
-    'const all = { a: new Other(), o: new Client() }; s.client = all["o"];',
-    "const all = { a: { o: new Client() } }; all.a.o = make(); s.client = all.a.o;",
-    "const all = { o: new Client() }; const ref: All = all; ref.o = make(); s.client = all.o;",
-    "const all: Client[] = []; all.push(make()); s.client = all[0];",
-    "const all: Client[] = []; all.push(make()); const [o] = all; s.client = o;",
-    "function set(all) { all.a.o = make(); s.client = all.a.o; }",
-    "function set(all) { const ref = all; ref.o = make(); s.client = all.o; }",
-    "function set(all) { all[key] = make(); s.client = all.o; }",
-    "function set(all) { all.push(make()); s.client = all[0]; }",
     "s.client = load().client",
     "s.client = (y, new Other());",
     `s.client = ${"y ? new Client() :\n".repeat(250)}new Other();`,
-    "let a = { ...b }, b = { ...a }; s.client = a.o;",
     "for (const c of all) s.client = c;",
-    "s.client = this.options.client",
-    "const o = { a: new Client() }; o.b = make(); s.client = o.b;",
-    "const o = {}; Object.assign(o, options); s.client = o.b;",
-    "let o = { a: y }; function next() { o = o.a; } s.client = o;",
+    "s.client = this.client",
+    "class T extends Client { attach() { s.client = this; } }",
+    "const { a: { o } = new Other() } = options; s.client = o;",
+    "s.client = c; const c = new Client();",
+    // What an object or a list holds may change at any time, whoever made it.
+    ...[
+      "const all = { o: new Client() };",
+      "function set(all: Options) {",
+      "class All { o: Client }\nfunction set(all: All) {",
+    ].flatMap((start) =>
+      [
+        "s.client = all.o;",
+        's.client = all["o"];',
+        "s.client = all[0];",
+        "s.client = all.a.o;",
+        "const o: Client = all.o; s.client = o;",
+        "const { o } = all; s.client = o;",
+        "const { a: o } = all; s.client = o;",
+        "const { o = new Client() } = all; s.client = o;",
+        "const { a: { o } = { o: new Other() } } = all; s.client = o;",
+        "const { x, ...rest } = all; s.client = rest.o;",
+        "const [o] = all; s.client = o;",
+        "all.o = make(); s.client = all.o;",
+        "all.push(make()); s.client = all[0];",
+      ].map((rest) => `${start} ${rest}${start.endsWith("{") ? " }" : ""}`),
+    ),
+    "function set({ o }: Options) { s.client = o; }",
+    "function set({ a: { o } }: Options) { s.client = o; }",
+    "function set([o]: Client[]) { s.client = o; }",
+    "let all = { o: new Other() }; function set(a) { all = { o: a.o ?? all.o }; } s.client = all.o;",
   ]) {
     await ts(`${typed}\n${s}\n${write}`, open);
   }
@@ -6618,30 +6627,9 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     "function set(o: Client = new Other()) { s.client = o; }",
     "function set(o = new Other()) { s.client = o; }",
     "function set({ o = new Other() }: Options = {}) { s.client = o; }",
-    "function set({ o } = { o: new Other() }) { s.client = o; }",
     "const { o = new Other() } = options; s.client = o;",
     "const { client: o = new Other() } = options; s.client = o;",
-    "const { o } = { o: new Other() }; s.client = o;",
-    "const { a: { o } = { o: new Other() } } = options; s.client = o;",
-    "const { a: { o } } = { a: { o: new Other() } }; s.client = o;",
     "const [a, o = new Other()] = options; s.client = o;",
-    "const { o = new Client() } = { o: new Other() }; s.client = o;",
-    "function set(options = { o: new Other() }) { s.client = options.o; }",
-    "const all = { ...options, o: new Other() }; s.client = all.o;",
-    "const all = { o: new Other() }; const { o } = { ...all, ...options }; s.client = o;",
-    "let all = { o: new Other() }; function set(a) { all = { o: a.o ?? all.o }; } s.client = all.o;",
-    "const all = { a: { o: new Other() } }; s.client = all.a.o;",
-    "const { a } = { a: { o: new Other() } }; s.client = a.o;",
-    "const all = { a: { o: new Other() } }; const { o } = all.a; s.client = o;",
-    "function set({ a = { o: new Other() } }: Options = {}) { s.client = a.o; }",
-    'const all = { o: new Other() }; s.client = all["o"];',
-    "const all = { o: new Client(), b: new Other() }; s.client = all[o];",
-    "const all = [new Client(), new Other()]; s.client = all[1];",
-    "const a = { o: new Other() }, b = { ...a, x: 1 }, c = { ...b, y: 2 }; s.client = c.o;",
-    "const a = [new Other()]; const [o] = [...a]; s.client = o;",
-    "const a = [new Other(), new Client()]; const [x, o] = [y, ...a]; s.client = o;",
-    "const { x, ...rest } = { x: 1, o: new Other() }; s.client = rest.o;",
-    "const [a, o] = [new Client(), new Other()]; s.client = o;",
   ]) {
     await ts(`${typed}\n${s}\n${write}`);
   }
@@ -6696,7 +6684,10 @@ void test("a field that may hold something else doesn't lose a caller", async ()
   for (const [param, count] of [
     ["client: Client = new Other()", 1],
     ["{ client = new Other() }: { client?: Client } = {}", 1],
-    ["{ client = new Client() }: { client?: Client } = {}", 0],
+    ["{ client = new Client() }: { client?: Client } = {}", 1],
+    ["{ client }: { client: Client }", 1],
+    ["[client]: Client[]", 1],
+    ["client: Client = new Client()", 0],
   ] as const) {
     assert.equal((await passedTo({ "a.ts": returning(param) }, "down")).length, count, param);
   }
@@ -6757,9 +6748,34 @@ void test("a field that may hold something else doesn't lose a caller", async ()
     const code = `${inClass}${init}    def run(self, §x):\n        self.api.fetch(x)\n`;
     await check("a.py", PY_TYPES, code, expected);
   }
+  for (const read of ["any.api", 'any["api"]', "any[0]"]) {
+    for (const write of ["", `        ${read} = other()\n`]) {
+      const init = `    def __init__(self, any: dict):\n${write}        self.api = ${read}\n`;
+      const code = `${inClass}${init}    def run(self, §x):\n        self.api.fetch(x)\n`;
+      await check("a.py", PY_TYPES, code, write.includes(".api") ? {} : open);
+    }
+  }
+  for (const [set, expected] of [
+    ["a, self.api = any", open],
+    ["pair = (client(), other())\n        a, self.api = pair", open],
+    ["(a, self.api) = any", open],
+    ["a, self.api = other(), client()", sure],
+    ["a, self.api = client(), other()", {}],
+  ] as const) {
+    const init = `    def __init__(self, any: client):\n        ${set}\n`;
+    const code = `${inClass}${init}    def run(self, §x):\n        self.api.fetch(x)\n`;
+    await check("a.py", PY_TYPES, code, expected);
+  }
   const mixin = "class M:\n    def set(self):\n        self.api = other()\n";
   await check("a.py", PY_TYPES, `${inPython}${mixin}`, sure);
   await check("a.py", PY_TYPES, `${inPython}${mixin}class T(M, S):\n    pass\n`);
+
+  const go = (results: string): string =>
+    `type S struct {\n\tother *Other\n\tclient *Client\n}\nfunc open() (${results}) { return nil, nil }\nfunc (s *S) Open() {\n\ts.other, s.client = open()\n}\nfunc (s *S) run(§x int) {\n\ts.client.fetch(x)\n}\n`;
+  const goTypes =
+    "package p\ntype Other struct{}\nfunc (*Other) fetch(zz int) {}\ntype Client struct{}\nfunc (*Client) fetch(id int) {}\n";
+  await check("a.go", goTypes, go("*Other, *Client"), sure);
+  await check("a.go", goTypes, go("*Client, *Other"));
 
   // Two classes of one name have fields of their own.
   const two = `function a() { class S { client: Client; } }\nfunction b() {\n  class S { client = new Other(); ${run} }\n}`;
