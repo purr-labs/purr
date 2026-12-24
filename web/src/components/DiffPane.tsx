@@ -9145,6 +9145,16 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
 });
 
 /**
+ * Whether a file with no entry in its diff is still drawn as rows: a Markdown file whose only
+ * changes are hidden whitespace, which rendered view draws from its blobs.
+ */
+const drawsHiddenMarkdown = (
+  path: string | null,
+  whitespaceOnly: boolean,
+  mode: RenderedDiffViewMode,
+): boolean => whitespaceOnly && mode === "rendered" && isMarkdownFilename(path);
+
+/**
  * One file's diff body: the empty/binary/whitespace states plus the actual
  * unified/split diff table — everything below a file's header. Reused by the
  * single-file pane and by every folder-view section, so threads, composers,
@@ -9648,7 +9658,7 @@ export const FileDiffBody = memo(function FileDiffBody({
         deletions: 0,
         whitespace: "hidden",
       };
-      if (markdownMode === "rendered") {
+      if (drawsHiddenMarkdown(path, whitespaceOnly, markdownMode)) {
         return (
           <BlameGutterContext.Provider value={blameGutter}>
             <FilePathContext.Provider value={path}>
@@ -10157,6 +10167,7 @@ interface DiffViewportProps {
   path: string | null;
   dir: string | null;
   hasContent: boolean;
+  /** Whether the pane draws rows for its file, so a line reveal has somewhere to look. */
   hasFileRows: boolean;
   isPlaceholderData: boolean;
   findDoc: string | null;
@@ -10681,6 +10692,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const file =
     diff.data?.files?.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
+  const markdownMode = useUi((state) => state.markdownDiffMode);
   const viewedKey = dir === null ? path : `dir:${dir}`;
   const hasContent = dir !== null || file !== null || gate.collapsed;
 
@@ -10739,7 +10751,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       path={path}
       dir={dir}
       hasContent={hasContent}
-      hasFileRows={Boolean(file)}
+      hasFileRows={
+        file !== null || drawsHiddenMarkdown(path, diff.data?.whitespaceOnly ?? false, markdownMode)
+      }
       isPlaceholderData={diff.isPlaceholderData}
       findDoc={findDoc}
       findReady={findReady}
