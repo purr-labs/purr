@@ -303,7 +303,7 @@ export interface DiffHunk {
   newStart: number;
   lines: DiffLine[];
   /**
-   * Client-side only: this hunk was not in git's output — the diff pane
+   * Client-side only: this hunk was not in the server's diff — the diff pane
    * spliced it in (context rows from the blob) around a review thread whose
    * line the context setting had left out. See web/src/lib/threadPlacement.ts
    * `spliceContext`.
@@ -311,9 +311,9 @@ export interface DiffHunk {
   synthetic?: boolean;
   /**
    * Client-side only: this hunk CONTAINS spliced context rows — either it is
-   * wholly synthetic, or a real git hunk the pane merged spliced rows into
-   * (which drops `synthetic`, since the header and the rest of the rows are
-   * git's). The hunk head says "context expanded around a comment" for both.
+   * wholly synthetic, or a hunk of the server's diff the pane merged spliced
+   * rows into (which drops `synthetic`, since the header and the rest of the
+   * rows are the diff's). The hunk head says "context expanded around a comment" for both.
    */
   expanded?: boolean;
 }

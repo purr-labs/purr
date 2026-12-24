@@ -99,7 +99,9 @@ you reviewed by **blob** (the file's exact content), so:
   produces a new blob, so it is unreviewed again;
 - a file no later commit touches keeps the blob you approved, so it stays reviewed;
 - a file reviewed through every commit that touched it is reviewed on the final
-  cumulative diff;
+  cumulative diff, except for the few lines that diff may pair differently from
+  the commits' own diffs: a line no commit showed as changed stays unreviewed
+  until you review it there;
 - a rename carries line marks over by content, but a name you haven't
   reviewed reopens the file until you confirm it, because position is part of
   what you review (renaming back to a name you reviewed needs no new

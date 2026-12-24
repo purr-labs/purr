@@ -9,7 +9,8 @@
  */
 
 import type { DiffFile } from "@purr/api-types";
-import { hideWhitespace, type HiddenFile, type WhitespacePolicy } from "./hideWhitespace.ts";
+import type { WhitespacePolicy } from "./blockPairs.ts";
+import { hideWhitespace, type HiddenFile } from "./hideWhitespace.ts";
 
 const SIGNIFICANT_EXTENSIONS = [
   ".py",

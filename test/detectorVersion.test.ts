@@ -4,14 +4,18 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DETECTOR_VERSION, DETECTOR_SOURCE_HASH, detectMoves } from "../src/movedCode.ts";
-import { parseDiff } from "../src/git.ts";
+import { parseDiff, rawDiffArgs } from "../src/git.ts";
 import { MoveCache, defaultMoveCacheDeps } from "../src/moveCache.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
-/** The hide-whitespace derivation, whose output is hidden-mode detection's input. */
+/** The shown diff's repair and the hidden view derived from it: detection's input. */
 const DERIVATION_FILES = [
+  "src/diffHunks.ts",
+  "src/blockPairs.ts",
   "src/hideWhitespace.ts",
   "src/whitespace.ts",
+  "src/shownDiff.ts",
+  "src/realign.ts",
   "packages/diff/src/match.ts",
 ] as const;
 
@@ -49,7 +53,9 @@ export function computeCurrentDetectorSourceHash(root = process.cwd()): string {
   // The git configuration the worker's diffs run under decides its input.
   hasher.update("\nsrc/gitPins.ts:\n");
   hasher.update(gitPinsRaw);
-  // Hidden-mode detection reads the hidden view these derive (design 2026-12-09 §4.3).
+  // So do its arguments, which the pane's diff shares.
+  hasher.update(`\ngit ${rawDiffArgs({ base: "base", head: "head" }).args.join(" ")}\n`);
+  // Detection reads the files these derive (design 2026-12-09 §4.3).
   for (const derivation of DERIVATION_FILES) {
     hasher.update(`\n${derivation}:\n`);
     hasher.update(readFileSync(join(root, derivation), "utf8").replace(/\r\n/g, "\n"));
@@ -67,7 +73,8 @@ DETECTOR SOURCE CODE HAS CHANGED WITHOUT UPDATING VERSION / HASH
 ======================================================================
 The cryptographic hash of src/movedCode.ts, src/moveWorker.ts,
 src/symbolMoves.ts, src/outlinesForMoves.ts, src/gitPins.ts,
-src/hideWhitespace.ts, src/whitespace.ts and/or packages/diff/src/match.ts
+${DERIVATION_FILES.join(", ")}
+and/or the arguments of git diff (rawDiffArgs)
 does not match DETECTOR_SOURCE_HASH in src/movedCode.ts.
 
 Expected: "${DETECTOR_SOURCE_HASH}"
@@ -125,9 +132,10 @@ void test("a version change retires cache entries written under the old one", ()
  * Versions whose cached moves the current detector may not produce (design
  * 2026-12-09 §4.2–4.3): v19 and v20 read git output under the user's own
  * configuration; v21 and v22 detected hidden-mode moves on `git diff -w`, not
- * on the view derived from the shown diff.
+ * on the view derived from the shown diff; v25 read git's own alignment of
+ * re-indented code.
  */
-const RETIRED_VERSIONS = ["v19", "v20", "v21", "v22"];
+const RETIRED_VERSIONS = ["v19", "v20", "v21", "v22", "v25"];
 
 void test("entries cached by a retired detector version are not served", (t) => {
   const dir = tmpDir(t, "purr-move-cache-");

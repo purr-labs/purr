@@ -41,10 +41,10 @@ declare module "@purr/api-types" {
  *
  * If the change is cosmetic, update DETECTOR_SOURCE_HASH alone.
  */
-export const DETECTOR_VERSION = "v25";
+export const DETECTOR_VERSION = "v27";
 
 /**
- * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, `src/outlinesForMoves.ts`, and `src/gitPins.ts`).
+ * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, `src/outlinesForMoves.ts`, `src/gitPins.ts`), of the files that build its input (`DERIVATION_FILES` in the test) and of its `git diff` arguments.
  *
  * GUARD:
  * A guard test in `test/detectorVersion.test.ts` validates that the actual source hash matches
@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v25";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "6cdb3d33e0be44820618f3c62ffd082ddb4876ab7f92d7d613c61e0939c1bde5";
+  "367926a2f9788de44c968b574b75353e9ce398ea056402df9b5766a181f99d12";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */

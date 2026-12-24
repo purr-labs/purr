@@ -9,7 +9,8 @@ import { join } from "node:path";
 
 import type { DiffFile, DiffHunk } from "@purr/api-types";
 import * as git from "../src/git.ts";
-import { comparisonKey, hideWhitespace, type WhitespacePolicy } from "../src/hideWhitespace.ts";
+import { comparisonKey, type WhitespacePolicy } from "../src/blockPairs.ts";
+import { hideWhitespace } from "../src/hideWhitespace.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { EXTRACTION_AFTER, EXTRACTION_BEFORE } from "./helpers/extractionFixture.ts";
 

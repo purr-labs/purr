@@ -19,6 +19,7 @@ import {
 } from "./incarnations.ts";
 import { sessionScopeOf, type Session } from "./review.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
+import { recordReadIncomplete } from "./readCollector.ts";
 import * as store from "./state.ts";
 import {
   createPartitionedCache,
@@ -102,8 +103,10 @@ export interface ScopeTally {
 /**
  * What a scope's listed files ask of the reader and how much is done. Pure:
  * callers already hold the files and the coverage map. A file's units are
- * its numstat churn with whitespace shown and its coverage total with
- * whitespace hidden (0 when absent); a reviewed file counts all of them.
+ * its numstat churn with whitespace shown, the numbers its row in the file
+ * list carries, and its coverage total with whitespace hidden (0 when absent).
+ * A repaired file (realign.ts) has a few more rows than its churn, so what is
+ * covered counts in proportion; a reviewed file counts all of them.
  */
 export const scopeTally = (
   files: readonly TallyFile[],
@@ -122,7 +125,12 @@ export const scopeTally = (
     tally.counted.push(file.path);
     const churn = file.additions + file.deletions;
     const units = mode === "hidden" ? (cov?.total ?? 0) : churn;
-    const covered = cov?.reviewed ? units : (cov?.covered ?? 0);
+    // Rounded down: a file with a line left never counts all its units.
+    const covered = cov?.reviewed
+      ? units
+      : cov && cov.total > 0
+        ? Math.floor((cov.covered * units) / cov.total)
+        : 0;
     if (cov?.reviewed) tally.reviewed += 1;
     tally.lines.total += units;
     tally.lines.reviewed += covered;
@@ -227,8 +235,6 @@ const acked = (
   return session.state.acks.some((a) => sameChange(a.change, change) && ackRelates(inc, a, target));
 };
 
-import { recordReadIncomplete } from "./readCollector.ts";
-
 export interface ScopeCoverageEntry {
   revision: number;
   marksRef: unknown;
@@ -274,7 +280,21 @@ export const scopeCoverage = async (
   session: Session,
   scope: ScopeArg,
   mode: WhitespaceMode,
-): Promise<Map<string, FileCoverage>> => {
+): Promise<Map<string, FileCoverage>> => (await readCoverage(session, scope, mode)).coverage;
+
+/** A scope's coverage, and whether git gave the diff behind it. */
+export interface CoverageRead {
+  coverage: Map<string, FileCoverage>;
+  /** False when the diff could not be read: a file missing from it says nothing about the file. */
+  diffRead: boolean;
+}
+
+/** `scopeCoverage`, saying whether its diff was read. */
+export const readCoverage = async (
+  session: Session,
+  scope: ScopeArg,
+  mode: WhitespaceMode,
+): Promise<CoverageRead> => {
   const revision = session.ledger.revision;
   const marksRef = session.state.marks;
   const acksRef = session.state.acks;
@@ -294,7 +314,7 @@ export const scopeCoverage = async (
     entry.generation === gen &&
     entry.signal === signal
   ) {
-    return entry.result;
+    return { coverage: entry.result, diffRead: true };
   }
   const { result, cacheable } = await recordCoverage(
     session,
@@ -313,7 +333,21 @@ export const scopeCoverage = async (
       value: { revision, marksRef, acksRef, generation: gen, signal, result },
     });
   }
-  return result;
+  return { coverage: result, diffRead: cacheable };
+};
+
+/**
+ * All changes' coverage, for deciding GitHub's Viewed flags from it or purr's
+ * records from them. Throws when git could not give the diff: every file would
+ * read as unreviewed.
+ */
+export const headCoverageInFull = async (
+  session: Session,
+  mode: WhitespaceMode,
+): Promise<Map<string, FileCoverage>> => {
+  const { coverage, diffRead } = await readCoverage(session, undefined, mode);
+  if (!diffRead) throw new Error("could not read the diff; Viewed flags left as they are");
+  return coverage;
 };
 
 /** Whether `path` is reviewed in `scope` (see `scopeCoverage`). */

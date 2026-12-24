@@ -26,7 +26,10 @@ import {
   coverageCounts,
   fileReviewedAt,
   nothingToReviewWhileHidden,
+  headCoverageInFull,
+  readCoverage,
   scopeCoverage,
+  type CoverageRead,
 } from "./coverage.ts";
 import * as git from "./git.ts";
 import { currentWhitespaceMode } from "./whitespaceMode.ts";
@@ -1077,6 +1080,20 @@ const currentSession = (requested: Session): Session => {
   }
 };
 
+/**
+ * The files whose All-changes verdict differs from `before`: what GitHub's
+ * Viewed flags are told. Nothing when either diff could not be read, where
+ * every file would read as unreviewed; the next sync sends what differs.
+ */
+const headChangesSince = async (
+  session: Session,
+  before: CoverageRead,
+  mode: WhitespaceMode,
+): Promise<ViewedChange[]> => {
+  const after = await readCoverage(session, undefined, mode);
+  return before.diffRead && after.diffRead ? verdictChanges(before.coverage, after.coverage) : [];
+};
+
 const asVerdicts = (m: ReadonlyMap<string, boolean>): Verdicts =>
   new Map([...m].map(([p, reviewed]) => [p, { reviewed }]));
 
@@ -1147,12 +1164,14 @@ const answerReviewWrite = async (
       // One transition per head path whose verdict flipped, whichever and
       // however many affected files share it.
       const headAfter = new Map<string, boolean>();
+      const { coverage: headNow, diffRead } = await readCoverage(s, undefined, mode);
       for (const headPath of prepared.headBefore.keys()) {
-        headAfter.set(headPath, await fileReviewedAt(s, undefined, headPath, mode));
+        headAfter.set(headPath, headNow.get(headPath)?.reviewed ?? false);
       }
-      const headChanges = options?.abandoned
-        ? []
-        : verdictChanges(asVerdicts(prepared.headBefore), asVerdicts(headAfter));
+      const headChanges =
+        options?.abandoned || !diffRead
+          ? []
+          : verdictChanges(asVerdicts(prepared.headBefore), asVerdicts(headAfter));
       const files: FileRollupResult[] = [];
       for (const [path, { file, headPaths }] of prepared.affected) {
         // The rollup's head fields follow the written path when it is one of
@@ -1350,7 +1369,7 @@ const undoReviewWriteNow = async (
   let committed = session.ledger.revision;
   let published = false;
   let paths: ReadonlySet<string> = new Set();
-  let before: ReadonlyMap<string, { reviewed: boolean }> = new Map();
+  let before: CoverageRead = { coverage: new Map(), diffRead: true };
 
   if (prepared.kind === "unsafe") {
     const outcome = await session.ledger.publish({
@@ -1360,7 +1379,7 @@ const undoReviewWriteNow = async (
     committed = outcome.revision;
     published = true;
   } else if (prepared.kind === "ok") {
-    before = await scopeCoverage(session, undefined, mode);
+    before = await readCoverage(session, undefined, mode);
     const beforeRecords: RecordSet = {
       marks: state.marks,
       acks: state.acks,
@@ -1389,10 +1408,7 @@ const undoReviewWriteNow = async (
       const summary = await review.summary(s, mode);
       const top = undoTop(key);
       const remaining = stackDepth(key);
-      const headChanges =
-        prepared.kind === "ok"
-          ? verdictChanges(before, await scopeCoverage(s, undefined, mode))
-          : [];
+      const headChanges = prepared.kind === "ok" ? await headChangesSince(s, before, mode) : [];
       const location = prepared.kind === "ok" ? await locationNow(s, prepared.meta) : undefined;
       const views = prepared.kind === "ok" ? await rowsForPaths(s, paths, mode) : [];
       const identities: Record<string, string> = {};
@@ -1534,7 +1550,7 @@ const applyCarryOverNow = async (
   }
 
   const before =
-    live.length > 0 || namesChanged ? await scopeCoverage(session, undefined, mode) : null;
+    live.length > 0 || namesChanged ? await readCoverage(session, undefined, mode) : null;
   const priorMarks = state.marks;
   const priorAcks = state.acks;
   const priorLog = state.carryOvers;
@@ -1664,7 +1680,7 @@ const applyCarryOverNow = async (
     applied: true,
     changed: true,
     entry,
-    headChanges: verdictChanges(before, await scopeCoverage(session, undefined, mode)),
+    headChanges: await headChangesSince(session, before, mode),
   };
 };
 
@@ -1674,8 +1690,8 @@ export const pushViewedForModeFlip = (
   afterMode: WhitespaceMode,
 ): Promise<ViewedChange[]> =>
   serialized(session, async () => {
-    const before = await scopeCoverage(session, undefined, beforeMode);
-    const after = await scopeCoverage(session, undefined, afterMode);
+    const before = await headCoverageInFull(session, beforeMode);
+    const after = await headCoverageInFull(session, afterMode);
 
     return modeFlipChanges(before, after);
   });

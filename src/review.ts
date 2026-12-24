@@ -63,6 +63,7 @@ import {
 import type { GitHub, PullRequestCommit } from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
 import { isGeneratedFile } from "./generated.ts";
+import { shownDiffFiles } from "./shownDiff.ts";
 import { diffEntryFor, hiddenFilesOf, suppressedOf, type DiffEntry } from "./whitespace.ts";
 import { aggregateSuffixes } from "./suffix.ts";
 import * as store from "./state.ts";
@@ -71,7 +72,13 @@ import { createReadOnlyLedger, publishOn, type Ledger } from "./ledger.ts";
 import { sameLogin } from "./routing.ts";
 import { OwnedElsewhereError, type PrOwners } from "./prOwners.ts";
 import { changedSinceReview } from "./changedSinceReview.ts";
-import { coverageCounts, scopeCoverage, scopeTally, type FileCoverage } from "./coverage.ts";
+import {
+  coverageCounts,
+  headCoverageInFull,
+  scopeCoverage,
+  scopeTally,
+  type FileCoverage,
+} from "./coverage.ts";
 import { scopeDiffFailed, scopeDiffLoad, unplacedReviewCount } from "./marks.ts";
 import { diffPosition } from "./commitAnchor.ts";
 import { baseChangedSince, baseChangesAfter, type BaseChangeDeps } from "./baseChange.ts";
@@ -3013,8 +3020,8 @@ export const resolveDiffPaths = async (
 
 /**
  * A diff's files, each with its hidden view when `hide` (whitespace.ts): one
- * shown `git diff`, then the derivation per file (design 2026-12-09 §4.1), so
- * hiding whitespace never realigns. `groups` are the requested paths, each
+ * shown diff (shownDiff.ts), then the derivation per file (design 2026-12-09
+ * §4.1), so hiding whitespace never realigns. `groups` are the requested paths, each
  * with any old name of a rename kept beside it; undefined means every file.
  * Throws when git fails.
  */
@@ -3029,7 +3036,8 @@ const diffFiles = async (
   });
   if (raw === null) throw new Error("git diff failed");
   const context = options.context ?? 3;
-  return git.parseDiff(raw).map((file) => diffEntryFor(file, context, hide === true));
+  const files = await shownDiffFiles(raw, { context, dir: options.dir });
+  return files.map((file) => diffEntryFor(file, context, hide === true));
 };
 
 /**
@@ -3501,7 +3509,7 @@ export const syncViewed = async (
     if (opts?.stillCurrent && !opts.stillCurrent()) return { pushed: 0, total: 0, skipped: true };
     const queueDecides = vs.queueDecides(key);
     const paths = (await headShape(session)).files.map((f) => f.path);
-    const coverage = await scopeCoverage(session, undefined, mode);
+    const coverage = await headCoverageInFull(session, mode);
     const operations = githubOperationsOn(session, client, effectiveDeps!.capabilities);
     const remote = await operations.viewedFiles();
     const { changes, counted } = syncChanges(paths, coverage, remote);
@@ -3559,11 +3567,11 @@ const viewedToImport = async (
   const sessionKey = reviewKey(session);
   const files = (await headShape(session)).files;
   const paths = files.map((f) => f.path);
-  const shown = await scopeCoverage(session, undefined, "shown");
+  const shown = await headCoverageInFull(session, "shown");
   // Stage 1: VIEWED and not reviewed in shown. Nothing left → the hidden coverage is never read.
   const unreviewedInShown = viewedImports(remote, shown, EMPTY, paths);
   if (unreviewedInShown.length === 0) return [];
-  const hidden = await scopeCoverage(session, undefined, "hidden");
+  const hidden = await headCoverageInFull(session, "hidden");
   // Pending local unmarks are read after the coverage reads, as today.
   const effectiveRemote: RemoteViewed = Object.fromEntries(
     Object.entries(remote).map(([p, status]) => [

@@ -26,6 +26,7 @@ import {
   type RelationTarget,
 } from "./incarnations.ts";
 import * as review from "./review.ts";
+import { shownDiffFiles } from "./shownDiff.ts";
 import { diffEntryFor, overlayFilesOf } from "./whitespace.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
 import { resolvedScope, type ResolvedScope } from "./scopeResolver.ts";
@@ -1048,8 +1049,14 @@ export const scopeDiffLoad = async (
       context: 1,
       dir: session.dir,
     });
-    const { files, complete } = await withBlobs(session, revs, git.parseDiff(raw ?? ""));
-    return { kind: raw !== null && complete ? "ok" : "failure", value: files } as const;
+    // A diff whose files can't all be read is a failed diff: no rows at all,
+    // never rows the pane would align differently.
+    const shown =
+      raw === null
+        ? null
+        : await shownDiffFiles(raw, { context: 1, dir: session.dir }).catch(() => null);
+    const { files, complete } = await withBlobs(session, revs, shown ?? []);
+    return { kind: shown !== null && complete ? "ok" : "failure", value: files } as const;
   });
   return { files: answer.value, cached: answer.kind === "ok" };
 };

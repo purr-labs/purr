@@ -243,7 +243,12 @@ export const movedSinceReview = async (
 
   // Load All changes diff hunks to compute changed intervals on targets
   const headRevs = await scopeRevs(session, undefined);
-  const { files: headDiffFiles } = await scopeDiffLoad(session, headRevs, "shown");
+  const { files: headDiffFiles, cached: headDiffRead } = await scopeDiffLoad(
+    session,
+    headRevs,
+    "shown",
+  );
+  if (!headDiffRead) incomplete = true;
 
   for (const R of selectedAnchors) {
     const pair = { repoDir: session.dir, baseRev: R, headRev: session.head, prRef };
@@ -391,6 +396,8 @@ export const movedSinceReview = async (
     incomplete,
   };
 
+  // Without the All changes diff the moves lack their changed lines: the next read tries again.
+  if (!headDiffRead) return payload;
   caches.payloadCache.put(session, {
     kind: "ok",
     value: {
