@@ -6371,7 +6371,7 @@ void test("a type parameter is told from a type of the same name", async () => {
     });
   assert.deepEqual(await ts("new sdk.Client()"), ["id exact"]);
   const java = {
-    "Client.java": "package sdk;\npublic class Client { void fetch(int id) {} }\n",
+    "Client.java": "package sdk;\npublic class Client { public void fetch(int id) {} }\n",
     "Run.java":
       "class Other { void fetch(int no) {} }\nclass Run { <Client> void run(sdk.Client c, int §x) { c.fetch(x); } }\n",
   };
@@ -6388,6 +6388,19 @@ void test("a type parameter is told from a type of the same name", async () => {
   for (const list of ["T", "T: Client"]) {
     assert.deepEqual(await python(`def run[${list}](c: Client, §x):`), ["id exact"], list);
   }
+  // What `Optional` is given isn't a parameter that it declares.
+  assert.deepEqual(await python("def run(c: Optional[Client], §x):"), ["id exact"]);
+  assert.deepEqual(await python("def run[T](c: Optional[Client], §x):"), ["id exact"]);
+  assert.deepEqual(await python("def run[Client](c: Optional[Client], §x):"), either);
+
+  // Rust's `T::Client` is whatever `T` says.
+  const rust = (type: string): Promise<string[]> =>
+    from({
+      "sdk.rs": "pub struct Client;\nimpl Client { pub fn fetch(&self, id: i32) {} }\n",
+      "a.rs": `struct Other;\nimpl Other { fn fetch(&self, no: i32) {} }\nfn run<Client, T: Provider<Client = Client>>(c: ${type}, §x: i32) { c.fetch(x); }\n`,
+    });
+  assert.deepEqual(await rust("T::Client"), either);
+  assert.deepEqual(await rust("sdk::Client"), ["id heuristic"]);
 });
 
 void test("a value goes before a type of the same name", async () => {

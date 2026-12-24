@@ -1838,9 +1838,10 @@ const pythonParameterName = (p: OutlineSyntaxNode | null): OutlineSyntaxNode | n
 
 /** Whether the name `at` stands for any type: `T` in `f[T any](c T)` or `(b *Box[T]) f(c T)`. */
 const isTypeParameter = (at: OutlineSyntaxNode): boolean => {
-  // `Client` in `sdk.Client` is the module's.
-  const path = at.parent && isPathNode(at.parent) ? at.parent : null;
-  if (path && path.namedChildren.find((c) => c && !isTrivia(c))?.id !== at.id) return false;
+  // `Client` in `sdk.Client` is the module's, but in Rust's `T::Client` it is any type's.
+  let head = at.parent && isPathNode(at.parent) ? at.parent : at;
+  while (!IDENT_LEAF_TYPES.has(head.type) && head.namedChildren[0]) head = head.namedChildren[0];
+  if (head.id !== at.id) return isTypeParameter(head);
   const name = at.text.trim();
   const declares = (parameter: OutlineSyntaxNode | null): boolean => {
     const p = pythonParameterName(parameter);
@@ -1854,8 +1855,11 @@ const isTypeParameter = (at: OutlineSyntaxNode): boolean => {
       ? n.namedChildren.some(declares)
       : n.namedChildren.some((c) => c !== null && isGiven(c));
   for (let n = at.parent; n; n = n.parent) {
-    // Python calls the whole list a `type_parameter`.
-    const lists = n.namedChildren.filter((c) => c && /^type_parameter(?:s|_list)?$/.test(c.type));
+    // Python has one kind of node for the list in `def f[T]()` and for the one in `Optional[T]`.
+    const lists = [
+      n.childForFieldName("type_parameters"),
+      ...n.namedChildren.filter((c) => c && /^type_parameter(?:s|_list)$/.test(c.type)),
+    ];
     if (lists.some((list) => list?.namedChildren.some(declares))) return true;
     const receiver = n.type === "method_declaration" ? n.childForFieldName("receiver") : null;
     if (receiver && isGiven(receiver)) return true;
