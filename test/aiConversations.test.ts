@@ -744,6 +744,14 @@ const withSlowResult = (go: Promise<void>, checking: () => void): Feature =>
     unwatched: "runs-on",
   });
 
+const withLongPrompt = defineFeature({
+  id: "long",
+  subject: z.unknown(),
+  begin: () => ({ instructions: "", prompt: "?".repeat(1000) }),
+  limits: { chars: 1000 },
+  unwatched: "runs-on",
+});
+
 void test("a tool that finishes after its owner went, or its turn, answers nothing", async (t) => {
   for (const leaving of ["owner", "turn"]) {
     const go = Promise.withResolvers<void>();
@@ -1023,6 +1031,87 @@ void test("a question counts too: what it takes is freed before it is sent", asy
     conversations.list(owner).map(({ id }) => id),
     [second.conversation],
   );
+});
+
+void test("a question that leaves its answer no room is refused before it is sent", async (t) => {
+  const { ai, conversations, owner, request } = world(t, [hello], {
+    features: [askFeature({ limits: { chars: 1000 } }), withLongPrompt],
+  });
+  const first = await conversations.start(request());
+  await watch(conversations, owner, first).ended;
+  // The second leaves some, but less than the smallest answer takes.
+  for (const length of [1000, 990]) {
+    const long = { start: newStart(), text: "?".repeat(length) };
+    assert.throws(
+      () => conversations.reply(owner, first.conversation, long),
+      refusal("ai-question-too-long"),
+    );
+  }
+  await assert.rejects(
+    conversations.start(request({ feature: "long" })),
+    refusal("ai-question-too-long"),
+  );
+  assert.equal(ai.prompts.length, 1);
+  assert.equal(ai.opened.length, 1);
+  assert.equal(conversations.list(owner).length, 1, "nothing made room for it");
+});
+
+void test("the room a turn starts with for its answer is not given to another", async (t) => {
+  const go = Promise.withResolvers<void>();
+  const asking = defineFeature({
+    id: "ask",
+    subject: z.unknown(),
+    begin: () => ({ instructions: "", prompt: "?".repeat(400) }),
+    unwatched: "runs-on",
+  });
+  const { ai, conversations, owner, request } = world(
+    t,
+    [
+      async function* () {
+        await go.promise;
+        yield says("x".repeat(60));
+      },
+    ],
+    { features: [asking], ceilings: { totalChars: 1000 } },
+  );
+  const both = [await conversations.start(request()), await conversations.start(request())];
+  // Both rooms are taken, though nothing is said yet.
+  await assert.rejects(conversations.start(request()), refusal("ai-busy"));
+  assert.equal(ai.prompts.length, 2);
+  const watched = both.map((started) => watch(conversations, owner, started));
+  go.resolve();
+  for (const { records, ended } of watched) {
+    await ended;
+    assert.equal(text(records).length, 60);
+    assert.equal(outcomeOf(records), "done");
+  }
+
+  // A room of 100 each for two: 900 asked for leaves it for one.
+  const tight = world(t, [talksUntilStopped], {
+    features: [asking],
+    ceilings: { totalChars: 950 },
+  });
+  await tight.conversations.start(tight.request());
+  await assert.rejects(tight.conversations.start(tight.request()), refusal("ai-busy"));
+});
+
+void test("a tool whose end takes the turn past its limit answers nothing", async (t) => {
+  let answer: ToolAnswer | undefined;
+  const { conversations, owner, request } = world(
+    t,
+    [
+      async function* ({ call }) {
+        answer = await call("slow", {});
+        yield says("too late");
+      },
+    ],
+    // Room for the call's first record, not for its second.
+    { features: [withSlowTool(Promise.resolve(), () => {})], ceilings: { chars: 120 } },
+  );
+  const { records, ended } = watch(conversations, owner, await conversations.start(request()));
+  await ended;
+  assert.deepEqual(kinds(records), ["activity", "error", "end"]);
+  assert.deepEqual(answer, { text: "This turn is over.", refused: true });
 });
 
 void test("conversations past the memory they may hold together make room too", async (t) => {

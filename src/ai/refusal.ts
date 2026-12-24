@@ -9,6 +9,7 @@ const REFUSALS: Readonly<Record<AiRefusalCode, { status: number; message: string
   "ai-conversation-over": { status: 409, message: "This conversation takes no more replies" },
   "ai-turn-running": { status: 409, message: "The last question is still being answered" },
   "ai-turn-limit": { status: 409, message: "This conversation is as long as it can get" },
+  "ai-question-too-long": { status: 413, message: "This question is too long" },
   "ai-busy": { status: 429, message: "Too many AI answers are in progress" },
   "ai-start-reused": { status: 409, message: "This start id was used for another question" },
   "ai-unknown-position": { status: 409, message: "The answer has no such position" },
