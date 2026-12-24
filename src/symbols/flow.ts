@@ -89,6 +89,8 @@ export interface FileClasses {
   readonly renames: readonly { readonly from: string; readonly to: string }[];
   /** The members that may hold another function: those assigned to, and getters. */
   readonly replaceable: readonly string[];
+  /** The objects given members whose names aren't known: `api[key] = f`, `setattr(api, key, f)`. */
+  readonly openObjects: readonly string[];
 }
 
 export interface FlowRawEdge {
@@ -398,6 +400,15 @@ const RENAME_PART_TYPES: ReadonlySet<string> = new Set([
   "dotted_name",
   "namespace_name",
   "qualified_name",
+]);
+
+/** Functions that give their first argument members: JavaScript's `Object.assign`, Python's `setattr`. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static function name set
+const MEMBER_SETTING_CALLS: ReadonlySet<string> = new Set([
+  "assign",
+  "defineProperties",
+  "defineProperty",
+  "setattr",
 ]);
 
 /** Where a class names the types it extends or implements. */
@@ -1425,12 +1436,15 @@ const isReceiverParameterNode = (
   return false;
 };
 
-/** Python passes a class method its class, whatever the first parameter is called. */
-const isPythonClassMethod = (fnNode: OutlineSyntaxNode): boolean =>
+const hasPythonDecorator = (fnNode: OutlineSyntaxNode, name: string): boolean =>
   fnNode.parent?.type === "decorated_definition" &&
   fnNode.parent.namedChildren.some(
-    (c) => c?.type === "decorator" && /^@\s*(?:\w+\s*\.\s*)*classmethod\b/.test(c.text),
+    (c) => c?.type === "decorator" && /^@\s*(?:\w+\s*\.\s*)*(\w+)/.exec(c.text)?.[1] === name,
   );
+
+/** Python passes a class method its class, whatever the first parameter is called. */
+const isPythonClassMethod = (fnNode: OutlineSyntaxNode): boolean =>
+  hasPythonDecorator(fnNode, "classmethod");
 
 /**
  * The name a method declares for a receiver that a call through its type passes:
@@ -2994,7 +3008,11 @@ const typeOfVariable = (
     qualifierOf(t.node) === qualifierOf(first!.node) &&
     headOf(t)?.declNodes[0]?.id === headOf(first!)?.declNodes[0]?.id;
   if (!first || !types.every(isSame)) return null;
-  return first.from === "call" && !callsDeclaration(first.node, headOf(first)) ? null : first;
+  const isUnfound = (t: NominalTypeInfo | null): boolean =>
+    t?.from === "call" && !callsDeclaration(t.node, headOf(t));
+  if (types.some(isUnfound)) return null;
+  // The type is no surer than the least sure of them.
+  return types.find((t) => t?.from === "factory") ?? first;
 };
 
 /* ------------------------------------------------------------------ *
@@ -7211,9 +7229,7 @@ const ownClassOf = (
       return null;
     }
     from = findEnclosingFunction(binding.declNodes[0]!) ?? receiver;
-    const around = from.parent;
-    if (around?.type === "decorated_definition" && /^@staticmethod\b/m.test(around.text))
-      return null;
+    if (hasPythonDecorator(from, "staticmethod")) return null;
   }
   for (let n = from.parent; n; n = n.parent) {
     if (CLASS_CONTAINER_TYPES.has(n.type)) {
@@ -7228,19 +7244,30 @@ const ownClassOf = (
 
 /** The two names in `Client as Mixin` or `Mixin = sdk.Client`. */
 const renameIn = (node: OutlineSyntaxNode): { from: string; to: string } | null => {
+  const parts = node.namedChildren.filter((c) => c !== null);
+  const isNewFirst = node.children?.some((c) => c?.type === "=") === true;
+  if (!isNewFirst && !node.children?.some((c) => c?.type === "as")) return null;
+  // The rest may be a type: `Mixin: TypeAlias = Client`.
+  const [to, from] = isNewFirst ? [parts[0], parts.at(-1)] : [parts.at(-1), parts[0]];
   const names: string[] = [];
   const visit = (n: OutlineSyntaxNode): boolean => {
     if (IDENT_LEAF_TYPES.has(n.type) && n.namedChildren.length === 0) names.push(n.text.trim());
     else if (!RENAME_PART_TYPES.has(n.type) && !MEMBER_NODE_TYPES.has(n.type)) return false;
     return n.namedChildren.every((c) => c === null || visit(c));
   };
-  if (!node.namedChildren.every((c) => c === null || visit(c)) || names.length < 2) return null;
-  const isNewFirst = node.children?.some((c) => c?.type === "=") === true;
+  const old = unwrapExpr(from ?? null);
   // `self.kind = Client` gives a member a value.
-  if (isNewFirst && !IDENT_LEAF_TYPES.has(node.namedChildren[0]?.type ?? "")) return null;
-  const isRename = isNewFirst || node.children?.some((c) => c?.type === "as") === true;
-  const [from, to] = isNewFirst ? [names.at(-1)!, names[0]!] : [names.at(-2)!, names.at(-1)!];
-  return isRename && from !== to ? { from, to } : null;
+  if (!to || !IDENT_LEAF_TYPES.has(to.type) || !old || !visit(old)) return null;
+  const [oldName, newName] = [names.at(-1), to.text.trim()];
+  return oldName && oldName !== newName ? { from: oldName, to: newName } : null;
+};
+
+/** The object that a call such as `Object.assign(api, more)` or `setattr(api, key, f)` changes. */
+const changedByCall = (node: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  const parts = CALL_NODE_TYPES.has(node.type) ? extractCalleeParts(node) : null;
+  return parts && MEMBER_SETTING_CALLS.has(parts.calleeName)
+    ? unwrapExpr(passedArguments(parts)[0]?.node ?? null)
+    : null;
 };
 
 /** What the file says about its classes. */
@@ -7251,6 +7278,7 @@ export const findFileClasses = (
   const classes: FileClasses["classes"][number][] = [];
   const renames: FileClasses["renames"][number][] = [];
   const replaceable = new Set<string>();
+  const openObjects = new Set<string>();
   const baseAt = (
     { startPosition: { row, column } }: OutlineSyntaxNode,
     name: string,
@@ -7302,9 +7330,16 @@ export const findFileClasses = (
     const rename = RENAME_TYPES.has(node.type) && renameIn(node);
     if (rename) renames.push(rename);
     if (MEMBER_NODE_TYPES.has(node.type) && isAssignmentLhs(node).isWrite) {
-      const member = getMemberParts(node).propNode?.text.trim();
+      const { objectNode, propNode } = getMemberParts(node);
+      const text = propNode?.text.trim() ?? "";
+      // `api["fetch"] = f` names the member, and `api[key] = f` doesn't.
+      const isKey = node.type === "subscript_expression";
+      const member = isKey ? /^(["'`])([\w$]+)\1$/.exec(text)?.[2] : text;
       if (member) replaceable.add(member);
+      else if (objectNode && !/^\d+$/.test(text)) openObjects.add(objectNode.text.trim());
     }
+    const changed = changedByCall(node);
+    if (changed) openObjects.add(changed.text.trim());
     const isGetter =
       node.children?.some((c) => c?.type === "get") === true ||
       (node.type === "decorated_definition" && /^@(?:\w+\.)*\w*property\b/m.test(node.text));
@@ -7314,7 +7349,7 @@ export const findFileClasses = (
     for (const child of node.namedChildren) if (child) visit(child);
   };
   visit(rootNode);
-  return { classes, renames, replaceable: [...replaceable] };
+  return { classes, renames, replaceable: [...replaceable], openObjects: [...openObjects] };
 };
 
 const isConstructorCallSiteMatch = (

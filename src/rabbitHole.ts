@@ -716,6 +716,13 @@ const mayDeclareClasses = (path: string): boolean => {
   return grammar !== null && !GRAMMARS_WITHOUT_CLASSES.has(grammar);
 };
 
+interface Ancestors {
+  /** Those in the project, by their keys. */
+  readonly classes: ReadonlyMap<string, ClassId>;
+  /** There are no others. */
+  readonly isWhole: boolean;
+}
+
 /** Where a class may have several methods of one name, and inherit more. */
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: languages that choose a method by its arguments
 const LANGUAGES_WITH_OVERLOADS: ReadonlySet<string> = new Set([
@@ -725,6 +732,16 @@ const LANGUAGES_WITH_OVERLOADS: ReadonlySet<string> = new Set([
   "kotlin",
   "swift",
 ]);
+
+/** Whether a file may give the class `owner`, or one of `objects`, another method of that name. */
+const mayReplace = (
+  file: FileClasses,
+  method: string,
+  owner: string,
+  objects: readonly string[],
+): boolean =>
+  file.replaceable.includes(method) ||
+  [owner, `${owner}.prototype`, ...objects].some((o) => file.openObjects.includes(o));
 
 const classKey = ({ path, name }: ClassId): string => `${path}\0${name}`;
 
@@ -1290,14 +1307,15 @@ const traceRabbitHoleInternal = async (
     };
   };
   const methodsOnce = once<Awaited<ReturnType<typeof findMethods>>>();
-  const ancestorsOnce = once<ReadonlyMap<string, ClassId> | null>();
+  const ancestorsOnce = once<Ancestors | null>();
   const belowOnce = once<ClassId[] | null>();
   const relatedOnce = once<boolean>();
 
-  /** All that a class extends, directly or not, by their keys; null if that isn't known. */
-  const ancestorsOf = async (start: ClassId): Promise<ReadonlyMap<string, ClassId> | null> =>
+  /** All that a class extends, directly or not; null if that isn't known. */
+  const ancestorsOf = async (start: ClassId): Promise<Ancestors | null> =>
     ancestorsOnce(classKey(start), async () => {
       const found = new Map([[classKey(start), start]]);
+      let isWhole = true;
       for (const { path, name } of found.values()) {
         const file = await getClasses(path);
         if (!file) return null;
@@ -1312,12 +1330,13 @@ const traceRabbitHoleInternal = async (
           // A type that isn't in the project extends none that is.
           const { candidates } = defs;
           if (candidates.length === 0 && isRenamed(base.name)) return null;
+          if (candidates.length === 0) isWhole = false;
           if (candidates.length > 0 && !candidates.some((c) => TYPE_KINDS.has(c.kind))) return null;
           for (const c of candidates) found.set(classKey(c), { path: c.path, name: c.name });
         }
       }
       found.delete(classKey(start));
-      return found;
+      return { classes: found, isWhole };
     });
 
   /** The classes that may extend `className`, directly or not; null if that isn't known. */
@@ -1367,13 +1386,13 @@ const traceRabbitHoleInternal = async (
     if (method.kind !== "method" && method.kind !== "function") return true;
     const owner = { path: method.path, name: method.ownerName };
     const file = await getClasses(owner.path);
-    if (!file || file.replaceable.includes(method.name)) return true;
+    if (!file || mayReplace(file, method.name, owner.name, ["this", "self"])) return true;
     const isProtocol = file.classes.some(
       (c) => c.name === owner.name && c.bases.some((b) => b.name === "Protocol"),
     );
     if (isProtocol) return true;
     const mayExtend = async (c: ClassId, other: ClassId): Promise<boolean> =>
-      (await ancestorsOf(c))?.has(classKey(other)) ?? true;
+      (await ancestorsOf(c))?.classes.has(classKey(other)) ?? true;
     // `owner` may add an overload to the method that it inherits from `ours`.
     if ((await mayExtend(ours, owner)) || (await mayExtend(owner, ours))) return true;
     // `class Both(Ours, Other)` calls our method where `Other` calls its own.
@@ -1386,9 +1405,10 @@ const traceRabbitHoleInternal = async (
   const mayBeOverload = async (ours: ClassId, methodName: string): Promise<boolean> => {
     if (!language || !LANGUAGES_WITH_OVERLOADS.has(language)) return false;
     const ancestors = await ancestorsOf(ours);
-    if (!ancestors) return true;
+    // A class from outside the project may have any method.
+    if (!ancestors?.isWhole) return true;
     const inherited = await Promise.all(
-      [...ancestors.values()].map(async ({ path, name }) =>
+      [...ancestors.classes.values()].map(async ({ path, name }) =>
         findMethodInOutline(
           await getOutline(path, "foreground"),
           path,
@@ -1463,7 +1483,9 @@ const traceRabbitHoleInternal = async (
         if (!isKnown) return "heuristic";
         // `api.fetch = other.fetch` before the call.
         const caller = await getClasses(callerPath);
-        if (!caller || caller.replaceable.includes(fnName)) return "heuristic";
+        const objects = site.receiverName ? [site.receiverName] : [];
+        if (!caller || found.some((m) => mayReplace(caller, fnName, m.ownerName, objects)))
+          return "heuristic";
         const mayBeOurs = await Promise.all(
           found.map((m) =>
             relatedOnce(JSON.stringify([ours, m.path, m.ownerName, m.name, m.kind]), () =>

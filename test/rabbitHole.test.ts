@@ -5755,6 +5755,9 @@ void test("a call is left out only if all that shows it was read", async () => {
   assert.notEqual(alone, child);
   const broken = { "Base.java": "class Base { void get() {} }\nclass {{" };
   assert.deepEqual(await passedTo({ "A.java": alone, ...broken }), ["1 heuristic"]);
+  // So may a class from outside the project.
+  const outer = "import java.util.ArrayList;\n" + alone.replace(/extends \w+/, "extends ArrayList");
+  assert.deepEqual(await passedTo({ "A.java": outer }), ["1 heuristic"]);
   // Where a name has one method, the class's own replaces what it inherits.
   const override = `class Base { fetch(q: any) {} }
 class Client extends Base { fetch(§id: any) {} }
@@ -5776,6 +5779,12 @@ function run(c: Client) { c.fetch(1); }\n`;
   assert.notDeepEqual(await inPy("        def go(self): self.fetch(1)\n"), []);
   assert.notDeepEqual(
     await inPy("        pass\n    @staticmethod\n    def go(self): self.fetch(1)\n"),
+    [],
+  );
+  assert.notDeepEqual(
+    await inPy(
+      "        pass\n    @wrap\n    @builtins.staticmethod\n    def go(self): self.fetch(1)\n",
+    ),
     [],
   );
   assert.notDeepEqual(await inPy("        self = make()\n        self.fetch(1)\n"), []);
@@ -5804,6 +5813,8 @@ function run(c: Client) { c.fetch(1); }\n`;
   assert.deepEqual(await renamed("from a import Client as Mixin\n"), guess);
   assert.deepEqual(await renamed("import a\nMixin = a.Client\n"), guess);
   assert.deepEqual(await renamed("from a import Client as Mix\n", "Mix as "), guess);
+  assert.deepEqual(await renamed("from a import Client\nMixin: TypeAlias = Client\n"), guess);
+  assert.deepEqual(await renamed("from a import Client\nMixin = (Client)\n"), guess);
   assert.deepEqual(await renamed("class Mixin: pass\n"), []);
   const kept = "from a import Client\nclass Mixin:\n    def __init__(Mixin): Mixin.kind = Client\n";
   assert.deepEqual(await renamed(kept), []);
@@ -5874,6 +5885,38 @@ function run(c: Client) { c.fetch(1); }\n`;
   const lib = (value: string): string => `${py("Other", "q")}o = ${value}\n`;
   assert.deepEqual(await passedTo({ ...mine, ...use, "b.py": lib("Other.create()") }), guess);
   assert.deepEqual(await passedTo({ ...mine, ...use, "b.py": lib("Other()") }), []);
+  // One of two assignments may be the unsure one, whichever comes first.
+  const either = (one: string, two: string): Promise<string[]> =>
+    passedTo({
+      "a.ts": `${client}class Other { static create() { return make(); }\n fetch(q) {} }
+function run(flag) {
+  let o = ${one};
+  if (flag) o = ${two};
+  o.fetch(1);
+}\n`,
+    });
+  assert.deepEqual(await either("new Other()", "Other.create()"), guess);
+  assert.deepEqual(await either("Other.create()", "new Other()"), guess);
+  assert.deepEqual(await either("new Other()", "new Other()"), []);
+  // A member may be set by a key, and by a function.
+  const inTs = (change: string, inClass = ""): Promise<string[]> =>
+    passedTo({
+      "a.ts": `${client}class Other { fetch(q: any) {} ${inClass} }\nconst o = new Other();\n${change}\no.fetch(1);\n`,
+    });
+  for (const change of [
+    'o["fetch"] = f;',
+    "o[key] = f;",
+    "Object.assign(o, { fetch: f });",
+    'Object.defineProperty(Other.prototype, "fetch", { value: f });',
+  ]) {
+    assert.deepEqual(await inTs(change), guess, change);
+  }
+  assert.deepEqual(await inTs("", "constructor(m: any) { Object.assign(this, m); }"), guess);
+  for (const change of ['o["other"] = f;', "list[key] = f;", "o[0] = f;", "Object.assign(p, o);"]) {
+    assert.deepEqual(await inTs(change), [], change);
+  }
+  const byName = `${py("Other", "q")}o = Other()\nsetattr(o, "fetch", f)\no.fetch(1)\n`;
+  assert.deepEqual(await passedTo({ ...mine, "b.py": byName }), guess);
   const news =
     "struct Other;\nimpl Other { fn new() -> Self { Other } fn fetch(&self, zz: u8) {} }\nstruct Client;\nimpl Client { fn new() -> Self { Client } fn fetch(&self, §id: u8) {} }\nfn run() {\n    let o = Other::new();\n    let c = Client::new();\n    o.fetch(1);\n    c.fetch(2);\n}\n";
   assert.deepEqual(await passedTo({ "a.rs": news }), ["2 exact"]);
