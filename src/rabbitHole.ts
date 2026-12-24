@@ -72,6 +72,8 @@ const MAX_VALUE_TYPE_STEPS = 3;
 const MAX_RELATED_CLASSES = 48;
 /** In how many files a class's subclasses are looked for before giving up. */
 const MAX_SUBCLASS_FILES = 48;
+/** In how many files a Go type's method is looked for. */
+const MAX_METHOD_FILES = 48;
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: callable definition candidate kinds
 const CALLABLE_KINDS: ReadonlySet<DefinitionCandidateKind> = new Set([
@@ -716,6 +718,9 @@ const mayDeclareClasses = (path: string): boolean => {
   return grammar !== null && !GRAMMARS_WITHOUT_CLASSES.has(grammar);
 };
 
+/** Whether the files of a folder share their names, and a type's methods are apart from it: Go. */
+const hasFolderPackages = (path: string): boolean => languageFor(path) === "go";
+
 interface Ancestors {
   /** Those in the project, by their keys. */
   readonly classes: ReadonlyMap<string, ClassId>;
@@ -1234,6 +1239,41 @@ const traceRabbitHoleInternal = async (
         findDiffFile(diffFiles, path, isLeft),
         isLeft,
       );
+    /** Whether two files are of one Go package. The tests of `package p_test` are apart, in the same folder. */
+    const isInPackage = async (path: string, of: string): Promise<boolean> => {
+      if (!hasFolderPackages(path) || dirname(path) !== dirname(of)) return false;
+      if (path === of) return true;
+      const [a, b] = await Promise.all([getClasses(path), getClasses(of)]);
+      return !a || !b || a.packageName === b.packageName;
+    };
+    /** A Go type's methods may be in any file of its package. */
+    const methodsBeside = async (path: string, typeName: string): Promise<MethodCandidate[]> => {
+      if (!hasFolderPackages(path)) return [];
+      // One that embeds another may get the method from that, and have its own on some systems only.
+      const types = (await getClasses(path))?.classes.filter((c) => c.name === typeName) ?? [];
+      const [only] = types;
+      if (types.length !== 1 || !only || only.isUnclear || only.bases.length > 0) return [];
+      const beside = await namingOnce(methodName, async () => {
+        try {
+          return await deps.grepFiles(req.commit, methodName, req.signal);
+        } catch (err: unknown) {
+          if (req.signal?.aborted) throw err;
+          return null;
+        }
+      });
+      const inFolder = beside?.filter(
+        (p) => p !== path && hasFolderPackages(p) && dirname(p) === dirname(path),
+      );
+      if (!inFolder || inFolder.length > MAX_METHOD_FILES) {
+        complete = false;
+        return [];
+      }
+      const methodsOfPackage = async (p: string): Promise<MethodCandidate[]> => {
+        const methods = await methodsIn(p, typeName);
+        return methods.length > 0 && (await isInPackage(p, path)) ? methods : [];
+      };
+      return (await Promise.all(inFolder.map(methodsOfPackage))).flat();
+    };
     // `Client.create()` is only taken to give a `Client`; `Client.new()` does.
     let isAssumed = type.from === "factory";
     const own = type.elsewhere ? [] : await methodsIn(filePath, type.name);
@@ -1242,11 +1282,20 @@ const traceRabbitHoleInternal = async (
     const defs = await findDefsMemo(filePath, type.line, type.column);
     if (defs.transient) crossTransient = true;
     if (!defs.complete) complete = false;
-    // A plain name in Go is one of the same folder, and never a method's.
-    const near = defs.candidates.filter(
-      (c) => type.isInFolder && c.kind !== "method" && dirname(c.path) === dirname(filePath),
+    // A plain name in Go is one of the same package.
+    const isNear = await Promise.all(
+      defs.candidates.map(
+        async (c) =>
+          type.isInFolder === true &&
+          // A name alone is never a method's or a field's.
+          !/^(?:method|field|property)$/.test(c.kind) &&
+          (await isInPackage(c.path, filePath)),
+      ),
     );
-    const candidates = near.length > 0 ? near : defs.candidates;
+    const near = defs.candidates.filter((_, i) => isNear[i]);
+    // Go shows a name with a small letter to no other folder.
+    const isPrivate = type.isInFolder === true && !/^\p{Lu}/u.test(type.name);
+    const candidates = near.length > 0 || isPrivate ? near : defs.candidates;
     // One of several that only share the name may be meant, and so may one that isn't found.
     const isProven = (c: DefinitionCandidate): boolean =>
       c.match !== "name" ||
@@ -1257,7 +1306,8 @@ const traceRabbitHoleInternal = async (
     const methodsOf = async (cand: DefinitionCandidate): Promise<MethodCandidate[]> => {
       if (cand.kind === "class" || cand.kind === "interface" || cand.kind === "type") {
         // `import { Pot as Client }` leads to a type of another name.
-        const methods = await methodsIn(cand.path, cand.name);
+        const inFile = await methodsIn(cand.path, cand.name);
+        const methods = inFile.length > 0 ? inFile : await methodsBeside(cand.path, cand.name);
         return isProven(cand) ? methods : asGuesses(methods);
       }
       // `x = f()` has the type that `f` returns, and `x` in `x.m()` the one it is declared with.
@@ -1300,6 +1350,7 @@ const traceRabbitHoleInternal = async (
       return answer;
     };
   };
+  const namingOnce = once<string[] | null>();
   const methodsOnce = once<Awaited<ReturnType<typeof findMethods>>>();
   const ancestorsOnce = once<Ancestors | null>();
   const belowOnce = once<ClassId[] | null>();
@@ -1311,6 +1362,8 @@ const traceRabbitHoleInternal = async (
       const found = new Map([[classKey(start), start]]);
       let isWhole = true;
       for (const { path, name } of found.values()) {
+        // A Go type extends none.
+        if (hasFolderPackages(path)) continue;
         const file = await getClasses(path);
         if (!file) return null;
         const own = file.classes.filter((c) => c.name === name);
@@ -1336,6 +1389,7 @@ const traceRabbitHoleInternal = async (
   /** The classes that may extend `className`, directly or not; null if that isn't known. */
   const classesBelow = async (className: string): Promise<ClassId[] | null> =>
     belowOnce(className, async () => {
+      if (hasFolderPackages(req.path)) return [];
       const below = new Map<string, ClassId>();
       const names = new Set([className]);
       const paths = new Set([req.path]);
