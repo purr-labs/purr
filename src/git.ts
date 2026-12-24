@@ -3485,6 +3485,9 @@ export interface GrepRecord {
 export interface GrepOptions {
   /** The most of one line's text kept, in bytes; the rest is read past, never held. */
   maxTextBytes?: number;
+  /** Lines read before and after each match too, as records like any other. */
+  linesBefore?: number;
+  linesAfter?: number;
   ignoreCase?: boolean;
   dir?: string;
   paths?: readonly string[];
@@ -3512,6 +3515,8 @@ export async function* grepRecordsAtRev(
     paths,
     signal,
     maxTextBytes = Number.POSITIVE_INFINITY,
+    linesBefore = 0,
+    linesAfter = 0,
   }: GrepOptions = {},
 ): AsyncGenerator<GrepRecord, void, undefined> {
   signal?.throwIfAborted();
@@ -3521,8 +3526,12 @@ export async function* grepRecordsAtRev(
   const args = inDir(dir, [
     "grep",
     "-n",
+    // A user's `grep.column` would add a field to every record.
+    "--no-column",
     "-I",
     ...(ignoreCase ? ["-i"] : []),
+    ...(linesBefore > 0 ? [`-B${String(linesBefore)}`] : []),
+    ...(linesAfter > 0 ? [`-A${String(linesAfter)}`] : []),
     "-z",
     "--null",
     "-F",
@@ -3558,7 +3567,8 @@ export async function* grepRecordsAtRev(
   try {
     const prefix = `${rev}:`;
     const toRecord = ([name, line, text]: Buffer[], cut: boolean): GrepRecord | null => {
-      const head = name!.toString("utf8");
+      // With lines around matches, git prints `--` on a line of its own between groups.
+      const head = name!.toString("utf8").replace(/^--\n/, "");
       const number = Number(line!.toString("utf8"));
       if (!head.startsWith(prefix) || !Number.isInteger(number)) return null;
       const path = head.slice(prefix.length);

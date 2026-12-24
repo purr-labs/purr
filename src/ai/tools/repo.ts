@@ -27,9 +27,12 @@ const MAX_READ_LINES = 2000;
 const MAX_LINE_CHARS = 2000;
 /** The most characters of lines one answer holds. */
 const MAX_ANSWER_CHARS = 60_000;
-const MAX_MATCHES = 200;
-/** The most bytes of one matching line `grep` answers. */
-const MAX_MATCH_BYTES = 500;
+/** The most lines one `grep` answers, those around matches included. */
+const MAX_GREP_LINES = 500;
+/** The most lines `grep` shows on each side of a match. */
+const MAX_AROUND = 50;
+/** The most bytes of one line `grep` answers. */
+const MAX_GREP_LINE_BYTES = 500;
 const MAX_ENTRIES = 1000;
 
 const LINE_CUT = "[line cut]";
@@ -53,6 +56,8 @@ const directoryPath = z.string().transform((raw, context) => {
   });
   return z.NEVER;
 });
+
+const linesAround = z.int().min(0).max(MAX_AROUND).optional();
 
 const filePath = directoryPath.refine((path) => path !== "", "Give a file's path.");
 
@@ -121,7 +126,8 @@ const grep = (repo: RepoSides): Tool =>
     description:
       `Find the lines of the repository's text files that contain a string, as path:line:text. ` +
       `The string is matched as it is, not as a regular expression. ` +
-      `Answers up to ${String(MAX_MATCHES)} lines.`,
+      `linesBefore and linesAfter show the lines around each match, with -- between groups. ` +
+      `Answers up to ${String(MAX_GREP_LINES)} lines.`,
     input: z.strictObject({
       side,
       pattern: z
@@ -135,34 +141,46 @@ const grep = (repo: RepoSides): Tool =>
         .optional()
         .describe("Search only these files and directories."),
       ignoreCase: z.boolean().optional().describe("Match upper and lower case alike."),
+      linesBefore: linesAround.describe("Lines to show before each match, like grep -B."),
+      linesAfter: linesAround.describe("Lines to show after each match, like grep -A."),
     }),
-    run: async ({ side: at, pattern, paths, ignoreCase = false }, signal) => {
+    run: async (input, signal) => {
+      const { side: at, pattern, paths, ignoreCase = false } = input;
+      const { linesBefore = 0, linesAfter = 0 } = input;
       const rev = repo[at];
-      const matches: string[] = [];
+      const lines: string[] = [];
+      let lastPath = "";
+      let lastLine = 0;
       let more = false;
       try {
         const found = grepRecordsAtRev(rev, ["-e", pattern], {
           dir: repo.dir,
           ignoreCase,
-          maxTextBytes: MAX_MATCH_BYTES,
+          linesBefore,
+          linesAfter,
+          maxTextBytes: MAX_GREP_LINE_BYTES,
           signal,
           ...(paths ? { paths } : {}),
         });
         for await (const { path, line, text, cut } of found) {
-          if (matches.length === MAX_MATCHES) {
+          if (lines.length >= MAX_GREP_LINES) {
             more = true;
             break;
           }
-          matches.push(`${path}:${String(line)}:${text}${cut ? LINE_CUT : ""}`);
+          const follows = path === lastPath && line === lastLine + 1;
+          if (linesBefore + linesAfter > 0 && lines.length > 0 && !follows) lines.push("--");
+          lastPath = path;
+          lastLine = line;
+          lines.push(`${path}:${String(line)}:${text}${cut ? LINE_CUT : ""}`);
         }
       } catch (error) {
         if (error instanceof GrepError) await requireRevision(rev, repo.dir);
         throw error;
       }
-      if (matches.length === 0) return answered("No matches.");
-      const shown = fit(matches);
-      if (more || shown.length < matches.length) {
-        shown.push("[More lines match. Narrow the pattern or the paths.]");
+      if (lines.length === 0) return answered("No matches.");
+      const shown = fit(lines);
+      if (more || shown.length < lines.length) {
+        shown.push("[More results follow. Narrow the pattern or the paths.]");
       }
       return answered(shown.join("\n"));
     },

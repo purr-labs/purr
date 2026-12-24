@@ -904,6 +904,28 @@ void test("grepRecordsAtRev keeps at most maxTextBytes of a line and reads on", 
   ]);
 });
 
+void test("grepRecordsAtRev reads the lines around each match, group separators left out", async (t) => {
+  const { root, head } = manyLinesRepo(t);
+  const seen: string[] = [];
+  const args = ["-e", "line 10", "-e", "line 20"];
+  const options = { dir: root, linesBefore: 1, linesAfter: 2 };
+  for await (const { path, line, text } of grepRecordsAtRev(head, args, options)) {
+    seen.push(`${path}:${String(line)}:${text}`);
+  }
+  assert.deepEqual(
+    seen,
+    [9, 10, 11, 12, 19, 20, 21, 22].map((n) => `lines.txt:${String(n + 1)}:line ${String(n)}`),
+  );
+});
+
+void test("grepRecordsAtRev reads a line's text whatever the user's grep.column says", async (t) => {
+  const { root, head } = manyLinesRepo(t);
+  shell(root, "git config grep.column true");
+  assert.deepEqual(await grepLines(head, ["-e", "line 20"], { dir: root }), [
+    ["lines.txt", 21, "line 20"],
+  ]);
+});
+
 void test("grepAtRev resolves with no lines when nothing matches — not an error", async (t) => {
   const { root, head } = buildFixture(t);
   assert.deepEqual(await grepLines(head, ["-e", "zzz_definitely_absent_zzz"], { dir: root }), []);

@@ -138,15 +138,35 @@ void test("grep finds a fixed string on one side, under the given paths", async 
   assert.equal((await grep({ pattern: "" })).refused, true);
 });
 
+void test("grep shows the lines around each match, groups apart", async (t) => {
+  const lines = Array.from({ length: 12 }, (_, i) => `l${String(i + 1)}`);
+  lines[3] = "hit";
+  lines[9] = "hit";
+  const { call } = change(t, { a: `${lines.join("\n")}\n`, b: "hit\nend\n" });
+  const grep = (input: object) => call("grep", { side: "before", pattern: "hit", ...input });
+  assert.deepEqual(
+    await grep({ linesBefore: 1, linesAfter: 2 }),
+    ok(
+      "a:3:l3\na:4:hit\na:5:l5\na:6:l6\n--\na:9:l9\na:10:hit\na:11:l11\na:12:l12\n--\nb:1:hit\nb:2:end",
+    ),
+  );
+  // Groups that touch are one, and matches alone are not set apart.
+  const after = await grep({ paths: ["a"], linesBefore: 3, linesAfter: 2 });
+  assert.equal(after.text.includes("--"), false);
+  assert.deepEqual(await grep({}), ok("a:4:hit\na:10:hit\nb:1:hit"));
+  assert.equal((await grep({ linesAfter: -1 })).refused, true);
+  assert.equal((await grep({ linesAfter: 51 })).refused, true);
+});
+
 void test("grep bounds how many lines, and how much of each, it answers", async (t) => {
   const { call } = change(t, {
-    many: "hit\n".repeat(500),
+    many: "hit\n".repeat(600),
     wide: `needle${"x".repeat(100_000)}\n`,
   });
   const many = (await call("grep", { side: "before", pattern: "hit" })).text.split("\n");
-  assert.deepEqual(many.slice(199), [
-    "many:200:hit",
-    "[More lines match. Narrow the pattern or the paths.]",
+  assert.deepEqual(many.slice(499), [
+    "many:500:hit",
+    "[More results follow. Narrow the pattern or the paths.]",
   ]);
   const wide = await call("grep", { side: "before", pattern: "needle" });
   assert.deepEqual(wide, ok(`wide:1:needle${"x".repeat(494)}[line cut]`));
