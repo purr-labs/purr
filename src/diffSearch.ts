@@ -12,6 +12,7 @@ import type { ResolvedScope } from "./scopeResolver.ts";
 import type { DiffFile, SearchMode, SearchResponse, SearchResult, Side } from "@purr/api-types";
 import {
   matchSpans,
+  MAX_QUERY_LENGTH,
   parseSearchQuery,
   queryProblem,
   type MatchSpan,
@@ -28,7 +29,6 @@ import {
 /** Thrown for a bad `q` (one `queryProblem` names), `mode`, or `ctx` — mapped to an HTTP 400. */
 export class SearchQueryError extends Error {}
 
-export const MAX_QUERY_LENGTH = 200;
 export const MAX_RESULTS = 500;
 /** Lines matched per batch, and the characters they may hold: what one worker round trip carries. */
 const BATCH_LINES = 1000;

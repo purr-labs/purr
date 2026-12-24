@@ -11,6 +11,7 @@ import { act, fireEvent, render, waitFor, type RenderResult } from "@testing-lib
 import type { ReactElement, ReactNode } from "react";
 import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
+import { conversationFind } from "../lib/conversationFind.ts";
 import type { PlaceBlockOptions } from "../lib/placeKeeper.ts";
 import { notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
@@ -238,6 +239,28 @@ describe("ConversationPane and its place keeper", () => {
     expect(keeperCalls.revealed[0]?.id).toBeTruthy();
     // A width change just before must not pull the reader back from the note.
     expect(holdCalls.names.at(-1)).toBe("release");
+  });
+
+  it("going to a find match ends a width hold, which would pull the reader back", async () => {
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 500, 10, 10));
+    vi.spyOn(Range.prototype, "getClientRects").mockReturnValue(
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only its length is read
+      [new DOMRect(0, 500, 10, 10)] as unknown as DOMRectList,
+    );
+    try {
+      renderPane(conversationReview());
+      act(() => conversationFind.open());
+      holdCalls.names.length = 0;
+      act(() => conversationFind.typed("last"));
+      await waitFor(() => expect(conversationFind.getSnapshot().current).toBe(0));
+      expect(holdCalls.names).toEqual(["release"]);
+    } finally {
+      act(() => {
+        conversationFind.typed("");
+        conversationFind.close();
+      });
+      vi.restoreAllMocks();
+    }
   });
 
   it("watches every block where the engine has no scroll anchoring", () => {

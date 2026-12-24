@@ -183,6 +183,8 @@ export interface MatchRanges {
 export interface ConversationFindSnapshot {
   open: boolean;
   query: string;
+  /** The query the matches answer; a regex can take a while to. Null with none answered. */
+  answered: string | null;
   matches: readonly ConversationMatch[];
   /** The current match's position in `matches`; -1 with none. */
   current: number;
@@ -210,7 +212,13 @@ export interface ConversationFind {
 }
 
 const NO_RANGES: MatchRanges = { all: [], current: null };
-const NO_MATCHES = { matches: [], current: -1, timedOut: false, failed: false };
+const NO_MATCHES = {
+  answered: null,
+  matches: [],
+  current: -1,
+  timedOut: false,
+  failed: false,
+};
 
 /** Which match is current, in terms that survive other items coming and going. */
 interface MatchPlace {
@@ -430,7 +438,12 @@ export const createConversationFind = (): ConversationFind => {
     host.reveal(range);
   };
 
-  const show = (read: readonly DisplayedBlock[], found: TextMatches, root: Element): void => {
+  const show = (
+    query: string,
+    read: readonly DisplayedBlock[],
+    found: TextMatches,
+    root: Element,
+  ): void => {
     const matches = found.spans.flatMap((spans, block) =>
       spans.map((span) => ({ item: read[block]!.item, block, span })),
     );
@@ -451,7 +464,7 @@ export const createConversationFind = (): ConversationFind => {
     // No match now keeps the place: an edit under way may bring it back.
     if (current !== -1) place = placeOf(read, matches, current);
     publish(
-      { matches, current, timedOut: found.timedOut, failed: false },
+      { answered: query, matches, current, timedOut: found.timedOut, failed: false },
       all.length === 0 ? NO_RANGES : { all, current: all[current] ?? null },
     );
     if (going && current !== -1) goTo(current);
@@ -482,7 +495,7 @@ export const createConversationFind = (): ConversationFind => {
       if (mine.signal.aborted) return;
       // The DOM changed in the same task as the answer, before the observer was told.
       if (changesPending()) onDomChange();
-      else show(read, found, root);
+      else show(query, read, found, root);
     } catch (error) {
       if (mine.signal.aborted) return;
       if (!(error instanceof TextMatchError)) throw error;
@@ -602,7 +615,7 @@ export const createConversationFind = (): ConversationFind => {
         if (host !== mine) return;
         stop();
         host = null;
-        if (snapshot.matches.length > 0) publish(NO_MATCHES, NO_RANGES);
+        if (snapshot.answered !== null) publish(NO_MATCHES, NO_RANGES);
       };
     },
   };

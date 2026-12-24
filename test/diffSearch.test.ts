@@ -10,7 +10,6 @@ import { execFileSync } from "node:child_process";
 import {
   DEFAULT_CONTEXT,
   MAX_CONTEXT,
-  MAX_QUERY_LENGTH,
   MAX_RESULTS,
   SearchQueryError,
   parseCtx,
@@ -28,6 +27,7 @@ import {
 import { grepAtRev, parseDiff, rawDiffOrNull } from "../src/git.ts";
 import { withEnv } from "./helpers/env.ts";
 import type { DiffFile } from "@purr/api-types";
+import { MAX_QUERY_LENGTH } from "@purr/search-query";
 import { matchSpans } from "@purr/search-query";
 
 /** The first match of query `raw` in `text`, as the shared query language reads it. */
