@@ -1524,9 +1524,10 @@ export interface ArtifactSearchPayload {
   readonly notSearched: readonly {
     readonly key: string;
     readonly fingerprint: string;
-    readonly reason: "not-held" | "too-large" | "unsupported";
+    /** "not-reached": purr holds it, but the regex ran out of time first (`timedOut`). */
+    readonly reason: "not-held" | "too-large" | "unsupported" | "not-reached";
   }[];
-  /** A regex ran out of time: the versions after the last match may not have been searched. */
+  /** A regex ran out of time: the version it was in may be searched in part, those after it aren't. */
   readonly timedOut?: true;
 }
 

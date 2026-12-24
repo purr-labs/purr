@@ -86,6 +86,7 @@ const load = (
   versions: readonly { key: string; fingerprint: string }[],
   query: string | SearchQuerySpec,
   signal?: AbortSignal,
+  budgetMs?: number,
 ) =>
   loadAndSearchArtifacts(
     (onPage) => service.reload(ops, prKey, onPage),
@@ -93,6 +94,7 @@ const load = (
     versions,
     parseQuery(query),
     signal,
+    budgetMs,
   );
 
 /** Regex searches run out of time after `deadlineMs`, for this test. */
@@ -279,6 +281,104 @@ void test("a cancelled plain-text search stops", async (t) => {
   assert.equal(looked, 1);
 });
 
+void test("one long body lets other requests in, and stops when cancelled", async (t) => {
+  const service = serviceOf(t);
+  const blank = art("1", "\n".repeat(MAX_ARTIFACT_BODY_BYTES));
+  await service.newest(opsOf([[blank]]), PR_A, CTX);
+  const search = (signal?: AbortSignal) =>
+    searchArtifacts(service.body, PR_A, [versionOf(blank)], parseQuery("needle"), signal);
+  const turnsDuring = async (searching: Promise<ArtifactSearchPayload>): Promise<number> => {
+    let turns = 0;
+    let running = true;
+    const turn = (): void => {
+      turns += 1;
+      if (running) setImmediate(turn);
+    };
+    setImmediate(turn);
+    assert.equal((await searching).total, 0);
+    running = false;
+    return turns;
+  };
+  const matching = await turnsDuring(search());
+  assert.ok(matching > 100, `${matching} turns of the event loop got in`);
+  // Few enough lines to match in one turn: splitting them takes turns too.
+  const wide = art("2", `${"x".repeat(500)}\n`.repeat(9_000));
+  await service.newest(opsOf([[wide]]), PR_B, CTX);
+  const splitting = await turnsDuring(
+    searchArtifacts(service.body, PR_B, [versionOf(wide)], parseQuery("needle")),
+  );
+  assert.ok(splitting > 10, `${splitting} turns of the event loop got in`);
+
+  const controller = new AbortController();
+  let after = 0;
+  const cancelAt = (): void => {
+    after += 1;
+    if (after === 5) controller.abort(new Error("superseded"));
+    else setImmediate(cancelAt);
+  };
+  setImmediate(cancelAt);
+  await assert.rejects(search(controller.signal), /superseded/);
+});
+
+void test("a body is split into the same lines wherever its pieces are cut", async (t) => {
+  const service = serviceOf(t);
+  const lines = Array.from({ length: 60_000 }, (_, i) => (i % 7 === 0 ? "" : `line ${i} \r x`));
+  const mixed = art("1", lines.map((line, i) => line + (i % 2 ? "\r\n" : "\n")).join("") + "end");
+  await service.newest(opsOf([[mixed]]), PR_A, CTX);
+  for (const [text, at] of [
+    ["line 59999", 59_999],
+    ["line 30001", 30_001],
+    ["end", 60_000],
+  ] as const) {
+    const { matches } = await searchArtifacts(
+      service.body,
+      PR_A,
+      [versionOf(mixed)],
+      parseQuery(text),
+    );
+    assert.equal(matches[0]?.line, at + 1, text);
+    assert.deepEqual(matches[0]?.context.lines, [...lines, "end"].slice(at - 6, at + 7), text);
+  }
+});
+
+void test("a load has one matching budget for all its pages, reading them apart", async (t) => {
+  const service = serviceOf(t);
+  // Each page takes a fraction of the budget, all of them several times it.
+  const slow = Array<string>(4)
+    .fill(`${"a".repeat(22)}b`)
+    .join("\n");
+  const pages = Array.from({ length: 10 }, (_, i) => [art(String(i), slow)]);
+  const versions = pages.flat().map(versionOf);
+  const found = await load(service, opsOf(pages), PR_A, versions, EVIL, undefined, 1_000);
+  assert.equal(found.timedOut, true);
+  assert.ok(found.notSearched.length > 0 && found.notSearched.length < 10);
+  assert.ok(found.notSearched.every(({ reason }) => reason === "not-reached"));
+
+  const quickPages = Array.from({ length: 4 }, (_, i) => [
+    // Slow enough that a spent budget would end it.
+    art(`q${i}`, `aaa\n${"a".repeat(20)}b`),
+  ]);
+  const ops = opsOf(quickPages);
+  const waiting = {
+    ...ops,
+    artifactsPage: async (...args: Parameters<typeof ops.artifactsPage>) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return ops.artifactsPage(...args);
+    },
+  };
+  const waited = await load(
+    service,
+    waiting,
+    PR_B,
+    quickPages.flat().map(versionOf),
+    EVIL,
+    undefined,
+    1_000,
+  );
+  assert.equal(waited.timedOut, undefined);
+  assert.equal(waited.total, 4);
+});
+
 void test("a body evicted within the list cache's window: search says so, load reads the list once", async (t) => {
   const service = serviceOf(t, createArtifactStore({ maxBytes: 1_000 }));
   const mine = art("1", "needle");
@@ -391,14 +491,15 @@ void test("load: a version gone upstream and a page that fails are not searched,
   );
 });
 
-void test("a regex out of time keeps the earlier matches; load names what it didn't reach", async (t) => {
+void test("a regex out of time keeps the earlier matches, and names what it didn't reach", async (t) => {
   quickDeadline(t, 400);
   const service = serviceOf(t);
   const fine = art("1", "aaa");
   const evil = art("2", EVIL_LINE);
   const unreached = art("3", "aaa");
   const nextPage = art("4", "aaa");
-  const versions = [fine, evil, unreached, nextPage].map(versionOf);
+  const gone = art("5", "aaa");
+  const versions = [fine, evil, unreached, nextPage, gone].map(versionOf);
   const ops = opsOf([[fine, evil, unreached], [nextPage]]);
 
   const loaded = await load(service, ops, PR_A, versions, EVIL);
@@ -407,10 +508,11 @@ void test("a regex out of time keeps the earlier matches; load names what it did
     loaded.matches.map((m) => m.key),
     ["1"],
   );
-  assert.deepEqual(
-    loaded.notSearched,
-    [evil, unreached, nextPage].map((a) => ({ ...versionOf(a), reason: "not-held" })),
-  );
+  const left = [
+    ...[evil, unreached, nextPage].map((a) => ({ ...versionOf(a), reason: "not-reached" })),
+    { ...versionOf(gone), reason: "not-held" },
+  ];
+  assert.deepEqual(loaded.notSearched, left);
 
   const searched = await searchArtifacts(service.body, PR_A, versions, parseQuery(EVIL));
   assert.equal(searched.timedOut, true);
@@ -418,8 +520,8 @@ void test("a regex out of time keeps the earlier matches; load names what it did
     searched.matches.map((m) => m.key),
     ["1"],
   );
-  // They are held, and Load would not help: only `timedOut` says they weren't covered.
-  assert.deepEqual(searched.notSearched, []);
+  // Both routes read alike: held, but out of time.
+  assert.deepEqual(searched.notSearched, left);
 });
 
 void test("a load abandoned while it matches fails alone: whoever joined its list read is answered", async (t) => {
@@ -568,6 +670,19 @@ void test("a bad body is a 400 on both routes; as many versions as a list holds 
       const res = await ask(s.pr, route, versions, query);
       assert.equal(res.status, 400, `${route}, ${what}: ${await res.text()}`);
     }
+  }
+});
+
+void test("a version named twice is searched once, on both routes", async (t) => {
+  const item = wire();
+  const s = await start(t, [item]);
+  const gone = { key: "78", fingerprint: "g".repeat(22) };
+  const versions = [wireVersion(item), gone, wireVersion(item), gone];
+  for (const route of ["load", "search"] as const) {
+    const found = await read<ArtifactSearchPayload>(await ask(s.pr, route, versions));
+    assert.equal(found.total, 1, route);
+    assert.equal(found.matches.length, 1, route);
+    assert.deepEqual(found.notSearched, [{ ...gone, reason: "not-held" }], route);
   }
 });
 

@@ -3712,7 +3712,10 @@ const asArtifactSearchBody = (
   if (body.versions.length > MAX_LISTED_ARTIFACTS) {
     throw new BadRequest(`at most ${MAX_LISTED_ARTIFACTS} versions`, "invalid-body");
   }
-  const versions = body.versions.map((version: unknown) => {
+  // Each version once, however often it is named: a repeat would be matched and counted again.
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: one request's versions by name, dropped with it
+  const versions = new Map<string, ArtifactSearchBody["versions"][number]>();
+  for (const version of body.versions as readonly unknown[]) {
     if (
       !isRecord(version) ||
       typeof version.key !== "string" ||
@@ -3725,8 +3728,9 @@ const asArtifactSearchBody = (
         "invalid-body",
       );
     }
-    return { key: version.key, fingerprint: version.fingerprint };
-  });
+    const { key, fingerprint } = version;
+    versions.set(`${key} ${fingerprint}`, { key, fingerprint });
+  }
   const { text, matchCase, wholeWord, regex } = body.query;
   if (
     typeof text !== "string" ||
@@ -3736,7 +3740,10 @@ const asArtifactSearchBody = (
   ) {
     throw new BadRequest("query must be { text, matchCase, wholeWord, regex }", "invalid-body");
   }
-  return { versions, query: diffSearch.parseQuery({ text, matchCase, wholeWord, regex }) };
+  return {
+    versions: [...versions.values()],
+    query: diffSearch.parseQuery({ text, matchCase, wholeWord, regex }),
+  };
 };
 
 /** `{ ghAccount?: string }`; an absent body is `{}`. */
