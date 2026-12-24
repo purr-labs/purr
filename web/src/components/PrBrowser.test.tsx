@@ -2534,6 +2534,19 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     renderBrowser();
     await waitFor(() => expect(screen.getByText("PR One")).toBeDefined());
 
+    // Checkboxes appear only once selecting, with actions that wait for a selection.
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    const select = screen.getByRole("button", { name: "Select" });
+    fireEvent.click(select);
+    expect(select.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("0 selected")).toBeDefined();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Open in background" }).disabled,
+    ).toBe(true);
+    // The bar stands in the header row, so the rows below keep their place.
+    const bar = screen.getByRole("region", { name: "Selected pull requests" });
+    expect(bar.closest("thead")).not.toBeNull();
+
     // Click #1, then Shift+click #3 -> selects all 3 rows!
     fireEvent.click(screen.getByRole("checkbox", { name: "Select octo/purr#1" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Select octo/purr#3" }), {
@@ -2554,6 +2567,61 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     expect(state.tabGroups[0]?.name).toBe("Triage Batch");
     expect(state.tabGroups[0]?.keys).toEqual(["L1", "L2", "L3"]);
     expect(screen.queryByText(/selected/)).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByRole("columnheader", { name: "Title" })).toBeDefined();
+  });
+
+  it("leaves selection by Select again, Cancel or Escape, dropping what was selected", async () => {
+    stubBrowseFetch(() => okPayload([row({ number: 1, title: "PR One" })]));
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("PR One")).toBeDefined());
+    const browserRoot = container.querySelector('[tabindex="-1"]')!;
+    const leaves: (() => void)[] = [
+      () => fireEvent.click(screen.getByRole("button", { name: "Select" })),
+      () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })),
+      () => fireEvent.keyDown(browserRoot, { key: "Escape" }),
+    ];
+    for (const leave of leaves) {
+      fireEvent.click(screen.getByRole("button", { name: "Select" }));
+      expect(screen.getByText("0 selected")).toBeDefined();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select octo/purr#1" }));
+      expect(screen.getByText("1 selected")).toBeDefined();
+      leave();
+      expect(screen.queryByText(/selected/)).toBeNull();
+      expect(screen.queryByRole("checkbox")).toBeNull();
+    }
+    expect(useUi.getState().tabs).toHaveLength(0);
+  });
+
+  it("selects by a click anywhere in a row while selecting, and opens the row otherwise", async () => {
+    stubBrowseFetch(() =>
+      okPayload([
+        row({ number: 1, title: "PR One", updatedAt: "2026-09-03T00:00:00Z" }),
+        row({ number: 2, title: "PR Two", updatedAt: "2026-09-02T00:00:00Z" }),
+        row({ number: 3, title: "PR Three", updatedAt: "2026-09-01T00:00:00Z" }),
+      ]),
+    );
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("PR One")).toBeDefined());
+
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(screen.getByText("PR One"));
+    expect(screen.getByText("1 selected")).toBeDefined();
+    fireEvent.click(screen.getByText("PR Three"), { shiftKey: true });
+    expect(screen.getByText("3 selected")).toBeDefined();
+    fireEvent.click(screen.getByText("PR Two"));
+    expect(screen.getByText("2 selected")).toBeDefined();
+    expect(useUi.getState().tabs).toHaveLength(0);
+
+    // Ctrl/Cmd-click keeps its meaning, and the selection.
+    fireEvent.click(screen.getByText("PR Two"), { ctrlKey: true });
+    expect(useUi.getState().tabs.map((t) => t.number)).toEqual([2]);
+    expect(useUi.getState().pr).toBeNull();
+    expect(screen.getByText("2 selected")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByText("PR One"));
+    await waitFor(() => expect(useUi.getState().pr?.number).toBe(1));
   });
 
   it("reconciles fresher open-session activity upstream so Ready to merge chip, ChecksGlyph, and conflict badge agree", async () => {
@@ -3133,6 +3201,7 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     });
 
     // 2. Multi-select (#3) + "Open in background" forwards `via`.
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Select octo/purr#3" }));
     fireEvent.click(screen.getByRole("button", { name: "Open in background" }));
     expect(useUi.getState().tabRouteVia["L3"]).toEqual(["u-work"]);

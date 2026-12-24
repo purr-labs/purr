@@ -81,8 +81,8 @@ import {
   SquareStack,
   X,
 } from "lucide-react";
-import { css, cva, sva } from "styled-system/css";
-import { Button, Chip, Kbd, Menu, Tooltip } from "@/ui";
+import { css, cva, cx, sva } from "styled-system/css";
+import { Button, Chip, Kbd, Menu, Popover, Tooltip } from "@/ui";
 
 import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
 import { api, ApiError } from "../api.ts";
@@ -604,20 +604,21 @@ const loadingClass = css({
   paddingBlockStart: "2",
 });
 
-const editorShellClass = css({
-  // oxlint-disable-next-line @pandacss/no-margin-properties -- bottom spacing preserves PrBrowser.module.css .editor-shell
-  marginBottom: "2",
-  paddingBlock: "2",
-  paddingInline: "3",
-  borderRadius: "control",
-  borderWidth: "1px",
-  borderStyle: "solid",
-  borderColor: "hairline",
-  background: "bg.raised",
+const groupPopupClass = css({
+  width: "[320px]",
+  maxWidth: "[calc(100vw - 32px)]",
+  overflow: "hidden",
 });
 
 export const tableScrollClass = css({
   overflowX: "auto",
+  // Where the whole table fits, nothing scrolls sideways, and a scroll box would only keep the
+  // selection's actions (`selectionHeadClass`) from sticking to the top of the page.
+  "&[data-selecting]": {
+    "@media (min-width: 1100px)": {
+      overflowX: "visible",
+    },
+  },
 });
 
 export const tableClass = css({
@@ -642,7 +643,12 @@ export const tableClass = css({
   },
 });
 
+/**
+ * The header row holds the column names or, while selecting, the selection's actions
+ * (`selectionBar`); one height for both keeps the rows still when they swap.
+ */
 const theadRowClass = css({
+  height: "[33px]",
   "& th": {
     textAlign: "left",
     // oxlint-disable-next-line @pandacss/prefer-token -- 500 weight preserves base.css .pr-browser-table th
@@ -656,6 +662,25 @@ const theadRowClass = css({
     "&[data-align='right']": {
       textAlign: "right",
     },
+  },
+});
+
+/** The header row while selecting: it stays in view, so the actions do on a long list. */
+const selectionRowClass = css({
+  "& th": {
+    position: "sticky",
+    top: "0",
+    zIndex: "local",
+    background: "bg",
+  },
+});
+
+/** Twice the class, so it wins over the header row's own cell padding. */
+const selectionHeadClass = css({
+  "&&": {
+    paddingBlock: "0",
+    overflow: "visible",
+    color: "text",
   },
 });
 
@@ -697,31 +722,19 @@ const thTitleInnerClass = css({
   gap: "3",
 });
 
-const checkboxRecipe = cva({
-  base: {
-    flex: "none",
-    width: "[12px]",
-    height: "[12px]",
-    // oxlint-disable-next-line @pandacss/no-margin-properties -- reset global checkbox margin
-    margin: "0",
-    cursor: "pointer",
-    opacity: "[var(--browse-control-opacity, 1)]",
-    transition: "[opacity 150ms ease-out]",
-    "&:hover, &:focus-visible, &:checked, &[data-indeterminate]": {
-      opacity: "[1]",
-    },
-  },
-  variants: {
-    visible: {
-      true: {
-        opacity: "[1]",
-      },
-      false: {},
-    },
-  },
-  defaultVariants: {
-    visible: false,
-  },
+const checkboxClass = css({
+  flex: "none",
+  width: "[12px]",
+  height: "[12px]",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- reset global checkbox margin
+  margin: "0",
+  cursor: "pointer",
+});
+
+/** The checkbox's room while not selecting, so entering the mode moves no title. */
+const checkboxSlotClass = css({
+  flex: "none",
+  width: "[12px]",
 });
 
 export const rowRecipe = cva({
@@ -730,10 +743,6 @@ export const rowRecipe = cva({
     "&:hover": {
       background: "bg.sunken",
     },
-    "&:not([data-selected]):not([data-has-selection]):hover [data-row-checkbox], &:not([data-selected]):not([data-has-selection]):focus-within [data-row-checkbox]":
-      {
-        opacity: "[1]",
-      },
     "&:hover [data-browse-part='row-actions'] button, &:focus-within [data-browse-part='row-actions'] button, &[data-active] [data-browse-part='row-actions'] button":
       {
         opacity: "[1]",
@@ -2030,7 +2039,7 @@ const Row = ({
   layoutWidth,
   isOpenTab,
   selected,
-  hasSelection,
+  selecting,
   liveActivity,
   mark,
   fullFidelityVerdict,
@@ -2062,7 +2071,8 @@ const Row = ({
   layoutWidth: number;
   isOpenTab: boolean;
   selected: boolean;
-  hasSelection: boolean;
+  /** Whether rows are being selected: each row then has its checkbox. */
+  selecting: boolean;
   liveActivity: PrActivityPayload | undefined;
   mark: LastSeenMark | undefined;
   /** When the page these rows came from was fetched — the `asOf` any identity
@@ -2159,19 +2169,23 @@ const Row = ({
          * `titleInnerClass`/`rowActionsCellClass` above
          * for what `display: flex` on a table cell costs. */}
         <span data-browse-part="title-inner" className={titleInnerClass}>
-          <input
-            type="checkbox"
-            data-row-checkbox=""
-            className={checkboxRecipe({ visible: selected || hasSelection })}
-            aria-label={`Select ${ref}`}
-            checked={selected}
-            onClick={(event) => event.stopPropagation()}
-            onChange={(event) => {
-              const shiftKey =
-                "shiftKey" in event.nativeEvent && Boolean(event.nativeEvent.shiftKey);
-              onToggleSelect(key, shiftKey);
-            }}
-          />
+          {selecting ? (
+            <input
+              type="checkbox"
+              data-row-checkbox=""
+              className={checkboxClass}
+              aria-label={`Select ${ref}`}
+              checked={selected}
+              onClick={(event) => event.stopPropagation()}
+              onChange={(event) => {
+                const shiftKey =
+                  "shiftKey" in event.nativeEvent && Boolean(event.nativeEvent.shiftKey);
+                onToggleSelect(key, shiftKey);
+              }}
+            />
+          ) : (
+            <span className={checkboxSlotClass} aria-hidden="true" />
+          )}
           {isOpenTab && (
             <Tooltip content="Open in a review session">
               <Chip data-browse-part="open-session-chip" tone="tint">
@@ -2377,12 +2391,17 @@ const Row = ({
       {...(isActive ? { "data-active": "" } : {})}
       {...(isOpenTab ? { "data-open-tab": "" } : {})}
       {...(selected ? { "data-selected": "" } : {})}
-      {...(hasSelection ? { "data-has-selection": "" } : {})}
       {...(member ? { "data-stack-member": "" } : {})}
       aria-selected={isActive}
+      // While selecting, the whole row is the checkbox's target; Ctrl/Cmd-click still opens in
+      // the background. Shift extends the selection, not the page's text selection.
+      onMouseDown={(event) => {
+        if (selecting && event.shiftKey) event.preventDefault();
+      }}
       onClick={(event) => {
         onSelect(key);
-        onRowClick(pr, rowsAt, event);
+        if (selecting && !event.metaKey && !event.ctrlKey) onToggleSelect(key, event.shiftKey);
+        else onRowClick(pr, rowsAt, event);
       }}
     >
       {columns.map((column) => cells[column.id])}
@@ -2473,6 +2492,8 @@ const PrBrowserInner = (): ReactNode => {
   const [lastGoodPage, setLastGoodPage] = useState<BrowsePage>(EMPTY_BROWSE_PAGE);
   const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<Set<string>>(() => new Set());
   const [groupingOpen, setGroupingOpen] = useState(false);
+  // Turned on by the Select button; selecting a row by keyboard selects without it.
+  const [selectMode, setSelectMode] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const authorTriggerRef = useRef<HTMLButtonElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -3135,6 +3156,12 @@ const PrBrowserInner = (): ReactNode => {
     toggleSelectAllVisible,
     clearSelection,
   } = useRangeSelection(rowKeys, sortedKeySet);
+  const selecting = selectMode || activeSelectedKeys.size > 0;
+  const stopSelecting = (): void => {
+    clearSelection();
+    setSelectMode(false);
+    setGroupingOpen(false);
+  };
 
   const openSelectedInBackground = useCallback((): string[] => {
     const keys: string[] = [];
@@ -3253,10 +3280,9 @@ const PrBrowserInner = (): ReactNode => {
       return;
     }
 
-    if (event.key === "Escape" && !typingInSearch && activeSelectedKeys.size > 0) {
+    if (event.key === "Escape" && !typingInSearch && selecting) {
       event.preventDefault();
-      clearSelection();
-      setGroupingOpen(false);
+      stopSelecting();
       return;
     }
     if (
@@ -3373,7 +3399,7 @@ const PrBrowserInner = (): ReactNode => {
         layoutWidth={layoutWidth}
         isOpenTab={openTabKeys.has(key)}
         selected={activeSelectedKeys.has(key)}
-        hasSelection={activeSelectedKeys.size > 0}
+        selecting={selecting}
         liveActivity={activity?.[key]}
         mark={lastSeen[key]}
         fullFidelityVerdict={fullFidelityVerdicts.get(key)}
@@ -3553,6 +3579,101 @@ const PrBrowserInner = (): ReactNode => {
       );
     });
   })();
+
+  // The selection's actions start at the title column, so "select all" stands over the rows'
+  // own checkboxes.
+  const titleIndex = columns.findIndex((column) => column.id === "title");
+  const noneSelected = activeSelectedKeys.size === 0;
+  const selectionBar = (
+    <BatchSelectionBar
+      count={activeSelectedKeys.size}
+      variant="header"
+      ariaLabel="Selected pull requests"
+      leading={
+        <input
+          type="checkbox"
+          data-row-checkbox=""
+          className={checkboxClass}
+          aria-label="Select all visible pull requests"
+          checked={allVisibleSelected}
+          ref={(el) => {
+            if (el) el.indeterminate = someVisibleSelected;
+          }}
+          onChange={toggleSelectAllVisible}
+        />
+      }
+    >
+      <button
+        type="button"
+        className={selectionBtnClass()}
+        disabled={noneSelected}
+        onClick={() => {
+          const opened = openSelectedInBackground();
+          stopSelecting();
+          if (opened.length > 0) {
+            toast(`Opened ${opened.length} in background`);
+          }
+        }}
+      >
+        Open in background
+      </button>
+      <Popover.Root open={groupingOpen && !noneSelected} onOpenChange={setGroupingOpen}>
+        <Popover.Trigger type="button" className={selectionBtnClass()} disabled={noneSelected}>
+          Group selected
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Positioner align="start">
+            {/* The editor is the dialog; this is only its box. */}
+            <Popover.Popup className={groupPopupClass} role="presentation" initialFocus={false}>
+              <GroupEditor
+                ariaLabel="Group selected pull requests"
+                initialName=""
+                initialColor="blue"
+                saveLabel="Create group"
+                onCancel={() => setGroupingOpen(false)}
+                onSave={(name, color) => {
+                  const keys = openSelectedInBackground();
+                  if (keys.length > 0) {
+                    createTabGroup(keys, name.trim() || "New group", color ?? "blue");
+                    toast(`Created ${name.trim() || "New group"}`);
+                  }
+                  stopSelecting();
+                }}
+              />
+            </Popover.Popup>
+          </Popover.Positioner>
+        </Popover.Portal>
+      </Popover.Root>
+      {tabGroups.length > 0 && (
+        <Menu.Root>
+          <Menu.Trigger type="button" className={selectionBtnClass()} disabled={noneSelected}>
+            Add to group
+            <ChevronDown size={12} aria-hidden="true" />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner align="start" side="bottom" sideOffset={4}>
+              <Menu.Popup tone="pop">
+                <AddToGroupItems
+                  groups={tabGroups}
+                  onSelect={(g) => {
+                    const keys = openSelectedInBackground();
+                    if (keys.length > 0) {
+                      addTabsToGroup(g.id, keys);
+                      toast(`Added ${keys.length} to ${g.name}`);
+                    }
+                    stopSelecting();
+                  }}
+                />
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
+      <button type="button" className={selectionBtnClass(true)} onClick={stopSelecting}>
+        Cancel
+      </button>
+    </BatchSelectionBar>
+  );
 
   const emptyMessage = (): string => {
     const where = scope.kind === "global" ? "anywhere" : `in ${scopeLabelText}`;
@@ -3807,6 +3928,29 @@ const PrBrowserInner = (): ReactNode => {
           <OfflineIndicator variant="landing" />
         </div>
         <div data-browse-part="toolbar-right" className={toolbarRightClass}>
+          {sorted.length > 0 && (
+            <Tooltip
+              content={
+                selecting ? (
+                  <KeyHintTip label="Stop selecting" hint="Esc" />
+                ) : (
+                  <KeyHintTip
+                    label="Select several pull requests"
+                    hint={shortcutText("browse.selectRow")}
+                  />
+                )
+              }
+            >
+              <button
+                type="button"
+                className={smallToggleRecipe()}
+                aria-pressed={selecting}
+                onClick={() => (selecting ? stopSelecting() : setSelectMode(true))}
+              >
+                Select
+              </button>
+            </Tooltip>
+          )}
           <Menu.Root>
             <Menu.Trigger
               type="button"
@@ -4207,94 +4351,7 @@ const PrBrowserInner = (): ReactNode => {
         </p>
       ) : (
         <>
-          {activeSelectedKeys.size > 0 && (
-            <BatchSelectionBar
-              count={activeSelectedKeys.size}
-              variant="card"
-              ariaLabel="Selected pull requests"
-            >
-              <button
-                type="button"
-                className={selectionBtnClass()}
-                onClick={() => {
-                  const opened = openSelectedInBackground();
-                  clearSelection();
-                  setGroupingOpen(false);
-                  if (opened.length > 0) {
-                    toast(`Opened ${opened.length} in background`);
-                  }
-                }}
-              >
-                Open in background
-              </button>
-              <button
-                type="button"
-                className={selectionBtnClass()}
-                onClick={() => setGroupingOpen((prev) => !prev)}
-              >
-                Group selected
-              </button>
-              {tabGroups.length > 0 && (
-                <Menu.Root>
-                  <Menu.Trigger type="button" className={selectionBtnClass()}>
-                    Add to group
-                    <ChevronDown size={12} aria-hidden="true" />
-                  </Menu.Trigger>
-                  <Menu.Portal>
-                    <Menu.Positioner align="end" side="bottom" sideOffset={4}>
-                      <Menu.Popup tone="pop">
-                        <AddToGroupItems
-                          groups={tabGroups}
-                          onSelect={(g) => {
-                            const keys = openSelectedInBackground();
-                            if (keys.length > 0) {
-                              addTabsToGroup(g.id, keys);
-                              toast(`Added ${keys.length} to ${g.name}`);
-                            }
-                            clearSelection();
-                            setGroupingOpen(false);
-                          }}
-                        />
-                      </Menu.Popup>
-                    </Menu.Positioner>
-                  </Menu.Portal>
-                </Menu.Root>
-              )}
-              <button
-                type="button"
-                className={selectionBtnClass(true)}
-                onClick={() => {
-                  clearSelection();
-                  setGroupingOpen(false);
-                }}
-              >
-                Cancel
-              </button>
-            </BatchSelectionBar>
-          )}
-
-          {groupingOpen && activeSelectedKeys.size > 0 && (
-            <div className={editorShellClass}>
-              <GroupEditor
-                ariaLabel="Group selected pull requests"
-                initialName=""
-                initialColor="blue"
-                saveLabel="Create group"
-                onCancel={() => setGroupingOpen(false)}
-                onSave={(name, color) => {
-                  const keys = openSelectedInBackground();
-                  if (keys.length > 0) {
-                    createTabGroup(keys, name.trim() || "New group", color ?? "blue");
-                    toast(`Created ${name.trim() || "New group"}`);
-                  }
-                  clearSelection();
-                  setGroupingOpen(false);
-                }}
-              />
-            </div>
-          )}
-
-          <div className={tableScrollClass}>
+          <div className={tableScrollClass} {...(selecting ? { "data-selecting": "" } : {})}>
             <table data-browse-table="" className={tableClass}>
               {/* F15: `table-layout: fixed` (below) sizes columns off the
                * FIRST row of cells, which for a table with no per-`<th>`
@@ -4312,31 +4369,23 @@ const PrBrowserInner = (): ReactNode => {
                 ))}
               </colgroup>
               <thead>
-                <tr className={theadRowClass}>
-                  {columns.map((column) =>
+                <tr className={cx(theadRowClass, selecting && selectionRowClass)}>
+                  {(selecting ? columns.slice(0, titleIndex) : columns).map((column) =>
                     column.id === "title" ? (
                       <th key="title">
                         <span className={thTitleInnerClass}>
-                          <input
-                            type="checkbox"
-                            data-row-checkbox=""
-                            className={checkboxRecipe({
-                              visible: activeSelectedKeys.size > 0,
-                            })}
-                            {...(someVisibleSelected ? { "data-indeterminate": "" } : {})}
-                            aria-label="Select all visible pull requests"
-                            checked={allVisibleSelected}
-                            ref={(el) => {
-                              if (el) el.indeterminate = someVisibleSelected;
-                            }}
-                            onChange={toggleSelectAllVisible}
-                          />
+                          <span className={checkboxSlotClass} aria-hidden="true" />
                           <span>Title</span>
                         </span>
                       </th>
                     ) : (
                       <th key={column.id} {...COLUMN_HEADERS[column.id]} />
                     ),
+                  )}
+                  {selecting && (
+                    <th colSpan={columns.length - titleIndex} className={selectionHeadClass}>
+                      {selectionBar}
+                    </th>
                   )}
                 </tr>
               </thead>

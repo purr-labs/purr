@@ -41,7 +41,7 @@ import type {
 import { useQuery } from "@tanstack/react-query";
 import { css, cva, cx } from "styled-system/css";
 import { visuallyHidden } from "styled-system/patterns";
-import { Box, HStack, Spacer } from "@/ui";
+import { HStack, Spacer } from "@/ui";
 
 import { closeCommitSession } from "../actions.ts";
 import { tabActivity, type DotKind, type LastSeenMark } from "../lib/activity.ts";
@@ -996,11 +996,14 @@ const selectionBarRecipe = cva({
   variants: {
     variant: {
       flush: {},
-      card: {
-        borderWidth: "1px",
-        borderStyle: "solid",
-        borderColor: "[color-mix(in srgb, {colors.accent} 28%, {colors.hairline})]",
-        borderRadius: "control",
+      // Stands in a table's header row, in the height that row already has.
+      header: {
+        justifyContent: "flex-start",
+        paddingBlock: "0",
+        paddingInlineStart: "0",
+        paddingInlineEnd: "0",
+        background: "transparent",
+        borderBottomWidth: "0",
       },
     },
   },
@@ -1036,6 +1039,10 @@ const selectionBtnRecipe = cva({
     borderStyle: "solid",
     borderRadius: "sm",
     cursor: "pointer",
+    "&:disabled": {
+      opacity: "[0.55]",
+      pointerEvents: "none",
+    },
   },
   variants: {
     ghost: {
@@ -1235,27 +1242,25 @@ export const BatchSelectionBar = ({
   count,
   variant = "flush",
   ariaLabel,
+  leading,
   children,
 }: {
   count: number;
-  variant?: "flush" | "card";
+  variant?: "flush" | "header";
   ariaLabel?: string;
+  /** Before the count: a table's select-all checkbox. */
+  leading?: ReactNode;
   children: ReactNode;
-}): ReactNode => {
-  const bar = (
-    <div
-      className={selectionBarRecipe({ variant })}
-      {...(ariaLabel ? { role: "region", "aria-label": ariaLabel } : {})}
-    >
-      <span className={selectionCountClass}>{count} selected</span>
-      <div className={selectionActionsClass}>{children}</div>
-    </div>
-  );
-  if (variant === "card") {
-    return <Box css={{ paddingBottom: "2" }}>{bar}</Box>;
-  }
-  return bar;
-};
+}): ReactNode => (
+  <div
+    className={selectionBarRecipe({ variant })}
+    {...(ariaLabel ? { role: "region", "aria-label": ariaLabel } : {})}
+  >
+    {leading}
+    <span className={selectionCountClass}>{count} selected</span>
+    <div className={selectionActionsClass}>{children}</div>
+  </div>
+);
 
 export const SessionStateBadge = ({
   state,
