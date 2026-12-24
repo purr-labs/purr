@@ -1656,11 +1656,12 @@ export const ConversationPane = ({
     (height: number): void => {
       const change = height - findBarHeight.current;
       findBarHeight.current = height;
-      if (own.current && own.current.scrollTop > 0 && !anchorsNatively()) {
-        placeKeeper.scrollPaneBy(change);
-      }
+      if (!own.current) return;
+      // The text moves and no scroll says so: the line held for a resize is no longer in its place.
+      if (own.current.scrollTop === 0) hold.navigate();
+      else if (!anchorsNatively()) placeKeeper.scrollPaneBy(change);
     },
-    [placeKeeper],
+    [hold, placeKeeper],
   );
   const closeFind = useCallback((): void => {
     conversationFind.close();

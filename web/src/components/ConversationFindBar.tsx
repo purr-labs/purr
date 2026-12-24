@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Search } from "lucide-react";
 import { css } from "styled-system/css";
 import { IconButton, Tooltip } from "@/ui";
@@ -42,6 +42,9 @@ interface ConversationFindBarProps {
 const OpenBar = ({ onClose, onHeight }: ConversationFindBarProps): ReactNode => {
   const snapshot = useSyncExternalStore(conversationFind.subscribe, conversationFind.getSnapshot);
   const { query, focusSeq } = snapshot;
+  /** The input's text while an input method composes it: searched once it is finished. */
+  const [composition, setComposition] = useState<string | null>(null);
+  const composing = composition !== null;
   const barRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -58,7 +61,6 @@ const OpenBar = ({ onClose, onHeight }: ConversationFindBarProps): ReactNode => 
 
   const problem = query === "" ? null : queryProblem(query);
   const problemText = problem && queryProblemText(problem, "Find");
-  const count = problemText?.label ?? countText(snapshot);
   return (
     <div
       ref={barRef}
@@ -67,7 +69,7 @@ const OpenBar = ({ onClose, onHeight }: ConversationFindBarProps): ReactNode => 
       data-conversation-find=""
       className={barClass}
       onKeyDown={(e) => {
-        if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+        if (e.key !== "Escape" || e.nativeEvent.isComposing || composing) return;
         // This bar's alone: the document's Escape would close the code find bar too.
         e.preventDefault();
         e.stopPropagation();
@@ -75,17 +77,24 @@ const OpenBar = ({ onClose, onHeight }: ConversationFindBarProps): ReactNode => 
       }}
     >
       <FindControls
+        compact
         inputRef={inputRef}
         input={{
           "aria-label": "Find in conversation",
           "aria-invalid": problem !== null,
           maxLength: MAX_QUERY_LENGTH,
-          value: query,
-          onChange: (e) => conversationFind.typed(e.target.value),
+          value: composition ?? query,
+          onChange: (e) =>
+            composing ? setComposition(e.target.value) : conversationFind.typed(e.target.value),
+          onCompositionStart: (e) => setComposition(e.currentTarget.value),
+          onCompositionEnd: (e) => {
+            setComposition(null);
+            conversationFind.typed(e.currentTarget.value);
+          },
         }}
-        count={count}
-        // The count too: a narrow pane cuts it short.
-        countTitle={problemText?.sentence ?? count}
+        composing={composing}
+        count={problemText?.label ?? countText(snapshot)}
+        countTitle={problemText?.sentence}
         stepShortcuts={STEP_SHORTCUTS}
         onNext={conversationFind.next}
         onPrev={conversationFind.prev}

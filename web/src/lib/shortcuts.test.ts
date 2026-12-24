@@ -300,6 +300,14 @@ describe("shortcut registry & collision infrastructure", () => {
     expect(resolveFindCommand(fEv, findInput, openGate, true)).toBe("open");
     expect(resolveFindCommand(gEv, findInput, openGate, true)).toBe("next");
 
+    // The conversation's find input lets ⌘F through, and nothing else.
+    const conversationBar = document.createElement("div");
+    conversationBar.dataset.conversationFind = "";
+    const conversationInput = document.createElement("input");
+    conversationBar.appendChild(conversationInput);
+    expect(resolveFindCommand(fEv, conversationInput, openGate, true)).toBe("open");
+    expect(resolveFindCommand(gEv, conversationInput, openGate, true)).toBeNull();
+
     // Review navigation: n/p yield to [data-inbox-panel], while g/G and pr shortcuts stay live!
     const inbox = document.createElement("div");
     inbox.dataset.inboxPanel = "";

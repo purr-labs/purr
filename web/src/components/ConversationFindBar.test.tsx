@@ -167,6 +167,26 @@ describe("ConversationFindBar", () => {
     expect(status()).toBe("No matches");
   });
 
+  it("searches what an input method composes once it is finished", async () => {
+    renderPane();
+    openBar();
+    type("retry");
+    await waitFor(() => expect(status()).toBe("1 of 2"));
+    fireEvent.compositionStart(input());
+    type("retryに");
+    expect(input().value).toBe("retryに");
+    expect(conversationFind.getSnapshot().query).toBe("retry");
+    // WebKit's keydown for the key that ends a composition doesn't say it is part of one.
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(status()).toBe("1 of 2");
+    fireEvent.keyDown(input(), { key: "Escape" });
+    expect(bar()).toBeTruthy();
+    fireEvent.compositionEnd(input());
+    expect(conversationFind.getSnapshot().query).toBe("retryに");
+    await waitFor(() => expect(status()).toBe("No matches"));
+    expect(within(bar()).getByRole("status").title).toBe("No matches");
+  });
+
   it("closes on Escape, telling nothing else, and leaves the keyboard in the pane", () => {
     renderPane();
     const onDocument = vi.fn();

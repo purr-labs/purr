@@ -318,12 +318,26 @@ describe("Find in the conversation, beside the code's", () => {
     },
   );
 
+  it("its command opens a closed Inspector", async () => {
+    await bootApp();
+    act(() =>
+      useUi.setState({ inspector: { open: false, tab: "convo" }, conversationOpen: false }),
+    );
+    expect(document.querySelector("[data-conversation-pane]")).toBeNull();
+    act(() => void command.run());
+    expect(useUi.getState().inspector).toEqual({ open: true, tab: "convo" });
+    expect(document.activeElement).toBe(input());
+  });
+
   it("its button sits beside the Inspector's tabs while the Conversation is shown", async () => {
     await bootApp();
     act(() => setInspectorTab("inbox"));
     expect(screen.queryByRole("button", { name: "Find in conversation" })).toBeNull();
     act(() => setInspectorTab("convo"));
-    fireEvent.click(screen.getByRole("button", { name: "Find in conversation" }));
+    const button = screen.getByRole("button", { name: "Find in conversation" });
+    fireEvent.mouseEnter(button);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Find in conversation");
+    fireEvent.click(button);
     expect(document.activeElement).toBe(input());
     act(() => setInspectorTab("notes"));
     expect(conversationFind.getSnapshot().open).toBe(false);
