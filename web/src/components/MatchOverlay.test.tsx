@@ -16,7 +16,7 @@ const nextFrame = (): Promise<void> =>
   act(
     () =>
       new Promise<void>((resolve) => {
-        requestAnimationFrame(() => resolve());
+        requestAnimationFrame(() => setTimeout(resolve, 0));
       }),
   );
 
@@ -53,14 +53,29 @@ beforeEach(() => {
   });
   vi.stubGlobal(
     "ResizeObserver",
+    // As a browser does, it reports once after an `observe()`, at the end of the next frame:
+    // after that frame's animation callbacks, whichever were asked for first.
     class {
-      constructor(callback: () => void) {
+      private frame = 0;
+      private end: ReturnType<typeof setTimeout> | undefined;
+      constructor(private readonly callback: () => void) {
         resized = callback;
       }
-      observe(): void {}
-      disconnect(): void {
-        // Each root has one observer; the test drives it by hand.
+      observe(): void {
+        if (this.frame !== 0) return;
+        this.frame = requestAnimationFrame(() => {
+          this.end = setTimeout(this.report, 0);
+        });
       }
+      disconnect(): void {
+        cancelAnimationFrame(this.frame);
+        clearTimeout(this.end);
+        this.frame = 0;
+      }
+      private readonly report = (): void => {
+        this.frame = 0;
+        this.callback();
+      };
     },
   );
 });
@@ -153,6 +168,7 @@ describe("MatchOverlay", () => {
     view.rerender(<Pane ranges={{ all: [...inside, ...outside], current: null }} />);
     log.length = 0; // React's own write to the pane's style.
     await nextFrame();
+    await nextFrame();
     expect(passes()).toEqual(["read 3003", `write ${3003 * 3}`]);
     // Many scroll events in a frame are one placing.
     for (let i = 0; i < 5; i++) pre.dispatchEvent(new Event("scroll"));
@@ -200,6 +216,64 @@ describe("MatchOverlay", () => {
     rects.set(current, [new DOMRect(5, 0, 40, 10)]);
     resized!();
     expect(boxes(view, "current").map(placeOf)).toEqual([["translate(5px, 0px)", "40px"]]);
+  });
+
+  it("draws nothing for text a closed details hides, whatever rects it has", async () => {
+    const view = render(<Pane ranges={NONE} />);
+    const pre = view.container.querySelector("pre")!;
+    pre.innerHTML =
+      "<details><summary>shown</summary><p>hidden</p>" +
+      "<details open><summary>hidden too</summary></details></details>";
+    const rangeIn = (selector: string): Range => {
+      const made = range(new DOMRect(0, 40, 30, 10));
+      made.selectNodeContents(pre.querySelector(selector)!.firstChild!);
+      return made;
+    };
+    const paragraph = rangeIn("p");
+    const all = [rangeIn("summary"), paragraph, rangeIn("details details summary")];
+    vi.spyOn(pre, "clientWidth", "get").mockReturnValue(100);
+    vi.spyOn(pre, "clientHeight", "get").mockReturnValue(100);
+    view.rerender(<Pane ranges={{ all, current: paragraph }} />);
+    await nextFrame();
+    expect(boxes(view, "match")).toHaveLength(1);
+    expect(boxes(view, "current")).toHaveLength(0);
+    pre.querySelector("details")!.open = true;
+    resized!();
+    expect(boxes(view, "match")).toHaveLength(3);
+    expect(boxes(view, "current")).toHaveLength(1);
+  });
+
+  it("keeps the boxes of ranges a new match set still has", async () => {
+    const [a, b, c] = [
+      range(new DOMRect(0, 0, 10, 10)),
+      range(new DOMRect(0, 20, 10, 10)),
+      range(new DOMRect(0, 40, 10, 10)),
+    ];
+    const view = render(<Pane ranges={{ all: [a, b], current: b }} />);
+    await nextFrame();
+    const [first, second] = boxes(view, "match");
+    const [outline] = boxes(view, "current");
+    rects.set(b, [new DOMRect(5, 20, 10, 10)]);
+    view.rerender(<Pane ranges={{ all: [b, c], current: b }} />);
+    await nextFrame();
+    expect(first!.isConnected).toBe(false);
+    expect(boxes(view, "match")).toHaveLength(2);
+    expect(boxes(view, "match")).toContain(second);
+    expect(boxes(view, "current")).toEqual([outline]);
+    // Kept, and moved to where the text is now.
+    expect(placeOf(second)).toEqual(["translate(5px, 20px)", "10px"]);
+    expect(placeOf(outline)).toEqual(["translate(5px, 20px)", "10px"]);
+  });
+
+  it("moves the marks when a part arrives in the root without resizing it", async () => {
+    const a = range(new DOMRect(0, 0, 10, 10));
+    const view = render(<Pane ranges={{ all: [a], current: null }} />);
+    await nextFrame();
+    rects.set(a, [new DOMRect(0, 60, 10, 10)]);
+    rootRef.current!.prepend(document.createElement("div"));
+    await nextFrame();
+    await nextFrame();
+    expect(boxes(view, "match").map(placeOf)).toEqual([["translate(0px, 60px)", "10px"]]);
   });
 
   it("renders and watches nothing without matches", () => {

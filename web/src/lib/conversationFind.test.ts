@@ -39,6 +39,20 @@ const nextFrame = (): Promise<void> =>
     requestAnimationFrame(() => resolve());
   });
 
+const paragraphs = (...lines: string[]): string => lines.map((line) => `<p>${line}</p>`).join("");
+
+/** Gives each block, by its text, a top edge; every block is 10px high. */
+const layOut = (tops: Record<string, number>): void => {
+  const boxOf = function (this: Range): DOMRect {
+    return rect(tops[this.startContainer.textContent ?? ""]!);
+  };
+  vi.spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(boxOf);
+  vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only its length is read
+    return [boxOf.call(this)] as unknown as DOMRectList;
+  });
+};
+
 let find: ConversationFind;
 const reveal = vi.fn<(range: Range) => void>();
 
@@ -171,23 +185,143 @@ describe("conversation find", () => {
 
   it("starts at the first match at or after the block at the top of the pane", async () => {
     // Four blocks of 10px; the pane's top edge crosses the third.
-    const tops = new Map([
-      ["retry 1", -20],
-      ["retry 2", -10],
-      ["none", -5],
-      ["retry 3", 5],
-    ]);
-    const boxOf = function (this: Range): DOMRect {
-      return rect(tops.get(this.toString())!);
-    };
-    vi.spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(boxOf);
-    vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only its length is read
-      return [boxOf.call(this)] as unknown as DOMRectList;
-    });
-    const html = [...tops.keys()].map((text) => `<p>${text}</p>`).join("");
-    await start(item("a", html), "retry");
+    layOut({ "retry 1": -20, "retry 2": -10, none: -5, "retry 3": 5 });
+    await start(item("a", paragraphs("retry 1", "retry 2", "none", "retry 3")), "retry");
     expect(find.getSnapshot().current).toBe(2);
+  });
+
+  it("finds the top of the pane past a closed details, whatever rects its text has", async () => {
+    // Chrome puts the hidden text where the content after the details is.
+    layOut({ start: -50, More: -40, Inner: 5, "hidden retry": 5, "gone by": -15, "a retry": 5 });
+    const html =
+      paragraphs("start") +
+      "<details id='outer'><summary>More</summary>" +
+      "<details><summary>Inner</summary><p>hidden retry</p></details></details>" +
+      paragraphs("gone by", "a retry");
+    vi.spyOn(HTMLDetailsElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLDetailsElement,
+    ) {
+      return rect(this.id === "outer" ? -40 : 5);
+    });
+    await start(item("a", html), "retry");
+    expect(find.ranges().current?.startContainer.textContent).toBe("a retry");
+  });
+
+  describe("typing on", () => {
+    const names = ["a ret", "b retr", "c retry", "d retry"];
+    /** The search starts at "b"; revealing a match puts it lower, with "a" back in view. */
+    const begin = async (): Promise<HTMLElement> => {
+      layOut({ "a ret": -10, "b retr": 0, "c retry": 10, "d retry": 20 });
+      const root = await start(item("x", paragraphs(...names)), "r");
+      expect(shownName()).toBe("b retr");
+      layOut({ "a ret": 5, "b retr": 15, "c retry": 25, "d retry": 35 });
+      return root;
+    };
+    const shownName = (): string | null | undefined =>
+      find.ranges().current?.startContainer.textContent;
+    const type = async (query: string): Promise<void> => {
+      find.typed(query);
+      await settle();
+    };
+
+    it("searches from where the search started, not from the pane's top after a reveal", async () => {
+      const root = await begin();
+      // The reveal's own scroll is not the reader's, nor is a press on the bar.
+      root.parentElement!.dispatchEvent(new Event("scroll"));
+      root.parentElement!.dispatchEvent(new Event("pointerdown"));
+      await type("re");
+      expect(shownName()).toBe("b retr");
+      await type("retry");
+      expect(shownName()).toBe("c retry");
+      await type("ret");
+      expect(shownName()).toBe("b retr");
+    });
+
+    it("searches from the match last stepped to", async () => {
+      await begin();
+      find.next();
+      find.next();
+      expect(shownName()).toBe("c retry");
+      await type("re");
+      expect(shownName()).toBe("c retry");
+    });
+
+    it.each([
+      ["wheel", new Event("wheel")],
+      ["key", new KeyboardEvent("keydown", { key: "PageUp" })],
+    ])("searches from the pane's top once the reader scrolls (%s)", async (_name, input) => {
+      const root = await begin();
+      root.parentElement!.dispatchEvent(input);
+      root.parentElement!.dispatchEvent(new Event("scroll"));
+      await type("re");
+      expect(shownName()).toBe("a ret");
+    });
+  });
+
+  it("ignores a step while a typed query waits for its answer", async () => {
+    await start(item("a", "<p>retry one</p><p>retry two</p>"), "retry");
+    reveal.mockClear();
+    let answer = (_found: TextMatches): void => {};
+    vi.mocked(matchTexts).mockImplementationOnce(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    find.typed("/two/");
+    find.next();
+    expect(find.getSnapshot().current).toBe(0);
+    expect(reveal).not.toHaveBeenCalled();
+    answer({ spans: [[], [{ start: 6, end: 9 }]], timedOut: false });
+    await settle();
+    expect(find.ranges().current?.toString()).toBe("two");
+    expect(reveal).toHaveBeenCalledOnce();
+  });
+
+  it("forgets a query typed before a detach: the next pane stays where it was restored", async () => {
+    vi.mocked(matchTexts).mockImplementationOnce(() => new Promise(() => {}));
+    const root = makeRoot(item("a", "<p>retry</p>"));
+    const detach = find.attach(root, reveal);
+    find.open();
+    find.typed("retry");
+    detach();
+    find.attach(root, reveal);
+    await settle();
+    expect(find.getSnapshot().current).toBe(0);
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
+  it("goes to the match of a query typed before the pane was there", async () => {
+    find.open();
+    find.typed("retry");
+    find.attach(makeRoot(item("a", "<p>retry</p>")), reveal);
+    await settle();
+    expect(reveal).toHaveBeenCalledOnce();
+  });
+
+  it("reads again only for changes to items", async () => {
+    const root = await start(item("a", "<p>retry</p>") + "<div id='reply'>draft</div>", "retry");
+    const before = find.ranges();
+    const reply = root.querySelector("#reply")!;
+    reply.firstChild!.nodeValue = "retry";
+    reply.append("more");
+    reply.setAttribute("hidden", "");
+    root.append(document.createElement("div"));
+    await settle();
+    await nextFrame();
+    await settle();
+    expect(find.ranges()).toBe(before);
+
+    root.insertAdjacentHTML("beforeend", item("b", "<p>retry</p>"));
+    await vi.waitFor(() => expect(find.getSnapshot().matches).toHaveLength(2));
+    root.lastElementChild!.remove();
+    await vi.waitFor(() => expect(find.getSnapshot().matches).toHaveLength(1));
+  });
+
+  it("keeps the range of text a change left alone", async () => {
+    const root = await start(item("a", "<p>retry</p><p>retry</p>"), "retry");
+    const [first, second] = find.ranges().all;
+    root.querySelector("p")!.textContent = "a retry";
+    await vi.waitFor(() => expect(find.ranges().all[0]).not.toBe(first));
+    expect(find.ranges().all[0]!.toString()).toBe("retry");
+    expect(find.ranges().all[1]).toBe(second);
   });
 
   it("keeps the current match, and the reader's place, when a comment arrives above it", async () => {
@@ -203,7 +337,7 @@ describe("conversation find", () => {
 
   it("steps from the matches shown while a changed page waits to be read", async () => {
     const root = await start(item("b", "<p>retry one</p><p>retry two</p>"), "retry");
-    root.append("x");
+    root.querySelector("p")!.append("x");
     await settle();
     find.next();
     expect(find.getSnapshot().current).toBe(1);

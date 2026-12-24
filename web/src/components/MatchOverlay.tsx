@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { css, cva } from "styled-system/css";
 
-import type { MatchRanges } from "../lib/conversationFind.ts";
+import { closedDetailsAround, type MatchRanges } from "../lib/conversationFind.ts";
 
 // The marks on found text, and the current match's outline, drawn over text whose DOM must not
 // change. Not CSS custom highlights: macOS WebKit (the desktop app) mispaints them. The layer is
@@ -129,7 +129,8 @@ const createMarks = (
     const areas = new Map<Element, Box | null>();
     const placed = [...stale].map((mark) => {
       const area = visibleArea(mark.range.startContainer.parentElement, root, areas);
-      const lines = lineBoxes(mark.range.getClientRects());
+      const collapsed = closedDetailsAround(mark.range.startContainer, root).length > 0;
+      const lines = collapsed ? [] : lineBoxes(mark.range.getClientRects());
       const visible = area ? lines.map((line) => intersect(line, area)) : lines;
       return {
         mark,
@@ -163,12 +164,16 @@ const createMarks = (
     for (const mark of [...matches, ...current]) stale.add(mark);
     place();
   });
+  /** Watches afresh, which reports once at once: that report places the marks. */
   const observeSizes = (): void => {
     resizes.disconnect();
     resizes.observe(root);
     // The root can be stretched to its pane: then its content grows and it doesn't.
     for (const child of root.children) resizes.observe(child);
   };
+
+  const children = new MutationObserver(observeSizes);
+  children.observe(root, { childList: true });
 
   // Scroll events don't bubble; tables and code blocks inside the root scroll on their own.
   const onScroll = ({ target }: Event): void => {
@@ -181,30 +186,34 @@ const createMarks = (
   root.addEventListener("scroll", onScroll, { capture: true, passive: true });
 
   const replace = (old: readonly Mark[], kind: Mark["kind"], ranges: readonly Range[]): Mark[] => {
-    for (const mark of old) {
+    const gone = new Map(old.map((mark) => [mark.range, mark]));
+    const marks = ranges.map((range): Mark => {
+      const kept = gone.get(range);
+      gone.delete(range);
+      return kept ?? { kind, range, boxes: [] };
+    });
+    for (const mark of gone.values()) {
       stale.delete(mark);
       for (const box of mark.boxes) box.remove();
     }
-    const marks = ranges.map((range) => ({ kind, range, boxes: [] }));
     for (const mark of marks) stale.add(mark);
     return marks;
   };
 
   return {
     show: (next) => {
-      if (next.all !== shown.all) {
-        observeSizes();
-        matches = replace(matches, "match", next.all);
-      }
+      if (next.all !== shown.all) matches = replace(matches, "match", next.all);
       if (next.current !== shown.current) {
         current = replace(current, "current", next.current ? [next.current] : []);
       }
+      if (next.all !== shown.all) observeSizes();
+      else placeOnFrame();
       shown = next;
-      placeOnFrame();
     },
     dispose: () => {
       cancelAnimationFrame(frame);
       resizes.disconnect();
+      children.disconnect();
       root.removeEventListener("scroll", onScroll, { capture: true });
       layer.replaceChildren();
     },

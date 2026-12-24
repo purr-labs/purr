@@ -6,6 +6,7 @@
 // While the bar is closed nothing here watches, reads or listens.
 import type { MatchSpan } from "@purr/search-query";
 
+import { isPaneScrollKey } from "./readerPlace.ts";
 import { matchTexts, TextMatchError, type TextMatches } from "./textMatch.ts";
 
 /* ------------------------------------------------------------ displayed text */
@@ -16,6 +17,8 @@ export interface DisplayedBlock {
   readonly text: string;
   range(span: MatchSpan): Range;
 }
+
+const ITEM = "[data-conversation-item]";
 
 /** Elements whose start and end break a line of text. `img` is a block in rendered markdown. */
 const BLOCK_TAGS: ReadonlySet<string> = new Set(
@@ -157,7 +160,7 @@ export const displayedBlocks = (root: Element, item?: string): DisplayedBlock[] 
     readItem(root, item, blocks);
     return blocks;
   }
-  for (const element of root.querySelectorAll("[data-conversation-item]")) {
+  for (const element of root.querySelectorAll(ITEM)) {
     readItem(element, element.getAttribute("data-conversation-item") ?? "", blocks);
   }
   return blocks;
@@ -264,9 +267,44 @@ const indexOfPlace = (
   return Math.min(first + place.nthInItem, end - 1);
 };
 
-/** The bottom of a block, or of the closest thing shown around one in collapsed content. */
+/** The first index below `length` that passes, where every later one does too; `length` with none. */
+const firstPassing = (length: number, passes: (index: number) => boolean): number => {
+  let low = 0;
+  let high = length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (passes(middle)) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+};
+
+/**
+ * The closed `<details>` hiding `node`, innermost first: one whose own summary holds it shows
+ * it. Asked of the DOM, since Chrome gives hidden text rects, where the next content is.
+ */
+export const closedDetailsAround = (node: Node, root: Element): HTMLDetailsElement[] => {
+  const closed: HTMLDetailsElement[] = [];
+  let inside = node.parentElement;
+  while (inside && inside !== root) {
+    const around = inside.parentElement;
+    if (
+      around instanceof HTMLDetailsElement &&
+      !around.open &&
+      inside !== around.querySelector(":scope > summary")
+    ) {
+      closed.push(around);
+    }
+    inside = around;
+  }
+  return closed;
+};
+
+/** The bottom of a block, or of what is shown in its place while it is collapsed. */
 const shownBottom = (block: DisplayedBlock, root: Element): number => {
   const range = block.range({ start: 0, end: block.text.length });
+  const details = closedDetailsAround(range.startContainer, root).at(-1);
+  if (details) return details.getBoundingClientRect().bottom;
   if (range.getClientRects().length > 0) return range.getBoundingClientRect().bottom;
   let element = range.startContainer.parentElement;
   while (element && element !== root && element.getClientRects().length === 0) {
@@ -275,40 +313,56 @@ const shownBottom = (block: DisplayedBlock, root: Element): number => {
   return element?.getBoundingClientRect().bottom ?? 0;
 };
 
-/** The first match at or after the block at the top of the pane, or the first of all. */
-const firstFromTop = (
-  blocks: readonly DisplayedBlock[],
-  matches: readonly ConversationMatch[],
-  root: Element,
-): number => {
-  if (matches.length === 0) return -1;
+/** The start of the block at the top of the pane, or of the first with none there. */
+const topOfPane = (blocks: readonly DisplayedBlock[], root: Element): Range | null => {
   const top = (root.parentElement ?? root).getBoundingClientRect().top;
-  let low = 0;
-  let high = blocks.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (shownBottom(blocks[middle]!, root) > top) high = middle;
-    else low = middle + 1;
+  const at = firstPassing(blocks.length, (i) => shownBottom(blocks[i]!, root) > top);
+  const block = blocks[at] ?? blocks[0];
+  return block?.range({ start: 0, end: block.text.length }) ?? null;
+};
+
+/** The first match starting at or after `origin`, or the first of all; -1 with none. */
+const firstFrom = (origin: Range | null, all: readonly Range[]): number => {
+  if (all.length === 0) return -1;
+  if (!origin) return 0;
+  const at = firstPassing(
+    all.length,
+    (i) => all[i]!.compareBoundaryPoints(Range.START_TO_START, origin) >= 0,
+  );
+  return at === all.length ? 0 : at;
+};
+
+/** `found`, with the old range wherever one covers the same text, so that its mark is kept. */
+const reuseRanges = (old: readonly Range[], found: readonly Range[]): Range[] => {
+  const known = new Map<Node, Map<number, Range>>();
+  for (const range of old) {
+    let inNode = known.get(range.startContainer);
+    if (!inNode) known.set(range.startContainer, (inNode = new Map()));
+    inNode.set(range.startOffset, range);
   }
-  return Math.max(
-    0,
-    matches.findIndex((match) => match.block >= low),
+  return found.map((range) => {
+    const same = known.get(range.startContainer)?.get(range.startOffset);
+    return same?.endContainer === range.endContainer && same.endOffset === range.endOffset
+      ? same
+      : range;
+  });
+};
+
+/** Whether a mutation can change the searched text: inside an item, or of the items themselves. */
+const touchesItems = ({ target, addedNodes, removedNodes }: MutationRecord): boolean => {
+  const element = target instanceof Element ? target : target.parentElement;
+  if (element?.closest(ITEM)) return true;
+  return [...addedNodes, ...removedNodes].some(
+    (node) => node instanceof Element && (node.matches(ITEM) || node.querySelector(ITEM) !== null),
   );
 };
 
 /** Opens whatever collapsed content holds `range`. */
-const uncollapse = (range: Range, root: Element): void => {
-  let inside: Element | null = null;
-  let element = range.startContainer.parentElement;
-  while (element && element !== root) {
-    if (element instanceof HTMLDetailsElement && inside?.tagName !== "SUMMARY") {
-      element.open = true;
-    } else if (element.matches("[data-find-collapsed][hidden]")) {
-      element.dispatchEvent(new CustomEvent(FIND_EXPAND_EVENT, { bubbles: true }));
-    }
-    inside = element;
-    element = element.parentElement;
-  }
+const uncollapse = ({ startContainer }: Range, root: Element): void => {
+  for (const details of closedDetailsAround(startContainer, root)) details.open = true;
+  startContainer.parentElement
+    ?.closest("[data-find-collapsed][hidden]")
+    ?.dispatchEvent(new CustomEvent(FIND_EXPAND_EVENT, { bubbles: true }));
 };
 
 export const createConversationFind = (): ConversationFind => {
@@ -332,6 +386,14 @@ export const createConversationFind = (): ConversationFind => {
   let run: AbortController | null = null;
   /** A query was typed and its answer hasn't taken the reader to a match yet. */
   let goToFirst = false;
+  /**
+   * Where typing searches from: the top of the pane when the search began, or the match last
+   * stepped to. Null once the reader scrolls: the next search begins at what they see then.
+   */
+  let origin: Range | null = null;
+  /** The reader's latest input can scroll the pane; a reveal since then takes this back. */
+  let readerScrolls = false;
+  let listening: AbortController | null = null;
 
   const publish = (patch: Partial<ConversationFindSnapshot>, nextRanges = ranges): void => {
     snapshot = { ...snapshot, ...patch };
@@ -349,6 +411,9 @@ export const createConversationFind = (): ConversationFind => {
     });
   };
 
+  /** Takes the changes not yet reported; true if they can change the searched text. */
+  const changesPending = (): boolean => observer?.takeRecords().some(touchesItems) ?? false;
+
   const goTo = (index: number): void => {
     const range = ranges.all[index];
     if (!range || !host) return;
@@ -357,6 +422,7 @@ export const createConversationFind = (): ConversationFind => {
       publish({ current: index }, { all: ranges.all, current: range });
     }
     uncollapse(range, host.root);
+    readerScrolls = false;
     host.reveal(range);
   };
 
@@ -364,12 +430,20 @@ export const createConversationFind = (): ConversationFind => {
     const matches = found.spans.flatMap((spans, block) =>
       spans.map((span) => ({ item: read[block]!.item, block, span })),
     );
-    const all = matches.map(({ block, span }) => read[block]!.range(span));
+    const all = reuseRanges(
+      ranges.all,
+      matches.map(({ block, span }) => read[block]!.range(span)),
+    );
     const going = goToFirst;
     goToFirst = false;
     matched = read;
-    if (going) place = null;
-    const current = place ? indexOfPlace(read, matches, place) : firstFromTop(read, matches, root);
+    if (going) {
+      place = null;
+      if (!origin || !root.contains(origin.startContainer)) origin = topOfPane(read, root);
+    }
+    const current = place
+      ? indexOfPlace(read, matches, place)
+      : firstFrom(origin ?? topOfPane(read, root), all);
     // No match now keeps the place: an edit under way may bring it back.
     if (current !== -1) place = placeOf(read, matches, current);
     publish(
@@ -390,7 +464,7 @@ export const createConversationFind = (): ConversationFind => {
       publish(NO_MATCHES, NO_RANGES);
       return;
     }
-    if (observer?.takeRecords().length) blocks = null;
+    if (changesPending()) blocks = null;
     blocks ??= displayedBlocks(root);
     const read = blocks;
     const mine = new AbortController();
@@ -403,7 +477,7 @@ export const createConversationFind = (): ConversationFind => {
       );
       if (mine.signal.aborted) return;
       // The DOM changed in the same task as the answer, before the observer was told.
-      if (observer?.takeRecords().length) onDomChange();
+      if (changesPending()) onDomChange();
       else show(read, found, root);
     } catch (error) {
       if (mine.signal.aborted) return;
@@ -413,9 +487,39 @@ export const createConversationFind = (): ConversationFind => {
     }
   };
 
+  /** Clears `origin` when the reader scrolls. A press alone isn't one: the bar is in the pane. */
+  const watchReader = (scroller: Element | null): void => {
+    listening = new AbortController();
+    const options = { passive: true, signal: listening.signal };
+    const drives = (): void => {
+      readerScrolls = true;
+    };
+    for (const name of ["wheel", "touchstart", "pointerdown"]) {
+      scroller?.addEventListener(name, drives, options);
+    }
+    scroller?.addEventListener(
+      "keydown",
+      (event) => {
+        if (!(event instanceof KeyboardEvent)) return;
+        const target = event.target instanceof HTMLElement ? event.target : null;
+        if (isPaneScrollKey(event.key, target)) drives();
+      },
+      options,
+    );
+    scroller?.addEventListener(
+      "scroll",
+      () => {
+        if (readerScrolls) origin = null;
+      },
+      options,
+    );
+  };
+
   const start = (): void => {
     if (!snapshot.open || !host) return;
-    observer = new MutationObserver(onDomChange);
+    observer = new MutationObserver((records) => {
+      if (records.some(touchesItems)) onDomChange();
+    });
     observer.observe(host.root, {
       subtree: true,
       childList: true,
@@ -423,6 +527,7 @@ export const createConversationFind = (): ConversationFind => {
       attributes: true,
       attributeFilter: ["hidden", "aria-hidden"],
     });
+    watchReader(host.root.parentElement);
     void match();
   };
 
@@ -432,13 +537,23 @@ export const createConversationFind = (): ConversationFind => {
     frame = 0;
     observer?.disconnect();
     observer = null;
+    listening?.abort();
+    listening = null;
+    readerScrolls = false;
+    origin = null;
+    goToFirst = false;
+    place = null;
     blocks = null;
     matched = [];
   };
 
   const step = (by: 1 | -1): void => {
     const { length } = snapshot.matches;
-    if (length > 0) goTo((snapshot.current + by + length) % length);
+    // Until a typed query is answered, the matches are the last one's.
+    if (length === 0 || goToFirst) return;
+    const index = (snapshot.current + by + length) % length;
+    origin = ranges.all[index] ?? null;
+    goTo(index);
   };
 
   return {
@@ -464,12 +579,10 @@ export const createConversationFind = (): ConversationFind => {
     close: () => {
       if (!snapshot.open) return;
       stop();
-      goToFirst = false;
-      place = null;
       publish({ open: false, ...NO_MATCHES }, NO_RANGES);
     },
     attach: (root, reveal) => {
-      stop();
+      if (host) stop();
       const mine = { root, reveal };
       host = mine;
       start();
@@ -477,7 +590,6 @@ export const createConversationFind = (): ConversationFind => {
         if (host !== mine) return;
         stop();
         host = null;
-        place = null;
         if (snapshot.matches.length > 0) publish(NO_MATCHES, NO_RANGES);
       };
     },
