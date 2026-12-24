@@ -10,6 +10,7 @@ import { activePanelId, paneKey, registerPane } from "../navRegistry.ts";
 import { ackRequest } from "../navTransaction.ts";
 import { effectiveContext, useUi } from "../store.ts";
 import { fixtureRef, makeFile, makeMarks, makeSession, resetUi } from "../test/fixtures.tsx";
+import { movePointerOnto, slideUnderPointer } from "../test/pointer.ts";
 import { toggleChangedSymbolsMenu } from "./ChangedSymbolsMenu.tsx";
 import { JumpBar } from "./JumpBar.tsx";
 
@@ -452,6 +453,37 @@ describe("ChangedSymbolsMenu breadcrumb segment and menu (§2)", () => {
       .getAllByRole("option")
       .find((el) => el.getAttribute("data-symbol-name") === "pump")!;
     expect(pumpRow.querySelector('[data-testid="symbol-left-count"]')?.textContent).toBe("10 left");
+  });
+
+  it("a resting pointer never takes the selection from the keyboard; moving it does", async () => {
+    seedSessionAndSymbols();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <JumpBar />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByTestId("changed-symbols-trigger"));
+    await screen.findByTestId("changed-symbols-menu");
+    fireEvent.click(screen.getByTestId("unchanged-symbols-toggle"));
+
+    const filterInput = screen.getByPlaceholderText("Filter symbols…");
+    const rows = screen.getAllByRole("option");
+    const last = rows.length - 1;
+    const toggle = rows.indexOf(screen.getByTestId("unchanged-symbols-toggle"));
+    const selected = (): number =>
+      rows.findIndex((row) => row.getAttribute("aria-selected") === "true");
+
+    expect(selected()).toBe(toggle);
+    // One row of each kind: changed, the unchanged toggle, unchanged.
+    for (const index of [0, toggle, last]) {
+      const before = selected();
+      fireEvent.keyDown(filterInput, { key: "ArrowDown" });
+      const next = (before + 1) % rows.length;
+      slideUnderPointer(rows[index]!);
+      expect(selected()).toBe(next);
+      movePointerOnto(rows[index]!);
+      expect(selected()).toBe(index);
+    }
   });
 
   it("allows Tab inside the menu, syncs activeIndex on row focus, lets Enter on focused rows/toggle act natively, and searches unchanged symbols even when collapsed (S5)", async () => {
