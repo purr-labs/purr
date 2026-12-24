@@ -373,6 +373,17 @@ void test("a partial clone missing only an older version's blob pauses as unavai
   assert.equal(reasonOf(result), "unavailable");
 });
 
+void test("a missing older blob of a file whose name has a newline pauses as unavailable", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const name = "x\ny.ts";
+  const repo = historyRepo(t);
+  repo.commit({ [name]: lines("one();", "two();") }, "a");
+  const c = repo.commit({ [name]: lines("one();", "two(2);") }, "b");
+  const clone = partialClone(t, repo, { hydrate: [`${c}:${name}`] });
+  const result = await step({ rev: c, path: name, line: 2 }, await contextFor(t, clone));
+  assert.equal(reasonOf(result), "unavailable");
+});
+
 void test("a missing blob from before a rename pauses as unavailable", async (t) => {
   if (skipIfGitFetchesRegardless(t)) return;
   const repo = historyRepo(t);
@@ -430,8 +441,15 @@ void test("a line past the end of a file whose name reads like git's diagnostics
   const lacked = repo.git("rev-parse", "HEAD:other.ts");
   // git's "has only 1 line" message echoes the name: an object id the clone
   // lacks, then a read-failure phrase with it ("fatal: file bad object
-  // <oid>.ts has only 1 line"). Neither is an object git failed to read.
-  const names = [`${lacked}.ts`, `bad object ${lacked}.ts`];
+  // <oid>.ts has only 1 line"). Neither is an object git failed to read. Nor is
+  // a whole diagnostic a name puts on a line of its own, after a newline or
+  // after U+2028 (which ends a line to a JavaScript regex, not to git).
+  const names = [
+    `${lacked}.ts`,
+    `bad object ${lacked}.ts`,
+    `x\nfatal: bad object ${lacked}`,
+    `x\u2028fatal: bad object ${lacked}`,
+  ];
   const c = repo.commit(
     {
       "other.ts": lines("other(1);"),

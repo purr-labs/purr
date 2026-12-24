@@ -3810,11 +3810,12 @@ const pathObject = async (rev: string, path: string, options: WalkOptions): Prom
  * read blob <oid> for path …", "bad object <oid>", "unable to read <oid>",
  * "unable to read tree <oid>", "unable to read tree (<oid>)", "unable to
  * read blob object <oid>". Hex anywhere else, or a phrase further into the
- * line, is a file name's text, not an object git failed to read. `gitEnv`
- * keeps these messages in English.
+ * line, is a file name's text, not an object git failed to read. A line
+ * starts after a newline only (`^` with the `m` flag would also match after
+ * U+2028, which a file name can hold). `gitEnv` keeps these messages in English.
  */
 const FAILED_READ =
-  /^(?:fatal|error): (?:could not fetch|cannot read blob|bad object|unable to read(?: tree| blob object)?) (?:\(([0-9a-f]{64}|[0-9a-f]{40})\)|([0-9a-f]{64}|[0-9a-f]{40})\b)/gim;
+  /(?<=^|\n)(?:fatal|error): (?:could not fetch|cannot read blob|bad object|unable to read(?: tree| blob object)?) (?:\(([0-9a-f]{64}|[0-9a-f]{40})\)|([0-9a-f]{64}|[0-9a-f]{40})\b)/gi;
 
 /** A path a git call resolved at a fixed commit. */
 export interface PathRead {
@@ -3843,7 +3844,13 @@ export const readFailure = async (
   const found = await Promise.all(reads.map(({ rev, path }) => pathObject(rev, path, options)));
   if (found.some((f) => f.kind === "absent")) return "absent";
   if (found.some((f) => f.kind === "missing" || f.kind === "unknown")) return "missing";
-  for (const [, inParens, bare] of stderr.matchAll(FAILED_READ)) {
+  // git echoes a requested path unquoted, so one holding a newline can write
+  // whole lines of the message. The first diagnostic is git's own: the path
+  // can only come after its opening words.
+  const own = reads.some(({ path }) => path.includes("\n"))
+    ? (stderr.split("\n").find((line) => /^(?:fatal|error): /.test(line)) ?? "")
+    : stderr;
+  for (const [, inParens, bare] of own.matchAll(FAILED_READ)) {
     if (!(await holdsObject((inParens ?? bare)!.toLowerCase(), options))) return "missing";
   }
   return "error";
