@@ -301,6 +301,32 @@ async function* recordsWithin(
   }
 }
 
+/** The most characters of paths put on git's command line; Windows allows 32,767 in all. */
+const MAX_NARROWING_CHARS = 8000;
+
+/**
+ * Whether git finds `path` as we write it. Not with a NUL, which no argument holds; nor with
+ * U+FFFD, which stands for bytes that aren't UTF-8; nor decomposed, since git on macOS may
+ * compose its arguments.
+ */
+const isGitArgument = (path: string): boolean =>
+  !/[\0\uFFFD]/.test(path) && path === path.normalize("NFC");
+
+/**
+ * Paths holding every file `files` takes, to spare git the rest of the tree: an Include of
+ * literal paths, and the names now of files it takes by their old one. Undefined when it
+ * isn't that, or git can't be given them. The records are still filtered.
+ */
+const narrowingPaths = ({ filter, oldPaths }: RepoFileFilter): string[] | undefined => {
+  if (filter.literalPaths === null) return undefined;
+  const renamed = [...oldPaths].flatMap(([path, oldPath]) =>
+    !filter.matches([path]) && filter.matches([path, oldPath]) ? [path] : [],
+  );
+  const paths = [...new Set([...filter.literalPaths, ...renamed])];
+  const chars = paths.reduce((sum, path) => sum + git.literalPathspec(path).length + 1, 0);
+  return chars <= MAX_NARROWING_CHARS && paths.every(isGitArgument) ? paths : undefined;
+};
+
 export interface RepoSearchScope {
   rev: string;
   dir?: string;
@@ -321,9 +347,11 @@ export const searchRepo = (
   matching: Matching,
   { rev, dir, files }: { rev: string; dir?: string; files?: RepoFileFilter },
 ): Promise<{ results: SearchResult[]; total: number; timedOut: boolean }> => {
+  const paths = files && narrowingPaths(files);
   const records = git.grepRecordsAtRev(rev, grepPatternArgs(prefilterFor(query)), {
     ignoreCase: grepIgnoresCase(query),
     ...(dir !== undefined ? { dir } : {}),
+    ...(paths !== undefined ? { paths } : {}),
     ...(matching.signal !== undefined ? { signal: matching.signal } : {}),
   });
   return collectMatches(

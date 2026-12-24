@@ -24,6 +24,11 @@ declare const Bun: {
 export interface PathFilter {
   /** Whether a file with these names (a rename has two) is searched. */
   matches(names: readonly (string | null | undefined)[]): boolean;
+  /**
+   * When Include is only anchored paths without wildcards, those paths: every file it takes
+   * is at or under one, by one of its names. Null when Include says anything else.
+   */
+  readonly literalPaths: readonly string[] | null;
 }
 
 const PROBLEMS: Record<PathPatternProblem["reason"], string> = {
@@ -53,24 +58,35 @@ const globSegment = (segment: string): string =>
     },
   );
 
+interface Reading {
+  glob: string;
+  /** The path it names, when it is anchored and has no wildcard. */
+  literal: string | null;
+}
+
 /**
- * One alternative of an entry as a glob, or null when it is blank. Empty and `.` names say
- * nothing, but a `.` first anchors at the root, as a second name does.
+ * One alternative of an entry, or null when it is blank. Empty and `.` names say nothing,
+ * but a `.` first anchors at the root, as a second name does.
  */
-const globSource = (alternative: string): string | null => {
+const readAlternative = (alternative: string): Reading | null => {
   if (alternative === "") return null;
   const segments = pathPatternSegments(alternative);
   const isDot = (segment: string): boolean => unescapePathPattern(segment) === ".";
   const names = segments.filter((segment) => segment !== "" && !isDot(segment));
-  if (names.length === 0) return "**";
+  if (names.length === 0) return { glob: "**", literal: null };
   const path = names.map(globSegment).join("/");
-  if (names.length === 1 && !isDot(segments[0]!)) return `**/${path}`;
-  // Bun negates a pattern that starts with `!`.
-  return path.startsWith("!") ? `\\${path}` : path;
+  if (names.length === 1 && !isDot(segments[0]!)) return { glob: `**/${path}`, literal: null };
+  const wild = names.some((name) => /[*?[]/.test(name.replace(/\\[\s\S]/g, "")));
+  return {
+    // Bun negates a pattern that starts with `!`.
+    glob: path.startsWith("!") ? `\\${path}` : path,
+    literal: wild ? null : names.map(unescapePathPattern).join("/"),
+  };
 };
 
-/** The alternatives of every entry of `raw`; throws `SearchQueryError` when it can't be matched. */
-const alternativesOf = (raw: string): string[] => {
+/** Every alternative of `raw`'s entries; throws `SearchQueryError` when they can't be matched. */
+const readPatterns = (raw: string | null): Reading[] => {
+  if (raw === null) return [];
   const problem = pathPatternProblem(raw);
   if (problem) {
     throw new SearchQueryError(`invalid pattern ${problem.entry}: ${PROBLEMS[problem.reason]}`);
@@ -85,16 +101,13 @@ const alternativesOf = (raw: string): string[] => {
     }
     all.push(...alternatives);
   }
-  return all;
+  return all.map(readAlternative).filter((reading) => reading !== null);
 };
 
-/** Whether a path is at, or under, what one of `alternatives` matches; null when all are blank. */
-const compile = (alternatives: readonly string[]): ((path: string) => boolean) | null => {
-  const globs = alternatives.flatMap((alternative) => {
-    const source = globSource(alternative);
-    return source === null ? [] : [new Bun.Glob(source), new Bun.Glob(`${source}/**`)];
-  });
-  return globs.length === 0 ? null : (path) => globs.some((glob) => glob.match(path));
+/** Whether a path is at, or under, what one of `readings` matches. */
+const compile = (readings: readonly Reading[]): ((path: string) => boolean) => {
+  const globs = readings.flatMap(({ glob }) => [new Bun.Glob(glob), new Bun.Glob(`${glob}/**`)]);
+  return (path) => globs.some((glob) => glob.match(path));
 };
 
 /**
@@ -106,14 +119,17 @@ export const parsePathFilter = (
   include: string | null,
   exclude: string | null,
 ): PathFilter | null => {
-  const included = compile(alternativesOf(include ?? ""));
-  const excluded = compile(alternativesOf(exclude ?? ""));
-  if (!included && !excluded) return null;
+  const including = readPatterns(include);
+  const excluding = readPatterns(exclude);
+  if (including.length === 0 && excluding.length === 0) return null;
+  const included = including.length === 0 ? () => true : compile(including);
+  const excluded = compile(excluding);
+  const literals = including.flatMap(({ literal }) => (literal === null ? [] : [literal]));
   return {
     matches: (names) => {
       const own = names.filter((name): name is string => !!name);
-      if (included && !own.some(included)) return false;
-      return !(excluded && own.some(excluded));
+      return own.some(included) && !own.some(excluded);
     },
+    literalPaths: including.length > 0 && literals.length === including.length ? literals : null,
   };
 };
